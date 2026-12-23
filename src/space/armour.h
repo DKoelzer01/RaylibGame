@@ -36,13 +36,14 @@ struct ArmourStatBlock {
     float poise = 0.0f, weight = 0.0f;
     int durability = 0, wear = 0;
     int heat = 0; // (#3668) depth heat rating from the depth_heat affix
+    bool gasFilter = false; // (#3668) the gas_filter affix
     bool broken() const { return valid && wear >= durability; }
 };
 
 // Worn pieces: the class id and the copy's record per slot ("" = empty).
 struct ArmourWorn { std::string id[kArmourSlots], data[kArmourSlots]; };
 
-struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; int heat = 0; }; // heat: the best piece's, no stacking
+struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; int heat = 0; bool gasFilter = false; }; // heat: the best piece's, no stacking; gasFilter: any piece has it
 
 namespace ArmourTune {
     constexpr float kResistCap = 0.95f, kLightMaxKg = 15.0f, kMediumMaxKg = 25.0f, kStaminaMedium = 1.25f, kStaminaHeavy = 1.6f;

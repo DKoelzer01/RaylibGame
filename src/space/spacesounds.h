@@ -17,6 +17,15 @@ const char* SpaceSound_Name(SpaceCue c);
 void SpaceSound_Play(SpaceCue c, float pitch = 1.0f);
 void SpaceSound_PlayAt(SpaceCue c, const DVec3& posGlobal); // placed (v2 only)
 
+// The engine loop (v2 only): one sound for both craft, the ship's quieter and higher.
+constexpr const char* kSpaceEngineSound = "space_engine";
+enum class SpaceEngine { Rocket, Ship };
+struct SpaceEngineMix { bool playing = false; float volume = 0.0f, pitch = 1.0f; };
+// How the loop sounds for an engine at `level` (throttle, 0..1; 0 or less: off).
+SpaceEngineMix SpaceSound_EngineMix(SpaceEngine engine, float level);
+// Once a frame: each craft's level now (0: off, left, destroyed, or out of play), which starts, sets or stops its loop.
+void SpaceSound_Engines(float rocketLevel, float shipLevel);
+
 // The minutes of cabin air at which the low warning sounds.
 constexpr float kSpaceAirLowMinutes = 2.0f; // GUESS
 // The warning for cabin air going from `before` to `after` minutes: AirOut as it reaches 0, AirLow as it drops under

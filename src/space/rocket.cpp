@@ -758,6 +758,11 @@ namespace {
 Scene* gWorld = nullptr;
 void Rocket_Init(Scene* world) { gWorld = world; Load(); }
 bool Rocket_Boarded() { return state != RocketState::None; }
+float Rocket_EngineLevel() {
+    if (state != RocketState::Flying || throttle <= 0.0f) return 0.0f;
+    const Plot* p = VehiclePlot();
+    return p && p->fuel > 0.0f && Rocket_Stats(*p, nullptr).thrust > 0.0f ? throttle : 0.0f; // dry or broken: silent
+}
 float Rocket_Warp() { return state == RocketState::Flying ? kWarps[warpLevel] : 1.0f; }
 bool Rocket_MapView() { return state != RocketState::None && mapView; }
 void Rocket_SetMapView(bool on) { mapView = on; }
@@ -1336,6 +1341,11 @@ void Rocket_Reset() {
     temperature = maxTemperature = 20.0f;
     overheat = 0.0;
     mapView = false;
+    plannedDvPrograde = 0.0; // (#5516) the planner's burn and target, and the on-foot aim, are the old world's
+    plannedTarget = 0;
+    aimBody = 0;
+    aimPlot = 0;
+    aimCockpit = false;
     flightTime = 0.0;
     peakAltitude = 0.0;
     soundingMarked = false;
@@ -1675,6 +1685,20 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
+    plannedDvPrograde = 30.0;
+    plannedTarget = 7;
+    aimBody = 3;
+    aimPlot = 4;
+    aimCockpit = true;
+    Rocket_Reset();
+    EXPECT_EQ(plannedDvPrograde, 0.0);
+    EXPECT_EQ(plannedTarget, 0u);
+    EXPECT_EQ(aimBody, 0u);
+    EXPECT_EQ(aimPlot, 0u);
+    EXPECT_FALSE(aimCockpit);
 }
 
 TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {

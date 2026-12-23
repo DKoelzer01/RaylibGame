@@ -44,6 +44,8 @@ status_res_shock | armour | status_res_shock | 0 | 20 | 0 | 100 | 0.10-0.15 | 0.
 thorns | armour | - | 0 | 30 | 0 | 1 | 1-2 | 10-15 | reflects {v} damage to melee attackers
 health_regen | armour | - | 2 | 25 | 0 | 1 | 0.10-0.15 | 0.80-1.00 | +{v} health per second
 lighter | armour | - | 0 | 40 | 1 | 100 | 0.05-0.08 | 0.15-0.20 | -{v}% weight
+# (#3668) the explore answer to gas (Survival_GasDrain): one piece is enough, no stacking. Rare+, so loot (not the bench). GUESS.
+gas_filter | armour | - | 2 | 15 | 1 | 1 | 1-1 | 1-1 | gas no longer drains your oxygen faster; you still need oxygen
 dodge_cost | legs,feet | - | 0 | 30 | 0 | 100 | 0.05-0.08 | 0.20-0.25 | -{v}% dodge stamina
 temp_comfort | head,chest | - | 0 | 30 | 0 | 1 | 2-3 | 8-10 | +{v} C comfort range
 oxygen | head | - | 0 | 30 | 0 | 100 | 0.03-0.05 | 0.10-0.12 | -{v}% oxygen use

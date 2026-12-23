@@ -176,6 +176,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "playersounds.h"
 #include "remoteactions.h"
 #include "soundscape.h"
+#include "spacesounds.h"
 #include "watercaves.h"
 #include "machinesounds.h"
 #include "music.h"
@@ -445,6 +446,7 @@ static Vector3 LandDirAt(Planetoid& body, Vector3 from, float dist) {
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     if (reset) {
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         QuestBook_Reset();
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
@@ -1795,6 +1797,7 @@ int main(int argc, char** argv)
     GameSave_SetNewPlayerHook([&world] {
         Planetoid* start = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
         player.flyMode = false;
@@ -11309,7 +11312,6 @@ int main(int argc, char** argv)
         gFrameSimSteps = paused ? -1 : simSteps;
         gFrameDroppedSim = paused ? 0.0 : std::max(0.0, (double)GameFrameTime() - frameDt) + (gSimDropped - simDroppedBefore);
         if (gameState == 1 && gameInput && alive && !loading && !ship.piloted && !Rocket_Boarded() && !player.flyMode) player.look(PlayerInput_Frame().look);
-        if (gameState == 1 && !paused && alive && !loading && !ship.piloted && !Rocket_Boarded()) Animals_LockOnView(world, frameDt); // (#1216) the soft lock-on eases the view
         for (int simStep = 0; simStep < simSteps; ++simStep) {
         const float simDt = SimDt();
         PlayerSession& session = LocalSession(); // single-player: one session (#313); a server steps each one
@@ -11370,7 +11372,9 @@ int main(int argc, char** argv)
                                 if (Planetoid* sb = Planetoid::findNet((NetId)savedBody)) b = sb;
                             loadBodyId = b ? b->id : 0;
                             if (b) {
-                                loadLocal = savedBody && b->netId == (NetId)savedBody ? savedLocal : b->toLocalD(player.position);
+                                // (#797) the anchor first: a joiner's clock can snap after it took the server's state, turning the body under `position`
+                                if (savedBody && b->netId == (NetId)savedBody) loadLocal = savedLocal;
+                                else if (!player.anchoredLocal(*b, loadLocal)) loadLocal = b->toLocalD(player.position);
                                 loadForward = b->dirToLocal(player.forward); loadUp = b->dirToLocal(player.up);
                             }
                         }
@@ -11638,6 +11642,8 @@ int main(int argc, char** argv)
                         player.spawnOn(world, *b, b->dirToWorld(Vector3Normalize(gJoin.own.local.toFloat())));
                         player.applyNetState(world, NetClient_FromMsg(gJoin.own));
                         gJoinSynced = true;
+                        // Test (#797): RAYLIBGAME_JOIN_CLOCK_JUMP=S snaps the world clock S seconds right here, as a late pong does.
+                        if (const char* j = getenv("RAYLIBGAME_JOIN_CLOCK_JUMP")) { WorldTime_Follow(WorldTime() + atof(j)); printf("join: test hook: world clock moved %s s\n", j); }
                         printf("join: the player starts at the server's state (session %u)\n", gJoin.welcome.session);
                         if (!gJoin.welcome.motd.empty()) { GameUI_Toast(gJoin.welcome.motd.c_str()); printf("join: motd: %s\n", gJoin.welcome.motd.c_str()); } // (#326)
                     }
@@ -11687,7 +11693,15 @@ int main(int argc, char** argv)
                 const Vector3 t = Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)));
                 player.forward = Vector3Normalize(Vector3Subtract(Vector3Scale(Vector3Normalize(t), 0.8f), player.up)); // ~50 deg down
             }
-            if (!ship.piloted && !Rocket_Boarded()) { if (!gScenarioCamera) player.applyToCamera(world); Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); } // hit shake (#165); a scenario's own camera (#1105)
+            if (!ship.piloted && !Rocket_Boarded()) {
+                if (!gScenarioCamera) player.applyToCamera(world);
+                // (#1216) the soft lock-on eases the view; (#1712) after the camera is placed, so it aims from this frame's eye
+                if (gameState == 1 && !paused && alive && !loading) {
+                    Animals_LockOnView(world, frameDt);
+                    if (!gScenarioCamera && !player.flyMode) world.camera.target = Vector3Add(world.camera.position, player.forward);
+                }
+                Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); // hit shake (#165); a scenario's own camera (#1105)
+            }
             else if (Rocket_Boarded()) Rocket_View(world, PlayerInput_If(gameInput && alive, PlayerInput_Frame()), SimAlpha());
             if (bench && benchTelescope > 0.0f && !ship.piloted) AimAtTelescopeTarget(world); // after the camera is placed (#1337)
             { MAIN_BUDGET("machines", 1.0); Machine_Update(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); } // after the camera: aims with this frame's view (#285, as #222)
@@ -13130,7 +13144,10 @@ int main(int argc, char** argv)
                     if (step < kSteps && GetTime() - t0 > 0.5 * step) {
                         Part cube{}; cube.type = PartType::Cube; cube.orient = 0; cube.material = 0; // stone brick
                         Plot* plot = body->plots ? body->plots->byId(bob.lastNewPlot) : nullptr;
-                        if (step == 0) NetClient_RequestPart(bob, *body, nullptr, anchor, cube, false, -1);                                  // a new plot
+                        PlotSet ref; // (#5128) a heading 45 degrees off the cardinal frame at the anchor
+                        const Plot* card = ref.createAt(1, anchor);
+                        const Vector3 facing = Vector3Normalize(Vector3Add(card->north, card->east));
+                        if (step == 0) NetClient_RequestPart(bob, *body, nullptr, anchor, cube, false, -1, facing);                          // a new plot
                         else if (step == 1 && plot) { cube.origin = { 0, 1, 0 }; NetClient_RequestPart(bob, *body, plot, anchor, cube, false, -1); } // on top
                         else if (step == 2 && plot) { cube.origin = { 0, 1, 0 }; NetClient_RequestPart(bob, *body, plot, anchor, cube, false, -1); } // blocked
                         else if (step == 3) {
@@ -13163,7 +13180,7 @@ int main(int argc, char** argv)
                         {
                             PlotSet own;
                             for (const MsgPlotEdit& e : carol.plotLog) {
-                                if (e.op == NetPartOp::NewPlot) { own.createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }); continue; }
+                                if (e.op == NetPartOp::NewPlot) { own.createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] }); continue; }
                                 Plot* pl = own.byId(e.plot);
                                 if (!pl) continue;
                                 if (e.op == NetPartOp::Place) {
@@ -13181,11 +13198,19 @@ int main(int argc, char** argv)
                                              a->parts[i].origin.z == plot->parts[i].origin.z && a->parts[i].orient == plot->parts[i].orient && a->parts[i].material == plot->parts[i].material;
                             }
                         }
-                        const bool ok = Host_PartsApplied() == 3 && left && sameOrder && inv && refusals && replay;
+                        // (#5128) the server's plot has the frame of bob's heading, not the cardinal one
+                        bool faced = false;
+                        if (plot) {
+                            PlotSet ref;
+                            const Plot* card = ref.createAt(1, anchor);
+                            const Plot* want = ref.createAt(2, anchor, Vector3Normalize(Vector3Add(card->north, card->east)));
+                            faced = Vector3Distance(plot->north, want->north) < 1e-4f && Vector3Distance(plot->east, want->east) < 1e-4f && Vector3Distance(plot->north, card->north) > 0.5f;
+                        }
+                        const bool ok = Host_PartsApplied() == 3 && left && sameOrder && inv && refusals && replay && faced;
                         printf("bench: net build (#330, 100 ms round trip, 2%% loss): %d parts placed or broken by the server; plot edits bob %d, carol %d, same order %d; "
-                               "the plot holds the top cube only %d; carol's edits replayed make the same plot %d; bricks bob %.2f, server %.2f (want 2) %d; "
+                               "the plot holds the top cube only %d; carol's edits replayed make the same plot %d; faces bob's heading %d; bricks bob %.2f, server %.2f (want 2) %d; "
                                "refused: blocked %d, reach %d, cost %d (%d) -> %s\n",
-                               Host_PartsApplied(), bob.plotEdits, carol.plotEdits, (int)sameOrder, (int)left, (int)replay, mine, server, (int)inv,
+                               Host_PartsApplied(), bob.plotEdits, carol.plotEdits, (int)sameOrder, (int)left, (int)replay, (int)faced, mine, server, (int)inv,
                                (int)why(NetPartRefusal::Blocked), (int)why(NetPartRefusal::Reach), (int)why(NetPartRefusal::Cost), bob.partsRefused, ok ? "PASS" : "FAIL");
                         NetClient_Disconnect(bob); NetClient_Disconnect(carol);
                         Net_SetFakeConditions(0, 0.0f);
@@ -15081,8 +15106,8 @@ int main(int argc, char** argv)
                             NetClient_RequestEdit(*gNetClient, dig ? NetEditKind::Dig : NetEditKind::Place, p, hit, centre, radius, item);
                         };
                     if (!gBuildToolNetEdit) // (#330) the build tool asks it to place and break parts
-                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex) {
-                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex);
+                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
+                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex, facing);
                         };
                     if (!gFormRequest) // (#1429 PR 3) the wrench on a controller: the server forms it
                         gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };
@@ -15187,8 +15212,7 @@ int main(int argc, char** argv)
                     // builds a world in ~10x the time this PC does, so 20 s ended perf/ screens on a world still building.
                     // (#4089) A low RAYLIBGAME_CPU_THREADS cap stretches the foreground build, so the two play budgets
                     // scale with the cap: unchanged at 8 threads or more, doubled at 4.
-                    const double capScale = LoadBudgetScale(CpuThreads());
-                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : (preparing ? 90.0 : 20.0) * capScale;
+                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : PlayLoadBudgetS(preparing, barSawRing, CpuThreads());
                     const bool timedOut = GetTime() - loadStart > loadTimeoutS;
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (!(barClosing && barShown >= 0.999f)) {
@@ -15309,6 +15333,10 @@ int main(int argc, char** argv)
         if (!gHeadless) PlayerSounds_Update(world, player, survival, !loading && !ship.piloted && !Rocket_Boarded(), loading && entryLoad); // (#5252) jump, jetpack, strokes, damage, death
         if (!gHeadless) RemoteActionSounds_Update(gAvatars, GetTime()); // (#3916) remote players' swing cues
         if (!gHeadless) Soundscape_Update(world, GetFrameTime()); // (#1241) ambience beds, rain, wind, the suit's muffle
+        if (!gHeadless) { // (#5257) engine loops: off in menus, offline pause, loading (a world change) and death
+            const bool on = simState == 1 && !loading && !survival.dead;
+            SpaceSound_Engines(on ? Rocket_EngineLevel() : 0.0f, on && ship.piloted ? ship.engineLevel : 0.0f);
+        }
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
         if (!gHeadless) MachineSounds_Update(world, GetFrameTime()); // (#1243) hums, stall and done cues, the factory bed
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings

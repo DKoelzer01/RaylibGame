@@ -184,8 +184,9 @@ namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDay
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
 // falls are ignored), so on Terra about 5 m is safe.
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local) {
-    const float safe = (stats.servo ? 8.5f : 6.0f) * (local ? (float)Skills_Stat(LocalSession().skills, "fall_safe") : 1.0f); // servo legs soften landings; (#919) Athletics too
+void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills) {
+    const SkillState* sk = local ? &LocalSession().skills : skills;
+    const float safe = (stats.servo ? 8.5f : 6.0f) * (sk ? (float)Skills_Stat(*sk, "fall_safe") : 1.0f); // servo legs soften landings; (#919) Athletics too
     constexpr float kGrace = 15.0f; // health points
     const float damage = (impactSpeed - safe) * 8.5f;
     // (#919) Athletics XP: a real drop (over 6 m/s: ~3 m on Terra) landed without harm, at most one every 10 s (no hopping).
@@ -275,15 +276,19 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
     return true;
 }
 
-// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
-// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
+float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn) {
+    const float drain = ventGas || caveGas == (uint8_t)CaveGasKind::CO2 ? 3.0f : caveGas == (uint8_t)CaveGasKind::Methane ? 1.5f : 1.0f;
+    return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
+}
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
 
+// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
+// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
 void Survival_Update(Scene& world, float dt, const PlayerInput& in) {
     survival.invulnerable = LocalSession().terrainTool.creative; // (#1561) creative: no damage, no death (a server sets its players')
     Survival_StepFor(world, dt, in, survival, player, inventory, Potion_Suit(Potion_Local(), Suit_Stats()), true); // (#1254) potions: water breathing, cold resistance
 }
-void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local) {
+void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local, const SkillState* skills) {
     (void)inventory;
     if (survival.dead) {
         if (SimTime() - survival.deathTime > 3.0) Survival_RespawnFor(world, survival, player, local);
@@ -319,7 +324,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         const CaveGasKind caveGas = CaveGas_At(world, player.nearest, head); // (#1472) a cave's gas pocket
         survival.caveGas = (uint8_t)caveGas;
         survival.inGas = ventGas || caveGas != CaveGasKind::None;
-        const float gasDrain = ventGas || caveGas == CaveGasKind::CO2 ? 3.0f : caveGas == CaveGasKind::Methane ? 1.5f : 1.0f;
+        const float gasDrain = Survival_GasDrain(ventGas, survival.caveGas, stats, survival.worn); // (#3668)
         // (#1472) A methane blast near this player (the authority's step; clients take the health the host sends).
         if (Net_IsAuthority()) {
             if (const float blast = CaveGas_BlastDamage(head, survival.lastGasBlast); blast > 0.0f) {
@@ -381,7 +386,11 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     // while sick; the cockpit's life support feeds you. Heat does slow damage.
     float air = AirTemperature(world, player, survival, local);
     if (!std::isnan(air)) { // rain and snow chill the air
-        const WeatherState w = local ? Weather_Here() : (player.nearest ? Weather_At(world, Vector3Normalize(player.nearest->toLocalOf(player.position, world.renderOrigin)), WorldTime()) : WeatherState{});
+        WeatherState w = local ? Weather_Here() : WeatherState{};
+        if (!local && player.nearest) {
+            w = Weather_At(world, Vector3Normalize(player.nearest->toLocalOf(player.position, world.renderOrigin)), WorldTime());
+            Weather_ApplyRitual(w); // (#5561) the called weather, as Weather_Update's here sees it
+        }
         if (w.kind == WeatherKind::Rain || w.kind == WeatherKind::Storm) air -= 4.0f * w.precipitation;
         else if (w.kind == WeatherKind::Snow) air -= 3.0f * w.precipitation;
     }
@@ -389,7 +398,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     {
         const Vector3 flat = Vector3Subtract(player.velocity, Vector3Scale(player.up, Vector3DotProduct(player.velocity, player.up)));
         const bool active = player.jetpackFiring || (player.grounded && Vector3Length(flat) > player.walkSpeed * 1.1f);
-        const SkillState* sk = local ? &LocalSession().skills : nullptr; // (#919) Survival's perks stack with the suit's (the local player's: #920 for remote ones)
+        const SkillState* sk = local ? &LocalSession().skills : skills; // (#919) Survival's perks stack with the suit's (#5539: a remote's own)
         float drain = survival.foodDrainPerSec * (active ? 1.6f : 1.0f) * stats.food * (sk ? (float)Skills_Stat(*sk, "hunger") : 1.0f) * Difficulty_HungerScale();
         const float T = survival.temperature;
         if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + stats.cold * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator

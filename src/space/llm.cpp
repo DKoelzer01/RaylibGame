@@ -3,7 +3,7 @@
 #include "ptllm.h"
 #include "ptjson.h"
 #include "textsafe.h"
-#include "trader_prompt.h"
+#include "llm/trader_prompt.h"
 #include "llm/llm_format.h"
 #include "llm/llm_tokenizer.h"
 #include "llm/llm_model.h"
@@ -411,6 +411,11 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     std::vector<int32_t> all;
     if (!Llm_PromptIds(em.tok, req, &all, err)) return false;
     if (all.empty()) { *err = "empty prompt"; return false; }
+    // Llm_GenerateMasked caps at min(ctx, 4096) and only fails deep inside generation; reject the request
+    // here instead, with a cause the caller can show. The prompt is never truncated and the cap is never raised.
+    // Before the prefix build, which fails on an over-long prefix with a misleading cause (#5567).
+    const uint32_t cap = static_cast<uint32_t>(std::min(em.model.ctx, 4096u));
+    if (all.size() > cap) { *err = "prompt too long: " + std::to_string(all.size()) + " tokens > " + std::to_string(cap); return false; }
     // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
     // later requests; the map lives under g_engineMu, no new locking.
     std::vector<int32_t> ids = all;
@@ -443,12 +448,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     LlmSampler sampler;
     Samp_Seed(&sampler, 0);
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
-    // Llm_GenerateMasked caps at min(ctx, 4096) and only fails deep inside generation; reject the request
-    // here instead, with a cause the caller can show. The prompt is never truncated and the cap is never raised.
-    const uint32_t cap = static_cast<uint32_t>(std::min(em.model.ctx, 4096u));
-    const size_t total = static_cast<size_t>(prefix ? prefix->len : 0u) + ids.size();
-    if (total > cap) { *err = "prompt too long: " + std::to_string(total) + " tokens > " + std::to_string(cap); return false; }
-    if (total + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
+    if (all.size() + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
     std::vector<int32_t> out;
     std::function<void(uint32_t)> onTok;
     if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
@@ -467,6 +467,14 @@ bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<i
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
 void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
+
+int LlmEngineAdapterStateForTests(const std::string& cls) {
+    std::lock_guard<std::mutex> lock(g_engineMu);
+    const EngineModel& em = LlmEngineModel();
+    if (!em.loaded) return -1;
+    const auto it = em.adapters.find(cls);
+    return it != em.adapters.end() && it->second.loaded ? 1 : 0;
+}
 
 // --- public API -----------------------------------------------------------------------
 
@@ -1955,6 +1963,23 @@ TEST(Llm, EngineBadAdapterEntryKeepsBase) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     EXPECT_TRUE(LlmEngineModel().adapters.empty());
     ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A system prompt that alone exceeds ctx 128 names the real cause, not the prefix build it would break (#5567).
+TEST(Llm, EngineRunOverLongPrefixReportsPromptTooLong) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    LlmRequest r;
+    r.persona = std::string(600, 'p');
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    std::string text;
+    EXPECT_FALSE(LlmEngineRun(r, &text, &err));
+    EXPECT_EQ(err.find("prompt too long"), 0u) << err;
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
