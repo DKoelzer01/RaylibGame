@@ -145,6 +145,8 @@ bool Combat_SameTeam(const std::string& a, const std::string& b);
 // Decay (server): the names online now keep their team's graves fresh; a grave whose owner's team has been away 14 days is
 // removed with what it holds. Returns the graves removed.
 int Combat_UpdateGraveOwners(const std::vector<std::string>& online, int64_t now);
+// (#3802) Authority only, in sim ticks: food on the ground (dropped piles) ages and rots; graves stay frozen.
+void Combat_SpoilPiles(int64_t dtTicks);
 // Replication (#804, NetMsg 31): the graves (not dropped piles) as the server lists them, and a client's mirror of them
 // (drawn; its own and its team's get a compass waypoint and a toast when new). Version: bumps on every change.
 struct GraveInfo { uint32_t id = 0; std::string body; DVec3 local{}; std::string owner, name; uint8_t style = 0; int64_t diedAt = 0;
