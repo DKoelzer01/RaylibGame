@@ -5437,6 +5437,7 @@ TEST(FluidFilmDry, WaterOverAPuddleIsReadBeforeTheBrickAboveDries) {
     s.index = (int)sites.size();
     Brick* low[kPairs]; Brick* high[kPairs];
     const int top = Idx(5, 9, B - 1), bottom = Idx(5, 9, 0);
+    const int open = Idx(6, 9, B - 1); // the control: the next column, nothing over it
     for (int p = 0; p < kPairs; ++p) {
         auto lo = std::make_unique<Brick>(), hi = std::make_unique<Brick>();
         lo->bi = hi->bi = 2 * p; hi->bk = 1;
@@ -5444,6 +5445,7 @@ TEST(FluidFilmDry, WaterOverAPuddleIsReadBeforeTheBrickAboveDries) {
         lo->nbr[5] = hi.get(); hi->nbr[4] = lo.get();
         lo->ready = hi->ready = true; lo->active = hi->active = false;
         lo->shut[top] = 1; lo->fill[top] = (uint8_t)puddle;
+        lo->shut[open] = 1; lo->fill[open] = (uint8_t)puddle;
         hi->shut[bottom] = 1; hi->fill[bottom] = 2; // a speck: dries in this pass
         s.bricks[Key(2 * p, 0, 0)] = std::move(lo);
         s.bricks[Key(2 * p, 0, 1)] = std::move(hi);
@@ -5454,6 +5456,7 @@ TEST(FluidFilmDry, WaterOverAPuddleIsReadBeforeTheBrickAboveDries) {
     for (int p = 0; p < kPairs; ++p) {
         EXPECT_EQ((int)high[p]->fill[bottom], 0) << "pair " << p;
         EXPECT_EQ((int)low[p]->fill[top], puddle) << "pair " << p << ": water lay over it when the pass began";
+        EXPECT_EQ((int)low[p]->fill[open], puddle - 1) << "pair " << p << ": an uncovered puddle thins";
     }
     CpuSlotTableClear();
     sites.pop_back();
