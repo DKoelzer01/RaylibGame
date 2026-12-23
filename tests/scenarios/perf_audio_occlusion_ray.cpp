@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <time.h>
 #include <vector>
 
 void Audio_OfflineBegin();
@@ -33,7 +34,8 @@ constexpr int kRays = 8, kFrames = 600;
 constexpr float kDist[4] = { 5.0f, 15.0f, 30.0f, 60.0f };
 
 // Why is a ray slow: the slowest ones again (warm), and their density samples through a counting field.
-struct Cast { double ms; DVec3 to; int d; };
+struct Cast { double ms, cpu; DVec3 off; int d; };
+double CpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec * 1e-6; }
 struct CountingField : DensityField {
     std::shared_ptr<const DensityField> in;
     mutable long n = 0;
@@ -46,6 +48,7 @@ std::vector<Cast> gCasts;
 
 struct Cost {
     std::shared_ptr<const AudioScene> scene;
+    AudioAnchor anchor{}; // the snapshot's origin on its body: the ground turns under a global point (as the game does)
     std::vector<double> ray[4], frame, snapshot;
     int blocked[4] = {}, n = 0, f = 0;
 } C;
@@ -94,6 +97,7 @@ bool CostStep(ScenarioCtx& c) {
         const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         C.scene = AudioScene_Snapshot(c.world, ear);
         C.snapshot.push_back(Ms(t0));
+        C.anchor = Audio_AnchorOf(ear);
     }
     double frameMs = 0.0;
     // AFTER: the game's own budget and real clock decide how many of the 8 are cast (timed, as in play).
@@ -103,16 +107,18 @@ bool CostStep(ScenarioCtx& c) {
         const int d = (C.n / 3) % 4;
         const float y = 1.0f - 2.0f * ((C.n * 37 % 256) + 0.5f) / 256.0f, r = sqrtf(std::max(0.0f, 1.0f - y * y)), phi = 2.39996323f * C.n;
         const DVec3 to = ear + DVec3(Vector3Scale({ r * cosf(phi), y, r * sinf(phi) }, kDist[d]));
+        const DVec3 origin = Audio_AnchorPos(C.anchor, C.scene->origin);
         const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
+        const double c0 = CpuMs();
         bool hit;
         {
             PROFILE_SCOPE("audio:occlusion ray");
-            budget.TryCast([&] { hit = Audio_OcclusionBlocked(*C.scene, C.scene->origin, ear, to); });
+            budget.TryCast([&] { hit = Audio_OcclusionBlocked(*C.scene, origin, ear, to); });
         }
-        const double ms = Ms(t0);
+        const double ms = Ms(t0), cpu = CpuMs() - c0;
         frameMs += ms;
         C.ray[d].push_back(ms);
-        gCasts.push_back({ ms, to, d });
+        gCasts.push_back({ ms, cpu, to - ear, d });
         C.blocked[d] += hit ? 1 : 0;
     }
     C.frame.push_back(frameMs);
@@ -132,6 +138,7 @@ bool CostStep(ScenarioCtx& c) {
     Report(c, "scene snapshot (4 Hz, shared with Steam Audio)", C.snapshot);
     printf("OCCL zone 'audio:occlusion ray': mean %.4f ms, max %.4f ms\n", Profiler_ZoneMeanMs("audio:occlusion ray"), Profiler_ZoneMaxMs("audio:occlusion ray"));
     std::sort(gCasts.begin(), gCasts.end(), [](const Cast& a, const Cast& b) { return a.ms > b.ms; });
+    C.scene = AudioScene_Snapshot(c.world, ear);
     AudioScene counted = *C.scene;
     std::vector<std::shared_ptr<CountingField>> fields;
     for (auto& b : counted.bodies) {
@@ -143,19 +150,26 @@ bool CostStep(ScenarioCtx& c) {
     }
     for (size_t k = 0; k < gCasts.size() && k < 15; ++k) {
         const Cast& q = gCasts[k];
+        const DVec3 to = ear + q.off;
         std::vector<double> again;
         for (int r = 0; r < 21; ++r) {
             const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
-            Audio_OcclusionBlocked(*C.scene, C.scene->origin, ear, q.to);
+            Audio_OcclusionBlocked(*C.scene, C.scene->origin, ear, to);
             again.push_back(Ms(t0));
         }
         std::sort(again.begin(), again.end());
         for (auto& f : fields) f->n = 0;
-        const bool hit = Audio_OcclusionBlocked(counted, counted.origin, ear, q.to);
+        const bool hit = Audio_OcclusionBlocked(counted, counted.origin, ear, to);
         long samples = 0;
         for (auto& f : fields) samples += f->n;
-        printf("OCCL slow %zu: %.0f m, first %.4f ms, again median %.4f ms (min %.4f, max %.4f), %ld density samples, %s\n",
-               k, (double)kDist[q.d], q.ms, again[10], again.front(), again.back(), samples, hit ? "blocked" : "free");
+        printf("OCCL slow %zu: %.0f m, first %.4f ms (thread CPU %.4f ms), again median %.4f ms (min %.4f, max %.4f), %ld density samples, %s\n",
+               k, (double)kDist[q.d], q.ms, q.cpu, again[10], again.front(), again.back(), samples, hit ? "blocked" : "free");
+    }
+    { // of the casts over 0.5 ms: how many did the thread itself spend under half of (preempted, not working)?
+        int slow = 0, preempted = 0;
+        for (const Cast& q : gCasts)
+            if (q.ms > 0.5) { ++slow; preempted += q.cpu < 0.5 * q.ms ? 1 : 0; }
+        printf("OCCL over 0.5 ms: %d of %zu casts, %d with thread CPU under half the wall time\n", slow, gCasts.size(), preempted);
     }
     c.check("rays cast", !all.empty());
     return true;
