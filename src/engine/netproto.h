@@ -123,7 +123,11 @@ enum class NetMsg : uint8_t {
     Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
     ChargeFx = 93,      // server -> joined players within 150 m (#4235): an explosion (later a lit fuse) to show and hear
+    RiftRequest = 94,  // client -> server (#3859): repair a rift end, or travel from it
+    RiftResult = 95,   // server -> client (#3859): its answer
+    RiftState = 96,    // server -> client (#3859): the rift ends whose arch was built, and which are repaired
     AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
+    Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102-105 are other branches')
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -396,7 +400,10 @@ struct MsgChargeFx { uint8_t kind = kChargeFxBlast; uint64_t body = 0; DVec3 loc
 // (#4032) Trade: a joined client's accepted trade goes to the host as a command; the host re-validates
 // it against the trader's stock and answers.
 struct MsgTradeRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item; int64_t qty = 0; int64_t price = 0; };
-struct MsgTradeResult { uint32_t reqId = 0; bool applied = false; std::string reason; }; // reason empty when applied
+struct MsgTradeResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t filled = 0, purse = 0; }; // reason empty when applied; (#5643) filled: units moved (a short trader takes part of a sale), purse: the trader's copper after
+// (#5643) The player's copper, what the two traders can still pay, and the relationship's best prices with the stand-in
+// trader in % of list (0: unknown).
+struct MsgWallet { int64_t copper = 0, caravanPurse = 0, traderPurse = 0; uint16_t payPct = 0, receivePct = 0; };
 // (#333) the fluid lockstep wire (docs/notes/water-lockstep-netcode-plan.md): the host owns the fluid clock and its state
 // hash; clients step to the stamped tick and compare hashes, and a diverged or lagging client asks for a resync.
 // An unknown FluidAction kind is ignored by the receiver, like SpellFx, so new kinds need no protocol number.
@@ -419,7 +426,7 @@ struct MsgBarterRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item
 constexpr size_t kNetCaravanGoodsMax = 32;
 struct NetCaravanGood { std::string item; int64_t stock = 0; };
 struct MsgCaravanState { uint32_t seq = 0; bool active = false; uint32_t visitId = 0; double visitEnd = 0.0; uint64_t body = 0; DVec3 stand{}; std::vector<NetCaravanGood> goods; };
-struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t copper = 0; }; // (#3781) copper: the player's ledger after
+struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t copper = 0, filled = 0, purse = 0; }; // (#3781) copper: the player's wallet after; (#5643) filled, purse as MsgTradeResult
 // (#1613 slice 4) A joined smith at an anvil. op 1: one stroke (stroke 0..4 = ForgeStroke, x 0..11, y 0..7, dx and dy -1..1);
 // 2: the piece is done; 3: Quick forge on, 4: off; 5: one strike of a Quick forge. Never a skill cap or a hammer: the host reads
 // the player's own Smithing level and held hammer. ForgeState: active 0 = no session on that anvil (the grid fields are then 0).
@@ -530,7 +537,8 @@ struct NetPart { uint8_t type = 0; int32_t x = 0, y = 0, z = 0; uint8_t orient =
 // ask (formed = 1; the server checks the structure); as a PlotEdit the server's verdict, for everyone.
 // (#2054) BeltAdd: a belt run laid in the plot (the request's id is 0; the PlotEdit carries the id the server gave it);
 // BeltRemove: the belt with that id taken up.
-enum class NetPartOp : uint8_t { Place = 0, Remove = 1, NewPlot = 2, Form = 3, BeltAdd = 4, BeltRemove = 5, Micro = 6, Count };
+// (#1695) TubeFilter: the item filter of the tube run with that id (empty: any item). As a request the player's ask.
+enum class NetPartOp : uint8_t { Place = 0, Remove = 1, NewPlot = 2, Form = 3, BeltAdd = 4, BeltRemove = 5, Micro = 6, TubeFilter = 7, Count };
 // (#3405) Micro: bits of 1/16 cell. mode 0 Add (of `material`, the build material index), 1 Remove (every material in the boxes; `material` is ignored), 2 Stamp
 // (a request only: the host expands `stamp` itself). Boxes are [off, off + size) in plot bits from the origin (x, y, z, plot
 // bits = cell * 16 + bit); a request carries 1..kNetMicroBoxesMax boxes (or a stamp name), a PlotEdit the expanded boxes.
@@ -544,7 +552,8 @@ struct NetMicro {
 };
 // A belt run (conduit.h ConduitRun): its id, material (conduits.txt) and centreline corners in plot slots (1/8 cell),
 // x, y, z per point. BeltRemove carries the id only.
-struct NetBelt { uint32_t id = 0; std::string material; std::vector<int32_t> points; };
+struct NetBelt { uint32_t id = 0; std::string material; std::vector<int32_t> points; std::vector<std::string> filter; }; // filter: TubeFilter only
+constexpr size_t kNetTubeFilterMax = 16; // = kTubeFilterMax (conduit.h)
 constexpr size_t kNetBeltPointsMax = 64; // corners in one run (a run is at most 32 cells each way)
 struct MsgPartRequest {
     uint32_t seq = 0;
@@ -556,7 +565,7 @@ struct MsgPartRequest {
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 1;               // Form (written only for it)
-    NetBelt belt;                     // BeltAdd, BeltRemove (#2054)
+    NetBelt belt;                     // BeltAdd, BeltRemove (#2054), TubeFilter (#1695)
     NetMicro micro;                   // Micro (#3405)
 };
 enum class NetPartRefusal : uint8_t { Reach, Cost, Blocked, NoPlot, NoPart, Body, Kind, Rate, Claim, Count }; // Claim (#343)
@@ -576,7 +585,7 @@ struct MsgPlotEdit {
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 0;               // Form: 1 formed, 0 unformed (written only for it)
-    NetBelt belt;                     // BeltAdd, BeltRemove (#2054)
+    NetBelt belt;                     // BeltAdd, BeltRemove (#2054), TubeFilter (#1695)
     NetMicro micro;                   // Micro (#3405)
 };
 struct MsgChat { uint32_t from = 0; std::string text; }; // #326: from = the sender's session (0 the server; a client's own is ignored)
@@ -590,6 +599,16 @@ struct MsgVoiceChat { uint32_t from = 0, seq = 0; uint8_t talk = kNetVoiceContin
 // sends its index in pages; the client answers with the entries it lacks (it compares each region's hash with its own:
 // a rejoin with a cached client save fetches only what changed); the server streams those, nearest first, in pieces
 // within a byte budget, then SyncDone. Live edits after the snapshot follow as usual (the client applies them after).
+// (#3859) A rift gate for a joined player: ids only, the server judges the player's place, cost and charge from its own copy.
+enum class NetRiftOp : uint8_t { Complete = 0, Travel = 1, Count };
+struct MsgRiftRequest { uint32_t reqId = 0; NetRiftOp op = NetRiftOp::Complete; uint64_t body = 0; uint8_t end = 0; };
+// KeystoneDropped and `part` are for the construction puzzle (not built yet); Unfilled: something in the way of the arch.
+enum class NetRiftCode : uint8_t { Repaired = 0, Travelled, KeystoneDropped, Unfilled, NeedPieces, NotNear, NotRepaired, NoCharge, AlreadyRepaired, Count };
+struct MsgRiftResult { NetRiftCode code = NetRiftCode::NotNear; uint32_t session = 0, reqId = 0; uint64_t body = 0; uint8_t end = 0; NetPart part; }; // session, reqId: whose request
+constexpr size_t kNetRiftEndsMax = 64;
+struct NetRiftEnd { uint64_t body = 0; uint8_t end = 0; uint32_t plot = 0; bool repaired = false; }; // plot 0: none stands
+struct MsgRiftState { bool clear = false; std::vector<NetRiftEnd> ends; }; // clear: forget what was known first
+
 enum class NetSyncKind : uint8_t { Region = 0, Plots = 1, Count };
 struct NetSyncEntry { NetSyncKind kind = NetSyncKind::Region; uint64_t body = 0, key = 0, hash = 0; uint32_t size = 0; }; // key: the region (Plots: 0)
 constexpr size_t kSyncIndexPage = 256;      // entries a page
@@ -678,6 +697,12 @@ void NetWrite(NetWriter& w, const MsgUseItem& m);
 bool NetRead(NetReader& r, MsgUseItem& m);
 void NetWrite(NetWriter& w, const MsgStudy& m);
 bool NetRead(NetReader& r, MsgStudy& m);
+void NetWrite(NetWriter& w, const MsgRiftRequest& m);
+bool NetRead(NetReader& r, MsgRiftRequest& m);
+void NetWrite(NetWriter& w, const MsgRiftResult& m);
+bool NetRead(NetReader& r, MsgRiftResult& m);
+void NetWrite(NetWriter& w, const MsgRiftState& m);
+bool NetRead(NetReader& r, MsgRiftState& m);
 void NetWrite(NetWriter& w, const MsgRitualRequest& m);
 bool NetRead(NetReader& r, MsgRitualRequest& m);
 void NetWrite(NetWriter& w, const MsgRitualResult& m);
@@ -763,6 +788,8 @@ void NetWrite(NetWriter& w, const MsgTradeRequest& m);
 bool NetRead(NetReader& r, MsgTradeRequest& m);
 void NetWrite(NetWriter& w, const MsgTradeResult& m);
 bool NetRead(NetReader& r, MsgTradeResult& m);
+void NetWrite(NetWriter& w, const MsgWallet& m); // (#5643)
+bool NetRead(NetReader& r, MsgWallet& m);
 void NetWrite(NetWriter& w, const MsgFluidStamp& m); // (#333)
 bool NetRead(NetReader& r, MsgFluidStamp& m);
 void NetWrite(NetWriter& w, const MsgFluidMismatch& m);

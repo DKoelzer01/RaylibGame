@@ -1452,13 +1452,11 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         if (const int src = MachineAtEnd(ports, ps.tubeRuns[li], pts[0], pts[1]); src >= 0) { ps.tubeLoads.push_back({ (int)li, src }); ps.tubeLoaderIdle.push_back(0); }
     }
     // A packet whose destination this layout no longer reaches gets another, backed up or not: it can wait for it, and
-    // without one it could run into a dead end. (None reachable: -1, it takes the first way open.)
+    // without one it could run into a dead end. A filter never strands it (Tube_Redirect).
     for (size_t li = 0; li < ps.tubes.size(); ++li)
         for (TubePacket& p : ps.tubes[li].packets) {
             if (p.dest >= 0 && Tube_Reaches(ps.tubes, (int)li, p.item, p.dest)) continue;
-            int cursor = 0;
-            const int to = Tube_ChooseDest(ps.tubes, (int)li, p.item, cursor, [](int, int) { return true; }, false);
-            p.dest = to >= 0 ? ps.tubes[to].sink : -1;
+            p.dest = Tube_Redirect(ps.tubes, (int)li, p.item, p.dest);
         }
 }
 
@@ -1629,7 +1627,7 @@ void ApplyLayout(const LayoutMsg& L) {
             size_t k = 0;
             auto num = [&]() { return k < s.size() ? atoi(s[k++].c_str()) : 0; };
             m.recipe = num(); m.progress = num(); m.energy = num(); m.fuelEU = num();
-            if (m.recipe < -1 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].machine != m.type) m.recipe = -1; // (#3001) a saved index out of range or another machine's recipe
+            if (m.recipe < 0 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].machine != m.type) m.recipe = -1; // (#3001) a saved index out of range or another machine's recipe
             const int nin = num();
             for (int j = 0; j < nin && k + 1 < s.size(); ++j) {
                 const std::string tok = s[k]; const size_t bar = tok.find('|'); // (#1446 2b) "name|record": one item with its own data
@@ -4562,6 +4560,7 @@ void Factory::AddWater(uint64_t body, uint32_t plot, int part, int litres) {
     itemQueue.push_back({ 7, body, plot, part, -1, litres });
 }
 bool Factory::TakesWater(PartType type, int material) {
+    if (type >= PartType::Count) return false; // (#5867) a removed part's slot: no row in machineDefs
     LoadRecipes();
     return Def(type).waterPerTick > 0 || (type == PartType::MbHatch && HatchOf(Multiblock_HatchKind(material)) == kHatchFluidIn);
 }
@@ -9447,6 +9446,51 @@ TEST(Factory, ASplitTubeRoutesByFilterAndWhatNoneTakesStays) { // (#1695)
     MbReset();
 }
 
+// (#1695) A filter changed with items on their way: none is stranded or lost. Those a destination still takes go there; the
+// rest finish to where they were going. Nothing more of them is sent.
+TEST(Factory, ATubeFilterChangeStrandsNothingInFlight) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    std::vector<ConduitRun> open = SplitTubes();
+    open[1].filter.clear(); open[2].filter.clear();
+    // shut: neither branch takes stone; side: only the side branch does
+    std::vector<ConduitRun> shut = open, side = open;
+    shut[1].filter = shut[2].filter = { "coal" };
+    side[1].filter = { "coal" };
+    for (const std::vector<ConduitRun>& changed : { shut, side }) {
+        std::vector<uint32_t> sums[2];
+        for (std::vector<uint32_t>& sum : sums) {
+            MbReset();
+            ApplyLayout(BeltLayout(kThreeChests, open));
+            AddItems(FindPlot(9, 7)->machines[FindPlot(9, 7)->byPart.at(0)].in.data(), kChestSlots, stone, 40);
+            long long made = 0; int active = 0;
+            for (int t = 0; t < 30; ++t) TickPlot(*FindPlot(9, 7), 1, made, active);
+            const int flying = InTubes(*FindPlot(9, 7));
+            ASSERT_GT(flying, 1);
+            ApplyLayout(BeltLayout(kThreeChests, changed));
+            PlotSim& ps = *FindPlot(9, 7);
+            ASSERT_EQ(InTubes(ps), flying) << "the change takes nothing out";
+            auto in = [&](int part) { return CountItems(ps.machines[ps.byPart.at(part)].in.data(), kChestSlots, stone); };
+            const int b = in(1), c = in(2), onAhead = (int)ps.tubes[1].packets.size(); // already past the split, ahead
+            ASSERT_GT(onAhead, 0);
+            ASSERT_GT((int)ps.tubes[0].packets.size(), 0) << "and some still before it";
+            for (int t = 0; t < 600; ++t) { TickPlot(ps, 1, made, active); sum.push_back(Tube_PlotChecksum(ps.tubes)); }
+            EXPECT_EQ(InTubes(ps), 0) << "no item stranded";
+            EXPECT_EQ(in(0) + in(1) + in(2), 40) << "none lost or doubled";
+            if (changed[2].filter.empty()) {
+                EXPECT_EQ(in(1) - b, onAhead) << "what was on the shut branch finishes there";
+                EXPECT_EQ(in(2) - c, 40 - b - c - onAhead) << "the rest, and all sent since, to the branch that takes it";
+                EXPECT_EQ(in(0), 0);
+            } else {
+                EXPECT_EQ(in(1) - b + in(2) - c, flying) << "what was in flight finishes";
+                EXPECT_EQ(in(0), 40 - b - c - flying) << "nothing more is sent";
+            }
+        }
+        EXPECT_EQ(sums[0], sums[1]) << "deterministic";
+    }
+    MbReset();
+}
+
 TEST(Factory, ATubeTiesRoundRobinBetweenDestinations) { // (#1695) two equal ways: the loader alternates
     LoadRecipes();
     MbReset();
@@ -10171,6 +10215,26 @@ TEST(Factory, LoadedRecipeIndexIsCheckedOnLoad) {
     ApplyLayout(layout); ps = FindPlot(9, 3); ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, mac);
     plots.clear(); plotIndexDirty = true;
+}
+
+// (#5871) -1 is a saved machine with no recipe: it loads as none without reading the recipe table (game_tests_san sees the
+// read before the table).
+TEST(Factory, ASavedMachineWithNoRecipeLoadsAsNone) {
+    LoadRecipes(); plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::Macerator, 0, 0 } }, {}, {});
+    for (const int saved : { -1, -2 }) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+        Factory::LoadSaved(9, { "m 3 0 " + std::to_string(saved) + " 0 0 0 0 0" });
+        ApplyLayout(layout);
+        PlotSim* ps = FindPlot(9, 3); ASSERT_TRUE(ps);
+        EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1) << saved;
+    }
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5867) a removed part keeps its slot with type Count, and the waterworks scan asks about every slot.
+TEST(Factory, ARemovedPartsSlotTakesNoWater) {
+    EXPECT_FALSE(Factory::TakesWater(PartType::Count));
 }
 
 TEST(Factory, FractionalInsertsKeepFreshness) {

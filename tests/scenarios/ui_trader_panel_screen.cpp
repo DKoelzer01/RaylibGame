@@ -1,8 +1,12 @@
 // trader/panel-screen: the trader talk panel (#3212) end to end on the dev-backend LLM (a fixture reply): /trade opens it, one sent line
-// settles into the display lines and the deal status (the sell is refused: the panel has no wallet, #5503). Modelled on trader/talk-seam.
+// settles into the display lines and the deal status, and the goods, the wallet and the purse move (#5643). Modelled on
+// trader/talk-seam.
 #include "scenario.h"
 #include "traderpanel.h"
 #include "commandline.h"
+#include "inventory.h"
+#include "survival.h"
+#include "trader_purse.h"
 #include "ptllm.h"
 #include <string>
 #include <cstdlib>  // getenv, _putenv_s (Windows)
@@ -41,6 +45,9 @@ SCENARIO("trader/panel-screen") {
     });
 
     s.step("open via /trade", 30.0, [&](ScenarioCtx& c) {
+        inventory.remove("egg", inventory.count("egg"));
+        survival.copper = 1000;
+        TradePurse_Reset();
         CommandLine_Submit("/trade"); // (/trade opens the panel on the stock file's trader)
         c.check("panel open", TraderPanel_IsOpen());
         c.check("history empty on open", TraderPanel_TestLineCount() == 0);
@@ -62,11 +69,15 @@ SCENARIO("trader/panel-screen") {
     s.step("deal checks", 30.0, [&](ScenarioCtx& c) {
         c.check("trader line landed", TraderPanel_TestLineCount() == 2);
         c.check("no partials", TraderPanel_TestStreaming() == "");
-        // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt): "sell egg 2 120" is a valid deal,
-        // but the panel passes copper/items as nullptr, so it is refused and nothing moves (#5503).
-        // The fixture's model price (100) disagrees with the rule price, so the shown trader line is the template
-        // "For egg, one silver sixty-two each." (neutral opening price; trader_price.h; the capture shows it).
-        c.check("sell refused without a wallet", TraderPanel_TestStatus() == "player copper unknown", TraderPanel_TestStatus());
+        // egg 120 copper, stock 32 (resources/data/trader_stock.txt): a neutral player pays 150 a piece. The fixture's model
+        // price (100) disagrees with the rule price, so the shown line is the template and the deal settles at 150.
+        // (#5643) an offer moves nothing until the player agrees
+        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 300 copper?", TraderPanel_TestStatus());
+        c.check("nothing moved yet", inventory.count("egg") == 0 && survival.copper == 1000, std::to_string(survival.copper));
+        TraderPanel_Agree();
+        c.check("sold at the rule price", TraderPanel_TestStatus() == "sold 2 egg for 300 copper (150 each)", TraderPanel_TestStatus());
+        c.check("the eggs arrived", inventory.count("egg") == 2, std::to_string(inventory.count("egg")));
+        c.check("the copper left the wallet", survival.copper == 700, std::to_string(survival.copper));
         return true;
     });
 
@@ -77,6 +88,9 @@ SCENARIO("trader/panel-screen") {
 
     s.step("close and restore", 30.0, [&](ScenarioCtx& c) {
         TraderPanel_Close();
+        inventory.remove("egg", inventory.count("egg"));
+        survival.copper = 0;
+        TradePurse_Reset();
         c.check("panel closed", !TraderPanel_IsOpen());
         c.check("state reset", TraderPanel_TestLineCount() == 0 && TraderPanel_TestStatus().empty());
 #ifdef _WIN32

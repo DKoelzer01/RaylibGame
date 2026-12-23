@@ -27,6 +27,8 @@
 #include "playerrecord.h"
 #include "teamquests.h"
 #include "townquests.h"
+#include "trader.h"
+#include "trader_purse.h"
 #include "trader_rel.h"
 #include "world.h"
 #include "ship.h"
@@ -161,11 +163,13 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
     Armour_Save(f, t.sv.worn); // (#1220, #3345) worn armour: the player's own and a server's remote record's
     fprintf(f, "survival %f %f %f %d\n", t.sv.oxygen, t.sv.power, t.sv.health, t.sv.deaths);
     fprintf(f, "food %f\n", t.sv.food);
+    if (t.sv.copper > 0) fprintf(f, "copper %lld\n", (long long)t.sv.copper); // (#5643) missing = 0
     if (t.sv.hasBed) fprintf(f, "bed %s %u %d %d %d\n", t.sv.bedBody.c_str(), t.sv.bedPlot, t.sv.bedCell[0], t.sv.bedCell[1], t.sv.bedCell[2]); // #800: the player's spawn bed
 }
 
 // One of the player's lines (a record's): true if it was one.
 bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
+    if (strcmp(tok, "copper") == 0) { long long v = 0; if (fscanf(f, " %lld", &v) == 1) t.sv.copper = std::max(0LL, v); return true; } // (#5643)
     if (strcmp(tok, "food") == 0) { float v = 100.0f; if (fscanf(f, " %f", &v) == 1) t.sv.food = std::clamp(v, 0.0f, 100.0f); return true; }
     if (strcmp(tok, "bed") == 0) { // #800: the spawn bed
         char b[64] = {}; unsigned pl = 0; int x = 0, y = 0, z = 0;
@@ -480,6 +484,8 @@ void GameSave_Register() {
         Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
         TradeRel_Save(f);    // (#3212) trader relationships
+        TradePurse_Save(f);  // (#5643) what each trader can still pay
+        Trader_StockSave(f); // (#5643) and what it still carries
         Rocket_Save(f);
         Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
@@ -557,12 +563,15 @@ void GameSave_Register() {
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
         TradeRel_Reset(); // (#3212) a save without traderel lines: everyone neutral
+        TradePurse_Reset(); // (#5643) a save without purse lines: full
+        Trader_StockReset(); // (#5643) likewise tstock lines
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
         SettlementFood_Reset(); // (#3780) settlefood lines bring it back
         SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
         Arrival_Reset(); // (#3778)
         survival.hasBed = false; // #800: the record's bed line sets it
+        survival.copper = 0;     // (#5643) likewise the copper line
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
         worldXpRate = 1.0f; // (#883) likewise: 1x
@@ -598,6 +607,8 @@ void GameSave_Register() {
             if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
             if (TradeRel_LoadLine(tok, f)) continue; // (#3212)
+            if (TradePurse_LoadLine(tok, f)) continue; // (#5643)
+            if (Trader_StockLoadLine(tok, f)) continue; // (#5643)
             if (Rocket_LoadLine(tok, f)) continue;
             if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;
@@ -1035,6 +1046,21 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     EXPECT_EQ(inventory.count("iron_ingot"), 7);
     EXPECT_FLOAT_EQ(survival.health, 63.0f);
     EXPECT_FLOAT_EQ(survival.food, 41.0f);
+}
+
+// (#5643) The wallet is in the player's record; a record without the line has none.
+TEST_F(SaveTest, CopperIsKeptInTheRecord) {
+    survival.copper = 1234;
+    const std::string w = WriteExtras();
+    EXPECT_EQ(Lines(Slurp(PlayerRecord_Path(PlayerId_Local())), "copper 1234"), 1);
+    survival.copper = 5;
+    ReadExtras(w);
+    EXPECT_EQ(survival.copper, 1234);
+    survival.copper = 0;
+    const std::string none = WriteExtras();
+    survival.copper = 5;
+    ReadExtras(none);
+    EXPECT_EQ(survival.copper, 0);
 }
 
 // (#3278) Every difficulty saves under its own number and loads back unchanged (easy is 3, appended after hard); a save from before
