@@ -124,6 +124,35 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     b.genUm.assign((size_t)W * W, 0);
     b.trueUm.assign((size_t)W * W, 0);
     b.topUm.assign((size_t)W * W, 0);
+    std::vector<int64_t> floor((size_t)W * W, 0);
+    for (size_t q = 0; q < col.size(); ++q) {
+        const Column& c = col[q];
+        if (b.wall[q]) continue;
+        const int64_t tb = std::min(swe::SnapBedUm(std::max<int64_t>(0, c.bedUm), kCellUm), cfg.layers * kCellUm);
+        // a floor stays under the column's roof, and leaves the top layer open
+        const int64_t lid = c.roofK1 > c.roofK0 ? std::min<int64_t>(c.roofK0, cfg.layers) : cfg.layers;
+        b.trueUm[q] = tb;
+        b.topUm[q] = std::max(tb, (lid - 1) * kCellUm);
+        // the solver's bed is up to 1/8 cell off the true one: keep the LEVEL, so a lake starts at rest
+        if (c.depthUm > 0) b.genUm[q] = std::max<int64_t>(0, c.bedUm + c.depthUm - tb);
+        const Known& kn = known[q];
+        floor[q] = SimFloorUm(tb, b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm);
+    }
+    // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
+    std::vector<size_t> refused;
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            const Column& c = col[q];
+            if (b.wall[q] || c.roofK1 <= c.roofK0 || c.roofK0 >= cfg.layers) continue;
+            const int64_t lid = c.roofK0 * kCellUm;
+            auto shut = [&](size_t n) { return !b.wall[n] && floor[n] > b.trueUm[n] && floor[n] >= lid && b.trueUm[n] < lid; };
+            if ((i > 0 && shut(q - 1)) || (i + 1 < W && shut(q + 1)) || (j > 0 && shut(q - W)) || (j + 1 < W && shut(q + W)))
+                refused.push_back(q);
+        }
+    for (const size_t q : refused) b.wall[q] = 1;
+    b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
+                 b.srcs.end());
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
@@ -132,19 +161,10 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 for (int k = 0; k < cfg.layers; ++k) rock.set(i, j, k, true);
                 continue;
             }
-            const int64_t tb = std::min(swe::SnapBedUm(std::max<int64_t>(0, c.bedUm), kCellUm), cfg.layers * kCellUm);
-            // a floor stays under the column's roof, and leaves the top layer open
-            const int64_t lid = c.roofK1 > c.roofK0 ? std::min<int64_t>(c.roofK0, cfg.layers) : cfg.layers;
-            b.trueUm[q] = tb;
-            b.topUm[q] = std::max(tb, (lid - 1) * kCellUm);
-            // the solver's bed is up to 1/8 cell off the true one: keep the LEVEL, so a lake starts at rest
-            if (c.depthUm > 0) b.genUm[q] = std::max<int64_t>(0, c.bedUm + c.depthUm - tb);
-            const Known& kn = known[q];
-            const int64_t f = SimFloorUm(tb, b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm);
-            rock.setBedUm(i, j, f == tb ? c.bedUm : f);
+            rock.setBedUm(i, j, floor[q] == b.trueUm[q] ? c.bedUm : floor[q]);
             for (int k = std::max<int>(c.roofK0, 0); k < std::min<int>(c.roofK1, cfg.layers); ++k) rock.set(i, j, k, true);
         }
-    b.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, swe::TierConfig{});
+    b.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);
     // the rivers' cross-sections: runs of columns flowing the same way, across the flow
     for (int axis = 0; open && axis < 2; ++axis)
         for (int a = 0; a < W; ++a)
@@ -1026,7 +1046,8 @@ TEST(S0Sites, TheFloorRule) {
 TEST(S0Sites, DeepLakesWithADropStayUnderTheCap) {
     for (const int deepM : { 100, 300, 791 }) {
         SCOPED_TRACE(deepM);
-        const Config c = Tall(deepM);
+        Config c = Tall(deepM);
+        c.tier.maxCells3 = 200000; // 48 x 48 columns, 27 layers: over the default 20000, which leaves these drops in 2D
         Site s(c, std::make_shared<FnSource>(DeepLake(deepM)));
         s.update(32, 32);
         ASSERT_EQ(s.originX(), 0);
@@ -1143,8 +1164,9 @@ TEST(S0Sites, TheCapHoldsAcrossMovesAndPours) {
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
 }
 
-// A dry tunnel 2 m high from the foot of a 100 m lake's side, 74 m under the floor the window puts there.
-TEST(S0Sites, ATunnelUnderTheFloorKeepsTheMass) {
+// A dry tunnel 2 m high from the foot of a 100 m lake's side, 74 m under the floor the window puts there: its mouth is
+// refused, until the lake is drained and the floor is down at the mouth.
+TEST(S0Sites, ATunnelUnderTheFloorIsRefused) {
     const Config c = Tall(100);
     Site s(c, std::make_shared<FnSource>([](int i, int j) {
         Column col = DeepLake(100)(i, j);
@@ -1156,14 +1178,29 @@ TEST(S0Sites, ATunnelUnderTheFloorKeepsTheMass) {
         return col;
     }));
     s.update(32, 32);
-    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 1200));
-    int64_t tunnel = 0;
-    for (int j = 31; j < 33; ++j)
-        for (int i = kLake1; i < 56; ++i) tunnel += s.waterUm(i, j);
-    std::printf("s0sites cap, tunnel: %.3f m^3 in the tunnel after 30 s, lake column by it %.3f m\n", tunnel * 1e-6,
-                s.waterUm(kLake1 - 1, 31) * 1e-6);
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 600));
+    auto tunnel = [&] {
+        int64_t um = 0;
+        for (int j = 31; j < 33; ++j)
+            for (int i = kLake1; i < 56; ++i) um += std::max<int64_t>(0, s.waterUm(i, j));
+        return um;
+    };
+    EXPECT_FALSE(s.loaded(kLake1, 31));
+    EXPECT_EQ(tunnel(), 0);
     EXPECT_EQ(s.totalUm(), (int64_t)kLakeCols * 100 * kM);
-    EXPECT_EQ(tunnel, 0);
+    EXPECT_EQ(s.waterUm(kLake1 - 1, 31), 100 * kM);
+    int64_t taken = 0;
+    for (int n = 0; n < 80; ++n) {
+        for (int j = kLake0; j < kLake1; ++j)
+            for (int i = kLake0; i < kLake1; ++i) taken += s.takeUm(i, j, kM);
+        ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 8));
+    }
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 600));
+    EXPECT_TRUE(s.loaded(kLake1, 31));
+    EXPECT_GT(tunnel(), 0);
+    std::printf("s0sites cap, tunnel: %.1f m in its 24 columns once the lake is down to %.2f m\n", tunnel() * 1e-6,
+                s.waterUm(30, 30) * 1e-6);
+    EXPECT_EQ(s.totalUm(), (int64_t)kLakeCols * 100 * kM - taken);
 }
 
 // Prints the cost of a move of the default 256 x 256 window: the build (job), the swap and the worst S0 frame (update and
