@@ -42,6 +42,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Study: return "study"; // (#5327)
         case NetMsg::RitualRequest: return "ritual request"; case NetMsg::RitualResult: return "ritual result"; // (#5443)
         case NetMsg::GlyphCast: return "glyph cast"; // (#5443)
+        case NetMsg::RiftRequest: return "rift request"; case NetMsg::RiftResult: return "rift result"; case NetMsg::RiftState: return "rift state"; // (#3859)
         default: return "?";
     }
 }
@@ -685,6 +686,9 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::RitualRequest: { MsgRitualRequest m; return NetRead(r, m); }
         case NetMsg::RitualResult: { MsgRitualResult m; return NetRead(r, m); }
         case NetMsg::GlyphCast: { MsgGlyphCast m; return NetRead(r, m); }
+        case NetMsg::RiftRequest: { MsgRiftRequest m; return NetRead(r, m); }
+        case NetMsg::RiftResult: { MsgRiftResult m; return NetRead(r, m); }
+        case NetMsg::RiftState: { MsgRiftState m; return NetRead(r, m); }
         case NetMsg::BedUse: { MsgBedUse m; return NetRead(r, m); }
         case NetMsg::Graves: { MsgGraves m; return NetRead(r, m); }
         case NetMsg::QuestBook: { MsgQuestBook m; return NetRead(r, m); }
@@ -970,6 +974,14 @@ bool NetProto_Test() {
         MsgGlyphCast gca, gcb; std::vector<uint8_t> gcs;
         gca.strokes = { { { 0, 0 }, { 255, 128 } }, { { 7, 9 } } };
         check(RoundTrip(gca, gcb, &gcs) && gcb.strokes == gca.strokes && gcb.picks.empty(), "glyph cast (#5443)"); samples.push_back(gcs);
+        MsgRiftRequest rfa{ 7, NetRiftOp::Travel, 1234567890123ull, 1 }, rfb; std::vector<uint8_t> rfs;
+        check(RoundTrip(rfa, rfb, &rfs) && rfb.reqId == 7 && rfb.op == NetRiftOp::Travel && rfb.body == 1234567890123ull && rfb.end == 1, "rift request (#3859)"); samples.push_back(rfs);
+        MsgRiftResult rsa{ NetRiftCode::KeystoneDropped, 3, 7, 99, 1, NetPart{ 1, -3, 4, 120, 5, 2 } }, rsb; std::vector<uint8_t> rss;
+        check(RoundTrip(rsa, rsb, &rss) && rsb.code == NetRiftCode::KeystoneDropped && rsb.session == 3 && rsb.reqId == 7 && rsb.body == 99 && rsb.end == 1 && rsb.part.x == -3 && rsb.part.z == 120 && rsb.part.material == 2, "rift result (#3859)"); samples.push_back(rss);
+        MsgRiftState rta{ true, { { 99, 0, 12, true }, { 99, 1, 0, false } } }, rtb; std::vector<uint8_t> rts;
+        check(RoundTrip(rta, rtb, &rts) && rtb.clear && rtb.ends.size() == 2 && rtb.ends[0].plot == 12 && rtb.ends[0].repaired && rtb.ends[1].end == 1 && !rtb.ends[1].repaired, "rift state (#3859)"); samples.push_back(rts);
+        MsgRiftRequest rfbad{ 1, NetRiftOp::Complete, 1, 2 }, rfbadb;
+        check(!RoundTrip(rfbad, rfbadb), "rift request: an end past 1 is malformed");
         MsgBedUse ba{ "terra", 7, { -3, 12, 40 } }, bb; std::vector<uint8_t> s6;
         check(RoundTrip(ba, bb, &s6) && bb.body == "terra" && bb.plot == 7 && bb.cell[0] == -3 && bb.cell[1] == 12 && bb.cell[2] == 40, "bed use"); samples.push_back(s6);
         MsgGraves ga, gb; ga.graves.push_back({ 7, "terra", DVec3{ 1.5, 60000.25, -3.0 }, "victim", "victim's grave 7", 2, 1795000000 }); std::vector<uint8_t> s7;
@@ -1370,6 +1382,33 @@ bool NetRead(NetReader& r, MsgVitals& m) {
 }
 void NetWrite(NetWriter& w, const MsgUseItem& m) { Id(w, NetMsg::UseItem); w.str(m.item.substr(0, 48)); }
 bool NetRead(NetReader& r, MsgUseItem& m) { m.item = r.str(48); return Done(r) && !m.item.empty(); }
+void NetWrite(NetWriter& w, const MsgRiftRequest& m) { Id(w, NetMsg::RiftRequest); w.u32(m.reqId); w.u8((uint8_t)m.op); w.varu(m.body); w.u8(m.end); }
+bool NetRead(NetReader& r, MsgRiftRequest& m) {
+    m.reqId = r.u32(); const uint8_t op = r.u8(); m.op = (NetRiftOp)op; m.body = r.varu(); m.end = r.u8();
+    return Done(r) && op < (uint8_t)NetRiftOp::Count && m.end <= 1;
+}
+void NetWrite(NetWriter& w, const MsgRiftResult& m) { Id(w, NetMsg::RiftResult); w.u8((uint8_t)m.code); w.u32(m.session); w.u32(m.reqId); w.varu(m.body); w.u8(m.end); WritePart(w, m.part); }
+bool NetRead(NetReader& r, MsgRiftResult& m) {
+    const uint8_t code = r.u8(); m.code = (NetRiftCode)code; m.session = r.u32(); m.reqId = r.u32(); m.body = r.varu(); m.end = r.u8(); ReadPart(r, m.part);
+    return Done(r) && code < (uint8_t)NetRiftCode::Count && m.end <= 1;
+}
+void NetWrite(NetWriter& w, const MsgRiftState& m) {
+    Id(w, NetMsg::RiftState); w.boolean(m.clear);
+    const size_t n = std::min(m.ends.size(), kNetRiftEndsMax);
+    w.u8((uint8_t)n);
+    for (size_t i = 0; i < n; ++i) { w.varu(m.ends[i].body); w.u8(m.ends[i].end); w.u32(m.ends[i].plot); w.boolean(m.ends[i].repaired); }
+}
+bool NetRead(NetReader& r, MsgRiftState& m) {
+    m.ends.clear(); m.clear = r.boolean();
+    const size_t n = r.u8();
+    if (n > kNetRiftEndsMax) return false;
+    for (size_t i = 0; i < n && r.ok; ++i) {
+        NetRiftEnd e; e.body = r.varu(); e.end = r.u8(); e.plot = r.u32(); e.repaired = r.boolean();
+        if (e.end > 1) r.ok = false;
+        m.ends.push_back(e);
+    }
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgRitualRequest& m) { Id(w, NetMsg::RitualRequest); w.str(m.id.substr(0, 48)); }
 bool NetRead(NetReader& r, MsgRitualRequest& m) { m.id = r.str(48); return Done(r) && !m.id.empty(); }
 void NetWrite(NetWriter& w, const MsgRitualResult& m) { Id(w, NetMsg::RitualResult); w.u8(m.done ? 1 : 0); w.str(m.id.substr(0, 48)); w.str(m.text.substr(0, 96)); w.boolean(m.glyph); }

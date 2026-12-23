@@ -22,6 +22,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::AnimalHit: return { 10, 20 };    // (#334; a swing cooldown is checked behind this)
         case NetMsg::UseItem: return { 4, 8 };        // (#337: eating, a canister, a cell)
         case NetMsg::Study: return { 1, 3 };          // (#5327: one per 3 s hold; the server's own cooldown is behind this)
+        case NetMsg::RiftRequest: return { 2, 4 };    // (#3859: E at a rift end)
         case NetMsg::RitualRequest: return { 2, 4 };  // (#5443: a click on Start)
         case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)

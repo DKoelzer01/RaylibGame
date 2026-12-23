@@ -2090,35 +2090,84 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     return RiftRepairResult::Repaired;
 }
 
-RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing) {
+int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range) {
     Ensure();
-    missing.clear();
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    if (!pf) return RiftRepairResult::NotNear;
+    if (!pf) return -1;
     int k = -1; float best = range;
-    for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
-    if (k < 0) return RiftRepairResult::NotNear;
-    // (#3859) There is no server request for a repair yet: a joined client would build the arch and take the relics
-    // from its own copy only.
-    if (!Net_IsAuthority()) return RiftRepairResult::HostOnly;
-    const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
-    if (r == RiftRepairResult::MissingPieces) {
-        const auto need = RiftNeed(world, body, *pf, k, RiftEnd(*pf, start, k, body.name));
-        bool first = true;
-        auto lack = [&](const std::string& item, int want) { const int n = want - inv.count(item); if (n > 0) { missing += std::string(first ? "" : ", ") + TextFormat("%s x%d", item.c_str(), n); first = false; } };
-        for (const auto& rp : RiftPieces(body.name)) lack(rp.first, rp.second);
-        for (const auto& nv : need) lack(nv.first, nv.second);
+    for (int i = 0; i < 2; ++i) {
+        const Site s = RiftEnd(*pf, start, i, body.name);
+        if (!s.any) continue;
+        const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local);
+        if (d < best) { best = d; k = i; }
     }
+    return k;
+}
+
+std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start, int k, const Inventory& inv) {
+    Ensure();
+    std::string missing;
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || k < 0 || k > 1) return missing;
+    const Site end = RiftEnd(*pf, start, k, body.name);
+    if (!end.any) return missing;
+    auto lack = [&](const std::string& item, int want) { const int n = want - inv.count(item); if (n > 0) { missing += std::string(missing.empty() ? "" : ", ") + TextFormat("%s x%d", item.c_str(), n); } };
+    const auto need = RiftNeed(world, body, *pf, k, end);
+    for (const auto& rp : RiftPieces(body.name)) lack(rp.first, rp.second);
+    for (const auto& nv : need) lack(nv.first, nv.second);
+    return missing;
+}
+
+bool Structures_RiftEndRepaired(const std::string& body, int k) {
+    const auto it = repairedEnds.find(body);
+    return it != repairedEnds.end() && it->second.count(k) != 0;
+}
+void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired) {
+    if (repaired) repairedEnds[body].insert(k);
+    else if (const auto it = repairedEnds.find(body); it != repairedEnds.end()) { it->second.erase(k); if (it->second.empty()) repairedEnds.erase(it); }
+}
+void Structures_ClearRiftRepaired() { repairedEnds.clear(); }
+
+void Structures_RiftStates(Scene& world, std::vector<RiftEndState>& out) {
+    out.clear();
+    if (builtSites.empty() && repairedEnds.empty()) return;
+    for (auto& o : world.objects) {
+        auto* body = dynamic_cast<Planetoid*>(o.get());
+        const auto* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
+        if (!pf) continue;
+        for (int k = 0; k < 2; ++k) {
+            const bool repaired = Structures_RiftEndRepaired(body->name, k);
+            const bool built = std::any_of(builtSites.begin(), builtSites.end(), [&](const BuiltSite& b) { return b.tile == kRiftTile + (uint64_t)k && b.body == body->name; });
+            if (!repaired && !built) continue;
+            Ensure();
+            const Site s = RiftEnd(*pf, StartOf(*pf, body->seed), k, body->name);
+            uint32_t plot = 0;
+            if (s.any && body->plots) {
+                const Vector3 ground = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+                for (const auto& p : body->plots->plots)
+                    if (Vector3Distance(p->origin.toFloat(), ground) < 0.5f) { plot = p->id; break; }
+            }
+            out.push_back({ body->netId, k, plot, repaired });
+        }
+    }
+}
+
+RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing) {
+    missing.clear();
+    // (#3859) A joined client changes nothing itself: it asks the server (RiftRequest).
+    if (!Net_IsAuthority()) return Structures_RiftEndAt(body, start, local, range) < 0 ? RiftRepairResult::NotNear : RiftRepairResult::HostOnly;
+    const int k = Structures_RiftEndAt(body, start, local, range);
+    if (k < 0) return RiftRepairResult::NotNear;
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
+    if (r == RiftRepairResult::MissingPieces) missing = Structures_RiftMissing(world, body, start, k, inv);
     return r;
 }
 
 RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out) {
-    Ensure();
-    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    if (!pf) return RiftTravelResult::NotNear;
-    int k = -1; float best = range;
-    for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
+    const int k = Structures_RiftEndAt(body, start, local, range);
     if (k < 0) return RiftTravelResult::NotNear;
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!RiftRepaired(body.name)) return RiftTravelResult::NotRepaired;
     const Site dst = RiftEnd(*pf, start, 1 - k, body.name);
     if (!dst.any) return RiftTravelResult::NotNear;
@@ -2851,15 +2900,6 @@ bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, M
         out.rockRound += body.densityAt(Vector3Add(best->centre, Vector3Scale(axis, (k == 0 || (k & 1)) ? half : -half))) >= ISO_LEVEL;
     }
     return out.built;
-}
-bool Structures_TestRiftEnd(const Planetoid& body, int k, Vector3& at, Vector3& start) {
-    Ensure();
-    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    if (!pf || k < 0 || k > 1) return false;
-    start = pf->findSpawnDir(body.seed); // as MachineInteract takes it
-    const Site s = RiftEnd(*pf, start, k, body.name);
-    if (s.any) at = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
-    return s.any;
 }
 int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }
