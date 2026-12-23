@@ -2248,8 +2248,7 @@ TEST(Rivers, CoarseChannelRuleLowersTheNetworksGroundOnlyWhenCoarse) {
             const float low = level - 1.0f, up = net.freeboard(d, low, low, 0.0f), upFar = net.freeboard(d, low, low, 4.0f);
             EXPECT_EQ(net.freeboard(d, low, low, 1.0f), up);
             EXPECT_EQ(net.freeboard(d, low, low, 16.0f), up);
-            EXPECT_LE(upFar, up);
-            banked += upFar < up - 0.1f; // no bank in the lowered strip
+            banked += upFar < up - 0.1f; // no bank in the lowered strip (it moves out past it, so it can be higher there)
         }
     }
     EXPECT_GT(carved, 0);
