@@ -29,7 +29,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
   MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root. On
   pushes to `staging` and manual runs also `tools/ci/zip_smoke.sh` (#5746): the exe in the playtest zip's layout with
-  Mesa's software OpenGL, a new sandbox world, save and exit.
+  Mesa's software OpenGL, a new sandbox world, save and exit. If Mesa or Steam Audio cannot be downloaded, the step
+  ends green with `zip_smoke: SKIPPED (download)` and the exe was not started.
 - **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
   backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
   The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
