@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "arcangle.h"
 #include "structplan.h" // (#3159) plan pools
 #include "ruincache.h" // (#2072) cache lines
 #include "cacheopeners.h"
@@ -473,7 +474,7 @@ uint64_t TileOf(Vector3 dir, float radius, Vector3* centre) {
 struct Site { bool any = false; int set = -1; int plan = -1; Vector3 dir{}; int quarters = 0; uint32_t seed = 0; }; // plan (#3159): pool set's plan index, -2 = none (RuleWrite), -1 = not a pool
 
 // Metres along the ground between two directions on a body of this radius.
-float GroundDistance(Vector3 a, Vector3 b, float radius) { return acosf(std::clamp(Vector3DotProduct(a, b), -1.0f, 1.0f)) * radius; }
+float GroundDistance(Vector3 a, Vector3 b, float radius) { return (float)(ArcAngle(a, b) * radius); }
 // Tangent axes at a direction (the same everywhere this file needs them).
 void TangentAxes(Vector3 dir, Vector3& t1, Vector3& t2) {
     t1 = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -2078,8 +2079,7 @@ SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
     Structures_SitesNear(body, local, 80.0f, near); // from the seed: a joined client has no built-site list
     for (const SiteInfo& s : near) {
         const Vector3 dir = Vector3Normalize(s.at);
-        // Not GroundDistance: its float acos of a dot near 1 reads about 21 m for one direction on a 60 km body.
-        const float ground = atan2f(Vector3Length(Vector3CrossProduct(dir, up)), Vector3DotProduct(dir, up)) * pf->radius;
+        const float ground = GroundDistance(dir, up, pf->radius);
         const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, ground, depth);
         if (e != SiteEntry::None) return e;
     }
@@ -3182,6 +3182,23 @@ TEST(Structures, RuinEntryDistanceHoldsOn60kmBody) {
         }
     EXPECT_EQ(missedInside, 0);
     EXPECT_EQ(enteredOutside, 0);
+}
+
+// (#5799) Short ground distances are exact on a 60 km body (a float acos of the dot read 0 or 21 m), and long ones still hold.
+TEST(Structures, GroundDistanceHoldsAtShortRange) {
+    const float R = 60000.0f;
+    const Vector3 a = Vector3Normalize({ 0.3f, 0.8f, -0.5f });
+    Vector3 t1, t2; TangentAxes(a, t1, t2);
+    float worst = 0.0f;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 200; ++metres) {
+            const float h = bearing * PI / 8.0f, r = metres / R;
+            const Vector3 b = Vector3Normalize(Vector3Add(a, Vector3Add(Vector3Scale(t1, cosf(h) * r), Vector3Scale(t2, sinf(h) * r))));
+            worst = std::max(worst, fabsf(GroundDistance(a, b, R) - metres));
+        }
+    EXPECT_LT(worst, 0.05f);
+    EXPECT_NEAR(GroundDistance(a, t1, R), PI * 0.5f * R, 0.1f);
+    EXPECT_NEAR(GroundDistance(a, Vector3Negate(a), R), PI * R, 0.1f);
 }
 
 // (#3822) The site scans see an UNBUILT precursor site: its tile is reserved, so no grid sample returns it.
