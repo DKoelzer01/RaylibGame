@@ -134,6 +134,9 @@ public:
     // The off-hand cell (#165) after them: what the other hand holds (a shield: RMB blocks; a torch later). Nothing is
     // filled into it or taken from it except by hand, and it is used last when paying for something.
     static constexpr int kOffHand = kSlots, kCells = kSlots + 1;
+    // (#3552) The most a slot or pack cell read from a save may hold, in hundredths. A stack is at most 819200 (8192 units);
+    // this is a million times that, and int64 sums over every cell of every pack still cannot overflow.
+    static constexpr int64_t kMaxSavedCenti = 1000000000000;
     int preferred = -1; // a cell used first when taking items out (the selected hotbar cell: the tool in hand wears)
     Inventory() : slots(kCells) {}
     const InvSlot& offHand() const { return slots[kOffHand]; }
