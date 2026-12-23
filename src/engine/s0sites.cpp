@@ -1,4 +1,5 @@
 #include "s0sites.h"
+#include "profiler.h"
 #include "jobsystem.h"
 #include "net.h"
 
@@ -48,6 +49,7 @@ Site::~Site() = default; // a build still running owns all it touches
 // Runs on a job: reads the source and nothing of the site's.
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known,
                         const std::vector<std::array<int, 4>>& cut) {
+    PROFILE_SCOPE("s0 job: window build");
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
     std::vector<Column> col((size_t)W * W);
@@ -261,6 +263,7 @@ void Site::update(int px, int py) {
         swapIn(Build(cfg, *source, nx, ny, known(nx, ny), cutBoxes(nx, ny)));
         return;
     }
+    PROFILE_SCOPE("s0 main: window build start");
     pend = std::make_shared<Pending>();
     jobs->submit(1.0f, [p = pend, c = cfg, src = source, nx, ny, kn = known(nx, ny), cut = cutBoxes(nx, ny)] {
         p->b = Build(c, *src, nx, ny, kn, cut);
@@ -327,6 +330,7 @@ void Site::startFlow(const std::vector<Built::Section>& sections, const std::vec
 }
 
 void Site::swapIn(Built b) {
+    PROFILE_SCOPE("s0 main: window swap");
     const auto start = std::chrono::steady_clock::now();
     buildMs = b.ms;
     const bool moved = h != nullptr;

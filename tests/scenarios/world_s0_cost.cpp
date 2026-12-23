@@ -1,0 +1,257 @@
+// world/s0-cost-{off,window,spot} (#5655): what S0 water costs the main thread. One path at the natural river of census
+// link 331417 (seed 42): walk along the bank, dig a trench toward the river, blast beside it. "off" and "window" run the
+// same natural ground; "window" plugs s0source into s0world. "spot" is the test spot (its basin cut: other ground), the
+// only S0 water that takes terrain edits (#5863). Each phase's frame times and s0 zones go to stdout and s0cost_<mode>.txt
+// in the working folder. Run all three: --scenario tag:s0cost.
+#include "scenario.h"
+#include "player.h"
+#include "profiler.h"
+#include "rivers.h"
+#include "s0source.h"
+#include "s0terrain.h"
+#include "s0world.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr float kBackM = 60.0f, kWalkM = 200.0f, kWalkMs = 5.0f; // the path starts kBackM upstream of the fall
+constexpr float kBankM = 3.0f;                                   // the walker's distance from the river's edge
+
+struct Point { Vector3 dir{}, side{}; float half = 0, level = 0; };
+struct State {
+    std::vector<Point> path; // every metre, downstream
+    int strokes = 0, samples = 0, wet = 0;
+    bool placed = false;
+};
+
+// s0source's frame has east the other way round from s0world's anchor at this river: mirror the columns east to west.
+struct Mirrored : s0sites::ColumnSource {
+    std::shared_ptr<const s0source::Source> src;
+    int chunksX = 0;
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        constexpr int K = s0sites::kChunk;
+        std::vector<s0sites::Column> in((size_t)K * K);
+        src->chunk(chunksX - 1 - cx, cy, in.data());
+        auto turn = [](s0sites::Flow f) {
+            return f == s0sites::Flow::West ? s0sites::Flow::East : f == s0sites::Flow::East ? s0sites::Flow::West : f;
+        };
+        for (int j = 0; j < K; ++j)
+            for (int i = 0; i < K; ++i) {
+                s0sites::Column c = in[(size_t)j * K + (K - 1 - i)];
+                c.flow = turn(c.flow);
+                c.cross = turn(c.cross);
+                out[j * K + i] = c;
+            }
+    }
+};
+
+s0world::Maker PlanetMaker() {
+    return [](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
+        return [pf, edits = body.edits, a](s0world::Region& out, std::string& why) {
+            const s0source::Region reg = s0source::FitRegion(*pf, a.up, 1024, 1024);
+            const auto src = s0source::Make(pf, edits, reg, &why);
+            if (!src) return false;
+            const float ee = Vector3DotProduct(reg.frame.east, a.east);
+            std::printf("S0COST anchor east . source east = %.3f, region layers %d\n", ee, reg.layers);
+            if (ee < -0.99f) {
+                auto m = std::make_shared<Mirrored>();
+                m->src = src;
+                m->chunksX = reg.nx / s0sites::kChunk;
+                out.source = m;
+            } else if (ee > 0.99f) out.source = src;
+            else { why = "the source's frame is turned from the anchor's"; return false; }
+            out.cfg = reg.config();
+            out.floorRadius = pf->radius + reg.floorM;
+            return true;
+        };
+    };
+}
+
+// body-local point `off` m out from the river's middle at path metre s, up m over the ground there
+Vector3 Beside(const ScenarioCtx& c, const Point& p, float off, float up) {
+    const float R = c.field->radius;
+    const Vector3 d = Vector3Normalize(Vector3Add(p.dir, Vector3Scale(p.side, off / R)));
+    return Vector3Scale(d, R + c.field->elevation(d) + up);
+}
+const Point& At(const State& st, float s) { return st.path[(size_t)std::clamp((int)s, 0, (int)st.path.size() - 1)]; }
+
+void MakePath(const ScenarioCtx& c, State& st) {
+    const PlanetField& f = *c.field;
+    const RiverNetwork* net = f.rivers();
+    Vector3 at = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+    auto step = [&](float m) {
+        const RiverNetwork::Hit h = net->nearest(at, 60.0f);
+        if (h.found) at = Vector3Normalize(Vector3Add(at, Vector3Scale(h.down, m / f.radius)));
+        return h;
+    };
+    for (int m = 0; m < (int)kBackM; ++m) step(-1.0f);
+    for (int m = 0; m <= (int)kWalkM; ++m) {
+        const RiverNetwork::Hit h = net->nearest(at, 60.0f);
+        Point p;
+        p.dir = at;
+        p.side = Vector3Normalize(Vector3CrossProduct(at, h.down));
+        p.half = h.halfWidth;
+        p.level = h.level;
+        st.path.push_back(p);
+        step(1.0f);
+    }
+}
+
+// The walker stands on the bank at path metre s, the camera behind and above it.
+void Stand(ScenarioCtx& c, const State& st, float s) {
+    const Point& p = At(st, s);
+    const Vector3 feet = Beside(c, p, p.half + kBankM, 0.5f);
+    player.flyMode = true;
+    player.position = c.body->toWorldD(DVec3(feet));
+    player.velocity = c.body->surfaceVelocity(c.body->toWorld(feet));
+    const Vector3 up = Vector3Normalize(feet);
+    const Vector3 ahead = Beside(c, At(st, s + 6.0f), At(st, s + 6.0f).half, 0.0f);
+    const Vector3 eye = Vector3Add(Beside(c, At(st, s - 4.0f), p.half + kBankM, 0.0f), Vector3Scale(up, 4.0f));
+    c.world.camera.position = c.body->toWorld(eye);
+    c.world.camera.target = c.body->toWorld(ahead);
+    c.world.camera.up = c.body->dirToWorld(up);
+}
+
+// Does S0 answer "water" just under the river's level at path metre s?
+void Sample(ScenarioCtx& c, State& st, float s) {
+    const Point& p = At(st, s);
+    s0spot::Sample smp;
+    ++st.samples;
+    st.wet += s0world::Query(*c.body, Vector3Scale(p.dir, c.field->radius + p.level - 0.2f), smp) && smp.underwater;
+}
+
+// The profile since the last report: the frame line and every s0 zone. Then start again.
+void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::string& phase) {
+    const std::string j = Profiler_SummaryJson();
+    FILE* f = std::fopen(("s0cost_" + mode + ".txt").c_str(), "a");
+    auto out = [&](const std::string& line) {
+        const std::string l = "S0COST " + mode + " " + phase + " " + line;
+        std::printf("%s\n", l.c_str());
+        if (f) std::fprintf(f, "%s\n", l.c_str());
+    };
+    for (size_t a = 0; a < j.size();) {
+        size_t b = j.find('\n', a);
+        if (b == std::string::npos) b = j.size();
+        const std::string line = j.substr(a, b - a);
+        if (line.find("\"frame\": {") != std::string::npos || (line.find("\"name\": \"") != std::string::npos && line.find("s0") != std::string::npos))
+            out(line.substr(line.find_first_not_of(' ')));
+        a = b + 1;
+    }
+    std::string facts = "river points S0 calls wet " + std::to_string(st.wet) + " of " + std::to_string(st.samples);
+    if (const s0world::World* w = s0world::Active(); w && w->site())
+        facts += ", window moves " + std::to_string(w->site()->moves()) + ", last build " + std::to_string(w->site()->lastBuildMs()) + " ms, last swap "
+                 + std::to_string(w->site()->lastSwapMs()) + " ms, mass error " + std::to_string(w->site()->massErrorUm());
+    if (const s0spot::Spot* s = s0spot::Active())
+        facts += ", spot tick " + std::to_string(s->water().tickNo()) + ", mass error " + std::to_string(s->water().massErrorUm());
+    out(facts);
+    c.note(phase + ": " + facts);
+    if (mode != "off" && phase == "walk") c.check("S0 water beside the walk", st.wet > 0, facts);
+    if (f) std::fclose(f);
+    st.samples = st.wet = 0;
+    Profiler_Reset();
+}
+
+bool Ready(const std::string& mode) {
+    if (mode == "window") return s0world::Active() && s0world::Active()->view().now && s0world::Active()->view().now->tick >= 200;
+    if (mode == "spot") return s0spot::Active() && s0spot::Active()->snapshot().tick >= 200;
+    return true;
+}
+
+void Stroke(ScenarioCtx& c, Vector3 at, float radius) {
+    TerrainEdit e{};
+    e.center = at;
+    e.radius = radius;
+    e.carve = true;
+    ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
+}
+
+void Cost(ScenarioDef& s, const std::string& mode) {
+    s.tags = { "world", "water", "s0cost" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 900.0;
+    s.record = false;
+    s.needsRender = true;
+    auto st = std::make_shared<State>();
+    s.step("at the river", 300.0, [st, mode](ScenarioCtx& c) {
+        if (!st->placed) {
+            std::remove(("s0cost_" + mode + ".txt").c_str());
+            if (mode == "window") s0world::SetMaker(PlanetMaker());
+            MakePath(c, *st);
+            const Point& p = At(*st, 0.0f);
+            player.placeAt(c.world, *c.body, c.body->toWorld(Beside(c, p, p.half + kBankM, 0.5f)));
+            gScenarioCamera = true;
+            st->placed = true;
+        }
+        Stand(c, *st, 0.0f);
+        c.waitingForWall("the ground and S0");
+        if (!(c.t > 2.0 && WorldIdle() && Ready(mode))) return false;
+        Report(c, *st, mode, "load");
+        return true;
+    });
+    s.step("walk the bank", 120.0, [st, mode](ScenarioCtx& c) {
+        const float m = (float)c.t * kWalkMs;
+        Stand(c, *st, m);
+        if (c.frame % 30 == 0) Sample(c, *st, m);
+        if (m < kWalkM) return false;
+        Report(c, *st, mode, "walk");
+        return true;
+    });
+    s.step("back to the fall", 300.0, [st, mode](ScenarioCtx& c) {
+        Stand(c, *st, kBackM);
+        c.waitingForWall("the ground and S0");
+        if (!(c.t > 3.0 && WorldIdle() && Ready(mode))) return false;
+        Report(c, *st, mode, "return");
+        return true;
+    });
+    // 40 small strokes in 10 s: a trench from the bank to the river, then 5 s for the water and the meshes
+    s.step("dig toward the river", 120.0, [st, mode](ScenarioCtx& c) {
+        Stand(c, *st, kBackM);
+        const Point& p = At(*st, kBackM + 6.0f);
+        if (st->strokes < 40 && c.t >= 0.25 * st->strokes) {
+            const float off = p.half + 8.0f - 8.0f * (float)(st->strokes % 20) / 19.0f;
+            Stroke(c, Beside(c, p, off, st->strokes < 20 ? -0.5f : -1.5f), 1.5f);
+            ++st->strokes;
+        }
+        if (c.frame % 30 == 0) Sample(c, *st, kBackM + 6.0f);
+        if (c.t < 15.0) return false;
+        Report(c, *st, mode, "dig");
+        st->strokes = 0;
+        return true;
+    });
+    // 6 spheres of 5 m, one a second, along the bank
+    s.step("blast beside the river", 120.0, [st, mode](ScenarioCtx& c) {
+        Stand(c, *st, kBackM);
+        if (st->strokes < 6 && c.t >= 1.0 * st->strokes) {
+            const Point& p = At(*st, kBackM + 8.0f + 5.0f * (float)st->strokes);
+            Stroke(c, Beside(c, p, p.half + 4.0f, -1.5f), 5.0f);
+            ++st->strokes;
+        }
+        if (c.frame % 30 == 0) Sample(c, *st, kBackM + 8.0f);
+        if (c.t < 12.0) return false;
+        Report(c, *st, mode, "blast");
+        gScenarioCamera = false;
+        s0world::SetMaker(nullptr);
+        return true;
+    });
+}
+
+} // namespace
+
+SCENARIO("world/s0-cost-off") { Cost(s, "off"); }
+SCENARIO("world/s0-cost-window") {
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    Cost(s, "window");
+}
+SCENARIO("world/s0-cost-spot") {
+    s.env = { { "RAYLIBGAME_WATER_S0_SPOT", "1" } };
+    Cost(s, "spot");
+}

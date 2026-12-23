@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "profiler.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <type_traits>
 #include <utility>
 
@@ -111,6 +113,7 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
     } else {
         // background priority class for this job only: the site's own builds do count against WorldIdle()
         jobs->submit(1.0f, [p] {
+            PROFILE_SCOPE("s0 job: region");
             p->ok = p->job(p->region, p->why);
             p->done.store(true);
         }, true);
@@ -144,12 +147,14 @@ void World::Poll() {
 }
 
 void World::Publish(Own& r) {
+    PROFILE_SCOPE("s0 main: window snapshot");
     std::swap(r.prev, r.snap);
     s0spot::FillSnapshot(*r.site->window(), r.cfg.layers, r.snap);
 }
 
 // A new window is in: what has water, and both snapshots of it (prev must share the origin).
 void World::Swapped(Own& r) {
+    PROFILE_SCOPE("s0 main: swap snapshot");
     const s0sites::Site& s = *r.site;
     const swe::Hybrid& w = *s.window();
     r.seen = &w;
@@ -197,7 +202,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     r.owedS += simS;
     int n = 0;
     for (; r.owedS >= kTickS - 1e-9 && n < kMaxTicksPerFrame; ++n, r.owedS -= kTickS) {
-        r.site->tick();
+        { PROFILE_SCOPE("s0 main: window tick"); r.site->tick(); }
         Publish(r);
     }
     if (r.owedS >= kTickS - 1e-9) r.owedS = 0; // over the cap: the backlog is dropped
@@ -291,8 +296,13 @@ void SetMaker(Maker make) {
     gWorld.reset();
 }
 
+static bool WindowOn() {
+    static const bool on = [] { const char* e = getenv("RAYLIBGAME_WATER_S0"); return e && e[0] == '1'; }();
+    return on;
+}
+
 void Frame(const Planetoid* body, Vector3 local, double simS) {
-    if (!body || !gMaker || !s0terrain::Enabled() || gNetRole != NetRole::Offline) return;
+    if (!body || !gMaker || !WindowOn() || gNetRole != NetRole::Offline) return;
     if (!gWorld) gWorld = std::make_unique<World>(gMaker, &WorldJobs());
     gWorld->Step(*body, local, simS);
 }
@@ -302,6 +312,7 @@ void Reset() { gWorld.reset(); }
 const World* Active() { return gWorld.get(); }
 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
+    PROFILE_SCOPE("s0 main: snapshot query");
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
 }
 

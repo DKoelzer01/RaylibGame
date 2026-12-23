@@ -1,4 +1,5 @@
 #include "s0save.h"
+#include "profiler.h"
 
 #include "net.h"
 #include "utils/logger.h"
@@ -96,6 +97,7 @@ Result Load(const std::string& path, Site& fresh) {
 
 void AfterWorldSave(const std::string& worldSave) {
     if (gNetRole != NetRole::Offline || !gHost.current) return;
+    PROFILE_SCOPE("s0 main: save accessor");
     Site* site = gHost.current();
     if (site && !Save(PathFor(worldSave), *site)) LOG_ERROR("World", "%s: could not save the S0 water\n", PathFor(worldSave).c_str());
 }

@@ -1,4 +1,5 @@
 #include "s0spot.h"
+#include "profiler.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
@@ -210,7 +211,8 @@ void Spot::Publish() {
 }
 
 void Spot::Tick() {
-    h->tick();
+    { PROFILE_SCOPE("s0 main: spot tick"); h->tick(); }
+    PROFILE_SCOPE("s0 main: spot snapshot");
     Publish();
 }
 
@@ -478,6 +480,7 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
     std::vector<swe::ColumnRock> cols;
     const auto t0 = std::chrono::steady_clock::now();
     while (!gDirty.empty() && (int)cols.size() < maxColumns) {
+        PROFILE_SCOPE("s0 main: column scan (each)");
         const int q = gDirty.front();
         gDirty.pop_front();
         gQueued[(size_t)q] = 0;
@@ -487,7 +490,8 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
     if (cols.empty()) return {};
     const double scanMs = MsSince(t0);
     const auto t1 = std::chrono::steady_clock::now();
-    const swe::ColumnsDone done = SetColumns(body, swe::RockOf::Ground, cols);
+    swe::ColumnsDone done;
+    { PROFILE_SCOPE("s0 main: SetColumns"); done = SetColumns(body, swe::RockOf::Ground, cols); }
     gSend = { (int)cols.size(), scanMs, MsSince(t1) };
     if (done.shut > 0) { // which ones is not said: all of them again
         int given = 0;
