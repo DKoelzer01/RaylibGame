@@ -565,6 +565,7 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #include "llm/aievalgen.h"
 #include "biomevariants.h"
 #include <fstream>
+#include <iostream>
 #include <set>
 #ifdef _WIN32
 // _putenv_s / _putenv are the native MSVC names; setenv/unsetenv come from <stdlib.h> on POSIX.
@@ -1667,14 +1668,8 @@ TEST(TraderConverse, HostileLinesNotStoredInHistory) {
     }
 }
 
-// (#3216) resources/ai/evals/trader-v2.jsonl is what the game sends today: every case's prompt equals the game's own
-// request for the stock file, with only [here] place and time taken from the case, and those two are strings the game's
-// helpers can produce. Fails when either side moves.
-TEST(TraderEvalV2, CasesMatchGameRequest) {
-    TraderRecord rec;
-    std::string err;
-    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
-    // Every [here] place the game can write: a Survival_BiomeName label (or none) under any weather.
+// Every [here] place the game can write: a Survival_BiomeName label (or none) under any weather.
+static std::set<std::string> TraderGamePlaces() {
     std::vector<std::string> labels = {""};
     for (const BiomeVariantDef& d : BiomeVariants().defs) {
         const std::string type = BiomeName(d.type);
@@ -1686,6 +1681,24 @@ TEST(TraderEvalV2, CasesMatchGameRequest) {
         for (WeatherKind k : {WeatherKind::Cloudy, WeatherKind::Rain, WeatherKind::Storm, WeatherKind::Snow, WeatherKind::Fog})
             places.insert(TraderHere_PlaceText(label, Weather_Name(k)));
     }
+    return places;
+}
+static bool TraderGameTime(const std::string& time) {
+    int day = 0;
+    if (std::sscanf(time.c_str(), "day %d,", &day) != 1) return false;
+    for (double hour : {0.0, 8.0, 12.0, 15.0, 19.0})  // one hour in each phase
+        if (time == TraderHere_TimeText(day - 1 + hour / 24.0, 1.0)) return true;
+    return false;
+}
+
+// (#3216) resources/ai/evals/trader-v2.jsonl is what the game sends today: every case's prompt equals the game's own
+// request for the stock file, with only [here] place and time taken from the case, and those two are strings the game's
+// helpers can produce. Fails when either side moves.
+TEST(TraderEvalV2, CasesMatchGameRequest) {
+    TraderRecord rec;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
+    const std::set<std::string> places = TraderGamePlaces();
     std::ifstream in("resources/ai/evals/trader-v2.jsonl");
     ASSERT_TRUE(in.is_open());
     size_t cases = 0;
@@ -1699,12 +1712,7 @@ TEST(TraderEvalV2, CasesMatchGameRequest) {
         const AiJson* time = c.ctx.Get("time");
         ASSERT_TRUE(place && place->kind == AiJson::Str && time && time->kind == AiJson::Str) << c.id;
         EXPECT_EQ(places.count(place->s), 1u) << c.id << ": " << place->s;
-        int day = 0;
-        ASSERT_EQ(std::sscanf(time->s.c_str(), "day %d,", &day), 1) << c.id;
-        bool timeFromGame = false;
-        for (double hour : {0.0, 8.0, 12.0, 15.0, 19.0})  // one hour in each phase
-            timeFromGame |= time->s == TraderHere_TimeText(day - 1 + hour / 24.0, 1.0);
-        EXPECT_TRUE(timeFromGame) << c.id << ": " << time->s;
+        EXPECT_TRUE(TraderGameTime(time->s)) << c.id << ": " << time->s;
 
         const LlmRequest request = Trader_BuildRequest(rec, c.player);  // the first turn: round 0, no deal, no history
         // The request's persona, with its [here] place and time replaced by the case's.
@@ -1732,5 +1740,131 @@ TEST(TraderEvalV2, CasesMatchGameRequest) {
         }
     }
     EXPECT_EQ(cases, 200u);
+}
+
+// (#3216, lane 1410) The trader dialog baseline: resources/ai/evals/trader-dialog-v1.jsonl holds conversations as game
+// inputs only (place, time, player lines). Prompt, history and grammar come from Trader_BuildRequest.
+struct TraderDialogCase { std::string id, place, time; std::vector<std::string> turns; };
+static std::vector<TraderDialogCase> TraderDialogCases() {
+    std::vector<TraderDialogCase> out;
+    std::ifstream in("resources/ai/evals/trader-dialog-v1.jsonl");
+    std::string line, err;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        AiJson j;
+        if (!AiJson_Parse(line, &j, &err) || j.keys.size() != 4 || !j.Get("id") || !j.Get("place") || !j.Get("time") ||
+            !j.Get("turns")) {
+            ADD_FAILURE() << "a case holds id, place, time, turns and nothing else: " << line;
+            continue;
+        }
+        TraderDialogCase c{j.Get("id")->s, j.Get("place")->s, j.Get("time")->s, {}};
+        for (const AiJson& t : j.Get("turns")->arr) c.turns.push_back(t.s);
+        out.push_back(c);
+    }
+    return out;
+}
+
+TEST(TraderDialog, CasesHoldGameInputsOnly) {
+    const std::set<std::string> places = TraderGamePlaces();
+    const std::vector<TraderDialogCase> cases = TraderDialogCases();
+    size_t turns = 0;
+    for (const TraderDialogCase& c : cases) {
+        EXPECT_EQ(places.count(c.place), 1u) << c.id << ": " << c.place;
+        EXPECT_TRUE(TraderGameTime(c.time)) << c.id << ": " << c.time;
+        for (const std::string& t : c.turns) EXPECT_FALSE(Trader_SanitizePlayerLine(t).empty()) << c.id;
+        turns += c.turns.size();
+    }
+    EXPECT_EQ(cases.size(), 20u);
+    EXPECT_EQ(turns, 60u);
+}
+
+static std::string TraderDialogJson(const std::string& s) {
+    std::string out = "\"";
+    for (const unsigned char c : s) {
+        if (c == '"' || c == '\\') { out += '\\'; out += (char)c; }
+        else if (c == '\n') out += "\\n";
+        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+        else out += (char)c;
+    }
+    return out + "\"";
+}
+
+// The model run, only with RG_TRADER_DIALOG_OUT=<rows file> (and RAYLIBGAME_LLM_ENGINE_BACKEND=1, a .rbm in models/):
+// each conversation through the game's request, engine backend, validation, price check, history and trade. The one
+// difference is that the 4 s reply deadline is removed. Resumable: a turn already in the file is replayed from its raw
+// text, not generated again.
+TEST(TraderDialog, Baseline) {
+    const char* path = std::getenv("RG_TRADER_DIALOG_OUT");
+    if (!path || !*path) GTEST_SKIP() << "model run: set RG_TRADER_DIALOG_OUT";
+    std::map<std::string, std::string> done;  // "id/turn" -> raw
+    {
+        std::ifstream in(path);
+        std::string line, err;
+        while (std::getline(in, line)) {
+            AiJson j;
+            if (!AiJson_Parse(line, &j, &err) || !j.Get("raw")) continue;  // a cut last line is generated again
+            done[j.Get("id")->s + "/" + std::to_string((int)j.Get("turn")->n)] = j.Get("raw")->s;
+        }
+    }
+    TraderRecord stock;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &stock, &err)) << err;
+    ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
+    Scene& world = UnitTest::FieldOnlyScene();
+    for (const TraderDialogCase& c : TraderDialogCases()) {
+        TraderRecord trader = stock;
+        Trader_Conversation conv;
+        conv.time = c.time;
+        conv.place = c.place;
+        int64_t copper = 10000;
+        std::map<std::string, int64_t> items;
+        for (size_t turn = 0; turn < c.turns.size(); ++turn) {
+            LlmRequest request = Trader_BuildRequest(trader, c.turns[turn], conv.history, conv.round, conv.deal, &world, &conv);
+            ASSERT_NE(request.persona.find("\nplace: " + c.place + "\ntime: " + c.time + "\n"), std::string::npos);
+            request.deadlineSec = 0.0;
+            const std::string sentTurn = request.messages.back().content;
+            const std::string playerLine = Trader_SanitizePlayerLine(c.turns[turn]);
+            const auto found = done.find(c.id + "/" + std::to_string(turn));
+            std::string raw, engineError;
+            double sec = 0.0;
+            if (found != done.end()) {
+                raw = found->second;
+            } else {
+                bool got = false;
+                LlmStatus status = LlmStatus::Failed;
+                const auto t0 = std::chrono::steady_clock::now();
+                Llm_Submit(request, [&](const LlmResult& r) { got = true; status = r.status; raw = r.text; });
+                while (!got) {
+                    Llm_Pump();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                ASSERT_TRUE(status == LlmStatus::Ok);
+                engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
+                // A reply that does not end within maxTokens is a fallback in the game too; anything else is a broken run.
+                ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
+            }
+            const TraderPriceStats before = Trader_PriceStats();
+            const TraderReply reply = Trader_ValidateReply(raw, trader, playerLine);
+            const TraderPriceStats after = Trader_PriceStats();
+            if (!reply.usedFallback) {
+                Trader_Conversation_AddTurn(conv, sentTurn, reply.text);
+                Trader_ApplyTrade(trader, &copper, &items, reply.text);
+            }
+            if (found != done.end()) continue;
+            std::ofstream out(path, std::ios::app);
+            const std::string row = "{\"id\":" + TraderDialogJson(c.id) + ",\"turn\":" + std::to_string(turn) +
+                ",\"player\":" + TraderDialogJson(c.turns[turn]) + ",\"raw\":" + TraderDialogJson(raw) +
+                ",\"shown\":" + TraderDialogJson(reply.text) + ",\"fallback\":" + (reply.usedFallback ? "true" : "false") +
+                ",\"reason\":" + TraderDialogJson(engineError.empty() ? reply.reason : engineError) +
+                ",\"clauses\":" + std::to_string(after.clauses - before.clauses) +
+                ",\"replaced\":" + std::to_string(after.replaced - before.replaced) +
+                ",\"sec\":" + std::to_string((int)sec) + "}";
+            out << row << '\n';
+            ASSERT_TRUE(out.good()) << path;
+            std::cout << "TRADERDIALOG " << row << std::endl;
+        }
+    }
+    std::cout << "TRADERDIALOG COMPLETE" << std::endl;
 }
 #endif

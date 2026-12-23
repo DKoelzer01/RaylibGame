@@ -350,7 +350,9 @@ TraderPriceStats Trader_PriceStats() { return gStats; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <fstream>
 #include <iostream>
+#include "llm/aijson.h"
 
 // egg 120 copper, shears 180 (the stock file's two items).
 static TraderRecord PriceRec() {
@@ -455,5 +457,22 @@ TEST(TraderPrice, PartialShowsOnlyFinishedAgreeingClauses) {
     EXPECT_EQ(Trader_CheckedPartial(r, "Fine eggs.|Nine copper", "", false), "Fine eggs.");
     EXPECT_EQ(Trader_CheckedPartial(r, "Fine eggs.|Nine copper each.|Good day.", "", true), "Fine eggs.");
     EXPECT_EQ(Trader_CheckedPartial(r, "Fine eggs.|Good day.", "", true), "Fine eggs.|Good day.");
+}
+
+// (lane 1410) Known holes of the clause check as eval cases. "replaced_today" records what the check does now: a fix
+// turns a hole's case red here, and the file is then updated.
+TEST(TraderPrice, KnownHolesEvalCases) {
+    const TraderRecord r = PriceRec();
+    std::ifstream in("resources/ai/evals/trader-price-holes-v1.jsonl");
+    std::string line, err;
+    int cases = 0;
+    while (std::getline(in, line)) {
+        AiJson j;
+        ASSERT_TRUE(AiJson_Parse(line, &j, &err)) << err;
+        ++cases;
+        const std::string speech = j.Get("speech")->s;
+        EXPECT_EQ(!Trader_ClauseAgrees(r, speech, ""), j.Get("replaced_today")->b) << j.Get("id")->s << ": " << speech;
+    }
+    EXPECT_EQ(cases, 11);
 }
 #endif

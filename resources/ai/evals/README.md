@@ -53,12 +53,30 @@ game takes them from the world; no season).
 `deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
 similar cases. t071, t101 and t134 have no `deal` check.
 
-Read the scores against the constant answer: 185 of 200 cases expect no deal, and "deflect" with no deal passes act and
-deal in 178.
+Read the scores against the constant answer. The reply `deflect` with no deal, whatever the player says, passes act in
+183 of 200 cases, deal in 188 (185 expect no deal, 3 check none) and both in 178.
 
 Price band: cases use today's band. #5643 narrows what the trader may accept when selling to 100-150% of the price; the
 expected deals name only side and item, so they hold under both. t032 (90 for an egg priced 120) allows `accept`, which
 is right today and would be wrong then.
+
+# trader-dialog-v1 (#3216, #3210): the clause check on real replies
+
+`trader-dialog-v1.jsonl`: 20 conversations of 3 player lines (60 replies), game inputs only: `id`, `place`, `time`,
+`turns`. Stock is `resources/data/trader_stock.txt`. Prompt, history and grammar come from `Trader_BuildRequest`;
+`TEST(TraderDialog, Baseline)` runs each turn through the engine backend, the validator and the price check as the game
+does, except that the 4 s deadline is removed. Player lines are price-heavy on purpose (where the check acts), so the
+rate is for this mix, not for all talk. In the sandbox, with a converted model in `models/`:
+
+```
+RAYLIBGAME_LLM_ENGINE_BACKEND=1 RG_TRADER_DIALOG_OUT=/cache/<dir>/rows.jsonl $TESTS --gtest_filter=TraderDialog.Baseline
+python3 tools/ai/trader_dialog_report.py rows.jsonl
+```
+
+The run resumes from the rows file. Above 10% replacement, the clause check is to be fixed before the training plan.
+
+`trader-price-holes-v1.jsonl`: speech the check lets through today (a number word in no list, goods counts used as
+money, a bare coin after "that will be"), with controls it does replace. `TEST(TraderPrice, KnownHolesEvalCases)`.
 
 # refusal-v1 eval set (#3210)
 
