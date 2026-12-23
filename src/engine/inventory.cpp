@@ -282,7 +282,7 @@ double Inventory::pickUpFractional(const std::string& id, float amount) {
     if (amount <= 0.0f) return 0.0;
     if (!pickup.keepUpTo.count(id)) { addFractional(id, amount); return amount; }
     const auto it = partial.find(id); // the remainder still waiting counts toward N
-    const double room = pickup.allowed(id, this->amount(id) + countInstances(id) + (it == partial.end() ? 0.0f : it->second), amount);
+    const double room = pickup.allowed(id, carried(id) + (it == partial.end() ? 0.0f : it->second), amount);
     if (room <= 0.0) return 0.0;
     addFractional(id, room < amount ? (float)(room + 1e-6) : amount); // (the nudge: N is reached despite float remainders)
     return room;
@@ -726,6 +726,20 @@ TEST_F(InventoryTest, PickupFilterKeepsUpToNThroughFractionalStrokes) { // (#563
     ASSERT_TRUE(inv.remove("stone", 3)); // used some: digging tops it up again
     for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.337f);
     EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+}
+
+TEST_F(InventoryTest, PickupFilterCountsTheStackOnTheCursor) { // (#5637)
+    Inventory inv;
+    inv.pickup.keep("stone", 20);
+    inv.pickUp("stone", 8);
+    const InvSlot hand{ "stone", 1000 };
+    inv.onHand = &hand;
+    inv.pickUp("stone", 30);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0); // 10 held + 10 in the grid
+    for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.4f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0);
+    inv.pickUp("iron_ore", 5);
+    EXPECT_DOUBLE_EQ(inv.amount("iron_ore"), 5.0);
 }
 
 TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {
