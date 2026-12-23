@@ -262,10 +262,10 @@ void Causes(const PlanetField& f, const DevRiver* dev, const std::vector<Seg>& s
                 else if (t[3] < w) k = 4;
                 else if (t[2] < w) k = 5;
                 else if (w < own - 0.25f) k = net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin && std::fabs(w - lv) < 0.01f ? 9 : 6;
-                far[c] += w != kNone && own - w > 20.0f;
                 else if (rh.found && rh.dist >= 0.8f * rh.halfWidth) k = 7;
                 else k = 8;
                 ++by[c][k];
+                far[c] += w != kNone && own - w > 20.0f;
                 if (w != kNone) { over[c].push_back(h - w); below[c].push_back(own - w); }
                 if (k == 8 && by[c][k] <= 6)
                     printf("watergap: sample slope class %d: len %.1f off %.1f own %.2f water %.2f | natural %.2f uncarved %.2f carved %.2f freeboard %.2f lake %.2f shape %.2f final %.2f | hit dist %.2f half %.2f level %.2f\n",
