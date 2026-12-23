@@ -77,7 +77,7 @@ struct Set {
 };
 std::vector<Set> sets;
 std::vector<Set> roomSets; // (#1641) dungeon room templates
-bool loaded = false;
+std::once_flag loadOnce; // (#5829) Ensure is asked by every footprint query: once loaded it takes no lock
 std::vector<std::string> planTexts[2]; // (#3159) .sp plan texts by kind: 0 ruin, 1 camp, sorted by file name
 
 // Sites: one per 512 m tile at most (#164). Near the start (design 2026-11-17): none within kSpawnKeepOut, and two
@@ -292,12 +292,19 @@ bool LoadSet(const std::string& path, Set& s) {
 }
 
 bool structuresOn = true; // tests that count every part on the planet turn world structures off (Structures_SetEnabled)
-std::recursive_mutex siteMutex; // (#5829) the site caches and the sets' load: mesh workers ask for footprints too
+std::mutex siteMutex; // (#5829) the site caches (mesh workers ask for footprints too): held for a lookup or an insert, never while computing
+// A cached value of the seed-derived sites; `make` must be pure (two threads may both run it: the first insert is kept).
+template <class K, class V, class F> V SiteCached(std::map<K, V>& cache, const K& key, F make) {
+    {
+        const std::lock_guard<std::mutex> lock(siteMutex);
+        if (const auto it = cache.find(key); it != cache.end()) return it->second;
+    }
+    const V v = make();
+    const std::lock_guard<std::mutex> lock(siteMutex);
+    return cache.emplace(key, v).first->second;
+}
 
-void Ensure() {
-    const std::lock_guard<std::recursive_mutex> lock(siteMutex);
-    if (loaded) return;
-    loaded = true;
+void LoadAll() {
     LoadLoot();
     LoadRelics();
     std::error_code ec;
@@ -333,6 +340,7 @@ void Ensure() {
         }
     }
 }
+void Ensure() { std::call_once(loadOnce, LoadAll); }
 
 // Turning a part a quarter turn about up (plot y): the origin cell turns as a vector (x, y, z) -> (z, y, -x) and the
 // orientation picks up the same turn (RotateOrientation pre-multiplies), so every footprint cell turns rigidly.
@@ -524,12 +532,9 @@ Int3 SiteSize(const Set& S) {
 }
 // The body's start (where a new game spawns): the keep-out and the ring sites are measured from it.
 Vector3 StartOf(const PlanetField& pf, unsigned int bodySeed) {
-    static std::unordered_map<uint64_t, Vector3> cache;
-    const std::lock_guard<std::recursive_mutex> lock(siteMutex);
-    const uint64_t key = (uint64_t)bodySeed * 0x9e3779b97f4a7c15ull ^ (uint64_t)pf.foliageSeed;
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    return cache[key] = pf.findSpawnDir(bodySeed);
+    // (#5829) caveEpoch: unique per field and land (radius, gen params, sandbox).
+    static std::map<std::tuple<uint32_t, bool, unsigned int, unsigned int, unsigned int>, Vector3> cache;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, pf.oreSeed, bodySeed), [&] { return pf.findSpawnDir(bodySeed); });
 }
 bool Allows(const Set& st, int biome, const char* kind, bool unguarded = false) {
     if (!st.pool.empty() && !EnvFlagOr("RAYLIBGAME_STRUCTURE_PLANS", true)) return false; // (#3159) =0 turns plan pools off
@@ -554,13 +559,13 @@ int PickSet(int biome, const char* kind, uint32_t& h, bool unguarded = false) {
 }
 // The two ring sites near the start (#164): a camp (k 0) and a ruin (k 1) somewhere between kRingNear and kRingFar on
 // suitable ground, the bearing and distance drawn from the seed (tries until one suits; none: no ring site).
+Site RingSiteFind(const PlanetField& pf, Vector3 start, int k);
 Site RingSite(const PlanetField& pf, Vector3 start, int k) {
-    // Cached per world and start: every tile's check asks for both ring sites.
-    static std::unordered_map<uint64_t, Site> cache;
-    const std::lock_guard<std::recursive_mutex> lock(siteMutex);
-    // (#1859 L19) floats to integers through int32_t: a negative float cast straight to uint32_t is undefined (the bits as before on x86)
-    const uint64_t key = ((uint64_t)pf.foliageSeed * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)(uint32_t)(int32_t)(start.x * 1e6f) * 31 + (uint64_t)(uint32_t)(int32_t)(start.z * 1e6f)) ^ (uint64_t)k;
-    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    // Cached per field, land and start: every tile's check asks for both ring sites.
+    static std::map<std::tuple<uint32_t, bool, unsigned int, float, float, float, int>, Site> cache;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, start.x, start.y, start.z, k), [&] { return RingSiteFind(pf, start, k); });
+}
+Site RingSiteFind(const PlanetField& pf, Vector3 start, int k) {
     Site s;
     static const char* kKinds[2] = { "camp", "ruin" };
     uint32_t h = Hash(((uint64_t)pf.foliageSeed << 8) ^ 0x51e5u ^ (uint64_t)(k + 1) * 0x9e3779b97f4a7c15ull);
@@ -573,23 +578,23 @@ Site RingSite(const PlanetField& pf, Vector3 start, int k) {
         if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
         if (k == 1) { const Site camp = RingSite(pf, start, 0); if (camp.any && GroundDistance(camp.dir, d, pf.radius) < kSpawnKeepOut) continue; }
         s.any = true; s.set = set; s.plan = PickPlan(sets[set], h); s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
-        return cache[key] = s;
+        return s;
     }
-    return cache[key] = s;
+    return s;
 }
 // (#3859) The gate is fixed when both ends of the pair are repaired (GUESS: a jump needs the
 // destination arch standing too; a repaired gate stays repaired for good).
 bool RiftRepaired(const std::string& body) { auto it = repairedEnds.find(body); return it != repairedEnds.end() && it->second.count(0) != 0 && it->second.count(1) != 0; }
 // The seed-derived rift pair (#3804): the two ends of the rift, a "rift" set each, at least kRiftApart from each other.
 struct RiftPair { Site ends[2]; bool repaired = false; }; // (#3804) repaired: the gate is fixed; false = broken (default). (#3859) derived from repairedEnds: both ends repaired.
+RiftPair RiftPairFind(const PlanetField& pf, Vector3 start);
 RiftPair RiftPairSites(const PlanetField& pf, Vector3 start) { // the two ends; `repaired` is left false
-    // Cached per world and start: every tile's check asks for the pair.
-    static std::unordered_map<uint64_t, RiftPair> cache;
-    // (#1859 L19) floats to integers through int32_t: a negative float cast straight to uint32_t is undefined (the bits as before on x86)
-    // The terrain's own seed, not foliageSeed: the pair is part of the planet, and foliageSeed changes with the trees.
-    const uint64_t key = ((uint64_t)pf.terrainSeed() * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)(uint32_t)(int32_t)(start.x * 1e6f) * 31 + (uint64_t)(uint32_t)(int32_t)(start.z * 1e6f));
-    const std::lock_guard<std::recursive_mutex> lock(siteMutex);
-    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    // Cached per field, land and start: every tile's check asks for the pair. Not foliageSeed: the pair is part of the
+    // planet, and foliageSeed changes with the trees.
+    static std::map<std::tuple<uint32_t, bool, float, float, float>, RiftPair> cache;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), start.x, start.y, start.z), [&] { return RiftPairFind(pf, start); });
+}
+RiftPair RiftPairFind(const PlanetField& pf, Vector3 start) {
     RiftPair pair;
     int set = -1;
     for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { set = i; break; }
@@ -612,7 +617,7 @@ RiftPair RiftPairSites(const PlanetField& pf, Vector3 start) { // the two ends; 
         }
         if (s.any) pair.ends[k] = s;
     }
-    return cache[key] = pair;
+    return pair;
 }
 RiftPair RiftPairFor(const PlanetField& pf, Vector3 start, const std::string& body) {
     RiftPair pair = RiftPairSites(pf, start);
@@ -4441,14 +4446,45 @@ TEST(Structures, RockKeepsClearOfSiteFootprints) {
         EXPECT_EQ(cleared, pf->baseDensity(p));
     }
 
+    // A second field has its own caveEpoch, so none of the site caches above answer for it, and its thread has no list of
+    // its own yet: every site is computed again.
     float other = 1e9f;
     const float here = rock(hitDir, hitH);
+    const std::vector<Clearing> near = ClearingsNear(*pf, hit.dir, 200.0f);
     std::thread([&] {
         const auto second = make();
+        ASSERT_NE(second->caveEpoch, pf->caveEpoch);
+        const std::vector<Clearing> again = ClearingsNear(*second, hit.dir, 200.0f);
+        ASSERT_EQ(near.size(), again.size());
+        for (size_t i = 0; i < near.size(); ++i) {
+            EXPECT_EQ(near[i].radius, again[i].radius);
+            EXPECT_EQ(Vector3Distance(near[i].dir, again[i].dir), 0.0f);
+        }
         const float surf = R + second->elevation(hitDir);
         const Vector3 p = Vector3Scale(hitDir, surf + hitH);
         other = std::max(second->rockFeature(p, surf + hitH, surf, 1.0f), second->stoneField(p, surf + hitH, surf, 1.0f));
     }).join();
     EXPECT_EQ(here, other);
+
+    // The GPU shader has no clearings: a block left to it (blockRocksCleared false) must be the raw block bit for bit.
+    int onGpu = 0, onCpu = 0, changed = 0;
+    for (float stride : { 1.0f, 4.0f })
+        for (float x = -96.0f; x <= 96.0f; x += 24.0f)
+            for (float y = -96.0f; y <= 96.0f; y += 24.0f) {
+                constexpr int S = 17;
+                const Vector3 d = at(hit.dir, x, y);
+                const Vector3 origin = Vector3AddValue(Vector3Scale(d, R + pf->elevation(d)), -0.5f * stride * (S - 1));
+                PlanetField::BlockGrid g;
+                if (!pf->prepareBlock(origin, stride, S, stride, g)) continue;
+                const bool routed = pf->blockRocksCleared(origin, stride, S, stride, g.h);
+                std::vector<float> cleared(S * S * S), raw(S * S * S);
+                pf->sampleBlock(origin, stride, S, stride, g, cleared.data());
+                { const PlanetField::RawRocks scope; pf->sampleBlock(origin, stride, S, stride, g, raw.data()); }
+                if (routed) { ++onCpu; changed += cleared != raw; }
+                else { ++onGpu; EXPECT_TRUE(cleared == raw) << "stride " << stride << " at " << x << " " << y; }
+            }
+    EXPECT_GT(onGpu, 0);
+    EXPECT_GT(onCpu, 0);
+    EXPECT_GT(changed, 0) << "no routed block differs: the comparison sees no clearing";
 }
 #endif
