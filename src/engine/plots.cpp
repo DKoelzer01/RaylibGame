@@ -1218,10 +1218,21 @@ static long gSkyCellReads = 0;
 long Plot_SkyCellReads() { return gSkyCellReads; }
 
 namespace {
-// The cells a section build's light probes ask about.
+// (#5492) A section's light probes ask about the same cells thousands of times over, and in a large plot most reads of its
+// cell map miss the CPU cache. This keeps each answer for the length of one build, for the cells within reach of the
+// section's probes; a cell outside that box is read from the map every time.
 struct SectionSkyCells {
+    static constexpr int kReach = 20, kSide = kSectionCells + 2 * kReach; // cells: the longest probe ray is 16
     const Plot& plot;
-    bool blocks(Int3 c) { return read(c); }
+    Int3 lo; // the box's lowest cell
+    std::vector<uint8_t> known = std::vector<uint8_t>((size_t)kSide * kSide * kSide, 0); // 0 not read, 1 open, 2 shaded
+    bool blocks(Int3 c) {
+        const unsigned x = (unsigned)(c.x - lo.x), y = (unsigned)(c.y - lo.y), z = (unsigned)(c.z - lo.z);
+        if (x >= kSide || y >= kSide || z >= kSide) return read(c);
+        uint8_t& k = known[((size_t)z * kSide + y) * kSide + x];
+        if (!k) k = read(c) ? 2 : 1;
+        return k == 2;
+    }
     bool read(Int3 c) { ++gSkyCellReads; return CellBlocksSky(plot, c); }
 };
 }
@@ -1633,7 +1644,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     std::vector<float> pos, nrm, sky; // per vertex u = how buried (1 - sky exposure; parts.vs / parts.fs, #216)
     std::vector<unsigned char> col;
     const Int3 lo = { key.x * kSectionCells, key.y * kSectionCells, key.z * kSectionCells };
-    SectionSkyCells skyCells{ *this };
+    SectionSkyCells skyCells{ *this, { lo.x - SectionSkyCells::kReach, lo.y - SectionSkyCells::kReach, lo.z - SectionSkyCells::kReach } };
     for (const Int3& c : sectionCells) {
         // Sky exposure of the cell (1 open, 0 buried ~10 m+): the terrain's own rule (materialSky's depth below
         // the original surface), from the cell centre. Parts underground took the full sky ambient (#216).
