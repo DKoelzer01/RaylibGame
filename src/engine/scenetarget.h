@@ -29,6 +29,9 @@ void SceneTarget_SetContact(Vector3 sunView, float strength);
 // view-projection it was drawn with (false: none yet, or RAYLIBGAME_HIZ=0).
 void SceneTarget_SetHiZView(Matrix viewProj);
 bool SceneTarget_HiZ(unsigned& tex, int& w, int& h, int& levels, Matrix& viewProj);
+// (#4892) Builds hizTex (R32F, w x h, `levels` mips) from depthTex with the pyramid's shaders, outside a frame: per level,
+// or chain = several levels a dispatch (RAYLIBGAME_HIZ_CHAIN=1 picks it in play). For render/hiz-chain. False: no shader.
+bool SceneTarget_HiZBuildInto(bool chain, unsigned depthTex, unsigned hizTex, int w, int h, int levels);
 long long SceneTarget_Frame();    // frames ended so far (the one being drawn has this number)
 long long SceneTarget_HiZFrame(); // the frame the current pyramid was built in (-1: none)
 // Restores the standard depth state and copies the colour to the window.

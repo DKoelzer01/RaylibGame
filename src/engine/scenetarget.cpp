@@ -45,6 +45,9 @@ namespace {
         bool hiz = true;                          // RAYLIBGAME_HIZ=0: off
         GLuint hizTex = 0, hizProg = 0;
         int hizLevels = 0;
+        bool hizChain = false;                    // (#4892) RAYLIBGAME_HIZ_CHAIN=1: several levels a dispatch, and a "post:hiz0" timer mark
+        GLuint hizChainProg = 0;
+        GLint locChainSrc = -1, locChainLevels = -1;
         Matrix hizPendingVP{}, hizVP{};           // this frame's (set as it starts) / the pyramid's frame's
         bool hizPending = false, hizValid = false;
         long long frame = 0, hizFrame = -1;    // frames ended; the frame the pyramid was built in
@@ -190,6 +193,79 @@ void main() {
     for (int y = 0; y < ey; ++y)
         for (int x = 0; x < ex; ++x) m = min(m, imageLoad(src, min(p * 2 + ivec2(x, y), srcSize - 1)).r);
     imageStore(dst, p, vec4(m));
+}
+)";
+    // (#4892) The same reductions, up to 4 levels a dispatch (RAYLIBGAME_HIZ_CHAIN=1). src is the last level built, the base;
+    // k is the level above it. A texel's footprint in the base is 2^k a side, the last one running to the base's edge, so the
+    // min over it is the per-level chain's value. An invocation reads level k-1 from shared memory; where a child lies in the
+    // next workgroup (the extra row or column of an odd edge) it takes the whole footprint from src instead.
+    const char* kCsHiZChain = R"(#version 430
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(r32f, binding = 0) uniform readonly image2D src;
+layout(r32f, binding = 1) uniform writeonly image2D dst1;
+layout(r32f, binding = 2) uniform writeonly image2D dst2;
+layout(r32f, binding = 3) uniform writeonly image2D dst3;
+layout(r32f, binding = 4) uniform writeonly image2D dst4;
+uniform ivec2 srcSize;
+uniform int levels; // 1..4
+shared float s1[64];
+shared float s2[16];
+shared float s3[4];
+
+ivec2 sizeAt(int k) { return max(srcSize >> k, ivec2(1)); }
+
+float footprint(ivec2 p, int k) {
+    ivec2 d = sizeAt(k);
+    ivec2 hi = ((p + 1) << k) - 1;
+    if (p.x == d.x - 1) hi.x = srcSize.x - 1;
+    if (p.y == d.y - 1) hi.y = srcSize.y - 1;
+    float m = 1e30;
+    for (int y = p.y << k; y <= hi.y; ++y)
+        for (int x = p.x << k; x <= hi.x; ++x) m = min(m, imageLoad(src, ivec2(x, y)).r);
+    return m;
+}
+
+float reduceShared(ivec2 p, int k) { // k = 2..4
+    ivec2 d = sizeAt(k), c = sizeAt(k - 1);
+    ivec2 lo = p * 2, hi = lo + 1;
+    if (p.x == d.x - 1) hi.x = c.x - 1;
+    if (p.y == d.y - 1) hi.y = c.y - 1;
+    int tile = 16 >> (k - 1); // the workgroup's side at level k-1
+    ivec2 org = ivec2(gl_WorkGroupID.xy) * tile;
+    if (any(greaterThanEqual(hi - org, ivec2(tile)))) return footprint(p, k);
+    float m = 1e30;
+    for (int y = lo.y; y <= hi.y; ++y)
+        for (int x = lo.x; x <= hi.x; ++x) {
+            int i = (y - org.y) * tile + (x - org.x);
+            m = min(m, k == 2 ? s1[i] : k == 3 ? s2[i] : s3[i]);
+        }
+    return m;
+}
+
+void main() {
+    ivec2 l = ivec2(gl_LocalInvocationID.xy), g = ivec2(gl_WorkGroupID.xy);
+    ivec2 p = g * 8 + l;
+    if (all(lessThan(p, sizeAt(1)))) {
+        float m = footprint(p, 1);
+        s1[l.y * 8 + l.x] = m;
+        imageStore(dst1, p, vec4(m));
+    }
+    memoryBarrierShared(); barrier();
+    p = g * 4 + l;
+    if (levels >= 2 && all(lessThan(l, ivec2(4))) && all(lessThan(p, sizeAt(2)))) {
+        float m = reduceShared(p, 2);
+        s2[l.y * 4 + l.x] = m;
+        imageStore(dst2, p, vec4(m));
+    }
+    memoryBarrierShared(); barrier();
+    p = g * 2 + l;
+    if (levels >= 3 && all(lessThan(l, ivec2(2))) && all(lessThan(p, sizeAt(3)))) {
+        float m = reduceShared(p, 3);
+        s3[l.y * 2 + l.x] = m;
+        imageStore(dst3, p, vec4(m));
+    }
+    memoryBarrierShared(); barrier();
+    if (levels >= 4 && gl_LocalInvocationIndex == 0u && all(lessThan(g, sizeAt(4)))) imageStore(dst4, g, vec4(reduceShared(g, 4)));
 }
 )";
     const char* kFsHdr = R"(#version 430
@@ -754,6 +830,58 @@ void main() {
         return p;
     }
 
+    bool LinkHiZChain() { // (#4892)
+        if (!S.hizChainProg) {
+            S.hizChainProg = LinkCompute(kCsHiZChain);
+            if (S.hizChainProg) {
+                S.locChainSrc = glGetUniformLocation(S.hizChainProg, "srcSize");
+                S.locChainLevels = glGetUniformLocation(S.hizChainProg, "levels");
+            }
+        }
+        return S.hizChainProg != 0;
+    }
+
+    // (#134) The pyramid in hizTex (w x h, `levels` mips) from depthTex: level 0 a copy, then one dispatch per level, or
+    // (#4892, chain) one per 4 levels. mark: "post:hiz0" after level 0, so "post:hizbuild" is the reductions alone.
+    void BuildHiZ(bool chain, bool mark, GLuint depthTex, GLuint hizTex, int w, int h, int levels) {
+        glUseProgram(S.hizProg);
+        GLint locFrom, locSrc, locDst;
+        {
+            PROFILE_SCOPE("post:hiz uniforms"); // (#4854)
+            locFrom = glGetUniformLocation(S.hizProg, "fromDepth"); locSrc = glGetUniformLocation(S.hizProg, "srcSize"); locDst = glGetUniformLocation(S.hizProg, "dstSize");
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, depthTex);
+            glUniform1i(glGetUniformLocation(S.hizProg, "depthSrc"), 0);
+        }
+        for (int l = 0; l < (chain ? 1 : levels); ++l) {
+            const int dw = l == 0 ? w : std::max(1, w >> 1), dh = l == 0 ? h : std::max(1, h >> 1);
+            glUniform1i(locFrom, l == 0 ? 1 : 0);
+            glUniform2i(locSrc, w, h);
+            glUniform2i(locDst, dw, dh);
+            if (l > 0) glBindImageTexture(0, hizTex, l - 1, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+            glBindImageTexture(1, hizTex, l, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+            glDispatchCompute((GLuint)((dw + 7) / 8), (GLuint)((dh + 7) / 8), 1);
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            if (l == 0 && mark) GpuTimer_Mark("post:hiz0");
+            if (l > 0) { w = dw; h = dh; }
+        }
+        if (chain) { // w x h is still level 0's size
+            glUseProgram(S.hizChainProg);
+            for (int base = 0; base + 1 < levels; base += 4) {
+                const int sw = std::max(1, w >> base), sh = std::max(1, h >> base), n = std::min(4, levels - 1 - base);
+                glUniform2i(S.locChainSrc, sw, sh);
+                glUniform1i(S.locChainLevels, n);
+                glBindImageTexture(0, hizTex, base, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+                for (int k = 1; k <= n; ++k) glBindImageTexture((GLuint)k, hizTex, base + k, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+                glDispatchCompute((GLuint)((std::max(1, sw >> 1) + 7) / 8), (GLuint)((std::max(1, sh >> 1) + 7) / 8), 1);
+                glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            }
+        }
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glUseProgram(0);
+    }
+
     void LinkBloom() {
         if (!S.bloom || S.downProg) return;
         S.downProg = LinkRaster(kVs, kFsDown);
@@ -834,6 +962,8 @@ void main() {
         if (S.hiz) { // #134
             S.hizProg = LinkCompute(kCsHiZ);
             if (!S.hizProg) { LOG_WARN("SceneTarget", "Hi-Z shader failed: no occlusion culling\n"); S.hiz = false; }
+            S.hizChain = S.hiz && EnvFlag("RAYLIBGAME_HIZ_CHAIN"); // (#4892) prototype, default off
+            if (S.hizChain && !LinkHiZChain()) { LOG_WARN("SceneTarget", "Hi-Z chain shader failed: one dispatch per level\n"); S.hizChain = false; }
         }
         S.outW = GetRenderWidth(); S.outH = GetRenderHeight();
         int sw, sh; ScaledSize(S.outW, S.outH, sw, sh);
@@ -956,6 +1086,13 @@ bool SceneTarget_HiZ(unsigned& tex, int& w, int& h, int& levels, Matrix& viewPro
     return true;
 }
 
+bool SceneTarget_HiZBuildInto(bool chain, unsigned depthTex, unsigned hizTex, int w, int h, int levels) {
+    if (!S.hizProg || (chain && !LinkHiZChain())) return false;
+    rlDrawRenderBatchActive();
+    BuildHiZ(chain, false, depthTex, hizTex, w, h, levels);
+    return true;
+}
+
 // (#1164 part 3) The opaque scene so far, resolved for the water's screen-space reflections: the colour (display-encoded,
 // as the world shaders write it) and the depth (reverse-Z), into the single-sample textures the end of the frame fills
 // anyway. Drawing then goes on into the scene target. False when there is no depth resolve target.
@@ -1023,30 +1160,7 @@ void SceneTarget_End() {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     GpuTimer_Mark("post:resolve"); // (#4879) depth resolve (no depth wanted: near zero)
     if (hizOn) { // #134: the pyramid for next frame's terrain cull, and the view-projection this depth was drawn with
-        glUseProgram(S.hizProg);
-        GLint locFrom, locSrc, locDst;
-        {
-            PROFILE_SCOPE("post:hiz uniforms"); // (#4854)
-            locFrom = glGetUniformLocation(S.hizProg, "fromDepth"); locSrc = glGetUniformLocation(S.hizProg, "srcSize"); locDst = glGetUniformLocation(S.hizProg, "dstSize");
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, S.depthTex);
-            glUniform1i(glGetUniformLocation(S.hizProg, "depthSrc"), 0);
-        }
-        int w = S.w, h = S.h;
-        for (int l = 0; l < S.hizLevels; ++l) {
-            const int dw = l == 0 ? w : std::max(1, w >> 1), dh = l == 0 ? h : std::max(1, h >> 1);
-            glUniform1i(locFrom, l == 0 ? 1 : 0);
-            glUniform2i(locSrc, w, h);
-            glUniform2i(locDst, dw, dh);
-            if (l > 0) glBindImageTexture(0, S.hizTex, l - 1, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
-            glBindImageTexture(1, S.hizTex, l, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
-            glDispatchCompute((GLuint)((dw + 7) / 8), (GLuint)((dh + 7) / 8), 1);
-            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-            if (l > 0) { w = dw; h = dh; }
-        }
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glUseProgram(0);
+        BuildHiZ(S.hizChain, S.hizChain, S.depthTex, S.hizTex, S.w, S.h, S.hizLevels);
         S.hizVP = S.hizPendingVP; S.hizFrame = S.frame;
         S.hizValid = true;
     }
