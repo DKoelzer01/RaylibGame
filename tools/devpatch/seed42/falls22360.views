@@ -1,0 +1,6 @@
+# picked in the job (RAYLIBGAME_DEVPATCH_PICK=1). valley and fall: the largest caused fall of the three variants (26 m,
+# link 22137, step 1 with a 20 m cut; today's game and step 1 have none there); fall looks upstream. Eyes from make_patch.py.
+view valley -29.7900000 169.7200000 660.00 -29.3912888 170.3363800 162.00
+view fall -29.4054891 170.2759389 -1000.00 -29.3912888 170.3363800 148.00
+view eye-third -29.4657860 173.9544830 -1000.00 -29.4963417 173.9552155 343.13
+view eye-twothirds -28.5814705 171.7368927 -1000.00 -28.5838737 171.7715912 290.45
