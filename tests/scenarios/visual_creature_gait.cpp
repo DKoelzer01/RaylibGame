@@ -7,6 +7,7 @@
 #include "scenario.h"
 #include "animals.h"
 #include "creaturelegs.h"
+#include "envflag.h"
 #include "player.h"
 #include "scene.h"
 #include "world.h"
@@ -146,7 +147,8 @@ SCENARIO("visual/creature-gait-flat") {
 
 // (#4881) The same pair from 93 m, well past the near shadow map (+-32 m): their shadows lie in the far map, with the far
 // shadow spread switched on at Low quality. Checks that the far map is kept while the creatures are drawn over it every
-// frame. The captures must show the shadows moving with the creatures.
+// frame. The captures must show the shadows moving with the creatures. RAYLIBGAME_FAR_SHADOW_SPREAD=0 leaves the spread
+// off (the A/B's OFF capture) and skips the checks that only hold with it on.
 SCENARIO("visual/far-shadow-creature") {
     s.tags = { "creatures" };
     s.world = ScenarioWorld::Sandbox;
@@ -159,7 +161,7 @@ SCENARIO("visual/far-shadow-creature") {
     s.step("far shadow spread on", 5.0, [](ScenarioCtx& c) {
         wasSpread = c.world.farSpread;
         wasQuality = Scene_ShadowQuality();
-        c.world.farSpread = true;
+        c.world.farSpread = EnvFlagOr("RAYLIBGAME_FAR_SHADOW_SPREAD", true);
         Scene_SetShadowQuality(0);
         return true;
     });
@@ -176,8 +178,10 @@ SCENARIO("visual/far-shadow-creature") {
             c.check("the creature is inside the far map", std::max(fabsf(farClip.x), fabsf(farClip.y)) < 1.0f);
         }
         c.note(c.world.farShadowLine());
-        c.gt("frames with moving casters drawn over the kept map", (double)c.world.farShadowMovers, c.world.farShadowFrames * 0.9);
-        c.gt("frames against twice the static redraws", (double)c.world.farShadowFrames, c.world.farShadowRedraws * 2.0);
+        if (c.world.farSpread) {
+            c.gt("frames with moving casters drawn over the kept map", (double)c.world.farShadowMovers, c.world.farShadowFrames * 0.9);
+            c.gt("frames against twice the static redraws", (double)c.world.farShadowFrames, c.world.farShadowRedraws * 2.0);
+        }
         c.shot("far-shadow-creature", 100.0);
         c.world.farSpread = wasSpread;
         Scene_SetShadowQuality(wasQuality);
