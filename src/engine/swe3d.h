@@ -99,10 +99,15 @@
 //   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
 //   surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an interior
 //   face (#4176 S0: the port's memory there pumped the 2D side into the box).
-// - Per coupled substep: the 2D grid steps (its faces toward the box are walls), the externals are set from its
-//   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
-//   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
-//   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
+// - Per coupled substep: the 2D surfaces beside the box are read (readHeads), the 2D grid steps (its faces toward the box
+//   are walls), the externals are set from those surfaces and the columns' depth and velocity now, the 3D box steps (an
+//   external never gives more than its column holds: a serial limiter scales its ports), then each column gets minus the
+//   net its ports moved, by Grid::exchangeSeamUm. One integer per port per substep, applied to both sides: 2D
+//   Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
+// - (#5478) A column's 2D faces and its ports push against one surface, the one before the substep, as all faces inside
+//   either solver do. With the surface after the grid's substep at the ports, a face on the seam also felt what the
+//   column's far face had just brought in, a push along that face's own velocity: waves gained energy at the seam, at a
+//   rate that goes with depth * dt, and in deep lakes faster than the box damps them (SweHybrid.DeepLakeSettlesAfterADrop).
 // - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
 //   column's open faces (Grid::addSeamMomentum, mixed in: a face takes T * (v - u), the column already holding the
 //   arrived water at its own u), so a surge or a fall with sideways speed pushes the pool. Water that
@@ -363,7 +368,10 @@ public:
     // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
     void autoPorts(bool lateral, bool down);
     void setJobs(JobSystem* js) { g.setJobs(js); c.setJobs(js); }
-    void substep(int64_t dtUs);       // the grid's substep, then substepBox
+    void substep(int64_t dtUs);       // readHeads, the grid's substep, then substepBox
+    // (#5478) The 2D surfaces the ports push against, read before the grid's substep moves them: the same surfaces the
+    // 2D faces of those columns push against in that substep. Every substepBox needs its own readHeads.
+    void readHeads();
     // (#4176 n) the box's half of a substep, after the grid's (several boxes over one grid: Hybrid steps the grid once)
     void substepBox(int64_t dtUs);
     int step(int64_t dtUs);           // substeps of equal length within both CFL limits
@@ -377,6 +385,7 @@ private:
     Cells& c;
     int ox, oy;
     std::vector<int> extCol;          // per external: the 2D column index (j * nx + i)
+    std::vector<int64_t> extHead;     // (#5478) per external: its column's surface as readHeads found it, um
     int externalFor(int i2, int j2);
 };
 

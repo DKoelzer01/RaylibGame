@@ -1186,7 +1186,10 @@ namespace {
         }
         // (#2181) a client aiming at a sealed cache watches it (6, 7) for its lock's charge: the factory simulates its lock
         const bool cacheWatch = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::RuinCache && (a.action == 6 || a.action == 7);
-        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch)) { refuse("That machine isn't there any more"); return; }
+        // (#5558) a formed multiblock's controller: watched (6, 7) and given an alternate recipe, nothing else
+        const bool formedCtl = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::MbController
+            && std::binary_search(plot->formed.begin(), plot->formed.end(), a.part) && (a.action == 6 || a.action == 7 || a.action == kMachineActChooseAlt);
+        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch || formedCtl)) { refuse("That machine isn't there any more"); return; }
         const Factory::MachineKey key{ b->id, plot->id, a.part };
         if (a.action == 7) { machineWatch[session].on = false; return; }
         // Reach: the machine's origin cell from the player (body-local)
@@ -1313,10 +1316,7 @@ namespace {
             const Vector3 feet = ReachFeet(rit->second.player, b);
             nearBody = feet.x < 1e30f;
             dist = nearBody ? Vector3Distance(at, feet) : 1e9f;
-            const MachineView v = Factory::View(b->id, plot->id, a.part);
-            job = v.output.substr(0, v.output.find(' ')); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
-            if (job.empty()) job = v.pick;
-            if (job.empty()) for (const auto& sl : v.inSlots) if (!sl.first.empty()) { job = sl.first; break; }
+            job = Factory::AnvilJobItem(b->id, plot->id, a.part); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
             held = HeldItem(session);
             heldData = RemoteHeldData(session, held); // the held copy's record, as the shots and spells read it
         }

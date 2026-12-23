@@ -464,6 +464,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         DungeonTraps_Reset();
         CaveGas_Reset();
         Combat_Reset();
+        Packs_Host() = PackTable{}; // (#5638)
         DamageNumbers_Reset(); // (#3388)
         Blueprint_ResetGhosts(); // (#1018)
         Claims_Reset(); // (#343)
@@ -9285,7 +9286,7 @@ int main(int argc, char** argv)
                         benchAnimalPath = false;
                     }
                 } else if (benchThreats && (threatPhase > 0 || WorldIdle())) {
-                    // --test-threats: after dark a dusk stalker comes 45-60 m out and hunts (a bite hurts); a
+                    // --test-threats: after dark a dusk stalker comes 85-95 m out and hunts (a bite hurts); a
                     // campfire keeps it off; daylight sends it away; peaceful worlds get none; a thornback
                     // charges when you come close and can be fought off.
                     Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
@@ -9310,10 +9311,10 @@ int main(int argc, char** argv)
                         Animals_Update(world, 0.1f, 0.1f, false);
                         threatSpawned = Animals_NightCount();
                         const float d0 = nearestNight();
-                        check(threatSpawned == 1 && d0 > 40.0f && d0 < 65.0f, "a stalker comes out of the dark 45-60 m away");
-                        step(15.0f);
+                        check(threatSpawned == 1 && d0 >= 80.0f && d0 < 100.0f, "a stalker comes out of the dark 80-100 m away"); // (#3692)
+                        step(30.0f); // (#3692: 90 m at 5.2 m/s)
                         threatBite = 100.0f - survival.health;
-                        if (threatBite <= 0.0f) printf("bench: threats: the stalker ended %.1f m away after 15 s\n", nearestNight());
+                        if (threatBite <= 0.0f) printf("bench: threats: the stalker ended %.1f m away after 30 s\n", nearestNight());
                         check(threatBite > 0.0f, "it hunts the player down and bites");
                         // A campfire beside the player: no more bites; the stalker keeps its distance.
                         survival.health = 100.0f;
