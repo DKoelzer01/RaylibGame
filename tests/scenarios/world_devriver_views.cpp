@@ -93,15 +93,39 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
             const float h = f.elevation(q, 0.0f), w = f.waterElevation(q, 0.0f);
             return w != PlanetField::kNoWater ? std::max(h, w) : h;
         };
-        // A camera already clear of the ground and water here stays (it was picked on today's ground: same in every variant).
-        clear = v.eyeAlt >= floorAt(Dir(v.eyeLat, v.eyeLon)) + 1.2f && Sees(f, eye, at);
-        for (float m : { 1.0f, 1.4f, 0.7f, 2.0f })
+        // Eye and "fall" cameras stand on a bank, never over water.
+        const bool onBank = eyeLevel || v.name.rfind("fall", 0) == 0;
+        auto dry = [&](Vector3 q) {
+            const float w = f.waterElevation(q, 0.0f);
+            return w == PlanetField::kNoWater || f.elevation(q, 0.0f) > w + 0.3f;
+        };
+        // A camera already clear of the ground and water here stays (same in every variant). Start points of bank cameras
+        // are given far underground, so they are always searched.
+        clear = v.eyeAlt >= floorAt(Dir(v.eyeLat, v.eyeLon)) + 1.2f && (!onBank || dry(Dir(v.eyeLat, v.eyeLon))) && Sees(f, eye, at);
+        // "fall": looking upstream (the start point lies downstream of the subject) from 60-150 m away, the eye about
+        // 10-20 m over the subject's water.
+        if (!clear && v.name.rfind("fall", 0) == 0) {
+            float cost = 1e9f;
+            for (float away : { 60.0f, 75.0f, 90.0f, 105.0f, 120.0f, 135.0f, 150.0f })
+                for (int turn = -90; turn <= 90; turn += 10) {
+                    const float a = bearing + turn * DEG2RAD;
+                    const Vector3 q = Vector3Normalize(n * R + east * (std::cos(a) * away) + north * (std::sin(a) * away));
+                    const float alt = f.elevation(q, 0.0f) + 1.7f;
+                    const float c1 = std::max(0.0f, std::fabs(alt - v.atAlt - 15.0f) - 5.0f) + std::abs(turn) / 15.0f;
+                    if (c1 >= cost || !dry(q) || !Sees(f, q * (R + alt), at)) continue;
+                    cost = c1;
+                    eye = q * (R + alt);
+                    clear = true;
+                }
+            if (clear) printf("devriver: fall camera %.0f m over the subject's water, %.0f m away\n", Vector3Length(eye) - R - v.atAlt, Vector3Distance(eye, at));
+        }
+        for (float m : { 1.0f, 1.4f, 0.7f, 2.0f, 3.0f })
             for (float turn : { 0.0f, 25.0f, -25.0f, 50.0f, -50.0f, 80.0f, -80.0f, 120.0f, -120.0f, 180.0f }) {
                 if (clear || !eyeLevel) break;
                 const float a = bearing + turn * DEG2RAD;
                 const Vector3 q = Vector3Normalize(n * R + east * (std::cos(a) * dist * m) + north * (std::sin(a) * dist * m));
-                eye = q * (R + std::max(floorAt(q) + 1.8f, v.eyeAlt)); // never under what today's pick stood on
-                clear = Sees(f, eye, at);
+                eye = q * (R + f.elevation(q, 0.0f) + 1.7f); // standing height
+                clear = dry(q) && Sees(f, eye, at);
             }
         for (int up = 0; !eyeLevel && !clear && up < 12; ++up) {
             clear = Sees(f, eye, at);
