@@ -512,6 +512,10 @@ std::string Conduit_SaveRuns(const std::vector<ConduitRun>& runs) {
         os << "run " << r.id << ' ' << kKindNames[(int)r.kind] << ' ' << r.material << ' ' << r.size
            << ' ' << r.points.size();
         for (const CInt3& p : r.points) os << ' ' << p.x << ' ' << p.y << ' ' << p.z;
+        if (r.kind == ConduitKind::Tube && !r.filter.empty()) { // (#1695) trailing, so older lines load unchanged
+            os << " filter";
+            for (size_t i = 0; i < r.filter.size() && i < (size_t)kTubeFilterMax; ++i) os << ' ' << r.filter[i];
+        }
         os << '\n';
     }
     return os.str();
@@ -536,7 +540,10 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
         r.material = w[3];
         if (!ParseInt(w[4], r.size)) return fail("bad size");
         if (!ParseInt(w[5], n) || n < 0) return fail("bad point count");
-        if (w.size() != 6 + (size_t)n * 3) return fail("expected " + std::to_string(n) + " points");
+        const size_t end = 6 + (size_t)n * 3;
+        if (r.kind == ConduitKind::Tube && w.size() > end + 1 && w.size() <= end + 1 + kTubeFilterMax && w[end] == "filter")
+            r.filter.assign(w.begin() + (ptrdiff_t)end + 1, w.end());
+        else if (w.size() != end) return fail("expected " + std::to_string(n) + " points");
         for (int i = 0; i < n; ++i) {
             CInt3 p;
             if (!ParseInt(w[6 + i * 3], p.x) || !ParseInt(w[7 + i * 3], p.y) || !ParseInt(w[8 + i * 3], p.z)) return fail("bad coordinate");
@@ -1364,4 +1371,19 @@ TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
     EXPECT_TRUE(Conduit_EndAtPort(belt, pts[1], pts[0], w)) << "the belt end docks";
     EXPECT_TRUE(Conduit_EndAtPort(tube, pts[1], pts[0], w)) << "#1695: a floor-level tube end docks like a belt end";
 }
+TEST(Conduit, ATubeRunsFilterIsATrailingFieldOnItsSaveLine) { // (#1695)
+    std::vector<ConduitRun> back;
+    std::string why;
+    ASSERT_TRUE(Conduit_LoadRuns("run 1 tube tube 2 2 0 0 0 8 0 0\n", back, &why)) << why;
+    EXPECT_TRUE(back[0].filter.empty()) << "an older line has none";
+    back[0].filter = { "stone", "iron_ingot" };
+    const std::string text = Conduit_SaveRuns(back);
+    EXPECT_EQ(text, "run 1 tube tube 2 2 0 0 0 8 0 0 filter stone iron_ingot\n");
+    std::vector<ConduitRun> again;
+    ASSERT_TRUE(Conduit_LoadRuns(text, again, &why)) << why;
+    EXPECT_EQ(again[0].filter, back[0].filter);
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 belt basic 4 2 0 0 0 8 0 0 filter stone\n", again, &why)) << "tubes only";
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 tube tube 2 2 0 0 0 8 0 0 filter\n", again, &why));
+}
+
 #endif

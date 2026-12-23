@@ -62,6 +62,10 @@ std::vector<SkillXpEvent> SkillPlay_HitEvents(bool ranged, const std::string& it
 void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed, const std::string& speciesId = "", bool elite = false, float dealt = -1.0f, float healthBefore = -1.0f, double* paid = nullptr);
 // The local player turned or took a hit: kind "block" or "parry" (event "block"/"parry") or "armour_hit" (event "armour_hit_" + loadClass, "light", "medium" or "heavy"); n = Skills_CombatXpScale(Skills_DamageTier(damage), 0).
 void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass);
+// (#919) (#5648) After a step on foot: adds the ground distance to walked and returns the whole 10 m stretches completed
+// (walk_10m events). The local player and the host's copy of a joined one count by this.
+struct Player;
+int SkillPlay_WalkEvents(double& walked, const Player& p, float dt);
 // (#919) Once a sim step on foot: Athletics' walk_10m (every 10 m walked on the ground) and Survival's night (a night
 // lived through: the sun was down a minute or more and came up again with the player alive).
 class Scene;
