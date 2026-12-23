@@ -6,6 +6,10 @@
 #include "cacheopeners.h"
 #include "magicdiscovery.h" // (#1250) First Sight pages only in chests near a ley line
 #include "buildtool.h"
+#include "claims.h" // (#3861) the gate keeps out of claims
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "explosives.h"
+#endif
 #include "hostserver.h" // (#5621) a hosted world's structures reach its clients
 #include "factory.h"
 #include "inventory.h"
@@ -91,15 +95,21 @@ constexpr uint64_t kRiftTile = 6ull << 48; // (#3804) rift-end tiles kRiftTile +
 constexpr float kRiftApart = 6000.0f; // m: min distance between ends
 constexpr int kRiftTries = 96; // draws per end before giving up
 constexpr int kSpotTries = 4;                          // spots tried in a tile before it is left empty
+// (#3861) The ancient ruin gate: one per Terra, from the seed. All four numbers are GUESSES.
+constexpr uint64_t kGateTile = 9ull << 48;             // its tile id: past the precursor tiles (checked first in SiteOf)
+constexpr float kGateNear = 5000.0f, kGateFar = 20000.0f; // m of ground from the start (farther only if no spot fits)
+constexpr float kGateClear = 300.0f;                   // m: no other surface site this close to it
+constexpr int kGateTries = 1500;                       // draws per pass
 constexpr float kPrecursorApart = 4000.0f; // m: min ground distance between two precursor ruin sites (#3822)
 constexpr int kPrecursorTries = 96;        // draws per site before it is left out (#3822)
 constexpr uint64_t kPrecursorTile = 8ull << 48; // (#3822) precursor tiles kPrecursorTile + k; past rift (6<<48) and ring (7<<48)
 std::unordered_map<std::string, int> precursorCounts; // (#3822) body -> precursor sites; absent or 0 = off
 int PrecursorCount(const std::string& body) { auto it = precursorCounts.find(body); return it == precursorCounts.end() ? 0 : it->second; }
-// (#3822) The tiles TileOf never returns (ring, rift ends, the body's precursor sites): a scan adds them itself.
+// (#3822) The tiles TileOf never returns (ring, rift ends, the body's precursor sites, the gate): a scan adds them itself.
 std::vector<uint64_t> ReservedTiles(const std::string& body) {
     std::vector<uint64_t> tiles = { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 };
     for (int k = 0, n = PrecursorCount(body); k < n; ++k) tiles.push_back(kPrecursorTile + (uint64_t)k);
+    if (body == "terra") tiles.push_back(kGateTile); // (#3861)
     return tiles;
 }
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
@@ -109,6 +119,7 @@ std::unordered_map<std::string, std::unordered_map<uint64_t, UndergroundSite>> u
 // Built sites (#164 discovery): where they are and whether the player has found them (a waypoint then).
 struct BuiltSite { std::string body; uint64_t tile = 0; Vector3 dir{}; std::string name, kind; bool found = false; };
 std::vector<BuiltSite> builtSites;
+std::unordered_set<std::string> blockedMarks; // (#3861) body + marker name: placed this run
 std::unordered_map<std::string, std::unordered_set<uint64_t>> foundTiles; // body name -> tiles whose site was found (saved)
 std::unordered_map<std::string, std::unordered_set<uint64_t>> underFound; // (#1692) body name -> UnderKey cells whose underground site a fragment revealed (saved: under_found)
 std::set<std::string> foundKinds; // kinds of site found (saved): the Help tab lists only these with "Discovered only"
@@ -547,14 +558,16 @@ int PickPlan(const Set& st, uint32_t h) {
     const size_t n = planTexts[st.pool == "ruin" ? 0 : 1].size();
     return n ? (int)(h % (uint32_t)n) : -2;
 }
+// Rifts (#3804) and the ancient gate (#3861) are placed by their own seed rules, never drawn for a tile.
+bool PickedByTile(const Set& st) { return st.kind != "rift" && st.kind != "gate"; }
 // A set the biome allows (of `kind` if given), by weight; -1 none.
 int PickSet(int biome, const char* kind, uint32_t& h, bool unguarded = false) {
     float total = 0.0f;
-    for (const Set& st : sets) if ((kind || st.kind != "rift") && Allows(st, biome, kind, unguarded)) total += st.weight;
+    for (const Set& st : sets) if ((kind || PickedByTile(st)) && Allows(st, biome, kind, unguarded)) total += st.weight;
     if (total <= 0.0f) return -1;
     float pick = Unit(h) * total;
     for (int i = 0; i < (int)sets.size(); ++i)
-        if ((kind || sets[i].kind != "rift") && Allows(sets[i], biome, kind, unguarded) && (pick -= sets[i].weight) <= 0.0f) return i;
+        if ((kind || PickedByTile(sets[i])) && Allows(sets[i], biome, kind, unguarded) && (pick -= sets[i].weight) <= 0.0f) return i;
     return -1;
 }
 // The two ring sites near the start (#164): a camp (k 0) and a ruin (k 1) somewhere between kRingNear and kRingFar on
@@ -624,7 +637,47 @@ RiftPair RiftPairFor(const PlanetField& pf, Vector3 start, const std::string& bo
     pair.repaired = RiftRepaired(body); // (#3859) derived, not the cached value
     return pair;
 }
-Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& body) { return RiftPairFor(pf, start, body).ends[k]; }
+// (#3861) The gate and the rift ends move off changed ground (PlaceOnly): once built, they are where they were built.
+Site AsBuilt(Site s, const std::string& body, uint64_t tile) {
+    for (const BuiltSite& b : builtSites) if (b.body == body && b.tile == tile) { s.dir = b.dir; break; }
+    return s;
+}
+Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& body) { return AsBuilt(RiftPairFor(pf, start, body).ends[k], body, kRiftTile + (uint64_t)k); }
+// (#3861) The ancient ruin gate of a body (Terra only): a pure function of the terrain seed and the start. Dry, on ground
+// fitting its footprint, in one of its set's (remote) biomes, clear of both rift ends so the rift's repair and travel
+// never reach it. First kGateNear..kGateFar from the start, then anywhere beyond kGateNear.
+Site FindGateSite(const PlanetField& pf, Vector3 start, const std::string& body) {
+    Site s;
+    int set = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "gate") { set = i; break; }
+    if (set < 0 || body != "terra") return s;
+    const RiftPair rifts = RiftPairFor(pf, start, body);
+    Vector3 t1, t2; TangentAxes(start, t1, t2);
+    uint32_t h = Hash(((uint64_t)pf.terrainSeed() << 8) ^ 0x6a7eu);
+    for (int pass = 0; pass < 2; ++pass) {
+        const float farthest = pass == 0 ? kGateFar : PI * pf.radius - kGateNear;
+        for (int tries = 0; tries < kGateTries; ++tries) {
+            const float a = (kGateNear + Unit(h) * (farthest - kGateNear)) / pf.radius, b = Unit(h) * 2.0f * PI;
+            const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(b)), Vector3Scale(t2, sinf(b)));
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(start, cosf(a)), Vector3Scale(side, sinf(a))));
+            if (Wet(pf, d) || !Allows(sets[set], (int)pf.biomeAt(d, pf.elevation(d)), nullptr) || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
+            bool near = false;
+            for (const Site& r : rifts.ends) near = near || (r.any && GroundDistance(r.dir, d, pf.radius) < kGateClear);
+            if (near) continue;
+            s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
+            return s;
+        }
+    }
+    return s;
+}
+Site GateSite(const PlanetField& pf, Vector3 start, const std::string& body) {
+    if (body != "terra" || sets.empty()) return Site{};
+    static std::unordered_map<uint64_t, Site> cache; // every tile's check asks for it
+    const uint64_t key = ((uint64_t)pf.terrainSeed() * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)(uint32_t)(int32_t)(start.x * 1e6f) * 31 + (uint64_t)(uint32_t)(int32_t)(start.z * 1e6f));
+    auto it = cache.find(key);
+    if (it == cache.end()) it = cache.emplace(key, FindGateSite(pf, start, body)).first;
+    return AsBuilt(it->second, body, kGateTile);
+}
 // (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
 // is "ruin", on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
 // `start`. Pure: a function of the terrain seed and the start (like RiftPairFor), no cache, no save, no scene.
@@ -668,6 +721,7 @@ std::vector<Site> PrecursorSitesCached(const PlanetField& pf, Vector3 start, int
 // that suits its footprint (up to kSpotTries spots). Nothing within kSpawnKeepOut of the start or of a ring site.
 // Ring tiles (kRingTile + k) are the ring sites.
 Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radius, Vector3 start, const std::string& body) {
+    if (tile == kGateTile) return GateSite(pf, start, body); // (#3861)
     if (tile >= kPrecursorTile) { // (#3822) precursor ruin sites: the k-th of the body's seed-pure list
         const int k = (int)(tile - kPrecursorTile);
         const int n = PrecursorCount(body);
@@ -688,6 +742,7 @@ Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radiu
         bool nearRing = false;
         for (int k = 0; k < 2 && !nearRing; ++k) { const Site r = RingSite(pf, start, k); nearRing = r.any && GroundDistance(r.dir, d, radius) < kSpawnKeepOut; }
         if (nearRing) continue;
+        if (const Site g = GateSite(pf, start, body); g.any && GroundDistance(g.dir, d, radius) < kGateClear) continue; // (#3861)
         const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), nullptr, h);
         if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
         s.any = true; s.set = set; s.plan = PickPlan(sets[set], h); s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
@@ -1260,6 +1315,71 @@ void PlanDungeon(BuildJob& job, Planetoid& body, const PlanetField& pf, const Pl
     job.parts.insert(job.parts.end(), parts.begin(), parts.end());
 }
 
+// (#3861) A site is not built into a claim over its ground, parts, belts or microblocks within 40 m, or ground dug or
+// filled within its reach (its footprint and the 8 m a building's ground is cut back).
+float SiteHalf(const Set& S) { return 0.5f * kCellSize * std::max(S.size.x, S.size.z); }
+// The claim or build in the way, nullptr: none. playersOnly: generated plots don't count (the gate and rift ends).
+const char* SiteHeld(Planetoid& body, Vector3 ground, const Set& S, bool playersOnly) {
+    const float half = SiteHalf(S);
+    Vector3 t1, t2; TangentAxes(Vector3Normalize(ground), t1, t2);
+    for (int k = 0; k < 5; ++k) { // the middle and four corners
+        const float u = k == 0 ? 0.0f : (k & 1 ? half : -half), v = k == 0 ? 0.0f : (k < 3 ? half : -half);
+        if (Claims_At(body.name, Vector3Add(ground, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v))))) return "a claim";
+    }
+    if (!body.plots) return nullptr;
+    for (const auto& p : body.plots->plots) {
+        if (playersOnly && p->founded == 0) continue; // (#5422)
+        if ((!p->belts.empty() || !p->micro.empty()) && Vector3Distance(p->toBody({ 0, 0, 0 }), ground) < 40.0f) return "a build nearby";
+        const Int3 c = p->cellAt(p->toPlot(ground));
+        for (const auto& kv : p->cells)
+            if ((float)std::max({ abs(kv.first.x - c.x), abs(kv.first.y - c.y), abs(kv.first.z - c.z) }) * kCellSize < 40.0f) return "a build nearby";
+    }
+    return nullptr;
+}
+// Terrain edits don't record who made them: a player's digging, a crater and a seep's basin look alike.
+bool GroundChanged(const Planetoid& body, Vector3 ground, const Set& S) {
+    if (!body.edits) return false;
+    float reach = SiteHalf(S) * 1.415f + 8.0f;
+    for (const auto& c : S.carves) reach = std::max(reach, Vector3Length(c.first) * kCellSize + c.second);
+    std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> near;
+    body.edits->chunksIn(Vector3AddValue(ground, -reach), Vector3AddValue(ground, reach), near);
+    for (const auto& [key, chunk] : near) {
+        int cx, cy, cz;
+        TerrainDeltas::Unpack(key, cx, cy, cz);
+        for (int i = 0; i < DeltaChunk::kN; ++i) {
+            if (!chunk->get(i)) continue;
+            const Vector3 at = { (float)(cx * kDeltaChunk + i % kDeltaChunk), (float)(cy * kDeltaChunk + i / kDeltaChunk % kDeltaChunk), (float)(cz * kDeltaChunk + i / (kDeltaChunk * kDeltaChunk)) };
+            if (Vector3Distance(Vector3Scale(at, kVoxelSize), ground) < reach) return true;
+        }
+    }
+    return false;
+}
+// (#3861) The k-th place a held-off site tries: ring 1 + k / 8 of rings 40 m apart round the seed's place, 8 a ring.
+constexpr int kMoveSpots = 50 * 8; // out to 2 km
+Vector3 MoveSpot(Vector3 home, float radius, int k) {
+    Vector3 t1, t2; TangentAxes(home, t1, t2);
+    const float a = 40.0f * (1 + k / 8) / radius, b = (k % 8) * PI / 4.0f;
+    return Vector3Normalize(Vector3Add(home, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(b)), Vector3Scale(t2, sinf(b))), a)));
+}
+// (#3861) The gate and the rift ends are one of a kind, so nothing in nature may hold them back: on changed ground they
+// move to the first unchanged, free spot round the seed's place (a fixed order: up to 240 m, then on out to 2 km). A
+// player's claim or build on the seed's place holds them there instead. false: held, or no spot (lastSkip says why, and
+// the caller marks the map).
+bool PlaceOnly(Planetoid& body, const PlanetField& pf, const Set& S, Site& site) {
+    const Vector3 home = site.dir, ground = Vector3Scale(home, pf.radius + pf.elevation(home));
+    if (const char* why = SiteHeld(body, ground, S, true)) { lastSkip = why; return false; }
+    if (!GroundChanged(body, ground, S)) return true;
+    for (int k = 0; k < kMoveSpots; ++k) {
+        const Vector3 d = MoveSpot(home, pf.radius, k);
+        const Vector3 at = Vector3Scale(d, pf.radius + pf.elevation(d));
+        if (Wet(pf, d) || !SpotOk(pf, d, SiteSize(S), nullptr) || SiteHeld(body, at, S, true) || GroundChanged(body, at, S)) continue;
+        site.dir = d;
+        return true;
+    }
+    lastSkip = "dug or levelled ground";
+    return false;
+}
+
 // The set a site builds from: its own, or for a pool set its plan built into `poolSet` (else the first literal set of the
 // same kind; null: none). Pure in the field, the site and the set files.
 const Set* SiteBuiltSet(const PlanetField& pf, const Site& site, float e, Set& poolSet) {
@@ -1336,8 +1456,11 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     }
     (void)hi; // (the footprint's rise is SpotOk's)
     if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
+    const bool only = tile == kGateTile || tile == kRiftTile || tile == kRiftTile + 1; // (#3861)
+    const char* held = force ? nullptr : SiteHeld(body, ground, S, only);
+    if (!held && !force && GroundChanged(body, ground, S)) held = "dug or levelled ground";
+    if (held) { lastSkip = held; return -1; }
     if (!body.plots) body.plots = std::make_unique<PlotSet>();
-    if (!force && body.plots->plotFor(ground, 40.0f, false)) { lastSkip = "a build nearby"; return -1; }
     // (#3859) A rift end stands fallen (the posts' stumps) until repaired; the repair (forced) completes the arch on the
     // plot the fallen one made (its origin is the site's ground point), with the ground already shaped.
     const bool rift = tile == kRiftTile || tile == kRiftTile + 1;
@@ -1597,8 +1720,7 @@ float SiteClearingAt(const Planetoid& body, const PlanetField& pf, Vector3 origi
         const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a), Vector3Scale(t2, b)))), pf.radius, &centre);
         if (std::none_of(tiles.begin(), tiles.end(), [&](const auto& t) { return t.first == tile; })) tiles.push_back({ tile, centre });
     }
-    for (int k = 0; k < 2; ++k) { tiles.push_back({ kRingTile + (uint64_t)k, start }); tiles.push_back({ kRiftTile + (uint64_t)k, start }); }
-    for (int k = 0; k < PrecursorCount(body.name); ++k) tiles.push_back({ kPrecursorTile + (uint64_t)k, start });
+    for (uint64_t t : ReservedTiles(body.name)) tiles.push_back({ t, start }); // ring, rift ends, precursor sites, gate (#3861)
     for (const auto& [tile, centre] : tiles) {
         const Site site = SiteOf(pf, tile, centre, pf.radius, start, body.name);
         if (!site.any) continue;
@@ -1788,8 +1910,12 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 }
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
+int Structures_ChestSetCount() { // gates (#3861) and rift ends (#3804) hold no chest
+    Ensure();
+    return (int)std::count_if(sets.begin(), sets.end(), [](const Set& st) { return PickedByTile(st); });
+}
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); plotClearings.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); blockedMarks.clear(); jobs.clear(); plotClearings.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1809,7 +1935,18 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
         Site site;
         { PROFILE_SCOPE("st: SiteOf"); site = SiteOf(*pf, tile, centre, pf->radius, start, body.name); }
         if (!site.any) { done.insert(tile); return; }
-        if (Vector3Distance(Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir)), me) > kBuildRange) return; // not yet
+        const Vector3 ground = Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir));
+        if (Vector3Distance(ground, me) > kBuildRange) return; // not yet
+        // (#3861) The gate and the rift ends wait when held (their tile not marked done), and the map says so.
+        if (tile == kGateTile || tile == kRiftTile || tile == kRiftTile + 1) {
+            const std::string mark = sets[site.set].name + (tile == kRiftTile + 1 ? " (second end)" : "") + ": something stands there";
+            if (!PlaceOnly(body, *pf, sets[site.set], site)) {
+                if (blockedMarks.insert(body.name + mark).second) { Nav_RemoveWaypoint(body.name, mark); Nav_AddWaypoint(body.name, site.dir, mark, false); }
+                return;
+            }
+            Nav_RemoveWaypoint(body.name, mark);
+            blockedMarks.erase(body.name + mark);
+        }
         done.insert(tile);
         PROFILE_SCOPE("st: BuildSite");
         if (BuildSite(&world, body, *pf, tile, site, false) >= 0) ++sitesBuilt;
@@ -1823,6 +1960,7 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     if (GroundDistance(up, start, pf->radius) < kRingFar + kBuildRange)
         for (int k = 0; k < 2; ++k) consider(kRingTile + (uint64_t)k, start);
     for (int k = 0; k < 2; ++k) consider(kRiftTile + (uint64_t)k, start); // the two rift ends (#3804)
+    if (body.name == "terra") consider(kGateTile, start); // the ancient gate (#3861)
     const int pc = PrecursorCount(body.name);
     for (int k = 0; k < pc; ++k) consider(kPrecursorTile + (uint64_t)k, start); // precursor ruin sites (#3822)
 }
@@ -2133,6 +2271,11 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
         const float d = Vector3Distance(p, local);
         if (d < best) { best = d; at = p; set = sets[s.set].name; found = true; }
     }
+    if (const Site s = GateSite(*pf, StartOf(*pf, body.seed), body.name); s.any) { // and the ancient gate (#3861)
+        const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+        const float d = Vector3Distance(p, local);
+        if (d < best) { best = d; at = p; set = sets[s.set].name; found = true; }
+    }
     for (int k = 0, n = PrecursorCount(body.name); k < n; ++k) { // (#3822) and the precursor sites
         const Site s = SiteOf(*pf, kPrecursorTile + (uint64_t)k, up, pf->radius, StartOf(*pf, body.seed), body.name);
         if (!s.any) continue;
@@ -2167,7 +2310,7 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
             const float d = Vector3Distance(p, local);
             if (d < best) { best = d; hit = true; bestTile = tile; bestDir = s.dir; bestSet = s.set; }
         }
-    for (uint64_t t : ReservedTiles(body.name)) { // and the ring sites, rift ends and precursor sites
+    for (uint64_t t : ReservedTiles(body.name)) { // and the ring sites, rift ends, precursor sites and the gate
         if (foundTiles[body.name].count(t)) continue;
         const Site s = SiteOf(*pf, t, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name);
         if (!s.any) continue;
@@ -2241,6 +2384,7 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     for (const auto& rp : pieces) inv.remove(rp.first, rp.second);
     for (const auto& nv : need) inv.remove(nv.first, nv.second);
     repairedEnds[body.name].insert(k);
+    builtTiles[body.name].insert(kRiftTile + (uint64_t)k); // (#3861) built: never placed a second time
     return RiftRepairResult::Repaired;
 }
 
@@ -2384,6 +2528,7 @@ int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std:
         }
     for (int k = 0; k < 2; ++k) add(RingSite(*pf, StartOf(*pf, body.seed), k)); // and the ring sites near the start
     for (int k = 0; k < 2; ++k) add(RiftEnd(*pf, StartOf(*pf, body.seed), k, body.name)); // and the rift ends (#3804)
+    add(GateSite(*pf, StartOf(*pf, body.seed), body.name)); // and the ancient gate (#3861)
     for (int k = 0, n = PrecursorCount(body.name); k < n; ++k) // (#3822) and the precursor sites
         add(SiteOf(*pf, kPrecursorTile + (uint64_t)k, up, pf->radius, StartOf(*pf, body.seed), body.name));
     std::sort(out.begin(), out.end(), [](const SiteInfo& x, const SiteInfo& y) { return x.distance < y.distance; });
@@ -2432,7 +2577,7 @@ bool Structures_Test(Scene& world, Planetoid& body, Vector3 nearLocal) {
     for (size_t k = pending0; k < pending.size(); ++k) lootCount += (int)lootTables[pending[k].table].size();
     printf("bench: structures: %d sets, %d chests with loot waiting (%d table entries), %zu loot tables\n", (int)sets.size(), chests, lootCount, lootTables.size());
     (void)world;
-    return ok && chests == (int)sets.size() && lootCount > 0;
+    return ok && chests == Structures_ChestSetCount() && lootCount > 0;
 }
 
 
@@ -2463,6 +2608,7 @@ std::string Structures_PlacesText(bool discoveredOnly) {
         { "ruin", "Ruins: what is left of an earlier people - watchtowers, house walls, farmsteads, desert shrines. Built in the stone of their biome, half fallen, with a chest inside. Their stone and planks can be broken for materials." },
         { "wreck", "Crash sites: wreckage of a lander, scattered over a scorched patch. Tech parts in its chest: plates, wire, circuits, sometimes a power cell." },
         { "wonder", "Wonders: stone circles, crystal geodes, sinkholes. Odd places where the ground holds something - gems, quartz, a long fall." },
+        { "gate", "Ancient gates: a broken frame of black stone, left by whoever built here long before. It is dormant: it does not work, and there is nothing to repair." },
     };
     Ensure();
     std::string out;
@@ -2476,6 +2622,32 @@ std::string Structures_PlacesText(bool discoveredOnly) {
 }
 
 const char* Structures_LastSkip() { return lastSkip; }
+
+bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out) {
+    out = RuinGateInfo{};
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return false;
+    const Vector3 start = StartOf(*pf, body.seed);
+    const Site s = fresh ? FindGateSite(*pf, start, body.name) : GateSite(*pf, start, body.name); // fresh: recomputed, not the cache
+    if (!s.any) return false;
+    out.dir = s.dir; out.quarters = s.quarters; out.name = sets[s.set].name; out.start = start;
+    out.at = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+    out.biome = BiomeName(pf->biomeAt(s.dir, pf->elevation(s.dir)));
+    out.fromStart = GroundDistance(s.dir, start, pf->radius);
+    for (int k = 0; k < 2; ++k)
+        if (const Site r = RiftEnd(*pf, start, k, body.name); r.any) out.fromRiftEnd = std::min(out.fromRiftEnd, GroundDistance(r.dir, s.dir, pf->radius));
+    Vector3 t1, t2; TangentAxes(s.dir, t1, t2);
+    const float reach = 0.5f * kCellSize * std::max(sets[s.set].size.x, sets[s.set].size.z) + kWaterMargin;
+    for (int i = 0; i < 25; ++i) { // the footprint and its water margin
+        const float u = (float)(i % 5 - 2) * 0.5f * reach / pf->radius, v = (float)(i / 5 - 2) * 0.5f * reach / pf->radius;
+        out.wet += Wet(*pf, Vector3Normalize(Vector3Add(s.dir, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v))))) ? 1 : 0;
+    }
+    for (const BuiltSite& b : builtSites) out.built = out.built || (b.body == body.name && b.tile == kGateTile);
+    out.held = blockedMarks.count(body.name + out.name + ": something stands there") != 0;
+    out.found = foundTiles[body.name].count(kGateTile) != 0;
+    return true;
+}
 
 std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid& body, Vector3 nearLocal) {
     // (#1637) Each set that stands on the ground (not the wonders, which shape their own) built forced 40 m apart round the
@@ -3567,6 +3739,7 @@ TEST(Structures, RiftRepairChargesOnlyMissingBlocks) {
     for (const bool fillAll : { false, true }) {
         Structures_Reset();
         body.plots.reset();
+        body.edits = std::make_shared<TerrainDeltas>(); // (#3861) the last pass's cuts read as dug ground
         ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
         RunJob(body, jobs.back(), 1e9);
         jobs.clear();
@@ -4392,6 +4565,201 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     bool gifts = false;
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
+}
+
+// (#3861) No site of a tile is drawn within kGateClear of the gate. The control is the same tile on a body with no gate
+// (only "terra" has one), which is what the draw gives without the rule.
+TEST(Structures, GateKeepsOtherSitesAway) {
+    Ensure();
+    int crowded = 0; // tiles where the control has a site that close
+    for (uint32_t seed = 1; seed <= 100 && crowded < 3; ++seed) {
+        PlanetField pf(seed, 60000.0f, false);
+        pf.foliageSeed = 4242u;
+        const Vector3 start = StartOf(pf, seed);
+        const Site g = GateSite(pf, start, "terra");
+        if (!g.any) continue;
+        Vector3 t1, t2; TangentAxes(g.dir, t1, t2);
+        std::unordered_set<uint64_t> seen;
+        for (int k = 0; k < 25; ++k) {
+            const float a = (k % 5 - 2) * 0.5f * kGateClear / pf.radius, b = (k / 5 - 2) * 0.5f * kGateClear / pf.radius;
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(g.dir, Vector3Add(Vector3Scale(t1, a), Vector3Scale(t2, b)))), pf.radius, &centre);
+            if (!seen.insert(tile).second) continue;
+            const Site with = SiteOf(pf, tile, centre, pf.radius, start, "terra");
+            const Site without = SiteOf(pf, tile, centre, pf.radius, start, "nogate");
+            if (with.any) EXPECT_GE(GroundDistance(with.dir, g.dir, pf.radius), kGateClear) << "seed " << seed;
+            if (without.any && GroundDistance(without.dir, g.dir, pf.radius) < kGateClear) ++crowded;
+        }
+    }
+    EXPECT_GT(crowded, 0); // else the checks above proved nothing
+}
+
+// (#3861) A claim or a build at the gate holds it back without using up its tile: it is built once the place is free.
+TEST(Structures, GateWaitsForAFreePlace) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name);
+    ASSERT_TRUE(g.any);
+    const Vector3 ground = Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir));
+    Scene& world = UnitTest::FieldOnlyScene(); // ruin_gate.st has no guards
+    Structures_Reset();
+    Claims_Reset();
+    std::string why;
+    ASSERT_NE(Claims_Make(1, 1, body.name, ground, 30.0f, 0, why), 0u) << why;
+    BuildAround(world, body, ground);
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u) << "claimed";
+    Claims_Reset();
+    body.plots = std::make_unique<PlotSet>();
+    Plot* mine = body.plots->found(ground); // a player's plot
+    ASSERT_TRUE(mine != nullptr);
+    ASSERT_GE(mine->place(Part{ PartType::Cube, mine->cellAt(mine->toPlot(ground)), 0, 0 }), 0); // (an empty plot is no build)
+    BuildAround(world, body, ground);
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u) << "a build nearby";
+    body.plots.reset();
+    BuildAround(world, body, ground);
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 1u) << lastSkip;
+    RuinGateInfo info;
+    ASSERT_TRUE(Structures_TestRuinGate(body, false, info));
+    EXPECT_TRUE(info.built) << lastSkip;
+    Structures_Reset();
+}
+
+// (#3861) With every spot to 240 m changed the gate looks further out; with every spot changed the map says so.
+TEST(Structures, GateLooksFurtherOrSaysSo) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Structures_Reset();
+    Claims_Reset();
+    Nav_Reset();
+    const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name);
+    ASSERT_TRUE(g.any);
+    auto groundOf = [&](Vector3 d) { return Vector3Scale(d, pf->radius + pf->elevation(d)); };
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto crater = [&](Vector3 d) { ApplyTerrainEdit(body, Explosives_CraterEdit(groundOf(d), 3.5f), EditCause::Crater); };
+    body.edits = std::make_shared<TerrainDeltas>();
+    crater(g.dir);
+    for (int k = 0; k < 6 * 8; ++k) crater(MoveSpot(g.dir, pf->radius, k));
+    Site far = g;
+    ASSERT_TRUE(PlaceOnly(body, *pf, sets[g.set], far)) << lastSkip;
+    EXPECT_GT(GroundDistance(far.dir, g.dir, pf->radius), 250.0f);
+    for (int k = 6 * 8; k < kMoveSpots; ++k) crater(MoveSpot(g.dir, pf->radius, k));
+    BuildAround(world, body, groundOf(g.dir));
+    BuildAround(world, body, groundOf(g.dir));
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u);
+    EXPECT_EQ(Nav_WaypointCount(), 1);
+    Structures_Reset();
+}
+
+// (#3861) Nature never holds the gate back: with a crater and a seep's basin on its place it builds beside them, at the
+// same spot every time. A player's claim holds it there, marked on the map, until the claim is gone.
+TEST(Structures, GateNotHeldBackByNature) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Structures_Reset();
+    Claims_Reset();
+    Nav_Reset();
+    const Vector3 start = StartOf(*pf, body.seed);
+    const Site g = GateSite(*pf, start, body.name);
+    ASSERT_TRUE(g.any);
+    const Vector3 ground = Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir));
+    Vector3 t1, t2; TangentAxes(g.dir, t1, t2);
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto nature = [&] {
+        body.edits = std::make_shared<TerrainDeltas>();
+        ApplyTerrainEdit(body, Explosives_CraterEdit(Vector3Add(ground, Vector3Scale(t1, 8.0f)), 3.5f), EditCause::Crater);
+        TerrainEdit basin{}; // ambience.cpp's seep bowl
+        basin.center = Vector3Add(ground, Vector3Add(Vector3Scale(t2, 8.0f), Vector3Scale(g.dir, 2.6f)));
+        basin.radius = 3.6f; basin.carve = true;
+        ApplyTerrainEdit(body, basin, EditCause::Ambience);
+    };
+    nature();
+    std::string why;
+    ASSERT_NE(Claims_Make(1, 1, body.name, ground, 30.0f, 0, why), 0u) << why;
+    BuildAround(world, body, ground);
+    BuildAround(world, body, ground);
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u);
+    EXPECT_STREQ(lastSkip, "a claim");
+    EXPECT_EQ(Nav_WaypointCount(), 1);
+    Claims_Reset();
+    BuildAround(world, body, ground);
+    ASSERT_EQ(builtTiles[body.name].count(kGateTile), 1u) << lastSkip;
+    EXPECT_EQ(Nav_WaypointCount(), 0);
+    const Site moved = GateSite(*pf, start, body.name);
+    const float off = GroundDistance(moved.dir, g.dir, pf->radius);
+    EXPECT_GT(off, 20.0f);
+    EXPECT_LT(off, 250.0f);
+    Site again = g;
+    nature();
+    ASSERT_TRUE(PlaceOnly(body, *pf, sets[g.set], again = FindGateSite(*pf, start, body.name)));
+    EXPECT_LT(Vector3Distance(again.dir, moved.dir), 1e-6f);
+    Structures_Reset();
+}
+
+// (#3861) A site is not built into a claim or dug ground; the same spot builds when free.
+TEST(Structures, SiteKeepsOffPlayerWork) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    body.edits = std::make_shared<TerrainDeltas>();
+    const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name); // a spot that suits a site
+    ASSERT_TRUE(g.any);
+    const Vector3 ground = Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir));
+    Vector3 t1, t2; TangentAxes(g.dir, t1, t2);
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto build = [&] { return BuildSite(&world, body, *pf, kRingTile + 900, g, false); };
+    auto dig = [&](float away) { // a 1 m hole in the surface `away` m from the middle, no parts
+        const Vector3 d = Vector3Normalize(Vector3Add(ground, Vector3Scale(t1, away)));
+        TerrainEdit hole{};
+        hole.center = Vector3Scale(d, pf->radius + pf->elevation(d));
+        hole.radius = 1.0f;
+        hole.carve = true;
+        ApplyTerrainEdit(body, hole, EditCause::Test);
+    };
+    Structures_Reset();
+    Claims_Reset();
+    std::string why;
+    ASSERT_NE(Claims_Make(1, 1, body.name, ground, 30.0f, 0, why), 0u) << why;
+    EXPECT_LT(build(), 0);
+    EXPECT_STREQ(lastSkip, "a claim");
+    Claims_Reset();
+    dig(6.0f);
+    EXPECT_LT(build(), 0);
+    EXPECT_STREQ(lastSkip, "dug or levelled ground");
+    body.edits = std::make_shared<TerrainDeltas>();
+    dig(60.0f); // well away
+    EXPECT_GT(build(), 0) << lastSkip;
+    Structures_Reset();
+}
+
+// (#3861) Sites build on high ground: "near the ground" is measured from the ground there, not from the radius.
+TEST(Structures, GateBuildsOnAMountain) {
+    Ensure();
+    for (uint32_t seed = 1; seed <= 200; ++seed) {
+        Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, seed, 60000.0f);
+        auto pf = std::make_shared<PlanetField>(seed, 60000.0f, false);
+        pf->foliageSeed = 4242u;
+        body.field = pf;
+        const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name);
+        if (!g.any || pf->elevation(g.dir) <= 400.0f) continue;
+        Structures_Reset();
+        Claims_Reset();
+        BuildAround(UnitTest::FieldOnlyScene(), body, Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir)));
+        EXPECT_EQ(builtTiles[body.name].count(kGateTile), 1u) << "seed " << seed << ": " << lastSkip;
+        Structures_Reset();
+        return;
+    }
+    FAIL() << "no seed with the gate above 400 m";
 }
 
 TEST(Structures, GiantOakSitePlantsAGiant) { // (#164)

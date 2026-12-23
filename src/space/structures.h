@@ -32,6 +32,7 @@ void Structures_BenchPlace(Planetoid& body, int nParts);
 void Structures_Save(FILE* f);
 bool Structures_LoadLine(const char* tok, FILE* f);
 int Structures_SetCount();              // sets loaded (tests)
+int Structures_ChestSetCount();         // sets that hold a chest (not gates or rift ends)
 // The Help tab's Places page (#164): a paragraph per kind of site (with discoveredOnly, only the kinds found).
 std::string Structures_PlacesText(bool discoveredOnly);
 // Tests (--test-structures): every set built at sites round the player; parts placed, chests filled.
@@ -85,6 +86,17 @@ RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 
 enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
 struct RiftTravel { Vector3 destLocal{}, destDir{}; };
 RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out);
+// Tests (#3861): the body's ancient ruin gate (Terra only; false: none). fresh: recomputed from the seed, not the cache.
+struct RuinGateInfo {
+    Vector3 at{}, dir{}, start{};  // at: body-local, on the ground
+    int quarters = 0;              // its turn: the frame faces the plot's north (even) or east (odd)
+    std::string name, biome;
+    float fromStart = 0.0f, fromRiftEnd = 1e9f; // m of ground
+    int wet = 0;                   // wet samples over its footprint and water margin
+    bool built = false, found = false;
+    bool held = false;             // a claim, a build or changed ground everywhere keeps it unbuilt: marked on the map
+};
+bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out);
 // (#3859) The rift end of this body's pair within `range` m of body-local `local`, the nearer one; -1: none.
 int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range);
 // (#3859) What a repair of end `k` still lacks from `inv`, "<item> x<count>" joined by ", " ("": nothing).
