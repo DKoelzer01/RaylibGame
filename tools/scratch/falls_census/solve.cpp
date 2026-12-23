@@ -26,12 +26,13 @@ static float R, SCL;
 static unsigned SEED;
 
 // ---- the game's step (rivers.cpp GradeProfile, copied) ----
+static float gTotal = 1e9f; // m: the most the final bed may lie under today's level
 static void Grade(const std::vector<float>& f, const std::vector<float>& maxCut, std::vector<float>& L) {
     for (int i = (int)TOPO.size() - 1; i >= 0; --i) {
         const int k = TOPO[i], p = N[k].p;
         if (p < 0 || maxCut[k] <= 0.0f) continue;
         const float graded = (L[k] + f[k] * L[p]) / (1.0f + f[k]);
-        L[k] = std::min(L[k], std::max({ graded, L[k] - maxCut[k], N[k].floorL, L[p] }));
+        L[k] = std::min(L[k], std::max({ graded, L[k] - maxCut[k], N[k].floorL, N[k].Lb - gTotal, L[p] }));
     }
 }
 
@@ -188,6 +189,7 @@ static std::vector<Site> Dedup(std::vector<Site> c) {
 }
 
 enum Base { GAME, GRADED };
+static int UPHILL = 0, SOLVES = 0;
 static std::vector<float> Graded; // the uniform profile integrated from mouths and lakes
 static void BuildGraded() {
     const int n = (int)N.size();
@@ -214,6 +216,15 @@ static void BuildGraded() {
         const float U = have[r] > 0 ? (float)(need[r] / have[r]) : 0.0f;
         Graded[k] = Graded[p] + U * N[k].len / std::max(N[k].s, 0.05f);
     }
+    // No level below the downstream node (review 2026-12-22 finding 1). A lake or filled node is held at today's level while
+    // the ground around it moves. CENSUS_FILL=cap (default): the ground downstream of it is held no higher than it.
+    // raise: the lake is lifted to the ground downstream. old: the broken base, kept for the comparison.
+    const char* mode = getenv("CENSUS_FILL");
+    const std::string m = mode ? mode : "cap";
+    if (m == "cap")
+        for (int k : TOPO) { const int p = N[k].p; if (p >= 0) Graded[p] = std::min(Graded[p], Graded[k]); } // sources first
+    else if (m == "raise")
+        for (int i = n - 1; i >= 0; --i) { const int k = TOPO[i], p = N[k].p; if (p >= 0) Graded[k] = std::max(Graded[k], Graded[p]); }
 }
 
 // The game's profile step with rock hardness `hard`, from the chosen base levels; limit = the most a node is lowered.
@@ -229,6 +240,8 @@ static std::vector<float> Solve(Base base, const std::vector<float>& hard, float
         cut[k] = limit * std::clamp((0.5f - hard[k]) / (0.5f - 0.1f), 0.0f, 1.0f);
     }
     Grade(f, cut, L);
+    int up = 0; for (int k = 0; k < n; ++k) up += N[k].p >= 0 && L[k] < L[N[k].p] - 0.01f;
+    UPHILL = std::max(UPHILL, up); ++SOLVES;
     return L;
 }
 struct Cfg { Base base; bool b; Par par; float limit = 6.0f; bool meanU = false; };
@@ -300,7 +313,7 @@ static std::vector<Site> Candidates(const Cfg& c, const Shift& sh, bool shapes) 
 static std::vector<Site> Falls(const std::vector<Site>& c, float share, int kind = 0) { // kind: 0 all, 1 fault, 2 hard over soft, 3 fracture
     std::vector<Site> v;
     for (const Site& s : c)
-        if (s.share >= share - 1e-4f && (kind == 0 || (kind == 1 && s.fault) || (kind == 2 && s.hos && !s.fault) || (kind == 3 && s.frac && !s.fault))) v.push_back(s);
+        if (s.share >= share - 1e-4f && ((kind == 0 && !s.fault) || (kind == 1 && s.fault) || (kind == 2 && s.hos && !s.fault) || (kind == 3 && s.frac && !s.fault))) v.push_back(s);
     return Dedup(v);
 }
 
@@ -422,7 +435,319 @@ static void Extra(const std::vector<std::vector<std::string>>& cf) {
     FINE = 0.0f;
 }
 
+
+static void Limits() {
+    const int n = (int)N.size();
+    const std::vector<float> G0 = Graded;
+    double area = 0; // not used for planet share
+    struct V { const char* name; float dn, up; };
+    const V vs[] = { {"6",6,6}, {"12",12,12}, {"25",25,25}, {"50",50,50}, {"100",100,100}, {"200",200,200}, {"400",400,400}, {"none",1e9f,1e9f},
+                     {"lower 50, raise 0",50,0}, {"lower 100, raise 0",100,0}, {"lower 200, raise 0",200,0}};
+    printf("seed %u R %.0f river %.0f eligible %.0f\n", SEED, R, KM, KM4);
+    printf("| limit | falls/100 km eligible | falls | km per fall | spacing median/p90 m | <0.5%% km | <1.5%% km (share) | longest <1.5%% m | stretches >=1 km (km) | >6.5%% | >20%% | nodes at limit | move p50/p90 abs m | river moved >5 m km | >50 m km | strip km2 | max down/up |\n");
+    for (const V& v : vs) {
+        for (int k = 0; k < n; ++k) Graded[k] = std::clamp(G0[k], N[k].Lb - v.dn, N[k].Lb + v.up);
+        gTotal = v.dn;
+        Cfg c{ GRADED, true, {}, 1e9f }; if (const char* e = getenv("CENSUS_P")) c.par.p = (float)atof(e);
+        const auto s = Falls(Candidates(c, {}, false), 0.5f);
+        int none; const auto sp = Spacing(s, &none);
+        const HardFn f = Rock(c, {});
+        std::vector<float> hard(n); for (int k = 0; k < n; ++k) hard[k] = f(N[k], (Graded[k] - N[k].depth) / SCL);
+        const std::vector<float> L = Solve(GRADED, hard, 1e9f);
+        std::vector<char> slow(n, 0); double s05 = 0, s15 = 0, s65 = 0, s20 = 0, m5 = 0, m50 = 0, strip = 0; float maxDn = 0, maxUp = 0; int at = 0, el = 0; std::vector<float> mv;
+        for (int k = 0; k < n; ++k) {
+            if (N[k].lake) continue;
+            const float dm = fabsf(L[k] - N[k].Lb);
+            if (dm > 5) { m5 += LenOf(k) / 1000; strip += LenOf(k) * 2.0 * dm / 0.577 / 1e6; } // both sides laid back at 30 degrees
+            if (dm > 50) m50 += LenOf(k) / 1000;
+            maxDn = std::max(maxDn, N[k].Lb - L[k]); maxUp = std::max(maxUp, L[k] - N[k].Lb);
+            if (!Eligible(k)) continue;
+            ++el; mv.push_back(dm); at += (G0[k] - N[k].Lb < -v.dn) || (G0[k] - N[k].Lb > v.up);
+            const float sl = (L[k] - Interp(L, Go(k, 500.0f))) / 500.0f;
+            const float len = LenOf(k) / 1000;
+            if (sl < 0.005f) s05 += len;
+            if (sl < 0.015f) { s15 += len; slow[k] = 1; }
+            if (sl >= 0.065f) s65 += len;
+            if (sl >= 0.2f) s20 += len;
+        }
+        std::vector<float> run(n, 0.0f); float longest = 0; double longKm = 0; int longN = 0;
+        for (int k : TOPO) {
+            if (!slow[k]) continue;
+            float up = 0; for (int j : KIDS[k]) up = std::max(up, run[j]);
+            run[k] = up + LenOf(k); longest = std::max(longest, run[k]);
+            const int p = N[k].p;
+            if ((p < 0 || !slow[p]) && run[k] >= 1000) { ++longN; longKm += run[k] / 1000; }
+        }
+        std::sort(mv.begin(), mv.end());
+        printf("| %s | %.2f | %zu | %.1f | %.0f/%.0f | %.0f | %.0f (%.0f%%) | %.0f | %d (%.0f) | %.0f%% | %.0f%% | %.0f%% | %.1f/%.1f | %.0f | %.0f | %.0f | %.0f/%.0f |\n",
+               v.name, 100.0 * s.size() / KM4, s.size(), KM4 / std::max<size_t>(1, s.size()), Q(sp, .5f), Q(sp, .9f), s05, s15, 100 * s15 / KM4, longest, longN, longKm,
+               100 * s65 / KM4, 100 * s20 / KM4, 100.0 * at / el, Q(mv, .5f), Q(mv, .9f), m5, m50, strip, maxDn, maxUp);
+        fflush(stdout);
+    }
+    Graded = G0; gTotal = 1e9f;
+    // today's game profile, same slow-river measures
+    {
+        std::vector<float> L(n); for (int k = 0; k < n; ++k) L[k] = N[k].La;
+        double s05 = 0, s15 = 0, s65 = 0, s20 = 0; std::vector<char> slow(n, 0);
+        for (int k = 0; k < n; ++k) { if (!Eligible(k)) continue; const float sl = (L[k] - Interp(L, Go(k, 500.0f))) / 500.0f, len = LenOf(k) / 1000;
+            if (sl < 0.005f) s05 += len; if (sl < 0.015f) { s15 += len; slow[k] = 1; } if (sl >= 0.065f) s65 += len; if (sl >= 0.2f) s20 += len; }
+        std::vector<float> run(n, 0.0f); float longest = 0;
+        for (int k : TOPO) { if (!slow[k]) continue; float up = 0; for (int j : KIDS[k]) up = std::max(up, run[j]); run[k] = up + LenOf(k); longest = std::max(longest, run[k]); }
+        printf("today's game (with its falls): <0.5%% %.0f km, <1.5%% %.0f km, longest %.0f m, >6.5%% %.0f km, >20%% %.0f km\n", s05, s15, longest, s65, s20);
+    }
+    // graded-base deviation and levels, eligible nodes
+    std::vector<float> lv, d; for (int k = 0; k < n; ++k) if (Eligible(k)) { lv.push_back(N[k].Lb); d.push_back(G0[k] - N[k].Lb); }
+    std::sort(lv.begin(), lv.end()); std::sort(d.begin(), d.end());
+    printf("today level p10/50/90 %.0f %.0f %.0f; graded-today p5/10/25/50/75/90/95 %.0f %.0f %.0f %.0f %.0f %.0f %.0f\n", Q(lv,.1f), Q(lv,.5f), Q(lv,.9f), Q(d,.05f), Q(d,.1f), Q(d,.25f), Q(d,.5f), Q(d,.75f), Q(d,.9f), Q(d,.95f));
+}
+
+static void Extra2() {
+    const int n = (int)N.size();
+    const std::vector<float> G0 = Graded;
+    std::vector<float> dist(n, 0.0f), mouth(n, 0.0f);
+    for (int i = n - 1; i >= 0; --i) { const int k = TOPO[i], p = N[k].p; if (p < 0) mouth[k] = N[k].Lb; else { mouth[k] = mouth[p]; dist[k] = dist[p] + N[k].len; } }
+    printf("| variant | falls/100 km eligible | km per fall | <0.5%% km | <1.5%% km | stretches>=1 km of <0.5%% (km) | longest <0.5%% m | max lowered m | max raised m |\n");
+    auto run = [&](const char* name, float cut) {
+        Cfg c{ GRADED, true, {}, cut }; if (const char* e = getenv("CENSUS_P")) c.par.p = (float)atof(e);
+        const auto s = Falls(Candidates(c, {}, false), 0.5f);
+        const HardFn f = Rock(c, {});
+        std::vector<float> hard(n); for (int k = 0; k < n; ++k) hard[k] = f(N[k], (Graded[k] - N[k].depth) / SCL);
+        const std::vector<float> L = Solve(GRADED, hard, cut);
+        double s05 = 0, s15 = 0, lk = 0; float lo = 0, hi = 0, longest = 0; int ns = 0; std::vector<char> slow(n, 0); std::vector<float> r(n, 0.0f);
+        for (int k = 0; k < n; ++k) {
+            if (N[k].lake) continue;
+            lo = std::max(lo, N[k].Lb - L[k]); hi = std::max(hi, L[k] - N[k].Lb);
+            if (!Eligible(k)) continue;
+            const float sl = (L[k] - Interp(L, Go(k, 500.0f))) / 500.0f;
+            if (sl < 0.005f) { s05 += LenOf(k) / 1000; slow[k] = 1; }
+            if (sl < 0.015f) s15 += LenOf(k) / 1000;
+        }
+        for (int k : TOPO) {
+            if (!slow[k]) continue;
+            float up = 0; for (int j : KIDS[k]) up = std::max(up, r[j]);
+            r[k] = up + LenOf(k); longest = std::max(longest, r[k]);
+            if ((N[k].p < 0 || !slow[N[k].p]) && r[k] >= 1000) { ++ns; lk += r[k] / 1000; }
+        }
+        printf("| %s | %.2f | %.1f | %.0f | %.0f | %d (%.0f) | %.0f | %.0f | %.0f |\n", name, 100.0f * s.size() / KM4, KM4 / std::max<size_t>(1, s.size()), s05, s15, ns, lk, longest, lo, hi);
+        fflush(stdout);
+    };
+    char nm[96];
+    for (float D : { 0.0f, 50.0f, 100.0f, 200.0f })
+        for (float cut : { 20.0f }) {
+            for (int k = 0; k < n; ++k) Graded[k] = std::clamp(G0[k], N[k].Lb - D, N[k].Lb + D);
+            snprintf(nm, sizeof nm, "graded, +-%.0f, rock cut %.0f", D, cut); run(nm, cut);
+        }
+    for (float X : { 2000.0f, 5000.0f })
+        for (float D : { 50.0f, 100.0f, 200.0f }) {
+            gTotal = D;
+            for (int k = 0; k < n; ++k) {
+                const float base = std::clamp(G0[k], N[k].Lb - D, N[k].Lb + D);
+                const float cap = mouth[k] + 0.004f * std::min(dist[k], X) + 0.1f * std::max(0.0f, dist[k] - X);
+                Graded[k] = std::min(base, std::max(cap, N[k].Lb - D));
+            }
+            snprintf(nm, sizeof nm, "total <=%.0f + slow coast, last %.0f km", D, X / 1000); run(nm, 1e9f);
+        }
+    gTotal = 1e9f;
+    Graded = G0;
+}
+
+static void Check() {
+    const int n = (int)N.size();
+    Cfg c{ GRADED, true, {}, 1e9f };
+    std::vector<char> above5(n, 0); int below = 0, links = 0, cliffs = 0; float worst = 0, cliff = 0;
+    for (int i = n - 1; i >= 0; --i) {
+        const int k = TOPO[i], p = N[k].p; if (p < 0) continue;
+        const float up = Graded[p] - Graded[k];
+        if (up > 0.01f) { ++below; worst = std::max(worst, up); links += Eligible(k); }
+        above5[k] = above5[p] || up > 5.0f;
+        if (Eligible(k) && N[p].filled == 0 && N[k].filled && Graded[k] - Graded[p] > 5.0f) { ++cliffs; cliff = std::max(cliff, Graded[k] - Graded[p]); }
+    }
+    double km5 = 0; for (int k = 0; k < n; ++k) if (Eligible(k) && above5[k]) km5 += LenOf(k) / 1000;
+    const auto v = Falls(Candidates(c, {}, false), 0.5f); int bad = 0; for (const Site& s : v) bad += above5[s.k];
+    std::vector<float> d; for (int k = 0; k < n; ++k) if (Eligible(k)) d.push_back(Graded[k] - N[k].Lb); std::sort(d.begin(), d.end());
+    printf("nodes under their downstream node %d (up to %.0f m), eligible uphill links %d, eligible km above an uphill step > 5 m %.0f (%.0f%%)\n", below, worst, links, km5, 100 * km5 / KM4);
+    printf("headline falls %zu, of them above such a step %d\n", v.size(), bad);
+    printf("eligible links that step down > 5 m out of a lake or filled node %d (largest %.0f m)\n", cliffs, cliff);
+    printf("base minus today, eligible: p10 %.0f median %.0f p90 %.0f min %.0f max %.0f\n", Q(d, .1f), Q(d, .5f), Q(d, .9f), Q(d, 0.0f), Q(d, 1.0f));
+}
+
+// ---- one solved bed, over the nodes in `in` (empty = all) ----
+struct M { double km = 0, s05 = 0, s15 = 0, s65 = 0, s20 = 0, m5 = 0, m50 = 0, strip = 0; int falls = 0, faults = 0, uphill = 0; float lo = 0, hi = 0, p50 = 0, p90 = 0, longest = 0; };
+static M Measure(const Cfg& c, const std::vector<char>& in) {
+    const int n = (int)N.size(); M m;
+    const auto cand = Candidates(c, {}, false);
+    for (const Site& s : Falls(cand, 0.5f)) m.falls += in.empty() || in[s.k];
+    std::vector<Site> fa; for (const Site& s : cand) if (s.fault) fa.push_back(s);
+    for (const Site& s : Dedup(fa)) m.faults += in.empty() || in[s.k];
+    const HardFn f = Rock(c, {});
+    const std::vector<float> B = BaseLevels(c.base);
+    std::vector<float> hard(n); for (int k = 0; k < n; ++k) hard[k] = f(N[k], (B[k] - N[k].depth) / SCL);
+    const std::vector<float> L = Solve(c.base, hard, c.limit);
+    std::vector<float> mv, run(n, 0.0f); std::vector<char> slow(n, 0);
+    for (int k = 0; k < n; ++k) {
+        if (N[k].p >= 0 && L[k] < L[N[k].p] - 0.01f) ++m.uphill;
+        if (N[k].lake || (!in.empty() && !in[k])) continue;
+        const float dm = fabsf(L[k] - N[k].Lb);
+        m.lo = std::max(m.lo, N[k].Lb - L[k]); m.hi = std::max(m.hi, L[k] - N[k].Lb);
+        if (dm > 5) { m.m5 += LenOf(k) / 1000; m.strip += LenOf(k) * 2.0 * dm / 0.577 / 1e6; }
+        if (dm > 50) m.m50 += LenOf(k) / 1000;
+        if (!Eligible(k)) continue;
+        const float len = LenOf(k) / 1000, sl = (L[k] - Interp(L, Go(k, 500.0f))) / 500.0f;
+        m.km += len; mv.push_back(dm);
+        if (sl < 0.005f) m.s05 += len;
+        if (sl < 0.015f) { m.s15 += len; slow[k] = 1; }
+        if (sl >= 0.065f) m.s65 += len;
+        if (sl >= 0.2f) m.s20 += len;
+    }
+    for (int k : TOPO) { if (!slow[k]) continue; float up = 0; for (int j : KIDS[k]) up = std::max(up, run[j]); run[k] = up + LenOf(k); m.longest = std::max(m.longest, run[k]); }
+    std::sort(mv.begin(), mv.end()); m.p50 = Q(mv, .5f); m.p90 = Q(mv, .9f);
+    if (in.empty()) m.km = KM4; // the census's own denominator (mouth nodes included)
+    return m;
+}
+static void Head() {
+    printf("| bed | km per fall | falls/100 km | falls | fault crossings (apart) | <0.5%% km | <1.5%% km | longest <1.5%% km | >6.5%% | >20%% | move p50/p90 m | moved >5 m km | >50 m km | strip km2 | max down/up m | uphill links |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+}
+static void Row(const char* name, const Cfg& c) {
+    const M m = Measure(c, {});
+    printf("| %s | %.1f | %.2f | %d | %d | %.0f | %.0f | %.1f | %.1f%% | %.1f%% | %.0f/%.0f | %.0f | %.0f | %.0f | %.0f/%.0f | %d |\n", name, m.km / std::max(1, m.falls), 100.0 * m.falls / m.km, m.falls, m.faults,
+           m.s05, m.s15, m.longest / 1000, 100 * m.s65 / m.km, 100 * m.s20 / m.km, m.p50, m.p90, m.m5, m.m50, m.strip, m.lo, m.hi, m.uphill);
+    fflush(stdout);
+}
+
+// Step 1 (today's ground) and every step 2 limit, both interbed probabilities.
+static void Plan() {
+    const int n = (int)N.size();
+    const std::vector<float> G0 = Graded;
+    printf("seed %u eligible %.0f km\n", SEED, KM4);
+    for (float p : { 0.3f, 0.4f }) {
+        Par par; par.p = p;
+        printf("\n### interbed probability %.1f\n", p); Head();
+        char nm[96];
+        for (float cut : { 6.0f, 20.0f }) { snprintf(nm, sizeof nm, "step 1: today's ground, %.0f m cut", cut); Row(nm, { GAME, true, par, cut }); }
+        for (float D : { 50.0f, 100.0f, 200.0f }) {
+            for (int k = 0; k < n; ++k) Graded[k] = std::clamp(G0[k], N[k].Lb - D, N[k].Lb + D);
+            snprintf(nm, sizeof nm, "floor +-%.0f, 20 m cut", D); Row(nm, { GRADED, true, par, 20.0f });
+        }
+        for (float D : { 50.0f, 100.0f, 120.0f, 200.0f }) {
+            for (int k = 0; k < n; ++k) Graded[k] = std::clamp(G0[k], N[k].Lb - D, N[k].Lb + D);
+            gTotal = D; snprintf(nm, sizeof nm, "hard limit %.0f on the final bed", D); Row(nm, { GRADED, true, par, 1e9f }); gTotal = 1e9f;
+        }
+        Graded = G0;
+        Row("no limit (census headline base)", { GRADED, true, par, 1e9f });
+    }
+}
+
+// Fitted floor inside today +-D (never under the mouth): every link no steeper than smax where the band allows it, and
+// otherwise as near the graded base G as the band and "downhill" permit. G must itself run downhill.
+static std::vector<float> Fit(const std::vector<float>& G, float D, float smax) {
+    const int n = (int)N.size();
+    std::vector<float> lo(n), hi(n), mouth(n), L(n);
+    for (int i = n - 1; i >= 0; --i) { const int k = TOPO[i], p = N[k].p; mouth[k] = p < 0 ? N[k].Lb : mouth[p]; }
+    for (int k = 0; k < n; ++k) { const bool fix = N[k].p < 0; lo[k] = fix ? N[k].Lb : std::max(N[k].Lb - D, mouth[k]); hi[k] = fix ? N[k].Lb : N[k].Lb + D; }
+    for (int k : TOPO) { // sources first: what the rivers above allow
+        const int p = N[k].p; if (p < 0) continue;
+        lo[k] = std::min(lo[k], hi[k]);
+        hi[p] = std::min(hi[p], hi[k]); if (N[p].p >= 0) lo[p] = std::max(lo[p], lo[k] - smax * LenOf(k));
+    }
+    for (int i = n - 1; i >= 0; --i) { // downstream first
+        const int k = TOPO[i], p = N[k].p; if (p < 0) { L[k] = N[k].Lb; continue; }
+        const float a = std::max(std::min(lo[k], hi[k]), L[p]), b = std::max(a, std::min(hi[k], L[p] + smax * LenOf(k)));
+        L[k] = std::clamp(G[k], a, b);
+    }
+    return L;
+}
+static void Fitted() {
+    const std::vector<float> G0 = Graded;
+    printf("seed %u eligible %.0f km\n", SEED, KM4);
+    for (float p : { 0.3f, 0.4f }) {
+        Par par; par.p = p;
+        printf("\n### interbed probability %.1f, floor +-100, 20 m cut\n", p); Head();
+        for (float smax : { 0.20f, 0.15f, 0.10f, 0.05f }) {
+            Graded = Fit(G0, 100.0f, smax);
+            char nm[96]; snprintf(nm, sizeof nm, "fitted floor, links <= %.0f%%", 100 * smax); Row(nm, { GRADED, true, par, 20.0f });
+        }
+    }
+    const std::vector<float> Z = Fit(G0, 100.0f, 0.2f);
+    double forced = 0; for (int k = 0; k < (int)N.size(); ++k) if (Eligible(k) && Z[k] - Z[N[k].p] > 0.2f * LenOf(k) + 0.01f) forced += LenOf(k) / 1000;
+    printf("\nlinks whose floor is still above 20%% after fitting: %.1f km (%.1f%%)\n", forced, 100 * forced / KM4);
+    Graded = G0;
+}
+
+// Coast shaping on two drainage trees: within X km of the mouth, rivers of at least A km2 are held to 0.4%.
+static void Basins() {
+    const int n = (int)N.size();
+    const std::vector<float> G0 = Graded;
+    std::vector<int> root(n); std::vector<float> dist(n, 0.0f);
+    for (int i = n - 1; i >= 0; --i) { const int k = TOPO[i], p = N[k].p; root[k] = p < 0 ? k : root[p]; if (p >= 0) dist[k] = dist[p] + N[k].len; }
+    std::vector<double> km(n, 0.0); std::vector<std::vector<float>> lv(n);
+    for (int k = 0; k < n; ++k) if (Eligible(k)) { km[root[k]] += LenOf(k) / 1000; lv[root[k]].push_back(N[k].Lb - N[root[k]].Lb); }
+    // The two basins (40 km or more of eligible river) with the most falls on the unshaped floor at 0.4: where the choice bites.
+    std::vector<float> base(n); for (int k = 0; k < n; ++k) base[k] = std::clamp(G0[k], N[k].Lb - 100.0f, N[k].Lb + 100.0f);
+    const bool fitted = getenv("CENSUS_BASE") && std::string(getenv("CENSUS_BASE")) == "fit";
+    if (fitted) base = Fit(G0, 100.0f, 0.15f);
+    std::vector<int> nf(n, 0);
+    { Par par; par.p = 0.4f; Graded = base; for (const Site& s : Falls(Candidates({ GRADED, true, par, 20.0f }, {}, false), 0.5f)) ++nf[root[s.k]]; }
+    std::vector<std::pair<int, int>> big;
+    for (int r = 0; r < n; ++r) if (km[r] >= 40.0) { std::sort(lv[r].begin(), lv[r].end()); big.push_back({ nf[r], r }); }
+    std::sort(big.rbegin(), big.rend());
+    if (big.size() < 2) return;
+    const std::pair<const char*, int> B[3] = { { "basin A (most falls)", big[0].second }, { "basin B (second most)", big[1].second }, { "all rivers", -1 } };
+    printf("seed %u: %zu basins of 40 km or more eligible river; %s, 20 m cut\n", SEED, big.size(), fitted ? "fitted floor +-100, links <= 15%" : "clamped floor +-100");
+    struct V { float X, A; };
+    const V vs[] = { {0,0}, {2000,100}, {5000,100}, {2000,20}, {5000,20}, {10000,20}, {2000,4}, {5000,4} };
+    for (const auto& b : B) {
+        std::vector<char> in; double basinKm = KM4;
+        if (b.second >= 0) { in.assign(n, 0); for (int k = 0; k < n; ++k) in[k] = root[k] == b.second; basinKm = km[b.second]; }
+        float far = 0; for (int k = 0; k < n; ++k) if (Eligible(k) && (in.empty() || in[k])) far = std::max(far, dist[k]);
+        printf("\n### %s: %.0f km eligible, longest course %.1f km", b.first, basinKm, far / 1000);
+        if (b.second >= 0) printf(", median %.0f m above its mouth", Q(lv[b.second], .5f));
+        printf("\n| slow reach | falls p0.3 | km per fall p0.3 | falls p0.4 | km per fall p0.4 | <0.5%% km | <1.5%% km | longest <1.5%% km | >20%% | max lowered m | uphill |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
+        for (const V& v : vs) {
+            for (int k = 0; k < n; ++k) {
+                Graded[k] = base[k];
+                if (v.X > 0 && N[k].q >= v.A * 1e6f) { // q: drainage, m2
+                    const float cap = N[root[k]].Lb + 0.004f * std::min(dist[k], v.X) + 0.1f * std::max(0.0f, dist[k] - v.X);
+                    Graded[k] = std::min(base[k], std::max(cap, N[k].Lb - 100.0f));
+                }
+            }
+            for (int k : TOPO) { const int p = N[k].p; if (p >= 0) Graded[p] = std::min(Graded[p], Graded[k]); } // still downhill
+            Par par3, par4; par4.p = 0.4f;
+            const M a = Measure({ GRADED, true, par3, 20.0f }, in), m = Measure({ GRADED, true, par4, 20.0f }, in);
+            char nm[96]; if (v.X == 0) snprintf(nm, sizeof nm, "none"); else snprintf(nm, sizeof nm, "last %.0f km, rivers >= %.0f km2", v.X / 1000, v.A);
+            printf("| %s | %d | %.1f | %d | %.1f | %.0f | %.0f | %.1f | %.0f%% | %.0f | %d |\n", nm, a.falls, a.km / std::max(1, a.falls), m.falls, m.km / std::max(1, m.falls),
+                   m.s05, m.s15, m.longest / 1000, 100 * m.s20 / m.km, m.lo, m.uphill);
+            fflush(stdout);
+        }
+    }
+    Graded = G0;
+}
+
+// Why interbed probability stops adding falls: each probability against 10 shifted layerings.
+static void Sweep() {
+    const int n = (int)N.size();
+    const std::vector<float> G0 = Graded;
+    printf("seed %u\n| bed | interbed probability | falls/100 km | shifted mean [range] | sediment | granite | basalt | karst falls |\n|---|---|---|---|---|---|---|---|\n", SEED);
+    for (int v = 0; v < 2; ++v) {
+        for (int k = 0; k < n; ++k) Graded[k] = v ? std::clamp(G0[k], N[k].Lb - 100.0f, N[k].Lb + 100.0f) : G0[k];
+        for (float p : { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.7f }) {
+            Cfg c{ GRADED, true, {}, v ? 20.0f : 1e9f }; c.par.p = p;
+            const auto s = Falls(Candidates(c, {}, false), 0.5f);
+            const Null z = NullTest(c, s, 0.5f);
+            int prov[4] = {}; for (const Site& x : s) ++prov[N[x.k].col.province & 3];
+            printf("| %s | %.1f | %.2f | %.2f [%.2f-%.2f] | %d | %d | %d | %d |\n", v ? "floor +-100, 20 m cut" : "no limit", p, 100.0f * s.size() / KM4, z.mean, z.lo, z.hi, prov[0], prov[1], prov[2], prov[3]);
+            fflush(stdout);
+        }
+    }
+    Graded = G0;
+}
+
+static int Run(int argc, char** argv);
 int main(int argc, char** argv) {
+    const int r = Run(argc, argv);
+    printf("\nuphill links = %d (worst of %d solved profiles)\n", UPHILL, SOLVES);
+    return r;
+}
+static int Run(int argc, char** argv) {
     if (argc < 5) return 2;
     SEED = (unsigned)atoi(argv[3]);
     const std::string out = argv[4];
@@ -466,7 +791,19 @@ int main(int argc, char** argv) {
     for (int k = 0; k < n; ++k) for (int j : KIDS[k]) if (MAINUP[k] < 0 || N[j].q > N[MAINUP[k]].q) MAINUP[k] = j;
     for (int k = 0; k < n; ++k) { if (!N[k].lake) { KM += LenOf(k) / 1000; if (N[k].q >= 4e6f) KM4 += LenOf(k) / 1000; } }
     BuildGraded();
-    if (argc > 5) { Extra(cf); return 0; }
+    unsigned long long rng = 12345 + SEED;
+    for (int i = 0; i < 10; ++i) {
+        rng = rng * 6364136223846793005ull + 1442695040888963407ull; const float a = (float)((rng >> 40) / 16777216.0);
+        rng = rng * 6364136223846793005ull + 1442695040888963407ull; const float b = (float)((rng >> 40) / 16777216.0);
+        SHIFTS.push_back({ 400.0f * a - 200.0f, 1200.0f * b - 600.0f });
+    }
+
+    if (argc > 5) {
+        const std::string mode = argv[5];
+        if (mode == "plan") Plan(); else if (mode == "fit") Fitted(); else if (mode == "basin") Basins(); else if (mode == "sweep") Sweep();
+        else if (mode == "check") Check(); else Extra(cf);
+        return 0;
+    }
 
     // ---- faithfulness: the game's rock and the game's levels, re-made offline ----
     {
@@ -482,13 +819,6 @@ int main(int argc, char** argv) {
         int prov[4] = {}; double mh = 0, ml = 0; for (int k = 0; k < n; ++k) if (Eligible(k)) { ++prov[N[k].col.province & 3]; mh += N[k].hard * N[k].len; ml += N[k].len; }
         printf("eligible nodes by province (sediment, granite, basalt, karst): %d %d %d %d; mean bed hardness %.3f\n", prov[0], prov[1], prov[2], prov[3], mh / ml);
     }
-    unsigned long long rng = 12345 + SEED;
-    for (int i = 0; i < 10; ++i) {
-        rng = rng * 6364136223846793005ull + 1442695040888963407ull; const float a = (float)((rng >> 40) / 16777216.0);
-        rng = rng * 6364136223846793005ull + 1442695040888963407ull; const float b = (float)((rng >> 40) / 16777216.0);
-        SHIFTS.push_back({ 400.0f * a - 200.0f, 1200.0f * b - 600.0f });
-    }
-
 
     const struct { const char* name; Cfg c; } cols[3] = { { "A preliminary (today's rock and levels)", { GAME, false, {} } }, { "B (new rock, graded base)", { GRADED, true, {} } }, { "B on today's levels (comparison)", { GAME, true, {} } } };
     const float LIM[3] = { 1e9f, 6.0f, 12.0f };
