@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -61,6 +62,24 @@ float LakeShare(const Run& r) {
         for (int i = 0; i < r.sp.nx; ++i) after += r.sp.lakeUm[(size_t)j * r.sp.nx + i] ? r.h->columnWaterUm(i, j) : 0;
     return (float)((double)after / (double)r.lakeUm);
 }
+
+// FNV-1a over everything Build fills.
+uint64_t SpotHash(const s0terrain::Spot& sp) {
+    uint64_t h = 1469598103934665603ull;
+    auto add = [&h](const void* p, size_t n) {
+        for (size_t i = 0; i < n; ++i) { h ^= ((const unsigned char*)p)[i]; h *= 1099511628211ull; }
+    };
+    for (const Vector3* v : { &sp.origin, &sp.east, &sp.north, &sp.up, &sp.lip, &sp.lakeCentre, &sp.bank }) add(v, sizeof *v);
+    add(&sp.nx, sizeof sp.nx); add(&sp.ny, sizeof sp.ny); add(&sp.nz, sizeof sp.nz);
+    add(&sp.floorM, sizeof sp.floorM); add(&sp.fallDropM, sizeof sp.fallDropM);
+    add(sp.rock.rock.data(), sp.rock.rock.size());
+    add(sp.bedUm.data(), sp.bedUm.size() * sizeof sp.bedUm[0]);
+    add(sp.lakeUm.data(), sp.lakeUm.size() * sizeof sp.lakeUm[0]);
+    add(sp.sourceMm3s.data(), sp.sourceMm3s.size() * sizeof sp.sourceMm3s[0]);
+    add(&sp.dischargeMm3s, sizeof sp.dischargeMm3s);
+    add(sp.edge, sizeof sp.edge); add(sp.edgeSlopeE6, sizeof sp.edgeSlopeE6);
+    return h;
+}
 } // namespace
 
 SCENARIO("world/s0-spot") {
@@ -80,8 +99,16 @@ SCENARIO("world/s0-spot") {
         run.want = std::max(kShortTicks, (int64_t)(soakMin * 60.0 * 40.0));
         s0terrain::Spot& sp = run.sp;
         std::string why;
+        f.rivers(); // not part of the build's time
+        const auto t0 = std::chrono::steady_clock::now();
         const bool built = s0terrain::Build(f, c.body->edits.get(), sp, &why);
+        const double buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (!c.check("the spot builds", built, why)) return true;
+        {
+            char t[128];
+            snprintf(t, sizeof t, "build %.0f ms, spot hash %016llx", buildMs, (unsigned long long)SpotHash(sp));
+            c.note(t);
+        }
         const int nx = sp.nx, ny = sp.ny;
         const float R = f.radius;
         auto bedM = [&](int i, int j) { return sp.floorM + (float)((double)sp.bedUm[(size_t)j * nx + i] * 1e-6); };

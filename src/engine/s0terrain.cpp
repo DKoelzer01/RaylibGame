@@ -7,6 +7,8 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <cstdio>
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -116,13 +118,20 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     out.sourceMm3s.assign((size_t)nx * ny, 0);
     const bool edited = deltas && !deltas->empty();
     const int64_t topUm = (int64_t)out.nz * 1000000;
+    double pMs[6]{}; long pN[6]{}, pSolid[6]{}, pRiver1 = 0;
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
             const Vector3 d = out.columnDir(i, j, R);
+            pRiver1 += field.riverChannel(d) >= 1.0f;
             const float elev = field.elevation(d, 0.0f);
             auto solidAt = [&](float alt) {
                 const Vector3 p = Vector3Scale(d, R + alt);
+                const float h = alt - elev;
+                const int b = h < -3 ? 0 : h < 0 ? 1 : h < 6 ? 2 : h < 12 ? 3 : h < 14 ? 4 : 5;
+                const auto t0 = std::chrono::steady_clock::now();
                 const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+                pMs[b] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                ++pN[b]; pSolid[b] += base >= ISO_LEVEL;
                 return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
             };
             // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
@@ -140,6 +149,9 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
             for (int k = 0; k < out.nz; ++k)
                 out.rock.set(i, j, k, k < ground || (k > ground && solidAt(out.floorM + (float)k + 0.5f)));
         }
+
+    printf("s0prof: river1 columns %ld, 3d %d\n", pRiver1, (int)gTerrain3D);
+    for (int b = 0; b < 6; ++b) printf("s0prof: band %d: %ld samples, %ld solid, %.0f ms\n", b, pN[b], pSolid[b], pMs[b]);
 
     // The lake: every column under the level that joins the basin's middle, inside its waterline circle.
     const int64_t levelUm = (int64_t)std::llround((double)(kLakeLevelM - out.floorM) * 1e6);
