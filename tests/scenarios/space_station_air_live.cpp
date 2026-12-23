@@ -20,7 +20,8 @@ namespace {
 struct LiveAir {
     uint64_t station = 0;
     double t0 = 0.0;
-    int frames = 0, inRoom = 0;
+    int frames = 0, inRoom = 0, tries = 0;
+    Vector3 bias{}; // added to the spot aimed at: a placement lands one step of the station's flight off
 };
 LiveAir live;
 const Vector3 kFeet = { 2.25f, 0.55f, 2.25f }; // on the floor, in the middle (plot metres)
@@ -48,19 +49,38 @@ SCENARIO("space/station-air-live") {
             for (int y = 0; y < n; ++y)
                 for (int x = 0; x < n; ++x)
                     if (x == 0 || y == 0 || z == 0 || x == n - 1 || y == n - 1 || z == n - 1) plot->place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
-        const DVec3 feetW = st->toWorldD(DVec3(plot->toBody(kFeet)));
-        const DVec3 headW = st->toWorldD(DVec3(plot->toBody({ kFeet.x, kFeet.y + 1.0f, kFeet.z })));
-        c.check("a room at its feet", Station_Pressurised(*st, feetW));
+        c.check("a room at its feet", Station_Pressurised(*st, st->toWorldD(DVec3(plot->toBody(kFeet)))));
+        live.station = st->id;
+        return true;
+    });
+    // Put there from outside the sim, a player lands a step's flight (~3 m) off the spot: aim again by the miss until the
+    // feet are on it. `nearest` is left to the update.
+    s.step("the player is in the room", 20.0, [](ScenarioCtx& c) {
+        Planetoid* st = Planetoid::find(live.station);
+        if (!st) { c.fail("the station is gone"); return true; }
+        const Plot& plot = *st->plots->plots.front();
+        if (live.tries > 0) {
+            const Vector3 miss = Vector3Subtract(kFeet, plot.toPlot(st->toLocalD(player.position)));
+            if (Vector3Length(miss) < 0.3f) {
+                c.note(TextFormat("placed after %d tries, %.2f m off", live.tries, Vector3Length(miss)));
+                survival.oxygen = 20.0f;
+                survival.vacuumTime = 0.0f;
+                live.t0 = c.T;
+                return true;
+            }
+            live.bias = Vector3Add(live.bias, miss);
+        }
+        if (++live.tries > 10) { c.fail("cannot hold the player in the room"); return true; }
+        const Vector3 aim = Vector3Add(kFeet, live.bias);
+        const DVec3 feetW = st->toWorldD(DVec3(plot.toBody(aim)));
+        const DVec3 headW = st->toWorldD(DVec3(plot.toBody({ aim.x, aim.y + 1.0f, aim.z })));
         player.flyMode = false;
         player.position = feetW;
         player.up = Vector3Normalize((headW - feetW).toFloat());
         player.velocity = st->linearVelocity;
-        player.anchorTo(t); // as a step aboard leaves them (carried with Terra, whose frame the next update moves them in)
-        survival.oxygen = 20.0f;
-        survival.vacuumTime = 0.0f;
-        live.station = st->id;
-        live.t0 = c.T;
-        return true;
+        player.anchorTo(*c.body); // as a step aboard leaves them (carried with Terra, whose frame the next update moves them in)
+        c.waitingFor("the player in the room");
+        return false;
     });
     s.step("3 s aboard: the oxygen refills", 20.0, [](ScenarioCtx& c) {
         Planetoid* st = Planetoid::find(live.station);
