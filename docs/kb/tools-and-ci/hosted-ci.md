@@ -13,7 +13,7 @@ status: reviewed
 ---
 `pr-checks.yml` runs on GitHub's runners only, needs no secret, and runs for every PR into `staging`, `develop` or
 `main` (forks too), every push to `staging` or `develop`, nightly at 04:17 UTC on `staging` (static and Windows only,
-check name `CI ok (nightly)`), and by hand. `concurrency` cancels a PR's older run when it is pushed again.
+check name `CI ok (nightly)`), and by hand (`CI ok (manual)`, #5559). `concurrency` cancels a PR's older run when it is pushed again.
 
 Jobs, in order:
 - **Static checks** (`static`, ubuntu-24.04, 5 min): finds the base commit (`HEAD^1` for a PR, the previous tip for a
@@ -30,7 +30,7 @@ Jobs, in order:
 - **Null-GL scenarios 1/8 .. 8/8** (`nogl-scenarios`, 20 min each): see `tools-and-ci.nogl-shards`.
 - **CI ok** (`ok`, `if: always()`): passes when every job above ended `success`, or `skipped` where a skip is expected
   (docs-only PR; Windows on a PR into `staging`; Linux and the shards on the nightly). It is the one required check and
-  the only one the merge bot reads (`tools-and-ci.merge-bot`).
+  the only one the merge bot merges on; it also holds on a red `CI ok (manual)` (`tools-and-ci.merge-bot`).
 
 Caches: ccache is restored for every run but saved only on a push (#2131: PR saves filled the repository cache);
 the toolchain, the raylib and googletest sources and the GameNetworkingSockets install have their own caches.
