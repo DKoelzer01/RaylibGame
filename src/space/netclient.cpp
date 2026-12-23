@@ -914,6 +914,32 @@ Player::NetState NetClient_FromMsg(const MsgPlayerState& s) {
     return n;
 }
 
+// (#3701) A predicted step's position in `to`'s frame. A step is recorded on the body the player was nearest to before
+// it, the host names the body it is on after it: the two differ where the player changes body.
+static DVec3 InBodyFrame(const NetPredicted& h, const Planetoid& to) {
+    const Planetoid* from = h.body == to.netId ? nullptr : Planetoid::findNet(h.body);
+    return from ? to.toLocalD(from->toWorldD(h.local)) : h.local;
+}
+
+// (#3701) Prediction off: no physics here; the player moves toward the host's newest state, on the host's body.
+static void NetClient_Follow(const NetClient& c, Scene& world, Player& self) {
+    Planetoid* body = Planetoid::findNet(c.own.body);
+    if (!body) return;
+    const DVec3 at = body->toLocalD(self.position);
+    const DVec3 gap = c.own.local - at;
+    const double k = gap.length() > kBigCorrection ? 1.0 : 1.0 - std::exp(-SimDt() / kFollowTau);
+    Player::NetState s = NetClient_FromMsg(c.own);
+    s.local = at + gap * k;
+    if (!self.applyNetState(world, s)) return;
+    // What update() would have kept current: the view's "up", and the flags it sets each step.
+    const Vector3 up = body->flat ? Vector3{ 0, 1, 0 } : body->dirToWorld(Vector3Normalize(s.local.toFloat()));
+    self.forward = Vector3Normalize(Vector3RotateByQuaternion(self.forward, QuaternionFromVector3ToVector3(self.up, up)));
+    self.up = up;
+    self.landingSpeed = 0.0f;
+    self.jetpackFiring = (c.own.flags & 128) != 0;
+    self.inWater = (c.own.flags & 8) != 0;
+}
+
 static void NetClient_SendSteps(NetClient& c) {
     // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
     MsgInputs m;
@@ -936,22 +962,25 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
     // instead of staying at the last seat pose (a snap-back of the ride's length) until the next state.
     const bool exitPose = c.aboardLast;
     c.aboardLast = false;
+    const bool follow = GetTime() < c.followUntil && !self.flyMode; // (#3701: prediction off)
     // Reconcile first: where were we, by our own reckoning, when the server applied that input?
-    if (c.haveOwn) {
+    // (#3701: not on the exit step: the craft has just placed the player, and the exit spot is not in the history yet.)
+    if (c.haveOwn && !exitPose) {
         c.haveOwn = false;
         Planetoid* body = Planetoid::findNet(c.own.body);
         while (!c.history.empty() && c.history.front().tick < c.own.ackInput) c.history.pop_front();
         if (body && !c.history.empty() && c.history.front().tick == c.own.ackInput) {
-            const DVec3 d = c.history.front().local - c.own.local;
+            const DVec3 predicted = InBodyFrame(c.history.front(), *body); // (#3701: in the host's body's frame)
+            const DVec3 d = predicted - c.own.local;
             c.lastError = d.length();
             if (GetTime() >= c.respawnGraceUntil) c.worstError = std::max(c.worstError, c.lastError); // (#828: not around a death's respawn)
             if (c.lastError > kBigCorrection && !c.bigCorrectionLogged) { // (#797)
                 c.bigCorrectionLogged = true;
-                const DVec3 mine = c.history.front().local;
+                const DVec3 mine = predicted;
                 // The predicted step nearest to where the host has us: a host copy that is only late or early matches one.
                 uint32_t nearTick = c.history.front().tick; double nearDist = c.lastError;
                 for (const NetPredicted& h : c.history) {
-                    const double e = (h.local - c.own.local).length();
+                    const double e = (InBodyFrame(h, *body) - c.own.local).length();
                     if (e < nearDist) { nearDist = e; nearTick = h.tick; }
                 }
                 printf("join: big correction (#797): %.3f m at ackInput %u (server tick %u, client tick %u, %zu unacked, body %llu, flags %u, respawn grace %d)\n",
@@ -964,19 +993,38 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
                        c.prevAckHost.x, c.prevAckHost.y, c.prevAckHost.z);
                 fflush(stdout);
             }
-            c.prevAckInput = c.own.ackInput; c.prevAckTick = c.own.tick; c.prevAckHost = c.own.local; c.prevAckPredicted = c.history.front().local;
+            c.prevAckInput = c.own.ackInput; c.prevAckTick = c.own.tick; c.prevAckHost = c.own.local; c.prevAckPredicted = predicted;
             c.history.pop_front(); // acknowledged
-            if (c.lastError > kReconcileError) {
+            if (c.lastError > kReconcileError && !follow) {
                 ++c.corrections;
+                const double now = GetTime();
+                if (now >= c.respawnGraceUntil) { // (#3701) correction after correction: stop predicting for a while
+                    if (now - c.fixWindowStart > kFallbackWindow) { c.fixWindowStart = now; c.fixWindow = 0; }
+                    if (++c.fixWindow >= kFallbackCorrections) {
+                        c.followUntil = now + kFallbackHold; c.fixWindow = 0; ++c.fallbacks;
+                        printf("join: prediction off for %.0f s (#3701): %d corrections within %.0f s, last %.3f m\n",
+                               kFallbackHold, kFallbackCorrections, kFallbackWindow, c.lastError);
+                        fflush(stdout);
+                    }
+                }
                 // Back to the server's state, then replay what it hasn't applied yet, each step with the view it was
                 // sent with (the view now is the newest; replaying with it turned every replayed step).
                 const Vector3 viewLocal = body->dirToLocal(self.forward);
                 self.applyNetState(world, NetClient_FromMsg(c.own));
                 for (NetPredicted& h : c.history) {
-                    self.forward = body->dirToWorld({ h.fx, h.fy, h.fz });
+                    if (h.aboard) { // (#3701) a rider's step is its pose, as the host takes it (RiderPoseTo): no walking
+                        Player::NetState s;
+                        if (self.netState(world, s)) {
+                            s.body = h.flyBody; s.local = h.flyLocal; s.vel = h.flyVel; s.grounded = false;
+                            self.applyNetState(world, s);
+                        }
+                        continue;
+                    }
+                    Planetoid* ref = self.nearest ? self.nearest : body;
+                    self.forward = ref->dirToWorld({ h.fx, h.fy, h.fz });
                     RenderOriginScope frame(world, self.position);
                     self.update(world, h.in, SimDt());
-                    h.local = body->toLocalD(self.position);
+                    h.body = ref->netId; h.local = ref->toLocalD(self.position);
                 }
                 self.forward = body->dirToWorld(viewLocal);
             }
@@ -987,11 +1035,13 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
     NetPredicted step;
     step.tick = ++c.tick; step.in = in;
     if (body) { const Vector3 f = body->dirToLocal(self.forward); step.fx = f.x; step.fy = f.y; step.fz = f.z; }
-    {
+    if (follow && !exitPose) {
+        if (c.states > 0 && c.own.ackInput >= c.exitTick) NetClient_Follow(c, world, self);
+    } else {
         RenderOriginScope frame(world, self.position);
         self.update(world, in, SimDt());
     }
-    if (body) step.local = body->toLocalD(self.position);
+    if (body) { step.body = body->netId; step.local = body->toLocalD(self.position); }
     // (#1922) Flying in creative: the server can't step our fly camera, so it takes our pose (it checks creative itself).
     // (Not netState(): the fly path returns before update() caches it, so that would be the state from before the flight.)
     if (self.flyMode && terrainTool.creative && body) {
@@ -1000,6 +1050,7 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
         step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
     }
     if (exitPose && body) { // (#3701) the exit spot, as a rider's pose (the fly fields carry it)
+        c.exitTick = step.tick;
         const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)
         step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
         step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
@@ -1018,6 +1069,7 @@ void NetClient_AboardStep(NetClient& c, Scene& world, Player& self, const Player
     step.tick = ++c.tick; step.in = in;
     if (body) { const Vector3 f = body->dirToLocal(self.forward); step.fx = f.x; step.fy = f.y; step.fz = f.z; }
     if (body) {
+        step.body = body->netId;
         step.local = body->toLocalD(self.position); // (the seat pose, where the craft carries the player)
         step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
         const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)

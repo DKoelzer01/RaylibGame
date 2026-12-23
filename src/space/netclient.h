@@ -36,10 +36,17 @@ constexpr double kReconcileError = 0.05;   // m
 constexpr double kBigCorrection = 5.0;     // m: (#797) logged once per connection
 constexpr double kInterpDelay = 0.1;       // s
 constexpr double kExtrapolate = 0.25;     // s: how far another player is carried on past their newest state
+// (#3701) Prediction-off fallback: this many corrections within the window and prediction stops for the hold time; the
+// inputs are still sent, and the player follows the host's states, smoothed (all four GUESS).
+constexpr int kFallbackCorrections = 8;
+constexpr double kFallbackWindow = 2.0;   // s
+constexpr double kFallbackHold = 5.0;     // s, then prediction is tried again
+constexpr double kFollowTau = 0.1;        // s: the smoothing's time constant
 struct NetPredicted { // fx..: the view sent with it; fly..: a creative flyer's state after the step, sent too (#1922)
     uint32_t tick = 0; PlayerInput in; DVec3 local{}; float fx = 0, fy = 0, fz = 1;
     bool fly = false; uint64_t flyBody = 0; DVec3 flyLocal{}; Vector3 flyVel{};
     bool aboard = false; // (#3701) a rider's seat pose after the step (the fly fields carry it)
+    uint64_t body = 0;   // (#3701) the body `local` is relative to (its netId)
 };
 
 // (#2597, spec 5.2) The client's side of a cast: it predicts nothing. A press starts the wind-up bar and sends a CastRequest;
@@ -89,6 +96,10 @@ struct NetClient {
     bool haveOwn = false; MsgPlayerState own;    // the newest state of our player, not yet reconciled
     int states = 0, corrections = 0;             // own states received; how many moved the player back
     bool aboardLast = false; // (#3701) the last step sent was a rider's pose: the next on-foot step carries the exit spot's pose
+    uint32_t exitTick = 0;   // (#3701) that step's tick: the fallback ignores host states from before it (still the seat's)
+    double followUntil = -1.0;    // (#3701) prediction is off until then (GetTime)
+    int fallbacks = 0;            // ...and how often it was switched off
+    double fixWindowStart = -1.0; int fixWindow = 0; // corrections since fixWindowStart
     // #769 snapshots: the newest received and the 32 before it (acked back in each MsgInputs), each player's last 32 states
     // received (bases for the deltas that follow), and counters.
     uint32_t snapNewest = 0, snapMask = 0;
