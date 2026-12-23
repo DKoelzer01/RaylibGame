@@ -15,7 +15,6 @@
 #include "playersession.h"
 #include "researchtab.h"
 #include "spelleditor.h"
-#include "spellgraph.h"
 #include "spellhost.h"
 #include "spelllibrary.h"
 #include "spelltab.h"
@@ -25,7 +24,7 @@
 namespace {
 struct St {
     int frames0 = 0, phase = 0;
-    std::string starter;
+    std::string kept; // slot 1's draft (the starter, laid out by the editor)
 } S;
 
 // Switches the right column's tab, then waits for it to be drawn.
@@ -54,7 +53,6 @@ SCENARIO("ui/spell-library") {
             SpellEditor_ClearDrafts();
             SpellLibrary_Reset();
             LocalSession().inventory.grid()[Inventory::kGrid + LocalSession().hotbar.selected] = InvSlot{ "wand", 100, 0.0f };
-            S.starter = SpellGraph_Text(SpellGraph_Starter());
             S.frames0 = SpellTab_TestFrames();
             GameUI_ShowTab("Spells");
             S.phase = 1;
@@ -69,12 +67,13 @@ SCENARIO("ui/spell-library") {
             c.check("A: slot 2 selected", SpellTab_TestSelect("wand", 0, 1));
             c.check("A: an empty draft is not kept", !SpellTab_TestKeep(0, "empty"));
             c.check("A: slot 1 selected", SpellTab_TestSelect("wand", 0, 0));
+            S.kept = SpellEditor_ProgramText(*SpellTab_TestGraph());
             c.check("A: a blank name is not kept", !SpellTab_TestKeep(0, "  "));
             c.check("A: kept in the own library", SpellTab_TestKeep(0, "zap"));
             c.check("A: kept in the team spellbook", SpellTab_TestKeep(1, "shared"));
             const SpellLibrary& own = SpellLibrary_Personal(PlayerId_Local());
             c.eq("A: the own library holds one", (int)own.entries.size(), 1);
-            c.check("A: its text is the starter's", !own.entries.empty() && own.entries[0].program == S.starter);
+            c.check("A: its text is the draft's", !own.entries.empty() && own.entries[0].program == S.kept, own.entries.empty() ? "no entry" : own.entries[0].program);
         }
         if (!Drawn(c, 1)) return false;
         c.eq("A: the Mine tab lists one row", SpellTab_TestLibraryRows(), 1);
@@ -88,7 +87,7 @@ SCENARIO("ui/spell-library") {
         c.eq("B: it opens as Cast alone", (int)g->nodes.size(), 1);
         c.check("B: an unknown name loads nothing", !SpellTab_TestLoad(0, "none"));
         c.check("B: loaded", SpellTab_TestLoad(0, "zap"));
-        c.check("B: the draft holds its text", SpellEditor_ProgramText(*SpellTab_TestGraph()) == S.starter, SpellEditor_ProgramText(*SpellTab_TestGraph()));
+        c.check("B: the draft holds its text", SpellEditor_ProgramText(*SpellTab_TestGraph()) == S.kept, SpellEditor_ProgramText(*SpellTab_TestGraph()));
         c.check("B: it can be inscribed (nothing inscribed yet)", SpellTab_TestCanInscribe());
         c.check("B: undo", SpellTab_TestUndo());
         c.eq("B: the draft is Cast alone again", (int)SpellTab_TestGraph()->nodes.size(), 1);
