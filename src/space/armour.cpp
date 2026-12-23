@@ -211,13 +211,16 @@ float Armour_StaminaScale(LoadClass c) {
     if (c == LoadClass::Heavy) return ArmourTune::kStaminaHeavy;
     return 1.0f;
 }
-void Armour_AddWear(ArmourWorn& w, int strokes) {
+bool Armour_AddWear(ArmourWorn& w, int strokes) {
+    bool broke = false;
     for (int s = 0; s < kArmourSlots; ++s) {
         if (w.id[s].empty()) continue;
         const ArmourStatBlock b = ArmourStatsOf(w.id[s], w.data[s]);
         if (!b.valid || b.broken()) continue;
         w.data[s] = ItemData::SetInt(w.data[s], "w", std::min(b.durability, b.wear + std::max(0, strokes)));
+        broke = broke || b.wear + std::max(0, strokes) >= b.durability;
     }
+    return broke;
 }
 
 bool Armour_Wear(ArmourWorn& w, Inventory& inv, const std::string& id, const std::string& data) {

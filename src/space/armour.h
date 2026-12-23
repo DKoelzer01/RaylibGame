@@ -72,7 +72,7 @@ Resistances Armour_SetResist(const std::string& set);     // Armour_Totals of th
 ArmourTotals Armour_Totals(const ArmourWorn& w);
 LoadClass Armour_LoadClassOf(float kg);          // kg < kLightMaxKg Light, < kMediumMaxKg Medium, else Heavy
 float Armour_StaminaScale(LoadClass c);          // 1.0, kStaminaMedium, kStaminaHeavy
-void Armour_AddWear(ArmourWorn& w, int strokes); // every worn piece wears (a hit taken); a worn-out piece stays worn and protects nothing
+bool Armour_AddWear(ArmourWorn& w, int strokes); // every worn piece wears (a hit taken); a worn-out piece stays worn and protects nothing. True: a piece broke now
 
 // Wear a piece from the bag (the copy with exactly this record); a worn piece goes back into the bag (a swap: the freed cell is
 // taken). False if it is no armour or not in the bag. TakeOff refuses (false, the piece stays worn) when the bag has no free cell.

@@ -24,6 +24,7 @@ struct SurvivalState {
     float oxygen = 100.0f, power = 100.0f, health = 100.0f;   // 0..100
     Resistances resist;              // (#1215) per damage type and flat armour; Combat_RefreshArmour sets it from the worn armour (#1220)
     ArmourWorn worn;                 // (#1220) armour worn over the suit, one id per slot (saved: armour_worn line; local player only)
+    bool armourBroke = false;        // (#3668) a hit broke a worn piece; a server sends that client its armour and clears it (not saved)
     float armourPoise = 0.0f;        // (#1220) extra max poise from the worn pieces (Combat_DamageFor adds it to Poise_PlayerMax)
     float loadKg = 0.0f;             // (#1220) worn armour + the held weapon, kg (not saved)
     LoadClass loadClass = LoadClass::Light; // (#1220) from loadKg (Armour_LoadClassOf)

@@ -307,7 +307,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     sv.lastHitAt = SimTime();
     sv.lastHitStrength = std::min(1.0f, amount / 20.0f);
     r.dealt = amount;
-    if (r.dealt > 0.0f && e.kind != DamageKind::Other) Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
+    if (r.dealt > 0.0f && e.kind != DamageKind::Other) sv.armourBroke |= Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
     r.killed = sv.health <= 0.0f; // Survival_Update turns this into a death on its next step
     if (push > 0.0f && Vector3LengthSqr(away) > 0.0f && !p.flyMode)
         p.pendingPush = Vector3Add(p.pendingPush, Vector3Add(Vector3Scale(away, push), Vector3Scale(p.up, kKnockLift)));
@@ -1733,11 +1733,14 @@ TEST(Combat, ArmourWearsOnHitsAndBreaks) {
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
     const DamageResult r = Combat_DamageFor(sv, p, e);
     EXPECT_LT(r.dealt, 10.0f);
+    EXPECT_TRUE(sv.armourBroke); // (#3668)
+    sv.armourBroke = false;
     for (int i = 0; i < kArmourSlots; ++i) EXPECT_TRUE(ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken());
     sv.health = 100.0f;
     Combat_RefreshArmour(sv, 0.0f);
     const DamageResult r2 = Combat_DamageFor(sv, p, e);
     EXPECT_NEAR(r2.dealt, 10.0f, 0.01f);
+    EXPECT_FALSE(sv.armourBroke) << "already broken: nothing new to send";
 }
 
 // (#3684) The hit-stop length: floor, damage and mass add, cap, intensity factors.
