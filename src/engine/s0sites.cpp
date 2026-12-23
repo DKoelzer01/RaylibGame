@@ -479,9 +479,21 @@ void Site::refuse(const Built& b) {
     LOG_WARN("Water", "S0: the river at window (%d, %d) did not settle in %d ticks (%.0f ms): the old water stays there\n", b.ox, b.oy, b.settleTicks, b.ms);
 }
 
-// How much a river's water may still change in a block of kSettleBlock ticks (30 s) to count as steady: 1 part in 1000 between
-// two blocks' means, twice in a row, with the outflow within 1 part in 50 of the inflow.
-constexpr int kSettleBlock = 1200, kSettleStep = 40;
+// Is a river's water steady? Its mean over a block of time against the two blocks before: the changes shrink by a factor, and
+// what is still to come if they go on so (a geometric series) is under 1 part in 200. Twice in a row.
+constexpr int kSettleBlock = 1200, kSettleStep = 40; // ticks: 30 s, 1 s
+struct Steady {
+    int64_t last = -1, change = -1;
+    int calm = 0;
+    bool add(int64_t sum) { // a block's
+        const int64_t c = last >= 0 ? std::abs(sum - last) : -1;
+        const bool near = c >= 0 && change >= 0 && (c <= sum / 100000 || (c < change && (__int128)c * c * 200 <= (__int128)sum * (change - c)));
+        calm = near ? calm + 1 : 0;
+        change = c;
+        last = sum;
+        return calm >= 2;
+    }
+};
 
 int64_t Site::FaceVel(const swe::Hybrid& w, int axis, int i, int j) {
     const int x = axis == 0 ? i - 1 : i, y = axis == 0 ? j : j - 1;
@@ -525,8 +537,8 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
     }
 }
 
-// The strip's own test of steady: blocks of 10 s, the same rate of change (1 part in 1000 in 30 s).
-constexpr int kStripBlock = 400, kNear = 2;
+// The strip's blocks, ticks (10 s); the tiles round it that run with it. It steps two ticks at a time where the waves allow it.
+constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
 
 void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
                        const std::vector<int64_t>& floor, const std::atomic<bool>* stop) {
@@ -542,7 +554,9 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
                 for (int y = std::max(0, t / T - 1); y <= std::min(T - 1, t / T + 1); ++y)
                     for (int x = std::max(0, t % T - 1); x <= std::min(T - 1, t % T + 1); ++x)
                         away[(size_t)y * T + x] = std::min(away[(size_t)y * T + x], d + 1);
-    swe::Grid w(c2);
+    swe::Config cg = c2;
+    cg.maxSubstepUs *= kStripTicks;
+    swe::Grid w(cg);
     std::vector<int64_t> deep(col.size(), 0);  // as in Settle
     std::vector<size_t> held;
     std::vector<int32_t> depth(col.size(), 0);
@@ -568,18 +582,17 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     std::vector<Built::Src> srcs;
     for (const Built::Src& s : b.srcs)
         if (away[(size_t)tileOf((size_t)s.j * W + s.i)] <= kNear) { srcs.push_back(s); w.setSourceMm3s(s.i, s.j, s.rate); }
-    int64_t last = -1;
-    int calm = 0;
+    Steady steady;
     b.steady = false;
-    while (b.settleTicks < cfg.settleMaxTicks && calm < 2) {
+    while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
         int64_t sum = 0;
-        for (int t = 1; t <= kStripBlock; ++t) {
+        for (int t = kStripTicks; t <= kStripBlock; t += kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
             for (const Built::Src& s : srcs) {
-                const int64_t um = s.rate / 40000; // PushSources
+                const int64_t um = s.rate * kStripTicks / 40000; // PushSources
                 if (s.velX || s.velY) w.addSeamMomentum(s.i, s.j, um * s.velX, um * s.velY, um);
             }
-            w.step(25000);
+            w.step(25000 * kStripTicks);
             for (const size_t q : held) {
                 const int i = (int)(q % W), j = (int)(q / W);
                 if (w.depthUm(i, j) != depth[q]) w.setDepthUm(i, j, depth[q]);
@@ -589,10 +602,8 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             for (const size_t q : fresh) sum += w.depthUm((int)(q % W), (int)(q / W));
         }
         b.settleTicks += kStripBlock;
-        calm = last >= 0 && std::abs(sum - last) <= last / 3000 ? calm + 1 : 0;
-        last = sum;
+        b.steady = steady.add(sum);
     }
-    b.steady = calm >= 2;
     for (size_t q = 0; q < col.size(); ++q) {
         if (b.wall[q] || away[(size_t)tileOf(q)] > kNear) continue;
         const int i = (int)(q % W), j = (int)(q / W);
@@ -635,11 +646,9 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     // First on the 2D grid alone, then with the 3D boxes its steady flow asks for. A box holds a river up (0.26 m in a
     // 13 m channel), and one the filling opened keeps itself open: two windows on one river would settle apart.
     bool in3D = false;
-    int64_t last = -1;
-    int calm = 0;
+    Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
-        const swe::Ledger l0 = w.massLedger();
         int64_t sum = 0;
         for (int t = 1; t <= kSettleBlock; ++t) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
@@ -651,17 +660,12 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
                 if (col[q].flow != Flow::None && !b.wall[q]) sum += w.columnWaterUm((int)(q % W), (int)(q / W));
         }
         b.settleTicks += kSettleBlock;
-        const swe::Ledger l = w.massLedger();
-        const int64_t in = l.sourced - l0.sourced, out = l.leftEdges - l0.leftEdges;
-        calm = last >= 0 && std::abs(sum - last) <= last / 1000 && std::abs(in - out) <= in / 50 ? calm + 1 : 0;
-        last = sum;
-        if (calm < 2) continue;
+        if (!steady.add(sum)) continue;
         b.steady = in3D;
         if (in3D) break;
         in3D = true;
         w.evaluate();
-        calm = 0;
-        last = -1;
+        steady = {};
     }
     for (size_t q = 0; q < col.size(); ++q) // no column was visited: it goes live as it is
         if (!b.wall[q]) b.genUm[q] = w.columnWaterUm((int)(q % W), (int)(q / W)) + deep[q];
