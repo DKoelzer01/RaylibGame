@@ -28,9 +28,10 @@ repo order 3-three.txt 1-base.txt 20-two.txt; o=$(sh_value)
 repo crlf 1-base.txt 20-two.txt 3-three.txt
 printf 'other text\r\nwith CRLF\r\n' > "$repo/src/engine/protocol/1-base.txt"; c=$(sh_value)
 [ "$a" = "$c" ] && ok "CRLF and file text do not change the value" || bad "CRLF" "$a / $c"
-repo a2 1-base.txt 20-two.txt 3-three.txt
+repo loc 1-a-c.txt 1-ab.txt # C sorts a-c first; en_US skips the hyphen and sorts ab first
+lc=$(LC_ALL=C "$BASH" "$repo/tools/ci/net_protocol.sh" 2>/dev/null)
 l=$(LC_ALL=en_US.UTF-8 "$BASH" "$repo/tools/ci/net_protocol.sh" 2>/dev/null)
-[ "$a" = "$l" ] && ok "locale does not change the value" || bad "locale" "$a / $l"
+[ "$lc" = "$l" ] && ok "locale does not change the value" || bad "locale" "$lc / $l"
 repo b 1-base.txt 20-two.txt 4-four.txt; b=$(sh_value)
 [ "${a%% *}" = "${b%% *}" ] && [ "$a" != "$b" ] && ok "equal count, different names: different values" || bad "equal count" "$a / $b"
 repo n Bad_Name.txt
@@ -42,11 +43,11 @@ if command -v cmake > /dev/null 2>&1; then
         s=$(sh_value); m=$(cm_value)
         [ "$s" = "$m" ] && ok "cmake and shell agree ($r: $m)" || bad "cmake and shell ($r)" "$s / $m"
     done
-    repo=$tmp/a; l=$(LC_ALL=en_US.UTF-8 cmake -DDIR="$repo/src/engine/protocol" -P "$repo/cmake/net_protocol.cmake" 2>/dev/null | sed -n 's/^net protocol: //p')
-    [ "$a" = "$l" ] && ok "cmake: locale does not change the value" || bad "cmake locale" "$a / $l"
+    repo=$tmp/loc; l=$(LC_ALL=en_US.UTF-8 cmake -DDIR="$repo/src/engine/protocol" -P "$repo/cmake/net_protocol.cmake" 2>/dev/null | sed -n 's/^net protocol: //p')
+    [ "$lc" = "$l" ] && ok "cmake: locale does not change the value" || bad "cmake locale" "$lc / $l"
     n=${a%% *}; h=${a#*\(}; h=${h%\)}
     want=$(printf 'constexpr uint32_t kNetProtocol = 0x%x' $(((n << 20) | 16#$h)))
-    cm_value > /dev/null
+    repo=$tmp/a; cm_value > /dev/null
     grep -qiF "${want}u;" "$repo/gen.h" && ok "the header holds (count << 20) | hash" || bad "header value" "$want not in gen.h"
     repo=$tmp/n
     cmake -DDIR="$repo/src/engine/protocol" -P "$repo/cmake/net_protocol.cmake" > /dev/null 2>&1 && bad "cmake bad name" "accepted" || ok "cmake refuses a bad file name"
