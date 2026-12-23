@@ -17,6 +17,7 @@
 #include "toolwear.h"
 #include "gearbenchplay.h"
 #include "composed.h"
+#include "imgui_internal.h"
 #include "assemblywin.h"
 #include "questtree.h"
 #include "researchtab.h"
@@ -1293,8 +1294,11 @@ static void DrawCrafting() {
         const float colRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
         float x = assemblyAnchorMax.x + m;
         if (x + w > colRight) x = assemblyAnchorMin.x - m - w;
-        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - 260.0f));
-        ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
+        // (#5530) Kept whole on screen: its height from the last frame (every head material is a row, so it is tall).
+        const ImGuiWindow* aw = ImGui::FindWindowByName("Assemble");
+        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - (aw ? aw->Size.y : 260.0f) - m));
+        x = std::clamp(x, m, std::max(m, dsz.x - (aw ? aw->Size.x : w) - m));
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         AssemblyWin_Draw(assemblyWin);
     }
     // The queue: what's being crafted, next first.
@@ -2270,7 +2274,9 @@ static const char* PerkStatName(const std::string& stat) {
         { "fibre_yield", "Fibre per bush" }, { "stone_find", "Loose stone" }, { "crop_yield", "Crop per harvest" },
         { "seed_yield", "Seeds per harvest" }, { "break_speed", "Taking parts down" }, { "walk_speed", "Walk" },
         { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
-        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" } };
+        { "cook_speed", "Campfire cooking speed" }, { "food_value", "Food from cooked meals" },
+        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" },
+        { "breed_speed", "Breeding speed" }, { "animal_yield", "Animal product yield" } };
     for (const auto& n : kNames) if (stat == n.id) return n.name;
     return stat.c_str();
 }
@@ -3495,4 +3501,110 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
+// ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
+static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiScale` is the Interface size setting
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const float uiScale0 = settings.uiScale;
+    settings.uiScale = uiScale * (2.0f * 720.0f / 1080.0f) / (GameUI_Scale() / (settings.uiScale > 0.0f ? settings.uiScale : 1.0f));
+    ImGui::GetStyle().ScaleAllSizes(GameUI_Scale()); // as GameUI_ApplyStyleScale does in the game at 720 p
+    ImGui::GetStyle().FontScaleMain = GameUI_Scale();
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    inventory = Inventory{}; // nothing ever obtained
+    inventory.add("stone", 4); inventory.add("oak_planks", 2); inventory.add("fibre", 2);
+    inventory.add("stone_pick_head", 1); // knapped from the recipe page: its discovery shows the pickaxe's cell
+    craftQueue.clear(); recipePageOpen = false; assemblyWinOpen = false; selectedRecipe = -1; recipeTest.composedRecipe = -1;
+    assemblyWin = AssemblyWin{};
+    GameUI_ShowScreen(GameScreen::Crafting);
+    auto frame = [&](ImVec2 m, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(m.x, m.y); io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::SetCursorPosX(640.0f);
+        ImGui::BeginChild("craftcol", ImVec2(0.0f, 0.0f));
+        DrawCrafting();
+        ImGui::EndChild();
+        ImGui::End();
+        ImGui::Render();
+    };
+    auto click = [&](ImVec2 m) { frame(m, false); frame(m, true); frame(m, false); frame(m, false); };
+    const ImVec2 away(5.0f, 5.0f);
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    { // the pickaxe's recipe is near the end of the grid: turned to with the mouse wheel, as a player does
+        ImGuiWindow* grid = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (strstr(c->Name, "/recipes_")) grid = c;
+        ASSERT_NE(grid, nullptr);
+        for (int k = 0; k < 100; ++k) {
+            recipeTest.composedRecipe = -1; // where the cell is this frame
+            frame(away, false);
+            if (recipeTest.composedRecipe >= 0 && grid->InnerClipRect.Contains(recipeTest.composedCell)) break;
+            const ImVec2 over(grid->Pos.x + 4.0f, grid->Pos.y + 4.0f);
+            frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f); frame(over, false);
+        }
+    }
+    ASSERT_GE(recipeTest.composedRecipe, 0) << "a composed cell can be scrolled to";
+    click(recipeTest.composedCell);
+    ASSERT_TRUE(assemblyWinOpen);
+    ASSERT_EQ(assemblyWin.cls, "tool_pickaxe");
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    {
+        const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        ASSERT_NE(w, nullptr);
+        EXPECT_GE(w->Pos.x, 0.0f);
+        EXPECT_GE(w->Pos.y, 0.0f);
+        EXPECT_LE(w->Pos.x + w->Size.x, 1280.0f) << "x " << w->Pos.x << " w " << w->Size.x;
+        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the whole window is on screen: y " << w->Pos.y << " h " << w->Size.y;
+        EXPECT_EQ(w->ScrollMax.y, 0.0f) << "only the part rows scroll, never Assemble: h " << w->Size.y;
+    }
+    // The button with that label: part buttons are in the window's scrolling child (turned with the mouse wheel), the
+    // footer's in the window itself. Found by sweeping the mouse down the left edge, then clicked.
+    auto press = [&](const char* label) {
+        ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        if (!w) return false;
+        ImGuiWindow* parts = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (c->ParentWindow == w) parts = c;
+        if (!parts) return false;
+        auto sweep = [&](ImGuiWindow* in) {
+            const ImGuiID id = in->GetID(label);
+            const float pad = in == w ? ImGui::GetStyle().WindowPadding.x : 0.0f;
+            for (float y = in->Pos.y; y < std::min(in->Pos.y + in->Size.y, 720.0f); y += 4.0f) {
+                const ImVec2 m(in->Pos.x + pad + 4.0f, y);
+                frame(m, false); frame(m, false);
+                if (ImGui::GetCurrentContext()->HoveredId == id) { click(m); frame(away, false); return true; }
+            }
+            return false;
+        };
+        if (sweep(w)) return true;
+        const ImVec2 over(parts->Pos.x + 4.0f, parts->Pos.y + 4.0f);
+        auto wheel = [&](float by) { frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, by); frame(over, false); frame(over, false); };
+        wheel(100.0f); // back to the top
+        for (int k = 0; k < 40; ++k) {
+            if (sweep(parts)) return true;
+            if (parts->Scroll.y >= parts->ScrollMax.y) break;
+            wheel(-1.0f);
+        }
+        return false;
+    };
+    ASSERT_TRUE(press("stone_pick_head (1)"));
+    ASSERT_TRUE(press("wood_handle")) << "none held: the button crafts them";
+    ASSERT_TRUE(press("fibre_binding"));
+    EXPECT_EQ(inventory.count("wood_handle"), 2);
+    EXPECT_EQ(inventory.count("fibre_binding"), 2);
+    ASSERT_TRUE(press("Assemble"));
+    EXPECT_GE(inventory.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
+    EXPECT_EQ(inventory.count("oak_planks"), 0);
+    EXPECT_EQ(inventory.count("fibre"), 0);
+    assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipeTest.composedRecipe = -1; selectedRecipe = -1;
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+    settings.uiScale = uiScale0;
+}
+TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) { ClickAssembleAStonePickaxe(1.0f); }
+TEST(GameUiAssembly, TheSameClicksAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f); }
 #endif

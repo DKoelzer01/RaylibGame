@@ -911,21 +911,26 @@ TEST_F(InventoryTest, HaftingAHeadMakesAComposedToolThatCountsAsTheOldOne) {
     EXPECT_EQ(Composed_LegacyId("weapon_sword", Composed_MakeData("steel")), "");
 }
 
-// (#1723) The per-material composed tool and weapon recipes are gone from recipes.txt: the only tool_ outputs left are the
-// 4 titanium lines (until a rod-haft path exists), and the only weapon_ outputs are the plain sling and bow.
-TEST_F(InventoryTest, NoPerMaterialComposedRecipeLinesRemain) {
+// (#1723, #5530) No per-material composed recipes but the stone ones (each shows its shape's cell, which opens the assembly
+// window) and the 4 titanium tools (until a rod-haft path exists); the other weapon_ outputs are the plain sling and bow.
+// Every class has such a cell.
+TEST_F(InventoryTest, OnlyStoneAndTitaniumComposedRecipeLinesRemain) {
     UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Composed_Load());
     int titaniumTools = 0;
+    std::set<std::string> stone;
     for (const Recipe& r : itemDB.recipes()) {
-        if (r.output.rfind("tool_", 0) == 0) {
-            ASSERT_FALSE(r.inputs.empty()) << r.output;
+        if (r.output.rfind("tool_", 0) != 0 && r.output.rfind("weapon_", 0) != 0) continue;
+        if (r.output == "weapon_sling" || r.output == "weapon_bow") continue;
+        ASSERT_FALSE(r.inputs.empty()) << r.output;
+        if (r.inputs[0].first.rfind("stone_", 0) == 0) stone.insert(r.output);
+        else {
             EXPECT_EQ(r.inputs[0].first.rfind("titanium_", 0), 0u) << r.output << " from " << r.inputs[0].first;
             ++titaniumTools;
-        } else if (r.output.rfind("weapon_", 0) == 0) {
-            EXPECT_TRUE(r.output == "weapon_sling" || r.output == "weapon_bow") << r.output << " is a plain item or gone";
         }
     }
     EXPECT_EQ(titaniumTools, 4);
+    EXPECT_EQ(stone.size(), 10u) << "one cell per assembly class";
 }
 
 TEST_F(InventoryTest, NoteObtainedCreditsLikeAddAmountAndACreditedStackDoesNotDoubleOnReturn) { // (#1728)
