@@ -26,11 +26,10 @@ several players) and #2358 (MP phase 3 leftovers, networked rockets among them).
 - Hatches: a joined player's toggle is machine action `kMachineActToggleHatch` = 18 (machineact.h); the host runs `Station_ToggleHatch(plot, part, &edits)`,
   broadcasts the edits, and refuses an interlocked airlock with "Interlocked: the other door of the lock is open".
 
-**Rules from the network side (UI/UX and Adventure):** The current `kNetProtocol` is the `constexpr` in
-`src/engine/netproto.h` and the highest reserved number is the last line of `tools/ci/protocol_reservations.txt` (the
-hatch took 88, #1275; the number moves, so never trust one quoted in a card). A change to any
-message reserves the next number in `tools/ci/protocol_reservations.txt` and adds a line to netproto.h's history
-comment; a static check enforces the reservation. A protocol change is a manual-edit case, not a code_worker chunk.
+**Rules from the network side (UI/UX and Adventure):** `kNetProtocol` is generated from the file names in
+`src/engine/protocol/` (#5619; `core.versioned-numbers`). A change to any message adds
+`<issue>-<slug>.txt` there; a static check fails a NetMsg change without one. A protocol change is a manual-edit case,
+not a code_worker chunk.
 
 **Space promises:** new part types are appended (`space.invariant-append-only-kinds`); anything a client must agree
 on is derived from the world clock or sent, never from local frame time.

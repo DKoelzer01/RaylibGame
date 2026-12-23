@@ -2583,6 +2583,13 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     }
 }
 
+// (#3552) A cell coordinate read from a save: far past any real plot, far enough from the int limits that footprint,
+// section and sky-cache offsets cannot overflow.
+static bool SaneLoadedCell(int x, int y, int z) {
+    constexpr int kMax = 1 << 24; // cells (0.5 m each)
+    return x >= -kMax && x <= kMax && y >= -kMax && y <= kMax && z >= -kMax && z <= kMax;
+}
+
 bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
@@ -2648,7 +2655,7 @@ bool PlotSet::load(FILE* f) {
             // Old saves: beams were iron.
             // (#1881) the saved number through the file's palette; a type this build doesn't have keeps its slot, empty
             const PartType type = PartPalette_Map(t);
-            if (type == PartType::Count) { p->parts.push_back(dead); continue; }
+            if (type == PartType::Count || !SaneLoadedCell(x, y, z)) { p->parts.push_back(dead); continue; }
             if (!materials && IsBeam(type)) m = BuildMaterialForItem("iron_plate");
             // A part that no longer fits still keeps its slot, so the indices after it don't shift.
             Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1), (uint8_t)std::clamp(tint, 0, 255) };
@@ -2704,6 +2711,7 @@ bool PlotSet::load(FILE* f) {
                 while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
                 MicroCell cell;
                 if (!MicroCell_Decode(text, cell) || cell.empty()) return false;
+                if (!SaneLoadedCell(cx, cy, cz)) continue; // (#3552)
                 const Int3 key{ cx, cy, cz };
                 if (p->microMin.x > p->microMax.x) p->microMin = p->microMax = key;
                 else {
@@ -3734,6 +3742,31 @@ TEST(FuzzSaves, PlotSetLoad) {
             if (!set.load(f)) return;
             if (FILE* out = fopen((dir + "/out.txt").c_str(), "w")) { Close c2{ out }; set.save(out); } // what loaded can be written
         });
+}
+
+// (#3552) A cell at the int limits in a save is dropped at the reader; a part keeps its slot so later indices do not shift.
+TEST(PlotSetSave, LoadDropsCellsAtIntLimits) {
+    MicroCell bit;
+    bit.setBox(0, 0, 0, 1, 1, 1, 0);
+    const std::string micro = MicroCell_Encode(bit);
+    const std::string path = UnitTest::ScratchDir() + "/plots.txt";
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "plots9 1\nplot 1 0.0 60000.0 0.0 3 0.0\n0 0 0 2147483646 0 0\n0 -2147483648 0 0 0 0\n0 1 2 3 0 0\n"
+               "wear 0 0.00\nformed 0\nbelts 0\nmicro 2\n2147483647 0 0 %s\n4 5 6 %s\n", micro.c_str(), micro.c_str());
+    rewind(f);
+    PlotSet set;
+    const bool ok = set.load(f);
+    fclose(f);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(set.plots.size(), 1u);
+    const Plot& p = *set.plots[0];
+    ASSERT_EQ(p.parts.size(), 3u);
+    EXPECT_EQ(p.parts[0].type, PartType::Count);
+    EXPECT_EQ(p.parts[1].type, PartType::Count);
+    EXPECT_EQ(p.partAt({ 1, 2, 3 }), 2);
+    EXPECT_EQ(p.micro.size(), 1u);
+    EXPECT_EQ(p.micro.count({ 4, 5, 6 }), 1u);
 }
 
 TEST(PartPiston, PistonHasItemAndRecipe) {

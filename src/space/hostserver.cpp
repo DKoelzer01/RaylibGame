@@ -217,6 +217,7 @@ namespace {
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         double lastSoftLanding = -1e9; // (#3907) sim time of its last soft landing that paid Athletics XP
+        double walked = 0.0;        // (#5648) m walked on the ground toward its next walk_10m
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
@@ -434,6 +435,8 @@ namespace {
                     r.player.update(world, in, SimDt());
                     r.player.flyAllowed = flyAllowed;
                     if (r.player.landingSpeed > 0.0f) RemoteLanding(session, r, r.player.landingSpeed);
+                    // (#5648) Athletics for walking; only a step simulated here counts, not a rider's or flyer's pose
+                    for (int n = SkillPlay_WalkEvents(r.walked, r.player, SimDt()); n > 0; --n) RemoteXp(session, "walk_10m");
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 RemoteSurvivalStep(world, r, in, SimDt());
@@ -2572,7 +2575,7 @@ namespace {
     // (loopback is counted too when RAYLIBGAME_MAX_PER_ADDRESS is set: the tests check the limit on one machine)
     bool Loopback(const std::string& host) { if (getenv("RAYLIBGAME_MAX_PER_ADDRESS")) return false; return host.empty() || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.rfind("[::ffff:127.", 0) == 0; }
     void OnHello(Scene& world, uint32_t conn, const MsgHello& h) {
-        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, TextFormat("server %u, client %u", kNetProtocol, h.protocol)); return; }
+        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, NetProtocolRefusalText(kNetProtocol, h.protocol)); return; }
         if (!h.build.empty() && !Build_SameCommit(Build_CommitOf(h.build), BuildCommit())) { // (#1906) e5f5f13 == e5f5f132
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }

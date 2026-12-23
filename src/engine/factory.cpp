@@ -2214,13 +2214,18 @@ void StepBelts(PlotSim& ps, int dt) {
 
 // (#4875) Time per status by machine kind: one map lookup per distinct kind per call, not per machine per tick. The map
 // stays (ordered: the stats view reads it); the per-kind row is cached by pointer (std::map nodes never move).
-static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines, int dt) {
+struct StatusCounter {
+    PlotStats& st;
     std::array<std::array<long long, 8>*, (size_t)PartType::Count> row{};
-    for (const Machine& m : machines) {
+    void add(const Machine& m, int dt) {
         std::array<long long, 8>*& r = row[(size_t)m.type];
         if (!r) r = &st.statusTicks[(int)m.type];
         (*r)[StatusSlot(m.status)] += dt;
     }
+};
+static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines, int dt) {
+    StatusCounter count{ st };
+    for (const Machine& m : machines) count.add(m, dt);
 }
 
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
@@ -2580,12 +2585,14 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             m.dirty = true; // (#1214) outputs to move, inputs taken
         }
     }
-    // (#1199) Time per status by machine kind: every machine, every tick of this step.
-    CountStatusTicks(ps.stats, ps.machines, dt);
+    // (#1199) Time per status by machine kind: every machine, every tick of this step. Counted in the same pass (#4875):
+    // the wake-up below writes only nets, belts and the dirty flag, never a status.
+    StatusCounter status{ ps.stats };
     // (#1214) A machine whose contents changed wakes its conveyor network (the change is seen; the flag is spent), and
     // (#1735 PR 3) the belts it takes from (it may have room now).
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
         Machine& m = ps.machines[mi];
+        status.add(m, dt);
         if (!m.dirty) continue;
         if (m.itemNet >= 0 && m.itemNet < (int)ps.itemNets.size()) ps.itemNets[m.itemNet].asleep = false;
         if (mi < ps.beltsInto.size())
@@ -9651,6 +9658,44 @@ TEST(Factory, StatusTicksCountEveryMachineEveryTickByKindAndStatus) {
     EXPECT_EQ(total(PartType::Generator), 50 + 30);
     EXPECT_EQ(total(PartType::Macerator), 2 * (50 + 30));
     EXPECT_EQ(ps.stats.statusTicks.size(), 2u) << "only kinds with a machine have a row";
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#4875) Full ticks on item nets that sleep and wake (chest -> macerator -> chest groups, some short of coal or stone,
+// refilled midway): after every tick the status counters match a separate recount of the machines' statuses.
+TEST(Factory, StatusTicksMatchARecountOverSleepingAndWakingNets) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    constexpr int kGroups = 6;
+    std::vector<OraclePart> parts;
+    std::vector<Int3> conveyors, cables;
+    for (int g = 0; g < kGroups; ++g) {
+        const int z = g * 6;
+        parts.push_back({ PartType::Generator, 0, z }); parts.push_back({ PartType::Chest, 3, z });
+        parts.push_back({ PartType::Macerator, 6, z }); parts.push_back({ PartType::Chest, 9, z });
+        for (const Int3& c : Row(3, 10, z + 2)) conveyors.push_back(c);
+        for (const Int3& c : Row(0, 7, z - 1)) cables.push_back(c);
+    }
+    ApplyLayout(OracleLayout(43, parts, conveyors, cables));
+    PlotSim& ps = *FindPlot(9, 43);
+    int b = 0;
+    auto M = [&](int g, int k) -> Machine& { return ps.machines[ps.byPart.at(g * 4 + k)]; };
+    for (int g = 0; g < kGroups; ++g) {
+        InsertInto(M(g, 0), tables.item("coal"), g % 3 == 1 ? 1 : 16, true, b);
+        InsertInto(M(g, 1), tables.item("stone"), g % 2 == 0 ? 5 : 40, false, b);
+    }
+    long long made = 0; int active = 0;
+    std::map<int, std::array<long long, 8>> want; // nothing writes a status after the count, so a recount here sees the same
+    auto step = [&](int dt) {
+        TickPlot(ps, dt, made, active);
+        for (const Machine& m : ps.machines) want[(int)m.type][StatusSlot(m.status)] += dt;
+        ASSERT_EQ(ps.stats.statusTicks, want);
+    };
+    for (int t = 0; t < 1500; ++t) step(1);
+    for (int g = 0; g < kGroups; ++g) { InsertInto(M(g, 0), tables.item("coal"), 4, true, b); InsertInto(M(g, 1), tables.item("stone"), 10, false, b); }
+    for (int t = 0; t < 600; ++t) step(1);
+    for (int t = 0; t < 40; ++t) step(20);
+    EXPECT_GT(made, 0);
     plots.clear(); plotIndexDirty = true;
 }
 
