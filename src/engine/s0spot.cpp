@@ -106,12 +106,15 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     c2.ny = in.rock.ny;
     c2.tileSize = 16;
     for (int s = 0; s < 4; ++s) { c2.edge[s] = in.edge[s]; c2.edgeSlopeE6[s] = in.edgeSlopeE6[s]; }
+    // (#5334) the solver's beds are the true ones, set on the rock before the Hybrid takes its copy
+    for (int j = 0; j < c2.ny; ++j)
+        for (int i = 0; i < c2.nx; ++i) in.rock.setBedUm(i, j, in.bedUm[(size_t)j * c2.nx + i]);
     h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, in.rock, swe::TierConfig{});
     h->setJobs(js);
     for (int j = 0; j < c2.ny; ++j)
         for (int i = 0; i < c2.nx; ++i) {
             const size_t q = (size_t)j * c2.nx + i;
-            // (#5334) the solver's bed is whole layers under the true one: keep the lake's LEVEL, so it starts at rest
+            // the bed kept can be up to 12.5 cm off the one given (SnapBedUm): keep the lake's LEVEL, so it starts at rest
             if (in.lakeUm[q] > 0)
                 h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, in.bedUm[q] + in.lakeUm[q] - h->bedUm(i, j)));
             if (in.sourceMm3s[q] != 0) h->setSourceMm3s(i, j, in.sourceMm3s[q]);
@@ -178,14 +181,60 @@ int Spot::Advance(double simS) {
     return n;
 }
 
-bool Spot::At(Vector3 local, Sample& out) const {
+bool Spot::Place(Vector3 local, float& x, float& y, float& z) const {
     const float along = Vector3DotProduct(local, in.up);
     if (along <= 0) return false;
-    const float x = Vector3DotProduct(local, in.east) / along * in.radius / snap.cellM + 0.5f * (float)snap.nx;
-    const float y = Vector3DotProduct(local, in.north) / along * in.radius / snap.cellM + 0.5f * (float)snap.ny;
+    x = Vector3DotProduct(local, in.east) / along * in.radius / snap.cellM + 0.5f * (float)snap.nx;
+    y = Vector3DotProduct(local, in.north) / along * in.radius / snap.cellM + 0.5f * (float)snap.ny;
     if (!(x >= 0 && y >= 0 && x < (float)snap.nx && y < (float)snap.ny)) return false;
-    const float z = Vector3Length(local) - in.floorRadius;
-    if (z < 0) return false;
+    z = Vector3Length(local) - in.floorRadius;
+    return z >= 0;
+}
+
+bool Spot::Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const {
+    out.clear();
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
+    if (!(reachM > 0)) return true;
+    const float r = std::min(reachM / snap.cellM, (float)(snap.nx + snap.ny)); // columns
+    const int64_t lowUm = std::llround(((double)z - reachM) * 1e6), highUm = std::llround(((double)z + reachM) * 1e6);
+    for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(snap.ny - 1, (int)(y + r + 1)); ++j)
+        for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(snap.nx - 1, (int)(x + r + 1)); ++i) {
+            const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y, d2 = dx * dx + dy * dy;
+            if (d2 > r * r || h->bedUm(i, j) >= highUm) continue;
+            const int64_t um = h->columnWaterAboveUm(i, j, lowUm);
+            if (um > 0) out.push_back({ d2, j, i, um });
+        }
+    std::sort(out.begin(), out.end(), [](const Reachable& a, const Reachable& b) {
+        return a.d2 != b.d2 ? a.d2 < b.d2 : a.j != b.j ? a.j < b.j : a.i < b.i;
+    });
+    return true;
+}
+
+int64_t Spot::Take(Vector3 local, float reachM, int64_t wantUm) {
+    std::vector<Reachable> cols;
+    if (!Reach(local, reachM, cols)) return kNotS0;
+    int64_t got = 0;
+    for (const Reachable& c : cols) got += h->takeUm(c.i, c.j, std::min(wantUm - got, c.um)); // 0 or less asked: nothing
+    return got;
+}
+
+int64_t Spot::Takeable(Vector3 local, float reachM) const {
+    std::vector<Reachable> cols;
+    if (!Reach(local, reachM, cols)) return kNotS0;
+    int64_t um = 0;
+    for (const Reachable& c : cols) um += c.um;
+    return um;
+}
+
+int64_t Spot::Pour(Vector3 local, int64_t um) {
+    float x, y, z;
+    return Place(local, x, y, z) ? h->pourUm((int)x, (int)y, um) : kNotS0;
+}
+
+bool Spot::At(Vector3 local, Sample& out) const {
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
     const s0snap::Column& c = snap.at((int)x, (int)y);
     out = Sample{};
     out.surfM = c.surfM;
@@ -247,6 +296,18 @@ bool Query(const Planetoid& body, Vector3 local, Sample& out) {
     return gSpot && body.id == gBody && gSpot->At(local, out);
 }
 
+int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Take(local, reachM, wantUm) : kNotS0;
+}
+
+int64_t Takeable(const Planetoid& body, Vector3 local, float reachM) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Takeable(local, reachM) : kNotS0;
+}
+
+int64_t Pour(const Planetoid& body, Vector3 local, int64_t um) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Pour(local, um) : kNotS0;
+}
+
 bool Underwater(Scene& world, Vector3 renderPoint) {
     if (!gSpot) return false;
     Planetoid* p = NearestPlanetoid(world, renderPoint);
@@ -262,7 +323,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 namespace {
 constexpr float kR = 60000.0f, kFloor = 60600.0f;
 
-// 48 x 48 x 8 on the planet's +Y: ground 5 m, a basin with its true bed at 1.5 m filled to 3 m (columns 4..19 x 16..31),
+// 48 x 48 x 8 on the planet's +Y: ground 5 m, a basin with its bed at 1.5 m filled to 3 m (columns 4..19 x 16..31),
 // and a channel with its bed at 1 m along rows 38..40, fed at its east end and open at the west edge.
 s0spot::Inputs TestInputs() {
     s0spot::Inputs in;
@@ -299,7 +360,11 @@ TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
     s0spot::Sample s;
     ASSERT_TRUE(spot.At(Over(10, 24, 2.5f), s));
     EXPECT_TRUE(s.underwater);
-    EXPECT_NEAR(s.surfM, 3.0f, 0.01f); // the lake's level, not the whole-metre bed plus the true depth
+    EXPECT_NEAR(s.surfM, 3.0f, 0.01f);
+    EXPECT_FLOAT_EQ(s.bedM, 1.5f); // the bed given, not the whole metre under it
+    EXPECT_EQ(spot.water().columnWaterUm(10, 24), 1500000);
+    ASSERT_TRUE(spot.At(Over(10, 24, 1.25f), s));
+    EXPECT_FALSE(s.underwater) << "in the ground";
     EXPECT_NEAR(spot.snapshot().at(10, 24).surfM, s.surfM, 1e-6f);
     ASSERT_TRUE(spot.At(Over(10, 24, 3.1f), s));
     EXPECT_FALSE(s.underwater);
@@ -308,6 +373,21 @@ TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
     EXPECT_FALSE(spot.At(Over(60, 24, 2.0f), s)); // outside the box
     EXPECT_FALSE(spot.At(Over(10, 24, -1.0f), s)); // under its floor
     EXPECT_EQ(spot.water().massErrorUm(), 0);
+}
+
+// SnapBedUm moves a bed that would leave under a quarter of its cell open: the lake's level stays, its depth gives.
+TEST(S0Spot, TheBedKeptNotTheBedGivenSetsTheDepth) {
+    s0spot::Inputs in = TestInputs();
+    const size_t q = (size_t)24 * 48 + 12;
+    in.bedUm[q] = 1950000;
+    in.lakeUm[q] = 1050000;
+    const int64_t kept = swe::SnapBedUm(in.bedUm[q], 1000000);
+    ASSERT_NE(kept, in.bedUm[q]);
+    s0spot::Spot spot(std::move(in));
+    EXPECT_EQ(spot.water().bedUm(12, 24), kept);
+    EXPECT_EQ(spot.water().columnWaterUm(12, 24), 3000000 - kept);
+    EXPECT_FLOAT_EQ(spot.snapshot().at(12, 24).bedM, (float)kept * 1e-6f);
+    EXPECT_NEAR(spot.snapshot().at(12, 24).surfM, 3.0f, 0.001f);
 }
 
 TEST(S0Spot, TheRiverFlowsWest) {
@@ -333,6 +413,57 @@ TEST(S0Spot, ALateFrameRunsAtMostTheCap) {
     EXPECT_NEAR(n, 40, 1);
 }
 
+TEST(S0Spot, TakeReachesTheNearColumnsAndNoDeeper) {
+    s0spot::Spot spot(TestInputs()); // the lake: level 3 m, columns 4..19 x 16..31
+    const swe::Hybrid& w = spot.water();
+    const int64_t tot = w.totalUm();
+    const int64_t full = w.columnWaterUm(10, 24);
+    ASSERT_GE(full, 1500000);
+    // 0.5 m over the lake with 1.2 m of reach: 5 columns within it, each giving its top 0.7 m, the middle one first
+    EXPECT_EQ(spot.Take(Over(10, 24, 3.5f), 1.2f, 100000), 100000);
+    EXPECT_EQ(w.columnWaterUm(10, 24), full - 100000);
+    EXPECT_EQ(w.columnWaterUm(10, 23), full);
+    const uint64_t hash = w.stateHash();
+    const int64_t could = spot.Takeable(Over(10, 24, 3.5f), 1.2f);
+    EXPECT_EQ(w.stateHash(), hash) << "asking removes nothing";
+    const int64_t rest = spot.Take(Over(10, 24, 3.5f), 1.2f, 100 * s0spot::kUmPerM3);
+    EXPECT_EQ(could, rest) << "what Take then removes";
+    EXPECT_EQ(spot.Takeable(Over(10, 24, 3.5f), 1.2f), 0);
+    EXPECT_EQ(spot.Takeable(Over(14, 20, 7.0f), 2.5f), 0);
+    EXPECT_EQ(spot.Takeable(Over(60, 24, 2.0f), 2.5f), s0spot::kNotS0);
+    EXPECT_NEAR((double)rest, 5 * 700000 - 100000, 5 * 10000); // floats at 60 km: 4 mm
+    EXPECT_NEAR((double)w.columnWaterUm(9, 24), (double)full - 700000, 10000);
+    EXPECT_EQ(w.columnWaterUm(9, 23), full) << "1.41 m away";
+    EXPECT_EQ(spot.Take(Over(10, 24, 3.5f), 1.2f, 1000), 0) << "nothing left in reach";
+    EXPECT_EQ(spot.Take(Over(14, 20, 7.0f), 2.5f, 1000), 0) << "a pump on a tower";
+    EXPECT_EQ(spot.Take(Over(30, 8, 5.5f), 2.5f, 1000), 0) << "dry ground is S0's, and dry";
+    EXPECT_EQ(spot.Take(Over(14, 20, 2.0f), 1.2f, -1), 0);
+    EXPECT_EQ(spot.Take(Over(60, 24, 2.0f), 2.5f, 1000), s0spot::kNotS0);
+    EXPECT_EQ(w.totalUm(), tot - 100000 - rest);
+    EXPECT_EQ(w.massErrorUm(), 0);
+}
+
+TEST(S0Spot, PourGoesUnderThePointAndTheWaterRemembers) {
+    s0spot::Spot spot(TestInputs());
+    const swe::Hybrid& w = spot.water();
+    const int64_t tot = w.totalUm();
+    EXPECT_EQ(spot.Pour(Over(30, 8, 9.0f), s0spot::kUmPerM3), s0spot::kUmPerM3); // dry ground, bed 5 m
+    EXPECT_EQ(w.columnWaterUm(30, 8), s0spot::kUmPerM3);
+    EXPECT_EQ(spot.Pour(Over(30, 8, 9.0f), 100 * s0spot::kUmPerM3), 2 * s0spot::kUmPerM3) << "full to the box's top";
+    EXPECT_EQ(spot.Pour(Over(10, 24, 3.5f), 250000), 250000);
+    EXPECT_EQ(spot.Pour(Over(60, 24, 2.0f), 1000), s0spot::kNotS0);
+    EXPECT_EQ(w.totalUm(), tot + 3250000);
+    spot.Tick();
+    s0spot::Sample s;
+    ASSERT_GE(w.boxAt(10, 24), 0) << "the 3 m heap on dry ground made a 3D box this tick, the lake in it";
+    ASSERT_TRUE(spot.At(Over(10, 24, 2.0f), s));
+    EXPECT_GT(s.surfM, 3.0f) << "seen after the tick, and a box just made has a surface";
+    EXPECT_TRUE(s.underwater);
+    for (int t = 0; t < 40; ++t) spot.Tick();
+    EXPECT_EQ(w.massErrorUm(), 0);
+    EXPECT_EQ(w.worstLedgerUm(), 0);
+}
+
 TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
     Planetoid a("s0a", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
     Planetoid b("s0b", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
@@ -342,7 +473,15 @@ TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
     EXPECT_TRUE(s0spot::Query(a, Over(10, 24, 2.5f), s));
     EXPECT_TRUE(s.underwater);
     EXPECT_FALSE(s0spot::Query(b, Over(10, 24, 2.5f), s));
+    EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), 1000);
+    EXPECT_EQ(s0spot::Pour(a, Over(10, 24, 2.5f), 1000), 1000);
+    EXPECT_EQ(s0spot::Take(b, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
+    EXPECT_EQ(s0spot::Pour(b, Over(10, 24, 2.5f), 1000), s0spot::kNotS0);
+    EXPECT_GT(s0spot::Takeable(a, Over(10, 24, 2.5f), 1.5f), 1000);
+    EXPECT_EQ(s0spot::Takeable(b, Over(10, 24, 2.5f), 1.5f), s0spot::kNotS0);
     s0spot::Reset();
+    EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
+    EXPECT_EQ(s0spot::Pour(a, Over(10, 24, 2.5f), 1000), s0spot::kNotS0);
     EXPECT_FALSE(s0spot::Query(a, Over(10, 24, 2.5f), s));
 }
 #endif

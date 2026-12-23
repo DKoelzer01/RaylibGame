@@ -60,6 +60,7 @@ struct Set {
     int yOffset = 0;               // the lowest part cell before normalising (parts may sit underground: wonders)
     struct Guard { std::string species; int count = 1; float radius = 6.0f; };
     std::vector<Guard> guards;     // animals set down round the site when it is built ("guard <species> <n> [radius m]")
+    int plant = -1;                // (#164) a giant tree at the site centre ("plant <species>": WoodSpecies); the ground stays unshaped
     float dungeon = 0.0f;          // the odds of a dungeon under it (#719: "dungeon <chance>"; RAYLIBGAME_DUNGEONS=0 off)
     // (#1641) Dungeon room templates (resources/structures/dungeon/*.st, "kind room"): the theme it belongs to ("theme crypt",
     // "bunker" or "any") and the room's floor in cells ("room <x> <z>"); its parts are props in room cells from the floor's
@@ -252,6 +253,9 @@ bool LoadSet(const std::string& path, Set& s) {
                 for (auto& c : fp) if (c.first.x >= x0 && c.first.x <= x1 && c.first.y >= y0 && c.first.y <= y1 && c.first.z >= z0 && c.first.z <= z1) return true;
                 return false;
             }), s.parts.end());
+        } else if (cmd == "plant") {
+            std::string k; ss >> k; s.plant = WoodSpeciesByName(k.c_str());
+            if (s.plant < 0) fprintf(stderr, "structures: %s: no wood species %s (woodspecies.h): nothing planted\n", path.c_str(), k.c_str());
         } else if (cmd == "dungeon") {
             ss >> s.dungeon;
         } else if (cmd == "theme") { // (#1641) a dungeon room template's theme
@@ -1315,7 +1319,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     // cut away (up to 2 m: a structure on a slope stands in a level cut, not half inside the hill). Flat ground is left
     // alone (cutting down to the floor sank flat sites into a pit); the parts clear their own cells, and the ground under
     // them comes from their foundations. Wonders keep their shaped ground, buried sets the ground over their sunk base.
-    if (S.carves.empty() && S.yOffset == 0) {
+    if (S.carves.empty() && S.yOffset == 0 && S.plant < 0) { // (a giant keeps its ground: a cut under its root fells it)
         const float floorY = (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize; // the ground's floor, before burying
         const float x0 = (mn.x + shift.x) * kCellSize - 1.0f, x1 = (mx.x + 1 + shift.x) * kCellSize + 1.0f;
         const float z0 = (mn.z + shift.z) * kCellSize - 1.0f, z1 = (mx.z + 1 + shift.z) * kCellSize + 1.0f;
@@ -1453,6 +1457,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     jobs.push_back(std::move(job));
     if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); } // tests (forced sites): all at once
     if (body.trees) body.trees->addClearing(ground, half * 1.42f + 2.0f);
+    // (#164) The giant: a planted record (saved and sent to clients like a sapling; the clearing leaves it). Refused where
+    // another planted tree holds the spot: the site then stands without it.
+    if (S.plant >= 0) Trees_PlantGiant(body.netId, pf, *body.edits, ground, (WoodSpecies)S.plant);
     // Guards (#164: "guard <species> <n> [radius]"): ordinary animals set down round the site, saved like any other.
     if (world) for (const Set::Guard& g : S.guards) Animals_Spawn(*world, body, g.species, ground, g.count, false, g.radius);
     builtSites.push_back({ body.name, tile, site.dir, S.name, S.kind, false });
@@ -1590,8 +1597,9 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!pf) return;
     const float r = Vector3Length(me);
-    if (r < 1.0f || r - pf->radius > 400.0f) return;
+    if (r < 1.0f) return;
     const Vector3 up = Vector3Scale(me, 1.0f / r);
+    if (r - pf->radius - pf->elevation(up) > 400.0f) return; // above the ground there, not the radius: mountains reach past 850 m
     const Vector3 start = StartOf(*pf, body.seed);
     Vector3 t1, t2; TangentAxes(up, t1, t2);
     auto& done = builtTiles[body.name];
@@ -2881,6 +2889,38 @@ TEST(Structures, EmptyPoolBuildFallsBackToTheLiteralSet) { // (#3244)
     sets.resize(realSets);
 }
 
+TEST(Structures, HighGroundSitesBuild) { // (#164) ground over 400 m was never built: the height test was over the radius
+    Ensure();
+    const float radius = 60000.0f;
+    Planetoid body("highfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 42u, radius);
+    auto pf = std::make_shared<PlanetField>(42u, radius, false);
+    body.field = pf;
+    const Vector3 start = StartOf(*pf, body.seed);
+    Vector3 ground{};
+    bool found = false;
+    for (int i = 0; i < 200000 && !found; ++i) { // a spiral over the sphere
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 200000.0f, a = 2.399963f * i, w = sqrtf(1.0f - y * y);
+        const Vector3 d{ w * cosf(a), y, w * sinf(a) };
+        if (pf->elevation(d) < 420.0f) continue;
+        Vector3 centre;
+        const uint64_t tile = TileOf(d, radius, &centre);
+        const Site site = SiteOf(*pf, tile, centre, radius, start, body.name);
+        const char* why = "";
+        if (!site.any || pf->elevation(site.dir) < 420.0f || !SpotOk(*pf, site.dir, sets[site.set].size, &why)) continue;
+        ground = Vector3Scale(site.dir, radius + pf->elevation(site.dir));
+        found = true;
+    }
+    ASSERT_TRUE(found) << "no site on high ground";
+    const Vector3 up = Vector3Normalize(ground);
+    Structures_Reset();
+    BuildAround(UnitTest::FieldOnlyScene(), body, Vector3Add(ground, Vector3Scale(up, 1000.0f))); // far over it: nothing
+    EXPECT_TRUE(builtSites.empty());
+    BuildAround(UnitTest::FieldOnlyScene(), body, Vector3Add(ground, Vector3Scale(up, 2.0f))); // standing on it
+    EXPECT_FALSE(builtSites.empty()) << lastSkip;
+    Structures_Reset();
+    TreePlants_Reset();
+}
+
 TEST(StructuresSite, InteriorRects) {
     auto mark = [&](std::vector<uint8_t>& wall, int w, int x0, int x1, int z0, int z1) {
         for (int x = x0; x <= x1; ++x) { wall[x + z0 * w] = 1; wall[x + z1 * w] = 1; }
@@ -3776,6 +3816,34 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     bool gifts = false;
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
+}
+
+TEST(Structures, GiantOakSitePlantsAGiant) { // (#164)
+    Ensure();
+    const auto it = std::find_if(sets.begin(), sets.end(), [](const Set& s) { return s.name == "Giant oak"; });
+    ASSERT_NE(it, sets.end());
+    EXPECT_EQ(it->kind, "wonder");
+    EXPECT_EQ(it->biomes, (std::decay_t<decltype(it->biomes)>{ 5, 6 })); // Forest, Meadow
+    Planetoid body("giantfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    body.field = pf;
+    Site site; site.any = true; site.set = (int)(it - sets.begin()); site.seed = 7u;
+    site.dir = pf->findSpawnDir(7u);
+    Structures_Reset();
+    TreePlants_Reset();
+    ASSERT_GT(BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 900, site, true), 0) << lastSkip;
+    const std::vector<PlantedTree> recs = gTreePlants.OnBody(body.netId);
+    ASSERT_EQ(recs.size(), 1u);
+    EXPECT_TRUE(IsGiantVariant(recs[0].variant));
+    EXPECT_EQ(recs[0].variant - kGiantVariantBase, (int)WoodSpecies::Oak);
+    uint64_t id = 0; Vector3 ground{}; // at the site centre
+    ASSERT_TRUE(PlantedLocate(*pf, *body.edits, Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir)), id, ground));
+    EXPECT_EQ(recs[0].id, id);
+    // No pad, no interior cut: the ground at the centre is as generated (the stones' foundations are metres away).
+    for (float h = -0.25f; h <= 2.0f; h += 0.25f)
+        EXPECT_EQ(body.edits->sample(Vector3Add(ground, Vector3Scale(site.dir, h))), 0.0f) << "ground shaped " << h << " m over the centre";
+    Structures_Reset();
+    TreePlants_Reset();
 }
 
 TEST(Structures, GeyserSetLoads) { // (#164)

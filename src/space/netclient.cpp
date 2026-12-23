@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "composed.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
 #include "mana.h"
@@ -1525,6 +1526,11 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSpend q; q.perk = perk;
+    SendMsg(c, q);
+}
+void NetClient_Assemble(NetClient& c, const std::string& cls, const AssemblySlots& slots) { // (#5589)
+    if (c.state != NetClient::State::Joined || cls.empty()) return;
+    MsgAssembleRequest q; q.cls = cls; q.head = slots.head; q.handle = slots.handle; q.binding = slots.binding;
     SendMsg(c, q);
 }
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
