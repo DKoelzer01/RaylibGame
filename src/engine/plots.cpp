@@ -2544,6 +2544,16 @@ bool Plot::removeBelt(int id) {
     return true;
 }
 
+bool Plot::setRunFilter(int id, const std::vector<std::string>& filter) {
+    const auto it = std::find_if(belts.begin(), belts.end(), [id](const ConduitRun& b) { return b.id == id; });
+    if (it == belts.end() || it->kind != ConduitKind::Tube) return false;
+    if (it->filter == filter) return true;
+    it->filter = filter;
+    ++version; // the factory takes the new layout
+    ringFloor = version; // (#3652) as addRun
+    return true;
+}
+
 Plot* PlotSet::byId(uint32_t id) {
     ++Plot_Stats().byIdCalls; // (#3564 B) the linear scan the parts-scale scenario counts: farUpdate builds its own id -> Plot map instead
     for (auto& p : plots) if (p->id == id) return p.get();

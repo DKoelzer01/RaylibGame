@@ -125,6 +125,8 @@
 #include "researchlabs.h"
 #include "events.h"
 #include "caravan.h"
+#include "trader.h" // (#5643) Trader_StockReset
+#include "trader_purse.h" // (#5643) TradePurse_Reset
 #include "trader_rel.h" // (#3212) TradeRel_Reset
 #include "settlements.h"
 #include "settlementfood.h" // (#3780) SettlementFood_Reset
@@ -201,8 +203,9 @@ static std::vector<AvatarState> gAvatars, gBenchAvatars;
 static NetClient gJoin;
 static std::string gHostedServer; // (#341) the game we host from the menu ("on port N"; "" none): shown in the player list
 // The player list (#341: hold J in game; on the pause screen too): everyone on the server from its roster, with their
-// suit colours; us marked, with our round trip.
-static void DrawPlayerList(const NetClient& c) {
+// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): a voice mute button
+// on each other player (#3134).
+static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
     const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)(380 * s);
     const int n = (int)c.roster.size();
@@ -219,8 +222,20 @@ static void DrawPlayerList(const NetClient& c) {
         const Color col = suit ? Color{ (unsigned char)(suit >> 16), (unsigned char)(suit >> 8), (unsigned char)suit, 255 } : Color{ 150, 154, 160, 255 };
         DrawRectangleRounded({ (float)(x + pad), (float)(ry + rowH * 0.2f), rowH * 0.6f, rowH * 0.6f }, 0.25f, 4, col);
         DrawText(name.c_str(), x + pad + (int)(rowH * 0.9f), ry + (rowH - fs) / 2, fs, RAYWHITE);
-        const char* right = session == c.welcome.session ? (c.rttMs >= 0.0 ? TextFormat("you, %.0f ms", c.rttMs) : "you") : TextFormat("session %u", session);
-        DrawText(right, x + w - pad - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, Fade(RAYWHITE, 0.65f));
+        const bool us = session == c.welcome.session, muted = !us && VoiceWiring_Muted(session), talking = !us && VoiceWiring_Speaking(session);
+        const char* right = us ? (c.rttMs >= 0.0 ? TextFormat("you, %.0f ms", c.rttMs) : "you")
+                               : talking ? "talking" : muted && !canMute ? "muted" : TextFormat("session %u", session);
+        int rx = x + w - pad;
+        if (canMute && !us) {
+            const Rectangle b = { (float)rx - 96 * s, ry + rowH * 0.08f, 96 * s, rowH * 0.84f };
+            const bool hover = CheckCollisionPointRec(GetMousePosition(), b);
+            DrawRectangleRounded(b, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(hover ? 255 : 160) });
+            const char* label = muted ? "Unmute" : "Mute";
+            DrawText(label, (int)(b.x + (b.width - MeasureText(label, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_SetMuted(session, !muted);
+            rx = (int)(b.x - 10 * s);
+        }
+        DrawText(right, rx - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, talking ? GREEN : Fade(RAYWHITE, 0.65f));
     }
 }
 static bool gJoinSynced = false;
@@ -487,6 +502,8 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Events_Reset();
         Caravan_Reset(); // #3781 caravan visits
         TradeRel_Reset(); // (#3212)
+        TradePurse_Reset(); // (#5643)
+        Trader_StockReset(); // (#5643)
         Settlements_Reset(); // (#3189)
         SettlementFood_Reset(); // (#3780)
         SettlerSched_Reset(); // (#3776)
@@ -11534,9 +11551,12 @@ int main(int argc, char** argv)
             if (ship.piloted && ship.lastImpact > 12.0f) survival.health -= (ship.lastImpact - 12.0f) * 3.0f; // crash damage
             if (!loading) Survival_Update(world, simDt, PlayerInput_If(gameInput, stepIn));
             if (!loading) inventory.cool(simDt); // hot items cool (#580)
-            // A joined client's inventory mirrors the host's deltas and its slots carry no freshness (freshLeft = -1),
-            // so only the authority (offline or host) may spoil it. (#3802) food ages in sim ticks (60 Hz)
-            if (Net_IsAuthority() && !loading) inventory.spoil((int64_t)(simDt * 60.0 + 0.5));
+            // Only the authority (offline or host) turns food to rot; a joined client's copy just ages in step (#3906),
+            // and the host's deltas say what rotted. (#3802) food ages in sim ticks (60 Hz)
+            if (!loading) {
+                if (Net_IsAuthority()) inventory.spoil((int64_t)(simDt * 60.0 + 0.5));
+                else inventory.ageMirror((int64_t)(simDt * 60.0 + 0.5));
+            }
             GpuTimer_CpuMark("step: player, survival"); // (#348: the server tick's breakdown; benches and --perf-log)
             // (#2437) MAIN_BUDGET: each system's main-thread budget (mainbudget.h): twice its worst p99 over seven
             // scenarios (planet, idle, flyby, factory, water, creatures, structure site; RTX PC, -O3, 2026-11-29), at least 1 ms.
@@ -11685,6 +11705,13 @@ int main(int argc, char** argv)
                 }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
                 NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
+                { // (#3916) our swing, for the others' view of our arm and their cue
+                    static HandSwing hands;
+                    const std::string& held = terrainTool.heldTool;
+                    const int kind = Ranged_RmbAims(held) ? 0 : ToolOf(held).type == ToolType::Axe ? 2 : 1;
+                    HandSwing_Step(hands, terrainTool.swings, terrainTool.swingTime, kind, frameDt);
+                    gJoin.action = hands.action; gJoin.actionPhase = hands.phase;
+                }
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
                 if (!cacheSaved && gJoin.syncDoneAt > 0.0) {
                     cacheSaved = true;
@@ -11711,15 +11738,17 @@ int main(int argc, char** argv)
                     if (sentLines < lines.size() && GetTime() - chatT0 > 2.0 + sentLines) { NetClient_SendChat(gJoin, lines[sentLines]); printf("join: said \"%s\"\n", lines[sentLines].c_str()); ++sentLines; }
                 }
                 // Tests (#3699, tools/test_join_sync.sh): after the join sync, dig strokes the server never saw (a desync), say
-                // /resync, and report the terrain fingerprint before and after.
+                // /resync (RAYLIBGAME_JOIN_DESYNC=auto: say nothing, the automatic compare must do it), and report the terrain
+                // fingerprint before and after.
                 if (cacheSaved && gJoinSynced && getenv("RAYLIBGAME_JOIN_DESYNC")) {
                     static double desyncAt = -1.0; static int step = 0;
                     if (desyncAt < 0.0) desyncAt = GetTime();
                     if (step == 0 && GetTime() - desyncAt > 2.0) {
                         NetSync_ScatterStrokes(world, 20, 3699);
                         printf("join: desynced: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world));
-                        NetClient_SendChat(gJoin, "/resync"); step = 1;
-                    } else if (step == 1 && GetTime() - desyncAt > 14.0) {
+                        if (strcmp(getenv("RAYLIBGAME_JOIN_DESYNC"), "auto") != 0) NetClient_SendChat(gJoin, "/resync");
+                        desyncAt = GetTime(); step = 1;
+                    } else if (step == 1 && ((gJoin.syncStartedAt > desyncAt && !gJoin.syncing) || GetTime() - desyncAt > 45.0)) { // that compare is over
                         printf("join: after resync: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world)); step = 2;
                     }
                 }
@@ -14983,7 +15012,7 @@ int main(int argc, char** argv)
                     NetClient_Disconnect(gJoin);
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gAssembleRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
-                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr;
+                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr;
                 gPlantRequest = nullptr; gSaplingRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
             };
@@ -15213,7 +15242,9 @@ int main(int argc, char** argv)
                         gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };
                     if (!gBeltToolNetEdit) // (#2054) the belt tool asks it to lay and take up belt runs
                         gBeltToolNetEdit = [](Planetoid& body, Plot& plot, const ConduitRun& run, int removeId) { NetClient_RequestBelt(*gNetClient, body, plot, run, removeId); };
-                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; }
+                    if (!gTubeFilterNetEdit) // (#1695) the tube filter window asks it
+                        gTubeFilterNetEdit = [](Planetoid& body, Plot& plot, int runId, const std::vector<std::string>& filter) { NetClient_RequestTubeFilter(*gNetClient, body, plot, runId, filter); };
+                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr; }
                 if (avatarSelf) { // RAYLIBGAME_AVATAR_SELF=1: yourself, 3 m ahead and facing you (a mirror)
                     AvatarState a = Avatar_FromPlayer(player, 0);
                     const Vector3 ahead = a.facing;
@@ -15365,7 +15396,7 @@ int main(int argc, char** argv)
                 if (justPaused) BugReport_CaptureScene(); // the world as it paused, for a bug report's screenshot (#169)
                 world.drawUI(gameState);
                 const MenuResult m = BugReport_IsOpen() ? MenuResult{} : Menu_Pause(); // the bug report window takes the input (#169)
-                if (gNetClient && gNetClient->state == NetClient::State::Joined) DrawPlayerList(*gNetClient); // (#341) who is on the server
+                if (gNetClient && gNetClient->state == NetClient::State::Joined) DrawPlayerList(*gNetClient, !Menu_SettingsOpen() && !BugReport_IsOpen()); // (#341) who is on the server
                 if (!justPaused) pendingMenu = m; // the Esc that opened it is not also a "resume"
             }
             justPaused = false;
@@ -15388,6 +15419,11 @@ int main(int argc, char** argv)
             }
             if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
             if (VoiceWiring_Transmitting() && !gHeadless) DrawText("MIC ON", 24, GetScreenHeight() / 2, 24, RED); // (#3134) over the loading screen and panels, with --no-hud too
+            if (gameState == 1 && !gHeadless) { // (#3134) who is talking to us, under it
+                int line = GetScreenHeight() / 2;
+                for (const auto& [session, name] : gJoin.roster)
+                    if (VoiceWiring_Speaking(session)) DrawText(TextFormat("%s is talking", name.c_str()), 24, line += 28, 20, GREEN);
+            }
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
@@ -15446,9 +15482,11 @@ int main(int argc, char** argv)
         Audio_Update();
         { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone
             const int ptt = settings.voicePttKey;
+            VoiceWiring_SetIncoming(settings.voiceIncoming);
             VoiceWiring_Update(gJoin, gJoin.state == NetClient::State::Joined, GetFrameTime(), world.cameraWorld(),
                                !gHeadless && !bench && !Scenario_Active() && IsAudioDeviceReady(), settings.voiceMicEnabled, ptt,
-                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) && IsKeyDown(ptt));
+                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) &&
+                                   (ptt >= kMouseBinding ? IsMouseButtonDown(ptt - kMouseBinding) : IsKeyDown(ptt)));
         }
         }
         PROFILE_FRAME();

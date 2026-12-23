@@ -41,7 +41,7 @@ Hard rules (each has its card; read the card before relying on the rule):
    dispatched again repeats its verdict unless `force=true`. Timeouts on a loaded runner are not evidence; do not
    raise a deadline to pass one. (`tools-and-ci.selfhosted-workflow`, `tools-and-ci.recipe-runner-evidence`,
    `tools-and-ci.runner-slots-and-locks`)
-10. Protocol, save and bake versions are reserved before use; static_checks.sh enforces it. Name a static check as
+10. A wire change adds a protocol file and save and bake versions are reserved before use; static_checks.sh enforces both. Name a static check as
     well as its number (the numbers are not stable). (`tools-and-ci.contract-version-reservations`,
     `tools-and-ci.static-checks`)
 11. The run summary files and the scenario harness lines are contracts the MCP tools and the merge bot read: change

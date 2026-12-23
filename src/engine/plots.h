@@ -273,6 +273,7 @@ public:
     int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
+    bool setRunFilter(int id, const std::vector<std::string>& filter); // (#1695) a tube run's filter; false: no tube with that id
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;

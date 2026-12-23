@@ -16,6 +16,13 @@ void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listen
 void VoiceWiring_Shutdown();
 bool VoiceWiring_Transmitting(); // the mic is open and push-to-talk held (the indicator, ruling 2026-12-17)
 
+// Local listening controls; nothing is sent. Turning incoming off or muting a session also stops what is already playing.
+// Mutes last until we leave the server.
+void VoiceWiring_SetIncoming(bool on);
+void VoiceWiring_SetMuted(uint32_t session, bool muted);
+bool VoiceWiring_Muted(uint32_t session);
+bool VoiceWiring_Speaking(uint32_t session); // a frame of theirs was played within the last 0.3 s
+
 // The parts of Update (tests):
 void VoiceWiring_SetMic(bool want, bool pttHeld);          // opens / closes the capture device and sets the gate
 bool VoiceWiring_PopOutgoing(std::vector<uint8_t>& out);   // the oldest captured Opus frame not yet sent

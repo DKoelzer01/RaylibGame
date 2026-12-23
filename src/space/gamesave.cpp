@@ -27,6 +27,8 @@
 #include "playerrecord.h"
 #include "teamquests.h"
 #include "townquests.h"
+#include "trader.h"
+#include "trader_purse.h"
 #include "trader_rel.h"
 #include "world.h"
 #include "ship.h"
@@ -161,11 +163,13 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
     Armour_Save(f, t.sv.worn); // (#1220, #3345) worn armour: the player's own and a server's remote record's
     fprintf(f, "survival %f %f %f %d\n", t.sv.oxygen, t.sv.power, t.sv.health, t.sv.deaths);
     fprintf(f, "food %f\n", t.sv.food);
+    if (t.sv.copper > 0) fprintf(f, "copper %lld\n", (long long)t.sv.copper); // (#5643) missing = 0
     if (t.sv.hasBed) fprintf(f, "bed %s %u %d %d %d\n", t.sv.bedBody.c_str(), t.sv.bedPlot, t.sv.bedCell[0], t.sv.bedCell[1], t.sv.bedCell[2]); // #800: the player's spawn bed
 }
 
 // One of the player's lines (a record's): true if it was one.
 bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
+    if (strcmp(tok, "copper") == 0) { long long v = 0; if (fscanf(f, " %lld", &v) == 1) t.sv.copper = std::max(0LL, v); return true; } // (#5643)
     if (strcmp(tok, "food") == 0) { float v = 100.0f; if (fscanf(f, " %f", &v) == 1) t.sv.food = std::clamp(v, 0.0f, 100.0f); return true; }
     if (strcmp(tok, "bed") == 0) { // #800: the spawn bed
         char b[64] = {}; unsigned pl = 0; int x = 0, y = 0, z = 0;
@@ -472,6 +476,7 @@ void GameSave_Register() {
         Packs_Save(Packs_Host(), f); // (#5638) what the pouches and backpacks hold
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
+        fprintf(f, "saved_at %lld\n", (long long)time(nullptr)); // (#3553) decay clocks skip the time until the next load
         Events_Save(f);     // #177
         Caravan_Save(f);   // #3781 caravan visit
         Settlements_Save(f); // (#3189) food stock and settler ids
@@ -479,6 +484,8 @@ void GameSave_Register() {
         Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
         TradeRel_Save(f);    // (#3212) trader relationships
+        TradePurse_Save(f);  // (#5643) what each trader can still pay
+        Trader_StockSave(f); // (#5643) and what it still carries
         Rocket_Save(f);
         Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
@@ -556,12 +563,15 @@ void GameSave_Register() {
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
         TradeRel_Reset(); // (#3212) a save without traderel lines: everyone neutral
+        TradePurse_Reset(); // (#5643) a save without purse lines: full
+        Trader_StockReset(); // (#5643) likewise tstock lines
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
         SettlementFood_Reset(); // (#3780) settlefood lines bring it back
         SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
         Arrival_Reset(); // (#3778)
         survival.hasBed = false; // #800: the record's bed line sets it
+        survival.copper = 0;     // (#5643) likewise the copper line
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
         worldXpRate = 1.0f; // (#883) likewise: 1x
@@ -575,6 +585,7 @@ void GameSave_Register() {
         const bool local = LocalPlayer();
         const std::string me = local ? PlayerId_Local() : std::string();
         char tok[64] = {};
+        long long savedAt = 0; // (#3553; a save without the line: 0)
         while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_extras") != 0) {
             if (NetId_LoadLine(tok, f)) continue;
             if (GameRng_LoadLine(tok, f)) continue;
@@ -596,18 +607,22 @@ void GameSave_Register() {
             if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
             if (TradeRel_LoadLine(tok, f)) continue; // (#3212)
+            if (TradePurse_LoadLine(tok, f)) continue; // (#5643)
+            if (Trader_StockLoadLine(tok, f)) continue; // (#5643)
             if (Rocket_LoadLine(tok, f)) continue;
             if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
             if (strcmp(tok, "world_length") == 0) { int v = 1; if (fscanf(f, " %d", &v) == 1) worldLengthPreset = (WorldLength)std::clamp(v, 0, 2); continue; } // (#4284)
+            if (strcmp(tok, "saved_at") == 0) { if (fscanf(f, " %lld", &savedAt) != 1) savedAt = 0; continue; } // (#3553)
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
         // (#5270) a record whose settler is gone would get hungry and eat the stock
         Settlements_DropOrphans([](uint64_t id) { return std::any_of(Settlers().begin(), Settlers().end(), [&](const Settler& s) { return s.netId == id; }); });
-        Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
+        Claims_LoadDone(savedAt); // (#3553) claims and graves: the offline gap does not count
+        Combat_LoadDone(savedAt);
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
@@ -1033,6 +1048,21 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     EXPECT_FLOAT_EQ(survival.food, 41.0f);
 }
 
+// (#5643) The wallet is in the player's record; a record without the line has none.
+TEST_F(SaveTest, CopperIsKeptInTheRecord) {
+    survival.copper = 1234;
+    const std::string w = WriteExtras();
+    EXPECT_EQ(Lines(Slurp(PlayerRecord_Path(PlayerId_Local())), "copper 1234"), 1);
+    survival.copper = 5;
+    ReadExtras(w);
+    EXPECT_EQ(survival.copper, 1234);
+    survival.copper = 0;
+    const std::string none = WriteExtras();
+    survival.copper = 5;
+    ReadExtras(none);
+    EXPECT_EQ(survival.copper, 0);
+}
+
 // (#3278) Every difficulty saves under its own number and loads back unchanged (easy is 3, appended after hard); a save from before
 // easy (0, 1, 2 or no line) keeps its difficulty, and an out-of-range number clamps to 0..3.
 TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
@@ -1158,7 +1188,7 @@ const char* const kFuzzExtras =
     "rocket flying 0 70000 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0.5 10 30\nplots7 1\nplot 1 0 0 0 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
     "machines 1\nm 1 0 -1 0 0 0 2 iron_ingot 40 copper_ingot 7 0\nrocket_id 288230376151711745\nrocket_frame 72057594037927936 F 1 2 3 4 5 6\n"
     "station terra 70000 0 0 0 950 0 0 0 0 12\nplots5 1\nplot 1 0 0 0 1 0.0\n9 0 0 0 0 0\nwear 0 0.00\nmachines 0\nstation_id 360287970189639681\n"
-    "difficulty 1\nxp_rate 1\nladder 1\n"
+    "difficulty 1\nxp_rate 1\nladder 1\nsaved_at 1795740722\n"
     "owner b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam 1 000000 player\nteam_member 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam_owner 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\n"
     "team_quests 1\nquest 0\ntier_time 0 12\nquest_done 0 1\nplaced furnace\nobtained map 1.00\nquest_flags 0 0 0\nquest_count explored 16.00\nside_done first_steps\nteam_tiles terra 2 1f 2f\nteam_quests_end\n"
     "team_tome 1\npages a b c\nteam_tome_end\nteam_research 1\ndone smelting\nqueue alloys\nprogress alloys 3\nteam_research_end\nteam_store 1 2 iron_ingot 500 coal 100\n"

@@ -115,6 +115,11 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
 - Bench and test fixes go into the bench, not the feature (adapt the test: jump, turn, lift the camera).
 - Gate any test run on the build's exit code (`cmake --build ... > log && game.exe ...`): a failed build
   plus a stale exe runs a plain game window. Never start benches while the user playtests.
+- **Minimum preset target (Planner, revertible; 2026-12-22, board 7352, #5604).** Met when, on the budget tier at -O3 with
+  `RAYLIBGAME_SETTINGS=min` as shipped, (1) the plain mean of six rows (planet, creatures-60, horizon 2 m / 200 m / 1500 m,
+  fly) is <= 28 ms and (2) every row's mean is <= 33.3 ms. p99 is reported per row (no gate). Always the same six rows
+  (`perf/planet-view,perf/creatures-60,perf/horizon-view`, `--fps 0`), three runs, box load stated. Baseline: mean 30.46 ms
+  (planet 42.17, horizon 2 m 38.40); aim for planet <= 30.
 - Perf benches: `--bench 20 --bench-fly 60` (streaming; prints "bench: streaming:" counters, frame
   percentiles and camera drift), `--bench-walk`, `--day` (mid-morning sun; seed 42 starts at night). A
   plain planet `--bench` starts 40 m above the spawn looking along the ground (`--cam` = old offset).
