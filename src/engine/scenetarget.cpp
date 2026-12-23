@@ -472,7 +472,7 @@ void main() {
         if (S.taaDepthTex) glDeleteTextures(1, &S.taaDepthTex);
         S.taaDepthTex = 0;
         S.taaHistTexValid = false; S.taaRead = 0;
-        S.fbo =S.color = S.depth = S.resolveFbo = S.resolveTex = S.depthFbo = S.depthTex = S.hizTex = 0; S.hizValid = false;
+        S.fbo = S.color =S.depth = S.resolveFbo = S.resolveTex = S.depthFbo = S.depthTex = S.hizTex = 0; S.hizValid = false;
         S.w = S.h = 0;
         for (int i = 0; i < State::kBloomLevels; ++i) {
             if (S.bloomFbo[i]) glDeleteFramebuffers(1, &S.bloomFbo[i]);
