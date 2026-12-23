@@ -204,7 +204,7 @@ SCENARIO("worldgen/probe-ore-census") {
             for (auto& t : th) t.join();
             for (const Tally& t : part) total.add(t);
             sampled += kThreads * kBatch;
-            if (round % 8 == 7 || secs() >= until || sampled >= 40000000ull) {
+            if (round % 2 == 1 || secs() >= until || sampled >= 40000000ull) {
                 printf("CENSUSINFO,%u,planet sample %llu of %.4g shell cells at %.0f s\n", seed, (unsigned long long)sampled, shellCells, secs());
                 Print("planet", total, seed); // cumulative: the last block counts
             }
