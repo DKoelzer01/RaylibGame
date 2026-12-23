@@ -116,9 +116,10 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
     rect.nz = reg.layers;
     s0terrain::Table t;
     std::string why;
-    auto out = std::make_shared<Cols>((size_t)kChunk * kChunk);
+    auto out = std::make_shared<Cols>();
+    out->col.resize((size_t)kChunk * kChunk);
     if (!s0terrain::SampleGround(*field, d, rect, t, &why)) return out; // Make has ruled the reasons out
-    Cols& col = *out;
+    std::vector<s0sites::Column>& col = out->col;
     const RiverNetwork& net = *field->rivers();
     const int64_t topUm = (int64_t)t.nz * 1000000;
     for (int j = 0; j < kChunk; ++j)
@@ -137,6 +138,21 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
                 c.roofK1 = (int16_t)k;
             }
             const Vector3 dir = t.columnDir(i, j, R);
+            // further runs (stacked tunnels, a build over a roof), kept only where an edit is in the column (#5863)
+            const size_t had = out->more.size();
+            while (k < t.nz) {
+                while (k < t.nz && !t.rock.solid(i, j, k)) ++k;
+                if (k == t.nz) break;
+                const int k0 = k;
+                while (k < t.nz && t.rock.solid(i, j, k)) ++k;
+                out->more.push_back({ (int32_t)q, (int16_t)k0, (int16_t)k });
+            }
+            if (out->more.size() > had) {
+                bool edited = false;
+                for (int a = (int)(c.bedUm / 1000000); d && !edited && a < t.nz; ++a)
+                    edited = d->sample(Vector3Scale(dir, R + t.floorM + (float)a + 0.5f)) != 0.0f;
+                if (!edited) out->more.resize(had);
+            }
             RiverNetwork::Hit hit;
             if (t.lakeUm[q] || !RiverAt(net, dir, hit)) continue;
             const float e = Vector3DotProduct(hit.down, reg.frame.east), n = Vector3DotProduct(hit.down, reg.frame.north);
@@ -171,6 +187,11 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
 }
 
 void Source::chunk(int cx, int cy, s0sites::Column* out) const {
+    std::vector<s0sites::ExtraRock> more;
+    chunkRock(cx, cy, out, more);
+}
+
+void Source::chunkRock(int cx, int cy, s0sites::Column* out, std::vector<s0sites::ExtraRock>& more) const {
     const std::pair<int, int> key{ cx, cy };
     std::shared_ptr<const Cols> cols;
     std::shared_ptr<const TerrainDeltas> d;
@@ -203,7 +224,8 @@ void Source::chunk(int cx, int cy, s0sites::Column* out) const {
                 cache.erase(std::min_element(cache.begin(), cache.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
         }
     }
-    std::copy(cols->begin(), cols->end(), out);
+    std::copy(cols->col.begin(), cols->col.end(), out);
+    more = cols->more;
 }
 
 void Source::setDeltas(std::shared_ptr<const TerrainDeltas> next) {

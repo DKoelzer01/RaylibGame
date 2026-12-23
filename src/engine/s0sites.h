@@ -66,11 +66,22 @@ struct Column {
     int32_t slopeE6 = 0;              // its slope * 1e6
 };
 
+// A further rock run [k0, k1) of a chunk's column q (j * kChunk + i), above Column's roof (stacked roofs, #5863).
+struct ExtraRock {
+    int32_t q = 0;
+    int16_t k0 = 0, k1 = 0;
+};
+
 struct ColumnSource {
     virtual ~ColumnSource() = default;
     // Columns [cx * kChunk, (cx + 1) * kChunk) x [cy * kChunk, ...), row by row (j, then i). Called from a job: it must
     // be safe beside the main thread, and give the same answer every time.
     virtual void chunk(int cx, int cy, Column* out) const = 0;
+    // chunk(), and the rock a Column cannot hold (more: replaced). Site builds its windows from this one.
+    virtual void chunkRock(int cx, int cy, Column* out, std::vector<ExtraRock>& more) const {
+        more.clear();
+        chunk(cx, cy, out);
+    }
 };
 
 struct Config {

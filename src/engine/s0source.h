@@ -57,6 +57,8 @@ struct Stats {
 class Source : public s0sites::ColumnSource {
 public:
     void chunk(int cx, int cy, s0sites::Column* out) const override; // any thread
+    // Also every rock run above the first one, in the columns the player's edits reach (#5863); any thread.
+    void chunkRock(int cx, int cy, s0sites::Column* out, std::vector<s0sites::ExtraRock>& more) const override;
     // A newer snapshot of the player's edits: the cached chunks its changed delta chunks reach are sampled again. Columns
     // a window already carries keep their old ground until they leave it (s0sites has no columns-changed call yet).
     void setDeltas(std::shared_ptr<const TerrainDeltas> deltas);
@@ -68,7 +70,10 @@ private:
                                         const Region&, std::string*);
     Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r)
         : field(std::move(f)), deltas(std::move(d)), reg(r) {}
-    using Cols = std::vector<s0sites::Column>;
+    struct Cols {
+        std::vector<s0sites::Column> col;
+        std::vector<s0sites::ExtraRock> more;
+    };
     struct Cached { std::shared_ptr<const Cols> cols; uint64_t used = 0; };
     std::shared_ptr<const Cols> sample(int cx, int cy, const TerrainDeltas* d, int& pool, int& clipped) const;
 
