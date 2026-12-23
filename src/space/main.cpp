@@ -49,6 +49,7 @@
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
+#include "presetknobs.h"
 #include "profiler.h"
 #include "mainbudget.h"
 #include "terraintool.h"
@@ -1055,6 +1056,7 @@ int main(int argc, char** argv)
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_DEEP")) gStrataDeep = g[0] == '1'; // #2517 A/B (underground rock field)
+    if (const char* g = getenv("RAYLIBGAME_ROCKSEQ")) gStrataSeq = g[0] == '1'; // #3678 rock sequences, off by default
     if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
@@ -1062,6 +1064,7 @@ int main(int argc, char** argv)
     // (#5170) RAYLIBGAME_SETTINGS=min, before the flags below so --lod, --preload and the like still win in benches and
     // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
     if (Settings_MinPreset()) Settings_ApplyGraphics();
+    PresetKnobs_ApplyEnv(); // (#4888) before the flags: --tree-dist and --grass-dist win
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
         if (std::string(argv[i]) == "--bench") benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0;
@@ -1942,6 +1945,13 @@ int main(int argc, char** argv)
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             if (gJoin.conn) NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
+        // (#3678) the rock sequences' switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = Strata_JoinRefusal(gJoin.welcome.worldgen, gStrataSeq); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
