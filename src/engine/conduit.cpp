@@ -215,7 +215,8 @@ int64_t Conduit_Length(const ConduitRun& run) {
 
 int Conduit_Cost(const ConduitRun& run, const ConduitMaterial& mat) {
     const int64_t units = mat.unitsPerItem > 0 ? mat.unitsPerItem : 1;
-    const int64_t need = run.kind == ConduitKind::Belt ? Conduit_Length(run) : Conduit_Length(run) * run.size * run.size;
+    const bool byLength = run.kind == ConduitKind::Belt || run.kind == ConduitKind::Tube; // (#1695) a cell is an item
+    const int64_t need = byLength ? Conduit_Length(run) : Conduit_Length(run) * run.size * run.size;
     return (int)((need + units - 1) / units);
 }
 
@@ -1001,6 +1002,17 @@ TEST(Conduit, BeltValidAndSlots) {
     const ConduitMaterial m = *Conduit_ParseMaterials("belt t | item conveyor | units 8 | speed 6\n", nullptr).find("t");
     EXPECT_EQ(Conduit_Cost(Belt(1, { {0, 0, 4}, {16, 0, 4} }), m), 2); // one conveyor per cell of length, not per slot of area
     EXPECT_EQ(Conduit_Cost(Belt(1, { {0, 0, 4}, {2, 0, 4} }), m), 1);
+}
+
+TEST(Conduit, TubeCostsOneItemPerCellLikeABelt) { // (#1695)
+    const ConduitMaterial m = *Conduit_ParseMaterials("tube t | item tube | units 8 | speed 4\n", nullptr).find("t");
+    ConduitRun run = Belt(1, { {0, 0, 4}, {16, 0, 4} });
+    run.kind = ConduitKind::Tube; run.size = 2;
+    EXPECT_EQ(Conduit_Cost(run, m), 2);
+    run.points = { {0, 0, 4}, {16, 0, 4}, {16, 0, 12} }; // a corner: 3 cells of length
+    EXPECT_EQ(Conduit_Cost(run, m), 3);
+    run.points = { {0, 0, 4}, {2, 0, 4} };
+    EXPECT_EQ(Conduit_Cost(run, m), 1);
 }
 
 TEST(Conduit, BeltLift) {

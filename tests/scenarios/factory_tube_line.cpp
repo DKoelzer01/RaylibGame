@@ -52,25 +52,29 @@ SCENARIO("factory/tube-line") {
         const int bIn = firstX(R.b, 16, 0) * 8, cIn = firstX(R.c, 8, 5) * 8, split = 32;
 
         terrainTool.creative = false;
-        inventory.add("tube", 200); // a 2-slot tube costs 4 items a cell
+        inventory.add("tube", 200);
         const int before = inventory.count("tube");
         buildTool.active = true;
         buildTool.part = (int)PartType::Conveyor;
         buildTool.variant = kTubeVariant; // as the hotbar's tube item
-        int cost = 0;
+        int cost = 0, cells = 0; // a tube costs 1 item a cell of each run's length, rounded up
         auto lay = [&](const char* what, std::vector<CInt3> pts, std::vector<std::string> filter) {
             ConduitRun run; run.points = std::move(pts); run.filter = std::move(filter);
             std::string why;
             const bool laid = BeltTool_Place(*c.body, *plot, run, true, &why);
             c.check(what, laid, why.c_str());
-            if (laid) cost += BeltTool_Cost(plot->belts.back());
+            if (laid) {
+                cost += BeltTool_Cost(plot->belts.back());
+                cells += (int)((Conduit_Length(plot->belts.back()) + 7) / 8);
+            }
         };
         lay("the trunk out of chest A", { { aOut, 0, 4 }, { split, 0, 4 } }, {});
         lay("the sand branch into the kiln", { { split, 0, 4 }, { kIn, 0, 4 } }, { "sand" });
         lay("the stone branch into chest C", { { split, 0, 4 }, { split, 0, 44 }, { cIn, 0, 44 } }, { "stone" });
         lay("the glass tube from the kiln to chest B", { { kOut, 0, 4 }, { bIn, 0, 4 } }, {});
         c.eq("four tube runs on the plot", (int)plot->belts.size(), 4);
-        c.gt("tube items were charged", cost, 0);
+        c.gt("tube runs were laid", cells, 0);
+        c.eq("one tube item a cell", cost, cells);
         c.eq("tube items spent", before - inventory.count("tube"), cost);
         buildTool.active = false;
         buildTool.variant = 0;
