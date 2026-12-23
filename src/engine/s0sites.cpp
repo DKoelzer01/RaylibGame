@@ -189,6 +189,21 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     swe::Config c2;
     c2.nx = c2.ny = W;
     c2.tileSize = 16;
+    // Where one river leaves: its discharge there. What came in and what joined on the way add up to it.
+    int leaving = 0;
+    int64_t outflow = 0, edgeIn = 0;
+    for (const Built::Src& q : b.srcs) edgeIn += q.rate;
+    for (int s = 0; open && s < 4; ++s)
+        for (int p = 1; leaves[s] && p < W - 1; ++p) {
+            int32_t width = 0, carved = 0;
+            for (; p < W - 1 && crosses(col[at(s, p, 0)], out[s]); ++p) {
+                width = std::max(width, col[at(s, p, 0)].widthMm);
+                carved = std::max(carved, col[at(s, p, 0)].carvedUm);
+            }
+            if (carved <= 0) continue;
+            ++leaving;
+            outflow = riverMm3s(width, carved);
+        }
     // A river gains water along its way, a head most of all (4 to 13 m wide in 200 m). What each cross-section has more
     // than the one before joins it, gathered over 64 x 64 columns into the one tile there with the most river (a tile with
     // a source stays 2D). A step of over a quarter is no gain: the river there joins a larger one.
@@ -201,6 +216,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         std::vector<uint8_t> taken(col.size(), 0); // a column has one source
         for (const Built::Src& q : b.srcs) taken[(size_t)q.j * W + q.i] = 1;
         constexpr int kBlock = 64, kTile = 16;
+        struct Gain { int64_t rate; std::vector<size_t> at; };
+        std::vector<Gain> gains;
+        int64_t gained = 0;
         for (int by = 0; by < W; by += kBlock)
             for (int bx = 0; bx < W; bx += kBlock) {
                 int64_t gain = 0;
@@ -219,11 +237,18 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                         if (n < 0 || rate[n] <= rate[r] || rate[n] > rate[r] + rate[r] / 4) continue;
                         gain += (rate[n] - rate[r]) / runs[r].n;
                     }
-                const auto& most = *std::max_element(std::begin(tile), std::end(tile), [](const auto& x, const auto& y) { return x.size() < y.size(); });
-                const int64_t n = (int64_t)most.size();
-                for (int64_t k = 0; k < n && gain >= 1000000; ++k) // from 1 l/s
-                    b.srcs.push_back({ (int)(most[(size_t)k] % W), (int)(most[(size_t)k] / W), gain / n + (k < gain % n ? 1 : 0) });
+                auto& most = *std::max_element(std::begin(tile), std::end(tile), [](const auto& x, const auto& y) { return x.size() < y.size(); });
+                if (most.empty() || gain < 1000000) continue; // under 1 l/s
+                gained += gain;
+                gains.push_back({ gain, std::move(most) });
             }
+        // the cross-sections of a bend overlap or leave gaps: their sum is off by some percent
+        const bool fit = leaving == 1 && outflow > edgeIn;
+        for (const Gain& g : gains) {
+            const int64_t all = fit ? (int64_t)((__int128)g.rate * (outflow - edgeIn) / gained) : g.rate, n = (int64_t)g.at.size();
+            for (int64_t k = 0; k < n; ++k)
+                b.srcs.push_back({ (int)(g.at[(size_t)k] % W), (int)(g.at[(size_t)k] / W), all / n + (k < all % n ? 1 : 0) });
+        }
     }
     int64_t inflow = 0;
     __int128 passes = 0; // the outlet columns' depth^(5/3), um * (1e4 m^(1/3))^2
