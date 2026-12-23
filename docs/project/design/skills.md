@@ -153,6 +153,14 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   are built: "Cheap stat nodes" below.)
 - Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
 
+## Built: Cooking (#3361)
+- XP (GUESS): 5 per food a campfire finishes, to the player who started the cook (user, 2026-12-22): who put the food on
+  a fire that had nobody's, or who set a stopped one going. Relighting pays only the hand-loaded food; food taken back
+  stops counting. Belt-fed food and charcoal pay nothing. Host-counted.
+- Tiers 1-3 (GUESS): campfire cook speed +10% x3 and +25% (same fuel); cooked food you eat fills +10% x3 and +25%.
+- The cook is not saved: food still on the fire at a load pays no XP. A plot in the far summary sim pays none either.
+- Not built: upper tiers, keystones.
+
 ## Built: Husbandry (#3361 slice 3)
 - XP (GUESS): 3 for a feed that turns an unfed animal fed, 5 for collecting wool, milk or eggs. Host and joined players.
 - Tiers 1-3 (GUESS): breeding speed +10% x3 and +25%; product yield +10% x3 and +25%. The breeding perk takes its share off

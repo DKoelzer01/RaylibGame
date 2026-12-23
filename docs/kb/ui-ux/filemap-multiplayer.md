@@ -17,7 +17,8 @@ status: reviewed
 - `netid.h`: `NetId`, `NetKind`, `PlotRef`, `PartRef`.
 - `simclock.h`: the 60 Hz step clock. `playerinput.h/.cpp`: `Act`, `PlayerInput`, bindings, scripted input.
 - `joininfo`, `beltsync`: join information and belt checksums/resync (not read for this card; belts are Progression's feature).
-- `saveversion.h`: `kSaveVersion` (reserved in the same list as `kNetProtocol`).
+- `saveversion.h`: `kSaveVersion` (reserved in `tools/ci/protocol_reservations.txt`).
+- `protocol/*.txt`: one file per wire change; `kNetProtocol` is generated from their names (`cmake/net_protocol.cmake`).
 
 **src/space**
 - `hostserver.h/.cpp`: the server (sessions, join, per-session players, broadcasts, `Host_Test*`).
@@ -30,6 +31,6 @@ status: reviewed
 - `claims`, `teamstore` (`ui-ux.net-claims-teamstore`), `teamquests`, `playerrecord` (saved player records; not read).
 - `main.cpp`: the flags (`ui-ux.switch-server-command-line`), the join flow and the autosave gate.
 
-**Lists:** `tools/ci/protocol_reservations.txt` (numbers), `tools/ci/scenario_map.txt` (a change to `net*`, `hostserver`, `hostprocess`, `serveradmin`, `claims`, `mpbots`, `gamesave` or `tools/test_server.sh`/`test_join.sh` selects `SERVER,tag:world` on the runner).
+**Lists:** `tools/ci/protocol_reservations.txt` (save and bake numbers), `tools/ci/scenario_map.txt` (a change to `net*`, `hostserver`, `hostprocess`, `serveradmin`, `claims`, `mpbots`, `gamesave` or `tools/test_server.sh`/`test_join.sh` selects `SERVER,tag:world` on the runner).
 
 **Tests:** `tests/scenarios/net_*.cpp` (`ui-ux.test-map-net`).

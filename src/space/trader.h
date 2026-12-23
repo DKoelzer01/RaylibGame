@@ -85,7 +85,10 @@ struct TraderReply {
 // "deflect flat\nNot today, friend.\n-\n" on load failure. Return the fallback, usedFallback true, when:
 // flag off; status != LlmStatus::Ok; or Ai_ValidateTradeReply (out = AiJson Str of the text,
 // ctx = parsed Trader_BuildCtxJson(trader)) fails.
-// onPartial is forwarded to LlmRequest.onPartial; partials are unvalidated display text, replace do not append;
+// An accepted reply is then price-checked (trader_price.h): disagreeing speech clauses are replaced and the deal line
+// gets the stock record's price, so the deal settles and shows at the rule price.
+// onPartial is forwarded to LlmRequest.onPartial; partials are unvalidated, not price-checked text: never show them
+// to the player (Trader_TalkSpeech is the checked view), replace do not append;
 // the final reply or fallback text arrives as before.
 TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine,
                                 std::function<void(const std::string&)> onPartial = nullptr);
@@ -123,6 +126,7 @@ struct TraderTalk {
     std::map<std::string, int64_t>* items = nullptr;
     Trader_Conversation* conv = nullptr;
     std::string sentTurn;
+    std::string playerLine;         // sanitized; names the item for the price check
 };
 void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
                       Trader_Conversation* conv, int64_t* copper,
@@ -131,5 +135,7 @@ void Trader_TalkPump(TraderTalk& t);
 void Trader_TalkCancel(TraderTalk& t);
 bool Trader_TalkBusy(const TraderTalk& t);
 std::string Trader_TalkSpeech(const TraderTalk& t);
+// The text the engine warm-up pre-builds: every request's sharedPrefix (the fixed system text and its newline).
+std::string Trader_WarmPrefixText();
 // Test-only override of the TalkBegin wall deadline (s); default 4.0.
 void Trader_TalkSetDeadlineForTests(double seconds);

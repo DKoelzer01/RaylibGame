@@ -613,6 +613,15 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         }
         break;
     }
+    case PartType::LaunchPad: { // (#4326) a hazard-striped rim and a flame plate on the half-cell slab; flat, so pads tile into a deck
+        const float slab = top * 0.5f;
+        for (float side : { -1.0f, 1.0f }) {
+            p.cube({ 0, slab + 0.005f, side * (f.d * 0.5f - 0.03f) }, { f.w - 0.02f, 0.01f, 0.04f }, kPaint);
+            p.cube({ side * (f.w * 0.5f - 0.03f), slab + 0.005f, 0 }, { 0.04f, 0.01f, f.d - 0.1f }, kPaint);
+        }
+        p.cube({ 0, slab + 0.008f, 0 }, { f.w * 0.44f, 0.016f, f.d * 0.44f }, kDarkSteel);
+        break;
+    }
     case PartType::Torch: { // (#218) the wrapped head on the thin stick (its low x/z corner: placed torches aren't turned)
         // #558: the flame is particles (ambience.cpp, from Machine_SmokePoints); only a small glowing core stays here, so
         // the head reads lit where no particles are drawn.
@@ -735,7 +744,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
         for (size_t i = 0; i < plot.parts.size(); ++i) {
             const Part& part = plot.parts[i];
             // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
-            const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare;
+            const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare || part.type == PartType::LaunchPad;
             const bool artOnly = !detailed && (gPartArtModelOf ? gPartArtModelOf(part) : gPartArtModel && gPartArtModel(part.type));
             if (part.type == PartType::Count || (!detailed && !artOnly)) continue;
             MachineSpot s;
@@ -1541,6 +1550,15 @@ TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
     for (int i = 0; i < 200; ++i) { const float e = MachineLook_Emissive(MachineLook::Blocked, i * 0.01); lo = std::min(lo, e); hi = std::max(hi, e); }
     EXPECT_NEAR(lo, 0.3f, 0.01f) << "a blocked machine's glow pulses down to idle's";
     EXPECT_NEAR(hi, 1.0f, 0.01f) << "and up to working's";
+}
+TEST(Machines, ALaunchPadIsGivenDrawnDetails) { // (#4326)
+    Planetoid body("padmodel", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    ASSERT_GE(plot.place({ PartType::LaunchPad, { 0, 0, 0 }, 0 }), 0);
+    const PlotCache& pc = SpotsOf(body, plot);
+    ASSERT_EQ(pc.spots.size(), 1u);
+    EXPECT_FALSE(pc.spots[0].artOnly) << "drawn by DrawMachine, not only by a .glb";
 }
 // (#4863) The cached chimney boxes give the same hit as boxes rebuilt for every ray, across an edit, and rebuild only on a change.
 TEST(Machines, RaycastDetailsCacheMatchesFreshBoxesAcrossAnEdit) {

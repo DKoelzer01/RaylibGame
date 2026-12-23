@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <vector>
 #include <string>
+#include <tuple>
 
 namespace {
     double accum = 0.0;
@@ -36,14 +37,32 @@ namespace {
     std::unordered_map<std::string, float> handPumped; // "body/plot/part" -> m^3 pumped by hand since the last pass (#280)
     std::string HandKey(uint64_t body, uint32_t plot, int part) { return std::to_string(body) + "/" + std::to_string(plot) + "/" + std::to_string(part); }
     inline int64_t CellKey(Int3 c) { return PipeTankNet_CellKey({ c.x, c.y, c.z }); }
-    // The sinks one pump reaches, each part once, ascending part index.
-    struct PumpRoute { int pump; std::vector<int> outlets, tanks; };
+    // The sinks one pump reaches, each part once, ascending part index. tank: the lowest cell key of the first network it
+    // touches (pumps on one network share it), or -1 - part for sinks against the pump alone.
+    struct PumpRoute { int pump; std::vector<int> outlets, tanks; int64_t tank = 0; };
     struct PlotScan { // (#3564) per-plot scan cache: a plot is rescanned only when its version changed
         uint32_t version = 0xFFFFFFFFu; // the plot version the scan was built from
         uint64_t mix = 0;               // body id and plot id mixed; used only for pruning
         std::vector<PumpRoute> routes; // one per pump, in part order
     };
     std::map<std::pair<uint64_t, uint32_t>, PlotScan> plotScans; // key (body id, plot id): neither is reused in a process
+    // (#3682) What each network's tank keeps between passes (under a litre per sink tank plus a fill unit; not saved).
+    struct NetTank { PipeTank tank; int64_t residue = 0; };
+    std::map<std::tuple<uint64_t, uint32_t, int64_t>, NetTank> netTanks; // body, plot, PumpRoute::tank
+
+    // (#3682) Every world-water call of the pipes, in whole fill units of a 0.25 m cell (kPipeTankCellUnitMl / 255 ml). The
+    // half unit keeps the fluid sim's float -> units truncation from losing one.
+    constexpr double kUnitM3 = kPipeTankCellUnitMl * 1e-6 / kPipeTankFillUnitsPerCell;
+    float UnitsToM3(int64_t units) { return (float)((units + 0.5) * kUnitM3); }
+    int64_t M3ToUnits(double m3) { return (int64_t)floor(m3 / kUnitM3 + 0.25); }
+    int64_t TakeUnits(Planetoid& body, Vector3 at, int64_t units) {
+        if (units <= 0) return 0;
+        // +-2.5 m: the reach 1 m cells gave a 1.6 m radius (cells to +-2, reaching 2.5 m; W4c)
+        return std::min(units, M3ToUnits(Fluid::Take(body, at, UnitsToM3(units), 2.5f)));
+    }
+    void PourUnits(Planetoid& body, Vector3 at, int64_t units) {
+        if (units > 0) Fluid::Pour(body, at, UnitsToM3(units));
+    }
 }
 
 namespace {
@@ -74,6 +93,7 @@ namespace {
             std::set<int> joined;
             Plot::Footprint(pl.parts[r.pump], fp);
             for (auto& c : fp) touch(c.first, r, &joined);
+            r.tank = joined.empty() ? -1 - (int64_t)r.pump : nets[*joined.begin()].runIds.front();
             for (int n : joined) {
                 r.outlets.insert(r.outlets.end(), netSinks[n].outlets.begin(), netSinks[n].outlets.end());
                 r.tanks.insert(r.tanks.end(), netSinks[n].tanks.begin(), netSinks[n].tanks.end());
@@ -143,11 +163,10 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (byHand) { auto it = handPumped.find(HandKey(body->id, pl->id, pump)); if (it != handPumped.end()) { handM3 = it->second; handPumped.erase(it); } }
                 // Boilers take only the room left in their tanks (#229 review): a full boiler is not a sink, so the
                 // world's water is never pumped into nothing.
-                std::vector<std::pair<int, float>> tankRooms; // part, m^3 of room
-                float roomM3 = 0.0f;
+                std::vector<std::pair<int, int>> tankRooms; // part, litres of room
                 for (int part : route.tanks) {
                     const int r = Factory::TankRoom(body->id, pl->id, part);
-                    if (r >= 100) { tankRooms.push_back({ part, r / 1000.0f }); roomM3 += r / 1000.0f; }
+                    if (r >= 100) tankRooms.push_back({ part, r });
                 }
                 if (route.outlets.empty() && tankRooms.empty()) continue; // nowhere to send it: the pump fills up and stops
                 ++stats.networks;
@@ -155,31 +174,31 @@ void Waterworks_Update(Scene& world, float dt) {
                 stats.outlets += (int)outParts.size();
                 const int units = byHand ? (int)ceilf(handM3 / kWaterPerUnit) : Factory::PumpWater(body->id, pl->id, pump); // less what earlier drains still have queued
                 if (units <= 0) continue;
-                float want = byHand ? handM3 : units * kWaterPerUnit;
-                if (outParts.empty()) want = std::min(want, roomM3); // tanks only: no more than they hold
                 // From under the pump; only the units the world actually gave leave the pump (a dry or short
                 // intake keeps the rest).
                 const Vector3 intake = Vector3Subtract(pl->toBody({ (bottom.x + 0.5f) * kCellSize, bottom.y * kCellSize, (bottom.z + 0.5f) * kCellSize }), Vector3Scale(pl->up, 0.7f));
-                float got = Fluid::Take(*body, intake, want, 2.5f); // +-2.5 m: the reach 1 m cells gave a 1.6 m radius (cells to +-2, reaching 2.5 m; W4c)
-                if (PlantedFault("factory-pump-no-lift")) got = 0.0f; // (#3715) planted fault: the pump's intake takes nothing
-                if (got <= 0.0f) { ++stats.dry; continue; }
-                if (!byHand) Factory::Drain(body->id, pl->id, pump, "water", std::min(units, (int)ceilf(got / kWaterPerUnit - 1e-4f)));
-                stats.pumped += got;
+                NetTank& net = netTanks[{ body->id, pl->id, route.tank }];
+                std::vector<int> rooms; // litres
+                int64_t roomL = 0;
+                for (const auto& [part, room] : tankRooms) { rooms.push_back(room); roomL += room; }
+                int64_t want = M3ToUnits(byHand ? handM3 : units * kWaterPerUnit);
+                if (outParts.empty()) want = std::min(want, PipeTankNet_UnitsForRoom(net.tank, net.residue, roomL)); // no more than they hold
+                int64_t got = TakeUnits(*body, intake, want);
+                if (PlantedFault("factory-pump-no-lift")) got = 0; // (#3715) planted fault: the pump's intake takes nothing
+                if (got <= 0) { ++stats.dry; continue; }
+                const double gotM3 = got * kUnitM3;
+                if (!byHand) Factory::Drain(body->id, pl->id, pump, "water", std::min(units, (int)ceil(gotM3 / kWaterPerUnit - 1e-4)));
+                stats.pumped += gotM3;
                 NoteFlow(body->id, pl->id, FlowHold(pl->parts[pump].type, // (#5253)
                     pl->parts[pump].type == PartType::RotaryPump ? Factory::RotationAt(body->id, pl->id, pump).rpm : 0.0f));
-                // The tanks' share (all of it without outlets), split by room and capped by it; the rest to the outlets.
-                const float tankShare = outParts.empty() ? got : got * (float)tankRooms.size() / (float)(outParts.size() + tankRooms.size());
-                float toTanks = 0.0f;
-                for (const auto& [part, room] : tankRooms) {
-                    const float give = std::min(room, roomM3 > 0.0f ? tankShare * room / roomM3 : 0.0f);
-                    Factory::AddWater(body->id, pl->id, part, (int)(give * 1000.0f)); // m^3 to litres
-                    toTanks += give;
-                }
-                const float each = outParts.empty() ? 0.0f : (got - toTanks) / (float)outParts.size();
-                for (int part : outParts) {
-                    Plot::Footprint(pl->parts[part], fp);
-                    const Int3 c = fp.empty() ? pl->parts[part].origin : fp[0].first;
-                    Fluid::Pour(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), each);
+                PipeTankLedger ledger;
+                const PipeTankPass pass = PipeTankNet_RunPass(net.tank, net.residue, got, rooms, (int)outParts.size(), &ledger);
+                stats.pumpedMl += ledger.pumped;
+                for (size_t i = 0; i < tankRooms.size(); ++i) Factory::AddWater(body->id, pl->id, tankRooms[i].first, pass.drawLitres[i]);
+                for (size_t i = 0; i < outParts.size(); ++i) {
+                    Plot::Footprint(pl->parts[outParts[i]], fp);
+                    const Int3 c = fp.empty() ? pl->parts[outParts[i]].origin : fp[0].first;
+                    PourUnits(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), pass.outletUnits[i]);
                 }
             }
         }
@@ -195,7 +214,7 @@ bool Waterworks_Flowing(uint64_t body, uint32_t plot) {
     return it != flowUntil.end() && it->second > flowClock;
 }
 
-void Waterworks_ResetFlow() { flowUntil.clear(); }
+void Waterworks_ResetFlow() { flowUntil.clear(); netTanks.clear(); }
 
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
     float& v = handPumped[HandKey(body, plot, part)];

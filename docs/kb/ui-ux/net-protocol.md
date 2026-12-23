@@ -1,6 +1,6 @@
 ---
 id: ui-ux.net-protocol
-title: The wire protocol - NetMsg, NetWriter/NetReader, kNetProtocol, NetId
+title: "The wire protocol - NetMsg, NetWriter/NetReader, kNetProtocol, NetId"
 kind: subsystem
 area: ui-ux
 topics: [multiplayer, netcode, protocol]
@@ -19,7 +19,7 @@ Every message is one GNS message: one byte id (`enum class NetMsg : uint8_t`) fo
 
 **Per message:** a `struct MsgX`, `NetWrite(NetWriter&, const MsgX&)`, `NetRead(NetReader&, MsgX&)` (range checks live here), a `NetMsgName` case, and a case in `netproto.cpp:ParseAny`. `NetPeek(bytes)` returns the id (`NetMsg::Count` for an unknown one); `NetWellFormed(bytes)` runs `ParseAny` (a case per `NetMsg`, default false) and is what the host's guard uses to call a message malformed.
 
-**Version:** `kNetProtocol` in netproto.h, with a history comment on its numbers (for example 84 FocusEdit/FocusSlot #2595, 88 the hatch part type #1275). It changes whenever any message's layout or a replicated id space (part types) changes; `Hello` refuses a mismatch (`NetReject::Protocol`). See `ui-ux.invariant-protocol-bump-reservation`.
+**Version:** `kNetProtocol`, generated from the file names in `src/engine/protocol/` (one file per wire change, #5619), shown as `158 (1a2b3)`. It changes whenever any message's layout or a replicated id space (part types) changes; `Hello` refuses a mismatch (`NetReject::Protocol`). See `ui-ux.invariant-protocol-bump-reservation`.
 
 **Bounds in the header:** `kInputRedundancy = 4`, `kNetMachineActionMax = 19`, `kMaxTomePageId = 32`, `kMaxTomePages = 128`, `kMaxFocusItemId = 32`, `kMaxFocusProgram = 400`, `kFocusSlots = 6`.
 
@@ -29,4 +29,4 @@ Adding a message: follow `ui-ux.recipe-add-a-netmsg`.
 
 **Position rule:** every position in a message is body-local with that body's `NetId`; never render-space or global coordinates. Bodies move and spin and the render origin is rebased, so anything else appears at the wrong place for other players or drifts as the planet turns. Spell code follows the same rule (`SpellCtx` in `spellworld.h`, `spellfx.h`). Guards: `NetProto.PlayerStatePositionPrecisionEverywhere`, `NetProto.QuantizeIsIdempotent`.
 
-**Naming things: NetId** (`src/engine/netid.h`): `using NetId = uint64_t`, 0 = none; the top 8 bits hold `NetKind { None, Body = 1, RingRock = 2, Animal = 3, Vehicle = 4, Station = 5, Player = 6, Settler = 7 }`. A Body's id is its creation-order index; a RingRock's is a 24-bit hash of the ring's name shifted left 32 plus the rock's index; Animal, Vehicle and Station ids are allocated (`NetId_Allocate`), saved in the world file (`netid_next N`) and never reused; `NetKind::Player` is not used on the wire yet: its only use is the default `NetId_Make(NetKind::Player, 0)` in `playersession.h` (server-issued player ids are planned, #317). Messages name a player by the server's session number (`uint32_t session`, from 1, e.g. `MsgPlayerState::session`; 0 = the server itself in edits). Plots and parts have no NetId: a plot is `(body NetId, plot id)` (`PlotRef`), a part `(plot, part index)` (`PartRef`). Part indexes and part type numbers are therefore wire and save values: new part types append at the end and bump `kNetProtocol`. Never send pointers or indexes of client-only lists.
+**Naming things: NetId** (`src/engine/netid.h`): `using NetId = uint64_t`, 0 = none; the top 8 bits hold `NetKind { None, Body = 1, RingRock = 2, Animal = 3, Vehicle = 4, Station = 5, Player = 6, Settler = 7 }`. A Body's id is its creation-order index; a RingRock's is a 24-bit hash of the ring's name shifted left 32 plus the rock's index; Animal, Vehicle and Station ids are allocated (`NetId_Allocate`), saved in the world file (`netid_next N`) and never reused; `NetKind::Player` is not used on the wire yet: its only use is the default `NetId_Make(NetKind::Player, 0)` in `playersession.h` (server-issued player ids are planned, #317). Messages name a player by the server's session number (`uint32_t session`, from 1, e.g. `MsgPlayerState::session`; 0 = the server itself in edits). Plots and parts have no NetId: a plot is `(body NetId, plot id)` (`PlotRef`), a part `(plot, part index)` (`PartRef`). Part indexes and part type numbers are therefore wire and save values: new part types append at the end and add a protocol file. Never send pointers or indexes of client-only lists.
