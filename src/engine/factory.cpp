@@ -250,6 +250,8 @@ static void BuildDisassemblyIndex() {
         forward.push_back(std::move(d));
     }
     Composed_Is(""); // (its tables load here, on the loading thread: the sim reads them)
+    int slots[3];
+    Composed_SlotCounts("", slots[0], slots[1], slots[2]); // (and the slot counts: the sim and UI threads read them)
     Disassembly_Build(forward, gDisassemblyLadderTier);
     for (const std::string& n : Disassembly_Items()) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
 }
@@ -7464,6 +7466,78 @@ TEST(Factory, DisassemblyNeverReturnsMoreMetalThanTheItemTook) {
             EXPECT_LE(back, cost * count) << m << " " << cls << ": disassembly must not make ingots";
         }
     }
+}
+
+// (#5602) Every composed tool and weapon that can be made, assembled with and without a binding or crafted by its own
+// recipe, gives back no more of any item than went into it.
+TEST(Factory, DisassemblyNeverReturnsMoreOfAnyItemThanTheToolTook) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Disassembly_Load());
+    BuildDisassemblyIndex(); // (other tests leave their own)
+    using Cost = std::map<std::string, double>;
+    // An item as the materials it takes: the cheapest way of each, down to stone, planks, fibre, hide and ingots
+    std::function<Cost(const std::string&)> raw = [&](const std::string& id) -> Cost {
+        const std::string item = id == "any_stone" ? "stone" : id == "any_planks" ? "oak_planks" : id;
+        const bool material = item == "stone" || item == "oak_planks" || item == "fibre" || item == "hide" ||
+                              (item.size() > 6 && item.compare(item.size() - 6, 6, "_ingot") == 0);
+        std::vector<Cost> ways;
+        if (!material) {
+            for (const ::Recipe& r : itemDB.recipes()) {
+                if (r.output != item || r.formShape || !r.variant.empty()) continue;
+                Cost c;
+                for (const auto& [in, n] : r.inputs) for (const auto& [m, v] : raw(in)) c[m] += v * n / r.outputCount;
+                ways.push_back(std::move(c));
+            }
+            for (const auto& r : tables.recipes) {
+                // (the forging and casting of heads only: the macerator and its like undo items)
+                if ((r.machine != PartType::Anvil && r.machine != PartType::Kiln) || r.out.empty() || tables.name(r.out[0].item) != item) continue;
+                Cost c;
+                for (const auto& in : r.in) for (const auto& [m, v] : raw(tables.name(in.item))) c[m] += v * in.count / r.out[0].count;
+                ways.push_back(std::move(c));
+            }
+        }
+        if (ways.empty()) return { { item, 1.0 } };
+        Cost least = ways[0];
+        for (const Cost& w : ways) for (auto& [m, v] : least) v = std::min(v, w.count(m) ? w.at(m) : 0.0);
+        return least;
+    };
+    int checked = 0;
+    auto check = [&](const std::string& cls, const std::vector<std::pair<std::string, int>>& took, const std::string& how) {
+        std::vector<std::string> ids;
+        Cost cost;
+        for (const auto& [in, n] : took) { ids.push_back(in); for (const auto& [m, v] : raw(in)) cost[m] += v * n; }
+        const std::string data = Composed_FromParts(cls, ids);
+        ASSERT_NE(data, "") << cls << " " << how;
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed(cls, data, e)) << cls << " " << how;
+        for (const DisassemblyPart& p : e.parts) EXPECT_LE(p.count, cost[p.item]) << cls << " " << how << ": " << p.item;
+        ++checked;
+    };
+    int classes = 0;
+    for (const std::string cls : { "tool_pickaxe", "tool_shovel", "tool_axe", "tool_hoe", "tool_hammer", "weapon_knife",
+                                   "weapon_sword", "weapon_greatsword", "weapon_spear", "weapon_mace" }) {
+        int head = 0, handle = 0, binding = 0;
+        ASSERT_TRUE(Composed_SlotCounts(cls, head, handle, binding)) << cls;
+        std::string part = Composed_Class(cls)->headPart;
+        std::replace(part.begin(), part.end(), ' ', '_');
+        for (const std::string& m : Composed_MaterialIds()) {
+            const std::string headItem = m + "_" + part;
+            if (!itemDB.find(headItem)) continue; // no such head: found only
+            std::vector<std::pair<std::string, int>> parts = { { headItem, head }, { "wood_handle", handle } };
+            check(cls, parts, m + " assembled without binding");
+            if (binding > 0) { parts.push_back({ "fibre_binding", binding }); check(cls, parts, m + " assembled with binding"); }
+            for (const ::Recipe& r : itemDB.recipes()) {
+                if (r.output != cls) continue;
+                if (std::any_of(r.inputs.begin(), r.inputs.end(), [&](const auto& in) { return in.first == headItem; }))
+                    check(cls, r.inputs, m + " crafted");
+            }
+        }
+        ++classes;
+    }
+    EXPECT_EQ(classes, 10);
+    EXPECT_GT(checked, 100);
 }
 
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its

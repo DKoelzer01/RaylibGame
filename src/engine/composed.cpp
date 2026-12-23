@@ -196,6 +196,14 @@ void EnsureSlotsLoaded() { // (#1723) assembly_slots.txt: class | head part | he
 }
 } // namespace
 
+bool Composed_SlotCounts(const std::string& cls, int& head, int& handle, int& binding) {
+    EnsureSlotsLoaded();
+    const auto it = gSlots.find(cls);
+    if (it == gSlots.end()) return false;
+    head = it->second.headCount; handle = it->second.handleCount; binding = it->second.bindingCount;
+    return true;
+}
+
 bool Composed_IsHeadPartOf(const std::string& cls, const std::string& itemId) {
     const ComposedClass* c = Composed_Class(cls);
     return c && !MaterialOf(itemId, HeadPartName(*c)).empty();
