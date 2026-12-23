@@ -8,6 +8,7 @@
 // Keys (no letter is free, the arrows turn the camera): the crosshair also picks the cell, numpad 8/4/6/2 move the cursor (a
 // Draw goes the way the cursor last moved), PageUp/PageDown change the stroke, End finishes, Insert is the Quick forge.
 
+#include "skills.h"
 #include <cstdint>
 #include <raylib.h>
 #include "dvec3.h"
@@ -36,7 +37,7 @@ void ForgePlay_Step(ForgePlayState& s, int dx, int dy);   // moves the cursor (c
 void ForgePlay_CycleStroke(ForgePlayState& s, int by);    // Flatten, Draw, Upset, Punch, Reheat, round
 ForgeMove ForgePlay_MakeMove(const ForgePlayState& s);    // the stroke at the cursor (tick is the factory's)
 const char* ForgePlay_StrokeName(ForgeStroke t);
-int ForgePlay_SkillCap(int smithingLevel);                // what the player's Smithing level lets a piece reach
+int ForgePlay_SkillCap(const SkillState& s);             // what the player's Smithing level and perks let a piece reach
 const ForgePlayState& ForgePlay_State();                  // the local player's, for tests
 
 // The aimed anvil, each frame (the aim: BuildTool's machine aim; aim: the crosshair's ray, which picks the cursor's cell). rmbPressed: RMB went down this frame; rmbDown: it is held. Keeps the factory's
