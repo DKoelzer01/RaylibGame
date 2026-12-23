@@ -43,8 +43,10 @@ std::deque<int> gDirty;               // columns to rescan, each once
 std::vector<uint8_t> gQueued;         // per column: in gDirty
 std::vector<int> gShut;               // to send again at tick gShutAt
 int64_t gShutAt = 0;
+std::vector<uint8_t> gTries;          // per column: sends that left an opening shut since its last stroke
+SendStats gSend;
 
-void DropColumns() { gDirty.clear(); gQueued.clear(); gShut.clear(); }
+void DropColumns() { gDirty.clear(); gQueued.clear(); gShut.clear(); gTries.clear(); }
 void Queue(int q) {
     if (!gQueued[(size_t)q]) { gQueued[(size_t)q] = 1; gDirty.push_back(q); }
 }
@@ -457,13 +459,15 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
     std::vector<int> near;
     for (const Vector4& s : gStrokes) gSpot->ColumnsNear({ s.x, s.y, s.z }, s.w + kEditMarginM, near);
     gStrokes.clear();
-    for (int q : near) Queue(q);
+    gTries.resize(gQueued.size(), 0);
+    for (int q : near) { Queue(q); gTries[(size_t)q] = 0; } // new ground: the refusal can have changed
     const int64_t tick = gSpot->water().tickNo();
     if (!gShut.empty() && tick >= gShutAt) {
         for (int q : gShut) Queue(q);
         gShut.clear();
     }
     std::vector<swe::ColumnRock> cols;
+    const auto t0 = std::chrono::steady_clock::now();
     while (!gDirty.empty() && (int)cols.size() < maxColumns) {
         const int q = gDirty.front();
         gDirty.pop_front();
@@ -472,15 +476,26 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
                                                                in.floorRadius - in.radius, in.rock.nz) });
     }
     if (cols.empty()) return {};
+    const double scanMs = MsSince(t0);
+    const auto t1 = std::chrono::steady_clock::now();
     const swe::ColumnsDone done = SetColumns(body, swe::RockOf::Ground, cols);
+    gSend = { (int)cols.size(), scanMs, MsSince(t1) };
     if (done.shut > 0) { // which ones is not said: all of them again
-        if (gShut.empty()) gShutAt = tick + kShutRetryTicks;
-        for (const swe::ColumnRock& c : cols) gShut.push_back(c.j * nx + c.i);
+        int given = 0;
+        for (const swe::ColumnRock& c : cols) {
+            const int q = c.j * nx + c.i;
+            const int tries = ++gTries[(size_t)q];
+            if (tries > kShutRetries) { ++given; continue; }
+            if (gShut.empty()) gShutAt = tick + ((int64_t)kShutRetryTicks << (tries - 1));
+            gShut.push_back(q);
+        }
+        if (given) printf("s0: %d edited columns not sent again, an opening stays shut until the next edit there\n", given);
     }
     return done;
 }
 
 int WaitingColumns() { return (int)gDirty.size(); }
+SendStats LastSend() { return gSend; }
 
 bool Underwater(Scene& world, Vector3 renderPoint) {
     if (!gSpot) return false;

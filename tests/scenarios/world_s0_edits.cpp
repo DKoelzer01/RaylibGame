@@ -1,6 +1,7 @@
 // world/s0-edits (#5863): terrain edits reach S0 water. With RAYLIBGAME_WATER_S0=1 a trench dug from the lake into its
 // north bank fills, and a dam filled in across the river above the fall holds the river back. Edits go through
-// ApplyTerrainEdits, the game's own path; the game loop's s0spot::Frame sends the columns. Field and sim only.
+// ApplyTerrainEdits, the game's own path. The trench and the dam are sent by the scenario itself, to time the call; the
+// last step digs a tunnel 13 m down and leaves the send to the game loop's s0spot::Frame.
 #include "scenario.h"
 #include "s0spot.h"
 #include "s0terrain.h"
@@ -24,6 +25,8 @@ struct State {
     s0terrain::Spot sp;
     int64_t tick = 0;
     double upstreamM3 = 0;
+    int64_t tunnelBed = 0;
+    int tunnelI = 0, tunnelJ = 0;
 };
 
 // water east of the dam, m^3
@@ -40,11 +43,18 @@ void Send(ScenarioCtx& c, const char* what) {
     const int64_t had = spot.water().totalUm();
     int changed = 0, calls = 0;
     int64_t lost = 0;
-    double worstMs = 0, allMs = 0;
+    double worstMs = 0, allMs = 0, scanMs = 0, setMs = 0;
+    int columns = 0;
+    s0spot::SendStats worst;
     do {
         const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
         const swe::ColumnsDone done = s0spot::SendEditedColumns(*c.body);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); // wall-clock: timing metric
+        const s0spot::SendStats st = s0spot::LastSend();
+        if (ms > worstMs) worst = st;
+        columns += st.columns;
+        scanMs += st.scanMs;
+        setMs += st.setMs;
         worstMs = std::max(worstMs, ms);
         allMs += ms;
         changed += done.changed;
@@ -55,6 +65,11 @@ void Send(ScenarioCtx& c, const char* what) {
     c.metric((std::string(what) + ": calls").c_str(), calls, "");
     c.metric((std::string(what) + ": mean call").c_str(), allMs / calls, "ms");
     c.metric((std::string(what) + ": worst call").c_str(), worstMs, "ms");
+    c.metric((std::string(what) + ": columns sent").c_str(), columns, "");
+    c.metric((std::string(what) + ": mean scan").c_str(), scanMs / calls, "ms");
+    c.metric((std::string(what) + ": mean SetColumns").c_str(), setMs / calls, "ms");
+    c.metric((std::string(what) + ": worst call's scan").c_str(), worst.scanMs, "ms");
+    c.metric((std::string(what) + ": worst call's SetColumns").c_str(), worst.setMs, "ms");
     c.check((std::string(what) + " changes columns").c_str(), changed > 0);
     c.check((std::string(what) + " keeps the water").c_str(), spot.water().totalUm() == had - lost,
             std::to_string(spot.water().totalUm() - had));
@@ -144,6 +159,33 @@ SCENARIO("world/s0-edits") {
         c.metric("water above the dam 15 s after", now, "m3");
         c.check("the dam holds the river back", now > st->upstreamM3 + 15.0, std::to_string(now - st->upstreamM3));
         c.check("exact mass", spot.water().massErrorUm() == 0, std::to_string(spot.water().massErrorUm()));
+        return true;
+    });
+    s.step("dig a tunnel far underground", 60.0, [st](ScenarioCtx& c) {
+        const PlanetField& f = *c.field;
+        const s0spot::Spot& spot = *s0spot::Active();
+        int i = 8, j = 8; // under the highest ground: the box is only 32 m tall
+        for (int y = 8; y < s0terrain::kNy - 8; ++y)
+            for (int x = 8; x < s0terrain::kNx - 8; ++x)
+                if (spot.water().bedUm(x, y) > spot.water().bedUm(i, j)) { i = x; j = y; }
+        st->tunnelI = i;
+        st->tunnelJ = j;
+        const float ground = st->sp.floorM + (float)spot.water().bedUm(i, j) * 1e-6f;
+        c.metric("ground over the box floor at the tunnel", ground - st->sp.floorM, "m");
+        TerrainEdit e{};
+        e.center = Vector3Scale(spot.ColumnDir(i, j), f.radius + ground - 13.0f);
+        e.radius = 2.5f;
+        e.carve = true;
+        st->tunnelBed = spot.water().bedUm(i, j);
+        st->tick = spot.water().tickNo();
+        ApplyTerrainEdits(*c.body, &e, 1);
+        return true;
+    });
+    s.step("Frame sends the tunnel", 100.0, [st](ScenarioCtx& c) {
+        const s0spot::Spot& spot = *s0spot::Active();
+        if (spot.water().tickNo() < st->tick + 40) return false;
+        const int64_t now = spot.water().bedUm(st->tunnelI, st->tunnelJ);
+        c.check("a tunnel 13 m down reaches the water", now < st->tunnelBed - 8000000, std::to_string(now - st->tunnelBed));
         return true;
     });
 }
