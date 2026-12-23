@@ -79,7 +79,7 @@ uint8_t Strata_RockProvince(Vector3 dir, unsigned int seed, float depth = 0.0f);
 float Strata_Hardness(RockType r);     // 0 soft .. 1 hardest: the bake's talus limit
 float Strata_Erodibility(RockType r);  // the stream-power multiplier (soft ~1.5, granite 0.15)
 // (#3678 step 1 groundwork, RAYLIBGAME_RIVER_REACHES) The river rock: hardness 0..1 at surface point s (m) and height h
-// (as for Strata_RockAt), with a seeded hardness per bed and thin sub-beds, some of them interbeds (share 0.3), varying
+// (as for Strata_RockAt), with a seeded hardness per bed and thin sub-beds, some of them interbeds (share 0.32), varying
 // sideways over ~3.5 km; in a granite core, fracture zones instead. hScale: metres per h unit; canyon: a canyon column has
 // no sub-beds. A second rock model beside Strata_RockAt until step 2: the erosion bake must NEVER call it (it would change
 // the bake without a term in ErosionParamsKey). Values are the falls census's (column B).

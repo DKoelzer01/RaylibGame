@@ -16,12 +16,34 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <raylib.h>
 #include "erosion.h"
 
 class PlanetErosion;
 class DevRiver;
+
+// (#5817) Coarse terrain meshes: a channel narrower than the mesh's cells lets the ground through its water. With
+// RAYLIBGAME_RIVER_COARSE=1 (default off), at sample footprints over 1 m the ground is lowered under the water level:
+// flat at RiverCoarseDrop under it (more on a steep link: a lattice point upstream stands on a higher level) out to
+// RiverCoarseReach past the channel's edge (at most 4.2 m), then up the 0.6 bank, so it stays under the level for up to
+// drop / 0.6 (at most 8 m) more. Nothing at fp <= 1, so near ground is unchanged; full to fp 8, gone from fp 16 (no water is
+// added past fp 8: a trench there would stay dry). The drop at fp 2 is at most 2 m, the depth of the stride 1 chunks' LOD
+// skirt. Drawn ground only (which samples take water doesn't change): nothing is baked, stored or sent at join.
+inline float RiverCoarseFp(float fp) { // the footprint the rule sees: 0 with the switch off
+    static const bool on = getenv("RAYLIBGAME_RIVER_COARSE") && getenv("RAYLIBGAME_RIVER_COARSE")[0] == '1';
+    return on ? fp : 0.0f;
+}
+inline bool RiverCoarseApplies(float fp) { return fp > 1.0f && fp < 16.0f; }
+inline float RiverCoarseFade(float fp) { return std::clamp((16.0f - fp) / 8.0f, 0.0f, 1.0f); }
+inline float RiverCoarseReach(float fp) { return 0.6f * std::clamp(fp - 1.0f, 0.0f, 7.0f) * RiverCoarseFade(fp); }
+inline float RiverCoarseDrop(float fp, float slope) {
+    const float over = std::clamp(fp - 1.0f, 0.0f, 7.0f);
+    const float steep = std::min({ 4.2f, 1.8f * over, 2.5f * std::max(slope, 0.0f) * over });
+    return (0.6f * std::min(1.0f, over / 3.0f) + steep) * RiverCoarseFade(fp);
+}
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by
 // default. On: the long profile cuts soft rock up to kRiverReachRockCut m and the network has its own cache key. Nothing
@@ -97,12 +119,12 @@ public:
     void devReplace(const DevRiver& patch);
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
-    float carve(Vector3 dir, float h) const;
+    float carve(Vector3 dir, float h, float fp) const; // fp: the sample footprint (#5817)
     // #2524 (the freeboard rule): the ground h (after carve) raised to a low bank where it lies under a river's level just
     // past the water's edge: the water ended in the air there (277 of 4,940 river sides near seed 42's start). Only gaps of
     // up to 5 m in the ground before the carve (uncarved) are closed. Nothing is raised inside any link's water or plunge
     // pool, in lakes, or past a link's lower end.
-    float freeboard(Vector3 dir, float h, float uncarved) const;
+    float freeboard(Vector3 dir, float h, float uncarved, float fp) const;
     // #1988: fn for each river piece indexed near dir within reach m (lake pieces skipped): the distance from its line, its
     // water level and half width there, wet (how far from the line its water reaches along the point's line out: the half
     // width, or a plunge pool's rim) and its valley's shape there (#2524: the stored one, between its two nodes).

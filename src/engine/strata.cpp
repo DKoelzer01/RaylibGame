@@ -324,7 +324,7 @@ namespace {
 }
 
 float Strata_ReachHardness(const StrataColumn& c, Vector3 s, float h, float hScale, bool canyon, unsigned int seed) {
-    constexpr float kInterbeds = 0.3f, kMedian = 8.0f; // the share of sub-beds that are interbeds (user: spacing A); m
+    constexpr float kInterbeds = 0.32f, kMedian = 8.0f; // the share of sub-beds that are interbeds (set for the user's spacing A); m
     if (c.province == 1) return ReachGranite(s, seed);
     const float base = Strata_Hardness(Strata_RockAt(c, h, seed));
     const StrataBed bd = Strata_BedAt(c, h, seed);

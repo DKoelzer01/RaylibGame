@@ -30,8 +30,8 @@ Hard rules (each has its card; read the card before relying on the rule):
    `core.recipe-new-part-type`)
 9. A removed part stays in `Plot::parts` as `PartType::Count`: skip it in every loop, never erase or reorder.
    (`core.gotcha-removed-part-is-count`)
-10. Reserve a `kNetProtocol`, `kSaveVersion` or `kErosionBakeVersion` number in
-    `tools/ci/protocol_reservations.txt` before the bump, and read the current value from the code, not from a doc.
+10. A wire change adds `src/engine/protocol/<issue>-<slug>.txt` (`kNetProtocol` is generated; never edit it). Reserve a
+    `kSaveVersion` or `kErosionBakeVersion` number in `tools/ci/protocol_reservations.txt` before the bump, and read the current value from the code, not from a doc.
     (`core.versioned-numbers`)
 11. A save format change is a migration step plus a new golden save; readers know only the current format; never
     write a pointer, a runtime id or a render-space position into a save. Name things by NetId or string id.

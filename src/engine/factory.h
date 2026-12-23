@@ -70,6 +70,8 @@ struct MachineView {             // published per machine each tick
     float rpm = 0.0f;
     int speedPercent = 100, stressPercent = 0;
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
+    const char* rotJam = "";        // (#1311) Rotation::JamName: why its network is jammed ("" if not)
+    int capacity = 0, demand = 0;   // (#1311) its network's SU
     std::string alt;                // (#2072) the alternate recipe chosen for it ("" the base recipes)
     long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
     std::string runLine;            // (#1401) an alchemy vessel's run line; the host fills it for a client's watched machine ("" none)
@@ -231,6 +233,9 @@ namespace Factory {
     void SetSourceRpm(uint64_t bodyId, uint32_t plotId, int part, int rpm);
     // (#1269) A rotation part's speed and its network's load (plots near the player; invalid otherwise).
     RotationView RotationAt(uint64_t bodyId, uint32_t plotId, int part);
+    // (#1311) RotationAt for the part a player looks at: a joined client has no plots of its own, so it watches the part
+    // (as View does) and reads the host's view of it (rpm unsigned; invalid until the first view arrives).
+    RotationView RotationLookAt(uint64_t bodyId, uint32_t plotId, int part);
     // (#1269) Every rotation part of a near plot: (part, signed RPM about its plot axis). Empty if none or far.
     void RotationSpeeds(uint64_t bodyId, uint32_t plotId, std::vector<std::pair<int, float>>& out);
     // (#2053) A near plot's belts as of the factory's last tick, for drawing: per line (in run id order) its run id, speed
@@ -369,7 +374,7 @@ namespace Factory {
 // from alchemy.txt): called once when the factory first loads its tables, after machine_recipes.txt. Set it before then.
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
-inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data, int64_t fresh)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record; #3906: fresh, as cursorSink's)
 // (#5327) Server: a player (`to`) hand-took `count` of a transmutation circle's output (TakeSlot / TakeSlotToCursor), called
 // from Factory::Sync for each take the sim performed.
 inline std::function<void(uint32_t to, const std::string& item, int count)> gFactoryCircleTaken;

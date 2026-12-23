@@ -1,0 +1,127 @@
+// net/remote-crank (#1311): a joined player turns a hand crank (MachineAction 21) and reads the shaft it drives. The game
+// hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes); bob joins and stands by a crank and a
+// shaft on the host. He watches the shaft (6) and gets it stopped; while he keeps cranking, the host's shaft turns and his
+// view says so.
+#include "scenario.h"
+#include "buildtool.h"
+#include "factory.h"
+#include "hostserver.h"
+#include "machineact.h"
+#include "netclient.h"
+#include "net.h"
+#include "plots.h"
+#include "rotationplot.h"
+#include "terraintool.h"
+#include "world.h"
+#include <raymath.h>
+#include <string>
+#include <thread>
+
+namespace {
+// A frame at most every 1/60 s of wall time (as net/alt-recipe).
+void RealTime() {
+    static double next = 0.0;
+    const double now = GetTime(); // wall-clock: real-time pacing of a socket client, not a deadline
+    if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
+    next = std::max(now, next) + 1.0 / 60.0;
+}
+constexpr uint16_t kPort = 27986;
+struct State {
+    NetClient bob;
+    uint64_t bodyNet = 0;
+    uint32_t plotId = 0;
+    int crank = -1, shaft = -1;
+    double t0 = 0.0, sent = 0.0;
+    bool skip = false;
+} S;
+void Update() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
+void Send(int part, int action) { NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, part, action, std::string(), 0, 0, 0); }
+}
+
+SCENARIO("net/remote-crank") {
+    s.tags = { "multiplayer", "net" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--host", "saves/scenario-net-remote-crank.sav", "--port", std::to_string(kPort) };
+    s.timeout = 120.0;
+    s.realTime = true; // (#1972) joins over real sockets
+    s.step("bob joins", 40.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
+            S.skip = true; return true;
+        }
+        if (S.bob.state == NetClient::State::Idle) {
+            NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob");
+            S.t0 = c.clock;
+        }
+        Update();
+        c.waitingFor(TextFormat("bob %s", NetClient_StateName(S.bob.state)));
+        if (S.bob.state != NetClient::State::Joined) {
+            if (c.clock - S.t0 > 30.0) c.fail("bob not joined after 30 s");
+            return false;
+        }
+        return true;
+    });
+    s.step("a crank and a shaft by him on the host; he watches the shaft", 10.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update();
+        uint64_t body = 0; DVec3 local;
+        if (!c.check("bob is in the world on the host", Host_PlayerLocal(c.world, S.bob.welcome.session, body, local))) return true;
+        Planetoid* b = Planetoid::findNet(body);
+        if (!c.check("on the scenario's body", b == c.body)) return true;
+        S.bodyNet = body;
+        terrainTool.creative = true;
+        const Vector3 up = Vector3Normalize(local.toFloat());
+        const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
+        const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(up, Vector3Length(local.toFloat())), Vector3Scale(east, 3.0f)));
+        const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f);
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        Plot* plot = c.body->plots->plotFor(ground, 0.0f, true);
+        const uint8_t alongX = (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 });
+        const bool placed = BuildTool_Place(*c.body, *plot, { PartType::HandCrank, { 0, 0, 0 }, alongX }, false)
+            && BuildTool_Place(*c.body, *plot, { PartType::Shaft, { 1, 0, 0 }, alongX }, false);
+        if (!c.check("crank and shaft placed", placed)) return true;
+        S.plotId = plot->id;
+        S.crank = plot->partAt({ 0, 0, 0 });
+        S.shaft = plot->partAt({ 1, 0, 0 });
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
+        Send(S.shaft, 6);
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("the shaft he watches stands still", 10.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update();
+        const MsgMachineView& v = S.bob.lastMachineView;
+        c.waitingFor("the shaft's view");
+        if (!(v.view.valid && v.part == S.shaft)) {
+            if (c.t - S.t0 > 5.0) c.fail("no view of the shaft after 5 s");
+            return false;
+        }
+        c.check("a rotation line, not turning", v.view.rotation && v.view.rpm == 0.0f, TextFormat("rpm %.1f %s", v.view.rpm, v.view.rotStatus));
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("he cranks: the host's shaft turns and his view says so", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update();
+        if (GetTime() - S.sent >= kCrankSendEvery) { // wall-clock: the client's send rate
+            Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
+            Send(S.crank, kMachineActCrank);
+            S.sent = GetTime(); // wall-clock: the send rate's last send
+        }
+        const float host = Factory::RotationAt(c.body->id, S.plotId, S.shaft).rpm;
+        const MsgMachineView& v = S.bob.lastMachineView;
+        c.waitingFor(TextFormat("host shaft %.1f rpm, bob's view %.1f", host, v.view.rpm));
+        if (!(host != 0.0f && v.part == S.shaft && v.view.rpm > 0.0f)) {
+            if (c.t - S.t0 > 10.0) c.fail(TextFormat("no turning after 10 s (host %.1f, view %.1f)", host, v.view.rpm));
+            return false;
+        }
+        c.check("the view's status", std::string(v.view.rotStatus) == "Running", v.view.rotStatus);
+        NetClient_Disconnect(S.bob);
+        return true;
+    });
+}

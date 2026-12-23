@@ -43,6 +43,7 @@ struct SurvivalState {
     // Hunger: the food bar empties in ~45 min of play (faster running or on the jetpack, and in the
     // cold); at 0 health falls slowly, above 80 it heals.
     float food = 100.0f;
+    int64_t copper = 0;          // (#5643) the wallet, one for every trader; kept on death (saved: copper line)
     float foodDrainPerSec = 100.0f / (45.0f * 60.0f);
     float starvationDamagePerSec = 0.5f;
     float wellFedHealPerSec = 0.25f;
