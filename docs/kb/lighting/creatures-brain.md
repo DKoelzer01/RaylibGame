@@ -18,7 +18,7 @@ A creature is an animal species with a behaviour row. Three layers:
 - `creatures.txt`: one row per creature, `id | faction | key=value ...`: senses, behaviour, attack, resistances, spawn rules, loot.
 - `factions.txt`: `faction | hostile: a, b | fears: c | friendly: d`.
 
-**Pure logic (src/space/creatures.h).** Parsing, `FactionTable`, senses and `Brain_Step(BrainState&, const CreatureSpec&, const BrainInput&, float dt)` returning a `BrainOut`. No world access: it is unit-tested directly. Moods: Idle, Wander, Alert, Chase, Attack, Retreat, Flee, Sleep.
+**Pure logic (src/space/creatures.h).** Parsing, `FactionTable`, senses and `Brain_Step(BrainState&, const CreatureSpec&, const BrainInput&, float dt)` returning a `BrainOut`. No world access: it is unit-tested directly. Moods: Idle, Wander, Alert, Chase, Attack, Retreat, Flee, Sleep, Warn, Withdraw (the last two: the cave menace director, #3690, menace.h; host only, `RAYLIBGAME_MENACE=0` off).
 
 `CreatureSpec` defaults: sight 25 m, darkSight 0.35, hearing 15 m, aggroRange 12 m, chaseRange 30 m, angryTime 20 s, damage 8, reach 1 m, windUp 0.5 s, cooldown 1.2 s, knockback 6, capPerChunk 2 (64 m chunks), respawn 600 s. Enums: `Aggro {Passive, Defensive, Territorial, Predator}`, `Habitat {Surface, Night, Cave, Mouth, Dungeon}`, `LightPref {None, Avoids, Drawn}`.
 

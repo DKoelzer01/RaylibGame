@@ -654,8 +654,8 @@ void Noise_Clear() { gNoise.clear(); }
 
 // ---- The brain ----
 const char* Mood_Name(Mood m) {
-    static const char* n[] = { "idle", "wander", "alert", "chase", "attack", "retreat", "flee", "sleep" };
-    return n[std::clamp((int)m, 0, 7)];
+    static const char* n[] = { "idle", "wander", "alert", "chase", "attack", "retreat", "flee", "sleep", "warn", "withdraw" };
+    return n[std::clamp((int)m, 0, 9)];
 }
 
 const char* Squad_RoleName(SquadRole r) { static const char* n[] = { "none", "thrower", "front", "flanker" }; return n[std::clamp((int)r, 0, 3)]; }
@@ -829,6 +829,10 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
             s.timer = 5.0f; s.goal = in.hurtFrom; Motor_Cancel(s.motor);
         } else { s.angryUntil = in.now + c.angryTime; s.angryAt = in.hurtBy; }
     }
+    if (in.cave && in.hurt) { // (#3690) hit: no more warning, and a withdrawing one stands its ground
+        s.warned = true; s.warnUntil = -1.0;
+        if (in.withdraw) s.corneredUntil = in.now + WarnTune::kCornered;
+    }
     // Fleeing or retreating: away from what it runs from until the timer runs out (no attacks meanwhile).
     if ((s.mood == Mood::Flee || s.mood == Mood::Retreat) && s.timer > 0.0f) {
         s.timer -= dt;
@@ -843,6 +847,16 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
             o.mood = s.mood; o.move = true; o.away = true; o.goal = p.pos; o.speed = 1.0f;
             return o;
         }
+    if (in.withdraw && in.now >= s.corneredUntil) { // (#3690) the menace cap: home, and the fight is forgotten
+        s.mood = o.mood = Mood::Withdraw;
+        s.target = 0; s.tmem = TargetMemory{}; s.mem = FightMemory{}; s.move = MoveKind::Approach; s.heavy = false;
+        s.warned = false; s.warnUntil = -1.0; s.angryUntil = -1.0;
+        Motor_Cancel(s.motor);
+        const float dx = in.home.x - in.self.x, dy = in.home.y - in.self.y, dz = in.home.z - in.self.z;
+        o.move = dx * dx + dy * dy + dz * dz > 4.0f; // there within 2 m
+        o.goal = in.home; o.speed = 1.0f;
+        return o;
+    }
     // A target: the nearest it is hostile to (a predator by its range; a territorial one when it comes near and is seen;
     // defensive and territorial ones also whoever hit it, while angry), within its chase range. Never on peaceful.
     const Percept* best = nullptr;
@@ -886,6 +900,20 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         s.tmem.id = best->id;
         if (best->seen) { s.tmem.lastSeen = best->pos; s.tmem.lastSeenAt = in.now; s.tmem.has = true; } // heard only: no place to walk to
         if (best->heard) s.tmem.lastHeardAt = in.now;
+    }
+    if (in.cave) { // (#3690) it warns a player before the first attack
+        if (in.now - s.targetAt > WarnTune::kForget && !in.hurt) { s.warned = false; s.warnUntil = -1.0; }
+        s.targetAt = in.now;
+        if (!s.warned && (best->id & kPlayerSource) && best->dist <= WarnTune::kRange) {
+            if (s.warnUntil < 0.0) { s.warnUntil = in.now + WarnTune::kWarnFor; o.warnStarted = true; }
+            if (in.now < s.warnUntil) {
+                Motor_Cancel(s.motor);
+                s.mood = o.mood = Mood::Warn;
+                o.goal = best->pos;
+                return o;
+            }
+            s.warned = true;
+        }
     }
     if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);
     if (best->dist < c.reach) {
