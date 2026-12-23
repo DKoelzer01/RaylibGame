@@ -1592,7 +1592,7 @@ float RiverNetwork::carve(Vector3 dir, float h, float fp) const {
         const float dep = std::clamp(depth, 0.8f, 1.0f);
         const float bed = d < half ? level + 0.3f - (dep + 0.3f) * (1.0f - (d / half) * (d / half)) : level + 0.3f + (d - half) * kBank;
         h = std::min(h, bed);
-        if (fp > 1.0f && !RiverCoarseOff()) // (#5817) under the water out to half + wide, then the bank from there
+        if (fp > 1.0f) // (#5817) under the water out to half + wide, then the bank from there
             h = std::min(h, level - RiverCoarseDrop(fp, pc.reachSlope) + std::max(0.0f, d - half - wide) * kBank);
     }
     return h;
@@ -2210,6 +2210,17 @@ TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
 // #4178: the flow state is int32 Q10 (1024 = 1 share); a released reach quantises to the nearest share and the
 // network eases back to it, repeatably. The network is built as in LakeLevelIsTheSpillHeight, on the plain-slope
 // height (no crater).
+// (#5817) The coarse-mesh channel rule leaves the near ground (fp <= 1) as it was and stays bounded far out.
+TEST(Rivers, CoarseChannelRuleIsOffNearAndCapped) {
+    for (float fp : { 0.25f, 0.5f, 1.0f }) {
+        EXPECT_EQ(RiverCoarseReach(fp), 0.0f);
+        EXPECT_EQ(RiverCoarseDrop(fp, 0.5f), 0.0f);
+    }
+    EXPECT_GT(RiverCoarseDrop(4.0f, 0.2f), RiverCoarseDrop(4.0f, 0.0f));
+    EXPECT_EQ(RiverCoarseReach(512.0f), RiverCoarseReach(8.0f));
+    EXPECT_EQ(RiverCoarseDrop(512.0f, 5.0f), RiverCoarseDrop(8.0f, 0.3f));
+}
+
 TEST(Rivers, FlowFixedPointQ10) {
     const float R = 3000.0f;
     const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
