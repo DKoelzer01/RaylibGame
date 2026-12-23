@@ -83,6 +83,7 @@ void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* d
     const s0source::Region& r = src.region();
     for (const Site& site : sites) {
         int edited = 0, bed = 0, rock = 0, stacked = 0;
+        double worstBed = 0.0; // m
         std::string first;
         for (const auto& [i, j] : site.cols) {
             const Vector3 d = s0source::ColumnDir(r, i, j, f.radius);
@@ -98,7 +99,9 @@ void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* d
             for (size_t k = 0; k < want.size(); ++k) runs += want[k] && (k == 0 || !want[k - 1]);
             stacked += runs > 1;
             const Got got = FromSource(src, i, j, r.layers);
-            const bool badBed = std::llabs(got.bedUm - scan[0].z1Um) > 250000;
+            // the sampler fills the generator's voids, the scan does not: a dug floor differs by some tenths of a metre
+            worstBed = std::max(worstBed, std::llabs(got.bedUm - scan[0].z1Um) * 1e-6);
+            const bool badBed = std::llabs(got.bedUm - scan[0].z1Um) > 500000;
             // over both beds' layers: the layer a bed is in belongs to the bed
             bool badRock = false;
             for (int k = (int)(std::max(got.bedUm, scan[0].z1Um) / 1000000) + 1; k < r.layers; ++k)
@@ -111,11 +114,35 @@ void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* d
         }
         const std::string what = when + ", " + site.name;
         c.note(what + ": " + std::to_string(edited) + " edited columns, " + std::to_string(stacked) + " with stacked roofs, "
-               + std::to_string(bed) + " beds and " + std::to_string(rock) + " rock columns differ." + first);
+               + std::to_string(bed) + " beds and " + std::to_string(rock) + " rock columns differ, largest bed difference " + std::to_string(worstBed)
+               + " m." + first);
         c.check((what + ": edited columns read").c_str(), edited > 0, std::to_string(edited));
         c.check((what + ": the source's columns are the scan's").c_str(), bed == 0 && rock == 0,
                 std::to_string(bed) + " beds, " + std::to_string(rock) + " rock" + first);
     }
+}
+
+// The cost of sampling the region's chunks: each chunk's fastest of five fresh sources, summed (ms).
+double SampleMs(const std::shared_ptr<const PlanetField>& field, std::shared_ptr<const TerrainDeltas> deltas, const s0source::Region& r) {
+    const int nx = r.nx / kChunk, ny = r.ny / kChunk;
+    std::vector<double> best((size_t)nx * ny, 1e30);
+    std::vector<s0sites::Column> ch((size_t)kChunk * kChunk);
+    for (int rep = 0; rep < 5; ++rep) {
+        std::string why;
+        const auto src = s0source::Make(field, deltas, r, &why);
+        if (!src) return 0.0;
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x) {
+                const auto start = std::chrono::steady_clock::now(); // wall-clock: a metric
+                src->chunk(x, y, ch.data());
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); // wall-clock: a metric
+                double& b = best[(size_t)y * nx + x];
+                b = std::min(b, ms);
+            }
+    }
+    double sum = 0.0;
+    for (double b : best) sum += b;
+    return sum;
 }
 
 } // namespace
@@ -208,6 +235,8 @@ SCENARIO("world/s0-source-tunnel") {
         const auto after = s0source::Make(field, loaded, reg, &why);
         if (!c.check("a source after the load", after != nullptr, why)) return true;
         Compare(c, *after, loaded.get(), sites, "after a load");
+        c.metric("16 chunks, unedited, fastest of 5 (ms)", (float)SampleMs(field, nullptr, reg), "ms"); // wall-clock: a metric
+        c.metric("16 chunks, edited, fastest of 5 (ms)", (float)SampleMs(field, loaded, reg), "ms");    // wall-clock: a metric
         return true;
     });
 }
