@@ -5284,7 +5284,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     static const bool settledRiver = !(getenv("RAYLIBGAME_SETTLED_RIVER_FLOW") && getenv("RAYLIBGAME_SETTLED_RIVER_FLOW")[0] == '0');
                     const bool simHere = simKind && sim.covered(bp);
                     if (kind == 0 && gen.inland && rivers && (!simHere || (settledRiver && simSpeed < 0.05f))) {
-                        const RiverNetwork::Hit hr = rivers->nearest(radial, 60.0f, dryReaches());
+                        const RiverNetwork::Hit hr = rivers->nearest(radial, 60.0f, pf->dryReaches());
                         if (hr.found && hr.dist < hr.halfWidth + 3.0f) {
                             flow = Vector3Subtract(hr.down, Vector3Scale(radial, Vector3DotProduct(hr.down, radial))); // along the surface
                             const float fl = Vector3Length(flow);
