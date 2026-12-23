@@ -162,6 +162,15 @@ bool DevRiver::finish() {
         float fell, water;
         f.faceLen = Profile(f, 0.0f, fell, water);
     }
+    // Where a fall holds its foot level (past the face, the pool), no link may lie lower: water() overrides the network there,
+    // so a step starting inside ended as a vertical jump at the override's edge. The mesher drops steep generated water
+    // (voxel.cpp, #613), which left two sheets with torn edges and a dry strip between them (#2516). The step moves downstream.
+    for (const Fall& f : falls)
+        for (Link& l : links) {
+            float lv = 0.0f;
+            if (l.la < f.foot && water(l.a, lv) && lv == f.foot) l.la = lv;
+            if (l.lb < f.foot && water(l.b, lv) && lv == f.foot) l.lb = lv;
+        }
     for (int i = 0; i < (int)rocks.size(); ++i) {
         const Vector3 p = Vector3Scale(rocks[i].dir, R);
         const float e = 1.5f * rocks[i].radius;
@@ -338,3 +347,40 @@ void DevRiver::buildSheets() {
         sheets.push_back(std::move(sh));
     }
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <filesystem>
+#include <gtest/gtest.h>
+
+// The patch writer's frame (tools/devpatch/make_patch.py): flowing north, the lip's right end is at the greater longitude.
+TEST(DevRiver, FallFacesDownstreamOfItsLip) {
+    const std::string path = (std::filesystem::temp_directory_path() / "devriver_fall_frame.patch").string();
+    std::ofstream(path) << "fall 20 10 vertical 85\nlip 0 -0.01 -0.5\nlip 0 0.01 -0.5\n";
+    const auto d = DevRiver::Load(path, 60000.0f);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(d);
+    float north = 0.0f, south = 0.0f;
+    ASSERT_TRUE(d->water(Dir(0.005f, 0.0f), north));
+    ASSERT_TRUE(d->water(Dir(-0.005f, 0.0f), south));
+    EXPECT_FLOAT_EQ(north, 10.0f);
+    EXPECT_FLOAT_EQ(south, 20.0f);
+}
+
+TEST(DevRiver, LinksHoldTheFootLevelWhereTheFallDoes) {
+    const std::string path = (std::filesystem::temp_directory_path() / "devriver_fall_foot.patch").string();
+    // Flowing north: a step 4..6 m past the lip (inside the fall's apron), one 31 m past it, and the upper river.
+    std::ofstream(path) << "fall 20 10 vertical 85\nlip 0 -0.01 -0.5\nlip 0 0.01 -0.5\n"
+                           "link 0.004 0 10 5 1 0.006 0 8.8 5 1\n"
+                           "link 0.03 0 8.8 5 1 0.032 0 7.6 5 1\n"
+                           "link -0.03 0 20 5 1 -0.004 0 20 5 1\n";
+    const auto d = DevRiver::Load(path, 60000.0f);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(d);
+    ASSERT_EQ(d->links.size(), 3u);
+    EXPECT_FLOAT_EQ(d->links[0].la, 10.0f);
+    EXPECT_FLOAT_EQ(d->links[0].lb, 10.0f);
+    EXPECT_FLOAT_EQ(d->links[1].la, 8.8f);
+    EXPECT_FLOAT_EQ(d->links[1].lb, 7.6f);
+    EXPECT_FLOAT_EQ(d->links[2].lb, 20.0f);
+}
+#endif
