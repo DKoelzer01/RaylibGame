@@ -476,12 +476,12 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
         r->run->withIdleSim([&](Sim& sim) {
             for (const Command& c : r->edits) sim.apply(c);
             // a Tip stays queued: its bucket is still full, in the running game and in the save
-            std::erase_if(r->queued, [&](const auto& q) {
-                const Command::Kind kind = q.second.kind;
-                if (kind == Command::Tip) return false;
-                if (kind != Command::Take && kind != Command::Scoop) sim.apply(q.second);
-                return true;
-            });
+            for (auto it = r->queued.begin(); it != r->queued.end();) {
+                const Command::Kind kind = it->second.kind;
+                if (kind == Command::Tip) { ++it; continue; }
+                if (kind != Command::Take && kind != Command::Scoop) sim.apply(it->second);
+                it = r->queued.erase(it);
+            }
             r->edits.clear();
             Results(*r, sim.results);
             sim.results.clear();
@@ -552,11 +552,11 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     if (gNetRole != NetRole::Offline) return 0;
     Poll();
     for (auto& r : all) Collect(*r, false);
-    std::erase_if(kept.refused, [&](const Saved::Back& b) { // its body has a runtime id again
-        if (b.body != body.netId) return false;
-        refused.push_back({ body.id, b.at, b.um });
-        return true;
-    });
+    for (auto it = kept.refused.begin(); it != kept.refused.end();) { // its body has a runtime id again
+        if (it->body != body.netId) { ++it; continue; }
+        refused.push_back({ body.id, it->at, it->um });
+        it = kept.refused.erase(it);
+    }
     const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
     if (!pf) { cur = nullptr; return 0; }
     const bool near = Vector3Length(local) < pf->radius + pf->maxElevation + kCeilingM;
