@@ -19,7 +19,7 @@ namespace {
 constexpr int kDeaths = 3;
 constexpr float kAway = 4000.0f;                    // m from the start
 constexpr double kWindow = 15.0;                    // s timed
-struct State { BudgetFrames frames; BudgetSettle settle; Vector3 fwd{}; DVec3 home{}; int deaths0 = 0; } S;
+struct State { BudgetFrames frames; BudgetSettle settle; double from = 0.0; Vector3 fwd{}; DVec3 home{}; int deaths0 = 0; } S;
 
 // One window of the start's view. settle: wait for an idle world first (else: from the first frame, the recovery itself).
 void Window(ScenarioDef& s, const std::string& label, bool settle) {
@@ -32,10 +32,14 @@ void Window(ScenarioDef& s, const std::string& label, bool settle) {
     s.step(label + ": measure", kWindow + 10.0, [label](ScenarioCtx& c) {
         player.forward = c.body->dirToWorld(S.fwd);
         survival.health = survival.oxygen = survival.food = 100.0f;
+        // The window is timed from the step's first frame: after a respawn c.t already holds the loading screen's sim time.
+        if (!S.frames.started) S.from = c.t;
         S.frames.frame();
         c.waitingFor("the timed window");
-        if (c.t <= kWindow) return false;
+        if (c.t - S.from <= kWindow) return false;
         std::vector<double> v = S.frames.ms;
+        S.frames = BudgetFrames{}; // (reset on every way out: the next window must not time the gap since this one)
+        S.settle = BudgetSettle{};
         if (v.empty()) { c.check(label + ": frames timed", false); return true; }
         std::sort(v.begin(), v.end());
         double sum = 0.0; for (double x : v) sum += x;
@@ -44,8 +48,6 @@ void Window(ScenarioDef& s, const std::string& label, bool settle) {
         c.metric(label + ": frame max", v.back(), "ms");
         c.metric(label + ": nodes", (double)GetWorldStats().nodes, "", false);
         c.metric(label + ": simulated animals", Animals_SimulatedCount(), "", false);
-        S.frames = BudgetFrames{};
-        S.settle = BudgetSettle{};
         return true;
     });
 }
