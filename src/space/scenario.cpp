@@ -23,6 +23,7 @@
 #include "glcaps.h"
 #include "startphases.h"
 #include "picturemetrics.h"
+#include "plots.h"
 #include "scenetarget.h"
 #include "net.h"
 
@@ -526,6 +527,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     R.def = defs[0];
     if (!R.def.record) R.record = false; // (#871) perf scenarios: no recording
     R.active = true;
+    if (R.def.name.rfind("perf/", 0) != 0) gPlotMeshBudgetMs = kPlotMeshNoBudget; // (#5690) only perf/ measures the budget
     Audio_SetRayTimeBudget(false); // (#1020) a fixed ray count: a scenario must not depend on the clock
     R.outDir = outDir;
     std::string safe = R.def.name;

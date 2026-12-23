@@ -590,6 +590,52 @@ int64_t Hybrid::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
     return apply;
 }
 
+int64_t Hybrid::takeUm(int i, int j, int64_t um) {
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || um <= 0) return 0;
+    int64_t taken = 0;
+    const int b = boxAt(i, j);
+    if (b < 0) {
+        const int32_t d = g.depthUm(i, j);
+        taken = std::min<int64_t>(um, d);
+        if (taken > 0) g.setDepthUm(i, j, (int32_t)(d - taken));
+    } else {
+        Cells& c = *boxes[b].c;
+        const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+        for (int k = c.nz() - 1; k >= 0 && taken < um; --k)
+            if (c.fillUm(ci, cj, k) > 0) taken -= c.editFillUm(ci, cj, k, taken - um);
+    }
+    if (taken > 0) waterT[(size_t)mask.tileOf(i, j)] = 1;
+    return taken;
+}
+
+int64_t Hybrid::pourUm(int i, int j, int64_t um) {
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || um <= 0) return 0;
+    const size_t q = (size_t)j * g.nx() + i;
+    const int kb = kb2[q], kl = std::min(kl2[q], terr.nz);    // the open run the 2D column stands for
+    if (kb >= kl) return 0;
+    int64_t put = 0;
+    const int b = boxAt(i, j);
+    if (b < 0) {
+        const int64_t d = g.depthUm(i, j), room = std::min<int64_t>(kl * ((int64_t)c3.cellMm * 1000) - bedOf(q), INT32_MAX) - d;
+        put = std::max<int64_t>(0, std::min(um, room));
+        if (put > 0) g.setDepthUm(i, j, (int32_t)(d + put));
+    } else {
+        Cells& c = *boxes[b].c;
+        const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+        // the highest water on a cell at least half full: spray over a gap and thin falling sheets are passed by, and
+        // resting water always is on one (a suction limit is at most half a cell). From the fills alone, not Cells::supported,
+        // which is not state: a copied box has none before its first substep
+        int k = kl - 1;
+        while (k > kb && !(c.fillUm(ci, cj, k) > 0 && c.fillUm(ci, cj, k - 1) >= c.openUm(ci, cj, k - 1) / 2)) --k;
+        for (; k < kl && put < um; ++k) {
+            const int64_t room = c.openUm(ci, cj, k) - c.fillUm(ci, cj, k);
+            if (room > 0) put += c.editFillUm(ci, cj, k, std::min(um - put, room));
+        }
+    }
+    if (put > 0) waterT[(size_t)mask.tileOf(i, j)] = 1;
+    return put;
+}
+
 ColumnProbe Hybrid::probe(int i, int j) const {
     ColumnProbe p;
     const int64_t cap = (int64_t)c3.cellMm * 1000;
@@ -696,6 +742,18 @@ int64_t Hybrid::columnWaterUm(int i, int j) const {
     for (int k = 0; k < c.nz(); ++k)
         if (!c.solid(ci, cj, k)) sum += std::max(0, c.fillUm(ci, cj, k));
     return sum;                                       // as rebuild's step 1 moves it (the same walk)
+}
+
+int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
+    auto above = [&](int64_t floor, int64_t d) { return std::max<int64_t>(0, std::min(d, floor + d - zUm)); };
+    const int b = boxAt(i, j);
+    if (b < 0) return above(bedUm(i, j), g.depthUm(i, j));
+    const Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t sum = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        if (!c.solid(ci, cj, k)) sum += above(c.cellFloorUm(ci, cj, k), std::max(0, c.fillUm(ci, cj, k)));
+    return sum;
 }
 
 int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const ProbeStore& P) const {
@@ -1030,6 +1088,7 @@ void Hybrid::addBox(Box&& nb) {
     nb.s = std::make_unique<Coupled>(g, *nb.c, nb.r.x0, nb.r.y0);
     nb.s->autoPorts(true, false);
     nb.s->setJobs(jobs);
+    nb.c->refreshSupport();                  // a snapshot of this tick must not take a lake for falling water
     boxes.push_back(std::move(nb));
 }
 
@@ -3744,10 +3803,10 @@ Terrain3 TrueBedTerrain(int nx, int ny, int nz, double sx, double sy, int noiseU
         }
     return t;
 }
-std::unique_ptr<Hybrid> TrueBedLake(int64_t levelUm) {
+std::unique_ptr<Hybrid> TrueBedLake(int64_t levelUm, const TierConfig& tc = TierConfig{}) {
     Config c2;
     c2.tileSize = 16;
-    auto h = std::make_unique<Hybrid>(c2, Config3{}, TrueBedTerrain(64, 64, 8, 0.0625, 0.02, 400000), TierConfig{});
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, TrueBedTerrain(64, 64, 8, 0.0625, 0.02, 400000), tc);
     for (int j = 0; j < 64; ++j)
         for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, levelUm - h->bedUm(i, j)));
     h->evaluate();
@@ -3913,6 +3972,160 @@ TEST(SweSites, TrueBedsSurviveGrowth) {
     JobSystem js4(4);
     const uint64_t a = run(nullptr);
     EXPECT_EQ(run(&js4), a) << "4 threads";
+}
+
+// ---- take and pour (#4176) ----
+
+int64_t GridAndBoxSpeedMmS(const Hybrid& h) {                    // the fastest water at least 1 cm deep
+    int64_t v = 0;
+    for (int j = 0; j < h.g.ny(); ++j)
+        for (int i = 0; i < h.g.nx(); ++i) {
+            const int b = h.boxAt(i, j);
+            if (b < 0) { if (h.g.depthUm(i, j) >= 10000) v = std::max<int64_t>(v, h.g.speedMmS(i, j)); continue; }
+            const Cells& c = *h.cells(b);
+            for (int k = 0; k < c.nz(); ++k)
+                for (int a = 0; a < 3 && c.fillUm(i - h.boxX(b), j - h.boxY(b), k) >= 10000; ++a)
+                    v = std::max<int64_t>(v, std::llabs(c.velE9(i - h.boxX(b), j - h.boxY(b), k, a)) / 1000000);
+        }
+    return v;
+}
+
+// Gate: the same amounts come out of and go into a column in 2D and in a 3D box, exactly, booked in edits and nowhere else.
+TEST(SweHybrid, TakePourExactInBothTiers) {
+    for (bool box : { false, true }) {
+        SCOPED_TRACE(box ? "3D box" : "2D");
+        auto h = TrueBedLake(3456789);
+        for (int t = 0; t < 4; ++t) h->tick();
+        if (box) { h->receiveDrop(20, 20, 21, 21, 0); h->tick(); }
+        ASSERT_EQ(h->boxAt(20, 20) >= 0, box);
+        std::vector<uint8_t> marks;
+        h->takeWaterTiles(marks);
+        const uint64_t before = h->stateHash();
+        EXPECT_EQ(h->takeUm(20, 20, 0), 0);
+        EXPECT_EQ(h->takeUm(20, 20, -5), 0);
+        EXPECT_EQ(h->pourUm(20, 20, -5), 0);
+        EXPECT_EQ(h->takeUm(-1, 20, 5), 0);
+        EXPECT_EQ(h->pourUm(20, 64, 5), 0);
+        EXPECT_EQ(h->stateHash(), before) << "nothing asked, nothing changed";
+        h->takeWaterTiles(marks);
+        EXPECT_EQ(std::count(marks.begin(), marks.end(), 1), 0);
+
+        const int64_t tot = h->totalUm(), w = h->columnWaterUm(20, 20), beside = h->columnWaterUm(21, 20);
+        const int64_t edits = h->massLedger().edits, seam = h->massLedger().seam;
+        ASSERT_GT(w, 1500000);
+        EXPECT_EQ(h->columnWaterAboveUm(20, 20, 0), w);
+        EXPECT_EQ(h->columnWaterAboveUm(20, 20, 3456789 - 1234567), 1234567);
+        EXPECT_EQ(h->columnWaterAboveUm(20, 20, 3456789), 0);
+        EXPECT_EQ(h->takeUm(20, 20, 1234567), 1234567) << "across a cell's floor";
+        EXPECT_EQ(h->columnWaterUm(20, 20), w - 1234567);
+        EXPECT_EQ(h->columnWaterAboveUm(20, 20, 3456789 - 1234567), 0) << "taken from the top";
+        EXPECT_EQ(h->pourUm(20, 20, 1234567), 1234567);
+        EXPECT_EQ(h->stateHash(), before) << "a lake at rest gets the same water back in the same cells";
+        EXPECT_EQ(h->takeUm(20, 20, w + 999), w) << "only what is there";
+        EXPECT_EQ(h->takeUm(20, 20, 1), 0) << "dry";
+        EXPECT_EQ(h->pourUm(20, 20, 7), 7) << "onto the dry bed";
+        EXPECT_EQ(h->columnWaterUm(20, 20), 7);
+        EXPECT_EQ(h->columnWaterUm(21, 20), beside);
+        EXPECT_EQ(h->totalUm(), tot - w + 7);
+        EXPECT_EQ(h->massLedger().edits, edits - w + 7);
+        EXPECT_EQ(h->massLedger().seam, seam);
+        EXPECT_EQ(h->massErrorUm(), 0);
+        EXPECT_EQ(h->stateHash(), h->stateHashFull()) << "the edits marked their rows and blocks";
+        h->takeWaterTiles(marks);
+        EXPECT_EQ(std::count(marks.begin(), marks.end(), 1), 1);
+        EXPECT_EQ(marks[(size_t)h->mask.tileOf(20, 20)], 1);
+        for (int t = 0; t < 40; ++t) h->tick();
+        EXPECT_EQ(h->totalUm(), tot - w + 7);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_GT(h->columnWaterUm(20, 20), w / 2) << "the lake closed the hole";
+    }
+}
+
+// A pour never goes over a roof or the top layer, and rock takes none, so it cannot make a pressure spike.
+TEST(SweHybrid, PourStopsAtTheRoof) {
+    for (bool box : { false, true }) {
+        SCOPED_TRACE(box ? "3D box" : "2D");
+        Terrain3 t(48, 48, 8);
+        for (int j = 0; j < 48; ++j)
+            for (int i = 0; i < 48; ++i) t.setBedUm(i, j, 1250000);
+        t.set(20, 20, 4, true);                                  // a rock over the bed: open from 1.25 to 4 m
+        for (int k = 0; k < 8; ++k) t.set(24, 24, k, true);      // a pillar
+        Config c2;
+        c2.tileSize = 16;
+        Hybrid h(c2, Config3{}, t, TierConfig{});
+        EXPECT_EQ(h.pourUm(28, 28, 100000), 100000);             // an event makes a box only where water is near
+        h.evaluate();
+        if (box) { h.receiveDrop(20, 20, 24, 24, 0); h.tick(); }
+        ASSERT_EQ(h.boxAt(20, 20) >= 0, box);
+        EXPECT_EQ(h.pourUm(20, 20, 2000000), 2000000);
+        EXPECT_EQ(h.pourUm(20, 20, 2000000), 750000) << "up to the roof";
+        EXPECT_EQ(h.pourUm(20, 20, 1), 0);
+        EXPECT_EQ(h.pourUm(24, 24, 1000000), 0) << "rock";
+        EXPECT_EQ(h.pourUm(26, 20, INT64_MAX), 6750000) << "up to the top layer";
+        EXPECT_EQ(h.totalUm(), 100000 + 2750000 + 6750000);
+        EXPECT_EQ(h.massErrorUm(), 0);
+        for (int b = 0; b < h.boxCount(); ++b) {
+            const Cells& c = *h.cells(b);
+            for (int k = 0; k < c.nz(); ++k)
+                for (int j = 0; j < c.ny(); ++j)
+                    for (int i = 0; i < c.nx(); ++i) ASSERT_LE(c.fillUm(i, j, k), c.solid(i, j, k) ? 0 : c.openUm(i, j, k));
+        }
+        for (int q = 0; q < 40; ++q) h.tick();
+        EXPECT_EQ(h.totalUm(), 100000 + 2750000 + 6750000);
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+    }
+}
+
+// Gate: pumps and outlets for 10 s, small ones and one that empties its column every tick, in a kept 3D box, across its
+// edge and in 2D: exact mass every substep, no water faster than a fall from the box's top (sqrt(2 g 8 m) = 12.5 m/s) allows
+// plus a dam break's 2 sqrt(g h) of the lake, calm again after 60 s; one hash on 1, 4 and 8 threads and with the
+// evaluate caches off.
+TEST(SweHybrid, PumpsMassSpeedAndThreads) {
+    auto run = [](JobSystem* js, bool cache, bool settle) {
+        TierConfig tc;
+        tc.regionHoldTicks = 100000;                             // the box stays: both tiers are pumped all the time
+        auto h = TrueBedLake(3456789, tc);
+        h->setJobs(js);
+        h->setEvalCache(cache);
+        h->receiveDrop(8, 8, 9, 9, 0);
+        h->tick();
+        EXPECT_GE(h->boxAt(10, 10), 0);
+        EXPECT_LT(h->boxAt(40, 10), 0);
+        const int64_t tot = h->totalUm();
+        int64_t taken = 0, poured = 0, worst = 0;
+        for (int t = 0; t < 400; ++t) {
+            int64_t a = h->takeUm(10, 10, 50000);                // 2 m^3/s in the box ...
+            a += h->takeUm(41, 10, 50000);                       // ... and in 2D
+            a += h->takeUm(20, 24, INT64_MAX);                   // a column emptied every tick
+            taken += a;
+            poured += h->pourUm(12, 22, 50000) + h->pourUm(41, 30, 50000) + h->pourUm(33, 8, 20000);
+            EXPECT_EQ(h->totalUm(), tot - taken + poured);
+            h->tick();
+            worst = std::max(worst, GridAndBoxSpeedMmS(*h));
+        }
+        EXPECT_GE(h->boxAt(10, 10), 0);
+        EXPECT_GT(poured, 400 * 100000);
+        const uint64_t end = h->stateHash();
+        EXPECT_EQ(end, h->stateHashFull());
+        EXPECT_LT(worst, 12500 + 11600);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_EQ(h->massErrorUm(), 0);
+        if (!settle) return end;
+        for (int t = 0; t < 2400; ++t) h->tick();
+        const int64_t calm = GridAndBoxSpeedMmS(*h);
+        std::printf("[ swe hybrid ] pumps: %.1f m^3 out, %.1f in; fastest %.2f m/s, %.3f m/s 60 s later\n", taken * 1e-6, poured * 1e-6,
+                    worst * 1e-3, calm * 1e-3);
+        EXPECT_LT(calm, 500);
+        EXPECT_EQ(h->totalUm(), tot - taken + poured - h->massLedger().evaporated) << "films left alone dry up, booked";
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_EQ(h->massErrorUm(), 0);
+        return end;
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr, true, true);
+    EXPECT_EQ(run(&js4, true, false), a) << "4 threads";
+    EXPECT_EQ(run(&js8, true, false), a) << "8 threads";
+    EXPECT_EQ(run(nullptr, false, false), a) << "every column probed every tick";
 }
 
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
