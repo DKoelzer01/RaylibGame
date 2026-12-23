@@ -66,11 +66,18 @@ std::string Encode(const std::vector<uint32_t>& cps) {
 }
 
 // What a text field never shows: the C0 controls except tab, LF and CR; the C1 controls; the soft hyphen; zero-width,
-// bidi and deprecated format marks; the BOM; the Interlinear Annotation controls; the private-use tags U+E0000-U+E007F.
+// bidi and deprecated format marks; the BOM; the Interlinear Annotation controls; the private-use tags U+E0000-U+E007F;
+// (#3105) characters that draw as nothing and make lookalike names: the combining grapheme joiner, the Hangul fillers,
+// the Mongolian vowel separator and every variation selector. Cost: emoji lose VS16 (a text-style heart, not the emoji
+// one), and CJK and Mongolian text falls back to the base glyph form.
 bool IsDropped(uint32_t cp) {
     return (cp < 0x20 && cp != 0x09 && cp != 0x0A && cp != 0x0D)
         || (cp >= 0x7F && cp <= 0x9F)
         || cp == 0xAD
+        || cp == 0x034F
+        || cp == 0x115F || cp == 0x1160 || cp == 0x3164 || cp == 0xFFA0
+        || (cp >= 0x180B && cp <= 0x180F) // Mongolian free variation selectors and vowel separator
+        || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF)
         || (cp >= 0x200B && cp <= 0x200F)
         || (cp >= 0x202A && cp <= 0x202E)
         || (cp >= 0x2060 && cp <= 0x206F)
@@ -194,12 +201,12 @@ std::string TextSafe_Sanitize(const std::string& utf8, TextKind kind) {
     for (const uint32_t cp : Decode(utf8)) if (!IsDropped(cp)) cps.push_back(cp);
     cps = Fold(cps);
 
-    // Tab, LF and CR are a space here, and a run of spaces is one space, so a field is always one line.
+    // Tab, LF, CR and the line and paragraph separators (U+2028, U+2029) are a space here, and a run of spaces is one space, so a field is always one line.
     std::vector<uint32_t> line;
     line.reserve(cps.size());
     bool pendingSpace = false;
     for (const uint32_t cp : cps) {
-        if (cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x20) { pendingSpace = true; continue; }
+        if (cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x20 || cp == 0x2028 || cp == 0x2029) { pendingSpace = true; continue; }
         if (pendingSpace && !line.empty()) line.push_back(0x20);
         pendingSpace = false;
         line.push_back(cp);
@@ -330,6 +337,17 @@ std::string TextSafe_FilterModelOutput(const std::string& s) {
 
 TEST(TextSafe, ZeroWidth) {
     EXPECT_EQ(TextSafe_Sanitize("b\xE2\x80\x8B" "ad", TextKind::Chat), "bad");
+}
+
+TEST(TextSafe, InvisibleLookalikes) { // (#3105)
+    for (const uint32_t cp : { 0x034Fu, 0x115Fu, 0x1160u, 0x180Bu, 0x180Eu, 0x180Fu, 0x3164u, 0xFFA0u, 0xFE00u, 0xFE0Fu, 0xE0100u, 0xE01EFu }) {
+        EXPECT_EQ(TextSafe_Sanitize("bo" + Encode({ cp }) + "b", TextKind::Name), "bob") << std::hex << cp;
+    }
+}
+
+TEST(TextSafe, LineSeparators) { // (#3105) U+2028 and U+2029
+    EXPECT_EQ(TextSafe_Sanitize("a\xE2\x80\xA8" "b\xE2\x80\xA9" "c", TextKind::Chat), "a b c");
+    EXPECT_EQ(TextSafe_Sanitize("a \xE2\x80\xA8\n b\xE2\x80\xA9", TextKind::Chat), "a b");
 }
 
 TEST(TextSafe, Fullwidth) {
