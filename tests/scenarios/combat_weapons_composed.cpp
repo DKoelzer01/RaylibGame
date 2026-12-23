@@ -17,6 +17,10 @@
 #include "combat.h"
 #include "player.h"
 #include "playerinput.h"
+#include "playersession.h"
+#include "simclock.h"
+#include "skills.h"
+#include "survival.h"
 #include "terraintool.h"
 #include "world.h"
 #include <raymath.h>
@@ -210,6 +214,78 @@ SCENARIO("combat/weapons-composed") {
         c.eq("each emerald +25% durability", s.durability, (int)std::lround(std::lround(durability * 1.25f) * 1.25f));
         const InvSlot after = GameUI_TestClickHolding(held, cell);
         c.check("full: the third click swaps (the sword onto the cursor)", after.id == "weapon_sword", "cursor " + after.id);
+        return true;
+    });
+}
+
+// (#3362) Riposte on the host player's own swing: the hit after a parry scales the added elemental damage too. A sword with
+// 4 added cold (bronze: 9 + 4) on a fresh hornhide that faces the player (no bleed), once without a parry mark, once with.
+SCENARIO("combat/riposte-added") {
+    s.tags = { "combat" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 60.0;
+    s.args = { "--day" };
+    static SkillState saved;
+    static float plain = 0.0f;
+    static long press = -1;
+    static int hits0 = 0;
+
+    // One light swing; true once it has hit and the swing is over, the hit's damage then in survival.lastDealtDamage.
+    static const auto swung = [](ScenarioCtx& c, bool parried) {
+        Pin(); LookAtDummy(c);
+        if (press < 0) {
+            if (c.t < 0.5 || Animals_Melee().phase != MeleePhase::Idle) return false;
+            hits0 = Animals_MeleeHits();
+            survival.riposteParryAt = parried ? SimTime() : -1e9; // as Combat_DamageFor stores it on a parry
+            gFakeHeld |= kLmb; press = c.frame;
+            return false;
+        }
+        if (c.frame > press) gFakeHeld &= ~kLmb;
+        if (Animals_MeleeHits() == hits0 || Animals_Melee().phase != MeleePhase::Idle) { c.waitingFor("the hit"); return false; }
+        press = -1;
+        return true;
+    };
+
+    s.step("settle", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play and an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        Stand(c);
+        return true;
+    });
+    s.step("Blades and Shields 30, a cold sword in hand, a dummy ahead", 5.0, [](ScenarioCtx& c) {
+        if (c.t < 0.5) return false;
+        press = -1; S = St{};
+        saved = LocalSession().skills;
+        double xp = 0.0;
+        for (int k = 1; k <= 30; ++k) xp += Skills_XpForLevel(k);
+        LocalSession().skills.xp["blades"] = xp;
+        LocalSession().skills.xp["shields"] = xp;
+        const std::string d = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_cold:4000");
+        if (!c.check("the sword", inventory.addInstance("weapon_sword", d) >= 0)) { c.fail("no sword"); return true; }
+        Vector3 right;
+        S.at = GroundAhead(c, 1.3f, right);
+        S.face = Vector3Normalize(Vector3Subtract(EyeLocal(c), S.at));
+        const int before = Animals_Count();
+        Animals_Spawn(c.world, *c.body, "hornhide", S.at, 1, false, 0.01f);
+        if (!c.check("a hornhide for the dummy", Animals_Count() > before)) { c.fail("no dummy"); return true; }
+        S.net = Animals_NetId(Animals_Count() - 1);
+        Hotbar_Bind(3, "weapon_sword");
+        gScenarioInput = true;
+        gFakeSlot = 3;
+        Pin(); LookAtDummy(c);
+        return true;
+    });
+    s.step("a swing with no parry", 6.0, [](ScenarioCtx& c) {
+        if (!swung(c, false)) return false;
+        plain = survival.lastDealtDamage;
+        c.near("9 from the bronze head + 4 added cold", plain, 13.0, 1e-3);
+        return true;
+    });
+    s.step("a swing after a parry: both parts x1.25", 6.0, [](ScenarioCtx& c) {
+        if (!swung(c, true)) return false;
+        c.near("x1.25 on the sum", survival.lastDealtDamage, plain * 1.25, 1e-3);
+        LocalSession().skills = saved;
+        gScenarioInput = false;
         return true;
     });
 }
