@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:LoadMachineDefs, src/engine/factory.cpp:LoadRec
 paths: [src/engine/factory.cpp, src/engine/plots.cpp, resources/data/machines.txt, resources/data/machine_recipes.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d9 kbp2-g1
 status: reviewed
 ---
 **Trap.** `LoadMachineDefs` maps each `machines.txt` name to a part through `PartMachineName`; a name no part returns is
