@@ -603,6 +603,26 @@ def revert_pr(n, base, run):
     return rn
 
 
+def step_timeouts(run_id):
+    """(#5452) ["scenarios-1.log: ran 87 of 108, 21 never ran", ...] for the scenario steps of the run that their time limit ended
+    (save_summary.sh writes one "did not finish, its step's timeout ended it" line per step)."""
+    out = []
+    for f in sorted(glob.glob("/ci/*/%s/*/fail_lines.txt" % run_id)):
+        try:
+            with open(f, errors="replace") as fh:  # save_summary.sh cuts lines by bytes: a character can be split
+                lines = fh.read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            m = re.match(r"step: (\S+) -> FAIL: did not finish, its step's timeout ended it(?: \(ran (\d+) of (\d+) planned)?", line)
+            if m and m.group(2):
+                ran, planned = int(m.group(2)), int(m.group(3))
+                out.append("%s: ran %d of %d, %d never ran" % (m.group(1), ran, planned, max(planned - ran, 0)))
+            elif m:
+                out.append("%s: count of scenarios that never ran unknown" % m.group(1))
+    return out
+
+
 def judge_batch(base, run, ts, state):
     """One completed batch run on base: green moves the baseline; red with a NEW failure names the culprit."""
     ok, _ = (True, []) if run["conclusion"] == "success" else ci_known_ok(run["id"], base)
@@ -610,15 +630,21 @@ def judge_batch(base, run, ts, state):
         ts["green"] = run["head_sha"]
         log("train %s: batch run %s green at %s" % (base, run["id"], run["head_sha"][:8]))
         return
+    cut = step_timeouts(run["id"])  # (#5452) a killed step is not a flake: say what never ran
+    timed_out = "Timed out: %s. " % "; ".join(cut) if cut else ""
     green = ts.get("green")
     if not green:
         post_once(state, "train:%s:%s" % (base, run["id"]), "mergebot: %s batch red, no green baseline" % base,
-                  "Batch run %s on %s (%s) has a new failure and no earlier green batch is known: %s" % (run["id"], base, run["html_url"], run["head_sha"][:8]))
+                  "Batch run %s on %s (%s) has a new failure and no earlier green batch is known: %s. %s" % (
+                      run["id"], base, run["html_url"], run["head_sha"][:8], timed_out))
         return
     prs = batch_prs(green, run["head_sha"])
     culprit, suspects, why = pick_culprit(prs, pr_touches_code)
+    if cut:
+        why = why.replace(": a flake is likelier", "")
     body = "Batch run %s on %s (%s) is red with a new failure. PRs since the last green batch (%s): %s. " % (
         run["id"], base, run["html_url"], green[:8], ", ".join("#%s" % n for n in prs) or "none")
+    body += timed_out
     if culprit and TRAIN_REVERT and culprit not in ts.setdefault("reverted", []):
         if DRY:
             log("train %s: would revert #%s (%s)" % (base, culprit, why))
