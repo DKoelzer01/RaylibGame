@@ -366,6 +366,7 @@ TEST(TraderTalkPrompt, EvalPromptEqualsTheGamesByteForByte) {
     EXPECT_EQ(tuned.persona.find("Example,"), std::string::npos);
     EXPECT_NE(tuned.persona, game.persona);
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &evalIds, &err, true)) << err;
+    gameIds.clear();  // Llm_PromptIds appends
     ASSERT_TRUE(Llm_PromptIds(tok, tuned, &gameIds, &err)) << err;
     EXPECT_EQ(evalIds, gameIds);
     EXPECT_EQ(Llm_AdapterVariant(game, false).persona, game.persona);
