@@ -118,6 +118,7 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
     if (!RiverCaves_Enabled()) return out;
     const RiverNetwork* net = f.rivers();
     if (!net) return out;
+    const RiverNetwork::NaturalScope natural; // the water as before any sink (and no re-entry: PlanetField::dryReaches)
     const int M = net->nodeCount();
     const unsigned seed = f.terrainSeed();
     const float scale = f.strataHeightScale();
@@ -289,6 +290,16 @@ void RiverCaves_Finish(const std::vector<CaveFlowNode>& nodes, RiverCaveSet& set
         r.fall.poolDepth = std::clamp(0.25f * drop, 1.0f, 6.0f);
         set.springFalls.push_back(r);
     }
+}
+
+std::vector<float> RiverCaves_DryFrom(const std::vector<CaveFlowNode>& nodes, const RiverCaveSet& set) {
+    std::unordered_map<int, float> from;
+    for (const ReachFlowRecord& r : set.reaches)
+        if (r.surface == 0) from[r.reach] = r.dryFrom;
+    std::vector<float> out(nodes.size(), 2.0f);
+    for (size_t k = 0; k < nodes.size(); ++k)
+        if (const auto it = from.find(nodes[k].cell); it != from.end()) out[k] = it->second;
+    return out;
 }
 
 namespace {
@@ -470,6 +481,7 @@ TEST(RiverCaves, SurfaceShareAndDryFromPerReach) {
     EXPECT_EQ(CaveReach(set, 102)->surface, 0); // 4 km^2 less the 1 and the 3 km^2 gone under
     EXPECT_EQ(CaveReach(set, 103)->surface, 0);
     EXPECT_EQ(CaveReach(set, 104), nullptr); // the spring's reach has all of it back
+    EXPECT_EQ(RiverCaves_DryFrom(CaveStem(), set), (std::vector<float>{ 0.25f, 0.0f, 0.0f, 0.0f, 2.0f, 0.5f }));
 }
 
 TEST(RiverCaves, SinksInSeriesSubtractWhatIsLeft) {
@@ -486,6 +498,7 @@ TEST(RiverCaves, SinksInSeriesSubtractWhatIsLeft) {
     ASSERT_TRUE(CaveReach(set, 103) != nullptr);
     EXPECT_EQ(CaveReach(set, 103)->surface, 512);
     EXPECT_EQ(CaveReach(set, 103)->dryFrom, 1.0f);
+    EXPECT_EQ(RiverCaves_DryFrom(nodes, set)[3], 2.0f); // half a stream is not dry
     EXPECT_EQ(CaveReach(set, 104), nullptr);
 }
 

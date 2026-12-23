@@ -129,7 +129,12 @@ public:
         float slope = 0.0f;          // the reach's fall per metre (its link, ~200 m: flow speed for the bed, #595)
         int piece = -1;              // the link it lies on (river flow state, #656)
     };
-    Hit nearest(Vector3 dir, float reach) const;
+    // water: a query for the water itself, not the ground: the parts setDryFrom() names are left out (none inside a
+    // NaturalScope).
+    Hit nearest(Vector3 dir, float reach, bool water = false) const;
+    // (#2516) Per piece, the fraction of its length (from a) from which it holds no water (its stream has sunk); over 1, or
+    // a piece past the end: wet. Set once, before the first nearest(.., true) on any thread; never saved.
+    void setDryFrom(std::vector<float> perPiece) { dryFrom = std::move(perPiece); }
     // Lakes: a whole filled basin of the flood (every cell of it, not only the deep ones) whose level
     // is held below the ground sampled all round it, so the shore is wherever the terrain rises past
     // the level and never a cell's straight edge. The water region is the basin's cells plus
@@ -193,6 +198,7 @@ public:
     int pieceBeyond(int piece, Vector3 centre, float dist) const;
     // While one lives on this thread, nearest() reports the natural river (ground materials: a dried bed keeps its stones).
     struct NaturalScope { NaturalScope(); ~NaturalScope(); bool prev; };
+    static bool InNaturalScope();
     // Advances the flow by dt seconds; appends the pieces whose water changed visibly since they were last reported.
     bool stepFlow(float dt, std::vector<int>& changed) const;
     struct PieceBounds { Vector3 mid; float radius; };
@@ -231,6 +237,7 @@ private:
     // and the valley noise there).
     struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; PlanetErosion::ValleyShape ca{}, cb{}; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f, backSlope = 0.0f; bool inLake = false; int site = -1; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
     std::vector<Piece> pieces;
+    std::vector<float> dryFrom; // per piece (setDryFrom); empty: all wet
     std::vector<std::vector<int>> index; // cell -> pieces within reach
     Stats st;
 

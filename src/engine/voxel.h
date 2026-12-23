@@ -423,9 +423,12 @@ public:
     // once-flag (the placement calls elevation(), which calls rivers(): inside rivers()'s flag it would wait on itself).
     // Switch RAYLIBGAME_RIVER_CAVES off (default), or no network: riverCaves() is null and riverCaveHash() 0. The hash
     // is the network's content hash continued over the records (RiverCaves_Hash): part of the cave cells' key, and compared
-    // at join. Built records are appended to the .rivers file. No terrain or water query reads them.
+    // at join. Built records are appended to the .rivers file. Terrain does not read them; water queries leave out the sunk,
+    // dry parts of reaches.
     const RiverCaveSet* riverCaves() const;
     uint64_t riverCaveHash() const;
+    // Whether water queries leave out the sunk, dry parts of reaches (contract v1.2 record 2): the switch on.
+    bool dryReaches() const;
     // The dev river patch (devriver.h; RAYLIBGAME_RIVER_SOLVE=<file>), loaded with rivers(); null without the switch.
     const DevRiver* devRiver() const { return riverState ? riverState->dev.get() : nullptr; }
     // (#2523) rivers() loaded the network stored beside the bake (false: built it, or not yet asked); a network built afresh

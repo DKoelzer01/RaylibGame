@@ -2,12 +2,13 @@
 #define RIVERCAVES_H
 
 // Caves meet rivers (#2516 step 5, contract v1.2 record 5): an OFFLINE prototype of the underground record and its
-// placement. No terrain, water or save reads it, and the bake is not touched; with the switch on, PlanetField::riverCaves()
+// placement. No terrain or save reads it (water reads the dry parts of reaches), and the bake is not touched; with the switch on, PlanetField::riverCaves()
 // builds it before the first cave cell and its hash keys the cave cache. Switch
 // RAYLIBGAME_RIVER_CAVES (off by default): off, Build gives an empty set. Placement runs on a finished network, as a second
 // stage of S2.
 //
-// Written by RiverCaves_Build from (seed, network, ground, strata); no terrain or water query reads the records yet. After
+// Written by RiverCaves_Build from (seed, network, ground, strata); water queries leave out the parts with surface share 0
+// (RiverCaves_DryFrom); the channel is cut as before, and nothing else reads the records yet. After
 // placement, RiverCaves_Finish derives, in the contract's order, the surface share of each reach and then the spring falls
 // (record 2); RiverNetwork::waterfalls() does not list the spring falls. With the switch on the records are appended to the
 // .rivers file (RiverCaves_Store), continue its content hash, and that hash is compared at join. Units: points body-local m,
@@ -102,6 +103,8 @@ bool RiverCaves_Enabled();
 RiverCaveSet RiverCaves_Build(const PlanetField& f);
 // Fills reaches, then springFalls, from the set's sinks (sources first) and springs. Pure.
 void RiverCaves_Finish(const std::vector<CaveFlowNode>& nodes, RiverCaveSet& set);
+// Per node (= river piece), the fraction of its link from which it is dry (surface share 0); 2: wet.
+std::vector<float> RiverCaves_DryFrom(const std::vector<CaveFlowNode>& nodes, const RiverCaveSet& set);
 // The records' bytes (not the counts), appended to out; RiverCaves_Read takes exactly such bytes, else false.
 void RiverCaves_Write(const RiverCaveSet& set, std::vector<unsigned char>& out);
 bool RiverCaves_Read(const unsigned char* p, size_t n, RiverCaveSet& set);

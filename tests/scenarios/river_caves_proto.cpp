@@ -174,6 +174,24 @@ SCENARIO("worldgen/river-caves-proto") {
         bool sunk = true;
         for (const SinkRecord& s : set.sinks) sunk = sunk && flow.count(s.reach) && flow[s.reach].surface == 0 && flow[s.reach].dryFrom == s.t;
         c.check("every sink's reach is dry from the sink", sunk);
+        // The water consumer: half way down each dry part (lakes aside), against the natural river there.
+        int dryNat = 0, dryNow = 0, wetNat = 0, wetNow = 0;
+        for (int k = 0; k < net->nodeCount(); ++k) {
+            const RiverNetwork::Node nd = net->node(k);
+            const auto it = flow.find(nd.cell);
+            if (nd.inLake || it == flow.end() || it->second.surface != 0) continue;
+            const float from = it->second.dryFrom;
+            auto water = [&](float u) { return f.waterSourceAt(Vector3Normalize(Vector3Lerp(nd.a, nd.b, u))).kind == 1; };
+            const float below = 0.5f * (from + 1.0f), above = 0.5f * from;
+            dryNow += water(below);
+            if (from > 0.1f) wetNow += water(above);
+            const RiverNetwork::NaturalScope natural;
+            dryNat += water(below);
+            if (from > 0.1f) wetNat += water(above);
+        }
+        printf("RCAVE water on dry parts %d (natural %d), above the sinks %d (natural %d)\n", dryNow, dryNat, wetNow, wetNat);
+        c.check("dry parts lose their river water", dryNat > 0 && dryNow * 4 < dryNat);
+        c.check("the stream above a sink keeps its water", wetNow == wetNat);
         int dryReaches = 0;
         for (const ReachFlowRecord& r : set.reaches) dryReaches += r.surface == 0;
         size_t raised = 0;

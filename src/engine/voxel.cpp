@@ -1170,7 +1170,7 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
             // (#2605) In the margin round a lake's cells, a river lower than the lake keeps its own level: the river's valley
             // cut can take the ground there under the lake's level, and the lake's water then stood over the river as a step
             // (0.7 m on seed 42's longest river, 58 m out from a lake).
-            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
+            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f, dryReaches());
             if (rh.found && rh.dist < rh.halfWidth * 1.05f) {
                 if (!inLake || rh.level < w) w = rh.level;
                 // (#5828) A higher river too, up to kLakeRiverStep over the lake (bake only: its margin ground is carved).
@@ -1194,7 +1194,7 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
     // The lattice puts a node every 4 samples: a stream narrower than that falls between them (the water at a river's head
     // was never drawn, #609). Out to half a step from the centreline, a sample whose ground stands over the water takes it.
     const float ext = 2.0f * fp + 0.5f;
-    const RiverNetwork::Hit rh = net->nearest(dir, ext + 1.0f);
+    const RiverNetwork::Hit rh = net->nearest(dir, ext + 1.0f, dryReaches());
     if (!rh.found || rh.dist >= ext || rh.dist < rh.halfWidth * 1.05f) return w;
     float lv, lo;
     if (net->lakeAt(dir, lv, lo) &&lo < 2.0f * RiverNetwork::kLakeMargin) return w; // lakes keep their own shore
@@ -1235,7 +1235,7 @@ PlanetField::WaterSource PlanetField::waterSourceAt(Vector3 dir) const {
             } else { s.kind = 2; s.level = lake; }
         }
         else {
-            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
+            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f, dryReaches());
             if (rh.found && rh.dist < rh.halfWidth * 1.05f) { s.kind = 1; s.level = rh.level; }
         }
     }
@@ -1418,6 +1418,9 @@ const RiverCaveSet* PlanetField::riverCaves() const {
                 LOG_WARN("Rivers", "could not write the underground records to %s\n", riverState->cachePath.c_str());
         }
         riverState->cavesHash = RiverCaves_Hash(*set, net->contentHash());
+        std::vector<CaveFlowNode> flow(net->nodeCount());
+        for (int k = 0; k < net->nodeCount(); ++k) { const RiverNetwork::Node n = net->node(k); flow[k] = { n.parent, n.area, n.cell }; }
+        riverState->net->setDryFrom(RiverCaves_DryFrom(flow, *set)); // water queries reach it only after this once-flag
         riverState->caves = std::move(set);
         printf("rivers: underground records %zu sinks, %zu springs, %zu spring falls, hash %016llx\n", riverState->caves->sinks.size(),
                riverState->caves->springs.size(), riverState->caves->springFalls.size(), (unsigned long long)riverState->cavesHash);
@@ -1426,6 +1429,9 @@ const RiverCaveSet* PlanetField::riverCaves() const {
 }
 
 uint64_t PlanetField::riverCaveHash() const { return riverCaves() ? riverState->cavesHash : 0; }
+
+// A NaturalScope (ground materials, and RiverCaves_Build, which this must not re-enter) asks for the natural river.
+bool PlanetField::dryReaches() const { return !RiverNetwork::InNaturalScope() && riverCaves() != nullptr; }
 
 bool PlanetField::wetBed(Vector3 local) const {
     const float d = Vector3Length(local);
@@ -5278,7 +5284,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     static const bool settledRiver = !(getenv("RAYLIBGAME_SETTLED_RIVER_FLOW") && getenv("RAYLIBGAME_SETTLED_RIVER_FLOW")[0] == '0');
                     const bool simHere = simKind && sim.covered(bp);
                     if (kind == 0 && gen.inland && rivers && (!simHere || (settledRiver && simSpeed < 0.05f))) {
-                        const RiverNetwork::Hit hr = rivers->nearest(radial, 60.0f);
+                        const RiverNetwork::Hit hr = rivers->nearest(radial, 60.0f, dryReaches());
                         if (hr.found && hr.dist < hr.halfWidth + 3.0f) {
                             flow = Vector3Subtract(hr.down, Vector3Scale(radial, Vector3DotProduct(hr.down, radial))); // along the surface
                             const float fl = Vector3Length(flow);

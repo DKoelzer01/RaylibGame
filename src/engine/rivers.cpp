@@ -490,8 +490,9 @@ RiverNetwork::RiverNetwork(float radius, unsigned int seed, const std::function<
 static thread_local bool tNatural = false; // a NaturalScope is open on this thread (#656)
 RiverNetwork::NaturalScope::NaturalScope() : prev(tNatural) { tNatural = true; }
 RiverNetwork::NaturalScope::~NaturalScope() { tNatural = prev; }
+bool RiverNetwork::InNaturalScope() { return tNatural; }
 
-RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
+RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach, bool water) const {
     Hit hit;
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return hit;
@@ -526,6 +527,7 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
         if (dc >= std::max(hit.dist, 46.0f)) continue;
         float t;
         const float d = SegDist(p, pc.a, pc.b, t);
+        if (water && i < (int)dryFrom.size() && !tNatural && t >= dryFrom[i]) continue; // (#2516) sunk: no water here
         if (d < hit.dist) fill(hit, pc, d, t, i);
         if (d < pc.wa + (pc.wb - pc.wa) * t) {
             Hit h;
@@ -2361,6 +2363,39 @@ TEST(Rivers, ForEachFallNearMatchesWaterfallsNearby) {
         int nm = 0;
         net.forEachFallNear(dir, mid, [&](const RiverNetwork::Fall&) { ++nm; });
         EXPECT_EQ(nm, expect) << "a mid reach returned " << nm << " falls, expected " << expect;
+    }
+}
+
+// (#2516) Sunk, dry reaches: with none set (the switch off) a water query equals the ground's, bit for bit; dry parts
+// drop out of water queries only, and not inside a NaturalScope.
+TEST(Rivers, DryFromLeavesGroundQueriesAlone) {
+    const float R = 1000.0f;
+    auto height = [](Vector3 d) { return d.y > -0.45f ? 50.0f + 100.0f * d.y : std::max(-100.0f, 50.0f - 200.0f * (-0.45f - d.y)); };
+    RiverNetwork::Params params;
+    params.riverArea = 1.0e5f;
+    params.fineHeight = height;
+    RiverNetwork net(R, 7u, height, params);
+    std::vector<Vector3> dirs;
+    net.forEachCentrePoint(20.0f, [&](Vector3 d, float, float) { if (dirs.size() < 4000) dirs.push_back(d); });
+    ASSERT_FALSE(dirs.empty());
+    const auto same = [](const RiverNetwork::Hit& a, const RiverNetwork::Hit& b) {
+        return a.found == b.found && a.dist == b.dist && a.level == b.level && a.halfWidth == b.halfWidth && a.depth == b.depth &&
+               a.down.x == b.down.x && a.down.y == b.down.y && a.down.z == b.down.z && a.slope == b.slope && a.piece == b.piece;
+    };
+    std::vector<RiverNetwork::Hit> before;
+    int found = 0;
+    for (const Vector3& d : dirs) {
+        before.push_back(net.nearest(d, 60.0f));
+        found += before.back().found;
+        EXPECT_TRUE(same(before.back(), net.nearest(d, 60.0f, true)));
+    }
+    ASSERT_GT(found, 0);
+    net.setDryFrom(std::vector<float>(100000, 0.0f)); // every piece dry
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        EXPECT_TRUE(same(before[i], net.nearest(dirs[i], 60.0f)));
+        EXPECT_FALSE(net.nearest(dirs[i], 60.0f, true).found);
+        const RiverNetwork::NaturalScope natural;
+        EXPECT_TRUE(same(before[i], net.nearest(dirs[i], 60.0f, true)));
     }
 }
 
