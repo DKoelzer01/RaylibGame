@@ -1,5 +1,5 @@
 // trader/panel-screen: the trader talk panel (#3212) end to end on the dev-backend LLM (a fixture reply): /trade opens it, one sent line
-// settles into the display lines and the deal status ("sold 2 egg for 240 copper (120 each)"). Modelled on trader/talk-seam.
+// settles into the display lines and the deal status (the sell is refused: the panel has no wallet, #5503). Modelled on trader/talk-seam.
 #include "scenario.h"
 #include "traderpanel.h"
 #include "commandline.h"
@@ -24,7 +24,7 @@ SCENARIO("trader/panel-screen") {
         // would settle as the fallback, "the trader is busy"). So the dev-backend command replays a fixture instead.
         const bool ok = PtLlm_WriteFile("trader_panel_fixture.json",
             "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
-            "\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"},\"finish_reason\":\"stop\"}]}");
+            "\"offer warm\\nTwo eggs for two silver.\\nsell egg 2 100\\n\"},\"finish_reason\":\"stop\"}]}");
         c.check("fixture written", ok);
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
@@ -62,10 +62,11 @@ SCENARIO("trader/panel-screen") {
     s.step("deal checks", 30.0, [&](ScenarioCtx& c) {
         c.check("trader line landed", TraderPanel_TestLineCount() == 2);
         c.check("no partials", TraderPanel_TestStreaming() == "");
-        // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt): "sell egg 2 120" succeeds. The
-        // panel passes copper/items as nullptr, so the status is the deal's own numbers. The status names the item
-        // and shows the total (price * qty) and the unit price (#3212).
-        c.check("deal updated the status line", TraderPanel_TestStatus().find("sold 2 egg for 240 copper (120 each)") != std::string::npos, TraderPanel_TestStatus());
+        // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt): "sell egg 2 120" is a valid deal,
+        // but the panel passes copper/items as nullptr, so it is refused and nothing moves (#5503).
+        // The fixture's model price (100) disagrees with the rule price, so the shown trader line is the template
+        // "For egg, one silver twenty each." (trader_price.h; the capture shows it).
+        c.check("sell refused without a wallet", TraderPanel_TestStatus() == "player copper unknown", TraderPanel_TestStatus());
         return true;
     });
 

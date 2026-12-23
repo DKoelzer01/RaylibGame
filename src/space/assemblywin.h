@@ -7,6 +7,7 @@
 // toasts and has no mods slot. s3 opens it beside the crafting screen. Layout data:
 // resources/data/assembly_slots.txt (class | head part | head | handle | binding).
 
+#include <functional>
 #include <string>
 #include <vector>
 #include "composed.h" // AssemblySlots, AssemblyWhy, Composed_Assemble
@@ -39,7 +40,10 @@ bool AssemblyWin_FillFromPart(AssemblyWin& w, AssemblyPartSlot slot, const std::
 int AssemblyWin_PartRecipe(const std::string& partId);
 // Sub-craft one partId through Crafting_Request on its recipe.
 bool AssemblyWin_SubCraft(const std::string& partId);
-// Assemble through Composed_Assemble; on success remembers the slots for "same again".
+// (#5589) Set while joined: Assemble goes to the server, whose inventory is the truth (the changes come back as deltas).
+inline std::function<void(const std::string& cls, const AssemblySlots& slots)> gAssembleRequest;
+// Assemble through Composed_Assemble; on success remembers the slots for "same again". Joined (gAssembleRequest set): the same
+// checks run on a copy of inv, inv and out's source stay the server's to change, and the request is sent; true = it was sent.
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why);
 // Restore the last assembled slots; false when nothing was assembled yet.
 bool AssemblyWin_SameAgain(AssemblyWin& w);

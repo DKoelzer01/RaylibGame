@@ -16,6 +16,7 @@
 #include <raylib.h>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -239,6 +240,7 @@ public:
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    uint32_t damageVersion = 0;         // (#1275) bumped when damage changes (not by place/remove); not saved, the station air watches it
     std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
     struct CellRef { int part; CellShape shape; };
@@ -320,6 +322,7 @@ public:
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
     void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
+    std::unordered_set<Int3> farStale; // (#5492) sections touched since PlotFarSync last read them
 
     // (#3652) The occupied cells of the section under this key (kept by place / remove), or nullptr when the plot
     // has no section under the key. Main-thread readers.
@@ -354,7 +357,9 @@ public:
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     int microTriangles() const; // (#3405) triangles in the built micro meshes
     int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
-    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw
+    // (#5690) The sections holding a cell of a part `changed` says yes to (an art model came or went). Asks every cell's part.
+    void remeshWhere(const std::function<bool(const Part&)>& changed);
     void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
     ~Plot();
 
@@ -403,6 +408,7 @@ private:
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
     std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
     uint64_t ringCount = 0;                 // (#3652) entries appended in total; entry n lives in slot n % kSectionRingCapacity
+    friend void PlotFarSync(FarTileCache&, Plot&, const std::unordered_set<Int3>&, std::unordered_set<Int3>&); // (#5492)
     friend class PlotSet; // (#3652) adopt sets ringFloor with the version bump
     uint32_t ringFloor = 0;                 // (#3652) versions <= this are no longer held: writers that name no section bump it, cursors below read lost
     void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
@@ -421,6 +427,13 @@ private:
     std::unordered_map<Int3, int> microLod; // (#3405) the last draw's micro LOD per section, so drawDepth (no eye) picks the mesh draw used
     void updateMicro(const PlanetField* field);
 };
+
+// (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
+constexpr double kPlotMeshBudgetMs = 12.0;
+// What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
+// kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
+constexpr double kPlotMeshNoBudget = 1e30;
+inline double gPlotMeshBudgetMs = kPlotMeshBudgetMs;
 
 // All plots of one body.
 class PlotSet {
@@ -448,6 +461,9 @@ public:
     // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
     void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
     bool load(FILE* f);
+    // (#5690) Main thread, once a frame before the plots draw: rebuild dirty sections, nearest to eye (render space)
+    // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.
+    void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
     uint32_t nextId = 1;
@@ -460,8 +476,12 @@ private:
 float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
-struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0, farCellsRead = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
 PlotStats& Plot_Stats();
+
+// (#5492) Main thread: bring `cache`'s copy of one plot up to the plot, the tiles that need a new bake added to
+// `dirtyOut`. PlotSet::farUpdate's per-plot step, on its own so a test can count what an edit reads without GL.
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut);
 
 // (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
 // passes run per section. A null frustum culls nothing.
@@ -477,6 +497,7 @@ constexpr int kRegionSections = 4;   // sections per region edge
 Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
 Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
+long Plot_SkyCellReads(); // (#5492) reads of a plot's cell map by section builds' light probes, only growing (main thread)
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

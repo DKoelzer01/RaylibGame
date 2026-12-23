@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "s0spot.h"
 #include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
@@ -22,6 +23,7 @@
 #include "splatrender.h"
 #include "skycube.h"
 #include "skyphys.h"
+#include "presetknobs.h"
 #include "startphases.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -33,7 +35,7 @@
 #include <cmath>
 #include <algorithm>
 
-#define SHADOW_MAP_SIZE 2048
+static const int SHADOW_MAP_SIZE = PresetKnob_ShadowMapSize(); // (#4888) 2048 unless RAYLIBGAME_SHADOW_MAP
 
 bool benchMode = false; // set by the game executables (--bench)
 
@@ -961,7 +963,7 @@ void Scene::drawScene(int gamestate) {
                 }
             }
         }
-        if (alt < 0.0f && IsUnderwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
+        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0spot::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(s, locFogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
@@ -1022,17 +1024,20 @@ void Scene::drawScene(int gamestate) {
         const float haze = lut && !underwaterFog ? atmDensity * (1.0f - 0.6f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
         constexpr int kSkyUnit = 15; // past local lights (13, 14), terrain detail (12), layers (11), wind (10)
         if (lut) { rlActiveTextureSlot(kSkyUnit); rlEnableTexture(lut); rlActiveTextureSlot(0); }
-        for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
-            Shader& sh = hs->shader;
-            if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
-            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
+        frameSkyHaze = [haze, lut, atmUp, sun, kSkyUnit](Shader& sh) {
             SetShaderValue(sh, GetShaderLocation(sh, "skyHaze"), &haze, SHADER_UNIFORM_FLOAT);
-            if (!lut) continue;
+            if (!lut) return;
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeLut"), &kSkyUnit, SHADER_UNIFORM_INT);
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeUp"), &atmUp, SHADER_UNIFORM_VEC3);
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeSun"), &sun, SHADER_UNIFORM_VEC3);
             const float tint = SkyPhys_Tint();
             SetShaderValue(sh, GetShaderLocation(sh, "skyPhysTint"), &tint, SHADER_UNIFORM_FLOAT);
+        };
+        for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
+            Shader& sh = hs->shader;
+            if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
+            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
+            frameSkyHaze(sh);
         }
     }
     const bool revZ = SceneTarget_Available() && SceneTarget_Begin(clearColor); // false (e.g. a failed resize): old passes

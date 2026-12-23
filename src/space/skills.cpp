@@ -1,4 +1,5 @@
 #include "skills.h"
+#include "inventory.h"
 #include "melee.h"
 #include "rangedweapons.h"
 #include <algorithm>
@@ -91,6 +92,52 @@ bool Skills_Load(const char* path) {
 const std::vector<SkillDef>& Skills_All() { if (!loaded) Skills_Load(); return skills; }
 const std::vector<PerkDef>& Skills_Perks() { if (!loaded) Skills_Load(); return perks; }
 const std::vector<SynergyDef>& Skills_Synergies() { if (!loaded) Skills_Load(); return synergies; }
+const char* Skills_StatName(const std::string& stat) {
+    static const struct { const char* id; const char* name; } kNames[] = {
+        { "rock_speed", "Rock strokes" }, { "ore_speed", "Ore strokes" }, { "rock_radius", "Rock stroke reach" },
+        { "ore_yield", "Ore per stroke" }, { "stone_yield", "Stone of the rock's kind" },
+        { "gem_sense", "Gem formations in the ore scan" }, { "pick_wear", "Pick wear" },
+        { "soil_speed", "Soil strokes" }, { "soil_radius", "Soil stroke reach" }, { "shovel_wear", "Shovel wear" },
+        { "chop_speed", "Chops" }, { "log_yield", "Logs per tree" }, { "axe_wear", "Axe wear" },
+        { "fibre_yield", "Fibre per bush" }, { "stone_find", "Loose stone" }, { "crop_yield", "Crop per harvest" },
+        { "seed_yield", "Seeds per harvest" }, { "break_speed", "Taking parts down" }, { "walk_speed", "Walk" },
+        { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
+        { "cook_speed", "Campfire cooking speed" }, { "food_value", "Food from cooked meals" },
+        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" },
+        { "breed_speed", "Breeding speed" }, { "animal_yield", "Animal product yield" }, { "jump_speed", "Jump" },
+        { "sprint_speed", "Sprint" }, { "dodge_distance", "Dodge distance" }, { "dodge_stamina", "Dodge stamina cost" },
+        { "blades_damage", "Blade damage" }, { "blades_stamina", "Blade stamina cost" },
+        { "blades_speed", "Blade swing speed" }, { "blades_arc", "Blade sweep" },
+        { "blades_poise", "Blade poise damage" }, { "blades_crit_chance", "Blade crit chance" },
+        { "blunt_damage", "Blunt damage" }, { "blunt_poise", "Blunt poise damage" },
+        { "blunt_stamina", "Blunt stamina cost" }, { "blunt_speed", "Blunt swing speed" },
+        { "polearms_damage", "Polearm damage" }, { "polearms_reach", "Polearm reach" },
+        { "polearms_arc", "Polearm sweep" }, { "polearms_poise", "Polearm poise damage" },
+        { "polearms_crit_dmg", "Polearm crit damage" }, { "knives_unarmed_speed", "Knife and fist speed" },
+        { "knives_unarmed_damage", "Knife and fist damage" }, { "knives_unarmed_poise", "Knife and fist poise damage" },
+        { "knives_unarmed_backhit", "Knife and fist back-hit damage" },
+        { "knives_unarmed_crit_chance", "Knife and fist crit chance" },
+        { "knives_unarmed_crit_dmg", "Knife and fist crit damage" }, { "shields_block", "Shield blocking" },
+        { "shields_parry_window", "Parry window" }, { "armour_load", "Armour load cost" },
+        { "armour_light_load", "Light armour load cost" }, { "armour_heavy_flat", "Heavy armour protection" },
+        { "armour_medium_stamina_regen", "Medium armour stamina regen" }, { "bows_damage", "Bow damage" },
+        { "bows_draw", "Bow draw speed" }, { "bows_speed", "Arrow speed" }, { "bows_recover", "Arrow recovery" },
+        { "firearms_damage", "Firearm damage" }, { "firearms_poise", "Firearm poise damage" },
+        { "firearms_crit_chance", "Firearm crit chance" }, { "thrown_damage", "Thrown damage" },
+        { "thrown_recover", "Thrown weapon recovery" }, { "parry_refund", "Parry stamina refund" },
+        { "bleed_on_hit", "Hits cause bleeding" }, { "poison_on_knife", "Knife hits poison" },
+        { "free_melee_stamina", "Free knife and fist swings" }, { "backhit_crit", "Back hits crit" },
+        { "light_stagger_immune", "No stagger from light hits" },
+        { "low_health_dmg", "Damage to targets under 30% health" }, { "not_low_health_dmg", "Damage to other targets" },
+        { "half_health_dmg", "Damage to targets under half health" }, { "armoured_dmg", "Damage to armoured targets" },
+        { "front_dmg", "Damage from the front" }, { "after_dodge_dmg", "Damage after a jump or dodge" },
+        { "grounded_light_dmg", "Grounded light attack damage" }, { "no_block", "No blocking" },
+        { "no_parry", "No parrying" }, { "no_dodge_roll", "No dodge-roll" }, { "no_sprint", "No sprinting" },
+        { "no_charge_heavy", "No heavy charge" },
+    };
+    for (const auto& n : kNames) if (stat == n.id) return n.name;
+    return stat.c_str();
+}
 const SkillDef* Skills_Find(const std::string& id) { for (const SkillDef& d : Skills_All()) if (d.id == id) return &d; return nullptr; }
 const PerkDef* Skills_FindPerk(const std::string& id) { for (const PerkDef& p : Skills_Perks()) if (p.id == id) return &p; return nullptr; }
 const std::vector<AbilityDef>& Skills_Abilities() { if (!loaded) Skills_Load(); return abilityDefs; }
@@ -407,6 +454,12 @@ void Skills_Respec(SkillState& s, const std::string& skill) {
     }
 }
 
+bool Skills_Retrain(SkillState& s, Inventory& inv, const std::string& skill) {
+    if (Skills_PointsSpent(s, skill) <= 0 || !inv.remove("retraining_manual", 1)) return false;
+    Skills_Respec(s, skill);
+    return true;
+}
+
 double Skills_InfiniteBonus(double maxBonus, int rank) {
     return rank <= 0 ? 0.0 : maxBonus * (1.0 - std::pow(0.97, (double)rank));
 }
@@ -608,6 +661,18 @@ TEST_F(SkillsTest, PerksNeedTheTierLevelPrerequisitesAndPoints) {
     EXPECT_TRUE(s.ranks.empty());
 }
 
+TEST_F(SkillsTest, RetrainTakesOneManualAndNeedsSpentPoints) { // (#5648) single player and the host share it
+    SkillState s;
+    Inventory inv;
+    inv.add("retraining_manual", 2);
+    EXPECT_FALSE(Skills_Retrain(s, inv, "mining")); // nothing spent: the manual stays
+    EXPECT_EQ((int)inv.count("retraining_manual"), 2);
+    s.ranks["quick_pick"] = 1;
+    EXPECT_TRUE(Skills_Retrain(s, inv, "mining"));
+    EXPECT_EQ(Skills_PointsSpent(s, "mining"), 0);
+    EXPECT_EQ((int)inv.count("retraining_manual"), 1);
+}
+
 TEST_F(SkillsTest, StatsMultiplyByRanksAndWearNeverDropsBelowATenth) {
     SkillState s;
     EXPECT_DOUBLE_EQ(Skills_Stat(s, "rock_speed"), 1.0);
@@ -697,6 +762,14 @@ TEST(SkillsData, TheShippedTableLoadsCleanly) {
 }
 
 #include <set>
+TEST(SkillsData, EveryPerkStatHasADisplayName) { // the Stats panel prints an unnamed stat's id
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    for (const PerkDef& p : Skills_Perks())
+        for (const auto& [stat, per] : p.effects) EXPECT_NE(Skills_StatName(stat), stat.c_str()) << p.id << ": " << stat;
+    for (const SynergyDef& y : Skills_Synergies())
+        for (const auto& [stat, v] : y.effects) EXPECT_NE(Skills_StatName(stat), stat.c_str()) << y.id << ": " << stat;
+}
+
 TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     std::set<std::string> withTree;
@@ -704,7 +777,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     // perk that does nothing. (#3433) the last group is the keystone hooks.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
-        "break_speed", "walk_speed", "fall_safe", "hunger", "cold", "breed_speed", "animal_yield",
+        "break_speed", "walk_speed", "fall_safe", "hunger", "cold", "cook_speed", "food_value", "breed_speed", "animal_yield",
         "blades_damage", "blades_stamina", "blades_speed", "blades_arc", "blades_poise",
         "blunt_damage", "blunt_poise", "blunt_stamina", "blunt_speed",
         "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
@@ -841,7 +914,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 18u); // (#3361) husbandry is the 18th skill
+    EXPECT_EQ(Skills_All().size(), 19u); // (#1613) smithing, (#3361) husbandry and cooking
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));

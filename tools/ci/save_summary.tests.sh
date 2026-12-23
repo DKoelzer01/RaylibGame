@@ -17,7 +17,8 @@ run_summary() {
     local case=$1
     local out="$tmp/$case/out.txt"
     (cd "$root" && RUNNER_WORKSPACE="$tmp/$case/ws" GITHUB_RUN_ID=42 \
-        REF=refs/heads/main RUN="$tmp/$case/run" bash tools/ci/save_summary.sh cpu) > "$out" 2>&1
+        REF=refs/heads/main RUN="$tmp/$case/run" GITHUB_EVENT_NAME="${event:-}" GITHUB_STEP_SUMMARY="$tmp/$case/summary.md" \
+        bash tools/ci/save_summary.sh cpu) > "$out" 2>&1
     if [ ! -f "$(fl "$case")" ]; then
         echo "case $case: fail_lines.txt missing"
         sed 's/^/    /' "$out"
@@ -105,6 +106,42 @@ run_summary load && {
         echo "case load: scenarios.tsv '$got', wanted '$want'"
         fail=1
     fi
+}
+
+# (#5791) the job summary: what ran when the limit stopped a step, and the share of the headless list
+says() {
+    if ! grep -q -F -- "$2" "$tmp/$1/summary.md" 2> /dev/null; then
+        echo "case $1: the summary does not say '$2'"
+        sed 's/^/    /' "$tmp/$1/summary.md" 2> /dev/null
+        fail=1
+    fi
+}
+
+mkdir -p "$tmp/limit/run/scenarios"
+printf 'scenarios-1.log started 3\n' > "$tmp/limit/run/rc-part1.txt"
+printf 'scenarios-2.log 1 3\n' > "$tmp/limit/run/rc-part2.txt"
+printf 'scenarios-gpudraw.log started 4\n' > "$tmp/limit/run/rc-gpudraw.txt"
+printf '20 3\n' > "$tmp/limit/run/scenario-share.txt"
+result limit part1 a PASS
+result limit part1 b RUNNING
+result limit part2 c PASS
+result limit part2 d FAIL
+result limit part2 e SKIP
+result limit gpudraw f PASS
+printf '{\n  "runs": [\n  "verdict": "PASS"\n  ]\n}\n' > "$tmp/limit/run/scenarios/part2/results.json"
+event=schedule run_summary limit && {
+    says limit 'headless scenarios: stopped at the limit, 3 of 6 ran** (2 passed'
+    says limit 'headless scenarios: 2 of the 20 selected passed (10%), 3 ran (15%).** Skip-listed and filtered scenarios are not counted. This scheduled run takes fifth 3 of 5 (6 scenarios): the other 14 were not part of it.'
+    says limit 'gpudraw scenarios: stopped at the limit, 1 of 4 ran** (1 passed'
+}
+
+mkdir -p "$tmp/whole/run/scenarios"
+printf 'scenarios-1.log 0 2\n' > "$tmp/whole/run/rc-part1.txt"
+result whole part1 a PASS
+result whole part1 b PASS
+event=workflow_dispatch run_summary whole && {
+    says whole 'headless scenarios: 2 of the 2 selected passed (100%), 2 ran (100%).** Skip-listed and filtered scenarios are not counted.'
+    if grep -q 'stopped at the limit' "$tmp/whole/summary.md"; then echo "case whole: says stopped"; fail=1; fi
 }
 
 exit $fail
