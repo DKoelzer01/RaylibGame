@@ -22,5 +22,5 @@ where they were saved. New gate features reuse `repairedEnds` + `RiftEnd` and st
 Callers use `Structures_InteractRift` / `Structures_TravelRift` (wired in `MachineInteract`), which pick the end in range.
 `Structures_RepairRift(k)` checks no player distance: a wrong k repairs the other end.
 
-Costs: `resources/data/gate_relics.txt`, `piece <item> <count>` lines to repair, plus one build-material item per material-bearing shape part of the rift set for each end repaired, `charge <item>` lines (one consumed per
+Costs: `resources/data/gate_relics.txt`, `piece <item> <count>` lines taken at each end, `first <item> <count>` lines only at the end repaired first, plus one build-material item per material-bearing shape part of the rift set for each end repaired, `charge <item>` lines (one consumed per
 jump; relic_dust or quartz, a GUESS).
