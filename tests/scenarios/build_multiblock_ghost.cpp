@@ -13,6 +13,7 @@
 #include "player.h"
 #include "playerinput.h"
 #include "plots.h"
+#include "scene.h"
 #include "survival.h"
 #include "terraintool.h"
 #include "world.h"
@@ -60,7 +61,11 @@ SCENARIO("build/multiblock-ghost") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 90.0;
+    // (#5786) Timed out on llvmpipe, likely rendering cost: min preset, half render scale and minimal shadows.
+    // No check here judges the picture's quality.
+    s.env = { { "RAYLIBGAME_SETTINGS", "min" }, { "RAYLIBGAME_RENDER_SCALE", "50" } };
     s.step("a large tank controller alone in a plot", 20.0, [](ScenarioCtx& c) {
+        Scene_SetShadowsMinimal(true); // (RAYLIBGAME_SHADOWS_MINIMAL does not take from a scenario)
         c.waitingFor("1 s of play and an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         const MbDef* d = Multiblock_All().find("large_tank");

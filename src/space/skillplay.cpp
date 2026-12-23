@@ -230,6 +230,15 @@ void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass) {
     if (gSkillEvent) gSkillEvent(event.c_str(), n, Vector3{});
 }
 
+int SkillPlay_WalkEvents(double& walked, const Player& p, float dt) {
+    if (!p.grounded || p.flyMode) return 0;
+    const Vector3 flat = Vector3Subtract(p.velocity, Vector3Scale(p.up, Vector3DotProduct(p.velocity, p.up)));
+    walked += std::min(Vector3Length(flat), 20.0f) * dt; // (capped: a fling across the ground is not a walk)
+    int n = 0;
+    while (walked >= 10.0) { walked -= 10.0; ++n; }
+    return n;
+}
+
 // (#919) Athletics and Survival XP from the player's own step: distance walked on the ground (not flying, not in a
 // vehicle: this runs on foot only), and a night lived through.
 void SkillPlay_Step(Scene& world, float dt) {
@@ -242,11 +251,8 @@ void SkillPlay_Step(Scene& world, float dt) {
     if (SimTime() < nextStationScan - 1.0) nextStationScan = 0.0;
     if (SimTime() >= nextStationScan) { nextStationScan = SimTime() + 0.25; stationDist = SkillPlay_StationDistance(world); }
     if (LocalSession().survival.dead) { nightFor = 0.0; night = false; return; } // (a death breaks the night)
-    if (p.grounded && !p.flyMode) {
-        const Vector3 flat = Vector3Subtract(p.velocity, Vector3Scale(p.up, Vector3DotProduct(p.velocity, p.up)));
-        walked += std::min(Vector3Length(flat), 20.0f) * dt; // (capped: a fling across the ground is not a walk)
-        while (walked >= 10.0) { walked -= 10.0; if (gSkillEvent) gSkillEvent("walk_10m", 1.0, Vector3{}); }
-    }
+    for (int n = SkillPlay_WalkEvents(walked, p, dt); n > 0; --n)
+        if (gSkillEvent) gSkillEvent("walk_10m", 1.0, Vector3{});
     // The sun's height over the player's horizon: down below -0.05, up over +0.05 (the band between: dusk and dawn).
     const float sunUp = Vector3DotProduct(Vector3Normalize(p.up), Vector3Normalize(world.sunDirection));
     if (sunUp < -0.05f) { night = true; nightFor += dt; }

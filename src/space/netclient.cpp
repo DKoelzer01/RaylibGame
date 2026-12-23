@@ -47,6 +47,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "audio.h"
+#include "ambience.h"
 #include "playercues.h"
 #include "creaturecues.h"
 #include "creaturesounds.h" // (#5255) the shot cue
@@ -202,14 +203,40 @@ namespace {
         if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
         DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
     }
+    // (#3699) The desync dump: one line per region whose checksum differs from the server's (0: that side has no edits).
+    void DumpDesync(NetClient& c, uint64_t body, uint64_t key, uint64_t mine, uint64_t host) {
+        ++c.resyncDiffered;
+        if (!DirectoryExists("saves")) MakeDirectory("saves");
+        FILE* f = fopen("saves/desync_dump.txt", "a");
+        if (!f) return;
+        int rx, ry, rz;
+        TerrainDeltas::Unpack(key, rx, ry, rz);
+        fprintf(f, "resync %.1f body %llu region %d %d %d mine %016llx host %016llx\n", WorldTime(), (unsigned long long)body, rx, ry, rz,
+                (unsigned long long)mine, (unsigned long long)host);
+        fclose(f);
+    }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
         // (#4758) SyncIndex is on the streaming lane: it can overtake the Welcome (lane 0), so it waits for it.
         if (c.state == NetClient::State::AwaitingWelcome && kind == NetMsg::SyncIndex) { c.syncHeld.push_back(m); return; }
         if (c.syncHold && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone || kind == NetMsg::Plants || kind == NetMsg::FarmFields || kind == NetMsg::Claims)) { c.syncHeld.push_back(m); return; } // (#776; #335: plants and fields need the bodies too)
+        // (#3699) a resync's index may overtake the server's Resync (another lane): it waits for it.
+        if (c.resyncAsked && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone)) { c.syncHeld.push_back(m); return; }
         NetReader r(m.data.data() + (m.data.empty() ? 0 : 1), m.data.empty() ? 0 : m.data.size() - 1);
         switch (kind) {
+            case NetMsg::Resync: { // (#3699) the server's snapshot is taken: live edits from here wait for its SyncDone
+                MsgResync q;
+                if (c.state != NetClient::State::Joined || !NetRead(r, q) || !c.resyncAsked) return;
+                c.resyncAsked = false; c.syncing = c.resyncing = true; c.syncStartedAt = GetTime();
+                c.syncPages = c.syncPagesGot = 0; c.syncSnapshot = 0; c.resyncDiffered = 0;
+                c.syncEntriesWanted = c.syncEntriesDone = c.syncHashBad = c.syncInstalled = c.syncCleared = c.syncQueued = 0;
+                c.syncBytes = c.syncBytesWanted = 0;
+                std::vector<NetMessage> early;
+                early.swap(c.syncHeld);
+                for (const NetMessage& e : early) OnMessage(c, e);
+                return;
+            }
             case NetMsg::Welcome: {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
@@ -379,6 +406,7 @@ namespace {
                         if (p && p->edits && !c.syncAssumeEmpty) { const std::vector<uint8_t> b = Region_Encode(*p->edits, e.key); if (b.size() > 8) mine = Region_Hash(b); }
                     } else if (p && p->plots && !c.syncAssumeEmpty) mine = Region_Hash(Plots_Blob(*p->plots));
                     if (mine == e.hash) continue;
+                    if (c.resyncing) DumpDesync(c, e.body, e.key, mine, e.hash);
                     want.bits[i / 8] |= (uint8_t)(1u << (i % 8));
                     c.syncWanted[i] = 1; ++c.syncEntriesWanted; c.syncBytesWanted += e.size;
                 }
@@ -387,7 +415,10 @@ namespace {
                     for (Planetoid* p : Planetoid::All()) {
                         if (!p->edits || !p->netId) continue;
                         for (TerrainDeltas::Key k : Regions_List(*p->edits))
-                            if (!listed[p->netId].count(k) && Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
+                            if (!listed[p->netId].count(k)) {
+                                if (c.resyncing) DumpDesync(c, p->netId, k, Region_Hash(Region_Encode(*p->edits, k)), 0);
+                                if (Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
+                            }
                     }
                 SendMsg(c, want);
                 return;
@@ -420,6 +451,13 @@ namespace {
                 MsgSyncDone d;
                 if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot) return;
                 c.syncing = false; c.syncDoneAt = GetTime();
+                if (c.resyncing) {
+                    c.resyncing = false;
+                    c.chat.push_back(MsgChat{ 0, c.resyncDiffered ? "resync: " + std::to_string(c.resyncDiffered) + " terrain regions differed (saves/desync_dump.txt)"
+                                                                  : std::string("resync: the terrain matches the server's") });
+                    // Oil-seep basins are cut on this side only (ambience.cpp): a refetched region lost its basin, so the seeps re-check.
+                    if (c.resyncDiffered && !Host_Listening()) Ambience_Reset();
+                }
                 std::vector<NetMessage> held;
                 held.swap(c.syncQueue);
                 for (const NetMessage& q : held) OnMessage(c, q);
@@ -1249,7 +1287,14 @@ bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t tal
     return true;
 }
 
+void NetClient_Resync(NetClient& c) {
+    if (c.state != NetClient::State::Joined) return;
+    if (c.syncing || (c.resyncAsked && GetTime() - c.resyncAskedAt < 10.0)) { c.chat.push_back(MsgChat{ 0, "resync: already running, try again shortly" }); return; }
+    c.resyncAsked = true; c.resyncAskedAt = GetTime();
+    SendMsg(c, MsgResync{});
+}
 void NetClient_SendChat(NetClient& c, const std::string& text) {
+    if (text == "/resync") { NetClient_Resync(c); return; } // (#3699)
     if (c.state != NetClient::State::Joined || text.empty()) return;
     SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
 }
