@@ -1424,7 +1424,16 @@ TEST(TraderDeal, BuyThenSellBackInAnyChunksNeverGainsCopper) {
         return out;
     };
     for (const TraderStockEntry& e : shipped.stock) {
-        if (e.wanted) continue;  // never sold, so there is nothing to buy first
+        if (e.wanted) {  // never sold in any tier, so there is nothing to buy from him and sell back
+            for (const TradeRel& rel : rels) {
+                TraderRecord rec{ "Otto", { e } };
+                int64_t copper = 100000;
+                std::map<std::string, int64_t> items;
+                const TradeDeal sell{ "sell", e.item, 1, TradeRel_PayCopper(e.priceCopper, rel.payBestPct) };
+                EXPECT_EQ(Trader_ApplyDeal(rec, &copper, &items, sell, rel, nullptr).reason, "item not for sale") << e.item;
+            }
+            continue;
+        }
         const int units = (int)std::min<int64_t>(e.stock, 5);
         for (const TradeRel& rel : rels) {
             const int64_t pay = TradeRel_PayCopper(e.priceCopper, rel.payBestPct);
