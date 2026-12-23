@@ -1,30 +1,84 @@
 // world/s0-spot (#5655 step 2): the S0 water test spot's terrain side, on the seed 42 home planet with
-// RAYLIBGAME_WATER_S0=1: the fall is there, no cave, shaft or roof within the box, the lake at its foot is about 10 m
+// RAYLIBGAME_WATER_S0=1: the fall is there, no cave within 5 m of the box, no shaft or roof in it, the lake at its foot is about 10 m
 // deep and closed but for its outlet, a walkable shore leads round it, and swe::Hybrid takes the table and keeps its mass.
 // Field queries and the sim only: no chunks needed.
+// Two long parts run only when asked for: S0_SOAK_MIN=<sim minutes> ticks the lake with its fall that long (mass exact,
+// no velocity spike); S0_LOOK=1 takes pictures of the spot (needs a GPU and built chunks).
 #include "scenario.h"
 #include "jobsystem.h"
 #include "s0terrain.h"
 #include "swe_tier.h"
 #include "voxel.h"
 #include "worldtypes.h"
+#include "world.h"
 #include "bodies.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
+
+namespace {
+constexpr int64_t kShortTicks = 800;          // 20 s of sim
+constexpr float kCaveClearM = 5.0f;           // rock between a cave passage and the simulated volume
+constexpr float kSpikeMs = 20.0f;             // m/s; free fall over the spot's 12 m is 15
+constexpr int32_t kWetUm = 10000;             // 2D columns thinner than this have no speed of their own
+
+struct Run {
+    s0terrain::Spot sp;
+    std::unique_ptr<JobSystem> js;
+    std::unique_ptr<swe::Hybrid> h;
+    int64_t lakeUm = 0, ticks = 0, want = kShortTicks, worstMassUm = 0;
+    double fast2 = 0.0, fast3 = 0.0;          // m/s
+};
+std::unique_ptr<Run> gRun;
+
+// The fastest water now: 2D columns and the 3D boxes' cells.
+void Speeds(Run& r) {
+    swe::Hybrid& h = *r.h;
+    for (int j = 0; j < r.sp.ny; ++j)
+        for (int i = 0; i < r.sp.nx; ++i)
+            if (h.g.depthUm(i, j) >= kWetUm) r.fast2 = std::max(r.fast2, (double)h.g.speedMmS(i, j) * 1e-3);
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const swe::Cells& c = *h.cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    if (c.fillUm(i, j, k) < kWetUm) continue;
+                    double v2 = 0.0;
+                    for (int a = 0; a < 3; ++a) { const double v = (double)c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    r.fast3 = std::max(r.fast3, std::sqrt(v2));
+                }
+    }
+}
+
+float LakeShare(const Run& r) {
+    int64_t after = 0;
+    for (int j = 0; j < r.sp.ny; ++j)
+        for (int i = 0; i < r.sp.nx; ++i) after += r.sp.lakeUm[(size_t)j * r.sp.nx + i] ? r.h->columnWaterUm(i, j) : 0;
+    return (float)((double)after / (double)r.lakeUm);
+}
+} // namespace
 
 SCENARIO("world/s0-spot") {
     s.tags = { "world", "water", "terrain" };
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
-    s.timeout = 600.0;
+    const char* soakEnv = getenv("S0_SOAK_MIN");
+    const double soakMin = soakEnv ? atof(soakEnv) : 0.0;
+    const bool look = getenv("S0_LOOK") != nullptr;
+    s.timeout = 600.0 + soakMin * 600.0;
+    if (look) s.needsRender = true;
     s.record = false;
-    s.step("the spot", 200.0, [](ScenarioCtx& c) {
+    s.step("the spot", 200.0, [soakMin](ScenarioCtx& c) {
         const PlanetField& f = *c.field;
-        s0terrain::Spot sp;
+        gRun = std::make_unique<Run>();
+        Run& run = *gRun;
+        run.want = std::max(kShortTicks, (int64_t)(soakMin * 60.0 * 40.0));
+        s0terrain::Spot& sp = run.sp;
         std::string why;
         const bool built = s0terrain::Build(f, c.body->edits.get(), sp, &why);
         if (!c.check("the spot builds", built, why)) return true;
@@ -44,7 +98,8 @@ SCENARIO("world/s0-spot") {
             c.note(line);
         }
 
-        // Caves, shafts: none within the box widened by 16 m. Roofs: no rock above a column's ground.
+        // Caves: no passage inside the simulated volume (the box from its floor up) or within kCaveClearM of it, measured
+        // to the box's own shape; no shaft or entrance (nothing open to it). Roofs: no rock above a column's ground.
         Vector3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
         for (int k = 0; k < 8; ++k) {
             const Vector3 d = s0terrain::DirAt((k & 1) ? 80.0f : -80.0f, (k & 2) ? 80.0f : -80.0f, R);
@@ -57,35 +112,42 @@ SCENARIO("world/s0-spot") {
         f.caveSpansNear(lo, hi, spans);
         f.caveEntrancesNear(lo, hi, ents);
         f.shaftsNear(lo, hi, shafts);
-        c.check("no cave passage near", spans.empty(), std::to_string(spans.size()));
         c.check("no cave entrance near", ents.empty(), std::to_string(ents.size()));
         c.check("no shaft near", shafts.empty(), std::to_string(shafts.size()));
-        // Where those passages run, in box coordinates (the query's box is axis aligned, so wider than the spot's): x, y,
-        // altitude, and the rock left between the passage's top and the ground over it.
-        int inBox = 0;
-        float leastCover = 1e9f;
+        // The rock left between each passage's wall and the box: in box coordinates (x east, y north, m above sea level).
+        const float half = 0.5f * (float)nx;
+        float nearest = 1e9f;
+        int close = 0;
         for (const PlanetField::CaveSpan& sn : spans) {
-            bool in = false;
-            for (int k = 0; k <= 16; ++k) {
-                const Vector3 p = Vector3Lerp(sn.a, sn.b, (float)k / 16.0f);
-                const float r = sn.ra + (sn.rb - sn.ra) * (float)k / 16.0f, alt = Vector3Length(p) - R;
+            float gap = 1e9f;
+            Vector3 at{};
+            const int steps = 1 + (int)(2.0f * Vector3Distance(sn.a, sn.b));
+            for (int k = 0; k <= steps; ++k) {
+                const float t = (float)k / (float)steps;
+                const Vector3 p = Vector3Lerp(sn.a, sn.b, t);
+                const float r = sn.ra + (sn.rb - sn.ra) * t, alt = Vector3Length(p) - R;
                 const Vector3 d = Vector3Normalize(p), q = Vector3Subtract(Vector3Scale(d, 1.0f / Vector3DotProduct(d, sp.up)), sp.up);
                 const float x = Vector3DotProduct(q, sp.east) * R, y = Vector3DotProduct(q, sp.north) * R;
-                if (fabsf(x) > 80.0f + r || fabsf(y) > 80.0f + r || alt > sp.floorM + (float)sp.nz + 16.0f + r || alt < sp.floorM - 16.0f - r) continue;
-                in = true;
-                const float cover = f.elevation(d, 0.0f) - (alt + r);
-                leastCover = std::min(leastCover, cover);
-                if (k % 8 == 0) { snprintf(line, sizeof line, "cave kind %d: x %+6.1f y %+6.1f alt %6.1f r %4.1f cover %5.1f", sn.kind, x, y, alt, r, cover); c.note(line); }
+                const Vector3 out = { std::max(0.0f, fabsf(x) - half), std::max(0.0f, fabsf(y) - half),
+                                      std::max({ 0.0f, sp.floorM - alt, alt - sp.floorM - (float)sp.nz }) };
+                const float g = Vector3Length(out) - r;
+                if (g < gap) { gap = g; at = { x, y, alt }; }
             }
-            inBox += in;
+            nearest = std::min(nearest, gap);
+            close += gap < kCaveClearM;
+            if (gap < 3.0f * kCaveClearM) {
+                snprintf(line, sizeof line, "cave kind %d: %.1f m of rock to the box, nearest at x %+6.1f y %+6.1f alt %6.1f", sn.kind, gap, at.x, at.y, at.z);
+                c.note(line);
+            }
         }
-        c.metric("cave passages inside the box + 16 m", (float)inBox);
-        c.metric("least rock over one (m)", inBox ? leastCover : 0.0f, "m");
+        c.metric("cave passages in the query's wider box", (float)spans.size());
+        c.metric("least rock between a passage and the box (m)", spans.empty() ? 0.0f : nearest, "m", false);
+        c.check("no cave passage in or within 5 m of the box", close == 0, std::to_string(close));
         int shown = 0;
         for (int j = 0; j < ny && shown < 40; ++j)
             for (int i = 0; i < nx && shown < 40; ++i) {
                 const int k = sp.rock.lidK(i, j);
-                if (k >= sp.nz || (i % 5) || (j % 3)) continue;
+                if (k >= sp.nz) continue;
                 const Vector3 d = sp.columnDir(i, j, R);
                 const float elev = f.elevation(d, 0.0f), alt = sp.floorM + (float)k + 0.5f;
                 snprintf(line, sizeof line, "roof x %+4d y %+4d: bed %6.2f ground %6.2f solid again at %6.1f density %.3f", i - nx / 2, j - ny / 2, bedM(i, j), elev, alt,
@@ -97,6 +159,17 @@ SCENARIO("world/s0-spot") {
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) { roofs += sp.rock.lidK(i, j) < sp.nz; tall += sp.rock.groundK(i, j) >= sp.nz; }
         c.check("no roofed column", roofs == 0, std::to_string(roofs));
+        // How far the beds stand from elevation() (the density's noise and rock features).
+        int off = 0;
+        float most = 0.0f;
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const float d = bedM(i, j) - std::min(f.elevation(sp.columnDir(i, j, R), 0.0f), sp.floorM + (float)sp.nz);
+                off += fabsf(d) > 0.5f;
+                most = std::max(most, fabsf(d));
+            }
+        c.metric("beds over 0.5 m off elevation()", (float)off);
+        c.metric("bed furthest from elevation() (m)", most, "m");
         c.metric("columns above the box's top (solid)", (float)tall);
 
         // The fall: the ground steps down at the lip.
@@ -132,6 +205,8 @@ SCENARIO("world/s0-spot") {
             const float x = 16.0f - s0terrain::kBasinR + (s0terrain::kBasinR + 1.5f) * cosf(t * DEG2RAD), y = (s0terrain::kBasinR + 1.5f) * sinf(t * DEG2RAD);
             const float g = bedM((int)floorf(x) + nx / 2, (int)floorf(y) + ny / 2);
             if (have) worst = std::max(worst, fabsf(g - prev));
+            snprintf(line, sizeof line, "ring %3.0f deg x %+6.1f y %+6.1f: bed %6.2f ground %6.2f", t, x, y, g, f.elevation(sp.columnDir((int)floorf(x) + nx / 2, (int)floorf(y) + ny / 2, R), 0.0f));
+            c.note(line);
             lowest = std::min(lowest, g);
             prev = g; have = true;
         }
@@ -142,29 +217,72 @@ SCENARIO("world/s0-spot") {
         double q = (double)sp.dischargeMm3s * 1e-9;
         c.metric("discharge (m^3/s)", (float)q);
 
-        // The table into swe::Hybrid for 20 s of sim: exact mass, the lake stays.
+        // The table into swe::Hybrid.
         swe::Config c2;
         c2.nx = nx; c2.ny = ny;
         for (int k = 0; k < 4; ++k) { c2.edge[k] = sp.edge[k]; c2.edgeSlopeE6[k] = sp.edgeSlopeE6[k]; }
-        swe::Hybrid h(c2, swe::Config3{}, sp.rock, swe::TierConfig{});
-        JobSystem js;
-        h.setJobs(&js);
-        int64_t lakeUm = 0;
+        run.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, sp.rock, swe::TierConfig{});
+        swe::Hybrid& h = *run.h;
+        run.js = std::make_unique<JobSystem>();
+        h.setJobs(run.js.get());
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
                 const size_t n = (size_t)j * nx + i;
                 if (sp.lakeUm[n]) h.setDepthUm(i, j, sp.lakeUm[n]);
                 if (sp.sourceMm3s[n]) h.setSourceMm3s(i, j, sp.sourceMm3s[n]);
-                lakeUm += sp.lakeUm[n];
+                run.lakeUm += sp.lakeUm[n];
             }
         h.evaluate();
-        for (int t = 0; t < 800; ++t) h.tick();
-        int64_t after = 0;
-        for (int j = 0; j < ny; ++j)
-            for (int i = 0; i < nx; ++i) after += sp.lakeUm[(size_t)j * nx + i] ? h.columnWaterUm(i, j) : 0;
-        c.metric("hybrid: 3D boxes after 20 s", (float)h.boxCount());
-        c.metric("hybrid: lake water kept (share)", (float)((double)after / (double)lakeUm));
-        c.check("exact mass", h.massErrorUm() == 0, std::to_string(h.massErrorUm()));
         return true;
     });
+    // 20 s of sim (or S0_SOAK_MIN minutes): exact mass at every look, no velocity spike.
+    s.step("the water", 1e9, [](ScenarioCtx& c) {
+        if (!gRun || !gRun->h) return true;
+        Run& r = *gRun;
+        c.waitingForWall("the water sim");
+        for (int t = 0; t < 40 && r.ticks < r.want; ++t) {
+            r.h->tick();
+            ++r.ticks;
+            if (r.ticks % 8 == 0 || r.ticks == r.want) { Speeds(r); r.worstMassUm = std::max(r.worstMassUm, std::abs(r.h->massErrorUm())); }
+        }
+        if (r.ticks % 2400 == 0 || r.ticks == r.want) {
+            char line[256];
+            snprintf(line, sizeof line, "soak: %.1f sim min, wall %.0f s, fastest 2D %.2f / 3D %.2f m/s, mass error %lld um, lake share %.3f, boxes %d, hash %016llx",
+                     (double)r.ticks / 2400.0, GetTime(), r.fast2, r.fast3, (long long)r.worstMassUm, LakeShare(r), r.h->boxCount(), (unsigned long long)r.h->stateHash()); // wall-clock: a metric (how long the soak takes)
+            c.note(line);
+        }
+        if (r.ticks < r.want) return false;
+        c.metric("sim minutes run", (float)((double)r.ticks / 2400.0), "min");
+        c.metric("hybrid: 3D boxes at the end", (float)r.h->boxCount());
+        c.metric("hybrid: lake water kept (share)", LakeShare(r));
+        c.metric("fastest water, 2D (m/s)", (float)r.fast2, "m/s");
+        c.metric("fastest water, 3D (m/s)", (float)r.fast3, "m/s");
+        c.check("exact mass", r.worstMassUm == 0, std::to_string(r.worstMassUm));
+        c.check("no velocity spike", std::max(r.fast2, r.fast3) < kSpikeMs, std::to_string(std::max(r.fast2, r.fast3)));
+        r.h.reset();
+        return true;
+    });
+    if (look) {
+        struct View { const char* name; float ex, ey, ealt, tx, ty, talt; bool north; };
+        // Box coordinates (m east, m north, m above sea level).
+        static const View views[] = {
+            { "s0_oblique", -55.0f, -65.0f, 670.0f, -4.0f, 0.0f, 622.0f, false },
+            { "s0_top", 0.0f, 0.0f, 745.0f, 0.0f, 0.0f, 620.0f, true },
+            { "s0_fall_from_lake", -26.0f, -4.0f, 627.0f, 16.0f, 0.0f, 628.0f, false },
+            { "s0_from_bank", -4.0f, 24.0f, 629.0f, 12.0f, 0.0f, 626.0f, false },
+            { "s0_outlet", 2.0f, 6.0f, 632.0f, -40.0f, 0.0f, 620.0f, false },
+        };
+        for (const View& v : views)
+            s.step(v.name, 400.0, [&v](ScenarioCtx& c) {
+                const float R = c.field->radius;
+                auto at = [R](float x, float y, float alt) { return Vector3Scale(s0terrain::DirAt(x, y, R), R + alt); };
+                const Vector3 up = v.north ? Vector3Subtract(at(0.0f, 10.0f, 0.0f), at(0.0f, 0.0f, 0.0f)) : s0terrain::DirAt(v.ex, v.ey, R);
+                if (c.t < 1.0) c.camera(at(v.ex, v.ey, v.ealt), at(v.tx, v.ty, v.talt), Vector3Normalize(up));
+                c.waitingFor("the terrain there built");
+                if (c.t < 3.0 || (!WorldIdle() && c.t < 120.0)) return false;
+                c.note(std::string(v.name) + (WorldIdle() ? ": world idle" : ": world NOT idle"));
+                c.shot(v.name, 100.0);
+                return true;
+            });
+    }
 }
