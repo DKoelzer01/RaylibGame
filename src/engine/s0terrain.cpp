@@ -62,22 +62,6 @@ namespace {
 float FloorM() { return std::floor(kLakeLevelM - kLakeDepthM - 2.0f); }
 } // namespace
 
-bool ClearsCave(Vector3 a, Vector3 b, float r, float radius) {
-    const Axes box = BoxAxes(radius);
-    const float half = kHalfM + kCaveClearM + r, lo = FloorM() - kCaveClearM - r, hi = FloorM() + (float)kNz + kCaveClearM + r;
-    const int steps = 1 + (int)(Vector3Distance(a, b) / 2.0f);
-    for (int k = 0; k <= steps; ++k) {
-        const Vector3 p = Vector3Lerp(a, b, (float)k / (float)steps);
-        const float len = Vector3Length(p), alt = len - radius;
-        if (alt < lo || alt > hi) continue;
-        const float up = Vector3DotProduct(p, box.c) / len;
-        if (up < 0.9f) continue;
-        const float x = Vector3DotProduct(p, box.e) / (len * up) * radius, y = Vector3DotProduct(p, box.n) / (len * up) * radius;
-        if (std::fabs(x) <= half && std::fabs(y) <= half) return true;
-    }
-    return false;
-}
-
 float Ground(Vector3 dir, float radius, float h) {
     const Axes c = CandAxes();
     if (Vector3DotProduct(dir, c.c) < 1.0f - 0.5f * (200.0f / radius) * (200.0f / radius)) return h; // over 200 m off
@@ -211,16 +195,4 @@ TEST(S0Terrain, GroundOnlyLowersAndOnlyAtTheSpot) {
     EXPECT_EQ(s0terrain::Ground(Vector3{ 0.0f, -1.0f, 0.0f }, R, H), H);
 }
 
-TEST(S0Terrain, CavesClearOnlyNearTheBox) {
-    const float R = 60000.0f;
-    auto at = [R](float x, float y, float alt) { return Vector3Scale(s0terrain::DirAt(x, y, R), R + alt); };
-    auto clears = [&](float x, float y, float alt, float r) { return s0terrain::ClearsCave(at(x, y, alt), at(x + 4.0f, y, alt), r, R); };
-    EXPECT_TRUE(clears(0.0f, 0.0f, 600.0f, 3.0f));
-    EXPECT_TRUE(clears(78.0f, -78.0f, 620.0f, 1.0f));
-    EXPECT_TRUE(clears(0.0f, 0.0f, 590.0f, 8.0f)); // its top reaches up to the margin
-    EXPECT_FALSE(clears(0.0f, 0.0f, 570.0f, 3.0f));
-    EXPECT_FALSE(clears(100.0f, 0.0f, 620.0f, 3.0f));
-    EXPECT_TRUE(s0terrain::ClearsCave(at(-120.0f, 0.0f, 620.0f), at(120.0f, 0.0f, 620.0f), 2.0f, R)); // crosses, both ends outside
-    EXPECT_FALSE(s0terrain::ClearsCave(Vector3{ 0.0f, -R, 0.0f }, Vector3{ 0.0f, -R, 4.0f }, 3.0f, R));
-}
 #endif

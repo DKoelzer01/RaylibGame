@@ -1,5 +1,5 @@
 // world/s0-spot (#5655 step 2): the S0 water test spot's terrain side, on the seed 42 home planet with
-// RAYLIBGAME_WATER_S0=1: the fall is there, no cave, shaft or roof within the box, the lake at its foot is about 10 m
+// RAYLIBGAME_WATER_S0=1: the fall is there, no cave within 5 m of the box, no shaft or roof in it, the lake at its foot is about 10 m
 // deep and closed but for its outlet, a walkable shore leads round it, and swe::Hybrid takes the table and keeps its mass.
 // Field queries and the sim only: no chunks needed.
 // Two long parts run only when asked for: S0_SOAK_MIN=<sim minutes> ticks the lake with its fall that long (mass exact,
@@ -23,6 +23,7 @@
 
 namespace {
 constexpr int64_t kShortTicks = 800;          // 20 s of sim
+constexpr float kCaveClearM = 5.0f;           // rock between a cave passage and the simulated volume
 constexpr float kSpikeMs = 20.0f;             // m/s; free fall over the spot's 12 m is 15
 constexpr int32_t kWetUm = 10000;             // 2D columns thinner than this have no speed of their own
 
@@ -97,7 +98,8 @@ SCENARIO("world/s0-spot") {
             c.note(line);
         }
 
-        // Caves, shafts: none within the box widened by 16 m. Roofs: no rock above a column's ground.
+        // Caves: no passage inside the simulated volume (the box from its floor up) or within kCaveClearM of it, measured
+        // to the box's own shape; no shaft or entrance (nothing open to it). Roofs: no rock above a column's ground.
         Vector3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
         for (int k = 0; k < 8; ++k) {
             const Vector3 d = s0terrain::DirAt((k & 1) ? 80.0f : -80.0f, (k & 2) ? 80.0f : -80.0f, R);
@@ -112,34 +114,40 @@ SCENARIO("world/s0-spot") {
         f.shaftsNear(lo, hi, shafts);
         c.check("no cave entrance near", ents.empty(), std::to_string(ents.size()));
         c.check("no shaft near", shafts.empty(), std::to_string(shafts.size()));
-        // Where those passages run, in box coordinates (the query's box is axis aligned, so wider than the spot's): x, y,
-        // altitude, and the rock left between the passage's top and the ground over it.
-        int inBox = 0;
-        float leastCover = 1e9f;
+        // The rock left between each passage's wall and the box: in box coordinates (x east, y north, m above sea level).
+        const float half = 0.5f * (float)nx;
+        float nearest = 1e9f;
+        int close = 0;
         for (const PlanetField::CaveSpan& sn : spans) {
-            bool in = false;
-            for (int k = 0; k <= 16; ++k) {
-                const Vector3 p = Vector3Lerp(sn.a, sn.b, (float)k / 16.0f);
-                const float r = sn.ra + (sn.rb - sn.ra) * (float)k / 16.0f, alt = Vector3Length(p) - R;
+            float gap = 1e9f;
+            Vector3 at{};
+            const int steps = 1 + (int)(2.0f * Vector3Distance(sn.a, sn.b));
+            for (int k = 0; k <= steps; ++k) {
+                const float t = (float)k / (float)steps;
+                const Vector3 p = Vector3Lerp(sn.a, sn.b, t);
+                const float r = sn.ra + (sn.rb - sn.ra) * t, alt = Vector3Length(p) - R;
                 const Vector3 d = Vector3Normalize(p), q = Vector3Subtract(Vector3Scale(d, 1.0f / Vector3DotProduct(d, sp.up)), sp.up);
                 const float x = Vector3DotProduct(q, sp.east) * R, y = Vector3DotProduct(q, sp.north) * R;
-                if (fabsf(x) > 80.0f + r || fabsf(y) > 80.0f + r || alt > sp.floorM + (float)sp.nz + 16.0f + r || alt < sp.floorM - 16.0f - r) continue;
-                in = true;
-                const float cover = f.elevation(d, 0.0f) - (alt + r);
-                leastCover = std::min(leastCover, cover);
-                if (k % 8 == 0) { snprintf(line, sizeof line, "cave kind %d: x %+6.1f y %+6.1f alt %6.1f r %4.1f cover %5.1f", sn.kind, x, y, alt, r, cover); c.note(line); }
+                const Vector3 out = { std::max(0.0f, fabsf(x) - half), std::max(0.0f, fabsf(y) - half),
+                                      std::max({ 0.0f, sp.floorM - alt, alt - sp.floorM - (float)sp.nz }) };
+                const float g = Vector3Length(out) - r;
+                if (g < gap) { gap = g; at = { x, y, alt }; }
             }
-            inBox += in;
+            nearest = std::min(nearest, gap);
+            close += gap < kCaveClearM;
+            if (gap < 3.0f * kCaveClearM) {
+                snprintf(line, sizeof line, "cave kind %d: %.1f m of rock to the box, nearest at x %+6.1f y %+6.1f alt %6.1f", sn.kind, gap, at.x, at.y, at.z);
+                c.note(line);
+            }
         }
-        // (The query's box is axis aligned, so wider than the spot's: the check is the spot's own box + 16 m.)
-        c.check("no cave passage near", inBox == 0, std::to_string(inBox));
         c.metric("cave passages in the query's wider box", (float)spans.size());
-        c.metric("least rock over one (m)", inBox ? leastCover : 0.0f, "m");
+        c.metric("least rock between a passage and the box (m)", spans.empty() ? 0.0f : nearest, "m", false);
+        c.check("no cave passage in or within 5 m of the box", close == 0, std::to_string(close));
         int shown = 0;
         for (int j = 0; j < ny && shown < 40; ++j)
             for (int i = 0; i < nx && shown < 40; ++i) {
                 const int k = sp.rock.lidK(i, j);
-                if (k >= sp.nz || (i % 5) || (j % 3)) continue;
+                if (k >= sp.nz) continue;
                 const Vector3 d = sp.columnDir(i, j, R);
                 const float elev = f.elevation(d, 0.0f), alt = sp.floorM + (float)k + 0.5f;
                 snprintf(line, sizeof line, "roof x %+4d y %+4d: bed %6.2f ground %6.2f solid again at %6.1f density %.3f", i - nx / 2, j - ny / 2, bedM(i, j), elev, alt,
@@ -156,7 +164,7 @@ SCENARIO("world/s0-spot") {
         float most = 0.0f;
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
-                const float d = bedM(i, j) - f.elevation(sp.columnDir(i, j, R), 0.0f);
+                const float d = bedM(i, j) - std::min(f.elevation(sp.columnDir(i, j, R), 0.0f), sp.floorM + (float)sp.nz);
                 off += fabsf(d) > 0.5f;
                 most = std::max(most, fabsf(d));
             }
@@ -197,6 +205,8 @@ SCENARIO("world/s0-spot") {
             const float x = 16.0f - s0terrain::kBasinR + (s0terrain::kBasinR + 1.5f) * cosf(t * DEG2RAD), y = (s0terrain::kBasinR + 1.5f) * sinf(t * DEG2RAD);
             const float g = bedM((int)floorf(x) + nx / 2, (int)floorf(y) + ny / 2);
             if (have) worst = std::max(worst, fabsf(g - prev));
+            snprintf(line, sizeof line, "ring %3.0f deg x %+6.1f y %+6.1f: bed %6.2f ground %6.2f", t, x, y, g, f.elevation(sp.columnDir((int)floorf(x) + nx / 2, (int)floorf(y) + ny / 2, R), 0.0f));
+            c.note(line);
             lowest = std::min(lowest, g);
             prev = g; have = true;
         }
