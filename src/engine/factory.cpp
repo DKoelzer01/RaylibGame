@@ -1387,6 +1387,10 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         ps.tubeSrcRR.push_back(srcRR);
     }
     for (const auto& [id, gone] : old) refund(std::get<1>(gone));
+    // Saved items of a run this plot no longer has come back out, as a removed run's.
+    for (auto p = pendingTubes.lower_bound({ L.body, L.plot, INT_MIN }); p != pendingTubes.end() && std::get<0>(p->first) == L.body && std::get<1>(p->first) == L.plot; p = pendingTubes.erase(p))
+        for (size_t k = 2; k + 3 <= p->second.size(); k += 3)
+            if (const int item = tables.item(p->second[k]); item >= 0) { ItemOut r; r.item = item; r.count = 1; r.to = L.refundTo; refunds.push_back(r); }
     const MachinePorts ports = ItemPortsOf(ps);
     ps.tubesInto.assign(ps.machines.size(), {});
     for (size_t li = 0; li < ps.tubes.size(); ++li) {
@@ -9162,6 +9166,21 @@ TEST(Factory, ATubeSaveWithNegativeCursorsLoadsThemAsZero) { // (#1695)
     ASSERT_EQ(InTubes(ps), 1);
     EXPECT_EQ(ps.tubes[0].rr, 0);
     EXPECT_EQ(ps.tubeSrcRR[0], 0);
+    MbReset();
+}
+
+TEST(Factory, ATubeSaveNamingARunThatIsGoneGivesItsItemsBack) { // (#1695)
+    LoadRecipes();
+    MbReset();
+    Factory::LoadSaved(9, { "t 7 99 0 0 stone 100 1 dirt 16 1" });
+    refunds.clear();
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kTube1 }));
+    EXPECT_EQ(InTubes(*FindPlot(9, 7)), 0);
+    ASSERT_EQ(refunds.size(), 2u);
+    EXPECT_EQ(refunds[0].item, tables.item("stone"));
+    EXPECT_EQ(refunds[1].item, tables.item("dirt"));
+    EXPECT_EQ(refunds[0].count + refunds[1].count, 2);
+    for (const std::string& s : SaveAndRead()) EXPECT_NE(s.rfind("t ", 0), 0u) << "not saved again: " << s;
     MbReset();
 }
 
