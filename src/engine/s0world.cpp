@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "envflag.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
@@ -45,10 +46,10 @@ int64_t SitePour(s0sites::Site& s, int i, int j, int64_t um) {
 Anchor AnchorAt(Vector3 local, float radius) {
     Anchor a;
     a.radius = radius;
-    a.up = Vector3Normalize(local);
-    const Vector3 axis = std::fabs(a.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
-    a.east = Vector3Normalize(Vector3CrossProduct(axis, a.up));
-    a.north = Vector3CrossProduct(a.up, a.east);
+    const s0terrain::Frame f = s0terrain::FrameAt(local); // the source's axes (s0source), so its columns are not mirrored
+    a.up = f.up;
+    a.east = f.east;
+    a.north = f.north;
     return a;
 }
 
@@ -291,8 +292,14 @@ void SetMaker(Maker make) {
     gWorld.reset();
 }
 
+// Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
+static bool Enabled() {
+    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
+    return on;
+}
+
 void Frame(const Planetoid* body, Vector3 local, double simS) {
-    if (!body || !gMaker || !s0terrain::Enabled() || gNetRole != NetRole::Offline) return;
+    if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     if (!gWorld) gWorld = std::make_unique<World>(gMaker, &WorldJobs());
     gWorld->Step(*body, local, simS);
 }
@@ -392,6 +399,17 @@ struct HomeBody {
 };
 
 } // namespace
+
+// The planet's source (s0source) lays its columns out on s0terrain's axes; other axes here would mirror its ground.
+TEST(S0World, TheAnchorsAxesAreTheSources) {
+    const Vector3 dirs[] = { { 0, 1, 0 }, { 0, -1, 0 }, { 1, 0, 0 }, { 0, 0, -1 }, { 0.3f, 0.5f, 0.8f }, { 0.3f, 0.93f, -0.2f } };
+    for (const Vector3& d : dirs) {
+        const s0world::Anchor a = s0world::AnchorAt(Vector3Scale(d, kR), kR);
+        const s0terrain::Frame f = s0terrain::FrameAt(d);
+        EXPECT_NEAR(Vector3DotProduct(a.east, f.east), 1.0f, 1e-5f) << d.x << " " << d.y << " " << d.z;
+        EXPECT_NEAR(Vector3DotProduct(a.north, f.north), 1.0f, 1e-5f) << d.x << " " << d.y << " " << d.z;
+    }
+}
 
 TEST(S0World, TheGameQueriesAnswerFromTheWindow) {
     HomeBody ta;
