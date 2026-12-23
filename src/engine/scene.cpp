@@ -45,7 +45,7 @@ int Scene_ShadowQuality() { return gShadowQuality; }
 bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
 
 static bool gShadowsMinimal = gSunShutFlags; // the environment's switch (voxel.h)
-void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) gSunShutFlags = true; }
+void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) SunShutFlags_Require(); }
 bool Scene_ShadowsMinimal() { return gShadowsMinimal; }
 static Scene* gSunScene = nullptr; // the scene being drawn
 // The probe on one body. renderPos is render space: toLocalRenderD, not toLocal(renderPos + renderOrigin), which counted the

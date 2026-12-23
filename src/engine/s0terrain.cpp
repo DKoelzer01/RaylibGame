@@ -1,11 +1,14 @@
 #include "s0terrain.h"
 #include "envflag.h"
+#include "jobsystem.h"
 #include "rivers.h"
 #include "terraindeltas.h"
 #include "voxel.h"
+#include "world.h"
 
 #include <raymath.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -361,7 +364,7 @@ Vector3 Table::columnDir(int i, int j, float radius) const {
     return DirOf(*this, (float)(i0 + i) + 0.5f, (float)(j0 + j) + 0.5f, radius);
 }
 
-bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why) {
+bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why, JobSystem* js, int threads) {
     auto no = [why](const char* s) { if (why) *why = s; return false; };
     if (field.terrainSeed() != kFieldSeed || field.moon || field.sandbox) return no("not the spot's planet");
     const RiverNetwork* net = field.rivers();
@@ -392,31 +395,39 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     out.riverUm.assign((size_t)nx * ny, 0);
     const bool edited = deltas && !deltas->empty();
     const int64_t topUm = (int64_t)out.nz * 1000000;
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) {
-            const Vector3 d = out.columnDir(i, j, R);
-            const float elev = field.elevation(d, 0.0f);
-            auto solidAt = [&](float alt) {
-                const Vector3 p = Vector3Scale(d, R + alt);
-                const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
-                return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
-            };
-            // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
-            // elevation()) first opens going up, from under the generated surface.
-            float lo = std::max(out.floorM, elev - 8.0f);
-            while (lo > out.floorM && !solidAt(lo)) lo = std::max(out.floorM, lo - 2.0f);
-            float hi = lo;
-            while (hi < out.floorM + (float)out.nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
-            for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
-            const float bed = lo;
-            const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
-            const size_t q = (size_t)j * nx + i;
-            out.groundUm[q] = um;
-            out.bedUm[q] = swe::SnapBedUm(um, 1000000);
-            const int ground = (int)(out.bedUm[q] / 1000000);
-            for (int k = 0; k < out.nz; ++k)
-                out.rock.set(i, j, k, k < ground || (k > ground && solidAt(out.floorM + (float)k + 0.5f)));
-        }
+    // One column. It writes only its own bed, ground and rock bytes, so rows can run in any order on any thread.
+    auto column = [&](int i, int j) {
+        const Vector3 d = out.columnDir(i, j, R);
+        const float elev = field.elevation(d, 0.0f);
+        auto solidAt = [&](float alt) {
+            const Vector3 p = Vector3Scale(d, R + alt);
+            const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+            return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
+        };
+        // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
+        // elevation()) first opens going up, from under the generated surface.
+        float lo = std::max(out.floorM, elev - 8.0f);
+        while (lo > out.floorM && !solidAt(lo)) lo = std::max(out.floorM, lo - 2.0f);
+        float hi = lo;
+        while (hi < out.floorM + (float)out.nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
+        for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
+        const float bed = lo;
+        const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
+        const size_t q = (size_t)j * nx + i;
+        out.groundUm[q] = um;
+        out.bedUm[q] = swe::SnapBedUm(um, 1000000);
+        const int ground = (int)(out.bedUm[q] / 1000000);
+        for (int k = 0; k < out.nz; ++k)
+            out.rock.set(i, j, k, k < ground || (k > ground && solidAt(out.floorM + (float)k + 0.5f)));
+    };
+    JobSystem& pool = js ? *js : WorldJobs();
+    std::atomic<int> nextRow{ 0 };
+    // 8 at most: 63 threads built slower than 7
+    const int parts = std::min({ threads > 0 ? threads : (int)pool.threadCount() + 1, 8, ny });
+    ParallelParts(pool, parts, [&](int) {
+        for (int j; (j = nextRow.fetch_add(1)) < ny;)
+            for (int i = 0; i < nx; ++i) column(i, j);
+    }, kBackgroundPriority, JobTag::Other); // background: the in-game build must not keep WorldIdle() false
 
     // The lake: every column under the level that joins the basin's middle, inside its waterline circle.
     const int64_t levelUm = (int64_t)std::llround((double)(kLakeLevelM - out.floorM) * 1e6);
