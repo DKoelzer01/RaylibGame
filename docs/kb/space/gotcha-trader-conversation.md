@@ -25,3 +25,8 @@ A settled trade has no item: `TraderTradeResult` holds ok, reason, price and qty
 re-parses the reply with `Ai_ParseTradeText` (`traderpanel.cpp:DealStatusText`). `RAYLIBGAME_LLM_SCRIPTED_FILE` answers one
 line per call, never a valid 3-line trade reply: a test that needs an accepted deal uses the dev backend
 (`tests/scenarios/ui_trader_panel_screen.cpp`).
+
+Prices (`src/space/trader_price.cpp`, user ruling 12-22): an accepted reply's deal line is rewritten to the stock
+record's unit price, so the model's price never settles or shows. Speech clauses whose amounts disagree become a
+template line, and streaming shows only finished agreeing clauses, so test partials need a closing `|` or second newline.
+A test reply with a price in its speech must state the rule price (`two silver forty` for two eggs).
