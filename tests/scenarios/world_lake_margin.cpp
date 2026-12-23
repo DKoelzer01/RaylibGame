@@ -8,6 +8,7 @@
 #include <vector>
 
 extern int gTmpLakeRiver;
+extern float kLakeRiverStep, kLakeRiverFade;
 
 SCENARIO("world/lake-margin") {
     s.tags = { "scratch" };
@@ -28,10 +29,15 @@ SCENARIO("world/lake-margin") {
         });
         const size_t stride = std::max<size_t>(1, all.size() / 600);
         printf("margin: %zu links touch a lake margin, every %zu measured\n", all.size(), stride);
-        for (int mode : { 0, 1, 2, 3, 7 }) {
-            gTmpLakeRiver = mode;
-            long n[3] = {}, dry[3] = {}, pts = 0, wet = 0, toDry = 0, toWet = 0, sect = 0, sectBad = 0;
-            float worst = 0.0f;
+        struct Cfg { int on; float step, fade; };
+        const Cfg cfgs[] = { { 0, 1, 4 }, { 1, 1000, 0.01f }, { 1, 1000, 4 }, { 1, 1, 4 }, { 1, 2, 4 }, { 1, 4, 4 } };
+        std::vector<float> off0;
+        std::vector<float> offJump;
+        for (int mode = 0; mode < 6; ++mode) {
+            gTmpLakeRiver = cfgs[mode].on; kLakeRiverStep = cfgs[mode].step; kLakeRiverFade = cfgs[mode].fade;
+            long n[3] = {}, dry[3] = {}, pts = 0, steps1 = 0, at = 0, ja = 0;
+            long hist[6] = {}, jh[5] = {};
+            float worstNew = 0.0f, worstJump = 0.0f;
             for (size_t k = 0; k < all.size(); k += stride) {
                 const RiverNetwork::Link& l = all[k];
                 const Vector3 a = Vector3Normalize(l.a), b = Vector3Normalize(l.b);
@@ -47,50 +53,55 @@ SCENARIO("world/lake-margin") {
                     if (!margin(m)) continue;
                     const Vector3 side = Vector3Normalize(Vector3CrossProduct(m, along));
                     const float half = 0.5f * (l.wa + (l.wb - l.wa) * u);
-                    for (float off : { -0.5f, 0.0f, 0.5f }) {
-                        const Vector3 d = Vector3Normalize(m + side * (off * half / f.radius));
+                    for (float o : { -0.5f, 0.0f, 0.5f }) {
+                        const Vector3 d = Vector3Normalize(m + side * (o * half / f.radius));
                         const float w = f.waterElevation(d, 1.0f);
                         ++n[cls];
                         dry[cls] += w == kNone || f.elevation(d, 1.0f) >= w;
                     }
                     if (i % 4) continue;
-                    // A patch across the channel and both banks: water over 1 m deep beside a surface over 1 m lower.
-                    ++sect;
-                    bool bad = false;
                     const int R = (int)half + 16;
                     for (int x = -R; x <= R; ++x) {
-                        auto at = [&](int ax, int ay, float& w, float& h) {
+                        auto get = [&](int ax, int ay, float& w, float& h) {
                             const Vector3 d = Vector3Normalize(m + side * ((float)ax / f.radius) + along * ((float)ay / f.radius));
                             w = f.waterElevation(d, 1.0f);
                             h = f.elevation(d, 1.0f);
                         };
                         float w, h;
-                        at(x, 0, w, h);
+                        get(x, 0, w, h);
                         ++pts;
-                        if (w == kNone || w - h <= 1.0f) continue;
-                        ++wet;
-                        float open = 0.0f;
-                        bool openWet = false;
+                        const bool deep = w != kNone && w > h;
+                        float open = 0.0f, jump = 0.0f;
                         const int nb[4][2] = { { x + 1, 0 }, { x - 1, 0 }, { x, 1 }, { x, -1 } };
                         for (auto& q : nb) {
                             float w2, h2;
-                            at(q[0], q[1], w2, h2);
-                            const bool isWet = w2 != kNone && w2 > h2;
-                            const float top = isWet ? w2 : h2;
-                            if (w - top > open) { open = w - top; openWet = isWet; }
+                            get(q[0], q[1], w2, h2);
+                            jump = std::max(jump, std::fabs(h2 - h));
+                            if (!deep) continue;
+                            const float top = w2 != kNone && w2 > h2 ? w2 : h2;
+                            open = std::max(open, w - top);
                         }
-                        if (open <= 1.0f) continue;
-                        (openWet ? toWet : toDry) += 1;
-                        worst = std::max(worst, open);
-                        bad = true;
+                        // as before: water over 1 m deep beside a surface over 1 m lower
+                        steps1 += deep && w - h > 1.0f && open > 1.0f;
+                        if (mode == 0) { off0.push_back(open); offJump.push_back(jump); }
+                        else {
+                            const float o0 = off0[at], j0 = offJump[ja];
+                            if (open > o0 + 0.25f && open > 0.5f) {
+                                ++hist[open <= 1.0f ? 0 : open <= 2.0f ? 1 : open <= 4.0f ? 2 : open <= 8.0f ? 3 : open <= 16.0f ? 4 : 5];
+                                worstNew = std::max(worstNew, open);
+                            }
+                            if (jump > j0 + 0.5f) {
+                                ++jh[jump <= 1.0f ? 0 : jump <= 2.0f ? 1 : jump <= 4.0f ? 2 : jump <= 8.0f ? 3 : 4];
+                                worstJump = std::max(worstJump, jump);
+                            }
+                        }
+                        ++at; ++ja;
                     }
-                    sectBad += bad;
                 }
             }
-            for (int k = 0; k < 3; ++k)
-                printf("margin: mode %d slope %d: n %ld dry %ld (%.1f%%)\n", mode, k, n[k], dry[k], n[k] ? 100.0 * dry[k] / n[k] : 0.0);
-            printf("margin: mode %d sheets: cross-sections %ld with a step %ld | points %ld wet %ld, step to dry %ld, step to lower water %ld, worst %.1f m\n",
-                   mode, sect, sectBad, pts, wet, toDry, toWet, worst);
+            printf("margin: cfg %d (on %d step %.0f fade %.0f) dry %% %.1f / %.1f / %.1f | points %ld, 1 m steps %ld | new or grown water steps m <=1 %ld, 1-2 %ld, 2-4 %ld, 4-8 %ld, 8-16 %ld, >16 %ld, worst %.1f | grown ground jumps m <=1 %ld, 1-2 %ld, 2-4 %ld, 4-8 %ld, >8 %ld, worst %.1f\n",
+                   mode, cfgs[mode].on, cfgs[mode].step, cfgs[mode].fade, 100.0 * dry[0] / n[0], 100.0 * dry[1] / n[1], 100.0 * dry[2] / n[2], pts, steps1,
+                   hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], worstNew, jh[0], jh[1], jh[2], jh[3], jh[4], worstJump);
             fflush(stdout);
         }
         gTmpLakeRiver = 0;
