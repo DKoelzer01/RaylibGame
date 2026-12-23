@@ -23,6 +23,7 @@
 #include "splatrender.h"
 #include "skycube.h"
 #include "skyphys.h"
+#include "presetknobs.h"
 #include "startphases.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -34,7 +35,7 @@
 #include <cmath>
 #include <algorithm>
 
-#define SHADOW_MAP_SIZE 2048
+static const int SHADOW_MAP_SIZE = PresetKnob_ShadowMapSize(); // (#4888) 2048 unless RAYLIBGAME_SHADOW_MAP
 
 bool benchMode = false; // set by the game executables (--bench)
 
@@ -44,7 +45,7 @@ int Scene_ShadowQuality() { return gShadowQuality; }
 bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
 
 static bool gShadowsMinimal = gSunShutFlags; // the environment's switch (voxel.h)
-void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) gSunShutFlags = true; }
+void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) SunShutFlags_Require(); }
 bool Scene_ShadowsMinimal() { return gShadowsMinimal; }
 static Scene* gSunScene = nullptr; // the scene being drawn
 // The probe on one body. renderPos is render space: toLocalRenderD, not toLocal(renderPos + renderOrigin), which counted the

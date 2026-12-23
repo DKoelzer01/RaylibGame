@@ -72,6 +72,7 @@
 void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
     if (d.data.empty()) {
         if (d.amount > 0.0) inv.addAmount(d.item, d.amount); else inv.removeAmount(d.item, -d.amount);
+        if (d.fresh >= 0) inv.setFresh(d.item, d.fresh); // (#3906) the server's freshness of what is held
         return;
     }
     if (d.amount > 0.0) { ++inv.muted; inv.addInstance(d.item, d.data); --inv.muted; return; } // (the pickup feed: from the server's own)
