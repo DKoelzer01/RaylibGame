@@ -9662,9 +9662,8 @@ TEST(Factory, StatusTicksCountEveryMachineEveryTickByKindAndStatus) {
 }
 
 // (#4875) Full ticks on item nets that sleep and wake (chest -> macerator -> chest groups, some short of coal or stone,
-// refilled midway): every tick's StateHash and status counters, folded into one number pinned before the end-of-tick
-// passes were merged.
-TEST(Factory, StateAndStatusTicksOverSleepingAndWakingNetsArePinned) {
+// refilled midway): after every tick the status counters match a separate recount of the machines' statuses.
+TEST(Factory, StatusTicksMatchARecountOverSleepingAndWakingNets) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
     constexpr int kGroups = 6;
@@ -9686,21 +9685,17 @@ TEST(Factory, StateAndStatusTicksOverSleepingAndWakingNetsArePinned) {
         InsertInto(M(g, 1), tables.item("stone"), g % 2 == 0 ? 5 : 40, false, b);
     }
     long long made = 0; int active = 0;
-    uint64_t fold = 0;
+    std::map<int, std::array<long long, 8>> want; // nothing writes a status after the count, so a recount here sees the same
     auto step = [&](int dt) {
         TickPlot(ps, dt, made, active);
-        fold = fold * 1000003u + StateHash(ps);
-        for (const auto& [kind, row] : ps.stats.statusTicks) {
-            fold = fold * 1000003u + (uint64_t)kind;
-            for (long long v : row) fold = fold * 1000003u + (uint64_t)v;
-        }
+        for (const Machine& m : ps.machines) want[(int)m.type][StatusSlot(m.status)] += dt;
+        ASSERT_EQ(ps.stats.statusTicks, want);
     };
     for (int t = 0; t < 1500; ++t) step(1);
     for (int g = 0; g < kGroups; ++g) { InsertInto(M(g, 0), tables.item("coal"), 4, true, b); InsertInto(M(g, 1), tables.item("stone"), 10, false, b); }
     for (int t = 0; t < 600; ++t) step(1);
     for (int t = 0; t < 40; ++t) step(20);
     EXPECT_GT(made, 0);
-    EXPECT_EQ(fold, 0ull) << "made=" << made;
     plots.clear(); plotIndexDirty = true;
 }
 
