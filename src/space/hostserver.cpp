@@ -1894,6 +1894,7 @@ namespace {
         Remote& rm = rit->second;
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
+        for (const InvSlot& s : gear) if (!s.hasData()) before.emplace(s.id, rm.inventory.amount(s.id));
         std::string got;
         std::vector<InvSlot> spill; // (#5294) what did not fit, a thief's returned goods among it
         for (const auto& [item, n] : drops) {
@@ -1901,6 +1902,13 @@ namespace {
             if (take <= 0.0) continue;
             if (const double left = rm.inventory.addAmount(item, take); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
             got += TextFormat(" +%g %s", take, item.c_str());
+        }
+        for (const InvSlot& s : gear) { // (#5637) a thief's returned plain goods: the player's own, so no pickup rule applies
+            if (s.hasData()) continue;
+            const double n = s.centi / 100.0;
+            const double left = rm.inventory.addAmount(s.id, n, s.heat, true, s.freshLeft);
+            if (left > 0.0) { InvSlot rest = s; rest.centi = (int64_t)llround(left * 100.0); spill.push_back(rest); }
+            got += TextFormat(" +%g %s", n, s.id.c_str());
         }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
@@ -1911,7 +1919,7 @@ namespace {
             if (!b || !DropOverflowGear(b->name, at.local, who, s))
                 if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
         };
-        for (const InvSlot& s : gear) GiveGear(session, s);
+        for (const InvSlot& s : gear) if (s.hasData()) GiveGear(session, s);
         for (const InvSlot& s : spill) setDown(s);
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
@@ -5219,6 +5227,8 @@ TEST(HostLoot, AJoinedKillersPickupRulesApply) {
     EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 0.0);
     EXPECT_DOUBLE_EQ(r.inventory.amount("iron_ore"), 2.0);
     EXPECT_DOUBLE_EQ(r.inventory.amount("oak_log"), 3.0);
+    CreditKill(id, 1, {}, { InvSlot{ "stone", 300 } }); // a thief's returned goods come back whatever the rules say
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
     remotes.erase(id); sessions.pop_back();
 }
 

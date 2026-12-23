@@ -856,7 +856,11 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             if (inventory.addInstance(st.id, st.data, st.heat) < 0) Combat_Drop(LocalSession(), st); // no room: as the gear above
             continue;
         }
-        if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
+        if (dropsTo) { // (#5637) returned goods are not loot: the gear list, which a server credits unfiltered
+            if (gearTo) gearTo->push_back(st);
+            else dropsTo->push_back({ st.id, n });
+            continue;
+        }
         takeOrDrop(st, n);
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
@@ -5207,6 +5211,14 @@ TEST(AnimalThief, ServerKillCarriesTheRecordToGear) {
     for (const InvSlot& g : gear) if (g.id == "stone" && g.data == "unit-record-3") inGear = true;
     EXPECT_TRUE(inGear) << "the record must come back whole in the gear list";
     for (const auto& d : drops) EXPECT_NE(d.first, "stone") << "a record-less copy in the drops";
+    makeThief(); // (#5637) plain goods ride to the gear list too: a player's pickup rules filter the drops only
+    animals.back().carried = { InvSlot{ "stone", 300 } };
+    gear.clear(); drops.clear();
+    Kill(0, &drops, false, 0, 0, &gear);
+    int64_t returned = 0;
+    for (const InvSlot& g : gear) if (g.id == "stone") returned += g.centi;
+    EXPECT_EQ(returned, 300);
+    for (const auto& d : drops) EXPECT_NE(d.first, "stone");
     makeThief(); // a second thief: the same kill with no gear list
     std::vector<std::pair<std::string, int>> drops2;
     Kill(0, &drops2, false, 0, 0, nullptr); // no gear list: the record lies where the thief fell
