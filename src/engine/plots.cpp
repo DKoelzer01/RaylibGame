@@ -2804,23 +2804,8 @@ bool PlotSet::load(FILE* f) {
 // (#3564 B) Main thread, each frame: refresh the per-plot far snapshots, run the tile hysteresis bands, upload the
 // finished tile bakes, then start up to 4 more. The job holds only FarTileCache copies (the snapshot) and the bake,
 // never a Plot, and makes no GL call.
-// PlotSet's `far` cache is private and plots.h is not one of this step's editable files, so the two free far passes
-// (PlotSetFarDraw / PlotSetFarDepth, plotfar.h) read it from here: farUpdate publishes it under the set's address,
-// main thread only, like the cache itself.
-namespace {
-std::unordered_map<const PlotSet*, FarTileCache*>& FarCaches() {
-    static std::unordered_map<const PlotSet*, FarTileCache*> caches;
-    return caches;
-}
-} // namespace
-static const FarTileCache* FarTilesOf(const PlotSet& set) {
-    auto it = FarCaches().find(&set);
-    return it != FarCaches().end() ? it->second : nullptr;
-}
-
 void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
     if (!far) far = std::make_shared<FarTileCache>();
-    FarCaches()[this] = far.get(); // the free far passes (PlotSetFarDraw / PlotSetFarDepth) read it by this set's address
     if (!farJobs) farJobs = std::make_shared<FarJobState>();
     // (#3564 B) Eye in render space, exactly as Plot::draw.
     const Matrix inv = MatrixInvert(rlGetMatrixModelview());
@@ -2921,7 +2906,7 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
 // (#3564 B) Main thread, after the per-plot draw loop of Planetoid::draw: every far tile whose remembered LOD says it is
 // the far one of its plot draws its merged mesh once, in place of the sections Plot::draw skipped this frame.
 void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
-    const FarTileCache* far = FarTilesOf(set); // nullptr until farUpdate has made the cache for this set
+    const FarTileCache* far = set.far.get(); // nullptr until farUpdate has made the cache for this set
     if (!far) return;
     // The material exactly as the top of Plot::draw: the parts shader with the tile atlas on its diffuse map.
     static Material material = LoadMaterialDefault();
@@ -2954,7 +2939,7 @@ void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderConte
 // (#3564 B) Main thread, after the per-plot drawDepth loop of Planetoid::drawDepthOnly: the same tiles cast the same
 // shadows the sections they replaced would have.
 void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
-    const FarTileCache* far = FarTilesOf(set);
+    const FarTileCache* far = set.far.get();
     if (!far || !ctx.depthMaterial) return;
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
     PartDepthDraws draws(*ctx.depthMaterial);

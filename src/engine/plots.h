@@ -466,6 +466,9 @@ public:
     void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
+    // (#5870) The far passes (plotfar.h) read `far` from the set itself: the cache lives and dies with its PlotSet.
+    friend void PlotSetFarDraw(const PlotSet&, const Planetoid&, const RenderContext&);
+    friend void PlotSetFarDepth(const PlotSet&, const Planetoid&, const RenderContext&);
     uint32_t nextId = 1;
     std::shared_ptr<FarTileCache> far; // (#3564 B) lazy, like Plot::microJobs
     struct FarJobState; // add PlotSet::FarJobState
