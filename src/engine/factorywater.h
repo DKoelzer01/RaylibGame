@@ -19,6 +19,8 @@ constexpr float kBucketReachM = 1.5f;
 struct S0Side {
     int64_t (*take)(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm); // kNotS0, or 0..wantUm
     int64_t (*pour)(const Planetoid& body, Vector3 local, int64_t um);                   // kNotS0, or 0..um
+    // kNotS0, or the um a take at reachM would find. Only Scoop asks
+    int64_t (*held)(const Planetoid& body, Vector3 local, float reachM) = nullptr;
 };
 void SetS0Side(const S0Side* side); // null: s0spot's (the default). Tests put fakes here
 
@@ -27,7 +29,7 @@ int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm)
 // kNotS0, or what was added (0: no room).
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 // The bucket holds 1 m^3 or nothing (no part fill to keep a short amount in):
-// A bucketful: kNotS0, or 1 m^3 taken. Less than that is put back and returns 0.
+// A bucketful: kNotS0, or 1 m^3 taken. With less than that in reach nothing moves and it returns 0.
 int64_t Scoop(const Planetoid& body, Vector3 local);
 // Pouring a bucketful: kNotS0, or 1 m^3 poured. Less than that is taken back and returns 0.
 int64_t Tip(const Planetoid& body, Vector3 local);
