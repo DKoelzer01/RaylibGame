@@ -195,6 +195,10 @@ bool AssemblyWin_AssembleBlocked() { return gNetRole == NetRole::Client; }
 
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
     if (AssemblyWin_AssembleBlocked()) return false;
+    // (#5530) The slots outlive a change of class (another cell, "same again"), and a class without a binding slot
+    // shows no row to clear one with: drop it here.
+    const WinSlotDef* def = SlotDefOf(w.cls);
+    if (def && def->bindingCount <= 0) w.slots.binding.clear();
     if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
     w.last = w.slots;
     w.hasLast = true;
@@ -399,6 +403,34 @@ TEST(AssemblyWin, ForgedHeadQualityAndSameAgain) { // a forged head's q carries 
     EXPECT_EQ(w.slots.binding, "");
     AssemblyWin fresh;
     EXPECT_FALSE(AssemblyWin_SameAgain(fresh));
+}
+
+TEST(AssemblyWin, SwordAfterPickaxeDropsTheHiddenBinding) { // (#5530) one window: the pickaxe's binding must not block a class without one
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.add("stone_pick_head", 2); inv.add("steel_blade", 4); inv.add("wood_handle", 6); inv.add("fibre_binding", 6);
+    AssemblyWin w;
+    InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+    auto fill = [&](AssemblyPartSlot s, const char* id) { return AssemblyWin_FillFromPart(w, s, id, inv); };
+    auto pickaxe = [&] {
+        w.cls = "tool_pickaxe";
+        ASSERT_TRUE(fill(AssemblyPartSlot::Head, "stone_pick_head"));
+        ASSERT_TRUE(fill(AssemblyPartSlot::Handle, "wood_handle"));
+        ASSERT_TRUE(fill(AssemblyPartSlot::Binding, "fibre_binding"));
+        ASSERT_TRUE(AssemblyWin_Assemble(w, inv, out, &why));
+    };
+    pickaxe();
+    w.cls = "weapon_sword"; // directly: another cell changes only the class
+    ASSERT_TRUE(fill(AssemblyPartSlot::Head, "steel_blade"));
+    ASSERT_TRUE(fill(AssemblyPartSlot::Handle, "wood_handle"));
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)) << AssemblyWin_WhyText(why);
+    EXPECT_EQ(inv.count("fibre_binding"), 4) << "the sword takes no binding";
+    pickaxe();
+    w.cls = "weapon_sword"; // through Same again: it brings the pickaxe's binding back
+    ASSERT_TRUE(AssemblyWin_SameAgain(w));
+    ASSERT_TRUE(fill(AssemblyPartSlot::Head, "steel_blade"));
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)) << AssemblyWin_WhyText(why);
+    EXPECT_EQ(inv.count("fibre_binding"), 2);
 }
 
 #endif

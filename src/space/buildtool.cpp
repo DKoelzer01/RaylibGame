@@ -693,7 +693,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (breakHeld < BreakHold()) return;
     const Part removed = hitPlot->parts[part];
     if (gBuildToolNetEdit) { // joined (#330): the server removes it, refunds, and tells everyone
-        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part);
+        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{});
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
         breakPart = -1;
         breakHeld = -0.15f;
@@ -904,7 +904,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // origin back along its east and north axes (as PlotSet::plotFor will set them) by half the footprint, so
             // the middle of the part's bottom face sits on the aim point.
             frame.up = Vector3Normalize(ground);
-            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            aim.facing = ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V
             PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
@@ -961,7 +961,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
-        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1);
+        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
     }
@@ -1124,7 +1124,7 @@ void BuildTool_DrawHUD() {
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
     if (IsFreePlaceable(t)) // (#3289)
-        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine   (saved; not drawn yet)", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
+        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
                                  : "Free placement is single player only, without a blueprint", 10, GetScreenHeight() - 54, 20, Fade(RAYWHITE, 0.7f));
     DrawText(IsShape(t) ? "Ctrl+wheel shape   wheel hotbar   R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar"
                         : "R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar",
@@ -1292,6 +1292,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             break;
         }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::HostOnly: Audio_Play(Sfx::Error, 0.5f); break; // (#4024) heard, no pop-up
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
     }
