@@ -10,16 +10,17 @@
 class Scene;
 class Inventory;
 // Stand-in trader (#3212): data record and pure trade logic. No GL. Money is int64 copper.
-// Model band per item: lo = max(1, price/2), hi = price + price/2. A deal settles only inside the relationship's limits
-// (trader_rel.h).
+// Model band per item (#5643), of the list price shown: what he sells 100..150 %, what he buys 50..90 %. A deal settles
+// only inside the relationship's limits (trader_rel.h).
 struct TraderStockEntry {
     std::string item;         // id as in resources/data/items.txt
     int64_t priceCopper = 0;  // base price per unit, 1..99999
-    int64_t stock = 0;        // units carried, >= 1
+    int64_t stock = 0;        // units carried; of a wanted good, the most he takes in one deal
+    bool wanted = false;      // (#5757) a good he only buys: never sold, and a sale to him leaves `stock` alone
 };
 struct TraderRecord {
     std::string name;
-    std::vector<TraderStockEntry> stock;  // unique item ids
+    std::vector<TraderStockEntry> stock;  // the goods he sells, then those he wants; unique item ids
     const TraderStockEntry* Find(const std::string& item) const {
         for (const TraderStockEntry& e : stock) if (e.item == item) return &e;
         return nullptr;
@@ -42,12 +43,12 @@ struct Trader_Conversation {
 // oldest), then round = min(round + 1, 3).
 void Trader_Conversation_AddTurn(Trader_Conversation& c, const std::string& d, const std::string& reply);
 // Parses the stock file: skip blank lines and lines starting with '#'. "trader <name>" exactly once,
-// name non-empty. "item <id> <price> <qty>" exactly 4 tokens, price 1..99999, qty 1..999,
-// no duplicate item id. false + *err (short reason) on any violation or unreadable file.
+// name non-empty. "item <id> <price> <qty>" (sold) and "want <id> <price> <qty>" (bought) exactly 4 tokens,
+// price 1..99999, qty 1..999, no duplicate item id across both. false + *err (short reason) on any violation or unreadable file.
 bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* err);
 
-// Ctx table in stock order: {"items":[{"id":..,"side":"sell","qty":<stock>,"lo":<lo>,"hi":<hi>},...]}
-// side always "sell". Bands: lo = max(1, price/2), hi = price + price/2.
+// Ctx table in stock order: {"items":[{"id":..,"side":"sell"|"buy","qty":<stock>,"lo":<lo>,"hi":<hi>},...]}
+// side "buy" for a wanted good. Bands: sell price..ceil(1.5 price), buy max(1, price/2)..floor(0.9 price).
 std::string Trader_BuildCtxJson(const TraderRecord& trader);
 
 struct TraderTradeResult {

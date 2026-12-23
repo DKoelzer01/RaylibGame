@@ -2253,6 +2253,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   pays 100-150% of list and receives 50-90%, enforced by the host. `/trade` works from anywhere for the stand-in trader,
   only while the host has the trader switched on.
 - Planner, revertible (board 7801): until haggling below the opening price exists, a trader quotes the tier's best price.
+- Planner, revertible (board 7504, #5757): "list" is the price the trader shows at that moment; the model's table offers
+  100-150% of it for what he sells and 50-90% for what he wants (6 sells + 3 wants in `trader_stock.txt`, GUESS goods).
+  No scarcity price exists yet, so list is the stock file's price.
 - Planner, revertible (board 7808): one purse per trader, shared by all players, saved with the world; a short trader
   buys only what it can pay for. Sizes in `resources/data/trader_purse.txt` are guesses.
 - Guess, revertible (#5643): the caravan's egg costs 120, as Otto's (was 12: buy from the caravan and sell to Otto made
