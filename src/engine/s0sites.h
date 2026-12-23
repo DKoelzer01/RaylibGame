@@ -6,6 +6,9 @@
 // window's centre, the window moves: the new one is built from the ColumnSource on a job while the old one keeps running,
 // and at the swap the old one's water goes to the store and the new one takes it (and generates the columns never visited).
 // Water volume is exact; flow speed, waves and the films' clock restart at each move. Single player only (NetRole::Offline).
+// Flow is to survive a move before this becomes the default (Planner, board 7760): a later swe core call copies the overlap
+// with its momentum, 3D boxes and falling water. It goes into swapIn, between the new window and the store's load.
+// Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
 // Nothing in the game calls it yet: there is no terrain adapter, no chunk cache and no save hook.
 //
 // Columns are region columns (i east, j north), heights micrometres above the region's floor, water volumes column
@@ -78,11 +81,22 @@ public:
     // window does not move before the drop has landed.
     int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
 
+    // Take or add a column's water outside the window, through the store. takeUm returns what it took. -1 and nothing done:
+    // the column is loaded (swe::Hybrid has no take or pour yet) or was never visited (its water is not generated yet).
+    int64_t takeUm(int i, int j, int64_t um);
+    int64_t pourUm(int i, int j, int64_t um); // returns um
+
+    // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
+    // water here yet, the caller uses the old water everywhere.
+    bool covers(int px, int py) const { return h && covers(ox, oy, px, py); }
     const swe::Hybrid* window() const { return h.get(); } // null before the first build is in
     int originX() const { return ox; }
     int originY() const { return oy; }
     bool building() const { return pend != nullptr; }
     int moves() const { return nMoves; }
+    int staleBuilds() const { return nStale; }          // built windows dropped: the player had left them
+    double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
+    double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
     int64_t sourceRateMm3s() const { return srcRate; }   // the window's inflow
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // the window's, else the store's; -1: never visited
