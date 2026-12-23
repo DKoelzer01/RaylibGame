@@ -8,6 +8,8 @@
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
+#include "player.h"
+#include "world.h"
 #include <algorithm>
 #include <chrono>
 #include <string>
