@@ -13,6 +13,7 @@ enum class Cat { All, Recent, Favourites, Structure, Walls, Trim, Windows, Posts
 const char* CatName(Cat c);
 Cat CategoryOf(int shapeIndex);
 const char* TileName(int shapeIndex);
+std::string HoverText(int shapeIndex, int material); // the tile tooltip: name, then size in m and per-piece cost in the BuildMaterial
 
 void Reset();
 void Frame(const PlayerInput& in, bool buildActive, float dt);
