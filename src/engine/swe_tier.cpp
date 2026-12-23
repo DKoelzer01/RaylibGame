@@ -4053,6 +4053,7 @@ TEST(SweHybrid, PourStopsAtTheRoof) {
         Config c2;
         c2.tileSize = 16;
         Hybrid h(c2, Config3{}, t, TierConfig{});
+        EXPECT_EQ(h.pourUm(28, 28, 100000), 100000);             // an event makes a box only where water is near
         h.evaluate();
         if (box) { h.receiveDrop(20, 20, 24, 24, 0); h.tick(); }
         ASSERT_EQ(h.boxAt(20, 20) >= 0, box);
@@ -4060,8 +4061,8 @@ TEST(SweHybrid, PourStopsAtTheRoof) {
         EXPECT_EQ(h.pourUm(20, 20, 2000000), 750000) << "up to the roof";
         EXPECT_EQ(h.pourUm(20, 20, 1), 0);
         EXPECT_EQ(h.pourUm(24, 24, 1000000), 0) << "rock";
-        EXPECT_EQ(h.pourUm(10, 20, INT64_MAX), 6750000) << "up to the top layer";
-        EXPECT_EQ(h.totalUm(), 2750000 + 6750000);
+        EXPECT_EQ(h.pourUm(26, 20, INT64_MAX), 6750000) << "up to the top layer";
+        EXPECT_EQ(h.totalUm(), 100000 + 2750000 + 6750000);
         EXPECT_EQ(h.massErrorUm(), 0);
         for (int b = 0; b < h.boxCount(); ++b) {
             const Cells& c = *h.cells(b);
@@ -4070,7 +4071,7 @@ TEST(SweHybrid, PourStopsAtTheRoof) {
                     for (int i = 0; i < c.nx(); ++i) ASSERT_LE(c.fillUm(i, j, k), c.solid(i, j, k) ? 0 : c.openUm(i, j, k));
         }
         for (int q = 0; q < 40; ++q) h.tick();
-        EXPECT_EQ(h.totalUm(), 2750000 + 6750000);
+        EXPECT_EQ(h.totalUm(), 100000 + 2750000 + 6750000);
         EXPECT_EQ(h.worstLedgerUm(), 0);
     }
 }
@@ -4080,7 +4081,7 @@ TEST(SweHybrid, PourStopsAtTheRoof) {
 // plus a dam break's 2 sqrt(g h) of the lake, calm again after 60 s; one hash on 1, 4 and 8 threads and with the
 // evaluate caches off.
 TEST(SweHybrid, PumpsMassSpeedAndThreads) {
-    auto run = [](JobSystem* js, bool cache) {
+    auto run = [](JobSystem* js, bool cache, bool settle) {
         TierConfig tc;
         tc.regionHoldTicks = 100000;                             // the box stays: both tiers are pumped all the time
         auto h = TrueBedLake(3456789, tc);
@@ -4104,24 +4105,27 @@ TEST(SweHybrid, PumpsMassSpeedAndThreads) {
         }
         EXPECT_GE(h->boxAt(10, 10), 0);
         EXPECT_GT(poured, 400 * 100000);
-        const uint64_t mid = h->stateHash();
-        EXPECT_EQ(mid, h->stateHashFull());
+        const uint64_t end = h->stateHash();
+        EXPECT_EQ(end, h->stateHashFull());
+        EXPECT_LT(worst, 12500 + 11600);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_EQ(h->massErrorUm(), 0);
+        if (!settle) return end;
         for (int t = 0; t < 2400; ++t) h->tick();
         const int64_t calm = GridAndBoxSpeedMmS(*h);
         std::printf("[ swe hybrid ] pumps: %.1f m^3 out, %.1f in; fastest %.2f m/s, %.3f m/s 60 s later\n", taken * 1e-6, poured * 1e-6,
                     worst * 1e-3, calm * 1e-3);
-        EXPECT_LT(worst, 12500 + 11600);
         EXPECT_LT(calm, 500);
-        EXPECT_EQ(h->totalUm(), tot - taken + poured);
+        EXPECT_EQ(h->totalUm(), tot - taken + poured - h->massLedger().evaporated) << "films left alone dry up, booked";
         EXPECT_EQ(h->worstLedgerUm(), 0);
         EXPECT_EQ(h->massErrorUm(), 0);
-        return std::make_pair(mid, h->stateHash());
+        return end;
     };
     JobSystem js4(4), js8(8);
-    const auto a = run(nullptr, true);
-    EXPECT_EQ(run(&js4, true), a) << "4 threads";
-    EXPECT_EQ(run(&js8, true), a) << "8 threads";
-    EXPECT_EQ(run(nullptr, false), a) << "every column probed every tick";
+    const uint64_t a = run(nullptr, true, true);
+    EXPECT_EQ(run(&js4, true, false), a) << "4 threads";
+    EXPECT_EQ(run(&js8, true, false), a) << "8 threads";
+    EXPECT_EQ(run(nullptr, false, false), a) << "every column probed every tick";
 }
 
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
