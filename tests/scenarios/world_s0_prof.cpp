@@ -62,8 +62,8 @@ SCENARIO("world/s0-prof") {
             char b[600];
             const double* p = s0terrain::gProf;
             const long long* m = s0terrain::gProfN;
-            std::snprintf(b, sizeof b, "site %d: %d chunks mean %.1f worst %.1f ms | water %.1f elev %.1f column %.1f top %.1f layers %.1f (fill %.1f) ms/chunk | probes top %lld layers %lld /chunk | hash %016llx",
-                          site, n, total / n, worst, p[5] / n, p[1] / n, p[2] / n, p[3] / n, p[4] / n, p[6] / n, m[8] / n, m[9] / n, (unsigned long long)h);
+            std::snprintf(b, sizeof b, "site %d: %d chunks mean %.1f worst %.1f ms | water %.1f elev %.1f column %.1f top %.1f layers %.1f (fill %.1f) ms/chunk | probes top %lld layers %lld exact %lld /chunk | hash %016llx",
+                          site, n, total / n, worst, p[5] / n, p[1] / n, p[2] / n, p[3] / n, p[4] / n, p[6] / n, m[8] / n, m[9] / n, m[10] / n, (unsigned long long)h);
             c.note(b);
         }
         char b[64];

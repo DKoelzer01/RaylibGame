@@ -68,17 +68,21 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
           const std::vector<float>& waterLevel, bool countVoids) {
     const int nx = out.nx, ny = out.ny;
     const float R = field.radius;
-    struct Col { float elev, top, bed; };
+    struct Col { float elev, top, bed; PlanetField::Column3D c3; };
     std::vector<Col> cols((size_t)nx * ny);
     const bool dug = deltas && !deltas->empty();
     // The solid at altitude alt of column direction d, whose generated top ground is top.
-    auto solidAt = [&](Vector3 d, float elev, float top, float alt) {
+    auto solidAt = [&](Vector3 d, float elev, float top, float alt, const PlanetField::Column3D* c3 = nullptr) {
         const Vector3 p = Vector3Scale(d, R + alt);
         const float delta = dug ? deltas->sample(p) : 0.0f;
         if (delta == 0.0f && alt <= top) return true;
         ++gProfN[9];
-        float base = alt <= top ? std::max(field.densityNoCaves(p, R + alt, elev, nullptr), ISO_LEVEL + DENSITY_GRADIENT * (top - alt))
-                                : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        float base;
+        if (alt <= top) base = std::max(field.densityNoCaves(p, R + alt, elev, nullptr), ISO_LEVEL + DENSITY_GRADIENT * (top - alt));
+        else {
+            base = field.densityInColumn(p, R + alt, elev, 0.0f, c3);
+            if (c3 && std::fabs(base + delta - ISO_LEVEL) < DENSITY_GRADIENT * 0.05f) { ++gProfN[10]; base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr); }
+        }
         return base + delta >= ISO_LEVEL;
     };
     // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
@@ -90,6 +94,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             { Prof pr(1); col.elev = field.elevation(d, 0.0f); }
             PlanetField::Column3D c3;
             { Prof pr(2); c3 = field.terrain3DColumn(d, col.elev); c3.river = field.riverChannel(d); }
+            col.c3 = c3;
             Prof pr3(3);
             auto ground = [&](float alt) { ++gProfN[8]; return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, &c3) >= ISO_LEVEL; };
             const bool band = c3.mask > 0.0f;
@@ -161,9 +166,11 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             out.bedUm[q] = swe::SnapBedUm(um, 1000000);
             const int ground = (int)(out.bedUm[q] / 1000000);
             // Over the top ground only boulders and builds are left: 16 m of it, and higher up what was placed.
+            PlanetField::Column3D c3 = col.c3;
+            c3.wet = field.caveWetColumn(d, col.elev);
             auto layer = [&](float alt) {
                 if (alt >= col.top + 16.0f && !(dug && deltas->sample(Vector3Scale(d, R + alt)) > 0.0f)) return false;
-                return solidAt(d, col.elev, col.top, alt);
+                return solidAt(d, col.elev, col.top, alt, &c3);
             };
             Prof pr(4);
             for (int k = 0; k < nz; ++k) {
