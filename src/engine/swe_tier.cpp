@@ -3731,6 +3731,190 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     }
 }
 
+// ---- True beds in Hybrid and Sites (#5334, slice 3) ----
+
+// Beds rising sx along x and sy along y (m per m) with up to noiseUm of noise: most lie inside a layer.
+Terrain3 TrueBedTerrain(int nx, int ny, int nz, double sx, double sy, int noiseUm) {
+    Terrain3 t(nx, ny, nz);
+    uint32_t s = 11u;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            s = s * 1664525u + 1013904223u;
+            t.setBedUm(i, j, (int64_t)std::llround((sx * i + sy * j) * 1e6) + (s >> 8) % (uint32_t)noiseUm);
+        }
+    return t;
+}
+std::unique_ptr<Hybrid> TrueBedLake(int64_t levelUm) {
+    Config c2;
+    c2.tileSize = 16;
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, TrueBedTerrain(64, 64, 8, 0.0625, 0.02, 400000), TierConfig{});
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, levelUm - h->bedUm(i, j)));
+    h->evaluate();
+    return h;
+}
+
+// Gate: LakeRoundTripBitExact on a true bed with a shore: 2D -> 3D -> 2D gives every depth and the grid's hash back.
+TEST(SweHybrid, TrueBedLakeRoundTripBitExact) {
+    const int64_t level = 3456789;
+    auto h = TrueBedLake(level);
+    for (int t = 0; t < 4; ++t) h->tick();
+    ASSERT_FALSE(h->hasBox()) << "a lake at rest triggers nothing";
+    const uint64_t h2 = h->g.stateHash();
+    const int64_t tot = h->totalUm();
+    std::vector<int32_t> depth;
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) depth.push_back(h->g.depthUm(i, j));
+    h->receiveDrop(20, 20, 21, 21, 0);
+    h->tick();
+    ASSERT_TRUE(h->hasBox());
+    int thin = 0;
+    for (int t = 0; t < 40; ++t) h->tick();
+    ASSERT_TRUE(h->hasBox());
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) {
+            ASSERT_EQ(h->columnWaterUm(i, j), depth[(size_t)j * 64 + i]) << i << ", " << j;
+            const ColumnProbe p = h->probe(i, j);
+            if (p.depthUm > 0) { ASSERT_EQ(p.surfUm(), level) << i << ", " << j; }
+            thin += h->boxAt(i, j) >= 0 && p.depthUm > 0 && p.bedUm % 1000000 != 0;
+        }
+    EXPECT_GT(thin, 500) << "wet 3D columns with a part-metre bed";
+    int ticks3 = 0;
+    while (h->hasBox() && ticks3 < 2000) { h->tick(); ++ticks3; }
+    EXPECT_FALSE(h->hasBox()) << "the lake demotes after the window";
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    EXPECT_EQ(h->g.ledger().seam, 0);
+    EXPECT_EQ(h->totalUm(), tot);
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) ASSERT_EQ(h->g.depthUm(i, j), depth[(size_t)j * 64 + i]) << i << ", " << j;
+    EXPECT_EQ(h->g.stateHash(), h2);
+}
+
+// Gate: a drop into that lake, with a source, water crossing box edges over part-metre beds: exact mass and seam ledger
+// every substep; one hash on 1, 4 and 8 threads, with the evaluate caches off, and from the full walks.
+TEST(SweHybrid, TrueBedDropMassAndThreads) {
+    auto run = [](JobSystem* js, bool cache) {
+        auto h = TrueBedLake(3456789);
+        h->setJobs(js);
+        h->setEvalCache(cache);
+        h->setSourceMm3s(5, 60, 200000000);
+        const int64_t tot = h->totalUm();
+        h->receiveDrop(24, 24, 25, 25, 800000);
+        int64_t across = 0;
+        for (int t = 0; t < 400; ++t) {
+            h->tick();
+            for (int b = 0; b < h->boxCount(); ++b) {
+                const Cells& c = *h->cells(b);
+                for (int q = 0; q < c.portCount(); ++q) {
+                    int i, j, k; PortDir d;
+                    c.portFace(q, &i, &j, &k, &d);
+                    if (c.shareUm(i, j, k) > 0) across += std::llabs(c.portTransferUm(q));
+                }
+            }
+        }
+        EXPECT_GT(across, 0) << "water crossed the box's edge through cells with a share";
+        EXPECT_GT(h->totalUm(), tot);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_EQ(h->stateHash(), h->stateHashFull());
+        return h->stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr, true);
+    EXPECT_EQ(run(&js4, true), a) << "4 threads";
+    EXPECT_EQ(run(&js8, true), a) << "8 threads";
+    EXPECT_EQ(run(nullptr, false), a) << "every column probed every tick";
+}
+
+// Gate (#5334's defect): 2 m^3/s down a valley (128 x 24 m, side slope 0.5) of 1:5, 1:10 and 1:40. On whole-metre beds
+// 92 / 94 / 73% of its wet columns stood in 3D boxes after 80 s; on the true bed the triggers alone gave 0%. Under 5% here,
+// counted over the last 10 s, with exact mass.
+TEST(SweHybrid, TrueBedHillsideStreamStays2D) {
+    for (int inv : { 5, 10, 40 }) {
+        const int nx = 128, ny = 24;
+        const double slope = 1.0 / inv;
+        Terrain3 t(nx, ny, (int)(1 + nx * slope + 0.5 * ny / 2) + 6);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i)
+                t.setBedUm(i, j, (int64_t)std::llround(1e6 * (1 + (nx - 1 - i) * slope + 0.5 * std::abs(j - ny / 2 + 0.5))));
+        Config c2;
+        c2.tileSize = 8;
+        c2.edge[East] = Edge::ManningOutflow;
+        c2.edgeSlopeE6[East] = (int)(1e6 * slope);
+        TierConfig tc;
+        tc.tileSize = 8;
+        Hybrid h(c2, Config3{}, t, tc);
+        for (int j = ny / 2 - 2; j < ny / 2 + 2; ++j) h.setSourceMm3s(1, j, 500000000);
+        h.evaluate();
+        int64_t wet = 0, in3 = 0;
+        for (int k = 0; k < 3200; ++k) {
+            h.tick();
+            if (k < 2800 || k % 20) continue;
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i)
+                    if (h.columnWaterUm(i, j) > 20000) { ++wet; in3 += h.boxAt(i, j) >= 0; }
+        }
+        std::printf("[ swe hybrid ] 2 m3/s down 1:%d on the true bed: %.1f%% of %lld wet columns in 3D, %d rebuilds\n", inv,
+                    wet ? 100.0 * in3 / wet : 0.0, (long long)wet, h.rebuilds());
+        EXPECT_GT(wet, 20 * 100) << "the stream runs the valley";
+        EXPECT_LT(in3 * 20, wet) << "1:" << inv;
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+    }
+}
+
+// Gate: Sites carry the true beds: one site over the world is its Hybrid (same hash), and a flood down a slope, with a box in
+// it, grows its site with every bed the world's, exact mass and one hash on 1 and 4 threads.
+TEST(SweSites, TrueBedsSurviveGrowth) {
+    {
+        const Terrain3 t = TrueBedTerrain(64, 64, 8, 0.0625, 0.02, 400000);
+        auto h = TrueBedLake(3456789);
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.cover(0, 0, 63, 63);
+        ASSERT_EQ(w.count(), 1);
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) w.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3456789 - t.bedUm(i, j)));
+        w.evaluate();
+        h->receiveDrop(24, 24, 25, 25, 800000);
+        w.receiveDrop(24, 24, 25, 25, 800000);
+        for (int k = 0; k < 40; ++k) { h->tick(); w.tick(); }
+        EXPECT_TRUE(h->hasBox());
+        EXPECT_EQ(w.stateHash(), h->stateHash());
+    }
+    auto run = [](JobSystem* js) {
+        const int nx = 256, ny = 32;
+        const Terrain3 up = TrueBedTerrain(nx, ny, 8, 0.02, 0.0, 200000);
+        Terrain3 t(nx, ny, 8);                                     // the same, falling to the east
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) t.setBedUm(i, j, up.bedUm(nx - 1 - i, j));
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCheck(true);
+        Dams(w, { { 0, 0, 32, 32 } }, 1000000);
+        w.receiveDrop(20, 14, 23, 17, 500000);
+        const int grows0 = w.grows();
+        int boxTicks = 0, lost = 0;
+        for (int k = 0; k < 600; ++k) {
+            w.tick();
+            for (int q = 0; q < w.count(); ++q) boxTicks += w.site(q).hasBox();
+            lost += w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0;
+        }
+        EXPECT_EQ(lost, 0) << "mass, seam, and no water on an inner edge";
+        EXPECT_GT(boxTicks, 0);
+        EXPECT_GT(w.grows(), grows0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        EXPECT_EQ(w.worstLedgerUm(), 0);
+        for (int q = 0; q < w.count(); ++q) {
+            const Sites::Rect r = w.rect(q);
+            for (int j = r.y0; j < r.y1; ++j)
+                for (int i = r.x0; i < r.x1; ++i) EXPECT_EQ(w.site(q).bedUm(i - r.x0, j - r.y0), t.bedUm(i, j));
+        }
+        std::printf("[ swe sites ] flood on a true bed: %d growths, a box in %d of 600 ticks\n", w.grows() - grows0, boxTicks);
+        return w.stateHash();
+    };
+    JobSystem js4(4);
+    const uint64_t a = run(nullptr);
+    EXPECT_EQ(run(&js4), a) << "4 threads";
+}
+
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
 // of its bed round the deepest sample in the Hybrid (whole-metre beds: the Hybrid has no shares yet; the window's edges are
 // walls), a 4 x 4 m block of water 0.8 m deep dropped in to make a 3D box. Run once with the tier rules as they are and
