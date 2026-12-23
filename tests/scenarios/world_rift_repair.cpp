@@ -79,8 +79,8 @@ SCENARIO("world/rift-repair") {
         int plots = 0;
         c.eq("parts after E with nothing", Parts(c, plots), kStumps);
         inventory.add("ancient_relic", 1);
-        inventory.add("relic_shard", 4);
-        inventory.add("relic_dust", 8);
+        inventory.add("relic_shard", 1);
+        inventory.add("relic_dust", 2);
         inventory.add("quartz_block", 20);
         inventory.add("amethyst_block", 5);
         return true;

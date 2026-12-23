@@ -2107,3 +2107,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Splat time limit (Planner, 2026-12-22, #3834)
 - Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
   tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
+
+## Rift repair costs and the ancient relic drop (Planner, revertible, 2026-12-22, #3859, PR #5486)
+- Not a user ruling. Target: the first jump takes about 3-4 dungeons plus 10-15 other chests, at T8. All values GUESS,
+  data files, tuned in playtest.
+- Both rift ends together cost 1 ancient_relic, 2 relic_shard and 4 relic_dust, plus the blocks and the charge. The
+  ancient relic goes into the end repaired first; the far end takes shards and dust only (split: 1 shard, 2 dust each).
+- ancient_relic in the dungeon loot table: 0.15 to 0.29 (one dungeon chest per dungeon). Shard and dust drops unchanged.
+- Simulated (1,000 players, loot tables only, not play): dungeons to the ancient relic, median 3, 90th percentile 8
+  (the formula gives 7), so no bad-luck guard. Other chests for the shards and dust: median 32, 90th percentile 63 (rare
+  ruin chests for shards plus mine chests for dust), above the 10-15 target.
