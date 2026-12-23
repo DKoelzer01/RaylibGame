@@ -1166,6 +1166,10 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
     float lv, lo;
     if (net->lakeAt(dir, lv, lo) &&lo < 2.0f * RiverNetwork::kLakeMargin) return w; // lakes keep their own shore
     // (#5817) asked of the ground without the coarse channel rule: naturally low ground takes no water because of it
+    static const std::string rc = getenv("RC_WATER") ? getenv("RC_WATER") : ""; // measuring only
+    const float under = RiverCoarseApplies(fp) && RiverCoarseFp(fp) > 0.0f ? RiverCoarseDrop(fp, rh.slope) + 0.8f : 0.0f;
+    if (rc == "head") return elevation(dir, fp) > rh.level - 0.1f - under ? rh.level : w;
+    if (rc == "strip" && rh.dist < rh.halfWidth + RiverCoarseReach(RiverCoarseFp(fp)) && elevation(dir, fp) > rh.level - 0.1f - under) return rh.level;
     return elevation(dir, fp, false) > rh.level - 0.1f ? rh.level : w;
 }
 

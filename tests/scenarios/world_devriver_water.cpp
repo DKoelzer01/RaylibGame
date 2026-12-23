@@ -162,7 +162,7 @@ void Gaps(const PlanetField& f, const std::vector<Seg>& segs, Vector3 o, Vector3
 void Edges(const PlanetField& f, const DevRiver* dev, const DevRiver::View& v, Vector3 (*dirOf)(float, float)) {
     const RiverNetwork* net = f.rivers();
     const Vector3 c = dirOf(v.atLat, v.atLon), e = Vector3Normalize(Vector3CrossProduct(c, Vector3{ 0, 1, 0 })), no = Vector3CrossProduct(e, c);
-    for (float fp : { 1.0f, 4.0f }) {
+    for (float fp : { 2.0f, 4.0f, 8.0f }) {
         constexpr int N = 150;
         const float step = 4.0f;
         std::vector<float> w((2 * N + 1) * (2 * N + 1)), h(w.size());
@@ -174,13 +174,22 @@ void Edges(const PlanetField& f, const DevRiver* dev, const DevRiver::View& v, V
                 w[idx(i, j)] = f.waterElevationMesh(d, fp);
                 h[idx(i, j)] = f.elevation(d, fp);
             }
-        long wet = 0, edge = 0, by[5] = {};
+        long wet = 0, edge = 0, by[5] = {}, air = 0, air1 = 0;
+        float airWorst = 0.0f;
         float worst = 0.0f;
         for (int j = 1 - N; j < N; ++j)
             for (int i = 1 - N; i < N; ++i) {
                 const float lv = w[idx(i, j)];
                 if (lv == kNone || lv <= h[idx(i, j)]) continue;
                 ++wet;
+                { // wet samples past the channel whose ground without the coarse rule stands under the level
+                    const Vector3 q = dir(i, j);
+                    const RiverNetwork::Hit r2 = net->nearest(q, 60.0f);
+                    if (f.waterElevation(q, fp) == kNone && r2.found) {
+                        const float z = lv - f.elevation(q, fp, false);
+                        air += z > 0.1f; air1 += z > 1.0f; airWorst = std::max(airWorst, z);
+                    }
+                }
                 float open = 0.0f;
                 const int at[4][2] = { { i + 1, j }, { i - 1, j }, { i, j + 1 }, { i, j - 1 } };
                 for (auto& a : at) { const size_t k = idx(a[0], a[1]); if (w[k] == kNone) open = std::max(open, lv - h[k]); }
@@ -198,6 +207,7 @@ void Edges(const PlanetField& f, const DevRiver* dev, const DevRiver::View& v, V
             }
         printf("watergap: edges near %s fp %.0f: wet %ld, open edge >1 m %ld (worst %.1f m): fall channel %ld, lake %ld, river <3%% %ld, river >3%% %ld, other %ld\n",
                v.name.c_str(), fp, wet, edge, worst, by[0], by[1], by[2], by[3], by[4]);
+        printf("watergap: air near %s fp %.0f: wet %ld, over old ground under the level %ld, over 1 m %ld (worst %.1f m)\n", v.name.c_str(), fp, wet, air, air1, airWorst);
         fflush(stdout);
     }
 }
@@ -306,6 +316,7 @@ SCENARIO("world/devriver-water") {
         if (std::getenv("RAYLIBGAME_WATERGAP_SHEETS")) { if (dev) Sheets(f, *dev, o, e, n); fflush(stdout); return true; }
         Gaps(f, segs, o, e, n);
         if (std::getenv("RAYLIBGAME_WATERGAP_GAPSONLY")) return true;
+        if (std::getenv("RAYLIBGAME_WATERGAP_AIRONLY")) { for (const DevRiver::View& v : file->views) if (v.name == "eye-twothirds") Edges(f, dev, v, LatLon); return true; }
         for (const DevRiver::View& v : file->views)
             if (v.name == "eye-fall-step1" || v.name == "eye-twothirds" || v.name == "eye-fall") Edges(f, dev, v, LatLon);
         if (dev) Sheets(f, *dev, o, e, n);
