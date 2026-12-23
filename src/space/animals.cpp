@@ -8,6 +8,9 @@
 #include "playerinput.h"
 #include "instancebatch.h"
 #include "audio.h"
+#include "playercues.h"
+#include "creaturecues.h"   // (#5255)
+#include "creaturesounds.h" // (#5255) wildlife voices, footfalls, which cue
 #include "combat.h"
 #include "damagenumbers.h"
 #include "melee.h"
@@ -37,6 +40,9 @@
 #include "gearloot.h" // (#3352) creature gear drops
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
+#include "research.h"     // (#3666) kInsightPerKillTier
+#include "researchlabs.h" // (#3666) a kill gives research insight
+#include "researchtab.h"  // (#3666) its test: the local team
 #include "plantedfault.h"
 #include "headless.h"
 #include "net.h"
@@ -74,6 +80,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <map>
+#include <random>
 #include <optional>
 #include <tuple>
 #include <unordered_map>
@@ -226,6 +233,7 @@ struct Animal {
     Vector3 clingFloor{};
     uint64_t group = 0;          // (#1225) its group (the first member's net id; 0: alone)
     double lastDecideAt = -1.0;  // (#1650) simClock of its last brain decision (AI tiers); -1: none yet
+    int turnFrame = 0;           // (#5278) the update (frameNo) the mind plan last gave it a turn
     double roofCheckAt = 0.0;    // (#1650) a ceiling clinger's next look for a ceiling (simClock)
     BrainOut lastBo;             // (#1650) that decision, reused until the next
     bool thrower = false;        // (#1225) the group's thrower: keeps its distance and throws
@@ -263,14 +271,20 @@ std::vector<Animal> animals;
 // slice 2 distance tiers (15 / 60 / 96 m) are gone: over budget a mind decides later, so the frame stays inside
 // MindSched::kBudgetMs and the cost shows as reaction delay, never as frame time.
 inline bool AiTiersOn() { static const bool on = !(getenv("RAYLIBGAME_AI_TIERS") && getenv("RAYLIBGAME_AI_TIERS")[0] == '0'); return on; }
-int gMindCursor = 0;       // (#3689) where the next update's round-robin starts
 double gMindMeanMs = 0.0;  // (#3689) ms one mind cost last update: this plan's price per mind
+double gMindIdleCredit = 0.0;  // (#5278) the saved-up fraction of a non-engaged turn
+// (#5278) The clock that prices a decision, in ms; tests put a counting one here.
+double SteadyMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+double (*gMindClockMs)() = SteadyMs;
 // (#3689) Engaged: chasing or attacking something, winding up, hit since its last update, or never decided yet. No world
 // query, so the plan can be made before the loop; these are the minds the budget keeps.
 bool Mind_Engaged(const Animal& a) {
     return a.brain.target != 0 || a.brain.mood == Mood::Attack || Motor_Winding(a.brain.motor) || a.hurtPending || a.lastDecideAt < 0.0;
 }
 long long gAiReused = 0; // decisions reused (tests)
+// (#1649, #5278) How often a creature is simulated at `dist` m from the nearest interest centre: every Nth update.
+int Mind_TierStride(float dist) { return dist > 80.0f ? 4 : dist > 40.0f ? 2 : 1; }
+bool Mind_Due(int i, float dist, int frame) { return dist <= 300.0f && (frame + i) % Mind_TierStride(dist) == 0; }
 // (#1650) Who is near whom: the creatures in 40 m cells (body-local), so perceiving others looks at the 27 cells around a
 // creature instead of every creature (that scan was O(n^2) a frame). Rebuilt once an update, and again after a removal
 // shifted the indices (gAiGridDirty).
@@ -320,6 +334,15 @@ void FxEvent(const Animal& a, const CreatureSpec& c, CreatureEvent e, uint64_t b
     if (gNetRole != NetRole::Host || fxEvents.size() >= 256) return;
     if (Planetoid* b = Planetoid::find(bodyId)) fxEvents.push_back({ a.netId, (uint8_t)e, (uint8_t)a.species, b->netId, DVec3(pos) });
 }
+// (#5255) Passive wildlife has no creatures.txt row, so no framework events: its voice goes straight to the hook (and to
+// a host's clients). Nothing for any other species.
+void WildEvent(const Animal& a, CreatureEvent e, uint64_t bodyId, Vector3 pos) {
+    const std::string& id = species[a.species].id;
+    if (!CreatureSound_PassiveVoice(id) || Creature_Spec(id)) return;
+    if (gCreatureEvent) gCreatureEvent(id, e, bodyId, pos, std::string());
+    if (gNetRole != NetRole::Host || fxEvents.size() >= 256) return;
+    if (Planetoid* b = Planetoid::find(bodyId)) fxEvents.push_back({ a.netId, (uint8_t)e, (uint8_t)a.species, b->netId, DVec3(pos) });
+}
 std::unordered_map<std::string, std::unordered_set<uint64_t>> spawnedTiles; // body -> herd tiles decided
 int aimed = -1;
 // (#1856 M1) After animals[i] is erased: the aimed one keeps being aimed (one place down), or none if it was i.
@@ -356,6 +379,15 @@ Planetoid* BodyNamed(Scene& world, const std::string& name) {
     return nullptr;
 }
 uint64_t BodyIdOf(const std::string& name) { for (Planetoid* p : Planetoid::All()) if (p->name == name) return p->id; return 0; } // (#1223) creature events
+// (#5255) A large creature's footfall, as its walk cycle turns over (the host's and a client's alike).
+void Footfall(const Animal& a, float gaitBefore) {
+    if (!CreatureSound_Stepped(gaitBefore, a.gait)) return;
+    const Species& s = species[a.species];
+    const CreatureSpec* cs = Creature_Spec(s.id);
+    const float side = std::max(s.size.x, std::max(s.size.y, s.size.z));
+    if (!CreatureSound_IsLarge(side, a.age, cs ? cs->faction : std::string())) return;
+    if (Planetoid* b = Planetoid::find(BodyIdOf(a.body))) CreatureSounds_Footfall(b->toWorldD(a.pos), side);
+}
 // Its facing (body-local, level): heading from east toward north.
 Vector3 AnimalForward(const Animal& a) {
     Vector3 east, north;
@@ -615,11 +647,22 @@ Vector3 StartDir(const Planetoid& body, const PlanetField& pf) {
 }
 
 constexpr double kHerdSpawnMinPlayerDistM = 80.0; // GUESS (#3692): no herd within 80 m of a player
+constexpr double kHerdSpreadM = 18.0;             // (#3692) Animals_Spawn scatters a herd up to this far from its centre
 
-// (#3692) True when `at` (body-local m) is >= kHerdSpawnMinPlayerDistM from every player in `players`; double math (#1698).
-bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players) {
-    for (const DVec3& p : players) if ((at - p).length() < kHerdSpawnMinPlayerDistM) return false;
+// (#3692) True when `at` (body-local m) is >= minDist (3D) from every player in `players`. The default is for a herd
+// centre (the herd's spread on top of the distance); each member is checked too, as slopes change its 3D distance. Double math (#1698).
+bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players, double minDist = kHerdSpawnMinPlayerDistM + kHerdSpreadM) {
+    for (const DVec3& p : players) if ((at - p).length() < minDist) return false;
     return true;
+}
+
+// (#3692, ruling 2026-12-21) Night hunters keep the same 80 m. Both ring radii and the hunt range are GUESS; the hunt range
+// (also dusk_stalker's range= and chase= in creatures.txt) must reach past the spawn spot, or the hunter lies down and waits.
+constexpr float kNightSpawnMinM = 85.0f, kNightSpawnMaxM = 95.0f, kNightHuntRangeM = 100.0f;
+
+// True when a hunter may appear at `at` for the player at `prey`: 80 m from every player, and near enough to hunt that one.
+bool NightHunterSpotOk(const DVec3& at, const DVec3& prey, const std::vector<DVec3>& players) {
+    return HerdSpawnClearOfPlayers(at, players, kHerdSpawnMinPlayerDistM) && (at - prey).length() < kNightHuntRangeM;
 }
 
 void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
@@ -652,8 +695,11 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             Vector3 at; float e;
             if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
-            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd within 80 m of any player
+            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd centred near a player
+            const size_t first = animals.size();
             Animals_Spawn(world, body, s.id, at, n);
+            animals.erase(std::remove_if(animals.begin() + first, animals.end(), [&](const Animal& a) { // (#3692) nor any member
+                return !HerdSpawnClearOfPlayers(a.pos, players, kHerdSpawnMinPlayerDistM); }), animals.end());
         }
 }
 
@@ -740,19 +786,41 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     const Species& s = species[a.species];
     const CreatureSpec* cs = Creature_Spec(s.id);
     if (cs) FxEvent(a, *cs, CreatureEvent::Death, BodyIdOf(a.body), a.pos.toFloat());
+    else WildEvent(a, CreatureEvent::Death, BodyIdOf(a.body), a.pos.toFloat()); // (#5255)
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
+    if (!toGround && !a.noDrops) { // (#3666) a player's kill: research insight by the creature's tier
+        const int tier = Creature_Tier(s.id, s.health);
+        if (!dropsTo && a.hitLocal) ResearchInsight_Local(tier * kInsightPerKillTier);
+        else if (dropsTo && player != 0 && gAnimalKillInsight) gAnimalKillInsight(player, tier);
+    }
     std::vector<std::pair<std::string, int>> all = s.drops;
     if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
     if (cs && !a.noDrops) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
     if (cs && !a.noDrops) { uint32_t r = a.rng ^ 0x9e3779b9u; for (const CreatureSpec::Rare& rr : cs->rare) { const float roll = Rand01(r); if (roll < rr.chance && (!rr.magicOnly || Magic_Enabled())) all.push_back({ rr.item, rr.n }); } } // (#1227) sometimes
     if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
+    // (#5294) plain loot into the local bag; what does not fit lies where the animal fell
+    const auto takeOrDrop = [&a](InvSlot st, int n) {
+        if (const double left = inventory.addAmount(st.id, n, st.heat, true, st.freshLeft); left > 0.0) { // (#3802) stolen food keeps its age
+            st.centi = (int64_t)llround(left * 100.0);
+            Combat_DropFor(a.body, a.pos, st, "");
+        }
+    };
     for (const auto& d : all) {
         const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age) * (a.elite ? 1.5f : 1.0f))); // (#3355) an elite drops its normal loot x1.5 (GUESS)
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
-        inventory.add(d.first, n);
+        takeOrDrop(InvSlot{ d.first, 0 }, (int)inventory.wanted(d.first, n)); // (#5637) left loot is not created
+    }
+    if (a.elite && !a.noDrops) { // (#3669) an elite's own drop (elites.txt elite_drop): one, not scaled by age
+        uint32_t r = a.rng ^ 0x3669a5c3u;
+        for (const auto& [item, pct] : Elites_Drops()) {
+            if (Rand01(r) * 100.0f >= pct) continue;
+            if (toGround) { InvSlot st; st.id = item; st.centi = 100; Combat_DropFor(a.body, a.pos, st, ""); }
+            else if (dropsTo) dropsTo->push_back({ item, 1 });
+            else inventory.pickUp(item, 1);
+        }
     }
     // (#3352) gear drop roll
     std::string gsrc;
@@ -798,7 +866,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             continue;
         }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
-        inventory.add(st.id, n);
+        takeOrDrop(st, n);
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
     // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
@@ -874,7 +942,10 @@ float TypedAmount(Animal& a, const DamageEvent& e) {
             if (im->immunePoison) a.status.poison = 0.0f;
         }
     } else amount += extra; // (#3368) combat 1 off: the added part lands unresisted
+    const float unshielded = amount;
     amount = EliteShield_Absorb(a.elite, species[a.species].health, a.shieldHp, a.shieldHitAt, simClock, amount); // (#3355) Shielded: the barrier takes damage first
+    if (const CreatureCue cue = CreatureSound_ShieldCue(a.shieldHp, unshielded - amount); cue != CreatureCue::Count) // (#5255)
+        if (Planetoid* b = Planetoid::find(BodyIdOf(a.body))) CreatureCue_PlayAt(cue, b->toWorldD(a.pos));
     return amount;
 }
 
@@ -932,7 +1003,7 @@ void HitByCreature(int i, const DamageEvent& e, uint64_t attacker, Vector3 from)
     if (const CreatureSpec* cs = Creature_Spec(species[a.species].id)) {
         a.hurtPending = true; a.hurtBy = attacker; a.hurtFrom = from;
         FxEvent(a, *cs, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat());
-    } else { a.fleeTimer = 5.0f; a.fleeFrom = from; a.fleeFromPlayer = false; a.state = State::Flee; }
+    } else { a.fleeTimer = 5.0f; a.fleeFrom = from; a.fleeFromPlayer = false; a.state = State::Flee; WildEvent(a, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat()); }
     if (a.health <= 0.0f) Kill(i, nullptr, true);
     else MaybeSplit(i, e.type); // (#1226)
 }
@@ -993,6 +1064,10 @@ void ResolveBlasts(Planetoid* here, Vector3 playerLocal) {
 void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame) { PathBegin(body, pf, from, goal, height, reachUp, reachDown, owner, frame); }
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame) { return PathStep(out, frame); }
 int Animals_PathPlanCount() { return gPathPlans; } // tests: searches started so far
+int Animals_Frame() { return frameNo; }
+bool Animals_PathBusy(long long frame) { return gSearch.active && frame - gSearch.lastFrame <= 30; } // older ones are dropped, as in the update
+bool Animals_PathHeldBy(const Planetoid& body, int owner) { return gSearch.active && gSearch.owner == owner && gSearch.body == &body; }
+void Animals_PathCancel(int owner) { if (gSearch.owner == owner) { gSearch.active = false; gSearch.body = nullptr; } }
 
 // ---------------------------------------------------------------------------------------------
 
@@ -1179,13 +1254,14 @@ bool Animals_Hit(int i, float damage) {
         a.hurtPending = true; a.hurtBy = kPlayerPercept; a.hurtFrom = a.pos.toFloat();
         FxEvent(a, *cs, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat());
     } else {
+    WildEvent(a, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat()); // (#5255)
     // Hostile ones fight back until badly hurt; the rest run.
     a.fleeTimer = !species[a.species].hostile || a.health < 0.35f * species[a.species].health ? 5.0f : 0.0f;
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // refined to the player's position in the update
     a.state = State::Flee;
     }
-    Audio_Play(Sfx::Dig, 0.5f, 1.6f);
+    PlayerCue_Play(PlayerCue::HitMelee);
     if (a.health <= 0.0f) { Kill(i); return true; }
     return false;
 }
@@ -1261,16 +1337,34 @@ float Animals_FleeTimerOf(uint64_t netId) { // (#3799 tests)
     return i < 0 ? -1.0f : animals[i].fleeTimer;
 }
 
+namespace {
+constexpr double kBreedWait = 300.0; // s of world time between an animal's young
+// (#3361) A fed animal. True when it was not fed before: only that feed pays Husbandry XP and takes the feeder's breed_speed
+// off the rest of its wait (kept in lastBred, which saves), so topping up a fed animal gives neither.
+bool FeedAnimal(Animal& a, double now, double breedSpeed) {
+    const bool fresh = !a.fed;
+    a.fed = true;
+    a.followUntil = now + 30.0;
+    a.fleeTimer = 0.0f;
+    const double left = kBreedWait - (now - a.lastBred);
+    if (fresh && left > 0.0 && breedSpeed > 1.0) a.lastBred -= left * (1.0 - 1.0 / breedSpeed);
+    return fresh;
+}
+// (#3361) Wool, milk or eggs into inv, with the collector's animal_yield.
+void TakeProduct(Animal& a, const Species& s, double now, Inventory& inv, const std::function<float(const char*)>& stat) {
+    inv.add(s.product, SkillScaled(s.product == "wool" ? 2 : 1, "animal_yield", stat));
+    a.productReady = now + s.regrow;
+}
+}
+
 bool Animals_Feed(int i) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
     const Species& s = species[a.species];
     for (const std::string& food : s.diet)
         if (inventory.count(food) > 0 && inventory.remove(food, 1)) {
-            a.fed = true;
-            a.followUntil = WorldTime() + 30.0;
+            if (FeedAnimal(a, WorldTime(), SkillStat("breed_speed")) && gSkillEvent) gSkillEvent("animal_feed", 1.0, Vector3{}); // (#3361)
             QuestBook_Count("feed");
-            a.fleeTimer = 0.0f;
             Audio_Play(Sfx::Pickup, 0.4f, 1.3f);
             return true;
         }
@@ -1297,6 +1391,25 @@ const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool bl
 // projectiles.h); the rules of a creature shot's hits are here (listener 0).
 namespace {
 int projectileHits = 0, projectilesThrown = 0;
+// (#5255) Creature shots not yet heard going past the listener.
+std::vector<uint32_t> unheardShots;
+void ShotLaunched(uint32_t id, const Planetoid& b, const DVec3& from, ProjKind kind) {
+    CreatureCue_PlayAt(kind == ProjKind::Dart ? CreatureCue::ShotDart : kind == ProjKind::Spear ? CreatureCue::ShotSpear : CreatureCue::ShotStone, b.toWorldD(from));
+    if (unheardShots.size() < 64) unheardShots.push_back(id);
+}
+void HearShotsPass() {
+    const float range = 4.0f; // m: close enough to hear it go by (GUESS)
+    for (size_t k = 0; k < unheardShots.size();) {
+        DVec3 pos;
+        const Planetoid* b = Projectiles_Where(unheardShots[k], pos) ? Planetoid::findNet(Projectiles_BodyOf(unheardShots[k])) : nullptr;
+        if (b) {
+            const DVec3 at = b->toWorldD(pos);
+            if ((float)(at - Audio_GetListener().pos).length() >= range) { ++k; continue; }
+            CreatureCue_PlayAt(CreatureCue::ShotPass, at);
+        }
+        unheardShots.erase(unheardShots.begin() + k); // heard, or gone
+    }
+}
 // A projectile's hit on a player (local or remote, #1856 M2: a remote player's was blunt for spears and darts too), from `from`.
 DamageEvent ProjectileDamage(const ProjHit& h, const DVec3& from) {
     DamageEvent e;
@@ -1312,6 +1425,8 @@ DamageEvent ProjectileDamage(const ProjHit& h, const DVec3& from) {
 // Listener 0: a creature shot's events. A player hit hurts them (the local one here, a remote one through its client);
 // every end of a server's shot goes to its clients (#1343).
 ProjNext CreatureShotEvent(const ProjHit& h) {
+    if ((h.what == ProjEvent::Terrain || h.what == ProjEvent::Part) && CreatureSound_FromCreature(h.owner)) // (#5255) a client's copy too; players' shots fly here as well on a client
+        if (const Planetoid* b = Planetoid::findNet(h.body)) CreatureCue_PlayAt(CreatureCue::ShotImpact, b->toWorldD(h.pos));
     if (!h.authoritative) return ProjNext::Stop; // (a client's copy: the server decides)
     if (h.what == ProjEvent::Player) {
         Planetoid* body = Planetoid::findNet(h.body);
@@ -1319,6 +1434,7 @@ ProjNext CreatureShotEvent(const ProjHit& h) {
         const DamageEvent e = ProjectileDamage(h, from);
         if (h.session == 0) {
             const DamageResult r = Combat_Damage(LocalSession(), e);
+            CreatureCue_Play(CreatureSound_ShotCue(r.parried, r.dodged, r.blocked)); // (#5255)
             // (#4024) The hit on you reads by caption from where the shot came, not by toast.
             Subtitles_Event(Animals_ShotCaption(e.shot, r.parried, r.dodged, r.blocked), true, &from, Audio_GetListener());
         } else if (gAnimalDamageRemote) gAnimalDamageRemote(h.session, e);
@@ -1348,6 +1464,7 @@ void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage
     s.body = b->netId; s.pos = DVec3(from); s.vel = vel; s.kind = dart ? ProjKind::Dart : spear ? ProjKind::Spear : ProjKind::Stone;
     s.owner = owner; s.damage = damage; s.listener = 0;
     const uint32_t id = Projectiles_Spawn(s);
+    ShotLaunched(id, *b, s.pos, s.kind); // (#5255)
     if (gNetRole == NetRole::Host && fxShots.size() < 128) // (#1343) its clients fly it too
         fxShots.push_back({ id, b->netId, DVec3(from), vel, (uint8_t)(dart ? 2 : spear ? 1 : 0), owner });
     ++projectilesThrown;
@@ -1357,6 +1474,7 @@ void StepProjectiles(Scene& world, float dt) {
     static bool listening = false;
     if (!listening) { listening = true; Projectiles_SetListener(0, CreatureShotEvent); }
     Projectiles_Step(world, dt);
+    HearShotsPass(); // (#5255)
 }
 
 void DrawProjectiles(Scene& world) { Projectiles_Draw(world); }
@@ -1390,6 +1508,7 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
         p.owner = s.owner; p.id = s.id; p.listener = 0; p.authoritative = false; // (a flight only)
         Projectiles_End(s.id); // (#2786) a resent shot (a bounce) replaces the copy flying here
         Projectiles_Spawn(p);
+        if (CreatureSound_FromCreature(s.owner)) ShotLaunched(s.id, *b, s.pos, p.kind); // (#5255) players' shots sound in ranged.cpp
     }
     for (uint32_t id : m.ended) {
         const uint32_t ours = Ranged_Predictor().Ended(id); // (#2682) the server's end of our own shot ends ours
@@ -1400,6 +1519,8 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
         const CreatureSpec* cs = Creature_Spec(species[e.species].id);
         const Planetoid* b = Planetoid::findNet(e.body);
         if (cs && b) Creature_Event(*cs, (CreatureEvent)e.kind, b->id, e.pos.toFloat());
+        else if (b && CreatureSound_PassiveVoice(species[e.species].id) && gCreatureEvent) // (#5255) wildlife has no row
+            gCreatureEvent(species[e.species].id, (CreatureEvent)e.kind, b->id, e.pos.toFloat(), std::string());
     }
 }
 
@@ -1765,6 +1886,7 @@ int Animals_SquadBusy(uint64_t group) { // (#3252 tests) the members of this gro
 }
 void Animals_TestProvokeAll(int part, int parts) { for (size_t i = 0; i < animals.size(); ++i) if (parts <= 1 || (int)(i % (size_t)parts) == part) { Animal& a = animals[i]; a.hurtPending = true; a.hurtBy = kPlayerPercept; a.angryUntil = simClock + 30.0; } } // (#1649; #1650: one part of them a call)
 float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].heading : 0.0f; } // (#1717)
+float Animals_StuckTime(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].stuckTime : 0.0f; } // (#3692)
 void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
 double Animals_Clock() { return simClock; }
 int Animals_CaveSites() { return caveSites; }
@@ -1852,7 +1974,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             a.heading += dh * k;
             const float step = (float)(a.pos - before).length();
             a.moveSpeed = dt > 0.0f ? step / dt : 0.0f;
+            const float gaitBefore = a.gait;
             if (step > 1e-4f) a.gait += step / std::max(0.25f, species[a.species].size.x * 0.45f) * PI; // the walk cycle, as the AI drives it
+            Footfall(a, gaitBefore);
             ++i;
         }
         StepProjectiles(world, dt); // (#1343) the server's shots, flown here (no hits: those are the server's)
@@ -1971,8 +2095,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     }
     fires = placedLights;
     if (AnyLightScares()) for (const Tgt& t : targets) if (t.lit) fires.push_back(t.local); // (#560) a carried light moves with its player
-    // Night threats (not on peaceful): every 12 s after dark, a dusk stalker comes out of the dark 45-60 m
-    // away, up to 2 near the player (3 on hard) - not underground, flying, or by a campfire.
+    // Night threats (not on peaceful): every 12 s after dark, a dusk stalker comes out of the dark 85-95 m
+    // away (never within 80 m of any player, #3692), up to 2 near the player (3 on hard) - not underground, flying, or by a campfire.
     if (!targets.empty() && threatsOn && Difficulty_ThreatScale() > 0.0f && SimTime() - lastNightSpawn > 12.0) {
         lastNightSpawn = SimTime();
         int hunter = -1;
@@ -1991,11 +2115,15 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (near < (worldDifficulty == 2 ? 3 : 2)) {
                 Vector3 east, north;
                 TangentFrame(up, east, north);
+                std::vector<DVec3> players; // (#3692) every player on this body
+                for (const Tgt& u : targets) if (u.body == t.body) players.push_back(DVec3(u.local));
                 for (int attempt = 0; attempt < 8; ++attempt) { // a dry spot (not water, not by a fire)
-                const float ang = 2.0f * PI * GameRng_Unit(), r = 45.0f + 15.0f * GameRng_Unit();
+                const float ang = 2.0f * PI * GameRng_Unit(), r = kNightSpawnMinM + (kNightSpawnMaxM - kNightSpawnMinM) * GameRng_Unit();
                 const Vector3 d = Vector3Normalize(Vector3Add(t.local, Vector3Add(Vector3Scale(east, r * cosf(ang)), Vector3Scale(north, r * sinf(ang)))));
                 const Vector3 at = Vector3Scale(d, tf->radius + tf->elevation(d));
-                if (!NearFire(at, 14.0f, fire) && Animals_Spawn(world, *t.body, species[hunter].id, at, 1, false, 0.5f) > 0) break;
+                if (NearFire(at, 14.0f, fire) || Animals_Spawn(world, *t.body, species[hunter].id, at, 1, false, 0.5f) == 0) continue;
+                if (NightHunterSpotOk(animals.back().pos, DVec3(t.local), players)) break; // checked where it stands: the ground sets its height
+                animals.pop_back();
                 }
             }
         }
@@ -2048,25 +2176,41 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     const auto tLoop0 = std::chrono::steady_clock::now(); // (#1650)
     double accSettle = 0.0, accBrain = 0.0; // (#1650) the loop's settle searches and brain time (the slow-update report)
     double worstBrain = 0.0; std::string worstBrainWho; // (#1650) the slowest single brain block this update, and whose
+    // (#5278) The price of a mind: only what a deciding one does. accBrain also holds every creature reusing its decision,
+    // so divided by the minds run it priced one mind at the whole population and a stall never ended.
+    double accDecide = 0.0;
+    struct DecideTimer { double& acc; double t0 = gMindClockMs(); ~DecideTimer() { acc += gMindClockMs() - t0; } };
     struct AccTimer { double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~AccTimer() { acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } };
-    // (#3689) This frame's mind plan: engaged first, then the rest, round-robin from last frame's cursor, cut when the
+    // (#3689) This frame's mind plan: engaged first, then the rest, longest without a turn first, cut when the
     // budget MindSched::kBudgetMs of AI time is spent, priced at what a mind cost last update.
     std::vector<uint8_t> mindDecide(animals.size(), 1); // RAYLIBGAME_AI_TIERS=0: every mind every update, as before #1650
     int mindsPlanned = (int)animals.size(), mindsEngaged = 0, mindsRan = 0;
     if (AiTiersOn() && !animals.empty()) {
-        std::vector<uint8_t> eng(animals.size(), 0);
-        for (size_t k = 0; k < animals.size(); ++k) { eng[k] = Mind_Engaged(animals[k]) ? 1 : 0; if (eng[k]) ++mindsEngaged; }
+        // (#5278) Only creatures with a brain that are simulated this update can take a turn: a turn given to one the
+        // distance tiers skip is lost, and a plain animal never decides (so it would read as engaged for ever).
+        std::vector<int> due;
+        for (size_t k = 0; k < animals.size(); ++k) {
+            const Animal& a = animals[k];
+            if (!Creature_Spec(species[a.species].id)) continue;
+            auto bit = bodies.find(a.body);
+            Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
+            if (body && dynamic_cast<const PlanetField*>(body->field.get()) && Mind_Due((int)k, nearestCentre(body, a.pos.toFloat()), frameNo)) due.push_back((int)k);
+        }
+        // Longest without a turn first: a cursor over indices can cycle past minds whose tier frames it never meets.
+        std::stable_sort(due.begin(), due.end(), [](int x, int y) { return animals[x].turnFrame < animals[y].turnFrame; });
+        std::vector<uint8_t> eng(due.size(), 0);
+        for (size_t k = 0; k < due.size(); ++k) { eng[k] = Mind_Engaged(animals[due[k]]) ? 1 : 0; if (eng[k]) ++mindsEngaged; }
         MindPlanIn pin;
-        pin.count = (int)animals.size();
+        pin.count = (int)due.size();
         pin.engaged = eng.data();
-        pin.cursor = gMindCursor;
+        pin.idleCredit = gMindIdleCredit;
         pin.perMindMs = gMindMeanMs > 0.0 ? gMindMeanMs : MindSched::kDefaultMindMs;
         MindPlanOut pout;
         Mind_Plan(pin, &pout);
-        gMindCursor = pout.nextCursor;
+        gMindIdleCredit = pout.nextIdleCredit;
         mindsPlanned = (int)pout.order.size();
         std::fill(mindDecide.begin(), mindDecide.end(), 0);
-        for (int m : pout.order) mindDecide[m] = 1;
+        for (int m : pout.order) { mindDecide[due[m]] = 1; animals[due[m]].turnFrame = frameNo; }
     }
     for (size_t i = 0; i < animals.size(); ++i) {
         Animal& a = animals[i];
@@ -2099,8 +2243,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         if (dist > 300.0f) continue;
         ++simulatedNow; a.simFrame = frameNo;
         float step = dt;
-        if (dist > 80.0f) { if ((frameNo + (int)i) % 4) continue; step = dt * 4.0f; }
-        else if (dist > 40.0f) { if ((frameNo + (int)i) % 2) continue; step = dt * 2.0f; } // (#1649) 40-80 m: every other update
+        if (!Mind_Due((int)i, dist, frameNo)) continue; // (#1649) 40-80 m: every other update; past 80 m: every fourth
+        step = dt * (float)Mind_TierStride(dist);
         if (Combat1_On() && a.status.any()) { // (#1215) burn, bleed and poison over time (creatures on land: no water to douse)
             const float dot = Status_Step(a.status, step, false, ResistOf(a)); // (#1223: a creature's own resistances)
             a.health -= dot;
@@ -2141,6 +2285,12 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             Poise_Step(a.poise, step);
             if (Poise_Staggered(a.poise)) { a.windUpAt = -1.0; a.moveSpeed = 0.0f; continue; } // (#1218) its state kept: it was set to Flee here and read "fleeing"
         }
+        // (#5255) Passive wildlife's idle call: rare, not while resting or fleeing. Its own roll: the animal's rng drives
+        // its wandering and stays as it was.
+        if (a.state != State::Rest && a.fleeTimer <= 0.0f) {
+            static std::minstd_rand calls(5255);
+            if (std::uniform_real_distribution<float>(0.0f, 1.0f)(calls) < step / kPassiveIdleEvery) WildEvent(a, CreatureEvent::Idle, body->id, a.pos.toFloat());
+        }
         // Decide.
         float speed = 0.0f;
         Vector3 toward{};
@@ -2154,7 +2304,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             a.fleeFrom = sameBody ? tgLocal : a.pos.toFloat(); a.fleeFromPlayer = true;
         }
         // Hostile ones (not on peaceful): thornbacks charge within 12 m (or for 20 s after being hit),
-        // dusk stalkers hunt within 70 m after dark. A campfire within 10 m keeps the player safe, and
+        // dusk stalkers hunt within 100 m after dark (kNightHuntRangeM). A campfire within 10 m keeps the player safe, and
         // stalkers will not come within 14 m of one.
         bool hunting = false;
         bool goingTo = false, ranged = false; // (#1225) going for a pile (a thief); throwing from a distance (a thrower)
@@ -2178,6 +2328,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             const bool decide = mindDecide[i] != 0;
             BrainInput bi; // (empty between decisions: a hit makes it engaged, so bi.hurt is always fresh)
             if (decide) {
+            DecideTimer decideT{ accDecide };
             const float brainDt = step; // a mind that runs decides at its own step rate: the budget cuts turns, not sim time
             ++mindsRan;
             bi.now = simClock;
@@ -2282,6 +2433,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             const Vector3 below = a.clingFloor;
                             const bool onSteps = a.dropOnSteps; a.dropOnSteps = false;
                             fall();
+                            CreatureCue_PlayAt(CreatureCue::Drop, body->toWorldD(DVec3(below))); // (#5255) it lands, on someone or not
                             if (sameBody && preyIdx < 0 && (hunting || onSteps)) { // (#1224) or set off by steps under it
                                 // It drops onto its prey: within its drop range sideways of where it hung (and not far above or
                                 // below that floor), it lands beside them and the drop hits.
@@ -2350,6 +2502,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                         if (Combat_TakePileNear(a.body, thiefAt, 1.6f, a.carried) && !a.carried.empty()) {
                             a.fleeTimer = 12.0f; a.fleeFrom = sameBody ? tgLocal : thiefAt; a.fleeFromPlayer = true; hunting = false;
                             ++thefts;
+                            CreatureCue_PlayAt(CreatureCue::Theft, body->toWorldD(a.pos)); // (#5255)
                             if (sameBody && tg->session == 0 && pdist < 40.0f) { // (#4024) the theft reads by caption at the thief, not by toast
                                 const DVec3 atThief = body->toWorldD(a.pos);
                                 Subtitles_Event(TextFormat("A %s grabs your %s and runs!", s.name.c_str(), a.carried[0].id.c_str()), true, &atThief, Audio_GetListener());
@@ -2364,7 +2517,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             Vector3 fire;
             const bool playerSafe = NearFire(tgLocal, 10.0f, fire);
             if (s.night && NearFire(a.pos.toFloat(), 14.0f, fire)) { a.fleeTimer = 3.0f; a.fleeFrom = fire; a.fleeFromPlayer = false; }
-            else if (s.night) hunting = dark && pdist < 70.0f && !playerSafe;
+            else if (s.night) hunting = dark && pdist < kNightHuntRangeM && !playerSafe;
             else hunting = (pdist < 12.0f || now < a.angryUntil) && pdist < 30.0f && !playerSafe;
         }
         if (!hunting) {
@@ -2455,7 +2608,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
-                if (atPlayer && tg->session == 0) { Audio_Play(Sfx::Error, bo.heavy ? 0.8f : 0.5f, bo.heavy ? 0.2f : 0.35f); // (#3092) a heavy blow: louder, lower
+                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
                 Subtitles_Event(s.name + " " + (cs && bo.heavy ? "raises its weapon high" : cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
@@ -2464,6 +2617,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 a.windUpAt = -1.0;
                 if (atPlayer && tg->session == 0) {
                     const DVec3 at = body->toWorldD(DVec3(a.pos));
+                    CreatureCue_PlayAt(CreatureCue::Feint, at); // (#5255)
                     Subtitles_Event(s.name + " feints", true, &at, Audio_GetListener());
                 }
             }
@@ -2514,7 +2668,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             Poise_Parry(a.poise, a.poise.max * PoiseTune::kParryPoiseShare, cs && cs->parryResist, PoiseTune::kParryStaggerTime); // (#3686) bosses/heavies resist: three parries break them
                             parryHeld = cs && cs->parryResist && a.poise.staggers == staggers0; // (#3686) no fresh stagger from this parry (worn, or mid-stagger/immune): it holds
                         }
-                        Audio_Play(Sfx::Error, 0.7f, r.blocked ? 0.9f : 0.5f);
+                        PlayerCue_PlayHit(r.parried, r.dodged, r.blocked);
                         if (r.parried || r.dodged || r.blocked) { // (#4024) what it met you reads by caption from the creature, not by toast
                             const DVec3 atBlock = body->toWorldD(DVec3(a.pos));
                             Subtitles_Event(r.parried ? TextFormat(parryHeld ? "Parried! The %s holds" : "Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()), true, &atBlock, Audio_GetListener());
@@ -2771,7 +2925,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         if (ok) {
             a.pos = nextPos;
             a.moveSpeed = speed;
+            const float gaitBefore = a.gait;
             a.gait += stepLen / std::max(0.25f, mr.sizeX * 0.45f) * PI; // one stride per ~0.9 body lengths
+            Footfall(a, gaitBefore);
             a.stuckTime = 0.0f;
         } else {
             // Blocked (water, a cliff, a wall): turn away; stuck a while, turn harder and pick a new activity.
@@ -2821,10 +2977,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     // Breeding: two fed adults of a kind within 6 m make a young one (once every 5 min of world time).
     for (size_t i = 0; i < animals.size(); ++i) {
         Animal& a = animals[i];
-        if (!a.fed || a.age < 1.0f || now - a.lastBred < 300.0) continue;
+        if (!a.fed || a.age < 1.0f || now - a.lastBred < kBreedWait) continue;
         for (size_t j = i + 1; j < animals.size(); ++j) {
             Animal& b = animals[j];
-            if (b.species != a.species || b.body != a.body || !b.fed || b.age < 1.0f || now - b.lastBred < 300.0) continue;
+            if (b.species != a.species || b.body != a.body || !b.fed || b.age < 1.0f || now - b.lastBred < kBreedWait) continue;
             if ((a.pos - b.pos).length() > 6.0) continue;
             a.fed = b.fed = false;
             a.lastBred = b.lastBred = now;
@@ -2856,7 +3012,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (drop) a.trail.erase(a.trail.begin(), a.trail.begin() + (long)drop);
         }
     }
-    if (mindsRan > 0) gMindMeanMs = accBrain / mindsRan; // (#3689) the measured ms one mind cost this update
+    if (mindsRan > 0) gMindMeanMs = accDecide / mindsRan; // (#3689) the measured ms one mind cost this update
     lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     { // (#1650) RAYLIBGAME_CREATURE_SLOW=<ms>: an update slower than that prints where its time went
         static const double slowMs = getenv("RAYLIBGAME_CREATURE_SLOW") ? atof(getenv("RAYLIBGAME_CREATURE_SLOW")) : 0.0;
@@ -2896,7 +3052,7 @@ WeaponClass gMeleeClass = WeaponClass::Tools;
 WeaponSpec gMeleeSpec = Weapon_Spec(WeaponClass::Tools); // (#1219) this swing's spec (the held copy's timing)
 int gMeleeHits = 0;                 // hits landed (tests)
 bool PlayerSwinging() { return gMelee.phase != MeleePhase::Idle; } // (#3092) the player's melee swing is running
-Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; s.shield = Shield_Of(inventory.offHand().id) != nullptr; return s; } // (#3248) what the local player shows
+Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; s.shield = Shield_Of(inventory.offHand().id) != nullptr; s.aiming = Ranged_Aiming(); return s; } // (#3248) what the local player shows
 float SenseReactDelay() { return Difficulty_ReactDelay(worldDifficulty); } // (#3248, #3265) s the creatures see the player's phase late: resources/data/difficulty.txt, 0.25 / 0.18 / 0.12 by difficulty
 
 
@@ -2917,6 +3073,19 @@ Vector3 AnimalCentre(const Animal& a) {
     const Species& s = species[a.species];
     const Vector3 p = a.pos.toFloat();
     return Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.5f * s.size.y * (0.6f + 0.4f * a.age)));
+}
+
+// Where it is drawn this frame: between the last two simulation steps (#315; a jump over 2 m is a teleport).
+static DVec3 DrawnPos(const Animal& a) {
+    if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) return a.prevPos + (a.pos - a.prevPos) * (double)SimAlpha();
+    return a.pos;
+}
+
+// (#1712) AnimalCentre where it is drawn, in render space.
+Vector3 DrawnCentre(const Scene& world, const Planetoid& body, const Animal& a) {
+    const DVec3 p = DrawnPos(a);
+    const Vector3 up = Vector3Normalize(p.toFloat());
+    return RenderPos(world, body, p + DVec3(up) * (double)(0.5f * species[a.species].size.y * (0.6f + 0.4f * a.age)));
 }
 } // namespace
 
@@ -2998,7 +3167,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     int lockIdx = gLockNet ? IndexOfNet(gLockNet) : -1;
     if (gLockNet && (lockIdx < 0 || animals[lockIdx].body != here->name ||
                      Vector3Distance(AnimalCentre(animals[lockIdx]), eye) > MeleeTune::kLockKeep)) { gLockNet = 0; lockIdx = -1; }
-    gLockScreen = lockIdx >= 0 ? GetWorldToScreen(here->toWorld(AnimalCentre(animals[lockIdx])), world.camera) : Vector2{ -1.0f, -1.0f };
+    gLockScreen = lockIdx >= 0 ? GetWorldToScreen(DrawnCentre(world, *here, animals[lockIdx]), world.camera) : Vector2{ -1.0f, -1.0f };
 
     // A creature the light swing would reach (from the view as it is now).
     auto inArc = [&]() {
@@ -3035,6 +3204,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             survival.stamina = std::max(0.0f, survival.stamina - d->stamina * survival.staminaScale);
             survival.staminaUsedAt = now;
             if (Ability_Start(gAbility, *d, now)) {
+                PlayerCue_Play(PlayerCue::Ability);
                 gMelee = MeleeState{}; // the window starts its swing now
                 if (d->kind == "heavy") gAbility.activeUntil = now + w.windUp + w.hit + w.recovery; // (#3433) heavy: this swing's length is its window
                 if (d->kind == "wave" && d->params.size() >= 2) { // (#3433) seismic_slam: a stagger wave around you
@@ -3060,7 +3230,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     const float swingCost = (Skills_Flag(LocalSession().skills, "free_melee_stamina") && Skills_WeaponSkill(HeldSkillItem()) == "knives_unarmed") ? 0.0f : o.cost; // (#3433) Brawler: unarmed swings free
     if (swingCost > 0.0f) { survival.stamina = std::max(0.0f, survival.stamina - swingCost * survival.staminaScale * Weapon_StaminaScale(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()) * (float)SkillPlay_MeleeStat(HeldSkillItem(), "stamina")); survival.staminaUsedAt = now; }
     if (o.tired) GameUI_Toast("Too tired to swing");
-    if (o.started) { hitLatch = true; ++terrainTool.swings; Audio_Play(Sfx::Dig, 0.25f, 1.9f); }
+    if (o.started) { hitLatch = true; ++terrainTool.swings; PlayerCue_Play(PlayerCue::Swing); }
     if (!o.sweeping) return;
 
     // The hit window: the blade from this step's start angle to its end, against every creature on this body.
@@ -3156,7 +3326,9 @@ void Animals_LockOnView(Scene& world, float dt) {
     const int i = gLockNet ? IndexOfNet(gLockNet) : -1;
     Planetoid* here = player.nearest;
     if (i < 0 || !here || player.flyMode) { gLockPrevNet = 0; return; }
-    const Vector3 to = Vector3Subtract(here->toWorld(AnimalCentre(animals[i])), world.camera.position);
+    // (#1712) The creature where it is drawn, from the eye as drawn: the last step's position against a camera between steps
+    // (or last frame's) made the bearing, and so the view, shake with the frame time.
+    const Vector3 to = Vector3Subtract(DrawnCentre(world, *here, animals[i]), world.camera.position);
     // (#1216 playtest: "does not lock to the enemy hard enough when strafing sideways") The ease alone trails a target whose
     // bearing keeps turning (strafing at 5 m/s, 3 m away: ~1.7 rad/s x 0.12 s = ~11 degrees behind). First the view turns
     // with the bearing's own change since last frame, then the ease takes out what is left of the offset.
@@ -3254,7 +3426,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
                 ++terrainTool.swings;
                 if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(animals[aimed].netId, 0, terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); } // (#334) a client: the server decides
                 else Animals_Hit(aimed, t.type == ToolType::Hands ? 2.0f : 3.0f + 3.0f * t.tier);
-                if (SwingCueIsClientPredicted(gAnimalsReplicated)) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#3916) the attacker's own cue
+                if (SwingCueIsClientPredicted(gAnimalsReplicated)) PlayerCue_Play(PlayerCue::HitMelee); // (#3916) the attacker's own cue
             }
         } else if (in.hit(Act::Insert) && gAnimalsReplicated) {
             if (gAnimalUseRequest) gAnimalUseRequest(a.netId, 1); // (#334) a client: the server feeds it from our inventory
@@ -3268,8 +3440,8 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
             else if (now < a.productReady) GameUI_Toast(TextFormat("Not yet (%.0f s)", a.productReady - now));
             else if (s.productTool != "-" && inventory.count(s.productTool) <= 0) GameUI_Toast(TextFormat("You need %s", s.productTool.c_str()));
             else {
-                inventory.add(s.product, s.product == "wool" ? 2 : 1);
-                a.productReady = now + s.regrow;
+                TakeProduct(a, s, now, inventory, nullptr);
+                if (gSkillEvent) gSkillEvent("animal_product", 1.0, Vector3{}); // (#3361)
                 Audio_Play(Sfx::Pickup, 0.5f);
             }
         }
@@ -3466,12 +3638,11 @@ static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string
     auto bit = bodies.find(a.body);
     Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
     if (!body) return false;
-    // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
-    DVec3 at = a.pos;
+    // Between the last two simulation steps (#315): smooth at any frame rate.
+    const DVec3 at = DrawnPos(a);
     float heading = a.heading;
     if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) {
         const double al = SimAlpha();
-        at = a.prevPos + (a.pos - a.prevPos) * al;
         heading = a.prevHeading + remainderf(a.heading - a.prevHeading, 2.0f * PI) * (float)al;
     }
     v.at = at;
@@ -3663,7 +3834,7 @@ void Animals_Draw3D(Scene& world) {
         const Species& s = species[a.species];
         const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
         const float k = v.k;
-        ++drawnLast;
+        ++drawnLast; ++world.opaqueDrawn; // (#4839) the scene's per-frame count, read where the water begins
         if (a.elite) { // (#3355 PR C) the visible tell: a name tag over the head near the view's centre, and a rising puff close by
             const Vector3 head = body->toWorld(Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 1.25f + 0.5f)));
             const Vector3 toA = Vector3Subtract(head, world.camera.position);
@@ -3902,6 +4073,7 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     { char x[80]; snprintf(x, sizeof x, "type=%d source=%llu raw=%.2f session=%u", (int)e.type, (unsigned long long)e.sourceId, e.amount, (unsigned)player); TraceHit(a, "Animals_HitNetEvent", damage, a.health - damage, x); }
     a.health -= damage;
     Contribute(a, player, false, damage); // (#3421)
+    WildEvent(a, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat()); // (#5255)
     a.fleeTimer = !species[a.species].hostile || a.health < 0.35f * species[a.species].health ? 5.0f : 0.0f;
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // (a player hit it: refined to the nearest one in the update)
@@ -3910,7 +4082,11 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     return false;
 }
 
-bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before) {
+bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before,
+                   const std::function<float(const char*)>& stat, const char** xpEvent) {
+    if (xpEvent) *xpEvent = nullptr;
+    // (#3361) No stat given: 1.0, never the host player's own perks.
+    const auto by = [&](const char* name) { return stat ? stat(name) : 1.0f; };
     const int i = Animals_FindNet(netId);
     if (i < 0) { why = "it isn't there"; return false; }
     Animal& a = animals[i];
@@ -3920,7 +4096,10 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
     if (!s.product.empty() && s.product != "-") before[s.product] = inv.amount(s.product);
     if (action == 1) { // feed: one of its foods from the player's inventory
         for (const std::string& food : s.diet)
-            if (inv.count(food) > 0 && inv.remove(food, 1)) { a.fed = true; a.followUntil = now + 30.0; a.fleeTimer = 0.0f; return true; }
+            if (inv.count(food) > 0 && inv.remove(food, 1)) {
+                if (FeedAnimal(a, now, by("breed_speed")) && xpEvent) *xpEvent = "animal_feed";
+                return true;
+            }
         why = "no food it eats"; return false;
     }
     if (action == 2) { // its product (wool, milk, eggs)
@@ -3928,8 +4107,8 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
         if (a.age < 1.0f) { why = "too young"; return false; }
         if (now < a.productReady) { why = "not yet"; return false; }
         if (s.productTool != "-" && inv.count(s.productTool) <= 0) { why = "needs " + s.productTool; return false; }
-        inv.add(s.product, s.product == "wool" ? 2 : 1);
-        a.productReady = now + s.regrow;
+        TakeProduct(a, s, now, inv, by);
+        if (xpEvent) *xpEvent = "animal_product";
         return true;
     }
     why = "unknown action"; return false;
@@ -3991,12 +4170,29 @@ TEST(AnimalAim, StaysOnTheSameAnimalWhenAnEarlierOneGoes) {
     aimed = saved;
 }
 
-TEST(HerdSpawnPlayerDistance, RejectsCandidatesWithin80mOfAnyPlayer) { // (#3692) ruling 2026-12-11
+TEST(HerdSpawnPlayerDistance, KeepsEveryHerdMember80mFromAnyPlayer) { // (#3692) ruling 2026-12-11
     const std::vector<DVec3> players{ DVec3(60000.0, 0.0, 0.0) }; // ~planet-scale body-local m
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players)) << "79 m rejected";
-    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "81 m accepted";
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 79.0, 0.0), players)) << "79 m other axis rejected";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "centre 81 m: a member 18 m nearer would be at 63 m";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60097.0, 0.0, 0.0), players)) << "97 m rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60099.0, 0.0, 0.0), players)) << "99 m accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 97.0, 0.0), players)) << "97 m other axis rejected";
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 79 m";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 81 m";
+}
+TEST(NightHunterSpawnDistance, Keeps80mFromEveryPlayerWithinHuntRange) { // (#3692) ruling 2026-12-21
+    const DVec3 prey(60000.0, 0.0, 0.0), other(60000.0, 150.0, 0.0);
+    const std::vector<DVec3> players{ prey, other };
+    EXPECT_TRUE(NightHunterSpotOk(DVec3(60000.0, 0.0, 90.0), prey, players));
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 0.0, 79.0), prey, players)) << "79 m from its prey";
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 90.0, 0.0), prey, players)) << "60 m from a second player";
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 0.0, 101.0), prey, players)) << "out of hunt range";
+}
+TEST(NightHunterSpawnDistance, HuntRangeReachesTheSpawnRing) { // (#3692) else it spawns, never notices the player and rests
+    const CreatureSpec* cs = Creature_Spec("dusk_stalker");
+    ASSERT_NE(cs, nullptr) << "creatures.txt not found";
+    EXPECT_GT(cs->aggroRange, kNightSpawnMaxM);
+    EXPECT_GT(cs->chaseRange, kNightSpawnMaxM);
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
@@ -4235,6 +4431,36 @@ TEST(AnimalElite, SplittingLeavesPieces) {
     Kill(0, &drops3, false, 0, 0, &gear3);
     EXPECT_EQ((int)animals.size(), 0);
     animals.clear();
+}
+
+// (#3669) An elite's own drop goes into a joined hitter's list; a plain creature gives none.
+TEST(AnimalElite, GuardianKeyDrop) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    std::string error;
+    ASSERT_TRUE(Elites_LoadText("elite frenzied | Frenzied | 1 2 3\nelite_drop guardian_key | pct 100\n", error)) << error;
+    for (int elite : { 1, 0 }) {
+        animals.clear();
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.netId = 8100 + elite;
+        animals.push_back(a);
+        Animals_TestMakeElite(0, elite);
+        std::vector<std::pair<std::string, int>> drops;
+        std::vector<InvSlot> gear;
+        Kill(0, &drops, false, 7, 0, &gear);
+        int keys = 0;
+        for (const auto& [item, n] : drops) if (item == "guardian_key") keys += n;
+        EXPECT_EQ(keys, elite) << "elite " << elite;
+    }
+    EXPECT_FALSE(Elites_LoadText("elite_drop guardian_key | pct 101\n", error));
+    animals.clear();
+    ASSERT_TRUE(Elites_Load());
+    ASSERT_EQ(Elites_Drops().size(), 1u);
+    EXPECT_EQ(Elites_Drops()[0].first, "guardian_key");
 }
 
 // (#3474) The last hitter is remembered, and a death by effect or blast credits their drops.
@@ -4827,6 +5053,66 @@ TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     Combat_Reset();
 }
 
+// (#3802) A thief killed locally gives stolen food back with the freshness it had, not a full shelf life.
+TEST(AnimalThief, LocalKillKeepsStolenFoodsFreshness) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9304;
+        a.rng = 12345;
+        InvSlot st{ "berries", 300 };
+        st.freshLeft = 4000;
+        a.carried.push_back(st);
+        animals.push_back(a);
+    }
+    Kill(0);
+    double amount = 0.0;
+    for (const InvSlot& s : inventory.grid())
+        if (s.id == "berries") { amount += s.amount(); EXPECT_EQ(s.freshLeft, 4000); }
+    EXPECT_DOUBLE_EQ(amount, 3.0);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#3666) A player's kill gives research insight: the local player's to their team, a joined player's through the host's hook.
+TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    auto put = [&](bool mine) {
+        Animal a;
+        a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9400; a.hitLocal = mine;
+        animals.push_back(a);
+    };
+    const double want = Creature_Tier(species[thorn].id, species[thorn].health) * kInsightPerKillTier;
+    const int team = ResearchTab_Team();
+    put(false); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, 0.0) << "nobody hit it: no insight";
+    put(true); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "nothing queued: it waits in the pool";
+    uint32_t got = 0;
+    gAnimalKillInsight = [&](uint32_t session, int) { got = session; };
+    std::vector<std::pair<std::string, int>> drops;
+    put(false); Kill(0, &drops, false, 7);
+    EXPECT_EQ(got, 7u);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
+    gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
 // (#3555) A thief killed locally with a full inventory: the record never merges into a plain stack (as the gear above,
 // it would lie on the ground; with no player body here it is simply not added, and the grid keeps what it had).
 TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
@@ -4855,6 +5141,65 @@ TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
     for (const InvSlot& s : inventory.grid()) if (s.centi != 50) ++changed;
     EXPECT_EQ(changed, 0) << "the stolen unit merged into a plain stack";
     EXPECT_EQ(inventory.findInstance("stone", "unit-record-2"), -1);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A thief killed locally with a full inventory: its plain stolen stack stays in the world as a pile.
+TEST(AnimalThief, FullInventoryLeavesPlainLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.health = 45.0f;
+    a.netId = 9305;
+    a.rng = 12345;
+    a.carried.push_back(InvSlot{ "stone", 300 });
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    int64_t stone = 0;
+    for (const InvSlot& s : pile) if (s.id == "stone") stone += s.centi;
+    EXPECT_EQ(stone, 300);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A local kill with a full inventory: the species' own loot stays in the world as a pile too.
+TEST(AnimalKill, FullInventoryLeavesSpeciesLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.netId = 9306;
+    a.rng = 12345;
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    bool meat = false, hide = false;
+    for (const InvSlot& s : pile) { meat |= s.id == "raw_meat"; hide |= s.id == "hide"; }
+    EXPECT_TRUE(meat);
+    EXPECT_TRUE(hide);
     animals.clear();
     inventory.clear();
     Combat_Reset();
@@ -4912,6 +5257,87 @@ TEST(AnimalMind, EngagedIsATargetOrCombat) { // (#3689)
     a.hurtPending = false;
     a.lastDecideAt = -1.0; // never decided
     EXPECT_TRUE(Mind_Engaged(a)) << "never decided: engaged";
+}
+TEST(Creatures, MindPriceCountsOnlyDecidingMinds) { // (#5278) many creatures reusing their decision don't raise it
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_NE(Creature_Spec("thornback"), nullptr);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("price", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const bool savedSpawns = naturalSpawns, savedThreats = threatsOn;
+    naturalSpawns = threatsOn = false;
+    const auto savedCentres = gInterestCentres;
+    gInterestCentres = { { body->id, Vector3{ 0.0f, 101.0f, 0.0f } } };
+    animals.clear();
+    for (int k = 0; k < 20; ++k) {
+        Animal a; a.species = thorn; a.body = "price"; a.pos = DVec3(k, 101.0, 0.0); a.health = 45.0f; a.netId = 9500 + k;
+        a.lastDecideAt = 0.0; a.settleIn = 1e9f; // decided once (not engaged); no ground probe
+        animals.push_back(a);
+    }
+    static double ticks; // every reading is 1 ms after the last: each timed decision costs exactly 1 ms
+    ticks = 0.0;
+    gMindClockMs = [] { return ticks += 1.0; };
+    gMindMeanMs = 50.0; // a stall: one mind per update
+    const long long reused0 = gAiReused;
+    Animals_Update(world, 1.0f / 60.0f, 1.0f / 60.0f, false);
+    EXPECT_EQ(gAiReused - reused0, 19);
+    EXPECT_DOUBLE_EQ(gMindMeanMs, 1.0);
+    const long long reused1 = gAiReused;
+    Animals_Update(world, 1.0f / 60.0f, 1.0f / 60.0f, false);
+    EXPECT_EQ(gAiReused - reused1, 18) << "the plan recovers: the budget pays for two again";
+    gMindClockMs = SteadyMs;
+    gMindMeanMs = 0.0;
+    gInterestCentres = savedCentres;
+    naturalSpawns = savedSpawns; threatsOn = savedThreats;
+    animals.clear();
+    world.objects.clear();
+}
+TEST(Creatures, MindTurnsReachDistantCreatures) { // (#5278) one mind a frame, far creatures on every 4th update
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_NE(Creature_Spec("thornback"), nullptr);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("turns", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const bool savedSpawns = naturalSpawns, savedThreats = threatsOn;
+    naturalSpawns = threatsOn = false;
+    const auto savedCentres = gInterestCentres;
+    gInterestCentres = { { body->id, Vector3{ 0.0f, 101.0f, 0.0f } } };
+    static double ticks; // every timed decision costs 50 ms: one mind per update
+    ticks = 0.0;
+    gMindClockMs = [] { return ticks += 50.0; };
+    // Creatures 0 and 1 are `near` or far, the other 10 the opposite; the first `fighting` are hit before every update.
+    auto run = [&](bool firstFar, bool restFar, int fighting) {
+        animals.clear();
+        for (int k = 0; k < 12; ++k) {
+            const bool far = k < fighting ? firstFar : restFar;
+            Animal a; a.species = thorn; a.body = "turns"; a.pos = DVec3(k, far ? 201.0 : 101.0, 0.0); a.health = 45.0f; a.netId = 9600 + k;
+            a.lastDecideAt = 0.0; a.settleIn = 1e9f;
+            animals.push_back(a);
+        }
+        gMindMeanMs = 50.0; gMindIdleCredit = 0.0;
+        for (int f = 0; f < 400; ++f) {
+            for (int k = 0; k < fighting; ++k) animals[k].hurtPending = true;
+            Animals_Update(world, 1.0f / 60.0f, 1.0f / 60.0f, false);
+        }
+        EXPECT_EQ(animals.size(), 12u);
+        for (size_t k = 0; k < animals.size(); ++k) EXPECT_GT(animals[k].lastDecideAt, 0.0) << "mind " << k;
+    };
+    run(false, true, 2); // a near fight, far idle creatures
+    run(true, false, 1); // one far fighter, near idle creatures
+    gMindClockMs = SteadyMs;
+    gMindMeanMs = 0.0; gMindIdleCredit = 0.0;
+    gInterestCentres = savedCentres;
+    naturalSpawns = savedSpawns; threatsOn = savedThreats;
+    animals.clear();
+    world.objects.clear();
 }
 // (#3776 slice 1) The settler row of animals.txt: a species of its own, and calm (not wild, so it never bolts at 25 m).
 TEST(AnimalSettler, TheSettlerRowLoads) {
@@ -5033,7 +5459,63 @@ TEST(DealtDamage, FieldDefaultsToZero) {
     sv.lastDealtDamage = 12.5f;
     EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
 }
+
+// (#3361) Husbandry: only a feed of an unfed animal and a ready product pay; perks shorten the wait and add product.
+TEST(AnimalHusbandry, PaysOncePerFeedAndProductAndAppliesPerks) {
+    LoadSpecies();
+    int k = -1;
+    for (size_t i = 0; i < species.size(); ++i) if (species[i].product == "wool" && !species[i].diet.empty()) k = (int)i;
+    ASSERT_GE(k, 0);
+    animals.clear();
+    inventory.clear();
+    Animal a;
+    a.species = k;
+    a.body = "earth";
+    a.netId = 7003;
+    a.lastBred = WorldTime(); // it has just had young
+    animals.push_back(a);
+    const std::string food = species[k].diet[0];
+    Inventory inv;
+    inv.add(food, 3);
+    inv.add(species[k].productTool, 1);
+    std::string why;
+    std::map<std::string, double> before;
+    const char* ev = nullptr;
+    const auto stat = [](const char* name) { return std::string(name) == "breed_speed" ? 2.0f : std::string(name) == "animal_yield" ? 2.0f : 1.0f; };
+    ASSERT_TRUE(Animals_UseNet(7003, 1, inv, why, before, stat, &ev));
+    EXPECT_STREQ(ev, "animal_feed");
+    const double shortened = animals[0].lastBred;
+    EXPECT_NEAR(shortened, WorldTime() - 150.0, 1.0) << "half the wait is gone";
+    ASSERT_TRUE(Animals_UseNet(7003, 1, inv, why, before, stat, &ev));
+    EXPECT_EQ(ev, nullptr) << "a fed animal pays nothing again";
+    EXPECT_EQ(animals[0].lastBred, shortened) << "and the wait is not cut twice";
+    ASSERT_TRUE(Animals_UseNet(7003, 2, inv, why, before, stat, &ev));
+    EXPECT_STREQ(ev, "animal_product");
+    EXPECT_EQ(inv.count("wool"), 4);
+    EXPECT_FALSE(Animals_UseNet(7003, 2, inv, why, before, stat, &ev));
+    EXPECT_EQ(ev, nullptr);
+
+    // The local player's feed pays through the skill event, once.
+    std::vector<std::string> events;
+    const auto old = gSkillEvent;
+    gSkillEvent = [&](const char* e, double, Vector3) { events.push_back(e); };
+    animals[0].fed = false;
+    inventory.add(food, 2);
+    EXPECT_TRUE(Animals_Feed(0));
+    EXPECT_TRUE(Animals_Feed(0));
+    gSkillEvent = old;
+    EXPECT_EQ(events, std::vector<std::string>{ "animal_feed" });
+    animals.clear();
+    inventory.clear();
+}
 #endif
+bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {
+    if (i < 0 || i >= (int)animals.size()) return false;
+    Planetoid* body = BodyNamed(world, animals[i].body);
+    if (!body) return false;
+    out = DrawnCentre(world, *body, animals[i]);
+    return true;
+}
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
 void Animals_TestPin(int i, Vector3 pos, Vector3 face) {
     if (i < 0 || i >= (int)animals.size()) return;

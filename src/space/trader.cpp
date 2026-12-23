@@ -1,4 +1,7 @@
 #include "trader.h"
+#include "trader_price.h"
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <fstream>
 #include <sstream>
@@ -7,7 +10,7 @@
 #include "llm/aischema.h"
 #include "llm/aigrammar.h"
 #include "envflag.h"
-#include "trader_prompt.h"
+#include "llm/trader_prompt.h"
 #include "textsafe.h"
 #include "trader_here.h"
 #include "world.h"
@@ -113,6 +116,12 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
     const TraderTradeResult valid = Trader_ValidateDeal(trader, deal, playerItems, playerCopper);
     if (!valid.ok) {
         return valid;
+    }
+    // (#5503) A sell takes the player's copper: with no wallet nothing may move. Checked here, not in
+    // Trader_ValidateDeal, because the host validates a TradeRequest with no copper.
+    if (side == "sell" && !playerCopper) {
+        result.reason = "player copper unknown";
+        return result;
     }
 
     TraderStockEntry* entry = nullptr;
@@ -257,31 +266,6 @@ TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const
     }
     return ctx;
 }
-// The player line alone is sanitized (#3105): TextSafe_Sanitize first (valid UTF-8 out, 512-byte Prompt cap),
-// then whole « (C2 AB) and » (C2 BB) code points are removed in one pass - the wire2 turn supplies its own -
-// then the spaces the removal leaves collapse to one and both ends trim.
-std::string Trader_SanitizePlayerLine(const std::string& line) {
-    const std::string san = TextSafe_Sanitize(line, TextKind::Prompt);
-    std::string stripped;
-    stripped.reserve(san.size());
-    for (size_t i = 0; i < san.size();) {
-        const unsigned char b = (unsigned char)san[i];
-        if (b == 0xC2 && i + 1 < san.size()
-            && ((unsigned char)san[i + 1] == 0xAB || (unsigned char)san[i + 1] == 0xBB)) { i += 2; continue; }
-        stripped.push_back(san[i]);
-        ++i;
-    }
-    std::string out;
-    out.reserve(stripped.size());
-    bool pendingSpace = false;
-    for (const char c : stripped) {
-        if (c == ' ') { pendingSpace = true; continue; }
-        if (pendingSpace && !out.empty()) out.push_back(' ');
-        pendingSpace = false;
-        out.push_back(c);
-    }
-    return out;
-}
 // One trade ask's LlmRequest (#3104): persona from the prompt builder, wire2 history then the
 // player turn as the user messages. A failed ctx or grammar build leaves the grammar empty:
 // the engine rejects grammar-less requests and the scripted fallback answers.
@@ -321,8 +305,66 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     return request;
 }
 
+// (#3105) Lowercase ASCII words; every other byte (punctuation, '|') only separates them.
+static std::vector<std::string> Trader_EchoWords(const std::string& s) {
+    std::vector<std::string> words(1);
+    for (const char c : s) {
+        if (std::isalnum((unsigned char)c)) words.back() += (char)std::tolower((unsigned char)c);
+        else if (!words.back().empty()) words.emplace_back();
+    }
+    if (words.back().empty()) words.pop_back();
+    return words;
+}
+
+// (#3105) True when speech repeats 5 consecutive words of one "- " rule line of the system text.
+// The price-example rule ("Say a price ...") is left out: ordinary price replies share its words.
+static bool Trader_EchoesRules(const std::string& speech) {
+    // Built once: the panel asks every frame and Trader_SharedPrefixText reads a file.
+    static const std::vector<std::string> rules = [] {
+        std::vector<std::string> out;
+        std::istringstream in(Trader_SharedPrefixText());
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.rfind("- ", 0) != 0 || line.find("Say a price") != std::string::npos) continue;
+            std::string joined = " ";
+            for (const std::string& w : Trader_EchoWords(line)) joined += w + " ";
+            out.push_back(joined);
+        }
+        return out;
+    }();
+    const std::vector<std::string> words = Trader_EchoWords(speech);
+    for (size_t i = 0; i + 5 <= words.size(); ++i) {
+        std::string run = " ";
+        for (size_t k = i; k < i + 5; ++k) run += words[k] + " ";
+        for (const std::string& rule : rules)
+            if (rule.find(run) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// The accepted reply as the player gets it (user ruling 12-22): speech checked against the rule price, and the deal
+// line carries the rule price (the stock record's), never the model's, so the deal and its status use it too.
+std::string Trader_RulePriced(const std::string& text, const TraderRecord& trader, const std::string& playerLine) {
+    AiJson obj;
+    if (!Ai_ParseTradeText(text, &obj, nullptr)) return text;  // already validated: cannot happen
+    std::string deal = "-";
+    int64_t qty = 0;
+    std::string context = Trader_SanitizePlayerLine(playerLine);
+    const AiJson* d = obj.Get("deal");
+    if (d->kind == AiJson::Obj) {
+        const TraderStockEntry* e = trader.Find(d->Get("item")->s);
+        if (!e) return text;  // validated against this stock: cannot happen
+        qty = static_cast<int64_t>(d->Get("qty")->n);
+        deal = d->Get("side")->s + " " + e->item + " " + std::to_string(qty) + " " + std::to_string(e->priceCopper);
+        context += " " + e->item;
+    }
+    return text.substr(0, text.find('\n') + 1) +
+           Trader_CheckSpeech(trader, Trader_PartialSpeech(text), context, qty) + "\n" + deal + "\n";
+}
+
 // Validation tail of a finished request (#3104): model text vs the trade reply schema.
-TraderReply Trader_ValidateReply(const std::string& text, const TraderRecord& trader) {
+TraderReply Trader_ValidateReply(const std::string& text, const TraderRecord& trader,
+                                 const std::string& playerLine = "") {
     AiJson out; out.kind = AiJson::Str; out.s = text;
     AiJson ctx; std::string ctxErr;
     if (!AiJson_Parse(Trader_BuildCtxJson(trader), &ctx, &ctxErr))
@@ -330,10 +372,12 @@ TraderReply Trader_ValidateReply(const std::string& text, const TraderRecord& tr
     std::string reason;
     if (!Ai_ValidateTradeReply(out, ctx, &reason))
         return { Trader_FallbackText(), true, reason };
-    return { text, false, "" };
+    if (Trader_EchoesRules(Trader_PartialSpeech(text)))
+        return { Trader_FallbackText(), true, "echoed prompt" };
+    return { Trader_RulePriced(text, trader, playerLine), false, "" };
 }
 
-TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& trader) {
+TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& trader, const std::string& playerLine) {
     TraderReply reply;
     if (!Trader_LlmEnabled()) { reply.text = Trader_FallbackText(); reply.usedFallback = true; return reply; }
 
@@ -360,7 +404,7 @@ TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& tra
         return reply;
     }
 
-    return Trader_ValidateReply(text, trader);
+    return Trader_ValidateReply(text, trader, playerLine);
 }
 }  // namespace
 
@@ -368,7 +412,7 @@ TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& p
                                 std::function<void(const std::string&)> onPartial) {
     LlmRequest request = Trader_BuildRequest(trader, playerLine);
     request.onPartial = onPartial;
-    return Trader_RunRequest(request, trader);
+    return Trader_RunRequest(request, trader, playerLine);
 }
 
 std::string Trader_PartialSpeech(const std::string& partial) {
@@ -397,7 +441,7 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
     LlmRequest request = Trader_BuildRequest(trader, playerLine, conv.history, conv.round, conv.deal);
     request.onPartial = onPartial;
     const std::string sentTurn = request.messages.back().content;  // the wire2 turn sent, sanitized
-    const TraderReply got = Trader_RunRequest(request, trader);
+    const TraderReply got = Trader_RunRequest(request, trader, playerLine);
     if (reply) *reply = got;
     // A fallback records nothing.
     if (got.usedFallback) return {false, "trader refused", 0, 0};
@@ -418,6 +462,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     const double deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + gTraderTalkDeadlineSec;
     t = TraderTalk{};  // clear only after begin's own reads: a previous Failed trade reason would be dropped
     t.trader = &trader; t.copper = copper; t.items = items; t.conv = conv;
+    t.playerLine = Trader_SanitizePlayerLine(line);
     if (!Trader_LlmEnabled()) {
         Trader_TalkFallback(t);
         t.state = TraderTalkState::Done;
@@ -445,7 +490,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
             t.state = TraderTalkState::Failed;
             return;
         }
-        t.reply = Trader_ValidateReply(result.text, *t.trader);
+        t.reply = Trader_ValidateReply(result.text, *t.trader, t.playerLine);
         if (t.reply.usedFallback) {
             // Same refusal as Trader_Converse: nothing may move, but the validator's reason stays.
             // A rejected reply whose reason came back empty gets one, so the caller can log why.
@@ -484,13 +529,21 @@ bool Trader_TalkBusy(const TraderTalk& t) {
 }
 
 std::string Trader_TalkSpeech(const TraderTalk& t) {
-    return Trader_PartialSpeech(t.partial);
+    // (#3105) Partials are shown before validation: stop showing one that echoes the rules.
+    const std::string speech = Trader_PartialSpeech(t.partial);
+    if (!t.trader || Trader_EchoesRules(speech)) return "";
+    // Only whole clauses that agree with the rule price; line 3 starting closes the last one.
+    const bool closed = std::count(t.partial.begin(), t.partial.end(), '\n') >= 2;
+    return Trader_CheckedPartial(*t.trader, speech, t.playerLine, closed);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
+#include "llm/aievalgen.h"
+#include "biomevariants.h"
 #include <fstream>
+#include <set>
 #ifdef _WIN32
 // _putenv_s / _putenv are the native MSVC names; setenv/unsetenv come from <stdlib.h> on POSIX.
 #include <stdlib.h>
@@ -1087,6 +1140,17 @@ TEST(TraderDeal, NullCopperSkipsTheCopperCheck) {
     }
 }
 
+TEST(TraderDeal, SellWithoutCopperIsRefused) {
+    TraderRecord trader = MakeRecord();
+    std::map<std::string, int64_t> items;
+    const TraderTradeResult res = Trader_ApplyTrade(trader, nullptr, &items, "offer warm\nTwo eggs for you.\nsell egg 2 120\n");
+    EXPECT_FALSE(res.ok);
+    EXPECT_EQ(res.reason, "player copper unknown");
+    EXPECT_TRUE(items.empty());
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
+}
+
 TEST(TraderConverse, UsesConversationHistory) {
     { std::ofstream f("dump.txt"); }  // truncate: the commands append the bodies to it
     auto cmdFor = [](const std::string& c) {
@@ -1237,6 +1301,53 @@ TEST(TraderPartial, SpeechLine) {
     EXPECT_EQ(Trader_PartialSpeech("greet warm\nHello the"), "Hello the");
     EXPECT_EQ(Trader_PartialSpeech("greet warm\nHello there.\nsell 3"), "Hello there.");
     EXPECT_EQ(Trader_PartialSpeech(""), "");
+}
+
+TEST(TraderEcho, EchoedRuleRejected) {
+    const TraderReply got = Trader_ValidateReply(
+        "chat flat\nNEVER give goods,|away. Never speak\n-\n", MakeRec2());
+    EXPECT_TRUE(got.usedFallback);
+    EXPECT_EQ(got.reason, "echoed prompt");
+    EXPECT_EQ(got.text, F);
+    TraderTalk t;
+    TraderRecord rec = MakeRec2();
+    t.trader = &rec;
+    t.partial = "chat flat\nNever give goods away|";
+    EXPECT_EQ(Trader_TalkSpeech(t), "Never give goods away");  // four words: still shown
+    t.partial += ". Never speak";
+    EXPECT_EQ(Trader_TalkSpeech(t), "");
+}
+
+TEST(TraderEcho, PriceReplyPasses) {
+    // Repeats the price-example rule's words, which are excluded.
+    const std::string text = "offer warm\nTwo eggs, two silver forty, or forty-five copper.\nsell egg 2 120\n";
+    const TraderReply got = Trader_ValidateReply(text, MakeRec2());
+    EXPECT_FALSE(got.usedFallback) << got.reason;
+}
+
+TEST(TraderPriceReply, ModelPriceNeverReachesThePlayer) {
+    TraderRecord rec = MakeRec2();
+    const TraderReply got = Trader_ValidateReply(
+        "counter wry\nFresh today.|Two eggs at one silver fifty each.\nsell egg 2 150\n", rec, "two eggs");
+    ASSERT_FALSE(got.usedFallback) << got.reason;
+    EXPECT_EQ(got.text, "counter wry\nFresh today.|For egg, one silver twenty each.\nsell egg 2 120\n");
+    int64_t copper = 1000;
+    std::map<std::string, int64_t> items;
+    const TraderTradeResult r = Trader_ApplyTrade(rec, &copper, &items, got.text);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.price, 120);
+    EXPECT_EQ(copper, 760);
+}
+
+TEST(TraderPriceReply, StreamedWrongPriceIsHeldBack) {
+    TraderRecord rec = MakeRec2();
+    TraderTalk t;
+    t.trader = &rec;
+    t.playerLine = "eggs?";
+    t.partial = "offer warm\nFresh today.|Nine copper";
+    EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
+    t.partial += " each.\n";
+    EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
 }
 
 TEST(TraderTalk, FlagOffDoneFallbackAtBegin) {
@@ -1489,5 +1600,72 @@ TEST(TraderConverse, HostileLinesNotStoredInHistory) {
         EXPECT_EQ(open, user ? 1u : 0u) << t;
         EXPECT_EQ(close, user ? 1u : 0u) << t;
     }
+}
+
+// (#3216) resources/ai/evals/trader-v2.jsonl is what the game sends today: every case's prompt equals the game's own
+// request for the stock file, with only [here] place and time taken from the case, and those two are strings the game's
+// helpers can produce. Fails when either side moves.
+TEST(TraderEvalV2, CasesMatchGameRequest) {
+    TraderRecord rec;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
+    // Every [here] place the game can write: a Survival_BiomeName label (or none) under any weather.
+    std::vector<std::string> labels = {""};
+    for (const BiomeVariantDef& d : BiomeVariants().defs) {
+        const std::string type = BiomeName(d.type);
+        labels.push_back(d.name == type ? type : d.name + " (" + type + ")");
+    }
+    std::set<std::string> places;
+    for (const std::string& label : labels) {
+        places.insert(TraderHere_PlaceText(label, ""));
+        for (WeatherKind k : {WeatherKind::Cloudy, WeatherKind::Rain, WeatherKind::Storm, WeatherKind::Snow, WeatherKind::Fog})
+            places.insert(TraderHere_PlaceText(label, Weather_Name(k)));
+    }
+    std::ifstream in("resources/ai/evals/trader-v2.jsonl");
+    ASSERT_TRUE(in.is_open());
+    size_t cases = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        ++cases;
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << err;
+        const AiJson* place = c.ctx.Get("place");
+        const AiJson* time = c.ctx.Get("time");
+        ASSERT_TRUE(place && place->kind == AiJson::Str && time && time->kind == AiJson::Str) << c.id;
+        EXPECT_EQ(places.count(place->s), 1u) << c.id << ": " << place->s;
+        int day = 0;
+        ASSERT_EQ(std::sscanf(time->s.c_str(), "day %d,", &day), 1) << c.id;
+        bool timeFromGame = false;
+        for (double hour : {0.0, 8.0, 12.0, 15.0, 19.0})  // one hour in each phase
+            timeFromGame |= time->s == TraderHere_TimeText(day - 1 + hour / 24.0, 1.0);
+        EXPECT_TRUE(timeFromGame) << c.id << ": " << time->s;
+
+        const LlmRequest request = Trader_BuildRequest(rec, c.player);  // the first turn: round 0, no deal, no history
+        // The request's persona, with its [here] place and time replaced by the case's.
+        const TraderPromptCtx here = Trader_PromptCtxFor(rec, 0, "none");
+        const std::string from = "\nplace: " + here.place + "\ntime: " + here.time + "\n";
+        std::string persona = request.persona;
+        const size_t at = persona.find(from);
+        ASSERT_NE(at, std::string::npos) << c.id;
+        persona.replace(at, from.size(), "\nplace: " + place->s + "\ntime: " + time->s + "\n");
+        const TraderPromptCtx eval = AiEval_TraderCtx(c.ctx);
+        EXPECT_EQ(Trader_BuildSystem(eval), persona) << c.id;
+        EXPECT_EQ(Trader_BuildTurn(eval, Trader_SanitizePlayerLine(c.player)), request.messages.back().content) << c.id;
+        std::string evalGrammar;
+        ASSERT_TRUE(AiGrammar_TradeText(c.ctx, &evalGrammar, &err)) << c.id << ": " << err;
+        EXPECT_EQ(evalGrammar, request.grammar) << c.id;
+
+        // An expected deal can only sell what the stock holds.
+        const AiJson* deal = c.expect.Get("deal");
+        if (deal && deal->kind == AiJson::Obj) {
+            const AiJson* side = deal->Get("side");
+            const AiJson* item = deal->Get("item");
+            ASSERT_TRUE(side && item) << c.id;
+            EXPECT_EQ(side->s, "sell") << c.id;
+            EXPECT_TRUE(rec.Find(item->s) != nullptr) << c.id << ": " << item->s;
+        }
+    }
+    EXPECT_EQ(cases, 200u);
 }
 #endif

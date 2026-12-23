@@ -18,6 +18,8 @@ constexpr int64_t kE9 = 1000000000;   // 1e-9 m/s per m/s
 
 constexpr int64_t kFilmUm = 1000;    // donors thinner than 1 mm round their transfer away from zero (else a film or a
                                      // droplet whose transfer is under half a micrometre never moves)
+// The two shares below are per substep, whatever its length: finer steps brake the water more (known, #5365). Don't scale them with
+// dt: with less mixing per substep, lakes over cells with a bottom share blow up (#5363; numbers at passLimit's mix).
 constexpr int kFullMixShift = 4;     // full supported neighbours exchange 1/16 of their velocity difference per substep
 constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) (passLimit)
 
@@ -27,11 +29,7 @@ inline int64_t RoundDiv(i128 n, i128 d) {
 }
 // n / d rounded away from zero (d > 0)
 inline int64_t CeilDiv(i128 n, i128 d) { return n >= 0 ? (int64_t)DivI128(n + d - 1, d) : -(int64_t)DivI128(-n + d - 1, d); }
-// A transfer of a donor with water fraction wet / cap at speed u for dt
-inline int32_t TransferUm(int64_t u, int64_t dt, int64_t wet, i128 den) {
-    i128 n = (i128)u * dt * wet;
-    return (int32_t)(wet < kFilmUm ? CeilDiv(n, den) : RoundDiv(n, den));
-}
+constexpr int kRemBits = 15;         // (#5365) a face's remainder is kept in 2^-15 um, at most half a micrometre either way
 inline int64_t Clamp64(int64_t v, int64_t lo, int64_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 // Inward sign of a port: +1 when "into the box" is the +axis direction.
@@ -58,6 +56,8 @@ Cells::Cells(const Config3& c) : cfg(c) {
         mx[a].assign(fx, 0); my[a].assign(fy, 0); mz[a].assign(fz, 0);
     }
     tx.assign(fx, 0); ty.assign(fy, 0); tz.assign(fz, 0);
+    rx.assign(fx, 0); ry.assign(fy, 0); rz.assign(fz, 0);
+    rowRem.assign(ny, 0);
     ax.assign(fx, 0); ay.assign(fy, 0); az.assign(fz, 0);
     portW.assign((size_t)ny * nz, -1); portE.assign((size_t)ny * nz, -1);
     portS.assign((size_t)nx * nz, -1); portN.assign((size_t)nx * nz, -1);
@@ -95,15 +95,45 @@ int Cells::portAt(int axis, int i, int j, int k) const {
     return -1;
 }
 
+void Cells::forgetRemainders(int i, int j, int k) {
+    rx[fxi(i, j, k)] = rx[fxi(i + 1, j, k)] = ry[fyi(i, j, k)] = ry[fyi(i, j + 1, k)] = rz[fzi(i, j, k)] = rz[fzi(i, j, k + 1)] = 0;
+}
+
 void Cells::setSolid(int i, int j, int k, bool s) {
     size_t c = idx(i, j, k);
+    forgetRemainders(i, j, k);
     if (s) {
         led.edits -= f[c];
         f[c] = 0;
         for (auto& v : p) v[c] = 0;
     }
     sol[c] = s ? 1 : 0;
+    if (nShares > 0) {
+        if (s && share[c] != 0) { share[c] = 0; --nShares; }
+        const size_t up = c + (size_t)cfg.nx * cfg.ny;     // a share lies on rock: without it, it is gone
+        if (!s && k + 1 < cfg.nz && share[up] != 0) { share[up] = 0; --nShares; }
+    }
+    terrOk = false;
     wakeRow(j);
+}
+
+bool Cells::setShareUm(int i, int j, int k, int32_t shareUm) {
+    if (!open(i, j, k) || shareUm < 0 || shareUm > cap - cap / 4) return false;
+    if (k > 0 ? !sol[idx(i, j, k - 1)] : portD[(size_t)j * cfg.nx + i] >= 0) return false;
+    const size_t c = idx(i, j, k);
+    if (shareAt(c) == shareUm) return true;
+    if (share.empty()) share.assign(sol.size(), 0);
+    nShares += (shareUm != 0) - (share[c] != 0);
+    share[c] = shareUm;
+    forgetRemainders(i, j, k);
+    led.edits -= f[c];
+    f[c] = 0;
+    for (auto& v : p) v[c] = 0;
+    for (int pi : rowPorts[j])
+        if (ports[pi].i == i && ports[pi].k == k) ports[pi].u = 0;       // its side ports are walls now
+    terrOk = false;
+    wakeRow(j);
+    return true;
 }
 
 void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
@@ -115,7 +145,7 @@ void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
     f[c] = fillUm;
     for (auto& v : p) v[c] = 0;
     // keep the row's CFL cache at or above what this fill can need (the next substep recomputes it exactly)
-    int64_t d = fillUm >= cap ? (int64_t)cfg.slotK * cap + fillUm : fillUm;
+    int64_t d = fillUm >= capAt(c) ? (int64_t)cfg.slotK * cap + fillUm : fillUm;
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
 }
 
@@ -136,7 +166,7 @@ void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
     led.ports += nf - f[c];
     f[c] = (int32_t)nf;
     wakeRow(j);
-    int64_t d = nf >= cap ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
+    int64_t d = nf >= capAt(c) ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
 }
 
@@ -150,9 +180,16 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
                 f[c] = o.f[a];
                 for (int ax = 0; ax < 3; ++ax) p[ax][c] = o.p[ax][a];
                 wakeRow(nj);
-                int64_t d = f[c] >= cap ? (int64_t)cfg.slotK * cap + f[c] : f[c];
+                int64_t d = f[c] >= capAt(c) ? (int64_t)cfg.slotK * cap + f[c] : f[c];
                 int64_t v = f[c] > 0 ? std::max({ std::llabs(p[0][c] / f[c]), std::llabs(p[1][c] / f[c]), std::llabs(p[2][c] / f[c]) }) : 0;
                 rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), v / 1000));
+                // (#5365) the remainder of a face stays when the cells on both its sides came along
+                auto both = [&](int bi, int bj, int bk) {
+                    return bi >= 0 && bj >= 0 && bk >= 0 && !o.sol[o.idx(bi, bj, bk)] && open(bi + di, bj + dj, bk);
+                };
+                if (both(i - 1, j, k)) rx[fxi(ni, nj, k)] = o.rx[o.fxi(i, j, k)];
+                if (both(i, j - 1, k)) ry[fyi(ni, nj, k)] = o.ry[o.fyi(i, j, k)];
+                if (both(i, j, k - 1)) rz[fzi(ni, nj, k)] = o.rz[o.fzi(i, j, k)];
             }
     led = o.led;
 }
@@ -165,14 +202,14 @@ void Cells::fillToLevelUm(int64_t levelUm) {
             int64_t hsAbove = 0;
             for (int k = cfg.nz - 1; k >= 0; --k) {
                 if (sol[idx(i, j, k)]) { aboveWater = false; continue; }
-                int64_t z = floorUm(k);
-                int64_t fill = Clamp64(levelUm - z, 0, cap), hs = z + fill;
-                if (fill == cap) {
+                const int64_t z = cellFloorUm(i, j, k), cc = openUm(i, j, k);
+                int64_t fill = Clamp64(levelUm - z, 0, cc), hs = z + fill;
+                if (fill == cc) {
                     // the static head (the rule of passHeads); a capped cell below the level takes the overfill that
                     // lifts its head to the level (exact when the level is a multiple of K above originZ)
-                    hs = aboveWater ? hsAbove : z + cap;
+                    hs = aboveWater ? hsAbove : z + cc;
                     int64_t over = levelUm > hs ? (levelUm - hs + K / 2) / K : 0;
-                    fill = cap + over;
+                    fill = cc + over;
                 }
                 setFillUm(i, j, k, (int32_t)fill);
                 aboveWater = fill > 0;
@@ -215,7 +252,7 @@ int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
     case PortDir::East:  if (i == cfg.nx - 1) slot = &portE[(size_t)k * cfg.ny + j]; break;
     case PortDir::South: if (j == 0) slot = &portS[(size_t)k * cfg.nx + i]; break;
     case PortDir::North: if (j == cfg.ny - 1) slot = &portN[(size_t)k * cfg.nx + i]; break;
-    case PortDir::Down:  if (k == 0) slot = &portD[(size_t)j * cfg.nx + i]; break;
+    case PortDir::Down:  if (k == 0 && shareAt(idx(i, j, 0)) == 0) slot = &portD[(size_t)j * cfg.nx + i]; break;
     }
     if (!slot || *slot >= 0 || ext < 0 || ext >= (int)exts.size()) return -1;
     Port pt;
@@ -290,6 +327,7 @@ uint64_t Cells::stateHash() const {
     dirtyRows.clear();
     uint64_t x = kHashSeed;
     for (uint64_t v : rowHash) HashMix(x, v);
+    x = foldTerrain(x);
     hashMemo = x;
     hashOk = true;
     return hashMemo;
@@ -298,6 +336,19 @@ uint64_t Cells::stateHash() const {
 uint64_t Cells::stateHashFull() const {
     uint64_t x = kHashSeed;
     for (int j = 0; j < cfg.ny; ++j) HashMix(x, hashRow(j));
+    return foldTerrain(x);
+}
+
+// (#5334) Two machines whose terrain differs show it at once. Only while a share is not 0: a box of whole cells keeps the
+// hash it had before shares existed.
+uint64_t Cells::foldTerrain(uint64_t x) const {
+    if (nShares == 0) return x;
+    if (!terrOk) {
+        terrHash = kHashSeed;
+        for (size_t c = 0; c < sol.size(); ++c) HashMix(terrHash, ((uint64_t)sol[c] << 32) | (uint32_t)share[c]);
+        terrOk = true;
+    }
+    HashMix(x, terrHash);
     return x;
 }
 
@@ -387,7 +438,7 @@ void Cells::passHeads(int j) {
         for (int k = nz - 1; k >= 0; --k) {
             size_t c = idx(i, j, k);
             if (sol[c] || f[c] == 0) { w = 0; ten[c] = tension; continue; }
-            ten[c] = K > 1 ? (int32_t)std::min<int64_t>(cap / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
+            ten[c] = K > 1 ? (int32_t)std::min<int64_t>(capAt(c) / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
             w += f[c];
         }
         for (int k = 0; k < nz; ++k) {
@@ -401,7 +452,7 @@ void Cells::passHeads(int j) {
                 size_t b = idx(i, j, k - 1);
                 // under water, the cell below holds us down to its suction limit (cap - ten): a micrometre of
                 // rounding must not drop a whole column into free fall
-                s = sol[b] || (sup[b] && (f[b] >= cap || (f[c] > 0 && f[b] >= cap - ten[b])));
+                s = sol[b] || (sup[b] && (f[b] >= capAt(b) || (f[c] > 0 && f[b] >= capAt(b) - ten[b])));
             }
             sup[c] = s ? 1 : 0;
         }
@@ -411,19 +462,19 @@ void Cells::passHeads(int j) {
         int64_t hsAbove = 0;
         for (int k = nz - 1; k >= 0; --k) {
             size_t c = idx(i, j, k);
-            int64_t z = floorUm(k);
+            const int64_t z = floorUm(k) + shareAt(c), cc = capAt(c); // (#5334) the cell's own floor and capacity
             if (sol[c]) { H[c] = z; Hs[c] = z; aboveConn = false; continue; }
             int64_t fc = f[c], hs;
             if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
-            else if (aboveConn && fc >= cap) { hs = hsAbove; H[c] = hs + K * (fc - cap); } // under water, full
+            else if (aboveConn && fc >= cc) { hs = hsAbove; H[c] = hs + K * (fc - cc); } // under water, full
             else if (aboveConn) {
-                // under water with a gap of d = cap - f (d <= ten): the head goes from the full column's (d = 0) to
+                // under water with a gap of d = cc - f (d <= ten): the head goes from the full column's (d = 0) to
                 // the bare slab's (d = ten, where the water above falls free), linearly: continuous at both ends
                 hs = hsAbove;
-                const int64_t d = cap - fc, t = ten[c];
-                H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (t - d), t);
+                const int64_t d = cc - fc, t = ten[c];
+                H[c] = z + fc + RoundDiv((i128)(hs - z - cc) * (t - d), t);
             }
-            else if (fc >= cap) { hs = z + cap; H[c] = hs + K * (fc - cap); }
+            else if (fc >= cc) { hs = z + cc; H[c] = hs + K * (fc - cc); }
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
             Hs[c] = hs;
             aboveConn = fc > 0 && sup[c];
@@ -436,7 +487,23 @@ void Cells::passHeads(int j) {
 void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
-    const i128 tDen = (i128)kE9 * cap;
+    const int64_t tDen = kE9 * cap, remUnit = tDen >> kRemBits;
+
+    // The transfer of a donor with water fraction wet / cap at speed u for dt, whole um. (#5365) What the rounding leaves
+    // over is the face's remainder: `rem` before this substep, `left` after it (0 unless a transfer sets it: a closed
+    // face, one at rest and a film's, which rounds up, keep none; but a sideways face of falling water whose T is already
+    // 0 keeps it). |rem| <= 1/2 um, so T never runs against u.
+    int64_t rem = 0, left = 0;
+    bool remMoved = false;
+    auto transfer = [&](int64_t u, int64_t wet) -> int32_t {
+        i128 n = (i128)u * dt * wet;
+        if (wet < kFilmUm) return (int32_t)CeilDiv(n, tDen);
+        n += (i128)rem * remUnit;
+        const int64_t t = RoundDiv(n, tDen);
+        left = (int64_t)(n - (i128)t * tDen) / remUnit;
+        return (int32_t)t;
+    };
+    auto keep = [&](int16_t& r) { if (r != left) { r = (int16_t)left; remMoved = true; } };
 
     // An interior face between open cells b (behind) and c (ahead) along axis a with force acc: the donor is the side
     // the mass-weighted mean velocity (plus the force) comes from; it sends its water at its own velocity plus the force.
@@ -450,6 +517,8 @@ void Cells::passFaces(int j) {
         if (vm > 0 && fb > 0) {
             u = p[a][b] / fb + acc;
             if (u > 0) wet = std::min<int64_t>(fb, cap);
+            // (#5334) up out of a cell with a share: its water over what it holds, so a full thin cell wets the whole face
+            if (u > 0 && a == 2 && shareAt(b) != 0) wet = std::min<int64_t>(cap, DivI128((i128)fb * cap, capAt(b)));
         } else if (vm < 0 && fc > 0) {
             u = p[a][c] / fc + acc;
             // (#4176 S0 vz) supported water moving down through its cell's floor lies on that floor: the whole face is
@@ -461,7 +530,7 @@ void Cells::passFaces(int j) {
         }
         if (wet == 0) return;
         u = Clamp64(u, -vmax, vmax);
-        T = TransferUm(u, dt, wet, tDen);
+        T = transfer(u, wet);
     };
     // Water in the air: unsupported, over a cell that is falling too or less than half full (not a slab resting on
     // water that dipped under its suction limit for a moment: that one still flows sideways)
@@ -469,10 +538,31 @@ void Cells::passFaces(int j) {
     auto airborne = [&](size_t d, int k) {
         if (sup[d] || k == 0) return false;
         const size_t u = d - layer;
-        return sol[u] == 0 && (!sup[u] || f[u] < cap / 2);
+        return sol[u] == 0 && (!sup[u] || f[u] < capAt(u) / 2);
     };
     const RecipU63 capDiv((uint64_t)cap);                        // RoundDiv(n, cap) by multiply-high (swe_div.h)
     auto horizontalAcc = [&](size_t b, size_t c) { return RoundDivBy((i128)kG * (H[b] - H[c]) * dt, capDiv); };
+    // (#5334) A side face where a cell has a share: open from the higher floor zb up. As interior() with horizontalAcc, the
+    // heads and the water taken over zb; a side whose water is wholly under zb has none at this face.
+    auto shareFace = [&](size_t b, size_t c, int a, int k, int32_t& T, int64_t& A) {
+        T = 0; A = 0;
+        const int64_t zb = std::max(share[b], share[c]);
+        const int64_t wb = share[b] + std::min(f[b], capAt(b)) - zb, wc = share[c] + std::min(f[c], capAt(c)) - zb;
+        if (wb <= 0 && wc <= 0) return;
+        const int64_t bottom = floorUm(k) + zb;
+        const int64_t acc = RoundDivBy((i128)kG * (std::max(H[b], bottom) - std::max(H[c], bottom)) * dt, capDiv);
+        A = acc;
+        const int64_t fb = wb > 0 ? f[b] : 0, fc = wc > 0 ? f[c] : 0;
+        const int64_t vm = (int64_t)DivI128((i128)(fb > 0 ? p[a][b] : 0) + (fc > 0 ? p[a][c] : 0), fb + fc) + acc;
+        int64_t u = 0, wet = 0;
+        if (vm > 0 && fb > 0) { u = p[a][b] / fb + acc; if (u > 0) wet = wb; }
+        else if (vm < 0 && fc > 0) { u = p[a][c] / fc + acc; if (u < 0) wet = wc; }
+        if (wet != 0) T = transfer(Clamp64(u, -vmax, vmax), wet);
+    };
+    auto side = [&](size_t b, size_t c, int a, int k, int32_t& T, int64_t& A) {
+        if (nShares > 0 && (share[b] | share[c]) != 0) shareFace(b, c, a, k, T, A);
+        else interior(b, c, a, horizontalAcc(b, c), T, A);
+    };
     // t rests on b (sup[t] with b open: b full, or within its suction limit under t's water): pressure; else free
     // fall. (#4176 S0 deep water) An underfilled b pulls the water above with its own head, the head its floor face
     // pushes with (one pressure per cell: what one face takes from the column the other gives), but its suction never
@@ -484,7 +574,7 @@ void Cells::passFaces(int j) {
     auto verticalAcc = [&](size_t b, size_t t) -> int64_t {
         if (!sup[t]) return -kG * dt;
         const int64_t a = RoundDivBy((i128)kG * (H[b] - H[t]) * dt, capDiv);
-        if (f[b] >= cap || f[t] == 0) return a;
+        if (f[b] >= capAt(b) || f[t] == 0) return a;
         return std::max<int64_t>(a, RoundDivBy((i128)kG * (Hs[b] - H[t]) * dt, capDiv) - kG * dt);
     };
 
@@ -551,11 +641,11 @@ void Cells::passFaces(int j) {
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
         if (wetIn > 0 && cOut > 0) {
             int64_t sp = std::min(cOut, vmax);
-            T = -s * TransferUm(sp, dt, wetIn, tDen);
+            T = transfer(-s * sp, wetIn);
             pt.u = -sp;
         } else if (wetOut > 0 && cIn > 0) {
             int64_t sp = std::min(cIn, vmax);
-            T = s * TransferUm(sp, dt, wetOut, tDen);
+            T = transfer(s * sp, wetOut);
             pt.u = sp;
         } else {
             pt.u = 0;
@@ -568,17 +658,20 @@ void Cells::passFaces(int j) {
             size_t fi = fxi(i, j, k);
             int32_t& T = tx[fi];
             int64_t& A = ax[fi];
+            rem = rx[fi]; left = 0;
             if (i == 0 || i == nx) {
                 int pi = portAt(0, i, j, k);
                 size_t ci = idx(i == 0 ? 0 : nx - 1, j, k);
-                if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
+                if (pi >= 0 && !sol[ci] && shareAt(ci) == 0) port(pi, ci, k, T, A);
                 else { T = 0; A = 0; }
+                keep(rx[fi]);
                 continue;
             }
             size_t b = idx(i - 1, j, k), c = idx(i, j, k);
             if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
-            interior(b, c, 0, horizontalAcc(b, c), T, A);
-            if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0;       // falling water falls in its column (see the header)
+            side(b, c, 0, k, T, A);
+            if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0; // falling water falls in its column (see the header)
+            keep(rx[fi]);
         }
         // y faces owned by row j: its south face, and the north boundary for the last row
         for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
@@ -586,17 +679,20 @@ void Cells::passFaces(int j) {
                 size_t fi = fyi(i, jj, k);
                 int32_t& T = ty[fi];
                 int64_t& A = ay[fi];
+                rem = ry[fi]; left = 0;
                 if (jj == 0 || jj == ny) {
                     int pi = portAt(1, i, jj, k);
                     size_t ci = idx(i, jj == 0 ? 0 : ny - 1, k);
-                    if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
+                    if (pi >= 0 && !sol[ci] && shareAt(ci) == 0) port(pi, ci, k, T, A);
                     else { T = 0; A = 0; }
+                    keep(ry[fi]);
                     continue;
                 }
                 size_t b = idx(i, jj - 1, k), c = idx(i, jj, k);
                 if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
-                interior(b, c, 1, horizontalAcc(b, c), T, A);
-                if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0;
+                side(b, c, 1, k, T, A);
+                if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0;
+                keep(ry[fi]);
             }
     }
     // z faces of row j (k = 0 is the box floor or a Down port; k = nz the box ceiling, a wall)
@@ -605,11 +701,13 @@ void Cells::passFaces(int j) {
             size_t fi = fzi(i, j, k);
             int32_t& T = tz[fi];
             int64_t& A = az[fi];
+            rem = rz[fi]; left = 0;
             if (k == 0 || k == nz) {
                 int pi = k == 0 ? portAt(2, i, j, 0) : -1;
                 size_t ci = idx(i, j, 0);
                 if (pi >= 0 && !sol[ci]) port(pi, ci, 0, T, A);
                 else { T = 0; A = 0; }
+                keep(rz[fi]);
                 continue;
             }
             size_t b = idx(i, j, k - 1), t = idx(i, j, k);
@@ -618,11 +716,13 @@ void Cells::passFaces(int j) {
             // supported water in a partial cell lies on the cell's floor: it cannot rise through the cell's roof until
             // the cell is full (it rises by filling). Donor-cell would otherwise spray a rising slab's water into the
             // empty cell above, where it fell back and pulled the slab down with it (#4176: the U-bend circulation).
-            if (T > 0 && sup[b] && f[b] < cap && !(f[t] > 0 && sup[t])) T = 0;
+            if ((T > 0 || (T == 0 && left > 0)) && sup[b] && f[b] < capAt(b) && !(f[t] > 0 && sup[t])) T = 0, left = 0;
+            keep(rz[fi]);
             // a partial slab lies on its cell's floor: with nothing above it, this face's neighbourhood holds no water
             // and pushes on nothing (the surface of a lake at rest)
-            if (f[t] == 0 && f[b] < cap) A = 0;
+            if (f[t] == 0 && f[b] < capAt(b)) A = 0;
         }
+    rowRem[j] = remMoved ? 1 : 0;
 }
 
 // Serial: what each external would give through its ports, for its limiter (ports in index order).
@@ -650,7 +750,15 @@ void Cells::passImpulse(int j) {
         int ni = i + (a == 0 ? dir : 0), nj = jj + (a == 1 ? dir : 0), nk = k + (a == 2 ? dir : 0);
         if (ni >= 0 && nj >= 0 && nk >= 0 && ni < nx && nj < ny && nk < nz) return sol[idx(ni, nj, nk)] != 0;
         int up = dir > 0 ? 1 : 0;                          // face index: the cell's own (behind) or the next (ahead)
-        return portAt(a, i + (a == 0 ? up : 0), jj + (a == 1 ? up : 0), k + (a == 2 ? up : 0)) < 0;
+        return portAt(a, i + (a == 0 ? up : 0), jj + (a == 1 ? up : 0), k + (a == 2 ? up : 0)) < 0 || shareAt(idx(i, jj, k)) != 0;
+    };
+    // (#5334) The part of cell c's wet height that is over the floor of its neighbour on a side, um: its water open to that
+    // side face. All of it without a higher share there (rock and the box edge are wall()'s business).
+    auto openTo = [&](size_t c, int64_t wet, int a, int i, int jj, int k, int dir) -> int64_t {
+        const int ni = i + (a == 0 ? dir : 0), nj = jj + (a == 1 ? dir : 0);
+        if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) return wet;
+        const size_t n = idx(ni, nj, k);
+        return sol[n] || share[n] <= share[c] ? wet : Clamp64(share[c] + wet - share[n], 0, wet);
     };
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i) {
@@ -661,16 +769,26 @@ void Cells::passImpulse(int j) {
                 limRem[c] = 0;
                 continue;
             }
-            const int64_t fc = f[c];
+            const int64_t fc = f[c], cc = capAt(c), wet = std::min<int64_t>(fc, cc);
             const size_t xw = fxi(i, j, k), xe = fxi(i + 1, j, k), ys = fyi(i, j, k), yn = fyi(i, j + 1, k);
             const size_t zd = fzi(i, j, k), zu = fzi(i, j, k + 1);
             int64_t dv[3];
             dv[0] = RoundDiv((i128)ax[xw] + ax[xe], 2);
             dv[1] = RoundDiv((i128)ay[ys] + ay[yn], 2);
+            int64_t opn[4] = { wet, wet, wet, wet };                // open to the west, east, south, north face
+            if (nShares > 0) {
+                for (int q = 0; q < 4; ++q) opn[q] = openTo(c, wet, q / 2, i, j, k, (q & 1) ? 1 : -1);
+                // a face's force counts by its open height over the cell's (none for water wholly under the step). By wet
+                // heights instead, water behind a sill ran over it at a lower rate (Swe3Share.SillHoldsWaterBack: 24 mm
+                // left over the sill after 120 s, 17 mm so, 8 mm in the 2D grid).
+                auto part = [&](int q, size_t n) -> int64_t { return opn[q] == wet ? cc : opn[q] > 0 ? cap - share[n] : 0; };
+                if (opn[0] != wet || opn[1] != wet) dv[0] = RoundDiv((i128)ax[xw] * part(0, c - 1) + (i128)ax[xe] * part(1, c + 1), 2 * cc);
+                if (opn[2] != wet || opn[3] != wet) dv[1] = RoundDiv((i128)ay[ys] * part(2, c - nx) + (i128)ay[yn] * part(3, c + nx), 2 * cc);
+            }
             const bool underWater = k + 1 < nz && !sol[idx(i, j, k + 1)] && f[idx(i, j, k + 1)] > 0 && sup[idx(i, j, k + 1)];
             if (!sup[c]) {
                 dv[2] = -kG * dt;                                   // free fall
-            } else if (fc < cap && !underWater && p[2][c] > 0) {
+            } else if (fc < cc && !underWater && p[2][c] > 0) {
                 // a rising surface slab (nothing presses it up but its own momentum) slows at g, down to rest (not
                 // past it: overshooting a micro-velocity to -g dt slammed slabs into the water below)
                 dv[2] = -std::min<int64_t>(kG * dt, p[2][c] / fc);
@@ -687,11 +805,10 @@ void Cells::passImpulse(int j) {
             // fall feel none. ds = g dt n^2 |v| / R^(4/3) * 1e9; |v| is the old speed (um/s, max over the axes).
             int64_t ds = 0;
             if (kFric > 0 && sup[c]) {
-                const int64_t wet = std::min<int64_t>(fc, cap);
                 int64_t aw = 0;                                          // wetted wall area, um over the footprint
                 aw += wall(2, i, j, k, -1) ? cap : 0;
-                aw += fc >= cap && wall(2, i, j, k, +1) ? cap : 0;
-                for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : 0) + (wall(a, i, j, k, +1) ? wet : 0);
+                aw += fc >= cc && wall(2, i, j, k, +1) ? cap : 0;
+                for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : wet - opn[2 * a]) + (wall(a, i, j, k, +1) ? wet : wet - opn[2 * a + 1]);
                 int64_t sp = 0;
                 for (int a = 0; a < 3; ++a) sp = std::max<int64_t>(sp, (p[a][c] < 0 ? -p[a][c] : p[a][c]) / fc / 1000);
                 if (aw > 0 && sp > 0) {
@@ -706,6 +823,7 @@ void Cells::passImpulse(int j) {
                 // momentum into a wall or floor is dropped (inelastic)
                 if (v < 0 && wall(a, i, j, k, -1)) v = 0;
                 if (v > 0 && wall(a, i, j, k, +1)) v = 0;
+                if (a < 2 && ((v < 0 && opn[2 * a] == 0) || (v > 0 && opn[2 * a + 1] == 0))) v = 0; // a step over its water
                 pN[a][c] = v;
             }
             // outgoing raw transfers by face: 0 west, 1 east, 2 south, 3 north, 4 down, 5 up (= 2 axis + ahead)
@@ -736,14 +854,14 @@ void Cells::passImpulse(int j) {
 void Cells::passLimit(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     // giverCell: the donor cell index or SIZE_MAX for an external (pi: its port)
-    auto limit = [&](int32_t& T, int64_t* m, size_t behind, size_t ahead, int pi, int a) {
+    auto limit = [&](int32_t& T, int16_t& left, int64_t* m, size_t behind, size_t ahead, int pi, int a) {
         for (int q = 0; q < 3; ++q) m[q] = 0;
         if (T == 0) return;
         size_t g = T > 0 ? behind : ahead;
         if (g == SIZE_MAX) {                                   // the external gives
             const Port& pt = ports[pi];
             const External& e = exts[pt.ext];
-            if (e.give > e.avail) T = (int32_t)DivI128((i128)T * e.avail, e.give);
+            if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
             m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
             return;
         }
@@ -753,6 +871,7 @@ void Cells::passLimit(int j) {
             int32_t r = limRem[g] != 0 && limFace[g] == 2 * a + (pos ? 1 : 0) ? limRem[g] : 0;
             T = (int32_t)DivI128((i128)T * have, want);
             T += pos ? r : -r;
+            left = 0;                                          // (#5365) it gave all it held: nothing is owed
         }
         if (have > 0)
             for (int q = 0; q < 3; ++q) m[q] = (int64_t)DivI128((i128)T * pN[q][g], have);
@@ -774,23 +893,35 @@ void Cells::passLimit(int j) {
     // damps the odd-even mode at the same rate (8 k = 2/16 per face). A dry or unsupported (falling) a or d, such as
     // the rim of scene F's sinkhole, is extrapolated linearly (va = 2 vb - vc).
     // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
+    // The share is per substep, not per second (#5365): at 3.125 ms water creeps over a sill of cells with a bottom share more braked
+    // than at 25 ms, and 1.75 mm stay over it. Scaled with dt below 12.5 ms that was 0.98 mm, but a 5.2 m lake over a flat 0.25 m bed
+    // blew up at 3.125 ms (200 mm bump: 0.188 m/s at 60 s, 1.82 m/s at 120 s; #5363). Scaled from 25 ms, five gates failed.
     const size_t sx = 1, sy = (size_t)nx;
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
         const int64_t fb = f[b], fc = f[c];
-        if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
-            const int64_t w = std::min(fb, fc);
+        // (#5334) side by side only the water over the higher floor touches (all of the lesser fill without shares)
+        int64_t w = std::min(fb, fc);
+        if (sideways && nShares > 0) {
+            w = std::min(share[b] + fb, share[c] + fc) - std::max(share[b], share[c]);
+            if (w <= 0) return;
+        }
+        if (fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;
         }
         if (!sideways || fb < 1 || fc < 1) return;
-        const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
-        const int64_t w = std::min(fb, fc);
+        bool ha = wetSup(a, 1), hd = wetSup(d, 1);
+        bool ra = !ha && (a == SIZE_MAX || sol[a]), rd = !hd && (d == SIZE_MAX || sol[d]);    // rock or the box edge
+        if (nShares > 0) {  // a step as high as the slab's surface is rock to it; water wholly under its floor is not joined
+            if (a != SIZE_MAX && !sol[a]) { ra = share[a] >= share[b] + fb; ha = ha && !ra && share[a] + f[a] > share[b]; }
+            if (d != SIZE_MAX && !sol[d]) { rd = share[d] >= share[c] + fc; hd = hd && !rd && share[d] + f[d] > share[c]; }
+        }
         // A slab against rock or the box edge (a window, a door, a passage's end) keeps the Laplacian: with the
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
-        if ((!ha && (a == SIZE_MAX || sol[a])) || (!hd && (d == SIZE_MAX || sol[d]))) {
+        if (ra || rd) {
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;
@@ -806,7 +937,7 @@ void Cells::passLimit(int j) {
         for (int i = 0; i <= nx; ++i) {
             size_t fi = fxi(i, j, k);
             size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
-            limit(tx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
+            limit(tx[fi], rx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
             mix(m, b, c, true, i > 1 ? b - sx : SIZE_MAX, i + 1 < nx ? c + sx : SIZE_MAX);
             for (int q = 0; q < 3; ++q) mx[q][fi] = m[q];
         }
@@ -814,7 +945,7 @@ void Cells::passLimit(int j) {
             for (int i = 0; i < nx; ++i) {
                 size_t fi = fyi(i, jj, k);
                 size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
-                limit(ty[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
+                limit(ty[fi], ry[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
                 mix(m, b, c, true, jj > 1 ? b - sy : SIZE_MAX, jj + 1 < ny ? c + sy : SIZE_MAX);
                 for (int q = 0; q < 3; ++q) my[q][fi] = m[q];
             }
@@ -823,7 +954,7 @@ void Cells::passLimit(int j) {
         for (int i = 0; i < nx; ++i) {
             size_t fi = fzi(i, j, k);
             size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
-            limit(tz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
+            limit(tz[fi], rz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
             mix(m, b, c, false, SIZE_MAX, SIZE_MAX);
             for (int q = 0; q < 3; ++q) mz[q][fi] = m[q];
         }
@@ -834,7 +965,8 @@ void Cells::passCells(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     int64_t smax = 0, cmax = 0;                     // max |v| + c; max c (its own CFL number: cflSpeed)
-    bool moved = false;                              // anything in this row changed or crossed a face (sleep)
+    bool moved = rowRem[j] != 0;                     // anything in this row changed or crossed a face (sleep); a remainder
+                                                     // that changed counts: it will be a transfer
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i) {
             size_t c = idx(i, j, k);
@@ -858,7 +990,11 @@ void Cells::passCells(int j) {
                 if (fc > 0) vabs = std::max<int64_t>(vabs, (v < 0 ? -v : v) / fc);
             }
             if (fc > 0) {
-                int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
+                const int64_t cc = capAt(c);
+                int64_t d = !sup[c] ? 0 : fc >= cc - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
+                // (#5334) a thin cell's suction limit stops at half of what it holds: its slope 1 + D / limit can pass K
+                if (cc < cap && sup[c] && fc >= cc - ten[c] && ten[c] == cc / 2)
+                    d += std::max<int64_t>(0, (int64_t)DivI128((i128)(Hs[c] - floorUm(k) - cap) * cap, ten[c]) + cap - K * cap);
                 const int64_t cw = (int64_t)ISqrt((uint64_t)(9810000ll * d)); // um/s
                 smax = std::max(smax, cw + vabs / 1000);
                 cmax = std::max(cmax, cw);
@@ -921,7 +1057,7 @@ void Cells::applySources() {
         }
         int j = (int)((c / cfg.nx) % cfg.ny);
         wakeRow(j);
-        int64_t dd = d >= cap ? (int64_t)cfg.slotK * cap + d : d;
+        int64_t dd = d >= capAt(c) ? (int64_t)cfg.slotK * cap + d : d;
         rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * dd)), 0));
     }
 }
@@ -963,8 +1099,14 @@ void Coupled::autoPorts(bool lateral, bool down) {
 
 void Coupled::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
+    readHeads();
     g.substep(dtUs);
     substepBox(dtUs);
+}
+
+void Coupled::readHeads() {
+    extHead.resize(extCol.size());
+    for (size_t e = 0; e < extCol.size(); ++e) extHead[e] = g.surfaceUm(extCol[e] % g.nx(), extCol[e] / g.nx());
 }
 
 void Coupled::substepBox(int64_t dtUs) {
@@ -978,7 +1120,7 @@ void Coupled::substepBox(int64_t dtUs) {
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
         const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
         const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
+        c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
@@ -1022,8 +1164,14 @@ uint64_t Coupled::stateHash() const {
 // ---- Unit tests (#4176 b, c): the 3D cell gates and the seam gates ----
 // Analytic references (free fall, Torricelli, levels) are evaluated in double here: only the kernels are integer.
 #include <gtest/gtest.h>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <thread>
 
 namespace {
 using namespace swe;
@@ -1492,7 +1640,7 @@ struct SeamScene {
 // The block replaces its 2D columns: lift their bed above everything so they hold no 2D water.
 void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
     for (int j = oy; j < oy + ny; ++j)
-        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
+        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, kBlockedBedUm);
 }
 
 // Films (swe.h, kFilmDryUm) round a 3D box: none of the water of one inside the box (Cells has no drying rule) and one in
@@ -1695,6 +1843,528 @@ TEST(Swe3Deep, LakeAtCflLimitSettles) {
     const uint64_t h1 = LakeAtCflLimit(10200000, 500000, 20).hash;
     EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js4).hash, h1) << "4 threads";
     EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js8).hash, h1) << "8 threads";
+}
+
+// ---- Cells with a solid bottom share (#5334) ----
+
+// The bed the cells can hold: at most 12.5 cm off at 1 m cells, a quarter of a cell or nothing open, never swapping two
+// heights, so no column of a slope loses its way down (no new pits).
+TEST(Swe3Share, SnapKeepsTheOrder) {
+    const int64_t cap = 1000000;
+    int64_t worst = 0, prev = INT64_MIN, moved = 0, n = 0;
+    for (int64_t z = -2500000; z <= 2500000; z += 97, ++n) {
+        const int64_t s = SnapBedUm(z, cap), r = ((s % cap) + cap) % cap;
+        ASSERT_GE(s, prev) << z;
+        ASSERT_LE(r, cap - cap / 4) << z;
+        worst = std::max<int64_t>(worst, std::llabs(s - z));
+        moved += s != z;
+        prev = s;
+    }
+    EXPECT_LE(worst, 125000);
+    EXPECT_EQ(SnapBedUm(3000000, cap), 3000000);
+    std::printf("[ swe3 ] bed snap: at most %.1f cm, %.1f%% of heights moved\n", worst * 1e-4, 100.0 * moved / n);
+    Lcg3 r(7);
+    int pits = 0;
+    for (int inv : { 100, 40, 10, 5 }) {
+        std::vector<int64_t> z(64 * 64), s(64 * 64);
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) {
+                z[j * 64 + i] = (int64_t)(64 - i) * 1000000 / inv + r.range(0, 300000);
+                s[j * 64 + i] = SnapBedUm(z[j * 64 + i], cap);
+            }
+        auto pit = [](const std::vector<int64_t>& b, int q) { return b[q] < b[q - 1] && b[q] < b[q + 1] && b[q] < b[q - 64] && b[q] < b[q + 64]; };
+        for (int j = 1; j < 63; ++j)
+            for (int i = 1; i < 63; ++i) pits += pit(s, j * 64 + i) && !pit(z, j * 64 + i);
+    }
+    EXPECT_EQ(pits, 0);
+}
+
+// A random bed in um (snapped) under a box: whole cells of rock, then the share.
+void ShareBed(Cells& c, int i, int j, int64_t bedUm) {
+    const int64_t cap = c.capUm(), z = SnapBedUm(bedUm, cap);
+    const int k = (int)(z / cap);
+    for (int q = 0; q < k; ++q) c.setSolid(i, j, q, true);
+    EXPECT_TRUE(c.setShareUm(i, j, k, (int32_t)(z % cap)));
+}
+void ShareCaves(Cells& c, uint64_t seed, int bedLo, int bedHi, int rockTop, int rockOneIn) {
+    Lcg3 r(seed);
+    for (int j = 0; j < c.ny(); ++j)
+        for (int i = 0; i < c.nx(); ++i) {
+            const int z = r.range(bedLo, bedHi);
+            ShareBed(c, i, j, z);
+            for (int k = z / c.capUm() + 2; k < rockTop; ++k)
+                if (r.range(1, rockOneIn) == 1) c.setSolid(i, j, k, true);
+        }
+}
+
+// Which cells may have a share, what an edit does to it, and the hash: a box whose shares are all 0 again hashes as one
+// that never had any; two beds under the same (no) water differ.
+TEST(Swe3Share, SetUpAndTerrainInTheHash) {
+    Cells a(C3(4, 4, 4)), b(C3(4, 4, 4));
+    const uint64_t none = a.stateHash();
+    EXPECT_FALSE(a.setShareUm(1, 1, 1, 300000)) << "nothing under it";
+    EXPECT_FALSE(a.setShareUm(1, 1, 0, 750001)) << "less than a quarter open";
+    a.setSolid(2, 2, 0, true);
+    EXPECT_FALSE(a.setShareUm(2, 2, 0, 300000)) << "rock";
+    EXPECT_TRUE(a.setShareUm(2, 2, 1, 300000));
+    EXPECT_EQ(a.openUm(2, 2, 1), 700000);
+    EXPECT_EQ(a.cellFloorUm(2, 2, 1), 1300000);
+    a.setFillUm(2, 2, 1, 200000);
+    a.setSolid(2, 2, 0, false);
+    EXPECT_EQ(a.shareUm(2, 2, 1), 0) << "its rock is gone";
+    EXPECT_EQ(a.massErrorUm(), 0);
+    a.setFillUm(2, 2, 1, 0);
+    EXPECT_EQ(a.stateHash(), none);
+    EXPECT_TRUE(a.setShareUm(1, 1, 0, 300000));
+    EXPECT_TRUE(b.setShareUm(1, 1, 0, 300001));
+    EXPECT_NE(a.stateHash(), none);
+    EXPECT_NE(a.stateHash(), b.stateHash()) << "beds 1 um apart";
+    EXPECT_EQ(a.stateHash(), a.stateHashFull());
+    EXPECT_TRUE(b.setShareUm(1, 1, 0, 300000));
+    EXPECT_EQ(a.stateHash(), b.stateHash());
+}
+
+// Gate: a lake at rest over random shares, with overhangs and capped cells, stays bit-identical and falls asleep, at any
+// thread count. Levels inside a layer, at a layer's edge and inside the shares themselves.
+TEST(Swe3Share, LakeAtRestBitExact) {
+    JobSystem js4(4), js8(8);
+    for (int64_t level : { 9500000ll, 10000000ll, 2450000ll }) {
+        uint64_t ref = 0;
+        for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
+            Cells c(C3(24, 20, 16));
+            c.setJobs(js);
+            ShareCaves(c, 11, 500000, 4400000, 15, 5);
+            c.fillToLevelUm(level);
+            int thin = 0, capped = 0;
+            for (int j = 0; j < 20; ++j)
+                for (int i = 0; i < 24; ++i)
+                    for (int k = 0; k < 16; ++k) {
+                        thin += c.shareUm(i, j, k) > 0 && c.fillUm(i, j, k) > 0;
+                        capped += c.fillUm(i, j, k) > c.openUm(i, j, k);
+                    }
+            const uint64_t h0 = c.stateHash();
+            for (int n = 0; n < 2000; ++n) c.substep(10000);
+            EXPECT_EQ(c.stateHash(), h0) << "level " << level;
+            EXPECT_TRUE(NoTransfers(c));
+            EXPECT_EQ(c.awakeRows(), 0);
+            EXPECT_EQ(c.processedRows(), 0);
+            EXPECT_EQ(c.massErrorUm(), 0);
+            EXPECT_GT(thin, 50);
+            if (level > 9000000) EXPECT_GT(capped, 20);
+            if (!js) ref = h0;
+            EXPECT_EQ(h0, ref);
+        }
+    }
+}
+
+// Gate (#5334's stop rule): deep lakes over thin bottom cells hold their level. 20 x 12 columns, three beds: 0.25 m open in
+// every bottom cell, random shares, and a 1:5 slope (beds in five layers). A 5 cm bump on two rows of columns, 120 s of
+// step(25000): the limits of Swe3Deep.TenMetreLakeHoldsLevel, unchanged. Suction in a 0.25 m cell is at its limit
+// (cc / 2) from 6.1 m of water on.
+enum class Bed3 { Thin, Random, Slope };
+const char* const kBed3[3] = { "all 0.25 m open", "random shares", "slope 1:5" };
+void LakeBed(Cells& c, Bed3 bed) {
+    Lcg3 r(5);
+    for (int j = 0; j < c.ny(); ++j)
+        for (int i = 0; i < c.nx(); ++i)
+            ShareBed(c, i, j, bed == Bed3::Thin ? 750000 : bed == Bed3::Random ? r.range(0, 1999999) : (int64_t)i * 200000 + r.range(0, 60000));
+}
+int64_t ColumnUm(const Cells& c, int i, int j) {   // the bed plus its water (up to each cell's capacity): the surface
+    int64_t z = -1;
+    for (int k = 0; k < c.nz(); ++k) {
+        if (c.solid(i, j, k)) continue;
+        if (z < 0) z = c.cellFloorUm(i, j, k);
+        z += std::min(c.fillUm(i, j, k), c.openUm(i, j, k));
+    }
+    return z;
+}
+void Bump(Cells& c, int64_t bump) {
+    for (int j = 0; j < c.ny(); ++j)
+        for (int i = c.nx() - 2; i < c.nx(); ++i) {
+            int64_t left = bump;
+            for (int k = 0; k < c.nz() && left > 0; ++k) {
+                if (c.solid(i, j, k) || c.fillUm(i, j, k) >= c.openUm(i, j, k)) continue;
+                const int64_t add = std::min<int64_t>(left, c.openUm(i, j, k) - c.fillUm(i, j, k));
+                c.setFillUm(i, j, k, (int32_t)(c.fillUm(i, j, k) + add));
+                left -= add;
+            }
+        }
+}
+
+TEST(Swe3Share, DeepLakesOverThinCellsHoldLevel) {
+    for (int64_t lvl : { 5200000ll, 6200000ll, 10200000ll })
+        for (Bed3 bed : { Bed3::Thin, Bed3::Random, Bed3::Slope }) {
+            Cells c(C3(20, 12, (int)(lvl / 1000000) + 2));
+            LakeBed(c, bed);
+            c.fillToLevelUm(lvl);
+            Bump(c, 50000);
+            const double mean0 = (lvl + 5000) * 1e-6;
+            double worstMean = 0, worstCol = 0, vz = 0, v = 0, vEarly = 0, vLate = 0;
+            int64_t minLim = INT64_MAX, mass = 0;
+            for (int s = 1; s <= 120 * 40; ++s) {
+                minLim = std::min<int64_t>(minLim, c.cflLimitUs());
+                c.step(25000);
+                mass = std::max<int64_t>(mass, std::llabs(c.massErrorUm()));
+                if (s % 40) continue;
+                double mean = 0;
+                worstCol = vz = v = 0;
+                for (int j = 0; j < 12; ++j)
+                    for (int i = 0; i < 20; ++i) {
+                        const double z = ColumnUm(c, i, j) * 1e-6;
+                        mean += z / 240;
+                        worstCol = std::max(worstCol, std::fabs(z - mean0));
+                        for (int k = 0; k < c.nz(); ++k) {
+                            if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
+                            if (c.fillUm(i, j, k) >= 10000) v = std::max(v, Speed3(c, i, j, k));
+                        }
+                    }
+                worstMean = std::max(worstMean, std::fabs(mean - mean0));
+                (s <= 60 * 40 ? vEarly : vLate) = std::max(s <= 60 * 40 ? vEarly : vLate, v);
+            }
+            std::printf("[ swe3 ] share lake %4.1f m, %-15s: mean off by at most %.3f mm, worst column at the end %.3f mm, |vz| %.5f, "
+                        "|v| %.5f m/s at the end; max |v| %.4f first 60 s, %.4f last 60 s; CFL limit at least %lld us\n", lvl * 1e-6,
+                        kBed3[(int)bed], worstMean * 1e3, worstCol * 1e3, vz, v, vEarly, vLate, (long long)minLim);
+            EXPECT_GE(minLim, 12500) << "the default substep: 25 ms in two";
+            EXPECT_LT(worstMean, 0.001);
+            EXPECT_LT(worstCol, 0.001);
+            EXPECT_LT(vz, 0.01);
+            EXPECT_LT(vEarly, 0.5);
+            EXPECT_LE(vLate, vEarly);
+            EXPECT_LT(v, 0.01);
+            EXPECT_EQ(mass, 0);
+        }
+}
+
+// The same lakes stepped at the CFL's own limit (dtUs 0) or with substeps of dtUs (the limit if that is shorter); shares false:
+// every share taken away. `speeds`: max |v| over each minute, looked at once a second.
+double MaxSpeed(const Cells& c) {
+    double v = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        for (int j = 0; j < c.ny(); ++j)
+            for (int i = 0; i < c.nx(); ++i)
+                if (c.fillUm(i, j, k) >= 10000) v = std::max(v, Speed3(c, i, j, k));
+    return v;
+}
+AtLimitResult ShareLakeAtLimit(Bed3 bed, int64_t lvl, int64_t bump, int seconds, JobSystem* js = nullptr, int64_t dtUs = 0, bool shares = true,
+                               std::vector<double>* speeds = nullptr) {
+    Cells c(C3(20, 12, (int)(lvl / 1000000) + 2));
+    c.setJobs(js);
+    LakeBed(c, bed);
+    if (!shares)
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i)
+                    if (c.shareUm(i, j, k) > 0) c.setShareUm(i, j, k, 0);
+    c.fillToLevelUm(lvl);
+    Bump(c, bump);
+    AtLimitResult r{ 0, 0, INT64_MAX, 0 };
+    int64_t look = 1000000;
+    if (speeds) speeds->assign((size_t)(seconds + 59) / 60, 0.0);
+    for (int64_t t = 0; t < seconds * 1000000ll;) {
+        const int64_t lim = c.cflLimitUs(), d = dtUs > 0 ? std::min(dtUs, lim) : lim;
+        r.minLim = std::min(r.minLim, lim);
+        c.substep(d);
+        t += d;
+        r.mass = std::max<int64_t>(r.mass, std::llabs(c.massErrorUm()));
+        if (speeds && t >= look) {
+            double& v = (*speeds)[std::min<size_t>((size_t)((look - 1) / 60000000), speeds->size() - 1)];
+            v = std::max(v, MaxSpeed(c));
+            look += 1000000;
+        }
+    }
+    r.v = MaxSpeed(c);
+    r.hash = c.stateHash();
+    return r;
+}
+
+// Switched off by the Planner's order (board 6659), limits unchanged: the target of #5363. Deep lakes keep a slow roller past
+// 60 s without shares too; turn this on again with that fix. Until then the gate is the next test.
+TEST(Swe3Share, DISABLED_DeepLakesAtCflLimitSettle) {  // #5363
+    for (Bed3 bed : { Bed3::Thin, Bed3::Random, Bed3::Slope })
+        for (int64_t lvl : { 5200000ll, 6200000ll, 8200000ll, 10200000ll }) {
+            const AtLimitResult r = ShareLakeAtLimit(bed, lvl, 500000, 60);
+            std::printf("[ swe3 ] share lake %4.1f m, %-15s, 0.5 m bump, 60 s at the CFL limit (from %lld us): |v| at the end %.4f m/s\n",
+                        lvl * 1e-6, kBed3[(int)bed], (long long)r.minLim, r.v);
+            EXPECT_LT(r.v, 0.01) << lvl;
+            EXPECT_GE(r.minLim, 12500);
+            EXPECT_EQ(r.mass, 0);
+        }
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20).hash;
+    EXPECT_EQ(ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20, &js8).hash, h1) << "8 threads";
+}
+
+// Gate (#5334 slice 1, until #5363 is fixed): every lake above is under 0.01 m/s at 120 s (highest measured .0095), mass exact, and
+// the hash is the same on 1, 4 and 8 threads. How shares compare with whole cells was judged once over 240 pairs of lakes
+// (5 bumps, 4 time steps; the Planner's rule, on #5334), not here: one pair is too erratic to be a gate.
+TEST(Swe3Share, DeepLakesAtCflLimitSettleIn120s) {
+    struct Case { Bed3 bed; int64_t lvl; std::future<AtLimitResult> r; };
+    std::vector<Case> cases;
+    for (Bed3 bed : { Bed3::Thin, Bed3::Random, Bed3::Slope })
+        for (int64_t lvl : { 5200000ll, 6200000ll, 8200000ll, 10200000ll })
+            cases.push_back({ bed, lvl, std::async(std::launch::async, [=] { return ShareLakeAtLimit(bed, lvl, 500000, 120); }) });
+    for (Case& q : cases) {
+        const AtLimitResult r = q.r.get();
+        std::printf("[ swe3 ] share lake %4.1f m, %-15s, 0.5 m bump, 120 s at the CFL limit (from %lld us): |v| at the end %.4f m/s\n",
+                    q.lvl * 1e-6, kBed3[(int)q.bed], (long long)r.minLim, r.v);
+        EXPECT_LT(r.v, 0.01) << q.lvl << " " << kBed3[(int)q.bed];
+        EXPECT_GE(r.minLim, 12500);
+        EXPECT_EQ(r.mass, 0);
+    }
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20).hash;
+    EXPECT_EQ(ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20, &js8).hash, h1) << "8 threads";
+}
+
+// A study over many bumps and steps (#5334, #5363), one line per lake with its max |v| in each minute: SWE_LAKES=<beds: 0 thin,
+// 1 random, 2 slope>, e.g. 012; SWE_LAKE_LEVELS_MM, SWE_LAKE_BUMPS_MM and SWE_LAKE_DT_US (0: the CFL limit) are comma lists;
+// SWE_LAKE_SHARES (1; 0: the same lake without; or 1,0), SWE_LAKE_SECONDS (120), SWE_LAKE_THREADS (1).
+TEST(Swe3Share, LakeStudy) {
+    const char* beds = std::getenv("SWE_LAKES");
+    if (!beds) GTEST_SKIP() << "a study: SWE_LAKES=012";
+    auto list = [](const char* name, const char* def) {
+        std::vector<int64_t> v;
+        const char* p = std::getenv(name);
+        for (p = p ? p : def; *p;) {
+            char* e = nullptr;
+            v.push_back(std::strtoll(p, &e, 10));
+            if (e == p) break;
+            p = *e ? e + 1 : e;
+        }
+        return v;
+    };
+    const int threads = (int)list("SWE_LAKE_THREADS", "1")[0], seconds = (int)list("SWE_LAKE_SECONDS", "120")[0];
+    std::vector<std::function<void()>> runs;
+    std::mutex out;
+    for (const char* b = beds; *b; ++b)
+        for (int64_t lvl : list("SWE_LAKE_LEVELS_MM", "5200,6200,8200,10200"))
+            for (int64_t bump : list("SWE_LAKE_BUMPS_MM", "500"))
+                for (int64_t dt : list("SWE_LAKE_DT_US", "0"))
+                    for (int64_t shares : list("SWE_LAKE_SHARES", "1")) {
+                        ASSERT_TRUE(*b >= '0' && *b <= '2');
+                        const Bed3 bed = (Bed3)(*b - '0');
+                        runs.push_back([=, &out] {
+                            std::unique_ptr<JobSystem> js(threads > 1 ? new JobSystem(threads) : nullptr);
+                            std::vector<double> v;
+                            const AtLimitResult r = ShareLakeAtLimit(bed, lvl * 1000, bump * 1000, seconds, js.get(), dt, shares != 0, &v);
+                            std::lock_guard<std::mutex> l(out);
+                            std::printf("LAKE bed=%s shares=%d level_mm=%lld bump_mm=%lld dt_us=%lld threads=%d limit_us=%lld mass=%lld hash=%016llx "
+                                        "end=%.7f minutes=", kBed3[(int)bed], (int)shares, (long long)lvl, (long long)bump, (long long)dt, threads,
+                                        (long long)r.minLim, (long long)r.mass, (unsigned long long)r.hash, r.v);
+                            for (double m : v) std::printf("%.7f ", m);
+                            std::printf("\n");
+                            std::fflush(stdout);
+                            EXPECT_EQ(r.mass, 0);
+                        });
+                    }
+    std::atomic<size_t> next{ 0 };
+    std::vector<std::thread> pool;
+    for (int w = 0; w < std::max(1, 6 / threads); ++w)          // the sandbox has 6 cores
+        pool.emplace_back([&] { for (size_t n; (n = next++) < runs.size();) runs[n](); });
+    for (std::thread& t : pool) t.join();
+}
+
+// Gate: exact mass, no negative fill, and the same hash with sleep off and on 1, 4 and 8 threads, for a dam break, a fall
+// and a drain over random shares.
+uint64_t ShareScene(JobSystem* js, bool sleep) {
+    Config3 cfg = C3(20, 24, 12, 500);
+    cfg.sleep = sleep;
+    Cells c(cfg);
+    c.setJobs(js);
+    ShareCaves(c, 9, 0, 1300000, 10, 6);
+    for (int k = 4; k < 11; ++k)
+        for (int j = 3; j < 20; ++j)
+            for (int i = 2; i < 8; ++i) c.setFillUm(i, j, k, c.openUm(i, j, k));
+    c.setSourceMm3s(16, 5, 11, 300000000);
+    c.setSourceMm3s(12, 20, 3, -100000000);
+    int64_t worst = 0;
+    int negative = 0;
+    for (int n = 0; n < 240; ++n) {
+        c.step(25000);
+        worst = std::max<int64_t>(worst, std::llabs(c.massErrorUm()));
+        for (int k = 0; k < 12; ++k)
+            for (int j = 0; j < 24; ++j)
+                for (int i = 0; i < 20; ++i) negative += c.fillUm(i, j, k) < 0;
+        if (n % 40 == 0) EXPECT_EQ(c.stateHash(), c.stateHashFull());
+    }
+    EXPECT_EQ(worst, 0);
+    EXPECT_EQ(negative, 0);
+    return c.stateHash();
+}
+
+TEST(Swe3Share, MassSleepAndThreads) {
+    const uint64_t ref = ShareScene(nullptr, true);
+    EXPECT_EQ(ShareScene(nullptr, false), ref) << "sleep off";
+    JobSystem js4(4), js8(8);
+    EXPECT_EQ(ShareScene(&js4, true), ref) << "4 threads";
+    EXPECT_EQ(ShareScene(&js8, true), ref) << "8 threads";
+}
+
+// Gate: sleep over shares skips quiet rows and is exact when a late spring wakes them.
+TEST(Swe3Share, SleepExactAndSkipsQuietRows) {
+    Config3 on = C3(12, 48, 10), off = on;
+    off.sleep = false;
+    Cells a(on), b(off);
+    for (Cells* c : { &a, &b }) { ShareCaves(*c, 21, 500000, 3400000, 9, 6); c->fillToLevelUm(6000000); }
+    int before = -1, minProc = 48;
+    for (int n = 0; n < 400; ++n) {
+        if (n == 80) {
+            before = a.processedRows();
+            for (Cells* c : { &a, &b }) c->setSourceMm3s(5, 45, 9, 200000000);
+        }
+        a.step(25000);
+        b.step(25000);
+        if (n > 80) minProc = std::min(minProc, a.processedRows());
+        if (n % 40 == 0) ASSERT_EQ(a.stateHash(), b.stateHash()) << "tick " << n;
+    }
+    EXPECT_EQ(a.stateHash(), b.stateHash());
+    EXPECT_EQ(before, 0);
+    EXPECT_LT(minProc, 48);
+}
+
+// A sill of 0.6 m inside one layer: water 0.5 m deep behind it stays, water 0.9 m deep runs over until it stands at the sill.
+TEST(Swe3Share, SillHoldsWaterBack) {
+    for (int64_t depth : { 500000ll, 900000ll }) {
+        Cells c(C3(12, 3, 3));
+        for (int j = 0; j < 3; ++j) {
+            ASSERT_TRUE(c.setShareUm(6, j, 0, 600000));
+            for (int i = 0; i < 6; ++i) c.setFillUm(i, j, 0, (int32_t)depth);
+        }
+        for (int n = 0; n < 120 * 40; ++n) c.step(25000);
+        double behind = 0, past = 0;
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 12; ++i) (i < 6 ? behind : past) += c.fillUm(i, j, 0) * 1e-6 / (i < 6 ? 18 : 15) * (i == 6 ? 0 : 1);
+        std::printf("[ swe3 ] sill 0.6 m, water %.1f m deep: after 120 s %.4f m behind it, %.4f m past it\n", depth * 1e-6, behind, past);
+        EXPECT_EQ(c.massErrorUm(), 0);
+        if (depth < 600000) { EXPECT_EQ(past, 0); EXPECT_NEAR(behind, 0.5, 1e-6); }
+        else { EXPECT_NEAR(behind, 0.6, 0.02); EXPECT_GT(past, 0.2); }
+    }
+}
+
+// (#5365) Water over a 0.6 m sill (a rock cell of 1 m in the whole-cell case) runs off until at most 2 mm stand over it, and a
+// finer time step leaves no more: 2D grid, whole 3D cells, 3D cells with a share. Each runs until the water behind the sill
+// has changed by under 0.5 um a minute for 5 minutes, or 2 hours. The second clause is waived for cells with a share (Planner,
+// 12-22): the velocity mix is 1/16 per substep whatever its length (passLimit), so finer steps brake more, and 1.75 mm are left
+// at 3.125 ms, none at 25 ms. Scaling the mix with dt made deep lakes blow up (#5363). The 2 mm hold for them too. Before a face kept what rounding its transfer leaves over,
+// any flow under 1/2 um a substep stood still: 1.8, 2.2 and 3.0 mm at 25 ms, 4.8, 4.1 and 13.0 mm at 3.125 ms.
+struct SillRest { double overMm = 0; int minutes = 0; bool still = false; int64_t massError = 0; };
+SillRest RunSill(int kind, int64_t dt) {
+    Grid g(Cfg2(12, 3, 1000));
+    Cells c(C3(12, 3, 3));
+    for (int j = 0; j < 3; ++j) {
+        if (kind == 0) g.setBedUm(6, j, 600000);
+        if (kind == 1) c.setSolid(6, j, 0, true);
+        if (kind == 2) c.setShareUm(6, j, 0, 600000);
+        for (int i = 0; i < 6; ++i) {
+            if (kind == 0) g.setDepthUm(i, j, 900000);
+            if (kind == 1) { c.setFillUm(i, j, 0, 1000000); c.setFillUm(i, j, 1, 300000); }
+            if (kind == 2) c.setFillUm(i, j, 0, 900000);
+        }
+    }
+    auto over = [&] {   // mean over the 18 columns behind the sill, mm
+        int64_t s = 0;
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 6; ++i) s += kind == 0 ? g.depthUm(i, j) : c.fillUm(i, j, 0) + c.fillUm(i, j, 1);
+        return s / 18e3 - (kind == 1 ? 1000 : 600);
+    };
+    SillRest r;
+    r.overMm = over();
+    for (int same = 0; r.minutes < 120 && !r.still; ++r.minutes) {
+        for (int64_t t = 0; t < 60000000; t += dt) { if (kind == 0) g.step(dt); else c.step(dt); }
+        const double was = r.overMm;
+        r.overMm = over();
+        same = std::fabs(r.overMm - was) < 0.0005 ? same + 1 : 0;
+        r.still = same >= 5;
+    }
+    r.massError = kind == 0 ? g.massErrorUm() : c.massErrorUm();
+    return r;
+}
+TEST(Swe3Share, SillDrainsAtAnySubstep) {
+    const char* name[3] = { "2D grid", "whole 3D cells", "3D cells with a share" };
+    std::future<SillRest> runs[3][2];
+    for (int kind = 0; kind < 3; ++kind)
+        for (int f = 0; f < 2; ++f) runs[kind][f] = std::async(std::launch::async, RunSill, kind, f ? 3125 : 25000);
+    for (int kind = 0; kind < 3; ++kind) {
+        const SillRest a = runs[kind][0].get(), b = runs[kind][1].get();
+        std::printf("[ swe3 ] sill, %s: over it %.4f mm at 25 ms (%s after %d min), %.4f mm at 3.125 ms (%s after %d min)\n", name[kind],
+                    a.overMm, a.still ? "still" : "draining", a.minutes, b.overMm, b.still ? "still" : "draining", b.minutes);
+        EXPECT_EQ(a.massError, 0);
+        EXPECT_EQ(b.massError, 0);
+        EXPECT_LE(a.overMm, 2.0) << name[kind];
+        EXPECT_LE(b.overMm, 2.0) << name[kind];
+        if (kind != 2) EXPECT_LE(b.overMm, a.overMm) << name[kind];   // waived for shares, see above
+    }
+}
+
+// (#5365) An edited face starts without a remainder: a bed height, rock or a share set beside it (so also a column that goes
+// from the 2D grid to 3D cells or back: its bed is set, and a new box has none). Not covered: the share setSolid(false)
+// drops in the cell above leaves that cell's other faces their remainder (at most half a um).
+TEST(Swe3Share, ClosedFacesForgetTheirRemainder) {
+    Grid g(Cfg2(6, 1, 1000));
+    Cells c(C3(6, 1, 3)), d(C3(6, 1, 3));
+    for (int i = 0; i < 6; ++i) { g.setDepthUm(i, 0, 500000 + 7001 * i); c.setFillUm(i, 0, 0, 500000 + 7001 * i); d.setFillUm(i, 0, 0, 500000 + 7001 * i); }
+    for (int n = 0; n < 7; ++n) { g.step(3125); c.step(3125); d.step(3125); }
+    for (int i : { 3, 4 }) {
+        ASSERT_NE(g.faceRemainder(0, i, 0), 0);
+        ASSERT_NE(c.faceRemainder(0, i, 0, 0), 0);
+        ASSERT_NE(d.faceRemainder(0, i, 0, 0), 0);
+    }
+    Cells moved(C3(6, 1, 3));
+    moved.adoptState(c, 0, 0);
+    EXPECT_EQ(moved.faceRemainder(0, 3, 0, 0), c.faceRemainder(0, 3, 0, 0)) << "3D on both sides before and after";
+    g.setBedUm(3, 0, 100000000);
+    c.setSolid(3, 0, 0, true);
+    ASSERT_TRUE(d.setShareUm(3, 0, 0, 250000));
+    for (int i : { 3, 4 }) {
+        EXPECT_EQ(g.faceRemainder(0, i, 0), 0);
+        EXPECT_EQ(c.faceRemainder(0, i, 0, 0), 0);
+        EXPECT_EQ(d.faceRemainder(0, i, 0, 0), 0);
+    }
+    EXPECT_NE(g.faceRemainder(0, 2, 0), 0) << "the faces further off keep theirs";
+}
+
+// Measured for the seam slice, not a gate on the depth: a stream on a slope in 3D cells with shares beside the 2D grid on the
+// same (snapped) bed. 80 x 4 columns, 0.25 m^2/s per metre of width; mean depth and speed over the middle 40 columns.
+TEST(Swe3Share, StreamOnASlopeBesideTheGrid) {
+    const int nx = 80, ny = 4;
+    for (int inv : { 40, 20, 10 }) {
+        const int nz = nx / inv + 3;
+        Cells c(C3(nx, ny, nz));
+        Config c2; c2.nx = nx; c2.ny = ny; c2.cellMm = 1000; c2.manningE4 = 300;
+        Grid g(c2);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const int64_t z = (int64_t)(nx - 1 - i) * 1000000 / inv;
+                ShareBed(c, i, j, z);
+                g.setBedUm(i, j, (int32_t)SnapBedUm(z, 1000000));
+            }
+        auto bedK = [&](int i, int j) { int k = 0; while (c.solid(i, j, k)) ++k; return k; };
+        for (int j = 0; j < ny; ++j) {
+            c.setSourceMm3s(0, j, bedK(0, j), 250000000); g.setSourceMm3s(0, j, 250000000);
+            c.setSourceMm3s(nx - 1, j, bedK(nx - 1, j), -2000000000); g.setSourceMm3s(nx - 1, j, -2000000000);
+        }
+        double d3 = 0, d2 = 0, gap = 0;
+        int n = 0;
+        int64_t sunk0 = 0, src0 = 0;
+        for (int t = 0; t < 120 * 40; ++t) {
+            c.step(25000); g.step(25000);
+            if (t == 80 * 40) { sunk0 = c.ledger().sunk; src0 = c.ledger().sourced; }
+            if (t < 80 * 40 || t % 10) continue;
+            for (int j = 0; j < ny; ++j)
+                for (int i = 20; i < 60; ++i, ++n) {
+                    double w = 0;
+                    for (int k = 0; k < nz; ++k) w += c.fillUm(i, j, k) * 1e-6;
+                    d3 += w; d2 += g.depthUm(i, j) * 1e-6; gap += std::fabs(w - g.depthUm(i, j) * 1e-6);
+                }
+        }
+        const double out = (double)(c.ledger().sunk - sunk0) / (c.ledger().sourced - src0);
+        std::printf("[ swe3 ] stream 1:%d: mean depth %.4f m in 3D, %.4f m in 2D (normal depth on the plane %.4f), mean |difference| per "
+                    "column %.4f m; outflow / inflow over 40 s %.3f\n", inv, d3 / n, d2 / n,
+                    std::pow(0.25 * 0.03 / std::sqrt(1.0 / inv), 0.6), gap / n, out);
+        EXPECT_NEAR(out, 1.0, 0.05) << "what goes in comes out";
+        EXPECT_EQ(c.massErrorUm(), 0);
+    }
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every

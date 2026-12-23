@@ -1,5 +1,6 @@
 #include "events.h"
 #include "audio.h"
+#include "playercues.h"
 #include "buildtool.h"
 #include "gamerng.h"
 #include "gameui.h"
@@ -141,7 +142,7 @@ namespace {
         // Heard and announced by the local player when it fell near them (it may have come down by another player).
         const float near = player.nearest == &body ? Vector3Distance(ground, body.toLocalOf(player.position, world.renderOrigin)) : 1e9f;
         if (near < 2000.0f) {
-            Audio_Play(Sfx::Dig, std::clamp(1.4f - near / 250.0f, 0.3f, 1.0f), 0.35f);
+            PlayerCue_Play(PlayerCue::MeteorImpact, std::clamp(1.4f - near / 250.0f, 0.3f, 1.0f));
             GameUI_Toast(TextFormat("A meteor came down %.0f m away", near));
         }
         // A last streak, down onto it.

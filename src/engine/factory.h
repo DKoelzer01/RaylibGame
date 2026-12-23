@@ -140,6 +140,11 @@ struct FactoryStatsView {
 };
 
 namespace Factory {
+    // (#3361 slice 2) The smith behind a forge request. cap 0: the local player's (SetSmithingSkillCap, SetSmithingPerks);
+    // else a joined smith's own. repairPct: durability an anvil repair gives on top of half; savePct: chance (%) a forged
+    // head keeps one unit of its metal.
+    struct Smith { int cap, repairPct, savePct; Smith(int c = 0, int r = 0, int s = 0) : cap(c), repairPct(r), savePct(s) {} };
+    void SetSmithingPerks(int repairPct, int savePct);
     void Start();                                    // spawns the simulation thread (idempotent)
     void Stop();
     void Reset();                                    // a new world / a load: forget every plot
@@ -157,7 +162,7 @@ namespace Factory {
     // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
     // with none. A joined client has only the anvil it watches (the host's ForgeState).
     using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
-    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out, int* heat = nullptr); // heat (permille): as of the last stroke
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot, as of
@@ -177,7 +182,10 @@ namespace Factory {
     bool SetAlt(uint64_t bodyId, uint32_t plotId, int part, const std::string& id);
     std::vector<std::string> AltsOf(PartType type);
     // (#1103) Light a campfire (lit = true) or put it out; other machines ignore it.
-    void SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit);
+    void SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit, uint32_t to = 0); // to: who (Cooking: a relit fire is their cook)
+    // (#3361) Cooking: how fast (percent, 100 = as the recipe) the campfire cooks that player starts from now on run.
+    // to 0: the local player. A cook already going keeps the speed it started with.
+    void SetCookSpeed(uint32_t to, int percent);
     // (#2072) A sealed ruin cache with a power opener (cache_openers.txt) is a consumer on its plot: a cable or a battery bank
     // against it charges its lock, at most its cap a tick and only from a network at its voltage or more. CacheCharged: how
     // full (0..1; 0 until the sim has it), from the last tick, without waiting for the sim. CacheSpend empties it (opened).
@@ -188,7 +196,7 @@ namespace Factory {
     // (#1269) A player turns a hand crank: it turns for 0.3 s after the last call (call it each frame RMB is held).
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
     // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
-    void Strike(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0); // skillCap > 0 (a joined smith's, from the host): that cap scores a Quick forge's piece, not the local one
+    void Strike(uint64_t bodyId, uint32_t plotId, int part, Smith smith = {}); // skillCap > 0 (a joined smith's, from the host): that cap scores a Quick forge's piece, not the local one
     // (#1613) Forging: a strike on a head's recipe (or a re-forge, SetMode 1 on an anvil holding a copy and a unit of its head's
     // material) plays one stroke of a forge session; when its strokes are done the piece's quality is Forge_Quality(pattern,
     // the anvil's cap Forge_AnvilCap, the skill cap) - heads carry it as q, a re-forge keeps the better of old and new and resets
@@ -203,11 +211,15 @@ namespace Factory {
     bool ForgeSession(uint64_t bodyId, uint32_t plotId, int part, ForgeSessionView& out, bool wait = false); // wait: block for the sim (the host's sync), not a try-lock
     // (#1613 slice 4) skillCap > 0: the host's replay of a joined player's request, scored at that player's cap, not the local one.
     // At most kForgeMaxMoves strokes a session (Forge_Replay's own limit). On a joined client both return false (it asks the host).
-    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv, int skillCap = 0);
-    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0);
+    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv, Smith smith = {});
+    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part, Smith smith = {});
     constexpr int kForgeMaxMoves = 4096;
     void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
     constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
+    // (#5373) The item an anvil's strikes work on, for the hammer gate: the recipe in progress, else the one picked, else the
+    // first input; "" with no inputs (no job: no wear). A composed copy on it (repair, re-forge) is its own job. A joined
+    // client has no recipe in progress: it reads the one the watched anvil's inputs and pick allow.
+    std::string AnvilJobItem(uint64_t bodyId, uint32_t plotId, int part);
     bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
@@ -296,7 +308,7 @@ namespace Factory {
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
     // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
     // the destination places them by the same part indices. Ids and indices only, never a world pose.
-    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts, const std::vector<int>& toParts = {});
     // (#3839) Forget a plot that no longer exists (a landed contraption's moving plot), after the queued machine moves.
     void DropPlot(uint64_t body, uint32_t plot);
 
@@ -364,6 +376,9 @@ inline std::function<void(uint32_t to, const std::string& item, int count)> gFac
 // (#1728) A machine finished a recipe (called from Factory::Sync on the main thread, once per finished output stack, in plot order;
 // never for the far summary sim's production): quests count it for the plot's owner without anyone taking the item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, const std::string& item, int count)> gFactoryMade;
+// (#3361) A campfire finished food that a player put on it (to: who started the cook, 0 the local player; count: the food
+// made). Called from Factory::Sync on the main thread.
+inline std::function<void(uint32_t to, int count)> gFactoryCooked;
 // Client (#332): the machine the screen or look-at panel views changed (Factory::View with SetRemote): ask the server for it.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part)> gFactoryRemoteWatch;
 

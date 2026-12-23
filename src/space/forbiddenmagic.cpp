@@ -75,12 +75,12 @@ const char* Forbidden_LevelName(ForbiddenLevel l) {
     return "";
 }
 
-void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, const ForbiddenCastEvent& ev) {
+void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, float& health, const ForbiddenCastEvent& ev, bool localQuest) {
     const ForbiddenCosts costs = Forbidden_Costs(ev.rings);
     const float mul = Forbidden_BurdenMul(caster.forbidden); // taint before the record
     Forbidden_Record(caster.forbidden, kTaintPerRing * (float)ev.rings);
-    QuestBook_Count("forbidden_cast", 1);
-    Strain_Add(caster, costs.strain * mul);
+    if (localQuest) QuestBook_Count("forbidden_cast", 1);
+    if (Strain_Add(caster, costs.strain * mul)) health = Burden_BacklashHealth(health, 100.0f); // (#5633)
     Burden_Add(caster, costs.burden * mul);
     std::vector<int> factions; // one record per faction, however many of its creatures saw it
     for (const uint64_t id : ev.witnessCreatures) {
@@ -183,8 +183,9 @@ TEST(ForbiddenMagic, EventDefaultsAndCostsScaleWithRings) {
 TEST(ForbiddenMagic, ReportTaintsAndWitnessFlee) {
     const double q0 = QuestBook_CountOf("forbidden_cast");
     MagicPlayerState caster; caster.forbidden.taint = 20.0f;
+    float health = 100.0f;
     ForbiddenCastEvent ev; ev.rings = 2;
-    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, ev);
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, health, ev);
     EXPECT_FLOAT_EQ(caster.forbidden.taint, 40.0f);
     EXPECT_DOUBLE_EQ(QuestBook_CountOf("forbidden_cast"), q0 + 1.0);
     EXPECT_FLOAT_EQ(caster.strain, 22.0f);
@@ -203,10 +204,21 @@ TEST(ForbiddenMagic, ReportTaintsAndWitnessFlee) {
     
     MagicPlayerState caster2;
     ForbiddenCastEvent ev2; ev2.rings = 1; ev2.witnessCreatures = { 8901 };
-    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster2, ev2);
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster2, health, ev2);
     EXPECT_FLOAT_EQ(Animals_FleeTimerOf(8901), 20.0f);
     ASSERT_TRUE(Animals_Despawn(8901));
     ForbiddenMagic_ForgetFactions();
+    QuestBook_Reset();
+}
+
+TEST(ForbiddenMagic, BacklashFromForbiddenStrainHurtsTheCaster) {
+    MagicPlayerState caster; caster.strain = 95.0f; caster.pool = 40.0f;
+    float health = 100.0f;
+    ForbiddenCastEvent ev; // 1 ring: 10 strain, past the backlash point
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, health, ev);
+    EXPECT_FLOAT_EQ(health, Burden_BacklashHealth(100.0f, 100.0f));
+    EXPECT_FLOAT_EQ(caster.pool, 0.0f);
+    EXPECT_FLOAT_EQ(caster.strain, 50.0f) << "every backlash resets the strain to half";
     QuestBook_Reset();
 }
 
@@ -228,11 +240,12 @@ TEST(ForbiddenMagic, WitnessFactionsRememberTheCasterOncePerCast) {
     EXPECT_EQ(Animals_FactionOf(1), -1);
 
     MagicPlayerState caster;
+    float health = 100.0f;
     ForbiddenCastEvent ev; ev.casterId = 7; ev.day = 12; ev.witnessCreatures = { 1 }; // no such animal
-    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, ev);
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, health, ev);
     EXPECT_EQ(ForbiddenMagic_FactionMemoryOf(faction), nullptr);
     ev.witnessCreatures = { 8901, 8902 };
-    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, ev);
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, health, ev);
     FactionMemory* m = ForbiddenMagic_FactionMemoryOf(faction);
     ASSERT_NE(m, nullptr);
     PlayerMemory* p = FactionMemory_Find(*m, 7);

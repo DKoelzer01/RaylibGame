@@ -19,4 +19,11 @@ inline int CpuThreads() {
 inline double LoadBudgetScale(int threads) {
     return std::max(1.0, 8.0 / (double)std::max(1, threads));
 }
+
+// (#4089) The play loading budget in seconds, counted from the screen's start: 90 s while it prepares the
+// spawn ring, 20 s otherwise, times LoadBudgetScale. `sawRing` = this screen has prepared a ring: it keeps
+// the 90 s after the ring completes, so a ring that took longer than 20 s does not time out on its last frame.
+inline double PlayLoadBudgetS(bool preparing, bool sawRing, int threads) {
+    return (preparing || sawRing ? 90.0 : 20.0) * LoadBudgetScale(threads);
+}
 #endif
