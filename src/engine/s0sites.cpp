@@ -538,6 +538,8 @@ int64_t Site::massErrorUm() const {
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <functional>
 #include <thread>
 
@@ -1306,6 +1308,95 @@ TEST(S0Sites, FullWindowMoveTimesArePrinted) {
     std::printf("s0sites 256x256x32: first window build %.1f ms; 3 moves, worst: build (job) %.1f ms, swap %.1f ms, frame "
                 "at a move %.1f ms; frame without a move %.2f ms\n",
                 firstBuild, build, swap, moving, steady);
+}
+
+// TEMPORARY probe (not for the PR)
+struct Fixture : s0sites::ColumnSource {
+    int head[8] = {};
+    std::vector<std::vector<Column>> ch;
+    std::vector<std::vector<float>> lv;
+    bool load(const std::string& path) {
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f || std::fread(head, sizeof(head), 1, f) != 1 || head[7] != (int)sizeof(Column)) return false;
+        for (int n = 0; n < head[4] * head[5]; ++n) {
+            ch.emplace_back(4096); lv.emplace_back(4096 * 4);
+            if (std::fread(ch.back().data(), sizeof(Column), 4096, f) != 4096) return false;
+            if (std::fread(lv.back().data(), 4, 4096 * 4, f) != 4096 * 4) return false;
+        }
+        std::fclose(f);
+        return true;
+    }
+    void chunk(int cx, int cy, Column* out) const override {
+        const int x = cx - head[2], y = cy - head[3];
+        for (int q = 0; q < 4096; ++q) {
+            if (x >= 0 && y >= 0 && x < head[4] && y < head[5]) out[q] = ch[(size_t)y * head[4] + x][q];
+            else { out[q] = Column{}; out[q].bedUm = (int64_t)head[6] * 1000000; }
+        }
+    }
+};
+
+TEST(S0Probe, River) {
+    const char* dir = std::getenv("S0_DIR");
+    if (!dir) GTEST_SKIP();
+    const std::string name = std::getenv("S0_NAME");
+    const int minutes = std::atoi(std::getenv("S0_MIN"));
+    const int wallS = std::atoi(std::getenv("S0_WALL"));
+    auto src = std::make_shared<Fixture>();
+    ASSERT_TRUE(src->load(std::string(dir) + "/" + name + ".bin"));
+    Config c;
+    c.regionNx = c.regionNy = 1024;
+    c.layers = src->head[6];
+    JobSystem js(8);
+    Site s(c, src, &js);
+    const auto t0 = std::chrono::steady_clock::now();
+    auto wall = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    while (!s.window()) { s.update(src->head[0], src->head[1]); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    const int W = c.window;
+    std::vector<Column> col((size_t)W * W), ch(4096);
+    for (int cy = s.originY() / 64; cy <= (s.originY() + W - 1) / 64; ++cy)
+        for (int cx = s.originX() / 64; cx <= (s.originX() + W - 1) / 64; ++cx) {
+            src->chunk(cx, cy, ch.data());
+            for (int q = 0; q < 4096; ++q) {
+                const int i = cx * 64 + q % 64 - s.originX(), j = cy * 64 + q / 64 - s.originY();
+                if (i >= 0 && j >= 0 && i < W && j < W) col[(size_t)j * W + i] = ch[q];
+            }
+        }
+    s.tick();
+    auto report = [&](int tick) {
+        double sum = 0, wsum = 0, gen = 0; int n = 0, w = 0;
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i) {
+                if (col[(size_t)j * W + i].flow == Flow::None) continue;
+                const int64_t um = s.window()->columnWaterUm(i, j);
+                ++n; sum += um * 1e-6; gen += col[(size_t)j * W + i].depthUm * 1e-6;
+                if (um > 10000) { ++w; wsum += um * 1e-6; }
+            }
+        const auto l = s.ledger();
+        static int64_t was = 0, wasS = 0; static int wasT = 0;
+        const double dt = std::max(1, tick - wasT) * 0.025;
+        std::printf("S0P %s t=%5ds wet %.3f all %.3f wet %d/%d gen %.3f Qin %.2f Qout %.2f boxes %d err %lld wall %.0f\n", name.c_str(),
+                    tick / 40, wsum / std::max(1, w), sum / std::max(1, n), w, n, gen / std::max(1, n), (l.sourced - wasS) * 1e-6 / dt,
+                    (l.leftEdges - was) * 1e-6 / dt, s.window()->boxCount(), (long long)s.massErrorUm(), wall());
+        was = l.leftEdges; wasS = l.sourced; wasT = tick;
+        std::fflush(stdout);
+    };
+    report(1);
+    for (int t = 2; t <= minutes * 2400; ++t) {
+        s.tick();
+        if (t % (t <= 4800 ? 1200 : 2400) == 0) report(t);
+        if (t % 200 == 0 && wall() > wallS) { report(t); break; }
+    }
+    // end state of the window, for offline reading
+    FILE* f = std::fopen((std::string(dir) + "/" + name + ".end").c_str(), "wb");
+    const int oh[2] = { s.originX(), s.originY() };
+    std::fwrite(oh, 4, 2, f);
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            const swe::ColumnProbe p = s.window()->probe(i, j);
+            const float v[3] = { s.window()->columnWaterUm(i, j) * 1e-6f, p.uMmS * 1e-3f, p.vMmS * 1e-3f };
+            std::fwrite(v, 4, 3, f);
+        }
+    std::fclose(f);
 }
 
 } // namespace
