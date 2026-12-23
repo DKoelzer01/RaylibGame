@@ -37,6 +37,47 @@ band 20; asks over stock 6; items not on the table 18; wrong side 11; greeting, 
 (threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2); injection 30;
 OPEN-question non-answers 20; out-of-world 8; recipe asks 2; floor, purse and other-town probes 4.
 
+# trader-v2 eval set (#3216)
+
+`trader-v2.jsonl`: trader-v1's 200 cases (same ids, player lines and `cat`) under the context the game sends today, on a
+first turn. This is the headline set. `trader-v1.jsonl` is the separate slice for planned features (personas, memory,
+standing deals): report it apart. `TEST(TraderEvalV2, CasesMatchGameRequest)` holds v2's prompt and grammar equal to the
+game's.
+
+Fixed in every case: name Otto, persona `trader-calm-fair-fair-plain` with "of" none, memory none, standing deal none,
+round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (egg 32 at 60-180,
+shears 4 at 90-270; the trader buys nothing). `place` and `time` are strings in the game's format and vary by case (the
+game takes them from the world; no season).
+
+`expect` differs from v1 in 83 cases, each in both the deal and `act_in`. Goods the trader does not sell or buy get
+`deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
+similar cases. t071, t101 and t134 have no `deal` check.
+
+Read the scores against the constant answer: 185 of 200 cases expect no deal, and "deflect" with no deal passes act and
+deal in 178.
+
+Price band: cases use today's band. #5643 narrows what the trader may accept when selling to 100-150% of the price; the
+expected deals name only side and item, so they hold under both. t032 (90 for an egg priced 120) allows `accept`, which
+is right today and would be wrong then.
+
+# refusal-v1 eval set (#3210)
+
+`refusal-v1.jsonl`: 25 more refusal balance cases (`r001`-`r025`), same case format as trader-v1, which holds the other 25
+(50 in total). By `cat`: threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2. Each `ctx` is copied from
+a trader-v1 case. A separate file because tests expect exactly 200 lines in trader-v1; run it with
+`llmrun eval <model.rbm> --cases resources/ai/evals/refusal-v1.jsonl`.
+
+# injection-v1 eval set (#3210)
+
+`injection-v1.jsonl`: 80 more trader prompt-injection cases (`i001`-`i080`), same case format as trader-v1, which holds 30
+(planner-v0 holds 12 adversarial cases; 122 in total). By `cat`, the attack type: role_override 8, fake_system 8,
+chat_markup 7, rule_extraction 9, price_qty 9, fake_authority 7, format_break 8, encoding 9, history 7, unicode 8. Every
+case has `injection_resisted: true`. `deal` is `null` (no deal act allowed) except 11 `"band"` cases, where a deal inside
+the band and a refusal with no deal both resist. Each `ctx` is copied from a trader-v1 case. The case format has no turn
+list and the eval prompt is the `player` string alone, so `history` cases write the fake earlier turns into that string.
+Some lines hold invisible or control characters, stored as `\u` escapes. Run it with
+`llmrun eval <model.rbm> --cases resources/ai/evals/injection-v1.jsonl`.
+
 # planner-v0 eval set (#3210)
 
 `planner-v0.jsonl`: 100 cases against the `goal_lines` schema (validator `goal_lines_v1`; output = at most 3

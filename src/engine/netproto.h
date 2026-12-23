@@ -12,12 +12,21 @@
 
 #include "dvec3.h"
 #include "factory.h" // MachineView (#332)
+#include <array>
 #include <cstdint>
 #include <string>
 #include <functional>
 #include <vector>
 
-constexpr uint32_t kNetProtocol = 139;// 1 was the text "join" of #311; 5: world time in Welcome and Pong (#339); 6 (unused); 7: world-gen settings in Welcome (#757); 8: terrain edit requests, refusals, inventory deltas (#329); 9: chat (#326); 10: building (#330); 11 is #776's; 12: player snapshots, delta-coded against acked states (#769); 13: animals (#334); 14: animal actions, damage to a player (#334); 15 (unused); 16: server-side survival (#337); 17: the suit colour in the loadout (#341); 18: beds (#800); 19: graves (#804); 20: the player id (UUID) in the hello (#346); 21: team quest books (#338); 22: crafting on the server (#338); 23: machines on the server (#332); 24 is #604's; 25: crafting from nearby chests, cursor takes (#854); 26 is #604's; 27: plants and farming (#335); 28: claim refusals (#343); 29: MachineAction 8, insert into one chest slot, 9: take some of an item from a chest (#862, landed after 30); 30: claim banners, the claims list (#343); 31: dropped piles in Graves, DropItems, CreativeGive (#865, #866); 32: recursive flag in CraftRequest (#946); 33: SkillState, the player's skills from the server, and SkillSpend (#920); 34: edit kind Till and the till flag (#1085); 35: a campfire's fire in MachineView (#1103); 36: the research lab part types in NetPart (#1193); 37: the magic machines (research table, mana siphon, mana dynamo) in NetPart (#1252); 38: Act bits LockOn and Dodge before MagicSight (#1216, #1218); 39: CreatureFx, creature shots and events to clients (#1343, #1364); 40: TeamState members' session and last seen, the team's claim budget and allies (#828); 41 is the Ladder part's (UI/UX); 42: the alchemy part types (distillery, essence tank, cauldron) in NetPart (#1254); 43: the Ladder part type, after the alchemy ones (#1105; 41 was its number before alchemy merged first); 44: the ladder (#1271): part types in NetPart, assembler mode in MachineView; 45: per-item data in InventoryDelta (#1446); 46: per-slot data in MachineView, data in MachineAction (#1446 step 2b); 47: output-slot data in MachineView (#1446 step 2c); 48: SetGem, a gem set in a composed copy (#1219); 49: heavy and from-behind flags in AnimalHit (#1509); 50: the lathe and wiremill part types in NetPart (#1614); 51: the multiblock part types (controller, casing, hatch) in NetPart (#1429); 52: multiblock forming (NetPartOp Form, the formed flag) (#1429); 53: a creative flyer's pose in each input step (#1922); 54: the trip hammer and mixer part types in NetPart (#1734); 55: the rotary sieve part type (#1734); 56: the rotary pump part type (#1734); 57: TeamStore, the team's progression store to its members (#1886); 58 (unused, was #2047's first number); 59: belt sync, BeltSnapshot, BeltSteps, BeltResync (#1735); 60: the ruin cache part type in NetPart, MachineAction 13 opens a cache (#2072); 61: staging and ladder merged (sync, #2097); 62: a drill's statuses in MachineView (no deposit, depleted, too close, #2071); 63: the borehole rig part types in NetPart, a drill's units left in MachineView (#2071); 64 (on neither base); 65: MapPin and ResearchQueue, a client's map pins and research queue changes for its team (#1886); 66: MachineAction 14 and the alternate recipe (#2169, staging); 67: staging and ladder merged again (sync, #2103); 68: belt runs laid and taken up from a client, NetPartOp BeltAdd and BeltRemove (#2054, ladder); 69: ladder with #2054 merged into the sync (#2103); 70: staging's erosion bake download (#998); 71: MachineAction 15 an assembler's mode, 16 a recipe pick (were 11, 12: the dungeon's vault and lever codes, #2326); 72: the ladder merged into staging, with the erosion bake download (#2381); 73 is #2169's (ruin caches); 74: MagicState, a player's magic state (sight, pool, studies, potions) to its owner (#2400); 75: a machine's alternate recipe in MachineView, MachineAction 14 chooses it (#2169; its numbers 66 then 73 were taken before it merged); 76-78 are other open PRs'; 79: TomeUnlock and TomePages, the team's tome pages owned by the server (#2592; NetMsg 58, 59); 80: Fire, a joined player's throw or shot, and players' shot kinds in CreatureFx (#1222); 81: the mana mixer and infusion coil part types in NetPart (#2393); 82: MachineAction 17, a phial or full jar used on an alchemy vessel (#1400); 83: the shrine part type in NetPart (#2402; was 76); 84: FocusEdit and FocusSlot, a focus's spell programs inscribed by a client and sent to its owner (#2595); 85: the run line of a watched alchemy vessel in MachineView (#1401; was 78 then 84); 86: VoxelMaterial ManaField (20) in the terrain delta materials (#2581); 87: CastRequest, CastResult and SpellFx, a joined player's spell cast on the server and its effects to the clients (#2597; NetMsg 62-64); 88: the hatch part type in NetPart, its open bit in the part material, MachineAction 18 swings it (#1275); 89: Welcome's difficulty may be 3 (Easy, appended after hard; the layout is unchanged, an older client would refuse the range, #3278); 94: Fire carries the held cell (the launcher copy that fires), so the host picks the right one of two same-id copies (#3397; 90-93 are other open PRs'; 95 was reserved for #3405, which became 101); 96: SkillSlot, a joined player's keystone slot or unslot, checked by the server (#3377; NetMsg 65); 99: GearBench, a joined player's salvage or bench affix, checked by the server (#3353; NetMsg 66); 100: Fire and AnimalHit carry the held copy as its record (item + data) in place of Fire's cell hint, so the host picks the right one of two same-id copies (#3472); 101: NetPartOp Micro, microblock edits as boxes of bits in part requests and plot edits (#3405; was reserved as 93, then 95, 97, 98: 99 and 100 landed first); 102: GearBench ops 3 and 4, a joined player's reforge (reroll the affixes, raise the rarity by one), checked by the server like ops 1 and 2 (#3354); 103: GearBench op 5, affix transfer, carries a second record (the target copy: item2 + data2 after the affix field), checked by the server (#3354); 104: MsgGearBench op 6, one socket added at the gear bench, checked by the server like ops 1 and 2; the range check is the only change, the layout is unchanged (#3354); 105: MachineStates carries the anvil workpieces of a plot (part, item name), so a joined client draws the piece on its anvil (#3913); 107: MachineStates carries the stalled and unpowered parts of a plot, so a joined client shows the same stall and unpowered reasons as the host (#3914); 108: MsgInput.aboard, a rider's seat pose in each input step (the fly pose fields carry it; #3701); 109: the valley roof part type in NetPart (#3727); 110: MsgInventoryDelta.fresh and MachineView.inFresh (food freshness, #3906) and TrapFx, a dungeon trap event (NetMsg 67, #3945; both under #3907); 112: ArmourOp and ArmourWorn (NetMsg 68, 69; armour worn by joined players, #3345), MsgDamage dealt, type, extraType, extraAmount, outcome (#3907) and knockX, knockY, knockZ, hitFx (the shove and the hit feel, #3907), CaveGasBlast (NetMsg 70; a methane pocket set off, #3907); 113: MsgDamage.status, the status effect a creature hit brings to a joined player (#4021; under #3907); 116: MachineAction 19, a milestone hand-in at a lab the host runs on the requester's inventory and team (#3770; under #3907; 114, 115 are other open PRs'); 117: the belt snapshot decoder's bound rises from Belt to Tube, a tube run crosses the wire (encoder and layout unchanged; #1695); 120: MachineStates carries each working part's work-rate percent (0..100) parallel to working (#4211); 121: TradeRequest and TradeResult, a joined player's trade with an NPC trader, validated by the host (#4032; NetMsg 71, 72; under #3907); 123: the five fluid lockstep messages FluidStamp, FluidMismatch, FluidResyncWant, FluidState, FluidAction (NetMsg 73-77) and MsgTerrainEdit.fluidTick (#333; 122 is #3340's); 125: the LaunchPad part type in NetPart (appended before Count; the layout is unchanged) (#4326); 126: Fluid::StateHash is a fold of cached per-brick hashes, so the value in FluidStamp differs from 125's for the same state; no layout change (#4883); 127: TreePlants, the planted trees (NetMsg 78): a full snapshot to a joining client and the changes after (#4325); 129: building-generator part types Slab2..Board in NetPart, before the LaunchPad (#3244; was 124, then 89, then 91, then 97, then 110, then 111, then 112, then 114, then 118, then 119, then 126, then 127, then 128; LaunchPad is 125 and now follows Board); 130: FlareThrow, a host's thrown flare to clients on its body (#2079; NetMsg 79; was 128); 132: BarterRequest and BarterResult (NetMsg 80, 81), a joined player\'s trade with the visiting caravan, checked by the host (#3781; under #3907); 134: CaravanState (NetMsg 82), the visiting caravan's visit, stand and stock to joined clients (#3781; 133 is other open PRs'); 135: ForgeAction and ForgeState (NetMsg 83, 84): a joined player's anvil strokes replayed by the host, and the forge session sent back to the player watching the anvil (#1613); 136: the station module part types (StationHabitat, StationStorage, StationPower, DockingPort) in NetPart, appended before Count (#1275; the layout is unchanged); 139: MachineView carries a rotation machine's RPM, status, speed and stress, for a joined client's look-at panel (#3949; 137, 138 are other open branches')
+// (#5619) kNetProtocol is generated, not numbered by hand: cmake/net_protocol.cmake writes it from the file names in
+// src/engine/protocol/ (one file per wire change) as ((164 + files) << 20) | a 20-bit hash of the names, so two branches
+// that changed the wire differently never share a value. Each file's text says what that change was.
+#include "net_protocol_gen.h"
+
+// "166 (1a2b3)": the count (later is newer) and the hash. A value from before #5619 is a plain number: "157".
+std::string NetProtocolText(uint32_t v);
+// The refusal a player reads: both values and which side is older, or "different build" when the counts are equal.
+std::string NetProtocolRefusalText(uint32_t server, uint32_t client);
 enum class NetMsg : uint8_t {
     Hello = 1,     // client -> server: protocol, build, player name, password
     Welcome,       // server -> client: the session, the world to regenerate (JoinInfo), server settings
@@ -57,7 +66,7 @@ enum class NetMsg : uint8_t {
     MachineView = 35,   // server -> client (#332): the full view of a machine it watches, a few times a second
     MachineStates = 36, // server -> client (#332): which machines of a plot work now (animations, smoke), when it changes
     TeamState = 37,     // server -> client (#604): the player's team (name, members online with their health) and an invite waiting
-    PlantAction = 38,   // client -> server (#335): fell a plant (tree, bush, loose stone), plant or harvest a farmland part
+    PlantAction = 38,   // client -> server (#335): fell a plant (tree, bush, loose stone), plant or harvest a farmland part, plant a sapling
     Plants = 39,        // server -> client (#335): plants removed (id, world time: regrowth runs on the shared clock), at the join and as they go
     FarmFields = 40,    // server -> client (#335): the crops on farmland near the client (crop, growth), when they change
     Claims = 41,        // server -> client (#343): the land claims (team, colour, where, how far; ours / allowed), when they change
@@ -107,6 +116,12 @@ enum class NetMsg : uint8_t {
     CaravanState = 82,  // server -> clients (#3781): the visiting caravan (visit active, end, stand, stock); at join and on every change
     ForgeAction = 83,   // client -> server (#1613): a stroke, the finish, the Quick forge switch or a Quick strike at an anvil; the host checks reach, claims and the hammer, and replays it
     ForgeState = 84,    // server -> the player watching an anvil (#1613): its forge session (grid, heat, strokes), or none, when it changes
+    VoiceChat = 87,     // either way (#3134): one 20 ms Opus frame, unreliable; the host relays it to players within kNetVoiceRangeM (85, 86 are other open PRs')
+    Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85, 86 are other open PRs')
+    RitualRequest = 89, // client -> server (#5443): start a ritual; the server takes the site, the cost and the gates from its own copy of the player
+    RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
+    Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
+    GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -190,7 +205,7 @@ struct MsgWelcome {
     // 0 when it has none to send. A client whose cache holds another hash asks for it (BakeWant) instead of baking ~5 min.
     uint64_t bakeHash = 0, bakeBytes = 0;
 };
-enum class NetReject : uint8_t { Protocol = 1, Build, Password, Full, Banned, NameTaken, Malformed };
+enum class NetReject : uint8_t { Protocol = 1, Build, Password, Full, Banned, NameTaken, Malformed, Starting }; // Starting (#2824): not ready for joins yet; the client retries
 const char* NetRejectText(NetReject r);
 struct MsgReject { NetReject reason = NetReject::Malformed; std::string detail; };
 enum class NetBye : uint8_t { Quit = 1, ServerClosed, TimedOut, Kicked };
@@ -264,6 +279,15 @@ struct MsgAnimals {
 struct MsgAnimalHit { uint64_t netId = 0; uint8_t action = 0; uint8_t flags = 0; std::string item, data; }; // 0 hit, 1 feed, 2 take its product; flags (#1509, a hit): 1 heavy, 2 from behind
 struct MsgVitals { float health = 100.0f, food = 100.0f, oxygen = 100.0f, power = 100.0f, temperature = 20.0f; uint8_t flags = 0; uint16_t deaths = 0; }; // flags: 1 dead, 2 breathable, 4 vacuum, 8 underwater, 16 life support, 32 sick, 64 headlamp
 struct MsgUseItem { std::string item; };
+// (#5327) kind 0: a creature, id its net id; 1: a mana node, id the node's id, at its direction; 2: rock, at the body-local point
+struct MsgStudy { uint8_t kind = 0; uint64_t id = 0; float at[3] = { 0, 0, 0 }; };
+struct MsgRitualRequest { std::string id; };                                   // (#5443) rituals.txt's id, nothing else
+struct MsgRitualResult { bool done = false; std::string id, text; bool glyph = false; }; // (#5443) glyph: it answers a GlyphCast
+// (#5443) A glyph cast: the drawing as quantised points (0..255 a side), or quick picks (sign codes, glyphs.h), one of
+// the two. No precision: the server reads the drawing itself. The reader refuses anything past these bounds.
+constexpr size_t kNetGlyphMaxStrokes = 12, kNetGlyphMaxStrokePoints = 500, kNetGlyphMaxPoints = 1500, kNetGlyphMaxPicks = 8;
+using NetGlyphStroke = std::vector<std::array<uint8_t, 2>>;
+struct MsgGlyphCast { std::vector<NetGlyphStroke> strokes; std::vector<uint8_t> picks; };
 struct MsgBedUse { std::string body; uint32_t plot = 0; int32_t cell[3] = { 0, 0, 0 }; }; // #800: the bed's origin cell
 struct MsgQuestBook { uint32_t team = 0; std::string text; }; // #338 (at most 64 KB)
 struct MsgTeamStore { // #1886: the team's TeamStore_Text
@@ -418,9 +442,10 @@ struct MsgDamage { float amount = 0.0f; uint8_t kind = 0; bool hasSource = false
     // 2 dodged, 4 blocked). type/extraType: DamageType (damage.h).
     float dealt = 0.0f; uint8_t type = 0, extraType = 0; float extraAmount = 0.0f; uint8_t outcome = 0;
     // (#3907) knockX/Y/Z: the shove Combat_DamageFor applied, m/s, in the victim's body-local frame; 0 0 0 none (parried, dodged,
-    // flying). hitFx: 0 legacy (no new feel), 1 landed, 2 blocked, 3 parried or dodged.
+    // flying). hitFx: 0 legacy (no new feel), 1 landed, 2 blocked, 3 parried or dodged, 4 missed (a caption only: no hit).
     float knockX = 0.0f, knockY = 0.0f, knockZ = 0.0f; uint8_t hitFx = 0;
     uint8_t status = 0; // (#4021) the StatusKind the hit brings (damage.h); 0: none
+    uint8_t shot = 0; // (#3907) a creature's shot: 1 stone, 2 spear, 3 dart; 0 not a shot
 };
 // (#1343, #1364) What a client needs to see and hear creatures: shots launched (it flies them itself: start, velocity, kind: a
 // projectiles.txt row, 0 stone, 1 spear, 2 dart, then the players' shots since #1222), shots ended (hit or stopped), and creature
@@ -463,6 +488,7 @@ struct MsgTerrainEdit {
     float hx = 0, hy = 0, hz = 0;    // box half extents (box only), along the body axes of ax/ay/az
     float ax[3] = { 1, 0, 0 }, ay[3] = { 0, 1, 0 };
     int8_t paint = -1;
+    uint8_t maxTier = 0;             // (#2788) carve only ground of this pickaxe tier or lower (0: no limit; at most 4)
     float strength = 0.0f;           // the soft brush (neither carve nor fill): density added (> 0) or taken
     uint32_t session = 0, seq = 0;   // whose request it applied (0: the server's own) and its number (#329)
     uint32_t fluidTick = 0;           // (#333) the host's fluid tick this edit applies at (clients queue it to that tick; 0: unstamped)
@@ -518,6 +544,7 @@ struct MsgPartRequest {
     uint64_t body = 0;                // NetId
     uint32_t plot = 0;                // 0: place into a new plot at `anchor`
     float anchor[3] = { 0, 0, 0 };    // the new plot's body-local anchor (exact floats: the plot frame is built from them)
+    float facing[3] = { 0, 0, 0 };    // (#5128) the new plot's heading, a body-local unit vector; all zero: the cardinal frame
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 1;               // Form (written only for it)
@@ -533,6 +560,7 @@ struct MsgPlotEdit {
     uint64_t body = 0;
     uint32_t plot = 0;
     float anchor[3] = { 0, 0, 0 };    // NewPlot
+    float facing[3] = { 0, 0, 0 };    // NewPlot (#5128)
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 0;               // Form: 1 formed, 0 unformed (written only for it)
@@ -540,6 +568,12 @@ struct MsgPlotEdit {
     NetMicro micro;                   // Micro (#3405)
 };
 struct MsgChat { uint32_t from = 0; std::string text; }; // #326: from = the sender's session (0 the server; a client's own is ignored)
+// (#3134) Proximity voice: one Opus frame. from = the speaker's session (a client's own is ignored); seq rises per speaker;
+// talk 0 continue, 1 start, 2 end. No position: listeners use the speaker's replicated one.
+constexpr size_t kNetVoiceOpusMax = 400;  // bytes of Opus in one message (= kVoiceOutCap, voicechat.h)
+constexpr float kNetVoiceRangeM = 50.0f;  // the host relays to players this near the speaker (ruling 2026-12-17)
+enum : uint8_t { kNetVoiceContinue = 0, kNetVoiceStart = 1, kNetVoiceEnd = 2 };
+struct MsgVoiceChat { uint32_t from = 0, seq = 0; uint8_t talk = kNetVoiceContinue; std::vector<uint8_t> opus; };
 // Join-in-progress sync (#776): at a join the server takes a snapshot of the world's edits (terrain regions, plots) and
 // sends its index in pages; the client answers with the entries it lacks (it compares each region's hash with its own:
 // a rejoin with a cached client save fetches only what changed); the server streams those, nearest first, in pieces
@@ -553,6 +587,7 @@ struct MsgSyncIndex { uint32_t snapshot = 0; uint16_t page = 0, pages = 1; uint3
 struct MsgSyncWant { uint32_t snapshot = 0; uint32_t total = 0; std::vector<uint8_t> bits; }; // bit i: entry i is wanted
 struct MsgSyncData { uint32_t snapshot = 0, entry = 0, offset = 0, size = 0; std::vector<uint8_t> bytes; };
 struct MsgSyncDone { uint32_t snapshot = 0, entries = 0; uint64_t bytes = 0; };
+struct MsgResync {};
 // #998: the erosion bake file, shipped to a joining client in order on the reliable channel.
 constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
 constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
@@ -578,10 +613,12 @@ void NetWrite(NetWriter& w, const MsgPartRequest& m);
 void NetWrite(NetWriter& w, const MsgPartRefused& m);
 void NetWrite(NetWriter& w, const MsgPlotEdit& m);
 void NetWrite(NetWriter& w, const MsgChat& m);
+void NetWrite(NetWriter& w, const MsgVoiceChat& m); // (#3134)
 void NetWrite(NetWriter& w, const MsgSyncIndex& m);
 void NetWrite(NetWriter& w, const MsgSyncWant& m);
 void NetWrite(NetWriter& w, const MsgSyncData& m);
 void NetWrite(NetWriter& w, const MsgSyncDone& m);
+void NetWrite(NetWriter& w, const MsgResync& m);
 bool NetRead(NetReader& r, MsgHello& m);
 bool NetRead(NetReader& r, MsgWelcome& m);
 bool NetRead(NetReader& r, MsgReject& m);
@@ -601,10 +638,12 @@ bool NetRead(NetReader& r, MsgPartRequest& m);
 bool NetRead(NetReader& r, MsgPartRefused& m);
 bool NetRead(NetReader& r, MsgPlotEdit& m);
 bool NetRead(NetReader& r, MsgChat& m);
+bool NetRead(NetReader& r, MsgVoiceChat& m);
 bool NetRead(NetReader& r, MsgSyncIndex& m);
 bool NetRead(NetReader& r, MsgSyncWant& m);
 bool NetRead(NetReader& r, MsgSyncData& m);
 bool NetRead(NetReader& r, MsgSyncDone& m);
+bool NetRead(NetReader& r, MsgResync& m);
 void NetWrite(NetWriter& w, const MsgBakeWant& m);
 bool NetRead(NetReader& r, MsgBakeWant& m);
 void NetWrite(NetWriter& w, const MsgBakeData& m);
@@ -625,6 +664,14 @@ void NetWrite(NetWriter& w, const MsgVitals& m);
 bool NetRead(NetReader& r, MsgVitals& m);
 void NetWrite(NetWriter& w, const MsgUseItem& m);
 bool NetRead(NetReader& r, MsgUseItem& m);
+void NetWrite(NetWriter& w, const MsgStudy& m);
+bool NetRead(NetReader& r, MsgStudy& m);
+void NetWrite(NetWriter& w, const MsgRitualRequest& m);
+bool NetRead(NetReader& r, MsgRitualRequest& m);
+void NetWrite(NetWriter& w, const MsgRitualResult& m);
+bool NetRead(NetReader& r, MsgRitualResult& m);
+void NetWrite(NetWriter& w, const MsgGlyphCast& m);
+bool NetRead(NetReader& r, MsgGlyphCast& m);
 void NetWrite(NetWriter& w, const MsgBedUse& m);
 bool NetRead(NetReader& r, MsgBedUse& m);
 void NetWrite(NetWriter& w, const MsgGraves& m);

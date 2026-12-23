@@ -255,6 +255,7 @@ void LoadShipped() {
     ASSERT_TRUE(SpellTokens_Load());
 }
 const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Find(id)]; }
+struct ShippedTokensAfter { ~ShippedTokensAfter() { EXPECT_TRUE(SpellTokens_Load()); } };   // later tests see the shipped table
 }
 
 TEST(SpellTokens, LoadsTheShippedTable) {
@@ -445,6 +446,7 @@ TEST(SpellTokens, RejectsTwoRoots) {
 TEST(SpellTokens, CarrierKeysParse) {
     ASSERT_TRUE(Mana_Load());
     ASSERT_TRUE(SpellTokens_Load());
+    ShippedTokensAfter reload;
     const std::string shipped = "token root | rt | root | Root\n";
     std::string text = shipped +
         "token bolt | bo | carrier | Bolt | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point\n"

@@ -36,6 +36,8 @@ RAYLIBGAME_NET_INTEREST="${INTEREST:-1}" RAYLIBGAME_SOAK_PLAYERS=$((n + 1)) RAYL
 hp=$!
 # Up: listening and the world streamed in ("World ready in ...").
 until grep -qi "world ready" "$dir/host_${n}_i${INTEREST:-1}.log" 2>/dev/null || ! kill -0 "$hp" 2>/dev/null || [ $SECONDS -gt 300 ]; do sleep 2; done
+# (#2824) Joins before the world fingerprint's samples are in are refused (the bots don't retry).
+until grep -q "the world fingerprint's samples took" "$dir/host_${n}_i${INTEREST:-1}.log" 2>/dev/null || ! kill -0 "$hp" 2>/dev/null || [ $SECONDS -gt 400 ]; do sleep 2; done
 echo "soak: host up after ${SECONDS} s; $n bots for ${secs} s, ${lag} ms lag each way, ${loss}% loss, interest ${INTEREST:-1}"
 RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_NET_LOSS="$loss" RAYLIBGAME_NET_SEED=2 \
     timeout $((secs + 400)) "$exe" --join "127.0.0.1:$port" --name observer --bots "$n" --soak "$secs" > "$dir/swarm_${n}_i${INTEREST:-1}.log" 2>&1 &

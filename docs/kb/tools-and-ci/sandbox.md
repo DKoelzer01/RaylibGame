@@ -1,14 +1,14 @@
 ---
 id: tools-and-ci.sandbox
-title: tools/sandbox.sh - build and run a commit on deweyserver
+title: tools/sandbox.sh - build and run a commit in the build sandbox
 kind: recipe
 area: tools-and-ci
-topics: [sandbox, deweyserver, build, tests]
-sources: [tools/sandbox.sh, tools/ci/compile_slot.sh, src/engine/gpucompute.cpp, CLAUDE.md#The machine slot, "#2127", "#2345", "#1769", "#1758"]
+topics: [sandbox, devbox, build, tests]
+sources: [tools/sandbox.sh, tools/ci/compile_slot.sh, src/engine/gpucompute.cpp, CLAUDE.md#The machine slot, "#2127", "#2345", "#1769", "#1758", "#5172", "kb proposal 2130"]
 paths: [tools/sandbox.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Tools and CI
+verified: 2026-12-22 8750aac5 kb-cards-1222 (coordinator-22)
 status: reviewed
 ---
 Use the sandbox for compile, unit-test and headless loops: it needs no machine slot and nothing runs on the PC.
@@ -16,7 +16,7 @@ Use the sandbox for compile, unit-test and headless loops: it needs no machine s
 **Steps**
 1. Commit. The sandbox builds your last **commit**; uncommitted changes are not sent. A detached HEAD is refused.
 2. Run `tools/sandbox.sh '<command>'` through `tools/quiet.sh --`. Inside the command `$GAME` is the game binary and
-   `$TESTS` the unit-test binary. Quote the command with single quotes so the variables expand on the server.
+   `$TESTS` the unit-test binary. Quote the command with single quotes so the variables expand in the sandbox.
 3. Read the summary line and the exit code; the full log is under `build/logs/`.
 
 **Examples**
@@ -26,8 +26,10 @@ Use the sandbox for compile, unit-test and headless loops: it needs no machine s
 - `tools/sandbox.sh '$GAME --seed 42 --bench 1 --cave-stats 400'` (cave tools need `--bench 1` to create the world)
 
 **What it does:** pushes HEAD to a scratch ref `refs/sandbox/<branch>-<8 hex of the commit>` (not your branch: push
-that yourself, #2127), runs the server's `~/rg-sandbox/rb.sh` over ssh, which builds that ref (Linux, headless,
-`-O1` fast build, warm ccache, under a compile slot) and runs the command, then deletes the scratch ref.
+that yourself, #2127), then runs `$HOME/rg-sandbox/rb.sh` directly when that file
+exists and is executable, else over ssh on host `devbox` (#5172). `rb.sh` builds that ref (Linux, headless,
+`-O1` fast build, warm ccache, under a compile slot) and runs the command; the scratch ref is deleted on exit.
+`tools/ci/bisect_scenario.sh` reaches the sandbox the same way (#5172).
 
 **Limits**
 - Linux headless: no window, no captures, no camera feel. A scenario runs as on the runner's PR tiers.

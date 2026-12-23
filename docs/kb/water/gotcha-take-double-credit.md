@@ -8,7 +8,7 @@ sources: [src/engine/fluid.cpp:Fluid::Take, src/engine/fluid.cpp:pendingTakes, "
 paths: [src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 031bbbcc kb-factcheck-water5-3893
 status: reviewed
 ---
 Symptom: water made from nothing. Two buckets or a pump taking twice from one small pool within a tick each got the

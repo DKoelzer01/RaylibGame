@@ -23,6 +23,11 @@
 // - Continuity: each face moves one integer depth T (micrometres of the column it leaves), subtracted from one column
 //   and added to the other in the same pass: mass is exact. A per-column positivity limiter scales a column's outgoing
 //   faces so it never gives more than it holds (depth never goes negative, no clamping that would create water).
+//   What rounding T to whole um leaves over stays with the face (at most half a um, in 2^-15 um) and joins its next
+//   transfer (#5365). Dropped every substep, any flow under 1/2 um a substep never moved: water stood still 1.8 mm over a
+//   sill at 25 ms substeps and 4.8 mm at 3.125 ms. It is a memory of flow, not water: no ledger counts it. A face
+//   that carries nothing, a limited face and an edited one (bed, velocity) forget it, so sleeping tiles hold none.
+//   Sim state outside stateHash, as the films' marks: a difference in it shows in the depths. absorb and crop copy it.
 // - Wet/dry: a face whose deeper reconstructed side is not above wetEpsUm carries nothing.
 //
 // Fixed point (no float anywhere in the state or the step: results do not depend on compiler, -O level or FTZ)
@@ -50,15 +55,21 @@
 //
 // Films dry up (#4903; user ruling 12-12, "Sim rules from the miplands review")
 // - A column holding under kFilmDryUm loses kFilmDryUmPerS, in one step per kFilmDryWindowUs of simulated time, unless in
-//   that window it was fed or part of a flow: its depth changed, a face of it carried a velocity, an edit, a source or
-//   sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water while a
-//   4-neighbour that is not a film stands against it (its surface over this column's bed): a lake's shore never dries.
+//   that window it was fed or part of a flow: a face of it carried kFilmFedUmPerS or more, an edit,
+//   a source or sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water
+//   while a 4-neighbour that is not a film stands against it (its surface over this column's bed), so the columns beside a
+//   lake or a puddle of kFilmDryUm or more never dry; and while a wet 4-neighbour was fed, so the rim of a trickle stays.
+// - Why not every flow counts: a sheet whose source has stopped creeps on for an hour, 1 um now and then through a face
+//   (#5365; before faces kept a remainder it stood still, 2 to 5 mm deep), and would never dry. The limit is a rate, not
+//   a transfer, so it is the same at any substep.
 // - The rule reads only sim state (depths, beds, the marks of the window) per column, not tiles, sleep or threads, so
-//   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A
-//   film that dries has no face that could carry water before or after (all are at or under wetEpsUm), so nothing else
-//   moves and no tile wakes. All of it is counted in Ledger::evaporated.
-// - Limit: at 1 m columns water that flowed over a flat bed stalls over 1 mm deep (a face's transfer per substep rounds to
-//   0 um), and a column at exactly 1 mm neither flows nor dries: such sheets stay. Rain and edits under 1 mm dry.
+//   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A loss
+//   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
+//   thinner film dries with its tile asleep. All of it is counted in Ledger::evaporated.
+// - Limits: a column of a fed sheet dries if, for a whole window, less than kFilmFedUmPerS moves in it and in its
+//   neighbours. 1 L/min loses nothing in an hour, on flat ground, 1 and 5 mm/m (SweFilm.TrickleArrives). A shore so flat
+//   that more than one column of it is under kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake
+//   slowly loses water (#5347).
 // - The marks and the window's clock are sim state outside stateHash: a difference in them shows in the depths, so in
 //   the hash, by the end of the window. (Hashed, a lake at rest would change its hash when its marks clear.)
 //
@@ -90,9 +101,21 @@ enum class Edge : uint8_t {
 enum Side : int { West = 0, East = 1, South = 2, North = 3 };
 
 // Thin films dry up (see the header comment). GUESS, all three, for playtest tuning:
-constexpr int32_t kFilmDryUm = 1000;           // GUESS: a column under this depth (1 mm) is a film
-constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s)
+// kFilmDryUm covers where spread sheets stood still at 1 m columns before #5365 (measured on flat ground, um: 1 L/min for
+// 1 h 2413, 1 L/s for 600 s 3048, 10 L/s for 300 s 3684, 100 L/s for 60 s 3968, 1 m^3/s for 20 s 4512); now they thin on, but
+// slowly. 5 mm is its cap (Planner, 12-21).
+constexpr int32_t kFilmDryUm = 5000;           // GUESS: a column under this depth (5 mm) is a film
+constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s, 5 mm in 500 s)
+// (#5365) 1 um/s (Planner, 12-22), window measured at substeps of 25 and 6.25 ms on flat ground, 1 and 5 mm/m (SweFilm.FedSheet-
+// StaysStoppedSheetDries, SweFilm.TrickleArrives). Too low and a stopped sheet does not dry: 1 L/s for 600 s on flat ground is
+// dry in 1030 s at 1, in 1150 s at 0.7, and not in 1200 s (the test's limit) at 0.5. Too high and a
+// fed one dries: 1 L/min for an hour on flat ground loses nothing at 1, 66-68% of its water at 2 (on the slopes nothing at either).
+constexpr int32_t kFilmFedUmPerS = 1;          // GUESS: a flow through a face that feeds a film, um of the column per second
 constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be left alone first, and the step of the loss
+
+// (#5434) The bed of a column blocked out under a 3D box: a wall for the 2D faces around it, so it must stand over any water
+// beside it. 2 km (beds are int32 um: 2147 m at most), which is also the highest real bed the tier switch hands the grid.
+constexpr int32_t kBlockedBedUm = 2000000000;
 
 struct Config {
     int nx = 0, ny = 0;          // columns along x and y
@@ -105,6 +128,7 @@ struct Config {
     int maxSpeedMmS = 20000;     // velocity cap on a face (20 m/s; a guard for films only a few um above wetEps)
     bool sleep = true;           // per-tile sleep (exact; off only for tests)
     bool dryFilms = true;        // films dry up (kFilmDryUm; off only for tests)
+    int filmFedNmPerS = kFilmFedUmPerS * 1000; // the flow that feeds a film, nm per second (other values only for tests)
     bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
@@ -213,6 +237,8 @@ public:
     int64_t surfaceUm(int i, int j) const { return (int64_t)b[idx(i, j)] + h[idx(i, j)]; }
     // Face discharge per metre of width, 1e-9 m^2/s. qx face i (0..nx) is the west face of column i; qy face j (0..ny)
     // the south face of row j.
+    // (#5365) What rounding face (i, j)'s transfers has left over, 2^-15 um; axis 0: x-faces, 1: y-faces (tests)
+    int faceRemainder(int axis, int i, int j) const { return axis == 0 ? rx[(size_t)j * (cfg.nx + 1) + i] : ry[(size_t)j * cfg.nx + i]; }
     int64_t qxE9(int i, int j) const { return qx[(size_t)j * (cfg.nx + 1) + i]; }
     int64_t qyE9(int i, int j) const { return qy[(size_t)j * cfg.nx + i]; }
     // Column-centre velocity (mean of the two faces' discharge over the column depth), mm/s; 0 when dry.
@@ -252,7 +278,7 @@ public:
     // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
     size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
     size_t denseBytes() const {
-        return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t)
+        return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t) + (rx.size() + ry.size()) * sizeof(int16_t)
              + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size()) * sizeof(int64_t);
     }
 
@@ -300,6 +326,7 @@ private:
     size_t slotFaces = 0;               // faces per slot, 2 * tileSize * (tileSize + 1)
     FaceNew* slotOf(int t) { return fnew.data() + (size_t)procSlot[t] * slotFaces; }
     std::vector<int32_t> tx, ty;        // face transfer this substep, um (positive: toward +x / +y)
+    std::vector<int16_t> rx, ry;        // (#5365) per face: what rounding its transfers has left over, 2^-15 um
     std::vector<int64_t> outSum;        // per column: sum of raw outgoing transfers (scratch)
     std::vector<uint8_t> active;        // per tile, after the last substep
     std::vector<int64_t> tileSpeed;     // per tile: max |u| + c, um/s (cache for the CFL count)
@@ -325,12 +352,13 @@ private:
     mutable uint64_t hashMemo = 0;
     mutable bool hashOk = false;
     mutable int64_t hashWordsN = 0, hashBlocksN = 0;
-    std::vector<uint8_t> fed;           // (#4903) per column: 1 = fed or flowing in this window (2: dryFilms' scratch)
+    std::vector<uint8_t> fed;           // (#4903) per column: 1 = fed or flowing in this window
     int64_t filmUs = 0;                 // time into the window
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;
     __int128 kPress = 0, kT = 0;
+    int64_t qFed = 0;                   // the discharge of Config::filmFedNmPerS, 1e-9 m^2/s: the least that feeds a column (dryFilms)
     int64_t kFric = 0;                  // 981 * dt * n^2 (friction numerator without |q|)
 };
 

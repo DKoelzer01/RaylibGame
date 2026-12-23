@@ -4,19 +4,18 @@ title: Tome pages that need research_table are reachable only by aspect purchase
 kind: gotcha
 area: progression
 topics: [tome, magic, tiers]
-sources: [resources/data/tome.txt, resources/data/caches.txt, resources/data/loot.txt, resources/data/quests.txt, "#3771"]
+sources: [resources/data/tome.txt, resources/data/caches.txt, resources/data/loot.txt, resources/data/quests.txt]
 paths: [resources/data/tome.txt, resources/data/caches.txt, resources/data/loot.txt, resources/data/quests.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 ddcb6fa9 kb-review-6
+verified: 2026-12-22 591525d9 kbp2-g1
 status: draft
 ---
-In `resources/data/tome.txt` the pages `siphon`, `distillery`, `transmutation`, `shrine`, `insight` and `rot_mastery` all say
-`needs research_table`; the `research_table` page itself (branch alchemy, cost order 4 crystal 2) says `needs first_sight`.
-`research_table` is in no `caches.txt` draw and no `loot.txt` row, and the Arcane quest steps a0-a5 (`quests.txt`) carry `-`
-as reward, so aspect purchase (`aspects.txt`) is the only route to it (verified 2026-12-12).
+In `resources/data/tome.txt` the pages `siphon`, `distillery`, `circle_rituals`, `shrine`, `insight` and `rot_mastery` say
+`needs research_table` (`transmutation` needs only `first_sight`); the `research_table` page itself (branch alchemy, cost
+order 4 crystal 2) says `needs first_sight`. `research_table` is in no `caches.txt` draw and no `loot.txt` row, and the
+Arcane quest steps a0-a5 (`quests.txt`) carry `-` as reward, so buying the page with aspects (`Tome_Unlock`) is the route
+to it.
 
-**Consequence:** a tier plan that puts research_table content after T1/T2 content inverts prerequisites: the T1
-transmutation circle (#2391), the T2 siphon (#1252) and the shrine (#2402) pages sit behind it. #3771 proposes changing
-those `needs` to `first_sight` instead of adding cache or loot rows; check `tome.txt` for its current state before relying
-on this card.
+**Consequence:** content on those pages (the siphon, the shrine, the distillery and the cauldron behind it) cannot come
+before the research table in a tier plan. Check `tome.txt` for the current `needs` before relying on this card.
