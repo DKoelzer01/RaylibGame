@@ -6418,7 +6418,10 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
 // cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
 // elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
 // its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
-TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
+// Measured in a fresh process (a threadsafe death test): the ground and the rivers read differently after other planets
+// have lived in the same process (per-thread caches keyed by the field's address, among others), so in-process values
+// depend on which tests ran before. The constants are what a fresh process gets, as a game does at start.
+static void CheckBakedGroundGolden() {
     PlanetField f(42u, 6000.0f, false);
     f.bakeErosion("");
     ASSERT_NE(f.testErosion(), nullptr);
@@ -6451,11 +6454,16 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x7bb8466590007b9bull, kGround = 0x2ae1f85a3961bc7aull; // Linux GCC (hosted CI)
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0xe7e13c3ad6ab39b1ull; // Linux GCC
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
     EXPECT_EQ(h, kGround) << std::hex << "the ground a player gets changed. got 0x" << h;
+}
+TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
+    EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
+                ::testing::ExitedWithCode(0), "");
 }
 
 // (#1977) Biome variants over a whole 60 km planet, at a fixed 100 m elevation (no bake needed): the variant axis is
