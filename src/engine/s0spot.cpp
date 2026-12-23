@@ -188,29 +188,40 @@ bool Spot::Place(Vector3 local, float& x, float& y, float& z) const {
     return z >= 0;
 }
 
-int64_t Spot::Take(Vector3 local, float reachM, int64_t wantUm) {
+bool Spot::Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const {
+    out.clear();
     float x, y, z;
-    if (!Place(local, x, y, z)) return kNotS0;
-    if (!(reachM > 0) || wantUm <= 0) return 0;
+    if (!Place(local, x, y, z)) return false;
+    if (!(reachM > 0)) return true;
     const float r = std::min(reachM / snap.cellM, (float)(snap.nx + snap.ny)); // columns
-    struct Near { float d2; int j, i; };
-    std::vector<Near> near;
+    const int64_t lowUm = std::llround(((double)z - reachM) * 1e6), highUm = std::llround(((double)z + reachM) * 1e6);
     for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(snap.ny - 1, (int)(y + r + 1)); ++j)
         for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(snap.nx - 1, (int)(x + r + 1)); ++i) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y, d2 = dx * dx + dy * dy;
-            if (d2 <= r * r) near.push_back({ d2, j, i });
+            if (d2 > r * r || h->bedUm(i, j) >= highUm) continue;
+            const int64_t um = h->columnWaterAboveUm(i, j, lowUm);
+            if (um > 0) out.push_back({ d2, j, i, um });
         }
-    std::sort(near.begin(), near.end(), [](const Near& a, const Near& b) {
+    std::sort(out.begin(), out.end(), [](const Reachable& a, const Reachable& b) {
         return a.d2 != b.d2 ? a.d2 < b.d2 : a.j != b.j ? a.j < b.j : a.i < b.i;
     });
-    const int64_t lowUm = std::llround(((double)z - reachM) * 1e6), highUm = std::llround(((double)z + reachM) * 1e6);
+    return true;
+}
+
+int64_t Spot::Take(Vector3 local, float reachM, int64_t wantUm) {
+    std::vector<Reachable> cols;
+    if (!Reach(local, reachM, cols)) return kNotS0;
     int64_t got = 0;
-    for (const Near& c : near) {
-        if (got >= wantUm) break;
-        if (h->bedUm(c.i, c.j) >= highUm) continue;
-        got += h->takeUm(c.i, c.j, std::min(wantUm - got, h->columnWaterAboveUm(c.i, c.j, lowUm)));
-    }
+    for (const Reachable& c : cols) got += h->takeUm(c.i, c.j, std::min(wantUm - got, c.um)); // 0 or less asked: nothing
     return got;
+}
+
+int64_t Spot::Takeable(Vector3 local, float reachM) const {
+    std::vector<Reachable> cols;
+    if (!Reach(local, reachM, cols)) return kNotS0;
+    int64_t um = 0;
+    for (const Reachable& c : cols) um += c.um;
+    return um;
 }
 
 int64_t Spot::Pour(Vector3 local, int64_t um) {
@@ -284,6 +295,10 @@ bool Query(const Planetoid& body, Vector3 local, Sample& out) {
 
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm) {
     return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Take(local, reachM, wantUm) : kNotS0;
+}
+
+int64_t Takeable(const Planetoid& body, Vector3 local, float reachM) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Takeable(local, reachM) : kNotS0;
 }
 
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um) {
@@ -384,7 +399,14 @@ TEST(S0Spot, TakeReachesTheNearColumnsAndNoDeeper) {
     EXPECT_EQ(spot.Take(Over(10, 24, 3.5f), 1.2f, 100000), 100000);
     EXPECT_EQ(w.columnWaterUm(10, 24), 1400000);
     EXPECT_EQ(w.columnWaterUm(10, 23), 1500000);
+    const uint64_t hash = w.stateHash();
+    const int64_t could = spot.Takeable(Over(10, 24, 3.5f), 1.2f);
+    EXPECT_EQ(w.stateHash(), hash) << "asking removes nothing";
     const int64_t rest = spot.Take(Over(10, 24, 3.5f), 1.2f, 100 * s0spot::kUmPerM3);
+    EXPECT_EQ(could, rest) << "what Take then removes";
+    EXPECT_EQ(spot.Takeable(Over(10, 24, 3.5f), 1.2f), 0);
+    EXPECT_EQ(spot.Takeable(Over(14, 20, 7.0f), 2.5f), 0);
+    EXPECT_EQ(spot.Takeable(Over(60, 24, 2.0f), 2.5f), s0spot::kNotS0);
     EXPECT_NEAR((double)rest, 5 * 700000 - 100000, 5 * 10000); // floats at 60 km: 4 mm
     EXPECT_NEAR((double)w.columnWaterUm(9, 24), 800000, 10000);
     EXPECT_EQ(w.columnWaterUm(9, 23), 1500000) << "1.41 m away";
@@ -429,6 +451,8 @@ TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
     EXPECT_EQ(s0spot::Pour(a, Over(10, 24, 2.5f), 1000), 1000);
     EXPECT_EQ(s0spot::Take(b, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
     EXPECT_EQ(s0spot::Pour(b, Over(10, 24, 2.5f), 1000), s0spot::kNotS0);
+    EXPECT_GT(s0spot::Takeable(a, Over(10, 24, 2.5f), 1.5f), 1000);
+    EXPECT_EQ(s0spot::Takeable(b, Over(10, 24, 2.5f), 1.5f), s0spot::kNotS0);
     s0spot::Reset();
     EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
     EXPECT_EQ(s0spot::Pour(a, Over(10, 24, 2.5f), 1000), s0spot::kNotS0);
