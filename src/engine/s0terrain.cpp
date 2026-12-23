@@ -364,6 +364,29 @@ Vector3 Table::columnDir(int i, int j, float radius) const {
     return DirOf(*this, (float)(i0 + i) + 0.5f, (float)(j0 + j) + 0.5f, radius);
 }
 
+std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 d, float floorM, int nz) {
+    const float R = field.radius;
+    const bool edited = deltas && !deltas->empty();
+    const float elev = field.elevation(d, 0.0f);
+    auto solidAt = [&](float alt) {
+        const Vector3 p = Vector3Scale(d, R + alt);
+        const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
+    };
+    // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
+    // elevation()) first opens going up, from under the generated surface.
+    float lo = std::max(floorM, elev - 8.0f);
+    while (lo > floorM && !solidAt(lo)) lo = std::max(floorM, lo - 2.0f);
+    float hi = lo;
+    while (hi < floorM + (float)nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
+    for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
+    const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
+    std::vector<swe::SolidSpan> solid{ { 0, swe::SnapBedUm(um, 1000000) } };
+    for (int k = (int)(solid[0].z1Um / 1000000) + 1; k < nz; ++k)
+        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back({ (int64_t)k * 1000000, (int64_t)(k + 1) * 1000000 });
+    return solid;
+}
+
 bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why, JobSystem* js, int threads) {
     auto no = [why](const char* s) { if (why) *why = s; return false; };
     if (field.terrainSeed() != kFieldSeed || field.moon || field.sandbox) return no("not the spot's planet");
@@ -392,31 +415,12 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
     out.riverUm.assign((size_t)nx * ny, 0);
-    const bool edited = deltas && !deltas->empty();
-    const int64_t topUm = (int64_t)out.nz * 1000000;
     // One column. It writes only its own bed and rock bytes, so rows can run in any order on any thread.
     auto column = [&](int i, int j) {
-        const Vector3 d = out.columnDir(i, j, R);
-        const float elev = field.elevation(d, 0.0f);
-        auto solidAt = [&](float alt) {
-            const Vector3 p = Vector3Scale(d, R + alt);
-            const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
-            return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
-        };
-        // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
-        // elevation()) first opens going up, from under the generated surface.
-        float lo = std::max(out.floorM, elev - 8.0f);
-        while (lo > out.floorM && !solidAt(lo)) lo = std::max(out.floorM, lo - 2.0f);
-        float hi = lo;
-        while (hi < out.floorM + (float)out.nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
-        for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
-        const float bed = lo;
-        const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
-        const size_t q = (size_t)j * nx + i;
-        out.bedUm[q] = swe::SnapBedUm(um, 1000000);
-        const int ground = (int)(out.bedUm[q] / 1000000);
-        for (int k = 0; k < out.nz; ++k)
-            out.rock.set(i, j, k, k < ground || (k > ground && solidAt(out.floorM + (float)k + 0.5f)));
+        const std::vector<swe::SolidSpan> solid = ScanColumn(field, deltas, out.columnDir(i, j, R), out.floorM, out.nz);
+        out.bedUm[(size_t)j * nx + i] = solid[0].z1Um;
+        for (int k = 0; k < (int)(solid[0].z1Um / 1000000); ++k) out.rock.set(i, j, k, true);
+        for (size_t s = 1; s < solid.size(); ++s) out.rock.set(i, j, (int)(solid[s].z0Um / 1000000), true);
     };
     JobSystem& pool = js ? *js : WorldJobs();
     std::atomic<int> nextRow{ 0 };

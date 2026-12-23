@@ -21,6 +21,7 @@
 class JobSystem;
 class Planetoid;
 class Scene;
+struct TerrainEdit;
 
 namespace s0spot {
 
@@ -64,6 +65,10 @@ public:
     // the glue's SetColumns and ColumnAt below for this box
     swe::ColumnsDone SetColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     bool ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const;
+    // the columns (j * nx + i) with their middle within reachM of local, seen along up; none when the sphere is wholly
+    // over the box's top or under its floor
+    void ColumnsNear(Vector3 local, float reachM, std::vector<int>& out) const;
+    Vector3 ColumnDir(int i, int j) const; // body-local unit direction of the column's middle
     const s0snap::Snapshot& snapshot() const { return snap; }
     const s0snap::Snapshot& previous() const { return prev; } // the tick before, for drawing to blend
     const Inputs& inputs() const { return in; }
@@ -120,6 +125,15 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
 // The box's column over a body-local point and the point's height over the box floor, um. False: not over the box.
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm);
+// (#5863) Terrain edits reach the water here. TerrainEdited only notes the strokes (AfterTerrainEdits calls it);
+// SendEditedColumns, called by Frame, rescans the columns they can have changed from the body's edits as they are now
+// (s0terrain::ScanColumn) and gives them to SetColumns, at most maxColumns a call, the longest waiting first. Columns of a
+// call that left an opening shut are sent again kShutRetryTicks later. Without a spot or a build on this body, nothing.
+constexpr int kColumnsPerFrame = 64;
+constexpr int kShutRetryTicks = 40;
+void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
+swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns = kColumnsPerFrame);
+int WaitingColumns(); // noted and not yet sent
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
 } // namespace s0spot

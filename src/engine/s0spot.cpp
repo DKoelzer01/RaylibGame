@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <string>
 
 namespace s0spot {
@@ -34,6 +35,19 @@ struct Pending {
     std::atomic<bool> done{ false };
 };
 std::shared_ptr<Pending> gPend;
+
+// (#5863) terrain edits on their way to the water
+constexpr float kEditMarginM = 2.0f;  // a stroke changes the density up to a lattice step past its radius
+std::vector<Vector4> gStrokes;        // centre, radius: noted, not yet turned into columns
+std::deque<int> gDirty;               // columns to rescan, each once
+std::vector<uint8_t> gQueued;         // per column: in gDirty
+std::vector<int> gShut;               // to send again at tick gShutAt
+int64_t gShutAt = 0;
+
+void DropColumns() { gDirty.clear(); gQueued.clear(); gShut.clear(); }
+void Queue(int q) {
+    if (!gQueued[(size_t)q]) { gQueued[(size_t)q] = 1; gDirty.push_back(q); }
+}
 
 double MsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -274,6 +288,24 @@ bool Spot::ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const {
     return true;
 }
 
+void Spot::ColumnsNear(Vector3 local, float reachM, std::vector<int>& out) const {
+    const float along = Vector3DotProduct(local, in.up), h = Vector3Length(local) - in.floorRadius;
+    if (along <= 0 || h - reachM > (float)in.rock.nz || h + reachM < 0) return;
+    const float x = Vector3DotProduct(local, in.east) / along * in.radius + 0.5f * (float)snap.nx;
+    const float y = Vector3DotProduct(local, in.north) / along * in.radius + 0.5f * (float)snap.ny;
+    if (!(x > -reachM && y > -reachM && x < (float)snap.nx + reachM && y < (float)snap.ny + reachM)) return;
+    for (int j = std::max(0, (int)(y - reachM)); j <= std::min(snap.ny - 1, (int)(y + reachM)); ++j)
+        for (int i = std::max(0, (int)(x - reachM)); i <= std::min(snap.nx - 1, (int)(x + reachM)); ++i) {
+            const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y;
+            if (dx * dx + dy * dy <= reachM * reachM) out.push_back(j * snap.nx + i);
+        }
+}
+
+Vector3 Spot::ColumnDir(int i, int j) const { // as s0terrain::Table::columnDir for a box centred on up
+    const float x = (float)(i - snap.nx / 2) + 0.5f, y = (float)(j - snap.ny / 2) + 0.5f;
+    return Vector3Normalize(Vector3Add(in.up, Vector3Add(Vector3Scale(in.east, x / in.radius), Vector3Scale(in.north, y / in.radius))));
+}
+
 bool Spot::At(Vector3 local, Sample& out) const {
     float x, y, z;
     if (!Place(local, x, y, z)) return false;
@@ -289,6 +321,7 @@ bool Spot::At(Vector3 local, Sample& out) const {
 
 void StartBuild(uint64_t bodyId, Maker make, JobSystem& js) {
     gTried = true;
+    gStrokes.clear(); // the build reads the edits of this moment; later strokes wait for the spot
     gPend = std::make_shared<Pending>();
     gPend->body = bodyId;
     // background: a build of many seconds must not keep WorldIdle() false (foregroundIdle)
@@ -355,6 +388,9 @@ void Frame(Scene& world, double simS) {
     }
     Poll();
     if (!gSpot) return;
+    if (!gStrokes.empty() || !gDirty.empty() || !gShut.empty())
+        for (auto& obj : world.objects)
+            if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) { SendEditedColumns(*p); break; }
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS);
     const swe::Hybrid& h = gSpot->water();
@@ -368,12 +404,15 @@ void Reset() {
     gSpot.reset();
     gBody = 0;
     gTried = false;
+    gStrokes.clear();
+    DropColumns();
 }
 
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
     gPend.reset();
     gSpot = std::move(spot);
     gBody = bodyId;
+    DropColumns();
 }
 
 const Spot* Active() { return gSpot.get(); }
@@ -401,6 +440,47 @@ swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm) {
     return gSpot && body.id == gBody && gSpot->ColumnAt(local, i, j, zUm);
 }
+
+void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count) {
+    const bool mine = gSpot ? body.id == gBody : gPend && body.id == gPend->body;
+    if (!mine || gNetRole != NetRole::Offline) return; // switch off: there is never a spot or a build
+    for (size_t e = 0; e < count; ++e)
+        if (!edits[e].till) gStrokes.push_back({ edits[e].center.x, edits[e].center.y, edits[e].center.z, edits[e].radius });
+}
+
+swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
+    const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!gSpot || body.id != gBody || gNetRole != NetRole::Offline || !field) return {};
+    const Inputs& in = gSpot->inputs();
+    const int nx = in.rock.nx;
+    gQueued.resize((size_t)nx * in.rock.ny, 0);
+    std::vector<int> near;
+    for (const Vector4& s : gStrokes) gSpot->ColumnsNear({ s.x, s.y, s.z }, s.w + kEditMarginM, near);
+    gStrokes.clear();
+    for (int q : near) Queue(q);
+    const int64_t tick = gSpot->water().tickNo();
+    if (!gShut.empty() && tick >= gShutAt) {
+        for (int q : gShut) Queue(q);
+        gShut.clear();
+    }
+    std::vector<swe::ColumnRock> cols;
+    while (!gDirty.empty() && (int)cols.size() < maxColumns) {
+        const int q = gDirty.front();
+        gDirty.pop_front();
+        gQueued[(size_t)q] = 0;
+        cols.push_back({ q % nx, q / nx, s0terrain::ScanColumn(*field, body.edits.get(), gSpot->ColumnDir(q % nx, q / nx),
+                                                               in.floorRadius - in.radius, in.rock.nz) });
+    }
+    if (cols.empty()) return {};
+    const swe::ColumnsDone done = SetColumns(body, swe::RockOf::Ground, cols);
+    if (done.shut > 0) { // which ones is not said: all of them again
+        if (gShut.empty()) gShutAt = tick + kShutRetryTicks;
+        for (const swe::ColumnRock& c : cols) gShut.push_back(c.j * nx + c.i);
+    }
+    return done;
+}
+
+int WaitingColumns() { return (int)gDirty.size(); }
 
 bool Underwater(Scene& world, Vector3 renderPoint) {
     if (!gSpot) return false;
