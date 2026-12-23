@@ -225,6 +225,8 @@ Profile SteadyProfile(const ProfileIn& in) {
         if (b.above != (int)k || b.given >= 0 || s.low - b.low > kFallM) continue;
         const double z = s.fast >= 0 ? s.fast : s.level, dx = std::max(0.5, s.way - b.way);
         const double have = Head(s, z) - 0.5 * dx * Slope(s, z);
+        const double narrow = kNarrowM * kLen / (double)b.at.size(); // turning in every column, the water never gets up to speed
+        if (b.slant * narrow * narrow > 0.5) continue;
         auto spent = [&](double y) { return Head(b, y) + 0.5 * dx * Slope(b, y) <= have; };
         if (!spent(b.crit)) continue;
         const double y = Find(b.low, b.crit, spent);

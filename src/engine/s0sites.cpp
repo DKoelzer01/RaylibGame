@@ -541,7 +541,7 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
 constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
 
 void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
-                       const std::vector<int64_t>& floor, const std::atomic<bool>* stop) {
+                       const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop) {
     const int W = cfg.window, S = c2.tileSize, T = (W + S - 1) / S;
     auto tileOf = [&](size_t q) { return (int)(q / W) / S * T + (int)(q % W) / S; };
     std::vector<int> away((size_t)T * T, T); // tiles to the nearest river column that came in, as a king walks
@@ -582,6 +582,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     std::vector<Built::Src> srcs;
     for (const Built::Src& s : b.srcs)
         if (away[(size_t)tileOf((size_t)s.j * W + s.i)] <= kNear) { srcs.push_back(s); w.setSourceMm3s(s.i, s.j, s.rate); }
+    w.setJobs(js);
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -624,7 +625,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         return;
     }
     if (std::any_of(known.begin(), known.end(), [](const Known& k) { return k.total >= 0; })) {
-        SettleStrip(b, cfg, c2, col, known, floor, stop);
+        SettleStrip(b, cfg, c2, col, known, floor, js, stop);
         return;
     }
     auto run = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);

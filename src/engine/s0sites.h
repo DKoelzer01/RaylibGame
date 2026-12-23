@@ -251,7 +251,7 @@ private:
     // The same for a window that moved: only the river columns that came in and kNear tiles round them run, on the 2D grid.
     // One tile further the water is held as it is in the live window, which goes on unchanged.
     static void SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
-                            const std::vector<int64_t>& floor, const std::atomic<bool>* stop);
+                            const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop);
     int64_t* stored(int i, int j);        // null: never visited
     const int64_t* stored(int i, int j) const;
 
