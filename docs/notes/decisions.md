@@ -2200,6 +2200,10 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
   world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
   it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
+- Planner, revertible (all numbers GUESS): relationship is a small host-owned table of our own, per trader and per player,
+  saved with the world, with one read function (a faction offset may be added inside it later). One limits table
+  (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst
+  price. No player names in prompts.
 
 ## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
 - The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices

@@ -3794,7 +3794,8 @@ namespace {
                 TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
                 std::map<std::string, int64_t> items;
                 for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
-                const auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr);
+                const auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr,
+                                                     TradeRel_Read(rm.record.uuid, gTradeStock.name));
                 // (#5632) The host keeps no copper for a joined player: a deal that passes is refused too, so goods never move unpaid.
                 SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.ok ? "player copper unknown" : res.reason });
                 return;

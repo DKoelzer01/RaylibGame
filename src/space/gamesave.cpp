@@ -27,6 +27,7 @@
 #include "playerrecord.h"
 #include "teamquests.h"
 #include "townquests.h"
+#include "trader_rel.h"
 #include "world.h"
 #include "ship.h"
 #include "survival.h"
@@ -477,6 +478,7 @@ void GameSave_Register() {
         SettlementFood_Save(f); // (#3780) served bodies, grain pool, seeds
         Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
+        TradeRel_Save(f);    // (#3212) trader relationships
         Rocket_Save(f);
         Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
@@ -553,6 +555,7 @@ void GameSave_Register() {
         QuestBook_ClearPins(); // (#825) the record's pins come back with it
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
+        TradeRel_Reset(); // (#3212) a save without traderel lines: everyone neutral
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
         SettlementFood_Reset(); // (#3780) settlefood lines bring it back
@@ -592,6 +595,7 @@ void GameSave_Register() {
             if (SettlementFood_LoadLine(f, tok)) continue; // (#3780)
             if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
+            if (TradeRel_LoadLine(tok, f)) continue; // (#3212)
             if (Rocket_LoadLine(tok, f)) continue;
             if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;
@@ -608,10 +612,11 @@ void GameSave_Register() {
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
         std::string from = PlayerRecord_Path(me);
-        const std::string& own = Teams_Owner();
+        const std::string own = Teams_Owner(); // a copy: Teams_ReplaceMember changes the owner
         if (!FileExists(from.c_str()) && !own.empty() && own != me && FileExists(PlayerRecord_Path(own).c_str())) {
             from = PlayerRecord_Path(own);
             Teams_ReplaceMember(own, me);
+            TradeRel_ReplacePlayer(own, me); // (#3212)
         }
         if (FileExists(from.c_str())) { if (ReadRecord(from)) recordReadFrom = from; }
         if (!playerLoaded && newPlayerHook) newPlayerHook(); // nobody's player here for us: start at the world's start
@@ -641,6 +646,7 @@ bool GameSave_TestSplit(Scene& world) {
     inventory.add("iron_ingot", 7);
     survival.health = 63.0f; survival.food = 41.0f;
     QuestBook_SetTier(2); QuestBook_Count("test_split", 7.0);
+    TradeRel_Reset(); TradeRel_RecordTrade(me, "Otto", "egg", 800, 0); // (#3212) one point, to follow the owner
     const DVec3 pos = player.position;
     auto same = [&](const char* when) {
         const bool ok = inventory.count("iron_ingot") == 7 && fabsf(survival.health - 63.0f) < 0.01f && fabsf(survival.food - 41.0f) < 0.01f &&
@@ -665,7 +671,8 @@ bool GameSave_TestSplit(Scene& world) {
     spit(save, w3);
     fs::rename(PlayerRecord_Path(me), PlayerRecord_Path(them), ec);
     scramble();
-    bool ok3 = LoadWorldSave(world) && GameSave_PlayerLoaded() && same("another PC's world") && Teams_Of(me) != 0 && Teams_Owner() == me;
+    bool ok3 = LoadWorldSave(world) && GameSave_PlayerLoaded() && same("another PC's world") && Teams_Of(me) != 0 && Teams_Owner() == me &&
+               TradeRel_Read(me, "Otto").points == 1;
     // 4: no record anywhere: a new player with the kit at the start; the world's quests stay.
     ok3 = ok3 && SaveWorld(world);
     fs::remove_all(PlayerRecord_Dir(), ec);
