@@ -106,12 +106,15 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     c2.ny = in.rock.ny;
     c2.tileSize = 16;
     for (int s = 0; s < 4; ++s) { c2.edge[s] = in.edge[s]; c2.edgeSlopeE6[s] = in.edgeSlopeE6[s]; }
+    // (#5334) the solver's beds are the true ones, set on the rock before the Hybrid takes its copy
+    for (int j = 0; j < c2.ny; ++j)
+        for (int i = 0; i < c2.nx; ++i) in.rock.setBedUm(i, j, in.bedUm[(size_t)j * c2.nx + i]);
     h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, in.rock, swe::TierConfig{});
     h->setJobs(js);
     for (int j = 0; j < c2.ny; ++j)
         for (int i = 0; i < c2.nx; ++i) {
             const size_t q = (size_t)j * c2.nx + i;
-            // (#5334) the solver's bed is whole layers under the true one: keep the lake's LEVEL, so it starts at rest
+            // the bed kept can be up to 12.5 cm off the one given (SnapBedUm): keep the lake's LEVEL, so it starts at rest
             if (in.lakeUm[q] > 0)
                 h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, in.bedUm[q] + in.lakeUm[q] - h->bedUm(i, j)));
             if (in.sourceMm3s[q] != 0) h->setSourceMm3s(i, j, in.sourceMm3s[q]);
@@ -320,7 +323,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 namespace {
 constexpr float kR = 60000.0f, kFloor = 60600.0f;
 
-// 48 x 48 x 8 on the planet's +Y: ground 5 m, a basin with its true bed at 1.5 m filled to 3 m (columns 4..19 x 16..31),
+// 48 x 48 x 8 on the planet's +Y: ground 5 m, a basin with its bed at 1.5 m filled to 3 m (columns 4..19 x 16..31),
 // and a channel with its bed at 1 m along rows 38..40, fed at its east end and open at the west edge.
 s0spot::Inputs TestInputs() {
     s0spot::Inputs in;
@@ -357,7 +360,11 @@ TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
     s0spot::Sample s;
     ASSERT_TRUE(spot.At(Over(10, 24, 2.5f), s));
     EXPECT_TRUE(s.underwater);
-    EXPECT_NEAR(s.surfM, 3.0f, 0.01f); // the lake's level, not the whole-metre bed plus the true depth
+    EXPECT_NEAR(s.surfM, 3.0f, 0.01f);
+    EXPECT_FLOAT_EQ(s.bedM, 1.5f); // the bed given, not the whole metre under it
+    EXPECT_EQ(spot.water().columnWaterUm(10, 24), 1500000);
+    ASSERT_TRUE(spot.At(Over(10, 24, 1.25f), s));
+    EXPECT_FALSE(s.underwater) << "in the ground";
     EXPECT_NEAR(spot.snapshot().at(10, 24).surfM, s.surfM, 1e-6f);
     ASSERT_TRUE(spot.At(Over(10, 24, 3.1f), s));
     EXPECT_FALSE(s.underwater);
@@ -366,6 +373,21 @@ TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
     EXPECT_FALSE(spot.At(Over(60, 24, 2.0f), s)); // outside the box
     EXPECT_FALSE(spot.At(Over(10, 24, -1.0f), s)); // under its floor
     EXPECT_EQ(spot.water().massErrorUm(), 0);
+}
+
+// SnapBedUm moves a bed that would leave under a quarter of its cell open: the lake's level stays, its depth gives.
+TEST(S0Spot, TheBedKeptNotTheBedGivenSetsTheDepth) {
+    s0spot::Inputs in = TestInputs();
+    const size_t q = (size_t)24 * 48 + 12;
+    in.bedUm[q] = 1950000;
+    in.lakeUm[q] = 1050000;
+    const int64_t kept = swe::SnapBedUm(in.bedUm[q], 1000000);
+    ASSERT_NE(kept, in.bedUm[q]);
+    s0spot::Spot spot(std::move(in));
+    EXPECT_EQ(spot.water().bedUm(12, 24), kept);
+    EXPECT_EQ(spot.water().columnWaterUm(12, 24), 3000000 - kept);
+    EXPECT_FLOAT_EQ(spot.snapshot().at(12, 24).bedM, (float)kept * 1e-6f);
+    EXPECT_NEAR(spot.snapshot().at(12, 24).surfM, 3.0f, 0.001f);
 }
 
 TEST(S0Spot, TheRiverFlowsWest) {
