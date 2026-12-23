@@ -373,8 +373,10 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
     }
 }
 
-// (#3244 D1) 1-cell Slope eaves (role Roof) hanging outside the pitched roofs: one Slope per eave cell, at y = b - 1
-// (the cell under the roof base), on the free cells beside the footprint. Nothing when st.overhang < 1.
+// (#3244 D1) Eaves (role Roof) hanging outside the pitched roofs, at y = b - 1 (the cell under the roof base), on the
+// free cells beside the footprint. (#3731) st.overhang is the depth in cells: a 1-cell Slope against the wall, then a flat
+// Slab lip per further cell (the flare row), upside-down one cell lower so its top is flush with the slope's outer edge.
+// Nothing when st.overhang < 1.
 void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out) {
     if (st.overhang < 1.f) return;
     const int u = SpUnit(p);
@@ -394,14 +396,21 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
         Plot::Footprint(part, fp);
         for (const auto& c : fp) occupied.insert({ c.first.x, c.first.y, c.first.z });
     }
-    // One eave cell at world (x, y, z) facing (dx, dz): skipped when it lies inside a volume rect or on a taken cell.
+    // One eave strip from world (x, y, z) outward along (dx, dz): it stops at the first cell inside a volume rect or taken,
+    // so no lip is left floating.
+    const int depth = (int)st.overhang;
+    const uint8_t lipO = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 }); // upside-down: the upper half of its cell
     auto addEave = [&](int x, int y, int z, int dx, int dz) {
-        for (const SpRect& V : m.volumes)
-            if (x >= u * V.x && x < u * (V.x + V.w) && z >= u * V.y && z < u * (V.y + V.h)) return;
-        if (!occupied.insert({ x, y, z }).second) return;
-        const uint8_t o = SlopeOrientFacing(dx, dz);
-        out.parts.push_back(Part{ PartType::Slope, PlaceInBox(PartType::Slope, o, Int3{ x, y, z }), o, roofM });
-        out.roles.push_back(SpRole::Roof);
+        for (int d = 0; d < depth; ++d, x += dx, z += dz) {
+            for (const SpRect& V : m.volumes)
+                if (x >= u * V.x && x < u * (V.x + V.w) && z >= u * V.y && z < u * (V.y + V.h)) return;
+            const PartType t = d == 0 ? PartType::Slope : PartType::Slab;
+            const uint8_t o = d == 0 ? SlopeOrientFacing(dx, dz) : lipO;
+            const int cy = d == 0 ? y : y - 1;
+            if (o == 255 || !occupied.insert({ x, cy, z }).second) return;
+            out.parts.push_back(Part{ t, PlaceInBox(t, o, Int3{ x, cy, z }), o, roofM });
+            out.roles.push_back(SpRole::Roof);
+        }
     };
     for (size_t v = 0; v < m.volumes.size(); ++v) {
         if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
@@ -1433,6 +1442,29 @@ TEST(StructRoof, EavesOverhang) {
     }
     EXPECT_EQ(eaves, 32);
 
+    // (#3731) medieval eaves are 1 m deep: past each Slope, one flat Slab lip two cells out from the wall.
+    size_t lips = 0;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        if (out.parts[i].type != PartType::Slab) continue;
+        ++lips;
+        EXPECT_EQ(out.roles[i], SpRole::Roof);
+        fp.clear();
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        EXPECT_EQ(fp[0].first.y, st->storeyCells - 2); // its top meets the slope's outer edge
+        EXPECT_TRUE(fp[0].first.z == -2 || fp[0].first.z == 9) << fp[0].first.z; // the cell, not the rotated origin
+    }
+    EXPECT_EQ(lips, 32);
+
+    // The depth is the style's data: overhang 1 gives the single Slope row and no lip.
+    BuildingStyle shallow = *st;
+    shallow.overhang = 1.f;
+    SpBuilt one;
+    StructPlan_BuildRoofV2(p, m, shallow, 0, one);
+    const size_t roofParts = one.parts.size();
+    StructPlan_EavesV2(p, m, shallow, one);
+    EXPECT_EQ(one.parts.size(), roofParts + 32);
+
     // Colony (overhang 0): no eave parts at all.
     st = StructStyle_Get("colony");
     ASSERT_TRUE(st != nullptr);
@@ -1447,6 +1479,41 @@ TEST(StructRoof, EavesOverhang) {
     for (const Part& part : out.parts)
         if (part.type == PartType::Slope) ++after;
     EXPECT_EQ(after, before);
+}
+
+// (#3731) A strip whose first cell is taken or inside a wing gets neither Slope nor lip.
+TEST(StructRoof, EavesStopAtBlockedCell) {
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "gable";
+    SpMass m;
+    m.volumes = { SpRect{ 0, 0, 8, 4 }, SpRect{ 0, -1, 2, 1 } }; // a wing over x 0..3 of the near eave; a gantry has no eaves
+    m.w = 8;
+    m.h = 4;
+    m.storeys = { 1, 1 };
+    m.kinds = { "main", "gantry" };
+    SpBuilt out;
+    out.parts.push_back(Part{ PartType::Cube, { 8, st->storeyCells - 1, -1 }, 0, 0 }); // a taken first cell
+    out.roles.push_back(SpRole::Trim);
+    StructPlan_EavesV2(p, m, *st, out);
+    size_t slopes = 0, lips = 0;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (size_t i = 1; i < out.parts.size(); ++i) {
+        fp.clear();
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        const Int3 at = fp[0].first;
+        if (out.parts[i].type == PartType::Slope) ++slopes;
+        if (out.parts[i].type == PartType::Slab) ++lips;
+        const bool nearSide = out.parts[i].type == PartType::Slab ? at.z == -2 : at.z < 0;
+        if (nearSide) EXPECT_TRUE(at.x >= 4 && at.x != 8) << at.x << "," << at.z;
+    }
+    EXPECT_EQ(slopes, 27);
+    EXPECT_EQ(lips, 27);
 }
 
 // (#3244 P6) The verges: one cell past each gable end, per slope row and side, role Roof.

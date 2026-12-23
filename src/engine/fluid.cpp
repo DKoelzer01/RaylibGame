@@ -123,9 +123,10 @@ constexpr int kFlatSleepSteps = 120; // #2762: a flat surface this many sim step
 const int kFlatDiff = std::max(4, (int)lroundf(0.05f * 255.0f / WaterField::CellSize())); // 5 cm in fill units (51 at 0.25 m cells)
 // (#333 step 2) Lockstep pins the gate to the default: a differing RAYLIBGAME_STEADY_NET would settle bricks
 // a tick apart and no handshake compares the two.
+// Read on first use, not at static init: a scenario sets the environment after that (#5525).
 static bool LockstepOn() { static const bool v = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP"); return v; }
 static float SteadyNetFrom(const char* e, bool lockstep) { return lockstep || !e ? 5.0f : (float)atof(e); }
-const float kSteadyNet = SteadyNetFrom(getenv("RAYLIBGAME_STEADY_NET"), LockstepOn());
+static float SteadyNet() { static const float v = SteadyNetFrom(getenv("RAYLIBGAME_STEADY_NET"), LockstepOn()); return v; }
 constexpr long long kFilmHoldSteps = 300; // 5 s of steps: a brick's films stay drawn this long after it stops moving (#660)
 inline long long FilmHoldSteps() { static const long long h = getenv("RAYLIBGAME_FILM_HOLD") && atoi(getenv("RAYLIBGAME_FILM_HOLD")) == 0 ? 1 : kFilmHoldSteps; return h; } // A/B: =0 no hold
 // Levelling pass interval (steps), by how much water is awake: 4x a second for a few hundred bricks (a dug channel fills
@@ -282,7 +283,7 @@ bool FlatSleepDue(Brick& b, long long now) {
     double sx = 0.0, sy = 0.0; int nCol = 0;
     for (size_t k = 0; k + 1 < b.colFlow.size(); k += 2)
         if (b.colFlow[k] || b.colFlow[k + 1]) { sx += b.colFlow[k]; sy += b.colFlow[k + 1]; ++nCol; }
-    if (nCol > 0 && sqrt(sx * sx + sy * sy) / nCol >= kSteadyNet) return false; // a stream keeps running (#3437)
+    if (nCol > 0 && sqrt(sx * sx + sy * sy) / nCol >= SteadyNet()) return false; // a stream keeps running (#3437)
     const float side = (float)B * WaterField::CellSize();
     if (fabsf(b.statVolume + b.statOther - b.checkVol) > 0.002f * side * side) return false; // a drain keeps running (#680)
     return true;
@@ -820,7 +821,7 @@ std::atomic<long long> pourDroppedUnits{ 0 }; // fill units pours found no room 
 enum LedgerCause { kLedgerPoured, kLedgerTaken, kLedgerTakenFree, kLedgerSpring, kLedgerDried, kLedgerDisplaced, kLedgerCauses };
 std::atomic<long long> ledgerUnits[kLedgerCauses] = {};
 long long filmFlips = 0;              // bricks whose films switched shown/hidden (stats, #660)
-std::atomic<long long> diagTicks{ 0 }, diagFlowReads{ 0 }; // (#1407) for Stats: ticks, flux reads
+std::atomic<long long> diagTicks{ 0 }, diagFlowReads{ 0 }; // (#1407) for Stats: sim ticks, flux reads
 constexpr long long kSlotKeepTicks = 80; // 2 s of ticks: a brick away from awake water keeps its slot this long (#675)
 void Touch(Brick* b) { b->hashDirty = true; if (b->settled) ++wakeTouch; b->active = true; b->idle = 0; b->changed = true; b->settled = false; b->steady = false; b->flatSince = -1; }
 static int gPublishHeadless = -1; // tests (#4907): -1 the process's Headless(), else 0 / 1
@@ -1716,6 +1717,7 @@ void RunJob() {
         bool records = false; // its column records were computed this publish (#3450)
         bool handFlip = false; int flipBox[4] = {}; // (#3453) columns the height surface took or gave back this publish: their x0 y0 x1 y1 (the chunks there redraw their flags)
         std::string diag; // (#3895) RAYLIBGAME_FLUID_DIAG lines for this brick (empty when off)
+        std::array<uint64_t, 4> wetAbove{}; // (#5528) thinning pass: columns with water in the brick above's bottom row
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1763,7 +1765,7 @@ void RunJob() {
                             const bool ground = b.shut[i] > 0 || (z > 0 ? (b.flags[Idx(x, y, z - 1)] & kSolid) != 0
                                                                         : b.nbr[4] && (b.nbr[4]->flags[Idx(x, y, B - 1)] & kSolid) != 0);
                             if (!ground || !DryStep(f, filmThin, soilCell)) continue;
-                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : b.nbr[5] && b.nbr[5]->fill[Idx(x, y, 0)] != 0)) continue; // water over it: deeper than a puddle
+                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : ((out.wetAbove[y >> 2] >> ((y & 3) * B + x)) & 1u) != 0)) continue; // water over it: deeper than a puddle
                             b.fill[i] = (uint8_t)(f <= 2 ? 0 : f - 1);
                             ledgerUnits[kLedgerDried] += f <= 2 ? f : 1;
                             dried = true;
@@ -1819,16 +1821,16 @@ void RunJob() {
                     // now and then as a full unit's speed (28-68 cm/s over a shallow column), and a channel still topping up slowly
                     // stayed "steady" for minutes. RAYLIBGAME_STEADY_SNAPSHOT=1: the last readback alone (the old rule), for A/B.
                     static const bool snapshot = !LockstepOn() && EnvFlag("RAYLIBGAME_STEADY_SNAPSHOT"); // (#333) lockstep: the mean rule, not the last readback
-                    if (flowing && kSteadyNet > 0.0f && !snapshot && b.winColN > 0 && b.winCol.size() == 512) {
+                    if (flowing && SteadyNet() > 0.0f && !snapshot && b.winColN > 0 && b.winCol.size() == 512) {
                         double sx = 0.0, sy = 0.0; int nCol = 0;
                         for (size_t k = 0; k + 1 < b.winCol.size(); k += 2)
                             if (b.winCol[k] || b.winCol[k + 1]) { sx += b.winCol[k]; sy += b.winCol[k + 1]; ++nCol; }
-                        flowing = nCol > 0 && sqrt(sx * sx + sy * sy) / ((double)nCol * b.winColN) >= kSteadyNet;
-                    } else if (flowing && kSteadyNet > 0.0f && !b.colFlow.empty()) {
+                        flowing = nCol > 0 && sqrt(sx * sx + sy * sy) / ((double)nCol * b.winColN) >= SteadyNet();
+                    } else if (flowing && SteadyNet() > 0.0f && !b.colFlow.empty()) {
                         double sx = 0.0, sy = 0.0; int nCol = 0;
                         for (size_t k = 0; k + 1 < b.colFlow.size(); k += 2)
                             if (b.colFlow[k] || b.colFlow[k + 1]) { sx += b.colFlow[k]; sy += b.colFlow[k + 1]; ++nCol; }
-                        flowing = nCol > 0 && sqrt(sx * sx + sy * sy) / nCol >= kSteadyNet;
+                        flowing = nCol > 0 && sqrt(sx * sx + sy * sy) / nCol >= SteadyNet();
                     }
                     // Its volume held too (#680): a big pool draining slowly through a hole (a few mm a second) moved every cell
                     // less than the tolerance and fell asleep over the water it still owed; jitter moves units, not volume.
@@ -1839,7 +1841,7 @@ void RunJob() {
                     // would lag the GPU, and CPU and GPU runs drifted apart at the first steady brick, #680.)
                     // #674: a CPU brick with a net current turns steady like a GPU one.
                     if (maxd <= 2 * kSettleDiff && flowing && volumeHeld && !lockstep) b.steady = true; // a moving surface wobbles more than a still one
-                    // A brick whose columns carry a net current (flowing: above kSteadyNet, 5 cm/s, GUESS) does not settle even when
+                    // A brick whose columns carry a net current (flowing: above SteadyNet(), 5 cm/s, GUESS) does not settle even when
                     // its levels held (#3437): settling drops its momentum (zeroFaces) and a stream in its levels is not at rest.
                     else if (maxd <= kSettleDiff && volumeHeld && !flowing) {
                         b.hashDirty = true; b.active = false; b.idle = kSleepSteps + 1; b.settled = true; b.steady = false; out.settledNow = true;
@@ -1979,6 +1981,14 @@ void RunJob() {
     {
         const int n = (int)outs.size();
         const int parts = std::max(1, std::min(n / 64, CpuThreads()));
+        // (#5528) Read before any brick dries: the brick above may dry its bottom row in this same pass, and whether it
+        // had by then depended on the order, so on the thread count. Only a thinning pass asks (puddles, not films).
+        if (filmThin)
+            for (PubOut& out : outs)
+                if (const Brick* up = out.b->nbr[5]; up && !out.b->active)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x)
+                            if (up->fill[Idx(x, y, 0)]) out.wetAbove[y >> 2] |= 1ull << ((y & 3) * B + x);
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
         // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
         // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.
@@ -2692,10 +2702,10 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
             if (dm > maxDepth) maxDepth = dm;
             for (int q = 0; q < 2; ++q) if (b->colFlow.size() == 512) maxFlow = std::max(maxFlow, (int16_t)std::abs((int)b->colFlow[2 * col + q]));
         }
-        // Deep calm (GUESS: one simple column's worth of water, no other kind, over a metre, and no current of kSteadyNet
+        // Deep calm (GUESS: one simple column's worth of water, no other kind, over a metre, and no current of SteadyNet()
         // cm/s or more): a brick whose water stands still under its own weight.
         if (nSimple >= 1 && nWetCol == nSimple && maxDepth > 1.0 &&
-            (b->colFlow.empty() || (double)std::abs((int)maxFlow) < (double)kSteadyNet)) { ++gCensus.clsDeepCalm; continue; }
+            (b->colFlow.empty() || (double)std::abs((int)maxFlow) < (double)SteadyNet())) { ++gCensus.clsDeepCalm; continue; }
         // A film (GUESS: 5 cm): nothing of its water stands deeper than this.
         if (maxDepth < 0.05) { ++gCensus.clsThin; continue; }
         ++gCensus.clsOther;
@@ -4005,7 +4015,7 @@ void Fluid::Update(Scene& world, float dt, const Focus* localFocus) {
         if (++lsTicks % 40 == 0) { printf("fluid lockstep: %lld waits, %.1f s waited in all\n", lsTicks, waited); fflush(stdout); }
     }
     gTickMul = std::max(1, TicksDue(accum)); // (#1425) lockstep sets accum to one tick: 1
-    ++diagTicks;
+    diagTicks += gTickMul; // (#5513) the sim ticks this job runs, not one a call
     gCrustTicks += gTickMul;
     UpdatePartSnaps(world); // build parts placed or removed: refresh the water there (#391)
     bool work;
@@ -5015,6 +5025,16 @@ TEST(Fluid, TicksDueKeepsRealTimeWhenFramesAreLongerThanATick) {
     double little = 0.01;
     EXPECT_EQ(TicksDue(little), 0);
 }
+// #5513: Stats::ticks is what scenarios turn into fluid seconds, so a job that runs several ticks counts them all.
+TEST(Fluid, TicksCountSimTicksUnderCatchUp) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    accum = 0.0;
+    const long long before = diagTicks.load();
+    Fluid::Update(world, 0.1f, nullptr); // one call, 4 ticks of water due
+    EXPECT_EQ(diagTicks.load() - before, 4);
+    accum = 0.0;
+}
 // #1855 M9: cells past +-1024 (a 256 m site of 0.25 m cells reaches them) kept apart by their keys; brick keys merged them.
 TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
     EXPECT_EQ(Key(0, 0, 1030), Key(0, 1, -1018)) << "the old collision (the reason for CellKey)";
@@ -5413,6 +5433,45 @@ TEST(FluidFilmDry, SleepingBricksWithNothingToDrySkipTheCellWalkWithIdenticalRes
     EXPECT_EQ(skip.scanned + skip.skipped, full.scanned) << "every sleeping brick is either walked or skipped";
     EXPECT_LT(skip.scanned, full.scanned / 4) << "the walk shrinks to the edited bricks and the bricks that dried something";
     EXPECT_GT(skip.skipped, 0);
+}
+
+// (#5528) The thinning pass asks whether water lies over a puddle's top cell. A speck in the brick above dries in the same
+// pass: the answer is the fill from before the pass, not whichever brick happened to be walked first.
+TEST(FluidFilmDry, WaterOverAPuddleIsReadBeforeTheBrickAboveDries) {
+    constexpr int kPairs = 16; // enough stacks that the bricks' walk order puts some upper brick before its lower one
+    gCpuSlots = false; gCpuLod = false; gDryPasses = kFilmThinEvery - 1; // the next dry pass thins
+    const int puddle = kindMinSpread[0]; // not a film
+    ASSERT_LT(puddle, (int)(kPuddleDryDepth * 255.0f / WaterField::CellSize())) << "a shallow puddle";
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* low[kPairs]; Brick* high[kPairs];
+    const int top = Idx(5, 9, B - 1), bottom = Idx(5, 9, 0);
+    const int open = Idx(6, 9, B - 1); // the control: the next column, nothing over it
+    for (int p = 0; p < kPairs; ++p) {
+        auto lo = std::make_unique<Brick>(), hi = std::make_unique<Brick>();
+        lo->bi = hi->bi = 2 * p; hi->bk = 1;
+        low[p] = lo.get(); high[p] = hi.get();
+        lo->nbr[5] = hi.get(); hi->nbr[4] = lo.get();
+        lo->ready = hi->ready = true; lo->active = hi->active = false;
+        lo->shut[top] = 1; lo->fill[top] = (uint8_t)puddle;
+        lo->shut[open] = 1; lo->fill[open] = (uint8_t)puddle;
+        hi->shut[bottom] = 1; hi->fill[bottom] = 2; // a speck: dries in this pass
+        s.bricks[Key(2 * p, 0, 0)] = std::move(lo);
+        s.bricks[Key(2 * p, 0, 1)] = std::move(hi);
+    }
+    sites.push_back(std::move(site));
+    gFilmDryDue = true;
+    RunJob();
+    for (int p = 0; p < kPairs; ++p) {
+        EXPECT_EQ((int)high[p]->fill[bottom], 0) << "pair " << p;
+        EXPECT_EQ((int)low[p]->fill[top], puddle) << "pair " << p << ": water lay over it when the pass began";
+        EXPECT_EQ((int)low[p]->fill[open], puddle - 1) << "pair " << p << ": an uncovered puddle thins";
+    }
+    CpuSlotTableClear();
+    sites.pop_back();
+    WaterField::Clear();
 }
 
 namespace {
@@ -7055,6 +7114,22 @@ TEST(FluidLockstepForces, LockstepPinsTheSteadyGateAndTheSafePathForcesTheSkipsO
     gCpuLod = gCpuFar = false; gLockstepSharedSkips = was;
 }
 
+// #5525: a scenario sets RAYLIBGAME_FLUID_LOCKSTEP after static initialisation, so nothing may read it before that. The death
+// test's "threadsafe" style runs the statement in a fresh process, whatever earlier tests have cached.
+TEST(FluidLockstepForcesDeathTest, LockstepSetAfterStartIsSeen) {
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT({
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_LOCKSTEP", "1");
+        _putenv_s("RAYLIBGAME_STEADY_NET", "0"); // lockstep must override it
+#else
+        setenv("RAYLIBGAME_FLUID_LOCKSTEP", "1", 1);
+        setenv("RAYLIBGAME_STEADY_NET", "0", 1); // lockstep must override it
+#endif
+        std::_Exit(LockstepOn() && SteadyNet() == 5.0f ? 0 : 1);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
 TEST(FluidLockstepSharedSkips, QuantisedFociSnapsSubQuantumDriftToOneLatticePoint) {
     const auto a = QuantisedFoci({ { 7, DVec3(199.9, 0.0, -0.1) } });
     ASSERT_EQ(a.size(), 1u);
@@ -7242,7 +7317,7 @@ TEST(FluidFlatSleep, TiltOverTheToleranceBreaksFlatnessAndRestartsTheStreak) {
 }
 TEST(FluidFlatSleep, StreamAndDrainKeepRunning) {
     Brick b = FlatPond(); b.flatSince = 0; // a streak long enough
-    b.colFlow[2 * (3 + 16 * 4)] = 600; // 6 m/s east in column 3 + 16 * 4: 120x the kSteadyNet default of 5.0 cm/s (fluid.cpp:122)
+    b.colFlow[2 * (3 + 16 * 4)] = 600; // 6 m/s east in column 3 + 16 * 4: 120x the SteadyNet() default of 5.0 cm/s (SteadyNetFrom)
     EXPECT_FALSE(FlatSleepDue(b, kFlatSleepSteps + 50)); // a stream keeps running (#3437)
     b.colFlow[2 * (3 + 16 * 4)] = 0;
     b.checkVol = 0.0f; // statVolume 1.0 m^3 against checkVol 0: a drain, over the 0.002 * side^2 tolerance (0.032 m^3 at 4 m)

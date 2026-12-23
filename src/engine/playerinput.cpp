@@ -27,6 +27,7 @@ constexpr int kDefault[(int)Act::Count] = {
     KEY_BACKSLASH, // (#1253) cast
     KEY_LEFT_BRACKET, KEY_RIGHT_BRACKET, // (#2596) previous / next spell
     KEY_APOSTROPHE, // (#3433) the ability key (same tail position as the enum)
+    KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, // (#3289) nudge decor
 };
 int binding[(int)Act::Count] = {}; // the live bindings (filled from kDefault on first use)
 bool bindingsReady = false;
@@ -56,6 +57,8 @@ constexpr ActInfo kActs[(int)Act::Count] = {
     { "cast", "Cast spell (second key)" },
     { "spell_prev", "Previous spell" }, { "spell_next", "Next spell" },
     { "ability", "Use the weapon family's ability" },
+    { "decor_left", "Build: nudge decor left" }, { "decor_right", "Build: nudge decor right" },
+    { "decor_forward", "Build: nudge decor away" }, { "decor_back", "Build: nudge decor closer" },
 };
 constexpr int kSlotKeys[10] = { KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT, KEY_NINE, KEY_ZERO };
 static_assert((int)Act::Count <= 64, "Act bits fit a uint64_t");
@@ -188,10 +191,10 @@ TEST(PlayerInputTextFocus, ReleasesAreGatedLikePressesAndHolds) {
 }
 
 // (#2596) The spell keys are appended: the saved and networked order of the actions before them stays.
-TEST(PlayerInputSpellKeys, PrevAndNextAreTheLastTwoActionsOnTheBrackets) {
-    EXPECT_EQ((int)Act::SpellPrev, (int)Act::Count - 3);
-    EXPECT_EQ((int)Act::SpellNext, (int)Act::Count - 2);
-    EXPECT_EQ((int)Act::Cast, (int)Act::Count - 4);
+TEST(PlayerInputSpellKeys, PrevAndNextSitOnTheBrackets) {
+    EXPECT_EQ((int)Act::SpellPrev, (int)Act::Count - 7);
+    EXPECT_EQ((int)Act::SpellNext, (int)Act::Count - 6);
+    EXPECT_EQ((int)Act::Cast, (int)Act::Count - 8);
     EXPECT_EQ(PlayerInput_DefaultBinding(Act::SpellPrev), KEY_LEFT_BRACKET);
     EXPECT_EQ(PlayerInput_DefaultBinding(Act::SpellNext), KEY_RIGHT_BRACKET);
     EXPECT_EQ(PlayerInput_DefaultBinding(Act::Cast), KEY_BACKSLASH);
@@ -204,8 +207,8 @@ TEST(PlayerInputSpellKeys, PrevAndNextAreTheLastTwoActionsOnTheBrackets) {
     EXPECT_EQ(a, Act::SpellNext);
 }
 
-TEST(PlayerInputAbility, TheAbilityKeyIsTheLastActionOnTheApostrophe) {
-    EXPECT_EQ((int)Act::Ability, (int)Act::Count - 1);
+TEST(PlayerInputAbility, TheAbilityKeyIsOnTheApostrophe) {
+    EXPECT_EQ((int)Act::Ability, (int)Act::Count - 5);
     EXPECT_EQ(PlayerInput_DefaultBinding(Act::Ability), KEY_APOSTROPHE);
     EXPECT_STREQ(PlayerInput_ActId(Act::Ability), "ability");
     EXPECT_STREQ(PlayerInput_ActLabel(Act::Ability), "Use the weapon family's ability");
@@ -222,8 +225,8 @@ TEST(PlayerInputShapePicker, ThePickerKeyIsQAndTheIdRoundTrips) {
     EXPECT_TRUE(PlayerInput_ActFromId("shape_picker", a));
     EXPECT_EQ(a, Act::ShapePicker);
     // the pinned tail order is unchanged (menus.cpp:329)
-    EXPECT_EQ((int)Act::Ability, (int)Act::Count - 1);
-    EXPECT_EQ((int)Act::MagicSight, (int)Act::Count - 5);
+    EXPECT_EQ((int)Act::Ability, (int)Act::Count - 5);
+    EXPECT_EQ((int)Act::MagicSight, (int)Act::Count - 9);
 }
 
 TEST(HoldLatch, HeldDiggingIsNeverInterrupted) {

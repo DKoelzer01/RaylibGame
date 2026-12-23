@@ -8,13 +8,13 @@ sources: [src/engine/world.cpp:LoadWorldSave, src/engine/factory.cpp:Factory::Lo
 paths: [src/engine/world.cpp, src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 ddcb6fa9 kb-review-6
+verified: 2026-12-22 37dbf6d2b kb-progression1-factcheck
 status: draft
 ---
 **Symptom.** A scenario compares `Factory::StateHash()`/`RegionHashes()` or reads machine contents right after
 `LoadWorldSave` and sees the pre-load sim.
 
-**Cause.** `LoadWorldSave` queues `Factory::Load(f, bodyId)` (`src/engine/world.cpp`); it does not apply the machine rows.
+**Cause.** `LoadWorldSave` (`src/engine/world.cpp`) calls `Factory::Load(f, bodyId)`, which does not apply the machine rows.
 They wait in `pendingStates`/`pendingBelts` (`src/engine/factory.cpp`) until the plot's layout reaches the sim (see
 `progression.contract-saves`). `Factory::Reset()` runs when the old bodies unload (also `world.cpp`), so for a moment the
 sim still holds the old state or nothing.

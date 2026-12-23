@@ -8,7 +8,7 @@ sources: [tests/scenarios/research_labs.cpp, tests/scenarios/magic_machines.cpp,
 paths: [tests/scenarios/, tools/ci/scenario_owners.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 dbbcdab67 kbp3-g2
 status: reviewed
 ---
 Asserts from file headers. Magic scenarios need `RAYLIBGAME_MAGIC` on; all run in the sandbox.
@@ -28,9 +28,10 @@ Asserts from file headers. Magic scenarios need `RAYLIBGAME_MAGIC` on; all run i
 **Stale comment:** `research_labs.cpp`'s header says nothing is gated by research yet; the gate exists
 (`progression.research-and-gate`).
 
-**Same prefix, UI/UX's work** (18; first lines read only): `magic/shrine`, `magic/mana-conjure`, `magic/burden-shade`,
-`magic/focus-inscribe`, `magic/spell-cast`, `-deck`, `-refund`, `-bench`, `-bolt`, `-bolt-wall`, `-bolt-join`,
-`-bolt-bench`, `-burst`, `-pulse`, `-join`, `-join-gated`, `-heal-other`, `-pvp`. `tools/ci/scenario_owners.txt` routes
-every `magic/` failure to Progression; ask before changing a spell scenario.
+**Same prefix, not covered here** (26): `magic/shrine`, `magic/mana-conjure`, `magic/conjure-tint`,
+`magic/quest-jar-brew`, `magic/ritual`, `magic/aim-preview`, `magic/burden-shade`, `magic/focus-inscribe`,
+`magic/focus-book-sweep`, `magic/glyph-forbidden`, `magic/glyph-window`, `magic/spell-cast`, `-deck`, `-refund`,
+`-bench`, `-bolt`, `-bolt-wall`, `-bolt-join`, `-bolt-bench`, `-bounce`, `-burst`, `-pulse`, `-join`, `-join-gated`,
+`-heal-other`, `-pvp`. `tools/ci/scenario_owners.txt` routes every `magic/` failure to Progression.
 
 Unit suites: `progression.test-map-research-magic-unit`.
