@@ -925,7 +925,11 @@ static DVec3 InBodyFrame(const NetPredicted& h, const Planetoid& to) {
 static void NetClient_Follow(const NetClient& c, Scene& world, Player& self) {
     Planetoid* body = Planetoid::findNet(c.own.body);
     if (!body) return;
-    const DVec3 at = body->toLocalD(self.position);
+    // From where the last step left the player, body-local: its world position is stale by now (the body has turned on).
+    DVec3 at;
+    const Planetoid* on = self.bodyLocal(at);
+    if (!on) return;
+    if (on != body) at = body->toLocalD(on->toWorldD(at));
     const DVec3 gap = c.own.local - at;
     const double k = gap.length() > kBigCorrection ? 1.0 : 1.0 - std::exp(-SimDt() / kFollowTau);
     Player::NetState s = NetClient_FromMsg(c.own);
