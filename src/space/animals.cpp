@@ -2599,7 +2599,13 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             bool chargeStart = false, chargeHit = false;
             if (cs && cs->charge > 0.0f && !goingTo && !ranged) {
                 if (!a.charging && a.windUpAt < 0.0 && huntDist >= cs->chargeMin && huntDist <= cs->charge && simClock - a.lastCharge >= cs->chargeCooldown &&
-                    (bo.mood == Mood::Chase || bo.mood == Mood::Attack) && Motor_Phase(a.brain.motor, simClock, cs->cooldown) == MotorPhase::Ready && !a.squadDenied) {
+                    (bo.mood == Mood::Chase || bo.mood == Mood::Attack) && Motor_Phase(a.brain.motor, simClock, cs->cooldown) == MotorPhase::Ready && !a.squadDenied &&
+                    [&] { // the straight line to the target is free of build parts and rock (checked last: only when it would charge)
+                        const float tall = s.size.y * (0.6f + 0.4f * a.age), chest = tall * 0.8f;
+                        return !BlockedAlong(*body, curPos, huntAt, tall) &&
+                               Throw_LineClear(Vector3Add(curPos, Vector3Scale(Vector3Normalize(curPos), chest)), Vector3Add(huntAt, Vector3Scale(Vector3Normalize(huntAt), chest)),
+                                               [&](Vector3 p) { return body->densityAt(p); }, ISO_LEVEL);
+                    }()) {
                     a.charging = chargeStart = true;
                     a.heading = atan2f(Vector3DotProduct(toward, north), Vector3DotProduct(toward, east)); // aimed now, then held
                     windUp = true; strike = false;
@@ -2615,7 +2621,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             const Vector3 ahead = Vector3Add(Vector3Scale(east, cosf(a.heading)), Vector3Scale(north, sinf(a.heading)));
                             const bool passed = Vector3DotProduct(toward, ahead) < 0.0f;
                             // over when it reaches the target, has run past it, or has run its length (GUESS: 1.5 x the trigger range)
-                            if (huntDist < reach || (passed && huntDist > reach) || t > 1.5f * cs->charge / cs->chargeSpeed) strike = chargeHit = true;
+                            if (huntDist < reach || (passed && huntDist > reach) || t > 1.5f * cs->charge / cs->chargeSpeed) { strike = chargeHit = true; speed = 0.0f; }
                         }
                     } else speed = 0.0f;
                     steer = false;
@@ -2953,6 +2959,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             // Blocked (water, a cliff, a wall): turn away; stuck a while, turn harder and pick a new activity.
             a.moveSpeed = 0.0f;
             a.stuckTime += step;
+            // (#3250) A blocked rush is over: no turn away (the charge would turn it back every step, facing off and twitching)
+            if (a.charging && a.windUpAt >= 0.0) { a.charging = false; a.windUpAt = -1.0; a.lastCharge = simClock; continue; }
             if (mr.closeHunt && a.stuckTime <= 4.0f) continue; // (#1717) close in on its prey: it stands facing it, no flip
             a.heading += PI * (0.6f + 0.6f * Rand01(a.rng)) * (a.stuckTime > 2.0f ? 1.5f : 1.0f);
             a.timer = 1.0f + Rand01(a.rng);

@@ -93,7 +93,8 @@ void Build(ScenarioDef& s, bool old) {
 
 // creatures/charge-thornback (#3250): the horn charge. 8 m off it stands winding up (the telegraph event and the wind-up
 // flag a joined player gets), then rushes in and hits; a second one, side stepped during the wind-up, runs past and misses.
-struct Ch { uint64_t net = 0; int tele0 = 0; Vector3 from{}; double windAt = -1; float health0 = 100.0f; bool stepped = false; } C;
+struct Ch { uint64_t net = 0; int tele0 = 0; Vector3 from{}; double windAt = -1; float health0 = 100.0f; bool stepped = false;
+            Vector3 last{}; double lastClock = -1; float top = 0.0f; } C; // top: its fastest speed (m/s) on the sim clock
 
 bool WindingOnWire(ScenarioCtx& c, uint64_t net) {
     std::vector<AnimalNet> sent;
@@ -150,9 +151,13 @@ void BuildCharge(ScenarioDef& s) {
         const int i = Animals_FindNet(C.net);
         if (i < 0) { c.fail("the thornback is gone"); return true; }
         c.waitingFor("the charge's hit");
+        const double clock = Animals_Clock();
+        if (C.lastClock >= 0 && clock > C.lastClock) C.top = std::max(C.top, Vector3Distance(Animals_Position(i), C.last) / (float)(clock - C.lastClock));
+        if (clock > C.lastClock) { C.last = Animals_Position(i); C.lastClock = clock; }
         if (survival.health > 99.5f) { c.grab("charge-rush"); return false; }
         c.near("a charge: 8 at normal", 100.0f - survival.health, 8.0, 0.6);
         c.gt("ground it covered (m)", Vector3Distance(Animals_Position(i), C.from), 4.0);
+        c.gt("rush speed (m/s): only a charge is this fast (it runs at 6)", C.top, 8.0);
         Animals_Despawn(C.net);
         return true;
     });
