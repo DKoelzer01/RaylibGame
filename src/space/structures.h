@@ -73,7 +73,8 @@ bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
 // Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
-enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed };
+// HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
+enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed, HostOnly };
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
 // (#3859 slice 3) Interact: repairs the end of this body's rift pair within `range` m of body-local `local`
 // (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
