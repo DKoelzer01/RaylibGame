@@ -63,7 +63,9 @@ SCENARIO("world/s0-look") {
             if (c.t < 0.5) { // the eye at least 2 m over the ground, so the camera is never inside the terrain
                 const float ground = c.field->elevation(s0terrain::DirAt(v.ex, v.ey, R));
                 const float eye = std::max(v.ealt, ground + 2.0f);
-                if (c.t == 0.0) c.note(std::string(v.name) + ": eye " + std::to_string(eye) + " m, ground " + std::to_string(ground) + " m");
+                static const View* noted = nullptr;
+                if (noted != &v) c.note(std::string(v.name) + ": eye " + std::to_string(eye) + " m, ground " + std::to_string(ground) + " m");
+                noted = &v;
                 c.camera(at(v.ex, v.ey, eye), at(v.tx, v.ty, v.talt), s0terrain::DirAt(v.ex, v.ey, R));
             }
             c.waitingForWall("no terrain chunk pending");
@@ -71,7 +73,9 @@ SCENARIO("world/s0-look") {
             return PendingTerrain(*c.body).none() || c.wall >= 240.0; // past 240 s: record anyway, the check below fails
         });
         s.step(v.name, 100.0, [&v](ScenarioCtx& c) {
-            if (c.t == 0.0) {
+            static const View* started = nullptr;
+            if (started != &v) { // this frame is the step's first recorded one
+                started = &v;
                 const Pending n = PendingTerrain(*c.body);
                 c.note(std::string(v.name) + " first frame, " + n.text());
                 c.check(std::string(v.name) + ": no chunk pending at the first frame", n.none(), n.text());
