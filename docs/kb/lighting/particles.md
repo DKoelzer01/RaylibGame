@@ -21,6 +21,8 @@ One pooled array of billboards (src/engine/particles.*), simulated in a body's l
 
 **Update and draw.** `Particles_Update(world, dt)` each frame; `Particles_Draw(world)` once a frame, in two batches: alpha-blended and sorted far to near, then additive glow for fire, sparks and fireflies. The pool replaces its oldest particle when full. When `Particles_DrawLate()` is true (default) it runs from `onDraw3DLate`, after the translucent queue; `RAYLIBGAME_PARTICLES_LATE=0` moves it back into `onDraw3D`.
 
+**GPU sparks (#5000), off by default.** `RAYLIBGAME_SPLAT_FX=1` (GL 4.3) sends round `Spark` particles to `src/engine/splatfx.*` instead of the pool: up to 4096 splats, moved by `splat_fx.comp`, drawn after the pool. They are not in `Particles_Count` or `Particles_DrawnCount`.
+
 **Lighting (#2087).** Each burst records how much sky it sees, and the shader (`particles.fs`, includes `shadow.glsl`) applies local lights: smoke in a sealed cave is dark until a lamp shines on it. `RAYLIBGAME_PARTICLE_LIGHT=0` gives the old sun-angle shading.
 
 **Near fade (#1126).** Particles fade out close to the eye so dig dust cannot fill the screen (`Particles_NearFade`). `RAYLIBGAME_PARTICLE_NEAR_FADE=0` for A/B. (The three particle switches are plain `getenv`: off only when the value starts with `0`.)
@@ -31,6 +33,6 @@ One pooled array of billboards (src/engine/particles.*), simulated in a body's l
 
 **Test getters:** `Particles_Count`, `Particles_SkyAt`, `Particles_LastDrawLit`, `Particles_DrawnCount`, `Particles_SpritesDrawn`.
 
-**Tests:** unit `Particles.NearTheEyeTheyFadeOut`; scenarios `fx/dust-near-eye`, `light/particles-cave`, `render/frustum-paths`, `visual/dust-burst`.
+**Tests:** unit `Particles.NearTheEyeTheyFadeOut`; scenarios `fx/splat-sparks`, `fx/dust-near-eye`, `light/particles-cave`, `render/frustum-paths`, `visual/dust-burst`.
 
 **Do not:** give `dir` in render or world space; emit from a worker thread.
