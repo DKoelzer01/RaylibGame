@@ -97,6 +97,8 @@ namespace {
         bool taaHistTexValid = false;             // taaTex[taaRead] has been written since the target was created
         bool taaResolved = false;                 // the last frame ran the resolve
         int taaHistW = 0, taaHistH = 0; // (#4268 B4)
+        GLuint taaDepthTex = 0;                   // (#4829) the last resolve's depth, render size (made with the history)
+        float taaDepthJitter[2] = { 0.0f, 0.0f }; // the jitter it was drawn with
     } S;
     HotShader taaShader{ "resources/post/taa.vs", "resources/post/taa.fs" }; // hot-reloaded like the world shaders
     constexpr GLuint kExposureBinding = 5;
@@ -467,8 +469,10 @@ void main() {
             if (S.taaTex[i]) glDeleteTextures(1, &S.taaTex[i]);
             S.taaFbo[i] = S.taaTex[i] = 0;
         }
+        if (S.taaDepthTex) glDeleteTextures(1, &S.taaDepthTex);
+        S.taaDepthTex = 0;
         S.taaHistTexValid = false; S.taaRead = 0;
-        S.fbo = S.color = S.depth = S.resolveFbo = S.resolveTex = S.depthFbo = S.depthTex = S.hizTex = 0; S.hizValid = false;
+        S.fbo =S.color = S.depth = S.resolveFbo = S.resolveTex = S.depthFbo = S.depthTex = S.hizTex = 0; S.hizValid = false;
         S.w = S.h = 0;
         for (int i = 0; i < State::kBloomLevels; ++i) {
             if (S.bloomFbo[i]) glDeleteFramebuffers(1, &S.bloomFbo[i]);
@@ -529,6 +533,17 @@ void main() {
         const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE; // (the second one; the formats are the same)
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         S.taaHistTexValid = false; S.taaRead = 0; S.taaHistW = hw; S.taaHistH = hh;
+        if (ok) { // (#4829) last frame's depth: depthTex's format, at the render size (it changes only with the target)
+            if (S.taaDepthTex) glDeleteTextures(1, &S.taaDepthTex);
+            glGenTextures(1, &S.taaDepthTex);
+            glBindTexture(GL_TEXTURE_2D, S.taaDepthTex);
+            GpuMemTag gm_("scene target");
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, S.w, S.h, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
         if (!ok) {
             for (int i = 0; i < 2; ++i) { glDeleteFramebuffers(1, &S.taaFbo[i]); glDeleteTextures(1, &S.taaTex[i]); S.taaFbo[i] = S.taaTex[i] = 0; }
             LOG_WARN("SceneTarget", "TAA history target incomplete: no TAA\n");
@@ -961,9 +976,9 @@ void SceneTarget_ClearCoverage() {
 }
 
 // (#4854) per-frame glGetUniformLocation count in the uniform setup: Hi-Z 4, composite base 1,
-// HDR 13, TAA 10. Mirrors the blocks below; update together.
+// HDR 13, TAA 13. Mirrors the blocks below; update together.
 static int SceneTarget_PostLocLookups(bool hizOn, bool hdr, bool taaRun) {
-    return (hizOn ? 4 : 0) + 1 + (hdr ? 13 : 0) + (taaRun ? 10 : 0);
+    return (hizOn ? 4 : 0) + 1 + (hdr ? 13 : 0) + (taaRun ? 13 : 0);
 }
 
 void SceneTarget_End() {
@@ -1107,6 +1122,7 @@ void SceneTarget_End() {
     if (taaRun) { // (#3430) the resolve: the composite (ldrTex) and the history into the other history texture, which is then what is shown
         static const bool debugView = EnvFlag("RAYLIBGAME_TAA_DEBUG");
         static const float clipK = [] { const char* e = getenv("RAYLIBGAME_TAA_CLIP"); return e && e[0] ? std::clamp((float)atof(e), 0.25f, 4.0f) : 1.25f; }(); // GUESS 1.25 (variance clipping)
+        static const bool depthReject = EnvFlagOr("RAYLIBGAME_TAA_DEPTH", true); // (#4829) "0": no disocclusion test (A/B)
         const int dst = 1 - S.taaRead;
         const unsigned prog = taaShader.shader.id;
         const bool useHistory = S.taaHistoryValid && S.taaHistTexValid;
@@ -1116,9 +1132,13 @@ void SceneTarget_End() {
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, S.ldrTex);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, S.taaTex[S.taaRead]);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, S.depthTex);
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, S.taaDepthTex);
         glActiveTexture(GL_TEXTURE0);
         {
             PROFILE_SCOPE("post:taa uniforms"); // (#4854)
+            glUniform1i(glGetUniformLocation(prog, "prevDepth"), 3);
+            glUniform2f(glGetUniformLocation(prog, "prevJitter"), S.taaDepthJitter[0], S.taaDepthJitter[1]);
+            glUniform1i(glGetUniformLocation(prog, "depthReject"), depthReject ? 1 : 0);
             glUniform1i(glGetUniformLocation(prog, "cur"), 0);
             glUniform1i(glGetUniformLocation(prog, "hist"), 1);
             glUniform1i(glGetUniformLocation(prog, "depthTex"), 2);
@@ -1132,6 +1152,13 @@ void SceneTarget_End() {
             glUniform1i(glGetUniformLocation(prog, "debugView"), debugView ? 1 : 0);
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (depthReject) { // (#4829) keep this frame's depth for the next resolve
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, S.depthFbo);
+            glActiveTexture(GL_TEXTURE3);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, S.w, S.h);
+            S.taaDepthJitter[0] = S.taaJitter[0]; S.taaDepthJitter[1] = S.taaJitter[1];
+        }
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
@@ -1312,7 +1339,7 @@ TEST(SceneTargetLocLookups, MirrorsThePostSetupBlocks) {
     EXPECT_EQ(SceneTarget_PostLocLookups(false, false, false), 1); // composite base
     EXPECT_EQ(SceneTarget_PostLocLookups(true, false, false), 5);  // + Hi-Z (4)
     EXPECT_EQ(SceneTarget_PostLocLookups(false, true, false), 14); // + HDR (13)
-    EXPECT_EQ(SceneTarget_PostLocLookups(false, false, true), 11); // + TAA (10)
-    EXPECT_EQ(SceneTarget_PostLocLookups(true, true, true), 28);   // all on: ~25/frame (#4854)
+    EXPECT_EQ(SceneTarget_PostLocLookups(false, false, true), 14); // + TAA (13)
+    EXPECT_EQ(SceneTarget_PostLocLookups(true, true, true), 31);   // all on (#4854)
 }
 #endif
