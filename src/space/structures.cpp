@@ -3191,7 +3191,9 @@ TEST(StructuresSite, BatterCuts) {
         EXPECT_EQ(coversCut(cuts, 10, 15), nullptr) << "the wall column (10, 15) at ground level is not cut";
         const SiteCut* c21 = coversCut(cuts, 21, 15); // one column past the wall: d = 1 m, T = 0.25 m
         ASSERT_NE(c21, nullptr) << "no cut covers (21, 15)";
-        EXPECT_EQ(c21->x0, 19);
+        EXPECT_EQ(c21->x0, 20); // (#3979) wall columns are cuts of their own: no sod below the floor under them
+        EXPECT_FALSE(c21->wall);
+        EXPECT_TRUE(c19->wall);
         EXPECT_NEAR(c21->yTo, 0.25f, 0.01f);
         EXPECT_NEAR(c21->yTop, 2.7f, 0.01f); // g = 2.2 m at x = 21, cut to half a metre over it
         const SiteCut* c27 = coversCut(cuts, 27, 15); // d = 4 m: T = 1.75 m
