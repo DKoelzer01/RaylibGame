@@ -6,6 +6,7 @@
 #include "cacheopeners.h"
 #include "magicdiscovery.h" // (#1250) First Sight pages only in chests near a ley line
 #include "buildtool.h"
+#include "hostserver.h" // (#5621) a hosted world's structures reach its clients
 #include "factory.h"
 #include "inventory.h"
 #include "player.h"
@@ -706,24 +707,28 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
     if (job.fold) { // in once done; folded again from the new snapshot if an edit landed meanwhile (rare)
         if (!async) {
             if (!PublishTerrainFold(body, *job.fold)) ApplyTerrainEdits(body, job.fold->edits.data(), job.fold->edits.size(), EditCause::Structure);
+            Host_BroadcastTerrainEdits(body, job.fold->edits);
             job.fold.reset();
         } else if (job.fold->done.load(std::memory_order_acquire)) {
-            if (PublishTerrainFold(body, *job.fold)) job.fold.reset();
+            if (PublishTerrainFold(body, *job.fold)) { Host_BroadcastTerrainEdits(body, job.fold->edits); job.fold.reset(); }
             else job.fold = FoldTerrainEditsAsync(body, job.fold->edits, EditCause::Structure);
         }
         if (!job.fold && job.ground == BuildJob::Ground::Folding) job.ground = BuildJob::Ground::In;
     }
     if (job.ground == BuildJob::Ground::Todo) {
+        Host_WireTerrainEdits(job.edits); // (#5621)
         if (job.edits.empty()) job.ground = BuildJob::Ground::In;
-        else if (!async) { ApplyTerrainEdits(body, job.edits.data(), job.edits.size(), EditCause::Structure); job.ground = BuildJob::Ground::In; }
+        else if (!async) { ApplyTerrainEdits(body, job.edits.data(), job.edits.size(), EditCause::Structure); Host_BroadcastTerrainEdits(body, job.edits); job.ground = BuildJob::Ground::In; }
         else { job.fold = FoldTerrainEditsAsync(body, job.edits, EditCause::Structure); job.ground = BuildJob::Ground::Folding; }
     }
     if (job.ground != BuildJob::Ground::In) return false; // the parts wait for the ground
-    if (async) BuildTool_BeginFoundationBatch();
+    const bool hosting = Host_Listening(), batch = async || hosting; // (#5621: a host always batches, to have the foundations to round and send)
+    if (batch) BuildTool_BeginFoundationBatch(hosting);
     while (job.next < job.parts.size()) {
         const auto& [p, table] = job.parts[job.next++];
         const int idx = plot->place(p);
         if (idx >= 0) {
+            Host_BroadcastBuiltPart(body, *plot, p, plot->partCount() == 1); // (#5621)
             const bool floor = table == "floor"; // (#3979) its cells are in the site's interior cut: no foundation
             if (!floor) BuildTool_LayFoundation(body, *plot, p);
             ++lastPlaced;
@@ -732,9 +737,10 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
         }
         if (spent() > budgetMs) break;
     }
-    if (async) BuildTool_TakeFoundationBatch(job.foundations);
+    if (batch) BuildTool_TakeFoundationBatch(job.foundations);
+    Host_WireTerrainEdits(job.foundations);
     if (!job.foundations.empty() && job.next >= job.parts.size()) { // (#3319) one pass, once every part is down
-        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); ++foundationPasses; job.foundations.clear(); }
+        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); Host_BroadcastTerrainEdits(body, job.foundations); ++foundationPasses; job.foundations.clear(); }
         else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations), EditCause::Structure); ++foundationPasses; job.foundations.clear(); }
     }
     return job.next >= job.parts.size() && !job.fold && job.foundations.empty();
@@ -2815,6 +2821,15 @@ bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, M
         out.rockRound += body.densityAt(Vector3Add(best->centre, Vector3Scale(axis, (k == 0 || (k & 1)) ? half : -half))) >= ISO_LEVEL;
     }
     return out.built;
+}
+bool Structures_TestRiftEnd(const Planetoid& body, int k, Vector3& at, Vector3& start) {
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || k < 0 || k > 1) return false;
+    start = pf->findSpawnDir(body.seed); // as MachineInteract takes it
+    const Site s = RiftEnd(*pf, start, k, body.name);
+    if (s.any) at = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+    return s.any;
 }
 int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }

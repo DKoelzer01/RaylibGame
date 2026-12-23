@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+class Inventory;
+
 enum class PerkKind { Passive, Keystone, Ability, Capstone, Infinite }; // what a node in the tree is
 enum class Loadout { Combat = 0, Work = 1 }; // the two keystone loadouts; index = (int)Loadout
 struct SkillDef { std::string id, name; std::map<std::string, double> xp; std::string group = "work"; }; // xp: per event; group: "combat" or "work"
@@ -129,6 +131,9 @@ std::string Skills_SwapBlockedAt(double stationDist); // "" when a swap is allow
 bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why = nullptr); // the server's slot change: swap range, then the slot rules
 inline std::function<void(const std::string& perk, bool slot)> gSkillSlotRequest; // (#3377) set while joined (main.cpp): slotting is a request to the server
 void Skills_Respec(SkillState& s, const std::string& skill); // every point of that tree back (the cost is the caller's: an item)
+// Retraining: one manual from `inv`, every point of the tree back. False (nothing taken) with no points spent there or no manual.
+bool Skills_Retrain(SkillState& s, Inventory& inv, const std::string& skill);
+constexpr const char* kSkillRetrainPrefix = "retrain:"; // (#5648) joined: MsgSkillSpend's perk is this + the skill id
 
 // A stat's multiplier: 1 + the sum over perks of ranks x per rank, plus the active synergy perks' values (negative for wear: 1 - 0.1 x ranks, never below 0.1).
 // Stats in slice 1: rock_speed, ore_speed, ore_yield, stone_yield, gem_sense (#1474: the suit scan shows gem formations, 32 m a rank), pick_wear, rock_radius. (#919) Slice 2a:
