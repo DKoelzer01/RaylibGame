@@ -2108,12 +2108,45 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
   tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
 
+## Adapter training on our 2080, no rented GPUs (user, 2026-12-22, 16:46 CST, #164)
+- Training the trader's language model adapter may run as a normal GPU job on our RTX 2080 SUPER. The user is not open to
+  renting GPU compute. If a run does not fit 8 GB it is made smaller, not moved to a rented host.
+- Planner, revertible: no training before the plan-hint prompt tuning (#5216) is scored, because that is the baseline the
+  adapter has to beat. Performance jobs go first in the GPU queue.
+
+## Topic lanes label their own PRs `ready` (user, 2026-12-22, 16:46 and 17:26 CST)
+- Every topic lane (coordinator-5 to 22) may put `ready` on its own PRs, for merging into staging: reviewed at the current
+  head, "CI ok" green, and for a visual change a picture checked first. First given to the Gameplay lane, then to all.
+- Not covered: workflow changes go to the Planner first, hooks and settings to the user. Merges into develop and main still
+  need the user's OK each time.
+
+## Riposte synergy perk (Planner, 2026-12-22, #3362)
+- Not a user ruling, revertible: Riposte needs Blades and Shields at 30 or higher. After a successful parry, the next
+  blade hit within 2 s does 25% more damage, once (both numbers GUESS). The host judges it. The user had ruled only that Riposte
+  comes next (2026-12-21).
+
+## Minimum preset uses all three levers (user, 2026-12-22, 16:22 CST, #4881)
+- Off: ambient occlusion (SSAO), contact shadows and bloom. Lower: near trees to about 100, anisotropic filtering to 1.
+  Shadows on the Minimal level. The user's words: "as many things off as reasonable for performance's sake".
+- Not covered, each a new question: a render scale below 1 (#5170 stands) and anything that changes play.
+
+## S0 water: one cave-free test spot before layered levels (user, 2026-12-22, 17:26 CST, #4176, #5335)
+- S0 may be connected to the game for one prepared spot without caves (river, fall, small lake), behind a switch, single
+  player. This amends the order of 2026-12-21 for that spot only: several water levels per column (#5335) stay required
+  before any wider use.
+
+## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
+- A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
+
 ## Rift repair costs and the ancient relic drop (Planner, revertible, 2026-12-22, #3859, PR #5486)
 - Not a user ruling. Target: the first jump takes about 3-4 dungeons plus 10-15 other chests, at T8. All values GUESS,
   data files, tuned in playtest.
 - Both rift ends together cost 1 ancient_relic, 2 relic_shard and 4 relic_dust, plus the blocks and the charge. The
   ancient relic goes into the end repaired first; the far end takes shards and dust only (split: 1 shard, 2 dust each).
-- ancient_relic in the dungeon loot table: 0.15 to 0.29 (one dungeon chest per dungeon). Shard and dust drops unchanged.
+- ancient_relic in the dungeon loot table: 0.15 to 0.29 (one dungeon chest per dungeon). Drop chances doubled
+  (Planner, revertible): relic_shard in the rare ruin chests 0.08 to 0.16, relic_dust in the mine chests 0.1 to 0.2
+  (GUESS, tuned in playtest).
 - Simulated (1,000 players, loot tables only, not play): dungeons to the ancient relic, median 3, 90th percentile 8
-  (the formula gives 7), so no bad-luck guard. Other chests for the shards and dust: median 32, 90th percentile 63 (rare
-  ruin chests for shards plus mine chests for dust), above the 10-15 target.
+  (the formula gives 7), so no bad-luck guard. Other chests with the doubled drops (GUESS, playtest; Planner,
+  revertible): rare ruin chests for 2 shards median 6, p90 18; mine chests for 4 dust median 8, p90 19; the two added
+  per player median 16, p90 32.

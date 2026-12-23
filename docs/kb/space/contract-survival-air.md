@@ -1,6 +1,6 @@
 ---
 id: space.contract-survival-air
-title: Life support: what the rocket and stations tell survival
+title: "Life support: what the rocket and stations tell survival"
 kind: contract
 area: space
 areas: [space, ui-ux]
@@ -9,7 +9,7 @@ sources: [src/space/survival.cpp:Survival_StepFor, src/space/rocket.h:Rocket_Bre
 paths: [src/space/survival.cpp, src/space/rocket.cpp, src/space/station.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 fact-check
 status: reviewed
 ---
 `Survival_StepFor` (survival.cpp) decides each step whether a player breathes. Space gives it three answers.
@@ -23,17 +23,18 @@ status: reviewed
 
 **Survival does:**
 - aboard, with breathable air outside or air left aboard: `inLifeSupport`; oxygen, power, health and jetpack fuel
-  refill, no vacuum clock;
+  refill (power stays 0 without a battery pack), no vacuum clock;
 - aboard with the air gone: the suit's oxygen drains, but the hull holds pressure: no vacuum clock;
 - outside any air: `inVacuum`; a suit without the vacuum rating (`SuitStats::vacuum`) holds 60 s, then loses 4
   health a second, cause "vacuum";
-- standing on a station (`player.nearest` is one) in a pressurised room at eye height: breathable, no vacuum.
+- `player.nearest` is a station, not in a gas pocket, and the room at eye height is pressurised: breathable, no vacuum.
 
 **Limits to know:** the rocket test is `local && Rocket_Boarded()`: only the local player. Planet air is one global
 `world.atmosphere` sphere (centre, radius, `breathableAltitude`), not per body. The station test needs
-`player.nearest` to be the station.
+`player.nearest` to be the station, and `NearestPlanetoid` (which `Player::update` uses) skips vehicle bodies,
+stations included (`space.gotcha-vehicle-flag`).
 
-**Ruling (#1004, 2026-11-19):** vacuum needs a pressure-seal suit module; the module is still open in #1275.
+**Ruling (#1004, 2026-11-19):** a pressure-seal suit module any suit can fit. Built: `pressure_seal_module` (items.txt,
+suit_modules.txt; its recipe cost is marked GUESS).
 
-Do not: add a second place that resets `vacuumTime`; put new "is there air here" rules in `Survival_StepFor` next to
-the station test.
+Put new "is there air here" rules in `Survival_StepFor` next to the station test.
