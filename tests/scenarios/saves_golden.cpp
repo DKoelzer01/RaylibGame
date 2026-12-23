@@ -251,10 +251,20 @@ SCENARIO("saves/golden-load") {
             Planetoid* b = Body(c);
             if (c.check(name + ": the player_local fact has 3 values", (bool)(in >> want.x >> want.y >> want.z)) && b)
                 c.near(name + ": the player's spot", (b->toLocalD(player.position) - want).length(), 0.0, 0.05);
+            if (L.facts.count("drive")) { // (#3839, from v16) a drive saved mid-move: as the file has it, before a tick
+                std::istringstream df(L.facts["drive"]);
+                int state = 0, progress = 0;
+                if (c.check(name + ": one drive", (bool)(df >> state >> progress) && Contraption_All().size() == 1)) {
+                    c.eq(name + ": the drive's state", Contraption_All()[0].state, state);
+                    c.eq(name + ": the drive's progress", Contraption_All()[0].progress, progress);
+                }
+            }
             L.phase = 1; L.f0 = c.frame;
             return false;
         }
         if (c.frame - L.f0 < 20) return false; // the layouts reach the factory
+        // (#5665) These saves power the piston with a shaft its new ports do not take: it counts as stopped and sets the load down.
+        if (L.facts.count("drive") && Contraption_All().size() == 1 && Contraption_All()[0].state != kContraptionIdle && c.frame - L.f0 < 600) return false;
         Factory::Sync(c.world);
         Factory::WaitTicks(5);
         Planetoid* body = Body(c);
@@ -286,13 +296,13 @@ SCENARIO("saves/golden-load") {
         for (const auto& [item, n] : Factory::ChestContents(body->id, plotId, chest)) got[item] += n;
         c.check(name + ": the chest's items", got == want, std::to_string(got.size()) + " kinds, wanted " + std::to_string(want.size()));
         c.eq(name + ": the campfire's coal", FuelOf(c, body->id, plotId, fire), std::atof(L.facts["fire_coal"].c_str()));
-        if (L.facts.count("drive")) { // (#3839, from v16) a drive saved mid-move with a filled chest
+        if (L.facts.count("drive")) { // the drive's chest: down on the nearest cell, under its old index, nothing lost
             const std::vector<double> d = vals("drive");
-            if (c.check(name + ": one drive", d.size() == 3 && Contraption_All().size() == 1)) {
-                c.eq(name + ": the drive's state", Contraption_All()[0].state, d[0]);
-                c.eq(name + ": the drive's progress", Contraption_All()[0].progress, d[1]);
+            if (c.check(name + ": still one drive", d.size() == 3 && Contraption_All().size() == 1)) {
+                c.eq(name + ": the drive came to rest", Contraption_All()[0].state, kContraptionIdle);
+                c.eq(name + ": on the nearest cell", Contraption_All()[0].progress, ((int)d[1] + kContraptionUnit / 2) / kContraptionUnit * kContraptionUnit);
                 std::map<std::string, int> carried;
-                for (const auto& [item, n] : CarriedChest((int)d[2])) carried[item] += n;
+                for (const auto& [item, n] : Factory::ChestContents(body->id, plotId, (int)d[2])) carried[item] += n;
                 c.check(name + ": the carried chest's items", carried == wantCarried && !carried.empty(), std::to_string(carried.size()) + " kinds, wanted " + std::to_string(wantCarried.size()));
             }
         }
