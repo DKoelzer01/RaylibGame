@@ -13,6 +13,7 @@
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <thread>
 #endif
 
 namespace s0terrain {
@@ -47,6 +48,8 @@ float Cap(float x, float y) {
     if (r >= kBasinR) return kLakeLevelM + kBankSlope * (r - kBasinR);
     return kLakeLevelM - kLakeDepthM * (1.0f - (r / kBasinR) * (r / kBasinR));
 }
+
+thread_local bool tNoBasin = false; // a BasinScope(false) is open (#5655)
 
 constexpr float kDigSearchM = 64.0f; // how far under the generated ground a dug bed is looked for
 
@@ -303,6 +306,17 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
             if (ws.kind) { level[(size_t)j * out.nx + i] = ws.level; kind[(size_t)j * out.nx + i] = (uint8_t)ws.kind; }
         }
     Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids);
+    out.river.assign(level.size(), RiverColumn{});
+    if (const RiverNetwork* net = field.rivers())
+        for (size_t q = 0; q < level.size(); ++q) {
+            if (!kind[q]) continue; // no water source: not within a river's half width
+            const Vector3 d = out.columnDir((int)(q % out.nx), (int)(q / out.nx), R);
+            float lake, outside;
+            if (net->lakeAt(d, lake, outside) && outside < RiverNetwork::kLakeMargin) continue;
+            const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+            if (!hit.found || hit.dist > hit.halfWidth) continue;
+            out.river[q] = { Vector3DotProduct(hit.down, out.east), Vector3DotProduct(hit.down, out.north), 2.0f * hit.halfWidth, hit.depth, hit.slope };
+        }
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
         if (!kind[q]) continue;
@@ -338,7 +352,11 @@ namespace {
 float FloorM() { return std::floor(kLakeLevelM - kLakeDepthM - 2.0f); }
 } // namespace
 
+BasinScope::BasinScope(bool basin) : prev(tNoBasin) { tNoBasin = !basin; }
+BasinScope::~BasinScope() { tNoBasin = prev; }
+
 float Prepared(Vector3 dir, float radius) {
+    if (tNoBasin) return 0.0f;
     const Axes a = BoxAxes(radius);
     const float up = Vector3DotProduct(dir, a.c);
     if (up < 0.9f) return 0.0f;
@@ -348,6 +366,7 @@ float Prepared(Vector3 dir, float radius) {
 }
 
 float Ground(Vector3 dir, float radius, float h) {
+    if (tNoBasin) return h;
     const Axes c = CandAxes();
     if (Vector3DotProduct(dir, c.c) < 1.0f - 0.5f * (200.0f / radius) * (200.0f / radius)) return h; // over 200 m off
     const Axes a = BoxAxes(radius);
@@ -490,6 +509,27 @@ TEST(S0Terrain, GroundOnlyLowersAndOnlyAtTheSpot) {
     EXPECT_EQ(s0terrain::Ground(Vector3{ 0.0f, -1.0f, 0.0f }, R, H), H);
 }
 
+TEST(S0Terrain, BasinScopeCutsTheSpotOnItsThreadOnly) {
+    const float R = 60000.0f, H = 640.0f;
+    const Vector3 d = s0terrain::DirAt(-2.0f, 0.0f, R);
+    const float cut = s0terrain::Ground(d, R, H);
+    EXPECT_LT(cut, H);
+    {
+        const s0terrain::BasinScope off(false);
+        EXPECT_EQ(s0terrain::Ground(d, R, H), H);
+        EXPECT_EQ(s0terrain::Prepared(d, R), 0.0f);
+        float other = 0.0f;
+        std::thread([&] { other = s0terrain::Ground(d, R, H); }).join();
+        EXPECT_EQ(other, cut);
+        {
+            const s0terrain::BasinScope on(true);
+            EXPECT_EQ(s0terrain::Ground(d, R, H), cut);
+        }
+        EXPECT_EQ(s0terrain::Ground(d, R, H), H);
+    }
+    EXPECT_EQ(s0terrain::Ground(d, R, H), cut);
+    EXPECT_EQ(s0terrain::Prepared(d, R), 1.0f);
+}
 
 TEST(S0Terrain, PreparedOverTheBoxAndNowhereFarFromIt) {
     const float R = 60000.0f;

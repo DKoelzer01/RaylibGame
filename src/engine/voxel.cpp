@@ -1678,6 +1678,7 @@ static bool IslandInCell(const PlanetField& pf, int cx, int cy, int cz, IslandIn
         is.dir = Vector3Normalize(c);
         const Vector3 own = Vector3Scale(is.dir, pf.radius);
         is.ok = (int)floorf(own.x / kIslandCell) == cx && (int)floorf(own.y / kIslandCell) == cy && (int)floorf(own.z / kIslandCell) == cz;
+        const s0terrain::BasinScope spot(true); // (#5655) cached per thread
         const float e = is.ok ? pf.elevation(is.dir, 64.0f) : 0.0f;
         is.ok = is.ok && e < 700.0f && fabsf(is.dir.y) < 0.85f;
         is.r = 50.0f + 75.0f * u(5);                          // 100-250 m across
@@ -1852,6 +1853,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         std::lock_guard<std::mutex> lock(sh.m);
         if (auto it = sh.map.find(key); it != sh.map.end()) return it->second;
     }
+    const s0terrain::BasinScope spot(true); // (#5655) a shared cache: built on the switch's ground whatever the caller's scope
     auto data = std::make_shared<CaveCellData>();
     std::vector<CaveSeg>* segs = &data->segs;
     std::mt19937 rng((unsigned)(CaveCellHash{}(key) ^ 0x9E3779B9u));
@@ -2917,6 +2919,7 @@ static const std::vector<CrystalCave>& CrystalCavesNear(const PlanetField& f, un
     const int cx = (int)floorf(s.x / kCaveCell), cy = (int)floorf(s.y / kCaveCell), cz = (int)floorf(s.z / kCaveCell);
     Cache& k = *cache;
     const bool sameCell = k.ok && k.x == cx && k.y == cy && k.z == cz && k.seed == seed && k.f == &f && k.epoch == f.caveEpoch && k.baked == f.caveBaked();
+    const s0terrain::BasinScope spot(true); // (#5655) the ground is cached per thread
     const float ground = sameCell ? k.ground : f.radius + (CaveBandsOn() ? f.elevation(Vector3Scale(s, 1.0f / f.radius)) : 0.0f);
     const bool middle = CaveBandsOn() && ground - d >= kDepth.middle - kCrystalBandReach;
     if (!sameCell || middle != k.middle) {

@@ -36,6 +36,8 @@ int Differ(const s0terrain::Table& part, const s0terrain::Table& whole) {
             const size_t q = (size_t)j * part.nx + i, w = (size_t)wj * whole.nx + wi;
             bool same = part.bedUm[q] == whole.bedUm[w] && part.riverUm[q] == whole.riverUm[w] && part.lakeUm[q] == whole.lakeUm[w];
             for (int k = 0; same && k < part.nz; ++k) same = part.rock.solid(i, j, k) == whole.rock.solid(wi, wj, k);
+            const s0terrain::RiverColumn &a = part.river[q], &b = whole.river[w];
+            same = same && a.east == b.east && a.north == b.north && a.widthM == b.widthM && a.depthM == b.depthM && a.slope == b.slope;
             differ += !same;
         }
     return differ;
@@ -138,6 +140,29 @@ SCENARIO("world/s0-sample") {
             c.metric("plunge-pool columns under the lower water", (float)inPool);
             c.metric("dry plunge-pool rim columns", (float)rimDry);
             c.check("the plunge pool starts wet", inPool > 0 && dry == 0, std::to_string(dry) + " dry of " + std::to_string(inPool));
+        }
+        // The river facts are the natural network's, on the columns within its half width.
+        {
+            int facts = 0, off = 0, dry = 0;
+            for (int j = 0; j < river.ny; ++j)
+                for (int i = 0; i < river.nx; ++i) {
+                    const size_t q = (size_t)j * river.nx + i;
+                    const Vector3 d = river.columnDir(i, j, R);
+                    float level, outside;
+                    const bool lake = net->lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin;
+                    const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+                    const bool in = !lake && hit.found && hit.dist <= hit.halfWidth;
+                    const s0terrain::RiverColumn& rc = river.river[q];
+                    off += in != (rc.widthM > 0.0f);
+                    if (!in || rc.widthM <= 0.0f) continue;
+                    ++facts;
+                    dry += river.riverUm[q] + river.lakeUm[q] == 0;
+                    off += rc.widthM != 2.0f * hit.halfWidth || rc.depthM != hit.depth || rc.slope != hit.slope
+                           || rc.east != Vector3DotProduct(hit.down, river.east) || rc.north != Vector3DotProduct(hit.down, river.north);
+                }
+            c.metric("river columns with facts", (float)facts);
+            c.metric("dry river columns", (float)dry);
+            c.check("river facts match the network", facts > 0 && off == 0, std::to_string(off) + " of " + std::to_string(facts));
         }
         const int64_t err = Run(river, 400);
         c.check("river: exact mass", err == 0, std::to_string(err));

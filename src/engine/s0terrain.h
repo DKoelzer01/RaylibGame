@@ -42,6 +42,10 @@ float Ground(Vector3 dir, float radius, float h);
 // channel (CPU and GPU read that one column weight). Pure: needs no switch.
 float Prepared(Vector3 dir, float radius);
 
+// The natural river at a column within its half width (no lake there): flow direction in the frame's axes (a unit vector
+// projected on east and north), the channel's width, natural depth (not the carved ground's) and slope. widthM 0: none.
+struct RiverColumn { float east = 0.0f, north = 0.0f, widthM = 0.0f, depthM = 0.0f, slope = 0.0f; };
+
 // A river's channel where it crosses a rectangle's edge, and the rule that gives its flow (coordinator-5's: the one
 // here is a placeholder). depthM is the carved channel (the water level over the lowest carved ground), not the stored depth.
 struct Channel { float widthM = 0.0f, depthM = 0.0f, slope = 0.0f; };
@@ -94,6 +98,7 @@ struct Table {
 
     int i0 = 0, j0 = 0;              // the frame column of column (0, 0)
     std::vector<int32_t> riverUm;    // nx * ny: the generated river's starting depth, um (its level over the carved bed)
+    std::vector<RiverColumn> river;  // nx * ny (SampleGround; Build does not)
     std::vector<Reach> reaches;      // AddRivers only
     int filledColumns = 0;           // columns where generator voids (caves, shafts, undercuts) were filled as rock
     int walledColumns = 0;           // edge columns of an opened side raised to the top so only the river leaves
@@ -102,13 +107,28 @@ struct Table {
 };
 using Spot = Table; // the test spot's table
 
+// (#5655) While BasinScope(false) lives, field queries on this thread read the ground without the test spot: Ground()
+// gives h back and Prepared() 0, so a game with RAYLIBGAME_WATER_S0 on can still sample the natural ground (the S0
+// window's source). Other threads keep their own. It does not reach jobs a call starts (SampleGround starts none).
+// BasinScope(true) puts the spot back, for data the field caches and shares (voxel.cpp: cave cells).
+class BasinScope {
+public:
+    explicit BasinScope(bool basin);
+    ~BasinScope();
+    BasinScope(const BasinScope&) = delete;
+    BasinScope& operator=(const BasinScope&) = delete;
+private:
+    bool prev;
+};
+
 // The body-local direction of box coordinates (x east, y north, m from the box centre).
 Vector3 DirAt(float x, float y, float radius);
 
 // Both calls below read the generated water (RiverNetwork::NaturalScope), not the live flow under a dam or a release, so
 // chunks sampled at different ticks match.
 // The ground of any rectangle: rock (the generator's voids below the top ground filled, in this input only; player
-// edits stay as they are), true bed, lakes and ponds, the rivers' starting depth. False (with why) on a moon or the
+// edits stay as they are), true bed, lakes and ponds, the rivers' starting depth and facts. A river column may start dry
+// (riverUm 0): the carved channel's bed rises 0.3 m over the water level at the half width, and rocks stand in it. False (with why) on a moon or the
 // sandbox plane, or a rectangle under 4 x 4. deltas may be null. Only reads the field and the deltas snapshot, so it
 // runs on a job while the caller keeps the snapshot alive.
 bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why);
