@@ -25,7 +25,8 @@ constexpr float kTickS = 0.025f; // one S0 tick, seconds; drawing blends the las
 
 struct Column {
     float bedM = 0;          // the solver's bed
-    float surfM = NAN;       // top of the supported water; NaN = dry
+    float surfM = NAN;       // top of the supported water; NaN = dry. Over a 3D box a column may hold water in several
+                             // layers (caves, overhangs) that one surfM and depthM cannot describe: read the cells
     float depthM = 0;        // supported water on the bed, m (0 when dry)
     float velX = 0, velY = 0; // depth mean of the supported water, m/s
     int16_t box = -1;        // index in Snapshot::box of the 3D box over this column; -1 = 2D
@@ -34,7 +35,7 @@ struct Column {
 enum CellFlag : uint8_t { kCellSolid = 1, kCellSupported = 2 }; // neither: open; with fill > 0 it is falling
 
 struct Cell {
-    float fillM = 0;                    // water depth over the cell's footprint, m (a full cell: cellM - shareM)
+    float fillM = 0;                    // water depth over the cell's footprint, m (full: cellM - shareM; more under pressure)
     float shareM = 0;                   // solid layer at the cell's bottom (true bed), m; its water lies on top of it
     float velX = 0, velY = 0, velZ = 0; // m/s
     uint8_t flags = 0;                  // CellFlag
@@ -72,7 +73,7 @@ struct Drop {
     // lip
     float lipBedM = 0;     // the solver's bed under the lip water
     float lipDepthM = 0;   // depth in the lip column, m
-    float q = 0;           // flow through the face, m^2/s (times cellM = m^3/s); this tick's, not smoothed
+    float q = 0;           // flow through the face, m^2/s (times cellM = m^3/s); the last substep's, not smoothed
     float lipSpeed = 0;    // across the lip, m/s
     // foot
     uint16_t li = 0, lj = 0; // landing column (the column beyond the face: S0 has no arc)

@@ -20,7 +20,7 @@ Snapshot BuildMockSnapshot(int64_t tick) {
             const bool channel = j >= j0 && j <= j1;
             const int dx = i - 62, dy = j - 64;
             c.bedM = 20.0f; // bank
-            if (i < lipI && dx * dx + dy * dy <= 18 * 18) { // lake
+            if (i < lipI && (dx * dx + dy * dy <= 18 * 18 || (channel && i >= 62))) { // lake, up to the foot of the fall
                 c.bedM = level - 10.0f;
                 c.depthM = 10.0f;
             } else if (channel && i >= lipI) { // river above the fall
@@ -64,7 +64,8 @@ Snapshot BuildMockSnapshot(int64_t tick) {
                     e.velX = c.velX;
                 } else if (falling && z < top) {
                     // the share of the fall's water in this layer: flow times the time it spends crossing it
-                    const float hi = std::min(z + 1, top), lo = std::max(z, level);
+                    // (the cell holding the lake surface counts as lake: the cell above takes the fall down to the surface)
+                    const float hi = std::min(z + 1, top), lo = z - 1 < level ? level : z;
                     if (hi <= lo) continue;
                     e.fillM = q * (std::sqrt(2 * (top - lo) / g) - std::sqrt(2 * (top - hi) / g));
                     e.velX = -lipSpeed;
