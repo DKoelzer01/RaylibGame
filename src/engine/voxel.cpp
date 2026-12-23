@@ -229,10 +229,14 @@ struct PlanetField::GridNodeCache {
 
 static PlanetField::OreHook& DefaultOreHook() { static PlanetField::OreHook h; return h; }
 void PlanetField::SetDefaultOreHook(OreHook h) { DefaultOreHook() = std::move(h); }
+static PlanetField::ClearHook& DefaultClearHook() { static PlanetField::ClearHook h; return h; }
+void PlanetField::SetDefaultClearHook(ClearHook h) { DefaultClearHook() = std::move(h); }
+float PlanetField::rockClearance(Vector3 dir, float reach) const { return clearHook && tRawRocks == 0 ? clearHook(*this, dir, reach) : 1e9f; }
 
 PlanetField::PlanetField(unsigned int seed, float radius_, bool moon_)
     : radius(radius_), mantleRadius(radius_ * (1.0f - 0.015f)), moon(moon_) {
     if (!moon_) oreHook = DefaultOreHook();
+    if (!moon_) clearHook = DefaultClearHook();
     oreSeed = seed ^ 0x0e5e0e5u;
     riverSeed = seed;
     riverState = std::make_shared<RiverState>();
@@ -1475,7 +1479,9 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
         const float f = std::clamp(h / std::max(top, 0.5f), 0.0f, 1.0f);
         const float thr = 0.3f - 0.06f * f * f + 0.04f * WaveSin(h * 2.1f + n * 9.0f) * (1.0f - Smoothstep(0.35f, 0.7f, f));  // flared top; strata on the walls only (on the crown they made ridges)
         const float side = (n - thr) * 14.0f;                   // ~metres in from the wall
-        best = std::max(best, std::min(side, top - h) * w);
+        float m = std::min(side, top - h);
+        if (m > -4.0f) m = std::min(m, rockClearance(dir)); // (#5829) a tor stops at a footprint's edge
+        best = std::max(best, m * w);
     }
     // Boulders.
     const float reach = kBoulderMax * 1.3f;
@@ -1511,11 +1517,24 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
                 if (!b.exists) continue;
                 const float horiz = Vector3Distance(dir, b.dir) * radius;
                 if (horiz > b.r * 1.3f) continue;
+                if (rockClearance(b.dir) < b.r * 1.3f) continue; // (#5829) a boulder that reaches a footprint is left out whole
                 const float vert = (h - b.lift) / 0.75f;      // a little squat
                 const float lump = 0.25f * b.r * rocks.fractal(2, p.x * 1.7f, p.y * 1.7f, p.z * 1.7f);
                 best = std::max(best, (b.r + lump - sqrtf(horiz * horiz + vert * vert)) * w);
             }
     return best;
+}
+
+bool PlanetField::blockRocksCleared(Vector3 origin, float stride, int S, float fp, const std::vector<float>& heights) const {
+    if (!clearHook || moon || fp >= 8.0f || heights.empty()) return false; // no rock at footprint 8 m and up
+    const float half = 0.5f * stride * (float)(S - 1), span = half * 1.7321f;
+    const Vector3 c = Vector3AddValue(origin, half);
+    const float d = Vector3Length(c);
+    if (d < 1.0f) return false;
+    const auto [lo, hi] = std::minmax_element(heights.begin(), heights.end());
+    if (d + span < radius + *lo - 3.0f || d - span > radius + *hi + 14.0f) return false; // rockFeature's height band
+    const float reach = span + 2.0f * kBoulderMax * 1.3f; // a left-out boulder reaches this far past a footprint
+    return rockClearance(Vector3Scale(c, 1.0f / d), reach) < reach;
 }
 
 // (#4835) Four stone size classes; cell ownership as the boulders; superellipsoid from multiplications only; no Newton drop.
@@ -1549,6 +1568,7 @@ float PlanetField::stoneField(Vector3 p, float d, float surface, float fp) const
                     const float lift = r * (0.1f + 0.3f * PondUnit(hh));   // h-space anchor as 1422; no Newton drop
                     const float horiz = Vector3Distance(dir, bdir) * radius;
                     if (horiz > r * 1.3f) continue;
+                    if (rockClearance(bdir) < r * 1.3f) continue; // (#5829)
                     const float a = horiz / r, b = (h - lift) / (0.8f * r);
                     const float a2 = a * a, b2 = b * b;
                     best = std::max(best, (1.0f - a2 * a2 - b2 * b2) * r * w);   // a^4 + b^4; never powf/expf
@@ -2453,6 +2473,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const float rMouth = 1.6f * r;
             { // (#1022) no tors or boulders (rock over the height map) in or before the opening: they hid it from the front
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(dir, uphill));
+                const PlanetField::RawRocks raw; // (#5829) clearings don't move cave mouths
                 bool blocked = false;
                 for (int sx = -1; sx <= 1 && !blocked; ++sx)
                     for (float out = -1.0f; out <= 8.0f && !blocked; out += 3.0f) {
@@ -4072,6 +4093,7 @@ static void SpawnRingDirs(Vector3 t1, Vector3 t2, Vector3* out) {
 }
 
 Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
+    const RawRocks raw; // (#5829) the clearings are placed from the start: it can't depend on them
     const char* se = getenv("RAYLIBGAME_SPAWN_SCORE");
     const bool scoreOn = !se || strcmp(se, "0") != 0;
     std::mt19937 rng(seed ^ 0x5eedu);
