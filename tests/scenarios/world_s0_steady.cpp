@@ -12,6 +12,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
+#include <sys/stat.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -150,3 +152,54 @@ void Steady(ScenarioDef& s, const char* name, float lo, float hi) {
 SCENARIO("world/s0-steady-spot") { Steady(s, "spot (link 331417)", 0.0f, 0.0f); }
 SCENARIO("world/s0-steady-small") { Steady(s, "small", 3.0f, 8.0f); }
 SCENARIO("world/s0-steady-large") { Steady(s, "large", 30.0f, 80.0f); }
+
+// TEMPORARY probe (not for the PR): the three rivers' columns to files.
+SCENARIO("world/s0-dump") {
+    s.tags = { "local" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 1500.0;
+    s.record = false;
+    s.step("dump", 1400.0, [](ScenarioCtx& c) {
+        const std::string out = std::getenv("RAYLIBGAME_S0_DUMP");
+        mkdir(out.c_str(), 0755);
+        const std::shared_ptr<const PlanetField> field(std::shared_ptr<const PlanetField>(), c.field);
+        const PlanetField& f = *field;
+        const Vector3 spot = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+        struct R { const char* name; float lo, hi; };
+        for (const R& rv : { R{ "spot", 0, 0 }, R{ "small", 3, 8 }, R{ "large", 30, 80 } }) {
+            Vector3 dir = spot;
+            if (rv.lo > 0 && !Pick(c, rv.name, spot, rv.lo, rv.hi, dir)) continue;
+            const s0source::Region reg = s0source::FitRegion(f, dir, 1024, 1024);
+            std::string why;
+            const auto src = s0source::Make(field, nullptr, reg, &why);
+            int px = 0, py = 0;
+            if (!src || !s0source::ColumnOf(reg, dir, f.radius, px, py)) continue;
+            auto origin = [](int p) { return (std::clamp(p - 128 + 8, 0, 1024 - 256) / 16) * 16; };
+            const int cx0 = std::max(0, origin(px) / kChunk - 1), cy0 = std::max(0, origin(py) / kChunk - 1);
+            const int ncx = std::min(16 - cx0, 7), ncy = std::min(16 - cy0, 7);
+            FILE* fp = std::fopen((out + "/" + rv.name + ".bin").c_str(), "wb");
+            const int head[8] = { px, py, cx0, cy0, ncx, ncy, reg.layers, (int)sizeof(s0sites::Column) };
+            std::fwrite(head, sizeof(head), 1, fp);
+            std::vector<s0sites::Column> ch((size_t)kChunk * kChunk);
+            std::vector<float> lv((size_t)kChunk * kChunk * 4);
+            for (int cy = cy0; cy < cy0 + ncy; ++cy)
+                for (int cx = cx0; cx < cx0 + ncx; ++cx) {
+                    src->chunk(cx, cy, ch.data());
+                    std::fwrite(ch.data(), sizeof(s0sites::Column), ch.size(), fp);
+                    for (int j = 0; j < kChunk; ++j)
+                        for (int i = 0; i < kChunk; ++i) { // the natural river's level over the floor, its direction, distance
+                            const RiverNetwork::Hit hit = f.rivers()->nearest(s0source::ColumnDir(reg, cx * kChunk + i, cy * kChunk + j, f.radius), 60.0f);
+                            float* v = &lv[(size_t)(j * kChunk + i) * 4];
+                            v[0] = hit.found ? hit.level - reg.floorM : -1e9f;
+                            v[1] = Vector3DotProduct(hit.down, reg.frame.east);
+                            v[2] = Vector3DotProduct(hit.down, reg.frame.north);
+                            v[3] = hit.found ? hit.dist : 1e9f;
+                        }
+                    std::fwrite(lv.data(), sizeof(float), lv.size(), fp);
+                }
+            std::fclose(fp);
+            c.note(std::string(rv.name) + ": dumped at " + std::to_string(px) + "," + std::to_string(py));
+        }
+        return true;
+    });
+}
