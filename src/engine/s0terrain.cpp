@@ -142,34 +142,6 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         }
 }
 
-// The plunge pools' water from the fall record: a column in a pool (inside its radius, past the lip) that
-// waterSourceAt left dry gets the lower water's level. Returns those columns.
-std::vector<size_t> PlungePools(const PlanetField& field, const Table& t, std::vector<float>& level, std::vector<uint8_t>& kind) {
-    std::vector<size_t> added;
-    const RiverNetwork* net = field.rivers();
-    if (!net) return added;
-    const float R = field.radius;
-    constexpr int kTile = 64;
-    constexpr float kReach = 90.0f; // a tile's half diagonal (45 m) and the farthest a pool reaches from its lip (40 m)
-    for (int tj = 0; tj < t.ny; tj += kTile)
-        for (int ti = 0; ti < t.nx; ti += kTile)
-            net->forEachFallNear(t.columnDir(ti + kTile / 2, tj + kTile / 2, R), kReach, [&](const RiverNetwork::Fall& f) {
-                if (f.poolRadius <= 0.0f) return;
-                const Vector3 lip = Vector3Scale(f.lip, R), centre = Vector3Add(lip, Vector3Scale(f.down, 0.6f * f.poolRadius));
-                for (int j = tj; j < std::min(tj + kTile, t.ny); ++j)
-                    for (int i = ti; i < std::min(ti + kTile, t.nx); ++i) {
-                        const size_t q = (size_t)j * t.nx + i;
-                        if (kind[q]) continue;
-                        const Vector3 p = Vector3Scale(t.columnDir(i, j, R), R);
-                        if (Vector3Distance(p, centre) >= f.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), f.down) < 0.0f) continue;
-                        kind[q] = 1;
-                        level[q] = f.top - f.drop;
-                        added.push_back(q);
-                    }
-            });
-    return added;
-}
-
 // The rivers crossing the edges: sources where one flows in, an open side where one flows out.
 void Crossings(const PlanetField& field, const SourceRule& rule, Table& out) {
     const RiverNetwork* net = field.rivers();
@@ -267,7 +239,8 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     out.nx = rect.nx; out.ny = rect.ny; out.i0 = rect.i0; out.j0 = rect.j0;
     out.up = rect.frame.up; out.east = rect.frame.east; out.north = rect.frame.north;
     const float R = field.radius;
-    // The water first: its levels set an unfixed box's top.
+    // The water first: its levels set an unfixed box's top. A fall's plunge pool is in it: nearest() reports the lower
+    // water out to the pool's rim (the fall record's radius).
     std::vector<float> level((size_t)out.nx * out.ny, -1e9f);
     std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
     for (int j = 0; j < out.ny; ++j)
@@ -275,7 +248,6 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
             const PlanetField::WaterSource ws = field.waterSourceAt(out.columnDir(i, j, R));
             if (ws.kind) { level[(size_t)j * out.nx + i] = ws.level; kind[(size_t)j * out.nx + i] = (uint8_t)ws.kind; }
         }
-    const std::vector<size_t> pools = PlungePools(field, out, level, kind);
     Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids);
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
@@ -283,7 +255,6 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
         const int64_t um = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm) - out.bedUm[q];
         if (um > 0) (kind[q] == 1 ? out.riverUm : out.lakeUm)[q] = (int32_t)um;
     }
-    for (size_t q : pools) out.poolColumns += out.riverUm[q] > 0;
     return true;
 }
 

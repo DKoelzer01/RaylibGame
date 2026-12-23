@@ -91,7 +91,6 @@ struct Table {
     int i0 = 0, j0 = 0;              // the frame column of column (0, 0)
     std::vector<int32_t> riverUm;    // nx * ny: the generated river's starting depth, um (its level over the carved bed)
     std::vector<Reach> reaches;      // AddRivers only
-    int poolColumns = 0;             // plunge-pool columns wet from the fall record that waterSourceAt left dry
     int filledColumns = 0;           // columns where generator voids (caves, shafts, undercuts) were filled as rock
     int walledColumns = 0;           // edge columns of an opened side raised to the top so only the river leaves
 

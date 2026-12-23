@@ -93,7 +93,7 @@ SCENARIO("world/s0-sample") {
         c.metric("walled edge columns", (float)river.walledColumns);
         c.check("river: the rock stands at the bed", BedsOff(river) == 0, std::to_string(BedsOff(river)));
 
-        // The fall's plunge pool starts wet, also beyond the river's half width.
+        // The fall's plunge pool (the fall record's radius) starts wet.
         {
             const float floorM = river.floorM;
             int inPool = 0, dry = 0;
@@ -103,7 +103,7 @@ SCENARIO("world/s0-sample") {
                 for (int j = 1; j < river.ny - 1; ++j)
                     for (int i = 1; i < river.nx - 1; ++i) {
                         const Vector3 p = Vector3Scale(river.columnDir(i, j, R), R);
-                        if (Vector3Distance(p, centre) >= 0.7f * fl.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), fl.down) < 0.0f) continue;
+                        if (Vector3Distance(p, centre) >= fl.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), fl.down) < 0.0f) continue;
                         if (floorM + (float)((double)river.bedUm[(size_t)j * river.nx + i] * 1e-6) >= fl.top - fl.drop - 0.05f) continue;
                         const size_t q = (size_t)j * river.nx + i;
                         ++inPool;
@@ -112,7 +112,6 @@ SCENARIO("world/s0-sample") {
                 c.note("pool radius " + std::to_string(fl.poolRadius) + " half width " + std::to_string(fl.halfWidth));
             });
             c.metric("plunge-pool columns under the lower water", (float)inPool);
-            c.metric("wet only from the fall record", (float)river.poolColumns);
             c.check("the plunge pool starts wet", inPool > 0 && dry == 0, std::to_string(dry) + " dry of " + std::to_string(inPool));
         }
         const int64_t err = Run(river, 400);
@@ -176,11 +175,11 @@ SCENARIO("world/s0-sample") {
                 for (int j = 0; j < 64; ++j)
                     for (int i = 0; i < 64; ++i) {
                         const size_t q = (size_t)j * 64 + i, wq = (size_t)(j + 32) * 128 + i, eq = wq + 64;
-                        differ += a.bedUm[q] != river.bedUm[wq];
-                        differ += b.bedUm[q] != river.bedUm[eq];
+                        const int64_t wall = (int64_t)river.nz * 1000000; // the window's walled edge columns are not ground
+                        differ += river.bedUm[wq] != wall && a.bedUm[q] != river.bedUm[wq];
+                        differ += river.bedUm[eq] != wall && b.bedUm[q] != river.bedUm[eq];
                     }
-            // (the window's walled edge columns are not ground: at most its ring differs)
-            c.check("chunks line up with the rectangle", a.bedUm.size() == 4096 && b.bedUm.size() == 4096 && differ <= river.walledColumns, std::to_string(differ));
+            c.check("chunks line up with the rectangle", a.bedUm.size() == 4096 && b.bedUm.size() == 4096 && differ == 0, std::to_string(differ));
             c.check("a job gives the same chunk", b.bedUm == one.bedUm && b.rock.rock == one.rock.rock);
         }
 
