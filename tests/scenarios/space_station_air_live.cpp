@@ -58,6 +58,8 @@ SCENARIO("space/station-air-live") {
         player.anchorTo(t); // as a step aboard leaves them (carried with Terra, whose frame the next update moves them in)
         survival.oxygen = 20.0f;
         survival.vacuumTime = 0.0f;
+        const Vector3 put = plot->toPlot(st->toLocalD(player.position)), rel = Vector3Subtract(player.velocity, st->linearVelocity);
+        c.note(TextFormat("placed: reads (%.2f, %.2f, %.2f), %.1f m/s off the station's velocity, grounded %d, station %.2f m/s", put.x, put.y, put.z, Vector3Length(rel), (int)player.grounded, Vector3Length(st->linearVelocity)));
         live.station = st->id;
         live.t0 = c.T;
         return true;
@@ -69,7 +71,11 @@ SCENARIO("space/station-air-live") {
         live.inRoom += Station_Pressurised(*st, player.position + DVec3(player.up) * (double)player.eyeHeight);
         const Plot& plot = *st->plots->plots.front();
         const Vector3 at = plot.toPlot(st->toLocalD(player.position));
-        if (live.frames <= 3 || live.frames % 60 == 0) c.note(TextFormat("frame %d: feet at plot (%.2f, %.2f, %.2f), put at (%.2f, %.2f, %.2f)", live.frames, at.x, at.y, at.z, kFeet.x, kFeet.y, kFeet.z));
+        if (live.frames <= 3 || live.frames % 60 == 0) {
+            const Vector3 rel = Vector3Subtract(player.velocity, st->linearVelocity);
+            c.note(TextFormat("frame %d: feet at plot (%.2f, %.2f, %.2f), velocity off the station's (%.2f, %.2f, %.2f), grounded %d, frame %s", live.frames,
+                              at.x, at.y, at.z, rel.x, rel.y, rel.z, (int)player.grounded, player.frame.frame.body == st->netId ? "station" : "other"));
+        }
         c.waitingFor("3 s aboard");
         if (c.T - live.t0 < 3.0) return false;
         c.note(TextFormat("after %.2f s: oxygen %.1f (from 20), breathable %d, inVacuum %d, vacuum clock %.2f s, head in the room %d of %d frames, nearest '%s'",
