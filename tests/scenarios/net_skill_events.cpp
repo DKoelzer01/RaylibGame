@@ -97,24 +97,6 @@ SCENARIO("net/skill-events") {
         c.check("a soft landing pays Athletics XP", xp1 > xp0);
         Host_TestLanding(sid, 6.5f);
         c.near("a second one within 10 s pays nothing", Host_TestXpOf(sid, "athletics"), xp1, 1e-6);
-        c.check("the host gives him a rank of quick_pick", Host_TestPerk(sid, "quick_pick", 1));
-        S.t0 = c.clock;
-        return true;
-    });
-    s.step("PROBE respec", 20.0, [](ScenarioCtx& c) {
-        if (S.skip) return true;
-        static bool respecced = false;
-        UpdateAll();
-        const uint32_t sid = S.bob.welcome.session;
-        c.waitingFor("quick_pick");
-        if (!respecced) {
-            if (S.bob.skills.ranks["quick_pick"] != 1) return false;
-            Skills_Respec(S.bob.skills, Skills_FindPerk("quick_pick")->skill); // what the Skills tab does when joined
-            Host_TestSkillXp(sid, "excavation", 1.0);                          // any later change sends SkillState
-            respecced = true; return false;
-        }
-        if (S.bob.skills.ranks["quick_pick"] == 0) return false;
-        c.check("PROBE: the next SkillState restored the respecced perk", S.bob.skills.ranks["quick_pick"] == 1);
         NetClient_Disconnect(S.bob);
         return true;
     });

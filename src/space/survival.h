@@ -148,7 +148,9 @@ bool Survival_SetBedFor(SurvivalState& survival, const Planetoid& body, const Pl
 bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vector3& renderFeet);
 // A joined game (#800): right-clicking a bed asks the server (main.cpp sets it); unset, the bed is set locally.
 inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gBedUseRequest;
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills = nullptr);
+// True: a soft landing that earns Athletics XP (at most one every 10 s). The local player's is paid inside; a remote's
+// (#3907) is the caller's to pay, with its own lastSoft time (nullptr: never due).
+bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills = nullptr, double* lastSoft = nullptr);
 void Survival_DrawHUD();
 int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the suit's, or a heat draught's if better
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
