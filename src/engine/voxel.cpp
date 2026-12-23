@@ -333,13 +333,6 @@ static bool SwampInBake() {
     return on;
 }
 
-// (#1980) RAYLIBGAME_LANDFORM=1: variant landforms. Off by default until the user has seen them. Part of the river cache
-// key only when on, in no bake key: with it off the ground and the stored networks are as without the feature.
-bool LandformsOn() {
-    const char* e = getenv("RAYLIBGAME_LANDFORM"); // read once per PlanetField and per river key: tests flip it
-    return e && e[0] == '1';
-}
-
 bool PlanetField::StillWater() {
     // =0: ponds as before #2526 (rim re-fit on the runtime ground, circles, the #2039 bank); A/B, runtime only, in no cache key.
     static const bool on = !(getenv("RAYLIBGAME_STILL_WATER") && getenv("RAYLIBGAME_STILL_WATER")[0] == '0');
@@ -6644,7 +6637,7 @@ TEST(Voxel, LandformDownsAreSmoothBoundedAndDry) {
     EXPECT_GT(highest - lowest, 0.4f * def.landHeight);
     for (size_t i = 0; i < std::min<size_t>(in.size(), 200); ++i)
         EXPECT_EQ(f.landformHeight(in[i], 2.0f, 0.0f), 0.0f); // coast
-    // The water fade, walked away from a stream as shoreAt gives it (one ring per 50 m cell, smooth between centres),
+    // The fade curve alone, on a one-axis model of shoreAt (the real one is walked in ErosionBake.FieldsForTheBiome...),
     // under the tallest ground there can be: flat by the water, whole past the rings, no steeper than 25 deg.
     float prev = 0.0f, shoreStep = 0.0f;
     for (int i = 0; i <= 1200; ++i) {
@@ -6699,6 +6692,45 @@ TEST(Voxel, LandformsAreOffByDefault) {
     EXPECT_NE(key(), off);
     set(e ? was.c_str() : nullptr);
     PlanetField::tIgnoreBake = false;
+}
+
+// (#1980) The hook in land() on a real (small) baked field, switch off against on: the same bake; the ground the same
+// within a flow cell of water, raised by the term times its water fade elsewhere, never lowered.
+TEST(Voxel, LandformRaisesBakedGroundOnlyWhenOnAndNotByWater) {
+    auto set = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_LANDFORM", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_LANDFORM", v, 1); else unsetenv("RAYLIBGAME_LANDFORM");
+#endif
+    };
+    const char* env = getenv("RAYLIBGAME_LANDFORM");
+    const std::string was = env ? env : "";
+    set(nullptr);
+    PlanetField off(42u, 8000.0f, false);
+    off.bakeErosion("");
+    set("1");
+    PlanetField on(42u, 8000.0f, false);
+    on.bakeErosion("");
+    set(env ? was.c_str() : nullptr);
+    ASSERT_NE(on.testErosion(), nullptr);
+    ASSERT_EQ(on.testErosion()->hash(), off.testErosion()->hash()); // the landform is in neither bake
+    constexpr int N = 100000;
+    int byWater = 0, raised = 0, faded = 0;
+    for (int i = 0; i < N; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / N, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const Vector3 d = { cosf(a) * r, y, sinf(a) * r };
+        const float h0 = off.profileLandHeight(d, 1.0f), h1 = on.profileLandHeight(d, 1.0f);
+        ASSERT_GE(h1, h0);
+        const float lf = on.landformHeight(d, h0, 1.0f), shore = on.testErosion()->shoreAt(d);
+        if (lf <= 0.0f) { ASSERT_EQ(h1, h0); continue; }
+        ASSERT_NEAR(h1 - h0, lf * PlanetField::LandformShoreFade(shore), 0.01f);
+        if (shore <= 1.0f) { ASSERT_EQ(h1, h0); ++byWater; }
+        raised += h1 - h0 > 1.0f;
+        faded += shore > 1.0f && shore < PlanetErosion::kShoreRings;
+    }
+    printf("landform on baked ground: %d of %d places raised over 1 m, %d held flat by water, %d part faded\n", raised, N, byWater, faded);
+    EXPECT_GT(raised, 0); EXPECT_GT(byWater, 0); EXPECT_GT(faded, 0);
 }
 
 // (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is

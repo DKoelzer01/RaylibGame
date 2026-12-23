@@ -531,6 +531,7 @@ public:
     // shared with the workers.
     void bakeErosion(const std::string& cachePath); // loads the bake from cachePath when it matches, else bakes and saves it
     float profileLandHeight(Vector3 dir, float footprint) const; // land(dir, fp).h, for --profile-density
+    const PlanetErosion* testErosion() const { return erosion(); } // (#1980 tests)
     float testBroadLand(Vector3 dir, float footprint) const { return broadLand(land(dir, footprint), dir, footprint); } // (#1856 M11 tests) rivers' smooth land
     bool testPondExists(int cx, int cy, int cz) const { return pondOfCell(cx, cy, cz).exists; } // (#2526 5c) the noise ponds without a bake
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)

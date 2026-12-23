@@ -62,6 +62,8 @@ uint64_t ErosionParamsKey(const ErosionParams& p); // FNV-1a over every field an
 bool BakeRiversOld(); // #547 A/B: RAYLIBGAME_RIVERS_OLD=1 = the 200 m river network and its carving (no final drainage in the bake)
 float NoiseSeedSpanUnits(); // voxel.cpp (#532): the noise seed offset span, in the cache key when not the default
 
+bool LandformsOn(); // (#1980) RAYLIBGAME_LANDFORM=1: variant landforms (off by default)
+
 class PlanetErosion {
 public:
     // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the
@@ -140,7 +142,8 @@ public:
     struct BakeFields { float drainage = 4.7f, wetness = 0.0f, slope = 0.0f, erosion = 0.0f; };
     BakeFields fieldsAt(Vector3 dir) const;
     // (#1980) How far water is, in flow cells: 0 at a stream (10^5.75 m^2 and up), lake or pond cell, kShoreRings from
-    // that many cells out (and without a flow grid); smooth between cell centres, across face edges too.
+    // that many cells out (and without a flow grid, or baked with the landforms off); smooth between cell centres,
+    // across face edges and corners too.
     static constexpr int kShoreRings = 4;
     float shoreAt(Vector3 dir) const;
 
