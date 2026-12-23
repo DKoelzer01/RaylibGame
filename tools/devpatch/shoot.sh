@@ -14,18 +14,20 @@ shot() {
       export RAYLIBGAME_DEVPATCH_VIEWS="$2" RAYLIBGAME_DEVPATCH_PICK="$3" RAYLIBGAME_SLIDE_SHOTS="$1" RAYLIBGAME_DEVPATCH_CAPTION="$5"
       run world/devriver-views )
 }
-# set <name> <patch a> <patch b> [b without coast]
+# basin <set> <outlet> <label>: cameras are fixed in tools/devpatch/seed42/<set>.views (made by <set>:pick, no pictures:
+# picked on the steps 1+2 ground, then re-checked on today's and step 1's).
 basin() {
     O=/cache/step0/$1
-    case $V in ""|step12)
-    [ -f $O/pick/views.txt ] || shot $O/pick $3 2 - "cameras on today's ground"
-    shot $O/step12 $O/pick/views.txt 1 $3 "seed 42 $1 basin, steps 1+2, unlimited lowering (column A: counterfactual, fall > 5 m over 50 m, half from rock)" ;; esac
-    case $V in ""|today)
-    shot $O/today $O/step12/views.txt 0 - "seed 42 $1 basin, today (no census column)" ;; esac
-    case $V in ""|step1)
-    shot $O/step1 $O/step12/views.txt 0 $2 "seed 42 $1 basin, step 1 (column A: counterfactual, fall > 5 m over 50 m, half from rock)" ;; esac
-    case $V in ""|nocoast)
-    [ -n "$4" ] && shot $O/step12-nocoast $O/step12/views.txt 0 $4 "seed 42 $1 basin, steps 1+2 without coast change (column A: counterfactual)" ;; esac
+    W="seed 42 $3 $2"
+    C="census column B on today's levels, share 0.3, invented beds"
+    case $V in
+    pick) shot $O/pick $P/$1-b.patch 2 $P/$1-b.patch -; cp $O/pick/views.txt $O/v1.txt
+          shot $O/pick $O/v1.txt 2 - -; cp $O/pick/views.txt $O/v2.txt
+          shot $O/pick $O/v2.txt 2 $P/$1-a.patch -; cp $O/pick/views.txt $O/$1.views ;;
+    today) shot $O/today $P/$1.views 0 - "$W: today's game (no census column)" ;;
+    step1) shot $O/step1 $P/$1.views 0 $P/$1-a.patch "$W: step 1, limit 6 m; $C" ;;
+    step12) shot $O/step12 $P/$1.views 0 $P/$1-b.patch "$W: steps 1+2, limit 12 m (limited); $C" ;;
+    esac
 }
 for s in "$@"; do
     V=""
@@ -37,8 +39,8 @@ for s in "$@"; do
           shot /cache/step0/demo/today /cache/step0/demo/on/views.txt 0 - "today (no census column)" ;;
     cliff) [ "$V" = subbeds ] || shot /cache/step0/cliff/today tools/devpatch/cliff.views 1 - "today: one face per bed"
            [ "$V" = today ] || shot /cache/step0/cliff/subbeds /cache/step0/cliff/today/views.txt 0 - "sub-beds, median 8 m (invented values)" 8 ;;
-    rich) basin cause-rich $P/rich-a.patch $P/rich-b.patch ;;
-    mountain) basin median-mountain-no-caused-fall $P/mountain-a.patch $P/mountain-b.patch ;;
-    lowland) basin median-lowland-no-caused-fall $P/lowland-a.patch $P/lowland-b.patch $P/lowland-b1.patch ;;
+    rich) basin rich 22360 "basin chosen for its falls" ;;
+    mountain) basin mountain 228483 "median mountain basin" ;;
+    lowland) basin lowland 192952 "median lowland basin" ;;
     esac
 done

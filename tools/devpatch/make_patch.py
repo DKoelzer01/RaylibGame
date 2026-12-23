@@ -6,7 +6,7 @@ notes/terrain/2026-12-22-steps-0-1-design.md), from the output of the world/fall
   make_patch.py census.log --kind mountain|lowland --variant a|b --out FILE [--views FILE]
   make_patch.py census.log --demo --out FILE             one hand-made fall on a mid-sized river (milestone 1)
 
-Census column A only (today's rock data): the invented per-bed hardness, sub-beds and joints of the design are stand-ins
+Census column "B on today's levels" (share 0.3, invented sub-beds): the invented per-bed hardness, sub-beds and joints of the design are stand-ins
 here (seeded joint spacing, tier shares), labelled GUESS. Hanging side valleys are not tested for.
 """
 import argparse
@@ -82,59 +82,30 @@ class Net:
     def slope(self, k, s, window=500.0):
         return max(0.0, self.level(k, s - window / 2) - self.level(k, s + window / 2)) / window
 
-    def load_profiles(self, nodes, limit6, unlimited):
-        """nodes: the census's node dump (k, parent, level before and after the game's profile step, floor, filled, slope,
-        depth, len, hardness, erodibility). The unlimited profile is the game's step (rivers.cpp GradeProfile) re-solved
-        with no lowering limit. limit6 / unlimited: the census's counterfactual fall sites (solve.cpp, sites2_A_*)."""
-        rows = [line.split(",") for line in open(nodes)]
-        n = [dict(k=int(v[0]), p=int(v[1]), before=float(v[2]), game=float(v[3]), floor=float(v[4]), filled=int(v[5]),
-                  s=float(v[6]), len=float(v[8]), hard=float(v[9])) for v in rows]
-        if len(n) != len(self.cp):
-            sys.exit("node dump and census log differ")
-        indeg = [0] * len(n)
-        for r in n:
-            if r["p"] >= 0:
-                indeg[r["p"]] += 1
-        topo = [r["k"] for r in n if not indeg[r["k"]]]
-        for k in topo:  # grows while walked
-            q = n[k]["p"]
-            if q >= 0:
-                indeg[q] -= 1
-                if not indeg[q]:
-                    topo.append(q)
-
-        def solve(limit):
-            lv = [r["before"] for r in n]
-            for k in reversed(topo):  # outlets first
-                r = n[k]
-                q = r["p"]
-                cut = limit * min(1.0, max(0.0, (0.5 - r["hard"]) / 0.4))
-                if q < 0 or r["filled"] or cut <= 0:
-                    continue
-                f = (1.6 - 1.45 * r["hard"]) * r["s"] * 50.0 / max(1.0, r["len"])
-                graded = (lv[k] + f * lv[q]) / (1.0 + f)
-                lv[k] = min(lv[k], max(graded, lv[k] - cut, r["floor"], lv[q]))
+    def load_profiles(self, census_dir, seed):
+        """census_dir: solve.cpp's picture files (column "B on today's levels", share 0.3: B's rock on the game's own levels
+        and profile step): levelsC_<limit>_seed<seed>.csv (node, level) and sites2_C_<limit>_seed<seed>.csv."""
+        def levels(limit):
+            lv = [float(line.split(",")[1]) for line in open("%s/levelsC_%s_seed%d.csv" % (census_dir, limit, seed))]
+            if len(lv) != len(self.cp):
+                sys.exit("level file and census log differ")
             return lv
 
-        worst = max(abs(x - r["game"]) for x, r in zip(solve(6.0), n))
-        print("check: the game's own profile re-solved here differs by at most %.3f m" % worst)
-        if worst > 0.1:
-            sys.exit("the re-solve does not match the game")
-        self.game = [r["game"] for r in n]
-        self.unlimited = solve(1e9)
-
-        def sites(path):
+        def sites(limit):
             out = {}
-            for row in csv.DictReader(open(path)):
-                why = [w for w, c in (("fault", "fault"), ("hard_over_soft", "hard_over_soft"), ("fracture_zone", "fracture_zone")) if row[c] == "1"]
+            for row in csv.DictReader(open("%s/sites2_C_%s_seed%d.csv" % (census_dir, limit, seed))):
+                why = [w for w in ("fault", "hard_over_soft", "fracture_zone") if row[w] == "1"]
                 out[int(row["link"])] = dict(why="+".join(why), drop=float(row["drop_m"]), contrast=float(row["contrast"]))
             return out
 
-        self.sites6, self.sitesU = sites(limit6), sites(unlimited)
+        # today's (the game's) levels, for the ground written back
+        self.game = [self.cp[k]["la"] for k in range(len(self.cp))]
+        self.step1, self.step12 = levels("6"), levels("12")
+        self.sites6, self.sitesU = sites("6"), sites("12")
 
     def use(self, variant):
-        """a: the game's levels and the 6 m sites (step 1); b: the unlimited profile and its sites (step 1+2)."""
-        lv = self.game if variant == "a" else self.unlimited
+        """a: column C at the 6 m limit (step 1); b: at 12 m (steps 1+2; unlimited cuts up to ~90 m, not used)."""
+        lv = self.step1 if variant == "a" else self.step12
         for k, p in self.cp.items():
             p["la"] = lv[k]
             p["lb"] = lv[p["down"]] if p["down"] >= 0 else min(p["lb"], lv[k])
@@ -355,7 +326,7 @@ def grid(net, ids, la, coast, cell=50.0, reach=300.0):
     acc = {}
     for k in ids:
         e, n = geo.vec((lat0, lon0), net.a(k))
-        d = net.unlimited[k] - net.game[k]  # the 50 m ground written back
+        d = net.step12[k] - net.game[k]  # the 50 m ground written back
         if coast and 0 < net.game[k] < coast[0]:  # the coast map itself does the lowering there
             d = 0.0
         r = int(reach / cell) + 1
@@ -386,7 +357,7 @@ def grid(net, ids, la, coast, cell=50.0, reach=300.0):
     return out
 
 
-def views(net, outlet, info):
+def views(net, outlet, info, step1=()):
     """Cameras by a rule fixed before rendering: eye level at 1/3 and 2/3 of the trunk (from its source), at the largest
     fall, then 200 m over it and straight down on it. No fall: the last two on the trunk's middle. The scenario moves an
     eye camera round its subject until it can see it (RAYLIBGAME_DEVPATCH_PICK)."""
@@ -411,6 +382,9 @@ def views(net, outlet, info):
     spots = [("eye-third", site(1 / 3)), ("eye-twothirds", site(2 / 3))]
     if big:
         spots.append(("eye-fall", big))
+    for f in step1:  # a step 1 fall elsewhere than the largest one gets its own camera
+        if f["k"] != big["k"]:
+            spots.append(("eye-fall-step1", f))
     out = []
     for name, f in spots:
         geo = Geo(net, *f["pos"])
@@ -459,14 +433,12 @@ def main():
     ap.add_argument("--variant", choices=["a", "b"], default="a")
     ap.add_argument("--outlet", type=int)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--nodes", required=True, help="the census's node dump")
-    ap.add_argument("--sites6", required=True, help="solve.cpp's sites2_A_6m csv")
-    ap.add_argument("--sitesU", required=True, help="solve.cpp's sites2_A_unlimited csv")
+    ap.add_argument("--census-dir", required=True, help="solve.cpp's levelsC_* and sites2_C_* files")
     ap.add_argument("--nocoast", action="store_true")
     ap.add_argument("--out")
     args = ap.parse_args()
     net = Net(args.census)
-    net.load_profiles(args.nodes, args.sites6, args.sitesU)
+    net.load_profiles(args.census_dir, 2571218620)
     net.use("b")  # basins are chosen by the step 1+2 falls
     if args.basins:
         for kind in AREA:
@@ -485,7 +457,9 @@ def main():
         other = build(net, outlet, "b", args.kind, args.seed, False)[1]
         out, info = build(net, outlet, args.variant, args.kind, args.seed, not args.nocoast)
         net.use("b")
-        out += views(net, outlet, other)  # the same subjects in every variant: step 1+2's
+        first = build(net, outlet, "a", args.kind, args.seed, False)[1]
+        net.use("b")
+        out += views(net, outlet, other, first[:1])  # the same subjects in every variant: step 1+2's
         if not info:
             print("this basin has no caused fall")
     open(args.out, "w").write("\n".join(out) + "\n")

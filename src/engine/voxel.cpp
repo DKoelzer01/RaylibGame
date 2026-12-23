@@ -923,7 +923,8 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
     // With the bake, water only cuts (#359): no lake bank, river bank or raised bed (they made pedestals and levees).
     const bool carveOnly = erosion() != nullptr;
     const RiverNetwork* netAll = rivers();
-    const DevRiver* dev = netAll && fp < 32.0f ? devRiver() : nullptr; // dev river patch: null without its switch
+    const DevRiver* dev = netAll ? devRiver() : nullptr; // dev river patch: null without its switch; its ground at every
+    // footprint (far chunks on the unlowered ground left walls, holes and trees in the air beside the lowered near ones)
     float devNatural = 0.0f, devCutOff = 0.0f;
     if (dev) { dev->ground(dir, h, devCutOff); devNatural = h; }
     if (netAll && netAll->bakeNative()) {
@@ -1046,7 +1047,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             }
         }
     }
-    if (dev) h = dev->shape(dir, h, devNatural);
+    if (dev && fp < 32.0f) h = dev->shape(dir, h, devNatural);
     // Ponds: a bowl to the pond's level inside its radius, an embankment just outside it where the
     // ground falls away. Faded out where samples are too far apart to resolve them.
     const float pw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);

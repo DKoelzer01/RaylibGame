@@ -137,7 +137,7 @@ SCENARIO("world/devriver-views") {
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "20" } };
     s.args = { "--window", "1280", "720", "--native-window", "--no-hud", "--day" }; // --day pins the world sun; the planet is turned under it per view
-    s.timeout = 800.0;
+    s.timeout = 1400.0;
     s.record = false;
     s.needsRender = true;
     s.step("cameras", 400.0, [](ScenarioCtx& c) {
@@ -157,7 +157,7 @@ SCENARIO("world/devriver-views") {
         if (pick && pick[0] == '2') gViews.reset(); // cameras only, no pictures
         return true;
     });
-    s.step("shoot", 800.0, [](ScenarioCtx& c) {
+    s.step("shoot", 1200.0, [](ScenarioCtx& c) {
         if (!gViews || gAt >= gViews->views.size()) return true;
         const DevRiver::View& v = gViews->views[gAt];
         c.waitingForWall(TextFormat("view %s", v.name.c_str()));
@@ -195,7 +195,7 @@ SCENARIO("world/devriver-views") {
         if (!WorldIdle()) gIdleSince = -1.0;
         else if (gIdleSince < 0.0) gIdleSince = c.wall;
         const bool settled = t > 5.0 && gIdleSince >= 0.0 && c.wall - gIdleSince > 2.0;
-        if (!settled && t < 30.0) return false;
+        if (!settled && t < 150.0) return false;
         c.grab(v.name);
         Caption(v.name);
         printf("devriver: camera %s in this variant: %s\n", v.name.c_str(), Sees(*c.field, eye, at) ? "clear" : "BLOCKED");

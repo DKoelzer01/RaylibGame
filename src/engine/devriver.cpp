@@ -309,6 +309,20 @@ void DevRiver::buildSheets() {
                 const float alpha = depth <= 0.02f ? 0.0f : 0.35f + 0.65f * std::sqrt(flow);
                 return SheetVertex{ DVec3(dirPt) * (double)(R + z), (u - f.uMin) / std::max(0.1f, f.uMax - f.uMin), drop * (acc + share * t), acc + share * t, alpha };
             };
+            for (int c = 0; i == 0 && c < cols; ++c) { // the river's last metres, up to the sheet: no gap before the lip
+                const float u0 = f.uMin + (f.uMax - f.uMin) * c / cols, u1 = f.uMin + (f.uMax - f.uMin) * (c + 1) / cols;
+                auto apron = [&](float u, float back) {
+                    SheetVertex v = point(u, 0.0f);
+                    float sLip, crest;
+                    LipAt(f, u, sLip, crest);
+                    const Vector3 d = Vector3Normalize(Vector3Add(f.centre, Vector3Scale(Vector3Add(Vector3Scale(f.right, u), Vector3Scale(f.down, sLip - 0.3f - back)), 1.0f / R)));
+                    v.pos = DVec3(d) * (double)(R + f.top + 0.05f);
+                    return v;
+                };
+                const SheetVertex q[4] = { apron(u0, 3.0f), apron(u1, 3.0f), apron(u1, 0.0f), apron(u0, 0.0f) };
+                if (q[2].alpha <= 0.0f && q[3].alpha <= 0.0f) continue;
+                for (int k : { 0, 1, 2, 0, 2, 3 }) sh.verts.push_back(q[k]);
+            }
             for (int c = 0; c < cols; ++c) {
                 const float u0 = f.uMin + (f.uMax - f.uMin) * c / cols, u1 = f.uMin + (f.uMax - f.uMin) * (c + 1) / cols;
                 for (int r = 0; r < kRows; ++r) {
