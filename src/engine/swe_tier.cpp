@@ -4462,6 +4462,32 @@ TEST(SweHybrid, EditOverTheCapLandsOn2D) {
     EXPECT_EQ(h->capRefusedEdits(), 0);
 }
 
+// PROBE (to be removed): what holds the stream's box
+TEST(SweHybrid, ProbeStreamBox) {
+    for (int pit : { 0, 1 }) for (int nx : { 128, 256 }) {
+        TierConfig tc;
+        std::vector<std::array<int, 2>> pits;
+        if (pit) pits.push_back({ nx / 2, 16 });
+        DigStream s(nx, 32, 0.25, pits, tc, nullptr);
+        Hybrid& h = *s.h;
+        int had = 0;
+        for (int k = 0; k < 6000; ++k) {
+            h.tick();
+            if (h.boxCount() != had || k % 1000 == 999) {
+                had = h.boxCount();
+                std::printf("PROBE pit %d nx %d t %.1f boxes %d", pit, nx, k / 40.0, had);
+                for (int b = 0; b < had; ++b) std::printf(" [%d..%d, steady %lld]", h.boxX(b), h.boxX(b) + h.cells(b)->nx(), (long long)h.steadyTicks(b));
+                for (int t = 0; t < h.mask.tileCount(); ++t) if (h.mask.why(t) || h.mask.needs3D(t)) std::printf(" t%d:%d%s", t, h.mask.why(t), h.mask.needs3D(t) ? "n" : "");
+                std::printf("\n");
+            }
+        }
+        for (int i = nx / 2 - 6; i < nx / 2 + 8; ++i) {
+            const ColumnProbe p = h.probe(i, 16);
+            std::printf("PROBE  x %d bed %.3f depth %.3f u %d v %d vz %d air %d hid %d\n", i, p.bedUm * 1e-6, p.depthUm * 1e-6, p.uMmS, p.vMmS, p.vzMaxMmS, p.airborne, p.hidden);
+        }
+    }
+}
+
 // (#4176) A study, skipped unless SWE_BOX_COST is set: what a tick of one 48 x 48 box costs by its layers and its water's
 // depth (a flat lake kept sloshing, so no row sleeps), to pick TierConfig::maxCells3. Only an -O3 run on a quiet machine
 // says anything about time.
