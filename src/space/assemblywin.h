@@ -39,7 +39,9 @@ bool AssemblyWin_FillFromPart(AssemblyWin& w, AssemblyPartSlot slot, const std::
 int AssemblyWin_PartRecipe(const std::string& partId);
 // Sub-craft one partId through Crafting_Request on its recipe.
 bool AssemblyWin_SubCraft(const std::string& partId);
-// Assemble through Composed_Assemble; on success remembers the slots for "same again".
+// (#3907) A joined client: there is no server request for assembling, so the window must not make the item locally.
+bool AssemblyWin_AssembleBlocked();
+// Assemble through Composed_Assemble (false, nothing changed, when blocked); on success remembers the slots for "same again".
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why);
 // Restore the last assembled slots; false when nothing was assembled yet.
 bool AssemblyWin_SameAgain(AssemblyWin& w);

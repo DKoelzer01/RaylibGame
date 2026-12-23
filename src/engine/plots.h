@@ -484,6 +484,7 @@ constexpr int kRegionSections = 4;   // sections per region edge
 Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
 Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
+long Plot_SkyCellReads(); // (#5492) reads of a plot's cell map by section builds' light probes, only growing (main thread)
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

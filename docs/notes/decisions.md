@@ -260,7 +260,8 @@ Rulings 2026-11-23 (user)
 - Plan 11 rendering track (#1703): shadows, particles, creature render/cull/light, wind and network interest move to
   body-local space (one per-body transform at draw time); Lighting does it, Water owns the Plan 11 core.
 - Armour (#166): three-part armour and per-material resistance profiles, **cap ~95% (not 60%)**, later (space-age) tech
-  stacks mitigation further; early armour must matter: **~50-60% for a full hide set or equivalent**. Load classes cost
+  stacks mitigation further; early armour must matter: ~50-60% for a full hide set or equivalent *(superseded: stays at ~42%, user, 2026-12-09,
+  confirmed 2026-12-22, #3687)*. Load classes cost
   stamina only, **no speed penalty** (medium/heavy cost more). Gems as recommended (armour gems give the matching
   resistance; gem weapons split 80/20); weakness discovery after the first hit; order: armour + stats, load classes,
   gems, UI, tech modules.
@@ -2187,6 +2188,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
   player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
   from anywhere only while the host has the trader switched on.
+- Traders have a fixed amount of money (user, 2026-12-22, 23:47 CST): it refills slowly every day and is full again after
+  one in-game week. Endless money is then impossible whatever goes wrong with prices; an exploit that takes all of it for
+  free each time stays a problem, but does not break the game.
+- Planner additions (revertible, #5643): one purse per trader, shared by all players and kept by the host; saved with the
+  world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
+  world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
+  it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
 
 ## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
 - The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices
