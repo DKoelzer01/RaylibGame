@@ -556,8 +556,12 @@ struct MsgPartRequest {
 enum class NetPartRefusal : uint8_t { Reach, Cost, Blocked, NoPlot, NoPart, Body, Kind, Rate, Claim, Count }; // Claim (#343)
 const char* NetPartRefusalText(NetPartRefusal r);
 struct MsgPartRefused { uint32_t seq = 0; NetPartRefusal why = NetPartRefusal::Reach; };
+// (#5621) A Place with session 0 and seq kPlotEditGroundSent is a part of a world structure the server built: its ground,
+// foundation included, comes as TerrainEdits, so the client places the part as sent and lays no foundation. A build that
+// does not know the marker lays its own and its ground differs from the server's.
+constexpr uint32_t kPlotEditGroundSent = 1;
 struct MsgPlotEdit {
-    uint32_t session = 0, seq = 0;    // whose request (0: the server's own)
+    uint32_t session = 0, seq = 0;    // whose request (0: the server's own; then seq 0, or kPlotEditGroundSent)
     NetPartOp op = NetPartOp::Place;
     uint64_t body = 0;
     uint32_t plot = 0;
