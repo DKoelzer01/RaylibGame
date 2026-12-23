@@ -33,6 +33,7 @@ struct Lakes : s0sites::ColumnSource {
 
 s0world::Anchor gAnchor;
 float gFloor = 0;
+int64_t gHad = 0; // the window's water before the pump
 
 // body-local, x m east and y m north of the anchor, z m over the region's floor
 Vector3 At(float x, float y, float z) {
@@ -71,29 +72,49 @@ SCENARIO("world/s0-world") {
         return w && w->view().now && w->view().now->tick >= 200;
     });
     s.step("the game's water", 60.0, [](ScenarioCtx& c) {
+        s0world::Wait();
         const s0world::World& w = *s0world::Active();
         auto render = [&](Vector3 local) { return c.body->toWorld(local); };
         c.check("underwater in the lake", IsUnderwater(c.world, render(At(0.5f, 0.5f, 3.0f))));
         c.check("not over it", !IsUnderwater(c.world, render(At(0.5f, 0.5f, 4.5f))));
         c.check("a still lake has no current", Vector3Length(RiverCurrent(c.body, render(At(0.5f, 0.5f, 3.0f)))) < 0.01f);
-        const int64_t had = w.site()->totalUm();
+        const int64_t want = 3 * factorywater::kUmPerM3;
+        gHad = w.site()->totalUm();
+        c.check("a pump's first call asks", factorywater::Take(*c.body, At(0.5f, 0.5f, 4.5f), 2.5f, want, 7) == 0);
+        return true;
+    });
+    // one step late: the game's own frames step the window between these calls
+    s.step("the pump collects", 60.0, [](ScenarioCtx& c) {
+        if (c.t < 0.5) return false;
+        s0world::Wait();
+        const s0world::World& w = *s0world::Active();
+        const int64_t want = 3 * factorywater::kUmPerM3;
         const Vector3 intake = At(0.5f, 0.5f, 4.5f);
-        const int64_t got = factorywater::Take(*c.body, intake, 2.5f, 3 * factorywater::kUmPerM3);
-        c.check("a pump takes 3 m^3", got == 3 * factorywater::kUmPerM3, std::to_string(got));
-        c.check("they are gone from the window", w.site()->totalUm() == had - got);
-        const int64_t put = factorywater::Pour(*c.body, intake, got);
-        c.check("they go back", put == got && w.site()->totalUm() == had, std::to_string(put));
-        c.check("far away the old water decides", factorywater::Take(*c.body, At(400.0f, 0.5f, 4.5f), 2.5f, 1) == factorywater::kNotS0);
+        const int64_t got = factorywater::Take(*c.body, intake, 2.5f, want, 7);
+        c.check("it has 3 m^3", got == want, std::to_string(got));
+        c.check("they are gone from the window", w.site()->totalUm() + w.heldUm() == gHad - got);
+        const int64_t put = factorywater::Pour(*c.body, intake, got, 8);
+        c.check("they are accepted back", put == got, std::to_string(put));
+        return true;
+    });
+    s.step("the pour is in", 60.0, [](ScenarioCtx& c) {
+        if (c.t < 0.5) return false;
+        s0world::Wait();
+        const s0world::World& w = *s0world::Active();
+        c.check("the window and the buffers have it all", w.site()->totalUm() + w.heldUm() == gHad);
+        c.check("far away the old water decides", factorywater::Take(*c.body, At(400.0f, 0.5f, 4.5f), 2.5f, 1, 7) == factorywater::kNotS0);
         c.check("exact mass", w.site()->massErrorUm() == 0, std::to_string(w.site()->massErrorUm()));
         player.placeAt(c.world, *c.body, c.body->toWorld(At(160.5f, 0.5f, 7.0f)));
         return true;
     });
     s.step("the window follows", 200.0, [](ScenarioCtx& c) {
+        s0world::Wait();
         const s0world::World& w = *s0world::Active();
         s0spot::Sample smp;
         return w.site()->moves() > 0 && w.Query(*c.body, At(160.5f, 0.5f, 3.0f), smp);
     });
     s.step("the second lake", 60.0, [](ScenarioCtx& c) {
+        s0world::Wait();
         const s0world::World& w = *s0world::Active();
         c.check("underwater there", IsUnderwater(c.world, c.body->toWorld(At(160.5f, 0.5f, 3.0f))));
         c.check("one region", w.regions() == 1, std::to_string(w.regions()));

@@ -150,19 +150,24 @@ static bool PartInFront(Scene& world, Vector3 dir, const TerrainHit& h) {
 
 // The bucket in hand (Plan 4, F5): empty, it scoops 1 m^3 from the first water along the view within
 // reach (static or flowing); full, it pours where you look. Uses the aim of the last TerrainTool_Update.
-// (#836) The off hand's bucket, used where the player aims (the off-hand key) while the main hand holds something else.
-// Its own bucket is the one used: other stacks of it are set aside for the action. What it turns into (a water bucket,
-// an empty bucket, another fluid's bucket) goes back into the off hand.
-bool TerrainTool_BucketFromOffHand(Scene& world) {
+// (#4176) The S0 window decides a scoop or a pour in its next step: what the bucket is waiting for.
+struct BucketWait {
+    bool waiting = false, scoop = false, offHand = false;
+    uint64_t body = 0;
+    Vector3 at{};
+};
+static BucketWait gBucketWait;
+static bool gOffHandUse = false; // the bucket in use is the off hand's
+
+// Runs act with the off hand's `off` as the bucket in hand.
+template <class Act> static bool WithOffHand(const std::string& off, Act act) {
     auto& g = inventory.grid();
-    const std::string off = g[Inventory::kOffHand].id;
-    if (off != "bucket" && Fluid::BucketKind(off) < 0) return false;
     std::vector<std::pair<int, InvSlot>> aside;
     for (int i = 0; i < Inventory::kCells; ++i) if (i != Inventory::kOffHand && g[i].id == off) { aside.push_back({ i, g[i] }); g[i] = InvSlot{}; }
     const auto before = inventory.all();
     const std::string held = terrainTool.heldTool;
     terrainTool.heldTool = off;
-    const bool used = TerrainTool_Bucket(world);
+    const bool used = act();
     terrainTool.heldTool = held;
     // What it turned into: the item that grew (into a free cell): back to the off hand, if that is empty now.
     std::string result;
@@ -174,9 +179,59 @@ bool TerrainTool_BucketFromOffHand(Scene& world) {
     return used;
 }
 
+// (#836) The off hand's bucket, used where the player aims (the off-hand key) while the main hand holds something else.
+// Its own bucket is the one used: other stacks of it are set aside for the action. What it turns into (a water bucket,
+// an empty bucket, another fluid's bucket) goes back into the off hand.
+bool TerrainTool_BucketFromOffHand(Scene& world) {
+    const std::string off = inventory.grid()[Inventory::kOffHand].id;
+    if (off != "bucket" && Fluid::BucketKind(off) < 0) return false;
+    gOffHandUse = true;
+    const bool used = WithOffHand(off, [&] { return TerrainTool_Bucket(world); });
+    gOffHandUse = false;
+    return used;
+}
+
+static void ScoopDone(bool got) {
+    if (got && inventory.remove("bucket", 1)) {
+        inventory.add("water_bucket", 1);
+        terrainTool.heldTool = "water_bucket";
+        PlayerCue_Play(PlayerCue::WaterScoop);
+        Toast("Bucket filled (1 m^3): RMB pours it");
+        if (terrainTool.swapHeld) terrainTool.swapHeld("bucket", "water_bucket", "scoop");
+    } else Toast("Not enough water here");
+}
+
+// Once a frame: the window's answer to a scoop or a pour.
+static void PollBucket() {
+    if (!gBucketWait.waiting) return;
+    Planetoid* body = Planetoid::find(gBucketWait.body);
+    if (!body) { gBucketWait.waiting = false; return; }
+    const int64_t um = gBucketWait.scoop ? factorywater::Scoop(*body, gBucketWait.at) : factorywater::Tip(*body, gBucketWait.at);
+    if (um == factorywater::kPending) return;
+    gBucketWait.waiting = false;
+    auto finish = [&] {
+        if (gBucketWait.scoop) {
+            const bool got = um > 0 && inventory.count("bucket") > 0;
+            // no bucket to put it in any more: the water goes back
+            if (um > 0 && !got) factorywater::Pour(*body, gBucketWait.at, um, 1);
+            ScoopDone(got);
+        } else if (um == 0) { // refused: the water is still in the bucket
+            inventory.remove("bucket", 1);
+            inventory.add("water_bucket", 1);
+            terrainTool.heldTool = "water_bucket";
+            Toast("No room to pour here");
+            if (terrainTool.swapHeld) terrainTool.swapHeld("bucket", "water_bucket", "scoop");
+        }
+        return true;
+    };
+    if (gBucketWait.offHand) WithOffHand("bucket", finish); // where the bucket is now
+    else finish();
+}
+
 bool TerrainTool_Bucket(Scene& world) {
     Planetoid* bodyP = player.nearest ? player.nearest : (hasHit ? hit.planetoid : nullptr); // nearest is set by the next update after a teleport
     if (!bodyP || (terrainTool.heldTool != "bucket" && Fluid::BucketKind(terrainTool.heldTool) < 0)) return false;
+    if (gBucketWait.waiting) return true;
     const Vector3 dir = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
     {
     Planetoid& body = *bodyP;
@@ -211,14 +266,8 @@ bool TerrainTool_Bucket(Scene& world) {
             found = true;
             const Vector3 at = body.toLocal(q);
             const int64_t um = factorywater::Scoop(body, at); // (#5768) S0's water first
-            const bool got = um == factorywater::kNotS0 ? Fluid::Take(body, at, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0;
-            if (got && inventory.remove("bucket", 1)) {
-                inventory.add("water_bucket", 1);
-                terrainTool.heldTool = "water_bucket";
-                PlayerCue_Play(PlayerCue::WaterScoop);
-                Toast("Bucket filled (1 m^3): RMB pours it");
-                if (terrainTool.swapHeld) terrainTool.swapHeld(from, "water_bucket", "scoop");
-            } else Toast("Not enough water here");
+            if (um == factorywater::kPending) gBucketWait = { true, true, gOffHandUse, body.id, at };
+            else ScoopDone(um == factorywater::kNotS0 ? Fluid::Take(body, at, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0);
         }
         if (!found) Toast("No water within reach");
     } else if (!hasHit) {
@@ -230,6 +279,8 @@ bool TerrainTool_Bucket(Scene& world) {
         // (#5768) S0 takes water only; other kinds stay in the old sim.
         const int64_t um = poured == 0 ? factorywater::Tip(*hit.planetoid, at) : factorywater::kNotS0;
         if (um == 0) { Toast("No room to pour here"); return true; }
+        // pending: poured as far as the player sees; PollBucket gives it back if the window refuses it
+        if (um == factorywater::kPending) gBucketWait = { true, false, gOffHandUse, hit.planetoid->id, at };
         if (um == factorywater::kNotS0) Fluid::Pour(*hit.planetoid, at, 1.0f, poured);
         ParticleBurst splash;
         splash.kind = ParticleKind::Splash; splash.color = poured > 0 ? Color{ 255, 140, 40, 230 } : Color{ 150, 190, 235, 220 };
@@ -250,6 +301,7 @@ static bool HitOre();
 static void SetToolSphere(const Scene& world); // (#1089) below
 void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     PROFILE_FUNCTION();
+    PollBucket();
     const Vector3 dir = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
     // (#1573, user) A weapon in hand (knife, sword, greatsword, spear, mace: weapon_*) is for fighting only: no aim at the
     // ground, so no dig / place / till / chop and no preview; LMB / RMB are combat's. Tools (the axe included) keep theirs.
@@ -1149,6 +1201,7 @@ bool TerrainTool_TestFillOffHand() {
 void TerrainTool_ForgetWorld() {
     hit = TerrainHit{}; hasHit = false; digging = adding = false; gToolSphere = ToolSphereHint{}; // (#1089: never a freed body)
     hasPlant = false; plantHit = PlantHit{}; plantBody = nullptr; chopId = 0; chopWork = 0.0f;
+    gBucketWait = {};
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

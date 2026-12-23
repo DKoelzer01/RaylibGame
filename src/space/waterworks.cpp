@@ -64,13 +64,18 @@ namespace {
     float (*oldTake)(Planetoid&, Vector3, float) = [](Planetoid& body, Vector3 at, float m3) { return Fluid::Take(body, at, m3, kIntakeReachM); };
     void (*oldPour)(Planetoid&, Vector3, float) = [](Planetoid& body, Vector3 at, float m3) { Fluid::Pour(body, at, m3); };
 
+    // (#4176) The pump or outlet part, as S0 knows it from pass to pass.
+    uint64_t Who(uint64_t body, uint32_t plot, int part) {
+        return ((body * 0x9E3779B97F4A7C15ull + plot) * 0x9E3779B97F4A7C15ull + (uint64_t)part) | (1ull << 63); // not the bucket's
+    }
+
     // (#5768) The pump's intake, up to `units` fill units. S0 water goes straight into the network's tank as ml; the old
     // water's comes back in `oldUnits`, for the pass to credit. Returns the ml taken.
-    double Intake(Planetoid& body, Vector3 at, int64_t units, NetTank& net, int64_t& oldUnits) {
+    double Intake(Planetoid& body, Vector3 at, int64_t units, NetTank& net, int64_t& oldUnits, uint64_t who) {
         oldUnits = 0;
         if (units <= 0) return 0.0;
         int64_t carry = net.wantCarry;
-        const int64_t um = factorywater::Take(body, at, kIntakeReachM, factorywater::UmFromUnits(units, carry));
+        const int64_t um = factorywater::Take(body, at, kIntakeReachM, factorywater::UmFromUnits(units, carry), who);
         if (um != factorywater::kNotS0) {
             net.wantCarry = carry;
             net.tank.fluid = 0;
@@ -81,11 +86,11 @@ namespace {
         return oldUnits * kUnitM3 * factorywater::kUmPerM3;
     }
     // (#5768) One outlet's share of a pass. What S0 had no room for goes back into the tank (refusedUm).
-    void Outflow(Planetoid& body, Vector3 at, int64_t units, NetTank& net) {
+    void Outflow(Planetoid& body, Vector3 at, int64_t units, NetTank& net, uint64_t who) {
         if (units <= 0) return;
         int64_t carry = net.pourCarry;
         const int64_t um = factorywater::UmFromUnits(units, carry);
-        const int64_t added = factorywater::Pour(body, at, um);
+        const int64_t added = factorywater::Pour(body, at, um, who);
         if (added == factorywater::kNotS0) { oldPour(body, at, UnitsToM3(units)); return; }
         net.pourCarry = carry;
         net.tank.fluid = 0;
@@ -219,7 +224,7 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (net.refusedUm > 0 && !outParts.empty())
                     held = std::min(want, (net.tank.amount * kPipeTankFillUnitsPerCell + net.residue + net.pourCarry
                                            + kPipeTankCellUnitMl - 1) / kPipeTankCellUnitMl);
-                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got);
+                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got, Who(body->id, pl->id, pump));
                 if (gotUm <= 0.0 && (held == 0 || held < want)) ++stats.dry; // it asked and got nothing
                 if (gotUm <= 0.0 && held == 0) continue;
                 if (gotUm > 0.0) {
@@ -238,7 +243,7 @@ void Waterworks_Update(Scene& world, float dt) {
                 for (size_t i = 0; i < outParts.size(); ++i) {
                     Plot::Footprint(pl->parts[outParts[i]], fp);
                     const Int3 c = fp.empty() ? pl->parts[outParts[i]].origin : fp[0].first;
-                    Outflow(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), pass.outletUnits[i], net);
+                    Outflow(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), pass.outletUnits[i], net, Who(body->id, pl->id, outParts[i]));
                 }
             }
         }
@@ -329,13 +334,13 @@ namespace {
         bool oneFull = false, haveFull = false; // oneFull: the first outlet poured into has no room
         Vector3 full = { 0, 0, 0 };
     } fake;
-    int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want) {
+    int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want, uint64_t) {
         if (!fake.intakeS0) return factorywater::kNotS0;
         const int64_t got = std::min(want, fake.s0LeftUm);
         fake.s0LeftUm -= got;
         return got;
     }
-    int64_t FakePour(const Planetoid&, Vector3 at, int64_t um) {
+    int64_t FakePour(const Planetoid&, Vector3 at, int64_t um, uint64_t) {
         if (!fake.outletS0) return factorywater::kNotS0;
         if (fake.oneFull) {
             if (!fake.haveFull) { fake.full = at; fake.haveFull = true; }

@@ -115,6 +115,7 @@ SCENARIO("world/s0-old-water") {
         s0world::Cover cover;
         c.check("nothing is covered", !s0world::CoverNow(*c.body, cover));
         S.takenM3 = Fluid::GetLedger().taken;
+        s0world::Wait();
         S.windowUm = s0world::Active()->site()->totalUm();
         S.shown = LoadImageFromScreen();
         c.shot("1_old_water", 100.0);
@@ -124,6 +125,7 @@ SCENARIO("world/s0-old-water") {
         Look(c);
         s0world::SetDrawn(true);
         if (c.t < 5.0) return false;
+        s0world::Wait();
         const s0world::World& w = *s0world::Active();
         s0world::Cover cover;
         c.check("covered", s0world::CoverNow(*c.body, cover));
