@@ -657,7 +657,9 @@ bool Scenario_Frame(Scene& world) {
     c.T = (double)(SimTick() - R.simStartTick) / (double)kSimHz;
     c.t = (double)(SimTick() - R.stepTick) / (double)kSimHz;
     c.wall = now - R.stepWall;
-    c.clock = c.t - R.stepHeld;
+    // (#5508) stepHeld sums SimTime() differences, so a step held from its start can leave -5e-14 here; scenarios store
+    // c.clock as "sent at" with -1 (tested by < 0) for not yet, and sent their request again each such frame.
+    c.clock = std::max(0.0, c.t - R.stepHeld);
     c.frame = R.frames++;
     c.stepIndex = R.step;
     if (R.spawn.empty() && c.field) { // a moved start changes what a perf run measures: the report compares it

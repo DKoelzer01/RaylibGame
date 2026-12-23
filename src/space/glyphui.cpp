@@ -8,7 +8,8 @@
 #include "glyphdraw.h"      // GlyphRecorder, kGlyphDrawKeyDefault
 #include "glyphritual.h"    // Ritual_StartFromGlyph
 #include "magic.h"          // Magic_Enabled
-#include "net.h"            // Net_IsAuthority
+#include "net.h"            // gNetRole
+#include "netclient.h"      // NetClient_CastGlyph
 #include "playerinput.h"    // PlayerInput_TextFocus, PlayerInput_KeyName
 #include "playersession.h"  // LocalSession
 #include "plots.h"
@@ -47,11 +48,38 @@ namespace {
                !Ritual_NearSite(*player.nearest->plots, player.nearest->toLocalD(player.position)).empty();
     }
 
-    void Cast(const GlyphReading& r) {
-        std::string why;
-        if (Ritual_StartFromGlyph(*gWorld, r, kGlyphCircleTier, why)) { GlyphUI_Close(); return; }
+    bool gAwaiting = false; // (#5443) a joined client's cast is with the server
+
+    void Refused(const std::string& why) {
         gStatus = why;
         if (!why.empty()) GameUI_Toast(why.c_str());
+    }
+
+    // r: what this process reads in the cast. A joined client (#5443) sends m instead and the server reads it the same way.
+    void Cast(const GlyphReading& r, const MsgGlyphCast& m) {
+        if (gNetRole == NetRole::Client && gNetClient) {
+            if (m.strokes.empty() && m.picks.empty()) Refused(r.problem);
+            else if (!NetClient_CastGlyph(*gNetClient, m)) Refused("your last glyph is still being read");
+            else { gAwaiting = true; gStatus = "The glyph is being read..."; }
+            return;
+        }
+        std::string why;
+        if (Ritual_StartFromGlyph(*gWorld, r, kGlyphCircleTier, why)) { GlyphUI_Close(); return; }
+        Refused(why);
+    }
+
+    // Both read the quantised drawing, so the host's cast and a joined player's are judged alike.
+    void CastDrawing() {
+        const std::vector<NetGlyphStroke> q = Glyph_Quantise(gRecorder.Strokes());
+        Cast(ReadGlyphWire(q, kGlyphCircleTier), MsgGlyphCast{ q, {} });
+    }
+
+    void CastPicks() {
+        MsgGlyphCast m;
+        if (!gPicked.sigil.empty()) m.picks.push_back(Glyph_SignCode(gPicked.sigil));
+        if (!gPicked.verb.empty()) m.picks.push_back(Glyph_SignCode(gPicked.verb));
+        for (const std::string& s : gPicked.modifiers) m.picks.push_back(Glyph_SignCode(s));
+        Cast(m.picks.empty() ? GlyphReading{ false, "pick a sigil for the centre" } : gPicked, m);
     }
 
     void DrawCanvas(float size) {
@@ -85,10 +113,14 @@ void GlyphUI_Close() {
 
 void GlyphUI_Update(Scene& world, bool playable) {
     gWorld = &world;
+    if (gAwaiting && gNetClient && !gNetClient->glyphPending) { // (#5443) the server's answer: done closes, a refusal shows
+        gAwaiting = false;
+        if (gNetClient->lastGlyph.done) GlyphUI_Close();
+        else Refused(gNetClient->lastGlyph.text);
+    }
     if (!playable || !Magic_Enabled()) { if (gOpen) GlyphUI_Close(); return; }
     if (PlayerInput_TextFocus() || !IsKeyPressed(kGlyphDrawKeyDefault)) return;
     if (gOpen) GlyphUI_Close();
-    else if (!Net_IsAuthority()) GameUI_Toast("Glyphs do not answer on a server yet");
     else if (AtCircle()) gOpen = true;
     else GameUI_Toast("Stand at a transmutation circle or a shrine to draw a glyph");
 }
@@ -102,7 +134,7 @@ void GlyphUI_Draw() {
         ImGui::BeginGroup();
         ImGui::TextUnformatted("Draw a ring, a sigil at its centre, then the verb");
         DrawCanvas(std::min(420.0f * s, d.y * 0.6f));
-        if (ImGui::Button("Cast drawing")) Cast(GlyphReadFromRecorder(gRecorder, kGlyphCircleTier));
+        if (ImGui::Button("Cast drawing")) CastDrawing();
         ImGui::SameLine();
         if (ImGui::Button("Clear")) { gRecorder = GlyphRecorder{}; gStatus.clear(); }
         ImGui::EndGroup();
@@ -120,8 +152,7 @@ void GlyphUI_Draw() {
         for (const std::string& m : gPicked.modifiers) rings += " " + m;
         ImGui::Text("Sigil: %s", gPicked.sigil.empty() ? "-" : gPicked.sigil.c_str());
         ImGui::Text("Rings: %s", rings.empty() ? "-" : rings.c_str());
-        if (ImGui::Button("Cast picks")) Cast(gPicked.sigil.empty() && gPicked.verb.empty() && gPicked.modifiers.empty()
-                                                  ? GlyphReading{ false, "pick a sigil for the centre" } : gPicked);
+        if (ImGui::Button("Cast picks")) CastPicks();
         ImGui::SameLine();
         if (ImGui::Button("Reset")) { gPicked = GlyphReading{}; gStatus.clear(); }
         ImGui::EndGroup();
@@ -147,7 +178,7 @@ bool GlyphUI_TestPick(const std::string& entry) {
     gStatus.clear();
     return true;
 }
-void GlyphUI_TestCastDrawing() { Cast(GlyphReadFromRecorder(gRecorder, kGlyphCircleTier)); }
+void GlyphUI_TestCastDrawing() { CastDrawing(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 

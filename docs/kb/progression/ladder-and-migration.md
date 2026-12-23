@@ -4,11 +4,11 @@ title: The tier ladder (tiers.txt tasks, recipe unlocks) and the save migration
 kind: subsystem
 area: progression
 topics: [ladder, tiers, quests, saves]
-sources: [resources/data/tiers.txt, resources/data/recipe_unlocks.txt, src/space/recipebook.h, src/space/laddermigrate.h, src/space/laddertasks.cpp, src/space/craftplan.h, "#1271", "#1272", "decisions.md 2026-11-19"]
+sources: [resources/data/tiers.txt, resources/data/recipe_unlocks.txt, src/space/recipebook.h, src/space/laddermigrate.h, src/space/laddertasks.cpp, src/space/craftplan.h, "#1271", "#1272", "decisions.md 2026-11-19", src/space/survival.cpp:TaskMet, src/space/recipebook.cpp:RecipeBook_Unlocked, src/space/teamstore.cpp:kSections]
 paths: [resources/data/tiers.txt, resources/data/recipe_unlocks.txt, src/space/recipebook.cpp, src/space/laddermigrate.cpp, src/space/laddertasks.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 42c3d624 kb-review-set-D
 status: reviewed
 ---
 **Tiers** (`resources/data/tiers.txt`, shown as Current Objectives): `tier | name | gate item | hint`, with indented
@@ -23,6 +23,11 @@ least once); `recipe_unlocks.txt` (`output | task`) adds a condition; the resear
 (all three in `RecipeBook_Unlocked`). Creative mode
 knows everything. Recursive hand crafting (`src/space/craftplan.h`) plans through known hand recipes only; an ingredient
 only a machine makes counts as missing.
+
+A `recipe_unlocks.txt` condition is a quest task checked by `TaskMet` (src/space/survival.cpp, via `QuestBook_Met`): the
+kinds are `get`, `place`, `orbit`, `tier`, `visit` and `do`. Any other kind is never met, so a new kind needs code. A
+blueprint variant has its own key `<output>#<blueprint item>`. The team store section named `blueprints`
+(src/space/teamstore.cpp) is the building-blueprint library (`Blueprint_TeamText`), not these recipe blueprints.
 
 **Migration** (#1272 (save migration to the new tier ladder), `src/space/laddermigrate.h`): a save from before the
 ladder is migrated once per team (`ladderMigrated`): tiers are mapped, nodes and milestones granted. The removed 8 V

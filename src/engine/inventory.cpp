@@ -23,12 +23,10 @@ double (*gSpoilRateScale)() = nullptr; // (#3802) see inventory.h
 namespace {
 // A placeable part's item stacks as a block (256). Not shapes, the lever, or the parts only the world places (#812): a
 // meteorite and dungeon traps name the material they break into (nickel-iron ore, stone), which must stay a resource.
-// ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
-// placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
     // (#3244 E1) Arch, Column, WindowFrame, Decor and DecorTall are material-costed build pieces outside IsShape
     // (they draw as their material, plots.cpp PartItem): their default cost item stone_brick must stay a Resource (#3727).
-    return !IsShape(t) && t != PartType::ValleyRoof
+    return !IsShape(t)
         && t != PartType::Arch && t != PartType::Column && t != PartType::WindowFrame && t != PartType::Decor && t != PartType::DecorTall
         && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
@@ -310,7 +308,7 @@ static float MixHeat(int64_t a, float ha, int64_t b, float hb) {
     return a + b > 0 ? (float)(((double)a * ha + (double)b * hb) / (double)(a + b)) : 0.0f;
 }
 
-static int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
+int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
     if (fa < 0) return fb;
     if (fb < 0) return fa;
     return a + b > 0 ? (int64_t)(((double)a * fa + (double)b * fb) / (double)(a + b)) : -1; }
