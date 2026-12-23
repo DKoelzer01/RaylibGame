@@ -76,6 +76,8 @@ struct Config {
     int moveAt = 64;                      // the window moves when the player is this far from its centre (either axis)
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
+    int settleMaxTicks = 72000;           // a window with new river columns is run to its steady flow on the build job, at
+                                          // most this many ticks (30 min); not steady by then: not used. 0: no settling
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
@@ -128,6 +130,8 @@ public:
     bool building() const { return pend != nullptr; }
     int moves() const { return nMoves; }
     int staleBuilds() const { return nStale; }          // built windows dropped: the player had left them
+    int unsteadyBuilds() const { return nUnsteady; }    // built windows dropped: their river did not settle in time
+    int lastSettleTicks() const { return settleT; }     // the ticks the last swapped-in window was settled for
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
     int64_t sourceRateMm3s() const { return srcRate; }   // the window's inflow
@@ -164,9 +168,15 @@ private:
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };
         std::vector<Section> sections; // only while the window has an inflow
+        // settled: the steady flow's velocity on every column's west face and south face; empty: not settled
+        std::vector<int64_t> velX, velY;
+        std::vector<int> in3D;        // the tiles its 3D boxes stand on: how deep a river settles depends on them
+        bool whole = false;           // h is the settled run itself (no column of the window was visited before)
+        int settleTicks = 0;          // ticks run; steady: it stopped changing in time (true where nothing had to settle)
+        bool steady = true, stopped = false; // stopped: given up, the player had gone
         double ms = 0;                // the build's wall time (not sim state)
     };
-    struct Pending { Built b; std::atomic<bool> done{ false }; };
+    struct Pending { Built b; int ox = 0, oy = 0; std::atomic<bool> done{ false }, stop{ false }; }; // stop: do not settle on
     struct Tile {                     // 16 x 16 columns of the store
         std::array<int64_t, 256> um{};
         std::bitset<256> seen;
@@ -179,15 +189,20 @@ private:
     struct Known { int64_t total = -1, floor = -1; };
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
     static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known,
-                       const std::vector<std::array<int, 4>>& cut);
+                       const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
     void swapIn(Built b);
+    void refuse(const Built& b); // a build whose river did not settle
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
     void close(int nx, int ny, const std::vector<uint8_t>& keep);
     static void PushSources(swe::Hybrid& w, const std::vector<Built::Src>& s); // before each tick: their water's velocity
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep);
+    // Runs a copy of the built window (known: what the site knows of its columns; floor: the floors) to its steady flow, and
+    // makes that the generated water of the columns never visited
+    static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,
+                       const std::vector<Known>& known, const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop);
     int64_t* stored(int i, int j);        // null: never visited
     const int64_t* stored(int i, int j) const;
 
@@ -211,7 +226,8 @@ private:
     std::vector<Drop> dropped; // those that have not landed, for a save (and some that have, until the next drop)
     bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
-    int nMoves = 0, nStale = 0;
+    int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
+    int badX = -1, badY = -1; // the last origin whose river did not settle: not tried again before another
     double buildMs = 0, swapMs = 0;
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
