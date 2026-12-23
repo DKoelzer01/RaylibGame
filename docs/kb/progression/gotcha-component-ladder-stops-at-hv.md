@@ -1,6 +1,6 @@
 ---
 id: progression.gotcha-component-ladder-stops-at-hv
-title: The component/assembly ladder stops at HV; EV+ machines predate it
+title: The component/assembly ladder stops at HV; the IV endgame machines are flat hand recipes
 kind: gotcha
 area: progression
 topics: [components, tiers, machines, data]
@@ -8,11 +8,11 @@ sources: [resources/data/machine_tiers.txt, resources/data/items.txt, resources/
 paths: [resources/data/machine_tiers.txt, resources/data/items.txt, resources/data/recipes.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 c820c9f1 kb-progression-tiers-3893m
+verified: 2026-12-22 37dbf6d2b kb-progression1-factcheck
 status: draft
 ---
-**Trap.** Extending the #1614 ladder (component shapes -> assemblies -> machines) upward, or writing a cost report over "every machine", while assuming an EV assembly tier exists.
+**Trap.** Extending the #1614 ladder (component shapes -> assemblies -> machines) upward, or writing a cost report over "every machine", while assuming an EV or IV assembly tier exists.
 
-**Cause.** The ladder was merged for the steam age and the LV/MV/HV tiers only. `machine_tiers.txt`'s `lv_assembler` variant line covers `LV MV HV` (`MV:mv_assembler HV:hv_assembler`) with no EV variant; `items.txt`'s assembly parts (`lv_motor`, `lv_pump`, `mv_motor`, `mv_pump`, `hv_motor`, the hulls) stop at HV - there is no `ev_motor` or `iv_motor`; `machine_recipes.txt` has no `ev_` rows. The endgame machines keep their flat pre-assembly hand recipes: `recipes.txt` builds `iv_hull` from titanium-alloy plate, superconductors and iridium, and `fusion_reactor` and `mass_driver` straight from `iv_hull` plus superconductors (and circuits, platinum/steel plates) - no EV/IV assembly layer.
+**Cause.** The component parts and tier variants stop at HV. `machine_tiers.txt`'s `lv_assembler` variant line covers `LV MV HV` (`MV:mv_assembler HV:hv_assembler`) with no EV variant; `items.txt`'s assembly parts (`lv_motor`, `lv_pump`, `mv_motor`, `mv_pump`, `hv_motor`, `hv_pump`, the hulls) stop at HV - there is no `ev_motor` or `iv_motor`; `machine_recipes.txt` has no `ev_` rows. The endgame machines, `fusion_reactor` and `mass_driver` (both IV, 8192 V), have flat hand recipes: `recipes.txt` builds `iv_hull` from titanium-alloy plate, superconductors and iridium, and `fusion_reactor` and `mass_driver` straight from `iv_hull` plus superconductors (plus circuits, and platinum ingots or steel plates) - no EV/IV assembly layer.
 
-**Do.** Treat EV+ machines as one flat hand recipe above their inputs; do not assume an assembly tier exists above HV.
+**Do.** Treat the IV machines as one flat hand recipe above their inputs; do not assume an assembly tier exists above HV.

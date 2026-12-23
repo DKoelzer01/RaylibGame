@@ -1363,6 +1363,11 @@ void Rocket_Reset() {
     // a new world or a load starts clean: every flight goes (#1860 L17, #336)
     flights.clear();
     activeId = 0;
+    plannedDvPrograde = 0.0; // (#5516) the planner's burn and target, and the on-foot aim, are the old world's
+    plannedTarget = 0;
+    aimBody = 0;
+    aimPlot = 0;
+    aimCockpit = false;
 }
 
 void Rocket_Save(FILE* f) {
@@ -1755,6 +1760,20 @@ TEST(RocketFlights, KeyChangeKeepsTheRecordAndItsReference) {
     EXPECT_EQ(Flight().landings, 3);
     EXPECT_EQ(flights.size(), 1u);
     Rocket_Reset();
+}
+
+TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
+    plannedDvPrograde = 30.0;
+    plannedTarget = 7;
+    aimBody = 3;
+    aimPlot = 4;
+    aimCockpit = true;
+    Rocket_Reset();
+    EXPECT_EQ(plannedDvPrograde, 0.0);
+    EXPECT_EQ(plannedTarget, 0u);
+    EXPECT_EQ(aimBody, 0u);
+    EXPECT_EQ(aimPlot, 0u);
+    EXPECT_FALSE(aimCockpit);
 }
 
 TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
