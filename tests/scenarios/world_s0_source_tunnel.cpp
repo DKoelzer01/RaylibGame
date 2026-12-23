@@ -54,10 +54,14 @@ struct Got { int64_t bedUm = 0; std::vector<uint8_t> rock; };
 
 Got FromSource(const s0source::Source& src, int i, int j, int layers) {
     std::vector<s0sites::Column> ch((size_t)kChunk * kChunk);
-    src.chunk(i / kChunk, j / kChunk, ch.data());
+    std::vector<s0sites::ExtraRock> more;
+    src.chunkRock(i / kChunk, j / kChunk, ch.data(), more);
     const s0sites::Column& col = ch[(size_t)(j % kChunk) * kChunk + i % kChunk];
     Got g{ col.bedUm, std::vector<uint8_t>((size_t)layers, 0) };
     for (int k = std::max<int>(col.roofK0, 0); k < std::min<int>(col.roofK1, layers); ++k) g.rock[(size_t)k] = 1;
+    for (const s0sites::ExtraRock& r : more)
+        if (r.q == (j % kChunk) * kChunk + i % kChunk)
+            for (int k = r.k0; k < std::min<int>(r.k1, layers); ++k) g.rock[(size_t)k] = 1;
     return g;
 }
 

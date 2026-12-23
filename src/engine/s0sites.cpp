@@ -52,9 +52,14 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     const int W = cfg.window;
     std::vector<Column> col((size_t)W * W);
     std::vector<Column> ch((size_t)kChunk * kChunk);
+    std::vector<ExtraRock> more, extra; // a chunk's; the window's (q: window column)
     for (int cy = oy / kChunk; cy <= (oy + W - 1) / kChunk; ++cy)
         for (int cx = ox / kChunk; cx <= (ox + W - 1) / kChunk; ++cx) {
-            src.chunk(cx, cy, ch.data());
+            src.chunkRock(cx, cy, ch.data(), more);
+            for (const ExtraRock& r : more) {
+                const int i = cx * kChunk + r.q % kChunk - ox, j = cy * kChunk + r.q / kChunk - oy;
+                if (i >= 0 && j >= 0 && i < W && j < W) extra.push_back({ j * W + i, r.k0, r.k1 });
+            }
             for (int j = std::max(oy, cy * kChunk); j < std::min(oy + W, (cy + 1) * kChunk); ++j)
                 for (int i = std::max(ox, cx * kChunk); i < std::min(ox + W, (cx + 1) * kChunk); ++i)
                     col[(size_t)(j - oy) * W + (i - ox)] = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
@@ -183,6 +188,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             rock.setBedUm(i, j, floor[q] == b.trueUm[q] ? c.bedUm : floor[q]);
             for (int k = std::max<int>(c.roofK0, 0); k < std::min<int>(c.roofK1, cfg.layers); ++k) rock.set(i, j, k, true);
         }
+    for (const ExtraRock& r : extra)
+        if (!b.wall[(size_t)r.q])
+            for (int k = std::max<int>(r.k0, 0); k < std::min<int>(r.k1, cfg.layers); ++k) rock.set(r.q % W, r.q / W, k, true);
     b.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);
     // the rivers' cross-sections: runs of columns flowing the same way, across the flow
     for (int axis = 0; open && axis < 2; ++axis)
