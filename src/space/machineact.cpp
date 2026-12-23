@@ -11,10 +11,10 @@
 bool MachineAct_Remote() { return (bool)gMachineRequest; }
 
 void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string& item, int count, bool fuel, int centi, const std::string& data, int64_t fresh) {
-    if (!gMachineRequest) SettlementFood_HandInsert(body, plot, part); // (a client's goes through the host)
     if (!data.empty()) { // (#1446 2b) one item with its record (never fuel)
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 1, item, 0, data); return; }
         Factory::Insert(body, plot, part, item, 1, 0, 0, data);
+        SettlementFood_HandInsert(body, plot, part); // (#3780) (a client's goes through the host)
         return;
     }
     if (count <= 0 && centi <= 0) return;
@@ -23,15 +23,16 @@ void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string
         gMachineRequest(body, plot, part, fuel ? 3 : 1, item, count, 0, 0);
         return;
     }
-    if (fuel) Factory::InsertFuel(body, plot, part, item, count);
-    else Factory::Insert(body, plot, part, item, count, 0, centi, {}, fresh);
+    if (fuel) { Factory::InsertFuel(body, plot, part, item, count); return; }
+    Factory::Insert(body, plot, part, item, count, 0, centi, {}, fresh);
+    SettlementFood_HandInsert(body, plot, part);
 }
 
 void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::string& item, int count, int slot, int centi, const std::string& data, int64_t fresh) {
-    if (!gMachineRequest) SettlementFood_HandInsert(body, plot, part);
     if (!data.empty()) { // (#1446 2b) one item with its record into that chest slot
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 8, item, slot, data); return; }
         Factory::InsertSlot(body, plot, part, item, 1, slot, 0, 0, data);
+        SettlementFood_HandInsert(body, plot, part);
         return;
     }
     if (count <= 0 && centi <= 0) return;
@@ -41,6 +42,7 @@ void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::st
         return;
     }
     Factory::InsertSlot(body, plot, part, item, count, slot, 0, centi, {}, fresh);
+    SettlementFood_HandInsert(body, plot, part);
 }
 
 void MachineAct_Take(uint64_t body, uint32_t plot, int part, const std::string& item, int count) {

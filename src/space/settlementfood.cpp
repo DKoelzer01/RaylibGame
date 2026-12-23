@@ -114,11 +114,10 @@ void ServeBody(Scene& world, uint64_t netId, Served& s, double dt) {
     }
 }
 
-// Tells the player what was taken since the last time, at most once a day.
-void Notice(uint64_t netId, Served& s, double dt) {
-    s.noticeWait = std::max(0.0, s.noticeWait - dt);
+// Tells the player what was taken since the last time, at most once a day. The totals stay until the toast can be shown.
+void Notice(uint64_t netId, Served& s) {
     const Planetoid* body = Planetoid::findNet(netId);
-    if (!body || s.noticeWait > 0.0 || s.tookGrain + s.tookSeeds + s.tookFlour == 0) return;
+    if (!body || s.noticeWait > 0.0 || s.tookGrain + s.tookSeeds + s.tookFlour == 0 || !GameUI_ToastReady()) return;
     std::string text = "Your settlers took ";
     if (s.tookGrain + s.tookSeeds > 0) text += std::to_string(s.tookGrain) + " grain and " + std::to_string(s.tookSeeds) + " seeds from your field";
     if (s.tookGrain + s.tookSeeds > 0 && s.tookFlour > 0) text += ", ";
@@ -139,6 +138,20 @@ void SettlementFood_HandInsert(uint64_t factoryBody, uint32_t plot, int part) {
     gHand[{ body->netId, plot, part }] = false;
 }
 
+void SettlementFood_MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot) {
+    std::vector<int> parts;
+    auto it = gHand.lower_bound({ fromBody, fromPlot, 0 });
+    while (it != gHand.end() && std::get<0>(it->first) == fromBody && std::get<1>(it->first) == fromPlot) {
+        parts.push_back(std::get<2>(it->first));
+        it = gHand.erase(it);
+    }
+    for (const int part : parts) gHand[{ toBody, toPlot, part }] = false;
+}
+
+void SettlementFood_Notify() {
+    for (auto& [netId, s] : gServed) Notice(netId, s); // a shown toast makes the next body's wait its turn
+}
+
 void SettlementFood_Tick(Scene& world, double dt) {
     if (gNetRole == NetRole::Client) return;
     gAccum += dt;
@@ -147,7 +160,7 @@ void SettlementFood_Tick(Scene& world, double dt) {
     gAccum = 0.0;
     for (auto& [netId, s] : gServed) {
         ServeBody(world, netId, s, step);
-        Notice(netId, s, step);
+        s.noticeWait = std::max(0.0, s.noticeWait - step);
     }
 }
 
@@ -250,6 +263,27 @@ TEST(SettlementFood, HandFedMillsAndTheNoticeTotalsAreSaved) {
     const size_t n = fread(buf, 1, sizeof buf - 1, g);
     fclose(g);
     EXPECT_EQ(std::string(buf, n), lines);
+    SettlementFood_Reset();
+}
+
+TEST(SettlementFood, HandMarksMoveWithTheirPlot) {
+    SettlementFood_Reset();
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    fputs("settlehand 55 2 9\nsettlehand 55 3 1\n", f);
+    rewind(f);
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(SettlementFood_LoadLine(f, tok)) << tok;
+    fclose(f);
+    SettlementFood_MovePlot(55, 2, 77, 1);
+    FILE* g = UnitTest::ScratchFile();
+    ASSERT_NE(g, nullptr);
+    SettlementFood_Save(g);
+    rewind(g);
+    char buf[256] = {};
+    const size_t n = fread(buf, 1, sizeof buf - 1, g);
+    fclose(g);
+    EXPECT_EQ(std::string(buf, n), "settlehand 55 3 1\nsettlehand 77 1 9\n");
     SettlementFood_Reset();
 }
 #endif

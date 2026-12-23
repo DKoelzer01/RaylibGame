@@ -46,6 +46,8 @@ void GameUI_Draw(Scene& world);  // inside rlImGuiBegin()/rlImGuiEnd()
 void GameUI_DrawHudArrange(); // (#575) the Arrange HUD overlay: outlines, drag handling and the Done button (call after every HUD widget)
 void GameUI_DrawHUD(Scene& world); // plain raylib 2D HUD (status, toasts)
 void GameUI_Toast(const char* text);
+bool GameUI_ToastReady(); // (#3780) toasts are on and none is up: one shown now is neither dropped nor replaces another
+void GameUI_TestExpireToast(); // (#3780) tests: the toast that is up has run out
 void GameUI_InitPickupFeed(); // #208: "+N item" lines in the bottom right for everything that enters the inventory
 void GameUI_InstallKeyHints(); // (#827) the key hints line (the terrain tool's hook): bindings, size, fade
 void GameUI_TestHover(int cell); // (#1449) scenarios: show that inventory cell as hovered (its tooltip); -1 = off

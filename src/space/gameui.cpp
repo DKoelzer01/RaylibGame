@@ -214,6 +214,8 @@ void GameUI_Toast(const char* text) {
     if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
     toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
 }
+bool GameUI_ToastReady() { return settings.showToasts && GetTime() >= toastUntil; }
+void GameUI_TestExpireToast() { toastUntil = 0.0; }
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 const std::string& GameUI_TestLastToast() { return toast; } // (#3780) tests: the toast's text
 

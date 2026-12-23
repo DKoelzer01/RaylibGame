@@ -9,6 +9,7 @@
 #include "gameui.h"
 #include "inventory.h"
 #include "machineact.h"
+#include "menus.h"
 #include "plots.h"
 #include "rotationplot.h"
 #include "rotationsources.h"
@@ -39,6 +40,7 @@ bool BuildMill(ScenarioCtx& c, Plot& p, int x, int& part) {
     part = p.partAt({ x, 0, 0 });
     return ok;
 }
+Factory::FluidSlots Slots(uint64_t body, const Plot& p, int part) { return Factory::ReadFluids({ { body, p.id, part } })[0]; }
 // Something in the mill's output and its inputs used up.
 bool Ground(uint64_t body, const Plot& p, int part) {
     const std::vector<Factory::FluidSlots> s = Factory::ReadFluids({ { body, p.id, part } });
@@ -60,6 +62,12 @@ float Growth(ScenarioCtx& c, Vector3 at) {
 }
 // A craft is 100 ticks at full speed; these windmills turn the stones at about half.
 void Grind() { Factory::WaitTicks(600); }
+// One tick of the food chain and its message, as Arrival_HostTick runs them, with no earlier toast still up.
+void Serve(ScenarioCtx& c, double dt) {
+    GameUI_TestExpireToast();
+    SettlementFood_Tick(c.world, dt);
+    SettlementFood_Notify();
+}
 void Fresh() { SettlerSched_Reset(); Settlements_Reset(); SettlementFood_Reset(); Arrival_Reset(); }
 }
 
@@ -126,11 +134,14 @@ SCENARIO("civ/food-own") {
 
         SettlementFood_Serve(net);
         const int toasts = GameUI_TestToastCount();
-        SettlementFood_Tick(c.world, 10.0);
+        Serve(c, 10.0);
         const int flour = Settlements_Food(net);
         c.gt("flour taken from the base mill", flour, 0);
         c.check("the hand-fed mill keeps its flour", Ground(body, *base, handMill));
         c.check("the mill on the other plot keeps its flour", Ground(body, *other, otherMill));
+        Factory::WaitTicks(2); // the settlement's inserts arrive
+        c.gt("the settlement has grain for another batch", SettlementFood_Grain(net), 1);
+        c.eq("no settlement grain in the hand-fed mill", Slots(body, *base, handMill).freeIn, 4);
         int resown = 0;
         for (const Vector3 at : inside) resown += Growth(c, at) < 1.0f ? 1 : 0;
         c.eq("crops inside the plot harvested and resown", resown, kCrops);
@@ -139,27 +150,65 @@ SCENARIO("civ/food-own") {
         c.check("it names the flour", GameUI_TestLastToast().find(std::to_string(flour) + " flour from your mill") != std::string::npos, GameUI_TestLastToast());
         c.check("and the grain", GameUI_TestLastToast().find("grain and") != std::string::npos, GameUI_TestLastToast());
 
-        // More the same day: taken, not announced. A day on: announced with the total.
+        // More the same day: taken, not announced, up to just short of a day. Then announced with the total since.
         Grind(); // the harvested grain the settlement put into the base mill
-        SettlementFood_Tick(c.world, 10.0);
-        const int more = Settlements_Food(net) - flour;
-        c.gt("more flour taken", more, 0);
-        c.eq("no second message the same day", GameUI_TestToastCount() - toasts, 1);
+        Serve(c, 10.0);
+        c.gt("more flour taken", Settlements_Food(net) - flour, 0);
         const float spin = std::max({ std::fabs(c.body->spin.x), std::fabs(c.body->spin.y), std::fabs(c.body->spin.z) });
-        SettlementFood_Tick(c.world, (spin > 1e-6f ? 360.0 / (double)spin : 1200.0) + 1.0); // past a day
-        c.eq("a message the next day", GameUI_TestToastCount() - toasts, 2);
-        c.check("with what was taken since", GameUI_TestLastToast().find(" flour from your mill") != std::string::npos, GameUI_TestLastToast());
+        const double day = spin > 1e-6f ? 360.0 / (double)spin : 1200.0;
+        Serve(c, day - 16.0); // 6 s short of a day after the first message
+        c.eq("no second message the same day", GameUI_TestToastCount() - toasts, 1);
+        // The day is over, but toasts are off, then another message is up: the totals wait.
+        settings.showToasts = false;
+        Serve(c, 7.0);
+        settings.showToasts = true;
+        GameUI_TestExpireToast();
+        GameUI_Toast("A settler has left");
+        SettlementFood_Notify();
+        c.eq("nothing while toasts are off or another is up", GameUI_TestToastCount() - toasts, 2);
+        GameUI_TestExpireToast();
+        SettlementFood_Notify();
+        c.eq("a message the next day", GameUI_TestToastCount() - toasts, 3);
+        const std::string since = "Your settlers took " + std::to_string(Settlements_Food(net) - flour) + " flour from your mill";
+        c.check("with what was taken since", GameUI_TestLastToast() == since, GameUI_TestLastToast() + " / " + since);
 
         // The player empties the hand-fed mill: it works for the settlement again.
         Grind();
         Factory::DrainOutputs(body, base->id, handMill, "flour");
-        SettlementFood_Tick(c.world, 10.0);
-        SettlementFood_Tick(c.world, 10.0);
+        Serve(c, 10.0);
+        Serve(c, 10.0);
         Factory::Insert(body, base->id, handMill, "grain", 2);
         Grind();
         const bool full = Ground(body, *base, handMill);
-        SettlementFood_Tick(c.world, 10.0);
+        Serve(c, 10.0);
         c.check("an emptied mill is the settlement's again", full && !Ground(body, *base, handMill));
+
+        // One empty look is not enough: the hand's insert may still be on its way.
+        Grind();
+        Factory::DrainOutputs(body, base->id, handMill, "flour");
+        SettlementFood_HandInsert(body, base->id, handMill);
+        Serve(c, 10.0);
+        Factory::Insert(body, base->id, handMill, "grain", 2);
+        Grind();
+        Serve(c, 10.0);
+        c.check("a hand mark outlasts one empty look", Ground(body, *base, handMill));
+
+        // A press with nothing to put in marks nothing; a put into one slot does.
+        Grind();
+        Factory::DrainOutputs(body, base->id, autoMill, "flour");
+        MachineAct_Insert(body, base->id, autoMill, "grain", 0);
+        Factory::Insert(body, base->id, autoMill, "grain", 2);
+        Grind();
+        const bool fed = Ground(body, *base, autoMill);
+        Serve(c, 10.0);
+        c.check("an empty press leaves the mill the settlement's", fed && !Ground(body, *base, autoMill));
+        Grind();
+        Factory::DrainOutputs(body, base->id, autoMill, "flour");
+        MachineAct_InsertSlot(body, base->id, autoMill, "grain", 2, 0);
+        Factory::Insert(body, base->id, autoMill, "grain", 2);
+        Grind();
+        Serve(c, 10.0);
+        c.check("a mill a hand put into by slot is left alone", Ground(body, *base, autoMill));
         c.check("the mill on the other plot still keeps its flour", Ground(body, *other, otherMill));
         RotationSources_SetWindOverride(false);
         Fresh();

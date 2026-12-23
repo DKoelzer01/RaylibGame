@@ -215,6 +215,7 @@ void Arrival_HostTick(Scene& world, float dt) {
     if (sPending < 1.0) return;
     SettlementFood_Tick(world, sPending); // (#3780) first: flour ground now can be eaten on this tick
     TickSettlements(world, sPending);
+    SettlementFood_Notify(); // after the leavers, so their message is not written over
     sPending = 0.0;
 }
 

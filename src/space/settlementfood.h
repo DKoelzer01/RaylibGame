@@ -16,7 +16,10 @@ enum class SettlementFedBy { None, Mill };
 void SettlementFood_Serve(uint64_t body);
 // A player's hand put something into that machine (factory keys). Only millstones are remembered.
 void SettlementFood_HandInsert(uint64_t factoryBody, uint32_t plot, int part);
+// A plot went to another body under a new id (a rocket): its hand marks go along. Body netIds.
+void SettlementFood_MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
 void SettlementFood_Tick(Scene& world, double dt);   // acts at most every few seconds of dt
+void SettlementFood_Notify();                        // the message about what was taken, if one is due and the toast line is free
 SettlementFedBy SettlementFood_FedBy(uint64_t body); // Mill: a mill delivered flour within the last day
 int SettlementFood_Grain(uint64_t body);             // grain waiting to be ground (0 for an unserved body)
 int SettlementFood_Seeds(uint64_t body);             // surplus grain seeds from the harvests
