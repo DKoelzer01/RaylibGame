@@ -31,6 +31,7 @@ struct Inputs {
     Vector3 east{}, north{}, up{}; // body-local axes at the box centre
     swe::Terrain3 rock;          // gives nx, ny (multiples of 16), nz
     std::vector<int64_t> bedUm;  // nx * ny, the true bed, um above the floor (the solver keeps SnapBedUm of it)
+    std::vector<int64_t> groundUm; // nx * ny, the drawn ground (drawing only); empty: the solver's beds
     std::vector<int32_t> lakeUm; // nx * ny, starting depth over the true bed
     std::vector<int64_t> sourceMm3s; // nx * ny
     swe::Edge edge[4] = { swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall };

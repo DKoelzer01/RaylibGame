@@ -389,12 +389,13 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
                                  Vector3Add(Vector3Scale(a.e, 0.5f * (float)nx), Vector3Scale(a.n, 0.5f * (float)ny)));
     out.rock = swe::Terrain3(nx, ny, out.nz);
     out.bedUm.assign((size_t)nx * ny, 0);
+    out.groundUm.assign((size_t)nx * ny, 0);
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
     out.riverUm.assign((size_t)nx * ny, 0);
     const bool edited = deltas && !deltas->empty();
     const int64_t topUm = (int64_t)out.nz * 1000000;
-    // One column. It writes only its own bed and rock bytes, so rows can run in any order on any thread.
+    // One column. It writes only its own bed, ground and rock bytes, so rows can run in any order on any thread.
     auto column = [&](int i, int j) {
         const Vector3 d = out.columnDir(i, j, R);
         const float elev = field.elevation(d, 0.0f);
@@ -413,6 +414,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
         const float bed = lo;
         const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
         const size_t q = (size_t)j * nx + i;
+        out.groundUm[q] = um;
         out.bedUm[q] = swe::SnapBedUm(um, 1000000);
         const int ground = (int)(out.bedUm[q] / 1000000);
         for (int k = 0; k < out.nz; ++k)

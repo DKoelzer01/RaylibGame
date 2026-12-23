@@ -38,6 +38,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <unordered_map>
 #include <unordered_set>
@@ -76,7 +77,7 @@ struct Set {
 };
 std::vector<Set> sets;
 std::vector<Set> roomSets; // (#1641) dungeon room templates
-bool loaded = false;
+std::once_flag loadOnce; // (#5829) Ensure is asked by every footprint query: once loaded it takes no lock
 std::vector<std::string> planTexts[2]; // (#3159) .sp plan texts by kind: 0 ruin, 1 camp, sorted by file name
 
 // Sites: one per 512 m tile at most (#164). Near the start (design 2026-11-17): none within kSpawnKeepOut, and two
@@ -290,9 +291,20 @@ bool LoadSet(const std::string& path, Set& s) {
     return true;
 }
 
-void Ensure() {
-    if (loaded) return;
-    loaded = true;
+bool structuresOn = true; // tests that count every part on the planet turn world structures off (Structures_SetEnabled)
+std::mutex siteMutex; // (#5829) the site caches (mesh workers ask for footprints too): held for a lookup or an insert, never while computing
+// A cached value of the seed-derived sites; `make` must be pure (two threads may both run it: the first insert is kept).
+template <class K, class V, class F> V SiteCached(std::map<K, V>& cache, const K& key, F make) {
+    {
+        const std::lock_guard<std::mutex> lock(siteMutex);
+        if (const auto it = cache.find(key); it != cache.end()) return it->second;
+    }
+    const V v = make();
+    const std::lock_guard<std::mutex> lock(siteMutex);
+    return cache.emplace(key, v).first->second;
+}
+
+void LoadAll() {
     LoadLoot();
     LoadRelics();
     std::error_code ec;
@@ -328,6 +340,7 @@ void Ensure() {
         }
     }
 }
+void Ensure() { std::call_once(loadOnce, LoadAll); }
 
 // Turning a part a quarter turn about up (plot y): the origin cell turns as a vector (x, y, z) -> (z, y, -x) and the
 // orientation picks up the same turn (RotateOrientation pre-multiplies), so every footprint cell turns rigidly.
@@ -519,11 +532,9 @@ Int3 SiteSize(const Set& S) {
 }
 // The body's start (where a new game spawns): the keep-out and the ring sites are measured from it.
 Vector3 StartOf(const PlanetField& pf, unsigned int bodySeed) {
-    static std::unordered_map<uint64_t, Vector3> cache;
-    const uint64_t key = (uint64_t)bodySeed * 0x9e3779b97f4a7c15ull ^ (uint64_t)pf.foliageSeed;
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    return cache[key] = pf.findSpawnDir(bodySeed);
+    // (#5829) caveEpoch: unique per field and land (radius, gen params, sandbox).
+    static std::map<std::tuple<uint32_t, bool, unsigned int, unsigned int, unsigned int>, Vector3> cache;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, pf.oreSeed, bodySeed), [&] { return pf.findSpawnDir(bodySeed); });
 }
 bool Allows(const Set& st, int biome, const char* kind, bool unguarded = false) {
     if (!st.pool.empty() && !EnvFlagOr("RAYLIBGAME_STRUCTURE_PLANS", true)) return false; // (#3159) =0 turns plan pools off
@@ -548,12 +559,13 @@ int PickSet(int biome, const char* kind, uint32_t& h, bool unguarded = false) {
 }
 // The two ring sites near the start (#164): a camp (k 0) and a ruin (k 1) somewhere between kRingNear and kRingFar on
 // suitable ground, the bearing and distance drawn from the seed (tries until one suits; none: no ring site).
+Site RingSiteFind(const PlanetField& pf, Vector3 start, int k);
 Site RingSite(const PlanetField& pf, Vector3 start, int k) {
-    // Cached per world and start: every tile's check asks for both ring sites.
-    static std::unordered_map<uint64_t, Site> cache;
-    // (#1859 L19) floats to integers through int32_t: a negative float cast straight to uint32_t is undefined (the bits as before on x86)
-    const uint64_t key = ((uint64_t)pf.foliageSeed * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)(uint32_t)(int32_t)(start.x * 1e6f) * 31 + (uint64_t)(uint32_t)(int32_t)(start.z * 1e6f)) ^ (uint64_t)k;
-    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    // Cached per field, land and start: every tile's check asks for both ring sites.
+    static std::map<std::tuple<uint32_t, bool, unsigned int, float, float, float, int>, Site> cache;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, start.x, start.y, start.z, k), [&] { return RingSiteFind(pf, start, k); });
+}
+Site RingSiteFind(const PlanetField& pf, Vector3 start, int k) {
     Site s;
     static const char* kKinds[2] = { "camp", "ruin" };
     uint32_t h = Hash(((uint64_t)pf.foliageSeed << 8) ^ 0x51e5u ^ (uint64_t)(k + 1) * 0x9e3779b97f4a7c15ull);
@@ -566,25 +578,23 @@ Site RingSite(const PlanetField& pf, Vector3 start, int k) {
         if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
         if (k == 1) { const Site camp = RingSite(pf, start, 0); if (camp.any && GroundDistance(camp.dir, d, pf.radius) < kSpawnKeepOut) continue; }
         s.any = true; s.set = set; s.plan = PickPlan(sets[set], h); s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
-        return cache[key] = s;
+        return s;
     }
-    return cache[key] = s;
+    return s;
 }
 // (#3859) The gate is fixed when both ends of the pair are repaired (GUESS: a jump needs the
 // destination arch standing too; a repaired gate stays repaired for good).
 bool RiftRepaired(const std::string& body) { auto it = repairedEnds.find(body); return it != repairedEnds.end() && it->second.count(0) != 0 && it->second.count(1) != 0; }
 // The seed-derived rift pair (#3804): the two ends of the rift, a "rift" set each, at least kRiftApart from each other.
 struct RiftPair { Site ends[2]; bool repaired = false; }; // (#3804) repaired: the gate is fixed; false = broken (default). (#3859) derived from repairedEnds: both ends repaired.
-RiftPair RiftPairFor(const PlanetField& pf, Vector3 start, const std::string& body) {
-    // Cached per world and start: every tile's check asks for the pair.
-    static std::unordered_map<uint64_t, RiftPair> cache;
-    // (#1859 L19) floats to integers through int32_t: a negative float cast straight to uint32_t is undefined (the bits as before on x86)
-    // The terrain's own seed, not foliageSeed: the pair is part of the planet, and foliageSeed changes with the trees.
-    const uint64_t key = ((uint64_t)pf.terrainSeed() * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)(uint32_t)(int32_t)(start.x * 1e6f) * 31 + (uint64_t)(uint32_t)(int32_t)(start.z * 1e6f));
-    if (auto it = cache.find(key); it != cache.end()) {
-        it->second.repaired = RiftRepaired(body); // (#3859) derived, not the cached value
-        return it->second;
-    }
+RiftPair RiftPairFind(const PlanetField& pf, Vector3 start);
+RiftPair RiftPairSites(const PlanetField& pf, Vector3 start) { // the two ends; `repaired` is left false
+    // Cached per field, land and start: every tile's check asks for the pair. Not foliageSeed: the pair is part of the
+    // planet, and foliageSeed changes with the trees.
+    static std::map<std::tuple<uint32_t, bool, float, float, float>, RiftPair> cache;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), start.x, start.y, start.z), [&] { return RiftPairFind(pf, start); });
+}
+RiftPair RiftPairFind(const PlanetField& pf, Vector3 start) {
     RiftPair pair;
     int set = -1;
     for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { set = i; break; }
@@ -607,8 +617,12 @@ RiftPair RiftPairFor(const PlanetField& pf, Vector3 start, const std::string& bo
         }
         if (s.any) pair.ends[k] = s;
     }
-    pair.repaired = RiftRepaired(body); // (#3859)
-    return cache[key] = pair;
+    return pair;
+}
+RiftPair RiftPairFor(const PlanetField& pf, Vector3 start, const std::string& body) {
+    RiftPair pair = RiftPairSites(pf, start);
+    pair.repaired = RiftRepaired(body); // (#3859) derived, not the cached value
+    return pair;
 }
 Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& body) { return RiftPairFor(pf, start, body).ends[k]; }
 // (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
@@ -1626,6 +1640,73 @@ void ClearSitePlots(Planetoid& body, Vector3 me) {
     }
 }
 
+// (#5829) Rock keeps clear of building footprints: every seed site's (tile, ring and rift ends), built yet or not, so
+// existing worlds get it too and every machine gets the same ground from the seed and the shipped sets alone. (Precursor
+// sites have none: no body asks for any yet.) A disc round the footprint's square (SiteSize: a pool set's cap), 1 m more.
+struct Clearing { Vector3 dir{}; float radius = -1.0f; }; // radius < 0: the tile has no site
+Clearing SiteClearing(const PlanetField& pf, uint64_t tile, Vector3 centre) {
+    static std::mutex m;
+    static std::map<std::tuple<uint32_t, bool, unsigned int, uint64_t>, Clearing> cache; // field and land, bake, tree seed, tile
+    const auto key = std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, tile);
+    {
+        const std::lock_guard<std::mutex> lock(m);
+        if (const auto it = cache.find(key); it != cache.end()) return it->second;
+    }
+    const PlanetField::RawRocks raw; // (the search itself never asks for clearings)
+    const Vector3 start = StartOf(pf, pf.terrainSeed());
+    const Site s = tile == kRiftTile || tile == kRiftTile + 1 ? RiftPairSites(pf, start).ends[tile - kRiftTile] // (no saved state read)
+                                                               : SiteOf(pf, tile, centre, pf.radius, start, "");
+    Clearing c;
+    if (s.any) {
+        const Int3 n = SiteSize(sets[s.set]);
+        c = { s.dir, 0.5f * kCellSize * std::max(n.x, n.z) * 1.4143f + 1.0f };
+    }
+    const std::lock_guard<std::mutex> lock(m);
+    return cache.emplace(key, c).first->second;
+}
+// Every clearing that can lie within `extent` m of dir: the ring and rift sites, and the tiles sampled every 160 m (a
+// tile is wider than that) out to the extent plus the farthest a site's edge stands from its tile (240 m).
+std::vector<Clearing> ClearingsNear(const PlanetField& pf, Vector3 dir, float extent) {
+    std::vector<Clearing> out;
+    for (uint64_t tile : { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 })
+        if (const Clearing c = SiteClearing(pf, tile, dir); c.radius > 0.0f) out.push_back(c);
+    Vector3 t1, t2; TangentAxes(dir, t1, t2);
+    const int n = (int)ceilf((extent + 240.0f) / 160.0f);
+    std::vector<uint64_t> seen;
+    for (int j = -n; j <= n; ++j)
+        for (int i = -n; i <= n; ++i) {
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(dir, Vector3Add(Vector3Scale(t1, 160.0f * i / pf.radius), Vector3Scale(t2, 160.0f * j / pf.radius)))), pf.radius, &centre);
+            if (std::find(seen.begin(), seen.end(), tile) != seen.end()) continue;
+            seen.push_back(tile);
+            if (const Clearing c = SiteClearing(pf, tile, centre); c.radius > 0.0f) out.push_back(c);
+        }
+    return out;
+}
+float GapTo(const std::vector<Clearing>& list, Vector3 dir, float radius) {
+    float gap = 1e9f;
+    for (const Clearing& c : list) gap = std::min(gap, Vector3Distance(dir, c.dir) * radius - c.radius);
+    return gap;
+}
+// PlanetField::ClearHook. A point query (reach 0) happens only inside a tor, boulder or stone; its list is kept per thread
+// for the point's 64 m cell, so the usual cost is one key compare and a few distances.
+float SiteClearGap(const PlanetField& pf, Vector3 dir, float reach) {
+    if (!structuresOn) return 1e9f;
+    Ensure();
+    if (reach > 0.0f) return GapTo(ClearingsNear(pf, dir, reach + 32.0f), dir, pf.radius);
+    constexpr float kCell = 64.0f;
+    const int x = (int)floorf(dir.x * pf.radius / kCell), y = (int)floorf(dir.y * pf.radius / kCell), z = (int)floorf(dir.z * pf.radius / kCell);
+    struct Entry { uint32_t epoch = 0; bool baked = false; unsigned int trees = 0; int x = 0, y = 0, z = 0; std::vector<Clearing> list; };
+    thread_local Entry cache[64];
+    Entry& e = cache[Hash(((uint64_t)(uint32_t)x * 73856093u) ^ ((uint64_t)(uint32_t)y * 19349663u) ^ ((uint64_t)(uint32_t)z * 83492791u)) & 63u];
+    if (e.epoch != pf.caveEpoch || e.baked != pf.caveBaked() || e.trees != pf.foliageSeed || e.x != x || e.y != y || e.z != z) // (epochs start at 1)
+        e = { pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, x, y, z,
+              ClearingsNear(pf, Vector3Normalize({ x + 0.5f, y + 0.5f, z + 0.5f }), kCell) };
+    return GapTo(e.list, dir, pf.radius);
+}
+struct ClearHookRegistrar {
+    ClearHookRegistrar() { PlanetField::SetDefaultClearHook(SiteClearGap); }
+} clearHookRegistrar;
 } // namespace
 
 // Bench (#3244 E8): the cost of placing a big building - a synthetic site near the spawn, through the real site path.
@@ -1896,7 +1977,6 @@ void DiscoverNear(Scene& world, Planetoid& body, Vector3 me) {
 }
 }
 
-bool structuresOn = true; // tests that count every part on the planet turn world structures off (Structures_SetEnabled)
 void Structures_SetEnabled(bool on) { structuresOn = on; }
 
 double lastUpdateMs = 0.0; // tests (#1791): main-thread time of the last Structures_Update
@@ -4355,5 +4435,105 @@ TEST(Structures, GeyserSetLoads) { // (#164)
     ASSERT_EQ(s.loots.size(), 1u);
     EXPECT_EQ(s.loots[0].table, "wonder_gifts");
     EXPECT_EQ(s.yOffset, -8); // the chest at the vent's bottom, 4 m down
+}
+
+// (#5829) A seed site whose footprint the raw scatter puts rock in: none is left inside it, the ground away from every
+// footprint is the raw ground bit for bit, and a second field on another thread reads the same.
+TEST(Structures, RockKeepsClearOfSiteFootprints) {
+    Ensure();
+    auto make = [] {
+        auto f = std::make_shared<PlanetField>(7u, 60000.0f, false);
+        f->foliageSeed = 4242u;
+        return f;
+    };
+    const auto pf = make();
+    const float R = pf->radius;
+    const Vector3 start = StartOf(*pf, 7u);
+    auto at = [&](Vector3 dir, float east, float north) {
+        Vector3 t1, t2; TangentAxes(dir, t1, t2);
+        return Vector3Normalize(Vector3Add(dir, Vector3Add(Vector3Scale(t1, east / R), Vector3Scale(t2, north / R))));
+    };
+    auto rock = [&](Vector3 d, float h) {
+        const float surf = R + pf->elevation(d);
+        const Vector3 p = Vector3Scale(d, surf + h);
+        return std::max(pf->rockFeature(p, surf + h, surf, 1.0f), pf->stoneField(p, surf + h, surf, 1.0f));
+    };
+    Clearing hit;
+    Vector3 hitDir{};
+    float hitH = 0.0f;
+    { // tile sites outward from the start, until the raw scatter stands inside one's footprint
+        const PlanetField::RawRocks raw;
+        std::unordered_set<uint64_t> seen;
+        for (int j = -40; j <= 40 && hit.radius < 0.0f; ++j)
+            for (int i = -40; i <= 40 && hit.radius < 0.0f; ++i) {
+                Vector3 centre;
+                const uint64_t tile = TileOf(at(start, 256.0f * i, 256.0f * j), R, &centre);
+                if (!seen.insert(tile).second) continue;
+                const Clearing c = SiteClearing(*pf, tile, centre);
+                for (float x = -c.radius; x <= c.radius && hit.radius < 0.0f; x += 1.0f)
+                    for (float y = -c.radius; y <= c.radius && hit.radius < 0.0f; y += 1.0f)
+                        if (x * x + y * y < (c.radius - 1.0f) * (c.radius - 1.0f) && rock(at(c.dir, x, y), 0.5f) > 0.3f) { hit = c; hitDir = at(c.dir, x, y); hitH = 0.5f; }
+            }
+    }
+    ASSERT_GT(hit.radius, 0.0f) << "no site with rock in its footprint";
+    EXPECT_LE(rock(hitDir, hitH), 0.0f) << "the rock found raw is still there";
+    for (float x = -hit.radius; x <= hit.radius; x += 2.0f)
+        for (float y = -hit.radius; y <= hit.radius; y += 2.0f)
+            if (x * x + y * y < hit.radius * hit.radius)
+                for (float h : { 0.5f, 2.0f, 5.0f }) EXPECT_LE(rock(at(hit.dir, x, y), h), 0.0f) << x << " " << y << " " << h;
+
+    std::vector<Vector3> points;
+    for (float a = 0.0f; a < 2.0f * PI; a += 0.05f)
+        for (float out : { 14.0f, 30.0f, 60.0f }) {
+            const Vector3 d = at(hit.dir, cosf(a) * (hit.radius + out), sinf(a) * (hit.radius + out));
+            if (pf->rockClearance(d) > 13.0f) points.push_back(Vector3Scale(d, R + pf->elevation(d) + 0.5f)); // past a left-out boulder's reach
+        }
+    ASSERT_GT(points.size(), 100u);
+    for (const Vector3& p : points) {
+        const float cleared = pf->baseDensity(p);
+        const PlanetField::RawRocks raw;
+        EXPECT_EQ(cleared, pf->baseDensity(p));
+    }
+
+    // A second field has its own caveEpoch, so none of the site caches above answer for it, and its thread has no list of
+    // its own yet: every site is computed again.
+    float other = 1e9f;
+    const float here = rock(hitDir, hitH);
+    const std::vector<Clearing> near = ClearingsNear(*pf, hit.dir, 200.0f);
+    std::thread([&] {
+        const auto second = make();
+        ASSERT_NE(second->caveEpoch, pf->caveEpoch);
+        const std::vector<Clearing> again = ClearingsNear(*second, hit.dir, 200.0f);
+        ASSERT_EQ(near.size(), again.size());
+        for (size_t i = 0; i < near.size(); ++i) {
+            EXPECT_EQ(near[i].radius, again[i].radius);
+            EXPECT_EQ(Vector3Distance(near[i].dir, again[i].dir), 0.0f);
+        }
+        const float surf = R + second->elevation(hitDir);
+        const Vector3 p = Vector3Scale(hitDir, surf + hitH);
+        other = std::max(second->rockFeature(p, surf + hitH, surf, 1.0f), second->stoneField(p, surf + hitH, surf, 1.0f));
+    }).join();
+    EXPECT_EQ(here, other);
+
+    // The GPU shader has no clearings: a block left to it (blockRocksCleared false) must be the raw block bit for bit.
+    int onGpu = 0, onCpu = 0, changed = 0;
+    for (float stride : { 1.0f, 4.0f })
+        for (float x = -96.0f; x <= 96.0f; x += 24.0f)
+            for (float y = -96.0f; y <= 96.0f; y += 24.0f) {
+                constexpr int S = 17;
+                const Vector3 d = at(hit.dir, x, y);
+                const Vector3 origin = Vector3AddValue(Vector3Scale(d, R + pf->elevation(d)), -0.5f * stride * (S - 1));
+                PlanetField::BlockGrid g;
+                if (!pf->prepareBlock(origin, stride, S, stride, g)) continue;
+                const bool routed = pf->blockRocksCleared(origin, stride, S, stride, g.h);
+                std::vector<float> cleared(S * S * S), raw(S * S * S);
+                pf->sampleBlock(origin, stride, S, stride, g, cleared.data());
+                { const PlanetField::RawRocks scope; pf->sampleBlock(origin, stride, S, stride, g, raw.data()); }
+                if (routed) { ++onCpu; changed += cleared != raw; }
+                else { ++onGpu; EXPECT_TRUE(cleared == raw) << "stride " << stride << " at " << x << " " << y; }
+            }
+    EXPECT_GT(onGpu, 0);
+    EXPECT_GT(onCpu, 0);
+    EXPECT_GT(changed, 0) << "no routed block differs: the comparison sees no clearing";
 }
 #endif

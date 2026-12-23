@@ -1670,6 +1670,11 @@ void NetWrite(NetWriter& w, const MsgMachineStates& m) {
     const size_t nr = std::min<size_t>(m.rates.size(), 4096); // (#4211) parallel to working
     w.varu(nr);
     for (size_t i = 0; i < nr; ++i) w.u8(m.rates[i]);
+    w.u8(m.hasSpeeds ? 1 : 0); // (#1311)
+    if (!m.hasSpeeds) return;
+    const size_t nv = std::min<size_t>(m.speeds.size(), 4096);
+    w.varu(nv);
+    for (size_t i = 0; i < nv; ++i) { w.vari(m.speeds[i].first); w.vari(m.speeds[i].second); }
 }
 bool NetRead(NetReader& r, MsgMachineStates& m) {
     m.body = r.varu(); m.plot = r.u32();
@@ -1693,6 +1698,17 @@ bool NetRead(NetReader& r, MsgMachineStates& m) {
     const uint64_t nr = r.varu();
     if (nr > 4096) { r.ok = false; return false; }
     for (uint64_t i = 0; i < nr && r.ok; ++i) m.rates.push_back(r.u8());
+    m.speeds.clear(); // (#1311)
+    const uint8_t hs = r.u8();
+    if (hs > 1) r.ok = false;
+    m.hasSpeeds = r.ok && hs == 1;
+    const uint64_t nv = m.hasSpeeds ? r.varu() : 0;
+    if (nv > 4096) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < nv && r.ok; ++i) {
+        const int64_t p = r.vari(), v = r.vari();
+        if (p < 0 || p > 1000000 || v < -1000000 || v > 1000000) { r.ok = false; break; }
+        m.speeds.push_back({ (int32_t)p, (int32_t)v });
+    }
     return Done(r);
 }
 // (#1735) Belts replayed on clients. Caps: lines per plot, points per run, items per line, steps per message, events per
@@ -2402,6 +2418,21 @@ TEST(NetProto, MachineStatesRatesRoundTrip) {
     MsgMachineStates bare{ 9, 2, {}, {}, {}, {}, {} }, bb;
     EXPECT_TRUE(RoundTrip(bare, bb));
     EXPECT_TRUE(bb.rates.empty());
+}
+
+TEST(NetProto, MachineStatesSpeedsRoundTrip) { // (#1311)
+    MsgMachineStates a{ 9, 2, { 3 } }, b;
+    a.hasSpeeds = true; a.speeds = { { 4, 325 }, { 7, -160 } };
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_TRUE(b.hasSpeeds);
+    EXPECT_EQ(b.speeds, a.speeds);
+    a.speeds.clear(); // everything stopped: an empty list that is still a list
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_TRUE(b.hasSpeeds);
+    EXPECT_TRUE(b.speeds.empty());
+    a.hasSpeeds = false;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_FALSE(b.hasSpeeds);
 }
 
 TEST(NetProto, UnknownIdsAreRejected) {
