@@ -1,13 +1,9 @@
 #include "s0spot.h"
-#include "envflag.h"
 #include "net.h"
+#include "s0terrain.h"
 #include "scene.h"
 #include "voxel.h"
 #include "world.h"
-#if __has_include("s0terrain.h") // (#5655 step 2) the terrain side merges on its own branch
-#include "s0terrain.h"
-#define S0_HAS_TERRAIN 1
-#endif
 
 #include <raymath.h>
 #include <algorithm>
@@ -200,15 +196,9 @@ bool Spot::At(Vector3 local, Sample& out) const {
     return true;
 }
 
-bool Enabled() {
-    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
-    return on;
-}
-
 void Frame(Scene& world, double simS) {
-    if (!Enabled() || gNetRole != NetRole::Offline) return;
+    if (!s0terrain::Enabled() || gNetRole != NetRole::Offline) return;
     if (!gSpot && !gTried) {
-#ifdef S0_HAS_TERRAIN
         for (auto& obj : world.objects) {
             auto* p = dynamic_cast<Planetoid*>(obj.get());
             const auto* pf = p && p->field ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
@@ -230,11 +220,6 @@ void Frame(Scene& world, double simS) {
             printf("s0: spot built, %lld um of water\n", (long long)gSpot->water().totalUm());
             break;
         }
-#else
-        (void)world;
-        gTried = true;
-        printf("s0: this build has no spot terrain\n");
-#endif
     }
     if (!gSpot) return;
     const int64_t before = gSpot->water().tickNo();

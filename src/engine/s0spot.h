@@ -22,7 +22,7 @@ class Scene;
 
 namespace s0spot {
 
-// What the terrain gives for one box (s0terrain::Spot's fields that the water needs).
+// What the terrain gives for one box: s0terrain::Spot's fields that the water needs (the switch is s0terrain::Enabled()).
 struct Inputs {
     float radius = 0;            // the planet's: box metres are radius * (offset along east, north) / (along up)
     float floorRadius = 0;       // the box floor's distance from the body's centre, at the box centre
@@ -66,7 +66,6 @@ private:
 };
 
 // ---- Game glue: the one spot of the running world ----
-bool Enabled(); // RAYLIBGAME_WATER_S0, read once
 // Once per frame with the sim time the frame stepped (0 while paused): builds the spot on first use, then steps it.
 void Frame(Scene& world, double simS);
 void Reset(); // the world goes (unload, load)
