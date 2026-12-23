@@ -3140,7 +3140,7 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                             fl.lip = Vector3Normalize(Vector3Add(a, b));
                             const Vector3 along = Vector3Scale(Vector3Subtract(b, a), f.radius);
                             if (df.lip[k - 1].crest > 0.2f && df.lip[k].crest > 0.2f) continue; // dry rock: it stands out
-                            fl.down = Vector3Normalize(Vector3CrossProduct(fl.lip, along));
+                            fl.down = Vector3Normalize(Vector3CrossProduct(along, fl.lip));
                             fl.top = df.top - 1.8f;
                             fl.drop = fl.top - df.foot;
                             fl.halfWidth = 0.4f * Vector3Length(along);
