@@ -220,9 +220,10 @@ void Sheets(const PlanetField& f, const DevRiver& dev, Vector3 o, Vector3 e, Vec
 // Why a full-detail channel sample is dry (ground at or over the water): one cause each, in the order tested.
 void Causes(const PlanetField& f, const DevRiver* dev, const std::vector<Seg>& segs) {
     const RiverNetwork* net = f.rivers();
-    constexpr int K = 9;
+    constexpr int K = 10;
+    long far[3] = {};
     static const char* const name[K] = { "no water here", "dev rocks lift it", "dev fall shape/boulders", "pond or later step raises it",
-        "lake shore step raises it", "freeboard bank raises it", "water below the link's own level (a lower reach's)", "not carved: at rim of the winning channel", "not carved: other" };
+        "lake shore step raises it", "freeboard bank raises it", "water below the link's own level (a lower reach's)", "not carved: at rim of the winning channel", "not carved: other", "the lake's level (lake margin, under the river)" };
     long n[3] = {}, dry[3] = {}, by[3][K] = {}, lakeDry[3] = {}, centre[3] = {}, shortLink[3] = {}, nShort[3] = {};
     std::vector<float> over[3], below[3];
     for (const Seg& g : segs) {
@@ -260,7 +261,8 @@ void Causes(const PlanetField& f, const DevRiver* dev, const std::vector<Seg>& s
                 else if (t[5] < w) k = 3;
                 else if (t[3] < w) k = 4;
                 else if (t[2] < w) k = 5;
-                else if (w < own - 0.25f) k = 6;
+                else if (w < own - 0.25f) k = net->lakeAt(d, lv, lo) && lo < RiverNetwork::kLakeMargin && std::fabs(w - lv) < 0.01f ? 9 : 6;
+                far[c] += w != kNone && own - w > 20.0f;
                 else if (rh.found && rh.dist >= 0.8f * rh.halfWidth) k = 7;
                 else k = 8;
                 ++by[c][k];
@@ -277,6 +279,7 @@ void Causes(const PlanetField& f, const DevRiver* dev, const std::vector<Seg>& s
         const char* cls = c == 0 ? "<3%" : c == 1 ? "3-10%" : ">10%";
         printf("watergap: cause slope %s: n %ld, dry %ld (%.1f%%); of the dry: centre line %ld, in a lake %ld, on links under 3 m %ld (links under 3 m hold %ld samples); ground over water m p50 %.2f p90 %.2f; own level over water p50 %.2f p90 %.2f\n",
                cls, n[c], dry[c], 100.0 * dry[c] / n[c], centre[c], lakeDry[c], shortLink[c], nShort[c], q(over[c], 0.5), q(over[c], 0.9), q(below[c], 0.5), q(below[c], 0.9));
+        printf("watergap: cause slope %s: dry with the water over 20 m under the link's own level: %ld\n", cls, far[c]);
         for (int k = 0; k < K; ++k)
             if (by[c][k]) printf("watergap: cause slope %s: %-48s %ld = %.1f%% of samples, %.0f%% of dry\n", cls, name[k], by[c][k], 100.0 * by[c][k] / n[c], 100.0 * by[c][k] / dry[c]);
     }
