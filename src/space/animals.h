@@ -52,6 +52,7 @@ bool Animals_LockOnWorld(Scene& world, DVec3& out); // (#1218) the locked creatu
 int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
+bool Animals_TestDrawnCentre(Scene& world, int index, Vector3& render);  // (#1712 tests) its centre where it is drawn this frame
 void Animals_TestFlee(int index, Vector3 fromLocal, float seconds); // (#1850 tests) it flees a threat at a fixed point (not the player)
 void Animals_TestMakeElite(int index, int modifierId); // (#3355 tests) makes animal `index` an elite of that modifier id (0: plain)
 // (#1223) Cave creature spawning: spawned so far, the sites found in the last pass; spawn on the next update; forget the chunks.
