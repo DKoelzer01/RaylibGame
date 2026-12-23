@@ -653,7 +653,7 @@ void Settings_FillMin(GameSettings& s) {
     s.bloom = false;
     s.treeNear = 100;
     s.terrainAniso = 1;
-    s.treeWind = s.treeDetail = s.waterReflections = s.physicalSky = false; // (#5712) looks only
+    s.treeDetail = s.waterReflections = s.physicalSky = false; // (bench only: treeWind left on, the A side of the wind A/B)
     s.antiAliasing = 0;      // Off: no MSAA, FXAA or TAA
     s.renderScale = 100;     // full resolution (ruling, #5170)
     s.grass = false;         // decorative only; trees, bushes and stones are harvestable and always drawn (#5170)
