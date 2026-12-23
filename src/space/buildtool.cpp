@@ -452,10 +452,13 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part) {
 // (#1684) The part at `i` again with a new material; the edit is recorded (a remove, then the place at the index it lands on).
 static void RematerialPart(Plot& plot, int i, uint8_t material, std::vector<PartEdit>* edits) {
     Part q = plot.parts[i];
+    const auto d = plot.damage.find(i);
+    const float damage = d == plot.damage.end() ? 0.0f : d->second; // remove() erases it: carried over (#1275)
     plot.remove(i);
     if (edits) edits->push_back({ true, i, {} });
     q.material = material;
     const int at = plot.place(q);
+    if (at >= 0 && damage > 0.0f) plot.damage[at] = damage;
     if (edits) edits->push_back({ false, at, q });
 }
 
@@ -1916,6 +1919,18 @@ TEST(DungeonEdits, HatchTogglesOpenAndShutAndTheClientFollows) { // (#1275)
     EXPECT_TRUE(HatchShut(host.parts[edits.back().index]));
     ReplayPartEdits(client, edits);
     ExpectSameParts(host, client);
+}
+
+TEST(DungeonEdits, ToggledDamagedHatchKeepsItsDamage) { // (#1275)
+    Plot p;
+    p.place(Part{ PartType::Hatch, { 0, 0, 0 }, 0, 0 });
+    p.damage[0] = 1.0f;
+    for (int want : { 1, 0 }) {
+        ASSERT_EQ(Station_ToggleHatch(p, p.partAt({ 0, 0, 0 })), want);
+        const int at = p.partAt({ 0, 0, 0 });
+        ASSERT_EQ(p.damage.count(at), 1u);
+        EXPECT_FLOAT_EQ(p.damage.at(at), 1.0f);
+    }
 }
 
 TEST(DungeonEdits, AirlockDoorsAreInterlocked) { // (#1275)
