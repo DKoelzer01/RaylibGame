@@ -23,7 +23,10 @@ constexpr int kActiveBackpacks = 1, kActivePouches = 2, kActivePacks = kActiveBa
 
 struct PackTable {
     std::map<uint32_t, Pack> packs;
-    uint32_t next = 1;         // numbers are never used twice
+    // A number is not handed out again: erased ones stay below `next`, and reading a player record raises it past the record's
+    // pk= (a record can reach disk when the world file does not: a crash). A record not read yet is not covered.
+    uint32_t next = 1;
+    void seen(uint32_t n) { if (n >= next) next = n + 1; }
     uint32_t create(int tier); // a new empty pack's number
     // The pack was destroyed with no place to spill (as any stack lost there): its contents go with it, with a log line.
     // A path that does not call this leaves the entry in the table: an orphan, never an item lost by the table itself.
