@@ -575,6 +575,29 @@ void PrintScore(const std::string& path, const Score& s, bool misses) {
     if (misses) for (const std::string& m : s.misses) printf("[reader]   miss %s\n", m.c_str());
 }
 
+// One row per line for the outside scorer: the reading and the decision under the real stand-in stock
+// (resources/data/trader_stock.txt quantities) and the neutral tier.
+void PrintRows(const std::string& path) {
+    TraderRecord t;
+    t.name = "Otto";
+    t.stock = { { "egg", 120, 32 }, { "shears", 180, 4 }, { "bread", 24, 16 }, { "rope", 16, 12 }, { "torch", 32, 8 },
+                { "salt", 8, 40 }, { "wool", 40, 10, true }, { "hide", 48, 10, true }, { "feather", 8, 20, true } };
+    static const char* kStep[] = { "talk", "offer", "move" };
+    std::ifstream in(path);
+    std::string text;
+    for (int row = 1; std::getline(in, text); ++row) {
+        AiJson j;
+        std::string err;
+        if (!AiJson_Parse(text, &j, &err) || !j.Get("line")) continue;
+        const TraderReading r = Trader_ReadLine(j.Get("line")->s, t);
+        const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+        printf("[row] %d\t%s\t%s\t%lld\t%lld\t%d%d%d\t%s\t%s\t%s\t%lld\t%lld\n", row, Trader_LineClassName(r.cls),
+               r.good.empty() ? "-" : r.good.c_str(), (long long)r.count, (long long)r.price, (int)r.doubt, (int)r.priceAsk,
+               (int)r.wrongSide, kStep[(int)d.step], d.deal.side.empty() ? "-" : d.deal.side.c_str(),
+               d.deal.item.empty() ? "-" : d.deal.item.c_str(), (long long)d.deal.qty, (long long)d.deal.price);
+    }
+}
+
 }  // namespace
 
 // Lines below are from the #3211 training set, or the same with this trader's goods.
@@ -662,6 +685,7 @@ TEST(TraderReader, ScoreFile) {
     Score s;
     ASSERT_TRUE(ScoreFile(path, &s)) << path;
     PrintScore(path, s, true);
+    PrintRows(path);
 }
 
 // Lines of a sample the reader would move goods on, to be read by eye (the dev sample only).
