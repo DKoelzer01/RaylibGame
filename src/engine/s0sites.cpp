@@ -979,7 +979,7 @@ void ExpectCapped(const Site& s, const Config& c) {
     ASSERT_EQ(w.worstLedgerUm(), 0);
 }
 
-void Run(Site& s, const Config& c, int px, int py, int ticks) {
+void RunCapped(Site& s, const Config& c, int px, int py, int ticks) {
     for (int t = 0; t < ticks; ++t) {
         s.update(px, py);
         s.tick();
@@ -1036,12 +1036,12 @@ TEST(S0Sites, DeepLakesWithADropStayUnderTheCap) {
         EXPECT_EQ(s.window()->columnWaterUm(30, 30), 26 * kM);
         EXPECT_EQ(s.countedUm(30, 30), (deepM - 26) * kM);
         ASSERT_NO_FATAL_FAILURE(ExpectCapped(s, c));
-        ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 40));
+        ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 40));
         ASSERT_GE(s.receiveDrop(30, 30, 33, 33, 800000), 0); // #5804's drop
         ASSERT_GE(s.receiveDrop(22, 22, 25, 25, 10 * kM), 0); // one over the cap: 36 m in the column
         bool boxed = false;
         for (int t = 0; t < 1200; ++t) {
-            ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 1));
+            ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 1));
             boxed |= s.window()->hasBox();
         }
         EXPECT_TRUE(boxed);
@@ -1065,13 +1065,13 @@ TEST(S0Sites, ADrainedDeepLakeGivesTheCountedWaterBack) {
     for (int n = 0; n < 60; ++n) {
         for (int j = kLake0; j < kLake1; ++j)
             for (int i = kLake0; i < kLake1; ++i) taken += s.takeUm(i, j, kM);
-        ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 8));
+        ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 8));
     }
     for (int t = 0; t < 200; ++t) { // and a pump in one place
         taken += s.takeUm(30, 30, kM);
-        ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 1));
+        ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 1));
     }
-    ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 1200));
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 1200));
     EXPECT_EQ(s.totalUm(), (int64_t)kLakeCols * 100 * kM - taken);
     EXPECT_GT(taken, (int64_t)kLakeCols * 60 * kM);
     const auto [lo, hi] = LakeSpan(s);
@@ -1093,7 +1093,7 @@ TEST(S0Sites, ALoweredOutletLowersADeepLake) {
         return Ground(105 * kM);
     }));
     s.update(32, 32);
-    ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 6000));
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 6000));
     EXPECT_EQ(s.totalUm(), 64ll * 100 * kM);
     int64_t lo = INT64_MAX, hi = 0;
     for (int j = 28; j < 36; ++j)
@@ -1116,17 +1116,17 @@ TEST(S0Sites, TheCapHoldsAcrossMovesAndPours) {
     s.update(32, 32);
     const int64_t lake = (int64_t)kLakeCols * 100 * kM;
     ASSERT_GE(s.receiveDrop(30, 30, 33, 33, 2 * kM), 0);
-    ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 60));
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 60));
     const int64_t counted = s.countedUm(30, 30), water = s.waterUm(30, 30);
     s.update(48, 32); // the lake stays in the window: carried
     ASSERT_EQ(s.moves(), 1);
     EXPECT_EQ(s.countedUm(30, 30), counted);
     EXPECT_EQ(s.waterUm(30, 30), water);
-    ASSERT_NO_FATAL_FAILURE(Run(s, c, 48, 32, 200));
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 48, 32, 200));
     EXPECT_EQ(s.pourUm(50, 50, 50 * kM), 50 * kM); // dry ground: 50 m in one column
     EXPECT_EQ(s.waterUm(50, 50), 50 * kM);
     ASSERT_NO_FATAL_FAILURE(ExpectCapped(s, c));
-    ASSERT_NO_FATAL_FAILURE(Run(s, c, 48, 32, 200));
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 48, 32, 200));
     EXPECT_EQ(s.totalUm(), lake + 16 * 2 * kM + 50 * kM);
     Walk(s, 48, 300, 32);
     ASSERT_FALSE(s.loaded(30, 30));
@@ -1138,7 +1138,7 @@ TEST(S0Sites, TheCapHoldsAcrossMovesAndPours) {
     ASSERT_TRUE(s.loaded(30, 30));
     ASSERT_NO_FATAL_FAILURE(ExpectCapped(s, c));
     EXPECT_GT(s.window()->columnWaterUm(30 - s.originX(), 30 - s.originY()), 20 * kM); // full, not a hollow over a floor
-    ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 100));
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 100));
     EXPECT_EQ(s.totalUm(), lake + 16 * 2 * kM + 50 * kM - taken);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
 }
@@ -1156,7 +1156,7 @@ TEST(S0Sites, ATunnelUnderTheFloorKeepsTheMass) {
         return col;
     }));
     s.update(32, 32);
-    ASSERT_NO_FATAL_FAILURE(Run(s, c, 32, 32, 1200));
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 1200));
     int64_t tunnel = 0;
     for (int j = 31; j < 33; ++j)
         for (int i = kLake1; i < 56; ++i) tunnel += s.waterUm(i, j);
