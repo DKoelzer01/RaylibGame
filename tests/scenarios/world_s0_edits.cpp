@@ -42,9 +42,9 @@ void Send(ScenarioCtx& c, const char* what) {
     int64_t lost = 0;
     double worstMs = 0, allMs = 0;
     do {
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
         const swe::ColumnsDone done = s0spot::SendEditedColumns(*c.body);
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); // wall-clock: timing metric
         worstMs = std::max(worstMs, ms);
         allMs += ms;
         changed += done.changed;
@@ -81,11 +81,11 @@ SCENARIO("world/s0-edits") {
 
         // unedited columns, scanned as an edit would, are the ones the box was built from
         std::vector<swe::ColumnRock> all;
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
         for (int j = 0; j < s0terrain::kNy; ++j)
             for (int i = 0; i < s0terrain::kNx; ++i)
                 all.push_back({ i, j, s0terrain::ScanColumn(f, c.body->edits.get(), spot.ColumnDir(i, j), st->sp.floorM, st->sp.nz) });
-        c.metric("scan of a column", std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / (double)all.size(), "us");
+        c.metric("scan of a column", std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / (double)all.size(), "us"); // wall-clock: timing metric
         const swe::ColumnsDone same = s0spot::SetColumns(*c.body, swe::RockOf::Ground, all);
         c.check("unedited ground changes nothing", same.changed == 0, std::to_string(same.changed));
 
