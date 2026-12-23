@@ -2063,6 +2063,29 @@ RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 l
     return RiftTravelResult::Travelled;
 }
 
+SiteEntry Structures_EntryFor(bool ruin, bool dungeon, float groundDistance, float depth) {
+    if (dungeon && groundDistance < 40.0f && depth > 4.0f) return SiteEntry::Dungeon;
+    if (ruin && groundDistance < 8.0f && fabsf(depth) < 8.0f) return SiteEntry::Ruin;
+    return SiteEntry::None;
+}
+
+SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || Vector3Length(local) < 1.0f) return SiteEntry::None;
+    const Vector3 up = Vector3Normalize(local);
+    const float depth = pf->radius + pf->elevation(up) - Vector3Length(local);
+    std::vector<SiteInfo> near;
+    Structures_SitesNear(body, local, 80.0f, near); // from the seed: a joined client has no built-site list
+    for (const SiteInfo& s : near) {
+        const Vector3 dir = Vector3Normalize(s.at);
+        // Not GroundDistance: its float acos of a dot near 1 reads about 21 m for one direction on a 60 km body.
+        const float ground = atan2f(Vector3Length(Vector3CrossProduct(dir, up)), Vector3DotProduct(dir, up)) * pf->radius;
+        const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, ground, depth);
+        if (e != SiteEntry::None) return e;
+    }
+    return SiteEntry::None;
+}
+
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out) {
     out.clear();
     Ensure();
@@ -3112,6 +3135,53 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     ASSERT_TRUE(Structures_NearestSite(body, local, 100.0f, at, set));
     EXPECT_EQ(set, "Rift arch");
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
+}
+
+TEST(Structures, EnteringARuinOrADungeon) {
+    EXPECT_EQ(Structures_EntryFor(true, false, 3.0f, 0.0f), SiteEntry::Ruin);
+    EXPECT_EQ(Structures_EntryFor(true, false, 20.0f, 0.0f), SiteEntry::None);
+    EXPECT_EQ(Structures_EntryFor(false, false, 3.0f, 0.0f), SiteEntry::None);  // a camp
+    EXPECT_EQ(Structures_EntryFor(true, false, 3.0f, 30.0f), SiteEntry::None);  // a cave far below a ruin
+    EXPECT_EQ(Structures_EntryFor(true, true, 15.0f, 6.0f), SiteEntry::Dungeon);
+    EXPECT_EQ(Structures_EntryFor(true, true, 3.0f, 0.0f), SiteEntry::Ruin);    // above a dungeon
+}
+
+// (#5256) Entry is judged from the seed alone: nothing is built here (as on a joined client).
+TEST(Structures, EnteringARuinNeedsNoBuiltSites) {
+    Ensure();
+    Planetoid body("entrytest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u; // a bare PlanetField defaults foliageSeed to 0
+    body.field = pf;
+    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1); // the start Structures_EntryAt uses
+    ASSERT_TRUE(ruin.any);
+    const float ground = pf->radius + pf->elevation(ruin.dir);
+    EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground)), SiteEntry::Ruin);
+    EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground + 100.0f)), SiteEntry::None);
+}
+
+// (#5256) The 8 m ruin limit holds on a 60 km body, where a float acos of the dot reads 0 or 21 m and nothing between.
+TEST(Structures, RuinEntryDistanceHoldsOn60kmBody) {
+    Ensure();
+    Planetoid body("entrytest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1);
+    ASSERT_TRUE(ruin.any);
+    Vector3 t1, t2; TangentAxes(ruin.dir, t1, t2);
+    int missedInside = 0, enteredOutside = 0;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 16; ++metres) {
+            if (metres > 6 && metres < 10) continue; // clear of the limit itself
+            const float a = bearing * PI / 8.0f, r = metres / pf->radius;
+            const Vector3 d = Vector3Normalize(Vector3Add(ruin.dir, Vector3Add(Vector3Scale(t1, cosf(a) * r), Vector3Scale(t2, sinf(a) * r))));
+            const SiteEntry e = Structures_EntryAt(body, Vector3Scale(d, pf->radius + pf->elevation(d)));
+            if (metres <= 6 && e != SiteEntry::Ruin) ++missedInside;
+            if (metres >= 10 && e != SiteEntry::None) ++enteredOutside;
+        }
+    EXPECT_EQ(missedInside, 0);
+    EXPECT_EQ(enteredOutside, 0);
 }
 
 // (#3822) The site scans see an UNBUILT precursor site: its tile is reserved, so no grid sample returns it.

@@ -13,6 +13,8 @@ status: draft
 ---
 `Trader_Conversation.deal` starts "none" and nothing writes it, so in game every turn is built with "deal: none".
 `Trader_Conversation_AddTurn` keeps the last 3 turns and caps `round` at 3. A fallback reply records no turn.
+Planner, revertible (board 7560): the panel clears the history before each send, so the game's prompt has none until
+conversation KV reuse exists (re-reading one pair misses the 4 s deadline). `round` still counts.
 
 Player line: `TextSafe_Sanitize` with `TextKind::Prompt` (drops invalid UTF-8 and control/format marks, TAB/LF/CR become
 spaces, 512 bytes), then `Trader_SanitizePlayerLine` removes every « and » and collapses spaces, so the only guillemet pair

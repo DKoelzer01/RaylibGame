@@ -8,8 +8,8 @@
 >   builds compile the net code as stubs), connect by IP only (`ConnectByIPAddress`, src/engine/net.cpp). The Steam
 >   relay, lobbies, invites and rich presence in the "Decided" table are not built; whether they still come is an open
 >   question for Dewey (docs/project/questions.md).
-> - **Protocol number:** read `kNetProtocol` in src/engine/netproto.h; reserve the next one in
->   tools/ci/protocol_reservations.txt.
+> - **Protocol number:** generated from the file names in src/engine/protocol/ (#5619); a wire change adds a file
+>   there. `tools/ci/net_protocol.sh` prints it.
 > - **Voice:** proximity voice chat between players is in scope since 2026-12-08 (#3134) and is not covered here.
 > - Hosting and the dedicated servers (Windows, Linux, Pterodactyl): docs/hosting.md. Summary and open issues:
 >   docs/project/design/multiplayer.md.
