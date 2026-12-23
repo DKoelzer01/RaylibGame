@@ -33,17 +33,20 @@ struct Stats {
     long pondCells = 0;                                     // pond cells held
     int uphill = 0;                                         // solved links that run uphill (0 by construction)
     long cut = 0;                                           // links dropped to break a loop in the receivers
-    double solveS = 0.0, writeS = 0.0;
+    double solveS = 0.0, writeS = 0.0, floodS = 0.0;
+    // Apply only: cells filled with ground; ring cells left raised above their water; cells beside held water (off its
+    // course) whose own water stands over 0.5 m under it, before and after.
+    long settled = 0, rimRaised = 0, wallsOld = 0, wallsNew = 0;
 };
 
 // The finished routing's state: h the stored ground (changed here), hf its filled levels, area the drainage, recv each
 // cell's receiver, ponds (empty or per cell) the ponds' cells. neighbours(g, int out[8]) with -1 for none; dir(g) a unit
 // vector, R the planet's radius. floor (out): per river cell (area >= kRiverArea, not an outlet) its solved level, else
-// NaN. held (out): per cell, 1 in a lake or pond: its ground and level stay.
+// NaN. held (out): per cell, 1 in a lake or pond: its ground and level stay. keep (out): see below.
 template <class Neighbours, class Dir>
 Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::vector<float>& area, const std::vector<int>& recv,
                 const std::vector<uint8_t>& outlet, const std::vector<uint8_t>& ponds, const Neighbours& neighbours, const Dir& dir,
-                float R, std::vector<float>& floor, std::vector<uint8_t>& held) {
+                float R, std::vector<float>& floor, std::vector<uint8_t>& held, std::vector<float>& keep) {
     Stats st;
     const int G = (int)h.size();
     auto t0 = std::chrono::steady_clock::now();
@@ -51,10 +54,10 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     int nb[8];
     auto filled = [&](int g) { return !outlet[g] && hf[g] - h[g] > 0.05f; };
     // Held water: the filled basins deeper than kLakeDepth (lakes) and the ponds. keep: the level round each under which
-    // the ground is not lowered (two rings); ring ground already at or under it (the sill) is not raised either.
+    // the ground is not lowered (two rings). Ring ground is never raised: that would dam the water's way out.
     held.assign(G, 0);
     std::vector<uint8_t> seen(G, 0);
-    std::vector<float> keep(G, -1e30f);
+    keep.assign(G, -1e30f);
     std::vector<int> cells, ring, next;
     auto hold = [&](const std::vector<int>& water, float level) {
         for (int c : water) { held[c] = 1; keep[c] = 1e30f; }
@@ -145,18 +148,20 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     std::vector<float> out = h;
     for (int g = 0; g < G; ++g) {
         if (outlet[g] || held[g] || h[g] <= keep[g] || (down[g] == 0.0f && up[g] == 0.0f)) continue;
-        out[g] = std::max({ h[g] + up[g] - down[g], keep[g], std::min(h[g], 0.5f) });
+        float v = h[g] + up[g] - down[g];
+        if (keep[g] > -1e29f) v = std::min(v, h[g]);
+        out[g] = std::max({ v, keep[g], std::min(h[g], 0.5f) });
     }
     // The rivers' own cells carry exactly their own move, and the ground beside one is never lowered under it.
     for (int k = 0; k < M; ++k) {
         const int g = cellOfNode[k];
         if (held[g] || h[g] <= keep[g]) continue;
-        out[g] = std::max({ h[g] + move[k], keep[g], std::min(h[g], 0.5f) });
+        out[g] = std::max({ keep[g] > -1e29f ? std::min(h[g] + move[k], h[g]) : h[g] + move[k], keep[g], std::min(h[g], 0.5f) });
     }
     for (int k = 0; k < M; ++k) {
         const int g = cellOfNode[k];
         neighbours(g, nb);
-        for (int o : nb) if (o >= 0 && nodeOf[o] < 0 && !outlet[o] && !held[o]) out[o] = std::max(out[o], std::min(h[o], out[g]));
+        for (int o : nb) if (o >= 0 && nodeOf[o] < 0 && !outlet[o] && !held[o] && h[o] > keep[o]) out[o] = std::max(out[o], std::min(h[o], out[g]));
     }
     for (int g = 0; g < G; ++g) {
         const float d = out[g] - h[g];
@@ -165,6 +170,53 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     }
     h.swap(out);
     st.writeS = lap();
+    return st;
+}
+
+// Settling: a hollow the move made (a side valley behind a raised river, a step along a bed) fills with ground to the depth
+// it had before, so no new water stands anywhere. ground: after WriteBack; level: the flood over it; old, oldLevel: before.
+// Held cells are left; ring ground is never raised above its water.
+inline long Settle(std::vector<float>& ground, const std::vector<float>& level, const std::vector<float>& old, const std::vector<float>& oldLevel,
+                   const std::vector<uint8_t>& outlet, const std::vector<uint8_t>& held, const std::vector<float>& keep) {
+    long settled = 0;
+    for (int g = 0; g < (int)ground.size(); ++g) {
+        if (outlet[g] || held[g]) continue;
+        const float depth = std::max(0.0f, oldLevel[g] - old[g]);
+        if (level[g] - ground[g] <= depth + 0.05f) continue;
+        float to = level[g] - depth;
+        if (keep[g] > -1e29f) to = std::min(to, std::max(ground[g], keep[g] - kShore));
+        if (to > ground[g]) { ground[g] = to; ++settled; }
+    }
+    return settled;
+}
+
+// The whole step: the old levels flooded, the floor written back, the levels flooded again with the held water standing at
+// its old level (so settling sees the lake that will be there), then settling. ground: the stored ground, changed here.
+// flood(ground, pin, at, out): the filled levels over ground from the outlets and, where pin, from at.
+template <class Neighbours, class Dir, class Flood>
+Stats Apply(std::vector<float>& ground, const std::vector<float>& area, const std::vector<int>& recv, const std::vector<uint8_t>& outlet,
+            const std::vector<uint8_t>& ponds, const Neighbours& neighbours, const Dir& dir, float R, const Flood& flood,
+            std::vector<float>& floor, std::vector<uint8_t>& held, std::vector<float>& oldLevel, std::vector<float>& level) {
+    const std::vector<float> old = ground;
+    flood(old, nullptr, nullptr, oldLevel);
+    std::vector<float> keep;
+    Stats st = WriteBack(ground, oldLevel, area, recv, outlet, ponds, neighbours, dir, R, floor, held, keep);
+    const auto t0 = std::chrono::steady_clock::now();
+    flood(ground, &held, &oldLevel, level);
+    st.settled = Settle(ground, level, old, oldLevel, outlet, held, keep);
+    st.floodS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    for (int g = 0; g < (int)ground.size(); ++g)
+        if (!outlet[g] && !held[g] && keep[g] > -1e29f) st.rimRaised += ground[g] > std::max(old[g], keep[g] - kShore) + 0.01f;
+    int nb[8];
+    for (int g = 0; g < (int)ground.size(); ++g) {
+        if (!held[g]) continue;
+        neighbours(g, nb);
+        for (int o : nb) {
+            if (o < 0 || held[o] || outlet[o] || o == recv[g]) continue;
+            st.wallsOld += oldLevel[o] < oldLevel[g] - 0.5f;
+            st.wallsNew += level[o] < oldLevel[g] - 0.5f;
+        }
+    }
     return st;
 }
 
