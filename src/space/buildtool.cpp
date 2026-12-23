@@ -77,10 +77,7 @@ namespace {
 // The hammer gate of a strike or a stroke: a smith's hammer in hand of the job's metal tier or better; *wears: the hammer wears for it
 // (not creative, and a job on the anvil).
 AnvilStrike AnvilHammerGate(uint64_t body, uint32_t plot, int part, bool* wears) {
-    const MachineView v = Factory::View(body, plot, part);
-    std::string job = v.output.substr(0, v.output.find(' ')); // the recipe in progress, else the one picked, else its first input
-    if (job.empty()) job = v.pick;
-    if (job.empty()) for (const auto& s : v.inSlots) if (!s.first.empty()) { job = s.first; break; }
+    const std::string job = Factory::AnvilJobItem(body, plot, part);
     *wears = !terrainTool.creative && !job.empty();
     if (!*wears) return AnvilStrike::Ok;
     return Composed_AnvilStrike(terrainTool.heldTool, ToolWear_HeldData(terrainTool.heldTool), Forge_JobTier(job));
