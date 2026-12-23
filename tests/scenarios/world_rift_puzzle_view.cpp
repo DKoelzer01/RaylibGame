@@ -67,11 +67,20 @@ SCENARIO("world/rift-puzzle-view") {
     });
     s.step("on foot in front of the fallen arch", 120.0, [](ScenarioCtx& c) {
         if (!S.any) return true;
-        static bool put = false;
+        // The world builds sites only round a player on foot: set down beside the end, then in front of the arch.
+        static bool down = false, put = false;
+        if (!down) {
+            down = true;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(S.at), { 0, 1, 0 }));
+            player.flyMode = false;
+            player.placeAt(c.world, *c.body, c.body->toWorld(Ground(c, Vector3Add(S.at, Vector3Scale(side, 8.0f)), 1.0f)));
+            gScenarioInput = true;
+            for (const char* item : kItems) inventory.remove(item, inventory.count(item));
+        }
         if (!put) {
             Structures_RiftArch(*c.body, S.start, 0, S.arch);
             const Plot* plot = ArchPlot(c);
-            c.waitingFor("the stumps built");
+            c.waitingFor(TextFormat("the stumps built (skip '%s')", Structures_LastSkip()));
             if (!plot || Structures_JobsPending() > 0) return false;
             put = true;
             // The arch is thin along one of its plot's two level axes: stand off that face.
@@ -81,11 +90,7 @@ SCENARIO("world/rift-puzzle-view") {
                 lo.z = std::min(lo.z, rp.part.origin.z); hi.z = std::max(hi.z, rp.part.origin.z);
             }
             const Vector3 face = hi.x - lo.x >= hi.z - lo.z ? plot->north : plot->east;
-            const Vector3 middle = ArchMiddle(*plot);
-            player.flyMode = false;
-            player.placeAt(c.world, *c.body, c.body->toWorld(Ground(c, Vector3Add(middle, Vector3Scale(face, 5.0f)), 1.0f)));
-            gScenarioInput = true;
-            for (const char* item : kItems) inventory.remove(item, inventory.count(item));
+            player.placeAt(c.world, *c.body, c.body->toWorld(Ground(c, Vector3Add(ArchMiddle(*plot), Vector3Scale(face, 5.0f)), 1.0f)));
         }
         LookAt(c, ArchMiddle(*ArchPlot(c)));
         c.waitingFor(TextFormat("the player at rest (grounded %d)", player.grounded ? 1 : 0));
