@@ -42,6 +42,7 @@
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "dungeontraps.h"
 #include "plots.h"
+#include "rocket.h" // (#5538) AboardAllowed: what counts as a craft
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
@@ -171,6 +172,11 @@ namespace {
         Player::NetState rest{};
         bool restValid = false;
         int restSpawns = 0;
+        // (#5538) The ride the host accepted (AboardAllowed): on until a step without `aboard`, or a respawn.
+        bool riding = false, rideFlies = false; // rideFlies: the craft can leave its pad, so its poses aren't bounded
+        bool rideMoved = false; // it left where it was boarded
+        uint64_t rideBody = 0, rideFromBody = 0; DVec3 rideAt{}, rideFrom{};
+        std::vector<std::pair<uint64_t, DVec3>> rideEnds; // where flights ended: the host never sees a craft land
         long long restTick = 0;
         std::deque<MsgInput> inputs;
         uint32_t lastApplied = 0;   // the client tick of the last input stepped (the owner replays the ones after)
@@ -283,6 +289,54 @@ namespace {
         p.flyMode = true;
         return true;
     }
+    // (#5538) May this player's pose be taken as a rider's? The host simulates no craft: it knows the rocket plots as built,
+    // and where this player's own flights ended. So boarding is checked (player and seat pose near such a craft), and a
+    // craft that can't fly (no engine or guidance) stays bounded to it; a flying one's poses can't be checked here.
+    constexpr double kBoardReach = 10.0;   // m, the player to the craft: the cockpit aim reaches 7, the seat sits above
+    constexpr double kSeatReach = 4.0;     // m, the pose to the craft's cells (the seat; the spot stepped off to)
+    constexpr double kRideEndReach = 20.0; // m, around where a flight ended (the exit spot is beside the rocket)
+    // The velocity is zeroed except in a flight already accepted: a pad or boarding pose must not launch the player.
+    // A flight outlives a respawn here (a rider has no cockpit life support on the host, so its copy may die aboard).
+    bool AboardAllowed(Player& p, Remote& r, MsgInput& m) {
+        if (r.creative) return true; // (it may fly there anyway, #1922)
+        Planetoid* b = Planetoid::findNet(m.flyBody);
+        if (!b) return false;
+        bool ok = r.riding && r.rideFlies, flies = ok;
+        if (!ok) m.fvx = m.fvy = m.fvz = 0.0f;
+        DVec3 feet;
+        if (!ok && p.bodyLocal(feet) == b) {
+            for (const auto& [body, at] : r.rideEnds)
+                if (body == m.flyBody && (m.flyLocal - at).length() * b->scale <= kRideEndReach && (feet - at).length() * b->scale <= kRideEndReach) ok = flies = true;
+            if (!ok && b->plots) for (const auto& pl : b->plots->plots) {
+                if (std::none_of(pl->parts.begin(), pl->parts.end(), [](const Part& q) { return q.type == PartType::Cockpit; })) continue;
+                double seat = 1e30, stand = 1e30;
+                for (const auto& [c, ref] : pl->cells) {
+                    const DVec3 cell(pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }));
+                    seat = std::min(seat, (m.flyLocal - cell).length() * b->scale);
+                    stand = std::min(stand, (feet - cell).length() * b->scale);
+                }
+                if (seat > kSeatReach || stand > kBoardReach) continue;
+                const RocketStats st = Rocket_Stats(*pl, b);
+                ok = true; flies = flies || (st.engines > 0 && st.guidance > 0);
+            }
+        }
+        if (!ok) return false;
+        if (!r.riding) { r.rideMoved = false; r.rideFromBody = m.flyBody; r.rideFrom = m.flyLocal; }
+        // Judged on the pose before this one: the last is the exit spot, beside the craft even when it never moved.
+        else if (r.rideBody != r.rideFromBody || (r.rideAt - r.rideFrom).length() * b->scale > kSeatReach) r.rideMoved = true;
+        r.riding = true; r.rideFlies = flies; r.rideBody = m.flyBody; r.rideAt = m.flyLocal;
+        return true;
+    }
+    // A step without `aboard`: the ride is over. A flown craft is now wherever the last pose put it.
+    void EndRide(Remote& r) {
+        if (r.riding && r.rideFlies && r.rideMoved) {
+            const Planetoid* b = Planetoid::findNet(r.rideBody);
+            r.rideEnds.erase(std::remove_if(r.rideEnds.begin(), r.rideEnds.end(), [&](const auto& e) { return b && e.first == r.rideBody && (e.second - r.rideAt).length() * b->scale <= kRideEndReach; }), r.rideEnds.end());
+            r.rideEnds.emplace_back(r.rideBody, r.rideAt);
+            if (r.rideEnds.size() > 8) r.rideEnds.erase(r.rideEnds.begin());
+        }
+        r.riding = false;
+    }
     // (#3701) A rider's step: a player aboard a craft (ship pilot seat, rocket cockpit) is moved by the craft, so the
     // host's copy takes the seat pose the client sends (the fly pose fields, #1922) instead of stepping from the spot
     // it boarded at: the exit then reconciles at the exit spot, not a snap-back of the ride's length.
@@ -318,6 +372,11 @@ namespace {
         }
         Potion_Tick(r.potions, dt); Potion_Tick(r.potionsSeen, dt); // (#5327) the client runs its own timers down too
     }
+    // The host's survival step and touchdown for a remote player (also run by the tests' hooks below).
+    void RemoteLanding(Remote& r, float impactSpeed) { Survival_OnLandingFor(r.survival, r.suitStats, impactSpeed, false, &r.skills); }
+    void RemoteSurvivalStep(Scene& world, Remote& r, const PlayerInput& in, float dt) {
+        Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
@@ -337,7 +396,7 @@ namespace {
             int stepsThisFrame = 0;
             while (r.budget >= 1.0 && !r.inputs.empty() && stepsThisFrame++ < kMaxStepsPerFrame) {
                 r.budget -= 1.0;
-                const MsgInput m = r.inputs.front();
+                MsgInput m = r.inputs.front();
                 r.inputs.pop_front();
                 PlayerInput in;
                 in.enabled = true; in.held = m.held; in.pressed = m.pressed | r.carried;
@@ -362,17 +421,18 @@ namespace {
                     r.player.statusSpeed = 1.0f; // (#3433) status effects set statusSpeed locally; a remote has none
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
-                if (!r.survival.dead && !(m.aboard && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
+                if (!m.aboard) EndRide(r);
+                if (!r.survival.dead && !(m.aboard && AboardAllowed(r.player, r, m) && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
                     // (#1922) Only the client flies: a step it didn't fly isn't flown here either (here fly mode flies
                     // world.camera), and its F or double jump can't start flight here; the client's next step says it flies.
                     const bool flyAllowed = r.player.flyAllowed;
                     r.player.flyMode = false; r.player.flyAllowed = false;
                     r.player.update(world, in, SimDt());
                     r.player.flyAllowed = flyAllowed;
-                    if (r.player.landingSpeed > 0.0f) Survival_OnLandingFor(r.survival, r.suitStats, r.player.landingSpeed, false);
+                    if (r.player.landingSpeed > 0.0f) RemoteLanding(r, r.player.landingSpeed);
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
-                Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false); // (#337)
+                RemoteSurvivalStep(world, r, in, SimDt());
             }
             Host_StepRemoteStatus(r, (float)SimDt());
         }
@@ -1140,6 +1200,7 @@ namespace {
         const PartType type = plot->parts[a.part].type;
         const auto before = AllAmounts(inv);
         ++machineActions;
+        if (type == PartType::Campfire) Factory::SetCookSpeed(session, (int)std::lround(StatsOf(rit->second)("cook_speed") * 100.0f)); // (#3361)
         switch (a.action) {
             case 1: case 3: case 8: { // one item into the machine (or its fuel slot; 8: one storage slot of a chest, #862)
                 if (!a.data.empty()) { // (#1446 2b) exactly that item with its record: a chest slot, or a machine (the factory refuses all
@@ -1182,7 +1243,7 @@ namespace {
                 break;
             case 10: // (#1103) light (count 1) or put out a campfire
                 if (type != PartType::Campfire) { refuse("Only a campfire lights that way"); return; }
-                Factory::SetFire(b->id, plot->id, a.part, a.count != 0);
+                Factory::SetFire(b->id, plot->id, a.part, a.count != 0, session);
                 break;
             case kMachineActChooseAlt: // (#2072) an alternate recipe the requester's team has from a ruin cache ("" none)
                 if (!a.item.empty() && !Caches_TeamHasAlt(TeamOfSession(session), a.item)) { refuse("Your team hasn't found that recipe"); return; }
@@ -1871,7 +1932,9 @@ namespace {
         last = GetTime();
         if (action != 0) { // (#334 slice 2) feed it, or take its product: from and into that player's inventory as the server keeps it
             std::string why; std::map<std::string, double> before;
-            const bool done = Animals_UseNet(netId, action, rit->second.inventory, why, before);
+            const char* xpEvent = nullptr; // (#3361) Husbandry
+            const bool done = Animals_UseNet(netId, action, rit->second.inventory, why, before, StatsOf(rit->second), &xpEvent);
+            if (xpEvent) RemoteXp(session, xpEvent);
             if (const uint32_t conn = ConnOf(session)) {
                 if (done) SendInventoryDeltas(conn, rit->second.inventory, before);
                 if (done && action == 1) TeamEvent(session, "count", "feed"); // (#338)
@@ -3095,9 +3158,10 @@ namespace {
             }
             if (!plot) { // a new plot, made here first (the clients make the same one from the same id and anchor)
                 if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                plot = p->plots->found(anchor);
+                plot = p->plots->found(anchor, Vector3{ q.facing[0], q.facing[1], q.facing[2] }); // (#5128) range-checked by NetRead
                 MsgPlotEdit made; made.session = session; made.seq = q.seq; made.op = NetPartOp::NewPlot; made.body = q.body; made.plot = plot->id;
                 made.anchor[0] = anchor.x; made.anchor[1] = anchor.y; made.anchor[2] = anchor.z;
+                std::copy(std::begin(q.facing), std::end(q.facing), made.facing);
                 SendToJoined(made);
             }
             before.emplace(item, rm.inventory.amount(item));
@@ -3504,7 +3568,7 @@ namespace {
                     }
                     else SendMsg(m.conn, MsgChat{ 0, team && held ? "This note teaches no more: your team has all it can from it" : "Can't use " + u.item + " now" });
                 }
-                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
+                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false, StatsOf(rit->second)("food_value"))) {
                     SendInventoryDeltas(m.conn, rit->second.inventory, before);
                     if (Survival_FoodValue(u.item) > 0.0f) { TeamEvent(it->second.session, "count", "eat"); RemoteXp(it->second.session, "eat"); } // (#338) "do eat" tasks
                 }
@@ -4034,6 +4098,14 @@ bool Host_Start(uint16_t port, std::string& status) {
             }
         };
     }
+    // (#3361) Cooking XP for a joined player's cook (to 0 is the local player's: the hook SkillPlay_Init set)
+    {
+        static const auto local = gFactoryCooked;
+        gFactoryCooked = [](uint32_t to, int count) {
+            if (to) RemoteXp(to, "cook", count);
+            else if (local) local(to, count);
+        };
+    }
     // (#343) graves: the owner's team by name (#604's teams), and their team's claims keep a grave closed to others
     gSameTeam = [](const std::string& a, const std::string& b) { const int ta = TeamOfName(a); return ta != 0 && ta == TeamOfName(b); };
     // (#1222) a joined player's shot on a creature: applied, and a kill credited to them (#3433: their perks and XP too)
@@ -4337,6 +4409,12 @@ std::vector<NetMessage> Host_TakeLocalClientMessages(uint32_t conn) {
     if (it != localInbox.end()) out.swap(it->second);
     return out;
 }
+bool Host_TestRespawn(Scene& world, uint32_t session) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    Survival_RespawnFor(world, it->second.survival, it->second.player, false);
+    return true;
+}
 bool Host_PlayerLocal(Scene& world, uint32_t session, uint64_t& body, DVec3& local) {
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
@@ -4467,6 +4545,34 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     return true;
 }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
+float Host_TestLanding(uint32_t session, float impactSpeed) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return -1.0f;
+    SurvivalState& s = it->second.survival;
+    const SurvivalState saved = s;
+    s.health = 100.0f; s.dead = false; s.invulnerable = false;
+    RemoteLanding(it->second, impactSpeed);
+    const float lost = 100.0f - s.health;
+    s = saved;
+    return lost;
+}
+float Host_TestFoodDrain(Scene& world, uint32_t session, float temperature) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return -1.0f;
+    Remote& r = it->second;
+    const SurvivalState saved = r.survival;
+    RenderOriginScope frame(world, r.player.position);
+    r.survival.dead = false; r.survival.food = 50.0f; r.survival.health = 100.0f; r.survival.sickUntil = 0.0;
+    float drained = 0.0f;
+    for (int k = 0; k < 100; ++k) { // short steps, the felt temperature held: it eases toward the air's each step
+        r.survival.temperature = temperature;
+        const float before = r.survival.food;
+        RemoteSurvivalStep(world, r, PlayerInput::None(), 0.01f);
+        drained += before - r.survival.food;
+    }
+    r.survival = saved;
+    return drained;
+}
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
@@ -4562,6 +4668,7 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
+#include "cavegas.h" // (#3668) a test pocket
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
@@ -4873,6 +4980,41 @@ TEST(HostMagic, RemotePoolRefillsOnTheServer) {
     EXPECT_FALSE(MagicDue(r).empty());
     remotes.erase(id);
     world.objects.clear();
+}
+
+// (#3668) The server's survival step for a joined player in a CO2 pocket: 3x the oxygen drain, 1x with the draught or the affix.
+TEST(HostMagic, GasProtectionReachesAJoinedPlayer) {
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Armour_Load());
+    CaveGas_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("gas", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    CaveGasPocket p; p.centre = { 0, 101.0f, 0 }; p.up = { 0, 1, 0 }; p.radius = 10.0f; p.kind = CaveGasKind::CO2;
+    CaveGas_TestAdd(*body, p);
+    const uint32_t id = 0xF3668u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 100.0, 0.0);
+    auto used = [&] {
+        r.survival.oxygen = 100.0f;
+        RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+        EXPECT_TRUE(r.survival.inGas);
+        EXPECT_FALSE(r.survival.breathable);
+        return 100.0f - r.survival.oxygen;
+    };
+    const float normal = r.survival.oxygenDrainPerSec / Potion_Suit(r.potions, r.suitStats).oxygen;
+    EXPECT_NEAR(used(), 3.0f * normal, 1e-3f);
+    r.potions.left[(int)PotionEffect::GasFilter] = 30.0f;
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the draught";
+    r.potions.left.clear();
+    Armour_Dress(r.survival.worn, "leather");
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", "gas_filter:1000");
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the affix on the server's copy of the worn armour";
+    remotes.erase(id);
+    world.objects.clear();
+    CaveGas_Reset();
 }
 
 // (#5327) The server counts a study only for a sighted player, on a target it finds itself, and not twice in one hold.

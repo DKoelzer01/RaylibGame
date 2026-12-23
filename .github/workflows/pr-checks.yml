@@ -230,6 +230,17 @@ jobs:
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
+      # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes only, after every step passed; no extra build.
+      - name: Upload game.exe for a playtest zip
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-exe-windows
+          path: build/ci/bin/game.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   linux:
     name: Linux build + unit tests (headless server, GNS)
@@ -296,14 +307,8 @@ jobs:
           echo "build: $((SECONDS - start)) s"
           ccache -s | tee ccache-stats.txt
           { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
-      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
-      - name: Save ccache
-        if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/ccache
-          key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#2131) No save here: ccache-warm.yml saves the Linux cache on a push to staging or develop (this workflow's push
+      # runs wait for each other, so theirs was hours old). Keep its build steps the same as these.
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
         run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
@@ -403,7 +408,8 @@ jobs:
 
   ok:
     # The nightly runs only part of the jobs, so it must not look like a full "CI ok" on staging's commit.
-    name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || 'CI ok' }}
+    # (#5559) A by-hand run does not test the PR's merge commit, so it must not satisfy the required "CI ok" either.
+    name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || github.event_name == 'workflow_dispatch' && 'CI ok (manual)' || 'CI ok' }}
     needs: [static, windows, linux, nogl-scenarios]
     if: ${{ always() }}
     runs-on: ubuntu-24.04

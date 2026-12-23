@@ -61,7 +61,7 @@ struct SurvivalState {
     float airRefillPerSec = 4.0f;                             // suit oxygen top-up from breathable air
     bool breathable = false;
     bool inGas = false;                                       // in a dungeon's poison gas (#719) or a cave gas pocket (#1472): not breathable
-    uint8_t caveGas = 0;                                      // (#1472) the cave gas at the head: 0 none, 1 CO2 (oxygen x3), 2 methane (x1.5)
+    uint8_t caveGas = 0;                                      // (#1472) the cave gas at the head: 0 none, 1 CO2 (oxygen x3), 2 methane (x1.5); see Survival_GasDrain
     uint32_t lastGasBlast = 0;                                // (#1472) the last methane blast this player took (CaveGas_BlastDamage)
     bool underwater = false;                                  // the head is in water (oxygen drains faster)
     bool inVacuum = false;                                    // outside any breathable air (space, the moon, ring rocks)
@@ -129,7 +129,7 @@ struct SuitStats; class Inventory; struct ResearchState;
 // (#1614) Reads one held research note into `team`'s research: the units granted (the note is consumed), 0 when not held,
 // not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
-bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
+bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale = 1.0f); // cookedScale (#3361): that player's food_value perk
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
 int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food
@@ -137,8 +137,9 @@ void Survival_OnLanding(float impactSpeed);   // fall damage
 void Survival_Respawn(Scene& world);
 // #337: the same for a given player (a server's remote players: local false - no UI, sounds, quests, rocket or ship; the weather
 // and temperature where that player is). Survival_Update / _Respawn / _OnLanding are these for the local player.
-struct Player; class Inventory; struct SuitStats;
-void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local);
+// `skills`: a remote player's, for his perks (hunger, cold, fall_safe; #5539). The local player's own are used when local.
+struct Player; class Inventory; struct SuitStats; struct SkillState;
+void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local, const SkillState* skills = nullptr);
 void Survival_RespawnFor(Scene& world, SurvivalState& survival, Player& player, bool local);
 // Beds (#800). SetBedFor: the part at (body, plot, part) is a bed: make it this player's spawn (false: not a bed). BedSpawnFor: where
 // the player would wake on their bed (render-space feet on top of it), false when it is gone or something stands on it.
@@ -147,7 +148,7 @@ bool Survival_SetBedFor(SurvivalState& survival, const Planetoid& body, const Pl
 bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vector3& renderFeet);
 // A joined game (#800): right-clicking a bed asks the server (main.cpp sets it); unset, the bed is set locally.
 inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gBedUseRequest;
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local);
+void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills = nullptr);
 void Survival_DrawHUD();
 int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the suit's, or a heat draught's if better
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
@@ -167,6 +168,11 @@ int Survival_HeatLevel(float depth, float airC);
 // a suit that stands the heat cools it in 90 s from full.
 float Survival_HeatStep(float heat, int level, int rating, float dt);
 constexpr float kHeatDamagePerSec = 0.5f; // (#1472, the user's 2026-11-27) health a second while the bar is full (200 s from full health)
+
+// (#3668) How much faster than normal the oxygen drains in gas: CO2 and vent gas 3x, methane 1.5x (`caveGas` as
+// SurvivalState::caveGas). The one rule for every gas protection (a draught's SuitStats::gasFilter, the armour affix):
+// protected, the rate is the normal 1x, however many there are. The air stays unbreathable and methane still explodes.
+float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn);
 
 // Lightweight objective tracker for the vertical slice.
 void Objectives_Update(Scene& world);
