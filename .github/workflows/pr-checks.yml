@@ -233,7 +233,7 @@ jobs:
       # (#5746) The exe in the playtest zip's layout, software GL: new world, save, clean exit. A failure here fails the
       # job, so no game.exe is uploaded and tools/playtest_zip.py refuses the commit. A failed download of Mesa or Steam
       # Audio does not fail it: the step ends green with "zip_smoke: SKIPPED (download)", and the exe it uploads was
-      # never started. Check for PASS before naming a zip.
+      # never started from the zip layout (no world, save or clean exit). Check for PASS before naming a zip.
       - name: Start the game as the playtest zip lays it out
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/staging') || github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 12
