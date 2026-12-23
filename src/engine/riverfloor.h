@@ -96,7 +96,9 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     std::vector<riversolve::Node> nodes(M);
     for (int k = 0; k < M; ++k) {
         const int g = cellOfNode[k], r = recv[g], down = r >= 0 ? nodeOf[r] : -1;
-        nodes[k] = { down, hf[g], down >= 0 ? Vector3Distance(dir(g), dir(r)) * R : 0.0f, std::sqrt(area[g] / 7.06e6f), held[g] != 0, filled(g) };
+        // shore: in the two rings round held water, where no ground is raised, so the river there is not either.
+        nodes[k] = { down, hf[g], down >= 0 ? Vector3Distance(dir(g), dir(r)) * R : 0.0f, std::sqrt(area[g] / 7.06e6f), held[g] != 0, filled(g),
+                     !held[g] && keep[g] > -1e29f };
     }
     // Sources first, by the links themselves: a breach lowers cells the flood had already passed, so the flood's order
     // reversed is not one (the solver read past its arrays on it). A node in a loop, or below one, becomes a mouth.

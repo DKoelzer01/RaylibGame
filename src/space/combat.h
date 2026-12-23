@@ -121,6 +121,7 @@ void Combat_DrawGraves(Scene& world);
 void Combat_Reset();                          // a new world: no graves
 void Combat_Save(FILE* f);
 bool Combat_LoadLine(const char* tok, FILE* f);
+void Combat_LoadDone(int64_t savedAt);       // (#3553) shift owned graves' decay clocks by the time since savedAt (0: unknown, none)
 
 // ---- Graves in multiplayer (#804; the user's rules, 2026-11-18 on #337) ----
 // death_drops (a server setting, --death-drops): by the world's difficulty (single player's rules, #165), keep everything,

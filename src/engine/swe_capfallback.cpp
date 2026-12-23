@@ -1,0 +1,109 @@
+// (#4176, board 8167) Tests only: what a dig gets when the 3D cell cap refuses it, in a deep lake with a cave below.
+#ifdef RAYLIBGAME_UNIT_TESTS
+
+#include "swe_tier.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdio>
+
+namespace {
+using namespace swe;
+
+constexpr int kSide = 64, kLayers = 16, kPit = 32, kCave0 = 24, kCave1 = 40;
+constexpr int64_t kM = 1000000;          // 1 m in um: one layer, and 1 m of water on a 1 m column
+constexpr int64_t kLevelUm = 13 * kM;    // 8 m of water over the lake floor at z = 5 m
+
+struct After {
+    int64_t cave = 0, pit = 0, refused = 0, cells = 0, lakeAtCorner = 0;
+    bool boxAtPit = false;
+};
+
+// A lake over a floor whose top is at 5 m. Under the middle 16 x 16 columns lies a dry cave (air 1..3 m, roof 3..5 m,
+// 512 m^3). The terrain is the ground after digging, as in DigStream (swe_tier.cpp): the dig is an empty event on the
+// pit's column and, as it lands, the taking of the 4 m of water the fresh pit does not hold yet (Hybrid's terrain never
+// changes). pitI: the dug column of row kPit, down to z = 1 (-1: no dig); in the cave's columns it holes the roof.
+// caveInRock false: the cave is not in the columns (all rock under the lake floor, as a bed height alone gives it).
+// caveInRock true: the cave's columns have their real rock: bed on the cave's floor, a roof over it, and no water (a 2D
+// column has one amount, from its bed up, so it has no place for the lake above the roof).
+After Scene(bool caveInRock, int pitI, int64_t maxCells3, int seconds) {
+    const bool dig = pitI >= 0;
+    Terrain3 t(kSide, kSide, kLayers);
+    auto inCave = [&](int i, int j) { return caveInRock && i >= kCave0 && i < kCave1 && j >= kCave0 && j < kCave1; };
+    auto isPit = [&](int i, int j) { return i == pitI && j == kPit; };
+    for (int j = 0; j < kSide; ++j)
+        for (int i = 0; i < kSide; ++i)
+            for (int k = 0; k < 5; ++k) t.set(i, j, k, k == 0 || (!isPit(i, j) && (!inCave(i, j) || k >= 3)));
+    Config c2;
+    c2.tileSize = 16;
+    TierConfig tc;
+    tc.maxCells3 = maxCells3;
+    Hybrid h(c2, Config3{}, t, tc);
+    for (int j = 0; j < kSide; ++j)
+        for (int i = 0; i < kSide; ++i)
+            if (!inCave(i, j) || isPit(i, j)) h.setDepthUm(i, j, (int32_t)(kLevelUm - h.bedUm(i, j)));
+    // the dig is received before the first evaluate, so its box (if any) opens before any water has moved on the 2D grid
+    const int64_t apply = dig ? h.receiveDrop(pitI, kPit, pitI, kPit, 0) : -1;
+    h.evaluate();
+    const int64_t start = h.totalUm();
+    int64_t taken = 0;
+    for (int k = 0; k < 40 * seconds; ++k) {
+        if (h.tickNo() == apply) taken = h.takeUm(pitI, kPit, 4 * kM);
+        h.tick();
+    }
+    EXPECT_EQ(taken, dig ? 4 * kM : 0);
+    EXPECT_EQ(h.totalUm(), start - taken) << "mass";
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(h.seamErrorUm(), 0);
+    EXPECT_EQ(h.worstLedgerUm(), 0);
+    After a;
+    for (int j = kCave0; j < kCave1; ++j)
+        for (int i = kCave0; i < kCave1; ++i)          // the water under the roof's underside, the pit's column aside
+            if (!isPit(i, j)) a.cave += h.columnWaterUm(i, j) - h.columnWaterAboveUm(i, j, 3 * kM);
+    if (!caveInRock) a.cave = 0;                       // no cave in the data: nothing is under a lake floor
+    a.pit = dig ? h.columnWaterUm(pitI, kPit) : 0;
+    a.lakeAtCorner = h.columnWaterUm(2, 2);
+    a.refused = h.capRefusedEdits();
+    a.cells = h.cells3();
+    a.boxAtPit = dig && h.boxAt(pitI, kPit) >= 0;
+    std::printf("[ cap fallback ] cave %s, pit column %d, cap %lld, %d s: pit %.2f m of water, lake %.2f m, under the cave roof %.1f m^3, "
+                "%lld digs refused 3D, %lld 3D cells\n",
+                caveInRock ? "in the rock data" : "not in the data", pitI, (long long)maxCells3, seconds,
+                a.pit * 1e-6, a.lakeAtCorner * 1e-6, a.cave * 1e-6, (long long)a.refused, (long long)a.cells);
+    return a;
+}
+
+// At the default cap the dig gets surface water only; the pit still fills level with the lake, mass exact.
+TEST(SweCapFallback, RefusedDigStillFillsTheHole) {
+    const After a = Scene(false, kPit, TierConfig{}.maxCells3, 120);
+    EXPECT_EQ(a.refused, 1);
+    EXPECT_FALSE(a.boxAtPit);
+    EXPECT_EQ(a.cells, 0);
+    EXPECT_NEAR((double)(a.pit - a.lakeAtCorner), 4.0 * kM, 0.05 * kM) << "one surface: the pit is 4 m deeper than the floor";
+    EXPECT_GT(a.lakeAtCorner, 7.9 * kM);
+}
+
+// With the cave's rock in the columns, the uncapped 3D box is right: dry under a whole roof, wet through a hole in it.
+TEST(SweCapFallback, UncappedBoxKeepsTheRoof) {
+    const After beside = Scene(true, kCave0 - 4, 0, 5);
+    EXPECT_TRUE(beside.boxAtPit);
+    EXPECT_EQ(beside.cave, 0) << "a dig beside the cave: nothing under the roof";
+    const After holed = Scene(true, kPit, 0, 5);
+    EXPECT_TRUE(holed.boxAtPit);
+    EXPECT_GT(holed.cave, 0) << "a dig through the roof";
+}
+
+// KNOWN WRONG (#5335), pinned so that a fix shows up here: the 2D grid knows each column's bed and not its roof, so on surface
+// water only, lake water goes under a roof through intact rock, dug or not.
+TEST(SweCapFallback, SurfaceWaterGoesThroughACaveRoof) {
+    const After undug = Scene(true, -1, TierConfig{}.maxCells3, 120);
+    EXPECT_GT(undug.cave, 500 * kM);
+    const After beside = Scene(true, kCave0 - 4, TierConfig{}.maxCells3, 120);
+    EXPECT_EQ(beside.refused, 1);
+    EXPECT_GT(beside.cave, 500 * kM);
+}
+
+}  // namespace
+
+#endif

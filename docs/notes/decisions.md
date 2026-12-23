@@ -1604,6 +1604,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **#1695 (tubes):** a tube's item filter lives on the tube run (`ConduitRun` filter list, additive trailing save field,
   UI on the belt tool's tube panel). Not per machine port, not per source. Routing part 2 may take tubes out of the belt
   snapshot: joined clients stop simulating tube items until the tube protocol step that follows part 3.
+- **#1695 (tube cost, Planner):** a tube costs 1 tube item a cell, like belts (was 4 for the 2-slot tube). Removal
+  refunds the same number, so a run saved at the old price refunds less than was paid, never more. Cables and pipes
+  are unchanged.
 - **#3406 (shape picker):** a hotbar slot's shape is saved as an additive line `hotbarshape <slot> <partname>`; old saves
   load with no shape. Favourites follow the same additive pattern.
 - **#1020 (Steam Audio):** without phonon.dll there is no occlusion or muffling, only plain panning (no own-ray
@@ -2197,6 +2200,10 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
   world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
   it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
+- Planner, revertible (all numbers GUESS): relationship is a small host-owned table of our own, per trader and per player,
+  saved with the world, with one read function (a faction offset may be added inside it later). One limits table
+  (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst
+  price. No player names in prompts.
 
 ## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
 - The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices

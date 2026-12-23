@@ -313,13 +313,14 @@ bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, 
 }
 
 std::string Trader_CheckSpeech(const TraderRecord& trader, const std::string& speech, const std::string& context,
-                               int64_t dealQty, int* replaced) {
+                               int64_t dealQty, int* replaced, const TraderRecord* other) {
     std::string out, seen = context, last;
     int bad = 0;
     const Words clauses = Clauses(speech);
     for (const std::string& c : clauses) {
         std::string line = c;
-        if (!Trader_ClauseAgrees(trader, c, seen, dealQty)) { line = Template(trader, c, seen); ++bad; }
+        if (!Trader_ClauseAgrees(trader, c, seen, dealQty) &&
+            !(other && Trader_ClauseAgrees(*other, c, seen, dealQty))) { line = Template(trader, c, seen); ++bad; }
         seen += " " + c;
         if (line == last) continue;  // two bad clauses in a row: say the template once
         out += (out.empty() ? "" : "|") + line;
@@ -334,12 +335,13 @@ std::string Trader_CheckSpeech(const TraderRecord& trader, const std::string& sp
 }
 
 std::string Trader_CheckedPartial(const TraderRecord& trader, const std::string& speech, const std::string& context,
-                                  bool closed) {
+                                  bool closed, const TraderRecord* other) {
     std::string out, seen = context;
     const Words clauses = Clauses(speech);
     for (size_t i = 0; i < clauses.size(); ++i) {
         if (i + 1 == clauses.size() && !closed) break;
-        if (!Trader_ClauseAgrees(trader, clauses[i], seen)) break;
+        if (!Trader_ClauseAgrees(trader, clauses[i], seen) &&
+            !(other && Trader_ClauseAgrees(*other, clauses[i], seen))) break;
         seen += " " + clauses[i];
         out += (i ? "|" : "") + clauses[i];
     }

@@ -4,9 +4,11 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "trader_rel.h"
 class Scene;
 // Stand-in trader (#3212): data record and pure trade logic. No GL. Money is int64 copper.
-// Price band per item: lo = max(1, price/2), hi = price + price/2.
+// Model band per item: lo = max(1, price/2), hi = price + price/2. A deal settles only inside the relationship's limits
+// (trader_rel.h).
 struct TraderStockEntry {
     std::string item;         // id as in resources/data/items.txt
     int64_t priceCopper = 0;  // base price per unit, 1..99999
@@ -50,6 +52,7 @@ struct TraderTradeResult {
     std::string reason;   // rejection reason when !ok
     int64_t price = 0;
     int64_t qty = 0;
+    std::string side, item;  // set by Trader_ApplyTrade when ok
 };
 // (#4032) One deal of an accepted trade. side "sell": the trader sells (the player pays price*qty copper,
 // gets qty of item, stock -= qty). "buy": the trader buys (the player hands over qty of item, gets
@@ -57,8 +60,10 @@ struct TraderTradeResult {
 struct TradeDeal { std::string side; std::string item; int64_t qty = 0; int64_t price = 0; };
 // (#4032) Every deal-level check Trader_ApplyTrade makes, in one place, with no mutation. Same reasons,
 // in the same order, with the same strings as the checks they replace. A null pointer skips that check.
+// The price must lie between the best price `rel` allows and the outer limit (pay up to 150%, receive down to 50%).
 TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDeal& deal,
-                                      const std::map<std::string, int64_t>* playerItems, int64_t* playerCopper);
+                                      const std::map<std::string, int64_t>* playerItems, int64_t* playerCopper,
+                                      const TradeRel& rel = TradeRel_Outer());
 // Parses replyText (3-line trade text) via Ai_ParseTradeText ("llm/aischema.h"), applies the deal:
 // sell: copper -= price*qty, items[item] += qty, stock -= qty. buy: items[item] -= qty (erase at 0),
 // copper += price*qty, stock += qty. Reject, no state change, reason: parse fails or no deal
@@ -69,7 +74,7 @@ TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDea
 // AiJson numbers are doubles: check IsInt(), cast static_cast<int64_t>.
 TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
                                     std::map<std::string, int64_t>* playerItems,
-                                    const std::string& replyText);
+                                    const std::string& replyText, const TradeRel& rel = TradeRel_Outer());
 
 // True when env flag RAYLIBGAME_TRADER_LLM is set (EnvFlagOr's default false).
 // Off (default): no Llm_Submit call at all; the trader answers with the schema fallback.
@@ -90,7 +95,7 @@ struct TraderReply {
 // flag off; status != LlmStatus::Ok; or Ai_ValidateTradeReply (out = AiJson Str of the text,
 // ctx = parsed Trader_BuildCtxJson(trader)) fails.
 // An accepted reply is then price-checked (trader_price.h): disagreeing speech clauses are replaced and the deal line
-// gets the stock record's price, so the deal settles and shows at the rule price.
+// gets the rule price (the local player's opening price with this trader), so the deal settles and shows at it.
 // onPartial is forwarded to LlmRequest.onPartial; partials are unvalidated, not price-checked text: never show them
 // to the player (Trader_TalkSpeech is the checked view), replace do not append;
 // the final reply or fallback text arrives as before.

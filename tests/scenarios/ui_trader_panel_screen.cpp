@@ -65,7 +65,7 @@ SCENARIO("trader/panel-screen") {
         // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt): "sell egg 2 120" is a valid deal,
         // but the panel passes copper/items as nullptr, so it is refused and nothing moves (#5503).
         // The fixture's model price (100) disagrees with the rule price, so the shown trader line is the template
-        // "For egg, one silver twenty each." (trader_price.h; the capture shows it).
+        // "For egg, one silver sixty-two each." (neutral opening price; trader_price.h; the capture shows it).
         c.check("sell refused without a wallet", TraderPanel_TestStatus() == "player copper unknown", TraderPanel_TestStatus());
         return true;
     });
