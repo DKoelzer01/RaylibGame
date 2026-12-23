@@ -1810,8 +1810,8 @@ TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
     EXPECT_FLOAT_EQ(far2000.clipNear, 1.0f);
     EXPECT_FLOAT_EQ(far2000.clipFar, 4000.0f);
     EXPECT_FLOAT_EQ(far2000.depthRange, 3999.0f);
-    // FieldOnlyScene's storage is zero-filled (its constructor never ran), so seed the two fields the
-    // test checks and read them back through the reference.
+    // FieldOnlyScene is shared by the whole process, so seed the two fields the test checks and read them
+    // back through the reference.
     Scene& world = UnitTest::FieldOnlyScene();
     world.sunDistance = 500.0f;
     world.shadowFarDistance = 2000.0f;
