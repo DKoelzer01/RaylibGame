@@ -2211,13 +2211,18 @@ void StepBelts(PlotSim& ps, int dt) {
 
 // (#4875) Time per status by machine kind: one map lookup per distinct kind per call, not per machine per tick. The map
 // stays (ordered: the stats view reads it); the per-kind row is cached by pointer (std::map nodes never move).
-static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines, int dt) {
+struct StatusCounter {
+    PlotStats& st;
     std::array<std::array<long long, 8>*, (size_t)PartType::Count> row{};
-    for (const Machine& m : machines) {
+    void add(const Machine& m, int dt) {
         std::array<long long, 8>*& r = row[(size_t)m.type];
         if (!r) r = &st.statusTicks[(int)m.type];
         (*r)[StatusSlot(m.status)] += dt;
     }
+};
+static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines, int dt) {
+    StatusCounter count{ st };
+    for (const Machine& m : machines) count.add(m, dt);
 }
 
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
@@ -2577,12 +2582,14 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             m.dirty = true; // (#1214) outputs to move, inputs taken
         }
     }
-    // (#1199) Time per status by machine kind: every machine, every tick of this step.
-    CountStatusTicks(ps.stats, ps.machines, dt);
+    // (#1199) Time per status by machine kind: every machine, every tick of this step. Counted in the same pass (#4875):
+    // the wake-up below writes only nets, belts and the dirty flag, never a status.
+    StatusCounter status{ ps.stats };
     // (#1214) A machine whose contents changed wakes its conveyor network (the change is seen; the flag is spent), and
     // (#1735 PR 3) the belts it takes from (it may have room now).
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
         Machine& m = ps.machines[mi];
+        status.add(m, dt);
         if (!m.dirty) continue;
         if (m.itemNet >= 0 && m.itemNet < (int)ps.itemNets.size()) ps.itemNets[m.itemNet].asleep = false;
         if (mi < ps.beltsInto.size())
