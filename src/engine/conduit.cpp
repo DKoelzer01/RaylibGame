@@ -330,7 +330,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
 
     // The two ends: the point, the axis of its segment, its cap (the size x size block at the end; a belt's reaches
     // kBeltWidth / 2 slots back along the run so an end on another belt's centreline covers that belt's near half).
-    struct End { CInt3 pt; std::set<CInt3> cap, reach; int owner = 0; bool portOk = false; CInt3 portCell; };
+    struct End { CInt3 pt; std::set<CInt3> cap, reach, low; int owner = 0; bool portOk = false; CInt3 portCell; };
     End ends[2];
     for (int e = 0; e < 2; ++e) {
         const size_t n = run.points.size();
@@ -346,6 +346,13 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
             for (int t = 0; t < reach; ++t) AddBeltBlock(Add(pt, axis, back * t), axis, cap);
         } else {
             AddBlock(pt, axis, run.size, cap);
+            // (#1695) a tube spans [c - 1, c]: from the low side an end overlaps one slot more, as a belt does (#2057).
+            // Occupancy only: the solid test keeps the cap.
+            if (tube && Get(other, axis) < Get(pt, axis)) {
+                std::vector<CInt3> more;
+                AddBlock(Add(pt, axis, -1), axis, run.size, more);
+                ends[e].low.insert(more.begin(), more.end());
+            }
         }
         ends[e].pt = pt;
         ends[e].cap.insert(cap.begin(), cap.end());
@@ -382,7 +389,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
             for (const End& e : ends)
                 // (#1695) a tube splits where several tubes share an end block, and a slot records one of them: an end on a
                 // tube may overlap any compatible tube within its cap.
-                if ((tube ? compatible(e.owner) : e.owner == o) && compatible(o) && e.cap.count(s)) meets = true;
+                if ((tube ? compatible(e.owner) : e.owner == o) && compatible(o) && (e.cap.count(s) || e.low.count(s))) meets = true;
             if (!meets) { blocked.insert(s); continue; }
         }
         const CInt3 cell = Conduit_CellOf(s);
