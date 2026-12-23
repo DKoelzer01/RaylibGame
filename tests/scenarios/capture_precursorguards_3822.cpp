@@ -2,8 +2,7 @@
 // count forced on). The player is set down 60 m off so the world placement builds it, then six close views of the
 // sentinels (in turn), one recorded frame each, each checked for a clear line of sight: a view without one fails the run.
 // Run with --record NAME --record-on-cue --record-continue --record-every 30 --frames 6 (without --record-continue the
-// recorder ends the game at its sixth frame, before the last step is done). --record-hud 0 is needed too (the capture job
-// passes it): the step asks Recorder_WantsFrame(false) which frames are recorded. After the cue the recorder waits for an
+// recorder ends the game at its sixth frame, before the last step is done). After the cue the recorder waits for an
 // idle world, so the views only advance with the frames it really takes (job 1375 moved them on a frame count: 0 frames).
 #include "scenario.h"
 #include "animals.h"
@@ -38,18 +37,27 @@ std::vector<Vector3> SentinelPos() {
 
 int Sentinels() { return (int)SentinelPos().size(); }
 
-bool Solid(const Planetoid& body, Vector3 local) { // rock or a built cube
+bool Solid(const Planetoid& body, Vector3 local) { // rock or any built part
     if (body.field->density(local, body.edits.get()) >= ISO_LEVEL) return true;
     Plot* pl = body.plots ? body.plots->plotFor(local, 0.0f, false) : nullptr;
     if (!pl) return false;
     const int id = pl->partAt(pl->cellAt(pl->toPlot(local)));
-    return id >= 0 && id < (int)pl->parts.size() && pl->parts[id].type == PartType::Cube;
+    return id >= 0 && id < (int)pl->parts.size();
 }
 
 bool Sees(const Planetoid& body, Vector3 eye, Vector3 at) {
     const float len = Vector3Distance(eye, at);
     for (float d = 0.0f; d < len - 0.3f; d += 0.1f)
         if (Solid(body, Vector3Lerp(eye, at, d / len))) return false;
+    return true;
+}
+
+// Room round the eye, so the near plane is in no wall (job 1562: the eye passed the line test but sat against one).
+bool Clear(const Planetoid& body, Vector3 eye) {
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            for (int z = -1; z <= 1; ++z)
+                if (Solid(body, Vector3Add(eye, Vector3{ 0.4f * x, 0.4f * y, 0.4f * z }))) return false;
     return true;
 }
 
@@ -69,7 +77,7 @@ bool PickView(ScenarioCtx& c, int i, Vector3& eye, Vector3& at) {
             const float a = (float)(b + 5 * k) * 2.0f * PI / 16.0f;
             const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a)));
             eye = Vector3Add(at, Vector3Add(Vector3Scale(side, out[k]), Vector3Scale(up, high[k] + lift)));
-            if (Sees(*c.body, eye, at)) return true;
+            if (Clear(*c.body, eye) && Sees(*c.body, eye, at) && Sees(*c.body, eye, Vector3Add(at, Vector3Scale(up, 0.5f)))) return true;
         }
     return false;
 }
@@ -78,7 +86,9 @@ bool PickView(ScenarioCtx& c, int i, Vector3& eye, Vector3& at) {
 SCENARIO("capture/precursorguards") {
     s.tags = { "capture" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day" };
+    // --record-hud 0 here, not left to the job: the last step counts Recorder_WantsFrame(false), which is never true with
+    // the HUD recorded (job 1562: 6 frames taken, the step saw none and ran out of time)
+    s.args = { "--day", "--no-hud", "--record-hud", "0" };
     s.timeout = 900.0;
     s.record = false; // (the capture job's own --record)
     s.needsRender = true;
