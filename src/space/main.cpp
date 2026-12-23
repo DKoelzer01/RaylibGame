@@ -172,6 +172,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "gearbenchplay.h"
 #include "fluid.h"
 #include "s0spot.h"
+#include "s0world.h"
 #include "contraption.h"
 #include "watersurface.h"
 #include "waterfield.h"
@@ -11578,6 +11579,8 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
+        // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
+        if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
             // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet
