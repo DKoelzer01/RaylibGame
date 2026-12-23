@@ -16,6 +16,7 @@
 #include <raylib.h>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -344,7 +345,9 @@ public:
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     int microTriangles() const; // (#3405) triangles in the built micro meshes
     int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
-    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw
+    // (#5690) The sections holding a cell of a part `changed` says yes to (an art model came or went). Asks every cell's part.
+    void remeshWhere(const std::function<bool(const Part&)>& changed);
     void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
     ~Plot();
 
@@ -413,6 +416,9 @@ private:
 };
 
 // All plots of one body.
+// (#5690) Main-thread section meshing a frame (ms); one section may overrun it.
+constexpr double kPlotMeshBudgetMs = 12.0;
+
 class PlotSet {
 public:
     std::vector<std::unique_ptr<Plot>> plots;
@@ -429,6 +435,9 @@ public:
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     void save(FILE* f, uint64_t bodyNetId = 0) const; // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan
     bool load(FILE* f);
+    // (#5690) Main thread, once a frame before the plots draw: rebuild dirty sections, nearest to eye (render space)
+    // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.
+    void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
     uint32_t nextId = 1;

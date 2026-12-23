@@ -1428,6 +1428,39 @@ void Plot::remeshAll() {
     microAllDirty = true; // (#3405) the micro meshes cull against part shapes too, so they are rebuilt as well
 }
 
+void Plot::remeshWhere(const std::function<bool(const Part&)>& changed) {
+    std::unordered_set<Int3> keys;
+    for (const auto& c : cells) if (changed(parts[c.second.part])) keys.insert(SectionOf(c.first));
+    for (const Int3& key : keys) touchSection(key);
+}
+
+void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
+    struct Job { float d2; Plot* plot; Int3 key; };
+    std::vector<Job> jobs;
+    for (auto& p : plots) {
+        if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
+        const Matrix model = p->cellModel(body, renderOrigin);
+        for (const Int3& k : p->dirtyKeys)
+            jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
+    }
+    if (jobs.empty()) return;
+    PROFILE_SCOPE("plot remesh"); JP_SCOPE("mesh.rebuild"); // PROBE bucket
+    std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
+    const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unordered_set<Plot*> built;
+    for (const Job& j : jobs) {
+        Plot::Section& s = j.plot->sections[j.key];
+        j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+        built.insert(j.plot);
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
+    }
+    for (Plot* p : built) {
+        std::vector<Int3>& d = p->dirtyKeys;
+        d.erase(std::remove_if(d.begin(), d.end(), [p](const Int3& k) { return !p->sections[k].dirty; }), d.end());
+    }
+}
+
 // (#3405) One finished section: its near mesh and its far LOD mesh (the same section downsampled).
 struct MicroDone {
     Int3 key;
@@ -1957,7 +1990,6 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
     const double probeMicro0 = probeOn ? GetTime() : 0.0; // (#3564)
-    rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
     if (probeOn) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
@@ -2056,7 +2088,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
     JP_SCOPE("plot.depth");
-    // (#3564) No rebuild here: Plot::draw runs rebuildDirty / updateMicro once a frame for every plot on the body, and
+    // (#3564) No rebuild here: PlotSet::meshDirty and Plot::draw (updateMicro) run once a frame before this, and
     // the shadow pass runs before the main pass, so a part placed this frame casts its shadow from the next one. What
     // is left is the cull. ctx.frustum is the cascade's frustum (scene.cpp renderCascade puts
     // Frustum::fromViewProj of the cascade's view-projection into the shadow context), so a plot or a section outside
@@ -3831,6 +3863,48 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
     const long before = Plot_Stats().byIdCalls;
     plots.farUpdate(body, ctx);
     EXPECT_EQ(Plot_Stats().byIdCalls, before);
+}
+
+// (#5690) A spent budget still builds one section a call, the nearest to the eye first; the rest stay dirty. The
+// sections are emptied first, so no mesh is uploaded (no GL here).
+TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 near = { 5, 5, 5 }, far = { 5 + 10 * kSectionCells, 5, 5 };
+    const int a = p->place({ PartType::Cube, far, 0, 0 }), b = p->place({ PartType::Cube, near, 0, 0 });
+    ASSERT_TRUE(p->remove(a));
+    ASSERT_TRUE(p->remove(b));
+    ASSERT_EQ(p->dirtySectionCount(), 2);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf(near)), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_FALSE(p->sectionDirtyAt(near));
+    EXPECT_TRUE(p->sectionDirtyAt(far));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+}
+
+// (#5690) An art swap dirties only the sections holding a part whose answer changed.
+TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
+    Planetoid body("remesh-where-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 cube = { 5, 5, 5 }, chest = { 5 + 10 * kSectionCells, 5, 5 };
+    ASSERT_GE(p->place({ PartType::Cube, cube, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Chest, chest, 0, 0 }), 0);
+    auto* const hook = gPartArtModelOf;
+    gPartArtModelOf = [](const Part&) { return true; }; // every part drawn by a model: empty meshes, no GL upload
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+    gPartArtModelOf = hook;
+    ASSERT_EQ(p->dirtySectionCount(), 0);
+    p->remeshWhere([](const Part& q) { return q.type == PartType::Chest; });
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_TRUE(p->sectionDirtyAt(chest));
+    EXPECT_FALSE(p->sectionDirtyAt(cube));
 }
 
 // (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own
