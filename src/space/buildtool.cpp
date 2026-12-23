@@ -1143,6 +1143,7 @@ namespace {
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
     double crankAt = -10.0; // (#1269) the last frame a hand crank was turned (GetTime)
+    double crankSentAt = -10.0; // (#1311) joined: the last crank request (the host holds it 0.3 s: kCrankHoldTicks)
 }
 bool BuildTool_AimingCampfire() { return machineAim.part >= 0 && machineAim.type == PartType::Campfire; }
 bool BuildTool_AimingController() { return machineAim.part >= 0 && machineAim.type == PartType::MbController; }
@@ -1481,7 +1482,11 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     if (machineAim.type == PartType::HandCrank) { // (#1269) hold RMB (outside build mode) to turn it
-        if (!buildTool.active && in.down(Act::Secondary)) { Factory::Crank(machineAim.body, machineAim.plot, machineAim.part); crankAt = GetTime(); }
+        if (!buildTool.active && in.down(Act::Secondary)) {
+            if (!MachineAct_Remote()) Factory::Crank(machineAim.body, machineAim.plot, machineAim.part);
+            else if (GetTime() - crankSentAt >= kCrankSendEvery) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActCrank, std::string(), 0, 0, 0); crankSentAt = GetTime(); } // (#1311)
+            crankAt = GetTime();
+        }
         return;
     }
     if (IsRotationPart(machineAim.type) && !IsMachine(machineAim.type)) return; // shafts, cogs, gearboxes, gauges: looked at only
@@ -1698,7 +1703,7 @@ void Machine_DrawHUD() {
         return;
     }
     if (IsRotationPart(machineAim.type) && !IsMachine(machineAim.type)) { // (#1269) a shaft line: its speed and its network's load
-        const RotationView rv = Factory::RotationAt(machineAim.body, machineAim.plot, machineAim.part);
+        const RotationView rv = Factory::RotationLookAt(machineAim.body, machineAim.plot, machineAim.part);
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool crank = machineAim.type == PartType::HandCrank;
         DrawRectangle(x - 8, y - 6, 420, crank ? 100 : 76, Fade(BLACK, 0.55f));
