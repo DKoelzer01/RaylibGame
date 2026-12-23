@@ -126,6 +126,9 @@ struct TierConfig {
     int jumpFrPermille = 3000;
     int jumpDhUm = 500000;
     int speedCapMmS = 20000;
+    // (#4176) true: a steep surface (K1) and a jump (K2) alone open no 3D box; roofs, falls, edits, drops, airborne water and
+    // the speed cap (K3) do. For rivers: 3D cells hold a plain channel up (0.26 m in a 13 m wide one)
+    bool plainIn2D = false;
     // demote (hysteresis)
     int demoteSlopePermille = 150;
     int demoteFrPermille = 2000;

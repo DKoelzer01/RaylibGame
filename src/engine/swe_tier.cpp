@@ -194,7 +194,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
                    a.surfUm() >= a.lidUm || b.surfUm() >= b.lidUm; // at its lid a column's level is a head (G1 sees it)
         if (wa && wb && !src) {
             const int64_t de = Abs64(a.surfUm() - b.surfUm());
-            if (de * 1000 > (int64_t)cfg.slopePermille * dxUm && std::max(a.depthUm, b.depthUm) >= cfg.minDepthUm)
+            if (!cfg.plainIn2D && de * 1000 > (int64_t)cfg.slopePermille * dxUm && std::max(a.depthUm, b.depthUm) >= cfg.minDepthUm)
                 k1face = 1;
             if (de * 1000 >= (int64_t)cfg.demoteSlopePermille * dxUm) calm = 0;
         }
@@ -212,7 +212,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
         }
         if (dn.depthUm >= cfg.wetUm && !src) {
             const int64_t dh = dn.depthUm - up.depthUm;
-            if (dh > cfg.jumpDhUm && FrAbove(uu, up.depthUm, cfg.jumpFrPermille) &&
+            if (!cfg.plainIn2D && dh > cfg.jumpDhUm && FrAbove(uu, up.depthUm, cfg.jumpFrPermille) &&
                 std::max(up.depthUm, dn.depthUm) >= cfg.minDepthUm) {
                 why |= WhyK2;
             }

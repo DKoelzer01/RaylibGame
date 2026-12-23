@@ -85,6 +85,7 @@ struct ColumnSource {
 };
 
 struct Config {
+    Config() { tier.plainIn2D = true; }   // rapids and steps under 1 m stay on the 2D grid
     int regionNx = 4096, regionNy = 4096; // multiples of 16
     int layers = 64;                      // cells up from the region's floor, 1 m each
     int window = 256;                     // columns a side, a multiple of 16

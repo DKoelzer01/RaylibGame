@@ -1528,6 +1528,35 @@ std::pair<double, double> OffM(const Site& a, const Site& b, int W, int margin) 
     return { worst, sum / std::max(1, n) };
 }
 
+// (#4176) Steps of 0.7 m, one every 12 columns, are no falls: the river runs over them on the 2D grid. With the kinematic
+// triggers on, the same river gets a 3D box.
+TEST(S0Sites, AStepUnderAFallOpensNoBox) {
+    auto steps = [f = FallRiver(0)](int i, int j) {
+        Column col = f(i, j);
+        const bool river = col.flow != Flow::None;
+        col.bedUm = 2000000 + std::clamp(i / 12 - 5, 0, 8) * 700000 + (river ? 0 : 3000000);
+        if (river) col.depthUm = 1000000;
+        return col;
+    };
+    for (const bool plain : { true, false }) {
+        SCOPED_TRACE(plain ? "plain channels in 2D" : "kinematic triggers on");
+        Config c = Small();
+        EXPECT_TRUE(c.tier.plainIn2D);
+        c.tier.plainIn2D = plain;
+        Site s(c, std::make_shared<FnSource>(steps));
+        s.update(100, 100);
+        bool boxed = false;
+        for (int t = 0; t < 2400; ++t) {
+            s.tick();
+            boxed |= s.window()->hasBox();
+        }
+        EXPECT_EQ(boxed, !plain);
+        EXPECT_GT(s.ledger().leftEdges, 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+    }
+}
+
 // A window opens settled: from its first tick the river stays as it is. Started twice as deep as the flow keeps it.
 TEST(S0Sites, AWindowOpensSettled) {
     Config c = Small();
