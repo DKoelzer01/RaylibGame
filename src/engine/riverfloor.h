@@ -2,8 +2,9 @@
 #define RIVERFLOOR_H
 
 // Step 2 of the one-terrain model (#2516), the write-back: the solved valley floor (riversolve.h) put into the bake's 50 m
-// ground, between two routings (erosion.cpp routeFinal). Off by default: RAYLIBGAME_RIVER_FLOOR=1. Pure: a grid of cells
-// given by their neighbours and directions, so a test can run it on a small one.
+// ground after its routing (erosion.cpp routeFinal), which keeps every river's course. Off by default:
+// RAYLIBGAME_RIVER_FLOOR=1. Pure: a grid of cells given by their neighbours and directions, so a test can run it on a
+// small one.
 
 #include "envflag.h"
 #include "riversolve.h"
@@ -29,30 +30,44 @@ constexpr float kShore = 0.3f;       // m over a lake's level: the ground round 
 
 struct Stats {
     long nodes = 0, lakeCells = 0, lowered = 0, raised = 0; // river cells; lake cells held; cells moved down / up over 0.5 m
+    long pondCells = 0;                                     // pond cells held
     int uphill = 0;                                         // solved links that run uphill (0 by construction)
     long cut = 0;                                           // links dropped to break a loop in the receivers
-    float maxDown = 0.0f, maxUp = 0.0f;
     double solveS = 0.0, writeS = 0.0;
 };
 
-// The first routing's state: h the ground (changed here), hf the filled surface, area the drainage, recv each cell's
-// receiver. neighbours(g, int out[8]) with -1 for none; dir(g) a unit vector,
-// R the planet's radius. floor (out): per river cell (area >= kRiverArea, not an outlet) its solved level, else NaN.
+// The finished routing's state: h the stored ground (changed here), hf its filled levels, area the drainage, recv each
+// cell's receiver, ponds (empty or per cell) the ponds' cells. neighbours(g, int out[8]) with -1 for none; dir(g) a unit
+// vector, R the planet's radius. floor (out): per river cell (area >= kRiverArea, not an outlet) its solved level, else
+// NaN. held (out): per cell, 1 in a lake or pond: its ground and level stay.
 template <class Neighbours, class Dir>
 Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::vector<float>& area, const std::vector<int>& recv,
-                const std::vector<uint8_t>& outlet, const Neighbours& neighbours, const Dir& dir,
-                float R, std::vector<float>& floor) {
+                const std::vector<uint8_t>& outlet, const std::vector<uint8_t>& ponds, const Neighbours& neighbours, const Dir& dir,
+                float R, std::vector<float>& floor, std::vector<uint8_t>& held) {
     Stats st;
     const int G = (int)h.size();
     auto t0 = std::chrono::steady_clock::now();
     auto lap = [&t0] { const auto t = std::chrono::steady_clock::now(); const double s = std::chrono::duration<double>(t - t0).count(); t0 = t; return s; };
     int nb[8];
     auto filled = [&](int g) { return !outlet[g] && hf[g] - h[g] > 0.05f; };
-    // Lakes: the filled basins deeper than kLakeDepth. keep: the level under which the ground is not lowered (the lake's
-    // own cells and two rings round it), so no lake drains through a cut beside it.
-    std::vector<uint8_t> lake(G, 0), seen(G, 0);
+    // Held water: the filled basins deeper than kLakeDepth (lakes) and the ponds. keep: the level round each under which
+    // the ground is not lowered (two rings); ring ground already at or under it (the sill) is not raised either.
+    held.assign(G, 0);
+    std::vector<uint8_t> seen(G, 0);
     std::vector<float> keep(G, -1e30f);
     std::vector<int> cells, ring, next;
+    auto hold = [&](const std::vector<int>& water, float level) {
+        for (int c : water) { held[c] = 1; keep[c] = 1e30f; }
+        ring = water;
+        for (int r = 0; r < 2; ++r) {
+            next.clear();
+            for (int c : ring) {
+                neighbours(c, nb);
+                for (int o : nb) if (o >= 0 && !held[o] && keep[o] < level + kShore) { keep[o] = level + kShore; next.push_back(o); }
+            }
+            ring.swap(next);
+        }
+    };
     for (int g0 = 0; g0 < G; ++g0) {
         if (seen[g0] || !filled(g0)) continue;
         cells.assign(1, g0); seen[g0] = 1;
@@ -64,18 +79,11 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
             for (int o : nb) if (o >= 0 && !seen[o] && filled(o)) { seen[o] = 1; cells.push_back(o); }
         }
         if (level - low <= kLakeDepth || level <= 1.0f) continue;
-        for (int c : cells) { lake[c] = 1; keep[c] = 1e30f; }
         st.lakeCells += (long)cells.size();
-        ring = cells;
-        for (int r = 0; r < 2; ++r) {
-            next.clear();
-            for (int c : ring) {
-                neighbours(c, nb);
-                for (int o : nb) if (o >= 0 && !lake[o] && keep[o] < level + kShore) { keep[o] = level + kShore; next.push_back(o); }
-            }
-            ring.swap(next);
-        }
+        hold(cells, level);
     }
+    for (int g = 0; g < (int)ponds.size(); ++g)
+        if (ponds[g] && !held[g]) { ++st.pondCells; hold({ g }, std::max(h[g], hf[g])); }
     // The solver's river graph.
     std::vector<int> nodeOf(G, -1), cellOfNode, topo;
     for (int g = 0; g < G; ++g)
@@ -85,7 +93,7 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     std::vector<riversolve::Node> nodes(M);
     for (int k = 0; k < M; ++k) {
         const int g = cellOfNode[k], r = recv[g], down = r >= 0 ? nodeOf[r] : -1;
-        nodes[k] = { down, hf[g], down >= 0 ? Vector3Distance(dir(g), dir(r)) * R : 0.0f, std::sqrt(area[g] / 7.06e6f), lake[g] != 0, filled(g) };
+        nodes[k] = { down, hf[g], down >= 0 ? Vector3Distance(dir(g), dir(r)) * R : 0.0f, std::sqrt(area[g] / 7.06e6f), held[g] != 0, filled(g) };
     }
     // Sources first, by the links themselves: a breach lowers cells the flood had already passed, so the flood's order
     // reversed is not one (the solver read past its arrays on it). A node in a loop, or below one, becomes a mouth.
@@ -106,7 +114,8 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     std::vector<float> move(M, 0.0f);
     for (int k = 0; k < M; ++k) {
         floor[cellOfNode[k]] = L[k];
-        move[k] = L[k] - nodes[k].level;
+        const int g = cellOfNode[k];
+        move[k] = held[g] ? 0.0f : std::clamp(L[k] - h[g], -kLimit, kLimit); // the stored ground onto the floor
         if (nodes[k].down >= 0 && L[nodes[k].down] - L[k] > 0.01f) ++st.uphill;
     }
     st.solveS = lap();
@@ -135,28 +144,24 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     const std::vector<float> down = spread(-1.0f), up = spread(1.0f);
     std::vector<float> out = h;
     for (int g = 0; g < G; ++g) {
-        if (outlet[g] || lake[g] || (down[g] == 0.0f && up[g] == 0.0f)) continue;
-        float v = h[g] + up[g] - down[g];
-        v = std::max(v, std::min(h[g], keep[g]));
-        out[g] = std::max(v, std::min(h[g], 0.5f));
+        if (outlet[g] || held[g] || h[g] <= keep[g] || (down[g] == 0.0f && up[g] == 0.0f)) continue;
+        out[g] = std::max({ h[g] + up[g] - down[g], keep[g], std::min(h[g], 0.5f) });
     }
     // The rivers' own cells carry exactly their own move, and the ground beside one is never lowered under it.
     for (int k = 0; k < M; ++k) {
         const int g = cellOfNode[k];
-        if (lake[g]) continue;
-        out[g] = std::max(std::max(h[g] + move[k], std::min(h[g], keep[g])), std::min(h[g], 0.5f));
+        if (held[g] || h[g] <= keep[g]) continue;
+        out[g] = std::max({ h[g] + move[k], keep[g], std::min(h[g], 0.5f) });
     }
     for (int k = 0; k < M; ++k) {
         const int g = cellOfNode[k];
         neighbours(g, nb);
-        for (int o : nb) if (o >= 0 && nodeOf[o] < 0 && !outlet[o] && !lake[o]) out[o] = std::max(out[o], std::min(h[o], out[g]));
+        for (int o : nb) if (o >= 0 && nodeOf[o] < 0 && !outlet[o] && !held[o]) out[o] = std::max(out[o], std::min(h[o], out[g]));
     }
     for (int g = 0; g < G; ++g) {
         const float d = out[g] - h[g];
         if (d < -0.5f) ++st.lowered;
         if (d > 0.5f) ++st.raised;
-        st.maxDown = std::max(st.maxDown, -d);
-        st.maxUp = std::max(st.maxUp, d);
     }
     h.swap(out);
     st.writeS = lap();
