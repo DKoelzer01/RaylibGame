@@ -383,8 +383,12 @@ namespace {
     void RemoteSurvivalStep(Scene& world, Remote& r, const PlayerInput& in, float dt) {
         Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
     }
+    void Host_StepRemotePoise(Remote& r, float dt) { // (#5840) as Combat_Step does for the local player: a stagger ends, poise comes back
+        if (Combat3_On()) Poise_Step(r.survival.poise, dt);
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
+            Host_StepRemotePoise(r, (float)(SimTick() - r.tick) * SimDt()); // (#5840) by the sim time passed, inputs or none
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false);
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
@@ -4996,6 +5000,30 @@ TEST(HostLoadout, TheHeldItemCountsOnlyWhenThePlayerHasIt) {
     EXPECT_EQ(HeldItem(id + 1), "") << "no such session";
     remotes.erase(id);
     sessions.pop_back();
+}
+
+// (#5840) A remote's stagger ends by the sim time passed, so a later hit staggers him again, and worn poise comes back.
+TEST(HostDefence, RemoteStaggerEndsAndPoiseRecovers) {
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5840u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    auto pass = [&](int seconds) { r.tick = SimTick() - seconds * kSimHz; StepRemotes(world); };
+    EXPECT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    pass(2); // the stagger ends
+    EXPECT_FALSE(Poise_Staggered(r.survival.poise));
+    pass(2); // and the immune window after it
+    EXPECT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    EXPECT_EQ(r.survival.staggers, 2);
+    pass(2); pass(2);
+    DamageEvent light; light.amount = 1.0f; light.poise = 5.0f;
+    Combat_DamageFor(r.survival, r.player, light);
+    EXPECT_LT(r.survival.poise.value, r.survival.poise.max);
+    pass(10);
+    EXPECT_FLOAT_EQ(r.survival.poise.value, r.survival.poise.max);
+    remotes.erase(id);
 }
 
 // (#5300) A remote's strain and taint fade on the server by the sim time passed, with no input from it.
