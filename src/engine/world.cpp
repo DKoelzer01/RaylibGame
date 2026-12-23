@@ -866,13 +866,14 @@ void Planetoid::draw(const RenderContext& ctx) {
     // #243: nodes done fading out leave the list here, each frame, cheaply (re-running the LOD selection every frame while
     // a fade lasted cost walking ~2 ms of CPU); the next LOD pass frees them as undesired.
     { PROFILE_SCOPE("drawList:fade erase");
-    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; }))
+    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; })) {
         drawList.erase(std::remove_if(drawList.begin(), drawList.end(), [&](Chunk* c) {
             if (!c->fadeOut || now - c->fadeT0 < Chunk::kLodFadeSeconds) return false;
             c->fadeOut = false; c->fadeT0 = -1.0;
             return true;
         }), drawList.end());
-        syncDrawRecs();
+        syncDrawRecs(); // only when something left: an unconditional rebuild walks every chunk each frame
+    }
     }
     if (drawRecs.size() != drawList.size()) syncDrawRecs(); // a list set by hand (tests)
     { PROFILE_SCOPE("drawList:queue");
