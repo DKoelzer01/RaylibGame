@@ -2923,7 +2923,10 @@ TEST(Structures, SiteClearingFollowsFromItsPlot) {
     ASSERT_TRUE(body.plots != nullptr);
     ASSERT_EQ(body.plots->plots.size(), 1u);
     const Vector3 origin = body.plots->plots[0]->origin.toFloat();
-    EXPECT_FLOAT_EQ(SiteClearingAt(body, *pf, origin), SiteClearRadius(sets[site.set]));
+    Set poolSet; // (the ring site may be a pool set: the size is its plan's, as BuildSite's)
+    const Set* built = SiteBuiltSet(*pf, site, pf->elevation(site.dir), poolSet);
+    ASSERT_TRUE(built != nullptr);
+    EXPECT_FLOAT_EQ(SiteClearingAt(body, *pf, origin), SiteClearRadius(*built));
     const Vector3 elsewhere = Vector3Add(origin, Vector3Scale(Vector3Normalize(Vector3CrossProduct(origin, { 0, 1, 0 })), 30.0f));
     EXPECT_EQ(SiteClearingAt(body, *pf, elsewhere), 0.0f);
     Structures_Reset();
