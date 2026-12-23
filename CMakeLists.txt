@@ -351,7 +351,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     message(STATUS "game_tests: ${n_unit} source files carry unit tests")
 
     add_library(game_space STATIC $<TARGET_OBJECTS:game_objs>) # the game's objects as a library (no recompile)
-    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
     add_dependencies(game_tests game_version) # kGameVersion (menus.cpp)
     target_compile_definitions(game_tests PRIVATE RAYLIBGAME_UNIT_TESTS=1)
     target_include_directories(game_tests PRIVATE src/engine src/space tests/unit)
@@ -377,7 +377,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     # (`--gtest_filter='Fuzz*'`). Built only on request (`cmake --build <dir> --target game_tests_san`): only the files
     # that carry tests are instrumented, the game's libraries are linked as they are.
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MINGW)
-        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
         add_dependencies(game_tests_san game_version)
         target_compile_definitions(game_tests_san PRIVATE RAYLIBGAME_UNIT_TESTS=1)
         target_include_directories(game_tests_san PRIVATE src/engine src/space tests/unit)
