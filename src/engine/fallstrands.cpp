@@ -17,12 +17,6 @@ int Sign(uint8_t face) { return face == s0snap::kEast || face == s0snap::kNorth 
 
 uint32_t Key(int i, int j, int face) { return (uint32_t)face << 28 | (uint32_t)j << 14 | (uint32_t)i; }
 
-// A point of one column's path: flow = metres along the face's axis (x for west and east faces), z up.
-struct Point {
-    float flow = 0, z = 0, fallen = 0;
-};
-using Path = std::array<Point, kRows + 1>;
-
 // One lip face's water from the lip to the bottom.
 struct Chain {
     uint8_t face = 0;
@@ -113,10 +107,11 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             last = d;
         }
         const auto was = landed.find(key);
-        if (AtBottom(*last)) now[key] = s.tick;
-        else if (was != landed.end() && s.tick - was->second <= kHoldTicks) now[key] = was->second;
+        if (AtBottom(*last)) now[key] = { s.tick, Resample(line) };
+        else if (was != landed.end() && s.tick - was->second.tick <= kHoldTicks) now[key] = was->second;
         else continue;
-        chains.push_back({ top->face, alongY ? top->j : top->i, alongY ? top->i : top->j, line[0].z, Resample(line) });
+        const Path& path = now[key].path;
+        chains.push_back({ top->face, alongY ? top->j : top->i, alongY ? top->i : top->j, path[0].z, path });
     }
     landed = std::move(now);
 
@@ -298,7 +293,9 @@ TEST(FallStrands, LandedStaysOverAShortGapAndADryFallGoesAtOnce) {
     ASSERT_EQ(fallstrands::Build(s, {}, landed).size(), 1u);
     s.drop.resize(3); // the lower step stops running
     s.tick = 100 + fallstrands::kHoldTicks;
-    EXPECT_EQ(fallstrands::Build(s, {}, landed).size(), 1u);
+    const auto held = fallstrands::Build(s, {}, landed);
+    ASSERT_EQ(held.size(), 1u);
+    EXPECT_FLOAT_EQ(held[0].foot.z, 2.0f); // still down to the pool, not ending on the step
     s.tick += 1;
     EXPECT_TRUE(fallstrands::Build(s, {}, landed).empty());
     for (int j = 0; j < 3; ++j) AddDrop(s, 8, j);

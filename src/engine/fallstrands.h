@@ -8,6 +8,7 @@
 
 #include "s0snapshot.h"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -37,8 +38,19 @@ struct Sheet {
     Vertex foot;                  // the middle of the foot row
 };
 
-// The lip faces that have landed: (face, column) -> the last tick the water under it reached the bottom. One per spot.
-using Landed = std::map<uint32_t, int64_t>;
+// A point of one column's path: flow = metres along the face's axis (x for west and east faces), z up.
+struct Point {
+    float flow = 0, z = 0, fallen = 0;
+};
+using Path = std::array<Point, kRows + 1>;
+
+// The lip faces that have landed: (face, column) -> the last tick the water under it reached the bottom, and the path it
+// took then, which is drawn while it is held. One per spot.
+struct Fall {
+    int64_t tick = 0;
+    Path path{};
+};
+using Landed = std::map<uint32_t, Fall>;
 
 // groundUm (nx * ny, um above the box floor) is the drawn ground: heights are that plus the water's depth. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
