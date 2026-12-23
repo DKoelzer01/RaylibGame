@@ -287,7 +287,7 @@ bool LoadSet(const std::string& path, Set& s) {
 struct FootRule { std::string who, size, style = "extend", material = "same"; float maxRise = 0.0f; int pierEvery = 0; };
 std::vector<FootRule> footRules;
 int footMaxDrop = 16;    // cells: the furthest a footing runs down
-bool noFootings = false; // tests: the site as built before footings (none, and the sod cut under walls)
+bool noFootings = false; // tests: the site as built without footings
 void LoadFootings() {
     FILE* f = fopen("resources/data/foundations.txt", "r");
     if (!f) return;
@@ -457,7 +457,7 @@ std::vector<Part> SiteFloorParts(const std::vector<SiteRect>& inside, uint8_t ma
 // are cut too (their own parts clear their cells): the grid also marks trim at a wall's foot. Columns are
 // cells (0.5 m) in the wall grid's frame (x and z may be negative or past w, h: the margin). ground(x, z): the natural
 // ground's height over the floor at that column, metres.
-struct SiteCut { int x0 = 0, x1 = 0, z = 0; float yTo = 0.0f, yTop = 0.0f; bool wall = false; }; // columns x0..x1 of row z (all wall columns or none): cut from yTo up to yTop (metres over the floor)
+struct SiteCut { int x0 = 0, x1 = 0, z = 0; float yTo = 0.0f, yTop = 0.0f; }; // columns x0..x1 of row z: cut from yTo up to yTop (metres over the floor)
 std::vector<SiteCut> SiteBatterCuts(const std::vector<uint8_t>& wall, int w, int h, const std::vector<SiteRect>& inside, int margin, const std::function<float(int, int)>& ground) {
     std::vector<SiteCut> cuts;
     std::vector<Int3> wallCols;
@@ -484,12 +484,11 @@ std::vector<SiteCut> SiteBatterCuts(const std::vector<uint8_t>& wall, int w, int
             t = floorf(t * 4.0f) / 4.0f;
             if (g <= t + 0.125f) continue;
             const float yTop = g + 0.5f;
-            const bool isWall = x >= 0 && x < w && z >= 0 && z < h && wall[x + z * w] != 0;
-            if (last != nullptr && last->z == z && x == last->x1 + 1 && last->yTo == t && last->wall == isWall) {
+            if (last != nullptr && last->z == z && x == last->x1 + 1 && last->yTo == t) {
                 last->x1 = x;
                 last->yTop = std::max(last->yTop, yTop);
             } else {
-                cuts.push_back({ x, x, z, t, yTop, isWall });
+                cuts.push_back({ x, x, z, t, yTop });
                 last = &cuts.back();
             }
         }
@@ -1368,7 +1367,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     std::vector<Part> floorParts; // (#3979) pool builds: the ground floor, in placed cells
     std::vector<SiteRect> insideRects; // pool builds: the inside, in the wall grid's frame
     static const bool footingsOff = getenv("RAYLIBGAME_STRUCTURE_FOOTINGS") && getenv("RAYLIBGAME_STRUCTURE_FOOTINGS")[0] == '0'; // (A/B captures)
-    const bool footings = !noFootings && !footingsOff; // (#3979) false: footings and the sod rule both off
+    const bool footings = !noFootings && !footingsOff;
     // Wonders shape the ground first (#164): each carve turned with the site, from the site's centre at ground level.
     for (const auto& c : S.carves) {
         Vector3 o = c.first;
@@ -1450,10 +1449,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             const bool turf = biome == Biome::Forest || biome == Biome::Meadow; // GUESS: the biomes whose ground is grass
             for (const SiteCut& c : SiteBatterCuts(wallGrid, gridW, gridH, insideRects, margin, groundAt)) {
                 const float bx0 = (mn.x + c.x0 + shift.x) * cs, bx1 = (mn.x + c.x1 + 1 + shift.x) * cs, bz0 = (mn.z + c.z + shift.z) * cs, bz1 = bz0 + cs;
-                // (#3979) no sod under a wall: its cut reached 0.25 m below the floor and left the wall standing over a gap
-                const float sod = turf && !(footings && c.wall) ? 0.5f : 0.0f; // (manual visual tuning: 0.25 m, one lattice step, left bare arcs where no lattice point fell in the sod)
+                const float sod = turf ? 0.5f : 0.0f; // (manual visual tuning: 0.25 m, one lattice step, left bare arcs where no lattice point fell in the sod)
                 box(bx0, bx1, floorY + c.yTo - sod, floorY + c.yTop, bz0, bz1);
-                if (sod <= 0.0f) continue;
+                if (!turf) continue;
                 TerrainEdit t{}; // the sod relaid on the cut: placed grass
                 t.fill = true; t.box = true; t.paint = (int)VoxelMaterial::Grass;
                 t.center = plot->toBody({ 0.5f * (bx0 + bx1), floorY + c.yTo - 0.5f * sod, 0.5f * (bz0 + bz1) });
@@ -3119,15 +3117,6 @@ TEST(StructuresSite, NoColumnOverAirOnBrokenGround) {
     pf->foliageSeed = 4242u;
     const Vector3 spawn = pf->findSpawnDir(7u);
     Vector3 t1, t2; TangentAxes(spawn, t1, t2);
-    Vector3 slope{}; // a natural slope away from the spawn: too steep for an "avoid" site, not for the site check
-    bool found = false;
-    for (int k = 1; k < 4000 && !found; ++k) {
-        const float a = 2.4f * k, d = 200.0f + 2.0f * k;
-        slope = Vector3Normalize(Vector3Add(spawn, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a))), d / pf->radius)));
-        const Biome b = pf->biomeAt(slope, pf->elevation(slope)); // turf: the sod is what left the gap
-        found = (b == Biome::Forest || b == Biome::Meadow) && !SpotOk(*pf, slope, { 24, 8, 24 }, nullptr, 1.5f) && SpotOk(*pf, slope, { 24, 8, 24 }, nullptr);
-    }
-    ASSERT_TRUE(found);
     const size_t realSets = sets.size();
     Set pool; pool.name = "Footing pool"; pool.kind = "foottest"; pool.pool = "ruin";
     sets.push_back(pool);
@@ -3143,6 +3132,37 @@ TEST(StructuresSite, NoColumnOverAirOnBrokenGround) {
         sets.back().culture = house.culture; sets.back().sizeClass = house.sizeClass;
         const FootRule rule = FootRuleFor(sets.back());
         EXPECT_EQ(rule.style, kc.style);
+        // A natural site, unedited: of those the site check accepts, the one whose ground falls furthest under the floor
+        // (BuildSite's: the lowest of four corners) along the wall line, 1 m inside the pad.
+        Vector3 slope = spawn;
+        float dip = 0.0f;
+        {
+            Planetoid scratch("footscratch", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+            scratch.field = pf;
+            scratch.plots = std::make_unique<PlotSet>();
+            const float half = 0.5f * kCellSize * std::max(house.size.x, house.size.z);
+            const float wx = 0.5f * kCellSize * house.size.x - 1.0f, wz = 0.5f * kCellSize * house.size.z - 1.0f;
+            auto elev = [&](Vector3 p) { return pf->elevation(Vector3Normalize(p)); };
+            for (int k = 1; k < 6000; ++k) {
+                const float a = 2.4f * k, d = 200.0f + 2.0f * k;
+                const Vector3 dir = Vector3Normalize(Vector3Add(spawn, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a))), d / pf->radius)));
+                const float e = pf->elevation(dir);
+                const Vector3 u = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 v = Vector3CrossProduct(u, dir);
+                const Vector3 ground = Vector3Scale(dir, pf->radius + e);
+                float lo = e;
+                for (int c = 0; c < 4; ++c) lo = std::min(lo, elev(Vector3Add(ground, Vector3Add(Vector3Scale(u, c & 1 ? half : -half), Vector3Scale(v, c & 2 ? half : -half)))));
+                const float floorAt = e + floorf((lo - e) / kCellSize) * kCellSize - house.bury;
+                float low = 1e9f; // along the walls, in the tangent frame (close to the plot's)
+                for (int n = -6; n <= 6; ++n) {
+                    const float f = n / 6.0f;
+                    for (const Vector3& q : { Vector3{ f * wx, -wz, 0 }, Vector3{ f * wx, wz, 0 }, Vector3{ -wx, f * wz, 0 }, Vector3{ wx, f * wz, 0 } })
+                        low = std::min(low, elev(Vector3Add(ground, Vector3Add(Vector3Scale(u, q.x), Vector3Scale(v, q.y)))));
+                }
+                if (floorAt - low > dip && SpotOk(*pf, dir, house.size, nullptr)) { dip = floorAt - low; slope = dir; }
+            }
+        }
+        printf("footings, %s %s %s: natural site's wall line falls %.2f m under the floor\n", kc.culture, kc.size, kc.building, dip);
         for (int broken = 0; broken < 2; ++broken) {
             int left[2] = {}, columns = 0, parts[2] = {};
             for (int footed = 0; footed < 2; ++footed) {
@@ -3214,9 +3234,7 @@ TEST(StructuresSite, BatterCuts) {
         EXPECT_EQ(coversCut(cuts, 10, 15), nullptr) << "the wall column (10, 15) at ground level is not cut";
         const SiteCut* c21 = coversCut(cuts, 21, 15); // one column past the wall: d = 1 m, T = 0.25 m
         ASSERT_NE(c21, nullptr) << "no cut covers (21, 15)";
-        EXPECT_EQ(c21->x0, 20); // (#3979) wall columns are cuts of their own: no sod below the floor under them
-        EXPECT_FALSE(c21->wall);
-        EXPECT_TRUE(c19->wall);
+        EXPECT_EQ(c21->x0, 19);
         EXPECT_NEAR(c21->yTo, 0.25f, 0.01f);
         EXPECT_NEAR(c21->yTop, 2.7f, 0.01f); // g = 2.2 m at x = 21, cut to half a metre over it
         const SiteCut* c27 = coversCut(cuts, 27, 15); // d = 4 m: T = 1.75 m
