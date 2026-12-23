@@ -147,23 +147,21 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     ms.publish = lap();
 }
 
-void Spot::Publish() {
-    std::swap(prev, snap);
-    s0snap::Snapshot& s = snap;
-    const swe::Grid& g = h->g;
-    s.tick = h->tickNo();
+void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s) {
+    const swe::Grid& g = w.g;
+    s.tick = w.tickNo();
     s.nx = g.nx();
     s.ny = g.ny();
-    s.nz = in.rock.nz;
+    s.nz = nz;
     s.cellM = g.config().cellMm * 1e-3f;
     s.col.assign((size_t)s.nx * s.ny, s0snap::Column{});
     s.box.clear();
     s.air.clear();
     s.drop.clear();
-    for (int b = 0; b < h->boxCount(); ++b) {
-        const swe::Cells& c = *h->cells(b);
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
         s0snap::Box3 box;
-        box.x0 = h->boxX(b); box.y0 = h->boxY(b);
+        box.x0 = w.boxX(b); box.y0 = w.boxY(b);
         box.nx = c.nx(); box.ny = c.ny(); box.nz = c.nz();
         box.cells.resize((size_t)box.nx * box.ny * box.nz);
         s.box.push_back(std::move(box));
@@ -171,8 +169,8 @@ void Spot::Publish() {
     for (int j = 0; j < s.ny; ++j)
         for (int i = 0; i < s.nx; ++i) {
             s0snap::Column& col = s.col[(size_t)j * s.nx + i];
-            col.bedM = h->bedUm(i, j) * 1e-6f;
-            const int b = h->boxAt(i, j);
+            col.bedM = w.bedUm(i, j) * 1e-6f;
+            const int b = w.boxAt(i, j);
             if (b < 0) {
                 col.depthM = g.depthUm(i, j) * 1e-6f;
                 if (col.depthM > 0) {
@@ -185,9 +183,14 @@ void Spot::Publish() {
             s0snap::Box3& box = s.box[(size_t)b];
             const int ci = i - box.x0, cj = j - box.y0;
             col.box = (int16_t)b;
-            BoxColumn(*h->cells(b), ci, cj, i, j, s.cellM, col, &box.cells[(size_t)cj * box.nx + ci], box.nx * box.ny, s.air);
+            BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col, &box.cells[(size_t)cj * box.nx + ci], box.nx * box.ny, s.air);
         }
     Drops(g, s);
+}
+
+void Spot::Publish() {
+    std::swap(prev, snap);
+    FillSnapshot(*h, in.rock.nz, snap);
 }
 
 void Spot::Tick() {
@@ -214,23 +217,29 @@ bool Spot::Place(Vector3 local, float& x, float& y, float& z) const {
     return z >= 0;
 }
 
-bool Spot::Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const {
+void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out) {
     out.clear();
-    float x, y, z;
-    if (!Place(local, x, y, z)) return false;
-    if (!(reachM > 0)) return true;
-    const float r = std::min(reachM / snap.cellM, (float)(snap.nx + snap.ny)); // columns
+    if (!(reachM > 0)) return;
+    const int nx = w.g.nx(), ny = w.g.ny();
+    const float r = std::min(reachM / cellM, (float)(nx + ny)); // columns
     const int64_t lowUm = std::llround(((double)z - reachM) * 1e6), highUm = std::llround(((double)z + reachM) * 1e6);
-    for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(snap.ny - 1, (int)(y + r + 1)); ++j)
-        for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(snap.nx - 1, (int)(x + r + 1)); ++i) {
+    for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(ny - 1, (int)(y + r + 1)); ++j)
+        for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(nx - 1, (int)(x + r + 1)); ++i) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y, d2 = dx * dx + dy * dy;
-            if (d2 > r * r || h->bedUm(i, j) >= highUm) continue;
-            const int64_t um = h->columnWaterAboveUm(i, j, lowUm);
+            if (d2 > r * r || w.bedUm(i, j) >= highUm) continue;
+            const int64_t um = w.columnWaterAboveUm(i, j, lowUm);
             if (um > 0) out.push_back({ d2, j, i, um });
         }
     std::sort(out.begin(), out.end(), [](const Reachable& a, const Reachable& b) {
         return a.d2 != b.d2 ? a.d2 < b.d2 : a.j != b.j ? a.j < b.j : a.i < b.i;
     });
+}
+
+bool Spot::Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const {
+    out.clear();
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
+    ReachColumns(*h, x, y, z, reachM, snap.cellM, out);
     return true;
 }
 
