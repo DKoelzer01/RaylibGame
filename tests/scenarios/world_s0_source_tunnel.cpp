@@ -5,6 +5,7 @@
 #include "scenario.h"
 #include "bodies.h"
 #include "rivers.h"
+#include "s0sites.h"
 #include "s0source.h"
 #include "terraindeltas.h"
 #include "voxel.h"
@@ -239,6 +240,22 @@ SCENARIO("world/s0-source-tunnel") {
         const auto after = s0source::Make(field, loaded, reg, &why);
         if (!c.check("a source after the load", after != nullptr, why)) return true;
         Compare(c, *after, loaded.get(), sites, "after a load");
+
+        // the window built on it holds the same rock (Site::Build takes the further runs)
+        s0sites::Site win(reg.config(), after);
+        win.update(px, py);
+        if (!c.check("a window", win.window() != nullptr)) return true;
+        const swe::Terrain3& rock = win.window()->terrain();
+        int roofs = 0, missing = 0;
+        for (const Site& site : sites)
+            for (const auto& [i, j] : site.cols) {
+                const Got got = FromSource(*after, i, j, reg.layers);
+                const int x = i - win.originX(), y = j - win.originY();
+                if (x < 0 || y < 0 || x >= rock.nx || y >= rock.ny) continue;
+                for (int k = (int)(got.bedUm / 1000000) + 1; k < reg.layers; ++k)
+                    if (got.rock[(size_t)k]) { ++roofs; missing += !rock.solid(x, y, k); }
+            }
+        c.check("the window has the source's roofs", roofs > 0 && missing == 0, std::to_string(missing) + " of " + std::to_string(roofs));
         c.metric("16 chunks, unedited, fastest of 5 (ms)", (float)SampleMs(field, nullptr, reg), "ms"); // wall-clock: a metric
         c.metric("16 chunks, edited, fastest of 5 (ms)", (float)SampleMs(field, loaded, reg), "ms");    // wall-clock: a metric
         return true;
