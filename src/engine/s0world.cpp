@@ -221,7 +221,8 @@ struct World::Own {
     std::map<std::pair<int, uint64_t>, Command> queued; // one a kind and `who`
     std::map<std::pair<int, uint64_t>, Hand> hands;     // (Command::Take or Scoop, who)
     std::map<uint64_t, Back> returned;                  // refused pours, by who
-    std::map<uint64_t, std::pair<bool, int64_t>> tips;  // who: decided, um
+    struct Tipped { bool done = false; int64_t um = 0, sent = 0; int x = 0, y = 0; }; // a Tip: um went in, of sent
+    std::map<uint64_t, Tipped> tips;                    // by who, until the bucket asks
     int64_t pouring = 0;                                // um of pour commands queued or in flight
 
     const Shot* pub = nullptr; // the runner's latest(), a plain read for queries
@@ -338,7 +339,7 @@ void World::CancelBucket(const Own* keep) {
         for (auto it = r->queued.begin(); it != r->queued.end();) {
             const auto [kind, who] = it->first;
             if (kind == Command::Scoop) r->hands[it->first].waiting = false; // answers 0: nothing taken
-            else if (kind == Command::Tip) r->tips[who] = { true, 0 };       // answers 0: refused
+            else if (kind == Command::Tip) r->tips[who].done = true;          // answers 0: refused
             else { ++it; continue; }
             it = r->queued.erase(it);
         }
@@ -415,6 +416,16 @@ void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
             r->queued.clear();
             Results(*r, sim.results);
             sim.results.clear();
+            // a refused or cancelled tip the bucket has not heard of yet: the save has the empty bucket, so the water is
+            // written like a refused pour, and the bucket hears that it went in
+            for (auto& [who, t] : r->tips) {
+                if (t.um >= t.sent) continue;
+                Own::Back& b = r->returned[who];
+                b.um += t.sent;
+                b.x = t.x;
+                b.y = t.y;
+                t.um = t.sent;
+            }
             // refused pours go into the nearest columns that take them: the save holds only the sites
             for (auto it = r->returned.begin(); it != r->returned.end();) {
                 Own::Back& b = it->second;
@@ -439,7 +450,12 @@ void World::Results(Own& r, const std::vector<Result>& results) {
             h.waiting = false;
             break;
         }
-        case Command::Tip: r.tips[res.who] = { true, res.um }; break;
+        case Command::Tip: {
+            Own::Tipped& t = r.tips[res.who];
+            t.done = true;
+            t.um = res.um;
+            break;
+        }
         case Command::Return:
         case Command::Pour:
             r.pouring -= res.sent;
@@ -595,8 +611,8 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
     for (auto& r : all) {
         const auto it = r->tips.find(who);
         if (it == r->tips.end()) continue;
-        if (!it->second.first) return kPending;
-        const int64_t put = it->second.second;
+        if (!it->second.done) return kPending;
+        const int64_t put = it->second.um;
         r->tips.erase(it);
         return put;
     }
@@ -606,7 +622,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
     Command c;
     c.kind = Command::Tip; c.who = who; c.x = p.x; c.y = p.y; c.um = um;
     r->queued[{ Command::Tip, who }] = c;
-    r->tips[who] = { false, 0 };
+    r->tips[who] = { false, 0, um, (int)p.x, (int)p.y };
     return kPending;
 }
 
@@ -1088,6 +1104,26 @@ TEST(S0World, ASaveWritesARefusedPourBack) {
     ASSERT_GT(w.heldUm(), 0);
     w.ForSave([&](uint64_t, s0sites::Site& site) { EXPECT_EQ(site.totalUm(), had + 3000 * m3); });
     EXPECT_EQ(w.heldUm(), 0);
+}
+
+TEST(S0World, ASaveSettlesAPendingTip) {
+    enum Case { Queued, Stepped, Cancelled };
+    for (const Case how : { Queued, Stepped, Cancelled }) {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(Lake));
+        w.Step(a, Player(kMid), 0.0);
+        const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+        const Vector3 at = Over(kMid, kMid, 4.5f);
+        const int64_t poured = how == Cancelled ? 0 : 3000 * m3; // fills the column first: the tip is refused
+        if (poured) w.Pour(a, at, poured, 5);
+        EXPECT_EQ(w.Tip(a, at, m3, 1), s0world::kPending);
+        if (how == Stepped) Lockstep(w, a, Player(kMid));
+        if (how == Cancelled) w.Leave();
+        w.ForSave([&](uint64_t, s0sites::Site& site) { EXPECT_EQ(site.totalUm(), had + poured + m3) << how; });
+        EXPECT_EQ(w.heldUm(), 0) << how;
+        EXPECT_EQ(w.Tip(a, at, m3, 1), m3) << how; // the bucket stays empty
+    }
 }
 
 // The same ticks, positions and calls: the same water, with one worker or many, through window builds and moves.
