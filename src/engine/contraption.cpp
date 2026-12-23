@@ -603,12 +603,20 @@ void Contraption_UpdateWorld(Scene& world) {
                 const bool stopped = known && speed == 0 && c.wait == 0;
                 int delta = speed; // per 60 Hz tick: 1 unit a milli-RPM
                 static_assert(kSimHz == 60);
-                if (stopped) { // settle to the nearest quarter
-                    const int past = c.progress % kQuarterTurn;
-                    if (past != 0) delta = past < kQuarterTurn / 2 ? -std::min(past, kBearingSettleStep) : std::min(kQuarterTurn - past, kBearingSettleStep);
-                }
+                // One settle step from `at` towards the quarter on the `way` side (-1 back, 1 on).
+                const auto toQuarter = [](int at, int way) {
+                    const int past = at % kQuarterTurn;
+                    return past == 0 ? 0 : way * std::min(way < 0 ? past : kQuarterTurn - past, kBearingSettleStep);
+                };
+                if (stopped) // settle to the nearest quarter, or the other one if the way there is blocked
+                    delta = toQuarter(c.progress, c.settle ? c.settle : (c.progress % kQuarterTurn < kQuarterTurn / 2 ? -1 : 1));
+                if (!stopped || delta == 0) c.settle = 0;
                 if (delta != 0) {
-                    const int made = SweepTurn(world, c, *parent, *own, CellsOf(*v->plots->plots[0], c.parts), {}, v->netId, c.progress, delta);
+                    const std::vector<Int3> cells = CellsOf(*v->plots->plots[0], c.parts);
+                    const auto sweep = [&](int from, int by) { return SweepTurn(world, c, *parent, *own, cells, {}, v->netId, from, by); };
+                    const int made = sweep(c.progress, delta), back = delta < 0 ? 1 : -1;
+                    // Blocked: turn round, but only once what stopped it on that side is gone, so it never rocks between two.
+                    if (stopped && made == 0 && (!c.settle || sweep(c.barred, toQuarter(c.barred, back)) != 0)) c.settle = back, c.barred = c.progress;
                     c.progress = (c.progress + made + kFullTurn) % kFullTurn;
                 }
                 Pose(world, c, *parent, *own, *v);
@@ -1338,6 +1346,19 @@ TEST(Contraption, BearingSavedMidTurnLoadsAndFinishes) {
     r.run(12);
     EXPECT_EQ(r.record().state, kContraptionIdle);
     for (int i = 0; i < 3; ++i) EXPECT_EQ(r.cellsOf(i + 1), Turned(before[i], 2)) << "part " << i + 1;
+}
+
+TEST(Contraption, BearingSettlesBackWhenTheNearestQuarterIsBlocked) {
+    TurnRig r;
+    ASSERT_TRUE(r.assemble());
+    r.run(150); // 54 degrees: the quarter is nearer
+    ASSERT_EQ(r.record().progress, 150 * kSpeed);
+    // Clear of the body here, in its way before the quarter.
+    ASSERT_GE(r.plot->place({ PartType::Cube, { r.hub.x - 1, r.hub.y + 1, r.hub.z + 2 }, 0, 0 }), 0);
+    r.unpower();
+    r.run(60);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.plot->parts[3].orient, 0) << "back at the start";
 }
 
 TEST(Contraption, BearingStopsAtAPartInItsSweepAndRefusesFreePlacedParts) {

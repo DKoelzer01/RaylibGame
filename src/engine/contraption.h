@@ -66,6 +66,8 @@ struct Contraption {
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
     int wait = 0;               // runtime only: ticks until a refused lift is tried again
+    int settle = 0;             // runtime only: a stopped bearing that was blocked settles this way (-1 or 1); a load re-derives it
+    int barred = 0;             // runtime only, with `settle`: the angle it was blocked at on the other side
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
 
