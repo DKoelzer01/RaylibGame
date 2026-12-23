@@ -65,6 +65,24 @@ SCENARIO("world/strip2516") {
                            rh.found ? rh.dist : -1.0f, rh.found ? rh.halfWidth : -1.0f, rh.found ? rh.level : -1.0f);
                 }
         }
+        // the meshed field (rocks, crags: what is drawn) against the drawn water, down the camera's line
+        {
+            WaterSurface::Reader drawn(f, 0.5f);
+            for (float u = -10.0f; u <= 10.0f; u += 2.5f) {
+                printf("col: u %5.1f s/top solid-water (m; + = ground out of the water):", u);
+                float run = 0.0f, worst = 0.0f, runAt = 0.0f, bestAt = 0.0f;
+                for (float x = 8.0f; x <= 40.0f; x += 0.5f) {
+                    const Vector3 d = dirAt(x, u);
+                    const float wl = drawn.drawLevel(d);
+                    float z = std::max(f.elevation(d, 0.5f), wl) + 6.0f;
+                    while (z > 270.0f && f.density(Vector3Scale(d, R + z), nullptr, 0.5f) < ISO_LEVEL) z -= 0.05f;
+                    printf(" %.1f/%+.2f/%.2f", x, z - wl, wl);
+                    if (z > wl) { if (run == 0.0f) runAt = x; run += 0.5f; if (run > worst) { worst = run; bestAt = runAt; } } else run = 0.0f;
+                }
+                printf("\n");
+                printf("colsum: u %5.1f longest dry run %.1f m from s %.1f\n", u, worst, bestAt);
+            }
+        }
         fflush(stdout);
         return true;
     });
