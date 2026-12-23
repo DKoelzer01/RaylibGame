@@ -254,7 +254,8 @@ bool Composed_Assemble(const std::string& cls, const AssemblySlots& slots, Inven
         binding = MaterialOf(slots.binding, "binding");
         if (binding.empty()) return fail(AssemblyWhy::WrongPart);
     }
-    Inventory after = inv; after.journal = false; // availability and room first, on a copy (#1449)
+    PackTable scratch;
+    Inventory after = inv.trial(scratch); // availability and room first, on a copy (#1449)
     const int q = after.takeHeadParts(slots.head, d.headCount); // (#1613) forged heads first, plain count 100
     if (q < 0 || !after.removeAmount(slots.handle, d.handleCount) ||
         (!binding.empty() && !after.removeAmount(slots.binding, d.bindingCount))) return fail(AssemblyWhy::NotEnough);

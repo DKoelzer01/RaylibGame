@@ -46,6 +46,7 @@ save 14 | staging         | #1881 | a part_palette line: part types saved by nam
 save 15 | staging         | #164  | a periodic water source's schedule on its spring line (14 -> 15 rewrites nothing)
 save 16 | staging         | #3839 | moving contraptions: move fields on the contraption line, contraption_body extras (15 -> 16 rewrites nothing)
 save 17 | staging         | #5422  | a founding number on a player plot's line (16 -> 17)
+save 18 | staging         | #5638  | the pouch and backpack table: pack, pack_cell, pack_next extras (17 -> 18 rewrites nothing)
 
 # kErosionBakeVersion reservations (#2009), the same way: reserve the next bake version here, in your PR, BEFORE bumping
 # kErosionBakeVersion (src/engine/erosion.h). Two branches bumping to one number would let a cache baked by one load in

@@ -463,6 +463,7 @@ void GameSave_Register() {
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
         Combat_Save(f);     // graves (#165)
+        Packs_Save(Packs_Host(), f); // (#5638) what the pouches and backpacks hold
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
@@ -538,6 +539,7 @@ void GameSave_Register() {
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
         Combat_Reset(); // graves: the save holds them all (#165)
+        Packs_Host() = PackTable{}; // (#5638)
         Blueprint_ResetGhosts(); // (#1018) and the ghosts
         Claims_Reset();
         Teams_Reset();
@@ -572,6 +574,7 @@ void GameSave_Register() {
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
             if (Combat_LoadLine(tok, f)) continue;
+            if (Packs_LoadLine(Packs_Host(), tok, f)) continue; // (#5638)
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;

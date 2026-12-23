@@ -94,10 +94,12 @@ bool Step16to17(std::vector<std::string>& lines, MigrateContext&) {
     }
     return true;
 }
+// 17 -> 18 (#5638): the pack table's lines. A 17 file has no packs: nothing to rewrite.
 const SaveMigration kWorldStepTable[] = { { 13, "part types by name (a part_palette line)", Step13to14 },
                                           { 14, "periodic water sources (nothing to rewrite)", StepNothing },
                                           { 15, "moving contraptions (nothing to rewrite)", StepNothing },
-                                          { 16, "which plots a player founded", Step16to17 } };
+                                          { 16, "which plots a player founded", Step16to17 },
+                                          { 17, "pouches and backpacks (nothing to rewrite)", StepNothing } };
 const SaveMigration* const kWorldSteps = kWorldStepTable;
 constexpr int kWorldStepCount = (int)std::size(kWorldStepTable);
 
