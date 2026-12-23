@@ -14,7 +14,8 @@
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
 //   Pour   accepts at once; what the window did not accept is handed back at `who`'s next pour (it returns less).
-//   Scoop, Tip (the bucket) are all or nothing: kPending until the step has decided.
+//   Scoop, Tip (the bucket) are all or nothing: kPending until the step has decided. One still queued when the player
+//           leaves its region answers 0 (nothing moved).
 // Water held that way is not in the site: heldUm(). Ownership (kNotS0) is answered at once, from the published snapshot.
 //
 // The old water answers (queries false, take/pour kNotS0) wherever S0 does not: no source for the planet, the first
@@ -111,7 +112,6 @@ struct Refused { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
 // (#5739) What the sidecar file (s0save.h) holds: every region the world has, visited since the load or not. A region's
 // water is its site's store (s0sites::Site::saveIo), so the window's place is not part of it.
 struct Stored {
-    struct Owed { uint64_t who = 0; int64_t um = 0; };
     uint64_t body = 0;             // Planetoid::netId
     uint32_t seed = 0;             // Planetoid::seed: another world's region is not this one's
     Anchor anchor;
@@ -120,8 +120,6 @@ struct Stored {
     int64_t um = 0;                // the site's water
     std::vector<uint8_t> words;    // the site's
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
-    std::vector<Owed> returned;    // refused pours, not handed back yet
-    std::vector<Owed> tips;        // buckets in the window already, their caller not told yet
 };
 struct Saved final : s0save::Site {
     struct Back { uint64_t body = 0; Vector3 at{}; int64_t um = 0; }; // Refused, body by netId
@@ -143,13 +141,15 @@ public:
     // Once per frame: the player at body-local `local` on `body`, simS seconds of sim time passed. Returns the ticks
     // submitted, at most kMaxTicksPerFrame (the rest of a late frame is dropped). Does nothing unless NetRole::Offline.
     int Step(const Planetoid& body, Vector3 local, double simS);
+    // The player is over no ground: no region steps until the next Step, and queued bucket commands are cancelled.
+    void Leave();
     // Blocks until no step is in flight and no window is being built; the snapshot is then the sites' state (a test in
     // lockstep, a save). Ticks nothing.
     void Wait();
     // The save's way in: waits, applies the commands still queued, puts water held for takers back, then lends each
     // region's site. (Water a full column refused stays in heldUm().)
     void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn);
-    // (#5739) Everything for the sidecar, through ForSave's steps. Queued Tips stay queued (the bucket still holds them).
+    // (#5739) Everything for the sidecar, after ForSave's steps. A bucket's refused or uncollected water is not in it.
     void Save(Saved& out);
     // Into a World with no region yet. Each region is built when the player is over it again, with its saved anchor, and
     // takes its water before its first update().
@@ -200,6 +200,7 @@ private:
     void Flush(const std::function<void(Own&, Sim&)>& fn);
     void Poll();
     void Submit(Own& r, int ticks);
+    void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
     void Settle(Own& r);
     void Results(Own& r, const std::vector<Result>& results);

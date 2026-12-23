@@ -36,6 +36,9 @@ namespace {
         until = std::max(until, flowClock + hold);
     }
     std::unordered_map<std::string, float> handPumped; // "body/plot/part" -> m^3 pumped by hand since the last pass (#280)
+    // A hand pump's S0 take is answered a step later: its strokes are kept for that many passes until the water is collected.
+    constexpr int kHandWaitPasses = 10;
+    std::unordered_map<std::string, int> handWaits; // passes a hand pump has waited, by HandKey
     std::string HandKey(uint64_t body, uint32_t plot, int part) { return std::to_string(body) + "/" + std::to_string(plot) + "/" + std::to_string(part); }
     inline int64_t CellKey(Int3 c) { return PipeTankNet_CellKey({ c.x, c.y, c.z }); }
     // The sinks one pump reaches, each part once, ascending part index. tank: the lowest cell key of the first network it
@@ -71,12 +74,14 @@ namespace {
 
     // (#5768) The pump's intake, up to `units` fill units. S0 water goes straight into the network's tank as ml; the old
     // water's comes back in `oldUnits`, for the pass to credit. Returns the ml taken.
-    double Intake(Planetoid& body, Vector3 at, int64_t units, NetTank& net, int64_t& oldUnits, uint64_t who) {
+    double Intake(Planetoid& body, Vector3 at, int64_t units, NetTank& net, int64_t& oldUnits, uint64_t who, bool& askedS0) {
         oldUnits = 0;
+        askedS0 = false;
         if (units <= 0) return 0.0;
         int64_t carry = net.wantCarry;
         const int64_t um = factorywater::Take(body, at, kIntakeReachM, factorywater::UmFromUnits(units, carry), who);
         if (um != factorywater::kNotS0) {
+            askedS0 = true;
             net.wantCarry = carry;
             net.tank.fluid = 0;
             net.tank.amount += um;
@@ -224,7 +229,13 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (net.refusedUm > 0 && !outParts.empty())
                     held = std::min(want, (net.tank.amount * kPipeTankFillUnitsPerCell + net.residue + net.pourCarry
                                            + kPipeTankCellUnitMl - 1) / kPipeTankCellUnitMl);
-                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got, Who(body->netId, pl->id, pump));
+                bool askedS0 = false;
+                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got, Who(body->netId, pl->id, pump), askedS0);
+                if (byHand) {
+                    const std::string key = HandKey(body->id, pl->id, pump);
+                    if (askedS0 && gotUm <= 0.0 && ++handWaits[key] < kHandWaitPasses) handPumped[key] = handM3;
+                    else handWaits.erase(key);
+                }
                 if (gotUm <= 0.0 && (held == 0 || held < want)) ++stats.dry; // it asked and got nothing
                 if (gotUm <= 0.0 && held == 0) continue;
                 if (gotUm > 0.0) {
@@ -259,7 +270,7 @@ bool Waterworks_Flowing(uint64_t body, uint32_t plot) {
     return it != flowUntil.end() && it->second > flowClock;
 }
 
-void Waterworks_ResetFlow() { flowUntil.clear(); netTanks.clear(); }
+void Waterworks_ResetFlow() { flowUntil.clear(); netTanks.clear(); handWaits.clear(); }
 
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
     float& v = handPumped[HandKey(body, plot, part)];
@@ -331,11 +342,13 @@ namespace {
         int64_t oldLeft = 0, oldOut = 0;     // old water, in fill units
         int64_t outletRoomUm = INT64_MAX;    // what S0 pours can still add
         bool intakeS0 = true, outletS0 = true; // which side of the window each end is on
+        bool late = false, ready = false;    // late: a take answers 0 first and gives at the next call, as the window does
         bool oneFull = false, haveFull = false; // oneFull: the first outlet poured into has no room
         Vector3 full = { 0, 0, 0 };
     } fake;
     int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want, uint64_t) {
         if (!fake.intakeS0) return factorywater::kNotS0;
+        if (fake.late && (fake.ready = !fake.ready)) return 0;
         const int64_t got = std::min(want, fake.s0LeftUm);
         fake.s0LeftUm -= got;
         return got;
@@ -490,6 +503,20 @@ TEST(Waterworks, S0RefusedPourWaitsAndTakesNoMore) { // (#5768)
     rig.Step();
     EXPECT_GT(fake.s0OutUm, 29'000);
     EXPECT_EQ(Held(), all);
+}
+
+TEST(Waterworks, S0OneHandStrokeIsDeliveredOnce) { // (#4176)
+    PumpRig rig(1);
+    fake.s0LeftUm = 1'000'000;
+    fake.late = true;
+    const int64_t all = Held();
+    Waterworks_HandPump(rig.body, rig.plot, rig.pumps[0], 1.0f);
+    for (int i = 0; i < 4; ++i) {
+        Waterworks_Update(rig.world, 0.5f);
+        ASSERT_EQ(Held(), all) << "pass " << i;
+    }
+    EXPECT_GT(fake.s0OutUm, 29'000);
+    EXPECT_LT(fake.s0OutUm, 31'000);
 }
 
 // (#3682) membership: a pump reaches what its pipe networks and its own faces touch; a sink carries nothing further.
