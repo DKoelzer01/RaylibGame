@@ -85,6 +85,9 @@ float BlendWeight(bool historyUsable);
 // (#4829) Motion factor from the reprojection matrix: 2.5 when still, falling to 1 with motion.
 // taa.fs relaxes the clip box by it; keep the GLSL mirror identical.
 float MotionFactor(const Matrix& m);
+// (#4829) Disocclusion, one-sided: true when last frame's depth at the reprojected spot (the farthest of its 3x3, reverse-Z)
+// is over 2% nearer than the depth the point should have had there. taa.fs holds the same expression.
+bool Disoccluded(float expectedDepth, float farthestPrevDepth);
 
 } // namespace Taa
 
