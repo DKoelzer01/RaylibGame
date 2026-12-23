@@ -446,6 +446,7 @@ static Vector3 LandDirAt(Planetoid& body, Vector3 from, float dist) {
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     if (reset) {
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         QuestBook_Reset();
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
@@ -1796,6 +1797,7 @@ int main(int argc, char** argv)
     GameSave_SetNewPlayerHook([&world] {
         Planetoid* start = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
         player.flyMode = false;
@@ -11541,7 +11543,7 @@ int main(int argc, char** argv)
                 const std::string id = inventory.offHand().id;
                 if (id.empty()) GameUI_Toast("Your off hand is empty: put food or an oxygen canister there (the inventory, beside you)");
                 else if (Survival_IsFood(id) || Survival_IsUsable(id)) { if (!Survival_UseItem(id) && Survival_IsFood(id)) GameUI_Toast("You're not hungry"); }
-                else if (id == "bucket" || id == "water_bucket") TerrainTool_BucketFromOffHand(world); // (#836) scoop or pour where you aim
+                else if (id == "bucket" || Fluid::BucketKind(id) >= 0) TerrainTool_BucketFromOffHand(world); // (#836) scoop or pour where you aim
                 else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Build, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
                 else GameUI_Toast(TextFormat("%s uses food, a consumable, a bucket or the telescope from the off hand", PlayerInput_KeyName(PlayerInput_Binding(Act::OffHandUse))));
             }
@@ -13771,7 +13773,7 @@ int main(int argc, char** argv)
         // --test-join (with --join; tools/test_join.sh runs the host and two clients as separate processes): the client side.
         // Once the server's world has streamed in: the fingerprint matches the Welcome's, the player started at the server's
         // state, walks 8 s predicting itself (error at each acknowledged input < 0.5 m, at most 1 correction in 10 states),
-        // and its world clock follows the server's (|estimate - ours| < 0.1 s). RAYLIBGAME_JOIN_OTHERS=N: also sees N other
+        // and its world clock follows the server's (|estimate - ours| < 0.1 s, within 10 s of the report coming due). RAYLIBGAME_JOIN_OTHERS=N: also sees N other
         // players, at least one of them moving (another client walking).
         // Starts in an idle world (after the world's edits are in, #776), then runs every frame (#2261): the walk streams the
         // world in, so a gate on idle every frame never stopped the walk nor reported (the runner's clients hung to the host's end).
@@ -13810,6 +13812,13 @@ int main(int argc, char** argv)
                 }
                 // RAYLIBGAME_JOIN_LINGER=S: stay connected S more seconds after the walk, watching (another client may walk later).
                 static double walked = -1.0;
+                // (#2708) Frame time this client dropped since the walk started (its world clock does not advance for it).
+                static double clockDropped = 0.0; clockDropped += gFrameDroppedSim;
+                // Test (#2708): RAYLIBGAME_JOIN_STALL=S stalls this client once for S seconds, 2 s before its report is due.
+                static bool stalled = false;
+                if (const char* s = getenv("RAYLIBGAME_JOIN_STALL"); s && !stalled && GetTime() - jt0 > 8.0 + (getenv("RAYLIBGAME_JOIN_LINGER") ? atof(getenv("RAYLIBGAME_JOIN_LINGER")) : 0.0) - atof(s) - 2.0) {
+                    stalled = true; printf("join: test hook: stalling %s s\n", s); WaitTime(atof(s));
+                }
                 if (walked < 0.0 && GetTime() - jt0 > 8.0) { player.autoWalk = false; walked = b ? (b->toLocalD(player.position) - start).length() * b->scale : 0.0; }
                 const double linger = getenv("RAYLIBGAME_JOIN_LINGER") ? atof(getenv("RAYLIBGAME_JOIN_LINGER")) : 0.0;
                 // RAYLIBGAME_JOIN_SHOT=<file>: before reporting, turn to the nearest other player and take a screenshot (its avatar
@@ -13843,22 +13852,29 @@ int main(int argc, char** argv)
                         if (!m.you && !m.online && m.lastSeen > 0) teamLastSeen = m.lastSeen;
                     }
                 }
-                if (walked >= 0.0 && GetTime() - jt0 > 8.0 + linger && (!shotPath || shotFrames >= 30 || !b)) {
+                // (#2708) The report is due here; it waits up to 10 s more for the clock and the creature. A stall leaves the client's
+                // clock behind (dropped frame time) until the next pong snaps it or 10% slewing closes it, and the host fells the
+                // creature about 14 s into the walk, after alice (lingering 5 s) was due to leave.
+                const bool due = walked >= 0.0 && GetTime() - jt0 > 8.0 + linger && (!shotPath || shotFrames >= 30 || !b);
+                static double dueAt = -1.0; if (due && dueAt < 0.0) dueAt = GetTime();
+                const bool clockOk = gJoin.pongs >= 3 && fabs(gJoin.clockError) < 0.1 && fabs(WorldTime_Pending()) < 0.1;
+                const bool wantCreature = getenv("RAYLIBGAME_JOIN_CREATURE") && getenv("RAYLIBGAME_JOIN_CREATURE")[0] == '1';
+                if (due && ((clockOk && (!wantCreature || creatureGone)) || GetTime() - dueAt > 10.0)) {
                     const bool teamOk = !wantTeam || (teamTogether && teamOtherDist > 0.0 && (joinName != "bob" || teamLastSeen > 0));
                     if (wantTeam)
                         printf("join: team (%s): together %d, the other member seen %.1f m away, last seen %u s%s -> %s\n", joinName.c_str(), (int)teamTogether,
                                teamOtherDist, teamLastSeen, joinName == "bob" ? "" : " (not checked: alice leaves first)", teamOk ? "ok" : "FAIL");
                     const int wantOthers = getenv("RAYLIBGAME_JOIN_OTHERS") ? atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) : 0;
                     double othersMoved = 0.0; for (const auto& kv : seen) othersMoved = std::max(othersMoved, kv.second.second);
-                    const bool clockOk = gJoin.pongs >= 3 && fabs(gJoin.clockError) < 0.1 && fabs(WorldTime_Pending()) < 0.1;
                     const bool moveOk = walked > 15.0 && gJoin.states > 80 && (gJoin.worstError < 0.5 || gJoin.corrections == 1) && gJoin.corrections * 10 <= gJoin.states; // (#797) a slow host places a join's spawn late: one big correction is that placement, more than one still fails
                     const bool othersOk = (int)seen.size() >= wantOthers && (wantOthers == 0 || othersMoved > 5.0);
-                    const bool wantCreature = getenv("RAYLIBGAME_JOIN_CREATURE") && getenv("RAYLIBGAME_JOIN_CREATURE")[0] == '1';
                     const bool creatureOk = !wantCreature || (creatureNet && creatureGone && creatureMin < creatureFirst && gJoin.creatureFxMsgs > 0); // (#1343, #1364: its calls and telegraphs reached us)
                     if (wantCreature)
                         printf("join: creature (%s): saw %d, health %.0f -> %.0f before it fell, fell %d, hits taken %.1f, creature fx messages %d -> %s\n", joinName.c_str(),
                                creatureNet ? 1 : 0, creatureFirst, creatureMin < 1e8f ? creatureMin : -1.0f, (int)creatureGone, survival.hitDamageTaken, gJoin.creatureFxMsgs, creatureOk ? "ok" : "FAIL");
                     const bool ok = fpOk && clockOk && moveOk && othersOk && creatureOk && teamOk;
+                    printf("join: clock (%s): %.2f s of frame time dropped since the walk started; %d pongs, %d used; worst error %.0f ms; waited %.1f s past the report's due time\n",
+                           joinName.c_str(), clockDropped, gJoin.pongs, gJoin.clockPongs, gJoin.worstClockError * 1000.0, GetTime() - dueAt);
                     // (#2261) On stdout for tools/test_join.sh: the [Erosion] lines go to log.txt, which the clients share.
                     printf("join: erosion bake (%s): %s\n", joinName.c_str(), ErosionBakeCount() > 0 ? "baked the planet" : "loaded the cache");
                     printf("bench: join (%s, session %u): world fingerprint matches %d; walked %.1f m, %d own states, prediction off by %.3f m at worst, %d corrections; "

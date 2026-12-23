@@ -221,7 +221,7 @@ tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp)
   disassembly returns raw materials (2026-11-22, L7c).
 - 2026-11-22: anvil quality (see machines-and-logistics.md).
 - 2026-11-23 (#166): three-part armour and per-material profiles, cap ~95% (not the proposed 60%); a full hide set
-  ~50-60%; load classes cost stamina only, no speed penalty; gems in armour and 80/20 gem weapons; weakness shown after
+  ~50-60% (superseded: stays at ~42%, user, 2026-12-09 and 2026-12-22, #3687); load classes cost stamina only, no speed penalty; gems in armour and 80/20 gem weapons; weakness shown after
   the first hit; order armour + stats, load classes, gems, UI, tech modules.
 - 2026-11-23 (#1722): free look on the middle mouse button; lock-on unbound by default (stays rebindable).
 - 2026-11-24 (#1776): parry rework (RMB tap parries, hold blocks; parries negate projectiles and melee; a melee parry

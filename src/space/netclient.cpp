@@ -153,17 +153,17 @@ namespace {
         Status_Apply(sv.status, (StatusKind)status);
     }
     // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
-    static std::string HitTurnedCaption(uint8_t outcome, const std::string& name) {
-        if (outcome & 1) return "Parried! The " + name + " staggers";
+    static std::string HitTurnedCaption(uint8_t outcome, const std::string& name, bool resists = false) {
+        if (outcome & 1) return resists ? "You parry the " + name : "Parried! The " + name + " staggers"; // (#3686, GUESS wording) a resister may hold, and the wire does not say
         if (outcome & 2) return "You dodge the " + name;
         if (outcome & 4) return "You block the " + name;
         return "";
     }
     // (#3907) The caption of a creature's strike, as the host's (animals.cpp): missed, turned aside (melee kinds only) or landed; "" none.
-    static std::string HitMeleeCaption(const MsgDamage& dm, const std::string& name, const std::string& sayHit) {
+    static std::string HitMeleeCaption(const MsgDamage& dm, const std::string& name, const std::string& sayHit, bool resists = false) {
         if (dm.hitFx == 4) return name + " misses";
         const bool melee = dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee;
-        if (dm.hitFx != 1) return melee ? HitTurnedCaption(dm.outcome, name) : std::string(); // (#4021) turned aside reads by caption too; never a toast
+        if (dm.hitFx != 1) return melee ? HitTurnedCaption(dm.outcome, name, resists) : std::string(); // (#4021) turned aside reads by caption too; never a toast
         return name + " " + (!sayHit.empty() ? sayHit : std::string(dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you"));
     }
     // The hit's sound and shove and its caption (returned; "" none).
@@ -187,7 +187,7 @@ namespace {
             const auto sp = Animals_SpeciesOf(ai);
             if (sp.second.empty()) return "";
             const CreatureSpec* cs = Creature_Spec(sp.first);
-            line = HitMeleeCaption(dm, sp.second, cs ? cs->sayHit : std::string());
+            line = HitMeleeCaption(dm, sp.second, cs ? cs->sayHit : std::string(), cs && cs->parryResist);
         }
         if (!line.empty()) Subtitles_Event(line, dm.hitFx != 4, &at, Audio_GetListener()); // (a miss is not important, as the host's)
         return line;
@@ -243,11 +243,9 @@ namespace {
                 if (!NetRead(r, p)) return;
                 c.rttMs = (GetTime() - p.clientTime) * 1000.0; c.serverTick = p.serverTick; ++c.pongs;
                 { // #339: keep following the server's world clock (slewed: the sky never jumps); a host's own clients only measure it
-                    // Only pongs near the best recent round trip: a resent or stalled one makes the trip lopsided (NTP-style).
-                    c.rttFloor = c.rttFloor < 0.0 ? c.rttMs : std::min(c.rttMs, c.rttFloor + 2.0);
-                    if (c.rttMs > c.rttFloor * 1.25 + 5.0) return;
+                    if (!c.clockFilter.Use(c.rttMs)) return;
                     const double est = p.worldTime + 0.0005 * c.rttMs;
-                    c.clockError = est - WorldTime(); if (c.pongs > 1) c.worstClockError = std::max(c.worstClockError, std::abs(c.clockError));
+                    ++c.clockPongs; c.clockError = est - WorldTime(); if (c.pongs > 1) c.worstClockError = std::max(c.worstClockError, std::abs(c.clockError));
                     if (gNetRole == NetRole::Client) WorldTime_Follow(est);
                 }
                 return;
@@ -1527,6 +1525,7 @@ TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {
 
 TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
     EXPECT_EQ(HitTurnedCaption(1, "boar"), "Parried! The boar staggers");
+    EXPECT_EQ(HitTurnedCaption(1, "sentinel", true), "You parry the sentinel") << "(#3686) no stagger claimed for a resister";
     EXPECT_EQ(HitTurnedCaption(2, "boar"), "You dodge the boar");
     EXPECT_EQ(HitTurnedCaption(4, "boar"), "You block the boar");
     EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
@@ -1883,5 +1882,15 @@ TEST(NetClientFlare, TheServersFlareThrowSpawnsAReplica) {
     NetWriter wr; NetWrite(wr, m); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
     EXPECT_EQ(Flares_Count(), 1);
     Flares_Clear();
+}
+
+// (#2708) The old filter's floor rose 2 ms a pong: a link going from 30 to 570 ms left the clock unfollowed for over 200 pongs.
+TEST(NetClockFilter, SkipsAStallAndFollowsASlowerLink) {
+    NetClockFilter f;
+    for (int i = 0; i < 20; ++i) EXPECT_TRUE(f.Use(30.0));
+    EXPECT_FALSE(f.Use(900.0)); // one stalled round trip
+    EXPECT_TRUE(f.Use(32.0));
+    for (int i = 0; i < NetClockFilter::kWindow - 1; ++i) EXPECT_FALSE(f.Use(570.0)) << i;
+    EXPECT_TRUE(f.Use(570.0));
 }
 #endif
