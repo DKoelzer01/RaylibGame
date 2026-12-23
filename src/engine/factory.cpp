@@ -843,6 +843,7 @@ std::unordered_set<uint64_t> remoteWorking;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteWorkingByPlot;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>> remoteAnvilsByPlot; // (#3913) a plot's anvil workpieces as the host sent them (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteStalledByPlot, remoteUnpoweredByPlot; // (#3914) a plot's stalled and unpowered parts as the host sent them (viewMutex)
+std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, float>>> remoteSpeedsByPlot; // (#1311) the host's turning parts (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<uint8_t>> remoteWorkRatesByPlot; // (#4211) working parts' rate percents, parallel to remoteWorkingByPlot (viewMutex)
 FactoryStats stats;
 // (#5118) What StatsView reads: copied by the sim thread at each 1 s RollStats (and a reset), then only swapped and shared
@@ -4530,6 +4531,11 @@ RotationView Factory::RotationLookAt(uint64_t body, uint32_t plot, int part) { /
 void Factory::RotationSpeeds(uint64_t body, uint32_t plot, std::vector<std::pair<int, float>>& out) {
     out.clear();
     std::lock_guard<std::mutex> l(viewMutex);
+    if (remoteMode) { // (#1311) the host's list
+        auto rit = remoteSpeedsByPlot.find({ body, plot });
+        if (rit != remoteSpeedsByPlot.end()) out = rit->second;
+        return;
+    }
     auto it = rotView.find({ body, plot });
     if (it == rotView.end()) return;
     for (const RotPub& p : it->second) out.push_back({ p.part, (float)p.milli / 1000.0f });
@@ -5095,6 +5101,7 @@ void Factory::SetRemote(bool remote) {
     { std::lock_guard<std::mutex> fl(remoteForgeMutex); remoteForge.clear(); }
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
     remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
+    remoteSpeedsByPlot.clear();
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -5122,6 +5129,12 @@ void Factory::SetRemoteWorkRates(uint64_t body, uint32_t plot, const std::vector
     std::vector<uint8_t> keep;
     for (size_t i = 0; i < rates.size() && i < working.size(); ++i) keep.push_back(rates[i] > 100 ? 100 : rates[i]); // (#4211) a percent 0..100, parallel to working
     remoteWorkRatesByPlot[{ body, plot }] = std::move(keep);
+}
+void Factory::SetRemoteSpeeds(uint64_t body, uint32_t plot, const std::vector<std::pair<int32_t, int32_t>>& speeds) { // (#1311)
+    std::lock_guard<std::mutex> v(viewMutex);
+    auto& out = remoteSpeedsByPlot[{ body, plot }]; // the host's whole list replaces the plot's
+    out.clear();
+    for (const auto& [part, tenths] : speeds) out.push_back({ part, (float)tenths / 10.0f });
 }
 void (*Factory::CursorSink())(const std::string&, int, float, const std::string&, int64_t) { return cursorSink; }
 
@@ -6877,6 +6890,27 @@ TEST(Factory, ACachesLockChargesAtItsCapAndVoltage) {
 }
 
 // (#1311) A shaft is no machine: a watched one's view carries its rotation line, and a joined client's look-at reads it.
+TEST(Factory, AJoinedClientTurnsItsShaftsAtTheHostsSpeeds) { // (#1311)
+    Factory::SetRemote(true);
+    std::vector<std::pair<int, float>> out{ { 99, 1.0f } };
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "nothing heard yet";
+    Factory::SetRemoteSpeeds(7, 2, { { 4, 325 }, { 5, -160 } });
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_EQ(out, (std::vector<std::pair<int, float>>{ { 4, 32.5f }, { 5, -16.0f } }));
+    Factory::RotationSpeeds(7, 3, out);
+    EXPECT_TRUE(out.empty()) << "another plot's speeds do not leak in";
+    Factory::SetRemoteSpeeds(7, 2, {});
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "stopped";
+    Factory::SetRemoteSpeeds(7, 2, { { 4, 325 } });
+    Factory::SetRemote(false);
+    Factory::SetRemote(true);
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "a new session starts empty";
+    Factory::SetRemote(false);
+}
+
 TEST(Factory, AJoinedClientReadsAShaftsSpeedFromTheHostsView) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
