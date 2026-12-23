@@ -152,10 +152,9 @@ SCENARIO("net/region-checksum-reload") {
         const DepositDrill* dd = Deposits_Drill(Deposits_All(), "miner");
         if (c.check("a deposit near the start", dd && GroundOverDeposit(c, dd->reach - 8.0f, ore)))
             c.check("a miner placed", c.body->plots->plotFor(ore, 0.0f, true)->place({ PartType::Miner, { 0, 0, 0 }, 0 }) >= 0);
-        plot = c.body->plots->plotFor(Vector3Scale(dir, ground + 1.0f), 0.0f, true); // (a new plot may move the list)
         Factory::Sync(c.world);
         Factory::WaitTicks(3);
-        Factory::Insert(c.body->id, gPlotId, tubeChest, "iron_ore", 40);
+        Factory::Insert(c.body->id, gPlotId, tubeChest, "iron_ore", 200); // more than the macerator's buffer of 64
         Factory::InsertFuel(c.body->id, gPlotId, gen, "oak_planks", 1);
         Factory::Insert(c.body->id, gPlotId, gMill, "stone", 8);
         Factory::Insert(c.body->id, gPlotId, inHatch, "iron_ore", 8);
@@ -194,6 +193,7 @@ SCENARIO("net/region-checksum-reload") {
         gBefore = c.regionChecksumLines();
         c.check("the table has lines", !gBefore.empty());
         gSavedBefore = SavedFactoryLines(c.body->id);
+        for (const std::string& l : gSavedBefore) c.note("saved: " + l);
         // every kind of line and state this covers is there before the save: tube packets, a deposit, a claimed job, charge
         auto written = [](const std::string& start, const std::string& has) {
             return std::any_of(gSavedBefore.begin(), gSavedBefore.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0 && l.find(has) != std::string::npos; });
