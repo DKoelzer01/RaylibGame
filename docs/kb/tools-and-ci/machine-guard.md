@@ -21,7 +21,7 @@ with `machine-guard-classify.ps1:Get-MachineGuardKind` and refuses (exit 2, with
 - A wrapper script that starts the game (`tools/regression.sh`, `tools/test_join.sh`) is not classified as a run
   (inferred from the patterns, not tested): the slot rule still applies to it.
 - nothing: everything else. Text that is only a message is dropped before matching: heredoc bodies, the values of
-  `--body`, `-m` and similar, and the quoted command of `ssh` or `tools/sandbox.sh` (that runs on deweyserver). Inert
+  `--body`, `-m` and similar, and the quoted command of `ssh` or `tools/sandbox.sh` (that does not run on this PC). Inert
   command words (`gh`, `git`, `grep` and others) never count.
 
 **Refusals**

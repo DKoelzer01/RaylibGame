@@ -18,6 +18,7 @@
 #include "caveislands.h"
 #include "underground.h"
 #include "envflag.h"
+#include "cliflags.h"
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
@@ -30,10 +31,12 @@
 #include "netclient.h"
 #include "gamerng.h"
 #include "headless.h"
+#include "voicewiring.h"
 #include "hostserver.h"
 #include "composed.h"
 #include "laddermigrate.h"
 #include "ores.h"
+#include "recipereach.h"
 #include "orefamilies.h"
 #include "oreveins.h"
 #include "components.h"
@@ -51,6 +54,7 @@
 #include "player.h"
 #include "inventory.h"
 #include "machinetiers.h"
+#include "forgeplay.h"
 #include "gameui.h"
 #include "helpmanual.h"
 #include "gamesave.h"
@@ -106,6 +110,7 @@
 #include "playerrecord.h"
 #include "commandline.h"
 #include "traderpanel.h"
+#include "settlersched.h" // (#3776) Settlers_HostTick, SettlerSched_Reset
 #include "glyphui.h"
 #include "locate.h"
 #include "research.h"
@@ -168,8 +173,10 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "avatar.h"
 #include "damagenumbers.h" // (#3388)
 #include "footsteps.h"
+#include "playersounds.h"
 #include "remoteactions.h"
 #include "soundscape.h"
+#include "spacesounds.h"
 #include "watercaves.h"
 #include "machinesounds.h"
 #include "music.h"
@@ -461,6 +468,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Events_Reset();
         Caravan_Reset(); // #3781 caravan visits
         Settlements_Reset(); // (#3189)
+        SettlerSched_Reset(); // (#3776)
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
         SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
@@ -610,6 +618,7 @@ int main(int argc, char** argv)
         return system(cmd.c_str()) ? 1 : 0;
     }
 #endif
+    if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
@@ -949,6 +958,7 @@ int main(int argc, char** argv)
     Plot* buildPlot = nullptr;
     int benchFactory = 0;          // --test-factory N: milestone 4 gate (N working machines, tick under 5 ms)
     bool benchProgression = false; // --test-progression: milestone 5 gate (bare hands to a working LV machine)
+    int progressionExit = 0;       // (#5374) 1 from the flag until the run passes: a FAIL or an unfinished run is the exit code
     bool progressionFull = false;  // --test-progression full: milestone 8 gate (on to titanium alloy)
     bool progressionEv = false;    // --test-progression ev: M24 gate (tiers 9-10 from a moon and ring haul)
     int progPhase = 0;
@@ -1336,7 +1346,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--test-persist" && i + 1 < argc) benchPersist = atoi(argv[i + 1]);
         if (std::string(argv[i]) == "--test-build" && i + 1 < argc) { benchBuild = atoi(argv[i + 1]); Structures_SetEnabled(false); } // no world structures: it counts every part on the planet
         if (std::string(argv[i]) == "--test-factory" && i + 1 < argc) benchFactory = atoi(argv[i + 1]);
-        if (std::string(argv[i]) == "--test-progression") { benchProgression = true; progressionFull = i + 1 < argc && std::string(argv[i + 1]) == "full"; progressionEv = i + 1 < argc && std::string(argv[i + 1]) == "ev"; }
+        if (std::string(argv[i]) == "--test-progression") { benchProgression = true; progressionExit = 1; progressionFull = i + 1 < argc && std::string(argv[i + 1]) == "full"; progressionEv = i + 1 < argc && std::string(argv[i + 1]) == "ev"; }
         if (std::string(argv[i]) == "--time-scale" && i + 1 < argc) timeScale = (float)atof(argv[i + 1]);
         if (std::string(argv[i]) == "--crack-check") crackCheck = true;
         if (std::string(argv[i]) == "--occlusion-estimate") occlusionEstimate = true;
@@ -2049,7 +2059,8 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
+    world.onDrawOpaque3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); GpuTimer_Mark("3d:instances"); }; // (#4839) before the water pass
+    world.onDraw3D = [&world] { Belts_DrawIcons(world); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
@@ -3978,7 +3989,9 @@ int main(int argc, char** argv)
                     } else if (progPhase == 1 && GetTime() - progStart > 2.0) {
                         progPhase = 2;
                     } else if (progPhase == 2) {
-                        if (Progression_Update(world, progressionFull, progressionEv) != 0) benchProgression = false;
+                        const int result = Progression_Update(world, progressionFull, progressionEv); // 1 passed, -1 failed
+                        if (result != 0) benchProgression = false;
+                        if (result > 0) progressionExit = 0;
                     }
                 } else if (benchDoorway && (doorPhase > 0 || WorldIdle())) {
                     // --test-doorway (#255, user 2026-11-14): the player is 1.7 m tall. Two walls on a floor slab, each with a
@@ -6019,110 +6032,12 @@ int main(int argc, char** argv)
                     // --test-recipes: every item can be had from what the world gives (digging, chopping,
                     // bushes, grass, animals, crops) through hand recipes, machines (once their own item
                     // can be made) and the starting kit. Lists what cannot, and items nothing uses.
-                    auto split = [](const std::string& s, char sep) {
-                        std::vector<std::string> out; size_t a = 0, b;
-                        while ((b = s.find(sep, a)) != std::string::npos) { out.push_back(s.substr(a, b - a)); a = b + 1; }
-                        out.push_back(s.substr(a));
-                        for (auto& c : out) { const size_t x = c.find_first_not_of(" \t"), y = c.find_last_not_of(" \t\r\n"); c = x == std::string::npos ? "" : c.substr(x, y - x + 1); }
-                        return out;
-                    };
-                    auto ids = [&](const std::string& list) { std::vector<std::string> out; for (const std::string& e : split(list, ',')) { char id[64] = {}; if (e != "-" && sscanf(e.c_str(), "%63s", id) == 1) out.push_back(id); } return out; };
-                    std::set<std::string> have = { "anorthite", "nickel_iron_ore", "platinum_ore", "iridium_ore", "maple_log", "spruce_log", "fibre", "berries", "bitterroot", "grain_seeds", "root_seeds", "flax_seeds", "dirt", "gravel", "stone", "sand", "clay",
-                                                   "ice", "regolith", "telescope", "map", "basic_suit",
-                                                   "oak_log", "birch_log", "pine_log", "granite", "basalt", "sandstone", "limestone", "marble" };
-                    // (#1474) The gems: every member of a gem formation (gem_formations.txt)
-                    for (const OreFamily& fam : GemFormations_All())
-                        for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
-                    // (#1467) The ores the world places: ores.txt kinds with a deposit or pocket share of their own, and
-                    // every member of an ore family (ore_families.txt)
-                    for (const OreDef& o : Ores_All()) if (o.deposit > 0.0f || o.pocket > 0.0f) have.insert(o.item);
-                    for (const OreFamily& fam : OreFamilies_All())
-                        for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
-                    std::set<std::string> used;
-                    struct Rule { std::string machine; std::vector<std::string> in, out; };
-                    std::vector<Rule> rules;
-                    for (const Recipe& r : itemDB.recipes()) { Rule u; u.out = { r.output }; for (const auto& in : r.inputs) u.in.push_back(in.first); rules.push_back(u); }
-                    for (const ItemDef& d : itemDB.items()) // wildcards: any planks (any log) is had once one kind is
-                        for (const char* w : { "any_planks", "any_log", "any_stone" }) if (d.id != w && ItemMatches(w, d.id)) { Rule u; u.in = { d.id }; u.out = { w }; rules.push_back(u); }
-                    { Rule u; u.in = { "bucket" }; u.out = { "water_bucket" }; rules.push_back(u); } // scooping water
-                    { Rule u; u.in = { "bucket" }; u.out = { "lava_bucket" }; rules.push_back(u); } // (#1469) RMB scoops lava: the empty bucket becomes the full one (terraintool.cpp:186)
-                    // (#1449 T1) an old per-material tool (stone_shovel) is its class with that head now: had with the class
-                    for (const ItemDef& d : itemDB.items()) { std::string cls, data; if (Composed_FromLegacy(d.id, cls, data)) { Rule u; u.in = { cls }; u.out = { d.id }; rules.push_back(u); } }
-                    // Plan 5 biome resources: oil seeps (a bucket), desert scrub, jungle trees, swamp digging.
-                    { Rule u; u.in = { "bucket" }; u.out = { "crude_oil" }; rules.push_back(u); }
-                    { Rule u; u.in = {}; u.out = { "cactus", "rubber", "peat" }; rules.push_back(u); }
-                    { Rule u; u.in = {}; u.out = { "salt", "nitre" }; rules.push_back(u); } // (#1471) dug from the salt_crust / nitre_crust terrain materials (terrain_materials.txt:44-45), no recipe yet
-                    { Rule u; u.in = {}; u.out = { "resonant_crystal" }; rules.push_back(u); } // (#1549) found in rock on a ley line (magic world-gen); the wand/staff/scepter recipes of magic_items.txt need it
-                    { Rule u; u.in = { "fishing_rod" }; u.out = { "raw_cod", "raw_trout", "raw_catfish" }; rules.push_back(u); } // fishing (#176)
-                    char buf[1024];
-                    if (FILE* f = fopen("resources/data/machine_recipes.txt", "r")) {
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            if (c.size() < 3) continue;
-                            Rule u; u.machine = c[0] == "furnace" ? "electric_furnace" : c[0]; u.out = ids(c[1]); u.in = ids(c[2]);
-                            rules.push_back(u);
-                        }
-                        fclose(f);
-                    }
-                    if (FILE* f = fopen("resources/data/animals.txt", "r")) { // drops; products need their tool
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            if (c.size() < 13) continue;
-                            for (const std::string& d : ids(c[8])) have.insert(d);
-                            char prod[64] = {}, tool[64] = {};
-                            if (sscanf(c[9].c_str(), "%63s %63s", prod, tool) >= 1 && strcmp(prod, "-") != 0) { Rule u; u.out = { prod }; if (tool[0] && strcmp(tool, "-") != 0) u.in = { tool }; u.machine = "#tool"; rules.push_back(u); }
-                            for (const std::string& d : ids(c[7])) used.insert(d);
-                        }
-                        fclose(f);
-                    }
-                    if (FILE* f = fopen("resources/data/creatures.txt", "r")) { // (#1549) rare drops: rare=item:count:chance,...
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#') continue;
-                            const char* r = strstr(buf, "rare=");
-                            if (!r) continue;
-                            std::string list(r + 5);
-                            list = list.substr(0, list.find_first_of(" \t\r\n"));
-                            for (const std::string& e : split(list, ',')) { const std::string id = e.substr(0, e.find(':')); if (!id.empty()) have.insert(id); }
-                        }
-                        fclose(f);
-                    }
-                    if (FILE* f = fopen("resources/data/crops.txt", "r")) {
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            if (c.size() < 3) continue;
-                            Rule u; u.in = { c[1] }; u.out = ids(c[2]); u.machine = "#farmland"; rules.push_back(u);
-                        }
-                        fclose(f);
-                    }
-                    // (#939) World structures' loot (#164): what a ruin, wreck or dungeon holds is had from the world.
-                    std::set<std::string> loot;
-                    if (FILE* f = fopen("resources/data/loot.txt", "r")) {
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            for (size_t k = 1; k < c.size(); ++k) { char id[64] = {}; if (sscanf(c[k].c_str(), "%63s", id) == 1) { have.insert(id); loot.insert(id); } }
-                        }
-                        fclose(f);
-                    }
-                    for (bool grew = true; grew;) {
-                        grew = false;
-                        for (const Rule& u : rules) {
-                            if (!u.machine.empty() && u.machine[0] != '#' && !have.count(u.machine)) continue;
-                            if (u.machine == "#farmland" && !have.count("farmland")) { // (#1142) farmland is tilled ground (#1085): a hoe makes it
-                                bool till = false;
-                                for (const char* t : { "stone_hoe", "iron_hoe" }) till = till || have.count(t) > 0; // (#1085: hoes only)
-                                if (!till) continue;
-                                have.insert("farmland");
-                            }
-                            bool ok = true;
-                            for (const std::string& in : u.in) ok = ok && (u.machine == "#tool" ? have.count(in) > 0 : have.count(in) > 0);
-                            if (!ok) continue;
-                            for (const std::string& o : u.out) if (have.insert(o).second) grew = true;
-                        }
-                    }
+                    // The closure itself is recipereach.cpp, shared with the unit test (#2386).
+                    const RecipeReach reach = RecipeReach_Compute(itemDB);
+                    using Rule = RecipeReach::Rule;
+                    const std::vector<Rule>& rules = reach.rules;
+                    const std::set<std::string> &have = reach.have, &loot = reach.loot, &codeSourced = reach.codeSourced;
+                    std::set<std::string> used = reach.animalFeed;
                     for (const Rule& u : rules) { for (const std::string& in : u.in) used.insert(in); if (!u.machine.empty() && u.machine[0] != '#') used.insert(u.machine); }
                     // (#939) End products by design: items only loot gives (the ancient relic, a trophy), and items the game
                     // spends itself (the retraining manual: the Skills tab's respec, #883).
@@ -6136,21 +6051,6 @@ int main(int argc, char** argv)
                     // exist only as old saves' refunds, never made
                     std::set<std::string> retired;
                     for (int t = 0; t < 256; ++t) if (LadderMigrate_IsRemovedMachine(t)) if (const char* it = PartCostItem((PartType)t)) retired.insert(it);
-                    // (#1549) items whose only source is a code system the bench does not model; each with its source.
-                    std::set<std::string> codeSourced;
-                    for (const ItemDef& d : itemDB.items()) {
-                        // Alchemy (#1254): essence_/phial_<aspect> (aspects.txt), potion_* (alchemy.txt): the distillery/cauldron/mana-mixer
-                        // Factory recipes (Alchemy_Recipes, alchemy.cpp:187, gFactoryExtraRecipes :391) the bench never reads; phials fill by
-                        // RMB on a vessel (alchemy.h:94).
-                        if (!Alchemy_AspectOfItem(d.id).empty() || Alchemy_PotionOfItem(d.id) != nullptr) codeSourced.insert(d.id);
-                        // jar_<mana kind> (magic_items.txt:13-21): filled from ley nodes by the mana siphon (code), never crafted.
-                        if (d.id.rfind("jar_", 0) == 0) codeSourced.insert(d.id);
-                        // rot: fresh food turns to it as it spoils (factory.cpp:2041, #3802).
-                        if (d.id == "rot") codeSourced.insert(d.id);
-                        // shard_*: salvaged from rarity gear at the gear bench (GearBench_Salvage, gearbench.cpp:147, #3353);
-                        // ancient_essence: reforging a Mythic copy to Ancient pays it (gearbench.cpp:332, #3329).
-                        if (d.id.rfind("shard_", 0) == 0 || d.id == "ancient_essence") codeSourced.insert(d.id);
-                    }
                     for (const ItemDef& d : itemDB.items()) {
                         if (!have.count(d.id) && !retired.count(d.id) && !codeSourced.count(d.id)) missing.push_back(d.id);
                         const bool consumed = used.count(d.id) || BuildMaterialForItem(d.id.c_str()) >= 0 || Survival_IsFood(d.id) || Survival_IsUsable(d.id) || Suit_IsSuit(d.id) || Suit_IsModule(d.id) ||
@@ -11479,7 +11379,9 @@ int main(int argc, char** argv)
                                 if (Planetoid* sb = Planetoid::findNet((NetId)savedBody)) b = sb;
                             loadBodyId = b ? b->id : 0;
                             if (b) {
-                                loadLocal = savedBody && b->netId == (NetId)savedBody ? savedLocal : b->toLocalD(player.position);
+                                // (#797) the anchor first: a joiner's clock can snap after it took the server's state, turning the body under `position`
+                                if (savedBody && b->netId == (NetId)savedBody) loadLocal = savedLocal;
+                                else if (!player.anchoredLocal(*b, loadLocal)) loadLocal = b->toLocalD(player.position);
                                 loadForward = b->dirToLocal(player.forward); loadUp = b->dirToLocal(player.up);
                             }
                         }
@@ -11665,6 +11567,7 @@ int main(int argc, char** argv)
             if (!loading) ConjuredField_Update(SimTime()); // conjured mana fields expire (#2789; a client has none: the host's edits reach it)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
             if (!loading) { PROFILE_SCOPE("gu: Caravan_Update"); Caravan_Update(world, frameDt); } // caravan visits (#3781)
+            if (!loading && !paused) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule, host only; not on an idle-paused server (#3776)
             if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
@@ -11753,6 +11656,8 @@ int main(int argc, char** argv)
                         player.spawnOn(world, *b, b->dirToWorld(Vector3Normalize(gJoin.own.local.toFloat())));
                         player.applyNetState(world, NetClient_FromMsg(gJoin.own));
                         gJoinSynced = true;
+                        // Test (#797): RAYLIBGAME_JOIN_CLOCK_JUMP=S snaps the world clock S seconds right here, as a late pong does.
+                        if (const char* j = getenv("RAYLIBGAME_JOIN_CLOCK_JUMP")) { WorldTime_Follow(WorldTime() + atof(j)); printf("join: test hook: world clock moved %s s\n", j); }
                         printf("join: the player starts at the server's state (session %u)\n", gJoin.welcome.session);
                         fprintf(stderr, "PROBE joinsynced t=%.3f\n", JP::Wall());
                         if (!gJoin.welcome.motd.empty()) { GameUI_Toast(gJoin.welcome.motd.c_str()); printf("join: motd: %s\n", gJoin.welcome.motd.c_str()); } // (#326)
@@ -13246,7 +13151,10 @@ int main(int argc, char** argv)
                     if (step < kSteps && GetTime() - t0 > 0.5 * step) {
                         Part cube{}; cube.type = PartType::Cube; cube.orient = 0; cube.material = 0; // stone brick
                         Plot* plot = body->plots ? body->plots->byId(bob.lastNewPlot) : nullptr;
-                        if (step == 0) NetClient_RequestPart(bob, *body, nullptr, anchor, cube, false, -1);                                  // a new plot
+                        PlotSet ref; // (#5128) a heading 45 degrees off the cardinal frame at the anchor
+                        const Plot* card = ref.createAt(1, anchor);
+                        const Vector3 facing = Vector3Normalize(Vector3Add(card->north, card->east));
+                        if (step == 0) NetClient_RequestPart(bob, *body, nullptr, anchor, cube, false, -1, facing);                          // a new plot
                         else if (step == 1 && plot) { cube.origin = { 0, 1, 0 }; NetClient_RequestPart(bob, *body, plot, anchor, cube, false, -1); } // on top
                         else if (step == 2 && plot) { cube.origin = { 0, 1, 0 }; NetClient_RequestPart(bob, *body, plot, anchor, cube, false, -1); } // blocked
                         else if (step == 3) {
@@ -13279,7 +13187,7 @@ int main(int argc, char** argv)
                         {
                             PlotSet own;
                             for (const MsgPlotEdit& e : carol.plotLog) {
-                                if (e.op == NetPartOp::NewPlot) { own.createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }); continue; }
+                                if (e.op == NetPartOp::NewPlot) { own.createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] }); continue; }
                                 Plot* pl = own.byId(e.plot);
                                 if (!pl) continue;
                                 if (e.op == NetPartOp::Place) {
@@ -13297,11 +13205,19 @@ int main(int argc, char** argv)
                                              a->parts[i].origin.z == plot->parts[i].origin.z && a->parts[i].orient == plot->parts[i].orient && a->parts[i].material == plot->parts[i].material;
                             }
                         }
-                        const bool ok = Host_PartsApplied() == 3 && left && sameOrder && inv && refusals && replay;
+                        // (#5128) the server's plot has the frame of bob's heading, not the cardinal one
+                        bool faced = false;
+                        if (plot) {
+                            PlotSet ref;
+                            const Plot* card = ref.createAt(1, anchor);
+                            const Plot* want = ref.createAt(2, anchor, Vector3Normalize(Vector3Add(card->north, card->east)));
+                            faced = Vector3Distance(plot->north, want->north) < 1e-4f && Vector3Distance(plot->east, want->east) < 1e-4f && Vector3Distance(plot->north, card->north) > 0.5f;
+                        }
+                        const bool ok = Host_PartsApplied() == 3 && left && sameOrder && inv && refusals && replay && faced;
                         printf("bench: net build (#330, 100 ms round trip, 2%% loss): %d parts placed or broken by the server; plot edits bob %d, carol %d, same order %d; "
-                               "the plot holds the top cube only %d; carol's edits replayed make the same plot %d; bricks bob %.2f, server %.2f (want 2) %d; "
+                               "the plot holds the top cube only %d; carol's edits replayed make the same plot %d; faces bob's heading %d; bricks bob %.2f, server %.2f (want 2) %d; "
                                "refused: blocked %d, reach %d, cost %d (%d) -> %s\n",
-                               Host_PartsApplied(), bob.plotEdits, carol.plotEdits, (int)sameOrder, (int)left, (int)replay, mine, server, (int)inv,
+                               Host_PartsApplied(), bob.plotEdits, carol.plotEdits, (int)sameOrder, (int)left, (int)replay, (int)faced, mine, server, (int)inv,
                                (int)why(NetPartRefusal::Blocked), (int)why(NetPartRefusal::Reach), (int)why(NetPartRefusal::Cost), bob.partsRefused, ok ? "PASS" : "FAIL");
                         NetClient_Disconnect(bob); NetClient_Disconnect(carol);
                         Net_SetFakeConditions(0, 0.0f);
@@ -15197,8 +15113,8 @@ int main(int argc, char** argv)
                             NetClient_RequestEdit(*gNetClient, dig ? NetEditKind::Dig : NetEditKind::Place, p, hit, centre, radius, item);
                         };
                     if (!gBuildToolNetEdit) // (#330) the build tool asks it to place and break parts
-                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex) {
-                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex);
+                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
+                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex, facing);
                         };
                     if (!gFormRequest) // (#1429 PR 3) the wrench on a controller: the server forms it
                         gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };
@@ -15246,7 +15162,7 @@ int main(int argc, char** argv)
                 if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
-                Objectives_DrawHUD();
+                if (!ForgePlay_TookTopLeft()) Objectives_DrawHUD(); // (a small window's forge panel is where the quests are)
                 if (!Rocket_Boarded()) Nav_DrawHUD(world);
                 GameUI_DrawHudArrange(); // (#575)
                 }
@@ -15303,8 +15219,7 @@ int main(int argc, char** argv)
                     // builds a world in ~10x the time this PC does, so 20 s ended perf/ screens on a world still building.
                     // (#4089) A low RAYLIBGAME_CPU_THREADS cap stretches the foreground build, so the two play budgets
                     // scale with the cap: unchanged at 8 threads or more, doubled at 4.
-                    const double capScale = LoadBudgetScale(CpuThreads());
-                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : (preparing ? 90.0 : 20.0) * capScale;
+                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : PlayLoadBudgetS(preparing, barSawRing, CpuThreads());
                     const bool timedOut = GetTime() - loadStart > loadTimeoutS;
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (!(barClosing && barShown >= 0.999f)) {
@@ -15378,6 +15293,7 @@ int main(int argc, char** argv)
                 GpuTimer_Mark("imgui");
             }
             if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
+            if (VoiceWiring_Transmitting() && !gHeadless) DrawText("MIC ON", 24, GetScreenHeight() / 2, 24, RED); // (#3134) over the loading screen and panels, with --no-hud too
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
@@ -15421,13 +15337,24 @@ int main(int argc, char** argv)
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
         if (!gHeadless) Footsteps_Update(world, player, gAvatars, GetFrameTime()); // (#1240) steps, landings, their noise
+        if (!gHeadless) PlayerSounds_Update(world, player, survival, !loading && !ship.piloted && !Rocket_Boarded(), loading && entryLoad); // (#5252) jump, jetpack, strokes, damage, death
         if (!gHeadless) RemoteActionSounds_Update(gAvatars, GetTime()); // (#3916) remote players' swing cues
         if (!gHeadless) Soundscape_Update(world, GetFrameTime()); // (#1241) ambience beds, rain, wind, the suit's muffle
+        if (!gHeadless) { // (#5257) engine loops: off in menus, offline pause, loading (a world change) and death
+            const bool on = simState == 1 && !loading && !survival.dead;
+            SpaceSound_Engines(on ? Rocket_EngineLevel() : 0.0f, on && ship.piloted ? ship.engineLevel : 0.0f);
+        }
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
         if (!gHeadless) MachineSounds_Update(world, GetFrameTime()); // (#1243) hums, stall and done cues, the factory bed
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone
+            const int ptt = settings.voicePttKey;
+            VoiceWiring_Update(gJoin, gJoin.state == NetClient::State::Joined, GetFrameTime(), world.cameraWorld(),
+                               !gHeadless && !bench && !Scenario_Active() && IsAudioDeviceReady(), settings.voiceMicEnabled, ptt,
+                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) && IsKeyDown(ptt));
+        }
         }
         PROFILE_FRAME();
     }
@@ -15448,6 +15375,7 @@ int main(int argc, char** argv)
     }   // scenes destroyed here, while the GL context still exists
     NewWorld_Shutdown(); // a preview build in flight (#504)
     DebugUI_Shutdown();
+    VoiceWiring_Shutdown(); // (#3134) before the audio it plays through
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
@@ -15455,7 +15383,8 @@ int main(int argc, char** argv)
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns
-    return scenarioExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
+    if (progressionExit) printf("bench: progression: not passed or not finished -> FAIL (exit 1)\n"); // (regression.sh counts FAIL lines)
+    return scenarioExit ? scenarioExit : progressionExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
 }
 
 

@@ -1071,6 +1071,14 @@ const Planetoid* Player::bodyLocal(DVec3& local) const {
     return b;
 }
 
+bool Player::anchoredLocal(const Planetoid& b, DVec3& local) const {
+    if ((position - lastEndPosition).length() > 1e-6) return false;
+    if (grounded && groundBody == &b) local = groundLocal;
+    else if (!grounded && airBody == &b) local = airLocal;
+    else return false;
+    return true;
+}
+
 bool Player::netState(const Scene& world, NetState& s) const {
     if (!netCached || netCacheSpawns != spawns) { // never stepped since a spawn: as it stands now
         Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
@@ -1290,6 +1298,22 @@ TEST_F(PlayerNetTest, UnsteppedPlayerStaysPutOnATurningPlanet) {
         Player::NetState later;
         ASSERT_TRUE(p.netState(world, later));
         EXPECT_LT((later.local - s.local).length(), 1e-6) << (grounded ? "grounded" : "airborne") << " player slid on the body";
+    }
+}
+
+// #797: a client's clock snaps between taking the server's state and the loading screen's hold, so the planet turns under the
+// world position; the hold reads the anchor, which stays where the server put the player.
+TEST_F(PlayerNetTest, AnchoredLocalSurvivesABodyTurn) {
+    for (bool grounded : { true, false }) {
+        Player p;
+        const Player::NetState s = State(grounded);
+        ASSERT_TRUE(p.applyNetState(world, s));
+        body->rotation.y += 3.0f * body->spin.y; // 3 s of spin, ~300 m at the surface
+        DVec3 local{};
+        ASSERT_TRUE(p.anchoredLocal(*body, local));
+        EXPECT_LT((local - s.local).length(), 1e-6) << (grounded ? "grounded" : "airborne");
+        p.position = p.position + DVec3{ 1.0, 0.0, 0.0 }; // moved from outside: the anchor no longer applies
+        EXPECT_FALSE(p.anchoredLocal(*body, local));
     }
 }
 

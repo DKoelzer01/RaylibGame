@@ -5,8 +5,11 @@
 #include "profiler.h"
 #include "steamaudio.h"
 #include "audioscene.h"
+#include "audiosynth_lines.h"
 #include "audiosynth.h"
+#include "audiosynth_spells.h"
 #include "audiopcmsource.h"
+#include "playercues.h"
 #include "subtitles.h"
 #include "world.h"
 
@@ -417,6 +420,7 @@ namespace {
             });
             return true;
         }
+        if (AudioSynth_MachineLine(name, (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu), out)) return true; // (#5253)
         if (name.rfind("step_", 0) == 0) return MakeProceduralStep(name.substr(5), out); // (#1240)
         // (#1241) ambience beds (12 s loops of layered wind, birds, crickets, frogs, insects, surf, rain) and thunder
         const unsigned seed = (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu);
@@ -424,12 +428,14 @@ namespace {
         if (name == "thunder_near") { out = AudioSynth_Thunder(1.0f, seed); return true; }
         if (name == "thunder_far") { out = AudioSynth_Thunder(0.0f, seed); return true; }
         if (name == "drip") { out = AudioSynth_Drip(seed); return true; } // (#1242) cave drips
+        if (AudioSynth_PlayerCue(name, seed, out)) return true;          // (#5252) the player's cues
         if (AudioSynth_Machine(name, seed, out)) return true;            // (#1243) machine hums, the factory bed, cues
         if (AudioSynth_Music(name, seed, out)) return true;              // (#1245) generative music until real pieces exist
         if (name.rfind("creature_", 0) == 0) {                           // (#1246) creature_<event>_<voice>
             const size_t us = name.find('_', 9);
             if (us != std::string::npos && AudioSynth_Creature(name.substr(9, us - 9), name.substr(us + 1), seed, out)) return true;
         }
+        if (AudioSynth_SpellCue(name, seed, out)) return true;             // (#5254) spells, potions, rituals
         return false;
     }
 
