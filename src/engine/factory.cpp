@@ -2560,7 +2560,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (def.power == Power::Dynamo) { // (#1271 L3) EU from its shaft's speed (full at its rated speed), as much as is wanted
                 const long long can = (long long)Rotation::kDynamoEuPerTick * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
                 long long eu = std::min(can, std::max(0LL, capped + batteryRoom - supply));
-                if (m.canSend >= 0) eu = std::min(eu, m.canSend);
+                if (m.canSend >= 0) eu = std::min(eu, m.canSend + batteryRoom);
                 supply += eu;
                 if (eu > 0) ps.stats.euMade[(int)m.type].add(eu);
                 m.status = eu > 0 ? MachineStatus::Working : can > 0 ? MachineStatus::NoLoad : MachineStatus::NoPower;
@@ -2568,7 +2568,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             }
             if (def.power != Power::Generator) continue;
             long long need = std::max(0LL, capped + batteryRoom - supply);
-            if (m.canSend >= 0) need = std::min(need, m.canSend); // (#1620 C2b) it burns only for what its cables carry away
+            if (m.canSend >= 0) need = std::min(need, m.canSend + batteryRoom); // (#1620 C2b) for consumers only what its cables carry away; charging is not capped
             const long long eu = GeneratorStep(m, def, dt, need);
             supply += eu;
             if (eu > 0) ps.stats.euMade[(int)m.type].add(eu); // (#1199)
