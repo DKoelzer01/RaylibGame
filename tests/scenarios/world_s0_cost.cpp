@@ -16,6 +16,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,6 +25,12 @@ namespace {
 
 constexpr float kBackM = 60.0f, kWalkM = 200.0f, kWalkMs = 5.0f; // the path starts kBackM upstream of the fall
 constexpr float kBankM = 3.0f;                                   // the walker's distance from the river's edge
+
+// S0COST_WALK_M=20: a short walk, to get to the dig quickly on a slow build.
+float WalkM() {
+    const char* e = std::getenv("S0COST_WALK_M");
+    return e && *e ? std::clamp((float)std::atof(e), 1.0f, kWalkM) : kWalkM;
+}
 
 struct Point { Vector3 dir{}, side{}; float half = 0, level = 0; };
 struct State {
@@ -207,7 +214,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         const float m = (float)c.t * kWalkMs;
         Stand(c, *st, m);
         if (c.frame % 30 == 0) Sample(c, *st, m);
-        if (m < kWalkM) return false;
+        if (m < WalkM()) return false;
         Report(c, *st, mode, "walk");
         return true;
     });
