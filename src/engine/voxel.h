@@ -248,7 +248,7 @@ public:
     PlanetField(unsigned int seed, float radius, bool moon);
     // Surface height above sea level along a unit direction; footprint > 0 leaves out detail finer
     // than samples that far apart (see SimplexNoise::fractalLimited).
-    float elevation(Vector3 dir, float footprint = 0.0f) const;
+    float elevation(Vector3 dir, float footprint = 0.0f, bool coarseRivers = true) const; // false: without #5817's rule
     std::string debugColumn(Vector3 dir) const; // tests: the height terms at dir (land, base, rivers, lakes, ponds)
     float elevationBase(Vector3 dir, float footprint = 0.0f) const; // land + detail + biome landforms: no rivers, lakes, ponds (Plan 6: GPU port check)
     // The terrain noise fields in a fixed order for the GPU port (terrain.glsl): frequency + seed per field.
