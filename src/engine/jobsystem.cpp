@@ -120,6 +120,42 @@ TEST(JobSystem, ParallelPartsFromInsideAJobWithOneWorker) {
 }
 
 // Helpers dropped before they start (unloadWorld's clearQueued): the caller runs their parts.
+TEST(JobSystem, ParallelPartsOfABackgroundJobStayBackground) {
+    std::atomic<int> foregroundSeen{ 0 }, parts{ 0 };
+    std::atomic<bool> done{ false };
+    { // one worker: the helpers stay queued while the job runs
+        JobSystem js(1);
+        js.submit(1.0f, [&] {
+            ParallelParts(js, 4, [&](int) { ++parts; if (!js.foregroundIdle()) ++foregroundSeen; }, 0.0f, JobTag::Other);
+            done.store(true);
+        }, true);
+        while (!done.load()) std::this_thread::yield();
+    }
+    EXPECT_EQ(parts.load(), 4);
+    EXPECT_EQ(foregroundSeen.load(), 0);
+    { // two workers, one part each: what the helper's part fans out is background too
+        JobSystem js(2);
+        std::atomic<int> arrived{ 0 };
+        done.store(false);
+        js.submit(1.0f, [&] {
+            ParallelParts(js, 2, [&](int) {
+                ++arrived;
+                while (arrived.load() < 2) std::this_thread::yield();
+                ParallelParts(js, 4, [&](int) { if (!js.foregroundIdle()) ++foregroundSeen; }, 0.0f, JobTag::Other);
+            }, 0.0f, JobTag::Other);
+            done.store(true);
+        }, true);
+        while (!done.load()) std::this_thread::yield();
+    }
+    EXPECT_EQ(foregroundSeen.load(), 0);
+    // from a thread that runs no background job the helpers are foreground, as before
+    JobSystem js(1);
+    std::atomic<bool> release{ false };
+    js.submit(1.0f, [&] { while (!release.load()) std::this_thread::yield(); }, true);
+    ParallelParts(js, 2, [&](int) { EXPECT_FALSE(js.foregroundIdle()); }, 0.0f, JobTag::Other);
+    release.store(true);
+}
+
 TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
     JobSystem js(1);
     std::atomic<bool> release{ false };

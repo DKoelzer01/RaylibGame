@@ -705,9 +705,10 @@ TEST(S0Sites, ADroppedBuildJobIsBuiltAgain) {
     auto src = std::make_shared<FnSource>(Basin);
     JobSystem js(1);
     std::atomic<bool> release{ false };
-    js.submit(0.0f, [&] { while (!release.load()) std::this_thread::yield(); }); // the only worker is busy
+    js.submit(0.0f, [&] { while (!release.load()) std::this_thread::yield(); }, true); // the only worker is busy
     Site s(Small(), src, &js);
     s.update(100, 100);
+    EXPECT_TRUE(js.foregroundIdle()) << "the world does not wait for the build";
     js.clearQueued(); // as a world unload does
     release = true;
     for (int n = 0; n < 2000 && !s.window(); ++n) {
