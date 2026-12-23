@@ -19,6 +19,9 @@ constexpr Kind SLOT[SLOTS] = { SHALE, SILT, SAND, SHALE, LIMEST };
 constexpr float TABLE[REGIONS][SLOTS] = { // m (scaled to CYCLE, so deep water's 79 is fine)
     { 27, 16, 16, 9, 12 }, { 9, 15, 40, 8, 8 }, { 40, 13, 9, 9, 8 }, { 7, 4, 4, 5, 60 } };
 constexpr float HARD[4] = { 0.15f, 0.10f, 0.65f, 0.55f };
+// Weakly cemented caps (board 7773): that share of the sandstone and limestone members and interbeds, drawn per cycle, is
+// only WEAK_HARD (under the 0.5 a fall's cap needs). The share is the one knob for the falls spacing.
+constexpr float WEAK_SHARE = 0.5f, WEAK_HARD = 0.35f;
 constexpr float INTERBED[REGIONS] = { 0.3f, 0.3f, 0.3f, 0.3f }; // interbed probability per region
 constexpr float LENS_BUDGET = 20.0f;    // m of one cycle that may pinch out, so the others swell by about a third at most
 constexpr float LENS_WAVE = 2000.0f;    // m: a lens thins out over 300 m or more
@@ -27,6 +30,7 @@ struct Column {
     float x = 0, y = 0, z = 0;          // the surface point (m): lateral changes are read here
     float w[REGIONS] = { 1, 0, 0, 0 };  // region weights
     float caprock = 0.0f;               // 0..1 aridity: resistant members thicken inside the cycle
+    float weakShare = WEAK_SHARE;       // (tools and tests only set it)
     uint32_t seed = 0;
 };
 
@@ -101,6 +105,16 @@ inline Member MemberAt(const Column& c, float h) {
     return { cyc, s, base, th[s], pos, nom[s] };
 }
 
+// A hard rock's hardness under the weak-cap draw of its member or sub-bed `key`; soft rock is returned as is.
+inline float Cemented(const Column& c, uint64_t key, float hard) {
+    if (hard < 0.5f) return hard;
+    const float t = std::clamp((c.weakShare * 1.1f - Uni(Mix(key, 0xCE3))) / 0.1f, 0.0f, 1.0f);
+    return hard * (1.0f - t) + WEAK_HARD * t;
+}
+inline uint64_t MemberKey(const Column& c, const Member& m) { return Mix(Mix((uint64_t)c.seed << 32 | 0x5EB, (uint32_t)m.cycle), m.slot); }
+// The whole member's hardness (interbeds apart): what ledges stand on.
+inline float MemberHard(const Column& c, const Member& m) { return Cemented(c, MemberKey(c, m), HARD[SLOT[m.slot]]); }
+
 struct Rock { Kind kind; float hard; bool interbed; };
 
 // The rock at h: the member's, or an opposite-hardness interbed in one of its ~8 m sub-beds. probability >= 0 replaces
@@ -112,7 +126,7 @@ inline Rock At(const Column& c, float h, float probability = -1.0f) {
     if (probability >= 0.0f) p = probability;
     // Sub-beds are measured in nominal metres, so they thin with their member.
     const float u = std::clamp((m.pos - m.base) / std::max(0.01f, m.thick), 0.0f, 1.0f) * std::max(0.5f, m.nominal);
-    const uint64_t mk = Mix(Mix((uint64_t)c.seed << 32 | 0x5EB, (uint32_t)m.cycle), m.slot);
+    const uint64_t mk = MemberKey(c, m);
     float top = 0, len = 0; uint64_t sk = mk;
     for (int i = 1; i < 64; ++i) {
         sk = Mix(mk, i);
@@ -127,6 +141,7 @@ inline Rock At(const Column& c, float h, float probability = -1.0f) {
     if (std::fabs((top - u) / len - 0.5f) < 0.5f * full) {
         a.interbed = true; a.kind = a.hard >= 0.5f ? SHALE : SAND; a.hard = HARD[a.kind];
     }
+    a.hard = Cemented(c, a.interbed ? sk : mk, a.hard);
     return a;
 }
 

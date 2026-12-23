@@ -146,7 +146,18 @@ StrataBed Strata_BedAt(const RockColumn& c, float h, unsigned int seed) {
     if (!c.seq) return Strata_BedAt(static_cast<const StrataColumn&>(c), h, seed);
     const rockseq::Member m = rockseq::MemberAt(c.q, h + c.offset);
     return { m.cycle * rockseq::SLOTS + m.slot, std::clamp((m.pos - m.base) / std::max(m.thick, 1e-4f), 0.0f, 1.0f), m.thick,
-             rockseq::HARD[rockseq::SLOT[m.slot]] >= 0.5f };
+             rockseq::MemberHard(c.q, m) >= 0.5f };
+}
+
+float Strata_HardnessAt(const RockColumn& c, float h, unsigned int seed) {
+    if (!c.seq) return Strata_Hardness(Strata_RockAt(c, h, seed));
+    const float k = rockseq::At(c.q, h + c.offset).hard + (c.baked ? 0.2f : 0.0f) - (c.shattered ? 0.15f : 0.0f);
+    return std::clamp(k, 0.05f, 1.0f);
+}
+
+float Strata_LedgeAt(const RockColumn& c, float h) {
+    const float hard = rockseq::MemberHard(c.q, rockseq::MemberAt(c.q, h + c.offset));
+    return hard >= 0.5f ? 1.0f : hard >= 0.25f ? 0.5f : 0.0f; // (soft rock is 0.15 at most, a weak cap 0.35)
 }
 
 RockType Strata_RockAt(const RockColumn& c, float h, unsigned int seed) {
@@ -669,7 +680,30 @@ TEST(RockSeq, OffIsThePlainColumn) {
         ASSERT_EQ(Strata_RockAt(c, h, 42u), Strata_RockAt(r, h, 42u));
         ASSERT_EQ(Strata_RockAtDepth(c, { h, 60000.0f, 0.0f }, h, 30.0f, 1.0f, 42u), Strata_RockAtDepth(r, { h, 60000.0f, 0.0f }, h, 30.0f, 1.0f, 42u));
         ASSERT_EQ(Strata_FineRock(r, h, Strata_RockAt(r, h, 42u)), Strata_RockAt(r, h, 42u));
+        ASSERT_EQ(Strata_HardnessAt(r, h, 42u), Strata_Hardness(Strata_RockAt(c, h, 42u)));
     }
+}
+
+// Weak caps (board 7773): about the share asked for of the sandstone and limestone members is weakly cemented, the rest
+// keeps its hardness, and share 0 changes nothing.
+TEST(RockSeq, WeakCapShare) {
+    rockseq::Column c; c.seed = 42;
+    int hard = 0, weak = 0, strong = 0;
+    for (int cyc = 0; cyc < 2000; ++cyc) {
+        float top = 0.0f;
+        for (int n = 0; n < rockseq::SLOTS && top < rockseq::CYCLE - 0.01f; ++n) {
+            const rockseq::Member m = rockseq::MemberAt(c, cyc * rockseq::CYCLE + top + 0.005f);
+            top = m.base + m.thick;
+            const float base = rockseq::HARD[rockseq::SLOT[m.slot]], k = rockseq::MemberHard(c, m);
+            rockseq::Column none = c; none.weakShare = 0.0f;
+            ASSERT_EQ(rockseq::MemberHard(none, m), base);
+            if (base < 0.5f) { ASSERT_EQ(k, base); continue; }
+            ++hard; weak += k < 0.5f; strong += k >= 0.5f;
+        }
+    }
+    ASSERT_GT(hard, 1000);
+    EXPECT_NEAR((float)weak / hard, rockseq::WEAK_SHARE, 0.05f);
+    EXPECT_GT(strong, 0);
 }
 
 // Members tile each 80 m cycle, keep running along a cliff (lenses thin out over hundreds of metres, no seam between

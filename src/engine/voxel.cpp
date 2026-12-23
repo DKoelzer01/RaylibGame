@@ -959,11 +959,14 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             // stays in std::function's own buffer: no allocation per elevation() call).
             struct RockCtx { const PlanetField* f; Vector3 dir; RockColumn col; bool have; } rc{ this, dir, {}, false };
             const RiverNetwork::RockSlope rockSlope = [c = &rc](float hh, float& span) {
-                if (!c->have) { c->col = CachedColumn(*c->f, Vector3Scale(c->dir, c->f->radius), c->f->radius); c->have = true; }
+                if (!c->have) {
+                    c->col = CachedColumn(*c->f, Vector3Scale(c->dir, c->f->radius), c->f->radius); c->have = true;
+                    if (c->col.seq) { c->col.q.x = c->dir.x * c->f->radius; c->col.q.y = c->dir.y * c->f->radius; c->col.q.z = c->dir.z * c->f->radius; }
+                }
                 const float scl = c->f->erosion()->heightScale > 0.0f ? c->f->erosion()->heightScale : 1.0f;
                 const StrataBed b = Strata_BedAt(c->col, hh / scl, c->f->fieldSeed);
                 span = (1.0f - b.frac) * b.thick * scl; // m up to this bed's top
-                const float k = Strata_Hardness(Strata_RockAt(c->col, hh / scl, c->f->fieldSeed));
+                const float k = Strata_HardnessAt(c->col, hh / scl, c->f->fieldSeed);
                 return 0.5f + 5.5f * k * k;
             };
             netAll->forEachPieceNear(dir, 175.0f, [l = &nl](const Near& nr) {
@@ -1298,12 +1301,9 @@ RiverNetwork::Params PlanetField::riverParams() const {
         if (ero->bFace >= 0)
             rp.bedRock = [this, ero](Vector3 d, float h) {
                 const RockColumn col = rockColumn(d);
-                const RockType r = Strata_RockAt(col, h / (ero->heightScale > 0.0f ? ero->heightScale : 1.0f), fieldSeed);
-                if (col.baked || col.shattered) { // (#3678)
-                    const float k = std::clamp(Strata_Hardness(r) + (col.baked ? 0.2f : 0.0f) - (col.shattered ? 0.15f : 0.0f), 0.05f, 1.0f);
-                    return RiverNetwork::BedRock{ 1.6f - 1.45f * k, k };
-                }
-                return RiverNetwork::BedRock{ Strata_Erodibility(r), Strata_Hardness(r) };
+                const float hs = h / (ero->heightScale > 0.0f ? ero->heightScale : 1.0f);
+                const float k = Strata_HardnessAt(col, hs, fieldSeed); // (#3678: off, the rock type's)
+                return RiverNetwork::BedRock{ 1.6f - 1.45f * k, k };    // (Strata_Erodibility's line)
             };
     }
     return rp;
@@ -6104,7 +6104,12 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
     thread_local Entry cache[1024];
     const int32_t qx = (int32_t)floorf(p.x / 16.0f), qy = (int32_t)floorf(p.y / 16.0f), qz = (int32_t)floorf(p.z / 16.0f);
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u) & 1023u];
-    if (e.f != &pf || e.x != qx || e.y != qy || e.z != qz) { e.f = &pf; e.x = qx; e.y = qy; e.z = qz; e.c = pf.rockColumn(Vector3Scale(p, 1.0f / d)); }
+    if (e.f != &pf || e.x != qx || e.y != qy || e.z != qz) {
+        e.f = &pf; e.x = qx; e.y = qy; e.z = qz;
+        // (#3678) Sequence columns are read at the cell's centre: the same answer whichever point filled the cell first.
+        const Vector3 at = gStrataSeq ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
+        e.c = pf.rockColumn(at);
+    }
     return e.c;
 }
 
@@ -6174,8 +6179,8 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     if (!c.seq && Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
     const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
     const float face = Smoothstep(0.25f, 0.75f, b.frac);
-    if (c.seq && !b.hard) return 0.0f; // (the whole member: an interbed cutting it would jump the ground where it pinches out)
-    return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f) * (c.shattered ? 0.6f : 1.0f);
+    const float ledge = c.seq ? Strata_LedgeAt(c, hs) : 1.0f; // (the whole member: an interbed cutting it would jump the ground where it pinches out)
+    return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f) * (c.shattered ? 0.6f : 1.0f) * ledge;
 }
 
 // The rock item at a point: its stratum's (#587: one data source with the bake and the surface material).

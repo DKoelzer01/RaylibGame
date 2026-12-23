@@ -49,6 +49,10 @@ struct RockColumn : StrataColumn {
 };
 StrataBed Strata_BedAt(const RockColumn& c, float h, unsigned int seed); // seq: the whole member (no interbeds)
 RockType Strata_RockAt(const RockColumn& c, float h, unsigned int seed); // seq: members and interbeds
+// The rock's hardness at h. seq: the sequence's (weak caps, the baked zone, shattered canyon rock), else its type's.
+float Strata_HardnessAt(const RockColumn& c, float h, unsigned int seed);
+// seq: how much of a ledge the member at h makes: 1 a cemented cap, 0.5 a weak one, 0 soft rock.
+float Strata_LedgeAt(const RockColumn& c, float h);
 RockType Strata_RockAtDepth(const RockColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed);
 RockType Strata_FineRock(const RockColumn& c, float h, RockType r); // seq: the fine beds' sibling rock, else r
 
