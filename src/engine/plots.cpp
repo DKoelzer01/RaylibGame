@@ -1201,15 +1201,29 @@ int Plot::partAt(Int3 c) const {
 // (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
 // block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
 // the sun's texcoord as +2 (parts.vs takes it out).
-static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+template <class Blocks> static float SunShutPack(Blocks&& blocks, Int3 from, float terrainSky) { // blocks(cell): a part that shades stands there
     if (!gSunShutFlags) return 0.0f;
     bool shut = terrainSky < 0.45f;
-    for (int dy = 0; dy < 16 && !shut; ++dy) {
-        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
-        if (it == plot.cells.end()) continue;
-        shut = PartBlocksSky(plot.parts[it->second.part]);
-    }
+    for (int dy = 0; dy < 16 && !shut; ++dy) shut = blocks(Int3{ from.x, from.y + dy, from.z });
     return shut ? 2.0f : 0.0f;
+}
+
+// Whether the cell holds a part that shades: one read of the plot's cell map.
+static bool CellBlocksSky(const Plot& plot, Int3 c) {
+    auto it = plot.cells.find(c);
+    return it != plot.cells.end() && PartBlocksSky(plot.parts[it->second.part]);
+}
+
+static long gSkyCellReads = 0;
+long Plot_SkyCellReads() { return gSkyCellReads; }
+
+namespace {
+// The cells a section build's light probes ask about.
+struct SectionSkyCells {
+    const Plot& plot;
+    bool blocks(Int3 c) { return read(c); }
+    bool read(Int3 c) { ++gSkyCellReads; return CellBlocksSky(plot, c); }
+};
 }
 
 void Plot::touchSection(Int3 key) {
@@ -1293,7 +1307,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
-        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
+        if (SunShutPack([&](Int3 q) { return CellBlocksSky(*this, q); }, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1619,6 +1633,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     std::vector<float> pos, nrm, sky; // per vertex u = how buried (1 - sky exposure; parts.vs / parts.fs, #216)
     std::vector<unsigned char> col;
     const Int3 lo = { key.x * kSectionCells, key.y * kSectionCells, key.z * kSectionCells };
+    SectionSkyCells skyCells{ *this };
     for (const Int3& c : sectionCells) {
         // Sky exposure of the cell (1 open, 0 buried ~10 m+): the terrain's own rule (materialSky's depth below
         // the original surface), from the cell centre. Parts underground took the full sky ambient (#216).
@@ -1660,10 +1675,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 for (float s : dist) {
                     const Vector3 q = Vector3Add(o, Vector3Scale(ray.d, s));
                     const Int3 qc = { (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
-                    auto it = cells.find(qc);
-                    if (it == cells.end()) continue;
-                    const Part& bp = parts[it->second.part];
-                    if (IsShape(bp.type) && PartPatternOf(bp) != PatGlass) { blocked = true; break; }
+                    if (skyCells.blocks(qc)) { blocked = true; break; }
                 }
                 if (!blocked) open += w;
             }
@@ -1676,7 +1688,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
             Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
             if (from == c) ++from.y;
-            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+            return 1.0f - cellSky + SunShutPack([&](Int3 b) { return skyCells.blocks(b); }, from, cellSky);
         };
         auto pushSky = [&](float fs) { // vertices without a face of their own
             for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
@@ -1695,10 +1707,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return it != vertexSky.end() ? it->second : (vertexSky[key] = faceSky(p, n));
         };
         auto solidCell = [&](Vector3 q) {
-            auto it = cells.find(Int3{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
-            if (it == cells.end()) return false;
-            const Part& bp = parts[it->second.part];
-            return IsShape(bp.type) && PartPatternOf(bp) != PatGlass;
+            return skyCells.blocks({ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
         };
         // (#933 layer 1) Corner ambient occlusion: a face corner looks at the 3 cells around it in the layer in front of the
         // face (the two sides and the diagonal; both sides solid = the darkest), as voxel games do. Room corners, wall/floor
@@ -1811,7 +1820,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
-        if (p.empty()) return;
+        if (p.empty() || !IsWindowReady()) return; // no window (a unit test): nothing to upload to
         m.vertexCount = (int)(p.size() / 3);
         m.triangleCount = m.vertexCount / 3;
         m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
@@ -4486,5 +4495,23 @@ TEST(Plot, RestoreAndPutAtKeepPartIndices) {
     EXPECT_EQ(empty.parts.size(), 5u);
     EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
     EXPECT_EQ(empty.partCount(), 1);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#5492) A section build's light probes read a cell of the plot's map once, however many rays pass through it: in a large
+// plot each read misses the CPU cache. One hollow 10x10x10 building: no ray leaves the 44^3 cells around it.
+TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    for (int x = 0; x < 10; ++x)
+        for (int y = 0; y < 10; ++y)
+            for (int z = 0; z < 10; ++z)
+                if (x == 0 || x == 9 || y == 0 || y == 9 || z == 0 || z == 9) {
+                    ASSERT_GE(p.place(Part{ PartType::Cube, { x + 3, y + 3, z + 3 }, 0, 0 }), 0);
+                }
+    const long before = Plot_SkyCellReads();
+    p.rebuildNow(nullptr);
+    EXPECT_GT(Plot_SkyCellReads(), before);
+    EXPECT_LE(Plot_SkyCellReads() - before, 44L * 44 * 44);
 }
 #endif
