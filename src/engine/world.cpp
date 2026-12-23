@@ -122,8 +122,6 @@ namespace {
     // RAYLIBGAME_STREAM_OLD=1: the streaming before #258/#261 (no request cap, no retention, no telescope keep, no free
     // cap, FIFO uploads), an A/B switch for --bench-fly.
     const bool gStreamOld = [] { const char* e = getenv("RAYLIBGAME_STREAM_OLD"); return e && e[0] == '1'; }();
-    // Preload-ring builds (#296) are queued at this priority plus their distance rank: after every view build.
-    constexpr float kBackgroundPriority = 1e7f;
     long long gEvicted = 0;                    // cache evictions (#295)
     bool gPreloadUrgent = false;               // spawn preload (#294): ring builds without the spare-time gate
     bool gZoomUrgent = false;                  // (#1424) a zoom change: the view re-selects at once, unbudgeted until its nodes are built
@@ -884,18 +882,24 @@ void Planetoid::draw(const RenderContext& ctx) {
     // #243: nodes done fading out leave the list here, each frame, cheaply (re-running the LOD selection every frame while
     // a fade lasted cost walking ~2 ms of CPU); the next LOD pass frees them as undesired.
     { PROFILE_SCOPE("drawList:fade erase");
-    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; }))
+    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; })) {
         drawList.erase(std::remove_if(drawList.begin(), drawList.end(), [&](Chunk* c) {
             if (!c->fadeOut || now - c->fadeT0 < Chunk::kLodFadeSeconds) return false;
             c->fadeOut = false; c->fadeT0 = -1.0;
             return true;
         }), drawList.end());
+        syncDrawRecs(); // only when something left: an unconditional rebuild walks every chunk each frame
     }
+    }
+    if (drawRecs.size() != drawList.size()) syncDrawRecs(); // a list set by hand (tests)
     { PROFILE_SCOPE("drawList:queue");
-    for (Chunk* c : *list) {
+    const bool own = list == &drawList; // else a scenario's chosen list: read the chunks
+    for (size_t i = 0; i < list->size(); ++i) {
+        Chunk* c = (*list)[i];
         if (!gOcclusionSkip.empty() && gOcclusionSkip.count(c)) continue; // #134 experiment
-        if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal(), c->lodFade(now)); continue; }
-        if (c->fadeOut) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
+        const DrawRec r = own ? drawRecs[i] : c->drawRec();
+        if (r.slot >= 0) { if (r.active) TerrainArena_Queue(r.slot, r.clip, Chunk::LodFade(r.fadeT0, r.fadeOut, now)); continue; }
+        if (r.fadeOut || !r.ownMesh) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
         c->drawChunk(c2, placer.model(c->key));
     }
     }
@@ -1009,21 +1013,22 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     const bool column = ctx.cullAxisRadius > 0.0f;
     const Vector3 pL = column ? toLocal(ctx.cullAxisPoint) : Vector3{}, dL = column ? dirToLocal(ctx.cullAxisDir) : Vector3{};
     const float rL = column ? ctx.cullAxisRadius / std::max(scale, 1e-6f) : 0.0f;
+    if (drawRecs.size() != drawList.size()) syncDrawRecs();
     { PROFILE_SCOPE("drawList:depth"); // once per body and cascade
-    for (Chunk* c : drawList) {
+    for (size_t i = 0; i < drawRecs.size(); ++i) {
+        const DrawRec& r = drawRecs[i];
         // (#2340) A node fading out (#243) casts no shadow: the main pass splits the pixels between it and its replacement
         // by screen noise, but the shadow map would hold both surfaces, and where the old one lies in front of the new one
         // it shadows the new one's pixels: dithered dark patches on cliffs for the fade's 0.35 s.
-        if (c->fadeOut) continue;
+        if (r.fadeOut) continue;
         if (column) {
             // Cheap and drops most of the list: done here, so the GPU pass gets no zero-instance commands for them.
-            const float h = c->key.size() * 0.5f;
-            const Vector3 v = Vector3Subtract(Vector3AddValue(c->key.origin(), h), pL);
-            const float along = Vector3DotProduct(v, dL), reach = rL + h * 1.75f;
+            const Vector3 v = Vector3Subtract(r.mid, pL);
+            const float along = Vector3DotProduct(v, dL), reach = rL + r.half * 1.75f;
             if (Vector3LengthSqr(v) - along * along > reach * reach) continue;
         }
-        if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal()); continue; } // frustum-culled on the GPU (depth ignores the clip)
-        c->drawChunkDepth(c2, placer.model(c->key));
+        if (r.slot >= 0) { if (r.active) TerrainArena_Queue(r.slot, r.clip); continue; } // frustum-culled on the GPU (depth ignores the clip)
+        if (r.ownMesh) drawList[i]->drawChunkDepth(c2, placer.model(drawList[i]->key));
     }
     }
     ArenaCull cull;
@@ -1153,7 +1158,8 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                     }
                 }
             }
-            if (caveOk) { // (#615) else the CPU path
+            // (#5829) the shader knows no building footprints: a block whose rocks they clear is sampled on the CPU
+            if (caveOk && !pf->blockRocksCleared(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid.h)) { // (#615) else the CPU path
                 const float prepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 job.keep = field;
                 job.field = pf;
@@ -1694,6 +1700,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         c->clipMax.y = drawn.count({ k.level, k.x, k.y + 1, k.z }) ? o.y + s : 1e30f;
         c->clipMax.z = drawn.count({ k.level, k.x, k.y, k.z + 1 }) ? o.z + s : 1e30f;
     }
+    p.syncDrawRecs(); // (#4869) the list, its fades and clips are final
 
     // Free nodes that are neither desired, on screen, kept for the telescope nor in the preload ring (late results for
     // them are dropped). A node still building is freed at once, which cancels its queued work. Built ones go to the
@@ -2097,6 +2104,28 @@ static void RequestWater(Planetoid& p, Chunk& c, float priority) {
     });
 }
 
+// (#5604) The nodes whose water may lack Minimal's sun flags: a water mesh, a water rebuild or the first build under way.
+static bool NeedsSunShutRebuild(const Chunk& c) { return c.waterMesh.vaoId > 0 || c.waterBusy || !c.ready; }
+
+// (#5604) Minimal asked for after meshes were built (gSunShutRefresh): rebuild water, part and micro meshes with its flags.
+// The terrain's flag is always written.
+static void RefreshSunShutMeshes(Scene& world) {
+    static uint32_t seen = 0;
+    const uint32_t want = gSunShutRefresh.load();
+    if (seen == want) return;
+    seen = want;
+    for (auto& obj : world.objects) {
+        auto* p = dynamic_cast<Planetoid*>(obj.get());
+        if (!p) continue;
+        if (p->plots)
+            for (auto& plot : p->plots->plots) plot->remeshAll();
+        const Vector3 cam = p->toLocal(world.camera.position);
+        for (auto& [key, c] : p->nodes)
+            if (NeedsSunShutRebuild(*c))
+                RequestNode(*p, key, c->background ? kBackgroundPriority : DistanceToBox(cam, key.origin(), Vector3AddValue(key.origin(), key.size())) / (1.0f + key.level));
+    }
+}
+
 static void UpdateWater(Scene& world) {
     const double now = GetTime();
     std::vector<WaterField::Dirty> dirty;
@@ -2313,6 +2342,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     GpuTimer_CpuMark("w-integrate");
 
     const auto w0 = std::chrono::steady_clock::now();
+    RefreshSunShutMeshes(world); // (#5604)
     UpdateWater(world); // simulated water: chunks redraw their water surface (#360)
     gUploadLoopMs += std::chrono::duration<double, std::milli>(w0 - t0).count();
     gWaterUpdMs = std::max(gWaterUpdMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
@@ -3013,6 +3043,7 @@ void unloadWorld(Scene& world) {
     Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
     s0spot::Reset();       // (#5655) and the S0 spot's
+    s0save::OnWorldUnload(); // (#5739) and the S0 window's
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
     world.objects.clear(); // releases chunk meshes (and their arena ranges)

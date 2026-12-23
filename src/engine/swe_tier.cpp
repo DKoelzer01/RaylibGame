@@ -2,6 +2,7 @@
 #include "swe_tier.h"
 
 #include "jobsystem.h"
+#include "utils/logger.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,7 +52,7 @@ TierMask::TierMask(int nx_, int ny_, const TierConfig& c) : cfg(c), nx(std::max(
     tierV.assign(n, 0); whyV.assign(n, 0); pendV.assign(n, 0);
     ageV.assign(n, 0); steadyV.assign(n, 0); k1V.assign(n, 0); baseSpeedV.assign(n, 0); changesV.assign(n, 0);
     lastEventV.assign(n, INT64_MIN / 2); lastChangeV.assign(n, INT64_MIN / 2);
-    cWhy.assign(n, 0); cCalm.assign(n, 1); cK1.assign(n, 0); cSpd.assign(n, 0);
+    cWhy.assign(n, 0); cCalm.assign(n, 1); cK1.assign(n, 0); cNeed.assign(n, 0); cSpd.assign(n, 0);
 }
 
 int TierMask::count(Tier w) const {
@@ -160,7 +161,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
     const int S = cfg.tileSize;
     const int64_t dxUm = (int64_t)cfg.cellMm * 1000;
     const int x0 = (t % tx) * S, y0 = (t / tx) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
-    uint8_t why = 0, calm = 1, k1face = 0;
+    uint8_t why = 0, calm = 1, k1face = 0, need = 0;
     int32_t spd = 0;
     const ColumnProbe* own = P.block(t);   // (#4903) this tile's block (nullptr: dry); a column beside it from the store
     auto at = [&](int i, int j) -> ColumnProbe {
@@ -174,11 +175,12 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
             const ColumnProbe p = at(i, j);
             if (p.airborne) { why |= WhyAir; calm = 0; }
             if (p.hidden || p.vzMaxMmS >= cfg.demoteVzMmS) calm = 0;
+            if (p.hidden) need = 1;
             if (p.depthUm < cfg.wetUm) continue;
             if (p.lidUm != INT64_MAX) {
                 const int64_t fb = p.lidUm - p.surfUm(), head = p.lidUm - p.bedUm;
                 if (fb < cfg.roofFreeboardUm && p.depthUm >= std::min<int64_t>(cfg.minDepthUm, head / 2)) why |= WhyG1;
-                if (fb <= cfg.demoteFreeboardUm) calm = 0;
+                if (fb <= cfg.demoteFreeboardUm) { calm = 0; need = 1; }
             }
             const int64_t sp = ISqrt((uint64_t)((int64_t)p.uMmS * p.uMmS + (int64_t)p.vMmS * p.vMmS));
             spd = std::max<int32_t>(spd, (int32_t)sp);
@@ -227,7 +229,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
             const ColumnProbe a = at(i, j), b = at(i, j + 1);
             face(a, b, a.vMmS, b.vMmS);
         }
-    cWhy[t] = why; cCalm[t] = calm; cK1[t] = k1face; cSpd[t] = spd;
+    cWhy[t] = why; cCalm[t] = calm; cK1[t] = k1face; cNeed[t] = need; cSpd[t] = spd;
 }
 
 TierDecision TierMask::decide(int64_t tick, const std::vector<ColumnProbe>& P, const std::vector<uint8_t>* changed) {
@@ -270,8 +272,10 @@ TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vect
     TierDecision d;
     std::vector<uint8_t> prom(T, 0);
     nLastEvent = lastEventV;
+    edits.clear();
     for (Event& e : events) {
         if (e.receipt > tick || e.receipt == INT64_MIN) continue;
+        edits.push_back(Edit{ e.i0, e.j0, e.i1, e.j1 });
         const int r = e.radius + S;
         const int ti0 = std::max(0, (e.i0 - r) / S), ti1 = std::min(tx - 1, std::max(0, e.i1 + r) / S);
         const int tj0 = std::max(0, (e.j0 - r) / S), tj1 = std::min(ty - 1, std::max(0, e.j1 + r) / S);
@@ -351,6 +355,15 @@ void TierMask::commit(int64_t tick, const TierDecision& d) {
     events.erase(std::remove_if(events.begin(), events.end(), [](const Event& e) { return e.receipt == INT64_MIN; }),
                  events.end());
     nSteady.clear();
+}
+
+void TierMask::promoteNow(int64_t tick, int t) {
+    if (tierV[t] == (uint8_t)Tier::D3) return;
+    tierV[t] = (uint8_t)Tier::D3;
+    ageV[t] = 0; steadyV[t] = 0; baseSpeedV[t] = 0; pendV[t] = 0;
+    ++changesV[t];
+    lastChangeV[t] = tick;
+    ++nProm;
 }
 
 bool TierMask::absorb(const TierMask& o, int dtx, int dty) {
@@ -519,10 +532,14 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
             kl2[q] = terr.lidK(i, j);
             g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
         }
-    if (!terr.share.empty()) {
-        bedHash = 0xcbf29ce484222325ull;
-        for (size_t q = 0; q < n; ++q) bedHash = Mix(bedHash, (uint64_t)bedOf(q));
-    }
+    hashBeds();
+}
+
+void Hybrid::hashBeds() {
+    bedHash = 0;
+    if (terr.share.empty()) return;
+    bedHash = 0xcbf29ce484222325ull;
+    for (size_t q = 0; q < kb2.size(); ++q) bedHash = Mix(bedHash, (uint64_t)bedOf(q));
 }
 
 Hybrid::~Hybrid() { boxes.clear(); }
@@ -605,6 +622,7 @@ int64_t Hybrid::takeUm(int i, int j, int64_t um) {
             if (c.fillUm(ci, cj, k) > 0) taken -= c.editFillUm(ci, cj, k, taken - um);
     }
     if (taken > 0) waterT[(size_t)mask.tileOf(i, j)] = 1;
+    if (taken > 0 && b >= 0) boxes[b].ref.clear();       // a pump at work: not steady
     return taken;
 }
 
@@ -633,6 +651,7 @@ int64_t Hybrid::pourUm(int i, int j, int64_t um) {
         }
     }
     if (put > 0) waterT[(size_t)mask.tileOf(i, j)] = 1;
+    if (put > 0 && b >= 0) boxes[b].ref.clear();
     return put;
 }
 
@@ -652,7 +671,7 @@ ColumnProbe Hybrid::probe(int i, int j) const {
         return p;
     }
     const Cells& cc = *boxes[b].c;
-    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0, nz = cc.nz();
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0, nz = cc.topK(cj);   // no water above
     const int64_t wet = mask.config().wetUm;
     const int64_t tens = cap * std::max(0, std::min(999, cc.config().tensionPermille)) / 1000;
     int64_t depth = 0, sumF = 0, px = 0, py = 0, vz = 0;
@@ -796,6 +815,159 @@ int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const Pr
     return worst;
 }
 
+void Hybrid::watchSteady(Box& b) {
+    // airborne water alone does not count: a thin stream crossing a layer of cells lies on a cell that is not full, for good,
+    // and is still one run from the bed, as 2D holds it. A fall is G2, water over a gap needs3D
+    const int S = mask.config().tileSize, TX = mask.tilesX(), w = b.r.x1 - b.r.x0, h = b.r.y1 - b.r.y0;
+    for (int y = b.r.y0 / S; y <= (b.r.y1 - 1) / S; ++y)
+        for (int x = b.r.x0 / S; x <= (b.r.x1 - 1) / S; ++x)
+            if ((mask.why(y * TX + x) & ~WhyAir) || mask.needs3D(y * TX + x)) { b.ref.clear(); return; }
+    const int64_t tol = mask.config().steadyUm;
+    bool moved = b.ref.empty();
+    for (int j = 0; j < h && !moved; ++j)
+        for (int i = 0; i < w && !moved; ++i) {
+            const int x0 = b.r.x0 + i, y0 = b.r.y0 + j;
+            if (i % S == 0 && !chgT[(size_t)mask.tileOf(x0, y0)]) { i += S - 1; continue; }   // boxes are whole tiles
+            moved = Abs64(probes.at(x0, y0).depthUm - b.ref[(size_t)j * w + i]) > tol;
+        }
+    if (!moved) return;
+    b.ref.resize((size_t)w * h);
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i)
+            b.ref[(size_t)j * w + i] = (int32_t)std::min<int64_t>(probes.at(b.r.x0 + i, b.r.y0 + j).depthUm, INT32_MAX);
+    b.stillAt = tickN;
+}
+
+int64_t Hybrid::regionCells(const std::vector<Rect>& tr) const {
+    const int S = mask.config().tileSize;
+    const int64_t cell = (int64_t)c3.cellMm * 1000;
+    int64_t n = 0;
+    std::vector<int> top, lo;
+    for (const Rect& q : tr) {
+        const Rect r{ q.x0 * S, q.y0 * S, std::min(g.nx(), (q.x1 + 1) * S), std::min(g.ny(), (q.y1 + 1) * S) };
+        const Box* same = nullptr;
+        for (const Box& b : boxes) if (b.r == r) same = &b;
+        if (same) { n += same->c->activeCells(); continue; }
+        // a box to be: per row what Cells::activeCells will say, from the columns' water (and what a box in it holds higher up)
+        const int h = r.y1 - r.y0;
+        top.assign((size_t)h, 0); lo.assign((size_t)h, terr.nz);
+        for (int j = r.y0; j < r.y1; ++j)
+            for (int i = r.x0; i < r.x1; ++i) {
+                lo[j - r.y0] = std::min(lo[j - r.y0], kb2[(size_t)j * g.nx() + i]);
+                const ColumnProbe p = probes.at(i, j);
+                if (p.depthUm > 0) top[j - r.y0] = std::max(top[j - r.y0], (int)std::min<int64_t>(terr.nz, (p.surfUm() + cell - 1) / cell));
+            }
+        for (const Box& b : boxes)
+            if (b.r.x0 >= r.x0 && b.r.x1 <= r.x1)
+                for (int j = std::max(r.y0, b.r.y0); j < std::min(r.y1, b.r.y1); ++j) top[j - r.y0] = std::max(top[j - r.y0], b.c->topK(j - b.r.y0));
+        for (int j = 0; j < h; ++j) {
+            const int t = std::max({ top[j], j > 0 ? top[j - 1] : 0, j + 1 < h ? top[j + 1] : 0 });
+            if (t > 0) n += (int64_t)std::max(0, std::min(terr.nz, t + 2) - lo[j]) * (r.x1 - r.x0);
+        }
+    }
+    return n;
+}
+
+std::vector<Hybrid::Rect> Hybrid::settle(const std::vector<uint8_t>& is3In, const std::vector<uint8_t>& closing, std::vector<Rect>& held,
+                                         int& refused) const {
+    const int S = mask.config().tileSize, TX = mask.tilesX();
+    std::vector<uint8_t> is3 = is3In, isHeld(boxes.size(), 0);
+    held.clear();
+    refused = 0;
+    auto tiles = [&](const Rect& r) { return Rect{ r.x0 / S, r.y0 / S, (r.x1 - 1) / S, (r.y1 - 1) / S }; };
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        const Rect q = tiles(boxes[b].r);
+        if (closing[b]) {                                 // its own tiles go; one promoted this tick was never in it
+            for (int y = q.y0; y <= q.y1; ++y)
+                for (int x = q.x0; x <= q.x1; ++x) is3[y * TX + x] = 0;
+        } else if (tickN - boxes[b].grownAt < mask.config().regionHoldTicks) {
+            isHeld[b] = 1;                                // active within the hold: keeps its rectangle
+            held.push_back(q);
+        }
+    }
+    std::vector<Rect> tr = regionRects(is3, held);
+    // (G seam) a box whose hold ran out shrinks only if the columns it gives back would stand within the seam-step gate of
+    // their neighbours; else it keeps its rectangle this tick (held). Holding one box can only grow the region, so the
+    // loop ends within boxCount rounds. Box order: deterministic.
+    if (mask.config().shrinkStepUm <= 0) return tr;
+    for (bool added = true; added;) {
+        added = false;
+        for (size_t b = 0; b < boxes.size(); ++b) {
+            if (closing[b] || isHeld[b] || shrinkStepUm(boxes[b], tr, probes) <= mask.config().shrinkStepUm) continue;
+            held.push_back(tiles(boxes[b].r));
+            isHeld[b] = 1;
+            added = true;
+            ++refused;
+        }
+        if (added) tr = regionRects(is3, held);
+    }
+    return tr;
+}
+
+// The region of is3 is over maxCells3, or joining tiles take it over 9/10 of that (the rest is for water that rises in open boxes): take the promoted tiles (D2 in the mask) out, then let their 8-connected groups in one
+// by one, in tile order, each if the region then fits; boxes steady for capCloseTicks close for it, the longest-steady
+// first, unless even all of them would not make room. refusedT: the tiles left out. Boxes over the cap by themselves (their
+// water rose): the steady ones close, then the others, the longest without a trigger first, but none with water 2D cannot hold.
+void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& refusedT) const {
+    const int TX = mask.tilesX(), TY = mask.tilesY();
+    const int64_t cap = mask.config().maxCells3;
+    std::vector<uint8_t> todo(is3.size(), 0);
+    refusedT.assign(is3.size(), 0);
+    for (size_t t = 0; t < is3.size(); ++t)
+        if (is3[t] && mask.tier((int)t) == Tier::D2) { todo[t] = 1; is3[t] = 0; }
+    std::vector<size_t> steady;                           // boxes that may go, the longest-steady first
+    for (size_t b = 0; b < boxes.size(); ++b)
+        if (!closing[b] && !boxes[b].ref.empty() && tickN - boxes[b].stillAt >= mask.config().capCloseTicks) steady.push_back(b);
+    std::stable_sort(steady.begin(), steady.end(), [&](size_t a, size_t b) { return boxes[a].stillAt < boxes[b].stillAt; });
+    std::vector<Rect> held;
+    int dummy = 0;
+    // true, and `closing` with the boxes it took, when the region of `with` fits
+    auto fits = [&](const std::vector<uint8_t>& with, int64_t limit) {
+        std::vector<uint8_t> c = closing;
+        for (size_t s = 0;; ++s) {
+            if (regionCells(settle(with, c, held, dummy)) <= limit) { closing = c; return true; }
+            while (s < steady.size() && c[steady[s]]) ++s;
+            if (s >= steady.size()) return false;
+            c[steady[s]] = 1;
+        }
+    };
+    if (!fits(is3, cap)) {
+        const int S = mask.config().tileSize;
+        for (size_t b : steady) closing[b] = 1;
+        steady.clear();
+        for (size_t b = 0; b < boxes.size(); ++b) {
+            const Rect& r = boxes[b].r;
+            bool may = !closing[b];
+            for (int y = r.y0 / S; y <= (r.y1 - 1) / S; ++y)
+                for (int x = r.x0 / S; x <= (r.x1 - 1) / S; ++x) may = may && !mask.needs3D(y * TX + x);
+            if (may) steady.push_back(b);
+        }
+        std::stable_sort(steady.begin(), steady.end(), [&](size_t a, size_t b) { return boxes[a].grownAt < boxes[b].grownAt; });
+        if (!fits(is3, cap))
+            for (size_t b : steady) closing[b] = 1;
+        steady.clear();
+    }
+    std::vector<int> group, stack;
+    for (int t0 = 0; t0 < TX * TY; ++t0) {
+        if (!todo[t0]) continue;
+        group.clear();
+        stack.assign(1, t0);
+        todo[t0] = 0;
+        while (!stack.empty()) {
+            const int t = stack.back();
+            stack.pop_back();
+            group.push_back(t);
+            for (int b = std::max(0, t / TX - 1); b <= std::min(TY - 1, t / TX + 1); ++b)
+                for (int a = std::max(0, t % TX - 1); a <= std::min(TX - 1, t % TX + 1); ++a)
+                    if (todo[b * TX + a]) { todo[b * TX + a] = 0; stack.push_back(b * TX + a); }
+        }
+        std::vector<uint8_t> with = is3;
+        for (int t : group) with[t] = 1;
+        if (fits(with, cap - cap / 10)) is3 = std::move(with);
+        else for (int t : group) refusedT[t] = 1;
+    }
+}
+
 void Hybrid::evaluate() {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     ProbeStore& P = probes;
@@ -887,31 +1059,37 @@ void Hybrid::evaluate() {
             for (int x = b.r.x0 / S; x <= (b.r.x1 - 1) / S; ++x)
                 if (mask.why(y * TX + x) & (WhyG2 | WhyK1 | WhyK2 | WhyK3 | WhyAir)) b.grownAt = tickN;
     }
-    // boxes active within the hold keep their rectangle (in tiles, inclusive)
-    std::vector<Rect> held;
-    for (const Box& b : boxes)
-        if (tickN - b.grownAt < mask.config().regionHoldTicks)
-            held.push_back(Rect{ b.r.x0 / S, b.r.y0 / S, (b.r.x1 - 1) / S, (b.r.y1 - 1) / S });
-    // (G seam) a box whose hold ran out shrinks only if the columns it gives back would stand within the seam-step gate of
-    // their neighbours; else it keeps its rectangle this tick (held). Holding one box can only grow the region, so the
-    // loop ends within boxCount rounds. Box order: deterministic.
-    std::vector<Rect> tr;
-    if (mask.config().shrinkStepUm > 0 && !boxes.empty()) {
-        std::vector<uint8_t> isHeld(boxes.size(), 0);
-        for (size_t b = 0; b < boxes.size(); ++b) isHeld[b] = tickN - boxes[b].grownAt < mask.config().regionHoldTicks;
-        for (bool added = true; added;) {
-            added = false;
-            tr = regionRects(is3, held);
-            for (size_t b = 0; b < boxes.size(); ++b) {
-                if (isHeld[b] || shrinkStepUm(boxes[b], tr, P) <= mask.config().shrinkStepUm) continue;
-                const Rect& r = boxes[b].r;
-                held.push_back(Rect{ r.x0 / S, r.y0 / S, (r.x1 - 1) / S, (r.y1 - 1) / S });
-                isHeld[b] = 1;
-                added = true;
-                ++nShrinkRefused;
-            }
-        }
+    // (#4176) a box steady for steadyCloseTicks goes, whatever its step; not while a tile beside it promotes (it would grow)
+    std::vector<uint8_t> closing(boxes.size(), 0), refusedT;
+    const TierConfig& tc = mask.config();
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        watchSteady(boxes[b]);
+        if (tc.steadyCloseTicks <= 0 || boxes[b].ref.empty() || tickN - boxes[b].stillAt < tc.steadyCloseTicks) continue;
+        const Rect& r = boxes[b].r;
+        bool beside = false;
+        for (int t : d.promote)
+            beside = beside || (is3[t] && t % TX >= r.x0 / S - 1 && t % TX <= (r.x1 - 1) / S + 1 && t / TX >= r.y0 / S - 1 && t / TX <= (r.y1 - 1) / S + 1);
+        if (beside) continue;
+        closing[b] = 1;
+        ++nSteadyClosed;
     }
+    std::vector<Rect> held;
+    int stepRefused = 0;
+    std::vector<Rect> tr = settle(is3, closing, held, stepRefused);
+    bool grows = false;                                   // tiles joining: only up to 9/10 of the cap (capRegion)
+    for (int t = 0; t < TX * TY && !grows; ++t) grows = is3[t] && mask.tier(t) == Tier::D2;
+    if (tc.maxCells3 > 0 && regionCells(tr) > tc.maxCells3 - (grows ? tc.maxCells3 / 10 : 0)) {
+        const std::vector<uint8_t> timed = closing;
+        capRegion(is3, closing, refusedT);
+        for (size_t b = 0; b < boxes.size(); ++b) nCapClosed += closing[b] && !timed[b];
+        tr = settle(is3, closing, held, stepRefused);
+    }
+    nShrinkRefused += stepRefused;
+    for (size_t b = 0; b < boxes.size(); ++b)
+        if (closing[b])
+            for (int y = boxes[b].r.y0 / S; y <= (boxes[b].r.y1 - 1) / S; ++y)
+                for (int x = boxes[b].r.x0 / S; x <= (boxes[b].r.x1 - 1) / S; ++x)
+                    if (mask.tier(y * TX + x) == Tier::D3) is3[y * TX + x] = 0;
     for (;;) {
         tr = regionRects(is3, held);
         int sa = -1;
@@ -945,6 +1123,19 @@ void Hybrid::evaluate() {
         const bool want = inR(t), now = mask.tier(t) == Tier::D3;
         if (want && !now) d.promote.push_back(t);
         if (!want && now) d.demote.push_back(t);
+    }
+    if (!refusedT.empty())
+        for (const TierMask::Edit& e : mask.lastEdits()) {   // an edit whose own columns the cap left in 2D
+            bool out = false;
+            for (int y = std::max(0, e.j0) / S; y <= std::min(ny - 1, e.j1) / S; ++y)
+                for (int x = std::max(0, e.i0) / S; x <= std::min(nx - 1, e.i1) / S; ++x) out = out || (refusedT[y * TX + x] && !inR(y * TX + x));
+            nCapRefused += out;
+        }
+    if (nCapRefused != nCapLogged && tickN - capLogAt >= 400) {
+        LOG_WARN("Water", "S0: %lld edits got surface water only: the 3D boxes hold %lld of at most %lld cells\n",
+                 (long long)(nCapRefused - nCapLogged), (long long)regionCells(tr), (long long)tc.maxCells3);
+        nCapLogged = nCapRefused;
+        capLogAt = tickN;
     }
     mask.commit(tickN, d);
     std::vector<Rect> n;
@@ -1152,6 +1343,7 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
         Box nb;
         nb.r = Rect{ ob.r.x0 + di, ob.r.y0 + dj, ob.r.x1 + di, ob.r.y1 + dj };
         nb.grownAt = ob.grownAt;
+        nb.ref = ob.ref; nb.stillAt = ob.stillAt;
         nb.c = boxCells(nb.r);
         nb.c->adoptState(*ob.c, 0, 0);        // fills, momenta and the box's ledger (ports included: the grid's seam is
         addBox(std::move(nb));                // copied with it, so seam + ports stays 0)
@@ -1168,6 +1360,7 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
     worstLedger = std::max(worstLedger, o.worstLedger);
     nRebuild += o.nRebuild;
     nShrinkRefused += o.nShrinkRefused;
+    nSteadyClosed += o.nSteadyClosed; nCapClosed += o.nCapClosed; nCapRefused += o.nCapRefused; nCapLogged += o.nCapLogged;
     nProbed += o.nProbed;
     evalCache = o.evalCache;
     probesOk = false;
@@ -1185,6 +1378,7 @@ void Hybrid::tick() {
                 waterT[(size_t)mask.tileOf(i, j)] = 1;
                 const int b = boxAt(i, j);
                 if (b >= 0) {
+                    boxes[b].ref.clear();
                     Cells& c = *boxes[b].c;
                     const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
                     for (int k = c.nz() - 1; k >= 0; --k)
@@ -1976,7 +2170,7 @@ TEST(SweHybrid, LakeOver100mStaysAtRest) {
         for (int i = 0; i < 4; ++i)
             for (int k = 0; k < shelfK; ++k) t.set(i, j, k, true);
     Config c2; c2.tileSize = 4;
-    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;   // the box never demotes
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0; tc.maxCells3 = 0;   // the box never demotes
     Hybrid h(c2, Config3{}, t, tc);
     EXPECT_EQ(h.g.bedUm(0, 0), shelfK * 1000000) << "a real bed over 100 m keeps its height";
     for (int j = 0; j < n; ++j)
@@ -2141,7 +2335,7 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
                         bool stepStats = false, bool twoD = false) {
     Terrain3 t(40, 30, 8);
     Config c2; c2.tileSize = 4;
-    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0;  // the box never demotes
     auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
     h->setJobs(js);
     for (int j = 0; j < 30; ++j)
@@ -2286,7 +2480,7 @@ struct CornerLakeResult {
 CornerLakeResult CornerLake(int seconds, JobSystem* js, int64_t levelUm = 5200000, int64_t bumpUm = 50000) {
     Terrain3 t(40, 30, 8);
     Config c2; c2.tileSize = 4;
-    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0;  // the box never demotes
     auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
     h->setJobs(js);
     int bumped = 0;
@@ -2367,7 +2561,7 @@ DeepDropResult DeepDrop(int seconds, JobSystem* js) {
     constexpr int n = 24, deep = 40;
     Terrain3 t(n, n, deep + 4);
     Config c2; c2.tileSize = 4;
-    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0;  // the box never demotes
     Hybrid h(c2, Config3{}, t, tc);
     h.setJobs(js);
     for (int j = 0; j < n; ++j)
@@ -2600,7 +2794,9 @@ TEST(SweHybrid, EvaluateCostRestingBox) {
             }
         Config c2;
         c2.tileSize = 16;
-        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        TierConfig tc;
+        tc.maxCells3 = 0;                                        // the roof's box is 96 x 96 columns, over the default cap
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
         h->setJobs(js);
         h->setEvalCache(cache);
         for (int j = 0; j < n; ++j)
@@ -2749,7 +2945,9 @@ TEST(SweHybrid, BoxRowChangeReprobed) {
             }
         Config c2;
         c2.tileSize = 16;
-        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        TierConfig tc;
+        tc.maxCells3 = 0;                                        // the roof's box is 96 x 96 columns, over the default cap
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
         h->setJobs(js);
         h->setEvalCache(cache);
         for (int j = 0; j < n; ++j)
@@ -4083,7 +4281,7 @@ TEST(SweHybrid, PourStopsAtTheRoof) {
 TEST(SweHybrid, PumpsMassSpeedAndThreads) {
     auto run = [](JobSystem* js, bool cache, bool settle) {
         TierConfig tc;
-        tc.regionHoldTicks = 100000;                             // the box stays: both tiers are pumped all the time
+        tc.regionHoldTicks = 100000; tc.steadyCloseTicks = 0;                             // the box stays: both tiers are pumped all the time
         auto h = TrueBedLake(3456789, tc);
         h->setJobs(js);
         h->setEvalCache(cache);
@@ -4126,6 +4324,301 @@ TEST(SweHybrid, PumpsMassSpeedAndThreads) {
     EXPECT_EQ(run(&js4, true, false), a) << "4 threads";
     EXPECT_EQ(run(&js8, true, false), a) << "8 threads";
     EXPECT_EQ(run(nullptr, false, false), a) << "every column probed every tick";
+}
+
+// ---- The steady close and the cap on 3D cells (#4176) ----
+
+// 2 m^3/s down a valley falling 1:50 (nx x ny m, side slope `side`), with pits 1 m deep in its bed: the ground after the
+// digging. A dig is then an empty event on the pit's column and, as it lands, the taking of the metre of water that a
+// fresh pit does not hold yet (Hybrid's terrain never changes).
+struct DigStream {
+    std::unique_ptr<Hybrid> h;
+    std::vector<std::array<int64_t, 3>> due;                     // tick, i, j
+    int64_t taken = 0;
+    DigStream(int nx, int ny, double side, const std::vector<std::array<int, 2>>& pits, const TierConfig& tc, JobSystem* js, int roofAt = -1, bool skip = true) {
+        Terrain3 t(nx, ny, (int)(2 + nx * 0.02 + side * ny / 2) + 4);
+        auto bed = [&](int i, int j) { return 2 + (nx - 1 - i) * 0.02 + side * std::abs(j - ny / 2 + 0.5); };
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) t.setBedUm(i, j, (int64_t)std::llround(1e6 * bed(i, j)));
+        for (const auto& p : pits) t.setBedUm(p[0], p[1], (int64_t)std::llround(1e6 * (bed(p[0], p[1]) - 1)));
+        // (their water is there from the start: the stream's front falling into dry pits would open boxes)
+        if (roofAt >= 0)                                         // a deck: over the pits' row, its underside in reach of the water
+            t.set(roofAt, ny / 2, t.groundK(roofAt, ny / 2) + 1, true);
+        Config c2;
+        c2.tileSize = 16;
+        c2.edge[East] = Edge::ManningOutflow;
+        c2.edgeSlopeE6[East] = 20000;
+        Config3 c3;
+        c3.skipDryLayers = skip;
+        h = std::make_unique<Hybrid>(c2, c3, t, tc);
+        h->setJobs(js);
+        for (int i = 0; i < nx; ++i)
+            for (int j = ny / 2 - 2; j < ny / 2 + 2; ++j)
+                h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, (int64_t)std::llround(1e6 * (bed(i, ny / 2) + 0.4)) - h->bedUm(i, j)));
+        for (int j = ny / 2 - 2; j < ny / 2 + 2; ++j) h->setSourceMm3s(1, j, 500000000);
+        h->evaluate();
+    }
+    void dig(int i, int j) { due.push_back({ h->receiveDrop(i, j, i, j, 0), i, j }); }
+    void tick() {
+        for (const auto& d : due)
+            if (d[0] == h->tickNo()) taken += h->takeUm((int)d[1], (int)d[2], 1000000);
+        due.erase(std::remove_if(due.begin(), due.end(), [&](const auto& d) { return d[0] <= h->tickNo(); }), due.end());
+        h->tick();
+    }
+};
+
+// Gate (board 7970, 1 and 2): one block dug in a 1:50 stream opens one box, which closes once, after about 60 s of steady
+// flow, and stays closed for 2 minutes more; exact mass; one hash on 1, 4 and 8 threads. Without the rule the box stays.
+TEST(SweHybrid, DigInStreamOpensOnceClosesOnce) {
+    auto run = [](JobSystem* js, int closeTicks, bool print, bool skip = true) {
+        TierConfig tc;
+        tc.steadyCloseTicks = closeTicks;
+        DigStream s(128, 32, 0.25, { { 64, 16 } }, tc, js, -1, skip);
+        Hybrid& h = *s.h;
+        for (int k = 0; k < 1600; ++k) h.tick();
+        EXPECT_FALSE(h.hasBox()) << "the stream over the finished pit needs no 3D";
+        s.dig(64, 16);
+        int opens = 0, closes = 0;
+        int64_t opened = -1, closed = -1;
+        double moved = 0;                                        // the largest change of a box column in 1 s, from 20 s on
+        std::vector<int64_t> was;
+        const int64_t t0 = h.tickNo();
+        int64_t cells = 0;
+        for (int k = 0; k < 40 * (closeTicks ? 300 : 100); ++k) {
+            const bool had = h.hasBox();
+            s.tick();
+            if (!had && h.hasBox()) { ++opens; opened = h.tickNo(); }
+            cells = std::max(cells, h.cells3());
+            if (had && !h.hasBox()) { ++closes; closed = h.tickNo(); }
+            if (print && h.hasBox() && k >= 800 && k % 40 == 0) {
+                std::vector<int64_t> now;
+                for (int j = 0; j < 32; ++j) for (int i = 0; i < 128; ++i) now.push_back(h.boxAt(i, j) >= 0 ? h.columnWaterUm(i, j) : 0);
+                if (now.size() == was.size()) for (size_t q = 0; q < now.size(); ++q) moved = std::max(moved, std::abs(now[q] - was[q]) * 1e-3);
+                was = now;
+            }
+            if (closed >= 0 && h.tickNo() - closed >= (closeTicks < 2400 ? 400 : 40 * 120)) break;
+        }
+        if (print) {
+            double step = 0;
+            for (int j = 0; j < 32; ++j)
+                for (int i = 41; i < 88; ++i) {
+                    const ColumnProbe a = h.probe(i, j), b = h.probe(i - 1, j);
+                    if (a.depthUm > 10000 && b.depthUm > 10000) step = std::max(step, std::abs(a.surfUm() - b.surfUm()) * 1e-6);
+                }
+            std::printf("[ swe hybrid ] dig in a 1:50 stream, close after %d ticks: opened %d (%.1f s after the dig), closed %d (%.1f s), "
+                        "boxes at the end %d, steady %lld ticks; box columns moved up to %.2f mm in a second; largest step %.3f m; rebuilds %d; at most %lld cells\n",
+                        closeTicks, opens, (opened - t0) / 40.0, closes, closed < 0 ? -1.0 : (closed - t0) / 40.0, h.boxCount(),
+                        h.hasBox() ? (long long)h.steadyTicks(0) : 0ll, moved, step, h.rebuilds(), (long long)cells);
+        }
+        EXPECT_EQ(s.taken, 1000000);
+        EXPECT_EQ(opens, 1);
+        if (closeTicks) {
+            EXPECT_EQ(closes, 1);
+            EXPECT_EQ(h.steadyCloses(), 1);
+            EXPECT_FALSE(h.hasBox());
+            EXPECT_GE(closed - opened, closeTicks);
+            EXPECT_LE(closed - opened, closeTicks + 40 * 60) << "the clock starts within a minute, once the pit has filled";
+            EXPECT_GE(h.tickNo() - closed, closeTicks < 2400 ? 400 : 40 * 120) << "watched for 2 minutes more";
+        } else {
+            EXPECT_EQ(closes, 0) << "a 1:50 stream falls 2 cm a column: over the 1 cm step gate for good";
+        }
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+        EXPECT_EQ(h.massErrorUm(), 0);
+        EXPECT_EQ(h.seamErrorUm(), 0);
+        return h.stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    run(&js4, 0, true);
+    run(&js4, TierConfig{}.steadyCloseTicks, true);
+    const uint64_t a = run(nullptr, 400, false);                 // the same on a 10 s clock: one hash
+    EXPECT_EQ(run(&js4, 400, false), a) << "4 threads";
+    EXPECT_EQ(run(&js8, 400, false), a) << "8 threads";
+    EXPECT_EQ(run(&js4, 400, false, false), a) << "every layer computed (Config3::skipDryLayers off)";
+}
+
+// Gate: the steady close (10 s here) leaves a box alone while a pump runs in it, and for good while a deck stands within
+// 1 m of the water; with the pump off the box without a deck closes.
+TEST(SweHybrid, SteadyCloseNotUnderAPumpOrADeck) {
+    for (const bool deck : { false, true }) {
+        TierConfig tc;
+        tc.steadyCloseTicks = 400;
+        DigStream s(128, 32, 0.25, { { 64, 16 } }, tc, nullptr, deck ? 70 : -1);
+        Hybrid& h = *s.h;
+        for (int k = 0; k < 1600; ++k) h.tick();
+        if (!deck) { ASSERT_FALSE(h.hasBox()); }
+        s.dig(64, 16);
+        for (int k = 0; k < 1600; ++k) {
+            s.tick();
+            if (!deck && k > 8) h.takeUm(60, 16, 500);
+            ASSERT_TRUE(h.hasBox()) << "tick " << k << (deck ? " deck" : " pump");
+        }
+        for (int k = 0; k < 1600; ++k) h.tick();
+        EXPECT_EQ(h.hasBox(), deck);
+        EXPECT_EQ(h.steadyCloses(), deck ? 0 : 1);
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+    }
+}
+
+// Gate (board 7970, 3 and 4): 200 blocks dug down a stream in one minute. The boxes never hold more than maxCells3 cells,
+// digs that find no room are counted and stay on 2D water, the mass is exact, and the state is one on 1, 4 and 8 threads.
+// (The digs run ahead of the water that refills the pits, so no box is steady here; CapClosesTheLongestSteadyFirst has that.)
+TEST(SweHybrid, TwoHundredDigsStayUnderTheCap) {
+    auto run = [](JobSystem* js, bool print) {
+        std::vector<std::array<int, 2>> pits;
+        for (int q = 0; q < 200; ++q) pits.push_back({ 40 + 2 * q, 15 + q % 3 });
+        TierConfig tc;
+        tc.maxCells3 = 5000;
+        DigStream s(480, 32, 0.25, pits, tc, js);
+        Hybrid& h = *s.h;
+        for (int k = 0; k < 1600; ++k) h.tick();
+        const int before = h.boxCount();
+        const Ledger l0 = h.massLedger();
+        const int64_t tot0 = h.totalUm();
+        int64_t most = 0;
+        double worst = 0, sum = 0;
+        for (int k = 0; k < 2400 + 400; ++k) {
+            if (k % 12 == 0 && k / 12 < 200) s.dig(pits[(size_t)k / 12][0], pits[(size_t)k / 12][1]);
+            const auto t0 = std::chrono::steady_clock::now();
+            s.tick();
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            worst = std::max(worst, ms); sum += ms;
+            most = std::max(most, h.cells3());
+            EXPECT_LE(h.cells3(), tc.maxCells3) << "tick " << k;
+        }
+        if (print)
+            std::printf("[ swe hybrid ] 200 digs in a minute: at most %lld cells (cap %lld), %lld boxes closed for room, %lld after a steady minute, "
+                        "%lld digs on 2D water only, %.1f m^3 taken, %d boxes before, %d after, %d rebuilds; worst tick %.1f ms, mean %.1f ms\n",
+                        (long long)most, (long long)tc.maxCells3, (long long)h.capCloses(), (long long)h.steadyCloses(),
+                        (long long)h.capRefusedEdits(), s.taken * 1e-6, before, h.boxCount(), h.rebuilds(), worst, sum / 2800);
+        EXPECT_GT(most, tc.maxCells3 / 3) << "digs do open boxes";
+        EXPECT_GT(h.capRefusedEdits(), 0);
+        EXPECT_LT(h.capRefusedEdits(), 200);
+        const Ledger l = h.massLedger();
+        EXPECT_EQ(l.edits - l0.edits, -s.taken) << "nothing but the digs' own takes";
+        EXPECT_EQ(h.totalUm() - tot0, (l.sourced - l0.sourced) - (l.sunk - l0.sunk) - (l.leftEdges - l0.leftEdges)
+                                          - (l.evaporated - l0.evaporated) - s.taken);
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+        EXPECT_EQ(h.massErrorUm(), 0);
+        EXPECT_EQ(h.seamErrorUm(), 0);
+        EXPECT_EQ(h.stateHash(), h.stateHashFull());
+        return h.stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(&js4, true);
+    EXPECT_EQ(run(nullptr, false), a) << "1 thread against 4";
+    EXPECT_EQ(run(&js8, false), a) << "8 threads against 4";
+}
+
+// Gate (board 7970, 3): room for two boxes and a third dig: the box that has been steady longest closes, the other stays.
+TEST(SweHybrid, CapClosesTheLongestSteadyFirst) {
+    TierConfig tc;
+    JobSystem js4(4);
+    {
+        DigStream one(480, 32, 0.25, { { 56, 16 } }, tc, &js4);
+        for (int k = 0; k < 1600; ++k) one.h->tick();
+        one.dig(56, 16);
+        one.tick();
+        ASSERT_EQ(one.h->boxCount(), 1);
+        tc.maxCells3 = one.h->cells3() * 5 / 2;                  // room for two of them
+    }
+    DigStream s(480, 32, 0.25, { { 56, 16 }, { 232, 16 }, { 424, 16 } }, tc, &js4);
+    Hybrid& h = *s.h;
+    for (int k = 0; k < 1600; ++k) h.tick();
+    ASSERT_FALSE(h.hasBox());
+    s.dig(56, 16);
+    for (int k = 0; k < 200; ++k) s.tick();
+    s.dig(232, 16);
+    for (int k = 0; k < 1800; ++k) s.tick();
+    ASSERT_EQ(h.boxCount(), 2);
+    const int64_t a = h.steadyTicks(h.boxAt(56, 16)), b = h.steadyTicks(h.boxAt(232, 16));
+    std::printf("[ swe hybrid ] cap: two boxes, %lld cells, steady for %lld and %lld ticks\n", (long long)h.cells3(), (long long)a, (long long)b);
+    ASSERT_GT(std::min(a, b), 0);
+    ASSERT_NE(a, b);
+    const int first = a > b ? 56 : 232, second = a > b ? 232 : 56;
+    s.dig(424, 16);
+    s.tick();
+    EXPECT_LT(h.boxAt(first, 16), 0) << "the longest steady went";
+    EXPECT_GE(h.boxAt(second, 16), 0);
+    EXPECT_GE(h.boxAt(424, 16), 0) << "for the new dig";
+    EXPECT_EQ(h.capCloses(), 1);
+    EXPECT_EQ(h.capRefusedEdits(), 0);
+    EXPECT_LE(h.cells3(), tc.maxCells3);
+    for (int k = 0; k < 40; ++k) s.tick();
+    EXPECT_LT(h.boxAt(first, 16), 0) << "and stays away";
+    EXPECT_EQ(h.worstLedgerUm(), 0);
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(h.seamErrorUm(), 0);
+}
+
+// Gate: an edit whose box alone is over the cap (a blast across a lake) opens none, and its water all lands on the 2D water.
+TEST(SweHybrid, EditOverTheCapLandsOn2D) {
+    TierConfig tc;
+    tc.maxCells3 = 15350;                                        // 9/10: 13,815. An edit's 3 x 3 tiles: 48 x 48 x 6 = 13,824
+    auto h = Lake(3500000, tc);
+    const int64_t tot = h->totalUm();
+    h->receiveDrop(24, 24, 25, 25, 800000);
+    for (int k = 0; k < 8; ++k) { h->tick(); ASSERT_FALSE(h->hasBox()) << k; }
+    EXPECT_EQ(h->capRefusedEdits(), 1);
+    EXPECT_EQ(h->totalUm(), tot + 4 * 800000);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    tc.maxCells3 = 15360;                                        // 9/10: 13,824
+    h = Lake(3500000, tc);
+    h->receiveDrop(24, 24, 25, 25, 0);
+    h->tick();
+    EXPECT_EQ(h->cells3(), 48 * 48 * 6) << "4 layers of water and two over them: it opens";
+    EXPECT_EQ(h->capRefusedEdits(), 0);
+    // water rising into the next layer takes the open box over the cap: it closes, busy as it is, and stays under it
+    const int64_t tot2 = h->totalUm();
+    int64_t put = 0;
+    for (int j = 0; j < 48; ++j) put += h->pourUm(36, j, 600000);
+    EXPECT_GT(h->cells3(), tc.maxCells3);
+    h->tick();
+    EXPECT_FALSE(h->hasBox());
+    EXPECT_EQ(h->capCloses(), 1);
+    for (int k = 0; k < 80; ++k) { h->tick(); ASSERT_LE(h->cells3(), tc.maxCells3) << k; }
+    EXPECT_EQ(h->totalUm(), tot2 + put);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    EXPECT_EQ(h->seamErrorUm(), 0);
+}
+
+// (#4176) A study, skipped unless SWE_BOX_COST is set: what a tick of one 48 x 48 box costs by its layers and its water's
+// depth (a flat lake kept sloshing, so no row sleeps), to pick TierConfig::maxCells3. Only an -O3 run on a quiet machine
+// says anything about time.
+TEST(SweHybrid, BoxCostStudy) {
+    if (!std::getenv("SWE_BOX_COST")) GTEST_SKIP() << "a study: SWE_BOX_COST=1";
+    for (const auto& [layers, depth] : std::vector<std::array<int, 2>>{ { 8, 1 }, { 16, 1 }, { 32, 1 }, { 64, 1 }, { 64, 4 }, { 64, 8 }, { 16, 8 } }) {
+        double best[2] = { 1e30, 1e30 }, grid = 1e30;
+        int64_t cells = 0, wet = 0, subs = 0;
+        for (int rep = 0; rep < 3; ++rep)
+            for (int th = 0; th < 3; ++th) {                     // the box on 1 and 4 threads; the same lake all 2D on 4
+                TierConfig tc; tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0; tc.maxCells3 = 0;
+                Config c2; c2.tileSize = 16;
+                Hybrid h(c2, Config3{}, Terrain3(80, 80, layers), tc);
+                JobSystem js(4);
+                if (th) h.setJobs(&js);
+                for (int j = 0; j < 80; ++j)
+                    for (int i = 0; i < 80; ++i) h.setDepthUm(i, j, depth * 1000000 - 500000 + (i < 16 ? 100000 : 0));
+                h.evaluate();
+                if (th < 2) h.receiveDrop(39, 39, 40, 40, 0);
+                for (int k = 0; k < 80; ++k) h.tick();
+                if (th < 2) { ASSERT_EQ(h.boxCount(), 1); }
+                const int64_t s0 = h.hasBox() ? h.cells()->substeps() : 0;
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int k = 0; k < 80; ++k) h.tick();
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 80;
+                if (th == 2) { grid = std::min(grid, ms); continue; }
+                best[th] = std::min(best[th], ms);
+                const Cells& c = *h.cells();
+                subs = c.substeps() - s0;
+                cells = c.activeCells();
+                wet = 0;
+                for (int k = 0; k < c.nz(); ++k)
+                    for (int j = 0; j < c.ny(); ++j)
+                        for (int i = 0; i < c.nx(); ++i) wet += c.fillUm(i, j, k) > 0;
+            }
+        std::printf("[ swe hybrid ] box cost: %lld cells computed (of %d layers), %lld wet, %.2f substeps a tick: %.3f ms a tick on 1 thread, %.3f on 4 "
+                    "(the same lake all 2D on 4: %.3f)\n", (long long)cells, layers, (long long)wet, subs / 80.0, best[0], best[1], grid);
+    }
 }
 
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
@@ -4206,7 +4699,7 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
         const auto t0 = std::chrono::steady_clock::now();
         Config c2; c2.tileSize = 16;
         TierConfig tc;
-        if (keep) tc.windowTicks = 1000000000;
+        if (keep) { tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0; }
         Hybrid h(c2, Config3{}, t, tc);
         JobSystem js(6);
         h.setJobs(&js);

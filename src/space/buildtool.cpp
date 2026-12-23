@@ -33,6 +33,7 @@
 #include "tome.h"
 #include "menus.h"
 #include "net.h"
+#include "netclient.h" // (#3859) rift requests of a joined client
 #include "hostserver.h" // (#1684) Host_BroadcastPartEdits
 #include "ruincache.h"  // (#2072)
 #include "teamstore.h"  // (#2072) a joined client's team: its alternate recipes
@@ -196,9 +197,9 @@ namespace {
     const double kFoundationFrameMs = [] { const char* e = getenv("RAYLIBGAME_FOUNDATION_MS"); return e ? atof(e) : 1.0; }();
     constexpr size_t kFoundationGroup = 4;      // edits applied together (one snapshot each); 2 measured no better (#1183)
 }
-void BuildTool_BeginFoundationBatch() { // RAYLIBGAME_BLUEPRINT_BATCH=0: a batch per part, as before (A/B)
+void BuildTool_BeginFoundationBatch(bool always) { // RAYLIBGAME_BLUEPRINT_BATCH=0: a batch per part, as before (A/B)
     static const bool on = !(getenv("RAYLIBGAME_BLUEPRINT_BATCH") && getenv("RAYLIBGAME_BLUEPRINT_BATCH")[0] == '0');
-    foundationBatching = on; foundationBatch.clear();
+    foundationBatching = on || always; foundationBatch.clear();
 }
 void BuildTool_EndFoundationBatch(Planetoid& body) {
     PROFILE_SCOPE("blueprint foundations");
@@ -1143,6 +1144,7 @@ namespace {
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
     double crankAt = -10.0; // (#1269) the last frame a hand crank was turned (GetTime)
+    double crankSentAt = -10.0; // (#1311) joined: the last crank request (the host holds it 0.3 s: kCrankHoldTicks)
 }
 bool BuildTool_AimingCampfire() { return machineAim.part >= 0 && machineAim.type == PartType::Campfire; }
 bool BuildTool_AimingController() { return machineAim.part >= 0 && machineAim.type == PartType::MbController; }
@@ -1252,7 +1254,43 @@ void Machine_Update(Scene& world, const PlayerInput& in) {
 }
 
 namespace {
+// (#3859) A joined client's copy of which rift ends are repaired, as the server last sent it: read before a press or an
+// answer is handled (applied here, not on receipt, so a test's client in a host's process changes nothing of the host's).
+static void SyncRiftRepaired(const NetClient& c) {
+    Structures_ClearRiftRepaired();
+    for (const auto& [key, e] : c.riftEnds)
+        if (const Planetoid* b = Planetoid::findNet(e.body)) Structures_SetRiftEndRepaired(b->name, e.end, e.repaired);
+}
+
+// (#3859) The server's answers about rift gates: the toasts and sounds the host's own player gets for the same outcome.
+static void ShowRiftResults(Scene& world) {
+    if (gNetRole != NetRole::Client || !gNetClient) return;
+    while (!gNetClient->riftResults.empty()) {
+        const MsgRiftResult m = gNetClient->riftResults.front();
+        gNetClient->riftResults.pop_front();
+        const bool own = m.session == gNetClient->welcome.session;
+        switch (m.code) {
+        case NetRiftCode::Repaired: if (own) GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        case NetRiftCode::Travelled: GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        case NetRiftCode::NeedPieces: {
+            std::string missing;
+            if (Planetoid* body = Planetoid::findNet(m.body)) if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) {
+                SyncRiftRepaired(*gNetClient);
+                missing = Structures_RiftMissing(world, *body, field->findSpawnDir(body->seed), m.end, inventory);
+            }
+            GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
+        }
+        case NetRiftCode::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
+        case NetRiftCode::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
+        case NetRiftCode::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
+        case NetRiftCode::Unfilled: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        default: Audio_Play(Sfx::Error, 0.5f); break; // (NotNear; KeystoneDropped comes with the puzzle)
+        }
+    }
+}
+
 void MachineInteract(Scene& world, const PlayerInput& in) {
+    ShowRiftResults(world);
     if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
@@ -1298,6 +1336,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
         Vector3 start{ 0, 1, 0 }; // the body's start, as StartOf caches it in game
         if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) start = field->findSpawnDir(body->seed);
+        if (gNetRole == NetRole::Client && gNetClient) SyncRiftRepaired(*gNetClient);
         switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
         case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
@@ -1320,7 +1359,12 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             break;
         }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
-        case RiftRepairResult::HostOnly: Audio_Play(Sfx::Error, 0.5f); break; // (#4024) heard, no pop-up
+        case RiftRepairResult::HostOnly: { // a joined client: the server decides, RiftResult answers
+            const int end = Structures_RiftEndAt(*body, start, me, 30.0f);
+            const NetRiftOp op = Structures_RiftEndRepaired(body->name, end) ? NetRiftOp::Travel : NetRiftOp::Complete;
+            if (end < 0 || !gNetClient || !NetClient_SendRift(*gNetClient, op, body->netId, (uint8_t)end)) Audio_Play(Sfx::Error, 0.5f);
+            break;
+        }
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
     }
@@ -1481,7 +1525,11 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     if (machineAim.type == PartType::HandCrank) { // (#1269) hold RMB (outside build mode) to turn it
-        if (!buildTool.active && in.down(Act::Secondary)) { Factory::Crank(machineAim.body, machineAim.plot, machineAim.part); crankAt = GetTime(); }
+        if (!buildTool.active && in.down(Act::Secondary)) {
+            if (!MachineAct_Remote()) Factory::Crank(machineAim.body, machineAim.plot, machineAim.part);
+            else if (GetTime() - crankSentAt >= kCrankSendEvery) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActCrank, std::string(), 0, 0, 0); crankSentAt = GetTime(); } // (#1311)
+            crankAt = GetTime();
+        }
         return;
     }
     if (IsRotationPart(machineAim.type) && !IsMachine(machineAim.type)) return; // shafts, cogs, gearboxes, gauges: looked at only
@@ -1698,7 +1746,7 @@ void Machine_DrawHUD() {
         return;
     }
     if (IsRotationPart(machineAim.type) && !IsMachine(machineAim.type)) { // (#1269) a shaft line: its speed and its network's load
-        const RotationView rv = Factory::RotationAt(machineAim.body, machineAim.plot, machineAim.part);
+        const RotationView rv = Factory::RotationLookAt(machineAim.body, machineAim.plot, machineAim.part);
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool crank = machineAim.type == PartType::HandCrank;
         DrawRectangle(x - 8, y - 6, 420, crank ? 100 : 76, Fade(BLACK, 0.55f));

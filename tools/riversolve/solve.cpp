@@ -57,7 +57,7 @@ static float Noise(Vector3 p, float wave, uint64_t salt) { // value noise 0..1
     return l(l(l(r(0,0,0), r(1,0,0), tx), l(r(0,1,0), r(1,1,0), tx), ty), l(l(r(0,0,1), r(1,0,1), tx), l(r(0,1,1), r(1,1,1), tx), ty), tz);
 }
 
-struct Par { float p = 0.3f, median = 8.0f, contrast = 0.3f, cap = 0.2f; };
+struct Par { float p = 0.32f, median = 8.0f, contrast = 0.3f, cap = 0.2f; };
 struct Shift { float dh = 0.0f; float dz = 0.0f; }; // beds up (m), fracture zones sideways (m)
 
 // ---- fracture zones in granite ----
@@ -302,7 +302,7 @@ static std::vector<float> WithCut(const Cfg& c) { // the levels after the rock c
     return Solve(c.base, hard, c.limit);
 }
 static int gUphill = 0, gLakes = 0;
-static float ShareP() { const char* e = getenv("CENSUS_P"); return e ? (float)atof(e) : 0.3f; }
+static float ShareP() { const char* e = getenv("CENSUS_P"); return e ? (float)atof(e) : 0.32f; }
 struct Out { double perFall = 0, s05 = 0, s15 = 0, s20 = 0, m50 = 0, cutMs = 0; int up = 0, lakes = 0; float maxDn = 0, maxUp = 0; };
 static Out Measure(Base base, float cut, float p) { // cut < 0: today's game as it is
     const int n = (int)N.size();

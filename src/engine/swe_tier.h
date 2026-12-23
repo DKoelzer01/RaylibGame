@@ -53,6 +53,14 @@
 //   shrank regardless and the box grew back within seconds (scene G: 23 box changes in 240-400 s, 13 now; the
 //   flip-flop gate passes). The probe's depth is the column's volume from the bed (an underfilled cell no longer ends
 //   the run), as the 2D depth a demoted column gets (its cells' total water).
+// - Steady close (#4176): a box's columns may never stand within that 1 cm (a stream falling 2 cm a metre). So a box in which
+//   nothing needs 3D (no trigger, roof, water over a gap, edit, take or pour) and no column's depth has moved by
+//   steadyUm for steadyCloseTicks (60 s) closes whatever the step, all its columns to 2D as in a shrink (mass exact).
+// - Cap (#4176): the boxes together hold at most maxCells3 cells, counting the layers the solver computes
+//   (Cells::activeCells: up to two over the water, not the empty ones above). Joining tiles may fill 9/10 of it, the rest
+//   is for water that rises in open boxes. Tiles that would pass that stay 2D: first the longest-steady boxes close to
+//   make room, and if that is not enough the tiles are refused. An edit there still lands, on the 2D water, and is counted
+//   (capRefusedEdits, a log line). Boxes that pass the cap by themselves close, busy or not (not water 2D cannot hold).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
@@ -70,8 +78,11 @@
 #include "swe3d.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 class JobSystem;
@@ -129,6 +140,17 @@ struct TierConfig {
     // that stays in a box, or another leaving column's), both wet, neither a source or at its lid. Over it the box
     // keeps its rectangle this tick (shrinkRefusals counts them). 0: off
     int shrinkStepUm = 10000;
+    // (#4176, Hybrid) the steady close: a box whose columns' depths all stayed within steadyUm of what they were
+    // steadyCloseTicks ago, with nothing in it that needs 3D, goes back to 2D over any step. steadyCloseTicks 0: never
+    int steadyCloseTicks = 2400;
+    int steadyUm = 20000;
+    // (#4176, Hybrid) the most cells (Cells::activeCells) all boxes together may hold; 0: no limit. At the limit a box that
+    // has been steady for capCloseTicks may close early for a new one, the longest-steady first
+    // 20,000: about 5 ms (the 8 ms of all water less about 3 ms of 2D) at 230 ns a cell and tick on 4 threads for a thin
+    // stream (SweHybrid.BoxCostStudy at -O3: 507 ns on 1 thread, 2.2 times faster on 4, both on a busy machine: to be
+    // confirmed on a quiet one). Deep moving water costs about 3 times as much a cell (two substeps, more of them full)
+    int64_t maxCells3 = 20000;
+    int capCloseTicks = 120;
 };
 
 // What the triggers found in one tile this tick (decide's scratch; reads for tests and the debug view).
@@ -219,6 +241,7 @@ public:
     // Applies the decision (possibly edited by the caller) and this tick's counters.
     void commit(int64_t tick, const TierDecision& d);
     void forceTier(int t, Tier w) { tierV[t] = (uint8_t)w; } // set-up only (tests)
+    void promoteNow(int64_t tick, int t);                    // (#5863) a D2 tile to D3, outside decide and commit
     // (#4903, Sites) copies mask o's tiles (tier, queue, window, counters) into this one, o's tile (a, b) at (a + dtx,
     // b + dty), appends o's events shifted by as many columns and adds its counts. Same tileSize; o inside this mask.
     // The next decide() scans every tile (the same decision as the cached scan).
@@ -229,6 +252,8 @@ public:
     // kept columns. The history of the tiles left out (ages, last change, last event) goes: a D2 tile's decisions do not
     // read it.
     bool crop(const TierMask& o, int dtx, int dty);
+    // (#4176, swe_carry.cpp) this fresh mask takes the tiles it shares with o, o's tile (a + tx0, b + ty0) at (a, b)
+    void carry(const TierMask& o, int tx0, int ty0);
     // sets live[t] = 1 for every tile that is 3D or queued, or that a received event not yet processed reaches
     void markLive(std::vector<uint8_t>& live) const;
     uint64_t hash() const;
@@ -238,6 +263,10 @@ public:
     int64_t lastChange(int t) const { return lastChangeV[t]; }
     int steadyTicks(int t) const { return steadyV[t]; }
     int pending() const;                               // queued G/K tiles
+    // (#4176) a wet column of the tile has its lid within demoteFreeboardUm, or water a 2D column cannot hold (last decide)
+    bool needs3D(int t) const { return cNeed[t] != 0; }
+    struct Edit { int i0, j0, i1, j1; };               // columns, inclusive
+    const std::vector<Edit>& lastEdits() const { return edits; }   // the events the last decide() took
     int64_t promotions() const { return nProm; }
     int64_t demotions() const { return nDem; }
 
@@ -257,7 +286,8 @@ private:
     int64_t nProm = 0, nDem = 0;
     // (#4901) per tile, from the last scan of its columns and faces: trigger bits, demote-calm, a K1 face, largest speed
     void scanTile(int t, const ProbeStore& P);
-    std::vector<uint8_t> cWhy, cCalm, cK1;
+    std::vector<uint8_t> cWhy, cCalm, cK1, cNeed;
+    std::vector<Edit> edits;
     std::vector<int32_t> cSpd;
     bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
     int64_t nScanned = 0;
@@ -290,6 +320,41 @@ private:
     std::vector<int64_t> bedTop;      // per column the last setBedUm's height (0: none); empty until one has a share
 };
 
+// ---- Rock that changes at run time (#5863): digging, dams, placed parts ----
+
+struct SolidSpan { int64_t z0Um = 0, z1Um = 0; };   // solid from z0 up to z1, um above z = 0
+
+// Everything solid in column (i, j), in any order; spans may touch or overlap. The ground is { 0, its height }; a roof, a wall
+// or a floor over it is one more span. No span: open down to z = 0. A part that fills only some of the column's square
+// metre is the caller's choice: solid here means no water passes.
+struct ColumnRock {
+    int i = 0, j = 0;
+    std::vector<SolidSpan> solid;
+};
+
+// Who says a column is solid. The two are kept apart (RockEdits) so that a terrain edit and a placed part need not know of
+// each other: a column is solid where either is.
+enum class RockOf : uint8_t { Ground, Parts };
+
+// What a setColumns call did.
+struct ColumnsDone {
+    int changed = 0;       // columns whose rock is now another
+    int64_t movedUm = 0;   // water the new rock pushed out: to the neighbours, else up onto the rock
+    int shut = 0;          // columns whose new opening UNDER their water stays rock, for want of a 3D box (TierConfig::maxCells3)
+    int64_t lostUm = 0;    // water with no open column left anywhere to go to (all rock): taken off as an edit
+};
+
+// One column as RockColumns stores it: the solid layers as runs k0, k1 and the solid share of the ground's layer.
+struct RockRuns {
+    std::vector<int32_t> runs;
+    int32_t share = 0;
+    int groundK() const { return !runs.empty() && runs[0] == 0 ? runs[1] : 0; }
+};
+// The runs of these spans. The ground (the spans that reach down to z = 0) keeps its height as Terrain3::setBedUm does. A
+// span over it is rounded to whole layers, at least one. A gap under it of less than a quarter cell, or that rounds away,
+// is shut.
+RockRuns RunsOf(std::vector<SolidSpan> solid, int nz, int64_t cellUm);
+
 // (#4903) The rock as Hybrid keeps it: each column's solid layers as maximal runs [k0, k1), ascending. Memory grows with
 // the columns and their runs (4 B per column + 8 B per run), not with nx * ny * nz as Terrain3's voxels (1 B per
 // layer). solid, groundK, lidK and shareUm answer exactly as Terrain3's. (#5334) 4 B more per column if any has a share.
@@ -304,11 +369,33 @@ struct RockColumns {
     uint32_t first(int i, int j) const { return off[(size_t)j * nx + i]; }
     uint32_t count(int i, int j) const { const size_t q = (size_t)j * nx + i; return off[q + 1] - off[q]; }
     int32_t shareUm(int i, int j) const { return share.empty() ? 0 : share[(size_t)j * nx + i]; }
+    RockRuns column(int i, int j) const;
+    std::vector<SolidSpan> spans(int i, int j) const;           // as ColumnRock::solid
+    void replace(const std::map<size_t, RockRuns>& cols);       // by column j * nx + i; reads every column once
     size_t bytes() const { return off.size() * sizeof(uint32_t) + runs.size() * sizeof(int32_t) + share.size() * sizeof(int32_t); }
     std::vector<uint32_t> off;        // nx * ny + 1, in runs
     std::vector<int32_t> runs;        // k0, k1 per run
     std::vector<int32_t> share;       // (#5334) nx * ny: um of rock over groundK's floor; empty: none has any
     int64_t cellUm = 1000000;         // Terrain3::cellUm
+};
+
+// The changed columns of a terrain, ground and parts apart, for an owner of a Hybrid. Columns are the owner's.
+class RockEdits {
+public:
+    void set(RockOf what, const ColumnRock& c);
+    // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
+    void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
+    // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
+    ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
+    // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
+    template <class F> void each(int x0, int y0, int x1, int y1, F&& fn) const {
+        for (auto it = cols.lower_bound({ y0, x0 }); it != cols.end() && it->first.first < y1; ++it)
+            if (it->first.second >= x0 && it->first.second < x1) fn(it->first.second, it->first.first);
+    }
+    size_t size() const { return cols.size(); }
+private:
+    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; int64_t shutUm = 0; };
+    std::map<std::pair<int, int>, Both> cols;               // by (j, i)
 };
 
 class Hybrid {
@@ -331,6 +418,22 @@ public:
     // rest; no higher than the lid, or the top layer under open sky, so it never overfills a cell: what does not fit is not added.
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um);
+    // (#5863, swe_columns.cpp) These columns' rock is now this, applied at once, between ticks (main thread). Each entry is
+    // the whole column; of two for one column the last counts, columns outside the grid or unchanged do nothing. A dam, a dig
+    // and a placed or removed part are all this call.
+    // - Water where rock comes in goes to the wet columns round it (a few cm each), else up onto the new rock. All other
+    //   water stays, so a dug column's level drops and its neighbours flow in. Exact integers: totalUm() stays (but lostUm).
+    // - A box over a changed column gets the rock in its cells; its ports are made again where its edge changed.
+    // - An edit that touches water is an E1 event: the wet tiles round it go 3D at the next evaluate, within maxCells3.
+    // - As at set-up a 2D column stands for its LOWEST opening: list a cave under dry ground only if this water may reach it,
+    //   else leave its height solid. An opening under a column's own water needs a 3D box, made here; without room for
+    //   one the opening stays shut (ColumnsDone::shut; send the column again later).
+    // The state follows from the state and the list, for any thread count. Not for a Hybrid of swe::Sites (its world's rock
+    // would differ).
+    ColumnsDone setColumns(const std::vector<ColumnRock>& cols);
+    // Pours um of water that something under column (i, j) pushed out: over the wet columns round it, as setColumns does. Counted in
+    // edits; returns the um poured
+    int64_t pourAroundUm(int i, int j, int64_t um);
     void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
     void tick();       // one 25 ms tick: due edits, the step (substeps checking the ledgers), evaluate
     // reads
@@ -360,6 +463,13 @@ public:
     // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
     int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
+    // the cells every box computes a substep (Cells::activeCells). After an evaluate at most maxCells3, unless what is left over it
+    // are boxes with water a 2D column cannot hold (under a roof, over a gap): those stay open
+    int64_t cells3() const { int64_t n = 0; for (const Box& b : boxes) n += b.c->activeCells(); return n; }
+    int64_t steadyCloses() const { return nSteadyClosed; }     // boxes closed by steadyCloseTicks
+    int64_t capCloses() const { return nCapClosed; }           // boxes closed early to make room under maxCells3
+    int64_t capRefusedEdits() const { return nCapRefused; }    // edits left on 2D water by maxCells3
+    int64_t steadyTicks(int b) const { return boxes[(size_t)b].ref.empty() ? 0 : tickN - boxes[(size_t)b].stillAt; }
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
     // changed (Grid::takeChangedBlocks), the columns of a box whose row of cells changed (Cells::takeChangedRows), tiles
@@ -402,6 +512,20 @@ public:
     // nothing here holds or can make water: no box, source, sink, pending drop, event, 3D or queued tile; every depth, face
     // velocity and discharge 0 (reads every column)
     bool still() const;
+    // (#4176, swe_carry.cpp) A window that moves with its water flowing: this Hybrid is new (never ticked), o the one it
+    // replaces, this column (i, j) being o's (i + x0, j + y0); x0, y0 may be negative.
+    // carryColumns: 1 for each own column that o has over the same rock; empty when nothing can be carried (no overlap, x0
+    // or y0 not a multiple of both tile sizes, other tiles or layers, a sponge, a drop still pending).
+    // carry: those columns' water with its momentum, in 2D and in boxes, falling water included; the mask, the tick and the
+    // films' clock go on. A box wholly inside both windows is moved, cells and ports; one at an edge of either is made
+    // again and its shared part copied. Columns not in keep hold what setDepthUm gave them before. No source is carried.
+    // The water is counted as edits here, o's ledger stays with o; returns the um taken. o is then only fit to be deleted.
+    std::vector<uint8_t> carryColumns(const Hybrid& o, int x0, int y0) const;
+    int64_t carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& keep);
+    // Work done ahead, off the main thread: cutBoxes lists o's boxes that a window (nx x ny columns at x0, y0) would have to
+    // make again, as { x0, y0, x1, y1 } in its columns; prepareBox makes such a box's empty cells. carry uses those that fit
+    std::vector<std::array<int, 4>> cutBoxes(int x0, int y0, int nx, int ny) const;
+    void prepareBox(const std::array<int, 4>& r);
     // the grid's ledger with the boxes' (and retired boxes') added; seam is then seamErrorUm
     Ledger massLedger() const;
 
@@ -409,7 +533,16 @@ private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
                   bool in(int i, int j) const { return i >= x0 && i < x1 && j >= y0 && j < y1; }
                   bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
-    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
+    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; // grownAt: last active tick
+                 // (#4176) the steady clock: each column's depth (row by row) at tick stillAt, since when none moved by
+                 // steadyUm and nothing needed 3D. Empty: not steady. Follows from the hashed state's history, not hashed (as grownAt)
+                 std::vector<int32_t> ref; int64_t stillAt = 0; };
+    void watchSteady(Box& b);     // the steady clock, from this evaluate's probes and triggers
+    // evaluate's region (tiles, inclusive) for these D3 tiles: closing boxes give everything back, the others keep their
+    // rectangle while held or while a shrink would leave a step. held: the rectangles kept; refused: how many for the step
+    std::vector<Rect> settle(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& closing, std::vector<Rect>& held, int& refused) const;
+    int64_t regionCells(const std::vector<Rect>& tr) const;
+    void capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& refusedT) const;
     void rebuild(const std::vector<Rect>& n);
     std::unique_ptr<Cells> boxCells(const Rect& r) const;   // a fresh box's cells over r: the terrain's rock, no water
     void addBox(Box&& nb);                                  // ports (Coupled) for nb's cells, then nb joins the boxes
@@ -418,12 +551,19 @@ private:
     // neighbours after demote (TierConfig::shrinkStepUm), from this tick's probes P; 0 when none leaves
     int64_t shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const ProbeStore& P) const;
     void adopt(const Hybrid& o, int di, int dj);   // absorb and crop: what o keeps beside its grid and mask
+    // (swe_columns.cpp) setColumns' parts
+    void openBoxes(const std::vector<int>& tiles);                  // these tiles 3D now, where sources and the cap allow
+    int64_t setBoxColumn(Box& b, int i, int j, const RockRuns& r, bool& edge);     // returns the water pushed out
+    int64_t spreadUm(const std::vector<size_t>& from, int64_t um, const std::vector<uint8_t>& edited,
+                     const std::map<size_t, int64_t>& levels);      // returns what found no place
+    int64_t levelUm(int i, int j) const;                            // the column's highest water, or its bed
+    void hashBeds();
     void applySources();
     std::vector<Rect> regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const;
     Ledger3 ledgerSum() const;    // retired + every box's
     Config3 c3;
     RockColumns terr;             // (#4903) runs per column, not Terrain3's nx * ny * nz voxels
-    // (#4901) per column, from the terrain at construction (it never changes): the bed's layer (groundK) and the lid's
+    // (#4901) per column, from the terrain (it changes only in setColumns): the bed's layer (groundK) and the lid's
     // (lidK, nz: sky); and whether a source with rate > 0 sits on it (kept by setSourceMm3s). probe() reads these
     // instead of walking the terrain's layers (a cache miss per layer) and the source list for every column. (#4903)
     // The bed and lid in um are the layers times the cell (bedOf, lidOf), not stored: 9 B per column, not 21
@@ -443,6 +583,7 @@ private:
     std::vector<int32_t> probeN;                 // per tile: columns probed this evaluate
     bool probesOk = false, evalCache = true;
     int64_t nProbed = 0;
+    std::vector<Box> spare;       // (#4176) prepareBox: cells without water or ports, until carry
     std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
     JobSystem* jobs = nullptr;
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)
@@ -453,6 +594,8 @@ private:
     int64_t tickN = 0, worstLedger = 0;
     int nRebuild = 0;
     int64_t nShrinkRefused = 0;
+    int64_t nSteadyClosed = 0, nCapClosed = 0, nCapRefused = 0;
+    int64_t nCapLogged = 0, capLogAt = INT64_MIN / 2;   // the refused edits' log line, at most one in 10 s
 };
 
 // (#4903; user ruling 12-21: the region unit is B, one solver per water site) Sites: the world's water as a list of

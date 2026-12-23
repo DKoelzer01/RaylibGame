@@ -13,10 +13,9 @@ namespace {
     std::set<std::pair<int, int>> allies; // (team, the team it lets in)
     uint32_t nextId = 1, version = 1;
     std::vector<ClaimView> mirror;
-    int64_t loadOffset = 0, loadAnchor = 0; // (#3553) downtime seconds added to a saved lastSeen
 }
 
-void Claims_Reset() { claims.clear(); allies.clear(); mirror.clear(); nextId = 1; loadOffset = 0; loadAnchor = 0; ++version; }
+void Claims_Reset() { claims.clear(); allies.clear(); mirror.clear(); nextId = 1; ++version; }
 
 int Claims_Budget(int bodiesReached) { return 1 + 2 * std::max(0, bodiesReached); }
 
@@ -98,12 +97,10 @@ int Claims_Update(const std::vector<int>& teamsOnline, int64_t now) {
     int removed = 0;
     for (size_t i = 0; i < claims.size();) {
         Claim& c = claims[i];
-        if (loadOffset && c.lastSeen <= loadAnchor) c.lastSeen += loadOffset; // (#3553) the save's time was not hosting
         if (std::find(teamsOnline.begin(), teamsOnline.end(), c.team) != teamsOnline.end()) c.lastSeen = now;
         if (now - c.lastSeen > kClaimDecaySeconds) { claims.erase(claims.begin() + i); ++removed; continue; }
         ++i;
     }
-    loadOffset = 0; loadAnchor = 0; // (#3553) applied once, on the first update after a load
     if (removed) ++version;
     return removed;
 }
@@ -134,9 +131,11 @@ bool Claims_LoadLine(const char* tok, FILE* f) {
     return true;
 }
 
-void Claims_LoadDone() { // (#3553) all claim lines read: lastSeen predates the downtime
-    int64_t newest = 0; for (const Claim& c : claims) newest = std::max(newest, c.lastSeen);
-    loadOffset = newest > 0 ? std::max<int64_t>(0, (int64_t)time(nullptr) - newest) : 0; loadAnchor = newest;
+void Claims_LoadDone(int64_t savedAt) { // (#3553) all claim lines read: the time since the save was not hosted
+    if (savedAt <= 0) for (const Claim& c : claims) savedAt = std::max(savedAt, c.lastSeen); // (a save without saved_at: its newest claim)
+    const int64_t now = (int64_t)time(nullptr);
+    if (savedAt <= 0 || savedAt >= now) return;
+    for (Claim& c : claims) c.lastSeen = std::min(c.lastSeen, savedAt) + (now - savedAt);
 }
 
 void Claims_SetMirror(const std::vector<ClaimView>& list) { mirror = list; }
@@ -301,6 +300,18 @@ TEST(ClaimsSave, OldLastSeenSurvivesTheOfflineGap3553) {
     EXPECT_EQ(Claims_Update({}, t0 + kClaimDecaySeconds + 3600), 1);
     EXPECT_EQ(Claims_OfTeam(1).size(), 0u);
 
+    Claims_Reset();
+}
+
+// The save says when it was written: a team away before that stays that long away, however many restarts.
+TEST(ClaimsSave, SavedAtKeepsTheAwayTimeAcrossARestart3553) {
+    Claims_Reset();
+    std::string why;
+    const int64_t now = (int64_t)time(nullptr), day = 24 * 3600;
+    ASSERT_NE(Claims_Make(1, 5, "terra", { 0, 60000, 0 }, 50.0f, now - 15 * day, why), 0u);
+    Claims_LoadDone(now - 5 * day); // seen 15 days ago, saved 5 days ago: 10 days away while hosted
+    EXPECT_EQ(Claims_Update({}, now + 3 * day), 0);
+    EXPECT_EQ(Claims_Update({}, now + 5 * day), 1);
     Claims_Reset();
 }
 #endif // RAYLIBGAME_UNIT_TESTS

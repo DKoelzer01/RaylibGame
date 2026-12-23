@@ -162,13 +162,21 @@ namespace {
     uint32_t lastEventSeq = 0;
 
     // (#3911) A joined client's mirror of the host deck's step: SpellHost_Deck lives on the host, fed by seq.
+    // The last request sent. The deck takes its focus only when the host starts the wind-up: a refusal leaves the host's deck.
+    struct ClientAsk {
+        uint32_t seq = 0;
+        int slot = -1;
+        uint32_t book = 0;
+        std::string item;
+    };
     struct ClientDeck {
-        uint32_t seq = 0;         // the request it feeds on (0: none tracked, every result ignored)
+        ClientAsk ask;
+        uint32_t seq = 0;         // the accepted request it advances on (0: none yet)
         int slot = -1;            // focus identity, checked as HeldSpellLine checks the deck
         uint32_t book = 0;
         std::string item;
         int pos = 0, steps = 0;  // the host deck's step now, and the program's step count
-        bool valid = false;      // fed at least one result of the tracked request
+        bool valid = false;      // the host has accepted a request
         void Reset() { *this = ClientDeck(); }
     };
     ClientDeck gClientDeck;
@@ -178,16 +186,19 @@ namespace {
         return d.valid && d.slot == slot && d.book == book && d.item == item;
     }
 
-    // One result of the tracked request: WindupStarted names the wound-up step; Cast/Fizzle advance pos by 1,
-    // wrapping (Deck_Finish); the rest leave it unchanged.
+    // One CastResult: WindupStarted of the asked request names its focus and step; Cast/Fizzle of the accepted one
+    // advance pos by 1, wrapping (Deck_Finish); the rest leave the deck unchanged.
     void ClientDeck_Feed(ClientDeck& d, const MsgCastResult& m) {
-        if (d.seq == 0 || m.seq != d.seq) return;
         switch ((NetCastOutcome)m.outcome) {
-            case NetCastOutcome::WindupStarted: d.pos = m.pos; d.valid = true; break;
+            case NetCastOutcome::WindupStarted:
+                if (d.ask.seq == 0 || m.seq != d.ask.seq) return;
+                d.seq = m.seq; d.slot = d.ask.slot; d.book = d.ask.book; d.item = d.ask.item;
+                d.pos = m.pos; d.valid = true;
+                break;
             case NetCastOutcome::Cast:
             case NetCastOutcome::Fizzled:
+                if (d.seq == 0 || m.seq != d.seq) return;
                 if (m.steps > 0) { d.steps = m.steps; d.pos = (m.pos + 1) % (int)m.steps; }
-                d.valid = true;
                 break;
             default: break;
         }
@@ -296,13 +307,13 @@ namespace {
             else {
                 const int aimed = Animals_AimedIndex();
                 const uint32_t seq = NetClient_Cast(c, book, castSlot, aimed >= 0 ? Animals_NetId(aimed) : 0);
-                if (seq != 0) { gClientDeck.seq = seq; gClientDeck.slot = castSlot; gClientDeck.book = book; gClientDeck.item = item; } // (#3911)
+                if (seq != 0) { gClientDeck.ask = { seq, castSlot, book, item }; } // (#3911)
             }
         }
         while (!c.castResults.empty()) {
             const MsgCastResult m = c.castResults.front();
             c.castResults.pop_front();
-            if (gClientDeck.seq != 0 && m.seq == gClientDeck.seq) ClientDeck_Feed(gClientDeck, m); // (#3911)
+            ClientDeck_Feed(gClientDeck, m); // (#3911)
             switch ((NetCastOutcome)m.outcome) {
                 case NetCastOutcome::WindupStarted: CastWindupSound(m.waitMs); break;
                 case NetCastOutcome::Cast: SpellSounds_Release(gCastSoundKind); BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
@@ -311,9 +322,10 @@ namespace {
                     GameUI_Toast((m.flags & kNetCastBurden) ? kNoManaBurdenLine : kNoManaLine);
                     break;
                 case NetCastOutcome::Refused: {
-                    const int sentType = gClientDeck.seq != 0 && m.seq == gClientDeck.seq ? Foci_Find(gClientDeck.item) : -1;
+                    const ClientAsk& ask = gClientDeck.ask;
+                    const int sentType = ask.seq != 0 && m.seq == ask.seq ? Foci_Find(ask.item) : -1;
                     const std::string line = CastRefusalLine((DeckReason)m.reason, sentType,
-                        sentType >= 0 ? Focus_Program(Foci_Types()[sentType], gClientDeck.book, gClientDeck.slot) : std::string(),
+                        sentType >= 0 ? Focus_Program(Foci_Types()[sentType], ask.book, ask.slot) : std::string(),
                         Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
                     if (!line.empty()) GameUI_Toast(line.c_str());
                     break;
@@ -741,7 +753,7 @@ TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
 
 TEST(MagicSightCast, ClientDeckMirrorTracksTheHostDeck) {
     ClientDeck d;
-    d.seq = 7; d.slot = 2; d.book = 42; d.item = "rod";
+    d.ask = { 7, 2, 42, "rod" };
     MsgCastResult m;
     m.seq = 8; m.outcome = (uint8_t)NetCastOutcome::WindupStarted;
     ClientDeck_Feed(d, m);
@@ -774,8 +786,23 @@ TEST(MagicSightCast, ClientDeckMirrorTracksTheHostDeck) {
     m.outcome = (uint8_t)NetCastOutcome::Refunded; m.reason = (uint8_t)kNetRefundMiss;
     ClientDeck_Feed(d, m);
     EXPECT_EQ(d.pos, 1) << "a refund leaves the deck";
+    // Another slot asked and refused: the host's deck stays, so the mirror does too, and the new slot shows no step.
+    d.ask = { 9, 3, 42, "rod" };
+    m.seq = 9; m.outcome = (uint8_t)NetCastOutcome::Refused; m.reason = (uint8_t)DeckReason::Busy; m.pos = 1;
+    ClientDeck_Feed(d, m);
+    EXPECT_FALSE(ClientDeck_Matches(d, 3, 42, "rod")) << "the other slot's step is not shown for this one";
+    EXPECT_TRUE(ClientDeck_Matches(d, 2, 42, "rod")); EXPECT_EQ(d.pos, 1);
+    // The accepted cast still advances while a later request is unanswered.
+    m.seq = 7; m.outcome = (uint8_t)NetCastOutcome::Cast; m.pos = 1; m.steps = 3;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 2);
+    d.ask = { 10, 3, 42, "rod" };
+    m.seq = 10; m.outcome = (uint8_t)NetCastOutcome::WindupStarted; m.pos = 0;
+    ClientDeck_Feed(d, m);
+    EXPECT_TRUE(ClientDeck_Matches(d, 3, 42, "rod")); EXPECT_EQ(d.pos, 0);
+    EXPECT_FALSE(ClientDeck_Matches(d, 2, 42, "rod"));
     d.Reset();
-    EXPECT_FALSE(d.valid); EXPECT_EQ(d.seq, 0u); EXPECT_EQ(d.pos, 0); EXPECT_EQ(d.slot, -1);
+    EXPECT_FALSE(d.valid); EXPECT_EQ(d.ask.seq, 0u); EXPECT_EQ(d.seq, 0u); EXPECT_EQ(d.pos, 0); EXPECT_EQ(d.slot, -1);
     EXPECT_FALSE(ClientDeck_Matches(d, 2, 42, "rod")) << "reset clears";
 }
 

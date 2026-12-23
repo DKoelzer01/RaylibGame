@@ -1392,6 +1392,7 @@ TreeSystem::TreeSystem(std::shared_ptr<const PlanetField> f, unsigned int s)
 // camera and sun then, and the sorted buffers the job fills. The main thread uploads them once `done` is set. The job
 // holds its own reference, so the system may go away while it runs.
 struct TreeSystem::BatchWork {
+    float nearD = kTreeNearDistance; // (#5604)
     std::atomic<bool> done{ false };
     DVec3 anchor{};
     Vector3 sun{};
@@ -1604,7 +1605,7 @@ void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
         while (!batchWork->done.load(std::memory_order_acquire)) std::this_thread::yield();
         finishBatch();
     }
-    if (!batchInFlight && (batchDirty || moved) && now - lastBatch > 0.2) {
+    if (!batchInFlight && (batchDirty || moved || batchNear != Trees_NearDistance()) && now - lastBatch > 0.2) {
         const bool first = lastBatch < 0.0;
         startBatch(camLocal);
         if (first) { while (!batchWork->done.load(std::memory_order_acquire)) std::this_thread::yield(); finishBatch(); }
@@ -1619,6 +1620,12 @@ int TreeSystem::readyTilesNear(Vector3 local, float range) const {
     return n;
 }
 
+// RAYLIBGAME_TREE_NEAR=<m>: the switch distance for A/Bs (0: every tree far, to judge the far meshes up close).
+float Trees_NearDistance() {
+    static const float env = [] { const char* e = getenv("RAYLIBGAME_TREE_NEAR"); return e && *e ? (float)atof(e) : -1.0f; }();
+    return env >= 0.0f ? env : gTreeNearDistance;
+}
+
 // Sorts every instance into its mesh's, detail level's and shadow set's buffer. A job: reads only `w`.
 static void SortBatch(TreeSystem::BatchWork& w) {
     PROFILE_SCOPE("trees: batch sort");
@@ -1630,8 +1637,7 @@ static void SortBatch(TreeSystem::BatchWork& w) {
     const float setReach[kTreeSets] = { 1e30f, kTreeShadowFarReach, kTreeShadowNearReach };
     const Vector3 sun = w.sun, cam = { (float)w.anchor.x, (float)w.anchor.y, (float)w.anchor.z };
     const bool sunKnown = sun.x != 0.0f || sun.y != 0.0f || sun.z != 0.0f;
-    // RAYLIBGAME_TREE_NEAR=<m>: the switch distance for A/Bs (0: every tree far, to judge the far meshes up close).
-    static const float nearD = [] { const char* e = getenv("RAYLIBGAME_TREE_NEAR"); return e && *e ? (float)atof(e) : kTreeNearDistance; }();
+    const float nearD = w.nearD;
     // One pass over the tiles (#1995: a pass per mesh walked the tile map 180 times, ~14 ms a rebuild in a dense swamp),
     // over each tile's non-empty meshes only.
     for (const auto& t : w.tiles) {
@@ -1672,6 +1678,7 @@ void TreeSystem::startBatch(Vector3 camLocal) {
     w.done = false;
     w.anchor = DVec3(camLocal);
     w.sun = shadowSunLocal;
+    w.nearD = batchNear = Trees_NearDistance();
     w.tiles.clear();
     const float range = std::max(kTreeDrawDistance, kBushDrawDistance) + kTreeTileSize;
     for (const auto& kv : tiles)
@@ -2119,8 +2126,19 @@ bool TreeClearingReaches(const TreeTileKey& key, const TreeTile& tile, float pla
 }
 
 void TreeSystem::addClearing(Vector3 c, float r) {
+    for (const Vector4& h : *clearings) if (h.x == c.x && h.y == c.y && h.z == c.z && h.w == r) return; // (#5697) asked again
     auto next = std::make_shared<std::vector<Vector4>>(*clearings);
     next->push_back({ c.x, c.y, c.z, r });
+    clearings = next;
+    for (auto& kv : tiles)
+        if (TreeClearingReaches(kv.first, kv.second, radius, c, r)) request(kv.first, kv.second, 0.0f);
+}
+
+void TreeSystem::removeClearing(Vector3 c, float r) {
+    auto next = std::make_shared<std::vector<Vector4>>(*clearings);
+    const auto end = std::remove_if(next->begin(), next->end(), [&](const Vector4& h) { return h.x == c.x && h.y == c.y && h.z == c.z && h.w == r; });
+    if (end == next->end()) return;
+    next->erase(end, next->end());
     clearings = next;
     for (auto& kv : tiles)
         if (TreeClearingReaches(kv.first, kv.second, radius, c, r)) request(kv.first, kv.second, 0.0f);

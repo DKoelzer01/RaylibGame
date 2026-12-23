@@ -5,7 +5,7 @@ kind: gotcha
 area: space
 topics: [llm, trader, testing]
 sources: ["src/space/trader.cpp:Trader_Conversation_AddTurn", "src/engine/llm/trader_prompt.cpp:Trader_SanitizePlayerLine", "src/engine/textsafe.cpp:TextSafe_Sanitize", "#3104"]
-paths: [src/space/trader.cpp, src/space/trader.h, src/engine/textsafe.cpp]
+paths: [src/space/trader.cpp, src/space/trader.h, src/space/traderpanel.cpp, src/space/trader_purse.cpp, src/engine/textsafe.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-22 24aa82a6 kb-factcheck
@@ -23,12 +23,15 @@ in a stored turn is the fence.
 Tests: in trader.cpp's `RAYLIBGAME_UNIT_TESTS` block (`Trader_BuildRequest` is in an anonymous namespace). Fake a model
 reply with `SetDevBackend(cmd)` / `ClearDevBackend()`; a failing command takes the fallback path.
 
-A settled trade has no item: `TraderTradeResult` holds ok, reason, price and qty, so code that needs the item name
-re-parses the reply with `Ai_ParseTradeText` (`traderpanel.cpp:DealStatusText`). `RAYLIBGAME_LLM_SCRIPTED_FILE` answers one
+`TraderTradeResult` names the side and item of a settled trade (`side`, `item`). `RAYLIBGAME_LLM_SCRIPTED_FILE` answers one
 line per call, never a valid 3-line trade reply: a test that needs a valid deal reply uses the dev backend
-(`tests/scenarios/ui_trader_panel_screen.cpp`; the panel has no wallet, so its sell is refused, #5503).
+(`tests/scenarios/ui_trader_panel_screen.cpp`).
 
-Prices (`src/space/trader_price.cpp`, user ruling 12-22): an accepted reply's deal line is rewritten to the stock
-record's unit price, so the model's price never settles or shows. Speech clauses whose amounts disagree become a
-template line, and streaming shows only finished agreeing clauses, so test partials need a closing `|` or second newline.
-A test reply with a price in its speech must state the rule price (`two silver forty` for two eggs).
+Prices (`src/space/trader_price.cpp`, user ruling 12-22): an accepted reply's deal line is rewritten to the rule
+price (the relationship tier's best price, `src/space/trader_rel.cpp`: opening prices wait for haggling, #5643), so the model's price never settles or shows. Speech clauses whose amounts disagree become a
+template line (with no deal line the side is unknown and either side's price agrees), and streaming shows only finished agreeing clauses, so test partials need a closing `|` or second newline.
+A test reply with a price in its speech must state the rule price (neutral egg: `one silver fifty` each).
+
+Deals (#5643): the panel begins a talk with no wallet, then settles the reply's deal with `Trader_Settle` (single player
+and host) or `NetClient_Trade` (joined). The wallet is `survival.copper`; each trader has a purse (`trader_purse.h`), so a
+sale may move fewer items than asked (`result.qty`).

@@ -22,7 +22,7 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   B7) is an Anti-aliasing mode, not the default: one sample, the projection jittered (Halton, `m8`/`m9`), and `SceneTarget_End` resolves
   the composite (tonemapped, render size) against two R11F_G11F_B10F history textures: 3x3 un-jitter (Gaussian), camera-only
   reprojection with `SceneTarget_TaaReprojection()` and the nearest depth, Catmull-Rom history, YCoCg variance clip (`RAYLIBGAME_TAA_CLIP`,
-  1.25), current weight 0.07 (GUESS); then the upscale pass draws it to the window. No per-object motion vectors: movers trail
+  1.25), disocclusion by last frame's depth (`RAYLIBGAME_TAA_DEPTH=0` off), current weight 0.07 (GUESS); then the upscale pass draws it to the window. No per-object motion vectors: movers trail
   faintly. `RAYLIBGAME_TAA_JITTER=1` = jitter and bookkeeping without a resolve (B1), `=0` in the mode = the jitter held at zero,
   `RAYLIBGAME_TAA_DEBUG=1` = red where history was clipped, magenta where rejected (feeds back into the history: a view only).
   Frames differ by design under the jitter: compare TAA captures with the jitter held or not at all. Tests: `render/taa-resolve`.
@@ -95,7 +95,7 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).
 - Factory (#997): machines sleep when idle (`RAYLIBGAME_FACTORY_SLEEP=0` = off), distant factories run as a summary
-  sim (`RAYLIBGAME_FACTORY_SUMMARY=0` = off), worker threads <= 4 and <= half the cores (`RAYLIBGAME_FACTORY_WORKERS`).
+  sim (`RAYLIBGAME_FACTORY_SUMMARY=0` = off), worker threads <= 4 and <= half the cores (`RAYLIBGAME_FACTORY_WORKERS`). `RAYLIBGAME_FACTORY_TIMERS=1` logs tick phases, slow ticks and layout apply times (#4876).
 - Multiblocks in the factory (#1429 PR 4): controllers and hatches are factory machines. `Factory::Sync` sends each formed
   structure (`Multiblock_Members`: its hatches, its tier from `volts`) in the layout; a formed or unformed list resends it
   (it changes no part version). `MbStep` runs a structure's jobs (parallel recipes): inputs claimed and output room

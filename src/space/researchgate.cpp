@@ -253,7 +253,7 @@ void ResearchGate_InstallTierGate() { // (#1271 L6b-2) tiers 3-7 close on their 
         if (ResearchGate_TierGatesOnMilestones(tier)) return !ResearchGate_Milestone(tier) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier); // (#3770) the switch: N of the tier's lines; a switched tier with no table stays on tasks
         return tier < kFirstMilestoneTier || tier > kLastMilestoneTier || (tier > kRequiredMilestoneTier && !ResearchGate_Milestone(tier)) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier);
     };
-    gQuestTierOnMilestones = [](int tier) { return ResearchGate_On() && ResearchGate_TierGatesOnMilestones(tier); }; // (#3770) a milestones tier's tasks do not gate
+    gQuestTierOnMilestones = [](int tier) { return ResearchGate_On() && ResearchGate_TierGatesOnMilestones(tier) && ResearchGate_Milestone(tier); }; // (#3770) a milestones tier's tasks do not gate; with no lines it stays on tasks (#5682)
 }
 
 bool ResearchGate_LoadMilestones(const char* path) {
@@ -940,6 +940,9 @@ TEST(ResearchGate, MilestonesTierOpensOnItsCountNotItsTasks) {
     QuestBook_SetTier(1);
     QuestBook_Update();
     EXPECT_EQ(QuestBook_Tier(), 1) << "tasks tiers unchanged";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n", error)) << error; // (#5682)
+    QuestBook_Update();
+    EXPECT_EQ(QuestBook_Tier(), 1) << "a switched tier with no milestone lines stays on its tasks";
     QuestBook_Select(nullptr);
     ResearchGate_SelectTeam(0);
     gQuestTierGate = prevGate;

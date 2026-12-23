@@ -764,7 +764,7 @@ void Nav_Save(FILE* f) {
 }
 
 bool Nav_LoadLine(const char* tok, FILE* f) {
-    char body[128] = {}, name[64] = {};
+    char body[128] = {};
     if (strcmp(tok, "nav_explored") == 0) {
         size_t n = 0;
         if (fscanf(f, " %127s %zu", body, &n) != 2) return true;
@@ -779,7 +779,11 @@ bool Nav_LoadLine(const char* tok, FILE* f) {
     }
     if (strcmp(tok, "nav_waypoint") == 0) {
         Vector3 d{};
-        if (fscanf(f, " %127s %f %f %f %63s", body, &d.x, &d.y, &d.z, name) == 5) waypoints.push_back({ body, name, d });
+        char rest[256] = {}; // (#1853) the name is the rest of the line: "Grave 1" has a space in it
+        if (fscanf(f, " %127s %f %f %f", body, &d.x, &d.y, &d.z) != 4 || !fgets(rest, sizeof rest, f)) return true;
+        std::string name = rest;
+        name.erase(name.find_last_not_of("\r\n") + 1);
+        if (name.size() > 1) waypoints.push_back({ body, name.substr(1), d }); // (past the separating space)
         return true;
     }
     if (strcmp(tok, "nav_start") == 0) {
