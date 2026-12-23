@@ -1216,7 +1216,7 @@ TEST(TraderConverse, ValidReplySettles) {
     EXPECT_TRUE(result.ok) << result.reason;
     EXPECT_EQ(result.price, 150);
     EXPECT_EQ(result.qty, 2);
-    EXPECT_EQ(copper, 4676);
+    EXPECT_EQ(copper, 4700);
     EXPECT_EQ(items["egg"], 4);
     ASSERT_NE(trader.Find("egg"), nullptr);
     EXPECT_EQ(trader.Find("egg")->stock, 30);

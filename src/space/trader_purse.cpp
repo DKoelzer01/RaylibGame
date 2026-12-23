@@ -119,7 +119,7 @@ TEST(TradePurse, TheSecondSellerGetsOnlyWhatIsLeft) {
     EXPECT_EQ(second.qty, 1);
     EXPECT_EQ(copperA + copperB, 40 - purse.left);
     EXPECT_EQ(b["egg"], 3);
-    const TraderTradeResult third = Trader_ApplyTrade(rec, &copperB, &b, deal, TradeRel_Outer(), &purse);
+    const TraderTradeResult third = Trader_ApplyTrade(rec, &copperB, &b, "offer warm\nFine.\nbuy egg 3 8\n", TradeRel_Outer(), &purse); // the 3 b still has
     EXPECT_FALSE(third.ok);
     EXPECT_EQ(third.reason, "trader has only 0 copper left");
     EXPECT_EQ(b["egg"], 3);
