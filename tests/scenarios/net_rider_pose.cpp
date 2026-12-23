@@ -16,6 +16,7 @@
 #include "netclient.h"
 #include "commandline.h"
 #include "player.h"
+#include "plots.h"
 #include "world.h"
 #include <raymath.h>
 #include <cmath>
@@ -25,6 +26,7 @@
 
 namespace {
 constexpr int kPort = 27969; // (#3701) 27953-27968 are taken by the other net scenarios
+constexpr int kPortRot = 27982; // (#3701) 27972 is net/craft-chests'
 // A frame at most every 1/60 s of wall time: scenarios step a fixed 1/60 s a frame as fast as the machine goes (thousands
 // a second headless), and a client sending an input a frame that fast is a flood the server kicks. A game is real time.
 void RealTime() {
@@ -39,27 +41,30 @@ struct State {
     long long stepped = 0;
     int correctionsAtStart = 0;
     bool skip = false;
+    Plot* craft = nullptr;                // (#5538) on its pad in the host's world
     Vector3 up{}, east{};                 // body-local
     DVec3 start{};                        // body-local: the spawn's feet (where the ride starts)
     int ride = 0, exitN = 0;              // steps sent so far: the ride's, the exit's (one a frame, as a game does)
     DVec3 spot{};                         // body-local: where the rider steps off
+    double spin0 = 0.0;
 } S;
 }
 
-static void BuildRide(ScenarioDef& s) {
+static void BuildRide(ScenarioDef& s, bool rotFrame) {
     s.tags = { "multiplayer", "net" };
     s.world = ScenarioWorld::Sandbox;
-    s.args = { "--host", "saves/scenario-net-rider-pose.sav", "--port", std::to_string(kPort) };
+    if (rotFrame) { s.lod = 1.5; s.env = { { "RAYLIBGAME_FRAMES", "1" } }; } // (#3701) net/frames-walk's setup
+    s.args = { "--host", rotFrame ? "saves/scenario-net-rider-pose-rotframe.sav" : "saves/scenario-net-rider-pose.sav", "--port", std::to_string(rotFrame ? kPortRot : kPort) };
     s.timeout = 120.0;
     s.realTime = true; // (#1972) the join is over real sockets
-    s.step("join as rider", 40.0, [](ScenarioCtx& c) {
+    s.step("join as rider", 40.0, [rotFrame](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
             Scenario_NotListening(c);
             S.skip = true; return true;
         }
-        if (S.cl.state == NetClient::State::Idle) NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", kPort), "rider");
+        if (S.cl.state == NetClient::State::Idle) NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", rotFrame ? kPortRot : kPort), "rider");
         RealTime(); NetClient_Update(S.cl);
         c.waitingFor("the client to join and get its state");
         if (S.cl.state != NetClient::State::Joined || !S.cl.haveOwn) return false;
@@ -68,11 +73,28 @@ static void BuildRide(ScenarioDef& s) {
         S.p = std::make_unique<Player>();
         S.p->spawnOn(c.world, *b, b->dirToWorld(Vector3Normalize(S.cl.own.local.toFloat())));
         S.p->applyNetState(c.world, NetClient_FromMsg(S.cl.own));
+        if (rotFrame) { // (#3701) 5 m/s of surface speed at its radius, about Y (net/frames-walk)
+            const double wDeg = 5.0 / (2.0 * 3.141592653589793 * (double)b->radius) * 360.0;
+            b->spin = { 0.0f, (float)wDeg, 0.0f };
+            S.spin0 = b->spinAngle[1]; // Planetoid::spinAngle is double[3], degrees
+            c.note(TextFormat("the body spins at %.3f deg/s about Y (5 m/s at r %.0f m)", wDeg, b->radius));
+        }
         // (no Host_SetCreative: a rider is not creative, that is what this scenario is about)
         S.up = Vector3Normalize(S.cl.own.local.toFloat());
         const Vector3 pole = fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
         S.east = Vector3Normalize(Vector3CrossProduct(pole, S.up));
         S.start = b->toLocalD(S.p->position); // (the spawn's feet, body-local: the ride starts here)
+        // (#5538) The host takes a rider's pose only from a craft it knows: a flyable one with its seat where the ride starts.
+        const DVec3 seat = S.start + S.up * 5.0;
+        if (!b->plots) b->plots = std::make_unique<PlotSet>();
+        Plot* plot = b->plots->plotFor(seat.toFloat(), 0.0f, true);
+        if (!plot) { c.fail("no plot for the craft"); return true; }
+        const Vector3 at = plot->toPlot(seat);
+        const Int3 o{ (int)floorf(at.x / kCellSize) - 1, (int)floorf(at.y / kCellSize) - 1, (int)floorf(at.z / kCellSize) - 1 };
+        S.craft = plot;
+        c.check("the craft is built", plot->place(Part{ PartType::Cockpit, o, 0, 0 }) >= 0 &&
+                plot->place(Part{ PartType::Guidance, { o.x + 4, o.y, o.z }, 0, 0 }) >= 0 &&
+                plot->place(Part{ PartType::RocketEngine, { o.x - 4, o.y, o.z }, 0, 0 }) >= 0);
         S.correctionsAtStart = S.cl.corrections;
         S.stepped = SimTick();
         return true;
@@ -109,6 +131,8 @@ static void BuildRide(ScenarioDef& s) {
         c.lt("the host's rider is at the client's at the end of the ride (m)", off, 0.05);
         c.gt("the host's rider rode the craft (m from the ride's start; 20 m ridden)", moved, 18.0);
         c.lt("corrections during the ride", S.cl.corrections - S.correctionsAtStart, 0.5);
+        // (#5538) The craft flew off: the exit below starts at rest in world space, and drifts back through the pad.
+        for (int i = 0; i < (int)S.craft->parts.size(); ++i) S.craft->remove(i);
         return true;
     });
     s.step("the rest gap: 30 ticks, no steps", 30.0, [](ScenarioCtx& c) {
@@ -129,7 +153,7 @@ static void BuildRide(ScenarioDef& s) {
         if (have) c.lt("the host's rider is at the client's after the gap (m)", (sl - cl).length() * b->scale, 0.05);
         return true;
     });
-    s.step("the exit: no snap-back", 60.0, [](ScenarioCtx& c) {
+    s.step("the exit: no snap-back", 60.0, [rotFrame](ScenarioCtx& c) {
         if (S.skip) return true;
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
         if (!b) { c.fail("the client's body is gone"); return true; }
@@ -155,9 +179,14 @@ static void BuildRide(ScenarioDef& s) {
             c.gt("the host's rider is not back at the boarding point (m; the exit spot is 20 m from it)", (sl - S.start).length() * b->scale, 10.0);
             c.lt("corrections over the whole ride (before #3701: one per state, the ride's length)", S.cl.corrections - S.correctionsAtStart, 0.5);
         }
+        if (rotFrame) { // (#3701) the variant really spun
+            c.check("the body spins about Y", b->spin.y > 0.0f);
+            c.gt("the body turned during the ride (deg)", fabs(b->spinAngle[1] - S.spin0), 1e-6);
+        }
         NetClient_Disconnect(S.cl);
         return true;
     });
 }
 
-SCENARIO("net/rider-pose") { BuildRide(s); }
+SCENARIO("net/rider-pose") { BuildRide(s, false); }
+SCENARIO("net/rider-pose-rotframe") { BuildRide(s, true); } // (#3701) the same ride, seat pose turning with the spinning body

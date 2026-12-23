@@ -39,6 +39,14 @@
 //   and fills never go negative. Cells may overfill (that is the slot). A limited cell gives exactly what it holds:
 //   each face floor(T * have / want), its largest face also the remainder (else a 1 um droplet moving down and
 //   sideways truncated both to 0 and hung in the air at the speed cap for ever).
+// - What rounding a transfer leaves over stays with the face (at most half a um, in 2^-15 um) and joins its next transfer
+//   (#5365), port faces too; dropped every substep, a flow under 1/2 um a substep never moved, and water stood still 3 mm
+//   (25 ms substeps) to 13 mm (3.125 ms) over a sill. It is a memory of flow, not water: no ledger counts it. A face at rest,
+//   closed (rock, a share or a roof put there, falling water sideways), limited or of a film under 1 mm keeps none, and a
+//   box built by the tier switch starts with none except on faces whose two cells were 3D before (adoptState). Two
+//   exceptions, at most half a um and the same on every run: a sideways face of falling water whose transfer already
+//   rounds to 0 keeps what was left over, and setSolid(false) drops the share above without forgetting that cell's faces.
+//   Sim state outside stateHash: a difference in it shows in the fills. A row whose remainders change is awake.
 // - Falling (unsupported) water moves only vertically: it keeps its horizontal momentum and delivers it where it lands.
 //   Donor-cell sideways transfers smeared a waterfall's jet into a few mm of spray over every column it passed (#4176
 //   scene E: 12% of the pool's outflow left through the box's side ports above the pool).
@@ -49,9 +57,26 @@
 //   semi-implicitly, v / (1 + g dt n^2 |v| / R^(4/3)), R = wet volume / wetted wall area of the cell (a slab on a floor:
 //   R = depth, the 2D law; a full 1 m pipe cell walled on four sides: 0.25 m). Unit test against the analytic decay.
 // - Damping: full supported neighbours, and sideways any two supported wet cells (slabs too), exchange 1/16 of their
-//   velocity difference per substep (conservative; damps the odd-even velocity mode cell-centred momentum cannot see
+//   velocity difference per substep, whatever its length (conservative; damps the odd-even velocity mode cell-centred momentum cannot see
 //   through face-mean forces: undamped on slabs it drove a self-sustained slosh in a steady river, #4176 pass 4). Optional linear drag on
 //   supported water (dragPermilleS, default 0, A/Bs only). Free fall is never damped.
+//
+// Cells with a solid bottom share (#5334: the bed at its true height, not on whole cells)
+// - A cell on rock or on the box floor may have a solid layer of `share` um at its bottom (setShareUm): its water lies on
+//   zf = z + share and it holds cc = cap - share. Everywhere above read zf for z and cc for cap: full, overfill, suction
+//   limit (at most cc / 2), heads. A share of 0 gives the formulas above exactly, and so the same bits.
+// - A side face between cells of different share is open from the higher floor up, zb = max(zf_b, zf_c): the force is
+//   -g (max(H_b, zb) - max(H_c, zb)) / dx and the transfer's wet height is the donor's water over zb. A cell feels the
+//   face by the face's open height over its own. The step under zb is a wall for the lower cell: water wholly under
+//   it neither crosses nor is pushed, its momentum into the step is dropped, and the step's wet side counts as wall in
+//   the friction. With all water at one level every such force is exactly zero: still an exact fixed point.
+// - Vertical faces keep the distance dx (heads carry the difference) and a thin cell gives up through its roof by its
+//   water over cc, so a thin cell is as stiff under overfill as a whole one. Its suction limit cc / 2 is reached at
+//   D = (K - 1) cc / 2 (6.1 m of water at 0.25 m open); deeper, suction is stiffer than K and the CFL limit counts that.
+// - At least a quarter of a cell stays open (setShareUm refuses less): SnapBedUm moves a bed height by at most cap / 8 to
+//   the nearer of "a quarter open" and "none open". It never swaps two heights, so it makes no pit on a slope.
+// - Side ports follow the same rules, with the 2D bed as the floor beyond the face (The seam, below).
+// - The state hash also covers the box's terrain (solids and shares) while any share is not 0, and only then.
 //
 // Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
 // products in __int128. Gravity 9.81 m/s^2 = 9810 (1e-9 m/s) per microsecond.
@@ -67,17 +92,25 @@
 // - A Port joins one boundary face of the box (a side face, or the bottom face over a 2D column) to an External: the
 //   2D column on the other side, seen as a virtual cell with head = its surface, bed, and the depth it can give.
 // - Port faces are ordinary faces of the box (so the cell side's limiter, forces and momentum treat them like any
-//   other face), with hydrostatic reconstruction over the face's bottom max(z_k, bed): a dry bank between two pools at
-//   different levels carries nothing. A port also keeps its own velocity (the 2D side has no momentum on that face), so
+//   other face), with hydrostatic reconstruction over the face's bottom max(zf, bed), zf the cell's own floor (#5334): a dry
+//   bank between two pools at different levels carries nothing, and a bed at or over the cell's top shuts the port. While
+//   the box holds a share or a 2D bed beside it is not at a layer's edge, the 2D bed is to its cells what a neighbour's
+//   share is: the face's force counts by its open height, water wholly under the bed is not pushed and loses its momentum
+//   into the step, the step's wet side is wall in the friction. (Otherwise as before #5334, same bits.) A port also keeps its own velocity (the 2D side has no momentum on that face), so
 //   inflow from the 2D side accelerates over substeps like a 2D face does, and (a side face with a free surface) is
 //   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (#4176 S0: 2D
 //   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
 //   surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an interior
 //   face (#4176 S0: the port's memory there pumped the 2D side into the box).
-// - Per coupled substep: the 2D grid steps (its faces toward the box are walls), the externals are set from its
-//   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
-//   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
-//   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
+// - Per coupled substep: the 2D surfaces beside the box are read (readHeads), the 2D grid steps (its faces toward the box
+//   are walls), the externals are set from those surfaces and the columns' depth and velocity now, the 3D box steps (an
+//   external never gives more than its column holds: a serial limiter scales its ports), then each column gets minus the
+//   net its ports moved, by Grid::exchangeSeamUm. One integer per port per substep, applied to both sides: 2D
+//   Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
+// - (#5478) A column's 2D faces and its ports push against one surface, the one before the substep, as all faces inside
+//   either solver do. With the surface after the grid's substep at the ports, a face on the seam also felt what the
+//   column's far face had just brought in, a push along that face's own velocity: waves gained energy at the seam, at a
+//   rate that goes with depth * dt, and in deep lakes faster than the box damps them (SweHybrid.DeepLakeSettlesAfterADrop).
 // - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
 //   column's open faces (Grid::addSeamMomentum, mixed in: a face takes T * (v - u), the column already holding the
 //   arrived water at its own u), so a surge or a fall with sideways speed pushes the pool. Water that
@@ -134,6 +167,16 @@ struct Ledger3 {
     int64_t ports = 0;      // net in through the ports from their externals
 };
 
+// (#5334) The bed height a column of cells with edge cellUm can hold, nearest to bedUm: see "solid bottom share" above.
+// Monotone (a <= b gives SnapBedUm(a) <= SnapBedUm(b)); a multiple of cellUm is kept.
+inline int64_t SnapBedUm(int64_t bedUm, int64_t cellUm) {
+    int64_t r = bedUm % cellUm;
+    if (r < 0) r += cellUm;
+    const int64_t openUm = cellUm - r, least = cellUm / 4;
+    if (openUm >= least) return bedUm;
+    return 2 * openUm < least ? bedUm + openUm : bedUm + openUm - least;
+}
+
 class Cells {
 public:
     explicit Cells(const Config3& cfg);
@@ -141,6 +184,10 @@ public:
 
     // ---- Set-up and edits ----
     void setSolid(int i, int j, int k, bool s);      // a solid cell loses its water (counted in edits)
+    // (#5334) The solid share at the bottom of an open cell on rock or on the box floor, um: 0 to 3/4 of a cell. False (and
+    // nothing changed) for another cell or share. A cell whose share changes loses its water (counted in edits). A cell
+    // made solid, or whose rock below is opened, has no share any more.
+    bool setShareUm(int i, int j, int k, int32_t shareUm);
     void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
     void setVelE9(int i, int j, int k, int axis, int64_t vE9); // the cell's water moves at v along the axis (tests)
     // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
@@ -155,6 +202,12 @@ public:
     // are not copied. setLedger: a box rebuilt from nothing takes the ledger its predecessor left.
     void exchangeTierUm(int i, int j, int k, int64_t deltaUm);
     void adoptState(const Cells& o, int di, int dj);
+    // One column of the switch (exchangeTierUm per cell). enter: depthUm of water at velocity (u, v) into the open run of
+    // layers [k0, k1) from its floor up, each cell to what it holds, what is left over the run into its last cell; returns
+    // what went in (0: an empty run). leave: takes all the column's water, returns it with its horizontal momentum. A
+    // 2D bed equal to the run's floor (cellFloorUm of k0) gives the same level on both sides, and the same depth back.
+    int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
+    int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
@@ -191,10 +244,15 @@ public:
     int64_t floorUm(int k) const { return cfg.originZUm + (int64_t)k * cap; }
     bool solid(int i, int j, int k) const { return sol[idx(i, j, k)] != 0; }
     int32_t fillUm(int i, int j, int k) const { return f[idx(i, j, k)]; }
+    int32_t shareUm(int i, int j, int k) const { return shareAt(idx(i, j, k)); }
+    int32_t openUm(int i, int j, int k) const { return cap - shareUm(i, j, k); }        // what the cell holds when full
+    int64_t cellFloorUm(int i, int j, int k) const { return floorUm(k) + shareUm(i, j, k); } // what its water lies on
     int64_t headUm(int i, int j, int k) const { return H[idx(i, j, k)]; } // as of the last substep
     bool supported(int i, int j, int k) const { return sup[idx(i, j, k)] != 0; }
     // Cell velocity p / f, 1e-9 m/s (0 when empty); axis 0 = x, 1 = y, 2 = z (up).
     int64_t velE9(int i, int j, int k, int axis) const;
+    // (#5365) What rounding the transfers of cell (i, j, k)'s west, south or down face (axis 0, 1, 2) has left over, 2^-15 um (tests)
+    int faceRemainder(int axis, int i, int j, int k) const { return axis == 0 ? rx[fxi(i, j, k)] : axis == 1 ? ry[fyi(i, j, k)] : rz[fzi(i, j, k)]; }
     int64_t momentum(int i, int j, int k, int axis) const { return p[axis][idx(i, j, k)]; }
     // Last substep's transfer through a face, um, + toward +axis: x face i (0..nx) is the west face of cell i, y face
     // j the south face of row j, z face k the bottom face of layer k.
@@ -231,7 +289,11 @@ private:
     size_t fyi(int i, int j, int k) const { return ((size_t)k * (cfg.ny + 1) + j) * cfg.nx + i; }
     size_t fzi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
     bool open(int i, int j, int k) const; // inside the box and not solid
+    int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
+    int32_t capAt(size_t c) const { return cap - shareAt(c); }
+    uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
     template <class F> void forRows(F&& perRow);
+    void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces
     void passHeads(int j);
     void passFaces(int j);
     void passImpulse(int j);
@@ -249,6 +311,7 @@ private:
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        bool part = false;     // (#5334) its bed is not at a layer's edge
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
 
@@ -256,6 +319,11 @@ private:
     JobSystem* jobs = nullptr;
     int32_t cap = 0, tension = 0;
     std::vector<uint8_t> sol, sup;
+    std::vector<int32_t> share;              // (#5334) per cell: its solid bottom share, um; empty until one is set
+    int nShares = 0;                         // cells whose share is not 0
+    int nPartBeds = 0;                       // externals whose bed is not at a layer's edge
+    mutable uint64_t terrHash = 0;           // hash of sol and share, valid while terrOk
+    mutable bool terrOk = false;
     std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)
     std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
     std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)
@@ -264,6 +332,8 @@ private:
     std::vector<int64_t> p[3];               // momentum
     std::vector<int64_t> pN[3];              // momentum after this substep's forces (scratch)
     std::vector<int32_t> tx, ty, tz;         // face transfers, um
+    std::vector<int16_t> rx, ry, rz;         // (#5365) per face: what rounding its transfers has left over, 2^-15 um
+    std::vector<uint8_t> rowRem;             // per row: one of them changed this substep (scratch)
     std::vector<int64_t> ax, ay, az;         // face forces, velocity change this substep (scratch)
     std::vector<int64_t> mx[3], my[3], mz[3]; // face momentum fluxes (scratch)
     std::vector<int32_t> portW, portE, portS, portN, portD; // port index per boundary face, -1 = wall
@@ -309,7 +379,10 @@ public:
     // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
     void autoPorts(bool lateral, bool down);
     void setJobs(JobSystem* js) { g.setJobs(js); c.setJobs(js); }
-    void substep(int64_t dtUs);       // the grid's substep, then substepBox
+    void substep(int64_t dtUs);       // readHeads, the grid's substep, then substepBox
+    // (#5478) The 2D surfaces the ports push against, read before the grid's substep moves them: the same surfaces the
+    // 2D faces of those columns push against in that substep. Every substepBox needs its own readHeads.
+    void readHeads();
     // (#4176 n) the box's half of a substep, after the grid's (several boxes over one grid: Hybrid steps the grid once)
     void substepBox(int64_t dtUs);
     int step(int64_t dtUs);           // substeps of equal length within both CFL limits
@@ -323,6 +396,7 @@ private:
     Cells& c;
     int ox, oy;
     std::vector<int> extCol;          // per external: the 2D column index (j * nx + i)
+    std::vector<int64_t> extHead;     // (#5478) per external: its column's surface as readHeads found it, um
     int externalFor(int i2, int j2);
 };
 

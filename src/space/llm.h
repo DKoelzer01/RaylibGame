@@ -35,4 +35,5 @@ bool Llm_WeightsPresent(); // defined in a later chunk; declare only here
 bool Llm_WeightsStatus(std::string* out); // #3213: one-line status of the base weights; true when the base model is usable; never loads or caches the model
 const char* Llm_LastEngineError(); // the engine error behind the last scripted-reply fallback; "" if none (#3105)
 void LlmEngineResetForTests(); // test-only: clears the process-wide engine-model cache; call off the game thread
+int LlmEngineAdapterStateForTests(const std::string& cls); // test-only (#5567): -1 = no engine model loaded, 0 = loaded without the class's adapter, 1 = with it
 void LlmWeightsBypassForTests(int mode); // test-only (#3213): -1 = clear the override (read the env var again), 0 = force bypass off, 1 = force on

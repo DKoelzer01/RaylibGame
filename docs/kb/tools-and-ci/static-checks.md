@@ -1,6 +1,6 @@
 ---
 id: tools-and-ci.static-checks
-title: static_checks.sh - what each numbered check enforces
+title: "static_checks.sh - what each numbered check enforces"
 kind: subsystem
 area: tools-and-ci
 topics: [ci, static-checks, protocol, scenarios]
@@ -20,13 +20,13 @@ number. Every row marked error fails the run.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | NetMsg ids in `src/engine/netproto.h` unique, 1..255, parseable | error; a NetMsg change with no `kNetProtocol` bump is a warning |
+| 1 | NetMsg ids in `src/engine/netproto.h` unique, 1..255, parseable | error; so is a NetMsg change with no added `src/engine/protocol/*.txt` (a revert removes one; a removed file is a warning) |
 | 2 | erosion bake code changed, `kErosionBakeVersion` not | warning |
 | 3 | a new `gh project` command in `tools/` | error |
 | 4 | `renderOrigin` used more than `tools/ci/render_origin_baseline.txt` records | warning |
 | 5 | each scenario file's tags match exactly one of the workflow's four scenario lists, or a local-only tag | error |
-| 6 | `kNetProtocol`, `kSaveVersion` and a changed `kErosionBakeVersion` are reserved in `protocol_reservations.txt` | error |
-| 7 or 8 | reservation clash with `origin/staging`, `origin/ladder` or an open PR (`reservation_clash.sh`) | error |
+| 6 | protocol files well named, no hand-written protocol number (literal or ledger line); `kSaveVersion` and a changed `kErosionBakeVersion` are reserved in `protocol_reservations.txt` | error |
+| 7 or 8 | save / bake reservation clash with `origin/staging`, `origin/ladder` or an open PR (`reservation_clash.sh`) | error |
 | 7 | the files in `tools/ci/sim_integer_files.txt` use no float, double or libm | error |
 | 8 | every `known_failures.txt` line has `[<owner>, until <date>]`, at most 7 days ahead | error; expired is a warning |
 | 9 | every scenario has an owner in `tools/ci/scenario_owners.txt` (`scenario_owners.sh`) | error for a scenario added against BASE, else warning |
@@ -41,6 +41,7 @@ number. Every row marked error fails the run.
 | 18 | docs/kb front matter of cards changed against BASE (#3893): closing `---`, required fields, `title:`/`id:` values containing `": "` quoted; README.md, INDEX.md skipped | error |
 | 19 | workflow numbers agree with `docs/rules/limits.json` (`check_rule_numbers.sh`, #4510); protocol.md, sessions.md, the requester checklist, the allowlist and CLAUDE.md state them | mismatch is an error; a sentence the check no longer finds is a warning |
 | 20 | weights-pack self-tests (#3213): `test_bundle_llm_pack.sh` (cmake validation of `RAYLIBGAME_BUNDLE_LLM_PACK`) and `test_fetch_weights.sh`; gated like 13-16 | error; each `^FAIL` line becomes an error annotation |
+| 22 | the generated network protocol's own tests (`tools/ci/net_protocol.tests.sh`, #5619); gated like 13-16 | error |
 
 Switches: `RESERVATION_CLASH=0` skips the clash check; `STATIC_SKIP_SELFTESTS=1` skips the slow self-tests
 (prereview sets it when the diff leaves `tools/ci` alone; hosted CI always runs them; 17's slot tests and 19 always run);
