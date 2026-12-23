@@ -21,6 +21,12 @@ struct Node {
 
 constexpr float kMaxSlope = 0.15f; // the steepest link, where the limit allows it
 
+// A tighter bound on raising alone (cutting keeps `limit`); the default changes nothing.
+struct Raise {
+    float cap = 1e30f;  // m: no node is raised more than this
+    bool coast = false; // nor more than today's level stands over its mouth: low country near the sea is not lifted
+};
+
 // topo (both functions): every node, sources first.
 
 // The graded base the floor aims at: each drainage tree gets one steepness U, so a link's graded drop is U x len / s,
@@ -61,14 +67,17 @@ inline std::vector<float> Graded(const std::vector<int>& topo, const std::vector
 // going downstream. A rock cut comes on top of the limit and is not made here (the working values: floor 100 + cut 20 =
 // 120 m down).
 inline std::vector<float> Fit(const std::vector<int>& topo, const std::vector<Node>& nodes, const std::vector<float>& G,
-                              float limit, float maxSlope = kMaxSlope) {
+                              float limit, float maxSlope = kMaxSlope,
+                              Raise raise = {}) {
     const int n = (int)nodes.size();
     std::vector<float> mouth(n), lo(n), hi(n), L(n);
     for (int i = n - 1; i >= 0; --i) { const int k = topo[i], p = nodes[k].down; mouth[k] = p < 0 ? nodes[k].level : mouth[p]; }
     for (int k = 0; k < n; ++k) {
         const bool fixed = nodes[k].down < 0 || nodes[k].held;
         lo[k] = fixed ? nodes[k].level : std::max(nodes[k].level - limit, mouth[k]);
-        hi[k] = fixed || nodes[k].shore ? nodes[k].level : nodes[k].level + limit;
+        float up = std::min(limit, raise.cap);
+        if (raise.coast) up = std::min(up, std::max(0.0f, nodes[k].level - mouth[k]));
+        hi[k] = fixed || nodes[k].shore ? nodes[k].level : nodes[k].level + up;
     }
     for (int k : topo) { // sources first: what the rivers above allow
         const int p = nodes[k].down;
@@ -86,8 +95,8 @@ inline std::vector<float> Fit(const std::vector<int>& topo, const std::vector<No
     return L;
 }
 
-inline std::vector<float> Floor(const std::vector<int>& topo, const std::vector<Node>& nodes, float limit) {
-    return Fit(topo, nodes, Graded(topo, nodes), limit);
+inline std::vector<float> Floor(const std::vector<int>& topo, const std::vector<Node>& nodes, float limit, Raise raise = {}) {
+    return Fit(topo, nodes, Graded(topo, nodes), limit, kMaxSlope, raise);
 }
 
 } // namespace riversolve

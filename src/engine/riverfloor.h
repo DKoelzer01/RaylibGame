@@ -13,12 +13,25 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <queue>
 #include <utility>
 #include <vector>
 
 // Read at each call (tests set it). The bake's key mixes it, so each setting bakes its own cache.
 inline bool RiverFloorOn() { return EnvFlag("RAYLIBGAME_RIVER_FLOOR"); }
+
+// Prototype: how far the floor may be raised, to compare. RAYLIBGAME_RIVER_RAISE=coast or a number of metres; unset: as
+// far as it may be cut. Only read with the floor on; the bake's key mixes it when set.
+inline riversolve::Raise RiverRaise() {
+    riversolve::Raise r;
+    const char* v = std::getenv("RAYLIBGAME_RIVER_RAISE");
+    if (!v || !*v) return r;
+    if (std::strcmp(v, "coast") == 0) r.coast = true;
+    else r.cap = std::max(0.0f, (float)std::atof(v));
+    return r;
+}
 
 namespace riverfloor {
 
@@ -114,7 +127,7 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
         for (int k = 0; k < M; ++k) if (in[k] > 0 && nodes[k].down >= 0) { nodes[k].down = -1; ++st.cut; }
         sort();
     }
-    const std::vector<float> L = riversolve::Floor(topo, nodes, kLimit);
+    const std::vector<float> L = riversolve::Floor(topo, nodes, kLimit, RiverRaise());
     floor.assign(G, NAN);
     std::vector<float> move(M, 0.0f);
     for (int k = 0; k < M; ++k) {

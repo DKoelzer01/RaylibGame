@@ -756,6 +756,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     if (const char* e = getenv("RAYLIBGAME_SWAMP_BAKE"); e && e[0] == '0') { const int ns = 0x2524; mix(&ns, sizeof ns); } // #2524 A/B: the swamp floor after the bake
     if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); e && e[0] == '0') { const int nv = 0x2527; mix(&nv, sizeof nv); } // #2527 A/B: no cliff field bakes its own
     if (RiverFloorOn()) { const int nf2 = 0x2516; const int v = 3; mix(&nf2, sizeof nf2); mix(&v, sizeof v); } // #2516 step 2 write-back; v: bump with riverfloor.h / riversolve.h (mixed only when on)
+    if (RiverFloorOn()) { const riversolve::Raise r = RiverRaise(); if (r.coast || r.cap < 1e30f) { mix(&r.cap, sizeof r.cap); mix(&r.coast, sizeof r.coast); } }
     return h;
 }
 
