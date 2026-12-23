@@ -44,7 +44,7 @@ done
 # 3. (#3699) a client whose terrain drifted from the server's says /resync: only the differing regions come again, each
 #    one written to saves/desync_dump.txt, and its fingerprint equals the host's afterwards.
 rm -f saves/desync_dump.txt
-RAYLIBGAME_JOIN_DESYNC=1 RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 timeout 400 "$exe" --join "127.0.0.1:$port" --name "$name" --bench 30 --test-join > "$tmp/client3.log" 2>&1
+RAYLIBGAME_JOIN_DESYNC=1 RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 timeout 400 "$exe" --join "127.0.0.1:$port" --name "$name" --bench 60 --test-join > "$tmp/client3.log" 2>&1
 before="$(grep "^join: desynced" "$tmp/client3.log" | grep -o '[0-9a-f]*$')"
 mine="$(grep "^join: after resync" "$tmp/client3.log" | grep -o '[0-9a-f]*$')"
 host="$(grep "terrain fingerprint" "$tmp/host.log" | tail -1 | grep -o '[0-9a-f]*$')"
@@ -56,7 +56,7 @@ echo "run 3: desynced $before, after resync $mine, host $host, ${dumped:-0} regi
 [ "${dumped:-0}" -ge 1 ] && [ "${dumped:-0}" -le 160 ] || { echo "run 3: the desync dump has ${dumped:-0} lines"; ok=0; }
 # 4. (#3699) the same drift, nobody asks: the automatic compare finds and fetches it.
 rm -f saves/desync_dump.txt
-RAYLIBGAME_JOIN_DESYNC=auto RAYLIBGAME_RESYNC_EVERY=8 RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 timeout 400 "$exe" --join "127.0.0.1:$port" --name "$name" --bench 30 --test-join > "$tmp/client4.log" 2>&1
+RAYLIBGAME_JOIN_DESYNC=auto RAYLIBGAME_RESYNC_EVERY=8 RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 timeout 400 "$exe" --join "127.0.0.1:$port" --name "$name" --bench 60 --test-join > "$tmp/client4.log" 2>&1
 before="$(grep "^join: desynced" "$tmp/client4.log" | grep -o '[0-9a-f]*$')"
 mine="$(grep "^join: after resync" "$tmp/client4.log" | grep -o '[0-9a-f]*$')"
 host="$(grep "terrain fingerprint" "$tmp/host.log" | tail -1 | grep -o '[0-9a-f]*$')"

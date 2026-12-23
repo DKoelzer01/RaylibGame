@@ -11717,8 +11717,8 @@ int main(int argc, char** argv)
                         NetSync_ScatterStrokes(world, 20, 3699);
                         printf("join: desynced: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world));
                         if (strcmp(getenv("RAYLIBGAME_JOIN_DESYNC"), "auto") != 0) NetClient_SendChat(gJoin, "/resync");
-                        step = 1;
-                    } else if (step == 1 && GetTime() - desyncAt > 14.0) {
+                        desyncAt = GetTime(); step = 1;
+                    } else if (step == 1 && ((gJoin.syncStartedAt > desyncAt && !gJoin.syncing) || GetTime() - desyncAt > 45.0)) { // that compare is over
                         printf("join: after resync: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world)); step = 2;
                     }
                 }
