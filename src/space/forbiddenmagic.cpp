@@ -1,10 +1,14 @@
 #include "forbiddenmagic.h"
 
 #include <algorithm>
+#include <map>
 
 #include "animals.h"
 #include "burden.h"
+#include "factionmemory.h"
+#include "magicsight.h"
 #include "survival.h"
+#include "world.h"
 
 namespace {
 constexpr float kTaintMax = 100.0f;
@@ -13,6 +17,23 @@ constexpr float kMarkedAt = 1.0f, kTaintedAt = 30.0f, kCondemnedAt = 70.0f;
 constexpr float kBurdenMulMax = 0.5f; // +50% mana strain at full taint
 constexpr float kTaintPerRing = 10.0f; // GUESS (#3799) taint per ring
 constexpr float kCautionSeconds = 20.0f; // GUESS (#3799) witness flee seconds
+
+// (#3799) Each faction's memory of players, by index into Factions(). Belongs to the loaded world.
+std::map<int, FactionMemory>& Memories() {
+    static std::map<int, FactionMemory> memories;
+    static const bool hooked = (World_AddUnloadHook([] { ForbiddenMagic_ForgetFactions(); }), true);
+    (void)hooked;
+    return memories;
+}
+}
+
+FactionMemory* ForbiddenMagic_FactionMemoryOf(int factionIdx) {
+    const auto it = Memories().find(factionIdx);
+    return it == Memories().end() ? nullptr : &it->second;
+}
+
+void ForbiddenMagic_ForgetFactions() {
+    Memories().clear();
 }
 
 void Forbidden_Record(ForbiddenState& s, float severity) {
@@ -54,20 +75,25 @@ const char* Forbidden_LevelName(ForbiddenLevel l) {
     return "";
 }
 
-void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, ForbiddenState& taint, const ForbiddenCastEvent& ev) {
+void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, const ForbiddenCastEvent& ev, bool localQuest) {
     const ForbiddenCosts costs = Forbidden_Costs(ev.rings);
-    const float mul = Forbidden_BurdenMul(taint); // taint before the record
-    Forbidden_Record(taint, kTaintPerRing * (float)ev.rings);
-    QuestBook_Count("forbidden_cast", 1);
+    const float mul = Forbidden_BurdenMul(caster.forbidden); // taint before the record
+    Forbidden_Record(caster.forbidden, kTaintPerRing * (float)ev.rings);
+    if (localQuest) QuestBook_Count("forbidden_cast", 1);
     Strain_Add(caster, costs.strain * mul);
     Burden_Add(caster, costs.burden * mul);
-    for (const uint64_t id : ev.witnessCreatures) Animals_BumpCaution(world, id, kCautionSeconds);
+    std::vector<int> factions; // one record per faction, however many of its creatures saw it
+    for (const uint64_t id : ev.witnessCreatures) {
+        Animals_BumpCaution(world, id, kCautionSeconds);
+        const int f = Animals_FactionOf(id);
+        if (f >= 0 && std::find(factions.begin(), factions.end(), f) == factions.end()) factions.push_back(f);
+    }
+    for (const int f : factions) FactionMemory_RecordForbidden(Memories()[f], ev.casterId, ev.day);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
-#include "magicsight.h"
 
 TEST(ForbiddenMagic, RecordRaisesAndClamps) {
     ForbiddenState s;
@@ -156,10 +182,10 @@ TEST(ForbiddenMagic, EventDefaultsAndCostsScaleWithRings) {
 
 TEST(ForbiddenMagic, ReportTaintsAndWitnessFlee) {
     const double q0 = QuestBook_CountOf("forbidden_cast");
-    MagicPlayerState caster; ForbiddenState taint; taint.taint = 20.0f;
+    MagicPlayerState caster; caster.forbidden.taint = 20.0f;
     ForbiddenCastEvent ev; ev.rings = 2;
-    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, taint, ev);
-    EXPECT_FLOAT_EQ(taint.taint, 40.0f);
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, ev);
+    EXPECT_FLOAT_EQ(caster.forbidden.taint, 40.0f);
     EXPECT_DOUBLE_EQ(QuestBook_CountOf("forbidden_cast"), q0 + 1.0);
     EXPECT_FLOAT_EQ(caster.strain, 22.0f);
     EXPECT_FLOAT_EQ(caster.burden, 8.8f);
@@ -175,10 +201,48 @@ TEST(ForbiddenMagic, ReportTaintsAndWitnessFlee) {
     while (fscanf(f, " %63s", tok) == 1) Animals_LoadLine(tok, f);
     fclose(f);
     
-    MagicPlayerState caster2; ForbiddenState taint2;
+    MagicPlayerState caster2;
     ForbiddenCastEvent ev2; ev2.rings = 1; ev2.witnessCreatures = { 8901 };
-    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster2, taint2, ev2);
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster2, ev2);
     EXPECT_FLOAT_EQ(Animals_FleeTimerOf(8901), 20.0f);
     ASSERT_TRUE(Animals_Despawn(8901));
+    ForbiddenMagic_ForgetFactions();
+    QuestBook_Reset();
+}
+
+TEST(ForbiddenMagic, WitnessFactionsRememberTheCasterOncePerCast) {
+    ForbiddenMagic_ForgetFactions();
+    Animals_Reset();
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "animal thornback earth 1 2 3 0 20 1 0 0 0\nanimal_id 8901\n"
+               "animal thornback earth 2 2 3 0 20 1 0 0 0\nanimal_id 8902\n");
+    fflush(f);
+    rewind(f);
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) Animals_LoadLine(tok, f);
+    fclose(f);
+    const int faction = Animals_FactionOf(8901);
+    ASSERT_GE(faction, 0);
+    EXPECT_EQ(Animals_FactionOf(8902), faction);
+    EXPECT_EQ(Animals_FactionOf(1), -1);
+
+    MagicPlayerState caster;
+    ForbiddenCastEvent ev; ev.casterId = 7; ev.day = 12; ev.witnessCreatures = { 1 }; // no such animal
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, ev);
+    EXPECT_EQ(ForbiddenMagic_FactionMemoryOf(faction), nullptr);
+    ev.witnessCreatures = { 8901, 8902 };
+    ForbiddenMagic_Report(UnitTest::FieldOnlyScene(), caster, ev);
+    FactionMemory* m = ForbiddenMagic_FactionMemoryOf(faction);
+    ASSERT_NE(m, nullptr);
+    PlayerMemory* p = FactionMemory_Find(*m, 7);
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->forbiddenCasts, 1);
+    EXPECT_EQ(p->lastForbiddenDay, 12);
+
+    ForbiddenMagic_ForgetFactions();
+    EXPECT_EQ(ForbiddenMagic_FactionMemoryOf(faction), nullptr);
+    Animals_Reset();
+    QuestBook_Reset();
 }
 #endif

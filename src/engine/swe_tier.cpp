@@ -18,7 +18,6 @@ bool FrAbove(int64_t uMmS, int64_t hUm, int64_t frPermille) {
     if (hUm <= 0) return uMmS != 0;
     return (__int128)uMmS * uMmS * 100 * 1000000 > (__int128)frPermille * frPermille * 981 * hUm;
 }
-constexpr int32_t kBlockedBedUm = 100000000; // a column under the box: 100 km of bed, a wall for the 2D faces
 bool SameProbe(const ColumnProbe& a, const ColumnProbe& b) {
     return a.bedUm == b.bedUm && a.lidUm == b.lidUm && a.depthUm == b.depthUm && a.uMmS == b.uMmS && a.vMmS == b.vMmS &&
            a.vzMaxMmS == b.vzMaxMmS && a.airborne == b.airborne && a.hidden == b.hidden && a.source == b.source;
@@ -1475,6 +1474,7 @@ void Sites::shrink() {
             const Ledger l = s.h->massLedger();
             dropped.edits += l.edits; dropped.sourced += l.sourced; dropped.sunk += l.sunk; dropped.leftEdges += l.leftEdges;
             dropped.seam += l.seam; dropped.spongeIn += l.spongeIn; dropped.spongeOut += l.spongeOut;
+            dropped.evaporated += l.evaporated;
             droppedWorst = std::max(droppedWorst, s.h->worstLedgerUm());
             log.push_back(Change{ tickN, r, 0, What::Dropped });
             ++nDrop;
@@ -1535,7 +1535,7 @@ int64_t Sites::totalUm() const {
 
 int64_t Sites::massErrorUm() const {
     const Ledger& d = dropped;                             // the dropped sites held 0 um: their ledgers come to 0
-    int64_t e = -(d.edits + d.sourced - d.sunk - d.leftEdges + d.seam + d.spongeIn - d.spongeOut);
+    int64_t e = -(d.edits + d.sourced - d.sunk - d.leftEdges + d.seam + d.spongeIn - d.spongeOut - d.evaporated);
     for (const Site& s : sites) e += s.h->massErrorUm();
     return e;
 }
@@ -1546,6 +1546,7 @@ Ledger Sites::ledger() const {
         const Ledger l = s.h->massLedger();
         t.edits += l.edits; t.sourced += l.sourced; t.sunk += l.sunk; t.leftEdges += l.leftEdges;
         t.seam += l.seam; t.spongeIn += l.spongeIn; t.spongeOut += l.spongeOut;
+        t.evaporated += l.evaporated;
     }
     return t;
 }
@@ -1586,6 +1587,9 @@ uint64_t Sites::stateHash() const {
 #include "jobsystem.h"
 
 #include <gtest/gtest.h>
+#include "rivers.h" // Seed42DeepLakeStudy
+#include <raymath.h>
+#include "voxel.h"
 
 #include <array>
 #include <chrono>
@@ -1880,6 +1884,53 @@ TEST(SweHybrid, LakeRoundTripBitExact) {
     EXPECT_EQ(after, depth) << "every column's depth bit-exact";
     EXPECT_EQ(h->g.stateHash(), h2) << "depths and face velocities bit-exact";
     for (int q = 0; q < h->mask.tileCount(); ++q) EXPECT_LE(h->mask.changes(q), 2);
+}
+
+// (#5434) A 140 m deep lake at rest with a shelf 120 m high along its west edge. The column blocked out under a box had a bed
+// of 100 m, so the water beside the box poured over that "wall" (seed 42's lake 421, 239 m: 49 m/s after 1 s), and a real bed
+// over 100 m was cut to 100 m. A box in the lake must change nothing: no depth, no velocity, in the box and beside it.
+TEST(SweHybrid, LakeOver100mStaysAtRest) {
+    constexpr int n = 24, nz = 143, shelfK = 120;
+    constexpr int64_t level = 140200000;
+    Terrain3 t(n, n, nz);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < shelfK; ++k) t.set(i, j, k, true);
+    Config c2; c2.tileSize = 4;
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;   // the box never demotes
+    Hybrid h(c2, Config3{}, t, tc);
+    EXPECT_EQ(h.g.bedUm(0, 0), shelfK * 1000000) << "a real bed over 100 m keeps its height";
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) h.setDepthUm(i, j, (int32_t)(level - h.bedUm(i, j)));
+    h.evaluate();
+    for (int s = 0; s < 4; ++s) h.tick();
+    ASSERT_FALSE(h.hasBox()) << "a lake at rest triggers nothing";
+    const int64_t total = h.totalUm();
+    h.receiveDrop(12, 12, 13, 13, 0);                              // nothing in it: makes a box, changes no water
+    int64_t off = 0, v3 = 0, v2 = 0;
+    for (int s = 0; s < 80 && off < 1000000; ++s) {                // 2 s; stops once a column is 1 m off
+        h.tick();
+        ASSERT_EQ(h.boxCount(), 1);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                off = std::max(off, std::abs(h.bedUm(i, j) + h.columnWaterUm(i, j) - level));
+                if (h.boxAt(i, j) < 0) v2 = std::max<int64_t>(v2, h.g.speedMmS(i, j));
+            }
+        const Cells& c = *h.cells();
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i)
+                    for (int a = 0; a < 3; ++a) v3 = std::max(v3, std::abs(c.velE9(i, j, k, a)));
+    }
+    EXPECT_GT(h.boxX(), 4) << "2D columns on every side of the box";
+    EXPECT_LT(h.boxX() + h.cells()->nx(), n);
+    std::printf("[ swe hybrid ] 140 m lake: level off by at most %lld um, max speed %lld mm/s in 2D, %.6f m/s in 3D\n",
+                (long long)off, (long long)v2, v3 * 1e-9);
+    EXPECT_EQ(off, 0) << "every column keeps the lake's level";
+    EXPECT_EQ(v2, 0);
+    EXPECT_EQ(v3, 0);
+    EXPECT_EQ(h.totalUm(), total);
+    EXPECT_EQ(h.worstLedgerUm(), 0);
 }
 
 TEST(SweHybrid, DropPromotesAtReceiptAppliesFourTicksLaterThenDemotes) {
@@ -2339,9 +2390,9 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
-    // pinned: the state before the caches (staging adc690696, Linux -O1), under #4908's per-block / per-row hash; the
-    // serial hash of the same state was 0x63a56a41bf8d30f5
-    EXPECT_EQ(a, 0xfbf148adeeacf2a9ull) << std::hex << "pinned: the hash before the caches; got 0x" << a;
+    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder), so
+    // it guards against later changes of the state; the first pin was the state before the caches (staging adc690696).
+    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (#5365: faces keep a remainder); got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
@@ -2777,7 +2828,7 @@ TEST(SweSites, SingleSiteKeepsPinnedHash) {
     const uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
     std::printf("[ swe sites ] one site = the world: hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)a,
                 (unsigned long long)b, (unsigned long long)c);
-    EXPECT_EQ(a, 0xfbf148adeeacf2a9ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
+    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
 }
@@ -2862,7 +2913,7 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
         for (int k = 0; k < 4800; ++k) {
             w.tick();
             if (w.edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
-            if ((w.totalUm() != tot || w.massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
+            if ((w.totalUm() + w.ledger().evaporated != tot || w.massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
         }
         EXPECT_EQ(w.count(), 1);
         EXPECT_GE(w.grows() - grows0, 2) << "the front keeps the site growing";
@@ -2890,7 +2941,7 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
     };
     JobSystem js4(4);
     const R a = run(nullptr), b = run(&js4);
-    EXPECT_EQ(a.hash, 0xc15bbfe422738e0eull) << std::hex << "pinned (slice 2; growth ticks as slice 1's); got 0x" << a.hash;
+    EXPECT_EQ(a.hash, 0x7e1a453cf64b19b5ull) << std::hex << "pinned (#5365; growth ticks as slice 1's); got 0x" << a.hash;
     EXPECT_EQ(b.hash, a.hash) << "4 threads";
     ASSERT_EQ(b.log.size(), a.log.size());
     for (size_t c = 0; c < a.log.size(); ++c) {
@@ -2938,7 +2989,7 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
             w->tick();
             if (k == 40) { r.early = w->stateHash(); EXPECT_EQ(w->count(), 2) << "still apart after 1 s"; }
             if (w->edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
-            if ((w->totalUm() != tot || w->massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
+            if ((w->totalUm() + w->ledger().evaporated != tot || w->massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
         }
         r.end = w->stateHash();
         r.merges = w->merges();
@@ -2960,7 +3011,7 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
         EXPECT_EQ(r->end, a.end) << "after the merge: 1, 4, 8 threads";
         EXPECT_EQ(r->merges, a.merges);
     }
-    EXPECT_EQ(a.end, 0xb533f9edaf08e7e5ull) << std::hex << "slice 1's value (sequential sites, full margin scan); got 0x" << a.end;
+    EXPECT_EQ(a.end, 0x84f9e3c9dc8d34e3ull) << std::hex << "pinned (#5365); got 0x" << a.end;
 }
 
 // (slice 2) Three sites well apart tick in parallel on the pool (one part per site, each Hybrid's passes nested): the
@@ -2987,7 +3038,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
                 EXPECT_EQ(w.totalUm(), tot + 4 * 800000);
                 tot = w.totalUm();
             }
-            if (k > 9 && w.totalUm() != tot && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
+            if (k > 9 && w.totalUm() + w.ledger().evaporated != tot && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
             if (w.massErrorUm() != 0 && lost++ == 0) ADD_FAILURE() << "mass ledger at tick " << k;
             if (w.edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
             int boxes = 0;
@@ -3011,7 +3062,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
     EXPECT_EQ(a.maxSites, 3);
-    EXPECT_EQ(a.end, 0x373954230f814eddull) << std::hex << "pinned (slice 2); got 0x" << a.end;
+    EXPECT_EQ(a.end, 0xd1e16b782fd388c0ull) << std::hex << "pinned (#5365); got 0x" << a.end;
     EXPECT_GE(a.maxBoxes, 1) << "the drop made a box: the 3D passes nest in a site's part";
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->early, a.early) << "three-site hash";
@@ -3140,7 +3191,7 @@ TEST(SweSites, CropRefusesToLoseAnything) {
 }
 
 // (slice 3) A site is dropped only after dropHoldTicks ticks without water or anything that makes it: a well drained by
-// its sink keeps its site while the sink is there, a drop received during the hold and 1 um put in later each start the
+// its sink keeps its site while the sink is there, a drop received during the hold and 2 mm put in later each start the
 // hold again. The ledgers stay exact and whole across the drop; a later edit makes the site again. 1, 4, 8 threads agree.
 TEST(SweSites, DropsDrySiteAfterHold) {
     const std::array<int, 2> A{ 56, 56 }, B{ 312, 56 };
@@ -3161,7 +3212,7 @@ TEST(SweSites, DropsDrySiteAfterHold) {
                 w.tick();
                 const Ledger l = w.ledger();
                 if ((w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0 ||
-                     w.totalUm() != l.edits + l.sourced - l.sunk - l.leftEdges + l.seam) && bad++ == 0)
+                     w.totalUm() != l.edits + l.sourced - l.sunk - l.leftEdges + l.seam - l.evaporated) && bad++ == 0)
                     ADD_FAILURE() << "mass or edge at tick " << w.tickNo();
             }
         };
@@ -3175,14 +3226,14 @@ TEST(SweSites, DropsDrySiteAfterHold) {
         EXPECT_EQ(w.count(), 2) << "one tick short of the hold";
         R r{};
         r.held = w.stateHash();
-        w.receiveDrop(A[0], A[1], A[0], A[1], 1);         // 1 um, due 4 ticks from now
+        w.receiveDrop(A[0], A[1], A[0], A[1], kFilmDryUm);  // no film: it stays; due 4 ticks from now
         ticks(3);
         EXPECT_EQ(w.count(), 2) << "a pending drop keeps the site";
         EXPECT_EQ(w.totalUm(), 700000);
         ticks(5);
-        EXPECT_EQ(w.totalUm(), 700001);
+        EXPECT_EQ(w.totalUm(), 700000 + kFilmDryUm);
         ticks(2 * hold);
-        EXPECT_EQ(w.count(), 2) << "1 um of water keeps the site";
+        EXPECT_EQ(w.count(), 2) << "water that is no film keeps the site";
         w.setDepthUm(A[0], A[1], 0);
         ticks(hold - 1);
         EXPECT_EQ(w.count(), 2);
@@ -3231,6 +3282,143 @@ TEST(SweSites, DropsDrySiteAfterHold) {
     EXPECT_EQ(c.end, a.end);
     ExpectSameLog(a.log, b.log, "4 threads");
     ExpectSameLog(a.log, c.log, "8 threads");
+}
+
+// Films dry up (swe.h, kFilmDryUm) and their site goes with them: rain that wets an area 0.9 mm deep and is then left
+// alone dries in the windows after it, tiles asleep, and the site is dropped after its hold; a site with a well next to
+// a film loses the film and keeps the well. The gate is water + evaporated = what was put in, every tick, across the
+// drop. A site made at tick 150, while the first runs, dries at the same ticks. 1, 4, 8 threads and the full scans agree.
+TEST(SweSites, FilmDriesAndAbandonedSiteDrops) {
+    const std::array<int, 2> W{ 312, 56 };
+    const Terrain3 t = WellWorld(384, 112, { W });
+    struct R { uint64_t mid, end; std::vector<Sites::Change> log; };
+    auto run = [&](JobSystem* js, bool cache) {
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCache(cache);
+        w.setGrowCheck(true);
+        const int win = (int)(kFilmDryWindowUs / 25000), loss = (int)(kFilmDryUmPerS * kFilmDryWindowUs / 1000000);
+        w.receiveDrop(50, 50, 61, 61, 900);
+        R r{};
+        int bad = 0;
+        int64_t put = 0;
+        const int gone = win * (1 + (900 + loss - 1) / loss);              // the film's last window end
+        for (int k = 1; k <= gone + SiteConfig{}.dropHoldTicks + 10; ++k) {
+            if (k == 151) {
+                w.setDepthUm(W[0], W[1], 700000);
+                w.setDepthUm(W[0] + 6, W[1], 900);
+            }
+            w.tick();
+            if (k == 5) put += 144 * 900;
+            if (k == 151) put += 700900;
+            if ((w.totalUm() + w.ledger().evaporated != put || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
+                ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() + w.ledger().evaporated - put;
+            if (k == 2 * win - 1) EXPECT_EQ(w.ledger().evaporated, 0) << "not in the first window";
+            if (k == 2 * win) EXPECT_EQ(w.ledger().evaporated, 145 * loss) << "both sites' films at the same tick";
+            if (k == 4 * win + 7) r.mid = w.stateHash();
+            if (k == gone - 1) EXPECT_GT(w.totalUm(), 700000);
+            if (k == gone) EXPECT_EQ(w.totalUm(), 700000) << "all films gone, the well untouched";
+            if (k == gone + SiteConfig{}.dropHoldTicks - 2) EXPECT_EQ(w.count(), 2) << "the hold runs from the last film";
+        }
+        EXPECT_EQ(w.count(), 1);
+        EXPECT_EQ(w.drops(), 1);
+        EXPECT_EQ(w.siteAt(55, 55), -1) << "the abandoned site is gone";
+        EXPECT_GE(w.siteAt(W[0], W[1]), 0);
+        EXPECT_EQ(w.ledger().evaporated, 145 * 900) << "the dropped site's part is kept";
+        EXPECT_EQ(w.worstLedgerUm(), 0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        EXPECT_EQ(w.shrinkMismatches(), 0);
+        r.end = w.stateHash();
+        r.log = w.changes();
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
+    std::printf("[ swe sites ] films: hash while drying %016llx, end %016llx\n", (unsigned long long)a.mid, (unsigned long long)a.end);
+    EXPECT_EQ(a.mid, 0x5e61cb160e497352ull) << std::hex << "pinned (films); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x98727c9a39484929ull) << std::hex << "pinned (films); got 0x" << a.end;
+    for (const R* r : { &b, &c, &d }) {
+        EXPECT_EQ(r->mid, a.mid);
+        EXPECT_EQ(r->end, a.end);
+        ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
+    }
+}
+
+// A sheet spread by a source on flat ground: its site stays while it is fed and nothing of it dries; once the source stops
+// it stalls, dries completely and its site goes. The ledger is exact every tick; 1, 4 and 8 threads agree.
+TEST(SweSites, SheetDriesAfterItsSourceStopsAndSiteDrops) {
+    struct R { uint64_t mid = 0, end = 0; int dryTick = 0; std::vector<Sites::Change> log; };
+    auto run = [](JobSystem* js) {
+        const Terrain3 t(192, 192, 4);
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setSourceMm3s(96, 96, 1000000);                     // 1 L/s for 60 s
+        R r;
+        int bad = 0;
+        auto tick = [&] {
+            w.tick();
+            if ((w.massErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0) ADD_FAILURE() << "mass or edge at tick " << w.tickNo();
+        };
+        for (int k = 0; k < 2400; ++k) tick();
+        EXPECT_EQ(w.ledger().evaporated, 0) << "fed";
+        EXPECT_EQ(w.count(), 1);
+        const int64_t put = w.ledger().sourced;
+        EXPECT_EQ(w.totalUm(), put);
+        w.setSourceMm3s(96, 96, 0);
+        for (; r.dryTick < 48000 && w.totalUm() > 0; ++r.dryTick) {
+            tick();
+            if (r.dryTick == 4000) r.mid = w.stateHash();
+        }
+        EXPECT_EQ(w.totalUm(), 0);
+        EXPECT_EQ(w.ledger().evaporated, put);
+        EXPECT_EQ(w.count(), 1) << "the hold";
+        for (int k = 0; k < SiteConfig{}.dropHoldTicks + 10; ++k) tick();
+        EXPECT_EQ(w.count(), 0);
+        EXPECT_EQ(w.drops(), 1);
+        EXPECT_EQ(w.ledger().evaporated, put) << "the dropped site's part is kept";
+        r.end = w.stateHash();
+        r.log = w.changes();
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr), b = run(&js4), c = run(&js8);
+    std::printf("[ swe sites ] sheet: dry %d s after the source stopped, hash while drying %016llx\n", a.dryTick / 40, (unsigned long long)a.mid);
+    for (const R* r : { &b, &c }) {
+        EXPECT_EQ(r->mid, a.mid);
+        EXPECT_EQ(r->end, a.end);
+        EXPECT_EQ(r->dryTick, a.dryTick);
+        ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : "8 threads");
+    }
+}
+
+// The films' clock and marks come along when a site is rebuilt: a Hybrid copied by absorb and one by crop in the middle of a
+// window (100 ticks in, one film touched 50 ticks before) dry the same films at the same ticks as the one left alone.
+TEST(SweSites, FilmClockAndMarksSurviveAbsorbAndCrop) {
+    const Terrain3 t(96, 64, 4);
+    Hybrid a(SitesGrid(), Config3{}, t, TierConfig{});
+    a.setDepthUm(20, 20, 900);
+    a.setDepthUm(30, 20, 900);
+    a.evaluate();
+    const int win = (int)(kFilmDryWindowUs / 25000);
+    for (int k = 0; k < win + 100; ++k) {
+        if (k == win + 50) a.setDepthUm(30, 20, 850);
+        a.tick();
+    }
+    Hybrid b(SitesGrid(), Config3{}, t, TierConfig{}), c(SitesGrid(), Config3{}, Terrain3(64, 48, 4), TierConfig{});
+    ASSERT_TRUE(b.absorb(a, 0, 0));
+    ASSERT_TRUE(c.crop(a, 0, 0));
+    int differ = 0;
+    for (int k = win + 101; k <= 4 * win; ++k) {
+        a.tick(); b.tick(); c.tick();
+        if (b.stateHash() != a.stateHash() || c.g.depthUm(20, 20) != a.g.depthUm(20, 20) || c.g.depthUm(30, 20) != a.g.depthUm(30, 20) ||
+            c.g.ledger().evaporated != a.g.ledger().evaporated)
+            if (differ++ == 0) ADD_FAILURE() << "differs at tick " << k;
+        if (k == 2 * win) { EXPECT_EQ(a.g.depthUm(20, 20), 800); EXPECT_EQ(a.g.depthUm(30, 20), 850) << "touched in this window"; }
+    }
+    EXPECT_EQ(differ, 0);
+    EXPECT_EQ(a.g.depthUm(20, 20), 600);
+    EXPECT_EQ(a.g.depthUm(30, 20), 650);
+    EXPECT_EQ(c.massErrorUm(), 0);
 }
 
 // (slice 3) Shrinking has a hold and a band: water that comes and goes faster than the hold keeps the site as it is; once
@@ -3363,8 +3551,8 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
             for (int s = 0; s < w.count(); ++s)
                 if (w.site(s).boxCount() > 0) { ++boxTicks; break; }
             const int64_t want = tot + (k >= 8 ? 4 * 800000 : 0);
-            if ((w.totalUm() != want || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
-                ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() - want;
+            if ((w.totalUm() + w.ledger().evaporated != want || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
+                ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() + w.ledger().evaporated - want;
             if (k == hold + 20) r.mid = w.stateHash();
         }
         EXPECT_GT(boxTicks, 0) << "the drop's box";
@@ -3377,7 +3565,7 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         const Sites::Change want[] = { { 12, { 0, 0, 624, 144 }, 1 },                               // grows on y0
                                        { 400, { 752, 32, 864, 144 }, 0, Sites::What::Dropped },     // the dry site
                                        { 411, { 144, 0, 416, 144 }, 1, Sites::What::Shrunk },       // both x sides
-                                       { 1257, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
+                                       { 1250, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
         std::vector<Sites::Change> later;
         for (const auto& c : log)
             if (c.tick) later.push_back(c);
@@ -3401,13 +3589,145 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
-    EXPECT_EQ(a.mid, 0xa8d178e9535c8d9full) << std::hex << "pinned (slice 3); got 0x" << a.mid;
-    EXPECT_EQ(a.end, 0x9c95ba49c4a8ca00ull) << std::hex << "pinned (slice 3); got 0x" << a.end;
+    EXPECT_EQ(a.mid, 0x6377d1b74668a3d4ull) << std::hex << "pinned (#5365); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x8f401685f02efc78ull) << std::hex << "pinned (#5365); got 0x" << a.end;
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
         EXPECT_EQ(r->total, a.total);
         ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
+    }
+}
+
+// (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
+// of its bed round the deepest sample in the Hybrid (whole-metre beds: the Hybrid has no shares yet; the window's edges are
+// walls), a 4 x 4 m block of water 0.8 m deep dropped in to make a 3D box. Run once with the tier rules as they are and
+// once with the box kept, to read its speed at 60 s. Asserts the ledger and mass only.
+TEST(SweHybrid, Seed42DeepLakeStudy) {
+    if (!std::getenv("SWE_SEED42_LAKE")) GTEST_SKIP() << "a study: SWE_SEED42_LAKE=1";
+    PlanetField f(42u, 60000.0f, false);
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    std::vector<int> ids;
+    for (int q = 0; q < 4000000; ++q) { // a Fibonacci lattice, about 100 m apart
+        const float y = 1.0f - 2.0f * (q + 0.5f) / 4000000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y));
+        const float a = (float)std::fmod(q * 2.399963229728653, 6.283185307179586);
+        float level, outside; int id = -1;
+        if (net->lakeAt({ rr * cosf(a), y, rr * sinf(a) }, level, outside, id) && outside <= 0.0f) ids.push_back(id);
+    }
+    std::printf("SEED42 lake samples %zu, lake cells %d, cell %.0f m\n", ids.size(), net->stats().lakeCells, net->cellSize());
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    std::vector<int> deep;
+    for (int id : ids) if (net->lakeInfo(id).depth > 8.0f && net->lakeInfo(id).depth <= 30.0f) deep.push_back(id);
+    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (far deeper lakes pass the
+    // 2D grid's 100 m "blocked" bed under a box, kBlockedBedUm)
+    std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
+                                                                  net->lakeInfo(a).cells > net->lakeInfo(b).cells : a < b; });
+    std::printf("SEED42 lakes found: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());
+    const float R = f.radius;
+    auto off = [R](Vector3 d, Vector3 t, float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / R))); };
+    Vector3 mid{}, e{}, n{};
+    float level = 0, deepest = 0;
+    int lake = -1;
+    for (int id : deep) {
+        const RiverNetwork::LakeInfo& li = net->lakeInfo(id);
+        e = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, li.dir));
+        n = Vector3CrossProduct(li.dir, e);
+        const float step = std::max(4.0f, li.r / 100.0f);
+        for (float y = -li.r; y <= li.r; y += step)
+            for (float x = -li.r; x <= li.r; x += step) {
+                const Vector3 d = off(off(li.dir, e, x), n, y);
+                float l, o; int q = -1;
+                if (!net->lakeAt(d, l, o, q) || q != id || o > 0.0f) continue;
+                const float depth = l - f.elevation(d);
+                if (depth > deepest) { deepest = depth; mid = d; level = l; }
+            }
+        if (deepest > 8.0f && deepest <= 20.0f) { lake = id; break; }
+        deepest = 0;
+    }
+    ASSERT_GE(lake, 0) << "no lake over 8 m on the real ground";
+    const RiverNetwork::LakeInfo& li = net->lakeInfo(lake);
+    constexpr int nx = 96, ny = 48;
+    std::vector<double> bed((size_t)nx * ny);
+    double lo = 1e30, hi = -1e30;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const double z = f.elevation(off(off(mid, e, i + 0.5f - nx * 0.5f), n, j + 0.5f - ny * 0.5f));
+            bed[(size_t)j * nx + i] = z;
+            lo = std::min(lo, z); hi = std::max(hi, z);
+        }
+    const double datum = std::floor(lo) - 1.0;
+    const int64_t levelUm = llround((level - datum) * 1e6);
+    const int nz = (int)std::ceil(levelUm * 1e-6) + 3;
+    Terrain3 t(nx, ny, nz);
+    int wet = 0, over8 = 0;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int k1 = std::min<int>(nz, (int)llround(bed[(size_t)j * nx + i] - datum));
+            for (int k = 0; k < k1; ++k) t.set(i, j, k, true);
+            wet += levelUm > k1 * 1000000ll;
+            over8 += levelUm - k1 * 1000000ll > 8000000;
+        }
+    std::printf("SEED42 lake id=%d radius_m=%.0f cells=%d bake_depth_m=%.1f deepest_sample_m=%.2f window=96x48 ground_m=%.2f..%.2f level_m=%.2f "
+                "layers=%d wet_columns=%d columns_over_8m=%d\n", lake, li.r, li.cells, li.depth, deepest, lo - level, hi - level, level, nz, wet, over8);
+    // SWE_SEED42_LAKE=1: the tier rules as they are; 2: the box kept (one run per value, each fits a sandbox call)
+    for (const bool keep : { std::atoi(std::getenv("SWE_SEED42_LAKE")) == 2 }) {
+        std::fflush(stdout);
+        const auto t0 = std::chrono::steady_clock::now();
+        Config c2; c2.tileSize = 16;
+        TierConfig tc;
+        if (keep) tc.windowTicks = 1000000000;
+        Hybrid h(c2, Config3{}, t, tc);
+        JobSystem js(6);
+        h.setJobs(&js);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) h.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, levelUm - h.bedUm(i, j)));
+        h.evaluate();
+        for (int s = 0; s < 4; ++s) h.tick();
+        std::printf("SEED42 keep=%d boxes before the drop: %d\n", keep, h.boxCount());
+        h.receiveDrop(46, 22, 49, 25, 800000);
+        int64_t boxTicks = 0, lastBox = -1, deepBox = 0;
+        int widest = 0, mostWetLayers = 0;
+        for (int s = 1; s <= 60 * 40; ++s) {
+            h.tick();
+            if (h.hasBox()) { ++boxTicks; lastBox = s; }
+            if (s % 40 && s != 1) continue;
+            double v3 = 0, v2 = 0;
+            int columns = 0;
+            for (int b = 0; b < h.boxCount(); ++b) {
+                const Cells& c = *h.cells(b);
+                columns += c.nx() * c.ny();
+                for (int j = 0; j < c.ny(); ++j)
+                    for (int i = 0; i < c.nx(); ++i) {
+                        int layers = 0;
+                        for (int k = 0; k < c.nz(); ++k) {
+                            layers += c.fillUm(i, j, k) > 0;
+                            if (c.fillUm(i, j, k) < 10000) continue;
+                            double q = 0;
+                            for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; q += v * v; }
+                            v3 = std::max(v3, std::sqrt(q));
+                        }
+                        mostWetLayers = std::max(mostWetLayers, layers);
+                        deepBox = std::max(deepBox, h.columnWaterUm(h.boxX(b) + i, h.boxY(b) + j));
+                    }
+            }
+            widest = std::max(widest, columns);
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i)
+                    if (h.boxAt(i, j) < 0 && h.g.depthUm(i, j) >= 10000) v2 = std::max(v2, h.g.speedMmS(i, j) * 1e-3);
+            if (s == 1 || s % 40 == 0) {
+                std::printf("SEED42 keep=%d t_s=%.1f boxes=%d box_columns=%d speed_3d=%.5f speed_2d=%.3f deepest_in_box_m=%.2f wet_layers=%d wall_s=%.0f\n", keep, s / 40.0,
+                            h.boxCount(), columns, v3, v2, deepBox * 1e-6, mostWetLayers, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                std::fflush(stdout);
+            }
+        }
+        std::printf("SEED42 keep=%d box_ticks=%lld last_box_s=%.1f deepest_water_in_box_m=%.2f wet_layers=%d widest_box_columns=%d rebuilds=%d "
+                    "ledger=%lld seam=%lld mass=%lld\n", keep, (long long)boxTicks, lastBox / 40.0, deepBox * 1e-6, mostWetLayers, widest,
+                    h.rebuilds(), (long long)h.worstLedgerUm(), (long long)h.seamErrorUm(), (long long)h.massErrorUm());
+        std::fflush(stdout);
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+        EXPECT_EQ(h.massErrorUm(), 0);
     }
 }
 

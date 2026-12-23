@@ -66,6 +66,14 @@ bool TextOk(const std::string& s) {
 }
 }  // namespace
 
+bool Ai_PlanWordOk(const std::string& s) { return WordOk(s); }
+bool Ai_PlanSlotOk(const std::string& s) { return SlotOk(s); }
+
+std::string Ai_PlanPrompt(const std::string& size, const std::string& purpose, int maxStoreys, int sizeBudget) {
+    return "Plan a " + size + " " + purpose + " building, at most " + std::to_string(maxStoreys) +
+           " storeys, budget " + std::to_string(sizeBudget) + ".";
+}
+
 bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reason) {
     if (text.empty() || text.back() != '\n') { Fail(reason, "no final newline"); return false; }
     std::string body = text.substr(0, text.size() - 1);

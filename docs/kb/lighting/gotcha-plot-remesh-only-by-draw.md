@@ -11,8 +11,8 @@ supersedes: []
 verified: 2026-12-10 e832bc73 kb-review
 status: draft
 ---
-`Plot::rebuildDirty` is not public (src/engine/plots.h), and `Plot::remeshAll()` only marks every section dirty (#2452). The
-synchronous rebuild happens inside `Plot::draw()` and `Plot::drawDepth()`, which rebuild dirty sections and then draw them.
+`Plot::remeshAll()` only marks every section dirty (#2452). The rebuild happens inside `Plot::draw()` (not
+`drawDepth()`, #3564), or synchronously through the public `Plot::rebuildNow(field)` (src/engine/plots.h).
 A bench or tool that times a plot remesh without a frame loop calls `remeshAll()` then `draw()` between
 `BeginDrawing`/`EndDrawing`, and starts its timer after `BeginDrawing` so the GL context switch is not counted. The first
 `draw()` after a burst of placements is a warm-up (it builds the section models and loads the parts tile atlas): do not

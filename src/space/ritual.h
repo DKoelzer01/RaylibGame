@@ -11,6 +11,8 @@
 
 class PlotSet;
 class Scene;
+class Inventory;
+struct MagicPlayerState;
 
 enum class RitualEffect { CureBurden, Weather };
 struct RitualDef {
@@ -40,11 +42,24 @@ RitualCheck Ritual_CheckStart(const RitualDef& r, const std::string& site, bool 
                               const std::map<std::string, int>& have, float precision);
 float Ritual_Strain(const RitualDef& r, float precision); // def.strain in v1
 
+// (#5443) Who starts a ritual: the local player, or the server's copy of a joined one. team: whose tome and daily record;
+// day: the in-game day on the caster's body.
+struct RitualCaster { MagicPlayerState& magic; float& health; Inventory& inv; int team = 0; long long day = 0; };
+// The rules and their effects, without toasts or quest counts: gate, lookup, learned, site, daily, reagents, strain
+// (a backlash, why == "backlash", consumes nothing), toll, reagents, effect (a weather call is this process's), record.
+bool Ritual_Perform(const RitualCaster& by, const std::string& id, const std::string& site, float precision, std::string& why);
+constexpr float kRitualPrecision = 0.5f; // the Rituals window's start; the server takes no precision from a client
+
 // Starting a ritual (#1259 step 3): gate, check, strain (backlash consumes nothing), toll, reagents, effect,
 // daily record, quest a11 count, toast. world unused in v1. why: failure reason.
 bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& site, float precision, std::string& why);
 bool Ritual_Unlocked(const std::string& id); // true when the local player's team owns a tome page listing "ritual:<id>", or no page lists it
 
 constexpr float kRitualRange = 4.0f; // m from a circle or shrine that counts as standing at it (GUESS #1259)
-void Ritual_Update(Scene& world, float dt);
-std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal); // nearest "circle"/"shrine" part within kRitualRange, "" if none
+void Ritual_Update(Scene& world, float dt);   // the ';' key; per frame, outside ImGui
+void Ritual_DrawWindow(Scene& world);          // the open window; inside the ImGui frame
+bool Ritual_IsOpen();                         // the cursor is free and game input is off
+void Ritual_Close();
+// The nearest "circle"/"shrine" part within kRitualRange, "" if none. spot (#3799): that part's centre, body-local.
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal, DVec3* spot = nullptr);
+long long Ritual_GameDay(); // the in-game day the daily rituals count by

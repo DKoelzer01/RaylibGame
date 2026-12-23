@@ -44,6 +44,7 @@ struct DamageEvent {
     bool fromFront = false;       // (#1227) came at the target's face (a front shield can take it)
     bool crit = false; // (#3356) rolled a critical hit: amount and extraAmount are already multiplied
     bool creatureStrike = false; // (#3685) a creature's melee strike: held for a remote's parry, its leech and bite memory run when it resolves
+    uint8_t shot = 0; // (#3907) a creature's shot: 1 stone, 2 spear, 3 dart (ProjKind + 1); 0 not a shot. Only names the caption.
 };
 
 struct DamageResult {

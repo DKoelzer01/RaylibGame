@@ -14,12 +14,16 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::Ping: return { 4, 8 };
         case NetMsg::Input: return { 130, 240 };
         case NetMsg::Chat: return { 1.5, 6 };
+        case NetMsg::VoiceChat: return { 60, 120 };  // (#3134: 50 frames a second while push-to-talk is held)
         case NetMsg::Loadout: return { 10, 20 };
         case NetMsg::EditRequest: return { 30, 60 };  // (#329 has its own stroke budget behind this)
         case NetMsg::PartRequest: return { 30, 60 };  // (#330 likewise)
         case NetMsg::SyncWant: return { 0.2, 3 };     // (#776) once a join (its bitmask: 4096 bytes is 32k entries)
         case NetMsg::AnimalHit: return { 10, 20 };    // (#334; a swing cooldown is checked behind this)
         case NetMsg::UseItem: return { 4, 8 };        // (#337: eating, a canister, a cell)
+        case NetMsg::Study: return { 1, 3 };          // (#5327: one per 3 s hold; the server's own cooldown is behind this)
+        case NetMsg::RitualRequest: return { 2, 4 };  // (#5443: a click on Start)
+        case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
         case NetMsg::MachineAction: return { 8, 20 };  // (#332: clicks in a machine screen, I / O, watch on open and close)
@@ -58,7 +62,8 @@ GuardVerdict NetGuard_Violation(NetGuard& g, double now) {
 }
 
 GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFormed, double now, std::string& why) {
-    const double dt = g.last < 0.0 ? 0.0 : std::max(0.0, now - g.last);
+    now = std::max(now, g.last); // (#5403: arrival times; never backwards, so no time is refilled twice)
+    const double dt = g.last < 0.0 ? 0.0 : now - g.last;
     g.violations = std::max(0.0, g.violations - dt);
     g.last = now;
     const int k = (int)kind;
@@ -185,5 +190,18 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::SkillSlot, 65);
     EXPECT_EQ((int)NetMsg::GearBench, 66);
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
+    EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
+}
+
+TEST(NetGuardVoice, FiftyFramesASecondPassAndAFloodIsCutThenKicked) {
+    NetGuard g; std::string why;
+    for (int i = 0; i < 500; ++i) ASSERT_EQ(NetGuard_Admit(g, NetMsg::VoiceChat, 72, true, i * 0.02, why), GuardVerdict::Accept) << i;
+    NetGuard f; int admitted = 0; bool kicked = false;
+    for (int i = 0; i < 200; ++i) {
+        const GuardVerdict v = NetGuard_Admit(f, NetMsg::VoiceChat, 410, true, 1.0, why);
+        admitted += v == GuardVerdict::Accept; kicked |= v == GuardVerdict::Kick;
+    }
+    EXPECT_EQ(admitted, 120) << "the burst";
+    EXPECT_TRUE(kicked);
 }
 #endif

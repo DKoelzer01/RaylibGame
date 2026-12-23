@@ -84,9 +84,12 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
    - Hooks: `Cache_Open` (a `CacheGear` out-param: the opener's id and combat level in, the copies out; the callers add them as
      instances after their inventory deltas) and `Kill` (animals.cpp) with its server path through `CreditKill`. Gear that
      doesn't fit is dropped at the player. Joined players need no protocol change: their inventory journal sends the instances.
-   - Per player today: a cache opens once per world, so the OPENER gets the roll (seeded by their id); a creature's gear goes to
-     the player who lands the killing blow (or a pile for a creature-on-creature kill). Gear for every contributor and a chest
-     that each player can open once (per-player opened state) are not built; filed as follow-ups.
+   - Per player (#3421): a cache still opens once per world (shared non-gear loot goes to the opener). On opening, every
+     living player within 24 m (`kCacheShareRadius`, GUESS) rolls their own gear, seeded by their id at their combat level,
+     with the opener's team tier; the host delivers it (full bag: at their feet). A creature keeps the damage each player
+     dealt (runtime only, host side, never saved; an effect's damage counts for the last hitter). On death the killing
+     blow's player rolls as before, and every other player who dealt at least 10% of the species' health
+     (`kGearContribShare`, GUESS) rolls their own. A creature felled by another creature gives those rolls too.
    - Ownership (#3474): an animal remembers its last hitter (`hitSession`, or `hitLocal` for the host's own player). A death by
      burn, bleed or poison goes through `KillBy`: a joined hitter's drops and gear reach `gAnimalKillCredit` (the host's
      `CreditKill`, rolled at that player's combat level), as a swing's do. A Volatile blast carries the volatile's hitter, so
