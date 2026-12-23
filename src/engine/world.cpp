@@ -22,6 +22,7 @@
 #include "savemigrate.h"
 #include "net.h"
 #include "rivers.h"
+#include "s0spot.h"
 #include "terraingpu.h"
 #include "gputimer.h"
 #include "scenetarget.h"
@@ -3000,6 +3001,7 @@ void unloadWorld(Scene& world) {
     Factory::Reset();      // machines belong to the old bodies
     Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
+    s0spot::Reset();       // (#5655) and the S0 spot's
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
     world.objects.clear(); // releases chunk meshes (and their arena ranges)
@@ -3495,6 +3497,7 @@ bool LoadWorldSave(Scene& world) {
     }
     Save_SetLoadingVersion(version);
     Fluid::Reset(); // the save carries its own water
+    s0spot::Reset(); // (#5655) not saved: the spot refills
     unsigned int seed = 0;
     SystemDef sys;
     double c[6];
@@ -3728,10 +3731,14 @@ void loadWorld(Scene& world) {
 
 Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!p || !p->field) return { 0, 0, 0 };
+    const Vector3 local = p->toLocal(renderPoint);
+    if (s0spot::Sample s; s0spot::Query(*p, local, s)) { // (#5655) over the S0 spot its water answers, m/s
+        const float v = Vector3Length(s.velocity);
+        return v > 0.0f ? Vector3Scale(p->dirToWorld(Vector3Scale(s.velocity, 1.0f / v)), v) : Vector3{ 0, 0, 0 };
+    }
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     const RiverNetwork* net = pf ? pf->rivers() : nullptr;
     if (!net) return { 0, 0, 0 };
-    const Vector3 local = p->toLocal(renderPoint);
     const float d = Vector3Length(local);
     if (d < 1.0f || Fluid::Simulated(*p, local)) return { 0, 0, 0 };
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
@@ -3751,6 +3758,7 @@ bool IsUnderwater(Scene& world, Vector3 renderPoint) {
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     if (!pf) return false;
     const Vector3 local = p->toLocal(renderPoint);
+    if (s0spot::Sample s; s0spot::Query(*p, local, s)) return s.underwater; // (#5655) one water level over the S0 spot
     const float d = Vector3Length(local);
     const float sea = pf->seaLevelRadius();
     if (sea <= 0.0f || d < 1.0f) return false;
