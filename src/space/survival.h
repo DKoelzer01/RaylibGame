@@ -61,7 +61,7 @@ struct SurvivalState {
     float airRefillPerSec = 4.0f;                             // suit oxygen top-up from breathable air
     bool breathable = false;
     bool inGas = false;                                       // in a dungeon's poison gas (#719) or a cave gas pocket (#1472): not breathable
-    uint8_t caveGas = 0;                                      // (#1472) the cave gas at the head: 0 none, 1 CO2 (oxygen x3), 2 methane (x1.5)
+    uint8_t caveGas = 0;                                      // (#1472) the cave gas at the head: 0 none, 1 CO2 (oxygen x3), 2 methane (x1.5); see Survival_GasDrain
     uint32_t lastGasBlast = 0;                                // (#1472) the last methane blast this player took (CaveGas_BlastDamage)
     bool underwater = false;                                  // the head is in water (oxygen drains faster)
     bool inVacuum = false;                                    // outside any breathable air (space, the moon, ring rocks)
@@ -168,6 +168,11 @@ int Survival_HeatLevel(float depth, float airC);
 // a suit that stands the heat cools it in 90 s from full.
 float Survival_HeatStep(float heat, int level, int rating, float dt);
 constexpr float kHeatDamagePerSec = 0.5f; // (#1472, the user's 2026-11-27) health a second while the bar is full (200 s from full health)
+
+// (#3668) How much faster than normal the oxygen drains in gas: CO2 and vent gas 3x, methane 1.5x (`caveGas` as
+// SurvivalState::caveGas). The one rule for every gas protection (a draught's SuitStats::gasFilter, the armour affix):
+// protected, the rate is the normal 1x, however many there are. The air stays unbreathable and methane still explodes.
+float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn);
 
 // Lightweight objective tracker for the vertical slice.
 void Objectives_Update(Scene& world);
