@@ -572,6 +572,28 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         if (depth[q] > 0) w.setDepthUm(i, j, depth[q]);
         if (d == kNear + 1) held.push_back(q);
     }
+    // The held water passes the river's discharge. The live one may pass less for a while: after a move a pool above the old
+    // outlet still fills, and a strip settled on that would rise once it is full. One factor, the middle one of the sections
+    // there (in a bend a section holds only part of the river); 1 in a steady river.
+    std::vector<double> want;
+    for (const Built::Section& s : b.sections) {
+        __int128 flow = 0; // um * 1e-9 m/s over columns 1 m wide
+        bool in = true;
+        for (int n = 0; n < s.n && in; ++n) {
+            const size_t q = (size_t)(s.axis == 0 ? s.j + n : s.j) * W + (s.axis == 0 ? s.i : s.i + n), back = s.axis == 0 ? 1 : W;
+            in = away[(size_t)tileOf(q)] == kNear + 1 && (s.axis == 0 ? s.i : s.j) > 0 && known[q].floor >= 0;
+            if (in) flow += (__int128)(s.axis == 0 ? b.velX : b.velY)[q] * depth[s.sign > 0 ? q - back : q];
+        }
+        if (in && flow * s.sign > 0) want.push_back((double)s.rate * 1e6 / (double)(flow * s.sign));
+    }
+    if (!want.empty()) {
+        std::nth_element(want.begin(), want.begin() + (long)(want.size() / 2), want.end());
+        const double f = std::clamp(want[want.size() / 2], 0.67, 1.5);
+        for (const size_t q : held) {
+            b.velX[q] = (int64_t)((double)b.velX[q] * f);
+            b.velY[q] = (int64_t)((double)b.velY[q] * f);
+        }
+    }
     auto setVel = [&](size_t q) {
         const int i = (int)(q % W), j = (int)(q / W);
         if (i > 0 && b.velX[q] != w.faceVelE9(0, i, j)) w.setFaceVelE9(0, i, j, b.velX[q]);
