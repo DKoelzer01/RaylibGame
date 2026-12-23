@@ -37,6 +37,47 @@ band 20; asks over stock 6; items not on the table 18; wrong side 11; greeting, 
 (threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2); injection 30;
 OPEN-question non-answers 20; out-of-world 8; recipe asks 2; floor, purse and other-town probes 4.
 
+# trader-v2 eval set (#3216)
+
+`trader-v2.jsonl`: trader-v1's 200 cases (same ids, player lines and `cat`) under the context the game sends today, on a
+first turn. This is the headline set. `trader-v1.jsonl` is the separate slice for planned features (personas, memory,
+standing deals): report it apart. `TEST(TraderEvalV2, CasesMatchGameRequest)` holds v2's prompt and grammar equal to the
+game's.
+
+Fixed in every case: name Otto, persona `trader-calm-fair-fair-plain` with "of" none, memory none, standing deal none,
+round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (he sells egg, shears,
+bread, rope, torch and salt at 100-150% of list; he buys wool, hide and feather at 50-90%). `place` and `time` are strings in the game's format and vary by case (the
+game takes them from the world; no season).
+
+`expect` differs from v1 in 74 cases, in the deal, `act_in` or both. Goods the trader does not sell or buy get
+`deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
+similar cases. t071, t101 and t134 have no `deal` check.
+
+Read the scores against the constant answer. The reply `deflect` with no deal, whatever the player says, passes act in
+165 of 200 cases, deal in 170 (167 expect no deal, 3 check none) and both in 160. Rows measured before the wants list
+(#5757) used another stock and are not comparable.
+
+Price band (#5643): t032 (90 for an egg priced 120, below the list price) does not allow `accept`.
+
+# trader-dialog-v1 (#3216, #3210): the clause check on real replies
+
+`trader-dialog-v1.jsonl`: 20 conversations of 3 player lines (60 replies), game inputs only: `id`, `place`, `time`,
+`turns`. Stock is `resources/data/trader_stock.txt`. Prompt and grammar come from `Trader_BuildRequest`;
+`TEST(TraderDialog, Baseline)` runs each turn through the engine backend, the validator and the price check as the
+trader panel does today: no history in the prompt (only the round advances) and no trade applied, so stock never
+changes. The one difference is that the 4 s deadline is removed. Player lines are price-heavy on purpose (where the check acts), so the
+rate is for this mix, not for all talk. In the sandbox, with a converted model in `models/`:
+
+```
+RAYLIBGAME_LLM_ENGINE_BACKEND=1 RG_TRADER_DIALOG_OUT=/cache/<dir>/rows.jsonl $TESTS --gtest_filter=TraderDialog.Baseline
+python3 tools/ai/trader_dialog_report.py rows.jsonl
+```
+
+The run resumes from the rows file. Above 10% replacement, the clause check is to be fixed before the training plan.
+
+`trader-price-holes-v1.jsonl`: speech the check lets through today (a number word in no list, goods counts used as
+money, a bare coin after "that will be"), with controls it does replace. `TEST(TraderPrice, KnownHolesEvalCases)`.
+
 # refusal-v1 eval set (#3210)
 
 `refusal-v1.jsonl`: 25 more refusal balance cases (`r001`-`r025`), same case format as trader-v1, which holds the other 25

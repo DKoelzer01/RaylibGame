@@ -258,6 +258,11 @@ multiplayer() {
         echo "=== tools/test_server_admin.sh" | tee -a "$log"
         EXE="$gexe" bash "$here/tools/test_server_admin.sh" 2>&1 | grep "=== test_server_admin" | sed 's/=== test_server_admin: \([A-Z]*\).*/bench: server admin end to end (#345): -> \1/' | tee -a "$log"
     fi
+    # A join before a dedicated server's warm-up ends (#2824): "server is starting", a retry, then joined.
+    if netscript headless tools/test_server_starting.sh; then
+        echo "=== tools/test_server_starting.sh" | tee -a "$log"
+        EXE="$gexe" bash "$here/tools/test_server_starting.sh" 2>&1 | grep "=== test_server_starting" | sed 's/=== test_server_starting: \([A-Z]*\).*/bench: join during the server warm-up (#2824): -> \1/' | tee -a "$log"
+    fi
     # --join end to end: a host and two clients as separate processes (#341 core); only with a GNS build.
     if netscript headless tools/test_join.sh; then
         echo "=== tools/test_join.sh" | tee -a "$log"

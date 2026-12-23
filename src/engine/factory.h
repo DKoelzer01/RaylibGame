@@ -70,6 +70,8 @@ struct MachineView {             // published per machine each tick
     float rpm = 0.0f;
     int speedPercent = 100, stressPercent = 0;
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
+    const char* rotJam = "";        // (#1311) Rotation::JamName: why its network is jammed ("" if not)
+    int capacity = 0, demand = 0;   // (#1311) its network's SU
     std::string alt;                // (#2072) the alternate recipe chosen for it ("" the base recipes)
     long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
     std::string runLine;            // (#1401) an alchemy vessel's run line; the host fills it for a client's watched machine ("" none)
@@ -107,7 +109,7 @@ struct FactoryStats {
 };
 
 // (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
-struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ };
+struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ long netGraphsBuilt = 0, netGraphsReused = 0; /* (#5439) cable networks' graphs */ };
 FactoryLayoutStats& Factory_LayoutStats();
 
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
@@ -182,7 +184,10 @@ namespace Factory {
     bool SetAlt(uint64_t bodyId, uint32_t plotId, int part, const std::string& id);
     std::vector<std::string> AltsOf(PartType type);
     // (#1103) Light a campfire (lit = true) or put it out; other machines ignore it.
-    void SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit);
+    void SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit, uint32_t to = 0); // to: who (Cooking: a relit fire is their cook)
+    // (#3361) Cooking: how fast (percent, 100 = as the recipe) the campfire cooks that player starts from now on run.
+    // to 0: the local player. A cook already going keeps the speed it started with.
+    void SetCookSpeed(uint32_t to, int percent);
     // (#2072) A sealed ruin cache with a power opener (cache_openers.txt) is a consumer on its plot: a cable or a battery bank
     // against it charges its lock, at most its cap a tick and only from a network at its voltage or more. CacheCharged: how
     // full (0..1; 0 until the sim has it), from the last tick, without waiting for the sim. CacheSpend empties it (opened).
@@ -213,6 +218,10 @@ namespace Factory {
     constexpr int kForgeMaxMoves = 4096;
     void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
     constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
+    // (#5373) The item an anvil's strikes work on, for the hammer gate: the recipe in progress, else the one picked, else the
+    // first input; "" with no inputs (no job: no wear). A composed copy on it (repair, re-forge) is its own job. A joined
+    // client has no recipe in progress: it reads the one the watched anvil's inputs and pick allow.
+    std::string AnvilJobItem(uint64_t bodyId, uint32_t plotId, int part);
     bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
@@ -224,6 +233,9 @@ namespace Factory {
     void SetSourceRpm(uint64_t bodyId, uint32_t plotId, int part, int rpm);
     // (#1269) A rotation part's speed and its network's load (plots near the player; invalid otherwise).
     RotationView RotationAt(uint64_t bodyId, uint32_t plotId, int part);
+    // (#1311) RotationAt for the part a player looks at: a joined client has no plots of its own, so it watches the part
+    // (as View does) and reads the host's view of it (rpm unsigned; invalid until the first view arrives).
+    RotationView RotationLookAt(uint64_t bodyId, uint32_t plotId, int part);
     // (#1269) Every rotation part of a near plot: (part, signed RPM about its plot axis). Empty if none or far.
     void RotationSpeeds(uint64_t bodyId, uint32_t plotId, std::vector<std::pair<int, float>>& out);
     // (#2053) A near plot's belts as of the factory's last tick, for drawing: per line (in run id order) its run id, speed
@@ -362,13 +374,16 @@ namespace Factory {
 // from alchemy.txt): called once when the factory first loads its tables, after machine_recipes.txt. Set it before then.
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
-inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data, int64_t fresh)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record; #3906: fresh, as cursorSink's)
 // (#5327) Server: a player (`to`) hand-took `count` of a transmutation circle's output (TakeSlot / TakeSlotToCursor), called
 // from Factory::Sync for each take the sim performed.
 inline std::function<void(uint32_t to, const std::string& item, int count)> gFactoryCircleTaken;
 // (#1728) A machine finished a recipe (called from Factory::Sync on the main thread, once per finished output stack, in plot order;
 // never for the far summary sim's production): quests count it for the plot's owner without anyone taking the item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, const std::string& item, int count)> gFactoryMade;
+// (#3361) A campfire finished food that a player put on it (to: who started the cook, 0 the local player; count: the food
+// made). Called from Factory::Sync on the main thread.
+inline std::function<void(uint32_t to, int count)> gFactoryCooked;
 // Client (#332): the machine the screen or look-at panel views changed (Factory::View with SetRemote): ask the server for it.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part)> gFactoryRemoteWatch;
 

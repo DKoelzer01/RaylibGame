@@ -137,7 +137,7 @@ static bool PtAct_ShallowSearch(const std::string& item) { return item == "clay"
 // Gravel=5 Grass=6 Snow=7 Clay=8 Granite=9 Basalt=10 Sandstone=11 Limestone=12 Marble=13).
 // Ore kinds pinned from progression_test.cpp:236; any_stone list from inventory.cpp:233.
 static std::vector<int> PtAct_MineMaterials(const std::string& item) {
-    if (item == "stone") return { 0 };
+    if (item == "stone") return { 0, 25 }; // plain rock and shale
     if (item == "dirt") return { 1, 6 }; // Regolith + Grass: grassland topsoil is a grass skin
     if (item == "sand") return { 4 };
     if (item == "gravel") return { 5 };
@@ -147,7 +147,7 @@ static std::vector<int> PtAct_MineMaterials(const std::string& item) {
     if (item == "sandstone") return { 11 };
     if (item == "limestone") return { 12 };
     if (item == "marble") return { 13 };
-    if (item == "any_stone") return { 0, 9, 10, 11, 12, 13 };
+    if (item == "any_stone") return { 0, 9, 10, 11, 12, 13, 25 };
     if (item == "coal" || item == "iron_ore" || item == "copper_ore" || item == "tin_ore"
         || item == "bauxite_ore" || item == "ilmenite_ore") return { 3 };
     return {};
@@ -1261,7 +1261,8 @@ TEST(PtAct, MineSearchHelpers) {
     EXPECT_NEAR(o.x, 0.0f, 1e-4);
     EXPECT_NEAR(o.z, 1.0f, 1e-4);
     EXPECT_NEAR(PtAct_Offset(up, 100.0f, 4.0f, 0.0f).y, 0.0f, 1e-4); // tangent stays horizontal
-    EXPECT_EQ(PtAct_MineMaterials("any_stone"), (std::vector<int>{ 0, 9, 10, 11, 12, 13 }));
+    EXPECT_EQ(PtAct_MineMaterials("any_stone"), (std::vector<int>{ 0, 9, 10, 11, 12, 13, 25 }));
+    EXPECT_EQ(PtAct_MineMaterials("stone"), (std::vector<int>{ 0, 25 })); // (shale digs to stone, #3678)
     EXPECT_EQ(PtAct_MineMaterials("clay"), (std::vector<int>{ 8 }));
     EXPECT_EQ(PtAct_MineMaterials("coal"), (std::vector<int>{ 3 }));
     EXPECT_EQ(PtAct_MineMaterials("dirt"), (std::vector<int>{ 1, 6 }));

@@ -60,6 +60,7 @@ int Structures_SitesBuilt();          // tests: sites built by the world placeme
 int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)
 double Structures_LastUpdateMs();     // tests (#1791): main-thread ms of the last Structures_Update
 int Structures_FoundationFoldDispatches(); // tests (#3319)
+bool Structures_TestRiftEnd(const Planetoid& body, int k, Vector3& at, Vector3& start); // tests (#3859): rift end k and the body's start
 // (#1641 slice 2c) A breakable prop of a dungeon room (a template part with "loot <table>") was just broken: the items its table
 // gives, rolled now (false: it was no prop). The authority calls it; the caller hands the items to the breaker.
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out);
@@ -71,7 +72,7 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
 // (#1692) the same within 3000 m of player.nearest; for survival.cpp.
 bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
-// Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
+// Cost: gate_relics.txt pieces + one build material block for each arch part not standing yet; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
 // HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
 enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed, HostOnly };
@@ -84,10 +85,27 @@ RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 
 enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
 struct RiftTravel { Vector3 destLocal{}, destDir{}; };
 RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out);
+// (#3859) The rift end of this body's pair within `range` m of body-local `local`, the nearer one; -1: none.
+int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range);
+// (#3859) What a repair of end `k` still lacks from `inv`, "<item> x<count>" joined by ", " ("": nothing).
+std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start, int k, const Inventory& inv);
+// (#3859) The repaired ends: the authority's saved truth, a joined client's copy of it (RiftState).
+bool Structures_RiftEndRepaired(const std::string& body, int k);
+void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired); // a joined client
+void Structures_ClearRiftRepaired();                                              // a joined client
+// (#3859) Every rift end of the scene's bodies whose arch has been built, for the clients. plot 0: none stands now.
+struct RiftEndState { uint64_t body = 0; int end = 0; uint32_t plot = 0; bool repaired = false; };
+void Structures_RiftStates(Scene& world, std::vector<RiftEndState>& out);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out);
+// (#5256) Is a body-local point inside a ruin, or down in a site's dungeon? The pure rule (groundDistance from the site
+// along the ground, depth below the surface; m), and the same for the seed's sites (so a joined client can ask; a site
+// the host skipped building counts too).
+enum class SiteEntry { None, Ruin, Dungeon };
+SiteEntry Structures_EntryFor(bool ruin, bool dungeon, float groundDistance, float depth);
+SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local);
 // Tests (#1468 step 2): the colony underground site nearest a body-local point (within range) built at once as a
 // mineshaft. The site's frame and passage anchor, the stope's middle (body-local), and what was checked: the points
 // along the entrance, drift, cross-cuts and stope that are open, the parts placed, the chests waiting for mine_cache,

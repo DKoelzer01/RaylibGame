@@ -260,7 +260,8 @@ Rulings 2026-11-23 (user)
 - Plan 11 rendering track (#1703): shadows, particles, creature render/cull/light, wind and network interest move to
   body-local space (one per-body transform at draw time); Lighting does it, Water owns the Plan 11 core.
 - Armour (#166): three-part armour and per-material resistance profiles, **cap ~95% (not 60%)**, later (space-age) tech
-  stacks mitigation further; early armour must matter: **~50-60% for a full hide set or equivalent**. Load classes cost
+  stacks mitigation further; early armour must matter: ~50-60% for a full hide set or equivalent *(superseded: stays at ~42%, user, 2026-12-09,
+  confirmed 2026-12-22, #3687)*. Load classes cost
   stamina only, **no speed penalty** (medium/heavy cost more). Gems as recommended (armour gems give the matching
   resistance; gem weapons split 80/20); weakness discovery after the first hit; order: armour + stats, load classes,
   gems, UI, tech modules.
@@ -1037,6 +1038,8 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - Animal herds never spawn within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays.
   Today herds spawn in 128 m tiles within 300 m including the player's own tile, so #3692's slice 2 changes the spawn
   rule and its no-spawn-in-perception scenario asserts 80 m.
+- Night hunters spawn at least 80 m from any player, like herds; cave creatures and structure guards stay as they are
+  (user, 2026-12-21, board #6339).
 
 ## Phases III-IV: milestones, numbering and voltages (user, 2026-12-11, #3664 (design phases III-IV), #3665 (tier renumbering and voltages); draft `Z:\claude-media\notes\design\2026-12-11-milestones-phase3-4-draft.md`)
 The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is playable today.
@@ -1601,6 +1604,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **#1695 (tubes):** a tube's item filter lives on the tube run (`ConduitRun` filter list, additive trailing save field,
   UI on the belt tool's tube panel). Not per machine port, not per source. Routing part 2 may take tubes out of the belt
   snapshot: joined clients stop simulating tube items until the tube protocol step that follows part 3.
+- **#1695 (tube cost, Planner):** a tube costs 1 tube item a cell, like belts (was 4 for the 2-slot tube). Removal
+  refunds the same number, so a run saved at the old price refunds less than was paid, never more. Cables and pipes
+  are unchanged.
 - **#3406 (shape picker):** a hotbar slot's shape is saved as an additive line `hotbarshape <slot> <partname>`; old saves
   load with no shape. Favourites follow the same additive pattern.
 - **#1020 (Steam Audio):** without phonon.dll there is no occlusion or muffling, only plain panning (no own-ray
@@ -1621,6 +1627,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
   (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
   staging, never force-pushes, and the lane reviews each pass before `ready`.
+  Changed 2026-12-22: several at once, see "S0 as default: more hands, other lanes paused" below.
 - Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
   bench, then the -O3 timing.
 - **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
@@ -1641,6 +1648,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
   interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
   store and neighbour iteration.
+
+## S0 as default: more hands, other lanes paused (user, 2026-12-22, 22:19-22:32 CST, #4176, #5655)
+- **Bare minimum:** only the two blocking pieces hold the default: everything that uses water works with S0, and its look is in.
+  Early January is later than the user wants.
+- **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
+  subagent at a time" of 2026-12-15 for the path to the default.
+- **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
+  the local route then.
+- **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
+  & balance. The Mistral trial keeps running.
+- Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
+  distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
+  water site of the planet-wide version, not a separate stage.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
@@ -2126,6 +2146,14 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
   tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
 
+## Stations: air, damage, docking (user, 2026-12-21, #1275)
+- Station air is a canister-fed reserve first. Holes and airlock use drain it; repairs stop the loss. Its input is a
+  neutral "add air" one.
+- Damage sources: micrometeorites (rare) and collisions.
+- Docking is manual with aids.
+- Destroyed parts stay attached and work again once repaired.
+- The airlock keeps the two-door interlock; no pump.
+
 ## Adapter training on our 2080, no rented GPUs (user, 2026-12-22, 16:46 CST, #164)
 - Training the trader's language model adapter may run as a normal GPU job on our RTX 2080 SUPER. The user is not open to
   renting GPU compute. If a run does not fit 8 GB it is made smaller, not moved to a rented host.
@@ -2165,3 +2193,76 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
   player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
   from anywhere only while the host has the trader switched on.
+- Traders have a fixed amount of money (user, 2026-12-22, 23:47 CST): it refills slowly every day and is full again after
+  one in-game week. Endless money is then impossible whatever goes wrong with prices; an exploit that takes all of it for
+  free each time stays a problem, but does not break the game.
+- Planner additions (revertible, #5643): one purse per trader, shared by all players and kept by the host; saved with the
+  world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
+  world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
+  it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
+- Planner, revertible (all numbers GUESS): relationship is a small host-owned table of our own, per trader and per player,
+  saved with the world, with one read function (a faction offset may be added inside it later). One limits table
+  (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst
+  price. No player names in prompts.
+
+## Rift repair costs and the ancient relic drop (Planner, revertible, 2026-12-22, #3859, PR #5486)
+- Not a user ruling. Target: the first jump takes about 3-4 dungeons plus 10-15 other chests, at T8. All values GUESS,
+  data files, tuned in playtest.
+- Both rift ends together cost 1 ancient_relic, 2 relic_shard and 4 relic_dust, plus the blocks and the charge. The
+  ancient relic goes into the end repaired first; the far end takes shards and dust only (split: 1 shard, 2 dust each).
+- ancient_relic in the dungeon loot table: 0.15 to 0.29 (one dungeon chest per dungeon). Drop chances doubled
+  (Planner, revertible): relic_shard in the rare ruin chests 0.08 to 0.16, relic_dust in the mine chests 0.1 to 0.2
+  (GUESS, tuned in playtest).
+- Simulated (1,000 players, loot tables only, not play): dungeons to the ancient relic, median 3, 90th percentile 8
+  (the formula gives 7), so no bad-luck guard. Other chests with the doubled drops (GUESS, playtest; Planner,
+  revertible): rare ruin chests for 2 shards median 6, p90 18; mine chests for 4 dust median 8, p90 19; the two added
+  per player median 16, p90 32. The median of 16 slightly misses the 10-15 other chests target.
+
+## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
+- The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices
+  for the one terrain model, revertible. Planner's reading: a step still becomes the default only after the user has seen
+  pictures of it.
+- **Saves:** "There are no long-term saves, so breaking saves is fine." No migration or fallback code for old ground.
+- **Step 2 may move river ground by at most 120 m** (graded valley floor 100 m up or down, plus a rock cut of up to 20 m), and
+  the interbed probability may rise from 0.3 to 0.4. Planner's condition: a corrected and reviewed recount supports it. The
+  solver behind the falls spacing numbers had rivers running uphill, so those numbers are unverified until then.
+- Planner, revertible: the 20 m rock cut (the game has 6 m) is tried in step 1 on today's ground, and step 2 has to show a
+  clear gain over that. Step 2 may add up to 60 s of bake time on the budget machine.
+- **Waterfalls:** "The waterfalls can still be the old system waterfalls for now - once we switch on S0 water, it should be
+  replaced with the simulated falls and particles instead." No new drawn look for falls outside S0.
+
+## S0 water becomes the default early (user, 2026-12-22, 21:37 CST, #4176, #5335, #5655)
+- S0 becomes the default once (a) everything in the game that uses water works with it (digging, pumps, wheels, buckets, lava,
+  saving, all rivers and lakes) and (b) its look is in (simulated falls and particles). Caves and upper floors (#5335),
+  speed, stability and multiplayer continue after that. This replaces "#5335 before any wider use" (same day, 17:26 CST) and
+  the order of 2026-12-21.
+- The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
+  planning ahead of time". Terrain and water plan the merge now.
+- Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
+  old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
+  still holds the default; the milliseconds are measured and reported but do not hold it.
+
+## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
+
+- Resistance soft cap 75%; perks, affixes and wards raise it to 95%.
+
+## Saved wallet and trader purses (#5643; user, 2026-12-22, 23:47 CST for the purses)
+
+- User: a trader has a fixed amount of money, refilled slowly every day and full again after one in-game week.
+- Planner, revertible (board 7471): one saved wallet per player, a number, for every trader; kept on death. The player
+  pays 100-150% of list and receives 50-90%, enforced by the host. `/trade` works from anywhere for the stand-in trader,
+  only while the host has the trader switched on.
+- Planner, revertible (board 7801): until haggling below the opening price exists, a trader quotes the tier's best price.
+- Planner, revertible (board 7504, #5757): "list" is the price the trader shows at that moment; the model's table offers
+  100-150% of it for what he sells and 50-90% for what he wants (6 sells + 3 wants in `trader_stock.txt`, GUESS goods).
+  No scarcity price exists yet, so list is the stock file's price.
+- Planner, revertible (board 7808): one purse per trader, shared by all players, saved with the world; a short trader
+  buys only what it can pay for. Sizes in `resources/data/trader_purse.txt` are guesses.
+- Guess, revertible (#5643): the caravan's egg costs 120, as Otto's (was 12: buy from the caravan and sell to Otto made
+  copper), and its purse is 1300.
+
+## River step 2: a floor is lifted no more than its height above the river's mouth (Planner, revertible, 2026-12-23, #2516)
+- Not a user ruling. The solved floor is raised by at most 100 m and by no more than today's level stands above its
+  river's mouth ("coast" rule, board 8340); cutting keeps 100 m. Within the user's "at most 120 m" ground change.
+- Counts at seed 42: land raised over 50 m 1.27% to 0.55%; falls over 5 m 4267 to 4249 (today 6734).
+- Step 2 stays off until the user has seen pictures.

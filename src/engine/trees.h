@@ -97,6 +97,8 @@ constexpr float kBushDrawDistance = 300.0f;
 // Full meshes inside this, simple ones beyond. #1995 phase 4: 400 m (was 200): the swap to the few-prism far mesh shows
 // less out there, for +0.01-0.07 ms a frame at -O3 (perf/forest-view, perf/planet-view; bushes now stay full to 300 m).
 constexpr float kTreeNearDistance = 400.0f;
+inline float gTreeNearDistance = kTreeNearDistance; // (#5604) the setting (main thread)
+float Trees_NearDistance();                         // what the batches use: RAYLIBGAME_TREE_NEAR over the setting
 // Shadow casters (#204 perf): trees within these of the camera go into the far / near cascade passes (boxes +-200 m and
 // +-32 m, plus long low-sun shadows and the 40 m the camera may move between batch rebuilds).
 constexpr float kTreeShadowFarReach = 355.0f, kTreeShadowNearReach = 115.0f; // from the sun axis through the camera: box half-diagonal + 40 m drift + 30 m tree
@@ -228,6 +230,8 @@ public:
     void setRemovals(const PlantRemovals& r);  // from a save: rebuilds every tile
     // Keep an area free of plants (the start: where the player stands and the ship parks).
     void addClearing(Vector3 localCentre, float radius);
+    void removeClearing(Vector3 localCentre, float radius); // (#5697) exactly one added before; else nothing
+    const std::vector<Vector4>& clearingList() const { return *clearings; } // tests
 
     int loadedTiles() const { return (int)tiles.size(); }
     int instanceCount() const { return drawnInstances; }
@@ -259,6 +263,7 @@ private:
     DVec3 anchor{};                            // body-local origin of the batch positions
     bool batchDirty = true;
     double lastBatch = -1.0;
+    float batchNear = -1.0f;                   // (#5604) the near distance the batches were sorted with
     // Two detail levels: [0..kTreeMeshes) full meshes near the camera, then simple far meshes.
     unsigned int vao[kTreeSets][2 * kTreeMeshes] = {}, vbo[kTreeSets][2 * kTreeMeshes] = {};
     int count[kTreeSets][2 * kTreeMeshes] = {};
