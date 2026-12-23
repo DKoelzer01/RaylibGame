@@ -3044,6 +3044,8 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
             const float segRhi = std::max(Vector3Length(s.a), Vector3Length(s.b));
             if (segRlo - rr > boxRhi || segRhi + rr < boxRlo) return;
         }
+        // (#5655) The S0 test spot is cave-free. CPU density and the GPU's block list both come through here.
+        if (s0terrain::Enabled() && seed == s0terrain::kFieldSeed && s0terrain::ClearsCave(s.a, s.b, std::max(s.ra, s.rb), f.radius)) return;
         Vector3 side = Vector3CrossProduct(s.up, Vector3Subtract(s.b, s.a));     // across the passage, level
         const float sl = Vector3Length(side);
         side = sl > 1e-4f ? Vector3Scale(side, 1.0f / sl) : Vector3{ 0, 0, 0 };
@@ -3295,6 +3297,7 @@ void PlanetField::caveSpansNear(Vector3 lo, Vector3 hi, std::vector<CaveSpan>& o
                         const float r = std::max(s.ra, s.rb);
                         const Vector3 blo = Vector3SubtractValue(Vector3Min(s.a, s.b), r), bhi = Vector3AddValue(Vector3Max(s.a, s.b), r);
                         if (bhi.x < lo.x || blo.x > hi.x || bhi.y < lo.y || blo.y > hi.y || bhi.z < lo.z || blo.z > hi.z) continue;
+                        if (s0terrain::Enabled() && fieldSeed == s0terrain::kFieldSeed && s0terrain::ClearsCave(s.a, s.b, r, radius)) continue;
                         out.push_back({ s.a, s.b, s.up, s.ra, s.rb, s.kind });
                     }
     });

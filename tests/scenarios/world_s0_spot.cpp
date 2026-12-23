@@ -57,7 +57,6 @@ SCENARIO("world/s0-spot") {
         f.caveSpansNear(lo, hi, spans);
         f.caveEntrancesNear(lo, hi, ents);
         f.shaftsNear(lo, hi, shafts);
-        c.check("no cave passage near", spans.empty(), std::to_string(spans.size()));
         c.check("no cave entrance near", ents.empty(), std::to_string(ents.size()));
         c.check("no shaft near", shafts.empty(), std::to_string(shafts.size()));
         // Where those passages run, in box coordinates (the query's box is axis aligned, so wider than the spot's): x, y,
@@ -79,7 +78,9 @@ SCENARIO("world/s0-spot") {
             }
             inBox += in;
         }
-        c.metric("cave passages inside the box + 16 m", (float)inBox);
+        // (The query's box is axis aligned, so wider than the spot's: the check is the spot's own box + 16 m.)
+        c.check("no cave passage near", inBox == 0, std::to_string(inBox));
+        c.metric("cave passages in the query's wider box", (float)spans.size());
         c.metric("least rock over one (m)", inBox ? leastCover : 0.0f, "m");
         int shown = 0;
         for (int j = 0; j < ny && shown < 40; ++j)
@@ -97,6 +98,17 @@ SCENARIO("world/s0-spot") {
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) { roofs += sp.rock.lidK(i, j) < sp.nz; tall += sp.rock.groundK(i, j) >= sp.nz; }
         c.check("no roofed column", roofs == 0, std::to_string(roofs));
+        // How far the beds stand from elevation() (the density's noise and rock features).
+        int off = 0;
+        float most = 0.0f;
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const float d = bedM(i, j) - f.elevation(sp.columnDir(i, j, R), 0.0f);
+                off += fabsf(d) > 0.5f;
+                most = std::max(most, fabsf(d));
+            }
+        c.metric("beds over 0.5 m off elevation()", (float)off);
+        c.metric("bed furthest from elevation() (m)", most, "m");
         c.metric("columns above the box's top (solid)", (float)tall);
 
         // The fall: the ground steps down at the lip.

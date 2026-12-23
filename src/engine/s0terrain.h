@@ -25,6 +25,9 @@ constexpr int kNx = 128, kNy = 128;
 constexpr float kLakeLevelM = 623.8f;  // m above sea level: the outlet's sill
 constexpr float kLakeDepthM = 10.0f;   // the basin's deepest point under it
 constexpr float kBasinR = 18.0f;       // m: the basin's waterline radius
+constexpr float kHalfM = 64.0f;        // m: the box's half width
+constexpr int kNz = 32;                // the box's height, 1 m layers
+constexpr float kCaveClearM = 16.0f;   // no cave passage within this of the box
 
 bool Enabled(); // RAYLIBGAME_WATER_S0, read once
 
@@ -32,10 +35,14 @@ bool Enabled(); // RAYLIBGAME_WATER_S0, read once
 // PlanetField::elevation calls it when Enabled(). Pure: needs no switch.
 float Ground(Vector3 dir, float radius, float h);
 
+// Does the cave capsule a-b (body-local) of radius r reach the box widened by kCaveClearM? Such a passage is not
+// generated when Enabled(): the spot is cave-free (#5655). Pure: needs no switch.
+bool ClearsCave(Vector3 a, Vector3 b, float r, float radius);
+
 struct Spot {
     // The frame (body-local): the corner of column (0, 0) at the box floor, and the axes at the box centre.
     Vector3 origin{}, east{}, north{}, up{};
-    int nx = kNx, ny = kNy, nz = 0; // 1 m columns and layers
+    int nx = kNx, ny = kNy, nz = 0; // 1 m columns and layers (nz: kNz once built)
     float floorM = 0.0f;            // the box floor, m above sea level
     Vector3 lip{}, lakeCentre{}, bank{}; // body-local: the fall's lip, the lake's middle (on its surface), a dry spot on the shore
     float fallDropM = 0.0f;         // the generated fall's own drop (before the basin)
