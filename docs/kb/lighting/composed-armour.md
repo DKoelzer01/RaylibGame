@@ -1,6 +1,6 @@
 ---
 id: lighting.composed-armour
-title: Composed armour: four classes, ArmourStats, worn records (#1220)
+title: "Composed armour: four classes, ArmourStats, worn records (#1220)"
 kind: subsystem
 area: lighting
 topics: [armour, items, combat, saves]
