@@ -46,6 +46,8 @@ need "join: motd: welcome to the admin test" "$tmp/alice.txt" "the motd reaches 
 need "chat: alice: hello everyone" "$out" "a player's chat on the server"
 need "server: mallory is banned (griefing) (by alice)" "$out" "an op's /ban from chat"
 need "server: kicked mallory (banned: griefing)" "$out" "the ban kicks mallory"
+need "chat: alice joined the game" "$tmp/mallory.txt" "mallory hears alice join"
+need "chat: mallory left the game" "$tmp/alice.txt" "alice hears mallory leave"
 need "chat: You were kicked: banned: griefing" "$tmp/mallory.txt" "mallory hears why"
 need "join: disconnected (kicked)" "$tmp/mallory.txt" "mallory's client was kicked"
 need "chat: \[server\] hi from the console" "$tmp/alice.txt" "the console's say reaches alice"
