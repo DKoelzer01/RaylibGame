@@ -947,14 +947,14 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // grades its bed by what it runs on. One implicit stream-power step per node, outlets first (the Braun-Willett form the
     // bake uses): a node moves toward the level it drains to by f = kProfile x the bed rock's erodibility x sqrt(discharge)
     // per 50 m of link, so a soft reach settles toward its base level (in steady state it cuts f x its link's drop) and a
-    // big river grades more than a stream. A resistant bed keeps its level: a node is lowered by at most kSoftCut on the
+    // big river grades more than a stream. A resistant bed keeps its level: a node is lowered by at most params.rockCut on the
     // softest rock, fading to nothing at hardness kHoldHard (the levels only go down - water never rises over its banks -
     // and the valleys follow them, so the limit is how deep a soft reach may trench). The drop a soft reach gives up
     // gathers on the resistant bed upstream of it: a link from a resistant bed onto a bed softer by kStepContrast, dropping
     // more than kFallMin, is a waterfall, its lip where the rock changes along the link (or where the ground first falls
     // under its level, if sooner). Lakes, filled basins and mouths keep their levels. RAYLIBGAME_RIVER_PROFILE=0: off (A/B).
-    // GUESSES: kProfile 1, kSoftCut 6 m, kHoldHard 0.5 (every rock but the soft beds holds), kStepContrast 0.3.
-    constexpr float kProfile = 1.0f, kSoftCut = 6.0f, kHoldHard = 0.5f, kStepContrast = 0.3f;
+    // GUESSES: kProfile 1, rockCut 6 m (20 with RAYLIBGAME_RIVER_REACHES), kHoldHard 0.5 (every rock but the soft beds holds), kStepContrast 0.3.
+    constexpr float kProfile = 1.0f, kHoldHard = 0.5f, kStepContrast = 0.3f;
     const bool profile = params.bedRock && !(getenv("RAYLIBGAME_RIVER_PROFILE") && getenv("RAYLIBGAME_RIVER_PROFILE")[0] == '0');
     std::vector<float> rockT(M, -1.0f); // a rock step's place along its link (0..1), -1: none
     std::vector<char> softBed(M, 0);    // the bed is soft rock: its steep links are rapids the river graded, not falls
@@ -975,7 +975,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             const int p = nodeParent[k];
             if (p < 0 || fillLevel.count(nodeCell[k])) continue; // mouths, lakes and filled basins keep their levels
             f[k] = kProfile * rock[k].erodibility * sOf(k) * 50.0f / std::max(1.0f, Vector3Distance(pos[k], pos[p]) * R);
-            maxCut[k] = kSoftCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
+            maxCut[k] = params.rockCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
         }
         GradeProfile(topo, nodeParent, f, maxCut, floorL, L);
         for (int k = 0; k < M; ++k)
@@ -1852,8 +1852,153 @@ std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64
     return net;
 }
 
+bool RiverReachesOn() {
+    const char* e = getenv("RAYLIBGAME_RIVER_REACHES"); // read each time (asked once per build and key): tests flip it
+    return e && e[0] == '1';
+}
+
+std::vector<ReachFall> RiverReachFalls(const std::vector<ReachNode>& nodes, const std::function<float(int, float)>& hardness, float limit) {
+    constexpr float kDropMin = 5.0f, kStretch = 50.0f, kApart = 200.0f, kArea = 4.0e6f;
+    constexpr float kCapHard = 0.5f, kContrast = 0.3f, kCapShare = 0.2f, kCapMin = 2.0f, kUniform = 0.65f, kScan = 0.25f;
+    const int n = (int)nodes.size();
+    std::vector<int> down(n), mainUp(n, -1);
+    std::vector<std::vector<int>> up(n);
+    for (int k = 0; k < n; ++k) {
+        const int p = down[k] = nodes[k].down;
+        if (p < 0) continue;
+        up[p].push_back(k);
+        if (mainUp[p] < 0 || nodes[k].area > nodes[mainUp[p]].area) mainUp[p] = k;
+    }
+    bool complete = true;
+    const std::vector<int> topo = KahnTopo(n, down, complete);
+    if (!complete) return {};
+
+    auto solve = [&](const std::function<float(int)>& rock) {
+        std::vector<float> L(n), f(n, 0.0f), maxCut(n, 0.0f), floorL(n);
+        for (int k = 0; k < n; ++k) {
+            const ReachNode& v = nodes[k];
+            L[k] = v.level; floorL[k] = v.floorLevel;
+            if (v.down < 0 || v.fixed) continue;
+            const float h = rock(k);
+            f[k] = (1.6f - 1.45f * h) * v.power * 50.0f / std::max(1.0f, v.length); // (Strata_Erodibility's line)
+            maxCut[k] = limit * std::clamp((kCapHard - h) / (kCapHard - 0.1f), 0.0f, 1.0f);
+        }
+        GradeProfile(topo, down, f, maxCut, floorL, L);
+        return L;
+    };
+    const std::vector<float> Lr = solve([&](int k) { return hardness(k, nodes[k].level - nodes[k].depth); });
+    const std::vector<float> Lu = solve([](int) { return kUniform; });
+
+    // The node and the metres along its link, x m from the start of link k (up the main stream when x < 0).
+    auto walk = [&](int k, float x) {
+        while (x < 0.0f && mainUp[k] >= 0) { k = mainUp[k]; x += nodes[k].length; }
+        while (down[k] >= 0 && x > nodes[k].length) { x -= nodes[k].length; k = down[k]; }
+        return std::pair<int, float>{ k, std::clamp(x, 0.0f, nodes[k].length) };
+    };
+    auto levelAt = [&](const std::vector<float>& L, std::pair<int, float> a) {
+        const int p = down[a.first];
+        return p < 0 ? L[a.first] : L[a.first] + (L[p] - L[a.first]) * a.second / std::max(nodes[a.first].length, 0.01f);
+    };
+
+    std::vector<ReachFall> found;
+    for (int k = 0; k < n; ++k) {
+        if (down[k] < 0 || nodes[k].fixed || nodes[k].area < kArea) continue;
+        const auto a = walk(k, 0.5f * nodes[k].length - 0.5f * kStretch), b = walk(k, 0.5f * nodes[k].length + 0.5f * kStretch);
+        const float drop = levelAt(Lr, a) - levelAt(Lr, b);
+        if (!(drop > kDropMin)) continue;
+        const float extra = drop - (levelAt(Lu, a) - levelAt(Lu, b));
+        if (extra < 0.5f * drop - 1e-4f) continue;
+        // The contact, scanned down this one column from above the stretch.
+        const float hi = levelAt(Lr, a) - nodes[a.first].depth, lo = levelAt(Lr, b) - nodes[b.first].depth;
+        const float need = std::max(kCapMin, kCapShare * drop);
+        float run = 0.0f, prev = 0.0f;
+        bool contact = false;
+        for (float h = hi + 30.0f; h >= lo - 0.5f && !contact; h -= kScan) {
+            const float v = hardness(k, h);
+            contact = run >= need && v <= prev - kContrast && h <= hi && h >= lo - kScan;
+            run = v >= kCapHard ? run + kScan : 0.0f;
+            prev = v;
+        }
+        if (contact) found.push_back({ k, drop, extra });
+    }
+
+    // Largest first; each takes out all others within kApart m of flow distance.
+    std::sort(found.begin(), found.end(), [](const ReachFall& a, const ReachFall& b) { return a.drop != b.drop ? a.drop > b.drop : a.extra != b.extra ? a.extra > b.extra : a.node < b.node; });
+    std::vector<ReachFall> falls;
+    std::vector<float> dist(n, 1e30f);
+    for (const ReachFall& s : found) {
+        if (dist[s.node] <= kApart) continue;
+        falls.push_back(s);
+        std::vector<std::pair<int, float>> open{ { s.node, 0.0f } };
+        dist[s.node] = 0.0f;
+        while (!open.empty()) {
+            const auto [i, d] = open.back();
+            open.pop_back();
+            auto visit = [&](int j) {
+                const float next = d + 0.5f * (nodes[i].length + nodes[j].length);
+                if (next < dist[j] && next <= kApart) { dist[j] = next; open.push_back({ j, next }); }
+            };
+            for (int j : up[i]) visit(j);
+            if (down[i] >= 0) visit(down[i]);
+        }
+    }
+    return falls;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+
+// (#3678 step 1) A river of 40 nodes 50 m apart, falling 1 m a link to the mouth, draining 5 km^2.
+namespace {
+    std::vector<ReachNode> ReachRiver() {
+        std::vector<ReachNode> r(40);
+        for (int k = 0; k < 40; ++k) {
+            r[k].down = k < 39 ? k + 1 : -1;
+            r[k].level = 100.0f + (float)(39 - k);
+            r[k].depth = 1.0f;
+            r[k].power = 50.0f;
+            r[k].area = 5.0e6f;
+        }
+        return r;
+    }
+}
+
+TEST(RiverReaches, UniformRockHasNoFalls) {
+    std::vector<ReachNode> r = ReachRiver();
+    for (const float h : { 0.1f, 0.65f, 1.0f }) EXPECT_TRUE(RiverReachFalls(r, [h](int, float) { return h; }).empty()) << h;
+    for (int k = 0; k <= 20; ++k) r[k].level += 10.0f; // a step that is in the ground, not in the rock
+    EXPECT_TRUE(RiverReachFalls(r, [](int, float) { return 0.65f; }).empty());
+}
+
+TEST(RiverReaches, FlatHardOverSoftMakesOneFall) {
+    const std::vector<ReachNode> r = ReachRiver();
+    auto rock = [](int, float h) { return h >= 118.0f ? 0.65f : 0.1f; }; // the bed (level - 1) crosses it below node 20
+    const std::vector<ReachFall> deep = RiverReachFalls(r, rock); // the switch's 20 m cut: the same lip, more drop
+    ASSERT_EQ(deep.size(), 1u);
+    EXPECT_EQ(deep[0].node, 20);
+    EXPECT_GT(deep[0].drop, 15.0f);
+    EXPECT_LE(deep[0].drop, 1.0f + kRiverReachRockCut);
+    const std::vector<ReachFall> falls = RiverReachFalls(r, rock, kRiverRockCut);
+    ASSERT_EQ(falls.size(), 1u);
+    EXPECT_EQ(falls[0].node, 20);
+    EXPECT_NEAR(falls[0].drop, 7.0f, 0.1f);
+    EXPECT_NEAR(falls[0].extra, 6.0f, 0.1f);
+    std::vector<ReachNode> small = r; // a stream under 4 km^2
+    for (ReachNode& v : small) v.area = 3.0e6f;
+    EXPECT_TRUE(RiverReachFalls(small, rock).empty());
+}
+
+TEST(RiverReaches, CanyonOrProvinceEdgeHasNoFall) {
+    // The column changes between two nodes; neither has a contact of its own, though the profile steps there.
+    const auto edge = [](int k, float) { return k <= 20 ? 0.65f : 0.1f; };
+    EXPECT_TRUE(RiverReachFalls(ReachRiver(), edge).empty());
+}
+
+TEST(RiverReaches, SwitchIsOffUnlessSetToOne) {
+    ASSERT_EQ(getenv("RAYLIBGAME_RIVER_REACHES"), nullptr);
+    EXPECT_FALSE(RiverReachesOn());
+    EXPECT_EQ(RiverRockCut(), 6.0f);
+}
 
 // #2525: the long profile's step on one river of 8 nodes (node 0 the source, 7 the mouth) falling 4 m a link, with a
 // resistant bed at node 3 and a lake's floor under node 5. Soft nodes go down toward their receiver, by at most their

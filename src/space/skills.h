@@ -56,6 +56,7 @@ bool Skills_LoadText(const std::string& text);
 const std::vector<SkillDef>& Skills_All();
 const std::vector<PerkDef>& Skills_Perks();
 const std::vector<SynergyDef>& Skills_Synergies();
+const char* Skills_StatName(const std::string& stat); // the Stats panel's name for a perk stat; the id itself if unnamed
 bool Skills_SynergyActive(const SkillState& s, const SynergyDef& y); // (#3362) both skills at y.level or higher
 const SkillDef* Skills_Find(const std::string& id);
 const PerkDef* Skills_FindPerk(const std::string& id);
@@ -97,6 +98,9 @@ void Skills_OnDeath(SkillState& s, double share = 0.25);
 int Skills_Level(const SkillState& s, const std::string& skill);
 // (#1613) The quality ceiling (%) a Smithing level allows at the anvil: 105 at the start, 130 at level 25 (a step).
 int Skills_SmithingCap(int level);
+// (#3361 slice 2) A smith's own cap (the level's plus forge_cap, never past 130) and a forge perk stat as whole percent.
+int Skills_SmithingCapOf(const SkillState& s);
+int Skills_ForgePercent(const SkillState& s, const std::string& stat);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent

@@ -8,7 +8,7 @@ sources: ["docs/notes/decisions.md 2026-11-22", "#1438", "docs/notes/architectur
 paths: []
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 9d9b1628 kb-factcheck-water2
 status: reviewed
 ---
 Rivers are infinite carved water with no dry reaches; a dry river bed is a bug (#1438): stated in docs/notes/architecture.md (Fluids), not as a dated ruling.

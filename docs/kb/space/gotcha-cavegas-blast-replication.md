@@ -1,6 +1,6 @@
 ---
 id: space.gotcha-cavegas-blast-replication
-title: Methane blast: ignition and blast history are host-only; joined clients get the burn-off and fx from a CaveGasBlast message
+title: "Methane blast: ignition and blast history are host-only; joined clients get the burn-off and fx from a CaveGasBlast message"
 kind: gotcha
 area: space
 topics: [cave-gas, methane, multiplayer]
@@ -8,10 +8,14 @@ sources: [src/space/cavegas.cpp:SetOff, src/space/cavegas.cpp:CaveGas_BlastSeen,
 paths: [src/space/cavegas.cpp, src/space/cavegas.h, src/space/hostserver.cpp, src/space/netclient.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 6f48ccde p2-3893-cards-batch5-space
+verified: 2026-12-22 1b75574b kbs1-g1
 status: draft
 ---
 **Who ignites.** Only the authority: `CaveGas_Update` (src/space/cavegas.cpp) sets a methane pocket off in its `Net_IsAuthority()` block - a flame in the pocket (a placed torch or campfire via ScanFlames, or the local player's held torch), plus (#3910) the host checks each joined player's held light itself (Host_ListPlayers, Host_SpellCaster, Hotbar_IsLight). A joined client never calls `SetOff`.
+The joined players' check runs first, whatever the host's own player is doing (#5567). Limits: the rest of
+`CaveGas_Update` returns early while the host's own player is dead, has no nearest body, or that body has no
+`PlanetField` (an asteroid) and there are no test pockets; placed flames and their pockets are only those round the
+host's player.
 
 **What replicates.** `SetOff` marks the pocket burnt (burntUntil, kBurnTime), records the blast in the host-only history, plays `BlastFx` (Fire and Smoke bursts, the thunder_near sound) and calls `Host_CaveGasBlast` (hostserver.cpp): a NetMsg::CaveGasBlast (#3907) to the joined players on that body within its range constant (the Host_SpellFx pattern). netclient.cpp passes it to `CaveGas_BlastSeen`: the same burn-off, the same fx, the blast counted - but no history entry ("the host keeps it").
 
