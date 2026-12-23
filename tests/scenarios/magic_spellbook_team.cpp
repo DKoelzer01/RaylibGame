@@ -42,7 +42,7 @@ bool HasEntry(const NetClient& n, const char* author, const char* name) {
 }
 
 SCENARIO("magic/spellbook-team") {
-    s.tags = { "magic", "factory", "net" };
+    s.tags = { "magic", "factory" }; // "factory": the runner scenario part that carries the magic ones
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--host", "saves/scenario-magic-spellbook-team.sav", "--port", std::to_string(kPort) };
     s.env = { { "RAYLIBGAME_HOST_TEAM", "bob,carol" }, { "RAYLIBGAME_MAGIC", "1" } };
