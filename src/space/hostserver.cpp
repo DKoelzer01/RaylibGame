@@ -3696,6 +3696,17 @@ namespace {
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
+                if (q.perk.rfind(kSkillRetrainPrefix, 0) == 0) { // (#5648) retrain a tree: the server's skills and manual, as in single player
+                    Inventory& inv = rit->second.inventory;
+                    const auto before = AllAmounts(inv);
+                    rit->second.skillsDirty = true; rit->second.skillsSentAt = -1e9;
+                    if (!Skills_Retrain(rit->second.skills, inv, q.perk.substr(strlen(kSkillRetrainPrefix)))) {
+                        SendMsg(m.conn, MsgChat{ 0, "Can't retrain: no points spent there or no retraining manual" });
+                        return;
+                    }
+                    SendChangedItems(m.conn, inv, before);
+                    return;
+                }
                 if (!Skills_Buy(rit->second.skills, q.perk)) {
                     ++skillSpendsRefused;
                     const PerkDef* p = Skills_FindPerk(q.perk);
