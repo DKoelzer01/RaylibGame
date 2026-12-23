@@ -148,7 +148,9 @@ namespace {
 // (#5756) The S0 spot's falls: the old sheet's material (waterfall.fs) on the geometry of its snapshot (fallstrands), lit
 // as the old sheets are, with the foam disc and spray at each foot. RAYLIBGAME_FALLS_DRAW=1, off by default.
 namespace {
-    struct S0Vertex { DVec3 pos; float u, v, frac; };
+    constexpr float kFootFadeM = 0.8f;  // the sheet's opacity goes to 0 over this height down to the pool
+    constexpr float kPoolProbeM = 3.0f; // the pool's level is read this far out from the foot
+    struct S0Vertex { DVec3 pos; float u, v, frac, soft; };
     struct S0Fall { Frame fr; DVec3 foot; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
@@ -185,19 +187,14 @@ namespace {
         return shows;
     }
 
-    // Where the foam and spray of a sheet go: its foot, but not under the pool as drawn. That is still the river's water, at
-    // the record's foot height, which can stand a little over S0's.
-    fallstrands::Vertex S0Foot(const fallstrands::Sheet& sh, const PlanetField& pf, const s0spot::Inputs& in, const s0snap::Snapshot& snap) {
-        fallstrands::Vertex foot = sh.foot;
-        for (const RiverNetwork::Fall& f : falls) {
-            const float along = Vector3DotProduct(f.lip, in.up);
-            if (along <= 0) continue;
-            const float dx = Vector3DotProduct(f.lip, in.east) / along * in.radius + 0.5f * (float)snap.nx * snap.cellM - sh.foot.x;
-            const float dy = Vector3DotProduct(f.lip, in.north) / along * in.radius + 0.5f * (float)snap.ny * snap.cellM - sh.foot.y;
-            const float reach = f.halfWidth + 8.0f, level = pf.radius + f.top - f.drop - in.floorRadius;
-            if (dx * dx + dy * dy <= reach * reach && std::fabs(level - sh.foot.z) < 1.5f) foot.z = std::max(foot.z, level);
-        }
-        return foot;
+    // The height of the pool as drawn under a sheet's foot (box metres): that is still the generated water, which can stand
+    // well over S0's. footZ where there is none; a level near the lip is the upper river's, not the pool's.
+    float S0PoolZ(const PlanetField& pf, const s0spot::Inputs& in, const DVec3& foot, Vector3 down, float footZ, float lipZ) {
+        const DVec3 probe = foot + DVec3(Vector3Scale(down, kPoolProbeM));
+        const PlanetField::WaterSource ws = pf.waterSourceAt(Vector3Normalize(probe.toFloat()));
+        if (!ws.kind) return footZ;
+        const float z = pf.radius + ws.level - in.floorRadius;
+        return z > footZ && z < lipZ - 1.0f ? z : footZ;
     }
 
     void RebuildS0Falls(const s0spot::Spot& spot, const PlanetField& pf) {
@@ -216,17 +213,9 @@ namespace {
         };
         s0Verts.clear();
         s0Falls.clear();
+        float raisedM = 0.0f; // the most a foot was raised to the drawn pool
         for (const fallstrands::Sheet& sh : s0Sheets) {
             const int n = sh.faces;
-            auto put = [&](int r, int k) {
-                const size_t q = (size_t)r * (n + 1) + k;
-                s0Verts.push_back({ local(sh.v[q]), (float)k / n, sh.fallen[q], std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f) });
-            };
-            for (int r = 0; r < fallstrands::kRows; ++r)
-                for (int k = 0; k < n; ++k) {
-                    put(r, k); put(r, k + 1); put(r + 1, k + 1);
-                    put(r, k); put(r + 1, k + 1); put(r + 1, k);
-                }
             const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
             Frame fr{};
             fr.up = in.up;
@@ -234,12 +223,26 @@ namespace {
             fr.across = alongY ? in.north : in.east;
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
-            s0Falls.push_back({ fr, local(S0Foot(sh, pf, in, snap)), s0Verts.size() });
+            fallstrands::Vertex foot = sh.foot;
+            foot.z = S0PoolZ(pf, in, local(sh.foot), fr.down, sh.foot.z, sh.v[0].z);
+            raisedM = std::max(raisedM, foot.z - sh.foot.z);
+            auto put = [&](int r, int k) {
+                const size_t q = (size_t)r * (n + 1) + k;
+                // the sheet fades out into the foam instead of being cut by the water's plane
+                const float soft = std::clamp((sh.v[q].z - foot.z) / kFootFadeM, 0.0f, 1.0f);
+                s0Verts.push_back({ local(sh.v[q]), (float)k / n, sh.fallen[q], std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft });
+            };
+            for (int r = 0; r < fallstrands::kRows; ++r)
+                for (int k = 0; k < n; ++k) {
+                    put(r, k); put(r, k + 1); put(r + 1, k + 1);
+                    put(r, k); put(r + 1, k + 1); put(r + 1, k);
+                }
+            s0Falls.push_back({ fr, local(foot), s0Verts.size() });
         }
         const int now[3] = { (int)snap.drop.size(), (int)s0Sheets.size(), (int)s0Verts.size() / 3 };
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
             std::copy(now, now + 3, s0Logged);
-            printf("s0falls: tick %lld, drops %d, sheets %d, triangles %d\n", (long long)snap.tick, now[0], now[1], now[2]);
+            printf("s0falls: tick %lld, drops %d, sheets %d, triangles %d, foot raised %.2f m to the pool\n", (long long)snap.tick, now[0], now[1], now[2], raisedM);
         }
     }
 
@@ -268,7 +271,7 @@ namespace {
             for (; at < fall.end; ++at) {
                 const S0Vertex& v = s0Verts[at];
                 const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
-                rlColor4ub((unsigned char)(255.0f * v.frac), 255, 255, 255); // as the old sheet: r the fraction fallen
+                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), 255, 255); // as the old sheet: r the fraction fallen, g opacity
                 rlNormal3f(n.x, n.y, n.z);
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
