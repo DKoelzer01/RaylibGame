@@ -608,8 +608,8 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                 if (!listed.insert(r.output).second) continue;
                 lines.push_back(PtAct_RecipeText(r));
             }
-            for (const std::string& cls : AssemblyWin_Classes()) // (#5530) the shapes, stone head shown
-                if (AssemblyWin_Known(cls) && listed.insert(cls).second) lines.push_back(PtAct_ShapeText(AssemblyWin_ShapeRecipe(cls, "stone")));
+            for (const std::string& cls : AssemblyWin_Classes()) // (#5530) the shapes, stone head shown; beside a titanium line too
+                if (AssemblyWin_Known(cls)) lines.push_back(PtAct_ShapeText(AssemblyWin_ShapeRecipe(cls, "stone")));
             int shown = 0;
             std::string text;
             for (const auto& line : lines) {

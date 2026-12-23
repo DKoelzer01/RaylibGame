@@ -1095,30 +1095,39 @@ static void DrawCrafting() {
     const int cols = std::max(3, (int)((usable + gap) / (want + gap)));
     const float cell = std::min(want, (usable - (cols - 1) * gap) / (float)cols);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    // (#5530) The recipes, then a cell for each assembly shape that no shown recipe puts out (no recipe line: the window
-    // is how it is made).
+    // (#5530) The recipes, then a cell for each assembly shape. A shape's cell stands for the recipe lines that put it out
+    // too (the titanium tools'): one cell a tool.
     const std::vector<std::string>& shapes = AssemblyWin_Classes();
-    std::set<std::string> shownOutputs;
     recipeTest.cells.clear();
     for (size_t i = 0; i < recipes.size() + shapes.size(); ++i) {
         const bool isShape = i >= recipes.size();
         Recipe shape;
+        int line = -1; // a shape's cell: a known recipe line that can make it now
+        std::string part;
+        int heads = 0, handles = 0, bindings = 0;
+        if (!isShape && AssemblyWin_SlotDef(recipes[i].output, part, heads, handles, bindings)) continue;
         if (isShape) {
             const std::string& cls = shapes[i - recipes.size()];
-            if (shownOutputs.count(cls)) continue;
             if (!AssemblyWin_Known(cls)) { ++hidden; continue; }
             shape.output = cls;
             for (const std::string& m : Composed_MaterialIds()) { // (the search finds it by any head had)
                 const Recipe with = AssemblyWin_ShapeRecipe(cls, m);
                 if (RecipeBook_Discovered(with.inputs[0].first)) shape.inputs.insert(shape.inputs.end(), with.inputs.begin(), with.inputs.end());
             }
+            for (int k = 0; k < (int)recipes.size(); ++k) {
+                if (recipes[k].output != cls || !RecipeBook_Known(recipes[k])) continue;
+                shape.inputs.insert(shape.inputs.end(), recipes[k].inputs.begin(), recipes[k].inputs.end());
+                if (line < 0 && canMakeAt(k)) line = k;
+            }
         }
         const Recipe& r = isShape ? shape : recipes[i];
         const bool known = isShape || RecipeBook_Known(r), locked = !known && RecipeBook_LockedByResearch(r); // (#1271 L6b) found, but its research not done: shown locked
         if (!known && !locked) { ++hidden; continue; }
-        shownOutputs.insert(r.output);
         if (!RecipeBook_Matches(r, q)) continue;
-        const bool can = !locked && (isShape ? creative || AssemblyWin_CanMake(r.output, inventory) : canMakeAt((int)i)); // (#928: intermediates counted)
+        const bool window = isShape && (creative || AssemblyWin_CanMake(r.output, inventory));
+        const bool can = !locked && (isShape ? window || line >= 0 : canMakeAt((int)i)); // (#928: intermediates counted)
+        // The recipe this cell's page shows; -1: it opens the assembly window. Only a line can make it: its page.
+        const int cellRecipe = !isShape ? (int)i : window ? -1 : line;
         if (cat == CraftCat::CanMake && !can) continue;
         if (cat != CraftCat::All && cat != CraftCat::CanMake && CategoryOf(r.output) != cat) continue;
         if (shown % cols != 0) ImGui::SameLine(0.0f, gap);
@@ -1128,15 +1137,17 @@ static void DrawCrafting() {
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
         if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) {
-            selectedRecipe = isShape ? -1 : (int)i;
-            if (Composed_Is(r.output)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
+            selectedRecipe = cellRecipe;
+            if (Composed_Is(r.output) && !(isShape && cellRecipe >= 0)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
                 recipePageOpen = false; assemblyWinOpen = true;
                 assemblyWin.cls = r.output; assemblyAnchorMin = p; assemblyAnchorMax = qd;
             } else { recipePageOpen = true; assemblyWinOpen = false; }
         }
-        const bool hover = ImGui::IsItemHovered(), sel = recipePageOpen && selectedRecipe == (int)i;
+        const bool hover = ImGui::IsItemHovered();
+        const bool sel = recipePageOpen && selectedRecipe >= 0 && selectedRecipe < (int)recipes.size()
+                         && (isShape ? recipes[selectedRecipe].output == r.output : selectedRecipe == (int)i);
         if (ImGui::IsItemVisible()) {
-            cellsDrawn.push_back({ p, qd, isShape ? -1 : (int)i, r.output });
+            cellsDrawn.push_back({ p, qd, cellRecipe, r.output });
             if (recipeTest.composedCls.empty() && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
                 recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedCls = r.output;
             }

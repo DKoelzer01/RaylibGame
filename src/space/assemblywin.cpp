@@ -138,9 +138,15 @@ std::string AssemblyWin_HeldHead(const std::string& cls, const Inventory& inv) {
 bool AssemblyWin_CanMake(const std::string& cls, const Inventory& inv) {
     const WinSlotDef* def = SlotDefOf(cls);
     if (!def || AssemblyWin_HeldHead(cls, inv).empty()) return false;
-    if (inv.held("wood_handle") >= def->handleCount) return true;
+    const int need = def->handleCount - inv.held("wood_handle");
+    if (need <= 0) return true;
     const int r = AssemblyWin_PartRecipe("wood_handle");
-    return r >= 0 && inv.canCraft(itemDB.recipes()[r]);
+    if (r < 0) return false;
+    Recipe batches = itemDB.recipes()[r];
+    const int n = (need + batches.outputCount - 1) / batches.outputCount; // a spear's 3 handles are two crafts of 2
+    for (auto& in : batches.inputs) in.second *= n;
+    batches.outputCount *= n;
+    return inv.canCraft(batches);
 }
 
 std::vector<AssemblyPartOption> AssemblyWin_Options(const std::string& cls, AssemblyPartSlot slot, Inventory& inv) {
@@ -315,7 +321,7 @@ void AssemblyWin_Draw(AssemblyWin& w) {
             bool usable = o.held > 0 || o.craftable;
             if (!usable) ImGui::BeginDisabled();
             if (ImGui::Button(label.c_str())) {
-                if (o.held == 0) {
+                if (o.held < counts[s] && o.craftable) { // short: craft one more (a spear's third handle)
                     if (!AssemblyWin_SubCraft(o.id)) note = "Crafting failed";
                     else AssemblyWin_FillFromPart(w, kind[s], o.id, inventory);
                 } else {

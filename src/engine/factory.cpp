@@ -251,7 +251,9 @@ static void BuildDisassemblyIndex() {
     }
     Composed_Is(""); // (its tables load here, on the loading thread: the sim reads them)
     Disassembly_Build(forward, gDisassemblyLadderTier);
-    for (const std::string& n : Disassembly_Items()) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
+    std::vector<std::string> takes = Disassembly_Items();
+    for (const ItemDef& d : itemDB.items()) if (Composed_Is(d.id)) takes.push_back(d.id); // (#5530) taken apart by their record: no recipe line needed
+    for (const std::string& n : takes) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
 }
 
 void LoadRecipes() {
