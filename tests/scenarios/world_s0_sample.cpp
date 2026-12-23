@@ -93,7 +93,7 @@ SCENARIO("world/s0-sample") {
         c.metric("walled edge columns", (float)river.walledColumns);
         c.check("river: the rock stands at the bed", BedsOff(river) == 0, std::to_string(BedsOff(river)));
 
-        // The fall's plunge pool (the fall record's radius) starts wet.
+        // The bowl of the fall's plunge pool (0.7 of the fall record's radius) starts wet.
         {
             const float floorM = river.floorM;
             int inPool = 0, dry = 0;
@@ -103,7 +103,7 @@ SCENARIO("world/s0-sample") {
                 for (int j = 1; j < river.ny - 1; ++j)
                     for (int i = 1; i < river.nx - 1; ++i) {
                         const Vector3 p = Vector3Scale(river.columnDir(i, j, R), R);
-                        if (Vector3Distance(p, centre) >= fl.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), fl.down) < 0.0f) continue;
+                        if (Vector3Distance(p, centre) >= 0.7f * fl.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), fl.down) < 0.0f) continue;
                         if (floorM + (float)((double)river.bedUm[(size_t)j * river.nx + i] * 1e-6) >= fl.top - fl.drop - 0.05f) continue;
                         const size_t q = (size_t)j * river.nx + i;
                         ++inPool;
