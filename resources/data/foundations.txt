@@ -15,6 +15,6 @@ rule native    small  avoid  same        1.5 0
 rule native    *      embank stone_brick 0   0
 rule colony    *      piers  same        0   6
 rule steampunk *      piers  same        0   6
-rule camp      *      avoid  same        1.5 0
+rule camp      *      avoid  same        2.5 0
 rule ruin      *      embank stone_brick 0   0
 rule *         *      extend same        0   0
