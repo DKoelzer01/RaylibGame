@@ -9420,13 +9420,15 @@ TEST(Factory, ATubeFilterChangeStrandsNothingInFlight) {
             PlotSim& ps = *FindPlot(9, 7);
             ASSERT_EQ(InTubes(ps), flying) << "the change takes nothing out";
             auto in = [&](int part) { return CountItems(ps.machines[ps.byPart.at(part)].in.data(), kChestSlots, stone); };
-            const int b = in(1), c = in(2);
+            const int b = in(1), c = in(2), onAhead = (int)ps.tubes[1].packets.size(); // already past the split, ahead
+            ASSERT_GT(onAhead, 0);
+            ASSERT_GT((int)ps.tubes[0].packets.size(), 0) << "and some still before it";
             for (int t = 0; t < 600; ++t) { TickPlot(ps, 1, made, active); sum.push_back(Tube_PlotChecksum(ps.tubes)); }
             EXPECT_EQ(InTubes(ps), 0) << "no item stranded";
             EXPECT_EQ(in(0) + in(1) + in(2), 40) << "none lost or doubled";
             if (changed[2].filter.empty()) {
-                EXPECT_EQ(in(2) - c, flying + in(0)) << "all of it, and all sent since, to the branch that takes it";
-                EXPECT_EQ(in(1), b);
+                EXPECT_EQ(in(1) - b, onAhead) << "what was on the shut branch finishes there";
+                EXPECT_EQ(in(2) - c, 40 - b - c - onAhead) << "the rest, and all sent since, to the branch that takes it";
                 EXPECT_EQ(in(0), 0);
             } else {
                 EXPECT_EQ(in(1) - b + in(2) - c, flying) << "what was in flight finishes";
