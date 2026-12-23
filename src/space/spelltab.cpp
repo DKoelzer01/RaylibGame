@@ -737,9 +737,11 @@ void SpellTab_Draw() {
         static const char* kPanes[] = { "Parts", "Mine", "Team" };
         for (int pane = 0; pane < 3; ++pane) {
             if (!ImGui::BeginTabItem(kPanes[pane], nullptr, pane == paneWanted ? ImGuiTabItemFlags_SetSelected : 0)) continue;
+            ImGui::BeginChild("spell_side_body"); // (the list scrolls under the tabs: a scrollbar beside them would hide one)
             if (pane == 0) {
                 if (const int t = Palette(unlocked); t >= 0 && AddAt(draft->graph, t, panX + canvasW * 0.5f, panY + canvasH * 0.5f)) chk = CheckOf(*draft, ft);
             } else if (LibraryPane(*draft, pane - 1)) chk = CheckOf(*draft, ft);
+            ImGui::EndChild();
             ImGui::EndTabItem();
         }
         paneWanted = -1;
