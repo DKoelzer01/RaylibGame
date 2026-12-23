@@ -3645,7 +3645,7 @@ void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
 // (#4876 step 0) The timers' log: every slow tick with its phases, a summary every 100 ticks, and the worst tick since the
 // factory was last reset (its number and biggest phase). Sim thread only.
 constexpr float kSlowTickMs = 10.0f; // a fifth of a 20 Hz tick
-constexpr int kSlowLines = 200;      // after this many, only a new worst is logged
+constexpr int kSlowLines = 20;       // per 100-tick window; after this many, only a new worst is logged
 struct TickTimers {
     PhaseMs sum{}, worstPhases{};
     float total = 0, max = 0, worst = 0;
@@ -3655,9 +3655,13 @@ struct TickTimers {
 
 const char* const kPhaseNames[kPhases] = { "lock", "apply", "cmd", "summary", "mb", "rotation", "power", "machines", "wake", "items", "belts", "tubes", "views" };
 int BiggestPhase(const PhaseMs& p) { return (int)(std::max_element(p.begin(), p.end()) - p.begin()); }
-std::string PhaseText(const PhaseMs& p, float scale) {
+// `total` less the phases is `other`; with workers the plot phases are summed thread time, so `other` can be negative
+std::string PhaseText(const PhaseMs& p, float total, float scale) {
     std::string out;
-    for (int i = 0; i < kPhases; ++i) { char b[40]; snprintf(b, sizeof b, " %s %.2f", kPhaseNames[i], p[i] * scale); out += b; }
+    float other = total;
+    for (int i = 0; i < kPhases; ++i) { char b[40]; snprintf(b, sizeof b, " %s %.2f", kPhaseNames[i], p[i] * scale); out += b; other -= p[i]; }
+    char b[40]; snprintf(b, sizeof b, " other %.2f", other * scale); out += b;
+    if (workerCount > 1) out += " (plot phases are summed thread time)";
     return out;
 }
 
@@ -3669,15 +3673,15 @@ void TimersTick(TickTimers& tt, long long tick, float total, const PhaseMs& p) {
         ++tt.slow;
         if (tt.slowLogged < kSlowLines || newWorst) {
             ++tt.slowLogged;
-            LOG_INFO("FactoryTimers", "slow tick #%lld: %.2f ms (biggest %s); ms:%s\n", tick, total, kPhaseNames[BiggestPhase(p)], PhaseText(p, 1.0f).c_str());
+            LOG_INFO("FactoryTimers", "slow tick #%lld: %.2f ms (biggest %s); ms:%s\n", tick, total, kPhaseNames[BiggestPhase(p)], PhaseText(p, total, 1.0f).c_str());
         }
     }
     tt.total += total;
     for (int i = 0; i < kPhases; ++i) tt.sum[i] += p[i];
     if (++tt.ticks < 100) return;
     LOG_INFO("FactoryTimers", "100 ticks to #%lld: mean %.3f ms, max %.2f ms at #%lld, %d ticks >= %.0f ms; mean ms:%s; worst since reset #%lld %.2f ms (biggest %s)\n",
-             tick, tt.total / tt.ticks, tt.max, tt.maxTick, tt.slow, kSlowTickMs, PhaseText(tt.sum, 1.0f / tt.ticks).c_str(), tt.worstTick, tt.worst, kPhaseNames[BiggestPhase(tt.worstPhases)]);
-    tt.sum = {}; tt.total = tt.max = 0; tt.ticks = tt.slow = 0;
+             tick, tt.total / tt.ticks, tt.max, tt.maxTick, tt.slow, kSlowTickMs, PhaseText(tt.sum, tt.total, 1.0f / tt.ticks).c_str(), tt.worstTick, tt.worst, kPhaseNames[BiggestPhase(tt.worstPhases)]);
+    tt.sum = {}; tt.total = tt.max = 0; tt.ticks = tt.slow = tt.slowLogged = 0;
 }
 
 ApplyTimer::~ApplyTimer() {
