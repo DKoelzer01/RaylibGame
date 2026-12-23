@@ -109,7 +109,7 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part);
 // Set while joined to a server (#330): a place or break is sent as a request instead of applied and paid here. place:
 // `plot` (null: a new plot at newOrigin, body-local) and the part; break: `plot` and partIndex.
 #include <functional>
-using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex)>;
+using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex, Vector3 facing)>; // facing: a new plot's heading (#5128)
 extern BuildToolNetEdit gBuildToolNetEdit;
 // (#1429 PR 3) The wrench on a multiblock controller. Set while joined: asks the server to form it (its verdict comes back as
 // a PlotEdit, which calls BuildTool_NoteFormed). Unset (solo, or a host's own player): the player's own game forms it, and a host tells its clients.

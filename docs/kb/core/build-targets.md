@@ -35,5 +35,7 @@ status: reviewed
 - `RAYLIBGAME_UNIT_TESTS` (ON): build `game_tests`.
 - `USE_SYSTEM_RAYLIB` (OFF), `RAYLIB_PATH`.
 
+Opus (FetchContent) is linked PUBLIC into `engine`; its headers have no `opus/` folder: `#include <opus.h>` (src/engine/voicecodec.cpp).
+
 A new file under `src/engine`, `src/space` or `tests/scenarios` is picked up by the globs: no CMake edit. A new
 directory, library or define is a CMake change, which `tools/ci/prereview.sh` lists for review.

@@ -5,7 +5,7 @@ kind: state
 area: ui-ux
 topics: [trader, llm, economy]
 sources: ["src/space/traderpanel.cpp:Send", "src/space/trader.cpp:Trader_ApplyTrade", "src/space/trader.cpp:Trader_ValidateDeal", "src/space/trader.cpp:Trader_LoadStock", resources/data/trader_stock.txt, "#3104", "#3212", "#3079"]
-paths: [src/space/traderpanel.cpp, src/space/trader.cpp, src/space/trader_prompt.cpp, resources/data/trader_stock.txt]
+paths: [src/space/traderpanel.cpp, src/space/trader.cpp, src/engine/llm/trader_prompt.cpp, resources/data/trader_stock.txt]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-22 83a98d1e coordinator-22
