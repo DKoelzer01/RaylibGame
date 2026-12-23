@@ -4,7 +4,6 @@
 // is not drawn, and it is back when the window is dropped. A made-up source (the planet's is not wired up here).
 #include "scenario.h"
 #include "fluid.h"
-#include "player.h"
 #include "s0world.h"
 #include "voxel.h"
 #include "world.h"
@@ -152,20 +151,26 @@ SCENARIO("world/s0-old-water") {
         c.shot("3_old_water_again", 100.0);
         UnloadImage(back);
         s0world::SetDrawn(true);
-        player.placeAt(c.world, *c.body, c.body->toWorld(OnGround(c, 4000.0f, 0.0f, 3.0f)));
         return true;
     });
-    s.step("a window elsewhere: the first is dropped", 300.0, [](ScenarioCtx& c) {
-        if (c.t < 2.0) return false;
+    s.step("the window dropped: the old water is back", 60.0, [](ScenarioCtx& c) {
+        Look(c);
+        if (c.t < 1.0) return false;
         s0world::Cover cover;
-        const bool covered = s0world::CoverNow(*c.body, cover);
-        const s0world::World& w = *s0world::Active();
-        if (w.regions() < 2 && c.t < 250.0) return false;
-        // whatever covers now is round the new place, not the poured water
-        c.check("the first spot is the old water's again", !covered || cover.anchor.up.x != S.anchor.up.x || cover.anchor.up.z != S.anchor.up.z);
-        c.check("and it has its water", Fluid::WaterAt(*c.body, S.lake, 8.0f) > 1.0);
+        if (s0world::Active()) {
+            c.check("covered again with a drawer", s0world::CoverNow(*c.body, cover));
+            s0world::SetMaker(nullptr); // the window goes; the drawer stays
+        }
+        if (c.t < 3.0) return false; // a few frames without it
+        c.check("nothing is covered", !s0world::CoverNow(*c.body, cover));
+        const Image back = LoadImageFromScreen();
+        const double left = Changed(S.shown, back), hidden = Changed(S.shown, S.again);
+        c.note(TextFormat("after the drop, difference from the old water shown: %.2f", left));
+        c.check("the old surface is drawn again", hidden > 2.0 * left, std::to_string(left));
+        c.check("the old sim still has its water over the lake", Fluid::WaterAt(*c.body, S.lake, 8.0f) > 1.0);
+        c.shot("4_window_dropped", 100.0);
         s0world::SetDrawn(false);
-        s0world::SetMaker(nullptr);
+        UnloadImage(back);
         UnloadImage(S.shown);
         UnloadImage(S.again);
         return true;
