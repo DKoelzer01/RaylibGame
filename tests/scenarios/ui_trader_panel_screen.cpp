@@ -24,7 +24,7 @@ SCENARIO("trader/panel-screen") {
         // would settle as the fallback, "the trader is busy"). So the dev-backend command replays a fixture instead.
         const bool ok = PtLlm_WriteFile("trader_panel_fixture.json",
             "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
-            "\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"},\"finish_reason\":\"stop\"}]}");
+            "\"offer warm\\nTwo eggs for two silver.\\nsell egg 2 100\\n\"},\"finish_reason\":\"stop\"}]}");
         c.check("fixture written", ok);
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
@@ -64,6 +64,8 @@ SCENARIO("trader/panel-screen") {
         c.check("no partials", TraderPanel_TestStreaming() == "");
         // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt): "sell egg 2 120" is a valid deal,
         // but the panel passes copper/items as nullptr, so it is refused and nothing moves (#5503).
+        // The fixture's model price (100) disagrees with the rule price, so the shown trader line is the template
+        // "For egg, one silver twenty each." (trader_price.h; the capture shows it).
         c.check("sell refused without a wallet", TraderPanel_TestStatus() == "player copper unknown", TraderPanel_TestStatus());
         return true;
     });

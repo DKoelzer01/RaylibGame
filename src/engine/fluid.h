@@ -204,7 +204,7 @@ namespace Fluid {
         long long pinnedFaces = 0;  // pond faces held as sources: their neighbour brick could not join the site (#384)
         long long filmFlips = 0;    // bricks whose thin films switched shown/hidden since the start (#660: a blink each)
         int steadyBricks = 0;             // awake in steady flow (#674: running, read back once a second)
-        long long ticks = 0, flowReads = 0; // (#1407 diagnostics) ticks started by Update, flux readbacks for watches
+        long long ticks = 0, flowReads = 0; // (#1407 diagnostics) 25 ms sim ticks run (a catch-up job counts each), flux readbacks for watches
     };
     Stats GetStats();
     void WaitIdle();            // tests: until no step job is running

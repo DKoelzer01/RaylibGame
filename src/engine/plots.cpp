@@ -661,16 +661,26 @@ static Color PlotCellColor(const Part& pp) {
 // (#3564 B) The plot's far LOD input: its frame and every opaque cell with that cell's solid colour, in the plot's own
 // cell order (deterministic). The filters are the ones buildSection applies: parts drawn turning (#1269), parts whose art
 // model draws them (#2452) and glass cells (#2581) are left out.
+// The cell's colour in the far copy; false: it has no far geometry.
+static bool PlotFarCell(const Plot& p, const Plot::CellRef& ref, Color& color) {
+    const Part& pp = p.parts[ref.part];
+    if (IsSpinningPart(pp.type)) return false; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+    if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) return false; // (#2452) its .glb draws it (artsubmit.cpp)
+    if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) return false; // (#2581) glass belongs to the translucent queue, not the far tiles
+    color = PlotCellColor(pp);
+    return true;
+}
+
+static FarFrame PlotFarFrame(const Plot& p) {
+    return { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
+}
+
 static void PlotFarSnapshot(const Plot& p, std::vector<FarCell>& out, FarFrame& frame) {
     out.clear();
-    frame = { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
-    for (const auto& kv : p.cells) {
-        const Part& pp = p.parts[kv.second.part];
-        if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
-        if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
-        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) continue; // (#2581) glass belongs to the translucent queue, not the far tiles
-        out.push_back({ kv.first, PlotCellColor(pp) });
-    }
+    frame = PlotFarFrame(p);
+    Color color;
+    for (const auto& kv : p.cells)
+        if (PlotFarCell(p, kv.second, color)) out.push_back({ kv.first, color });
 }
 
 // Cells of a part in part space, each with its shape.
@@ -1202,19 +1212,45 @@ int Plot::partAt(Int3 c) const {
 // (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
 // block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
 // the sun's texcoord as +2 (parts.vs takes it out).
-static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+template <class Blocks> static float SunShutPack(Blocks&& blocks, Int3 from, float terrainSky) { // blocks(cell): a part that shades stands there
     if (!gSunShutFlags) return 0.0f;
     bool shut = terrainSky < 0.45f;
-    for (int dy = 0; dy < 16 && !shut; ++dy) {
-        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
-        if (it == plot.cells.end()) continue;
-        shut = PartBlocksSky(plot.parts[it->second.part]);
-    }
+    for (int dy = 0; dy < 16 && !shut; ++dy) shut = blocks(Int3{ from.x, from.y + dy, from.z });
     return shut ? 2.0f : 0.0f;
+}
+
+// Whether the cell holds a part that shades: one read of the plot's cell map.
+static bool CellBlocksSky(const Plot& plot, Int3 c) {
+    auto it = plot.cells.find(c);
+    return it != plot.cells.end() && PartBlocksSky(plot.parts[it->second.part]);
+}
+
+static long gSkyCellReads = 0;
+long Plot_SkyCellReads() { return gSkyCellReads; }
+
+namespace {
+// (#5492) A section's light probes ask about the same cells thousands of times over, and in a large plot most reads of its
+// cell map miss the CPU cache. This keeps each answer for the length of one build, for the cells within reach of the
+// section's probes; a cell outside that box is read from the map every time.
+struct SectionSkyCells {
+    static constexpr int kReach = 20, kSide = kSectionCells + 2 * kReach; // cells: the longest probe ray is 16
+    const Plot& plot;
+    Int3 lo; // the box's lowest cell
+    std::vector<uint8_t> known = std::vector<uint8_t>((size_t)kSide * kSide * kSide, 0); // 0 not read, 1 open, 2 shaded
+    bool blocks(Int3 c) {
+        const unsigned x = (unsigned)(c.x - lo.x), y = (unsigned)(c.y - lo.y), z = (unsigned)(c.z - lo.z);
+        if (x >= kSide || y >= kSide || z >= kSide) return read(c);
+        uint8_t& k = known[((size_t)z * kSide + y) * kSide + x];
+        if (!k) k = read(c) ? 2 : 1;
+        return k == 2;
+    }
+    bool read(Int3 c) { ++gSkyCellReads; return CellBlocksSky(plot, c); }
+};
 }
 
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
+    farStale.insert(key); // (#5492)
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
     if (s.version != version) { // (#3652) one ring entry per section per version bump
         s.version = version;
@@ -1294,7 +1330,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
-        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
+        if (SunShutPack([&](Int3 q) { return CellBlocksSky(*this, q); }, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1495,7 +1531,7 @@ struct Plot::MicroJobState {
 
 // (#3564 B) The far tile bake jobs' shared state, mirroring MicroJobState: the worker pushes finished meshes,
 // the main thread uploads them.
-struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight; };
+struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight, pending; }; // pending: (#5492) tiles to re-bake
 
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
@@ -1617,6 +1653,52 @@ void Plot::farTiles(std::unordered_set<Int3>& out) const {
     }
 }
 
+// (#5492) One section's far cells. A face on the section's border is marked hidden when the far cell past it exists, so
+// the section merges on its own with the same faces as the whole plot. Every edit that changes such a mark touches this
+// section too (markDirty).
+static void PlotFarSectionCells(const Plot& p, const std::vector<Int3>& sectionCells, std::vector<FarCell>& out) {
+    for (const Int3& c : sectionCells) {
+        const auto it = p.cells.find(c);
+        FarCell fc{ c, {} };
+        if (it == p.cells.end() || !PlotFarCell(p, it->second, fc.color)) continue;
+        for (int f = 0; f < 6; ++f) {
+            const Int3 n = { c.x + (f == 0 ? -1 : f == 1 ? 1 : 0), c.y + (f == 2 ? -1 : f == 3 ? 1 : 0), c.z + (f == 4 ? -1 : f == 5 ? 1 : 0) };
+            if (SectionOf(n) == SectionOf(c)) continue; // inside the section: the merge sees it
+            const auto ni = p.cells.find(n);
+            Color unused;
+            if (ni != p.cells.end() && PlotFarCell(p, ni->second, unused)) fc.hidden |= (uint8_t)(1 << f);
+        }
+        out.push_back(fc);
+    }
+}
+
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut) {
+    const FarFrame frame = PlotFarFrame(p);
+    const FarPlotState* st = cache.plotState(p.id);
+    // Everything once: a new plot, another instance under the same id, or a moved frame.
+    const bool full = !st || st->serial != p.serial.v || !(st->frame.originD == frame.originD) || Vector3Distance(st->frame.east, frame.east) != 0.0f ||
+                      Vector3Distance(st->frame.up, frame.up) != 0.0f || Vector3Distance(st->frame.north, frame.north) != 0.0f;
+    FarSectionCells changed;
+    std::unordered_set<Int3> changedTiles;
+    auto read = [&](Int3 key, const std::vector<Int3>& sectionCells) {
+        changed.push_back({ key, {} });
+        Plot_Stats().farCellsRead += (long)sectionCells.size();
+        PlotFarSectionCells(p, sectionCells, changed.back().second);
+    };
+    if (full) {
+        for (const auto& kv : p.sections) read(kv.first, kv.second.cells);
+    } else {
+        for (const Int3& key : p.farStale) {
+            const auto it = p.sections.find(key);
+            if (it == p.sections.end()) continue;
+            read(key, it->second.cells);
+            for (int i = 0; i < 8; ++i) changedTiles.insert(PlotPointTile(p, PlotSectionCorner(key, i & 1, (i >> 1) & 1, (i >> 2) & 1)));
+        }
+    }
+    p.farStale.clear();
+    cache.updateSections(p.id, p.farVersion, p.serial.v, frame, tiles, full, std::move(changed), changedTiles, dirtyOut);
+}
+
 void Plot::rebuildDirty(const PlanetField* field) {
     if (dirtyKeys.empty()) return;
     PROFILE_SCOPE("plot remesh");
@@ -1653,6 +1735,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     std::vector<float> pos, nrm, sky; // per vertex u = how buried (1 - sky exposure; parts.vs / parts.fs, #216)
     std::vector<unsigned char> col;
     const Int3 lo = { key.x * kSectionCells, key.y * kSectionCells, key.z * kSectionCells };
+    SectionSkyCells skyCells{ *this, { lo.x - SectionSkyCells::kReach, lo.y - SectionSkyCells::kReach, lo.z - SectionSkyCells::kReach } };
     for (const Int3& c : sectionCells) {
         // Sky exposure of the cell (1 open, 0 buried ~10 m+): the terrain's own rule (materialSky's depth below
         // the original surface), from the cell centre. Parts underground took the full sky ambient (#216).
@@ -1694,10 +1777,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 for (float s : dist) {
                     const Vector3 q = Vector3Add(o, Vector3Scale(ray.d, s));
                     const Int3 qc = { (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
-                    auto it = cells.find(qc);
-                    if (it == cells.end()) continue;
-                    const Part& bp = parts[it->second.part];
-                    if (IsShape(bp.type) && PartPatternOf(bp) != PatGlass) { blocked = true; break; }
+                    if (skyCells.blocks(qc)) { blocked = true; break; }
                 }
                 if (!blocked) open += w;
             }
@@ -1710,7 +1790,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
             Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
             if (from == c) ++from.y;
-            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+            return 1.0f - cellSky + SunShutPack([&](Int3 b) { return skyCells.blocks(b); }, from, cellSky);
         };
         auto pushSky = [&](float fs) { // vertices without a face of their own
             for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
@@ -1729,10 +1809,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return it != vertexSky.end() ? it->second : (vertexSky[key] = faceSky(p, n));
         };
         auto solidCell = [&](Vector3 q) {
-            auto it = cells.find(Int3{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
-            if (it == cells.end()) return false;
-            const Part& bp = parts[it->second.part];
-            return IsShape(bp.type) && PartPatternOf(bp) != PatGlass;
+            return skyCells.blocks({ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
         };
         // (#933 layer 1) Corner ambient occlusion: a face corner looks at the 3 cells around it in the layer in front of the
         // face (the two sides and the diagonal; both sides solid = the darkest), as voxel games do. Room corners, wall/floor
@@ -1845,7 +1922,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
-        if (p.empty()) return;
+        if (p.empty() || !IsWindowReady()) return; // no window (a unit test): nothing to upload to
         m.vertexCount = (int)(p.size() / 3);
         m.triangleCount = m.vertexCount / 3;
         m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
@@ -2538,6 +2615,13 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     }
 }
 
+// (#3552) A cell coordinate read from a save: far past any real plot, far enough from the int limits that footprint,
+// section and sky-cache offsets cannot overflow.
+static bool SaneLoadedCell(int x, int y, int z) {
+    constexpr int kMax = 1 << 24; // cells (0.5 m each)
+    return x >= -kMax && x <= kMax && y >= -kMax && y <= kMax && z >= -kMax && z <= kMax;
+}
+
 bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
@@ -2603,7 +2687,7 @@ bool PlotSet::load(FILE* f) {
             // Old saves: beams were iron.
             // (#1881) the saved number through the file's palette; a type this build doesn't have keeps its slot, empty
             const PartType type = PartPalette_Map(t);
-            if (type == PartType::Count) { p->parts.push_back(dead); continue; }
+            if (type == PartType::Count || !SaneLoadedCell(x, y, z)) { p->parts.push_back(dead); continue; }
             if (!materials && IsBeam(type)) m = BuildMaterialForItem("iron_plate");
             // A part that no longer fits still keeps its slot, so the indices after it don't shift.
             Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1), (uint8_t)std::clamp(tint, 0, 255) };
@@ -2659,6 +2743,7 @@ bool PlotSet::load(FILE* f) {
                 while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
                 MicroCell cell;
                 if (!MicroCell_Decode(text, cell) || cell.empty()) return false;
+                if (!SaneLoadedCell(cx, cy, cz)) continue; // (#3552)
                 const Int3 key{ cx, cy, cz };
                 if (p->microMin.x > p->microMax.x) p->microMin = p->microMax = key;
                 else {
@@ -2707,7 +2792,7 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
     const Matrix inv = MatrixInvert(rlGetMatrixModelview());
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 };
     std::unordered_map<uint32_t, std::unordered_set<Int3>> tilesOf;
-    std::unordered_set<Int3> dirty;
+    std::unordered_set<Int3>& dirty = farJobs->pending; // (#5492) kept until a job starts for it: past the 4 a frame, or with one in flight
     std::vector<std::pair<Int3, Vector3>> centres;
     int budget = 256;
     for (const auto& plotPtr : plots) {
@@ -2715,18 +2800,15 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(static_cast<uint32_t>(p.id))) { p.farSkipTiles.clear(); continue; } // #134 experiment: a skipped plot draws no near sections, so no tile of it is skipped this frame
         std::unordered_set<Int3> tiles;
         const FarPlotState* st = far->plotState(p.id); // (#3564 B) one lookup: the memo below and the compare further on
-        if (st && st->version == p.farVersion) {
+        if (st && st->version == p.farVersion && st->serial == p.serial.v) {
             tiles = st->tiles; // an unchanged plot keeps its tiles: the memo makes its far cost O(1), not a walk of its sections
         } else {
             p.farTiles(tiles);
         }
         tilesOf[p.id] = tiles;
-        if (!st || st->version != p.farVersion || st->tiles != tiles) {
+        if (!st || st->version != p.farVersion || st->serial != p.serial.v || st->tiles != tiles) {
             if (budget-- <= 0) continue; // the state stays old, rechecked next frame
-            std::vector<FarCell> cells;
-            FarFrame frame;
-            PlotFarSnapshot(p, cells, frame);
-            far->invalidatePlot(p.id, p.farVersion, frame, cells, tiles, dirty);
+            PlotFarSync(*far, p, tiles, dirty);
         }
         for (const Int3& tk : tiles)
             centres.push_back({ tk, Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin)) });
@@ -2781,14 +2863,15 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         Plot_Stats().farTileTris += (int)t.data.pos.size() / 9;
     }
     // (#3564 B) Jobs: up to 4 tiles a frame, first the dirty ones, then a tile's first bake when it turns far.
-    std::unordered_set<Int3> want = dirty;
+    std::vector<Int3> want(dirty.begin(), dirty.end()); // dirty first
     for (const auto& kv : far->tiles)
-        if (kv.second.farActive && !kv.second.ready && !farJobs->inflight.count(kv.first)) want.insert(kv.first);
+        if (kv.second.farActive && !kv.second.ready && !dirty.count(kv.first)) want.push_back(kv.first);
     int started = 0;
     for (const Int3& tk : want) {
         if (started >= 4) break;
         if (farJobs->inflight.count(tk)) continue;
         farJobs->inflight.insert(tk);
+        dirty.erase(tk);
         ++started;
         auto st = farJobs;
         auto cache = far; // shared_ptr copies: the job outlives the frame, like microJobs
@@ -3693,6 +3776,31 @@ TEST(FuzzSaves, PlotSetLoad) {
         });
 }
 
+// (#3552) A cell at the int limits in a save is dropped at the reader; a part keeps its slot so later indices do not shift.
+TEST(PlotSetSave, LoadDropsCellsAtIntLimits) {
+    MicroCell bit;
+    bit.setBox(0, 0, 0, 1, 1, 1, 0);
+    const std::string micro = MicroCell_Encode(bit);
+    const std::string path = UnitTest::ScratchDir() + "/plots.txt";
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "plots9 1\nplot 1 0.0 60000.0 0.0 3 0.0\n0 0 0 2147483646 0 0\n0 -2147483648 0 0 0 0\n0 1 2 3 0 0\n"
+               "wear 0 0.00\nformed 0\nbelts 0\nmicro 2\n2147483647 0 0 %s\n4 5 6 %s\n", micro.c_str(), micro.c_str());
+    rewind(f);
+    PlotSet set;
+    const bool ok = set.load(f);
+    fclose(f);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(set.plots.size(), 1u);
+    const Plot& p = *set.plots[0];
+    ASSERT_EQ(p.parts.size(), 3u);
+    EXPECT_EQ(p.parts[0].type, PartType::Count);
+    EXPECT_EQ(p.parts[1].type, PartType::Count);
+    EXPECT_EQ(p.partAt({ 1, 2, 3 }), 2);
+    EXPECT_EQ(p.micro.size(), 1u);
+    EXPECT_EQ(p.micro.count({ 4, 5, 6 }), 1u);
+}
+
 TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
     EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
@@ -4042,6 +4150,83 @@ TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
     EXPECT_EQ(p->dirtySectionCount(), 1);
     EXPECT_TRUE(p->sectionDirtyAt(chest));
     EXPECT_FALSE(p->sectionDirtyAt(cube));
+}
+
+// (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.
+TEST(PlotFarIncremental, OneEditReadsOnlyTheTouchedSections) {
+    long read[2] = {};
+    const int sizes[2] = { 4, 16 }; // sections per side of a slab: 16x the parts
+    for (int i = 0; i < 2; ++i) {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+        ASSERT_NE(p, nullptr);
+        for (int x = 0; x < sizes[i] * 16; ++x)
+            for (int z = 0; z < sizes[i] * 16; ++z) ASSERT_GE(p->place({ PartType::Cube, { x, 0, z }, 0, 0 }), 0);
+        FarTileCache cache;
+        std::unordered_set<Int3> tiles, dirty;
+        p->farTiles(tiles);
+        PlotFarSync(cache, *p, tiles, dirty);
+        FarMeshData data;
+        cache.bakeTile(FarTileOfD(p->origin), data);
+        ASSERT_GE(p->place({ PartType::Cube, { 8, 1, 8 }, 0, 0 }), 0);
+        const long before = Plot_Stats().farCellsRead, mergedBefore = cache.cellsMerged;
+        PlotFarSync(cache, *p, tiles, dirty);
+        read[i] = Plot_Stats().farCellsRead - before;
+        cache.bakeTile(FarTileOfD(p->origin), data);
+        EXPECT_LE(cache.cellsMerged - mergedBefore, 7 * 16 * 16 * 16) << "a bake after one edit merges only the touched sections";
+    }
+    EXPECT_EQ(read[0], read[1]) << "what an edit reads must not grow with the plot";
+    EXPECT_LE(read[1], 7 * 16 * 16 * 16);
+    EXPECT_GT(read[1], 0);
+}
+
+// (#5492) Merged section by section the far copy has the faces of the whole plot's merge, after edits too (a cell on a
+// section border placed and removed changes the neighbour section's hidden faces).
+TEST(PlotFarIncremental, SectionsBakeTheSameSurfaceAsTheWholePlot) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 1.0f, 1.0f, 1.0f });
+    ASSERT_NE(p, nullptr);
+    int border = -1; // the row cell just past the section border, with a neighbour in the first section
+    for (int x = 10; x < 22; ++x)
+        for (int y = 0; y < 3; ++y) {
+            const int part = p->place({ PartType::Cube, { x, y, 3 }, 0, 0 });
+            ASSERT_GE(part, 0);
+            if (x == 16 && y == 1) border = part;
+        }
+    auto area = [](const FarMeshData& d) {
+        double sum = 0.0;
+        for (size_t i = 0; i + 8 < d.pos.size(); i += 9) {
+            const Vector3 a{ d.pos[i], d.pos[i + 1], d.pos[i + 2] }, b{ d.pos[i + 3], d.pos[i + 4], d.pos[i + 5] }, c{ d.pos[i + 6], d.pos[i + 7], d.pos[i + 8] };
+            sum += 0.5 * Vector3Length(Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a)));
+        }
+        return sum;
+    };
+    FarTileCache cache;
+    std::unordered_set<Int3> tiles, dirty;
+    auto check = [&](const char* when) {
+        tiles.clear();
+        p->farTiles(tiles);
+        PlotFarSync(cache, *p, tiles, dirty);
+        std::vector<FarCell> cells; FarFrame frame;
+        PlotFarSnapshot(*p, cells, frame);
+        FarTileCache whole;
+        whole.invalidatePlot(1, 1, frame, cells, tiles, dirty);
+        double a = 0.0, b = 0.0;
+        for (const Int3& tk : tiles) {
+            FarMeshData inc, all;
+            cache.bakeTile(tk, inc);
+            whole.bakeTile(tk, all);
+            a += area(inc);
+            b += area(all);
+        }
+        EXPECT_GT(b, 0.0) << when;
+        EXPECT_NEAR(a, b, 1e-3) << when;
+    };
+    check("first");
+    ASSERT_TRUE(p->remove(border));
+    check("removed on a border"); // (15,1,3)'s +x face shows: its section must be re-read
+    ASSERT_GE(p->place({ PartType::Cube, { 16, 1, 3 }, 0, 0 }), 0);
+    check("placed on a border");
 }
 
 // (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own
@@ -4588,5 +4773,23 @@ TEST(Plot, RestoreAndPutAtKeepPartIndices) {
     EXPECT_EQ(empty.parts.size(), 5u);
     EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
     EXPECT_EQ(empty.partCount(), 1);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#5492) A section build's light probes read a cell of the plot's map once, however many rays pass through it: in a large
+// plot each read misses the CPU cache. One hollow 10x10x10 building: no ray leaves the 44^3 cells around it.
+TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    for (int x = 0; x < 10; ++x)
+        for (int y = 0; y < 10; ++y)
+            for (int z = 0; z < 10; ++z)
+                if (x == 0 || x == 9 || y == 0 || y == 9 || z == 0 || z == 9) {
+                    ASSERT_GE(p.place(Part{ PartType::Cube, { x + 3, y + 3, z + 3 }, 0, 0 }), 0);
+                }
+    const long before = Plot_SkyCellReads();
+    p.rebuildNow(nullptr);
+    EXPECT_GT(Plot_SkyCellReads(), before);
+    EXPECT_LE(Plot_SkyCellReads() - before, 44L * 44 * 44);
 }
 #endif

@@ -69,6 +69,44 @@ if [ -n "$run" ] && [ -d "$run" ]; then
         print "scenario: " $1 " -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)" }' \
         "$grouped" "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
     rm -f "$grouped"
+    # (#5791) What ran, in words, into the job summary: a scenario step the limit ended says how far it got, and the
+    # headless list says which share of it ran and passed (a scheduled run takes a fifth, #5455; green alone hides that).
+    say() { echo "$1"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '\n%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"; }
+    pct() { [ "$2" -gt 0 ] && echo " ($(($1 * 100 / $2))%)"; }
+    ended="a step or job time limit, or a cancel, ended it"
+    hparts=0 hran=0 hpassed=0 hplanned=0 hstopped=0
+    while IFS= read -r r; do
+        read -r logName rc planned < "$r"
+        case "$logName" in scenarios-extra.log) continue ;; scenarios-*.log) ;; *) continue ;; esac
+        part=${logName#scenarios-}; part=${part%.log}
+        # ran: a verdict other than RUNNING or SKIP
+        read -r ran passed < <(find "$run/scenarios/part$part" "$run/scenarios/$part" -name results.json "${fresh[@]}" 2> /dev/null |
+            while IFS= read -r rj; do grep -q '^  "runs": \[' "$rj" || grep -m1 '"verdict"' "$rj"; done |
+            awk '/"PASS"/ { p++ } !/"(RUNNING|SKIP)"/ { n++ } END { print n + 0, p + 0 }')
+        if [[ "$part" =~ ^[0-9]+$ ]]; then
+            hparts=$((hparts + 1)); hran=$((hran + ran)); hpassed=$((hpassed + passed)); hplanned=$((hplanned + ${planned:-0}))
+            [ "$rc" != started ] || hstopped=1
+        elif [ "$rc" = started ]; then
+            say "**$part scenarios: stopped at the limit, $ran of ${planned:-?} ran** ($passed passed; $ended)."
+        else
+            say "$part scenarios: $ran${planned:+ of $planned} ran, $passed passed."
+        fi
+    done < <(find "$run" -maxdepth 1 -name 'rc-*.txt' "${fresh[@]}" 2> /dev/null | sort)
+    if [ "$hparts" -gt 0 ]; then
+        [ "$hstopped" = 0 ] || say "**headless scenarios: stopped at the limit, $hran of $hplanned ran** ($hpassed passed; $ended)."
+        total=$hplanned note=""
+        if [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
+            total="" fifth=""
+            share=$(find "$run" -maxdepth 1 -name scenario-share.txt "${fresh[@]}" 2> /dev/null)
+            [ -z "$share" ] || read -r total fifth < "$share"
+            [ -z "$total" ] || note=" This scheduled run takes fifth $fifth of 5 ($hplanned scenarios): the other $((total - hplanned)) were not part of it."
+        fi
+        if [ -n "$total" ]; then
+            say "**headless scenarios: $hpassed of the $total selected passed$(pct "$hpassed" "$total"), $hran ran$(pct "$hran" "$total").** Skip-listed and filtered scenarios are not counted.$note"
+        else
+            say "**headless scenarios: $hpassed passed, $hran ran.** A scheduled run takes a fifth of the list; its size was not recorded."
+        fi
+    fi
     find "$run" -maxdepth 1 -name 'regression-summary-*.md' "${fresh[@]}" -exec cp {} "$dest/" \; 2> /dev/null
 fi
 # Retention: 30 days

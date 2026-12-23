@@ -1,0 +1,92 @@
+#ifndef RIVERSOLVE_H
+#define RIVERSOLVE_H
+
+// Step 2 of the one-terrain model (#2516), offline: the graded valley floor of every river, held within a limit of today's.
+// Nothing in the bake or the run-time ground calls this; the prototype's solver tool and its tests do (devriver.h shows the
+// result on one basin).
+
+#include <algorithm>
+#include <vector>
+
+namespace riversolve {
+
+struct Node {
+    int down = -1;       // the node this one drains to; -1: a mouth
+    float level = 0.0f;  // today's level (m); never rises going downstream
+    float len = 0.0f;    // m to `down`
+    float s = 1.0f;      // sqrt(discharge)
+    bool held = false;   // keeps today's level (lakes; everything outside the basin being solved)
+    bool anchor = false; // the graded base starts afresh here (lakes and filled basins)
+};
+
+constexpr float kMaxSlope = 0.15f; // the steepest link, where the limit allows it
+
+// topo (both functions): every node, sources first.
+
+// The graded base the floor aims at: each drainage tree gets one steepness U, so a link's graded drop is U x len / s,
+// followed up from the mouths and anchors. No node is above any node upstream of it.
+inline std::vector<float> Graded(const std::vector<int>& topo, const std::vector<Node>& nodes) {
+    const int n = (int)nodes.size();
+    std::vector<int> root(n, -1), base(n, -1);
+    std::vector<float> run(n, 0.0f); // sum of len / s from the node's base
+    std::vector<char> leaf(n, 1);
+    for (int i = n - 1; i >= 0; --i) {
+        const int k = topo[i], p = nodes[k].down;
+        root[k] = p < 0 ? k : root[p];
+        if (p >= 0) leaf[p] = 0;
+        if (p < 0 || nodes[k].anchor) { base[k] = k; continue; }
+        base[k] = base[p];
+        run[k] = run[p] + nodes[k].len / std::max(nodes[k].s, 0.05f);
+    }
+    std::vector<double> need(n, 0.0), have(n, 0.0);
+    for (int k = 0; k < n; ++k)
+        if (leaf[k]) { need[root[k]] += std::max(0.0f, nodes[k].level - nodes[base[k]].level); have[root[k]] += run[k]; }
+    std::vector<float> G(n, 0.0f);
+    for (int i = n - 1; i >= 0; --i) {
+        const int k = topo[i], p = nodes[k].down, r = root[k];
+        if (p < 0 || nodes[k].anchor) { G[k] = nodes[k].level; continue; }
+        const float U = have[r] > 0.0 ? (float)(need[r] / have[r]) : 0.0f;
+        G[k] = G[p] + U * nodes[k].len / std::max(nodes[k].s, 0.05f);
+    }
+    for (int k : topo)
+        if (const int p = nodes[k].down; p >= 0) G[p] = std::min(G[p], G[k]);
+    return G;
+}
+
+// The valley floor: within `limit` m of today's (up or down, never under its mouth), no link steeper than maxSlope where
+// that band allows it, and otherwise as near the target G as the band and "downhill" permit. Held nodes and mouths keep
+// today's level. The result never rises going downstream. A rock cut comes on top of the limit and is not made here (the
+// working values: floor 100 + cut 20 = 120 m down).
+inline std::vector<float> Fit(const std::vector<int>& topo, const std::vector<Node>& nodes, const std::vector<float>& G,
+                              float limit, float maxSlope = kMaxSlope) {
+    const int n = (int)nodes.size();
+    std::vector<float> mouth(n), lo(n), hi(n), L(n);
+    for (int i = n - 1; i >= 0; --i) { const int k = topo[i], p = nodes[k].down; mouth[k] = p < 0 ? nodes[k].level : mouth[p]; }
+    for (int k = 0; k < n; ++k) {
+        const bool fixed = nodes[k].down < 0 || nodes[k].held;
+        lo[k] = fixed ? nodes[k].level : std::max(nodes[k].level - limit, mouth[k]);
+        hi[k] = fixed ? nodes[k].level : nodes[k].level + limit;
+    }
+    for (int k : topo) { // sources first: what the rivers above allow
+        const int p = nodes[k].down;
+        if (p < 0) continue;
+        lo[k] = std::min(lo[k], hi[k]);
+        hi[p] = std::min(hi[p], hi[k]);
+        if (nodes[p].down >= 0) lo[p] = std::max(lo[p], lo[k] - maxSlope * nodes[k].len);
+    }
+    for (int i = n - 1; i >= 0; --i) { // downstream first
+        const int k = topo[i], p = nodes[k].down;
+        if (p < 0) { L[k] = nodes[k].level; continue; }
+        const float a = std::max(std::min(lo[k], hi[k]), L[p]), b = std::max(a, std::min(hi[k], L[p] + maxSlope * nodes[k].len));
+        L[k] = std::clamp(G[k], a, b);
+    }
+    return L;
+}
+
+inline std::vector<float> Floor(const std::vector<int>& topo, const std::vector<Node>& nodes, float limit) {
+    return Fit(topo, nodes, Graded(topo, nodes), limit);
+}
+
+} // namespace riversolve
+
+#endif
