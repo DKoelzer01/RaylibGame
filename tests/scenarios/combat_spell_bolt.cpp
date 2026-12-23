@@ -6,6 +6,7 @@
 #include "locallights.h"
 #include "player.h"
 #include "projectiles.h"
+#include "scene.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -35,7 +36,11 @@ SCENARIO("combat/spell-bolt") {
     s.tags = { "combat", "magic", "visual", "planet" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 120.0;
+    // (#5786) Software rendering (no GPU) can't finish this in the wall limit at the default settings: min preset, half
+    // render scale and minimal shadows. No check here judges the picture's quality.
+    s.env = { { "RAYLIBGAME_SETTINGS", "min" }, { "RAYLIBGAME_RENDER_SCALE", "50" } };
     s.step("stand at the start", 30.0, [](ScenarioCtx& c) {
+        Scene_SetShadowsMinimal(true); // (RAYLIBGAME_SHADOWS_MINIMAL does not take from a scenario)
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         player.flyMode = false;
