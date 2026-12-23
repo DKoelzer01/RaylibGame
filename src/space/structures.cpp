@@ -3184,6 +3184,23 @@ TEST(Structures, RuinEntryDistanceHoldsOn60kmBody) {
     EXPECT_EQ(enteredOutside, 0);
 }
 
+// (#5799) Short ground distances are exact on a 60 km body (a float acos of the dot read 0 or 21 m), and long ones still hold.
+TEST(Structures, GroundDistanceHoldsAtShortRange) {
+    const float R = 60000.0f;
+    const Vector3 a = Vector3Normalize({ 0.3f, 0.8f, -0.5f });
+    Vector3 t1, t2; TangentAxes(a, t1, t2);
+    float worst = 0.0f;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 200; ++metres) {
+            const float h = bearing * PI / 8.0f, r = metres / R;
+            const Vector3 b = Vector3Normalize(Vector3Add(a, Vector3Add(Vector3Scale(t1, cosf(h) * r), Vector3Scale(t2, sinf(h) * r))));
+            worst = std::max(worst, fabsf(GroundDistance(a, b, R) - metres));
+        }
+    EXPECT_LT(worst, 0.05f);
+    EXPECT_NEAR(GroundDistance(a, t1, R), PI * 0.5f * R, 0.1f);
+    EXPECT_NEAR(GroundDistance(a, Vector3Negate(a), R), PI * R, 0.1f);
+}
+
 // (#3822) The site scans see an UNBUILT precursor site: its tile is reserved, so no grid sample returns it.
 TEST(Structures, SiteScansSeeUnbuiltPrecursorSites) {
     Ensure();
