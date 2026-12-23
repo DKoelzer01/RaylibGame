@@ -1,7 +1,8 @@
 // net/craft-chests (#3912): a joined client asks the host to craft one item with useChests=true, and the host pays the
 // shortfall out of the chests near it (hostserver.cpp ChestsNear, within kChestRange 10.0 m). The crafter joins, a
 // chest with an iron ingot in it is laid at its feet and the craft comes back; a second chest ~20 m off is out of range, so
-// the same request is refused ("Missing items for iron_plate") and that chest keeps its ingots.
+// the same request is refused ("Missing items for iron_plate") and that chest keeps its ingots. He leaves and rejoins and is
+// sent the near chest's view again.
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes).
 #include "scenario.h"
 #include "factory.h"
@@ -44,6 +45,7 @@ struct State {
     bool sent = false;                    // the current step's craft has gone out (a step body re-runs until it returns true)
     size_t chatFrom = 0;                  // chat lines before the second request: only a new refusal counts
     uint32_t farPlot = 0;
+    bool rejoined = false;
     int farChest = -1;
 } S;
 bool ClientFrame(ScenarioCtx& c) {
@@ -187,6 +189,24 @@ SCENARIO("net/craft-chests") {
         c.eq("the host still holds one plate", Host_InventoryAmount(S.cl.welcome.session, "iron_plate"), 1);
         c.eq("the client still holds one plate", (double)S.inv.count("iron_plate"), 1);
         c.eq("the far chest keeps its ingots", (double)ChestIngot(S.body, S.farPlot, S.farChest), 2);
+        c.check("the crafter had the near chest's view", S.cl.lastMachineView.plot == S.plotId && S.cl.lastMachineView.part == S.chest);
+        NetClient_Disconnect(S.cl);
+        S.t0 = c.clock;
+        return true;
+    });
+
+    // The near chest does not change while he is away, so only a forgotten record sends its view to the new client.
+    s.step("he rejoins: the host tells him the near chest again", 40.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        RealTime();
+        if (c.clock - S.t0 < 1.0) { NetClient_Update(S.cl); c.waitingFor("the crafter away"); return false; }
+        if (!S.rejoined) { S.rejoined = true; S.cl = NetClient{}; NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", kPort), "crafter"); }
+        NetClient_Update(S.cl);
+        c.waitingFor(TextFormat("crafter %s, the chest's view", NetClient_StateName(S.cl.state)));
+        if (!(S.cl.state == NetClient::State::Joined && S.cl.lastMachineView.plot == S.plotId && S.cl.lastMachineView.part == S.chest)) {
+            if (c.clock - S.t0 > 20.0) c.fail(TextFormat("no chest view after the rejoin (crafter %s)", NetClient_StateName(S.cl.state)));
+            return false;
+        }
         NetClient_Disconnect(S.cl);
         return true;
     });
