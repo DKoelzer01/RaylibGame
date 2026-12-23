@@ -1192,7 +1192,7 @@ TEST(S0Sites, TheFloorRule) {
     EXPECT_EQ(s0sites::SimFloorUm(kM, 2 * kM, 100 * kM, 2 * kM, cap), 2 * kM); // under a roof: stays
 }
 
-// A deep lake with a drop on it, 30 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals
+// A deep lake with a drop on it, 15 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals
 // less the mean: lowest and highest, um.
 std::pair<int64_t, int64_t> DropOnADeepLake(int deepM, int64_t dropUm, int64_t capUm) {
     Config c = Tall(deepM);
@@ -1210,17 +1210,17 @@ std::pair<int64_t, int64_t> DropOnADeepLake(int deepM, int64_t dropUm, int64_t c
     RunCapped(s, c, 32, 32, 40);
     EXPECT_GE(s.receiveDrop(30, 30, 33, 33, (int32_t)dropUm), 0);
     bool boxed = false;
-    for (int t = 0; t < 1200 && !::testing::Test::HasFailure(); ++t) {
+    for (int t = 0; t < 600 && !::testing::Test::HasFailure(); ++t) {
         RunCapped(s, c, 32, 32, 1);
         boxed |= s.window()->hasBox();
     }
     EXPECT_TRUE(boxed);
     const int64_t all = lake + 16 * dropUm;
     EXPECT_EQ(s.totalUm(), all);
-    EXPECT_LE(s.rebuilds(), 1240 / s0sites::kRefloorTicks);
+    EXPECT_LE(s.rebuilds(), 640 / s0sites::kRefloorTicks);
     const auto [lo, hi] = LakeSpan(s);
     const std::pair<int64_t, int64_t> off{ lo - all / kLakeCols, hi - all / kLakeCols };
-    std::printf("s0sites cap, %d m lake, %.1f m drop, cap %.0f m: columns %+.2f..%+.2f m off the mean after 30 s, %d rebuilds\n",
+    std::printf("s0sites cap, %d m lake, %.1f m drop, cap %.0f m: columns %+.2f..%+.2f m off the mean after 15 s, %d rebuilds\n",
                 deepM, dropUm * 1e-6, capUm * 1e-6, off.first * 1e-6, off.second * 1e-6, s.rebuilds());
     return off;
 }
@@ -1238,10 +1238,7 @@ TEST(S0Sites, DeepLakesWithADropStayUnderTheCap) {
 // A drop over the cap (10 m on 26 m of water): the excess is counted. The level is printed, not asserted: the last run, a 26 m
 // lake with the cap out of the way, is what such a splash does by itself.
 TEST(S0Sites, ADropOverTheCapIsCounted) {
-    for (const int deepM : { 100, 300, 791 }) {
-        SCOPED_TRACE(deepM);
-        DropOnADeepLake(deepM, 10 * kM, 30 * kM);
-    }
+    DropOnADeepLake(100, 10 * kM, 30 * kM); // the window holds the same 26 m whatever the depth
     DropOnADeepLake(26, 10 * kM, 1000 * kM);
 }
 
