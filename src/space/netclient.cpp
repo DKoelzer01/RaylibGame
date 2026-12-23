@@ -229,14 +229,14 @@ namespace {
                 (unsigned long long)mine, (unsigned long long)host);
         fclose(f);
     }
-    // (#3699) Seconds between automatic compares, from RAYLIBGAME_RESYNC_EVERY: 0 or less = off, else at least 8 (the
-    // server limits how often it takes one); unset or not a number: 10 minutes.
+    // (#3699) Seconds between automatic compares, from RAYLIBGAME_RESYNC_EVERY: 0 or less = off, else at least 10 (the
+    // server takes one per 10 s); unset or not a number: 10 minutes.
     double ResyncEvery(const char* s) {
         if (!s) return 600.0;
         char* end = nullptr;
         const double v = strtod(s, &end);
         if (end == s || *end || !std::isfinite(v)) return 600.0;
-        return v > 0.0 ? std::max(v, 8.0) : 0.0;
+        return v > 0.0 ? std::max(v, 10.0) : 0.0;
     }
     // (#3699) True: the automatic compare already refetched this exact difference and it came back (see resyncSeen).
     bool ResyncKnown(NetClient& c, uint64_t body, uint64_t key, uint64_t mine, uint64_t host) {
@@ -265,7 +265,7 @@ namespace {
             } else if (p && p->plots && !c.syncAssumeEmpty) mine = Region_Hash(Plots_Blob(*p->plots));
             if (mine == e.hash) continue;
             if (held) {
-                if (ResyncKnown(c, e.body, e.key, mine, e.hash)) continue;
+                if (p && ResyncKnown(c, e.body, e.key, mine, e.hash)) continue; // (no body: nothing to refetch into yet)
                 DumpDesync(c, e.body, e.key, mine, e.hash);
             }
             want.bits[i / 8] |= (uint8_t)(1u << (i % 8));
@@ -279,6 +279,7 @@ namespace {
                 if (!p || listed[body].count(k) || ResyncKnown(c, body, k, mine, 0)) continue;
                 DumpDesync(c, body, k, mine, 0);
                 if (Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
+                else c.resyncSeen.erase(at);
             }
         } else if (install && !c.syncAssumeEmpty) {
             for (Planetoid* p : Planetoid::All()) {
@@ -287,6 +288,7 @@ namespace {
                     if (!listed[p->netId].count(k) && Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
             }
         }
+        c.resyncWanted = held != nullptr;
         SendMsg(c, want);
     }
     void OnMessage(NetClient& c, const NetMessage& m) {
@@ -484,13 +486,16 @@ namespace {
                 c.syncWanted[d.entry] = 0; ++c.syncEntriesDone;
                 std::vector<uint8_t> plain; // (sent DEFLATE-compressed; hashed as stored)
                 SyncInflate(buf, e.size, plain); // #3550: capped; a damaged stream leaves plain empty, the hash check counts it bad
+                bool installed = false;
                 if (Region_Hash(plain) != e.hash) ++c.syncHashBad;
                 else if (!Host_Listening()) {
                     if (Planetoid* p = Planetoid::findNet(e.body)) {
                         const bool ok = e.kind == NetSyncKind::Region ? Region_Install(*p, e.key, plain.data(), plain.size()) : Plots_Install(*p, plain);
                         if (ok) ++c.syncInstalled; else ++c.syncHashBad;
+                        installed = ok;
                     }
                 }
+                if (c.resyncing && !installed) c.resyncSeen.erase({ e.body, e.key }); // (not refetched after all)
                 c.syncBuf.erase(d.entry); c.syncGot.erase(d.entry);
                 return;
             }
@@ -501,6 +506,9 @@ namespace {
                 if (!c.resyncing) c.syncDoneAt = GetTime(); // the join's: remote edit sounds are muted for 1 s after it
                 if (c.resyncing) {
                     c.resyncing = false;
+                    for (size_t i = 0; c.resyncWanted && i < c.syncWanted.size(); ++i) // (asked for, never completed)
+                        if (c.syncWanted[i]) c.resyncSeen.erase({ c.syncIndex[i].body, c.syncIndex[i].key });
+                    c.resyncWanted = false;
                     const std::string result = c.resyncDiffered ? "resync: " + std::to_string(c.resyncDiffered) + " terrain regions differed (saves/desync_dump.txt)"
                                                                 : std::string("resync: the terrain matches the server's");
                     if (!c.resyncQuiet) c.chat.push_back(MsgChat{ 0, result });
@@ -512,6 +520,7 @@ namespace {
                 std::vector<NetMessage> held;
                 held.swap(c.syncQueue);
                 for (const NetMessage& q : held) OnMessage(c, q);
+                if (c.resyncAgain) { c.resyncAgain = false; NetClient_Resync(c); } // (#3699) typed during an automatic one
                 return;
             }
             case NetMsg::PartRefused: {
@@ -1363,7 +1372,10 @@ bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t tal
 void NetClient_Resync(NetClient& c) {
     if (c.state != NetClient::State::Joined) return;
     if (c.syncing || (c.resyncAsked && GetTime() - c.resyncAskedAt < 10.0)) {
-        if (c.resyncQuiet) c.resyncQuiet = false; // an automatic one is running: it answers this ask
+        // An automatic one is running: it answers this ask, unless it already chose what to fetch (and may have left
+        // regions alone), then a full one follows it.
+        if (c.resyncQuiet && c.resyncWanted) { c.resyncAgain = true; c.chat.push_back(MsgChat{ 0, "resync: runs after the one in progress" }); }
+        else if (c.resyncQuiet) c.resyncQuiet = false;
         else c.chat.push_back(MsgChat{ 0, "resync: already running, try again shortly" });
         return;
     }
@@ -1750,7 +1762,8 @@ TEST(NetClientResync, IntervalFromTheEnvironment) {
     EXPECT_EQ(ResyncEvery("nan"), 600.0);
     EXPECT_EQ(ResyncEvery("0"), 0.0);
     EXPECT_EQ(ResyncEvery("-5"), 0.0);
-    EXPECT_EQ(ResyncEvery("0.01"), 8.0);
+    EXPECT_EQ(ResyncEvery("0.01"), 10.0);
+    EXPECT_EQ(ResyncEvery("8"), 10.0);
     EXPECT_EQ(ResyncEvery("90"), 90.0);
 }
 
@@ -1763,6 +1776,37 @@ TEST(NetClientResync, TheAutomaticOneLeavesARecurringDifferenceAlone) {
     EXPECT_FALSE(ResyncKnown(c, 1, 3, 11, 21)) << "another region";
     c.resyncQuiet = false;
     EXPECT_FALSE(ResyncKnown(c, 1, 2, 11, 21)) << "a typed /resync fetches all that differs";
+}
+
+TEST(NetClientResync, OnlyAnInstalledRefetchIsRemembered) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 500.0f);
+    body.netId = 4242;
+    NetClient c; c.state = NetClient::State::Joined; c.syncing = c.resyncing = c.resyncQuiet = true; c.syncSnapshot = 7;
+    c.syncIndex = { { NetSyncKind::Region, 4242, 1, 4, 11 }, { NetSyncKind::Region, 999999, 2, 4, 22 } }; // (no body 999999)
+    const NetResyncHashes held;
+    SendWant(c, &held);
+    EXPECT_EQ(c.resyncSeen.count({ 4242, 1 }), 1u);
+    EXPECT_EQ(c.resyncSeen.count({ 999999, 2 }), 0u) << "no body: nothing was refetched";
+    MsgSyncDone d; d.snapshot = 7; // the entry never came
+    NetWriter wr; NetWrite(wr, d); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    EXPECT_TRUE(c.resyncSeen.empty()) << "the fetch failed: the next compare tries again";
+}
+
+TEST(NetClientResync, TypedAfterTheAutomaticOneChoseRunsAFullOneNext) {
+    NetClient c; c.state = NetClient::State::Joined; c.syncing = c.resyncing = c.resyncQuiet = true; c.syncSnapshot = 7;
+    NetClient_Resync(c);
+    EXPECT_FALSE(c.resyncQuiet) << "nothing chosen yet: the running one answers";
+    c.resyncQuiet = c.resyncWanted = true;
+    NetClient_Resync(c);
+    EXPECT_TRUE(c.resyncQuiet);
+    EXPECT_TRUE(c.resyncAgain);
+    MsgSyncDone d; d.snapshot = 7;
+    NetWriter wr; NetWrite(wr, d); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    EXPECT_FALSE(c.resyncAgain);
+    EXPECT_TRUE(c.resyncAsked) << "the full one is asked for";
+    EXPECT_FALSE(c.resyncQuiet);
 }
 
 TEST(NetClientResync, ItsEndKeepsTheJoinSyncTime) {

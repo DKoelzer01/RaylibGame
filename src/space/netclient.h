@@ -212,6 +212,8 @@ struct NetClient {
     bool resyncAsked = false, resyncing = false; // (#3699) /resync: asked, then comparing
     double resyncAskedAt = 0.0;                  // an unanswered ask is forgotten after 10 s
     bool resyncQuiet = false;                    // the running one is automatic: no chat line
+    bool resyncWanted = false;                   // its SyncWant is sent: what it fetches is chosen
+    bool resyncAgain = false;                    // /resync typed after that: a full one follows
     int resyncDiffered = 0;                      // regions the last resync found different (each in saves/desync_dump.txt)
     std::future<NetResyncHashes> resyncHashes;   // valid: a resync's compare waits for it
     // (body, region) -> (ours, the server's) when last refetched: the same pair again is a difference refetching does not
