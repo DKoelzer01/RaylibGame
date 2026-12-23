@@ -258,7 +258,7 @@ void Site::swapIn(Built b) {
     const bool moved = h != nullptr;
     std::vector<uint8_t> keep;
     if (moved) {
-        keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
+        if (!std::getenv("X_NOCARRY")) keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
         close(b.ox, b.oy, keep);
     }
     std::unique_ptr<swe::Hybrid> old = std::move(h);
@@ -289,7 +289,7 @@ void Site::swapIn(Built b) {
                 }
         }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
-    startFlow(b.sections, keep);
+    if (!std::getenv("X_NOFLOW")) startFlow(b.sections, keep);
     for (const Built::Src& q : b.srcs) {
         h->setSourceMm3s(q.i, q.j, q.rate);
         srcRate += q.rate;
