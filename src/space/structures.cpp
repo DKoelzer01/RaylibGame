@@ -69,6 +69,7 @@ struct Set {
     std::vector<std::pair<Int3, float>> mounds; // (#3244 E13 C36b) terrain fills from a worn v2 build: (cell before turning, radius m)
     std::string pool;            // (#3159) plan pool kind: "ruin" | "camp" (plans <kind>); empty = a literal set
     int floorMat = -1;           // (#3979) a built plan's ground-floor material
+    std::string culture, sizeClass; // (#3979) a v2 plan's, for its foundation rule; empty: the set's kind
     int plan = -1;               // (#3159) plan this set's site builds (-2: none, RuleWrite); unused for literal sets
 };
 std::vector<Set> sets;
@@ -282,11 +283,73 @@ bool LoadSet(const std::string& path, Set& s) {
     return true;
 }
 
+// (#3979) Foundations by building age and size: resources/data/foundations.txt, first match wins.
+struct FootRule { std::string who, size, style = "extend", material = "same"; float maxRise = 0.0f; int pierEvery = 0; };
+std::vector<FootRule> footRules;
+int footMaxDrop = 16;    // cells: the furthest a footing runs down
+bool noFootings = false; // tests: the site as built without footings
+void LoadFootings() {
+    FILE* f = fopen("resources/data/foundations.txt", "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        std::stringstream ss(line);
+        std::string cmd;
+        FootRule r;
+        if (!(ss >> cmd)) continue;
+        if (cmd == "max_drop") ss >> footMaxDrop;
+        else if (cmd == "rule" && ss >> r.who >> r.size >> r.style >> r.material >> r.maxRise >> r.pierEvery) footRules.push_back(r);
+    }
+    fclose(f);
+}
+const FootRule& FootRuleFor(const Set& S) {
+    static const FootRule plain;
+    const std::string& who = S.culture.empty() ? S.kind : S.culture;
+    for (const FootRule& r : footRules)
+        if ((r.who == "*" || r.who == who) && (r.size == "*" || r.size == S.sizeClass)) return r;
+    return plain;
+}
+
+// Which foot columns get a footing. piers: per connected run of columns, one wherever no pier of that run stands within
+// `every` cells, its posts, ends and corners (neighbours on both axes) considered first; any other style: all of them.
+std::set<std::pair<int, int>> FootingColumns(const std::map<std::pair<int, int>, uint8_t>& foot, int every) {
+    std::set<std::pair<int, int>> out;
+    if (every <= 0) { for (const auto& c : foot) out.insert(c.first); return out; }
+    static const int kStep[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+    std::set<std::pair<int, int>> seen;
+    for (const auto& start : foot) {
+        if (!seen.insert(start.first).second) continue;
+        std::vector<std::pair<int, int>> run{ start.first };
+        std::vector<std::pair<int, std::pair<int, int>>> order; // (0: post, end or corner; 1: the rest, column)
+        for (size_t i = 0; i < run.size(); ++i) {
+            int near = 0;
+            bool onX = false, onZ = false;
+            for (const auto& d : kStep) {
+                const std::pair<int, int> n{ run[i].first + d[0], run[i].second + d[1] };
+                if (!foot.count(n)) continue;
+                ++near;
+                (d[0] != 0 ? onX : onZ) = true;
+                if (seen.insert(n).second) run.push_back(n);
+            }
+            order.push_back({ near <= 1 || (onX && onZ) ? 0 : 1, run[i] });
+        }
+        std::sort(order.begin(), order.end());
+        std::vector<std::pair<int, int>> piers;
+        for (const auto& [rank, c] : order)
+            if (std::none_of(piers.begin(), piers.end(), [&](const std::pair<int, int>& q) { return std::max(abs(q.first - c.first), abs(q.second - c.second)) < every; }))
+                piers.push_back(c);
+        out.insert(piers.begin(), piers.end());
+    }
+    return out;
+}
+
 void Ensure() {
     if (loaded) return;
     loaded = true;
     LoadLoot();
     LoadRelics();
+    LoadFootings();
     std::error_code ec;
     std::vector<std::string> files;
     if (fs::exists("resources/structures", ec))
@@ -488,7 +551,7 @@ bool Wet(const PlanetField& pf, Vector3 d) { // the sea, or a river or lake at t
 }
 // Whether a set's footprint suits a spot (#164 design): dry at the centre, the corners and the edge midpoints of the
 // footprint grown by kWaterMargin, and at most kMaxRise between the lowest and highest of the footprint's own points.
-bool SpotOk(const PlanetField& pf, Vector3 dir, Int3 size, const char** why) {
+bool SpotOk(const PlanetField& pf, Vector3 dir, Int3 size, const char** why, float maxRise = 0.0f) {
     Vector3 t1, t2; TangentAxes(dir, t1, t2);
     const float half = 0.5f * kCellSize * std::max(size.x, size.z);
     float lo = 1e9f, hi = -1e9f;
@@ -499,7 +562,7 @@ bool SpotOk(const PlanetField& pf, Vector3 dir, Int3 size, const char** why) {
         const float e = pf.elevation(at(half));
         lo = std::min(lo, e); hi = std::max(hi, e);
     }
-    if (hi - lo > kMaxRise) { if (why) *why = "too steep"; return false; }
+    if (hi - lo > (maxRise > 0.0f ? maxRise : kMaxRise)) { if (why) *why = "too steep"; return false; }
     return true;
 }
 // (#3159) A pool set's footprint before it builds: a fixed guess per kind (56 cells = 28 m for a ruin, 48 = 24 m, the
@@ -555,7 +618,7 @@ Site RingSite(const PlanetField& pf, Vector3 start, int k) {
         const Vector3 d = Vector3Normalize(Vector3Add(start, Vector3Add(Vector3Scale(t1, cosf(ang) * dist / pf.radius), Vector3Scale(t2, sinf(ang) * dist / pf.radius))));
         if (Wet(pf, d)) continue;
         const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), kKinds[k], h, true); // no guards this near the start
-        if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
+        if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue; // the site check's own limit: a tighter one would move the camp on a saved world (#3979)
         if (k == 1) { const Site camp = RingSite(pf, start, 0); if (camp.any && GroundDistance(camp.dir, d, pf.radius) < kSpawnKeepOut) continue; }
         s.any = true; s.set = set; s.plan = PickPlan(sets[set], h); s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
         return cache[key] = s;
@@ -591,7 +654,7 @@ RiftPair RiftPairFor(const PlanetField& pf, Vector3 start, const std::string& bo
             d = Vector3Normalize(Vector3Add(start, Vector3Add(Vector3Scale(t1, cosf(phi) * r), Vector3Scale(t2, sinf(phi) * r))));
             if (Wet(pf, d)) continue;
             if (GroundDistance(d, start, pf.radius) < kSpawnKeepOut) continue;
-            if (!SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
+            if (!SpotOk(pf, d, SiteSize(sets[set]), nullptr, FootRuleFor(sets[set]).maxRise)) continue;
             if (k == 1 && GroundDistance(pair.ends[0].dir, d, pf.radius) < kRiftApart) continue;
             s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
             // End 1's soft biome preference: a draw whose biome differs from end 0's replaces it and stops.
@@ -623,7 +686,7 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
             for (const Site& o : out) if (GroundDistance(o.dir, d, pf.radius) < kPrecursorApart) { near = true; break; }
             if (near) continue;
             const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), "ruin", h);
-            if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
+            if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr, FootRuleFor(sets[set]).maxRise)) continue;
             s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
             break;
         }
@@ -667,7 +730,7 @@ Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radiu
         for (int k = 0; k < 2 && !nearRing; ++k) { const Site r = RingSite(pf, start, k); nearRing = r.any && GroundDistance(r.dir, d, radius) < kSpawnKeepOut; }
         if (nearRing) continue;
         const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), nullptr, h);
-        if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
+        if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr, FootRuleFor(sets[set]).maxRise)) continue;
         s.any = true; s.set = set; s.plan = PickPlan(sets[set], h); s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
         return s;
     }
@@ -719,7 +782,7 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
         const auto& [p, table] = job.parts[job.next++];
         const int idx = plot->place(p);
         if (idx >= 0) {
-            const bool floor = table == "floor"; // (#3979) its cells are in the site's interior cut: no foundation
+            const bool floor = table == "floor" || table == "footing"; // (#3979) set into the ground or the interior cut: no foundation
             if (!floor) BuildTool_LayFoundation(body, *plot, p);
             ++lastPlaced;
             if (table.compare(0, 6, "break:") == 0) breakables.push_back({ body.name, plot->id, idx, p.origin, p.type, table.substr(6), Hash(job.seed + idx) }); // a prop that breaks open (#1641 slice 2c)
@@ -1236,6 +1299,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             out.bury = forcedBuilt->bury; out.guards = forcedBuilt->guards;
             out.mounds = forcedBuilt->mounds;
             out.floorMat = forcedBuilt->floorMat;
+            out.culture = forcedBuilt->culture; out.sizeClass = forcedBuilt->sizeClass;
             built = true;
         } else {
             const SiteBrief brief = StructPlan_PlaceholderBrief(S0.kind, BiomeName((Biome)biome), site.seed);
@@ -1254,6 +1318,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             poolSet.guards.clear();
             poolSet.mounds = out.mounds;
             poolSet.floorMat = out.floorMat;
+            poolSet.culture = out.culture; poolSet.sizeClass = out.sizeClass;
             for (const auto& g : out.guards) poolSet.guards.push_back({ g.first, g.second });
             Sp = &poolSet;
         } else {
@@ -1279,7 +1344,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         lo = std::min(lo, ek); hi = std::max(hi, ek);
     }
     (void)hi; // (the footprint's rise is SpotOk's)
-    if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
+    // (#3979) A ring site is not retested: RingSite chose it on the guessed footprint and the map points at it.
+    const bool ringSite = tile >= kRingTile && tile < kPrecursorTile;
+    if (const char* why = ""; !force && !ringSite && !SpotOk(pf, site.dir, S.size, &why, FootRuleFor(S).maxRise)) { lastSkip = why; return -1; }
     if (!body.plots) body.plots = std::make_unique<PlotSet>();
     if (!force && body.plots->plotFor(ground, 40.0f, false)) { lastSkip = "a build nearby"; return -1; }
     Plot* plot = body.plots->plotFor(ground, 0.0f, true);
@@ -1298,6 +1365,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     // each copied the edit map and queued its remesh (a site took 410 ms on the sandbox).
     std::vector<TerrainEdit> siteEdits;
     std::vector<Part> floorParts; // (#3979) pool builds: the ground floor, in placed cells
+    std::vector<SiteRect> insideRects; // pool builds: the inside, in the wall grid's frame
+    static const bool footingsOff = getenv("RAYLIBGAME_STRUCTURE_FOOTINGS") && getenv("RAYLIBGAME_STRUCTURE_FOOTINGS")[0] == '0'; // (A/B captures)
+    const bool footings = !noFootings && !footingsOff;
     // Wonders shape the ground first (#164): each carve turned with the site, from the site's centre at ground level.
     for (const auto& c : S.carves) {
         Vector3 o = c.first;
@@ -1344,7 +1414,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         static const bool interiors = !(getenv("RAYLIBGAME_STRUCTURE_INTERIORS") && getenv("RAYLIBGAME_STRUCTURE_INTERIORS")[0] == '0'); // (A/B: 0 = the pad only)
         // (#3244 part 12) pool (v2) builds: the wall columns (foot rows) and the inside, as rectangles; the old box cut the whole bounding box (eaves, an L plan's empty corner) down to the floor: a moat
         const int gridW = mx.x - mn.x + 1, gridH = mx.z - mn.z + 1;
-        std::vector<uint8_t> wallGrid; std::vector<SiteRect> insideRects;
+        std::vector<uint8_t> wallGrid;
         if (!S.pool.empty()) {
             wallGrid.assign((size_t)gridW * (size_t)gridH, 0);
             for (const Int3& c : solidCell) if (c.y == 0 || c.y == 1) wallGrid[(c.x - mn.x) + (c.z - mn.z) * gridW] = 1;
@@ -1444,6 +1514,45 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         job.parts.push_back({ p, table });
     }
     for (Part p : floorParts) { p.material = (uint8_t)BiomeStone(p.material, biome); job.parts.push_back({ p, "floor" }); } // (#3979) after the decay step: a floor never decays away
+    // (#3979) On broken ground the floor (level, from the footprint's corners) stands over dips: footings run from the
+    // foot row down to the ground, as the set's rule says. Probed before the site's edits, which cut nothing that low.
+    if (S.carves.empty() && S.yOffset == 0 && footings) {
+        const FootRule& rule = FootRuleFor(S);
+        std::map<std::pair<int, int>, uint8_t> foot; // (x, z) -> the material of the part standing there
+        for (const auto& [p, table] : job.parts) {
+            if (table == "floor") continue;
+            Footprint(p, fp);
+            for (const auto& c : fp)
+                if (c.first.y == dy) foot[{ c.first.x, c.first.z }] = IsShape(p.type) ? p.material : (uint8_t)std::max(0, BuildMaterialForItem("stone_brick"));
+        }
+        for (const auto& [p, table] : job.parts) // what stands on the ground floor's slabs is carried by the floor
+            if (table == "floor") { Footprint(p, fp); for (const auto& c : fp) foot.erase({ c.first.x, c.first.z }); }
+        const int item = rule.material == "same" ? -1 : BuildMaterialForItem(rule.material.c_str());
+        int deepest = 0;
+        for (const auto& col : FootingColumns(foot, rule.style == "piers" ? rule.pierEvery : 0)) {
+            const uint8_t mat = item >= 0 ? (uint8_t)BiomeStone(item, biome) : foot[col];
+            int drop = 0; // cells of air over the ground; no ground within reach: no footing (it would hang)
+            auto air = [&](int d) { return body.densityAt(plot->toBody({ (col.first + 0.5f) * kCellSize, (dy - d + 0.5f) * kCellSize, (col.second + 0.5f) * kCellSize })) < ISO_LEVEL; };
+            while (drop <= footMaxDrop && air(drop + 1)) ++drop;
+            if (drop > footMaxDrop) continue;
+            for (int d = 1; d <= drop; ++d) job.parts.push_back({ Part{ PartType::Cube, { col.first, dy - d, col.second }, 0, mat }, "footing" });
+            deepest = std::max(deepest, drop);
+        }
+        if (rule.style == "embank" && deepest > 0) // the ground filled in behind the retaining footings, under the floor's row
+            for (const SiteRect& r : insideRects) {
+                const float x0 = (mn.x + r.x0 + shift.x) * kCellSize, x1 = (mn.x + r.x1 + 1 + shift.x) * kCellSize;
+                const float z0 = (mn.z + r.z0 + shift.z) * kCellSize, z1 = (mn.z + r.z1 + 1 + shift.z) * kCellSize;
+                const float y0 = (dy - deepest) * kCellSize, y1 = (dy - 1) * kCellSize;
+                if (y1 <= y0) continue;
+                TerrainEdit t{};
+                t.fill = true; t.box = true;
+                t.center = plot->toBody({ 0.5f * (x0 + x1), 0.5f * (y0 + y1), 0.5f * (z0 + z1) });
+                t.half = { 0.5f * (x1 - x0), 0.5f * (y1 - y0), 0.5f * (z1 - z0) };
+                t.ax = plot->east; t.ay = plot->up; t.az = plot->north;
+                t.radius = Vector3Length(t.half);
+                job.edits.push_back(t);
+            }
+    }
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
     uint32_t dh = Hash((uint64_t)site.seed ^ 0xd0d0ull);
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
@@ -2218,14 +2327,14 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
         if (!plot || plot->parts.empty()) { r.cells = -1; r.skip = "no plot or parts there"; out.push_back(r); continue; }
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) continue; lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         const bool planned = !sets[i].pool.empty();
         r.planned = planned;
         std::vector<SiteRect> walls;
         if (planned) {
             const int w = hi.x - lo.x + 1, h = hi.z - lo.z + 1;
             std::vector<uint8_t> wall((size_t)w * (size_t)h, 0);
-            for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y <= lo.y + 1) wall[(c.first.x - lo.x) + (c.first.z - lo.z) * w] = 1; }
+            for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y >= lo.y && c.first.y <= lo.y + 1) wall[(c.first.x - lo.x) + (c.first.z - lo.z) * w] = 1; }
             walls = SiteInteriorRects(wall, w, h);
         }
         for (int x = lo.x + 1; x < hi.x; ++x)
@@ -2317,7 +2426,7 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         }
         pending.erase(pending.begin() + (long)p0, pending.end());
         std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
-        local.erase(std::remove_if(local.begin(), local.end(), IsSiteFloorPart), local.end()); // (#3979)
+        local.erase(std::remove_if(local.begin(), local.end(), [](const Part& p) { std::vector<std::pair<Int3, CellShape>> c; Plot::Footprint(p, c); return IsSiteFloorPart(p) || c[0].first.y < lastSiteFloorY; }), local.end()); // (#3979)
         for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
         for (auto& l : loots) l.second = { l.second.x - lo.x, l.second.y - lo.y, l.second.z - lo.z };
         std::vector<SpIssue> iss;
@@ -2401,6 +2510,12 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         Site s; s.any = true; s.set = ruinSet; s.plan = -1; s.quarters = i & 3; s.seed = h;
         s.dir = Vector3Normalize(Vector3Add(up, Vector3Scale(side, dist / pf->radius)));
         const size_t p0 = pending.size();
+        if (getenv("RAYLIBGAME_GALLERY_HOLE")) { // (#3979) broken ground under the side the close frames look from
+            const Vector3 at = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir) - 1.0f);
+            TerrainEdit hole{ Vector3Add(at, Vector3Scale(Vector3Normalize(Vector3CrossProduct(s.dir, Vector3{ 0, 1, 0 })), 4.0f)), 5.0f, 0.0f };
+            hole.carve = true;
+            ApplyTerrainEdit(body, hole, EditCause::Structure);
+        }
         forcedBuilt = &built;
         const int placed = BuildSite(&world, body, *pf, kRingTile + 500 + (uint64_t)i, s, true);
         forcedBuilt = nullptr;
@@ -2513,7 +2628,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
                 }
         std::vector<std::pair<std::string, Int3>> loots;
         std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
-        local.erase(std::remove_if(local.begin(), local.end(), IsSiteFloorPart), local.end()); // (#3979)
+        local.erase(std::remove_if(local.begin(), local.end(), [](const Part& p) { std::vector<std::pair<Int3, CellShape>> c; Plot::Footprint(p, c); return IsSiteFloorPart(p) || c[0].first.y < lastSiteFloorY; }), local.end()); // (#3979)
         for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
         std::vector<SpIssue> vissues;
         StructPlan_ValidateParts(local, loots, kd->name, vissues, brief.size);
@@ -2945,6 +3060,7 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
     int parts[2] = {}, strokes[2] = {}, floorParts = 0;
     const bool wasNoDungeons = noDungeons;
     noDungeons = true;
+    noFootings = true; // (the floor's cost alone)
     for (int withFloor = 0; withFloor < 2; ++withFloor) {
         Planetoid body("floorcost", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
         body.field = pf;
@@ -2965,6 +3081,7 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
                 }
     }
     noDungeons = wasNoDungeons;
+    noFootings = false;
     Structures_Reset();
     sets.resize(realSets);
     printf("floor cost, small medieval cottage: parts %d -> %d (%d floor parts), terrain edits %d -> %d\n",
@@ -2972,6 +3089,118 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
     EXPECT_GT(floorParts, 0);
     EXPECT_EQ(parts[1] - parts[0], floorParts);
     EXPECT_LE(strokes[1] - strokes[0], 0); // the floor cuts no foundations of its own
+}
+
+// (#3979) Foot columns with no footed column (bottom on ground) within `reach` cells: what would be left over air.
+int UnsupportedColumns(Planetoid& body, const Plot& plot, int reach, int& columns) {
+    std::set<std::pair<int, int>> foot, grounded;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& p : plot.parts) {
+        Plot::Footprint(p, fp);
+        for (const auto& c : fp)
+            if (c.first.y == lastSiteFloorY && !IsSiteFloorPart(p)) foot.insert({ c.first.x, c.first.z });
+    }
+    for (const Part& p : plot.parts) // what stands on the ground floor's slabs is carried by the floor
+        if (IsSiteFloorPart(p)) { Plot::Footprint(p, fp); for (const auto& c : fp) foot.erase({ c.first.x, c.first.z }); }
+    for (const auto& col : foot) {
+        int y = lastSiteFloorY;
+        while (plot.partAt({ col.first, y - 1, col.second }) >= 0 && !IsSiteFloorPart(plot.parts[plot.partAt({ col.first, y - 1, col.second })])) --y;
+        const Vector3 below = plot.toBody({ (col.first + 0.5f) * kCellSize, (y - 0.5f) * kCellSize, (col.second + 0.5f) * kCellSize });
+        if (body.densityAt(below) >= ISO_LEVEL) grounded.insert(col);
+    }
+    columns = (int)foot.size();
+    return (int)std::count_if(foot.begin(), foot.end(), [&](const std::pair<int, int>& c) {
+        return std::none_of(grounded.begin(), grounded.end(), [&](const std::pair<int, int>& g) { return std::max(abs(g.first - c.first), abs(g.second - c.second)) <= reach; });
+    });
+}
+
+TEST(StructuresSite, NoColumnOverAirOnBrokenGround) {
+    Ensure();
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    const Vector3 spawn = pf->findSpawnDir(7u);
+    Vector3 t1, t2; TangentAxes(spawn, t1, t2);
+    const size_t realSets = sets.size();
+    Set pool; pool.name = "Footing pool"; pool.kind = "foottest"; pool.pool = "ruin";
+    sets.push_back(pool);
+    const bool wasNoDungeons = noDungeons;
+    noDungeons = true;
+    const struct { const char* culture; const char* building; const char* size; const char* style; } kCases[] = {
+        { "medieval", "cottage", "small", "avoid" }, { "medieval", "hall", "medium", "embank" }, { "colony", "hab", "medium", "piers" } };
+    int natural = 0; // cases whose natural site failed without footings
+    for (const auto& kc : kCases) {
+        SiteBrief brief;
+        brief.building = kc.building; brief.culture = kc.culture; brief.size = kc.size; brief.storeys = 1;
+        SpBuilt house; std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, 1u, house, issues)) << kc.building;
+        sets.back().culture = house.culture; sets.back().sizeClass = house.sizeClass;
+        const FootRule rule = FootRuleFor(sets.back());
+        EXPECT_EQ(rule.style, kc.style);
+        // A natural site, unedited: of those the site check accepts, the one whose ground falls furthest under the floor
+        // (BuildSite's: the lowest of four corners) along the wall line, 1 m inside the pad.
+        Vector3 slope = spawn;
+        float dip = 0.0f;
+        {
+            Planetoid scratch("footscratch", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+            scratch.field = pf;
+            scratch.plots = std::make_unique<PlotSet>();
+            const float half = 0.5f * kCellSize * std::max(house.size.x, house.size.z);
+            const float wx = 0.5f * kCellSize * house.size.x - 1.0f, wz = 0.5f * kCellSize * house.size.z - 1.0f;
+            auto elev = [&](Vector3 p) { return pf->elevation(Vector3Normalize(p)); };
+            for (int k = 1; k < 6000; ++k) {
+                const float a = 2.4f * k, d = 200.0f + 2.0f * k;
+                const Vector3 dir = Vector3Normalize(Vector3Add(spawn, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a))), d / pf->radius)));
+                const float e = pf->elevation(dir);
+                const Vector3 u = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 v = Vector3CrossProduct(u, dir);
+                const Vector3 ground = Vector3Scale(dir, pf->radius + e);
+                float lo = e;
+                for (int c = 0; c < 4; ++c) lo = std::min(lo, elev(Vector3Add(ground, Vector3Add(Vector3Scale(u, c & 1 ? half : -half), Vector3Scale(v, c & 2 ? half : -half)))));
+                const float floorAt = e + floorf((lo - e) / kCellSize) * kCellSize - house.bury;
+                float low = 1e9f; // along the walls, in the tangent frame (close to the plot's)
+                for (int n = -6; n <= 6; ++n) {
+                    const float f = n / 6.0f;
+                    for (const Vector3& q : { Vector3{ f * wx, -wz, 0 }, Vector3{ f * wx, wz, 0 }, Vector3{ -wx, f * wz, 0 }, Vector3{ wx, f * wz, 0 } })
+                        low = std::min(low, elev(Vector3Add(ground, Vector3Add(Vector3Scale(u, q.x), Vector3Scale(v, q.y)))));
+                }
+                if (floorAt - low > dip && SpotOk(*pf, dir, house.size, nullptr)) { dip = floorAt - low; slope = dir; }
+            }
+        }
+        printf("footings, %s %s %s: natural site's wall line falls %.2f m under the floor\n", kc.culture, kc.size, kc.building, dip);
+        for (int broken = 0; broken < 2; ++broken) {
+            int left[2] = {}, columns = 0, parts[2] = {};
+            for (int footed = 0; footed < 2; ++footed) {
+                Planetoid body("footing", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+                body.field = pf;
+                Site site; site.any = true; site.set = (int)realSets; site.plan = -1; site.seed = 7u;
+                site.dir = broken ? spawn : slope;
+                if (broken) { // a hole beside the centre, below the floor level
+                    const Vector3 at = Vector3Add(Vector3Scale(spawn, pf->radius + pf->elevation(spawn) - 1.0f), Vector3Scale(t1, 4.0f));
+                    TerrainEdit hole{ at, 5.0f, 0.0f };
+                    hole.carve = true;
+                    ApplyTerrainEdit(body, hole, EditCause::Structure);
+                }
+                Structures_Reset();
+                forcedBuilt = &house;
+                noFootings = footed == 0;
+                parts[footed] = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 902, site, true);
+                noFootings = false;
+                forcedBuilt = nullptr;
+                Plot* plot = body.plots ? body.plots->byId(lastSitePlot) : nullptr;
+                ASSERT_NE(plot, nullptr);
+                left[footed] = UnsupportedColumns(body, *plot, rule.pierEvery, columns);
+            }
+            printf("footings, %s %s %s, %s: %d foot columns, over air %d -> %d, parts %d -> %d\n", kc.culture, kc.size, kc.building,
+                   broken ? "hole" : "natural slope", columns, left[0], left[1], parts[0], parts[1]);
+            // A natural dip shallower than a cell leaves no column over air (the small cottage's footprint finds none deeper).
+            if (broken || dip > kCellSize) { EXPECT_GT(left[0], 0); natural += broken ? 0 : 1; }
+            EXPECT_EQ(left[1], 0);
+        }
+    }
+    EXPECT_GE(natural, 2); // the medium builds' footprints do find one
+    noDungeons = wasNoDungeons;
+    Structures_Reset();
+    sets.resize(realSets);
 }
 
 TEST(StructuresSite, BatterCuts) {
