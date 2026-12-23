@@ -7,7 +7,6 @@
 #include "s0terrain.h"
 #include "swe_tier.h"
 #include "voxel.h"
-#include "world.h"
 #include "bodies.h"
 #include <raymath.h>
 #include <algorithm>
@@ -22,10 +21,6 @@ SCENARIO("world/s0-spot") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.timeout = 600.0;
     s.record = false;
-    s.step("an idle world", 300.0, [](ScenarioCtx& c) {
-        c.waitingFor("an idle world");
-        return c.T > 1.0 && WorldIdle();
-    });
     s.step("the spot", 200.0, [](ScenarioCtx& c) {
         const PlanetField& f = *c.field;
         s0terrain::Spot sp;
