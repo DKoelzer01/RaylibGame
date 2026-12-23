@@ -612,7 +612,6 @@ void Contraption_UpdateWorld(Scene& world) {
                     c.progress = (c.progress + made + kFullTurn) % kFullTurn;
                 }
                 Pose(world, c, *parent, *own, *v);
-                if (speed != 0) Factory::Crank(parent->id, own->id, c.anchor); // a turning bearing loads its shaft (RotationPlot::Hold)
                 if (stopped && c.progress % kQuarterTurn == 0) TryLand(world, c, *parent, *own, *v);
             } else if (v && v->plots && !v->plots->plots.empty()) {
                 const bool out = c.state == kContraptionExtending;
@@ -1234,18 +1233,17 @@ TEST(Contraption, BearingIsARotationConsumerOfFourSuPerRpm) {
     rp.Set(msgs);
     rp.Hold(0);
     rp.Step(1);
-    EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000); // (the gearbox's top turns the other way)
+    EXPECT_EQ(rp.NetOf(2)->demandMilli, 3 * 4 * 32000) << "with nothing on them";
+    EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000 * 666 / 1000) << "384 of 256 SU: slowed, not stopped";
     EXPECT_EQ(rp.SpeedMilli(5), 0);
-    EXPECT_EQ(rp.NetOf(2)->demandMilli, 0) << "nothing on them is turning";
-    rp.Hold(0); rp.Hold(2); rp.Hold(3);
+    msgs.erase(msgs.begin() + 4);
+    rp.Set(msgs);
     rp.Step(1);
     EXPECT_EQ(rp.NetOf(2)->demandMilli, 2 * 4 * 32000);
     EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000) << "256 of 256 SU";
-    rp.Hold(0); rp.Hold(2); rp.Hold(3); rp.Hold(4);
-    rp.Step(1);
-    EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000 * 666 / 1000) << "384 of 256 SU: slowed, not stopped";
     for (int i = 0; i <= kCrankHoldTicks; ++i) rp.Step(1);
     EXPECT_EQ(rp.SpeedMilli(2), 0) << "a stopped shaft is no power";
+    EXPECT_EQ(rp.NetOf(2)->demandMilli, 0) << "and loads nothing";
 }
 
 TEST(Contraption, BearingQuartersAboutEveryAxisAndAFullTurnReturnsToStart) {

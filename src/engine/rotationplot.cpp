@@ -72,7 +72,7 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
         break;
     }
     case PartType::Bearing: // (#3839) one shaft port, on the back: the face opposite the one it turns things on
-        out.geom = MakeConsumer({ c0 }, axis, { { c0, FaceOf(axis, -out.axisSign) } }, Rotation::kBearing, false);
+        out.geom = MakeConsumer({ c0 }, axis, { { c0, FaceOf(axis, -out.axisSign) } }, Rotation::kBearing, true); // always running, as Create's: it loads any turning shaft, body or not
         break;
     default: { // a machine: every outer face of its cells along its axis
         std::set<std::tuple<int, int, int>> in;
@@ -114,7 +114,7 @@ void RotationPlot::Set(std::vector<RotationPartMsg> msgs) {
     pg = BuildPartGraph(geoms);
     layout = Rotation::Build(pg.graph);
     crankTicks.assign(parts.size(), 0);
-    for (size_t i = 0; i < parts.size(); ++i) if (auto it = held.find(parts[i].part); it != held.end() && (parts[i].type == PartType::HandCrank || parts[i].type == PartType::Bearing)) crankTicks[i] = it->second;
+    for (size_t i = 0; i < parts.size(); ++i) if (auto it = held.find(parts[i].part); it != held.end() && parts[i].type == PartType::HandCrank) crankTicks[i] = it->second;
     sourceRpm.assign(parts.size(), 0);
     for (size_t i = 0; i < parts.size(); ++i)
         if (auto it = sampled.find(parts[i].part); it != sampled.end() && RotationPlot_FedSource(parts[i].type)) sourceRpm[i] = it->second;
@@ -133,7 +133,7 @@ int NodeOf(const RotationPlot& rp, int i) { return rp.pg.firstNode[i] + rp.parts
 
 void RotationPlot::Hold(int part) {
     auto it = byPart.find(part);
-    if (it != byPart.end() && (parts[it->second].type == PartType::HandCrank || parts[it->second].type == PartType::Bearing)) crankTicks[it->second] = kCrankHoldTicks;
+    if (it != byPart.end() && parts[it->second].type == PartType::HandCrank) crankTicks[it->second] = kCrankHoldTicks;
 }
 
 void RotationPlot::SetRunning(int part, bool running) {
@@ -169,11 +169,6 @@ void RotationPlot::Step(int dt) {
         if (RotationPlot_FedSource(parts[i].type)) { // (#1270) as the main thread sampled it (#1271 L3: or the factory set it: steam engines, motors)
             int& cur = pg.graph.nodes[NodeOf(*this, (int)i)].sourceRpm;
             if (cur != sourceRpm[i]) { cur = sourceRpm[i]; inputsChanged = true; }
-            continue;
-        }
-        if (parts[i].type == PartType::Bearing) { // (#3839) loads its shaft while it is held: the main thread holds a turning one
-            SetRunning(parts[i].part, crankTicks[i] > 0);
-            crankTicks[i] = std::max(0, crankTicks[i] - dt);
             continue;
         }
         if (parts[i].type != PartType::HandCrank) continue;

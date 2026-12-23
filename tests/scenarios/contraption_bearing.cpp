@@ -1,8 +1,8 @@
 // contraption/bearing (#3839 C1b): a kiln mid-smelt and a chest with items on an arm turn on a bearing driven through the
 // rotation network by a hand crank. E engages the drive; a crank on a shaft behind it turns the arm at 32 RPM, the crank the
 // other way round turns it back, a large cog driving a small one turns it at 64 RPM, with a save and load mid-turn. A second
-// bearing on the same crank overloads the network and slows both. Let go of the crank: they settle to the nearest quarter
-// turn. The same items and the kiln's progress after every step, under the same part indices.
+// bearing on the same crank, never engaged and with nothing on it, overloads the network and slows the arm. Let go of the
+// crank: it settles to the nearest quarter turn. The same items and the kiln's progress after every step, under the same part indices.
 #include "scenario.h"
 #include "buildtool.h"
 #include "contraption.h"
@@ -177,13 +177,9 @@ SCENARIO("contraption/bearing") {
     s.step("still 64 RPM after the load", 30.0, [](ScenarioCtx& c) {
         if (!Rate(c, "after the load", -64.0)) return false;
         if (NoDrive()) return true;
-        // A second bearing under the crank, with a block to turn: 384 SU wanted of 256.
-        Plot* p = PlotOf(c);
+        // A second, empty bearing under the crank: 384 SU wanted of 256.
         R.second = Put(c, PartType::Bearing, 1, -3, 1, { 0, -1, 0 });
-        c.check("a second bearing with a block", R.second >= 0 && p->place({ PartType::Cube, { R.base.x + 1, R.base.y - 4, R.base.z + 1 }, 0, 0 }) >= 0);
-        Contraption two;
-        const char* why = nullptr;
-        c.check("it assembles", Contraption_Assemble(*p, c.body->netId, R.second, two, &why), why ? why : "");
+        c.check("a second bearing, empty and not engaged", R.second >= 0);
         return true;
     });
     s.step("overstressed: slower, not stopped", 30.0, [](ScenarioCtx& c) {
@@ -212,7 +208,7 @@ SCENARIO("contraption/bearing") {
         }
         c.waitingFor("an idle world after the load");
         if (c.t < 1.0 || !WorldIdle()) return false;
-        if (!c.check("both drives after the load", Contraption_All().size() == 2)) return true;
+        if (!c.check("the drive after the load", Contraption_All().size() == 1)) return true;
         Landed(c, "loaded");
         Contents(c, "loaded");
         return true;

@@ -6,7 +6,8 @@
 // here, keyed (source body netId, plot id, drive part), owns the record. Progress is an integer advanced once per sim tick.
 // Offline only until slice (c): no net message.
 // Slice (b): a bearing is the second drive, a consumer in the rotation network with one shaft port on its back. It turns the
-// parts in front of it at its shaft's signed speed (6 degrees a second per RPM, up to 256) and, when the shaft stops, settles
+// parts in front of it at its shaft's signed speed (6 degrees a second per RPM, up to 256), loads it 4 SU per RPM whether or not
+// it carries anything and, when the shaft stops, settles
 // to the nearest quarter turn and places them back there, turned (Create's mechanical bearing, "place always").
 
 #include <cstdint>
