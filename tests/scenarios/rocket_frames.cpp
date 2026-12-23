@@ -8,6 +8,8 @@
 //     ~a dt^2) is measured; at every frame switch it must stay under 1 mm (a switch re-expresses the same state).
 //   rocket/dock-warp: K and U through the real input path (gFakeHeld), a one-cube station 20 m ahead on the same orbit:
 //     K docks at 100x warp (no second station deployed), U undocks where it was docked (the gap back within 2 m).
+//   rocket/ascent-orbit (#5567): the 45 km ascent autopilot (what P does) flown to its end; the orbit it leaves must
+//     be "IN ORBIT" (periapsis above kRocketOrbitAltitude).
 // The -pose variants run with RAYLIBGAME_FRAMES=1; without it the switch counts are 0 (the global path has no frames).
 #include "scenario.h"
 #include "buildtool.h"
@@ -440,6 +442,20 @@ static void LunaLander(ScenarioDef& s) {
     });
 }
 
+static void AscentOrbit(ScenarioDef& s) {
+    Common(s);
+    s.step("the ascent autopilot to its end", 360.0, [](ScenarioCtx& c) {
+        const RocketTelemetry t = Rocket_Telemetry(c.world);
+        if (t.state != RocketState::Flying) { c.fail("the rocket stopped flying"); return true; }
+        c.waitingFor(TextFormat("the autopilot to finish (periapsis %.1f km, apoapsis %.1f km)", t.periapsis / 1000.0, t.apoapsis / 1000.0));
+        if (t.autopilot != RocketAutopilot::Off) return false;
+        c.note(TextFormat("autopilot off: periapsis %.3f km, apoapsis %.3f km, fuel %.0f kg", t.periapsis / 1000.0, t.apoapsis / 1000.0, t.fuel));
+        c.gt("periapsis when the autopilot switches off (m)", t.periapsis, kRocketOrbitAltitude);
+        return true;
+    });
+}
+
+SCENARIO("rocket/ascent-orbit") { AscentOrbit(s); }
 SCENARIO("rocket/luna-landing") { LunaLanding(s); }
 SCENARIO("space/luna-lander") { LunaLander(s); }
 SCENARIO("rocket/frame-save") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; FrameSave(s); s.tags = { "frames", "saves", "local" }; }
