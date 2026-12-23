@@ -191,7 +191,7 @@ void Site::update(int px, int py) {
     jobs->submit(1.0f, [p = pend, c = cfg, src = source, nx, ny, cut = cutBoxes(nx, ny)] {
         p->b = Build(c, *src, nx, ny, cut);
         p->done.store(true);
-    });
+    }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
 
 void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
@@ -705,9 +705,10 @@ TEST(S0Sites, ADroppedBuildJobIsBuiltAgain) {
     auto src = std::make_shared<FnSource>(Basin);
     JobSystem js(1);
     std::atomic<bool> release{ false };
-    js.submit(0.0f, [&] { while (!release.load()) std::this_thread::yield(); }); // the only worker is busy
+    js.submit(0.0f, [&] { while (!release.load()) std::this_thread::yield(); }, true); // the only worker is busy
     Site s(Small(), src, &js);
     s.update(100, 100);
+    EXPECT_TRUE(js.foregroundIdle()) << "the world does not wait for the build";
     js.clearQueued(); // as a world unload does
     release = true;
     for (int n = 0; n < 2000 && !s.window(); ++n) {
