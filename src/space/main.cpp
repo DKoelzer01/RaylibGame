@@ -203,11 +203,11 @@ static std::vector<AvatarState> gAvatars, gBenchAvatars;
 static NetClient gJoin;
 static std::string gHostedServer; // (#341) the game we host from the menu ("on port N"; "" none): shown in the player list
 // The player list (#341: hold J in game; on the pause screen too): everyone on the server from its roster, with their
-// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): a voice mute button
-// on each other player (#3134).
+// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): voice mute and volume
+// buttons on each other player (#3134).
 static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
-    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)(380 * s);
+    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 480 : 380) * s);
     const int n = (int)c.roster.size();
     const int h = pad * 2 + rowH * (n + 1);
     const int x = GetScreenWidth() - w - (int)(24 * s), y = (int)(90 * s);
@@ -233,7 +233,13 @@ static void DrawPlayerList(const NetClient& c, bool canMute = false) {
             const char* label = muted ? "Unmute" : "Mute";
             DrawText(label, (int)(b.x + (b.width - MeasureText(label, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
             if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_SetMuted(session, !muted);
-            rx = (int)(b.x - 10 * s);
+            const Rectangle v = { b.x - 74 * s, b.y, 68 * s, b.height }; // their volume, click to cycle
+            const bool over = CheckCollisionPointRec(GetMousePosition(), v);
+            DrawRectangleRounded(v, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(over ? 255 : 160) });
+            const char* percent = TextFormat("%d%%", VoiceWiring_Volume(session));
+            DrawText(percent, (int)(v.x + (v.width - MeasureText(percent, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_CycleVolume(session);
+            rx = (int)(v.x - 10 * s);
         }
         DrawText(right, rx - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, talking ? GREEN : Fade(RAYWHITE, 0.65f));
     }
