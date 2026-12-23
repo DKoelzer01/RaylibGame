@@ -65,8 +65,8 @@ private:
     bool good = true;
 };
 
-// What a saved S0 site gives. The game's site glue implements it over its swe::Hybrid or water store; the core has no accessor for that yet (#5739
-// step 2), so only the tests' mock implements it today.
+// What a saved S0 site gives. s0sites::SaveSite implements it over the window's per-column water store; the core has no
+// accessor for a swe::Hybrid's whole state.
 struct Site {
     virtual ~Site() = default;
     // What the state belongs to: at least world seed and body; a fixed box also its origin, size and rock (a per-column
@@ -92,14 +92,18 @@ bool Save(const std::string& path, Site& site);    // written to a .tmp and rena
 // part of the file, so build it again.
 Result Load(const std::string& path, Site& fresh);
 
-// The game's side, set by whoever owns the S0 site (s0spot); both may stay null.
+// The game's side, set by whoever owns the S0 site; all may stay null.
 struct Host {
     Site* (*current)() = nullptr;   // the loaded site; null: S0 off or not loaded (the saved file stays)
     void (*worldLoaded)() = nullptr; // a world was loaded: drop the site, and Load when building it again
+    // The world goes (unloadWorld: before a new one is generated, and as the first step of a load, before worldLoaded):
+    // drop the site, and do not Load unless worldLoaded follows.
+    void (*worldUnloaded)() = nullptr;
 };
 inline Host gHost;
 void AfterWorldSave(const std::string& worldSave); // SaveWorld calls it
 void AfterWorldLoad();                             // LoadWorldSave calls it
+void OnWorldUnload();                              // unloadWorld calls it
 
 } // namespace s0save
 

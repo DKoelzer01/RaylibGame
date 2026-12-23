@@ -104,6 +104,10 @@ void AfterWorldLoad() {
     if (gHost.worldLoaded) gHost.worldLoaded();
 }
 
+void OnWorldUnload() {
+    if (gHost.worldUnloaded) gHost.worldUnloaded();
+}
+
 } // namespace s0save
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -285,6 +289,12 @@ TEST(S0Save, WorldSaveWritesBesideOnlyWithASiteOffline) {
     EXPECT_EQ(Slurp(path), first);
     AfterWorldLoad();
     EXPECT_TRUE(dropped);
+
+    static bool unloaded;
+    unloaded = false;
+    gHost.worldUnloaded = [] { unloaded = true; };
+    OnWorldUnload();
+    EXPECT_TRUE(unloaded);
 
     gHost = before;
     gNetRole = role;
