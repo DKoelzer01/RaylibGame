@@ -144,7 +144,7 @@ SCENARIO("saves/roundtrip") {
         std::istringstream lines(after);
         bool kept = false;
         for (std::string l; std::getline(lines, l);)
-            kept |= l.rfind("nav_waypoint ", 0) == 0 && l.ends_with(" " + R.grave);
+            kept |= l.rfind("nav_waypoint ", 0) == 0 && l.size() > R.grave.size() && l.compare(l.size() - R.grave.size() - 1, std::string::npos, " " + R.grave) == 0;
         c.check("the grave's waypoint keeps its name after the load", linked && kept, R.grave);
         c.check("the campfire holds its coal after the load", fv.valid && fv.fuelSlot.first == "coal" && fv.fuelSlot.second == 3);
         int files = 0, differ = 0;
