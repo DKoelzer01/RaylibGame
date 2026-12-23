@@ -1,4 +1,5 @@
 #include "survival.h"
+#include "../engine/factory.h"
 #include "uipalette.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
@@ -184,19 +185,25 @@ namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDay
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
 // falls are ignored), so on Terra about 5 m is safe.
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local) {
-    const float safe = (stats.servo ? 8.5f : 6.0f) * (local ? (float)Skills_Stat(LocalSession().skills, "fall_safe") : 1.0f); // servo legs soften landings; (#919) Athletics too
+bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills, double* lastSoft) {
+    const SkillState* sk = local ? &LocalSession().skills : skills;
+    const float safe = (stats.servo ? 8.5f : 6.0f) * (sk ? (float)Skills_Stat(*sk, "fall_safe") : 1.0f); // servo legs soften landings; (#919) Athletics too
     constexpr float kGrace = 15.0f; // health points
     const float damage = (impactSpeed - safe) * 8.5f;
     // (#919) Athletics XP: a real drop (over 6 m/s: ~3 m on Terra) landed without harm, at most one every 10 s (no hopping).
-    static double lastSoft = -1e9;
-    if (local && damage <= kGrace && impactSpeed > 6.0f && SimTime() - lastSoft > 10.0 && gSkillEvent) { lastSoft = SimTime(); gSkillEvent("soft_landing", 1.0, Vector3{}); }
-    if (damage <= kGrace || survival.dead || survival.invulnerable) return; // (#1561: creative)
+    // Due: the local player's is paid here; a server's remote player's (lastSoft given, #3907) by the caller.
+    static double localLastSoft = -1e9;
+    double* last = local ? &localLastSoft : lastSoft;
+    const bool soft = last && damage <= kGrace && impactSpeed > 6.0f && SimTime() - *last > 10.0;
+    if (soft) *last = SimTime();
+    if (soft && local && gSkillEvent) gSkillEvent("soft_landing", 1.0, Vector3{});
+    if (damage <= kGrace || survival.dead || survival.invulnerable) return soft; // (#1561: creative)
     survival.health -= damage;
     survival.lastHarm = "fall";
     survival.lastFallSpeed = impactSpeed;
     survival.fallDamageTaken += damage;
     if (local) Audio_Play(Sfx::Error, 0.6f, 0.6f);
+    return soft;
 }
 void Survival_OnLanding(float impactSpeed) { Survival_OnLandingFor(survival, Suit_Stats(), impactSpeed, true); }
 
@@ -277,11 +284,16 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
 
 // #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
 // UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
+float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn) {
+    const float drain = ventGas || caveGas == (uint8_t)CaveGasKind::CO2 ? 3.0f : caveGas == (uint8_t)CaveGasKind::Methane ? 1.5f : 1.0f;
+    return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
+}
+
 void Survival_Update(Scene& world, float dt, const PlayerInput& in) {
     survival.invulnerable = LocalSession().terrainTool.creative; // (#1561) creative: no damage, no death (a server sets its players')
     Survival_StepFor(world, dt, in, survival, player, inventory, Potion_Suit(Potion_Local(), Suit_Stats()), true); // (#1254) potions: water breathing, cold resistance
 }
-void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local) {
+void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local, const SkillState* skills) {
     (void)inventory;
     if (survival.dead) {
         if (SimTime() - survival.deathTime > 3.0) Survival_RespawnFor(world, survival, player, local);
@@ -317,7 +329,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         const CaveGasKind caveGas = CaveGas_At(world, player.nearest, head); // (#1472) a cave's gas pocket
         survival.caveGas = (uint8_t)caveGas;
         survival.inGas = ventGas || caveGas != CaveGasKind::None;
-        const float gasDrain = ventGas || caveGas == CaveGasKind::CO2 ? 3.0f : caveGas == CaveGasKind::Methane ? 1.5f : 1.0f;
+        const float gasDrain = Survival_GasDrain(ventGas, survival.caveGas, stats, survival.worn); // (#3668)
         // (#1472) A methane blast near this player (the authority's step; clients take the health the host sends).
         if (Net_IsAuthority()) {
             if (const float blast = CaveGas_BlastDamage(head, survival.lastGasBlast); blast > 0.0f) {
@@ -334,8 +346,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
         // (#1275) In a sealed room of a station: air to breathe and no vacuum clock. A wall missing or destroyed makes it no room.
-        if (player.nearest && Station_Is(*player.nearest) && !survival.inGas &&
-            Station_Pressurised(*player.nearest, player.position + DVec3(player.up) * (double)player.eyeHeight)) {
+        if (!survival.inGas && Station_BreathableAt(player.position + DVec3(player.up) * (double)player.eyeHeight)) {
             survival.breathable = true;
             survival.inVacuum = false;
             survival.vacuumTime = 0.0f;
@@ -379,7 +390,11 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     // while sick; the cockpit's life support feeds you. Heat does slow damage.
     float air = AirTemperature(world, player, survival, local);
     if (!std::isnan(air)) { // rain and snow chill the air
-        const WeatherState w = local ? Weather_Here() : (player.nearest ? Weather_At(world, Vector3Normalize(player.nearest->toLocalOf(player.position, world.renderOrigin)), WorldTime()) : WeatherState{});
+        WeatherState w = local ? Weather_Here() : WeatherState{};
+        if (!local && player.nearest) {
+            w = Weather_At(world, Vector3Normalize(player.nearest->toLocalOf(player.position, world.renderOrigin)), WorldTime());
+            Weather_ApplyRitual(w); // (#5561) the called weather, as Weather_Update's here sees it
+        }
         if (w.kind == WeatherKind::Rain || w.kind == WeatherKind::Storm) air -= 4.0f * w.precipitation;
         else if (w.kind == WeatherKind::Snow) air -= 3.0f * w.precipitation;
     }
@@ -387,7 +402,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     {
         const Vector3 flat = Vector3Subtract(player.velocity, Vector3Scale(player.up, Vector3DotProduct(player.velocity, player.up)));
         const bool active = player.jetpackFiring || (player.grounded && Vector3Length(flat) > player.walkSpeed * 1.1f);
-        const SkillState* sk = local ? &LocalSession().skills : nullptr; // (#919) Survival's perks stack with the suit's (the local player's: #920 for remote ones)
+        const SkillState* sk = local ? &LocalSession().skills : skills; // (#919) Survival's perks stack with the suit's (#5539: a remote's own)
         float drain = survival.foodDrainPerSec * (active ? 1.6f : 1.0f) * stats.food * (sk ? (float)Skills_Stat(*sk, "hunger") : 1.0f) * Difficulty_HungerScale();
         const float T = survival.temperature;
         if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + stats.cold * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator
@@ -453,6 +468,7 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
+int Survival_HudHeatRating() { return Potion_Suit(Potion_Local(), Suit_Stats()).heat; } // (#3668) the rating the survival step uses
 SuitStats Survival_HudSuit() { return Potion_Suit(Potion_Local(), Suit_Stats()); } // (#5294) the figures the survival step uses
 
 void Survival_DrawHUD() {
@@ -473,7 +489,7 @@ void Survival_DrawHUD() {
     const bool showSta = survival.stamina < 99.9f;
     if (showSta) Bar(x, y + (int)(88 * s), w260, "STA", survival.stamina, { 235, 235, 235, 255 }, survival.stamina < 20.0f);
     // (#1472) Heat: while the suit is short of the heat here or the bar has not cooled yet; it warns from half full.
-    const int heatRating = Suit_Stats().heat;
+    const int heatRating = Survival_HudHeatRating();
     if (survival.heat > 0.5f || survival.heatLevel > heatRating) {
         const int hy = y + (int)((showSta ? 110 : 88) * s);
         Bar(x, hy, w260, "HEAT", survival.heat, { 255, 140, 70, 255 }, survival.heat >= 50.0f);
@@ -486,7 +502,7 @@ void Survival_DrawHUD() {
         const int band = survival.tempBand; // (#1099: with hysteresis, not the raw 5 C / 35 C edges)
         const Color tc = band < 0 ? Color{ 130, 190, 255, 255 } : band > 0 ? Color{ 255, 140, 70, 255 } : Fade(RAYWHITE, 0.8f);
         const SuitStats st = Survival_HudSuit();
-        const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (st.heat >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
+        const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
         DrawText(TextFormat("%.0f C%s", T, note), x + std::max(wO2, wPwr) + (int)(20 * s), y + (int)(68 * s), (int)(16 * s), tc);
     }
     const int tx = x + std::max(wO2, wPwr) + (int)(20 * s), fs = (int)(16 * s);
@@ -856,9 +872,15 @@ bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" |
 // #337: using an item - the local player's (a client process asks the server instead: its inventory and vitals are the
 // server's; nothing changes here until the server's deltas come back), or a remote player's on a server (local false: no
 // UI, sounds or quests).
+// (#3361) Food a campfire makes: what the Cooking perk food_value counts.
+static bool IsCooked(const std::string& id) {
+    for (const Factory::RecipeInfo& r : Factory::RecipeList())
+        if (r.machine == PartType::Campfire && !r.out.empty() && r.out[0].first == id) return Survival_IsFood(id);
+    return false;
+}
 bool Survival_UseItem(const std::string& id) {
     if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") { gSurvivalUseRequest(id); return true; }
-    return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true);
+    return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true, (float)Skills_Stat(LocalSession().skills, "food_value"));
 }
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team) {
     if (inventory.count(id) <= 0) return 0;
@@ -866,7 +888,7 @@ int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchSt
     if (take > 0) inventory.remove(id, 1);
     return take;
 }
-bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
+bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
     if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: the UseItem case drinks, #5327)
     if (id == "map_fragment") return local && Structures_ReadFragment(); // (#1692) a reusable pointer: the fragment is NOT consumed (a server's players: with the multiplayer step, as #1250)
@@ -890,7 +912,7 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
         // (#1374) A curing herb is eaten even when full while poisoned: the cure is the point.
         const bool curing = food.cure && survival.status.poison > 0.0f;
         if ((survival.food < 98.0f || curing) && inventory.remove(id, 1)) {
-            survival.food = std::min(100.0f, survival.food + food.value);
+            survival.food = std::min(100.0f, survival.food + food.value * (IsCooked(id) ? cookedScale : 1.0f)); // (#3361)
             if (food.cure) {
                 if (curing && local) GameUI_Toast("The poison fades");
                 Status_CurePoison(survival.status);
@@ -1101,6 +1123,19 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
 }
 
 // (#1614) Every research node of the shipped table has a note item in items.txt.
+// (#3361) food_value raises what a campfire's food fills, nothing else.
+TEST(Survival, CookingPerkFillsMoreFromCookedFood) {
+    SurvivalState s;
+    Inventory inv;
+    const SuitStats stats = Suit_StatsOf(SuitState{});
+    inv.add("cooked_meat", 1); inv.add("berries", 1);
+    s.food = 10.0f;
+    ASSERT_TRUE(Survival_UseItemFor("cooked_meat", s, inv, stats, false, 1.5f));
+    EXPECT_NEAR(s.food, 10.0f + 30.0f * 1.5f, 1e-3);
+    ASSERT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false, 1.5f));
+    EXPECT_NEAR(s.food, 55.0f + 4.0f, 1e-3);
+}
+
 TEST(Survival, EveryResearchNodeHasANoteItem) {
     UnitTest::EnsureItemDB();
     ASSERT_TRUE(Research_Load());

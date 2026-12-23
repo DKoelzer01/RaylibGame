@@ -77,10 +77,7 @@ namespace {
 // The hammer gate of a strike or a stroke: a smith's hammer in hand of the job's metal tier or better; *wears: the hammer wears for it
 // (not creative, and a job on the anvil).
 AnvilStrike AnvilHammerGate(uint64_t body, uint32_t plot, int part, bool* wears) {
-    const MachineView v = Factory::View(body, plot, part);
-    std::string job = v.output.substr(0, v.output.find(' ')); // the recipe in progress, else the one picked, else its first input
-    if (job.empty()) job = v.pick;
-    if (job.empty()) for (const auto& s : v.inSlots) if (!s.first.empty()) { job = s.first; break; }
+    const std::string job = Factory::AnvilJobItem(body, plot, part);
     *wears = !terrainTool.creative && !job.empty();
     if (!*wears) return AnvilStrike::Ok;
     return Composed_AnvilStrike(terrainTool.heldTool, ToolWear_HeldData(terrainTool.heldTool), Forge_JobTier(job));
@@ -452,10 +449,13 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part) {
 // (#1684) The part at `i` again with a new material; the edit is recorded (a remove, then the place at the index it lands on).
 static void RematerialPart(Plot& plot, int i, uint8_t material, std::vector<PartEdit>* edits) {
     Part q = plot.parts[i];
+    const auto d = plot.damage.find(i);
+    const float damage = d == plot.damage.end() ? 0.0f : d->second; // remove() erases it: carried over (#1275)
     plot.remove(i);
     if (edits) edits->push_back({ true, i, {} });
     q.material = material;
     const int at = plot.place(q);
+    if (at >= 0 && damage > 0.0f) plot.damage[at] = damage;
     if (edits) edits->push_back({ false, at, q });
 }
 
@@ -693,7 +693,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (breakHeld < BreakHold()) return;
     const Part removed = hitPlot->parts[part];
     if (gBuildToolNetEdit) { // joined (#330): the server removes it, refunds, and tells everyone
-        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part);
+        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{});
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
         breakPart = -1;
         breakHeld = -0.15f;
@@ -904,7 +904,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // origin back along its east and north axes (as PlotSet::plotFor will set them) by half the footprint, so
             // the middle of the part's bottom face sits on the aim point.
             frame.up = Vector3Normalize(ground);
-            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            aim.facing = ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V
             PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
@@ -961,7 +961,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
-        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1);
+        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
     }
@@ -1124,7 +1124,7 @@ void BuildTool_DrawHUD() {
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
     if (IsFreePlaceable(t)) // (#3289)
-        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine   (saved; not drawn yet)", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
+        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
                                  : "Free placement is single player only, without a blueprint", 10, GetScreenHeight() - 54, 20, Fade(RAYWHITE, 0.7f));
     DrawText(IsShape(t) ? "Ctrl+wheel shape   wheel hotbar   R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar"
                         : "R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar",
@@ -1150,11 +1150,39 @@ bool BuildTool_GhostShown(uint64_t body, uint32_t plot, Int3 controllerCell) {
     const StructureGhost g{ body, plot, controllerCell };
     return (wrenchGhostOn && wrenchGhost == g) || std::find(ghostsOn.begin(), ghostsOn.end(), g) != ghostsOn.end();
 }
+// (#5558) The alternates E picks for the aimed part: its own, or a formed controller's structure machine's.
+static std::vector<std::string> TeamAltsForAim() {
+    if (machineAim.type != PartType::MbController) return TeamAltsFor(machineAim.type);
+    const Planetoid* b = Planetoid::find(machineAim.body);
+    const Plot* p = b && b->plots ? b->plots->byId(machineAim.plot) : nullptr;
+    if (!p || machineAim.part >= (int)p->parts.size() || !std::binary_search(p->formed.begin(), p->formed.end(), machineAim.part)) return {};
+    const MbDef* d = Multiblock_DefForController(p->parts[machineAim.part]);
+    for (int t = 0; d && t < (int)PartType::Count; ++t) {
+        const char* name = PartMachineName((PartType)t);
+        if (name && d->machine == name) return TeamAltsFor((PartType)t);
+    }
+    return {};
+}
+// (#2072) E: the next alternate recipe, then the base recipes.
+static void PickNextAlt(const std::vector<std::string>& alts) {
+    const MachineView v = Factory::View(machineAim.body, machineAim.plot, machineAim.part);
+    const auto at = std::find(alts.begin(), alts.end(), v.alt);
+    const std::string next = at == alts.end() ? alts[0] : at + 1 == alts.end() ? std::string() : *(at + 1);
+    MachineAct_SetAlt(machineAim.body, machineAim.plot, machineAim.part, next);
+    const CacheAlt* a = next.empty() ? nullptr : Caches_FindAlt(next);
+    GameUI_Toast(a ? TextFormat("Alternate recipe: %s", a->name.c_str()) : "Base recipes");
+}
+// The look-at panel's recipe line.
+static std::string AltLine(const std::string& alt) {
+    const CacheAlt* a = alt.empty() ? nullptr : Caches_FindAlt(alt);
+    const std::string name = a ? a->name.substr(0, a->name.find(" (")) : alt.empty() ? "base" : alt; // (the short name: the panel's width; the toast says the rest)
+    return TextFormat("recipe: %s  (E: next alternate)", name.c_str());
+}
 bool BuildTool_AimingUsable() {
     if (machineAim.part < 0) return false;
     const PartType t = machineAim.type;
     if (t == PartType::Campfire || t == PartType::RuinCache || t == PartType::Lever || IsHatchType(t)) return true;
-    if (!TeamAltsFor(t).empty()) return true; // (#2072) E picks its next alternate recipe
+    if (!TeamAltsForAim().empty()) return true; // (#2072) E picks its next alternate recipe
     if (t != PartType::Gate) return false; // E acts on a gate only while it is a locked vault door (a fence gate: the inventory)
     Planetoid* gb = Planetoid::find(machineAim.body);
     Plot* gp = gb && gb->plots ? gb->plots->byId(machineAim.plot) : nullptr;
@@ -1292,6 +1320,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             break;
         }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::HostOnly: Audio_Play(Sfx::Error, 0.5f); break; // (#4024) heard, no pop-up
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
     }
@@ -1301,6 +1330,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Plot* mp = mb && mb->plots ? mb->plots->byId(machineAim.plot) : nullptr;
         if (!mp || machineAim.part >= (int)mp->parts.size() || mp->parts[machineAim.part].type != PartType::MbController) return;
         if (in.hit(Act::Use)) { // (#1429 PR 5) E, in build mode too: its ghost on or off
+            // (#5558) a formed structure with alternates: E picks one instead (its ghost has nothing left to show)
+            if (const auto alts = TeamAltsForAim(); !alts.empty()) { PickNextAlt(alts); return; }
             const StructureGhost g{ machineAim.body, machineAim.plot, mp->parts[machineAim.part].origin };
             const auto it = std::find(ghostsOn.begin(), ghostsOn.end(), g);
             const bool show = it == ghostsOn.end();
@@ -1476,16 +1507,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     if (in.hit(Act::Use)) { // (#2072) E on a machine with alternate recipes the team has: the next one (then the base recipes)
-        const std::vector<std::string> alts = TeamAltsFor(machineAim.type);
-        if (!alts.empty()) {
-            const MachineView v = Factory::View(machineAim.body, machineAim.plot, machineAim.part);
-            const auto at = std::find(alts.begin(), alts.end(), v.alt);
-            const std::string next = at == alts.end() ? alts[0] : at + 1 == alts.end() ? std::string() : *(at + 1);
-            MachineAct_SetAlt(machineAim.body, machineAim.plot, machineAim.part, next);
-            const CacheAlt* a = next.empty() ? nullptr : Caches_FindAlt(next);
-            GameUI_Toast(a ? TextFormat("Alternate recipe: %s", a->name.c_str()) : "Base recipes");
-            return;
-        }
+        const std::vector<std::string> alts = TeamAltsForAim();
+        if (!alts.empty()) { PickNextAlt(alts); return; }
     }
     if (machineAim.type == PartType::Bed) {
         // A bed (#800): RMB (outside build mode) makes it your spawn; in a joined game the server sets it.
@@ -1579,7 +1602,10 @@ void Machine_DrawHUD() {
         const bool on = cp && std::binary_search(cp->formed.begin(), cp->formed.end(), machineAim.part);
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         if (on || !cd) {
-            DrawRectangle(x - 8, y - 6, 480, 52, Fade(BLACK, 0.55f));
+            const std::string altLine = TeamAltsForAim().empty() ? std::string() // (#5558)
+                : AltLine(Factory::View(machineAim.body, machineAim.plot, machineAim.part).alt);
+            DrawRectangle(x - 8, y - 6, 480, altLine.empty() ? 52 : 72, Fade(BLACK, 0.55f));
+            if (!altLine.empty()) DrawText(altLine.c_str(), x, y + 44, 16, Color{ 150, 230, 170, 255 });
             // (#2224) A stretchable one says how far it is stretched: "3 of 6 layers".
             std::string layers;
             if (on && cd && cd->stretchLayer >= 0)
@@ -1712,11 +1738,7 @@ void Machine_DrawHUD() {
     const std::string runLine = !Alchemy_IsRunPart(machineAim.type) ? std::string() : !v.runLine.empty() ? v.runLine : Alchemy_PanelLine(machineAim.body, machineAim.plot, machineAim.part); // (#1254; a client has the host's, #1401)
     // (#2072) its alternate recipe, when the team has any for it (E cycles them)
     std::string altLine;
-    if (!v.alt.empty() || !TeamAltsFor(machineAim.type).empty()) {
-        const CacheAlt* a = v.alt.empty() ? nullptr : Caches_FindAlt(v.alt);
-        const std::string name = a ? a->name.substr(0, a->name.find(" (")) : v.alt.empty() ? "base" : v.alt; // (the short name: the panel's width; the toast says the rest)
-        altLine = TextFormat("recipe: %s  (E: next alternate)", name.c_str());
-    }
+    if (!v.alt.empty() || !TeamAltsFor(machineAim.type).empty()) altLine = AltLine(v.alt);
     // (#2071) a drill: what is left of the deposit it works
     const std::string depLine = v.depositLeft >= 0 ? TextFormat("deposit: %lld units left", v.depositLeft) : "";
     // The anvil's key hint is wider than the panel: wrapped, so the forge panel can keep off the whole readout.
@@ -1763,6 +1785,30 @@ void BuildTool_ForgetWorld() { aim = {}; decorHold = {}; BeltTool_ForgetWorld();
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+// (#5373) The hammer gate reads the anvil's job, not its output list ("-" when empty): an empty anvil or a finished piece
+// costs the hammer nothing, and the metal on it asks for its tier.
+TEST(AnvilHammer, TheGateReadsTheJobNotTheOutputList) {
+    UnitTest::EnsureItemDB(); ASSERT_TRUE(Composed_Load());
+    const InvSlot was = inventory.grid()[0];
+    const std::string held = terrainTool.heldTool; const bool creative = terrainTool.creative;
+    const std::string stone = Composed_MakeData("stone");
+    inventory.grid()[0] = InvSlot{ "tool_hammer", 100 }; inventory.grid()[0].data = stone;
+    terrainTool.heldTool = "tool_hammer"; terrainTool.creative = false;
+    Factory::SetRemote(true); // the anvil's view as a joined client gets it (no sim needed)
+    MachineView v; v.valid = true; v.input = "-"; v.output = "-";
+    v.inSlots = { { "", 0 } }; v.inData = { "" };
+    auto strike = [&] { Factory::SetRemoteView({ 5373, 1, 0 }, v); return BuildTool_StrikeAnvil(5373, 1, 0); };
+    EXPECT_EQ(strike(), AnvilStrike::Ok);
+    EXPECT_EQ(inventory.grid()[0].data, stone) << "an empty anvil: no job, no wear";
+    v.output = "iron_ingot x1"; v.outSlots = { { "iron_ingot", 1 } };
+    EXPECT_EQ(strike(), AnvilStrike::Ok);
+    EXPECT_EQ(inventory.grid()[0].data, stone) << "a finished piece waiting is not a job";
+    v.output = "-"; v.outSlots = {}; v.inSlots = { { "steel_ingot", 1 } };
+    EXPECT_EQ(strike(), AnvilStrike::TooWeak) << "a stone hammer on steel";
+    EXPECT_EQ(inventory.grid()[0].data, stone);
+    Factory::SetRemote(false);
+    inventory.grid()[0] = was; terrainTool.heldTool = held; terrainTool.creative = creative;
+}
 // (#3289) The build keys on free decor: camera-relative nudges, 15 / 1 degree turns, carry into cells, yaw wrap.
 TEST(BuildDecor, KeysToFreeTransform) {
     PlayerInput in;
@@ -1915,6 +1961,18 @@ TEST(DungeonEdits, HatchTogglesOpenAndShutAndTheClientFollows) { // (#1275)
     EXPECT_TRUE(HatchShut(host.parts[edits.back().index]));
     ReplayPartEdits(client, edits);
     ExpectSameParts(host, client);
+}
+
+TEST(DungeonEdits, ToggledDamagedHatchKeepsItsDamage) { // (#1275)
+    Plot p;
+    p.place(Part{ PartType::Hatch, { 0, 0, 0 }, 0, 0 });
+    p.damage[0] = 1.0f;
+    for (int want : { 1, 0 }) {
+        ASSERT_EQ(Station_ToggleHatch(p, p.partAt({ 0, 0, 0 })), want);
+        const int at = p.partAt({ 0, 0, 0 });
+        ASSERT_EQ(p.damage.count(at), 1u);
+        EXPECT_FLOAT_EQ(p.damage.at(at), 1.0f);
+    }
 }
 
 TEST(DungeonEdits, AirlockDoorsAreInterlocked) { // (#1275)

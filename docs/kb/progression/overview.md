@@ -8,7 +8,7 @@ sources: [src/engine/factory.h, src/engine/factory.cpp:SimLoop, src/engine/plots
 paths: [src/engine/factory.h, src/engine/factory.cpp, src/space/research.h, src/space/researchgate.h, src/space/alchemy.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d9 kbp2-g4
 status: reviewed
 ---
 **What the area is.** Everything that turns placed machine parts into production and gates it: the factory simulation, its
@@ -29,15 +29,16 @@ alchemy, transmutation). Spells, rituals and the Tome UI belong to UI/UX and Adv
 - **Drills, deposits, ruin cache locks** (`deposits.*`, `caches.*`). See `progression.drills-deposits-caches`.
 - **Ladder and research** (`src/space/research.*`, `researchgate.*`, `researchlabs.cpp`, `laddertasks.cpp`,
   `laddermigrate.*`, `recipebook.*`). See `progression.research-and-gate`, `progression.ladder-and-migration`.
-- **Magic crafting** (`magicmachines.*`, `alchemy.*`, `mana.*`, `transmute.*`), all behind `RAYLIBGAME_MAGIC`. See
+- **Magic crafting** (`magicmachines.*`, `alchemy.*`, `mana.*`, `transmute.*`), behind `RAYLIBGAME_MAGIC` (on by default). See
   `progression.alchemy-essence`, `progression.magic-machines-mana`.
 
 **Entry points.** The main thread calls `Factory::Sync(Scene&)` every frame (sends changed plot layouts, delivers results)
 and `Factory::Advance(simDt)` (grants ticks). The UI acts on machines through `src/space/machineact.h` (direct in single
 player, a `MachineAction` request to the server when joined). The sim publishes `MachineView` and statistics for the UI.
 
-**Threads.** Main thread: layouts in, views out, never touches sim state. Factory thread: `SimLoop`; big ticks spread plots over up to 4
-threads, the factory thread included (`kMaxWorkers`). Three locks (`simMutex`, `queueMutex`, `viewMutex`). A joined client runs no ticks (`Factory::SetRemote`).
+**Threads.** Main thread: layouts and commands in, views out; calls that reach sim state directly (`Factory::SetVariant`,
+`SetAlt`, `SkipTicks`, `Save`) take `simMutex`. Factory thread: `SimLoop`; big ticks spread plots over up to 4
+threads, the factory thread included (`kMaxWorkers`). Main locks: `simMutex`, `queueMutex`, `viewMutex`. A joined client runs no ticks (`Factory::SetRemote`).
 
 **Data files** (`resources/data/`): `machines.txt`, `machine_recipes.txt`, `recipes.txt`, `items.txt`, `machine_tiers.txt`,
 `multiblocks.txt`, `conduits.txt`, `tiers.txt`, `research.txt`, `recipe_unlocks.txt`. See `progression.filemap-data`.
@@ -45,5 +46,5 @@ threads, the factory thread included (`kMaxWorkers`). Three locks (`simMutex`, `
 **Why it is built this way.** Factories must stay cheap at thousands of machines and identical on host and client, so the
 sim is integer, per plot, in a fixed order, and far plots run from measured rates.
 
-**Do not.** Do not read or write sim state from the main thread, add floats to the integer-only files
+**Do not.** Do not read or write sim state from the main thread without `simMutex`, add floats to the integer-only files
 (`progression.invariant-integer-sim-files`), or insert a part type mid-enum (`progression.invariant-part-types-append`).

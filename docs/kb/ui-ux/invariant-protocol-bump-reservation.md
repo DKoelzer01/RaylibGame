@@ -1,21 +1,24 @@
 ---
 id: ui-ux.invariant-protocol-bump-reservation
-title: kNetProtocol changes with every layout change, and the number is reserved first
+title: "Every wire layout change adds a protocol file under src/engine/protocol/"
 kind: invariant
 area: ui-ux
 topics: [multiplayer, protocol, ci]
-sources: [src/engine/netproto.h:kNetProtocol, tools/ci/protocol_reservations.txt, "CLAUDE.md kNetProtocol", "#1480", "#2227"]
-paths: [src/engine/netproto.h, tools/ci/protocol_reservations.txt, tools/ci/static_checks.sh]
+sources: [src/engine/protocol, cmake/net_protocol.cmake, src/engine/netproto.cpp:NetProtocolRefusalText, tools/ci/static_checks.sh, "#1480", "#2227", "#5619"]
+paths: [src/engine/protocol, cmake/net_protocol.cmake, src/engine/netproto.h, tools/ci/static_checks.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe ui-ux-session
+verified: 2026-12-22 6ae662333 ui-ux-session
 status: reviewed
 ---
-`kNetProtocol` (`src/engine/netproto.h`, 88 on staging b5be3c6c; the last reservation line is 88, the hatch and airlock part types) goes up by one whenever a message's layout or a replicated id space (a new part type) changes. Before the bump:
-- add `<number> | <branch or base> | <issue> | <what>` to `tools/ci/protocol_reservations.txt`;
-- take the next number free on `origin/staging` AND in every open PR (`gh pr list --search protocol_reservations`);
-- note it in the history comment above `kNetProtocol`. `kSaveVersion` uses `save <n>` lines there.
+Whenever a message's layout or a replicated id space (a new part type) changes, the PR adds
+`src/engine/protocol/<issue>-<slug>.txt` (digits, then a-z, 0-9, `-`); its text says what changed. `kNetProtocol` is
+generated from the file names, so there is no number to reserve or edit (#5619). Another change in the same PR or later
+takes its own file; editing an old file's text does not change the value.
 
-Static check 6 fails an unlisted number; the reservation-clash check (`tools/ci/reservation_clash.sh`, #2009; printed as a second "check 8") fails a number reserved for another issue on staging or in an open PR. Never copy a number from CLAUDE.md (it still says "staging = 43").
+Static check 1 fails a NetMsg id change with no added file. It cannot see a layout change inside an existing message or
+a new part type: add the file by hand. Static check 6 refuses a `kNetProtocol` literal and a badly named file.
 
-**If broken:** two builds with different layouts but the same number connect and misread each other. (Different numbers: `Hello` refuses, `NetReject::Protocol`.)
+**If broken:** two builds with different layouts but the same value connect and misread each other. (Different values:
+`Hello` refuses, `NetReject::Protocol`; the text reads `server 162 (1a2b3), client 161 (9f0e1): the client is older`, or
+`...: different build` when the counts are equal.)

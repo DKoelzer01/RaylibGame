@@ -1,6 +1,7 @@
 // ui/shape-picker (#3406): the build shape picker end to end in a world. Holding the picker key (Act::ShapePicker, via the
 // scripted hold gFakeHeld) opens the panel; a search narrows the tiles; the focus moves and the focused tile is picked into
-// buildTool.part; the panel is shown for a picture and then closed.
+// buildTool.part; the panel is closed. No picture, so it runs in the Null-GL shards; ui/shape-picker-shot (tag visual)
+// opens the panel and takes the picture.
 // The arrow keys and Esc have no Act bit (they are raw ImGui keys read inside Draw()), so this scenario drives the model
 // functions they call (MoveFocus, PickFocused, Close); the key wiring in Draw() is covered by reading, not here.
 #include "scenario.h"
@@ -16,17 +17,12 @@ namespace {
 struct State {
     int shapeCount = 0;     // tiles with no filter
     int expectedIdx = -1;   // the shape index the focused tile should pick
-    int shotFrame0 = 0;     // the frame the panel was first seen open
+    int openFrame = 0;      // the frame the panel was first seen open
 } S;
 constexpr uint64_t Bit(Act a) { return 1ull << (int)a; }
-}
 
-SCENARIO("ui/shape-picker") {
-    s.tags = { "world", "ui", "visual" };
-    s.world = ScenarioWorld::Sandbox;
-    s.needsRender = true; // c.shot of the panel
-    s.timeout = 90.0;
-
+// The steps both scenarios start with: hold the picker key in build mode until the panel is open.
+void AddOpenSteps(ScenarioDef& s) {
     s.step("settle", 30.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
 
     s.step("hold the picker key in build mode", 10.0, [](ScenarioCtx& c) {
@@ -44,9 +40,31 @@ SCENARIO("ui/shape-picker") {
         if (!ShapePicker::IsOpen()) return false;
         S.shapeCount = (int)ShapePicker::Visible().size();
         c.gt("tiles with no filter", S.shapeCount, 1);
-        S.shotFrame0 = c.frame;
+        S.openFrame = c.frame;
         return true;
     });
+}
+
+void AddReleaseStep(ScenarioDef& s) {
+    s.step("release the key", 10.0, [](ScenarioCtx& c) {
+        gFakeHeld &= ~Bit(Act::ShapePicker); // before Close(): a held key reopens the panel every frame
+        return true;
+    });
+}
+
+void Restore() {
+    buildTool.active = false;
+    gScenarioInput = false;
+    ShapePicker::Reset();
+}
+}
+
+SCENARIO("ui/shape-picker") {
+    s.tags = { "world", "ui" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 90.0;
+
+    AddOpenSteps(s);
 
     s.step("search narrows, focus picks", 10.0, [](ScenarioCtx& c) {
         ShapePicker::SetSearch("pane");
@@ -65,18 +83,14 @@ SCENARIO("ui/shape-picker") {
         return true;
     });
 
-    s.step("picture of the panel", 10.0, [](ScenarioCtx& c) {
+    s.step("the panel stays open while held", 10.0, [](ScenarioCtx& c) {
         c.waitingFor("a few frames of the open panel");
-        if (c.frame - S.shotFrame0 < 5) return false;
+        if (c.frame - S.openFrame < 5) return false;
         c.check("the panel is still open", ShapePicker::IsOpen());
-        c.shot("panel", 100.0); // a picture to look at; no pixel check
         return true;
     });
 
-    s.step("release the key", 10.0, [](ScenarioCtx& c) {
-        gFakeHeld &= ~Bit(Act::ShapePicker); // before Close(): a held key reopens the panel every frame
-        return true;
-    });
+    AddReleaseStep(s);
 
     s.step("close", 10.0, [](ScenarioCtx& c) {
         // (a short hold pins the panel on release; Close() shuts a pinned panel too)
@@ -87,9 +101,31 @@ SCENARIO("ui/shape-picker") {
 
     s.step("restore", 10.0, [](ScenarioCtx& c) {
         c.check("the panel stays closed", !ShapePicker::IsOpen() && !ShapePicker::IsPinned());
-        buildTool.active = false;
-        gScenarioInput = false;
-        ShapePicker::Reset();
+        Restore();
+        return true;
+    });
+}
+
+SCENARIO("ui/shape-picker-shot") {
+    s.tags = { "world", "ui", "visual" };
+    s.world = ScenarioWorld::Sandbox;
+    s.needsRender = true; // c.shot of the panel
+    s.timeout = 90.0;
+
+    AddOpenSteps(s);
+
+    s.step("picture of the panel", 10.0, [](ScenarioCtx& c) {
+        c.waitingFor("a few frames of the open panel");
+        if (c.frame - S.openFrame < 5) return false;
+        c.shot("panel", 100.0); // a picture to look at; no pixel check
+        return true;
+    });
+
+    AddReleaseStep(s);
+
+    s.step("close", 10.0, [](ScenarioCtx& c) {
+        ShapePicker::Close();
+        Restore();
         return true;
     });
 }

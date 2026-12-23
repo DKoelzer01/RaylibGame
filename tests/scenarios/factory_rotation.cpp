@@ -49,6 +49,7 @@ SCENARIO("factory/rotation") {
     s.tags = { "factory", "machines" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_FACTORY_LOCKSTEP", "1" } }; // (#4797) every granted tick runs in its own frame: a loaded runner drops none
     s.timeout = 150.0;
     s.step("a crank, gearboxes and two millstones with stone", 10.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
