@@ -13,12 +13,15 @@ const char* const kUnits[20] = {"zero", "one", "two", "three", "four", "five", "
     "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"};
 const char* const kTens[10] = {"", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"};
 
-// Lowercase letter and digit runs; everything else separates (so "thirty-eight" is two words).
+// Lowercase letter and digit runs, and each of .,;!? as a word of its own, so "for fifty, fresh eggs" does not count
+// eggs. Everything else separates (so "thirty-eight" is two words).
 Words Split(const std::string& s) {
     Words w(1);
     for (const char c : s) {
-        if (std::isalnum((unsigned char)c)) w.back() += (char)std::tolower((unsigned char)c);
-        else if (!w.back().empty()) w.emplace_back();
+        const bool stop = c == '.' || c == ',' || c == ';' || c == '!' || c == '?';
+        if (std::isalnum((unsigned char)c)) { w.back() += (char)std::tolower((unsigned char)c); continue; }
+        if (!w.back().empty()) w.emplace_back();
+        if (stop) { w.back() = c; w.emplace_back(); }
     }
     if (w.back().empty()) w.pop_back();
     return w;
@@ -80,13 +83,15 @@ int64_t Number(const Words& w, size_t i, size_t* end) {
 
 // True when the number w[i, end) counts things rather than money. *items: it counts goods.
 bool Counts(const TraderRecord& trader, const Words& w, size_t i, size_t end, bool* items) {
-    static const std::set<std::string> things = {"of", "day", "days", "year", "years", "hour", "hours", "week", "weeks",
+    static const std::set<std::string> things = {"day", "days", "year", "years", "hour", "hours", "week", "weeks",
         "month", "months", "season", "seasons", "winter", "winters", "summers", "mile", "miles", "time", "times", "moment",
         "moments", "thing", "things", "men", "folk", "people", "bandits", "caravans", "villages", "towns", "left"};
     size_t k = end;
     while (At(w, k) == "more" || At(w, k) == "fresh" || At(w, k) == "good" || At(w, k) == "fine" || At(w, k) == "new") ++k;
     *items = At(w, k) == "pair" || At(w, k) == "pairs" || ItemWord(trader, At(w, k)) || MetalWord(w, k);
     if (*items || things.count(At(w, k))) return true;
+    static const std::set<std::string> ofWhat = {"them", "these", "those"};  // "two of them"
+    if (At(w, k) == "of" && (ofWhat.count(At(w, k + 1)) || (end == i + 1 && w[i] == "one"))) return true;
     if (end != i + 1 || w[i] != "one") return false;
     // "one" as a word, not an amount: "that one", "no one", "one moment".
     static const std::set<std::string> before = {"no", "that", "this", "the", "which", "another", "good", "every", "any",
@@ -181,7 +186,8 @@ bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, 
             const int64_t coin = Coin(At(w, end));
             value += n * coin;
             i = end + 1;
-            const size_t j = i + (At(w, i) == "and" ? 1 : 0);
+            size_t j = i;
+            while (At(w, j) == "," || At(w, j) == "and") ++j;  // "one silver, twenty"
             n = Number(w, j, &end);
             bool items = false;
             if (n < 0 || Counts(trader, w, j, end, &items)) break;
@@ -260,7 +266,8 @@ TEST(TraderPrice, AgreeingAndHarmlessClausesPass) {
     for (const char* c : {"Eggs are one silver twenty each.", "Two eggs for two silver forty.", "A silver twenty an egg.",
              "Egg, one hundred and twenty copper.", "Shears, one silver and eighty.", "One moment, friend.",
              "I walked twelve days with these.", "I have thirty-two eggs.", "No one sells better shears.",
-             "Feel free to look.", "Half a day from here.", "I buy no copper ore."})
+             "Feel free to look.", "Half a day from here.", "I buy no copper ore.", "Two of them, then.",
+             "Eggs, one silver, twenty each."})
         EXPECT_TRUE(Trader_ClauseAgrees(r, c, "")) << c;
     EXPECT_TRUE(Trader_ClauseAgrees(r, "One silver twenty each.", "how much for eggs"));
     EXPECT_TRUE(Trader_ClauseAgrees(r, "Two silver forty for both.", "eggs", 2));
@@ -271,7 +278,8 @@ TEST(TraderPrice, DisagreeingClausesFail) {
     for (const char* c : {"Eggs are one silver each.", "Eggs, twelve.", "Eggs for fifty copper.",
              "Two silver forty an egg, each.", "Two eggs for one silver twenty.", "Shears, one silver twenty.",
              "Eggs cost a few silver.", "Take the egg for free.", "Half price on eggs.", "Eggs are one twenty.",
-             "Egg, 120 copper.", "One silver twenty, or ninety for you, egg.", "A dozen for the eggs."})
+             "Egg, 120 copper.", "One silver twenty, or ninety for you, egg.", "A dozen for the eggs.", "Eggs for fifty, fresh eggs.",
+             "Yours for fifty. Eggs are fresh.", "Fifty of your best for an egg."})
         EXPECT_FALSE(Trader_ClauseAgrees(r, c, "")) << c;
     // Two items in play and none named: the amount cannot be tied to one.
     EXPECT_FALSE(Trader_ClauseAgrees(r, "One silver twenty.", "eggs or shears"));
