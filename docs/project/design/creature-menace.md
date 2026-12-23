@@ -24,7 +24,7 @@ Not heard yet (later): gunshots, explosions, machines, dropped items, a remote p
   notices something: its alert call means only the warning.
 - **Warn**: the first time a cave creature targets a player within 8 m (GUESS), it stops, faces them and calls for 2 s
   (GUESS) before it may attack. Backing off does not end the warning; being hit does. It warns again after 10 s without a
-  target (GUESS), or when its target changes to another player (it remembers only one, so changing back warns again).
+  target (GUESS), or when its target changes to a player it has not warned (it remembers four; once all four are taken nobody else is warned).
 - **Attack**: as before.
 - **Withdraw**: menace reaches the cap, 100 (GUESS). Creatures within 48 m of that player go back to their spawn floor and
   take no new target for 30 s (GUESS); noise then does not count, and the level starts again from 0. A hit one fights for

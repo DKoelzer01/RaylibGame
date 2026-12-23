@@ -809,6 +809,14 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
 static constexpr double kTargetMemFresh = 25.0;  // s a last-seen place stays worth walking to
 static constexpr double kTargetMemSearch = 20.0; // s it searches there before giving up
 
+// (#3690) Adds the player to the warned ones: false when already there, or the list is full (no further warnings).
+static bool Warned_Add(BrainState& s, uint64_t id) {
+    uint64_t* end = s.warnedIds + s.warnedN;
+    if (s.warnedN >= (int)std::size(s.warnedIds) || std::find(s.warnedIds, end, id) != end) return false;
+    *end = id; ++s.warnedN;
+    return true;
+}
+
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt) {
     BrainOut o;
     const FactionTable& ft = Factions();
@@ -830,8 +838,8 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         } else { s.angryUntil = in.now + c.angryTime; s.angryAt = in.hurtBy; }
     }
     if (in.cave && in.hurt) { // (#3690) hit: no more warning, and a withdrawing one stands its ground
-        s.warned = true; s.warnUntil = -1.0;
-        if (in.hurtBy & kPlayerSource) s.warnedId = in.hurtBy;
+        s.warnUntil = -1.0;
+        if (in.hurtBy & kPlayerSource) Warned_Add(s, in.hurtBy);
         if (in.withdraw) s.corneredUntil = in.now + WarnTune::kCornered;
     }
     // Fleeing or retreating: away from what it runs from until the timer runs out (no attacks meanwhile).
@@ -851,7 +859,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     if (in.withdraw && in.now >= s.corneredUntil) { // (#3690) the menace cap: home, and the fight is forgotten
         s.mood = o.mood = Mood::Withdraw;
         s.target = 0; s.tmem = TargetMemory{}; s.mem = FightMemory{}; s.move = MoveKind::Approach; s.heavy = false;
-        s.warned = false; s.warnUntil = -1.0; s.angryUntil = -1.0;
+        s.warnedN = 0; s.warnUntil = -1.0; s.angryUntil = -1.0;
         Motor_Cancel(s.motor);
         const float dx = in.home.x - in.self.x, dy = in.home.y - in.self.y, dz = in.home.z - in.self.z;
         o.move = dx * dx + dy * dy + dz * dz > 4.0f; // there within 2 m
@@ -903,18 +911,17 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         if (best->heard) s.tmem.lastHeardAt = in.now;
     }
     if (in.cave) { // (#3690) it warns a player before the first attack
-        if (in.now - s.targetAt > WarnTune::kForget && !in.hurt) { s.warned = false; s.warnUntil = -1.0; }
+        if (in.now - s.targetAt > WarnTune::kForget && !in.hurt) { s.warnedN = 0; s.warnUntil = -1.0; }
         s.targetAt = in.now;
-        if ((best->id & kPlayerSource) && best->id != s.warnedId) { s.warned = false; s.warnUntil = -1.0; s.warnedId = best->id; } // each player gets one
-        if (!s.warned && (best->id & kPlayerSource) && (s.warnUntil >= 0.0 || best->dist <= WarnTune::kRange)) { // backing off does not end it
-            if (s.warnUntil < 0.0) { s.warnUntil = in.now + WarnTune::kWarnFor; o.warnStarted = true; }
-            if (in.now < s.warnUntil) {
-                Motor_Cancel(s.motor);
-                s.mood = o.mood = Mood::Warn;
-                o.goal = best->pos;
-                return o;
-            }
-            s.warned = true;
+        // Each player gets one: a new one (re)starts the warning, switching back to a warned one does not.
+        if ((best->id & kPlayerSource) && best->dist <= WarnTune::kRange && Warned_Add(s, best->id)) {
+            s.warnUntil = in.now + WarnTune::kWarnFor; o.warnStarted = true;
+        }
+        if ((best->id & kPlayerSource) && in.now < s.warnUntil) { // backing off does not end it
+            Motor_Cancel(s.motor);
+            s.mood = o.mood = Mood::Warn;
+            o.goal = best->pos;
+            return o;
         }
     }
     if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);

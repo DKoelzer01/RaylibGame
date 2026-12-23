@@ -131,4 +131,25 @@ TEST(Menace, BackingOffKeepsTheWarningAndEachPlayerGetsOne) {
     EXPECT_EQ(o.mood, Mood::Warn);
     EXPECT_TRUE(o.warnStarted);
 }
+
+TEST(Menace, AlternatingTargetsAreWarnedOnceEach) {
+    const CreatureSpec c = CaveSpec();
+    BrainState s;
+    const auto step = [&](double now, uint64_t id) {
+        BrainInput in = CaveInput(now, 1.0f);
+        in.others[0].id = id;
+        return Brain_Step(s, c, in, 0.1f);
+    };
+    const uint64_t a = kPlayerSource, b = kPlayerSource | 1;
+    EXPECT_TRUE(step(1.0, a).warnStarted);
+    EXPECT_TRUE(step(1.5, b).warnStarted);
+    const BrainOut back = step(2.0, a);
+    EXPECT_EQ(back.mood, Mood::Warn);
+    EXPECT_FALSE(back.warnStarted);
+    EXPECT_FALSE(step(2.5, b).warnStarted);
+    const BrainOut o = step(3.6, a); // 2 s after the second one's began
+    EXPECT_EQ(o.mood, Mood::Attack);
+    EXPECT_FALSE(o.warnStarted);
+    EXPECT_EQ(step(3.7, b).mood, Mood::Attack);
+}
 #endif
