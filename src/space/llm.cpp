@@ -2769,6 +2769,8 @@ TEST(Llm, EnginePrepareLeavesOnlyTheNewTurn) {
     ahead.messages = turn.messages;
     LlmEnginePrepare(ahead, live);
     std::vector<LlmChatMessage> soFar = EngineChatMessages(ahead.persona, ahead.messages);
+    known.clear();   // both builders append
+    full.clear();
     ASSERT_TRUE(Tok_ChatML(em.tok, soFar, false, &known, nullptr));
     turn.messages.push_back({"user", "and now?"});
     ASSERT_TRUE(Llm_PromptIds(em.tok, turn, &full, &err)) << err;
