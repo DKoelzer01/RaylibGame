@@ -3,6 +3,7 @@
 #include "foci.h"
 
 #include <algorithm>
+#include <cmath>
 
 SpellCastCore::SpellCastCore(uint64_t worldSeed, Lookup lookup) : run_(SpellRun_Create(worldSeed)), lookup_(std::move(lookup)) {}
 SpellCastCore::~SpellCastCore() { SpellRun_Destroy(run_); }
@@ -94,7 +95,7 @@ void SpellCastCore::Step(long long tick, SpellWorldApi& api, std::vector<SpellCa
             const float plain = (float)price / 10.0f;
             ce.burdenOnly = plain <= v.magic->poolMax && plain * res.costFactor > v.magic->poolMax;
         }
-        Deck_Finish(e.deck, tick, noMana, (int)plan.steps.size(), ft.delayMs, ft.rechargeMs);
+        Deck_Finish(e.deck, tick, noMana, (int)plan.steps.size(), (int)std::lround(ft.delayMs * v.delayScale), (int)std::lround(ft.rechargeMs * v.rechargeScale));
         ce.waitMs = wait();
         out.push_back(ce);
     }

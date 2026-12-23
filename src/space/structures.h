@@ -50,7 +50,7 @@ struct StructureInterior { std::string set, skip; int cells = 0, solid = 0, outs
 std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid& body, Vector3 nearLocal);
 // Tests (#3159): up to maxPlans pool-set plans (planned_ruin, planned_camp) built forced round a point; per plan:
 // parts placed, interior cells that are solid ground, chests filled, validator issues ("V3: ...").
-struct StructurePlanResult { std::string set; int plan = -1; int parts = 0; int groundInside = 0; uint32_t plot = 0; std::vector<int> chests; Vector3 centerLocal{}; float halfSpan = 0.0f; bool hasDoor = false; Vector3 doorLocal{}, doorOut{}; float doorDist = 7.0f; bool hasWindow = false; Vector3 windowLocal{}, windowOut{}; std::vector<std::string> issues; }; // (#3244 part 11) halfSpan: half the longer horizontal side of the parts' bounds, m; hasDoor/hasWindow: the first door arch / ground-floor window exists; doorLocal/windowLocal: a body-local point, doorOut/windowOut: the unit outward direction, doorDist: clear metres in front of that door (2..6) for the camera
+struct StructurePlanResult { std::string set; int plan = -1; int parts = 0; int groundInside = 0; int floorCells = 0; uint32_t plot = 0; std::vector<int> chests; Vector3 centerLocal{}; float halfSpan = 0.0f; bool hasDoor = false; Vector3 doorLocal{}, doorOut{}; float doorDist = 7.0f; bool hasWindow = false; Vector3 windowLocal{}, windowOut{}; std::vector<std::string> issues; }; // (#3244 part 11) halfSpan: half the longer horizontal side of the parts' bounds, m; hasDoor/hasWindow: the first door arch / ground-floor window exists; doorLocal/windowLocal: a body-local point, doorOut/windowOut: the unit outward direction, doorDist: clear metres in front of that door (2..6) for the camera
 std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& body, Vector3 nearLocal, int maxPlans);
 // Tests (#3244 E15): up to n v2 buildings round a point (one per kind, cultures cycling), each built with
 // StructPlan_BuildV2 and forced into BuildSite; per building the fields of Structures_TestPlans except chests.
@@ -73,7 +73,8 @@ bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
 // Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
-enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed };
+// HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
+enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed, HostOnly };
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
 // (#3859 slice 3) Interact: repairs the end of this body's rift pair within `range` m of body-local `local`
 // (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
@@ -87,6 +88,12 @@ RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 l
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out);
+// (#5256) Is a body-local point inside a ruin, or down in a site's dungeon? The pure rule (groundDistance from the site
+// along the ground, depth below the surface; m), and the same for the seed's sites (so a joined client can ask; a site
+// the host skipped building counts too).
+enum class SiteEntry { None, Ruin, Dungeon };
+SiteEntry Structures_EntryFor(bool ruin, bool dungeon, float groundDistance, float depth);
+SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local);
 // Tests (#1468 step 2): the colony underground site nearest a body-local point (within range) built at once as a
 // mineshaft. The site's frame and passage anchor, the stope's middle (body-local), and what was checked: the points
 // along the entrance, drift, cross-cuts and stope that are open, the parts placed, the chests waiting for mine_cache,

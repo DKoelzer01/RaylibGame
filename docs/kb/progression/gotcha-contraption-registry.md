@@ -8,7 +8,7 @@ sources: [src/engine/contraption.cpp:Contraption_Assemble, src/engine/contraptio
 paths: [src/engine/contraption.cpp, src/space/main.cpp, src/space/buildtool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
+verified: 2026-12-22 37dbf6d2b kb-progression1-factcheck
 status: draft
 ---
 **Symptom.** A lookup or spec points for the contraption registry (gContraptions) into src/space and finds nothing.
@@ -20,6 +20,6 @@ gContraptions`, the registered drives (#3839), kept in key order (netId, plotId,
 
 Other files reach the registry through contraption.h: `Contraption_Find`, `Contraption_All` (the const vector), `Contraption_Disassemble` (drops the record only when the drive is idle and retracted), `Contraption_ReleasePlot`, `Contraption_Reset` (a new world or load; tests in any file can call it), `Contraption_CountFor`, `Contraption_SaveFor` and `Contraption_LoadLine` (plots.cpp; a loaded record keeps its saved state and progress). The game registers drives from `MachineInteract`'s piston gesture (src/space/buildtool.cpp), offline only and with no net message. File-local helpers such as `Conducts()` live in anonymous namespaces in contraption.cpp. See progression.gotcha-contraption-plotid-keys for the key.
 
-**Where the step is (#3839).** main.cpp's fixed-step sim loop calls `Contraption_UpdateWorld(world)` once a tick (MAIN_BUDGET "contraption", gated on `!loading`, after the fluids block; #4128), and `Contraption_Pose(world)` earlier in the step, after `Station_Update`. A powered drive lifts its load into a moving body and lands it again; offline only until slice (c), and while hosting or joined `Contraption_PutBack` returns lifted bodies to their plots. It reads and writes Plot, so it stays on the main thread, not the factory's sim thread.
+**Where the step is (#3839).** main.cpp's fixed-step sim loop calls `Contraption_UpdateWorld(world)` once a tick (MAIN_BUDGET "contraption", gated on `!loading`, after the fluids block; #4128), and `Contraption_Pose(world)` earlier in the step, after `Station_Update`. A powered drive lifts its load into a moving body and lands it again; offline only until slice (c), and while hosting or joined `Contraption_PutBack` returns lifted bodies to their plots where there is room. It reads and writes Plot, so it stays on the main thread, not the factory's sim thread.
 
 **What to do.** Cite src/engine/contraption.cpp and its symbols, never src/space. From another file, use the accessors in contraption.h.

@@ -8,7 +8,7 @@ sources: [src/space/rocket.cpp:Rocket_Dock, src/space/rocket.h:Rocket_TestStatio
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 1b75574b kbs1-g2
 status: reviewed
 ---
 **Symptom (#1460, closed):** `--seed 42 --bench 3 --time-scale 8 --test-station` docked once, but docking again and
@@ -19,7 +19,7 @@ previous step, while the simulated centre of mass `com` is current. At 8x time s
 59 m, more than `kDockRange` (40 m). (The 59 m is from the comment in `Rocket_Dock`; the issue text has no number.)
 
 **Fix:** `Rocket_Dock` computes the plot origin from `com`. `Rocket_TestStationGap()` (distance from `com` to the
-station's nearest part, m; -1 if none) lets the bench print the gap.
+station's nearest part, m; -1 if none or not flying) lets the bench print the gap.
 
 **Rule:** inside rocket.cpp use `com` and `vel` for anything measured during a step; the vehicle body is for drawing
 and for other systems. Same family as `space.invariant-frame-switch-last-substep`.

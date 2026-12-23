@@ -29,7 +29,7 @@ Use the sandbox for compile, unit-test and headless loops: it needs no machine s
 that yourself, #2127), then runs `$HOME/rg-sandbox/rb.sh` directly when that file
 exists and is executable, else over ssh on host `devbox` (#5172). `rb.sh` builds that ref (Linux, headless,
 `-O1` fast build, warm ccache, under a compile slot) and runs the command; the scratch ref is deleted on exit.
-`tools/ci/bisect_scenario.sh` still reaches the sandbox with `ssh deweyserver`.
+`tools/ci/bisect_scenario.sh` reaches the sandbox the same way (#5172).
 
 **Limits**
 - Linux headless: no window, no captures, no camera feel. A scenario runs as on the runner's PR tiers.
