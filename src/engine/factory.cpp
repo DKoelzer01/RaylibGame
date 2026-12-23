@@ -6761,6 +6761,24 @@ TEST(Factory, ParallelCablesCarryMore) {
     EXPECT_LE(r.used, 64LL * kT + 64) << "but never more than the generators make: used " << r.used;
 }
 
+// (#1620 C2b) A generator on a cable charges a battery: with nothing else wanting power, and beside a working machine.
+TEST(Factory, ACabledGeneratorChargesABattery) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(2, { { PartType::Generator, 0, 0 }, { PartType::Battery, 3, 0 } }, {}, Row(0, 4, -1)));
+    ApplyLayout(OracleLayout(3, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Battery, 6, 0 } }, {}, Row(0, 7, -1)));
+    PlotSim& alone = *FindPlot(9, 2); PlotSim& busy = *FindPlot(9, 3);
+    int b = 0;
+    for (PlotSim* p : { &alone, &busy }) InsertInto(p->machines[p->byPart.at(0)], tables.item("coal"), 64, true, b);
+    InsertInto(busy.machines[busy.byPart.at(1)], tables.item("iron_ore"), 64, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 100; ++t) for (PlotSim* p : { &alone, &busy }) TickPlot(*p, 1, made, active);
+    const int euOut = Def(PartType::Generator).euOut;
+    EXPECT_EQ(alone.machines[alone.byPart.at(1)].energy, 100 * euOut) << "the whole output goes into the battery";
+    EXPECT_GT(busy.machines[busy.byPart.at(2)].energy, 0) << "what the macerator leaves goes into the battery";
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1847) A machine whose craft is done but can't get out (outputs full) draws no power: its generator stops burning.
 TEST(Factory, AMachineWithFullOutputsDrawsNoPower) {
     LoadRecipes();
