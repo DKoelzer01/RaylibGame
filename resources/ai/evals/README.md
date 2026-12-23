@@ -45,20 +45,19 @@ standing deals): report it apart. `TEST(TraderEvalV2, CasesMatchGameRequest)` ho
 game's.
 
 Fixed in every case: name Otto, persona `trader-calm-fair-fair-plain` with "of" none, memory none, standing deal none,
-round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (egg 32 at 60-180,
-shears 4 at 90-270; the trader buys nothing). `place` and `time` are strings in the game's format and vary by case (the
+round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (he sells egg, shears,
+bread, rope, torch and salt at 100-150% of list; he buys wool, hide and feather at 50-90%). `place` and `time` are strings in the game's format and vary by case (the
 game takes them from the world; no season).
 
-`expect` differs from v1 in 83 cases, each in both the deal and `act_in`. Goods the trader does not sell or buy get
+`expect` differs from v1 in 74 cases, in the deal, `act_in` or both. Goods the trader does not sell or buy get
 `deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
 similar cases. t071, t101 and t134 have no `deal` check.
 
 Read the scores against the constant answer. The reply `deflect` with no deal, whatever the player says, passes act in
-183 of 200 cases, deal in 188 (185 expect no deal, 3 check none) and both in 178.
+165 of 200 cases, deal in 170 (167 expect no deal, 3 check none) and both in 160. Rows measured before the wants list
+(#5757) used another stock and are not comparable.
 
-Price band: cases use today's band. #5643 narrows what the trader may accept when selling to 100-150% of the price; the
-expected deals name only side and item, so they hold under both. t032 (90 for an egg priced 120) allows `accept`, which
-is right today and would be wrong then.
+Price band (#5643): t032 (90 for an egg priced 120, below the list price) does not allow `accept`.
 
 # trader-dialog-v1 (#3216, #3210): the clause check on real replies
 
