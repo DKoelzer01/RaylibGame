@@ -256,6 +256,8 @@ void Waterfalls_Draw3D(Scene& world) {
     if (dev)
         for (const DevRiver::Sheet& sh : dev->sheets) {
             const Vector3 c = { (float)sh.centre.x, (float)sh.centre.y, (float)sh.centre.z };
+            static int dbg = 0; // TEMPORARY (job 1512 fall sheets)
+            if (dbg++ % 60 == 0) printf("devsheet: dist %.0f inView %d verts %zu near %zu\n", Vector3Distance(c, camL), (int)world.inView(toRender(sh.centre), sh.size * p->scale), sh.verts.size(), near.size());
             if (Vector3Distance(c, camL) >= kFarRange || !world.inView(toRender(sh.centre), sh.size * p->scale)) continue;
             const Vector3 n = p->dirToWorld(sh.down);
             const float fallMax = std::max(0.1f, sh.verts.empty() ? 1.0f : sh.verts.back().fallen);
