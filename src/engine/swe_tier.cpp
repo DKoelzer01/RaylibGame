@@ -4573,7 +4573,8 @@ TEST(SweHybrid, EditOverTheCapLandsOn2D) {
 // says anything about time.
 TEST(SweHybrid, BoxCostStudy) {
     if (!std::getenv("SWE_BOX_COST")) GTEST_SKIP() << "a study: SWE_BOX_COST=1";
-    for (const auto& [layers, depth] : std::vector<std::array<int, 2>>{ { 8, 1 }, { 16, 1 }, { 32, 1 }, { 64, 1 }, { 64, 4 }, { 64, 8 }, { 16, 8 } }) {
+    for (const auto& [layers, depth] : std::vector<std::array<int, 2>>{ { 8, 1 }, { 16, 1 }, { 32, 1 }, { 64, 1 }, { 64, 4 }, { 64, 8 }, { 16, 8 } })
+      for (const bool still : { true, false }) {                 // still: a level lake, nothing moves it
         double best[2] = { 1e30, 1e30 }, grid = 1e30;
         int64_t cells = 0, wet = 0, subs = 0;
         for (int rep = 0; rep < 3; ++rep)
@@ -4584,7 +4585,7 @@ TEST(SweHybrid, BoxCostStudy) {
                 JobSystem js(4);
                 if (th) h.setJobs(&js);
                 for (int j = 0; j < 80; ++j)
-                    for (int i = 0; i < 80; ++i) h.setDepthUm(i, j, depth * 1000000 - 500000 + (i < 16 ? 100000 : 0));
+                    for (int i = 0; i < 80; ++i) h.setDepthUm(i, j, depth * 1000000 - 500000 + (i < 16 && !still ? 100000 : 0));
                 h.evaluate();
                 if (th < 2) h.receiveDrop(39, 39, 40, 40, 0);
                 for (int k = 0; k < 80; ++k) h.tick();
@@ -4603,6 +4604,8 @@ TEST(SweHybrid, BoxCostStudy) {
                     for (int j = 0; j < c.ny(); ++j)
                         for (int i = 0; i < c.nx(); ++i) wet += c.fillUm(i, j, k) > 0;
             }
+        std::printf("[ swe hybrid ] box cost, %s water %.1f m: %.0f ns a computed cell and tick on 1 thread, %.0f on 4\n",
+                    still ? "still" : depth > 1 ? "deep moving" : "thin moving", depth - 0.5, best[0] * 1e6 / cells, best[1] * 1e6 / cells);
         std::printf("[ swe hybrid ] box cost: %lld cells computed (of %d layers), %lld wet, %.2f substeps a tick: %.3f ms a tick on 1 thread, %.3f on 4 "
                     "(the same lake all 2D on 4: %.3f)\n", (long long)cells, layers, (long long)wet, subs / 80.0, best[0], best[1], grid);
     }
