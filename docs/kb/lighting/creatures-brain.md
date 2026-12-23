@@ -18,7 +18,7 @@ A creature is an animal species with a behaviour row. Three layers:
 - `creatures.txt`: one row per creature, `id | faction | key=value ...`: senses, behaviour, attack, resistances, spawn rules, loot.
 - `factions.txt`: `faction | hostile: a, b | fears: c | friendly: d`.
 
-**Pure logic (src/space/creatures.h).** Parsing, `FactionTable`, senses and `Brain_Step(BrainState&, const CreatureSpec&, const BrainInput&, float dt)` returning a `BrainOut`. No world access: it is unit-tested directly. Moods: Idle, Wander, Alert, Chase, Attack, Retreat, Flee, Sleep.
+**Pure logic (src/space/creatures.h).** Parsing, `FactionTable`, senses and `Brain_Step(BrainState&, const CreatureSpec&, const BrainInput&, float dt)` returning a `BrainOut`. No world access: it is unit-tested directly. Moods: Idle, Wander, Alert, Chase, Attack, Retreat, Flee, Sleep, Warn, Withdraw (the last two: the cave menace director, #3690, menace.h; host only, `RAYLIBGAME_MENACE=0` off).
 
 `CreatureSpec` defaults: sight 25 m, darkSight 0.35, hearing 15 m, aggroRange 12 m, chaseRange 30 m, angryTime 20 s, damage 8, reach 1 m, windUp 0.5 s, cooldown 1.2 s, knockback 6, capPerChunk 2 (64 m chunks), respawn 600 s. Enums: `Aggro {Passive, Defensive, Territorial, Predator}`, `Habitat {Surface, Night, Cave, Mouth, Dungeon}`, `LightPref {None, Avoids, Drawn}`.
 
@@ -34,7 +34,7 @@ Row features include ceiling drop, groups, thrower, thief, ranged dart, split, c
 
 **Switch.** `RAYLIBGAME_CREATURES=0` (`Creatures_On()`): the old hostile-animal code; `creatures/arena-thornback-old` runs the same checks on that path (`lighting.switch-combat-steps`).
 
-**Tests.** `Creatures_TestAdd("<row>", &err)` adds a row in a scenario; many `Animals_Test*` hooks pin or provoke animals. See `lighting.test-map-combat-creatures`; 16 `Creatures.*` unit tests in `lighting.test-map-unit-tests-combat`.
+**Tests.** `Creatures_TestAdd("<row>", &err)` adds a row in a scenario; many `Animals_Test*` hooks pin or provoke animals. See `lighting.test-map-combat-creatures`; the `Creatures.*` unit tests in `lighting.test-map-unit-tests-combat`.
 
 **Budget ruling:** 200 active within 300 m, 30 engaged, 2 ms mean (`lighting.decision-gameplay-rulings`).
 

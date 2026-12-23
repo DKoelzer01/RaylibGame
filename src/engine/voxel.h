@@ -212,6 +212,7 @@ private:
 // floor, ridged mountains, hills, river valleys), 3D caves, ore veins that get richer with depth,
 // and an unmineable mantle 1.5% of the radius below sea level. Same uniform density gradient as
 // asteroids. Moons: no oceans or snow, craters instead of ridges.
+#include "devriver.h"
 #include "rivers.h" // RiverNetwork::Params (#2523)
 class PlanetField : public DensityField {
 public:
@@ -409,6 +410,8 @@ public:
     bool editable(Vector3 p) const override;
     // The river drainage network (rivers.h), built on first use; nullptr on moons.
     const RiverNetwork* rivers() const;
+    // The dev river patch (devriver.h; RAYLIBGAME_RIVER_SOLVE=<file>), loaded with rivers(); null without the switch.
+    const DevRiver* devRiver() const { return riverState ? riverState->dev.get() : nullptr; }
     // (#2523) rivers() loaded the network stored beside the bake (false: built it, or not yet asked); a network built afresh
     // from the same inputs (tests: it must equal the stored one), and the stored network's key for those inputs (0: none).
     bool riversStored() const { return riverState && riverState->stored; }
@@ -497,12 +500,15 @@ public:
     float maxElevationValue() const { return maxElevation; }
     bool isMoon() const { return moon; }
 private:
-    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
+    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; std::unique_ptr<DevRiver> dev; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
     RiverNetwork::Params riverParams() const; // the network's build settings and the ground functions it samples
     // Height-grid nodes (prepareBlock) on the cube faces' global lattices, shared by the blocks that use them (#251):
     // stacked blocks of a column read the same nodes. Sharded; a shard is dropped when full.
     struct GridNodeCache;
     std::shared_ptr<GridNodeCache> gridCache;
+    void latticeNode(Vector3 n, Vector3 t1, Vector3 t2, int face, long long i, long long j, double du, float fp, float& h, Column3D& col) const;
+    // (#5412) The surface radius and columns at p as p's level-0 chunk interpolates them; returns that chunk's footprint.
+    float pointSurface(Vector3 p, float& surface, Column3D& col) const;
     // Erosion bake (#352 prototype): built on first use, around the start (fieldSeed's findSpawnDir).
     struct ErosionState;
     std::shared_ptr<ErosionState> erosionState;
@@ -518,6 +524,7 @@ public:
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
     static bool StillWater();
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
+    float testRiverRockCut() const { return riverParams().rockCut; } // (#3678 step 1 tests) the built network's setting
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }

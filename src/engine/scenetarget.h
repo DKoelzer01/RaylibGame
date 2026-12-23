@@ -89,5 +89,9 @@ void SceneTarget_TaaFrame(const Taa::Pose& cur, const Taa::Pose* prevInNow, cons
 float SceneTarget_RenderScale();                 // the scale in effect
 void SceneTarget_RenderSize(int& w, int& h);     // the scene target's size now (0, 0 before the first frame)
 void SceneTarget_OutputSize(int& w, int& h);     // the window size the last frame was upscaled to
+// (#4268 B4) Jitter offset: render pixels -> output pixels; a non-positive size passes that axis through.
+void TaaJitterToOutputPixels(float jx, float jy, int renderW, int renderH, int outW, int outH, float& ox, float& oy);
+// (#4268 B4) History textures' size: the output size, or the render size when unknown.
+void TaaHistorySize(int renderW, int renderH, int outW, int outH, int& w, int& h);
 
 #endif

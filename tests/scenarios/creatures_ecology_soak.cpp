@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <raymath.h>
+#include <set>
 #include <string>
 
 namespace {
@@ -21,6 +22,8 @@ constexpr float kMaxSpawnElevM = 250.0f;
 // same-biome spot; kMaxAttempts attempts.
 constexpr int kMaxAttempts = 3;
 constexpr float kRelocateM = 200.0f;
+constexpr float kStuckS = 2.0f; // GUESS: animals.cpp turns harder past 2 s without progress
+constexpr float kMeetM = 80.0f; // GUESS: "met a player" = came this close (the player stands still here)
 
 struct SoakState {
     bool found = false;
@@ -30,6 +33,7 @@ struct SoakState {
     bool relocating = false;   // (#3692) spawnOn done at the fresh spot, reset not yet run
     double attemptStart = 0.0; // (#3692) c.t when this attempt began counting
     Vector3 curDir{ 0, 1, 0 }; // (#3692) standing spot; relocation measures from it
+    std::set<uint64_t> seen, stuck, met; // (#3692) net ids this attempt: all, ever stuck, ever near the player
 };
 SoakState Soak;
 
@@ -51,6 +55,7 @@ static void NoteSpecies(ScenarioCtx& c, const char* when) {
 void Build(ScenarioDef& s, Biome b) {
     s.tags = { "creatures" };
     s.world = ScenarioWorld::Planet;
+    Soak = SoakState{};
     s.timeout = 400.0; // wall s for the whole scenario (#3692: 3 attempts)
     s.record = false;
 
@@ -98,13 +103,22 @@ void Build(ScenarioDef& s, Biome b) {
                 Animals_Reset();
                 Animals_SetNaturalSpawns(true);
                 Soak.attemptStart = c.t; // the new attempt's soak clock
+                Soak.seen.clear(); Soak.stuck.clear(); Soak.met.clear();
                 Soak.popMark = 0; Soak.pop10 = 0; Soak.pop20 = 0; // maxPop keeps the old maximum
                 Soak.relocating = false;
             }
             return false;
         }
         int n = 0;
-        for (int i = 0; i < Animals_Count(); ++i) if (Animals_Body(i) == c.body->name) ++n;
+        const Vector3 me = c.body->toLocalOf(player.position, c.world.renderOrigin);
+        for (int i = 0; i < Animals_Count(); ++i) {
+            if (Animals_Body(i) != c.body->name) continue;
+            ++n;
+            const uint64_t id = Animals_NetId(i);
+            Soak.seen.insert(id);
+            if (Animals_StuckTime(i) > kStuckS) Soak.stuck.insert(id);
+            if (Vector3Distance(Animals_Position(i), me) < kMeetM) Soak.met.insert(id);
+        }
         const double count = (double)n;
         Soak.maxPop = std::max(Soak.maxPop, count);
         if (Soak.popMark == 0 && c.t - Soak.attemptStart >= 10.0) {
@@ -137,6 +151,10 @@ void Build(ScenarioDef& s, Biome b) {
         c.metric("population at 20 s", Soak.pop20, "", false);
         c.metric("population at soak end", Soak.popEnd, "", false);
         c.metric("max population", Soak.maxPop, "", false);
+        // (#3692) reported only: no agreed bounds yet.
+        c.metric("population drift 10 s to end", Soak.popEnd - Soak.pop10, "", false);
+        c.metric("stuck creatures", (double)Soak.stuck.size());
+        c.metric("creatures that never met the player", (double)(Soak.seen.size() - Soak.met.size()));
         if (SpeciesIn(b)) c.gt("population at soak end", Soak.popEnd, 0.5); // GUESS: herds of 2+ animals must still be there
         else c.note("no species lives here");
         c.lt("max population", Soak.maxPop, 200.0); // GUESS blow-up bound

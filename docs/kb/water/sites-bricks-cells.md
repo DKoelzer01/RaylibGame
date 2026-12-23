@@ -1,6 +1,6 @@
 ---
 id: water.sites-bricks-cells
-title: Sites, bricks and cells: the simulation's data layout and units
+title: "Sites, bricks and cells: the simulation's data layout and units"
 kind: subsystem
 area: water
 topics: [fluids, data-layout]
@@ -8,7 +8,7 @@ sources: [src/engine/fluid.cpp:Site, src/engine/fluid.cpp:Brick, src/engine/flui
 paths: [src/engine/fluid.cpp, src/engine/waterfield.h, src/engine/waterfield.cpp, src/engine/fluidkernel.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 dd25b264 kbpilot-w3
 status: reviewed
 ---
 **Site.** A grid in a tangent frame (unit axes `e`, `n`, `u` = east, north, up; `origin` body-local) anchored at the
@@ -31,18 +31,17 @@ coordinate (+-1024 bricks). Index in a brick: `x + 16 y + 256 z` (`Idx`). Neighb
 
 **Kernel layout.** One uint32 a cell: fill | flags << 8 | target << 16 | shut << 24, at `slot * 4096 + index`. `Params`
 carries `units` (fill units per m^3) and `hu` (per metre of height), set by `Params::setCell`. `BrickRecords` (fluid.cpp)
-is the only host-side caller of `FluidKernel::ColumnRecord`: per brick it builds the 256 column records with the word
+feeds `Brick::rec` through `FluidKernel::ColumnRecord` (the fluid census in fluid.cpp calls it too, on its own copy): per brick it builds the 256 column records with the word
 fill | flags << 8 | shut << 24 (no target byte, unlike the `CpuTick` pack), above/below words from the ready neighbour
 faces or `FluidKernel::kNoCell`, the film floor from `WaterField::FilmMinFill()`, and counts the simple (`kColSimple`)
 and wet records. `Brick::rec` is rebuilt in the publish pass only when the brick or the brick over or under it has `recDirty` set (`BrickRecords` is called from there, not from every publish); its consumers are
-`TileAfterRecords` and the GPU upload queue. Host code needing current column data should copy the pattern into a local
+`TileAfterRecords`, the tile upload, the hand-over mask (`handOverMask`) and the `TilesCheck` test compare. Host code needing current column data should copy the pattern into a local
 array.
 
 **Published copy.** `WaterField::Brick` holds `fill`, `flags`, `shut`, plus `drawn` (the fill eased toward the true fill,
-read only by the mesher), `kinds` (bit per kind present), `moving`, and `flow` (per column, cm/s).
+read only by the mesher), `kinds` (bit per kind present), `moving`, `flow` (per column, cm/s) and `hand` (bit per column the height surface draws).
 
-Why 255 units and bytes: the GPU state is ~230 KB a brick. True compression (over-full cells) waits for a 16-bit fill
-(#642).
+A cell's fill is one byte. True compression (over-full cells) waits for a 16-bit fill (#642).
 
 Do not: convert cells to metres with a literal 1 or 0.25 (use `CellSize()`); key a single cell with `Key` (use
 `CellKey`, see `water.gotcha-cell-key-overflow`); assume `fill == 255` means full when `shut > 0`.

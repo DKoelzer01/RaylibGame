@@ -8,7 +8,7 @@ sources: [src/space/skills.cpp, resources/data/skills.txt, "src/space/skills.cpp
 paths: [src/space/skills.h, src/space/skills.cpp, src/space/skillplay.cpp, resources/data/skills.txt, src/space/gamesave.cpp, src/space/hostserver.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-10 92d03199 kb-review
+verified: 2026-12-22 42c3d624 kb-review-set-A
 status: draft
 ---
 Curve: RuneScape, total(L) = floor(sum_{n<L} floor(n + 300*2^(n/7)) / 4); level 1 = 0 XP, 99 = 13,034,431;
@@ -27,3 +27,9 @@ refreshes the hook every 0.25 s sim time from `SkillPlay_StationDistance(world)`
 cannot use the local hook for a joined player: the `SkillSlot` case in hostserver.cpp calls
 `SkillPlay_StationDistanceAt(body, feet)` with the remote player's feet, then `Skills_ApplySlot`. Tests: scenario
 `skills/swap-station`, `net/skill-slot` (needs a GNS build, else a SKIP check), unit `SkillsSlotNetTest.*`.
+
+**World XP rate (#883).** `worldXpRate` (src/space/skills.h) is the one world-wide XP multiplier: the New World screen
+offers `kXpRates` (newworld.h: 0.5, 1, 2, 5), the save keeps it as `xp_rate` (clamped on load), and awards pass it as the
+`rate` argument of `Skills_Event` / `Skills_AddXp`. Scale a world's XP there, not in the per-event amounts.
+
+`Skills_AddXp` pays `xp * rate * WorldLengthFactor()`: the world length preset (short 0.6, normal 1.0, long 1.5) is applied there, not by callers (`progression.contract-world-length-scaling`).

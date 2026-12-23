@@ -23,9 +23,14 @@ Natural herd spawning (src/space/animals.cpp) is a different path from cave spaw
 - src/space/animals.cpp:SpawnHerds scans a 128 m grid of tiles within 300 m of the player's up direction; about one tile
   in three holds a herd, the rest are skipped when Rand01 is above 0.35. Species come from the tile biome and latitude
   (src/space/animals.cpp:Species, biomes or latMin..latMax); herd size is herdMin..herdMax individuals.
-  src/space/animals.cpp:HerdSpawnClearOfPlayers keeps a herd 80 m clear of every player on the body (#3692,
-  kHerdSpawnMinPlayerDistM, double math); hostile herds are skipped within 500 m of the world start (src/space/animals.cpp:StartDir),
-  and a tile is never used over sea or above the tree line at elevation 900 m. The 80 m is the herd ANCHOR: `Animals_Spawn` with the default spread 18 puts each animal 4-18 m from it, so one can appear about 62 m from a player. A scenario should assert >= 60 m on animals (`Animals_DistanceToPlayer`), or measures the anchor.
+  src/space/animals.cpp:HerdSpawnClearOfPlayers keeps every herd member 80 m (3D) clear of every player on the body
+  (the herd centre must be 80 m plus the 18 m spread away, then SpawnHerds drops any member still nearer, as on a slope;
+  #3692, kHerdSpawnMinPlayerDistM, double math); hostile herds are skipped within 500 m of the world start (src/space/animals.cpp:StartDir),
+  and a tile is never used over sea or above the tree line at elevation 900 m. `Animals_Spawn` itself only scatters (default spread 18, each animal 4-18 m from the point given)
+  and does not enforce the distance; a scenario checks animals with `Animals_DistanceToPlayer`.
+- Night hunters (dusk_stalker) appear 85-95 m from a player after dark, never within 80 m of any player
+  (src/space/animals.cpp:NightHunterSpotOk, #3692); their hunt range (creatures.txt range=, 100 m) must exceed the ring.
+  All three are GUESS.
 - src/space/animals.cpp:Animals_Reset clears animals and spawnedTiles (the per-body set of tiles already decided), so the
   next check can spawn on those tiles again.
 

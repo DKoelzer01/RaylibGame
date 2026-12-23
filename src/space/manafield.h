@@ -13,9 +13,12 @@
 //
 // Everything magic is behind RAYLIBGAME_MAGIC until the first playable slice (magic.h).
 
+#include "arcangle.h"
 #include "mana.h"
 
 #include <raylib.h>
+#include <raymath.h>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -60,6 +63,9 @@ struct ManaSample {
 };
 
 struct ManaSegment { Vector3 a, b; float strength; int base; }; // a ley line piece: unit directions (body-local)
+
+// The angle (radians) between two unit directions, times the radius the ground distance (#5573).
+inline float Mana_Angle(Vector3 a, Vector3 b) { return (float)ArcAngle(a, b); }
 
 class ManaField {
 public:

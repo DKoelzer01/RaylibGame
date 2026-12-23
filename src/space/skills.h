@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+class Inventory;
+
 enum class PerkKind { Passive, Keystone, Ability, Capstone, Infinite }; // what a node in the tree is
 enum class Loadout { Combat = 0, Work = 1 }; // the two keystone loadouts; index = (int)Loadout
 struct SkillDef { std::string id, name; std::map<std::string, double> xp; std::string group = "work"; }; // xp: per event; group: "combat" or "work"
@@ -56,6 +58,7 @@ bool Skills_LoadText(const std::string& text);
 const std::vector<SkillDef>& Skills_All();
 const std::vector<PerkDef>& Skills_Perks();
 const std::vector<SynergyDef>& Skills_Synergies();
+const char* Skills_StatName(const std::string& stat); // the Stats panel's name for a perk stat; the id itself if unnamed
 bool Skills_SynergyActive(const SkillState& s, const SynergyDef& y); // (#3362) both skills at y.level or higher
 const SkillDef* Skills_Find(const std::string& id);
 const PerkDef* Skills_FindPerk(const std::string& id);
@@ -97,6 +100,9 @@ void Skills_OnDeath(SkillState& s, double share = 0.25);
 int Skills_Level(const SkillState& s, const std::string& skill);
 // (#1613) The quality ceiling (%) a Smithing level allows at the anvil: 105 at the start, 130 at level 25 (a step).
 int Skills_SmithingCap(int level);
+// (#3361 slice 2) A smith's own cap (the level's plus forge_cap, never past 130) and a forge perk stat as whole percent.
+int Skills_SmithingCapOf(const SkillState& s);
+int Skills_ForgePercent(const SkillState& s, const std::string& stat);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent
@@ -125,6 +131,9 @@ std::string Skills_SwapBlockedAt(double stationDist); // "" when a swap is allow
 bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why = nullptr); // the server's slot change: swap range, then the slot rules
 inline std::function<void(const std::string& perk, bool slot)> gSkillSlotRequest; // (#3377) set while joined (main.cpp): slotting is a request to the server
 void Skills_Respec(SkillState& s, const std::string& skill); // every point of that tree back (the cost is the caller's: an item)
+// Retraining: one manual from `inv`, every point of the tree back. False (nothing taken) with no points spent there or no manual.
+bool Skills_Retrain(SkillState& s, Inventory& inv, const std::string& skill);
+constexpr const char* kSkillRetrainPrefix = "retrain:"; // (#5648) joined: MsgSkillSpend's perk is this + the skill id
 
 // A stat's multiplier: 1 + the sum over perks of ranks x per rank, plus the active synergy perks' values (negative for wear: 1 - 0.1 x ranks, never below 0.1).
 // Stats in slice 1: rock_speed, ore_speed, ore_yield, stone_yield, gem_sense (#1474: the suit scan shows gem formations, 32 m a rank), pick_wear, rock_radius. (#919) Slice 2a:
