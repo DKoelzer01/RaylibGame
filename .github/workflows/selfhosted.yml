@@ -575,7 +575,7 @@ jobs:
           sel=$("$OUT/bin/game" --scenario-list "$AFFECTED" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' |
             grep -vxF -f <(echo "${nogl:-#none}") | paste -sd, - || true)
           if [ -z "$sel" ]; then echo "scenarios ($AFFECTED): all run on hosted CI's null-GL shards" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          echo "scenarios-affected.log started" > rc-affected.txt # (#2120) still "started" if the step's timeout kills it
+          echo "scenarios-affected.log started $(echo "$sel" | tr ',' '\n' | wc -l)" > rc-affected.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/affected" > scenarios-affected.log 2>&1
@@ -613,6 +613,7 @@ jobs:
           # TEMPORARY: the whole list no longer fits the step's time on this runner, so a schedule run takes a fifth of it,
           # by UTC day since 1970 (name k of the list runs when k % 5 == day % 5). The `passed` job skips such a run.
           fifth=0
+          rm -f scenario-share.txt # (#5791) the whole list's size and the fifth, for save_summary.sh
           [ "$GITHUB_EVENT_NAME" != schedule ] || fifth=1
           sels=()
           if [ "$fifth" = 0 ] && [ "$parts" -eq 2 ]; then sels=("${p1[1]}" "${p2[1]}")
@@ -623,6 +624,7 @@ jobs:
               total=${#all[@]}
               day=$(($(date -u +%s) / 86400))
               d=$((day % 5))
+              echo "$total $((d + 1))" > scenario-share.txt
               mapfile -t all < <(printf '%s\n' "${all[@]}" | awk -v d="$d" 'NF && NR % 5 == d')
               echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios (UTC day $day); the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
               if [ ${#all[@]} -gt 0 ]; then echo "selected ${#all[@]}: first ${all[0]}, last ${all[-1]}"; fi
@@ -691,7 +693,8 @@ jobs:
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
           RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-pose # (#5453)
         run: |
-          echo "scenarios-pose.log started" > rc-pose.txt # (#2120) still "started" if the step's timeout kills it
+          n=$("$OUT/bin/game" --scenario-list tag:pose 2> /dev/null | grep -c '^[A-Za-z0-9_.-]*/' || true)
+          echo "scenarios-pose.log started $n" > rc-pose.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario tag:pose --scenario-no-record --scenario-out "$RUN/scenarios/pose" \
@@ -718,7 +721,6 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-worldgen # (#5453)
         run: |
-          echo "scenarios-worldgen.log started" > rc-worldgen.txt # (#2120) still "started" if the step's timeout kills it
           set +e
           # (#2694, user 2026-11-30) The 8-planet metrics run weekly: the nightly of Wednesday night (05:00 UTC Thursday). Every
           # other full-tier run (the other nights, a push to develop, a dispatch) runs the 1-planet variant only; name
@@ -726,6 +728,8 @@ jobs:
           sel=(--scenario worldgen/metrics-1)
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%u)" = 4 ]; then sel=(--scenario tag:worldgen); fi
           echo "worldgen metrics: ${sel[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          n=$("$OUT/bin/game" --scenario-list "${sel[1]}" 2> /dev/null | grep -c '^[A-Za-z0-9_.-]*/' || true)
+          echo "scenarios-worldgen.log started $n" > rc-worldgen.txt # (#2120) still "started" if the step's timeout kills it
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             "${sel[@]}" --scenario-no-record --scenario-out "$RUN/scenarios/worldgen" \
             > scenarios-worldgen.log 2>&1
