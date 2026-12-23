@@ -9,6 +9,7 @@
 #include "net.h"
 #include "armour.h"
 #include "animals.h"
+#include "combat.h"
 #include "world.h"
 #include <algorithm>
 #include <string>
