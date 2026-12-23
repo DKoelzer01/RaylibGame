@@ -1110,7 +1110,8 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                     }
                 }
             }
-            if (caveOk) { // (#615) else the CPU path
+            // (#5829) the shader knows no building footprints: a block whose rocks they clear is sampled on the CPU
+            if (caveOk && !pf->blockRocksCleared(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid.h)) { // (#615) else the CPU path
                 const float prepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 job.keep = field;
                 job.field = pf;

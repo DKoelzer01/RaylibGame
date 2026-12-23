@@ -409,6 +409,19 @@ public:
     float rockFeature(Vector3 p, float d, float surface, float footprint) const;
     // (#4835) Stone size classes near the surface: metres inside the nearest stone (< 0 outside).
     float stoneField(Vector3 p, float d, float surface, float footprint) const;
+    // (#5829) Tors, boulders and stones keep clear of building footprints, which the game layer knows. The hook: metres
+    // along the ground from dir to the nearest footprint's edge (<= 0 inside it; >= 1e8: none). It looks at every footprint
+    // within `reach` m. Called from the mesh workers: thread-safe and a pure function of (this field, dir).
+    using ClearHook = std::function<float(const PlanetField&, Vector3 dir, float reach)>;
+    ClearHook clearHook; // copied from the default at construction, as oreHook
+    static void SetDefaultClearHook(ClearHook h);
+    float rockClearance(Vector3 dir, float reach = 0.0f) const; // 1e9 without a hook or inside a RawRocks scope
+    // Whether clearing rock can change a sample of this block (the GPU port has no footprints: such a block goes to the CPU).
+    bool blockRocksCleared(Vector3 origin, float stride, int S, float footprint, const std::vector<float>& heights) const;
+    static inline thread_local int tRawRocks = 0;
+    // This thread sees the rock scatter without clearings while one lives (the spawn search, cave mouths, the clearings'
+    // own site search, GPU comparisons).
+    struct RawRocks { RawRocks() { ++tRawRocks; } ~RawRocks() { --tRawRocks; } };
     // 3D terrain: metres the surface is raised (+) or carved (-) here by the 3D noise band (0 outside it).
     struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
     // With the height-map elevation and 3D-band column at p already known (gridSurface, from the chunk's block grid):
