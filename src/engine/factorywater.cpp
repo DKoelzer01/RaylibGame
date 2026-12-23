@@ -1,12 +1,13 @@
 #include "factorywater.h"
 #include "pipetanknet.h"
 #include "s0spot.h"
+#include "s0world.h"
 
 namespace factorywater {
 namespace {
     static_assert(kNotS0 == s0spot::kNotS0 && kUmPerM3 == s0spot::kUmPerM3);
 
-    constexpr S0Side kSpot = { s0spot::Take, s0spot::Pour, s0spot::Takeable };
+    constexpr S0Side kSpot = { s0world::Take, s0world::Pour, s0world::Takeable }; // the test spot, then the window
     S0Side s0 = kSpot;
     // Taking back a short pour: all the depth, nearest first, so the column just poured into gives it back.
     constexpr float kUndoReachM = 1000.0f;

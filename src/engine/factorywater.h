@@ -3,7 +3,7 @@
 
 // (#5768) The factory's side of S0 water: the waterworks intake, the outlets and the water bucket take and pour through
 // here, in integer column micrometres (1 um on a 1 m column = 1 ml). kNotS0: the old water decides this point, and the
-// caller calls Fluid:: as before. The S0 side is s0spot::Take / Takeable / Pour (s0spot.h). Water only (kind 0). Main thread.
+// caller calls Fluid:: as before. The S0 side is s0world::Take / Takeable / Pour (s0world.h). Water only (kind 0). Main thread.
 
 #include <raylib.h>
 #include <cstdint>
@@ -22,7 +22,7 @@ struct S0Side {
     // kNotS0, or the um a take at reachM could remove now. Only Scoop asks
     int64_t (*takeable)(const Planetoid& body, Vector3 local, float reachM) = nullptr;
 };
-void SetS0Side(const S0Side* side); // null: s0spot's (the default). Tests put fakes here
+void SetS0Side(const S0Side* side); // null: s0world's (the default). Tests put fakes here
 
 // kNotS0, or what was removed (0: dry). Any other negative answer counts as 0, never as the old water's turn.
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm);
