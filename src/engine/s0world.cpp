@@ -411,6 +411,29 @@ TEST(S0World, TheAnchorsAxesAreTheSources) {
     }
 }
 
+// An asymmetric site: water only 10 to 20 columns east of the anchor, asked for on the source's own axes.
+TEST(S0World, AnEasternPondIsEastOnTheSourcesAxes) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) {
+        const bool pond = i >= kMid + 10 && i < kMid + 20 && j >= kMid - 3 && j < kMid + 3;
+        Column c;
+        c.bedUm = pond ? 2000000 : 5000000;
+        c.depthUm = pond ? 2000000 : 0;
+        return c;
+    }));
+    w.Step(a, Player(kMid), 0.0);
+    const s0terrain::Frame f = s0terrain::FrameAt({ 0, 1, 0 });
+    auto at = [&](float east) {
+        const Vector3 d = Vector3Add(Vector3Scale(f.up, kR), Vector3Add(Vector3Scale(f.east, east), Vector3Scale(f.north, 0.5f)));
+        return Vector3Scale(Vector3Normalize(d), kFloor + 3.0f);
+    };
+    s0spot::Sample s;
+    ASSERT_TRUE(w.Query(a, at(15.5f), s));
+    EXPECT_TRUE(s.underwater) << "the pond";
+    EXPECT_FALSE(w.Query(a, at(-15.5f), s) && s.underwater) << "its mirror image is ground";
+}
+
 TEST(S0World, TheGameQueriesAnswerFromTheWindow) {
     HomeBody ta;
     Planetoid& a = ta.p;
