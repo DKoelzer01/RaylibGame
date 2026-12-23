@@ -4659,6 +4659,7 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
+#include "cavegas.h" // (#3668) a test pocket
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
@@ -4970,6 +4971,41 @@ TEST(HostMagic, RemotePoolRefillsOnTheServer) {
     EXPECT_FALSE(MagicDue(r).empty());
     remotes.erase(id);
     world.objects.clear();
+}
+
+// (#3668) The server's survival step for a joined player in a CO2 pocket: 3x the oxygen drain, 1x with the draught or the affix.
+TEST(HostMagic, GasProtectionReachesAJoinedPlayer) {
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Armour_Load());
+    CaveGas_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("gas", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    CaveGasPocket p; p.centre = { 0, 101.0f, 0 }; p.up = { 0, 1, 0 }; p.radius = 10.0f; p.kind = CaveGasKind::CO2;
+    CaveGas_TestAdd(*body, p);
+    const uint32_t id = 0xF3668u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 100.0, 0.0);
+    auto used = [&] {
+        r.survival.oxygen = 100.0f;
+        RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+        EXPECT_TRUE(r.survival.inGas);
+        EXPECT_FALSE(r.survival.breathable);
+        return 100.0f - r.survival.oxygen;
+    };
+    const float normal = r.survival.oxygenDrainPerSec / Potion_Suit(r.potions, r.suitStats).oxygen;
+    EXPECT_NEAR(used(), 3.0f * normal, 1e-3f);
+    r.potions.left[(int)PotionEffect::GasFilter] = 30.0f;
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the draught";
+    r.potions.left.clear();
+    Armour_Dress(r.survival.worn, "leather");
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", "gas_filter:1000");
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the affix on the server's copy of the worn armour";
+    remotes.erase(id);
+    world.objects.clear();
+    CaveGas_Reset();
 }
 
 // (#5327) The server counts a study only for a sighted player, on a target it finds itself, and not twice in one hold.

@@ -278,6 +278,11 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
 
 // #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
 // UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
+float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn) {
+    const float drain = ventGas || caveGas == (uint8_t)CaveGasKind::CO2 ? 3.0f : caveGas == (uint8_t)CaveGasKind::Methane ? 1.5f : 1.0f;
+    return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
+}
+
 void Survival_Update(Scene& world, float dt, const PlayerInput& in) {
     survival.invulnerable = LocalSession().terrainTool.creative; // (#1561) creative: no damage, no death (a server sets its players')
     Survival_StepFor(world, dt, in, survival, player, inventory, Potion_Suit(Potion_Local(), Suit_Stats()), true); // (#1254) potions: water breathing, cold resistance
@@ -318,7 +323,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         const CaveGasKind caveGas = CaveGas_At(world, player.nearest, head); // (#1472) a cave's gas pocket
         survival.caveGas = (uint8_t)caveGas;
         survival.inGas = ventGas || caveGas != CaveGasKind::None;
-        const float gasDrain = ventGas || caveGas == CaveGasKind::CO2 ? 3.0f : caveGas == CaveGasKind::Methane ? 1.5f : 1.0f;
+        const float gasDrain = Survival_GasDrain(ventGas, survival.caveGas, stats, survival.worn); // (#3668)
         // (#1472) A methane blast near this player (the authority's step; clients take the health the host sends).
         if (Net_IsAuthority()) {
             if (const float blast = CaveGas_BlastDamage(head, survival.lastGasBlast); blast > 0.0f) {
