@@ -23,6 +23,7 @@
 #include "splatrender.h"
 #include "skycube.h"
 #include "skyphys.h"
+#include "presetknobs.h"
 #include "startphases.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -34,7 +35,7 @@
 #include <cmath>
 #include <algorithm>
 
-#define SHADOW_MAP_SIZE 2048
+static const int SHADOW_MAP_SIZE = PresetKnob_ShadowMapSize(); // (#4888) 2048 unless RAYLIBGAME_SHADOW_MAP
 
 bool benchMode = false; // set by the game executables (--bench)
 
