@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <gtest/gtest.h>
 
 namespace s0save {
 
@@ -105,7 +104,9 @@ void AfterWorldLoad() {
     if (gHost.worldLoaded) gHost.worldLoaded();
 }
 
-// ---------------------------------------------------------------- tests
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#5739), on a mock site ----
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -284,5 +285,7 @@ TEST(S0Save, WorldSaveWritesBesideOnlyWithASiteOffline) {
     gHost = before;
     gNetRole = role;
 }
+
+#endif
 
 } // namespace s0save
