@@ -91,7 +91,7 @@ static bool RmbUsedByHand(const PlayerSession& s) {
 void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
     const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(skills, "armour_load") * Skills_Stat(skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(skills, "armour_" + cls + "_flat");
     const float ar = (float)(Skills_Stat(skills, "all_resist") - 1.0); // (#3433) Sentinel: all resistances up by (stat - 1)
-    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(0.8f, x + ar)); // never lowers one already above the cap
+    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(ArmourTune::kResistCap, x + ar)); // (#3687) a perk raises past the soft cap; never lowers one already above the hard cap
 }
 
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
@@ -1700,12 +1700,12 @@ effect sentinel all_resist 0.2
     const int bl = (int)DamageType::Blunt;
     SurvivalState sv; for (float& x : sv.resist.r) x = 0.5f; Combat_ApplyArmourPerks(sv, sk);
     for (float x : sv.resist.r) EXPECT_NEAR(x, 0.7f, 1e-5f); // all +0.2
-    SurvivalState sv2; sv2.resist.r[bl] = 0.75f; Combat_ApplyArmourPerks(sv2, sk);
-    EXPECT_FLOAT_EQ(sv2.resist.r[bl], 0.8f); // capped at 0.8
+    SurvivalState sv2; sv2.resist.r[bl] = ArmourTune::kResistSoftCap; Combat_ApplyArmourPerks(sv2, sk);
+    EXPECT_FLOAT_EQ(sv2.resist.r[bl], ArmourTune::kResistCap); // (#3687) 0.75 + 0.2: the perk passes the soft cap
     SurvivalState sv3; for (float& x : sv3.resist.r) x = 1.0f; Combat_ApplyArmourPerks(sv3, sk);
     for (float x : sv3.resist.r) EXPECT_FLOAT_EQ(x, 1.0f); // immune (1.0) stays 1.0
     SurvivalState sv4; sv4.resist.r[bl] = 0.9f; Combat_ApplyArmourPerks(sv4, sk);
-    EXPECT_FLOAT_EQ(sv4.resist.r[bl], 0.9f); // 0.9 stays 0.9
+    EXPECT_FLOAT_EQ(sv4.resist.r[bl], ArmourTune::kResistCap); // 0.9 + 0.2: held at the hard cap
 }
 
 TEST(Combat, MobilityStats) { // (#3433) jump_speed, sprint_speed, dodge_distance, dodge_stamina

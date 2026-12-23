@@ -159,7 +159,10 @@ ArmourStatBlock ArmourStatsOf(const std::string& cls, const std::string& data) {
         for (float& r : b.res) r = 0.0f;
     } else if (b.valid) {
         b.flat += m.get("flat_armour");
-        for (int i = 0; i < (int)DamageType::Count; ++i) b.res[i] += m.get(std::string("res_") + DamageType_Name((DamageType)i)) + m.get("res_all");
+        for (int i = 0; i < (int)DamageType::Count; ++i) {
+            b.resBonus[i] = m.get(std::string("res_") + DamageType_Name((DamageType)i)) + m.get("res_all");
+            b.res[i] += b.resBonus[i];
+        }
         b.weight *= 1.0f - m.get("lighter");
     }
     return b;
@@ -187,6 +190,7 @@ Resistances Armour_SetResist(const std::string& set) {
 
 ArmourTotals Armour_Totals(const ArmourWorn& w) {
     ArmourTotals t;
+    float bonus[(int)DamageType::Count] = {};
     for (int s = 0; s < kArmourSlots; ++s) {
         if (w.id[s].empty()) continue;
         const ArmourStatBlock b = ArmourStatsOf(w.id[s], w.data[s]);
@@ -194,9 +198,11 @@ ArmourTotals Armour_Totals(const ArmourWorn& w) {
         t.res.armour += b.flat;
         t.poise += b.poise;
         t.weight += b.weight;
-        for (int i = 0; i < (int)DamageType::Count; ++i) t.res.r[i] += b.res[i];
+        for (int i = 0; i < (int)DamageType::Count; ++i) { t.res.r[i] += b.res[i] - b.resBonus[i]; bonus[i] += b.resBonus[i]; }
     }
-    for (int i = 0; i < (int)DamageType::Count; ++i) t.res.r[i] = std::clamp(t.res.r[i], -1.0f, ArmourTune::kResistCap);
+    // (#3687) the materials' sum is held at the soft cap, then the bonuses add past it up to the hard cap
+    for (int i = 0; i < (int)DamageType::Count; ++i)
+        t.res.r[i] = std::clamp(std::min(t.res.r[i], ArmourTune::kResistSoftCap) + bonus[i], -1.0f, ArmourTune::kResistCap);
     return t;
 }
 LoadClass Armour_LoadClassOf(float kg) {
@@ -362,7 +368,7 @@ TEST(Armour, BridgingMetalPartMaterialRows) {
 }
 
 // The hide set (leather plate, fibre lining, leather fittings) keeps the numbers the data-only slice had: flat 1, 6 kg,
-// blunt .45 slash .30 pierce .35 heat .10 cold .30; against an 8 slash hit that is 8 x .7 - 1 = 4.6 (42% stopped).
+// blunt .45 heat .10 cold .30, and (#3687) slash and pierce .40; against an 8 slash hit that is 8 x .6 - 1 = 3.8 (52.5%).
 TEST(Armour, HideSetKeepsItsNumbers) {
     ArmourTablesGuard g;
     ASSERT_TRUE(Armour_Load());
@@ -372,8 +378,13 @@ TEST(Armour, HideSetKeepsItsNumbers) {
     EXPECT_NEAR(t.weight, 6.0f, 0.05f);
     EXPECT_NEAR(t.poise, 0.0f, 0.01f);
     EXPECT_NEAR(t.res.r[(int)DamageType::Blunt], 0.45f, 0.005f);
-    EXPECT_NEAR(t.res.r[(int)DamageType::Slash], 0.30f, 0.005f);
-    EXPECT_NEAR(t.res.r[(int)DamageType::Pierce], 0.35f, 0.005f);
+    EXPECT_NEAR(t.res.r[(int)DamageType::Slash], 0.40f, 0.005f);
+    EXPECT_NEAR(t.res.r[(int)DamageType::Pierce], 0.40f, 0.005f);
+    for (DamageType d : { DamageType::Blunt, DamageType::Slash, DamageType::Pierce }) { // (#3687) the ruled 50-60%
+        const float stopped = 1.0f - Damage_Apply(8.0f, d, t.res) / 8.0f;
+        EXPECT_GE(stopped, 0.50f) << DamageType_Name(d);
+        EXPECT_LE(stopped, 0.60f) << DamageType_Name(d);
+    }
     EXPECT_EQ(Armour_LoadClassOf(t.weight), LoadClass::Light);
     ArmourWorn s; Armour_Dress(s, "steel");
     const ArmourTotals ts = Armour_Totals(s);
@@ -413,7 +424,9 @@ TEST(Armour, TotalsAreCappedAndWearAges) {
     ASSERT_TRUE(Armour_LoadText("steel | plate | flat=1 resist=blunt:1.0\nfibre | lining | flat=0\nsteel | fittings | flat=0\n"));
     ArmourWorn w; Armour_Dress(w, "steel");
     for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::SetInt(w.data[i], "q", 130);
-    EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Blunt], ArmourTune::kResistCap, 1e-5f) << "1.3 capped";
+    EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Blunt], ArmourTune::kResistSoftCap, 1e-5f) << "materials alone: 1.3 held at the soft cap";
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(w.data[i], "a", "res_blunt:9000");
+    EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Blunt], ArmourTune::kResistCap, 1e-5f) << "affixes raise it, to the hard cap";
     ASSERT_TRUE(Armour_Load());
     Armour_Dress(w, "leather");
     const int dur = ArmourStatsOf(w.id[0], w.data[0]).durability;
@@ -559,6 +572,24 @@ TEST(Armour, AffixTotalsKeepTheCap) {
     for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(base[i], "a", "res_slash:9000");
     EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Slash], 0.45f + 0.22f, 1e-4f) << "a hostile value reads clamped to 0.22 per piece";
     for (int i = 0; i < kArmourSlots; ++i) EXPECT_FLOAT_EQ(GearTune::kSlotShare[i], ArmourTune::kSlotShare[i]);
+}
+
+// (#3687) Materials stop at the soft cap (steel at 130% quality: 0.78 slash); affixes and uniques add past it, to 0.95.
+TEST(Armour, BonusesRaiseTheSoftCap) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "steel");
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::SetInt(w.data[i], "q", 130);
+    const ArmourWorn plain = w;
+    const int slash = (int)DamageType::Slash, heat = (int)DamageType::Heat;
+    EXPECT_NEAR(Armour_Totals(w).res.r[slash], ArmourTune::kResistSoftCap, 1e-5f);
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(plain.data[i], "a", "res_all:60");
+    EXPECT_NEAR(Armour_Totals(w).res.r[slash], ArmourTune::kResistSoftCap + 0.06f, 1e-4f) << "added to the soft cap, not to the 0.78 under it";
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(plain.data[i], "a", "res_slash:200");
+    EXPECT_NEAR(Armour_Totals(w).res.r[slash], ArmourTune::kResistCap, 1e-5f);
+    for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(plain.data[i], "u", "aegis"); // +0.20 heat a piece
+    EXPECT_NEAR(Armour_Totals(w).res.r[heat], ArmourTune::kResistCap, 1e-5f) << "0.195 + 0.8 held at the hard cap";
 }
 
 TEST(Armour, SaveKeepsAffixes) {
