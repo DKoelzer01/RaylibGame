@@ -222,6 +222,14 @@ int64_t Hybrid::spreadUm(const std::vector<size_t>& from, int64_t um, const std:
     return um;
 }
 
+int64_t Hybrid::pourAroundUm(int i, int j, int64_t um) {
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || um <= 0) return 0;
+    const size_t q = (size_t)j * g.nx() + i;
+    std::vector<uint8_t> self((size_t)g.nx() * g.ny(), 0);
+    self[q] = 1;
+    return um - spreadUm({ q }, um, self, { { q, levelUm(i, j) } });
+}
+
 ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     ColumnsDone done;
     const int nx = g.nx(), ny = g.ny(), nz = terr.nz;
