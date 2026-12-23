@@ -1,9 +1,12 @@
 #include "waterfalls.h"
 #include "animclock.h"
 #include "audio.h"
+#include "fallstrands.h"
 #include "particles.h"
 #include "player.h"
 #include "rivers.h"
+#include "s0spot.h"
+#include "s0terrain.h"
 #include "scene.h"
 #include "voxel.h"
 #include "world.h"
@@ -12,6 +15,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 
@@ -70,7 +74,101 @@ namespace {
 
 namespace { constexpr int kSounding = 3; int soundEm[kSounding] = { -1, -1, -1 }; } // (#1242) the falls' sound emitters
 
+// (#5756) The S0 spot's falls: strands built from its snapshot, drawn unlit. RAYLIBGAME_FALLS_DRAW=1, off by default.
+namespace {
+    constexpr int kS0MaxStrands = 1024; // the mesh's fixed capacity; drops past it are not drawn
+    constexpr int kS0Verts = kS0MaxStrands * fallstrands::kRows * 6;
+    Mesh s0Mesh{};
+    Material s0Material{};
+    int s0VertexCount = 0;
+    const s0spot::Spot* s0Spot = nullptr; // whose tick the mesh holds
+    int64_t s0Tick = -1;
+    int s0Logged[3] = { -1, -1, -1 };     // drops, strands, triangles last logged
+
+    void RebuildS0Falls(const s0spot::Spot& spot) {
+        const s0snap::Snapshot& snap = spot.snapshot();
+        const s0spot::Inputs& in = spot.inputs();
+        const std::vector<fallstrands::Strand> strands = fallstrands::Build(snap);
+        const int count = std::min((int)strands.size(), kS0MaxStrands);
+        // Box metres to body-local, relative to the box floor's centre (s0spot::Spot::At's inverse).
+        auto local = [&](const fallstrands::Vertex& v) {
+            const double x = ((double)v.x - 0.5 * snap.nx * snap.cellM) / in.radius;
+            const double y = ((double)v.y - 0.5 * snap.ny * snap.cellM) / in.radius;
+            const double dx = in.up.x + in.east.x * x + in.north.x * y;
+            const double dy = in.up.y + in.east.y * x + in.north.y * y;
+            const double dz = in.up.z + in.east.z * x + in.north.z * y;
+            const double k = ((double)in.floorRadius + v.z) / std::sqrt(dx * dx + dy * dy + dz * dz);
+            return Vector3{ (float)(dx * k - (double)in.up.x * in.floorRadius), (float)(dy * k - (double)in.up.y * in.floorRadius),
+                            (float)(dz * k - (double)in.up.z * in.floorRadius) };
+        };
+        int n = 0;
+        for (int s = 0; s < count; ++s)
+            for (int r = 0; r < fallstrands::kRows; ++r) {
+                const int quad[6] = { 2 * r, 2 * r + 1, 2 * r + 3, 2 * r, 2 * r + 3, 2 * r + 2 };
+                for (int k : quad) {
+                    const Vector3 p = local(strands[s].v[k]);
+                    s0Mesh.vertices[3 * n] = p.x;
+                    s0Mesh.vertices[3 * n + 1] = p.y;
+                    s0Mesh.vertices[3 * n + 2] = p.z;
+                    ++n;
+                }
+            }
+        s0VertexCount = n;
+        if (n) UpdateMeshBuffer(s0Mesh, 0, s0Mesh.vertices, n * 3 * (int)sizeof(float), 0);
+        const int now[3] = { (int)snap.drop.size(), count, n / 3 };
+        if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
+            std::copy(now, now + 3, s0Logged);
+            printf("s0falls: tick %lld, drops %d, strands %d, triangles %d\n", (long long)snap.tick, now[0], now[1], now[2]);
+        }
+    }
+
+    void DrawS0Falls(Scene& world) {
+        static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
+        if (!on) return;
+        const s0spot::Spot* spot = s0spot::Active();
+        Planetoid* p = StartBody(world);
+        const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+        if (!spot || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) return;
+        if (!s0Mesh.vaoId) {
+            s0Mesh.vertexCount = kS0Verts;
+            s0Mesh.triangleCount = kS0Verts / 3;
+            s0Mesh.vertices = (float*)MemAlloc(kS0Verts * 3 * sizeof(float));
+            s0Mesh.colors = (unsigned char*)MemAlloc(kS0Verts * 4);
+            for (int v = 0; v < kS0Verts; ++v) {
+                const unsigned char white[4] = { 225, 238, 248, 255 };
+                std::copy(white, white + 4, s0Mesh.colors + 4 * v);
+            }
+            UploadMesh(&s0Mesh, true);
+            s0Material = LoadMaterialDefault(); // unlit
+        }
+        if (spot != s0Spot || spot->snapshot().tick != s0Tick) {
+            s0Spot = spot;
+            s0Tick = spot->snapshot().tick;
+            RebuildS0Falls(*spot);
+        }
+        if (!s0VertexCount) return;
+        // Body-local offsets from the anchor to render space: the body's turn and scale, from where it puts three axes.
+        const s0spot::Inputs& in = spot->inputs();
+        const DVec3 anchor = DVec3(in.up) * (double)in.floorRadius;
+        const DVec3 origin = p->toWorldD(anchor) - world.renderOrigin;
+        auto axis = [&](Vector3 a) { return (p->toWorldD(anchor + DVec3(a)) - world.renderOrigin - origin).toFloat(); };
+        const Vector3 x = axis({ 1, 0, 0 }), y = axis({ 0, 1, 0 }), z = axis({ 0, 0, 1 }), o = origin.toFloat();
+        Matrix m = MatrixIdentity();
+        m.m0 = x.x; m.m1 = x.y; m.m2 = x.z;
+        m.m4 = y.x; m.m5 = y.y; m.m6 = y.z;
+        m.m8 = z.x; m.m9 = z.y; m.m10 = z.z;
+        m.m12 = o.x; m.m13 = o.y; m.m14 = o.z;
+        s0Mesh.vertexCount = s0VertexCount;
+        s0Mesh.triangleCount = s0VertexCount / 3;
+        rlDrawRenderBatchActive();
+        rlDisableBackfaceCulling();
+        DrawMesh(s0Mesh, s0Material, m);
+        rlEnableBackfaceCulling();
+    }
+}
+
 void Waterfalls_Reset() {
+    s0Spot = nullptr; s0Tick = -1; s0VertexCount = 0; std::fill(s0Logged, s0Logged + 3, -1);
     cachedNet = nullptr; falls.clear(); near.clear(); nearDist.clear(); drawnLast = 0;
     for (int& e : soundEm) { Audio_EmitterDestroy(e); e = -1; }
 }
@@ -165,6 +263,7 @@ void Waterfalls_Update(Scene& world, float dt) {
 
 void Waterfalls_Draw3D(Scene& world) {
     drawnLast = 0;
+    DrawS0Falls(world); // (#5756) its own switch; before the old sheet's early returns
     if (near.empty()) return;
     Planetoid* p = StartBody(world);
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
