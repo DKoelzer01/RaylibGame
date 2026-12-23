@@ -12,6 +12,7 @@
 
 #include <raylib.h>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,26 @@ bool Enabled(); // RAYLIBGAME_WATER_S0, read once
 // PlanetField::elevation calls it when Enabled(). Pure: needs no switch.
 float Ground(Vector3 dir, float radius, float h);
 
-struct Spot {
+// A river's channel where it crosses a rectangle's edge, and the rule that gives its flow (coordinator-5's: the one
+// here is a placeholder). depthM is the carved channel (the water level over the lowest carved ground), not the stored depth.
+struct Channel { float widthM = 0.0f, depthM = 0.0f, slope = 0.0f; };
+using SourceRule = std::function<double(const Channel&)>; // m^3/s
+double PlaceholderDischarge(const Channel& c);            // 0.25 m^3/s per m of width, as a released reach is fed (#432)
+
+// One river crossing an edge: an inflow gets sources, an outflow opens its side.
+struct Reach {
+    swe::Side side = swe::West;
+    bool inflow = false;
+    int piece = -1;           // the river link
+    std::vector<int> columns; // j * nx + i, one in from the edge
+    Channel channel;
+    int64_t mm3s = 0;         // the inflow (0 for an outflow)
+};
+
+// Any rectangle on the planet: nx x ny columns of 1 m round the direction centre, i east, j north.
+struct Rect { Vector3 centre{}; int nx = kNx, ny = kNy; };
+
+struct Table {
     // The frame (body-local): the corner of column (0, 0) at the box floor, and the axes at the box centre.
     Vector3 origin{}, east{}, north{}, up{};
     int nx = kNx, ny = kNy, nz = 0; // 1 m columns and layers
@@ -47,11 +67,21 @@ struct Spot {
     swe::Edge edge[4] = { swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall }; // by swe::Side (Config::edge)
     int edgeSlopeE6[4] = { 0, 0, 0, 0 };
 
+    std::vector<Reach> reaches;      // Sample only
+    int filledColumns = 0;           // columns where generator voids (caves, shafts, undercuts) were filled as rock
+    int walledColumns = 0;           // edge columns of an opened side raised to the top so only the river leaves
+
     Vector3 columnDir(int i, int j, float radius) const; // body-local unit direction of the column's middle
 };
+using Spot = Table; // the test spot's table
 
 // The body-local direction of box coordinates (x east, y north, m from the box centre).
 Vector3 DirAt(float x, float y, float radius);
+
+// The table for any rectangle: rock (the generator's voids below the top ground filled, in this input only; player
+// edits stay as they are), true bed, lakes and ponds, river sources (by rule; null: PlaceholderDischarge) and outlets.
+// False (with why) on a moon or the sandbox plane, or a rectangle under 4 x 4. deltas may be null.
+bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, const SourceRule& rule, Table& out, std::string* why);
 
 // False (with why) when the field is not the spot's planet or has no fall there. deltas may be null. Needs the field's
 // river network. Does not check the switch: without it the ground it reads has no basin.

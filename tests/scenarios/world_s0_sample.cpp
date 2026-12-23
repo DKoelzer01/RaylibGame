@@ -1,0 +1,149 @@
+// world/s0-sample (#5655, slice 9): s0terrain::Sample on rectangles of the seed 42 home planet: a river crossing one (a
+// source in, an outlet out), a lake, a cave shaft filled in S0's input only, a built roof kept and a dug pit followed,
+// and swe::Hybrid taking the table with exact mass. Field queries and the sim only: no chunks needed.
+#include "scenario.h"
+#include "jobsystem.h"
+#include "rivers.h"
+#include "s0terrain.h"
+#include "swe_tier.h"
+#include "terraindeltas.h"
+#include "voxel.h"
+#include "world.h"
+#include "bodies.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+namespace {
+
+// Every layer wholly under a column's bed is rock.
+int HolesUnderBed(const s0terrain::Table& t) {
+    int holes = 0;
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i)
+            for (int k = 0; k < std::min<int>((int)(t.bedUm[(size_t)j * t.nx + i] / 1000000), t.nz); ++k) holes += !t.rock.solid(i, j, k);
+    return holes;
+}
+
+float BedM(const s0terrain::Table& t, int i, int j) { return t.floorM + (float)((double)t.bedUm[(size_t)j * t.nx + i] * 1e-6); }
+
+// The table into swe::Hybrid for `ticks`: the mass error.
+int64_t Run(const s0terrain::Table& t, int ticks) {
+    swe::Config c;
+    c.nx = t.nx; c.ny = t.ny;
+    for (int k = 0; k < 4; ++k) { c.edge[k] = t.edge[k]; c.edgeSlopeE6[k] = t.edgeSlopeE6[k]; }
+    swe::Hybrid h(c, swe::Config3{}, t.rock, swe::TierConfig{});
+    JobSystem js;
+    h.setJobs(&js);
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) {
+            const size_t q = (size_t)j * t.nx + i;
+            if (t.lakeUm[q]) h.setDepthUm(i, j, t.lakeUm[q]);
+            if (t.sourceMm3s[q]) h.setSourceMm3s(i, j, t.sourceMm3s[q]);
+        }
+    h.evaluate();
+    for (int k = 0; k < ticks; ++k) h.tick();
+    return h.massErrorUm();
+}
+
+} // namespace
+
+SCENARIO("world/s0-sample") {
+    s.tags = { "world", "water", "terrain" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 900.0;
+    s.record = false;
+    s.step("an idle world", 300.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        return c.T > 1.0 && WorldIdle();
+    });
+    s.step("rectangles", 500.0, [](ScenarioCtx& c) {
+        const PlanetField& f = *c.field;
+        const float R = f.radius;
+        const RiverNetwork* net = f.rivers();
+        if (!c.check("a river network", net != nullptr)) return true;
+        std::string why;
+        auto sample = [&](Vector3 at, int n, const TerrainDeltas* d, s0terrain::Table& t) {
+            return s0terrain::Sample(f, d, s0terrain::Rect{ at, n, n }, nullptr, t, &why);
+        };
+
+        // A river: the test spot's fall, 128 m round it.
+        const Vector3 spot = s0terrain::DirAt(0.0f, 0.0f, R);
+        s0terrain::Table river;
+        const double t0 = GetTime();
+        if (!c.check("the river rectangle samples", sample(spot, 128, nullptr, river), why)) return true;
+        c.metric("128x128 sample (s)", (float)(GetTime() - t0), "s");
+        int in = 0, out = 0;
+        for (const s0terrain::Reach& r : river.reaches) {
+            (r.inflow ? in : out)++;
+            c.note(std::string(r.inflow ? "in" : "out") + " side " + std::to_string((int)r.side) + ": width " + std::to_string(r.channel.widthM)
+                   + " depth " + std::to_string(r.channel.depthM) + " slope " + std::to_string(r.channel.slope) + " columns " + std::to_string(r.columns.size()));
+        }
+        c.check("the river flows in and out", in >= 1 && out >= 1 && river.dischargeMm3s > 0, std::to_string(in) + " in, " + std::to_string(out) + " out");
+        c.check("no hole under the bed", HolesUnderBed(river) == 0);
+        c.metric("discharge (m^3/s)", (float)((double)river.dischargeMm3s * 1e-9));
+        c.metric("walled edge columns", (float)river.walledColumns);
+        const int64_t err = Run(river, 400);
+        c.check("river: exact mass", err == 0, std::to_string(err));
+
+        // A built roof stays a roof, a dug pit moves the bed: at a dry column north of the middle.
+        {
+            const int i = 64, j = 100;
+            const Vector3 d = river.columnDir(i, j, R);
+            const float bed = BedM(river, i, j);
+            TerrainDeltasBuilder b{ TerrainDeltas{} };
+            TerrainEdit roof{ Vector3Scale(d, R + bed + 8.0f), 2.5f, 1.0f };
+            roof.fill = true;
+            b.apply(roof, f);
+            const TerrainEdit pit{ Vector3Scale(river.columnDir(i, 20, R), R + BedM(river, i, 20)), 3.0f, -1.0f, true };
+            b.apply(pit, f);
+            s0terrain::Table edited;
+            if (c.check("the edited rectangle samples", sample(spot, 128, b.finish().get(), edited), why)) {
+                const float roofBed = BedM(edited, i, j), pitBed = BedM(edited, i, 20), was = BedM(river, i, 20);
+                const int lid = edited.rock.lidK(i, j);
+                c.check("a built roof is not the bed", fabsf(roofBed - bed) <= 1.0f && lid < edited.nz, "bed " + std::to_string(roofBed - bed) + " m, lid layer " + std::to_string(lid));
+                c.check("a dug pit lowers the bed", was - pitBed >= 2.0f, std::to_string(was - pitBed));
+            }
+        }
+
+        // A lake: the first one found among the planet's directions.
+        Vector3 lakeAt{};
+        for (int k = 0; k < 20000; ++k) {
+            const float y = 1.0f - 2.0f * ((float)k + 0.5f) / 20000.0f, a = 2.39996f * (float)k, r = sqrtf(1.0f - y * y);
+            const Vector3 d = { r * cosf(a), y, r * sinf(a) };
+            const PlanetField::WaterSource ws = f.waterSourceAt(d);
+            if (ws.kind == 2 && f.elevation(d, 0.0f) < ws.level - 2.0f) { lakeAt = d; break; }
+        }
+        if (c.check("a lake found", Vector3Length(lakeAt) > 0.5f)) {
+            s0terrain::Table lake;
+            if (c.check("the lake rectangle samples", sample(lakeAt, 64, nullptr, lake), why)) {
+                int wet = 0;
+                for (int32_t v : lake.lakeUm) wet += v > 0;
+                c.metric("lake columns of 4096", (float)wet);
+                c.check("the lake is filled", wet > 0);
+                c.check("lake: no hole under the bed", HolesUnderBed(lake) == 0);
+                const int64_t e = Run(lake, 100);
+                c.check("lake: exact mass", e == 0, std::to_string(e));
+            }
+        }
+
+        // A shaft: the field has air under the ground there, S0's input does not.
+        std::vector<PlanetField::CaveShaft> shafts;
+        for (int k = 0; k < 4000 && shafts.empty(); ++k) {
+            const Vector3 d = s0terrain::DirAt((float)(k % 40) * 200.0f - 4000.0f, (float)(k / 40) * 80.0f - 4000.0f, R);
+            const Vector3 p = Vector3Scale(d, R + f.elevation(d, 0.0f));
+            f.shaftsNear(Vector3SubtractValue(p, 40.0f), Vector3AddValue(p, 40.0f), shafts);
+        }
+        if (c.check("a shaft found", !shafts.empty())) {
+            s0terrain::Table cave;
+            if (c.check("the shaft rectangle samples", sample(Vector3Normalize(shafts[0].top), 64, nullptr, cave), why)) {
+                c.metric("columns with voids filled, of 4096", (float)cave.filledColumns);
+                c.check("voids were filled", cave.filledColumns > 0);
+                c.check("shaft: no hole under the bed", HolesUnderBed(cave) == 0);
+            }
+        }
+        return true;
+    });
+}
