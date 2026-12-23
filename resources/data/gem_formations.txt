@@ -6,7 +6,7 @@
 # linings come in later steps of #1474. All numbers GUESS until the playtests.
 # id               | members                   | hosts                          | depth  | biomes | regions               | rarity | shape | size
 # Granite pegmatite dikes: beryl (emerald) in coarse quartz.
-pegmatite          | emerald 1, quartz 4       | granite                        | 15 -   | any    | crystal 2             | 0.30   | sheet | 0.8 2
+pegmatite          | emerald 1, quartz 4       | granite                        | 15 -   | any    | crystal 2             | 0.30   | sheet | 2.6 6.4
 # Corundum in marble: ruby and sapphire lenses where limestone was baked.
 corundum_marble    | ruby 3, sapphire 2        | marble                         | 20 -   | any    | any                   | 0.30   | blob  | 1.5 3
 # Sapphire in alkali basalt (as the old basalt gem), most of it near volcanoes.
