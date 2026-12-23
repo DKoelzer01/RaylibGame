@@ -56,8 +56,8 @@
 // - Steady close (#4176): a box's columns may never stand within that 1 cm (a stream falling 2 cm a metre). So a box in which
 //   nothing needs 3D (no trigger, roof, water over a gap, edit, take or pour) and no column's depth has moved by
 //   steadyUm for steadyCloseTicks (60 s) closes whatever the step, all its columns to 2D as in a shrink (mass exact).
-// - Cap (#4176): the boxes together hold at most maxCells3 cells (columns x layers: a solver pass walks them all while the
-//   box moves). Tiles whose box would pass it stay 2D: first the longest-steady boxes close to make room, and if that is
+// - Cap (#4176): the boxes together hold at most maxCells3 cells, counting the layers the solver computes
+//   (Cells::activeCells: up to two over the water, not the empty ones above). Tiles whose box would pass it stay 2D: first the longest-steady boxes close to make room, and if that is
 //   not enough the tiles are refused. An edit there still lands, on the 2D water, and is counted (capRefusedEdits, a log line).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
@@ -139,7 +139,7 @@ struct TierConfig {
     // steadyCloseTicks ago, with nothing in it that needs 3D, goes back to 2D over any step. steadyCloseTicks 0: never
     int steadyCloseTicks = 2400;
     int steadyUm = 20000;
-    // (#4176, Hybrid) the most cells (columns x layers) all boxes together may hold; 0: no limit. At the limit a box that
+    // (#4176, Hybrid) the most cells (Cells::activeCells) all boxes together may hold; 0: no limit. At the limit a box that
     // has been steady for capCloseTicks may close early for a new one, the longest-steady first
     // 50,000: 5 ms (the 8 ms of all water less about 3 ms of 2D) at 100 ns a cell and tick, SweHybrid.BoxCostStudy at -O3
     // on 4 threads for thin streams (91-117 ns; empty cells cost about as much as wet ones). On a busy machine: to be confirmed on
@@ -382,7 +382,9 @@ public:
     // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
     int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
-    int64_t cells3() const { return cellsOf(boxes); }          // cells of every box (columns x layers), at most maxCells3
+    // the cells every box computes a substep (Cells::activeCells). A box opens only if they stay within maxCells3; water rising
+    // or falling in from above adds layers to an open box, and may pass it until boxes close
+    int64_t cells3() const { int64_t n = 0; for (const Box& b : boxes) n += b.c->activeCells(); return n; }
     int64_t steadyCloses() const { return nSteadyClosed; }     // boxes closed by steadyCloseTicks
     int64_t capCloses() const { return nCapClosed; }           // boxes closed early to make room under maxCells3
     int64_t capRefusedEdits() const { return nCapRefused; }    // edits left on 2D water by maxCells3
@@ -440,11 +442,6 @@ private:
                  // (#4176) the steady clock: each column's depth (row by row) at tick stillAt, since when none moved by
                  // steadyUm and nothing needed 3D. Empty: not steady. Follows from the hashed state's history, not hashed (as grownAt)
                  std::vector<int32_t> ref; int64_t stillAt = 0; };
-    int64_t cellsOf(const std::vector<Box>& v) const {
-        int64_t n = 0;
-        for (const Box& b : v) n += (int64_t)(b.r.x1 - b.r.x0) * (b.r.y1 - b.r.y0) * terr.nz;
-        return n;
-    }
     void watchSteady(Box& b);     // the steady clock, from this evaluate's probes and triggers
     // evaluate's region (tiles, inclusive) for these D3 tiles: closing boxes give everything back, the others keep their
     // rectangle while held or while a shrink would leave a step. held: the rectangles kept; refused: how many for the step
