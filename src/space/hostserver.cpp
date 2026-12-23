@@ -4761,6 +4761,16 @@ void Host_BroadcastTubeFilter(const Planetoid& body, const Plot& plot, int runId
     out.belt.id = (uint32_t)runId; out.belt.filter = filter;
     SendToJoined(out);
 }
+void Host_BroadcastBelt(const Planetoid& body, const Plot& plot, const ConduitRun& run, bool removed) { // (#5877) as OnBeltRequest tells them
+    if (!listening) return;
+    MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = removed ? NetPartOp::BeltRemove : NetPartOp::BeltAdd; out.body = body.netId; out.plot = plot.id;
+    out.belt.id = (uint32_t)run.id;
+    if (!removed) {
+        out.belt.material = run.material;
+        for (const CInt3& p : run.points) { out.belt.points.push_back(p.x); out.belt.points.push_back(p.y); out.belt.points.push_back(p.z); }
+    }
+    SendToJoined(out);
+}
 bool Host_Give(uint32_t session, const std::string& item, int count) {
     auto it = remotes.find(session);
     if (it == remotes.end() || count <= 0 || !itemDB.find(item)) return false;

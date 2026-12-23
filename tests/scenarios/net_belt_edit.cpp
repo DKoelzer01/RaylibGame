@@ -3,7 +3,8 @@
 // joins. Near its spawn the server builds two chests in a plot and gives the client conveyors. The client asks for a belt
 // between them (NetPartOp BeltAdd): the server checks it, charges the conveyors and lays it, and every client gets the
 // edit with the belt's id. A run through a chest is refused. Then the client takes the belt up (BeltRemove): refunded,
-// gone from the plot. Checked: the server's plot, the client's inventory on the server, the PlotEdits the client got
+// gone from the plot. Then the server's own player lays and takes up belts and a tube (BeltTool_Place / Remove, #5877),
+// reusing a run id: the client's replay of what it heard matches the server's plot. Checked: the server's plot, the client's inventory on the server, the PlotEdits the client got
 // (replayed into a plot of its own, as a remote client applies them: the same belt, the same id) and the client's belt
 // replica (the items' snapshot follows the new layout, #2059).
 #include "scenario.h"
@@ -66,6 +67,18 @@ std::string RefusedWhy() { // every refusal kind the client has heard
 const MsgPlotEdit* OwnEdit(NetPartOp op) {
     for (const MsgPlotEdit& e : S.cl.plotLog) if (e.op == op && e.session == S.cl.welcome.session && e.seq == S.seq) return &e;
     return nullptr;
+}
+// Every belt edit the client heard for the plot, replayed into an empty plot of its own, as a remote client applies them:
+// the server's runs, run for run (id, kind, material, points)?
+bool ReplayMatches() {
+    PlotSet own;
+    Plot* mine = own.createAt(S.plot->id, Vector3{ 0.0f, 100.0f, 0.0f });
+    if (!mine) return false;
+    for (const MsgPlotEdit& x : S.cl.plotLog)
+        if (x.plot == S.plot->id && (x.op == NetPartOp::BeltAdd || x.op == NetPartOp::BeltRemove || x.op == NetPartOp::TubeFilter)) NetClient_ApplyBeltEdit(*mine, x);
+    return std::equal(mine->belts.begin(), mine->belts.end(), S.plot->belts.begin(), S.plot->belts.end(), [](const ConduitRun& a, const ConduitRun& b) {
+        return a.id == b.id && a.kind == b.kind && a.material == b.material && a.points == b.points;
+    });
 }
 }
 
@@ -214,6 +227,39 @@ SCENARIO("net/belt-edit") {
         if (S.cl.partsRefused < refusedBefore) return false;
         c.check("the filter is unchanged", r && r->filter == std::vector<std::string>{ "stone" });
         S.plot->removeBelt(tube);
+        return true;
+    });
+    s.step("the server's own player lays and takes up a belt and a tube: the client hears each (#5877)", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (!ClientFrame(c)) return true;
+        Look(c);
+        static int heard = -1, lastId = 0;
+        if (heard < 0) {
+            heard = S.cl.plotEdits;
+            auto lay = [&](int z, int variant) { // beside the client's belt, along its x, as the hotbar's item arms the tool
+                ConduitRun run; run.points = { { S.run.points.front().x, 0, z }, { S.run.points.back().x, 0, z } };
+                const int was = buildTool.variant;
+                buildTool.variant = variant;
+                std::string why;
+                const bool ok = BeltTool_Place(*c.body, *S.plot, run, false, &why);
+                buildTool.variant = was;
+                c.check("the server's player lays a run", ok, why);
+                return ok ? S.plot->belts.back().id : 0;
+            };
+            const int belt = lay(12, 0);
+            const int tube = lay(20, kTubeVariant);
+            c.check("the tube is taken up", BeltTool_Remove(*c.body, *S.plot, tube, false));
+            lastId = lay(28, 0);
+            c.eq("the newest run's id is reused", (double)lastId, (double)tube);
+            c.check("two of the server's runs stay", belt > 0 && lastId > 0 && S.plot->belts.size() == 3);
+            return false;
+        }
+        c.waitingFor(TextFormat("4 plot edits from the server's player (%d heard)", S.cl.plotEdits - heard));
+        if (S.cl.plotEdits < heard + 4) return false;
+        c.check("the client's replay holds the server's runs, ids and all", ReplayMatches());
+        // (leave the client's belt alone on the plot, for the last step)
+        BeltTool_Remove(*c.body, *S.plot, lastId, false);
+        BeltTool_Remove(*c.body, *S.plot, lastId - 1, false);
         return true;
     });
     s.step("the client takes the belt up: gone, refunded", 15.0, [](ScenarioCtx& c) {
