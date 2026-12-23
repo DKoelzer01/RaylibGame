@@ -16,7 +16,21 @@ def load(path):
     return out
 
 
+def thin(path, keep=16):
+    """At most `keep` candidates per view and subject, spread over the file's order: what the other variants try."""
+    groups = {}
+    for line in open(path):
+        f = line.split()
+        if len(f) == 15 and f[0] == "C":
+            groups.setdefault((f[1], f[3].split(".")[0]), []).append(line)
+    for rows in groups.values():
+        step = max(1.0, len(rows) / keep)
+        sys.stdout.write("".join(rows[int(i * step)] for i in range(min(keep, len(rows)))))
+
+
 def main():
+    if sys.argv[1:2] == ["--thin"]:
+        return thin(sys.argv[2])
     runs = [load(p) for p in sys.argv[1:]]
     if not runs:
         sys.exit(__doc__)
