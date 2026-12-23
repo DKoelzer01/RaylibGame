@@ -4,7 +4,8 @@
 // (#5739) Saving S0 water (#4176). One site's state goes into a sidecar file, <world save>.s0, beside the world save.
 // The world save keeps the old fluid data and its format: RAYLIBGAME_WATER_S0=0 restores the old water, and switching
 // shows each sim's own last state. Only a single-player game writes the sidecar (multiplayer uses the old water), and a
-// save with no site loaded leaves the file as it is.
+// save with no site loaded leaves the file as it is, unless
+// the world is new (not loaded from the save): a file there is then an older world's, and its first save removes it.
 //
 // The file holds the site's words as they are (no rounding): every field the site hands to Io, with the site's total
 // volume and stateHash, which a load checks again. A truncated or damaged file is refused by its checksum before the

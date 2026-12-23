@@ -1454,6 +1454,27 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     EXPECT_EQ(from.totalUm(), all);
 }
 
+// Saved in the middle of a splash, with 3D boxes live: every um is in some column.
+TEST(S0Sites, SaveDuringASplashKeepsTheWater) {
+    Config c = Tall(100);
+    c.tier.maxCells3 = 200000; // as DropOnADeepLake: the default leaves the drop in 2D
+    const auto src = std::make_shared<FnSource>(DeepLake(100));
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    for (int t = 0; t < 40; ++t) s.tick();
+    ASSERT_GE(s.receiveDrop(30, 30, 33, 33, 800000), 0);
+    for (int t = 0; t < 100 && !s.window()->hasBox(); ++t) s.tick();
+    ASSERT_TRUE(s.window()->hasBox());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_TRUE(s.window()->hasBox());
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.totalUm(), from.totalUm());
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
 TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
     const auto src = std::make_shared<FnSource>(Basin);
     SaveFile file;
