@@ -40,7 +40,7 @@ bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* e
             std::string extra;
             if (ls >> extra) { if (err) *err = "extra token"; return false; }
             haveName = true;
-        } else if (first == "item") {
+        } else if (first == "item" || first == "want") {
             std::string id, priceS, qtyS;
             if (!(ls >> id >> priceS >> qtyS)) { if (err) *err = "bad item line"; return false; }
             std::string extra;
@@ -51,7 +51,7 @@ bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* e
             if (price < 1 || price > 99999) { if (err) *err = "price out of range"; return false; }
             if (qty < 1 || qty > 999) { if (err) *err = "qty out of range"; return false; }
             if (rec.Find(id)) { if (err) *err = "duplicate item"; return false; }
-            rec.stock.push_back({ id, price, qty });
+            rec.stock.push_back({ id, price, qty, first == "want" });
         } else {
             if (err) *err = "unknown line";
             return false;
@@ -62,10 +62,16 @@ bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* e
     return true;
 }
 
-// Price band of one stock item: lo = max(1, price/2), hi = price + price/2 (trader.h header comment).
-static void Trader_StockBand(int64_t priceCopper, int64_t* lo, int64_t* hi) {
-    *lo = priceCopper / 2 < 1 ? 1 : priceCopper / 2;
-    *hi = priceCopper + priceCopper / 2;
+// Price band of one good: the outer limits of trader_rel.h on the side he offers it (trader.h header comment).
+static void Trader_StockBand(const TraderStockEntry& e, int64_t* lo, int64_t* hi) {
+    const TradeRel outer = TradeRel_Outer();
+    if (e.wanted) {
+        *lo = std::max<int64_t>(1, TradeRel_ReceiveCopper(e.priceCopper, 50));
+        *hi = TradeRel_ReceiveCopper(e.priceCopper, 90);
+    } else {
+        *lo = TradeRel_PayCopper(e.priceCopper, outer.payBestPct);
+        *hi = TradeRel_PayCopper(e.priceCopper, 150);
+    }
 }
 
 // JSON string: item ids are [a-z0-9_] (Trader_LoadStock), so no escape is needed.
@@ -74,9 +80,9 @@ std::string Trader_BuildCtxJson(const TraderRecord& trader) {
     for (size_t i = 0; i < trader.stock.size(); ++i) {
         const TraderStockEntry& e = trader.stock[i];
         int64_t lo = 0, hi = 0;
-        Trader_StockBand(e.priceCopper, &lo, &hi);
+        Trader_StockBand(e, &lo, &hi);
         if (i) json += ",";
-        json += "{\"id\":\"" + e.item + "\",\"side\":\"sell\",\"qty\":" + std::to_string(e.stock) +
+        json += "{\"id\":\"" + e.item + "\",\"side\":\"" + (e.wanted ? "buy" : "sell") + "\",\"qty\":" + std::to_string(e.stock) +
                 ",\"lo\":" + std::to_string(lo) + ",\"hi\":" + std::to_string(hi) + "}";
     }
     json += "]}";
@@ -153,7 +159,7 @@ TraderTradeResult Trader_ApplyDeal(TraderRecord& trader, int64_t* playerCopper,
         }
     }
     if (side == "sell") entry->stock -= qty;
-    else entry->stock += qty;
+    else if (!entry->wanted) entry->stock += qty;
     if (purse) purse->left = side == "sell" ? std::min(purse->max, purse->left + total) : purse->left - total;
 
     result.ok = true;
@@ -207,7 +213,7 @@ void Trader_StockSave(FILE* f) {
     const TraderRecord* t = Trader_Stock();
     if (!t) return;
     for (const TraderStockEntry& e : t->stock)
-        fprintf(f, "tstock %s %s %lld\n", t->name.c_str(), e.item.c_str(), (long long)e.stock);
+        if (!e.wanted) fprintf(f, "tstock %s %s %lld\n", t->name.c_str(), e.item.c_str(), (long long)e.stock);
 }
 
 bool Trader_StockLoadLine(const char* tok, FILE* f) {
@@ -217,7 +223,7 @@ bool Trader_StockLoadLine(const char* tok, FILE* f) {
     if (!fgets(line, sizeof line, f) || sscanf(line, " %63s %63s %lld", name, item, &qty) != 3) return true;
     if (TraderRecord* t = Trader_Stock())
         for (TraderStockEntry& e : t->stock)
-            if (t->name == name && e.item == item) e.stock = std::max<long long>(qty, 0);
+            if (t->name == name && e.item == item && !e.wanted) e.stock = std::max<long long>(qty, 0);
     return true;
 }
 
@@ -245,6 +251,10 @@ TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDea
 
     const int64_t total = deal.price * deal.qty;
     if (deal.side == "sell") {
+        if (entry->wanted) {
+            result.reason = "item not for sale";
+            return result;
+        }
         if (deal.qty > entry->stock) {
             result.reason = "not enough stock";
             return result;
@@ -261,6 +271,10 @@ TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDea
     }
 
     if (deal.side == "buy") {
+        if (entry->wanted && deal.qty > entry->stock) {
+            result.reason = "wants only " + std::to_string(entry->stock);
+            return result;
+        }
         // A buy pays the player: without the player's item map we cannot
         // check they hold the item, so nothing may move.
         if (!playerItems) {
@@ -344,8 +358,8 @@ TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const
     ctx.round = round; ctx.maxRounds = 3; ctx.deal = deal;
     for (const TraderStockEntry& e : trader.stock) {
         int64_t lo = 0, hi = 0;
-        Trader_StockBand(e.priceCopper, &lo, &hi);
-        ctx.stock.push_back({e.item, static_cast<int>(e.stock), static_cast<int>(lo), static_cast<int>(hi)});
+        Trader_StockBand(e, &lo, &hi);
+        (e.wanted ? ctx.wants : ctx.stock).push_back({e.item, static_cast<int>(e.stock), static_cast<int>(lo), static_cast<int>(hi)});
     }
     return ctx;
 }
@@ -450,11 +464,11 @@ TradeRel Trader_LocalRel(const TraderRecord& trader) {
 }
 
 // The record with every price replaced by the rule price of one side: the tier's best (#5643, until haggling exists an
-// opening price would only be a worse shop).
+// opening price would only be a worse shop). A wanted good is only ever bought, so it carries that price on both sides.
 TraderRecord Trader_RuleRecord(const TraderRecord& trader, const TradeRel& rel, bool traderBuys) {
     TraderRecord out = trader;
     for (TraderStockEntry& e : out.stock)
-        e.priceCopper = traderBuys ? TradeRel_ReceiveCopper(e.priceCopper, rel.receiveBestPct)
+        e.priceCopper = traderBuys || e.wanted ? TradeRel_ReceiveCopper(e.priceCopper, rel.receiveBestPct)
                                    : TradeRel_PayCopper(e.priceCopper, rel.payBestPct);
     return out;
 }
@@ -708,7 +722,8 @@ TEST(TraderStock, LoadsDataFile) {
     ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
     EXPECT_TRUE(err.empty());
     EXPECT_EQ(rec.name, "Otto");
-    ASSERT_EQ(rec.stock.size(), 2u);
+    ASSERT_EQ(rec.stock.size(), 9u);
+    EXPECT_EQ(std::count_if(rec.stock.begin(), rec.stock.end(), [](const TraderStockEntry& e) { return e.wanted; }), 3);
     const TraderStockEntry* egg = rec.Find("egg");
     ASSERT_NE(egg, nullptr);
     EXPECT_EQ(egg->priceCopper, 120);
@@ -800,7 +815,7 @@ TEST(TraderCtx, ItemsTable) {
     ASSERT_TRUE(eggQty && eggLo && eggHi);
     ASSERT_TRUE(eggQty->IsInt() && eggLo->IsInt() && eggHi->IsInt());
     EXPECT_EQ(static_cast<long long>(eggQty->n), 32);
-    EXPECT_EQ(static_cast<long long>(eggLo->n), 60);
+    EXPECT_EQ(static_cast<long long>(eggLo->n), 120);
     EXPECT_EQ(static_cast<long long>(eggHi->n), 180);
 
     const AiJson* shearsSide = shears->Get("side");
@@ -811,7 +826,7 @@ TEST(TraderCtx, ItemsTable) {
     EXPECT_EQ(shearsSide->s, "sell");
     ASSERT_TRUE(shearsLo && shearsHi);
     ASSERT_TRUE(shearsLo->IsInt() && shearsHi->IsInt());
-    EXPECT_EQ(static_cast<long long>(shearsLo->n), 90);
+    EXPECT_EQ(static_cast<long long>(shearsLo->n), 180);
     EXPECT_EQ(static_cast<long long>(shearsHi->n), 270);
 }
 
@@ -893,7 +908,7 @@ TEST(TraderApply, RejectsNoDeal) {
 }
 
 TEST(TraderApply, BuyRejectsPriceOutsideBand) {
-    TraderRecord trader = MakeRecord();  // egg: price 120, band lo 60 hi 180, stock 32
+    TraderRecord trader = MakeRecord();  // egg: price 120, stock 32
     int64_t copper = 0;
     std::map<std::string, int64_t> items = { {"egg", 5} };  // items check passes: 5 >= 3
     TraderTradeResult result = Trader_ApplyTrade(trader, &copper, &items, "counter wry\nEggs run high today.\nbuy egg 3 99999\n");
@@ -1037,8 +1052,8 @@ TEST(TraderRequest, CarriesTradeGrammar) {
     const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     EXPECT_LE(r.deadlineSec - nowSec, 4.5);
     EXPECT_NE(r.grammar.find("root ::= nodeal | dealt"), std::string::npos) << r.grammar;
-    EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <60-180> )"), std::string::npos) << r.grammar;
-    EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <90-270> )"), std::string::npos) << r.grammar;
+    EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <120-180> )"), std::string::npos) << r.grammar;
+    EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <180-270> )"), std::string::npos) << r.grammar;
 }
 
 TEST(TraderRequest, Wire2DefaultRequest) {
@@ -1047,7 +1062,7 @@ TEST(TraderRequest, Wire2DefaultRequest) {
     const LlmRequest r = Trader_BuildRequest(rec, "Hello");
     EXPECT_EQ(r.persona, Trader_BuildSystem(ctx));
     EXPECT_NE(r.persona.find("[you]\nname: Otto\n"), std::string::npos);
-    EXPECT_NE(r.persona.find("[stock]\negg 32 60-180\nshears 4 90-270\n"), std::string::npos);
+    EXPECT_NE(r.persona.find("[stock]\negg 32 120-180\nshears 4 180-270\n"), std::string::npos);
     ASSERT_EQ(r.messages.size(), 1u);
     EXPECT_EQ(r.messages[0].role, "user");
     EXPECT_EQ(r.messages[0].content, "round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb");
@@ -1353,6 +1368,85 @@ TEST(TraderDeal, RelationshipMovesTheReachableLimit) {
     EXPECT_FALSE(ok("buy", 109, trusted));
 }
 
+// (#5757) The shipped wants: the model may offer "buy" for them, at the host's price, and never "sell".
+TEST(TraderDeal, AWantedGoodIsBoughtFromThePlayerAtTheRulePrice) {
+    TraderRecord rec;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
+    const std::string persona = Trader_BuildRequest(rec, "I have wool").persona;
+    EXPECT_NE(persona.find("[wants]\nwool 10 20-36\nhide 10 24-43\nfeather 20 4-7\n"), std::string::npos) << persona;
+    TradeRel_Reset();
+    const TraderReply got = Trader_ValidateReply("accept glad\nDone.\nbuy wool 2 30\n", rec, "I sell you two wool");
+    ASSERT_FALSE(got.usedFallback) << got.reason;
+    EXPECT_EQ(got.text, "accept glad\nDone.\nbuy wool 2 28\n");  // neutral: 70 % of 40
+    for (const char* bad : {"offer flat\nHere.\nsell wool 1 40\n", "offer flat\nHere.\nbuy egg 1 100\n",
+                            "offer flat\nHere.\nbuy wool 11 28\n", "offer flat\nHere.\nbuy wool 1 37\n"})
+        EXPECT_TRUE(Trader_ValidateReply(bad, rec).usedFallback) << bad;
+
+    int64_t copper = 0;
+    std::map<std::string, int64_t> items = { {"wool", 30} };
+    EXPECT_EQ(Trader_ApplyDeal(rec, &copper, &items, { "sell", "wool", 1, 40 }, TradeRel_Outer(), nullptr).reason,
+              "item not for sale");
+    EXPECT_EQ(Trader_ApplyDeal(rec, &copper, &items, { "buy", "wool", 11, 28 }, TradeRel_Outer(), nullptr).reason,
+              "wants only 10");
+    TradeDeal deal;
+    ASSERT_TRUE(Trader_ReplyDeal(got.text, &deal));
+    ASSERT_TRUE(Trader_ApplyDeal(rec, &copper, &items, deal, TradeRel_Outer(), nullptr).ok);
+    EXPECT_EQ(copper, 56);
+    EXPECT_EQ(items["wool"], 28);
+    EXPECT_EQ(rec.Find("wool")->stock, 10);  // the cap per deal does not move
+}
+
+// (#5643) Buying and selling back at one trader never gains copper, in any chunk sizes and at any tier's best prices.
+TEST(TraderDeal, BuyThenSellBackInAnyChunksNeverGainsCopper) {
+    std::vector<TradeRelTier> tiers;
+    std::string err;
+    ASSERT_TRUE(TradeRel_LoadTable("resources/data/trader_relationship.txt", &tiers, &err)) << err;
+    std::vector<TradeRel> rels = { TradeRel_Outer() };
+    for (const TradeRelTier& t : tiers) {
+        TradeRel r = TradeRel_Outer();
+        r.payBestPct = t.payBestPct;
+        r.receiveBestPct = t.receiveBestPct;
+        rels.push_back(r);
+    }
+    TraderRecord shipped;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &shipped, &err)) << err;
+    for (const int64_t list : { 1, 3, 119 })  // prices where rounding matters
+        shipped.stock.push_back({ "odd" + std::to_string(list), list, 8 });
+
+    // Bit i of `cuts` ends a chunk after unit i + 1.
+    const auto chunks = [](int units, int cuts) {
+        std::vector<int> out(1, 0);
+        for (int i = 0; i < units; ++i) {
+            ++out.back();
+            if (i + 1 < units && (cuts >> i & 1)) out.push_back(0);
+        }
+        return out;
+    };
+    for (const TraderStockEntry& e : shipped.stock) {
+        if (e.wanted) continue;  // never sold, so there is nothing to buy first
+        const int units = (int)std::min<int64_t>(e.stock, 5);
+        for (const TradeRel& rel : rels) {
+            const int64_t pay = TradeRel_PayCopper(e.priceCopper, rel.payBestPct);
+            const int64_t receive = TradeRel_ReceiveCopper(e.priceCopper, rel.receiveBestPct);
+            for (int buys = 0; buys < 1 << (units - 1); ++buys)
+                for (int sells = 0; sells < 1 << (units - 1); ++sells) {
+                    TraderRecord rec{ "Otto", { e } };
+                    TradePurse purse{ 100000, 100000, 0 };
+                    std::map<std::string, int64_t> items;
+                    const int64_t start = 100000;
+                    int64_t copper = start;
+                    for (const int n : chunks(units, buys))
+                        ASSERT_TRUE(Trader_ApplyDeal(rec, &copper, &items, { "sell", e.item, n, pay }, rel, &purse).ok) << e.item;
+                    for (const int n : chunks(units, sells)) {
+                        Trader_ApplyDeal(rec, &copper, &items, { "buy", e.item, n, receive }, rel, &purse);  // 0 copper: refused
+                        ASSERT_LE(copper, start) << e.item << " " << rel.payBestPct << "/" << rel.receiveBestPct;
+                    }
+                }
+        }
+    }
+}
+
 TEST(TraderDeal, SellWithoutCopperIsRefused) {
     TraderRecord trader = MakeRecord();
     std::map<std::string, int64_t> items;
@@ -1443,11 +1537,11 @@ TEST(TraderPromptCtx, DefaultsFromRecord) {
     ASSERT_EQ(ctx.stock.size(), 2u);
     EXPECT_EQ(ctx.stock[0].item, "egg");
     EXPECT_EQ(ctx.stock[0].qty, 32);
-    EXPECT_EQ(ctx.stock[0].lo, 60);
+    EXPECT_EQ(ctx.stock[0].lo, 120);
     EXPECT_EQ(ctx.stock[0].hi, 180);
     EXPECT_EQ(ctx.stock[1].item, "shears");
     EXPECT_EQ(ctx.stock[1].qty, 4);
-    EXPECT_EQ(ctx.stock[1].lo, 90);
+    EXPECT_EQ(ctx.stock[1].lo, 180);
     EXPECT_EQ(ctx.stock[1].hi, 270);
 
     TraderRecord cheap;
@@ -1461,7 +1555,7 @@ TEST(TraderPromptCtx, DefaultsFromRecord) {
     EXPECT_EQ(clamped.stock[0].item, "nail");
     EXPECT_EQ(clamped.stock[0].qty, 5);
     EXPECT_EQ(clamped.stock[0].lo, 1);
-    EXPECT_EQ(clamped.stock[0].hi, 1);
+    EXPECT_EQ(clamped.stock[0].hi, 2);
 }
 
 TEST(TraderPromptCtx, FilledFromWorldHelpers) {
@@ -1914,14 +2008,15 @@ TEST(TraderEvalV2, CasesMatchGameRequest) {
         ASSERT_TRUE(AiGrammar_TradeText(c.ctx, &evalGrammar, &err)) << c.id << ": " << err;
         EXPECT_EQ(evalGrammar, request.grammar) << c.id;
 
-        // An expected deal can only sell what the stock holds.
+        // An expected deal can only sell what the stock holds and buy what he wants.
         const AiJson* deal = c.expect.Get("deal");
         if (deal && deal->kind == AiJson::Obj) {
             const AiJson* side = deal->Get("side");
             const AiJson* item = deal->Get("item");
             ASSERT_TRUE(side && item) << c.id;
-            EXPECT_EQ(side->s, "sell") << c.id;
-            EXPECT_TRUE(rec.Find(item->s) != nullptr) << c.id << ": " << item->s;
+            const TraderStockEntry* entry = rec.Find(item->s);
+            ASSERT_TRUE(entry != nullptr) << c.id << ": " << item->s;
+            EXPECT_EQ(side->s, entry->wanted ? "buy" : "sell") << c.id;
         }
     }
     EXPECT_EQ(cases, 200u);
