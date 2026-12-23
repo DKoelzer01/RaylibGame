@@ -1,0 +1,902 @@
+#include "s0sites.h"
+#include "jobsystem.h"
+#include "net.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+
+namespace s0sites {
+namespace {
+
+constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
+
+uint32_t TileKey(int i, int j) { return ((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16); }
+int TileCell(int i, int j) { return (j % 16) * 16 + i % 16; }
+double MsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+} // namespace
+
+int64_t InflowMm3s(int32_t widthMm, int32_t carvedUm, int32_t slopeE6) {
+    if (widthMm <= 0 || carvedUm <= 0) return 0;
+    const int32_t s = std::clamp(slopeE6, kMinSlopeE6, kMaxSlopeE6);
+    const __int128 c = swe::CbrtE4(carvedUm);                      // d^(1/3) * 1e4
+    const __int128 r = (int64_t)swe::ISqrt((uint64_t)s * 1000000); // sqrt(S) * 1e6
+    // w/1e3 m * d/1e6 m * (c/1e4)^2 * r/1e6 / 0.035 m^3/s, * 1e9 mm^3
+    const int64_t q = (int64_t)((__int128)widthMm * carvedUm * c * c * r / ((__int128)35 * 100000000000ll));
+    return std::min<int64_t>(q, (int64_t)widthMm * 250000);
+}
+
+Site::Site(const Config& c, std::shared_ptr<const ColumnSource> src, JobSystem* js) : cfg(c), source(std::move(src)), jobs(js) {}
+Site::~Site() = default; // a build still running owns all it touches
+
+// Runs on a job: reads the source and nothing of the site's.
+Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<std::array<int, 4>>& cut) {
+    const auto start = std::chrono::steady_clock::now();
+    const int W = cfg.window;
+    std::vector<Column> col((size_t)W * W);
+    std::vector<Column> ch((size_t)kChunk * kChunk);
+    for (int cy = oy / kChunk; cy <= (oy + W - 1) / kChunk; ++cy)
+        for (int cx = ox / kChunk; cx <= (ox + W - 1) / kChunk; ++cx) {
+            src.chunk(cx, cy, ch.data());
+            for (int j = std::max(oy, cy * kChunk); j < std::min(oy + W, (cy + 1) * kChunk); ++j)
+                for (int i = std::max(ox, cx * kChunk); i < std::min(ox + W, (cx + 1) * kChunk); ++i)
+                    col[(size_t)(j - oy) * W + (i - ox)] = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
+        }
+
+    // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
+    static const Flow out[4] = { Flow::West, Flow::East, Flow::South, Flow::North }; // by swe::Side
+    static const Flow in[4] = { Flow::East, Flow::West, Flow::North, Flow::South };
+    auto at = [&](int side, int p, int depthIn) { // the column depthIn columns in from the side
+        const int i = side == swe::West ? depthIn : side == swe::East ? W - 1 - depthIn : p;
+        const int j = side == swe::South ? depthIn : side == swe::North ? W - 1 - depthIn : p;
+        return (size_t)j * W + i;
+    };
+    Built b;
+    b.ox = ox;
+    b.oy = oy;
+    bool leaves[4] = {};
+    int slope[4] = {};
+    bool anyOut = false;
+    for (int s = 0; s < 4; ++s)
+        for (int p = 1; p < W - 1; ++p) {
+            const Column& c = col[at(s, p, 0)];
+            if (c.flow != out[s] || leaves[s]) continue;
+            leaves[s] = anyOut = true;
+            slope[s] = std::clamp(c.slopeE6, kMinSlopeE6, kMaxSlopeE6);
+        }
+    // Inflow reaches: runs of river columns flowing in along a side; the discharge over the deep ones, one column in.
+    // Flood guard: none when no river leaves the window.
+    for (int s = 0; anyOut && s < 4; ++s)
+        for (int p = 1; p < W - 1; ++p) {
+            if (col[at(s, p, 0)].flow != in[s]) continue;
+            int q = p;
+            int32_t width = 0, carved = 0;
+            const int32_t sl = col[at(s, p, 0)].slopeE6;
+            for (; q < W - 1 && col[at(s, q, 0)].flow == in[s]; ++q) {
+                width = std::max(width, col[at(s, q, 0)].widthMm);
+                carved = std::max(carved, col[at(s, q, 0)].carvedUm);
+            }
+            std::vector<size_t> deep;
+            for (int k = p; k < q; ++k) {
+                if (col[at(s, k, 0)].carvedUm < carved / 2) continue;
+                // an edge column the river does not leave by is a wall on an open side: no source there
+                deep.push_back(col[at(s, k, 1)].flow == Flow::None && !leaves[s] ? at(s, k, 0) : at(s, k, 1));
+            }
+            const int64_t rate = InflowMm3s(width, carved, sl);
+            for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
+                const int64_t part = rate / (int64_t)deep.size() + ((int64_t)k < rate % (int64_t)deep.size() ? 1 : 0);
+                b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part });
+            }
+            p = q - 1;
+        }
+    // An outlet opens only with an inflow (an outflow-only edge would drain a lake). On an open side every column the
+    // river does not leave by is a wall.
+    const bool open = !b.srcs.empty();
+    b.wall.assign((size_t)W * W, 0);
+    swe::Config c2;
+    c2.nx = c2.ny = W;
+    c2.tileSize = 16;
+    for (int s = 0; open && s < 4; ++s) {
+        if (!leaves[s]) continue;
+        c2.edge[s] = swe::Edge::ManningOutflow;
+        c2.edgeSlopeE6[s] = slope[s];
+        for (int p = 0; p < W; ++p)
+            if (p == 0 || p == W - 1 || col[at(s, p, 0)].flow != out[s]) b.wall[at(s, p, 0)] = 1;
+    }
+
+    swe::Terrain3 rock(W, W, cfg.layers);
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            const Column& c = col[q];
+            if (b.wall[q]) {
+                for (int k = 0; k < cfg.layers; ++k) rock.set(i, j, k, true);
+                continue;
+            }
+            rock.setBedUm(i, j, c.bedUm);
+            for (int k = std::max<int>(c.roofK0, 0); k < std::min<int>(c.roofK1, cfg.layers); ++k) rock.set(i, j, k, true);
+        }
+    b.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, swe::TierConfig{});
+    b.genUm.assign((size_t)W * W, 0);
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            // the solver's bed is up to 1/8 cell off the true one: keep the LEVEL, so a lake starts at rest
+            if (col[q].depthUm > 0 && !b.wall[q])
+                b.genUm[q] = (int32_t)std::max<int64_t>(0, col[q].bedUm + col[q].depthUm - b.h->bedUm(i, j));
+        }
+    // the rivers' cross-sections: runs of columns flowing the same way, across the flow
+    for (int axis = 0; open && axis < 2; ++axis)
+        for (int a = 0; a < W; ++a)
+            for (int p = 0; p < W;) {
+                auto idx = [&](int q) { return axis == 0 ? (size_t)q * W + a : (size_t)a * W + q; };
+                const Flow f = col[idx(p)].flow;
+                const bool along = axis == 0 ? f == Flow::West || f == Flow::East : f == Flow::South || f == Flow::North;
+                if (!along || b.wall[idx(p)]) { ++p; continue; }
+                int q = p;
+                int32_t width = 0, carved = 0;
+                for (; q < W && col[idx(q)].flow == f && !b.wall[idx(q)]; ++q) {
+                    width = std::max(width, col[idx(q)].widthMm);
+                    carved = std::max(carved, col[idx(q)].carvedUm);
+                }
+                const int64_t rate = InflowMm3s(width, carved, col[idx(p)].slopeE6);
+                const int sign = f == Flow::East || f == Flow::North ? 1 : -1;
+                if (rate > 0) b.sections.push_back({ axis == 0 ? a : p, axis == 0 ? p : a, q - p, axis, sign, rate });
+                p = q;
+            }
+    for (const auto& r : cut) b.h->prepareBox(r);
+    b.ms = MsSince(start);
+    return b;
+}
+
+std::vector<std::array<int, 4>> Site::cutBoxes(int nx, int ny) const {
+    return h ? h->cutBoxes(nx - ox, ny - oy, cfg.window, cfg.window) : std::vector<std::array<int, 4>>{};
+}
+
+void Site::update(int px, int py) {
+    if (gNetRole != NetRole::Offline) return;
+    swapWaits = false;
+    // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: build again
+    if (pend && !pend->done.load() && pend.use_count() == 1) pend.reset();
+    if (pend && pend->done.load()) {
+        if (!covers(pend->b.ox, pend->b.oy, px, py)) { // fast travel: left behind before it was ready
+            pend.reset();
+            ++nStale;
+        } else if (h && h->tickNo() <= dropTick) {
+            swapWaits = true;
+        } else {
+            swapIn(std::move(pend->b));
+            pend.reset();
+        }
+    }
+    if (pend) return;
+    if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
+    const int W = cfg.window;
+    if (h && std::max(std::abs(px - (ox + W / 2)), std::abs(py - (oy + W / 2))) < cfg.moveAt) return;
+    auto origin = [&](int p, int n) { return (std::clamp(p - W / 2 + 8, 0, n - W) / 16) * 16; };
+    const int nx = origin(px, cfg.regionNx), ny = origin(py, cfg.regionNy);
+    if (h && nx == ox && ny == oy) return; // at the region's edge
+    if (!jobs) {
+        if (h && h->tickNo() <= dropTick) {
+            swapWaits = true;
+            return;
+        }
+        swapIn(Build(cfg, *source, nx, ny, cutBoxes(nx, ny)));
+        return;
+    }
+    pend = std::make_shared<Pending>();
+    jobs->submit(1.0f, [p = pend, c = cfg, src = source, nx, ny, cut = cutBoxes(nx, ny)] {
+        p->b = Build(c, *src, nx, ny, cut);
+        p->done.store(true);
+    });
+}
+
+void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
+    const int W = cfg.window;
+    for (int y = 0; y < W; y += 16)
+        for (int x = 0; x < W; x += 16) {
+            Tile* t = nullptr;
+            for (int j = y; j < y + 16; ++j)
+                for (int i = x; i < x + 16; ++i) {
+                    if (wall[(size_t)j * W + i]) continue; // not loaded: its stored value stands
+                    const int ni = i + ox - nx, nj = j + oy - ny;
+                    if (!keep.empty() && ni >= 0 && nj >= 0 && ni < W && nj < W && keep[(size_t)nj * W + ni]) continue;
+                    if (!t) t = &store[TileKey(ox + i, oy + j)];
+                    const int c = TileCell(ox + i, oy + j);
+                    t->um[c] = h->columnWaterUm(i, j);
+                    t->seen.set(c);
+                }
+        }
+    past = ledger();
+}
+
+// A river column that comes in starts with the speed that carries its section's discharge, shared over the section as
+// Manning's law does (v ~ depth^(2/3)); at rest, every move would send a gap in the flow down the river. Faces between two
+// carried columns keep their own speed. Not water: no ledger counts it.
+void Site::startFlow(const std::vector<Built::Section>& sections, const std::vector<uint8_t>& keep) {
+    const int W = cfg.window;
+    for (const Built::Section& s : sections) {
+        auto at = [&](int n, int off) { // the section's n-th column, off columns along the axis from it; -1: outside
+            const int i = s.i + (s.axis == 0 ? off : n), j = s.j + (s.axis == 0 ? n : off);
+            return i < 0 || j < 0 || i >= W || j >= W ? -1 : j * W + i;
+        };
+        auto kept = [&](int q) { return !keep.empty() && keep[(size_t)q]; };
+        bool any = false;
+        for (int n = 0; n < s.n && !any; ++n)
+            for (int off = -1; off <= 1; ++off) any |= at(n, off) >= 0 && !kept(at(n, off));
+        if (!any) continue;
+        auto depth = [&](int n) { return h->columnWaterUm(at(n, 0) % W, at(n, 0) / W); };
+        __int128 sum = 0; // of depth^(5/3): um * (1e4 m^(1/3))^2
+        for (int n = 0; n < s.n; ++n) {
+            const __int128 c = swe::CbrtE4(depth(n));
+            sum += c * c * depth(n);
+        }
+        if (sum <= 0) continue;
+        for (int n = 0; n < s.n; ++n) {
+            const int64_t d = depth(n), c = swe::CbrtE4(d);
+            // rate 1e-9 m^3/s over depth 1e-6 m and columns 1 m wide: 1e-9 m/s. At most twice the wave speed: a section
+            // generated too shallow for its discharge does not start as a jet
+            const int64_t most = 2000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * d));
+            const int64_t v = s.sign * (int64_t)std::min<__int128>((__int128)s.rate * 1000000 * c * c / sum, most);
+            const int q = at(n, 0), i = q % W, j = q / W;
+            if (h->boxAt(i, j) >= 0) continue;
+            for (int side = 0; side < 2; ++side) { // its face toward -axis, then +axis
+                const int o = at(n, side ? 1 : -1);
+                if (o < 0 || (kept(q) && kept(o)) || h->boxAt(o % W, o / W) >= 0) continue;
+                h->g.setFaceVelE9(s.axis, i + (s.axis == 0 ? side : 0), j + (s.axis == 1 ? side : 0), v);
+            }
+        }
+    }
+}
+
+void Site::swapIn(Built b) {
+    const auto start = std::chrono::steady_clock::now();
+    buildMs = b.ms;
+    const bool moved = h != nullptr;
+    std::vector<uint8_t> keep;
+    if (moved) {
+        keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
+        close(b.ox, b.oy, keep);
+    }
+    std::unique_ptr<swe::Hybrid> old = std::move(h);
+    const int dx = b.ox - ox, dy = b.oy - oy;
+    h = std::move(b.h);
+    ox = b.ox;
+    oy = b.oy;
+    wall = std::move(b.wall);
+    loadedUm = 0;
+    dropTick = -1;
+    srcRate = 0;
+    const int W = cfg.window;
+    for (int y = 0; y < W; y += 16)
+        for (int x = 0; x < W; x += 16) {
+            const auto it = store.find(TileKey(ox + x, oy + y));
+            const Tile* t = it == store.end() ? nullptr : &it->second;
+            for (int j = y; j < y + 16; ++j)
+                for (int i = x; i < x + 16; ++i) {
+                    const size_t q = (size_t)j * W + i;
+                    if (wall[q] || (!keep.empty() && keep[q])) continue;
+                    const int c = TileCell(ox + i, oy + j);
+                    const bool seen = t && t->seen[c];
+                    const int64_t um = seen ? t->um[c] : b.genUm[q];
+                    if (!seen) past.generated += um;
+                    if (um == 0) continue;
+                    h->setDepthUm(i, j, (int32_t)um);
+                    loadedUm += um;
+                }
+        }
+    if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
+    startFlow(b.sections, keep);
+    for (const Built::Src& q : b.srcs) {
+        h->setSourceMm3s(q.i, q.j, q.rate);
+        srcRate += q.rate;
+    }
+    h->setJobs(jobs);
+    if (keep.empty()) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
+    if (moved) ++nMoves;
+    worstErr = std::max(worstErr, std::abs(massErrorUm()));
+    if (jobs && old) // freeing a whole window's arrays takes a while
+        jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
+    swapMs = MsSince(start);
+}
+
+void Site::tick() {
+    if (gNetRole == NetRole::Offline && h) h->tick();
+}
+
+int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
+    if (gNetRole != NetRole::Offline || !h || swapWaits) return -1;
+    for (int j = std::min(j0, j1); j <= std::max(j0, j1); ++j)
+        for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i)
+            if (!loaded(i, j)) return -1;
+    dropTick = h->receiveDrop(i0 - ox, j0 - oy, i1 - ox, j1 - oy, depthUm);
+    return dropTick;
+}
+
+bool Site::covers(int x0, int y0, int px, int py) const {
+    const int W = cfg.window, m = W / 8;
+    auto in = [&](int p, int o, int n) { return p >= o + (o > 0 ? m : 0) && p < o + W - (o + W < n ? m : 0); };
+    return in(px, x0, cfg.regionNx) && in(py, y0, cfg.regionNy);
+}
+
+int64_t Site::takeUm(int i, int j, int64_t um) {
+    int64_t* s = loaded(i, j) ? nullptr : stored(i, j);
+    if (!s || um < 0) return -1;
+    const int64_t got = std::min(um, *s);
+    *s -= got;
+    past.edits -= got;
+    return got;
+}
+
+int64_t Site::pourUm(int i, int j, int64_t um) {
+    int64_t* s = loaded(i, j) ? nullptr : stored(i, j);
+    if (!s || um < 0) return -1;
+    const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column loads as an int32 depth
+    *s += put;
+    past.edits += put;
+    return put;
+}
+
+bool Site::loaded(int i, int j) const {
+    const int W = cfg.window;
+    return h && i >= ox && j >= oy && i < ox + W && j < oy + W && !wall[(size_t)(j - oy) * W + (i - ox)];
+}
+
+int64_t* Site::stored(int i, int j) {
+    if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return nullptr;
+    const auto it = store.find(TileKey(i, j));
+    return it != store.end() && it->second.seen[TileCell(i, j)] ? &it->second.um[TileCell(i, j)] : nullptr;
+}
+
+const int64_t* Site::stored(int i, int j) const { return const_cast<Site*>(this)->stored(i, j); }
+
+int64_t Site::waterUm(int i, int j) const {
+    if (loaded(i, j)) return h->columnWaterUm(i - ox, j - oy);
+    const int64_t* s = stored(i, j);
+    return s ? *s : -1;
+}
+
+Ledger Site::ledger() const {
+    Ledger l = past;
+    if (!h) return l;
+    const swe::Ledger w = h->massLedger();
+    l.sourced += w.sourced;
+    l.sunk += w.sunk;
+    l.leftEdges += w.leftEdges;
+    l.evaporated += w.evaporated;
+    l.edits += w.edits - loadedUm;
+    return l;
+}
+
+int64_t Site::totalUm() const {
+    int64_t sum = h ? h->totalUm() : 0;
+    for (const auto& [key, t] : store) {
+        const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+        for (int c = 0; c < 256; ++c)
+            if (t.seen[c] && !loaded(x0 + c % 16, y0 + c / 16)) sum += t.um[c];
+    }
+    return sum;
+}
+
+int64_t Site::massErrorUm() const {
+    const Ledger l = ledger();
+    return totalUm() - (l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated + l.edits);
+}
+
+} // namespace s0sites
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstdio>
+#include <functional>
+#include <thread>
+
+namespace {
+
+using s0sites::Column;
+using s0sites::Config;
+using s0sites::Flow;
+using s0sites::Site;
+
+struct FnSource : s0sites::ColumnSource {
+    std::function<Column(int, int)> f;
+    mutable std::atomic<bool> hold{ false };
+    explicit FnSource(std::function<Column(int, int)> fn) : f(std::move(fn)) {}
+    void chunk(int cx, int cy, Column* out) const override {
+        while (hold.load()) std::this_thread::yield();
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) out[j * s0sites::kChunk + i] = f(cx * s0sites::kChunk + i, cy * s0sites::kChunk + j);
+    }
+};
+
+Config Small() {
+    Config c;
+    c.regionNx = c.regionNy = 512;
+    c.layers = 16;
+    c.window = 64;
+    c.moveAt = 16;
+    return c;
+}
+
+Column Ground(int64_t bedUm, int32_t depthUm = 0) {
+    Column c;
+    c.bedUm = bedUm;
+    c.depthUm = depthUm;
+    return c;
+}
+
+// ground at 5 m, a basin at 2 m with 2 m of water over columns [90, 110) x [90, 110)
+Column Basin(int i, int j) {
+    return i >= 90 && i < 110 && j >= 90 && j < 110 ? Ground(2000000, 2000000) : Ground(5000000);
+}
+
+void Walk(Site& s, int from, int to, int y, int ticksPerStep = 2) {
+    for (int x = from;; x += from < to ? 4 : -4) {
+        s.update(x, y);
+        for (int t = 0; t < ticksPerStep; ++t) s.tick();
+        if (x == to) return;
+    }
+}
+
+TEST(S0Sites, WalkOutAndBackKeepsTheLake) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    ASSERT_NE(s.window(), nullptr);
+    const uint64_t hash = s.window()->stateHash();
+    const int64_t lake = s.ledger().generated;
+    EXPECT_EQ(lake, 400ll * 2000000);
+    Walk(s, 100, 300, 100);
+    EXPECT_GT(s.moves(), 3);
+    EXPECT_FALSE(s.loaded(100, 100));
+    EXPECT_EQ(s.waterUm(100, 100), 2000000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    Walk(s, 300, 100, 100);
+    EXPECT_EQ(s.ledger().generated, lake); // nothing filled twice
+    EXPECT_EQ(s.totalUm(), lake);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+    // the hash is the window's: jump away and back to stand on the first window's origin again
+    s.update(300, 100);
+    s.update(100, 100);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_EQ(s.window()->stateHash(), hash);
+}
+
+// generated water with no rim: a 3 m deep block on flat ground over a pit, which it runs into
+Column Block(int i, int j) {
+    if (i >= 100 && i < 108 && j >= 96 && j < 104) return Ground(5000000, 3000000);
+    if (i >= 112 && i < 124 && j >= 94 && j < 106) return Ground(1000000);
+    return i >= 80 && i < 144 && j >= 80 && j < 120 ? Ground(5000000) : Ground(9000000);
+}
+
+TEST(S0Sites, DrainedColumnsStayDrainedAndRunsAgree) {
+    uint64_t hash[2];
+    int64_t total[2], left[2];
+    for (int run = 0; run < 2; ++run) {
+        Site s(Small(), std::make_shared<FnSource>(Block));
+        s.update(110, 100);
+        for (int t = 0; t < 400; ++t) s.tick();
+        left[run] = s.waterUm(103, 99);
+        EXPECT_LT(left[run], 1000000);
+        const int64_t made = s.ledger().generated;
+        Walk(s, 110, 310, 100);
+        Walk(s, 310, 110, 100);
+        EXPECT_EQ(s.ledger().generated, made); // the drained columns were not refilled
+        EXPECT_LT(s.waterUm(103, 99), 1000000);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+        hash[run] = s.window()->stateHash();
+        total[run] = s.totalUm();
+    }
+    EXPECT_EQ(hash[0], hash[1]);
+    EXPECT_EQ(total[0], total[1]);
+    EXPECT_EQ(left[0], left[1]);
+}
+
+// a 9 m step down at column 100
+Column Cliff(int i, int) { return Ground(i < 100 ? 10000000 : 1000000); }
+
+TEST(S0Sites, MoveMidFallKeepsTheVolume) {
+    Site s(Small(), std::make_shared<FnSource>(Cliff));
+    s.update(100, 100);
+    ASSERT_GE(s.receiveDrop(92, 96, 99, 103, 2000000), 0);
+    const int64_t dropped = 64ll * 2000000;
+    s.update(120, 100); // the drop has not landed: no move
+    EXPECT_EQ(s.moves(), 0);
+    bool falling = false;
+    for (int t = 0; t < 200 && !falling; ++t) {
+        s.tick();
+        const swe::Hybrid& w = *s.window();
+        for (int b = 0; b < w.boxCount() && !falling; ++b)
+            for (int j = 0; j < w.cells(b)->ny(); ++j)
+                for (int i = 0; i < w.cells(b)->nx(); ++i)
+                    for (int k = 1; k < w.cells(b)->nz(); ++k)
+                        falling |= w.cells(b)->fillUm(i, j, k) > 0 && !w.cells(b)->solid(i, j, k) && !w.cells(b)->supported(i, j, k);
+    }
+    ASSERT_TRUE(falling);
+    const int64_t before = s.totalUm();
+    s.update(120, 100);
+    EXPECT_EQ(s.moves(), 1);
+    EXPECT_EQ(s.totalUm(), before);
+    EXPECT_EQ(s.totalUm(), dropped);
+    EXPECT_EQ(s.ledger().edits, dropped);
+    for (int t = 0; t < 100; ++t) s.tick();
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A 2 mm film in a one-column hole. Loading it is an edit, which keeps it for one 10 s window (swe.h, kFilmDryWindowUs): it
+// loses at 20 s. A move in between changes nothing.
+TEST(S0Sites, AMoveKeepsTheFilmClock) {
+    auto src = std::make_shared<FnSource>([](int i, int j) {
+        return i == 100 && j == 100 ? Ground(4000000, 2000) : Ground(5000000);
+    });
+    Site stay(Small(), src), move(Small(), src);
+    stay.update(100, 100);
+    move.update(100, 100);
+    for (int t = 0; t < 360; ++t) { stay.tick(); move.tick(); } // 9 s
+    move.update(120, 100);
+    ASSERT_EQ(move.moves(), 1);
+    for (int t = 0; t < 520; ++t) { stay.tick(); move.tick(); } // 22 s in all
+    EXPECT_GT(stay.ledger().evaporated, 0);
+    EXPECT_EQ(move.ledger().evaporated, stay.ledger().evaporated);
+    EXPECT_EQ(stay.massErrorUm(), 0);
+    EXPECT_EQ(move.massErrorUm(), 0);
+}
+
+// a channel 6 columns wide along rows 98..103, bed 4 m in ground at 6 m, flowing west over columns [x0, x1)
+std::function<Column(int, int)> River(int x0, int x1) {
+    return [x0, x1](int i, int j) {
+        if (j < 98 || j >= 104 || i < x0 || i >= x1) return Ground(6000000);
+        Column c = Ground(4000000, 500000);
+        c.flow = Flow::West;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        return c;
+    };
+}
+
+TEST(S0Sites, TheSourceRule) {
+    EXPECT_EQ(s0sites::InflowMm3s(13300, 1600000, 10000), 13300ll * 250000); // capped at 0.25 m^3/s per metre
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 230000, 10000), 3.28e9, 0.03e9);
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 460000, 1000), 3.29e9, 0.03e9);
+    EXPECT_EQ(s0sites::InflowMm3s(13300, 200000, 1), s0sites::InflowMm3s(13300, 200000, 1000));       // slope held
+    EXPECT_EQ(s0sites::InflowMm3s(13300, 200000, 900000), s0sites::InflowMm3s(13300, 200000, 10000));
+    EXPECT_EQ(s0sites::InflowMm3s(0, 200000, 5000), 0);
+}
+
+TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {
+    Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
+    s.update(100, 100);
+    EXPECT_EQ(s.sourceRateMm3s(), 6000ll * 250000);
+    EXPECT_FALSE(s.loaded(s.originX(), 110)); // the open side is a wall beside the river
+    EXPECT_TRUE(s.loaded(s.originX(), 100));
+    for (int t = 0; t < 1200; ++t) s.tick();
+    EXPECT_GT(s.ledger().sourced, 0);
+    EXPECT_GT(s.ledger().leftEdges, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    Walk(s, 100, 200, 100);
+    Walk(s, 200, 100, 100);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+TEST(S0Sites, NoOutletWithoutAnInflow) {
+    Site s(Small(), std::make_shared<FnSource>(River(0, 100))); // starts inside the window and leaves it
+    s.update(100, 100);
+    EXPECT_EQ(s.sourceRateMm3s(), 0);
+    EXPECT_TRUE(s.loaded(s.originX(), 110));
+    for (int t = 0; t < 400; ++t) s.tick();
+    EXPECT_EQ(s.ledger().leftEdges, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, FloodGuardNoSourceWithoutAnOutflow) {
+    Site s(Small(), std::make_shared<FnSource>(River(100, 512))); // enters the window and ends inside it
+    s.update(100, 100);
+    EXPECT_EQ(s.sourceRateMm3s(), 0);
+    for (int t = 0; t < 400; ++t) s.tick();
+    EXPECT_EQ(s.ledger().sourced, 0);
+    EXPECT_EQ(s.ledger().leftEdges, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, TheOldWindowRunsWhileTheNewOneBuilds) {
+    auto src = std::make_shared<FnSource>(Block);
+    JobSystem js(2);
+    Site s(Small(), src, &js);
+    auto waitFor = [&](int x, const std::function<bool()>& done) {
+        while (!done()) {
+            s.update(x, 100);
+            std::this_thread::yield();
+        }
+    };
+    waitFor(110, [&] { return s.window() != nullptr; });
+    const int ox = s.originX();
+    src->hold = true;
+    s.update(140, 100);
+    ASSERT_TRUE(s.building());
+    const int64_t first = s.waterUm(103, 99);
+    for (int t = 0; t < 40; ++t) s.tick();
+    s.update(140, 100);
+    EXPECT_EQ(s.originX(), ox);
+    EXPECT_EQ(s.window()->tickNo(), 40);
+    const int64_t late = s.waterUm(103, 99);
+    EXPECT_LT(late, first);
+    src->hold = false;
+    waitFor(140, [&] { return s.moves() == 1; });
+    EXPECT_EQ(s.waterUm(103, 99), late); // the water at the swap, not at the request
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// Fast travel: the player leaves a window before its build is in. The old water answers (covers false), the stale build is
+// dropped, never shown.
+TEST(S0Sites, FastTravelDropsTheStaleWindow) {
+    auto src = std::make_shared<FnSource>(Basin);
+    JobSystem js(2);
+    Site s(Small(), src, &js);
+    while (!s.covers(100, 100)) { s.update(100, 100); std::this_thread::yield(); }
+    const int ox = s.originX();
+    src->hold = true;
+    s.update(200, 100);
+    EXPECT_FALSE(s.covers(200, 100));
+    s.update(400, 100);
+    src->hold = false;
+    while (!s.covers(400, 100)) {
+        s.update(400, 100);
+        EXPECT_TRUE(s.originX() == ox || s.covers(400, 100)); // the window for 200 never appears
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(s.staleBuilds(), 1);
+    EXPECT_EQ(s.moves(), 1);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, TakeAndPourOutsideTheWindowGoThroughTheStore) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    EXPECT_EQ(s.takeUm(100, 100, 5), -1); // loaded
+    Walk(s, 100, 300, 100);
+    EXPECT_EQ(s.takeUm(400, 400, 5), -1); // never visited
+    EXPECT_EQ(s.takeUm(100, 100, 500000), 500000);
+    EXPECT_EQ(s.takeUm(101, 100, 9000000), 2000000); // no more than it holds
+    EXPECT_EQ(s.pourUm(102, 100, 300000), 300000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    Walk(s, 300, 100, 100, 0);
+    EXPECT_EQ(s.waterUm(100, 100), 1500000);
+    EXPECT_EQ(s.waterUm(101, 100), 0);
+    EXPECT_EQ(s.waterUm(102, 100), 2300000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, OfflineOnly) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Host;
+    s.update(100, 100);
+    EXPECT_EQ(s.window(), nullptr);
+    gNetRole = was;
+}
+
+// a river leaving west, and a second one coming in by the same side whose next column in is not marked as river
+TEST(S0Sites, NoSourceInAWallColumn) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = River(0, 512)(i, j);
+        if (i == 64 && j >= 80 && j < 86) {
+            c = River(0, 512)(64, 98);
+            c.flow = Flow::East;
+        }
+        return c;
+    }));
+    s.update(100, 100);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_GT(s.sourceRateMm3s(), 0);
+    for (int t = 0; t < 200; ++t) s.tick();
+    Walk(s, 100, 200, 100);
+    EXPECT_GT(s.moves(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, ADroppedBuildJobIsBuiltAgain) {
+    auto src = std::make_shared<FnSource>(Basin);
+    JobSystem js(1);
+    std::atomic<bool> release{ false };
+    js.submit(0.0f, [&] { while (!release.load()) std::this_thread::yield(); }); // the only worker is busy
+    Site s(Small(), src, &js);
+    s.update(100, 100);
+    js.clearQueued(); // as a world unload does
+    release = true;
+    for (int n = 0; n < 2000 && !s.window(); ++n) {
+        s.update(100, 100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_NE(s.window(), nullptr);
+}
+
+TEST(S0Sites, ColumnsAndPlayersOutsideTheRegion) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(-5, 100);
+    EXPECT_EQ(s.window(), nullptr);
+    s.update(20, 20);
+    Walk(s, 20, 200, 20);
+    EXPECT_EQ(s.waterUm(-1, 0), -1);
+    EXPECT_EQ(s.takeUm(-1, 0, 5), -1);
+    EXPECT_EQ(s.pourUm(0, 512, 5), -1);
+}
+
+TEST(S0Sites, APourStopsAtWhatAColumnCanLoad) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    Walk(s, 100, 300, 100);
+    EXPECT_EQ(s.pourUm(100, 100, 3000000000ll), INT32_MAX - 2000000ll);
+    EXPECT_EQ(s.waterUm(100, 100), INT32_MAX);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// drops that keep coming must not hold a finished window back for ever
+TEST(S0Sites, ARunOfDropsDoesNotStopTheMove) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    for (int t = 0; t < 40 && s.moves() == 0; ++t) {
+        s.update(120, 100);
+        s.receiveDrop(100, 100, 100, 100, 1000);
+        s.tick();
+    }
+    EXPECT_EQ(s.moves(), 1);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A river 6 columns wide along rows 98..103, 5 mm/m, flowing west over a step of 6 m at column `lip` into a pool 12 columns
+// long: 1.5 m^3/s, 0.26 m deep at its normal depth.
+std::function<Column(int, int)> FallRiver(int lip) {
+    return [lip](int i, int j) {
+        auto bed = [&](int x) { return x >= lip ? 9000000ll + (x - lip) * 5000 : std::max(500000ll, 3000000ll + (x - lip) * 5000); };
+        if (j < 98 || j >= 104) return Ground(bed(i) + 2000000);
+        const bool pool = i >= lip - 12 && i < lip;
+        Column c = Ground(pool ? bed(lip - 13) - 1000000 : bed(i), pool ? 1260000 : 260000);
+        c.flow = Flow::West;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        return c;
+    };
+}
+
+// m^3/s westward through region column i
+double FlowWest(const Site& s, int i) {
+    double q = 0;
+    const swe::Hybrid& w = *s.window();
+    for (int j = 98; j < 104; ++j) {
+        const int x = i - s.originX(), y = j - s.originY(), b = w.boxAt(x, y);
+        if (b < 0) { q -= (double)(w.g.qxE9(x, y) + w.g.qxE9(x + 1, y)) * 0.5e-9; continue; }
+        for (int k = 0; k < w.cells(b)->nz(); ++k) q -= (double)w.cells(b)->momentum(x - w.boxX(b), y - w.boxY(b), k, 0) * 1e-15;
+    }
+    return q;
+}
+
+double MeanDepthM(const Site& s, int i) {
+    double d = 0;
+    for (int j = 98; j < 104; ++j) d += (double)s.waterUm(i, j) * 1e-6 / 6;
+    return d;
+}
+
+// The window moves 10 times, 32 m up and down the river, 6.5 s apart; the fall stays in it. Against a site that never moves,
+// tick by tick: the flow over the lip and the depth 14 m above it. The window before the first move is the same in both.
+TEST(S0Sites, ARiverWithAFallFlowsOnThroughTenMoves) {
+    constexpr int kLip = 256;
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    const auto src = std::make_shared<FnSource>(FallRiver(kLip));
+    uint64_t hash[3];
+    for (int run = 0; run < 3; ++run) {
+        JobSystem js(run == 0 ? 1 : run == 1 ? 4 : 8);
+        Site s(c, src, &js), stay(c, src);
+        auto place = [&](Site& w, int x) { // until the build is in: the swap is at the same tick on any thread count
+            do { w.update(x, 100); std::this_thread::yield(); } while (w.building());
+        };
+        place(s, 240);
+        for (int t = 0; t < 1200; ++t) s.tick();
+        if (run == 0) {
+            place(stay, 240);
+            for (int t = 0; t < 1200; ++t) stay.tick();
+            ASSERT_EQ(s.window()->stateHash(), stay.window()->stateHash());
+        }
+        ASSERT_GT(s.window()->boxCount(), 0);
+        double worstQ = 0, worstD = 0, minQ = 1e9, maxQ = 0, swap = 0;
+        for (int move = 1; move <= (run == 0 ? 10 : 4); ++move) { // the hashes are compared after the fourth
+            const double before = FlowWest(s, kLip), depth = MeanDepthM(s, kLip + 14);
+            const int64_t air = s.waterUm(kLip - 1, 100);
+            place(s, move % 2 ? 272 : 240);
+            ASSERT_EQ(s.moves(), move);
+            EXPECT_EQ(FlowWest(s, kLip), before);          // at the swap nothing in both windows changes
+            EXPECT_EQ(MeanDepthM(s, kLip + 14), depth);
+            EXPECT_EQ(s.waterUm(kLip - 1, 100), air);
+            EXPECT_EQ(s.massErrorUm(), 0);
+            swap = std::max(swap, s.lastSwapMs());
+            double moveQ = 0, moveD = 0;
+            for (int t = 0; t < 260; ++t) {
+                s.tick();
+                if (run > 0) continue;
+                stay.tick();
+                const double q = FlowWest(s, kLip), q0 = FlowWest(stay, kLip);
+                const double d = MeanDepthM(s, kLip + 14), d0 = MeanDepthM(stay, kLip + 14);
+                moveQ = std::max(moveQ, std::abs(q / q0 - 1));
+                moveD = std::max(moveD, std::abs(d / d0 - 1));
+                minQ = std::min(minQ, q);
+                maxQ = std::max(maxQ, q);
+            }
+            if (run == 0) std::printf("move %d: flow over the lip off by at most %.2f%%, depth above it %.2f%%\n", move, moveQ * 100, moveD * 100);
+            if (move == 4) hash[run] = s.window()->stateHash();
+            worstQ = std::max(worstQ, moveQ);
+            worstD = std::max(worstD, moveD);
+        }
+        if (run == 0) {
+            std::printf("10 moves: flow over the lip %.3f..%.3f m^3/s, worst %.2f%% off, depth worst %.2f%% off, swap %.1f ms\n",
+                        minQ, maxQ, worstQ * 100, worstD * 100, swap);
+            EXPECT_GT(minQ, 1.0);
+            EXPECT_LT(worstQ, 0.05);
+            EXPECT_LT(worstD, 0.05);
+        }
+        EXPECT_EQ(s.worstMoveErrorUm(), 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+    }
+    EXPECT_EQ(hash[0], hash[1]);
+    EXPECT_EQ(hash[0], hash[2]);
+}
+
+// Prints the cost of a move of the default 256 x 256 window: the build (job), the swap and the worst S0 frame (update and
+// one tick, the caller's thread). Asserts no time (test builds are -O1: not a performance result).
+TEST(S0Sites, FullWindowMoveTimesArePrinted) {
+    Config c;
+    c.layers = 32;
+    JobSystem js(4);
+    Site s(c, std::make_shared<FnSource>(FallRiver(2060)), &js); // the third move cuts the fall's box
+    auto frame = [&](int x) { // returns the ms of update + tick
+        const auto t0 = std::chrono::steady_clock::now();
+        s.update(x, 100);
+        s.tick();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        return ms;
+    };
+    double first = 0;
+    while (!s.window()) first = std::max(first, frame(2000));
+    const double firstBuild = s.lastBuildMs();
+    double steady = 0, moving = 0, swap = 0, build = 0;
+    for (int t = 0; t < 400; ++t) steady = std::max(steady, frame(2000));
+    for (int move = 1; move <= 3; ++move) {
+        for (int n = 0; s.moves() < move && n < 3000; ++n) moving = std::max(moving, frame(2000 + 64 * move));
+        ASSERT_EQ(s.moves(), move);
+        swap = std::max(swap, s.lastSwapMs());
+        build = std::max(build, s.lastBuildMs());
+    }
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+    // one tick, then a stand-in for the drawing snapshot (s0snapshot is not on this branch): every column's bed, water and
+    // velocity, 40 times
+    double tick = 0, read = 0;
+    int64_t sum = 0;
+    for (int t = 0; t < 40; ++t) {
+        auto t0 = std::chrono::steady_clock::now();
+        s.tick();
+        const auto t1 = std::chrono::steady_clock::now();
+        const swe::Hybrid& w = *s.window();
+        for (int j = 0; j < c.window; ++j)
+            for (int i = 0; i < c.window; ++i) sum += w.bedUm(i, j) + w.columnWaterUm(i, j) + w.g.velXMmS(i, j) + w.g.velYMmS(i, j);
+        tick += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        read += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    }
+    EXPECT_NE(sum, 0);
+    std::printf("s0sites 256x256x32: mean tick %.2f ms, mean column read %.2f ms\n", tick / 40, read / 40);
+    std::printf("s0sites 256x256x32: first window build %.1f ms; 3 moves, worst: build (job) %.1f ms, swap %.1f ms, frame "
+                "at a move %.1f ms; frame without a move %.2f ms\n",
+                firstBuild, build, swap, moving, steady);
+}
+
+} // namespace
+#endif

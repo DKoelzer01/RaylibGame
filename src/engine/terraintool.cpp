@@ -14,6 +14,7 @@
 #include "tools.h"
 #include "plots.h"
 #include "fluid.h"
+#include "factorywater.h"
 #include "ores.h"
 #include "plantedfault.h"
 
@@ -208,7 +209,10 @@ bool TerrainTool_Bucket(Scene& world) {
             const Vector3 q = Vector3Add(world.camera.position, Vector3Scale(dir, s));
             if (!IsUnderwater(world, q)) continue;
             found = true;
-            if (Fluid::Take(body, body.toLocal(q), 1.0f, 1.5f) >= 0.5f && inventory.remove("bucket", 1)) {
+            const Vector3 at = body.toLocal(q);
+            const int64_t um = factorywater::Scoop(body, at); // (#5768) S0's water first
+            const bool got = um == factorywater::kNotS0 ? Fluid::Take(body, at, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0;
+            if (got && inventory.remove("bucket", 1)) {
                 inventory.add("water_bucket", 1);
                 terrainTool.heldTool = "water_bucket";
                 PlayerCue_Play(PlayerCue::WaterScoop);
@@ -222,7 +226,11 @@ bool TerrainTool_Bucket(Scene& world) {
     } else {
         const Vector3 up = Vector3Normalize(hit.local);
         const int poured = Fluid::BucketKind(from); // the kind the bucket holds
-        Fluid::Pour(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.6f)), 1.0f, poured);
+        const Vector3 at = Vector3Add(hit.local, Vector3Scale(up, 0.6f));
+        // (#5768) S0 takes water only; other kinds stay in the old sim.
+        const int64_t um = poured == 0 ? factorywater::Tip(*hit.planetoid, at) : factorywater::kNotS0;
+        if (um == 0) { Toast("No room to pour here"); return true; }
+        if (um == factorywater::kNotS0) Fluid::Pour(*hit.planetoid, at, 1.0f, poured);
         ParticleBurst splash;
         splash.kind = ParticleKind::Splash; splash.color = poured > 0 ? Color{ 255, 140, 40, 230 } : Color{ 150, 190, 235, 220 };
         splash.count = 18; splash.size = 0.08f; splash.life = 0.9f; splash.speed = 2.5f; splash.spread = 0.7f;
@@ -297,7 +305,7 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     }
     // Buckets (Plan 4, F5): RMB with an empty bucket scoops 1 m^3 of water (static or flowing) from
     // the first water along the view within reach; RMB with a full one pours it where you look.
-    const bool bucket = terrainTool.heldTool == "bucket" || terrainTool.heldTool == "water_bucket";
+    const bool bucket = terrainTool.heldTool == "bucket" || Fluid::BucketKind(terrainTool.heldTool) >= 0; // (#5567) lava_bucket too
     if (bucket && in.hit(Act::Secondary)) TerrainTool_Bucket(world);
 
     digging = gPrimaryLatch.allows(in.down(Act::Primary)) && !terrainTool.aimingThrow; // (#895: not after a break, until the button is pressed again; #1221: LMB throws)
@@ -500,7 +508,7 @@ static bool BrushStroke(bool digging) {
 
 // The mining sphere for the current hit: centred on the surface point, the tool's radius.
 // Rock and ore under the crosshair (skills: Mining's perks act on a pickaxe there, #883).
-static bool HitRock() { return hasHit && (hit.material == VoxelMaterial::Rock || (hit.material >= VoxelMaterial::Granite && hit.material <= VoxelMaterial::Marble)); }
+static bool HitRock() { return hasHit && VoxelMaterialBedrock(hit.material); }
 static bool HitOre() { return hasHit && hit.material == VoxelMaterial::Ore; }
 int SkillScaled(int n, const char* stat, const std::function<float(const char*)>& by) {
     const double v = n * (double)(by ? by(stat) : SkillStat(stat));
@@ -513,7 +521,7 @@ int SkillScaled(int n, const char* stat, const std::function<float(const char*)>
 DigPerkScale TerrainTool_DigPerkScale(bool pickaxe, int material, const std::function<float(const char*)>& stat) {
     const VoxelMaterial m = (VoxelMaterial)material;
     const bool ore = m == VoxelMaterial::Ore;
-    const bool rock = m == VoxelMaterial::Rock || (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble);
+    const bool rock = VoxelMaterialBedrock(m);
     const auto s = [&](const char* name) { return stat ? stat(name) : 1.0f; };
     DigPerkScale k;
     if (pickaxe && (rock || ore)) { k.rate = s("rock_speed") * (ore ? s("ore_speed") : 1.0f); k.radius = s("rock_radius"); }

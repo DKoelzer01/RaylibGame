@@ -1,0 +1,3 @@
+Rock sequences (#3678): VoxelMaterial Shale = 25 (dug ground, inventory, terrain edits). A host with RAYLIBGAME_ROCKSEQ
+on adds "rockSeq 1" to the Welcome's worldgen text, and a client whose switch differs leaves at join (the switch changes
+the ground). No message layout change.

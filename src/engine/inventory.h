@@ -10,6 +10,7 @@
 
 #include "voxel.h"
 #include "microledger.h"
+#include "packs.h"
 
 // Item and recipe definitions, loaded from resources/data/*.txt so content can change without
 // recompiling.
@@ -133,6 +134,9 @@ public:
     // The off-hand cell (#165) after them: what the other hand holds (a shield: RMB blocks; a torch later). Nothing is
     // filled into it or taken from it except by hand, and it is used last when paying for something.
     static constexpr int kOffHand = kSlots, kCells = kSlots + 1;
+    // (#3552) The most a slot or pack cell read from a save may hold, in hundredths. A stack is at most 819200 (8192 units);
+    // this is a million times that, and int64 sums over every cell of every pack still cannot overflow.
+    static constexpr int64_t kMaxSavedCenti = 1000000000000;
     int preferred = -1; // a cell used first when taking items out (the selected hotbar cell: the tool in hand wears)
     Inventory() : slots(kCells) {}
     const InvSlot& offHand() const { return slots[kOffHand]; }
@@ -161,6 +165,16 @@ public:
     // Plain items only (#1446): add, remove, count and amount never touch a cell with data, so paying for a recipe or a
     // build never takes someone's weapon. Items with data go in with addInstance and out with takeInstance (a cell).
     bool removeAmount(const std::string& id, double amount);
+    // (#5638) With `packs` set, count, amount and removeAmount (so crafting and building too) include what the open packs
+    // hold: 1 backpack and 2 pouches, the first in cell order. all() and the grid operations stay the inventory's own.
+    // Not set on any player yet (slice 2, with the pack item).
+    PackTable* packs = nullptr;
+    // One host step each; false = refused and nothing changed: the pack is not held and open, the amount is not there, or
+    // the other side has no room for all of it. Packs take plain items only, no tools.
+    bool packPut(uint32_t n, int cell, double amount);      // from inventory cell `cell`
+    bool packTake(uint32_t n, int packCell, double amount); // from the pack's cell, into the inventory
+    // A what-if copy: its packs are a snapshot in `scratch`, so trying something on it never touches the real table.
+    Inventory trial(PackTable& scratch) const;
     int count(const std::string& id) const;     // whole units
     double amount(const std::string& id) const; // with the fraction
     // (#1446) One item with its own record into an empty cell (a tool prefers an empty hotbar cell, as plain tools do).
@@ -209,6 +223,10 @@ public:
 private:
     // Room for `id` across the grid in hundredths (existing stacks plus empty slots).
     int64_t room(const std::string& id) const;
+    // The open packs into `out`; how many.
+    int openPacks(uint32_t (&out)[kActivePacks]) const;
+    Pack* openPack(uint32_t n) const; // null: not held, closed, or no such pack
+    int64_t packCenti(const std::string& id) const;
     std::vector<InvSlot> slots;
     std::unordered_map<std::string, float> partial;
 };

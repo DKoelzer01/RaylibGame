@@ -106,7 +106,7 @@ fi
 # --- changes a Claude session must look at
 for p in "${changed[@]}" "${deleted[@]}"; do
     case "$p" in
-        src/engine/netproto.h) note "netproto.h changed: NetMsg / kNetProtocol (protocol changes are Claude's; reserve the number)" ;;
+        src/engine/netproto.h) note "netproto.h changed: NetMsg / layout (protocol changes are Claude's; add src/engine/protocol/<issue>-<slug>.txt)" ;;
         src/engine/saveversion.h|src/engine/savemigrate.*|*/save*.cpp|*/save*.h) note "save code changed: $p (save format?)" ;;
         CMakeLists.txt|*/CMakeLists.txt|cmake/*) note "build files changed: $p" ;;
         .github/*) note "workflow/CI change: $p (needs the owner's review)" ;;
