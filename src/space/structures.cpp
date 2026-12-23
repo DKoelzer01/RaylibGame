@@ -1306,23 +1306,28 @@ bool GroundChanged(const Planetoid& body, Vector3 ground, const Set& S) {
     }
     return false;
 }
+// (#3861) The k-th place a held-off site tries: ring 1 + k / 8 of rings 40 m apart round the seed's place, 8 a ring.
+constexpr int kMoveSpots = 50 * 8; // out to 2 km
+Vector3 MoveSpot(Vector3 home, float radius, int k) {
+    Vector3 t1, t2; TangentAxes(home, t1, t2);
+    const float a = 40.0f * (1 + k / 8) / radius, b = (k % 8) * PI / 4.0f;
+    return Vector3Normalize(Vector3Add(home, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(b)), Vector3Scale(t2, sinf(b))), a)));
+}
 // (#3861) The gate and the rift ends are one of a kind, so nothing in nature may hold them back: on changed ground they
-// move to the first unchanged, free spot of rings 40..240 m round the seed's place (a fixed order). A player's claim or
-// build on the seed's place holds them there instead. false: held, or no spot (lastSkip says why).
+// move to the first unchanged, free spot round the seed's place (a fixed order: up to 240 m, then on out to 2 km). A
+// player's claim or build on the seed's place holds them there instead. false: held, or no spot (lastSkip says why, and
+// the caller marks the map).
 bool PlaceOnly(Planetoid& body, const PlanetField& pf, const Set& S, Site& site) {
     const Vector3 home = site.dir, ground = Vector3Scale(home, pf.radius + pf.elevation(home));
     if (const char* why = SiteHeld(body, ground, S, true)) { lastSkip = why; return false; }
     if (!GroundChanged(body, ground, S)) return true;
-    Vector3 t1, t2; TangentAxes(home, t1, t2);
-    for (int ring = 1; ring <= 6; ++ring)
-        for (int i = 0; i < 8; ++i) {
-            const float a = 40.0f * ring / pf.radius, b = i * PI / 4.0f;
-            const Vector3 d = Vector3Normalize(Vector3Add(home, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(b)), Vector3Scale(t2, sinf(b))), a)));
-            const Vector3 at = Vector3Scale(d, pf.radius + pf.elevation(d));
-            if (Wet(pf, d) || !SpotOk(pf, d, SiteSize(S), nullptr) || SiteHeld(body, at, S, true) || GroundChanged(body, at, S)) continue;
-            site.dir = d;
-            return true;
-        }
+    for (int k = 0; k < kMoveSpots; ++k) {
+        const Vector3 d = MoveSpot(home, pf.radius, k);
+        const Vector3 at = Vector3Scale(d, pf.radius + pf.elevation(d));
+        if (Wet(pf, d) || !SpotOk(pf, d, SiteSize(S), nullptr) || SiteHeld(body, at, S, true) || GroundChanged(body, at, S)) continue;
+        site.dir = d;
+        return true;
+    }
     lastSkip = "dug or levelled ground";
     return false;
 }
@@ -2346,6 +2351,7 @@ bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& ou
         out.wet += Wet(*pf, Vector3Normalize(Vector3Add(s.dir, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v))))) ? 1 : 0;
     }
     for (const BuiltSite& b : builtSites) out.built = out.built || (b.body == body.name && b.tile == kGateTile);
+    out.held = blockedMarks.count(body.name + out.name + ": something stands there") != 0;
     out.found = foundTiles[body.name].count(kGateTile) != 0;
     return true;
 }
@@ -3881,6 +3887,35 @@ TEST(Structures, GateWaitsForAFreePlace) {
     RuinGateInfo info;
     ASSERT_TRUE(Structures_TestRuinGate(body, false, info));
     EXPECT_TRUE(info.built) << lastSkip;
+    Structures_Reset();
+}
+
+// (#3861) With every spot to 240 m changed the gate looks further out; with every spot changed the map says so.
+TEST(Structures, GateLooksFurtherOrSaysSo) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Structures_Reset();
+    Claims_Reset();
+    Nav_Reset();
+    const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name);
+    ASSERT_TRUE(g.any);
+    auto groundOf = [&](Vector3 d) { return Vector3Scale(d, pf->radius + pf->elevation(d)); };
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto crater = [&](Vector3 d) { ApplyTerrainEdit(body, Explosives_CraterEdit(groundOf(d), 3.5f), EditCause::Crater); };
+    body.edits = std::make_shared<TerrainDeltas>();
+    crater(g.dir);
+    for (int k = 0; k < 6 * 8; ++k) crater(MoveSpot(g.dir, pf->radius, k));
+    Site far = g;
+    ASSERT_TRUE(PlaceOnly(body, *pf, sets[g.set], far)) << lastSkip;
+    EXPECT_GT(GroundDistance(far.dir, g.dir, pf->radius), 250.0f);
+    for (int k = 6 * 8; k < kMoveSpots; ++k) crater(MoveSpot(g.dir, pf->radius, k));
+    BuildAround(world, body, groundOf(g.dir));
+    BuildAround(world, body, groundOf(g.dir));
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u);
+    EXPECT_EQ(Nav_WaypointCount(), 1);
     Structures_Reset();
 }
 

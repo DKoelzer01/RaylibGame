@@ -92,6 +92,7 @@ struct RuinGateInfo {
     float fromStart = 0.0f, fromRiftEnd = 1e9f; // m of ground
     int wet = 0;                   // wet samples over its footprint and water margin
     bool built = false, found = false;
+    bool held = false;             // a claim, a build or changed ground everywhere keeps it unbuilt: marked on the map
 };
 bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's

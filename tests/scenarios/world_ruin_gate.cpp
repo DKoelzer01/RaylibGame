@@ -3,6 +3,8 @@
 // Then the player stands near it (the site builds and is found), and it is pictured near and from a distance.
 #include "scenario.h"
 #include "claims.h"
+#include "explosives.h"
+#include "navigation.h"
 #include "inventory.h"
 #include "player.h"
 #include "plots.h"
@@ -116,4 +118,83 @@ SCENARIO("world/ruin-gate") {
         });
     }
     s.step("done", 1.0, [](ScenarioCtx& c) { c.keepCapture("the ancient ruin gate near and from a distance (#3861): for the user to judge"); return true; });
+}
+
+// world/ruin-gate-moved (#3861): a crater on the seed's place and a claim over it. Claimed: nothing is built and the map
+// has a marker. Claim gone: the gate is built beside the crater and the marker goes. One still of the two together.
+namespace {
+struct Moved { bool any = false, put = false; Vector3 home{}; int marks = 0; } M;
+}
+
+SCENARIO("world/ruin-gate-moved") {
+    s.tags = { "world", "structures" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.timeout = 400.0;
+
+    s.step("a crater and a claim on its place", 200.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play");
+        if (c.T < 1.0) return false;
+        RuinGateInfo g;
+        M.any = Structures_TestRuinGate(*c.body, false, g);
+        if (!c.check("Terra has an ancient gate", M.any)) { c.fail("no gate"); return true; }
+        M.home = g.at;
+        Claims_Reset();
+        M.marks = Nav_WaypointCount();
+        ApplyTerrainEdit(*c.body, Explosives_CraterEdit(M.home, 6.0f), EditCause::Crater);
+        std::string why;
+        c.check("the place is claimed", Claims_Make(1, 1, c.body->name, M.home, 30.0f, 1, why) != 0, why); // (no rule here reads a claim's age)
+        return true;
+    });
+    s.step("flown to 30 m from it", 120.0, [](ScenarioCtx& c) {
+        if (!M.any) return true;
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(M.home), { 0, 1, 0 }));
+        c.camera(Above(c, Vector3Add(M.home, Vector3Scale(side, 30.0f)), 1.8f), M.home, Vector3Normalize(M.home));
+        c.waitingFor("the ground there built (an idle world)");
+        return c.t > 2.0 && WorldIdle();
+    });
+    s.step("claimed: marked on the map, not built", 150.0, [](ScenarioCtx& c) {
+        if (!M.any) return true;
+        player.flyMode = false;
+        if (!M.put) {
+            M.put = true;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(M.home), { 0, 1, 0 }));
+            player.placeAt(c.world, *c.body, c.body->toWorld(Above(c, Vector3Add(M.home, Vector3Scale(side, 30.0f)), 1.0f)));
+        }
+        RuinGateInfo g;
+        Structures_TestRuinGate(*c.body, false, g);
+        c.waitingFor(TextFormat("the marker: held %d, built %d, last skip '%s'", g.held ? 1 : 0, g.built ? 1 : 0, Structures_LastSkip()));
+        if (!g.held) return false;
+        c.check("the claim holds it: not built", !g.built);
+        c.eq("markers added", Nav_WaypointCount() - M.marks, 1);
+        Claims_Reset();
+        return true;
+    });
+    s.step("claim gone: built beside the crater", 150.0, [](ScenarioCtx& c) {
+        if (!M.any) return true;
+        RuinGateInfo g;
+        Structures_TestRuinGate(*c.body, false, g);
+        c.waitingFor(TextFormat("the gate built %d, found %d, jobs %d, last skip '%s'", g.built ? 1 : 0, g.found ? 1 : 0, Structures_JobsPending(), Structures_LastSkip()));
+        if (!g.built || Structures_JobsPending() > 0 || !WorldIdle()) return false;
+        const float off = Vector3Distance(g.at, M.home);
+        c.note(TextFormat("moved %.0f m from the seed's place", off));
+        c.gt("metres moved off the crater", off, 20.0);
+        c.lt("metres moved", off, 250.0);
+        c.check("the marker is gone", !g.held && Nav_WaypointCount() - M.marks == (g.found ? 1 : 0));
+        c.check("the gate stands on its plot", c.body->plots && c.body->plots->plotFor(g.at, 20.0f, false));
+        return true;
+    });
+    s.step("still: the gate beside the crater", 90.0, [](ScenarioCtx& c) {
+        if (!M.any) return true;
+        RuinGateInfo g;
+        Structures_TestRuinGate(*c.body, false, g);
+        const Vector3 up = Vector3Normalize(M.home), apart = Vector3Subtract(g.at, M.home);
+        const Vector3 mid = Vector3Add(M.home, Vector3Scale(apart, 0.5f)), across = Vector3Normalize(Vector3CrossProduct(up, apart));
+        const float sep = Vector3Length(apart);
+        c.camera(Above(c, Vector3Add(mid, Vector3Scale(across, 0.7f * sep + 15.0f)), 0.5f * sep + 15.0f), Above(c, mid, 0.0f), up);
+        c.waitingFor("the view's terrain built (an idle world)");
+        if (c.t < 3.0 || !WorldIdle()) return false;
+        c.grab("gate-beside-crater");
+        return true;
+    });
 }
