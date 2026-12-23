@@ -325,7 +325,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
     if (!gWorld) return false;
     Planetoid* p = NearestPlanetoid(world, renderPoint);
     s0spot::Sample s;
-    return p && Query(*p, p->toLocal(renderPoint), s) && s.underwater;
+    return p && s0world::Query(*p, p->toLocal(renderPoint), s) && s.underwater;
 }
 
 } // namespace s0world
