@@ -70,6 +70,19 @@ int64_t Run(const s0terrain::Table& t, int ticks) {
     return h.massErrorUm();
 }
 
+// FNV-1a over everything of the table's ground and water: a change that must leave it alone prints the same number.
+std::string GroundHash(const s0terrain::Table& t) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= ((const unsigned char*)p)[i]; h *= 1099511628211ull; } };
+    auto all = [&](const auto& v) { if (!v.empty()) mix(v.data(), v.size() * sizeof v[0]); };
+    mix(&t.nx, sizeof t.nx); mix(&t.ny, sizeof t.ny); mix(&t.nz, sizeof t.nz); mix(&t.floorM, sizeof t.floorM);
+    all(t.rock.rock); all(t.bedUm); all(t.groundUm); all(t.riverUm); all(t.lakeUm); all(t.sourceMm3s);
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) { const int64_t bed = t.rock.bedUm(i, j); mix(&bed, sizeof bed); }
+    mix(&t.filledColumns, sizeof t.filledColumns); mix(&t.walledColumns, sizeof t.walledColumns);
+    return std::to_string(h);
+}
+
 } // namespace
 
 SCENARIO("world/s0-sample") {
@@ -103,6 +116,7 @@ SCENARIO("world/s0-sample") {
         }
         c.check("the river flows in and out", in >= 1 && out >= 1 && river.dischargeMm3s > 0, std::to_string(in) + " in, " + std::to_string(out) + " out");
         c.check("no hole under the bed", HolesUnderBed(river) == 0);
+        c.note("ground hash, river 128x128: " + GroundHash(river));
         c.metric("discharge (m^3/s)", (float)((double)river.dischargeMm3s * 1e-9));
         c.metric("walled edge columns", (float)river.walledColumns);
         c.check("river: the rock stands at the bed", BedsOff(river) == 0, std::to_string(BedsOff(river)));
@@ -301,6 +315,7 @@ SCENARIO("world/s0-sample") {
             const double t2 = GetTime(); // wall-clock: a metric
             s0terrain::SampleGround(f, nullptr, east, one, &why);
             c.metric("one 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t2)), "ms"); // wall-clock: a metric
+            c.note("ground hash, chunk 64x64: " + GroundHash(one));
             TerrainDeltasBuilder db{ TerrainDeltas{} };
             TerrainEdit dent{ Vector3Scale(one.columnDir(32, 32, R), R + BedM(one, 32, 32)), 3.0f, -1.0f, true };
             db.apply(dent, f);
@@ -344,6 +359,7 @@ SCENARIO("world/s0-sample") {
                 for (int32_t v : lake.lakeUm) wet += v > 0;
                 c.metric("lake columns of 4096", (float)wet);
                 c.check("the lake is filled", wet > 0);
+                c.note("ground hash, lake 64x64: " + GroundHash(lake));
                 c.check("lake: no hole under the bed", HolesUnderBed(lake) == 0);
                 const int64_t e = Run(lake, 100);
                 c.check("lake: exact mass", e == 0, std::to_string(e));
