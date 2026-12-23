@@ -96,7 +96,7 @@ void BuildTool_NotePlacedByPlayer(Planetoid& body, const Plot& plot, const Part&
 void BuildTool_LayFoundation(Planetoid& body, Plot& plot, const Part& part);
 // (#1167) Many parts at once (a blueprint): between Begin and End the foundations' terrain edits are gathered and applied in
 // one batch at End (each part's own batch re-dirtied the same chunks again and again: a freeze on a big blueprint).
-void BuildTool_BeginFoundationBatch();
+void BuildTool_BeginFoundationBatch(bool always = false); // always: whatever RAYLIBGAME_BLUEPRINT_BATCH says (#5621)
 void BuildTool_EndFoundationBatch(Planetoid& body);
 void BuildTool_TakeFoundationBatch(std::vector<TerrainEdit>& out); // (#1791) ends the batch, its edits appended to out (the caller folds them)
 // (#1183) Foundations queued by a placement land over the next frames: each frame applies them within budgetMs (0: all

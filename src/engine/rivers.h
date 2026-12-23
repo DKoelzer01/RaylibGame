@@ -18,21 +18,26 @@
 #include <string>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <raylib.h>
 #include "erosion.h"
 
 class PlanetErosion;
 class DevRiver;
 
-// (#5817) Coarse terrain meshes: a channel narrower than the mesh's cells let the ground through its water. From a sample
-// footprint over 1 m the ground is lowered under the water level out to RiverCoarseReach past the channel's edge, and by
-// RiverCoarseDrop under it (more on a steep link: a lattice point upstream stands on a higher level). Nothing at fp <= 1,
-// so near ground is unchanged; capped at fp 8 and slope 0.3 (at most 4.2 m + 0.6 m) so far meshes don't get trenches.
-// Measured on seed 42's mountain basin: at most 10 % of channel samples dry at stride 4 in every slope class.
+// (#5817) Coarse terrain meshes: a channel narrower than the mesh's cells lets the ground through its water. With
+// RAYLIBGAME_RIVER_COARSE=1 (default off), from a sample footprint over 1 m the ground is lowered under the water level
+// out to RiverCoarseReach past the channel's edge, and by RiverCoarseDrop under it (more on a steep link: a lattice point
+// upstream stands on a higher level). Nothing at fp <= 1, so near ground is unchanged; capped at fp 8 (at most 4.2 m out,
+// 4.8 m down) so far meshes don't get trenches. Drawn ground and water only: nothing is baked, stored or sent at join.
+inline float RiverCoarseFp(float fp) { // the footprint the rule sees: 0 with the switch off
+    static const bool on = getenv("RAYLIBGAME_RIVER_COARSE") && getenv("RAYLIBGAME_RIVER_COARSE")[0] == '1';
+    return on ? fp : 0.0f;
+}
 inline float RiverCoarseReach(float fp) { return 0.6f * std::clamp(fp - 1.0f, 0.0f, 7.0f); }
 inline float RiverCoarseDrop(float fp, float slope) {
     const float over = std::clamp(fp - 1.0f, 0.0f, 7.0f);
-    return 0.6f * std::min(1.0f, over / 3.0f) + 2.0f * std::clamp(slope, 0.0f, 0.3f) * over;
+    return 0.6f * std::min(1.0f, over / 3.0f) + std::min(4.2f, 2.0f * std::max(slope, 0.0f) * over);
 }
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by

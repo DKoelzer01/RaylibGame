@@ -506,6 +506,9 @@ private:
     // stacked blocks of a column read the same nodes. Sharded; a shard is dropped when full.
     struct GridNodeCache;
     std::shared_ptr<GridNodeCache> gridCache;
+    void latticeNode(Vector3 n, Vector3 t1, Vector3 t2, int face, long long i, long long j, double du, float fp, float& h, Column3D& col) const;
+    // (#5412) The surface radius and columns at p as p's level-0 chunk interpolates them; returns that chunk's footprint.
+    float pointSurface(Vector3 p, float& surface, Column3D& col) const;
     // Erosion bake (#352 prototype): built on first use, around the start (fieldSeed's findSpawnDir).
     struct ErosionState;
     std::shared_ptr<ErosionState> erosionState;
