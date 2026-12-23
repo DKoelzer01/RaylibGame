@@ -776,6 +776,13 @@ const char* YardName(const std::string& pool, Biome b) {
     if (pool == "camp") return "camp";
     return b == Biome::Desert ? "desert_shrine" : b == Biome::Forest || b == Biome::Meadow ? "forest_farmstead" : "";
 }
+// (#3732) A boulder, tor or big stone at yard height over dir's ground, or within a quarter metre of it. They are part
+// of the terrain's density (no tree clearing removes them), so the yard leaves those cells out.
+bool YardRock(const PlanetField& pf, Vector3 dir) {
+    const float surface = pf.radius + pf.elevation(dir), d = surface + 0.5f;
+    const Vector3 p = Vector3Scale(dir, d);
+    return std::max(pf.rockFeature(p, d, surface, 1.0f), pf.stoneField(p, d, surface, 1.0f)) > -0.25f;
+}
 uint32_t lastSitePlot = 0; // tests (#1637): the plot the last site was built on
 int lastSiteFloorY = 0;   // tests (#3979): its floor level's cell; slabs under it are the ground floor
 bool IsSiteFloorPart(const Part& p) { // by its cell, not its origin: a slab turned over keeps its origin at the floor level
@@ -1477,6 +1484,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
                 const Int3 q = c.first;
                 if (q.x >= lo.x && q.x <= hi.x && q.z >= lo.z && q.z <= hi.z) skip = true; // the building's own ground
                 if (dug && q.x > hi.x && std::abs(q.z) <= 4) skip = true; // the dungeon's ramp leaves by +x
+                if (!skip && YardRock(pf, Vector3Normalize(plot->toBody({ (q.x + 0.5f) * kCellSize, floorY, (q.z + 0.5f) * kCellSize })))) skip = true;
             }
             float y = 0.0f;
             if (skip || !ground((fp[0].first.x + 0.5f) * kCellSize, (fp[0].first.z + 0.5f) * kCellSize, y)) continue;
@@ -2960,6 +2968,49 @@ TEST(Structures, GeneratedBuildingGetsItsYard) { // (#3732)
         EXPECT_EQ((int)a[i].type, (int)b[i].type); EXPECT_TRUE(a[i].origin == b[i].origin);
         EXPECT_EQ((int)a[i].orient, (int)b[i].orient); EXPECT_EQ((int)a[i].material, (int)b[i].material);
     }
+    Structures_Reset();
+    sets.pop_back();
+}
+
+TEST(Structures, YardLeavesOutTheCellsABoulderStandsOn) { // (#3732)
+    Ensure();
+    Planetoid body("yardrock", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Set pool; pool.name = "Yard pool"; pool.kind = "yardtest"; pool.pool = "camp";
+    sets.push_back(pool);
+    Site site; site.any = true; site.set = (int)sets.size() - 1; site.plan = -2; site.seed = 7u;
+    const Vector3 spawn = pf->findSpawnDir(7u);
+    Vector3 t1, t2; TangentAxes(spawn, t1, t2);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    std::vector<Int3> fence; // the yard's fence cells: the same plot cells at every site
+    int blocked = 0, built = 0;
+    for (int k = 0; k < 4000 && built < 40 && !blocked; ++k) {
+        site.dir = Vector3Normalize(Vector3Add(spawn, Vector3Add(Vector3Scale(t1, 9.0f * (k % 60) / pf->radius), Vector3Scale(t2, 9.0f * (k / 60) / pf->radius))));
+        if (pf->elevation(site.dir) < 6.0f || Wet(*pf, site.dir)) continue;
+        if (!fence.empty()) { // only sites with rock about where the fence runs
+            Vector3 a, b; TangentAxes(site.dir, a, b);
+            bool near = false;
+            for (int i = 0; i < 32 && !near; ++i)
+                near = YardRock(*pf, Vector3Normalize(Vector3Add(site.dir, Vector3Add(Vector3Scale(a, 4.5f * cosf(i * PI / 16) / pf->radius), Vector3Scale(b, 4.5f * sinf(i * PI / 16) / pf->radius)))));
+            if (!near) continue;
+        }
+        const std::vector<Part> parts = BuildYardFixture(body, *pf, site, kRingTile + 904);
+        ++built;
+        const Plot* plot = body.plots->byId(lastSitePlot);
+        ASSERT_NE(plot, nullptr);
+        auto rock = [&](Int3 c) { return YardRock(*pf, Vector3Normalize(plot->toBody({ (c.x + 0.5f) * kCellSize, lastSiteFloorY * kCellSize, (c.z + 0.5f) * kCellSize }))); };
+        std::unordered_set<Int3> standing;
+        for (const Part& p : parts) {
+            if (p.type != PartType::Fence) continue;
+            Footprint(p, fp);
+            for (const auto& c : fp) { EXPECT_FALSE(rock(c.first)); standing.insert({ c.first.x, 0, c.first.z }); }
+        }
+        if (fence.empty()) fence.assign(standing.begin(), standing.end());
+        else for (const Int3& c : fence) if (rock(c)) { ++blocked; EXPECT_EQ(standing.count(c), 0u); }
+    }
+    EXPECT_GT(blocked, 0) << built << " sites built";
     Structures_Reset();
     sets.pop_back();
 }
