@@ -25,6 +25,8 @@ One pooled array of billboards (src/engine/particles.*), simulated in a body's l
 
 **Near fade (#1126).** Particles fade out close to the eye so dig dust cannot fill the screen (`Particles_NearFade`). `RAYLIBGAME_PARTICLE_NEAR_FADE=0` for A/B. (The three particle switches are plain `getenv`: off only when the value starts with `0`.)
 
+**Soft edges (#4860).** Smoke and dust puffs fade over the last 0.35 m in front of the opaque scene, read from `SceneTarget_ResolveOpaque`'s depth copy; debris, splashes, the additive kinds and the unlit path stay hard. `RAYLIBGAME_SOFT_PARTICLES=0` for A/B.
+
 **Culling.** Particles outside the main view are skipped (`render/frustum-paths`).
 
 **Budgets.** Spell effects emit at most 300 particles a frame for all spells together (`kSpellParticlesPerFrame` in spellfx.cpp; past it a burst shrinks).
