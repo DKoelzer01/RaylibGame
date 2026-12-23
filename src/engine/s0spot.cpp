@@ -260,7 +260,7 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
     for (const swe::ColumnRock& c : cols) {
         if (c.i < 0 || c.j < 0 || c.i >= ground.nx || c.j >= ground.ny) continue;
         edits.set(what, c);
-        all.push_back(edits.column(c.i, c.j, ground, c.i, c.j));
+        all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
     }
     return h->setColumns(all);
 }

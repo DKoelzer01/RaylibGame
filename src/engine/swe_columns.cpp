@@ -91,10 +91,10 @@ void RockEdits::set(RockOf what, const ColumnRock& c) {
     if (!b.dug && b.parts.empty()) cols.erase({ c.j, c.i });
 }
 
-ColumnRock RockEdits::column(int i, int j, const RockColumns& ground, int gi, int gj) const {
+ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const {
     const auto it = cols.find({ j, i });
     ColumnRock c{ i, j, {} };
-    c.solid = it != cols.end() && it->second.dug ? it->second.ground : ground.spans(gi, gj);
+    c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
     if (it != cols.end()) c.solid.insert(c.solid.end(), it->second.parts.begin(), it->second.parts.end());
     return c;
 }
@@ -672,7 +672,7 @@ TEST(SweColumns, PartsAndGroundApart) {
     RockEdits e;
     auto put = [&](RockOf what, const std::vector<ColumnRock>& cols) {
         std::vector<ColumnRock> all;
-        for (const ColumnRock& c : cols) { e.set(what, c); all.push_back(e.column(c.i, c.j, ground, c.i, c.j)); }
+        for (const ColumnRock& c : cols) { e.set(what, c); all.push_back(e.column(c.i, c.j, ground.spans(c.i, c.j))); }
         return h->setColumns(all);
     };
     std::vector<ColumnRock> wall, gone, deck;

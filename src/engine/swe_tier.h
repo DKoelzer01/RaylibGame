@@ -383,8 +383,8 @@ struct RockColumns {
 class RockEdits {
 public:
     void set(RockOf what, const ColumnRock& c);
-    // everything solid in column (i, j): `ground` (its column (gi, gj)) unless the ground was set, and the parts
-    ColumnRock column(int i, int j, const RockColumns& ground, int gi, int gj) const;
+    // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
+    ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
     // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
     template <class F> void each(int x0, int y0, int x1, int y1, F&& fn) const {
         for (auto it = cols.lower_bound({ y0, x0 }); it != cols.end() && it->first.first < y1; ++it)
