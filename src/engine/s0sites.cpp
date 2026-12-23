@@ -390,15 +390,6 @@ void Site::settle(int i, int j) {
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
-    // counted water over the floor (a splash that passed the cap) comes back as soon as the column has room
-    const int64_t over = std::min(counted[q] - std::max<int64_t>(0, f - trueUm[q]), cfg.capUm - sim);
-    if (over > 0) {
-        const int64_t put = h->pourUm(i, j, over);
-        sim += put;
-        counted[q] -= put;
-        countedSum -= put;
-        loadedUm += put;
-    }
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
 }
 

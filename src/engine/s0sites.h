@@ -14,8 +14,7 @@
 // stands on a FLOOR of rock raised to a whole metre, about capUm - kRoomUm under the surface: the counted water is what
 // lies under it (SimFloorUm). Where that no longer fits (drained to within kSlackUm, or filled past the cap), the window
 // is built again in place with new floors: every column keeps its level, those whose floor stays keep their flow. Water over
-// the cap is counted at the end of the tick it arrives in, and comes back when the column has room, or the floor follows
-// with that build.
+// the cap is counted at the end of the tick it arrives in, and the floor follows with that build.
 // A player's cut into the side of a deep lake: the generated terrain is all this class knows (no terrain edits reach it
 // yet). Where the ground has an open cut below the floor, the lake drains into it and the counted water comes back up as
 // the floors go down. A roofed column beside a floor raised to its roof or past it (a tunnel's mouth under the simulated
