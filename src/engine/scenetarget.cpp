@@ -1342,6 +1342,7 @@ void SceneTarget_Unload() {
     if (S.upProg) rlUnloadShaderProgram(S.upProg);
     if (S.expProg) rlUnloadShaderProgram(S.expProg);
     if (S.hizProg) rlUnloadShaderProgram(S.hizProg);
+    if (S.hizChainProg) rlUnloadShaderProgram(S.hizChainProg);
     if (S.expBuf) glDeleteBuffers(1, &S.expBuf);
     if (S.vao) glDeleteVertexArrays(1, &S.vao);
     S = State{};
