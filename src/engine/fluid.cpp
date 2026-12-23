@@ -3542,16 +3542,19 @@ float Fluid::ReleasedNaturalFlow() {
 float Fluid::Take(Planetoid& body, Vector3 local, float m3, float radius, int kind) {
     float have = kind ? FluidAt(body, local, radius, kind) : WaterAt(body, local, radius);
     std::lock_guard<std::mutex> c(cmdMx);
+    const double unit = (double)WaterField::CellVolume() / 255.0; // m^3 a fill unit
     // What earlier takes here have already promised and the snapshot doesn't show yet (#1677).
     for (const Command& p : pendingTakes)
-        if (p.body == body.id && p.fluid == kind && Vector3Distance(p.c, local) < p.r + radius) have -= p.m3;
-    const float t = std::min(m3, have);
-    if (t <= 0.0f) return 0.0f;
-    Command cmd{ 1, body.id, local, radius, t, kind };
+        if (p.body == body.id && p.fluid == kind && Vector3Distance(p.c, local) < p.r + radius) have -= (float)(floor(p.m3 / unit) * unit);
+    // (#3682) Whole fill units: the kernel truncates m^3 to units, so queue half a unit over the n it is to remove and return
+    // exactly n. The 0.1 absorbs the float sum's error.
+    const double n = floor(std::min(m3, have) / unit + 0.1);
+    if (n < 1.0) return 0.0f;
+    Command cmd{ 1, body.id, local, radius, (float)((n + 0.5) * unit), kind };
     cmd.seq = ++takeSeq;
     commands.push_back(cmd);
     pendingTakes.push_back(cmd);
-    return t;
+    return (float)(n * unit);
 }
 
 float Fluid::Pour(Planetoid& body, Vector3 local, float m3, int kind) {
@@ -7574,5 +7577,49 @@ TEST(FluidPeriodicSource, ADamagedScheduleLoadsAsAContinuousSource) {
     }
     EXPECT_EQ(sites.back()->releases.size(), 1u) << "a damaged field must not desync the loader";
     sites.pop_back();
+}
+
+// (#3682) A take that the water in reach limits, or that asks for a part of a unit, returns what the kernel then removes.
+TEST(Fluid, APartialTakeReturnsWhatTheKernelRemoves) {
+    Planetoid body("take", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    const Vector3 origin{ 0, 20, 0 }, at{ 0.1f, 20.1f, 0.1f }; // inside cell (0, 0, 0)
+    auto owned = std::make_unique<Site>();
+    Site& s = *owned;
+    s.body = body.id; s.origin = origin; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    Brick* b = s.ensure(0, 0, 0);
+    ASSERT_NE(b, nullptr);
+    b->ready = true;
+    sites.push_back(std::move(owned));
+    refs[body.id] = BodyRef{};
+    const long long ledgerSave = ledgerUnits[kLedgerTaken].load();
+    const double unit = (double)WaterField::CellVolume() / 255.0;
+    const auto check = [&](int fill, double askUnits, int want) {
+        b->fill[0] = (uint8_t)fill;
+        auto pub = std::make_shared<WaterField::Brick>();
+        pub->fill[0] = (uint8_t)fill;
+        auto map = std::make_shared<WaterField::SiteMap>();
+        (*map)[WaterField::BrickKey(0, 0, 0)] = pub;
+        WaterField::Site ws;
+        ws.body = body.id; ws.origin = origin; ws.e = s.e; ws.n = s.n; ws.u = s.u;
+        ws.lo = { -10, 10, -10 }; ws.hi = { 10, 30, 10 }; ws.bricks = map;
+        auto snap = std::make_shared<WaterField::Snapshot>();
+        snap->sites.push_back(ws);
+        WaterField::Publish(std::move(snap), {});
+        commands.clear(); pendingTakes.clear();
+        const float got = Fluid::Take(body, at, (float)(askUnits * unit), 1.5f);
+        ASSERT_EQ(commands.size(), 1u);
+        const Command cmd = commands.back();
+        commands.clear();
+        ApplyCommand(cmd);
+        EXPECT_EQ(fill - (int)b->fill[0], want) << "fill " << fill << ", asked " << askUnits;
+        EXPECT_EQ((int)llround(got / unit), want) << "fill " << fill << ", asked " << askUnits;
+    };
+    for (int fill = 1; fill <= 255; ++fill) check(fill, 1000.0, fill); // the water in reach limits it
+    check(255, 100.7, 100);
+    commands.clear(); pendingTakes.clear(); takesApplied.clear();
+    ledgerUnits[kLedgerTaken].store(ledgerSave);
+    refs.erase(body.id);
+    sites.pop_back();
+    WaterField::Clear();
 }
 #endif

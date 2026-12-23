@@ -42,6 +42,6 @@ preload). Switches: `terrain.switch-streaming`. Tests: `terrain.test-map-streami
 Do not add a blocking wait for chunks on the main thread, and do not remove the "keep until covered" rule to save
 memory: it is what prevents holes.
 
-**Water-cache sweep** (#4867, `UpdateWater`): dropping `waterCache` from nodes not drawn for 5 s visits every node of
-every body, so a pass is spread over `kSweepSlices` frames. Keep the per-frame slice bounded: a one-frame walk was a
-periodic hitch.
+**Water-cache sweep** (#4867, `UpdateWater`): dropping `waterCache` from chunks not drawn for 5 s walks only the chunks
+that hold one (`Chunk::setWaterCache` keeps the list), spread over `kSweepSlices` frames. Set the cache only through
+`setWaterCache`: a chunk missing from the list is never evicted.

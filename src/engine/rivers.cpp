@@ -1,6 +1,8 @@
 #include "rivers.h"
+#include "devriver.h"
 #include "envflag.h"
 #include "erosion.h"
+#include "riversolve.h"
 #include "detmath.h"
 #include "utils/cputhreads.h"
 #include "utils/logger.h"
@@ -1523,6 +1525,39 @@ int RiverNetwork::downstreamPiece(int piece) const {
     return bake && piece >= 0 && piece < (int)nodeParent.size() ? nodeParent[piece] : -1;
 }
 
+void RiverNetwork::devReplace(const DevRiver& patch) {
+    if (!bake) return;
+    std::vector<unsigned char> gone(pieces.size(), 0);
+    for (int i : patch.drop)
+        if (i >= 0 && i < (int)pieces.size()) { gone[i] = 1; pieces[i].fallT = -1.0f; pieces[i].site = -1; }
+    for (Piece& pc : pieces)
+        if (pc.backFalls[0] >= 0 && pc.backFalls[0] < (int)gone.size() && gone[pc.backFalls[0]]) pc.backTop = -1e30f;
+    for (auto& v : index) v.erase(std::remove_if(v.begin(), v.end(), [&](int i) { return gone[i] != 0; }), v.end());
+    const int rings = std::max(1, (int)ceilf(reachM / cell));
+    for (const DevRiver::Link& l : patch.links) {
+        const Vector3 A = Vector3Scale(l.a, R), B = Vector3Scale(l.b, R);
+        Piece pc{ A, B, l.la, l.lb, l.wa, l.wb, l.da, l.db };
+        pc.mid = Vector3Scale(Vector3Add(A, B), 0.5f);
+        pc.halfLen = 0.5f * Vector3Distance(A, B);
+        pc.reachSlope = std::max(0.0f, l.la - l.lb) / std::max(1.0f, 2.0f * pc.halfLen);
+        pc.ca = PlanetErosion::valleyShape(l.wa, bake->valleyNoise(l.a));
+        pc.cb = PlanetErosion::valleyShape(l.wb, bake->valleyNoise(l.b));
+        std::vector<int> near(1, cellOf(Vector3Normalize(pc.mid))), frontier = near, next;
+        for (int r = 0; r < rings; ++r) {
+            next.clear();
+            for (int c : frontier) {
+                int nb[8];
+                neighbours(c, nb);
+                for (int o : nb) if (o >= 0 && std::find(near.begin(), near.end(), o) == near.end()) { near.push_back(o); next.push_back(o); }
+            }
+            frontier.swap(next);
+        }
+        for (int c : near) index[c].push_back((int)pieces.size());
+        pieces.push_back(pc);
+    }
+    initFlow();
+}
+
 float RiverNetwork::carve(Vector3 dir, float h) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
@@ -2030,6 +2065,26 @@ TEST(Rivers, LongProfileGradesSoftReachesAndHoldsResistantBeds) {
     std::vector<float> strong = before;
     GradeProfile(topo, parent, std::vector<float>(n, 50.0f), maxCut, floorL, strong);
     for (int k = 0; k < n; ++k) { EXPECT_LE(strong[k], L[k] + 1e-4f) << k; EXPECT_GE(strong[k], before[k] - maxCut[k] - 1e-4f) << k; }
+}
+
+// Step 2 (riversolve.h): the graded floor stays within its limit and never runs uphill, also where a pinned node (a lake)
+// stands lower than the ground below it could be raised to.
+TEST(Rivers, SolvedFloorKeepsItsLimitAndNeverRunsUphill) {
+    // 0 is the mouth; 0 <- 1 <- 2 <- 3 <- 4 (pinned) <- 5 <- 6, and a side arm 7 <- 8 joining at 2.
+    const float today[9] = { 0, 2, 4, 6, 8, 300, 600, 90, 700 };
+    const int down[9] = { -1, 0, 1, 2, 3, 4, 5, 2, 7 };
+    const std::vector<int> topo = { 8, 6, 7, 5, 4, 3, 2, 1, 0 };
+    std::vector<riversolve::Node> nodes(9);
+    for (int k = 0; k < 9; ++k) nodes[k] = { down[k], today[k], 50.0f, 1.0f, k == 4, k == 4 };
+    for (float limit : { 0.0f, 20.0f, 100.0f, 1000.0f }) {
+        const std::vector<float> L = riversolve::Floor(topo, nodes, limit);
+        EXPECT_FLOAT_EQ(L[0], today[0]);
+        EXPECT_FLOAT_EQ(L[4], today[4]);
+        for (int k = 0; k < 9; ++k) {
+            EXPECT_LE(std::fabs(L[k] - today[k]), limit + 1e-3f) << k << " at " << limit;
+            if (down[k] >= 0) { EXPECT_GE(L[k], L[down[k]]) << k << " at " << limit; }
+        }
+    }
 }
 
 // #2526 step 5c: the lake stands at the spill height (the lowest ground on its rim), not the max fill.
