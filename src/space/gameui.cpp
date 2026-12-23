@@ -854,6 +854,14 @@ static void DrawCell(int i, float cw, float cell) {
                             GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
                 ImGui::EndTooltip();
             }
+            else if (Gear_RarityOf(s.data) > 0) { // (#3675) a focus with affixes: not a composed item
+                ImGui::BeginTooltip();
+                GearTipText(Gear_HeaderLine(d ? d->name : s.id, s.data));
+                for (const GearLine& l : Gear_AffixLines(s.id, s.data, true)) GearTipText(l);
+                ImGui::Text("%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", d ? d->description.c_str() : "",
+                            GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+                ImGui::EndTooltip();
+            }
             else
                 ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)", d ? d->name.c_str() : s.id.c_str(),
                                   KindName(KindOf(s.id)), s.amount(), StackLimit(s.id), d ? d->description.c_str() : "",
