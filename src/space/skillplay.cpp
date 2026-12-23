@@ -747,7 +747,6 @@ effect dragoon grounded_light_dmg -0.25
     EXPECT_NEAR(hit(false, true), 16.0, 1e-4) << "airborne light: 10 x 1.6";
     EXPECT_NEAR(hit(true, true), 16.0, 1e-4) << "airborne heavy: 10 x 1.6";
 }
-#endif
 
 TEST(SkillPlayRiposte, OneBladeHitInsideTheWindow) { // (#3362)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
@@ -779,4 +778,4 @@ TEST(SkillPlayRiposte, OneBladeHitInsideTheWindow) { // (#3362)
     SkillPlay_ApplyRiposte(s, sv, "weapon_sword", blade);
     EXPECT_FLOAT_EQ(blade.amount, 12.5f) << "the mace hit left it for the next blade hit";
 }
-
+#endif
