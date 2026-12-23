@@ -238,7 +238,7 @@ SCENARIO("world/s0-spot") {
         if (r.ticks % 2400 == 0 || r.ticks == r.want) {
             char line[256];
             snprintf(line, sizeof line, "soak: %.1f sim min, wall %.0f s, fastest 2D %.2f / 3D %.2f m/s, mass error %lld um, lake share %.3f, boxes %d, hash %016llx",
-                     (double)r.ticks / 2400.0, GetTime(), r.fast2, r.fast3, (long long)r.worstMassUm, LakeShare(r), r.h->boxCount(), (unsigned long long)r.h->stateHash());
+                     (double)r.ticks / 2400.0, GetTime(), r.fast2, r.fast3, (long long)r.worstMassUm, LakeShare(r), r.h->boxCount(), (unsigned long long)r.h->stateHash()); // wall-clock: a metric (how long the soak takes)
             c.note(line);
         }
         if (r.ticks < r.want) return false;
