@@ -324,7 +324,7 @@ bool Trader_LlmEnabled() {
 static double gTraderTalkDeadlineSec = 4.0;
 void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
 
-std::string Trader_WarmPrefixText() { return Trader_TalkSharedPrefix(); }  // the game sends talk prompts only (#3087)
+std::string Trader_WarmPrefixText(bool adapter) { return Trader_TalkSharedPrefix(adapter); }  // the game sends talk prompts only (#3087)
 
 namespace {
 // The reply the schema names for a rejected or missing model answer; the literal is what an unwritable

@@ -29,18 +29,22 @@ struct TraderTalkResult {
 };
 struct TraderTalkPrompt { std::string system, user; };
 // `playerLine` is sanitised here (Trader_SanitizePlayerLine). The goods lists go in only when it asks about goods.
-TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine);
+// Two variants, chosen by whether the trader adapter is loaded: with it the fixed text carries no example.
+TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine, bool adapter = false);
 // Post-check: true when `speech` reuses 4 or more words in a row of the prompt (the player line included). The words
-// of `goods` (item ids; plurals too) count on neither side, so naming the goods on sale is no copy.
+// of `goods` (item ids; plurals too) count on neither side, so naming the goods on sale is no copy; a run touching
+// one of `names` (place, trader), said whole, does not count either.
 bool Trader_TalkCopiesPrompt(const TraderTalkPrompt& prompt, const std::string& speech,
-                             const std::vector<std::string>& goods = {});
+                             const std::vector<std::string>& goods = {}, const std::vector<std::string>& names = {});
+// True when `speech` is the player's line said back (case and punctuation aside): for lines too short for the run test.
+bool Trader_TalkRepeatsLine(const std::string& speech, const std::string& playerLine);
 // The one switch for how the prompt ends: true appends Qwen3's empty think block, in the game and in the eval.
 // Off since the 60-case measurement (#3087): 38 replies passed the checks without the block, 8 with it.
 constexpr bool kTraderTalkThinkBlock = false;
 bool Trader_AppendEmptyThink(const LlmTokenizer& tok, std::vector<int32_t>* ids, std::string* err);
 // The fixed leading text of every talk system message (the engine's shared KV prefix).
-std::string Trader_TalkSharedPrefix();
+std::string Trader_TalkSharedPrefix(bool adapter = false);
 // ChatML ids with the generation prompt; thinkBlock appends Qwen3's empty think block (false + *err without those tokens).
 bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
-                          std::vector<int32_t>* ids, std::string* err);
+                          std::vector<int32_t>* ids, std::string* err, bool adapter = false);
 const uint32_t kTraderTalkMaxTokens = 44;  // the game's reply budget (#3104)

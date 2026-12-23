@@ -47,10 +47,17 @@ const char* const kTraderTalkSystem =
     "- Never name a price or a coin. Use your own words.\n"
     "- Speak one or two short sentences.\n"
     "Reply in two lines: a mood, then speech with clauses split by |\n"
-    "Moods: warm flat wry stern wary glad.\n"
-    "Example, when they say their boots are soaked:\n"
+    "Moods: warm flat wry stern wary glad.";
+
+// Only the prompt for the plain model ends with it: it copies the example, so the adapter is trained and served without.
+const char* const kTraderTalkExample =
+    "\nExample, when they say their boots are soaked:\n"
     "wry\n"
     "Stand by the fire|and mind my floor.";
+
+std::string TraderPrompt_TalkFixed(bool adapter) {
+    return adapter ? std::string(kTraderTalkSystem) : std::string(kTraderTalkSystem) + kTraderTalkExample;
+}
 
 // A code, not a sentence: the model has nothing here to read back.
 std::string TraderPrompt_ResultText(const TraderTalkResult& r) {
@@ -191,9 +198,9 @@ std::string Trader_SanitizePlayerLine(const std::string& line) {
     return out;
 }
 
-TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine) {
+TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine, bool adapter) {
     TraderTalkPrompt p;
-    p.system = std::string(kTraderTalkSystem) + "\n[you]\nname: " + r.name + "\ntrade: " + r.trade + "\ntemper: " + r.temper +
+    p.system = TraderPrompt_TalkFixed(adapter) + "\n[you]\nname: " + r.name + "\ntrade: " + r.trade + "\ntemper: " + r.temper +
                "\nspeech: " + r.speech + "\n[here]\nplace: " + r.place + "\ntime: " + r.time;
     p.user = "tier: " + r.tier + "\ntone: " + r.tone + "\ndecided: " + TraderPrompt_ResultText(r);
     if (r.action == "talk" && TraderPrompt_AsksGoods(playerLine))
@@ -206,7 +213,7 @@ TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& 
     return p;
 }
 
-std::string Trader_TalkSharedPrefix() { return std::string(kTraderTalkSystem) + "\n"; }
+std::string Trader_TalkSharedPrefix(bool adapter) { return TraderPrompt_TalkFixed(adapter) + "\n"; }
 
 bool Trader_AppendEmptyThink(const LlmTokenizer& tok, std::vector<int32_t>* ids, std::string* err) {
     const auto open = tok.idOf.find("<think>"), close = tok.idOf.find("</think>");
@@ -222,22 +229,30 @@ bool Trader_AppendEmptyThink(const LlmTokenizer& tok, std::vector<int32_t>* ids,
 }
 
 bool Trader_TalkCopiesPrompt(const TraderTalkPrompt& prompt, const std::string& speech,
-                             const std::vector<std::string>& goods) {
+                             const std::vector<std::string>& goods, const std::vector<std::string>& names) {
     constexpr size_t kRun = 4;
-    std::vector<std::string> names;
+    std::vector<std::string> goodWords;
     for (const std::string& g : goods)
         for (const std::string& w : TraderPrompt_Words(g))
-            for (const char* plural : {"", "s", "es"}) names.push_back(w + plural);
-    const auto wordsOf = [&names](const std::string& text) {
+            for (const char* plural : {"", "s", "es"}) goodWords.push_back(w + plural);
+    const auto wordsOf = [&goodWords](const std::string& text) {
         std::vector<std::string> out;
         for (std::string& w : TraderPrompt_Words(text))
-            if (std::find(names.begin(), names.end(), w) == names.end()) out.push_back(std::move(w));
+            if (std::find(goodWords.begin(), goodWords.end(), w) == goodWords.end()) out.push_back(std::move(w));
         return out;
     };
     std::string seen = " ";
     for (const std::string& w : wordsOf(prompt.system + "\n" + prompt.user)) seen += w + " ";
     const std::vector<std::string> words = wordsOf(speech);
+    std::vector<bool> named(words.size(), false);  // part of an exempt name, said whole
+    for (const std::string& n : names) {
+        const std::vector<std::string> part = wordsOf(n);
+        if (part.empty()) continue;
+        for (auto at = words.begin(); (at = std::search(at, words.end(), part.begin(), part.end())) != words.end(); ++at)
+            std::fill_n(named.begin() + (at - words.begin()), part.size(), true);
+    }
     for (size_t i = 0; i + kRun <= words.size(); ++i) {
+        if (std::find(named.begin() + i, named.begin() + i + kRun, true) != named.begin() + i + kRun) continue;
         std::string run = " ";
         for (size_t k = i; k < i + kRun; ++k) run += words[k] + " ";
         if (seen.find(run) != std::string::npos) return true;
@@ -245,10 +260,15 @@ bool Trader_TalkCopiesPrompt(const TraderTalkPrompt& prompt, const std::string& 
     return false;
 }
 
+bool Trader_TalkRepeatsLine(const std::string& speech, const std::string& playerLine) {
+    const std::vector<std::string> said = TraderPrompt_Words(speech);
+    return !said.empty() && said == TraderPrompt_Words(playerLine);
+}
+
 bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
-                          std::vector<int32_t>* ids, std::string* err) {
+                          std::vector<int32_t>* ids, std::string* err, bool adapter) {
     ids->clear();
-    const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine);
+    const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine, adapter);
     if (!Tok_ChatML(tok, {{"system", p.system}, {"user", p.user}}, true, ids, err)) return false;
     return !thinkBlock || Trader_AppendEmptyThink(tok, ids, err);
 }
@@ -373,10 +393,39 @@ TEST(TraderPrompt, TalkTradeGolden) {
     r.place = "Longpit, camp"; r.time = "day 93, winter, night";
     r.sells = {"egg", "bread"};
     const TraderTalkPrompt p = Trader_BuildTalk(r, "two  loaves\xc2\xbb");
-    EXPECT_EQ(p.system, std::string(kTraderTalkSystem) + "\n[you]\nname: Otto\ntrade: trader\ntemper: calm\nspeech: plain\n"
+    EXPECT_EQ(p.system, std::string(kTraderTalkSystem) + kTraderTalkExample + "\n[you]\nname: Otto\ntrade: trader\ntemper: calm\nspeech: plain\n"
                         "[here]\nplace: Longpit, camp\ntime: day 93, winter, night");
     // No price and no stock list for a trade.
     EXPECT_EQ(p.user, "tier: neutral\ntone: plain\ndecided: offer/sell/bread/2\nthem: \xc2\xab" "two loaves\xc2\xbb");
+}
+
+TEST(TraderPrompt, TalkExampleOnlyWithoutTheAdapter) {
+    TraderTalkResult r;
+    const TraderTalkPrompt base = Trader_BuildTalk(r, "hello"), tuned = Trader_BuildTalk(r, "hello", true);
+    EXPECT_NE(base.system.find("Example,"), std::string::npos);
+    EXPECT_EQ(tuned.system.find("Example,"), std::string::npos);
+    EXPECT_EQ(tuned.system.find("Stand by the fire"), std::string::npos);
+    EXPECT_EQ(tuned.user, base.user);
+    for (const bool adapter : {false, true})
+        EXPECT_EQ(Trader_BuildTalk(r, "hello", adapter).system.rfind(Trader_TalkSharedPrefix(adapter), 0), 0u) << adapter;
+}
+
+TEST(TraderPrompt, TalkPlaceAndNameAreNoCopy) {
+    TraderTalkResult r;
+    r.place = "in the flower meadow"; r.name = "Old Anwen of Longpit";
+    const TraderTalkPrompt p = Trader_BuildTalk(r, "hello");
+    const std::vector<std::string> names = {r.place, r.name};
+    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Fine day in the flower meadow."));  // unexempted it is a 4-word run
+    EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "Fine day in the flower meadow.", {}, names));
+    EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "I am Old Anwen of Longpit.", {}, names));
+    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "In the flower meadow, stand by the fire.", {}, names));
+}
+
+TEST(TraderPrompt, TalkRepeatedLine) {
+    EXPECT_TRUE(Trader_TalkRepeatsLine("How much bread?", "how much bread?"));
+    EXPECT_TRUE(Trader_TalkRepeatsLine("How much|bread.", "how much bread?"));
+    EXPECT_FALSE(Trader_TalkRepeatsLine("Bread is fresh.", "how much bread?"));
+    EXPECT_FALSE(Trader_TalkRepeatsLine("", ""));
 }
 
 TEST(TraderPrompt, TalkResultCodesAndGoodsOnlyWhenAsked) {

@@ -441,15 +441,16 @@ bool LlmEngineLoad(std::string* err) {
 }
 
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
-bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
+bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
     std::lock_guard<std::mutex> lock(g_engineMu);
-    if (req.messages.empty()) { *err = "no messages"; return false; }
-    if (req.grammar.empty()) { *err = "no grammar"; return false; }
+    if (request.messages.empty()) { *err = "no messages"; return false; }
+    if (request.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
     EngineModel& em = LlmEngineModel();
     const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
-    const auto ait = em.adapters.find(req.adapterClass);
+    const auto ait = em.adapters.find(request.adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    const LlmRequest req = Llm_AdapterVariant(request, ad != nullptr);
     LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     g_lastEngineRunUsedPool = (pool != nullptr);
@@ -528,14 +529,15 @@ bool EnginePrefixFor(EngineModel& em, const LlmRequest& req, const LlmAdapter* a
 // The prepare job (#3123): feeds everything of req's prompt that is known before the player's next line (persona and
 // the turns so far, without the generation prompt) into the conversation's kept KV. req is fenced and holds no new
 // turn. It only saves work: it never loads the model, and every early return leaves the next request correct.
-void LlmEnginePrepare(const LlmRequest& req, const std::atomic<bool>& cancel) {
+void LlmEnginePrepare(const LlmRequest& request, const std::atomic<bool>& cancel) {
     std::lock_guard<std::mutex> lock(g_engineMu);
     EngineModel& em = LlmEngineModel();
     em.convPrepared = 0;
-    if (cancel.load() || !em.loaded || req.conversationId == 0 || !EngineConvKvEnabled()) return;
+    if (cancel.load() || !em.loaded || request.conversationId == 0 || !EngineConvKvEnabled()) return;
     const LlmAdapter* ad = nullptr;
-    const auto ait = em.adapters.find(req.adapterClass);
+    const auto ait = em.adapters.find(request.adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    const LlmRequest req = Llm_AdapterVariant(request, ad != nullptr);
     LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     std::vector<int32_t> known;
@@ -560,6 +562,15 @@ void LlmEnginePrepare(const LlmRequest& req, const std::atomic<bool>& cancel) {
 std::shared_ptr<std::atomic<bool>> g_prepareCancel;
 
 } // namespace
+
+LlmRequest Llm_AdapterVariant(const LlmRequest& req, bool adapterLoaded) {
+    LlmRequest out = req;
+    if (adapterLoaded && !req.adapterPersona.empty()) {
+        out.persona = req.adapterPersona;
+        out.sharedPrefix = req.adapterSharedPrefix;
+    }
+    return out;
+}
 
 bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<int32_t>* ids, std::string* err) {
     return Tok_ChatML(tok, EngineChatMessages(req.persona, req.messages), true, ids, err) &&
@@ -888,14 +899,15 @@ bool Llm_WeightsStatus(std::string* out) {
 // mirroring LlmEngineRun. Silent no-ops when RAYLIBGAME_LLM_PREFIX=0, the text is
 // empty or under the floor, the build fails, or no model is loaded - the request then builds inline.
 // Serializes with requests on g_engineMu: call off the game thread.
-void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapterClass) {
+void LlmEngineWarmPrefix(const std::string& baseText, const std::string& adapterClass, const std::string& adapterPrefixText) {
     std::lock_guard<std::mutex> lock(g_engineMu);
-    if (!EnginePrefixEnabled() || prefixText.empty()) return;
+    if (!EnginePrefixEnabled() || baseText.empty()) return;
     EngineModel& em = LlmEngineModel();
     if (!em.loaded) return;
     const LlmAdapter* ad = nullptr;
     const auto ait = em.adapters.find(adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    const std::string& prefixText = ad != nullptr && !adapterPrefixText.empty() ? adapterPrefixText : baseText;
     LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     std::vector<LlmChatMessage> sys;
@@ -932,7 +944,7 @@ void Llm_WarmUp() {
                 return;
             }
         }
-        LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader");
+        LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader", Trader_WarmPrefixText(true));
     }).detach();
 }
 

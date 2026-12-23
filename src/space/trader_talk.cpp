@@ -47,10 +47,20 @@ bool ClauseShape(const std::string& c) {
     });
 }
 
+// The grammar ends a clause at 70 bytes wherever the word stands, and a token that no longer fits closes it sooner:
+// a clause this long with no end punctuation was cut off.
+constexpr size_t kTalkCutFrom = 60;
+
+bool CutOff(const std::string& c) {
+    if (c.size() < kTalkCutFrom) return false;
+    const size_t last = c.find_last_not_of(' ');
+    return last == std::string::npos || std::string(".!?").find(c[last]) == std::string::npos;
+}
+
 // True when the clause may be shown beside code's decision: no money, no other good, nothing against the result.
 // Word lists: they will miss some.
 bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std::string& clause) {
-    if (!ClauseShape(clause)) return false;
+    if (!ClauseShape(clause) || CutOff(clause)) return false;
     const std::string f = Flat(clause);
     if (Says(f, { "copper", "coppers", "silver", "silvers", "gold", "coin", "coins", "platinum" })) return false;
     TraderRecord unpriced = trader;  // the goods are known, so "two eggs" counts them, but no amount can agree
@@ -70,18 +80,21 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     return !Says(f, { "yes", "sure", "deal", "done", "agreed", "of course", "here you go" });  // refuse
 }
 
-// The clauses of `speech` that pass; *why set when one does not. A speech that copies the prompt loses every clause.
+// The clauses of `speech` that pass; *why set when one does not. A speech that copies the prompt or says the player's
+// line back loses every clause, and so does a single clause that says it back. The copy test reads the variant with the
+// example, which holds everything the other one does.
 std::vector<std::string> CheckedClauses(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
                                         const std::string& speech, std::string* why) {
     std::vector<std::string> out;
     std::vector<std::string> goods;
     for (const TraderStockEntry& e : trader.stock) goods.push_back(e.item);
-    if (Trader_TalkCopiesPrompt(Trader_BuildTalk(r, playerLine), speech, goods)) {
+    if (Trader_TalkCopiesPrompt(Trader_BuildTalk(r, playerLine), speech, goods, { r.place, r.name }) ||
+        Trader_TalkRepeatsLine(speech, playerLine)) {
         if (why) *why = "copied the prompt";
         return out;
     }
     for (const std::string& c : Split(speech, '|')) {
-        if (ClauseFits(trader, r, c)) out.push_back(c);
+        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine)) out.push_back(c);
         else if (why) *why = "clause dropped: " + c;
     }
     return out;
@@ -143,6 +156,8 @@ LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string&
     LlmRequest request;
     request.persona = p.system;
     request.sharedPrefix = Trader_TalkSharedPrefix();
+    request.adapterPersona = Trader_BuildTalk(r, playerLine, true).system;  // the user turn is the same in both
+    request.adapterSharedPrefix = Trader_TalkSharedPrefix(true);
     request.messages.push_back({ "user", p.user });
     request.maxTokens = kTraderTalkMaxTokens;
     request.grammar = AiGrammar_TalkText();
@@ -278,6 +293,34 @@ TEST(TraderTalkReply, TalkKeepsTheModelsAnswerAndNeutralLineOnlyOnAFailedCheck) 
     }
 }
 
+TEST(TraderTalkReply, CutClausesNeverShow) {
+    const TraderRecord t = TalkOtto();
+    const TraderTalkResult plan = Trader_PlanTalk(t, "hello", TalkRel());
+    const std::string cut = "The caravans came through early this week and brought us nothing bu";  // 67 bytes
+    const std::string whole = "The caravans came through early this week and brought us nothing new.";
+    ASSERT_GE(cut.size(), 60u);
+    std::string why;
+    EXPECT_EQ(Trader_TalkReply(t, plan, "hello", "warm\nGood day.|" + cut + "\n", &why), "chat warm\nGood day.\n-\n");
+    EXPECT_NE(why, "");
+    EXPECT_EQ(Trader_TalkReply(t, plan, "hello", "warm\n" + whole + "\n", &why), "chat warm\n" + whole + "\n-\n");
+    EXPECT_EQ(Trader_TalkPartial(t, plan, "hello", "warm\nGood day.|" + cut + "|And"), "Good day.");
+    EXPECT_EQ(Trader_TalkPartial(t, plan, "hello", "warm\n" + cut + "\n"), "");
+}
+
+TEST(TraderTalkReply, ThePlayersLineSaidBackIsDropped) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "how much bread?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    const std::string got = Trader_TalkReply(t, plan, line, "flat\nHow much bread?\n", &why);
+    EXPECT_EQ(got.find("How much"), std::string::npos) << got;
+    EXPECT_NE(why, "");
+    const std::string one = Trader_TalkReply(t, plan, line, "flat\nHow much bread?|Fresh today.\n", &why);
+    EXPECT_EQ(one.find("How much"), std::string::npos) << one;
+    EXPECT_NE(one.find("Fresh today."), std::string::npos) << one;
+    EXPECT_EQ(Trader_TalkPartial(t, plan, line, "flat\nHow much bread?|And"), "");
+}
+
 TEST(TraderTalkReply, StreamShowsOnlyFinishedCheckedClauses) {
     const TraderRecord t = TalkOtto();
     const TraderTalkResult plan = Trader_PlanTalk(t, "hello", TalkRel());
@@ -313,5 +356,18 @@ TEST(TraderTalkPrompt, EvalPromptEqualsTheGamesByteForByte) {
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &evalIds, &err)) << err;
     ASSERT_TRUE(Llm_PromptIds(tok, game, &gameIds, &err)) << err;
     EXPECT_EQ(evalIds, gameIds);
+
+    // The second variant, sent and evaluated when the adapter is loaded: the same bytes on both sides, no example.
+    const LlmRequest tuned = Llm_AdapterVariant(game, true);
+    const TraderTalkPrompt tunedEval = Trader_BuildTalk(AiEval_TalkResult(c.ctx), c.player, true);
+    EXPECT_EQ(tunedEval.system, tuned.persona);
+    EXPECT_EQ(tunedEval.user, tuned.messages[0].content);
+    EXPECT_EQ(tuned.sharedPrefix, Trader_TalkSharedPrefix(true));
+    EXPECT_EQ(tuned.persona.find("Example,"), std::string::npos);
+    EXPECT_NE(tuned.persona, game.persona);
+    ASSERT_TRUE(AiEval_PromptIds(tok, c, &evalIds, &err, true)) << err;
+    ASSERT_TRUE(Llm_PromptIds(tok, tuned, &gameIds, &err)) << err;
+    EXPECT_EQ(evalIds, gameIds);
+    EXPECT_EQ(Llm_AdapterVariant(game, false).persona, game.persona);
 }
 #endif

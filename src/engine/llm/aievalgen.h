@@ -43,7 +43,9 @@ bool AiEval_PlanPromptLeak(const std::vector<LlmChatMessage>& msgs, const AiEval
 // The prompt ids of one case. A trader case (schema "" or trade_reply) is the trader's ChatML system and user turn.
 // A layout_hints_building case is one ChatML user turn with the assistant generation prompt,
 // as the game's engine backend sends it; TEST(PlanRequest, EvalPromptIdsEqualGame) holds the two equal.
-bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err);
+// adapter: the case is run with a LoRA adapter (a trader_talk case then gets the prompt without the example).
+bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err,
+                      bool adapter = false);
 bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* reply, size_t* tokens, std::string* genErr);
 bool AiEval_WriteResults(const std::string& outPath, const std::vector<AiEvalResult>& results, std::string* err);
 bool AiEval_RunToFile(const AiEvalEngine& e, const std::vector<AiEvalCase>& cases, const std::string& outPath, AiEvalRunOut* out, std::string* err);

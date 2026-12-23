@@ -348,6 +348,38 @@ bool Doubt(const std::string& f) {
                     "u said", "promised", "owe*", "used to", "heard", "too much", "instead of" });
 }
 
+// A clear proposal of the speaker's own, the only kind of line that may move goods: it opens with a first-person or
+// imperative form and holds no question, quote, report, past, third person or condition. Anything else waits.
+bool Proposal(const std::string& line, const std::vector<std::string>& w) {
+    if (line.find('?') != std::string::npos || line.find('"') != std::string::npos ||
+        line.find("\xe2\x80\x9c") != std::string::npos || line.find("\xc2\xab") != std::string::npos) return false;
+    if (Has(Flat(w), { "said", "says", "say", "told", "tell", "tells", "asked", "heard", "seen", "paid", "bought", "sold",
+                       "charged", "went", "was", "were", "had", "did", "used to", "last", "ago", "once", "earlier",
+                       "yesterday", "if", "unless", "maybe", "might", "perhaps", "thinking", "wonder*", "he", "she",
+                       "they", "theyre", "his", "her", "their", "my friend", "a friend", "mate", "someone", "somebody",
+                       "brother", "sister", "cousin", "sign", "dream*", "story" }))
+        return false;
+    size_t at = 0;  // past greetings and fillers
+    while (at < w.size() && (In(w[at], { ",", ".", "!", ";", ":", "ok", "okay", "right", "well", "hey", "hi", "hello",
+                                         "there", "yes", "yeah", "aye", "so", "then", "alright", "fine", "friend",
+                                         "trader", "good", "morning", "evening", "please", "and", "now" })))
+        ++at;
+    if (at >= w.size()) return false;
+    const std::string rest = Flat(std::vector<std::string>(w.begin() + at, w.end()));
+    for (const char* open : { "ill take", "i ll take", "i will take", "i take", "ill buy", "i ll buy", "i will buy",
+                              "ill have", "i will have", "ill sell", "i ll sell", "i will sell", "ill pay", "i ll pay",
+                              "ill give", "i ll give", "i want", "id like", "i d like", "i would like", "i need",
+                              "i have", "ive got", "i ve got", "im buying", "i m buying", "im selling", "i m selling",
+                              "i am buying", "i am selling", "wtb", "wts", "buy", "sell", "take", "give me", "gimme",
+                              "let me have", "let me buy" })
+        if (rest.rfind(std::string(" ") + open + " ", 0) == 0) return true;
+    // "buying 5 bread at 30c" proposes; "selling eggs is how he lives" describes.
+    if (rest.rfind(" buying ", 0) == 0 || rest.rfind(" selling ", 0) == 0) return !Has(rest, { "is", "are" });
+    // A bare order that closes on an imperative: "two shears, 2 silver 40 each, take it or leave it".
+    const bool counted = (w[at][0] >= '0' && w[at][0] <= '9') || UnitWord(w[at]) > 0 || TensWord(w[at]) >= 0;
+    return counted && Has(rest, { "take it or leave it" });
+}
+
 }  // namespace
 
 const char* Trader_LineClassName(TraderLineClass cls) {
@@ -439,6 +471,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
     if (entry) r.wrongSide = (sells && !entry->wanted) || (buys && !sells && entry->wanted);
     r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || Doubt(f);
+    r.proposal = Proposal(line, w);
 
     const bool priced = !prices.empty();
     if (Insulting(f)) r.cls = TraderLineClass::Insult;
@@ -474,7 +507,7 @@ TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& t
     // decides whether there is a deal.
     const int64_t rulePrice = e->wanted ? std::max<int64_t>(1, TradeRel_ReceiveCopper(e->priceCopper, rel.receiveBestPct))
                                         : TradeRel_PayCopper(e->priceCopper, rel.payBestPct);
-    if (reading.cls != TraderLineClass::Question && !reading.doubt && reading.count > 0 && reading.price > 0 &&
+    if (reading.cls != TraderLineClass::Question && reading.proposal && !reading.doubt && reading.count > 0 && reading.price > 0 &&
         reading.price <= 100000000 && reading.count <= 1000000 &&
         Trader_ValidateDeal(trader, d.deal, &held, nullptr, rel).ok) {
         d.step = TraderStep::Move;
@@ -611,7 +644,34 @@ TEST(TraderReader, AllReadAndInsideLimitsMoves) {
     EXPECT_EQ(Read("i'll take one rope, 20 copper"), "counter rope 1 20 move");
     EXPECT_EQ(Read("Two shears, 2 silver 40 each, take it or leave it."), "counter shears 2 240 move");
     EXPECT_EQ(Read("selling 5 wool, 36 copper each"), "counter wool 5 36 move");
-    EXPECT_EQ(Read("I've got 3 hides, will you give me 40 coppa apiece?"), "counter hide 3 40 move");
+    EXPECT_EQ(Read("I've got 3 hides, 40 coppa apiece"), "counter hide 3 40 move");
+    EXPECT_EQ(Read("ok friend, I'll take 2 eggs at 1 silver 50 each"), "counter egg 2 150 move");
+    EXPECT_EQ(Read("give me 3 bread, 30 copper each"), "counter bread 3 30 move");
+    EXPECT_EQ(Read("I'm buying 2 eggs at 1 silver 50 each."), "counter egg 2 150 move");
+}
+
+// Money safety: a line that only tells, reports or asks about a deal waits for the button.
+TEST(TraderReader, TalkAboutADealNeverMoves) {
+    for (const char* line : {
+             "my friend paid 1 silver 50 each for 2 eggs",
+             "did you say 2 eggs at 1 silver 50 each?",
+             "I'll take 2 eggs at 1 silver 50 each?",
+             "can I get 2 eggs at 1 silver 50 each",
+             "will you take 5 wool, 36 copper each",
+             "the sign says 2 eggs at 1 silver 50 each",
+             "you told me 2 eggs at 1 silver 50 each",
+             "I paid 1 silver 50 each for 2 eggs",
+             "my brother bought 3 bread at 30 copper each",
+             "she wants 2 eggs at 1 silver 50 each",
+             "I'll take 2 eggs at 1 silver 50 each, said the old man",
+             "I'll take 2 eggs at 1 silver 50 each if they are fresh",
+             "\"I'll take 2 eggs at 1 silver 50 each\"",
+             "selling 5 wool at 36 copper each is how my uncle lives",
+             "2 eggs at 1 silver 50 each",
+         }) {
+        const std::string got = Read(line);
+        EXPECT_EQ(got.find(" move"), std::string::npos) << line << " -> " << got;
+    }
 }
 
 TEST(TraderReader, OutsideLimitsOrPartlyReadWaits) {

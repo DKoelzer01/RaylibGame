@@ -16,6 +16,7 @@ struct TraderReading {
     bool priceAsk = false;     // asks what a thing costs or what he pays
     bool wrongSide = false;    // sells what he only sells, or buys what he only wants
     bool doubt = false;        // negation, hypothetical, memory, a number left over, two goods: nothing may move
+    bool proposal = false;     // a clear first-person proposal or imperative; without it nothing moves
 };
 
 // `trader` gives the goods (ids; "_" reads as a space, plurals) and which side each is on.
@@ -26,7 +27,7 @@ struct TraderDecision {
     TraderStep step = TraderStep::Talk;
     TradeDeal deal;            // Move: the player's deal. OfferWait: his offer. Both at the rule price. Talk: empty.
 };
-// Move only when good, count and price were all read, nothing is in doubt and the deal is inside the limits of
+// Move only when the line is a proposal, good, count and price were all read, nothing is in doubt and the deal is inside the limits of
 // `rel` (Trader_ValidateDeal; copper, items and purse are checked when it settles). A good read in an offer,
 // counter or price question otherwise: offer and wait. Everything else: talk.
 TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& trader, const TradeRel& rel);

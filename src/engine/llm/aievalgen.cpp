@@ -180,7 +180,7 @@ bool AiEval_PlanPromptLeak(const std::vector<LlmChatMessage>& msgs, const AiEval
     return false;
 }
 
-bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
+bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err, bool adapter) {
     ids->clear();
     if (c.schema == "layout_hints_building") {
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
@@ -188,7 +188,7 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
     }
     if (c.schema == "trader_talk") {  // ctx "think" overrides kTraderTalkThinkBlock for one case (#3087)
         const AiJson* think = c.ctx.Get("think");
-        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err);
+        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err, adapter);
     }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
@@ -202,7 +202,7 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
 // 3. AiEval_GenOne — Llm_GenerateMasked's loop, inlined so the adapter can ride every forward and the timing can go.
 bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* reply, size_t* tokens, std::string* genErr) {
     std::vector<int32_t> ids;
-    if (!AiEval_PromptIds(e.tok, c, &ids, genErr)) return false;
+    if (!AiEval_PromptIds(e.tok, c, &ids, genErr, e.hasAdapter)) return false;
     LlmGrammar g;
     const bool talk = c.schema == "trader_talk";
     if (talk ? !Gram_CompileText(AiGrammar_TalkText(), "root", &g, genErr) : !AiGrammar_Compile(e.schema, c.ctx, &g, genErr))
