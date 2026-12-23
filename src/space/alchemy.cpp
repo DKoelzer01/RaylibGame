@@ -106,6 +106,7 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
                     else if (kind == "mining_haste") p.effect = PotionEffect::MiningHaste;
                     else if (kind == "cleanse_burden") p.effect = PotionEffect::CleanseBurden;
                     else if (kind == "heat_resist") p.effect = PotionEffect::HeatResist;
+                    else if (kind == "gas_filter") p.effect = PotionEffect::GasFilter;
                     else return fail("unknown effect '" + kind + "'");
                     p.amount = amount;
                     hasEffect = true;
@@ -120,7 +121,7 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
             if (p.makes < 1 || p.makes > 8) return fail("potion '" + p.id + "' makes 1-8");
             const bool timed = p.effect == PotionEffect::NightVision || p.effect == PotionEffect::WaterBreathing ||
                                p.effect == PotionEffect::ColdResist || p.effect == PotionEffect::MiningHaste ||
-                               p.effect == PotionEffect::HeatResist;
+                               p.effect == PotionEffect::HeatResist || p.effect == PotionEffect::GasFilter;
             if (timed && p.seconds <= 0.0f) return fail("potion '" + p.id + "' lasts no time");
             if (!timed && p.amount <= 0.0f) return fail("potion '" + p.id + "' needs an amount");
             if (p.effect == PotionEffect::HeatResist && p.amount != 1.0f && p.amount != 2.0f) return fail("potion '" + p.id + "' needs a heat rating of 1 or 2");
@@ -637,7 +638,7 @@ RunMember Member(RunRole role, std::vector<std::pair<std::string, int>> essence 
 TEST(Alchemy, ShippedDataLoadsAndEveryAspectHasALook) {
     LoadShipped();
     EXPECT_EQ(Alchemy_Looks().size(), Aspects_All().size()) << "a look line per aspect";
-    EXPECT_EQ(Alchemy_Potions().size(), 7u);
+    EXPECT_EQ(Alchemy_Potions().size(), 8u);
     const PotionDef* c = Alchemy_PotionOfItem("potion_cleansing");
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->effect, PotionEffect::CleanseBurden);

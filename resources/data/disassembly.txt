@@ -21,6 +21,8 @@ exclude | water
 # part | material | ladder tier | head | handle | binding: what one part of a composed item gives back at 100% ("-": nothing).
 # GUESS amounts, from the old per-material tool recipes (stone pickaxe: 4 stone, 2 planks, 2 fibre; iron: 3 ingots, 2 planks);
 # T1's part recipes will replace them. Flint and bone have no item yet: their heads give stone.
+# (#5602) A tool or weapon gives back at most the handles and bindings its class takes (assembly_slots.txt), no wood where a
+# recipe making it takes none, and nothing for the default binding (the record is the same with the slot left empty).
 part | stone    | 0 | stone 4          | -                | -
 part | flint    | 0 | stone 3          | -                | -
 part | bone     | 0 | stone 3          | -                | -
@@ -33,6 +35,8 @@ part | steel    | 3 | steel_ingot 3    | steel_ingot 1    | steel_ingot 1
 part | titanium | 6 | titanium_ingot 3 | titanium_ingot 1 | titanium_ingot 1
 # heads | materials | head part amount, ...: what each head part of these gives back (its anvil recipe's ingots), in place of
 # the part line's head amount; their composed items also give back no default iron binding (never paid for).
+# (#5602) stone heads: their recipes' stone (recipes.txt)
+heads | stone | pick_head 4, shovel_head 2, axe_head 3, hoe_head 2, blade 2, spearhead 1, mace_head 3, hammer_head 2
 # (#1473) the other metals: ladder tier where the metal is first smelted (kiln 1, blast furnace 3, aluminium node 5, arc furnace 6).
 heads | iron steel titanium copper zinc gold nickel silver chromium aluminium tungsten | pick_head 3, shovel_head 2, axe_head 3, hoe_head 2, blade 1, spearhead 1, mace_head 2, hammer_head 1
 # Bronze heads are cast (machine_recipes.txt rough_bronze_*), with other amounts; it casts no shovel or hoe head.

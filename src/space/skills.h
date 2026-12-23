@@ -56,6 +56,7 @@ bool Skills_LoadText(const std::string& text);
 const std::vector<SkillDef>& Skills_All();
 const std::vector<PerkDef>& Skills_Perks();
 const std::vector<SynergyDef>& Skills_Synergies();
+const char* Skills_StatName(const std::string& stat); // the Stats panel's name for a perk stat; the id itself if unnamed
 bool Skills_SynergyActive(const SkillState& s, const SynergyDef& y); // (#3362) both skills at y.level or higher
 const SkillDef* Skills_Find(const std::string& id);
 const PerkDef* Skills_FindPerk(const std::string& id);

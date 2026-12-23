@@ -11,11 +11,11 @@ supersedes: []
 verified: 2026-12-15 81c9f940 kb-uiux-cards-3893zz
 status: reviewed
 ---
-A new kind value inside `MsgSpellFx` or `MsgFluidAction` is not a new message: their comments in `netproto.h` say the receiver ignores unknown kinds, so it needs no protocol number.
+A new kind value inside `MsgSpellFx` or `MsgFluidAction` is not a new message: their comments in `netproto.h` say the receiver ignores unknown kinds, so it needs no protocol file.
 
 incidents.md (2026-11-28) lists only NetMsgName, the reader and LimitOf. The code needs all of this, in one change:
 
-1. **Number.** Reserve the next `kNetProtocol` in `tools/ci/protocol_reservations.txt`, bump it in `src/engine/netproto.h` and add a line to its history comment (`ui-ux.invariant-protocol-bump-reservation`).
+1. **Protocol file.** Add `src/engine/protocol/<issue>-<slug>.txt` saying what changed; `kNetProtocol` is generated from the file names (`ui-ux.invariant-protocol-bump-reservation`).
 2. **Id.** A new enumerator in `enum class NetMsg`, before `Count`, with the next explicit number (read the last enumerator's number from `enum class NetMsg` in `src/engine/netproto.h`; do not trust a hand-written list) and its direction in the comment.
 3. **Layout.** `struct MsgX`, `NetWrite(NetWriter&, const MsgX&)`, `NetRead(NetReader&, MsgX&)`. Every range check lives in `NetRead`; bounds are `k*` constants in `netproto.h`. Positions body-local with a body `NetId`. Check an offset/total pair in subtraction form (`offset <= total`, then `size > total - offset`; the sum can wrap) and cap the total (`NetRead(MsgFluidState)`).
 4. **Name.** A case in `netproto.cpp:NetMsgName`.
@@ -28,4 +28,4 @@ incidents.md (2026-11-28) lists only NetMsgName, the reader and LimitOf. The cod
 
 **Symptoms of a missed step:** the feature works offline and for the host but a joined client's request does nothing; the host logs `host: dropped a <name> from session N (B bytes): <why>` (only the first 20 drops are logged). It happened twice: `MapPin` and `ResearchQueue` (#2047: `net/team-store` failed 5 of 26 checks), `SetGem` (#2649).
 
-Static check 1 only warns when `NetMsg` changes without a bump; check 6 fails an unreserved number. A protocol or save change may be a manual edit (`protocol-save` exception, docs/notes/code-worker.md).
+Static check 1 fails a `NetMsg` change without an added protocol file. A protocol or save change may be a manual edit (`protocol-save` exception, docs/notes/code-worker.md).
