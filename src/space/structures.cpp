@@ -3610,6 +3610,7 @@ TEST(Structures, RiftRepairChargesOnlyMissingBlocks) {
     for (const bool fillAll : { false, true }) {
         Structures_Reset();
         body.plots.reset();
+        body.edits = std::make_shared<TerrainDeltas>(); // (#3861) the last pass's cuts read as dug ground
         ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
         RunJob(body, jobs.back(), 1e9);
         jobs.clear();
