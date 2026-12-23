@@ -911,7 +911,7 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 
 static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
 
-float PlanetField::elevation(Vector3 dir, float fp) const {
+float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const Land l = land(dir, fp);
     if (moon) return l.h;
@@ -987,7 +987,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 }
             }
         }
-        const float uncarved = h, cfp = RiverCoarseFp(fp); // (#5817)
+        const float uncarved = h, cfp = coarseRivers ? RiverCoarseFp(fp) : 0.0f; // (#5817)
         if (cw > 0.0f) { const float c = netAll->carve(dir, h, cfp); h += (c - h) * cw; }
         // #2524: the one place water raises ground with the bake (#359 kept banks out: pedestals and levees under levels
         // metres over the ground; the levels now lie within the ground, #2524's first part, and the bank only closes gaps
@@ -1165,9 +1165,8 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
     if (!rh.found || rh.dist >= ext || rh.dist < rh.halfWidth * 1.05f) return w;
     float lv, lo;
     if (net->lakeAt(dir, lv, lo) &&lo < 2.0f * RiverNetwork::kLakeMargin) return w; // lakes keep their own shore
-    // (#5817) on a coarse footprint the ground beside the channel is lowered under the level: it still takes the water
-    const float under = RiverCoarseFp(fp) > 1.0f ? RiverCoarseDrop(fp, rh.slope) + 0.8f : 0.0f;
-    return elevation(dir, fp) > rh.level - 0.1f - under ? rh.level : w;
+    // (#5817) asked of the ground without the coarse channel rule: naturally low ground takes no water because of it
+    return elevation(dir, fp, false) > rh.level - 0.1f ? rh.level : w;
 }
 
 bool PlanetField::inlandWaterNear(Vector3 dir, float extent, float fp) const {
