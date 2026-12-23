@@ -25,6 +25,9 @@ constexpr double kWarmup = 10.0, kMeasure = 60.0; // s of factory time
 int target = 5000;
 double t0 = 0.0;
 long long made0 = 0;
+long long tick0 = 0, lastMade = 0; // (scratch, #5280) tick counting
+bool got1200 = false;
+double sim0 = 0.0;
 // (#1230) frame times over the measured minute (the factory shares the cores with chunk building), and the camera path
 // when RAYLIBGAME_FACTORY_FLY=1: a 300 m circle 60 m up at 40 m/s (streaming terrain meanwhile)
 std::vector<double> frameMs;
@@ -108,12 +111,18 @@ SCENARIO("perf/factory-scale") {
         flyCamera(c);
         if (c.T - t0 < kWarmup) return false;
         made0 = Factory::Stats().itemsMade; t0 = c.T;
+        tick0 = Factory::Stats().ticks; sim0 = c.T; lastMade = made0; got1200 = false;
         frameMs.clear(); lastFrame = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         return true;
     });
     s.step("a minute of factory ticks", kMeasure + 10.0, [flyCamera](ScenarioCtx& c) {
         Factory::Sync(c.world);
         flyCamera(c);
+        { // (scratch, #5280) which tick each batch landed on, and the items after exactly 1200 ticks
+            const FactoryStats now = Factory::Stats();
+            if (now.itemsMade != lastMade) { TraceLog(LOG_INFO, "TICKS batch at tick +%lld (+%lld items)", now.ticks - tick0, now.itemsMade - lastMade); lastMade = now.itemsMade; }
+            if (!got1200 && now.ticks - tick0 >= 1200) { got1200 = true; TraceLog(LOG_INFO, "TICKS at +%lld ticks: %lld items", now.ticks - tick0, now.itemsMade - made0); }
+        }
         activeWin.emplace_back(c.T, Factory::Stats().activeMachines); // (#4980) sample every frame, not one tick
         while (!activeWin.empty() && activeWin.front().first < c.T - 5.0) activeWin.pop_front();
         if (Factory::Working(body0, plot0, mac0)) lastWorkT = c.T;
@@ -134,6 +143,7 @@ SCENARIO("perf/factory-scale") {
         const FactoryStats st = Factory::Stats();
         double winMax = 0.0; // (#4980) the most activeMachines in the last ~5 s (stays 0 when the factory never works)
         for (const auto& p : activeWin) winMax = std::max(winMax, (double)p.second);
+        TraceLog(LOG_INFO, "TICKS window: %.2f sim s = %.0f ticks owed, %lld run, %lld items; tick mean %.2f p99 %.1f worst %.1f views %.3f", c.T - sim0, (c.T - sim0) * 20.0, st.ticks - tick0, st.itemsMade - made0, st.meanTickMs, st.p99TickMs, st.worstRecentMs, st.viewMs);
         c.metric("factory tick mean", st.meanTickMs, "ms");
         c.metric("factory tick p99", st.p99TickMs, "ms");
         c.metric("factory tick worst", st.worstRecentMs, "ms");
