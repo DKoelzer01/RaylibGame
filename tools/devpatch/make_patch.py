@@ -391,15 +391,17 @@ def views(net, outlet, info, step1=()):
         fe, fn = f["dir"]
         dist = f["run"] + max(22.0, 2.2 * f["drop"])
         eye = geo.off(*f["pos"], fe * dist, fn * dist)
-        aim = f["top"] - 0.55 * f["drop"]
+        # never under today's water there: the same camera has to see its subject in the today picture too
+        aim = max(f["top"] - 0.55 * f["drop"], net.game[f["k"]] + 0.5)
         out.append("view %s %.7f %.7f %.2f %.7f %.7f %.2f" % (name, eye[0], eye[1], f["top"] - f["drop"] + 2.0, f["pos"][0], f["pos"][1], aim + 0.5))
     f = big or site(0.5)
+    floor = max(f["top"] - f["drop"], net.game[f["k"]] + 0.5)
     geo = Geo(net, *f["pos"])
     fe, fn = f["dir"]
     eye = geo.off(*f["pos"], fe * 230 + fn * 110, fn * 230 - fe * 110)
-    out.append("view high %.7f %.7f %.2f %.7f %.7f %.2f" % (eye[0], eye[1], f["top"] + 200, f["pos"][0], f["pos"][1], f["top"] - f["drop"]))
+    out.append("view high %.7f %.7f %.2f %.7f %.7f %.2f" % (eye[0], eye[1], f["top"] + 200, f["pos"][0], f["pos"][1], floor))
     eye = geo.off(*f["pos"], 0.5, 0.0)
-    out.append("view plan %.7f %.7f %.2f %.7f %.7f %.2f" % (eye[0], eye[1], f["top"] + 260, f["pos"][0], f["pos"][1], f["top"] - f["drop"]))
+    out.append("view plan %.7f %.7f %.2f %.7f %.7f %.2f" % (eye[0], eye[1], f["top"] + 260, f["pos"][0], f["pos"][1], floor))
     return out
 
 

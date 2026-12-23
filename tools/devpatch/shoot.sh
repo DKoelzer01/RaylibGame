@@ -26,7 +26,7 @@ basin() {
           shot $O/pick $O/v2.txt 2 $P/$1-a.patch -; cp $O/pick/views.txt $O/$1.views ;;
     today) shot $O/today $P/$1.views 0 - "$W: today's game (no census column)" ;;
     step1) shot $O/step1 $P/$1.views 0 $P/$1-a.patch "$W: step 1, limit 6 m; $C" ;;
-    step12) shot $O/step12 $P/$1.views 0 $P/$1-b.patch "$W: steps 1+2, limit 12 m (limited); $C" ;;
+    step12) shot $O/step12 $P/$1.views 0 $P/$1-b.patch "$W: steps 1+2, limit 12 m, no runtime valley cut; $C" ;;
     esac
 }
 for s in "$@"; do
