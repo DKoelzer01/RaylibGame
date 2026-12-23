@@ -12,7 +12,7 @@ verified: 2026-12-22 1d40db8b kb-factcheck-3893
 status: draft
 ---
 `RunJob` calls `CpuTick` with `3 * speed * gTickMul` substeps (speed from `Fluid::SetSpeed`, gTickMul the ticks caught up,
-`TicksDue`), and `CpuTick` multiplies that by `SubstepScale()` (1 with column flow). Speed has no upper limit.
+`TicksDue`), and `CpuTick` multiplies that by `SubstepScale()` (1 with column flow, unless `RAYLIBGAME_FLUID_SUBSTEP_SCALE=N` forces N). Speed has no upper limit.
 
 `PhaseBarrier` has fixed phase-indexed counters (`kMaxPhases` = 24: one begin phase + 4 substeps x 5 phases). So
 `FluidKernel::TickFused` runs one fan-out per group of at most 4 substeps: a fresh `PhaseBarrier` per group, a begin

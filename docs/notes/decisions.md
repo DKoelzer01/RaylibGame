@@ -2109,3 +2109,33 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Splat time limit (Planner, 2026-12-22, #3834)
 - Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
   tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
+
+## Adapter training on our 2080, no rented GPUs (user, 2026-12-22, 16:46 CST, #164)
+- Training the trader's language model adapter may run as a normal GPU job on our RTX 2080 SUPER. The user is not open to
+  renting GPU compute. If a run does not fit 8 GB it is made smaller, not moved to a rented host.
+- Planner, revertible: no training before the plan-hint prompt tuning (#5216) is scored, because that is the baseline the
+  adapter has to beat. Performance jobs go first in the GPU queue.
+
+## Topic lanes label their own PRs `ready` (user, 2026-12-22, 16:46 and 17:26 CST)
+- Every topic lane (coordinator-5 to 22) may put `ready` on its own PRs, for merging into staging: reviewed at the current
+  head, "CI ok" green, and for a visual change a picture checked first. First given to the Gameplay lane, then to all.
+- Not covered: workflow changes go to the Planner first, hooks and settings to the user. Merges into develop and main still
+  need the user's OK each time.
+
+## Riposte synergy perk (Planner, 2026-12-22, #3362)
+- Not a user ruling, revertible: Riposte needs Blades and Shields at 30 or higher. After a successful parry, the next
+  blade hit within 2 s does 25% more damage, once (both numbers GUESS). The host judges it. The user had ruled only that Riposte
+  comes next (2026-12-21).
+
+## Minimum preset uses all three levers (user, 2026-12-22, 16:22 CST, #4881)
+- Off: ambient occlusion (SSAO), contact shadows and bloom. Lower: near trees to about 100, anisotropic filtering to 1.
+  Shadows on the Minimal level. The user's words: "as many things off as reasonable for performance's sake".
+- Not covered, each a new question: a render scale below 1 (#5170 stands) and anything that changes play.
+
+## S0 water: one cave-free test spot before layered levels (user, 2026-12-22, 17:26 CST, #4176, #5335)
+- S0 may be connected to the game for one prepared spot without caves (river, fall, small lake), behind a switch, single
+  player. This amends the order of 2026-12-21 for that spot only: several water levels per column (#5335) stay required
+  before any wider use.
+
+## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
+- A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
