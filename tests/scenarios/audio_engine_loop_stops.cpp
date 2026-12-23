@@ -46,7 +46,7 @@ bool BuildAndBoard(ScenarioCtx& c) {
 
 // kHold s into the step. Sim time stands still in the pause and main menus: there, wall seconds (the game still runs a
 // frame at a time, and asks the loops each frame).
-bool Held(ScenarioCtx& c) { return (gameState == 1 ? c.t : c.wall) >= kHold; }
+bool Held(ScenarioCtx& c) { return (gameState == 1 ? c.t : c.wall) >= kHold; } // wall-clock: sim time stands still in menus
 
 // Then: the craft's loop is (or is not) being asked to play.
 bool Expect(ScenarioCtx& c, SpaceEngine engine, bool playing, const char* when) {
