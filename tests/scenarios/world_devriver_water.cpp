@@ -175,6 +175,22 @@ void Sheets(const PlanetField& f, const DevRiver& dev, Vector3 o, Vector3 e, Vec
                 clear += z - h;
                 alpha += v.alpha;
             }
+            // The meshed field itself (crags, rocks, stones on top of the height map): vertices in solid, and how far
+            // downstream one has to go to leave it.
+            long tried = 0, solid = 0;
+            double out = 0.0;
+            float worst = 0.0f;
+            for (size_t i = 0; i < sh.verts.size(); i += 7) {
+                const DevRiver::SheetVertex& v = sh.verts[i];
+                if (v.alpha <= 0.0f) continue;
+                const Vector3 p = { (float)v.pos.x, (float)v.pos.y, (float)v.pos.z };
+                float t = 0.0f;
+                while (t < 12.0f && f.density(p + sh.down * t, nullptr, fp) >= ISO_LEVEL) t += 0.25f;
+                ++tried;
+                if (t > 0.0f) { ++solid; out += t; worst = std::max(worst, t); }
+            }
+            printf("watergap: sheet %zu fp %.1f: in the meshed field %.0f%% of the vertices, mean %.1f m and worst %.1f m downstream to air\n",
+                   k, fp, tried ? 100.0 * solid / tried : 0.0, solid ? out / solid : 0.0, worst);
             printf("watergap: sheet %zu fp %.1f: %zu verts, %ld with alpha, mean alpha %.2f | under the ground %.0f%% (meshed %.0f%%), under drawn water %.0f%%, mean clearance %.2f m\n",
                    k, fp, sh.verts.size(), vis, vis ? alpha / vis : 0.0, vis ? 100.0 * inGround / vis : 0.0, vis ? 100.0 * meshed / vis : 0.0,
                    vis ? 100.0 * underWater / vis : 0.0, vis ? clear / vis : 0.0);
@@ -220,6 +236,7 @@ SCENARIO("world/devriver-water") {
         for (const DevRiver::View& v : file->views)
             printf("watergap: view %s: %.0f m to its subject\n", v.name.c_str(),
                    Vector3Distance(LatLon(v.eyeLat, v.eyeLon) * (f.radius + v.eyeAlt), LatLon(v.atLat, v.atLon) * (f.radius + v.atAlt)));
+        if (std::getenv("RAYLIBGAME_WATERGAP_SHEETS")) { if (dev) Sheets(f, *dev, o, e, n); fflush(stdout); return true; }
         Gaps(f, segs, o, e, n);
         for (const DevRiver::View& v : file->views)
             if (v.name == "eye-fall-step1" || v.name == "eye-twothirds" || v.name == "eye-fall") Edges(f, dev, v, LatLon);
