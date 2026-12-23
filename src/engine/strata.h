@@ -10,7 +10,9 @@
 // (the bake rescales its result by PlanetErosion::heightScale: divide a final height by it first).
 #include "rockseq.h"
 #include <raylib.h>
+#include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 enum class RockType : uint8_t { Soft = 0, Granite, Basalt, Sandstone, Limestone, Marble, Shale, Count };
@@ -43,12 +45,17 @@ RockType Strata_RockAt(const StrataColumn& c, float h, unsigned int seed);
 // false (the switch off, or not layered rock) every overload below is the plain column's.
 struct RockColumn : StrataColumn {
     bool seq = false;
-    bool shattered = false; // a canyon line: the same beds, weaker (ledges lower, river bed softer)
+    float shatter = 0.0f;   // 0..1 on a canyon line (Strata_Shatter): the same beds, weaker (ledges lower, river bed softer)
     bool baked = false;     // within ~200 m of a granite core: harder, limestone is marble
     rockseq::Column q;
 };
 StrataBed Strata_BedAt(const RockColumn& c, float h, unsigned int seed); // seq: the whole member (no interbeds)
 RockType Strata_RockAt(const RockColumn& c, float h, unsigned int seed); // seq: members and interbeds
+// RockColumn::shatter from the canyon fault value: a ramp, so the ground never steps across a canyon line's edge.
+inline float Strata_Shatter(float fault) {
+    const float t = std::clamp((fault - 0.2f) / 0.2f, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
 // The rock's hardness at h. seq: the sequence's (weak caps, the baked zone, shattered canyon rock), else its type's.
 float Strata_HardnessAt(const RockColumn& c, float h, unsigned int seed);
 // seq: how much of a ledge the member at h makes: 1 a cemented cap, 0.5 a weak one, 0 soft rock.
@@ -101,6 +108,11 @@ inline bool gStrataFolds = true; // #591; RAYLIBGAME_FOLDS=0 for A/B (its own ba
 inline bool gStrataBeds = true;  // #2064: skewed, lenticular beds and fault throw; RAYLIBGAME_STRATA_BEDS=0 for A/B (its own bake cache)
 inline bool gStrataDeep = true;  // #2517: the underground rock from a 3D field; RAYLIBGAME_STRATA_DEEP=0 for A/B (mesh only, no bake)
 inline bool gStrataSeq = false;    // #3678: rock sequences; RAYLIBGAME_ROCKSEQ=1 (never read by the bake)
+// The switch changes the ground, so host and client must match: a host with it on adds this line to the Welcome's
+// worldgen text (WorldGenParams_FromText skips it).
+constexpr const char* kRockSeqJoinLine = "rockSeq 1\n";
+// What a joining player reads when the host's text and this game's switch differ; "" when they agree.
+std::string Strata_JoinRefusal(const std::string& worldgen, bool on);
 inline bool gStrataClimate = true; // #1990 step 4: caprock where dry, karst where humid; RAYLIBGAME_STRATA_CLIMATE=0 for A/B
 
 #endif

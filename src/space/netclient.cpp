@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "composed.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
 #include "mana.h"
@@ -47,6 +48,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "audio.h"
+#include "ambience.h"
 #include "playercues.h"
 #include "creaturecues.h"
 #include "creaturesounds.h" // (#5255) the shot cue
@@ -202,14 +204,46 @@ namespace {
         if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
         DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
     }
+    void FlushGround(NetClient& c) { // (#5621)
+        if (c.ground.empty()) return;
+        if (Planetoid* p = Planetoid::findNet(c.groundBody)) ApplyTerrainEdits(*p, c.ground.data(), c.ground.size(), EditCause::Remote);
+        c.ground.clear();
+    }
+    // (#3699) The desync dump: one line per region whose checksum differs from the server's (0: that side has no edits).
+    void DumpDesync(NetClient& c, uint64_t body, uint64_t key, uint64_t mine, uint64_t host) {
+        ++c.resyncDiffered;
+        if (!DirectoryExists("saves")) MakeDirectory("saves");
+        FILE* f = fopen("saves/desync_dump.txt", "a");
+        if (!f) return;
+        int rx, ry, rz;
+        TerrainDeltas::Unpack(key, rx, ry, rz);
+        fprintf(f, "resync %.1f body %llu region %d %d %d mine %016llx host %016llx\n", WorldTime(), (unsigned long long)body, rx, ry, rz,
+                (unsigned long long)mine, (unsigned long long)host);
+        fclose(f);
+    }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
+        if (kind != NetMsg::TerrainEdit) FlushGround(c); // (#5621: the server's order holds)
         // (#4758) SyncIndex is on the streaming lane: it can overtake the Welcome (lane 0), so it waits for it.
         if (c.state == NetClient::State::AwaitingWelcome && kind == NetMsg::SyncIndex) { c.syncHeld.push_back(m); return; }
         if (c.syncHold && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone || kind == NetMsg::Plants || kind == NetMsg::FarmFields || kind == NetMsg::Claims)) { c.syncHeld.push_back(m); return; } // (#776; #335: plants and fields need the bodies too)
+        // (#3699) a resync's index may overtake the server's Resync (another lane): it waits for it.
+        if (c.resyncAsked && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone)) { c.syncHeld.push_back(m); return; }
         NetReader r(m.data.data() + (m.data.empty() ? 0 : 1), m.data.empty() ? 0 : m.data.size() - 1);
         switch (kind) {
+            case NetMsg::Resync: { // (#3699) the server's snapshot is taken: live edits from here wait for its SyncDone
+                MsgResync q;
+                if (c.state != NetClient::State::Joined || !NetRead(r, q) || !c.resyncAsked) return;
+                c.resyncAsked = false; c.syncing = c.resyncing = true; c.syncStartedAt = GetTime();
+                c.syncPages = c.syncPagesGot = 0; c.syncSnapshot = 0; c.resyncDiffered = 0;
+                c.syncEntriesWanted = c.syncEntriesDone = c.syncHashBad = c.syncInstalled = c.syncCleared = c.syncQueued = 0;
+                c.syncBytes = c.syncBytesWanted = 0;
+                std::vector<NetMessage> early;
+                early.swap(c.syncHeld);
+                for (const NetMessage& e : early) OnMessage(c, e);
+                return;
+            }
             case NetMsg::Welcome: {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
@@ -284,18 +318,10 @@ namespace {
                 c.editOrder = c.editOrder * 1099511628211ull ^ (((uint64_t)t.session << 32) | t.seq); // the order, to compare clients
                 if (t.session == c.welcome.session) ++c.editsOwn;
                 if (!(t.flags & 3) && t.strength > 0.0f) ++c.placesSeen;
+                if (c.keepPlotLog) c.terrainLog.push_back(t);
                 if (Host_Listening()) return;
-                Planetoid* p = Planetoid::findNet(t.body);
-                if (!p) return;
-                TerrainEdit e{};
-                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
-                e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
-                if (e.box) {
-                    e.half = { t.hx, t.hy, t.hz };
-                    e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
-                    e.az = Vector3CrossProduct(e.ax, e.ay);
-                }
-                ApplyTerrainEdit(*p, e, EditCause::Remote);
+                if (t.body != c.groundBody) FlushGround(c);
+                c.groundBody = t.body; c.ground.push_back(NetClient_ToEdit(t)); // (#5621: a site's hundreds go in as one fold)
                 return;
             }
             case NetMsg::EditRefused: {
@@ -323,11 +349,7 @@ namespace {
                 if (Host_Listening()) return;
                 Planetoid* p = Planetoid::findNet(e.body);
                 if (!p) return;
-                if (e.op == NetPartOp::NewPlot) {
-                    if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] });
-                    return;
-                }
+                if (NetClient_ApplyBuilt(*p, e)) return;
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
                 if (!plot) return;
                 const int cue = EditCueOf(e.op, e.formed != 0, e.session, c.welcome.session);
@@ -379,6 +401,7 @@ namespace {
                         if (p && p->edits && !c.syncAssumeEmpty) { const std::vector<uint8_t> b = Region_Encode(*p->edits, e.key); if (b.size() > 8) mine = Region_Hash(b); }
                     } else if (p && p->plots && !c.syncAssumeEmpty) mine = Region_Hash(Plots_Blob(*p->plots));
                     if (mine == e.hash) continue;
+                    if (c.resyncing) DumpDesync(c, e.body, e.key, mine, e.hash);
                     want.bits[i / 8] |= (uint8_t)(1u << (i % 8));
                     c.syncWanted[i] = 1; ++c.syncEntriesWanted; c.syncBytesWanted += e.size;
                 }
@@ -387,7 +410,10 @@ namespace {
                     for (Planetoid* p : Planetoid::All()) {
                         if (!p->edits || !p->netId) continue;
                         for (TerrainDeltas::Key k : Regions_List(*p->edits))
-                            if (!listed[p->netId].count(k) && Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
+                            if (!listed[p->netId].count(k)) {
+                                if (c.resyncing) DumpDesync(c, p->netId, k, Region_Hash(Region_Encode(*p->edits, k)), 0);
+                                if (Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
+                            }
                     }
                 SendMsg(c, want);
                 return;
@@ -420,6 +446,13 @@ namespace {
                 MsgSyncDone d;
                 if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot) return;
                 c.syncing = false; c.syncDoneAt = GetTime();
+                if (c.resyncing) {
+                    c.resyncing = false;
+                    c.chat.push_back(MsgChat{ 0, c.resyncDiffered ? "resync: " + std::to_string(c.resyncDiffered) + " terrain regions differed (saves/desync_dump.txt)"
+                                                                  : std::string("resync: the terrain matches the server's") });
+                    // Oil-seep basins are cut on this side only (ambience.cpp): a refetched region lost its basin, so the seeps re-check.
+                    if (c.resyncDiffered && !Host_Listening()) Ambience_Reset();
+                }
                 std::vector<NetMessage> held;
                 held.swap(c.syncQueue);
                 for (const NetMessage& q : held) OnMessage(c, q);
@@ -859,6 +892,7 @@ void NetClient_Update(NetClient& c) {
         OnMessage(c, m);
         if (c.state == NetClient::State::Rejected || c.state == NetClient::State::Closed) return;
     }
+    FlushGround(c);
     const double now = GetTime();
     if (c.state == NetClient::State::Connecting) {
         if (Net_IsConnected(c.conn)) {
@@ -1249,7 +1283,14 @@ bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t tal
     return true;
 }
 
+void NetClient_Resync(NetClient& c) {
+    if (c.state != NetClient::State::Joined) return;
+    if (c.syncing || (c.resyncAsked && GetTime() - c.resyncAskedAt < 10.0)) { c.chat.push_back(MsgChat{ 0, "resync: already running, try again shortly" }); return; }
+    c.resyncAsked = true; c.resyncAskedAt = GetTime();
+    SendMsg(c, MsgResync{});
+}
 void NetClient_SendChat(NetClient& c, const std::string& text) {
+    if (text == "/resync") { NetClient_Resync(c); return; } // (#3699)
     if (c.state != NetClient::State::Joined || text.empty()) return;
     SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
 }
@@ -1322,6 +1363,30 @@ bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page) {
 bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& node) {
     if (c.state != NetClient::State::Joined || !c.conn) return false;
     SendMsg(c, MsgResearchQueue{ op, node });
+    return true;
+}
+
+TerrainEdit NetClient_ToEdit(const MsgTerrainEdit& t) {
+    TerrainEdit e{};
+    e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
+    e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
+    if (e.box) {
+        e.half = { t.hx, t.hy, t.hz };
+        e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
+        e.az = Vector3CrossProduct(e.ax, e.ay);
+    }
+    return e;
+}
+
+bool NetClient_ApplyBuilt(Planetoid& body, const MsgPlotEdit& e) {
+    if (e.op == NetPartOp::NewPlot) {
+        if (!body.plots) body.plots = std::make_unique<PlotSet>();
+        body.plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] });
+        return true;
+    }
+    if (e.op != NetPartOp::Place || e.session != 0 || e.seq != kPlotEditGroundSent) return false;
+    if (Plot* plot = body.plots ? body.plots->byId(e.plot) : nullptr)
+        plot->place(Part{ (PartType)e.part.type, { e.part.x, e.part.y, e.part.z }, e.part.orient, e.part.material });
     return true;
 }
 
@@ -1480,6 +1545,11 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSpend q; q.perk = perk;
+    SendMsg(c, q);
+}
+void NetClient_Assemble(NetClient& c, const std::string& cls, const AssemblySlots& slots) { // (#5589)
+    if (c.state != NetClient::State::Joined || cls.empty()) return;
+    MsgAssembleRequest q; q.cls = cls; q.head = slots.head; q.handle = slots.handle; q.binding = slots.binding;
     SendMsg(c, q);
 }
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)

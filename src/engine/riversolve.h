@@ -1,9 +1,8 @@
 #ifndef RIVERSOLVE_H
 #define RIVERSOLVE_H
 
-// Step 2 of the one-terrain model (#2516), offline: the graded valley floor of every river, held within a limit of today's.
-// Nothing in the bake or the run-time ground calls this; the prototype's solver tool and its tests do (devriver.h shows the
-// result on one basin).
+// Step 2 of the one-terrain model (#2516): the graded valley floor of every river, held within a limit of today's.
+// Called by the bake's write-back (riverfloor.h, only with RAYLIBGAME_RIVER_FLOOR), the solver tool and tests.
 
 #include <algorithm>
 #include <vector>

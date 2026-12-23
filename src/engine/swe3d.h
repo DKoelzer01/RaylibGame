@@ -75,7 +75,7 @@
 //   D = (K - 1) cc / 2 (6.1 m of water at 0.25 m open); deeper, suction is stiffer than K and the CFL limit counts that.
 // - At least a quarter of a cell stays open (setShareUm refuses less): SnapBedUm moves a bed height by at most cap / 8 to
 //   the nearer of "a quarter open" and "none open". It never swaps two heights, so it makes no pit on a slope.
-// - Side ports of a cell with a share are walls in this slice (the seam on true beds is #5334's slice 2).
+// - Side ports follow the same rules, with the 2D bed as the floor beyond the face (The seam, below).
 // - The state hash also covers the box's terrain (solids and shares) while any share is not 0, and only then.
 //
 // Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
@@ -92,8 +92,11 @@
 // - A Port joins one boundary face of the box (a side face, or the bottom face over a 2D column) to an External: the
 //   2D column on the other side, seen as a virtual cell with head = its surface, bed, and the depth it can give.
 // - Port faces are ordinary faces of the box (so the cell side's limiter, forces and momentum treat them like any
-//   other face), with hydrostatic reconstruction over the face's bottom max(z_k, bed): a dry bank between two pools at
-//   different levels carries nothing. A port also keeps its own velocity (the 2D side has no momentum on that face), so
+//   other face), with hydrostatic reconstruction over the face's bottom max(zf, bed), zf the cell's own floor (#5334): a dry
+//   bank between two pools at different levels carries nothing, and a bed at or over the cell's top shuts the port. While
+//   the box holds a share or a 2D bed beside it is not at a layer's edge, the 2D bed is to its cells what a neighbour's
+//   share is: the face's force counts by its open height, water wholly under the bed is not pushed and loses its momentum
+//   into the step, the step's wet side is wall in the friction. (Otherwise as before #5334, same bits.) A port also keeps its own velocity (the 2D side has no momentum on that face), so
 //   inflow from the 2D side accelerates over substeps like a 2D face does, and (a side face with a free surface) is
 //   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (#4176 S0: 2D
 //   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
@@ -186,6 +189,9 @@ public:
     // made solid, or whose rock below is opened, has no share any more.
     bool setShareUm(int i, int j, int k, int32_t shareUm);
     void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
+    // Adds (or, negative, takes; never more than the cell holds) water in one open cell, counted in edits; returns the change.
+    // Taken water takes its share of the momentum, added water comes at rest: the cell's velocity never grows.
+    int64_t editFillUm(int i, int j, int k, int64_t deltaUm);
     void setVelE9(int i, int j, int k, int axis, int64_t vE9); // the cell's water moves at v along the axis (tests)
     // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
     // holding the level partial, the rest empty. Momentum zero. A lake at rest.
@@ -199,7 +205,16 @@ public:
     // are not copied. setLedger: a box rebuilt from nothing takes the ledger its predecessor left.
     void exchangeTierUm(int i, int j, int k, int64_t deltaUm);
     void adoptState(const Cells& o, int di, int dj);
+    // One column of the switch (exchangeTierUm per cell). enter: depthUm of water at velocity (u, v) into the open run of
+    // layers [k0, k1) from its floor up, each cell to what it holds, what is left over the run into its last cell; returns
+    // what went in (0: an empty run). leave: takes all the column's water, returns it with its horizontal momentum. A
+    // 2D bed equal to the run's floor (cellFloorUm of k0) gives the same level on both sides, and the same depth back.
+    int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
+    int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
+    // no state changes). Until one of the two ran, every cell reads as unsupported
+    void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
@@ -280,6 +295,7 @@ private:
     size_t fyi(int i, int j, int k) const { return ((size_t)k * (cfg.ny + 1) + j) * cfg.nx + i; }
     size_t fzi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
     bool open(int i, int j, int k) const; // inside the box and not solid
+    int64_t changeFillUm(int i, int j, int k, int64_t deltaUm); // editFillUm and exchangeTierUm, no ledger
     int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
     int32_t capAt(size_t c) const { return cap - shareAt(c); }
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
@@ -302,6 +318,7 @@ private:
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        bool part = false;     // (#5334) its bed is not at a layer's edge
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
 
@@ -311,6 +328,7 @@ private:
     std::vector<uint8_t> sol, sup;
     std::vector<int32_t> share;              // (#5334) per cell: its solid bottom share, um; empty until one is set
     int nShares = 0;                         // cells whose share is not 0
+    int nPartBeds = 0;                       // externals whose bed is not at a layer's edge
     mutable uint64_t terrHash = 0;           // hash of sol and share, valid while terrOk
     mutable bool terrOk = false;
     std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)

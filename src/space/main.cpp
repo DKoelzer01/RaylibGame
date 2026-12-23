@@ -29,6 +29,7 @@
 #include "steam.h"
 #include "netproto.h"
 #include "netclient.h"
+#include "assemblywin.h"
 #include "gamerng.h"
 #include "headless.h"
 #include "voicewiring.h"
@@ -169,6 +170,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "skillplay.h"
 #include "gearbenchplay.h"
 #include "fluid.h"
+#include "s0spot.h"
 #include "contraption.h"
 #include "watersurface.h"
 #include "waterfield.h"
@@ -180,6 +182,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "remoteactions.h"
 #include "soundscape.h"
 #include "spacesounds.h"
+#include "uisounds.h"
 #include "watercaves.h"
 #include "machinesounds.h"
 #include "music.h"
@@ -634,6 +637,8 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
         if (!strncmp(argv[i], "--bench", 7) || !strncmp(argv[i], "--test-", 7) || !strncmp(argv[i], "--shot-", 7) || !strcmp(argv[i], "--host") || !strcmp(argv[i], "--server") || !strcmp(argv[i], "--join")) { // (servers and clients too: their logs are read live, #348)
             setvbuf(stdout, nullptr, _IONBF, 0); break; }
+    for (int i = 1; i < argc; ++i) // (#5690) screenshot runs mesh every dirty plot section in the frame, as before the budget
+        if (!strncmp(argv[i], "--test-", 7) || !strncmp(argv[i], "--shot-", 7)) gPlotMeshBudgetMs = kPlotMeshNoBudget;
     Log_Open("log.txt");
     Log_SetThreadName("main");
     Log_SetBuild(kGameVersion); // (#1526) in every crash entry (and logged with the pid); minidumps go to saves/logs
@@ -1941,6 +1946,13 @@ int main(int argc, char** argv)
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
+        // (#3678) the rock sequences' switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = Strata_JoinRefusal(gJoin.welcome.worldgen, gStrataSeq); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
         worldGen.seed = gJoin.welcome.seed;
         SystemDef sys;
         for (const std::string& line : gJoin.welcome.bodies) {
@@ -2011,6 +2023,7 @@ int main(int argc, char** argv)
         gCreativeGive = [](const std::string& item, int count) { NetClient_CreativeGive(gJoin, item, count); }; // (#866)
         gSetGemRequest = [](const std::string& item, const std::string& data, const std::string& gem) { NetClient_SetGem(gJoin, item, data, gem); }; // (#1219)
         gCraftRequest = [](int index, const std::string& output, int count, bool useChests, bool recursive) { NetClient_Craft(gJoin, index, output, count, useChests, recursive); }; // (#338) and our crafting
+        gAssembleRequest = [](const std::string& cls, const AssemblySlots& slots) { NetClient_Assemble(gJoin, cls, slots); }; // (#5589)
         gSkillSpendRequest = [](const std::string& perk) { NetClient_SkillSpend(gJoin, perk); }; // (#920) perk points are the server's
         gSkillSlotRequest = [](const std::string& perk, bool slot) { NetClient_SkillSlot(gJoin, perk, slot); }; // (#3377)
         gGearBenchRequest = [](int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { NetClient_GearBench(gJoin, op, item, data, affix, item2, data2); }; // (#3353)
@@ -11561,6 +11574,8 @@ int main(int argc, char** argv)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
+        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0.
+        if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
             // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet
@@ -11690,6 +11705,19 @@ int main(int argc, char** argv)
                     std::vector<std::string> lines; { std::string s = getenv("RAYLIBGAME_JOIN_CHAT"), cur; for (char ch : s) { if (ch == '|') { lines.push_back(cur); cur.clear(); } else cur += ch; } if (!cur.empty()) lines.push_back(cur); }
                     if (sentLines < lines.size() && GetTime() - chatT0 > 2.0 + sentLines) { NetClient_SendChat(gJoin, lines[sentLines]); printf("join: said \"%s\"\n", lines[sentLines].c_str()); ++sentLines; }
                 }
+                // Tests (#3699, tools/test_join_sync.sh): after the join sync, dig strokes the server never saw (a desync), say
+                // /resync, and report the terrain fingerprint before and after.
+                if (cacheSaved && gJoinSynced && getenv("RAYLIBGAME_JOIN_DESYNC")) {
+                    static double desyncAt = -1.0; static int step = 0;
+                    if (desyncAt < 0.0) desyncAt = GetTime();
+                    if (step == 0 && GetTime() - desyncAt > 2.0) {
+                        NetSync_ScatterStrokes(world, 20, 3699);
+                        printf("join: desynced: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world));
+                        NetClient_SendChat(gJoin, "/resync"); step = 1;
+                    } else if (step == 1 && GetTime() - desyncAt > 14.0) {
+                        printf("join: after resync: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world)); step = 2;
+                    }
+                }
                 // (#326) chat: each line as a toast (a chat box comes with #342)
                 while (!gJoin.chat.empty()) {
                     const MsgChat m = gJoin.chat.front(); gJoin.chat.pop_front();
@@ -11697,6 +11725,7 @@ int main(int argc, char** argv)
                     const std::string line = m.from == 0 ? m.text : (who != gJoin.roster.end() ? who->second : std::string("?")) + ": " + m.text;
                     if (!(m.from == 0 && RuinCache_TakeHostLine(m.text))) GameUI_Toast(line.c_str()); // (#2072) a cache's result: its panel, not toasts
                     printf("chat: %s\n", line.c_str());
+                    UiCue_Play(UiCue_ForChat(m.from, gJoin.welcome.session, m.text)); // (#5256) others' words, invites
                     if (benchNetClaims && m.from == 0) benchChatHeard.push_back(m.text);
                     if (benchJoin && m.from != gJoin.welcome.session && m.text == "test_join ready") benchJoinPeerReady = true; // (#2708)
                     if (m.from == 0 && m.text.rfind("Quest:", 0) == 0) ++gQuestNewsHeard; // (#338) the server's team news
@@ -14934,7 +14963,7 @@ int main(int argc, char** argv)
                     NetClient_SaveCache(world, WorldSavePath(), gJoin.welcome.seed, gJoin.welcome.fingerprint);
                     NetClient_Disconnect(gJoin);
                 }
-                gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
+                gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gAssembleRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
                 gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr;
                 gPlantRequest = nullptr; gSaplingRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
@@ -15393,6 +15422,7 @@ int main(int argc, char** argv)
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
         if (!gHeadless) MachineSounds_Update(world, GetFrameTime()); // (#1243) hums, stall and done cues, the factory bed
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
+        if (!gHeadless) UiSounds_Update(world, gameState == 1 && !loading, gameState == 0 || gameState == 3 || (loading && entryLoad)); // (#5256) window, level, quest, research, discovery
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
         { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone

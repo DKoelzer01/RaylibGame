@@ -151,7 +151,7 @@ StrataBed Strata_BedAt(const RockColumn& c, float h, unsigned int seed) {
 
 float Strata_HardnessAt(const RockColumn& c, float h, unsigned int seed) {
     if (!c.seq) return Strata_Hardness(Strata_RockAt(c, h, seed));
-    const float k = rockseq::At(c.q, h + c.offset).hard + (c.baked ? 0.2f : 0.0f) - (c.shattered ? 0.15f : 0.0f);
+    const float k = rockseq::At(c.q, h + c.offset).hard + (c.baked ? 0.2f : 0.0f) - 0.15f * c.shatter;
     return std::clamp(k, 0.05f, 1.0f);
 }
 
@@ -163,6 +163,13 @@ float Strata_LedgeAt(const RockColumn& c, float h) {
 RockType Strata_RockAt(const RockColumn& c, float h, unsigned int seed) {
     if (!c.seq) return Strata_RockAt(static_cast<const StrataColumn&>(c), h, seed);
     return SeqRock(c, rockseq::At(c.q, h + c.offset).kind);
+}
+
+std::string Strata_JoinRefusal(const std::string& worldgen, bool on) {
+    const bool server = ("\n" + worldgen).find(std::string("\n") + kRockSeqJoinLine) != std::string::npos;
+    if (server == on) return std::string();
+    return server ? "the server has rock sequences on: start the game with RAYLIBGAME_ROCKSEQ=1"
+                  : "the server has rock sequences off: start the game without RAYLIBGAME_ROCKSEQ";
 }
 
 RockType Strata_FineRock(const RockColumn& c, float h, RockType r) {
@@ -766,6 +773,25 @@ TEST(RockSeq, ContactsAndRocksInEveryRegion) {
         EXPECT_GT(K, 1.0f); EXPECT_LT(K, 5.0f);
         for (int k = 0; k < 4; ++k) EXPECT_GT(seen[k], 0) << "region " << reg << " lacks rock " << k;
         EXPECT_GT(fine, 0);
+    }
+}
+
+TEST(RockSeq, JoinRefusedWhenTheSwitchesDiffer) {
+    const std::string off = "ocean 0\nmountains 1\n", on = off + kRockSeqJoinLine;
+    EXPECT_TRUE(Strata_JoinRefusal(off, false).empty());
+    EXPECT_TRUE(Strata_JoinRefusal(on, true).empty());
+    EXPECT_FALSE(Strata_JoinRefusal(on, false).empty());
+    EXPECT_FALSE(Strata_JoinRefusal(off, true).empty());
+    EXPECT_TRUE(Strata_JoinRefusal(kRockSeqJoinLine, true).empty());
+}
+
+TEST(RockSeq, ShatterRampsWithoutAStep) {
+    EXPECT_EQ(Strata_Shatter(0.0f), 0.0f);
+    EXPECT_EQ(Strata_Shatter(1.0f), 1.0f);
+    for (float f = 0.0f; f < 1.0f; f += 0.001f) {
+        const float d = Strata_Shatter(f + 0.001f) - Strata_Shatter(f);
+        ASSERT_GE(d, 0.0f);
+        ASSERT_LT(d, 0.01f);
     }
 }
 #endif

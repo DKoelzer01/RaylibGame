@@ -61,6 +61,9 @@ struct AudioScene {
     // listenerAt: where the listener is now (audio space), if it moved since the snapshot (default: `listener`).
     float closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, AudioMat* mat = nullptr, const Vector3* listenerAt = nullptr) const;
     bool anyHit(Vector3 o, Vector3 dir, float tMin, float tMax, const Vector3* listenerAt = nullptr) const { return closestHit(o, dir, tMin, tMax, nullptr, listenerAt) >= 0.0f; }
+    // (#1020) Is there ground or a part a few metres straight over `at` (audio space)? A few point samples, no ray: a
+    // guess, a thin roof or an overhang farther up can be missed.
+    bool underCover(Vector3 at) const;
     // (#1294) `rays` evenly spread directions from `at` (audio space; the listener), up to maxDistance metres.
     AudioEnclosure enclosure(Vector3 at, int rays = 64, float maxDistance = 60.0f) const;
 
