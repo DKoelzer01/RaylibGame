@@ -155,8 +155,8 @@ SCENARIO("world/devriver-views") {
         const double t = c.wall - gStart;
         if (!WorldIdle()) gIdleSince = -1.0;
         else if (gIdleSince < 0.0) gIdleSince = c.wall;
-        const bool settled = t > 8.0 && gIdleSince >= 0.0 && c.wall - gIdleSince > 2.0;
-        if (!settled && t < 60.0) return false;
+        const bool settled = t > 5.0 && gIdleSince >= 0.0 && c.wall - gIdleSince > 2.0;
+        if (!settled && t < 30.0) return false;
         c.grab(v.name);
         Caption(v.name);
         printf("devriver: camera %s in this variant: %s\n", v.name.c_str(), Sees(*c.field, eye, at) ? "clear" : "BLOCKED");
