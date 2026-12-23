@@ -176,6 +176,13 @@ SCENARIO("worldgen/river-caves-proto") {
         c.check("every sink's reach is dry from the sink", sunk);
         // The water consumer: half way down each dry part (lakes aside), against the natural river there.
         int dryNat = 0, dryNow = 0, wetNat = 0, wetNow = 0;
+        // Water left on a dry part: whose is it? The reach's own would be a bug; another reach's must still be wet there.
+        int own = 0, unexplained = 0, down = 0, up = 0, beside = 0, capped = 0;
+        auto drainsTo = [&](int a, int b) { // a's water reaches b
+            for (int x = net->node(a).parent, n = 0; x >= 0 && n < net->nodeCount(); x = net->node(x).parent, ++n)
+                if (x == b) return true;
+            return false;
+        };
         for (int k = 0; k < net->nodeCount(); ++k) {
             const RiverNetwork::Node nd = net->node(k);
             const auto it = flow.find(nd.cell);
@@ -183,14 +190,33 @@ SCENARIO("worldgen/river-caves-proto") {
             const float from = it->second.dryFrom;
             auto water = [&](float u) { return f.waterSourceAt(Vector3Normalize(Vector3Lerp(nd.a, nd.b, u))).kind == 1; };
             const float below = 0.5f * (from + 1.0f), above = 0.5f * from;
-            dryNow += water(below);
+            if (water(below)) {
+                ++dryNow;
+                const Vector3 d = Vector3Normalize(Vector3Lerp(nd.a, nd.b, below));
+                const RiverNetwork::Hit h = net->nearest(d, 60.0f, true);
+                const RiverNetwork::Node o = net->node(h.piece);
+                const Vector3 ab = Vector3Subtract(o.b, o.a);
+                const float t = std::clamp(Vector3DotProduct(Vector3Subtract(Vector3Scale(d, R), o.a), ab) / Vector3LengthSqr(ab), 0.0f, 1.0f);
+                const auto of = flow.find(o.cell);
+                const bool wet = of == flow.end() || of->second.surface > 0 || t < of->second.dryFrom;
+                const bool self = h.piece == k;
+                own += self;
+                unexplained += !self && !wet;
+                if (!self) { if (drainsTo(k, h.piece)) ++down; else if (drainsTo(h.piece, k)) ++up; else ++beside; }
+                capped += t <= 0.0f || t >= 1.0f;
+                printf("RCAVE left water: reach %d from %.2f at %.2f; held by reach %d (share %d) at t %.2f, %.1f m off its line, half width %.1f\n",
+                       nd.cell, from, below, o.cell, of == flow.end() ? 1024 : (int)of->second.surface, t, h.dist, h.halfWidth);
+            }
             if (from > 0.1f) wetNow += water(above);
             const RiverNetwork::NaturalScope natural;
             dryNat += water(below);
             if (from > 0.1f) wetNat += water(above);
         }
         printf("RCAVE water on dry parts %d (natural %d), above the sinks %d (natural %d)\n", dryNow, dryNat, wetNow, wetNat);
+        printf("RCAVE left water %d: own reach %d, unexplained %d; other wet reach: downstream %d, upstream %d, beside %d; in an end cap %d\n",
+               dryNow, own, unexplained, down, up, beside, capped);
         c.check("dry parts lose their river water", dryNat > 0 && dryNow * 4 < dryNat);
+        c.check("water left on a dry part is another, wet reach's", own == 0 && unexplained == 0);
         c.check("the stream above a sink keeps its water", wetNow == wetNat);
         int dryReaches = 0;
         for (const ReachFlowRecord& r : set.reaches) dryReaches += r.surface == 0;
