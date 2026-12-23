@@ -214,6 +214,8 @@ double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silenc
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
 bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
 bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
+float Host_TestLanding(uint32_t session, float impactSpeed);                    // (tests) a remote player's touchdown as the host applies it, from full health: health lost; -1: no such player
+float Host_TestFoodDrain(class Scene& world, uint32_t session, float temperature); // (tests) food a remote player loses in 1 s of the host's survival steps, from 50 food at this felt temperature; -1: no such player
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a full pool of that size and a study of "node:storm", sent at once
 std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
 int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent

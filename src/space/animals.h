@@ -194,7 +194,8 @@ inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player'
 inline std::function<void(uint32_t session, int tier)> gAnimalKillInsight; // (#3666) a joined player's kill: research insight for their team
 inline std::function<std::string(uint32_t session)> gAnimalSessionName; // (#3515) a joined player's name, "" if unknown (a pile's owner)
 // Feed (its food from `inv`) or take its product (into `inv`; the tool must be in `inv`) for a remote player; false with why.
-bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before); // before: the items it may change, as they were
+bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before, // before: the items it may change, as they were
+                   const std::function<float(const char*)>& stat = nullptr, const char** xpEvent = nullptr); // (#3361) that player's perks; the XP event earned
 struct AnimalNet {
     uint64_t netId = 0; uint8_t species = 0; uint64_t body = 0; // the body's NetId
     Vector3 pos{}; float heading = 0.0f;                         // body-local, radians
