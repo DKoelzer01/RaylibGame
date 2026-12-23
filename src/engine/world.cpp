@@ -2055,7 +2055,7 @@ static void RequestWater(Planetoid& p, Chunk& c, float priority) {
     c.waterDirty = false;
     c.waterMag = 0;
     std::shared_ptr<const DensityField> field = p.field;
-    std::shared_ptr<const ChunkWaterCache> cache = c.waterCache;
+    std::shared_ptr<const ChunkWaterCache> cache = c.waterCache();
     const uint64_t id = p.id;
     const NodeKey key = c.key;
     auto token = std::make_shared<WaterToken>();
@@ -2090,29 +2090,24 @@ static void UpdateWater(Scene& world) {
         c.waterBusy = false;
         c.waterBuiltAt = now;
         // Cut by terrain the chunk no longer has (a full build after an edit landed meanwhile): drawn again (#382 review).
-        if (r.waterCache != c.waterCache) { c.waterDirty = true; c.waterMag = 255; c.waterDirtySince = now; continue; }
+        if (r.waterCache != c.waterCache()) { c.waterDirty = true; c.waterMag = 255; c.waterDirtySince = now; continue; }
         if (r.waterSeq >= c.waterSeq) c.uploadWater(r);
     }
     // Water caches only for nodes on screen (#382 review: ring and cached nodes kept ~160 KB each, past 128 MB): a node
     // out of the draw list for 5 s drops it; drawn again, its next water change costs one full build.
-    // (#4867) Spread over kSweepSlices frames: a pass starts every 2 s and each frame walks 1/16 of every body's hash buckets
-    // (a one-frame walk over the ~40k-node ring was a periodic hitch). A rehash between slices can make a pass skip or repeat a
-    // few nodes; the next pass catches them.
+    // (#4867) A pass starts every 2 s, walks only the chunks that hold a cache and is spread over kSweepSlices frames (freeing
+    // many at once, or walking the ~40k-node ring, was a periodic hitch).
     static double lastSweep = 0.0;
-    static int sweepSlice = -1; // -1: no pass running, else the next slice
-    constexpr int kSweepSlices = 16;
-    if (sweepSlice < 0 && now - lastSweep > 2.0) { lastSweep = now; sweepSlice = 0; }
-    if (sweepSlice >= 0) {
+    static size_t sweepCursor = 0, sweepStep = 0; // cursor 0: no pass running
+    constexpr size_t kSweepSlices = 16;
+    if (sweepCursor == 0 && now - lastSweep > 2.0) {
+        lastSweep = now;
+        sweepCursor = Chunk::waterCachedCount();
+        sweepStep = (sweepCursor + kSweepSlices - 1) / kSweepSlices;
+    }
+    if (sweepCursor > 0) {
         PROFILE_SCOPE("water: sweep"); // (#4867)
-        for (auto& obj : world.objects)
-            if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
-                const size_t bc = p->nodes.bucket_count();
-                const size_t from = bc * (size_t)sweepSlice / kSweepSlices, to = bc * (size_t)(sweepSlice + 1) / kSweepSlices;
-                for (size_t b = from; b < to; ++b)
-                    for (auto it = p->nodes.begin(b); it != p->nodes.end(b); ++it)
-                        if (it->second->waterCache && !it->second->waterBusy && now - it->second->waterDrawnAt > 5.0) it->second->waterCache.reset();
-            }
-        if (++sweepSlice >= kSweepSlices) sweepSlice = -1;
+        sweepCursor = Chunk::sweepWaterCaches(now, sweepCursor, sweepStep);
     }
     int budget = 64; // water jobs a frame
     // In flight at once: half the workers, so streaming always has the rest (a draining pond kept hundreds a second going).
@@ -2137,7 +2132,7 @@ static void UpdateWater(Scene& world) {
             if (c->waterMag < kShowMag[std::min(c->key.level, 4)] && now - c->waterDirtySince < 3.0) continue;
             --budget;
             const float priority = dist / (1.0f + c->key.level);
-            if (c->waterCache) { RequestWater(*p, *c, priority); continue; }
+            if (c->waterCache()) { RequestWater(*p, *c, priority); continue; }
             c->waterDirty = false; c->waterBuiltAt = now;
             // No cache: a full build keeps one - unless no simulated water reaches the node (then nothing to redraw).
             const WaterField::SnapshotPtr snap = WaterField::Current();
