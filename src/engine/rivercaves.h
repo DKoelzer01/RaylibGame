@@ -7,9 +7,10 @@
 // RAYLIBGAME_RIVER_CAVES (off by default): off, Build gives an empty set. Placement runs on a finished network, as a second
 // stage of S2.
 //
-// Written by RiverCaves_Build from (seed, network, ground, strata); the records are read by nobody yet. After placement,
-// RiverCaves_Finish derives, in the contract's order, the surface share of each reach and then the spring falls (record 2);
-// they are not in the .rivers file yet, and RiverNetwork::waterfalls() does not list the spring falls. Units: points body-local m,
+// Written by RiverCaves_Build from (seed, network, ground, strata); no terrain or water query reads the records yet. After
+// placement, RiverCaves_Finish derives, in the contract's order, the surface share of each reach and then the spring falls
+// (record 2); RiverNetwork::waterfalls() does not list the spring falls. With the switch on the records are appended to the
+// .rivers file (RiverCaves_Store), continue its content hash, and that hash is compared at join. Units: points body-local m,
 // directions unit vectors, levels and heights m above sea level, areas m^2 of drainage, shares Q10 (1024 = all the flow;
 // the sink share, not the play flow share). Reach id = the bake cell of its upstream node. RiverCaves_Hash covers every
 // record field.
@@ -17,6 +18,7 @@
 #include "rivers.h"
 #include <raylib.h>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 class PlanetField;
@@ -100,6 +102,21 @@ bool RiverCaves_Enabled();
 RiverCaveSet RiverCaves_Build(const PlanetField& f);
 // Fills reaches, then springFalls, from the set's sinks (sources first) and springs. Pure.
 void RiverCaves_Finish(const std::vector<CaveFlowNode>& nodes, RiverCaveSet& set);
-uint64_t RiverCaves_Hash(const RiverCaveSet& set);
+// The records' bytes (not the counts), appended to out; RiverCaves_Read takes exactly such bytes, else false.
+void RiverCaves_Write(const RiverCaveSet& set, std::vector<unsigned char>& out);
+bool RiverCaves_Read(const unsigned char* p, size_t n, RiverCaveSet& set);
+// FNV-1a over the records' bytes, continued from h. From a network's contentHash() it is the river content hash with the
+// records appended.
+uint64_t RiverCaves_Hash(const RiverCaveSet& set, uint64_t h = 1469598103934665603ull);
+// The records after the network in its .rivers file (RiverNetwork::Load does not read past the network), with a trailer:
+// length, sum, this file's build stamp, "RCV1". Store replaces an earlier one. Load: false without a whole one of this build.
+bool RiverCaves_Store(const std::string& path, const RiverCaveSet& set);
+bool RiverCaves_Load(const std::string& path, RiverCaveSet& set);
+// The join compare. A host with the switch on adds this line to the Welcome's worldgen text (WorldGenParams_FromText
+// skips it); hash: its river content hash with the records, 0 with no bake-native network.
+std::string RiverCaves_JoinLine(uint64_t hash);
+// What a joining player reads when the host's text and this game differ; "" when they agree. on: this game's switch;
+// ours: this game's hash, or null before its world is generated (then only the switches are compared).
+std::string RiverCaves_JoinRefusal(const std::string& worldgen, bool on, const uint64_t* ours = nullptr);
 
 #endif

@@ -6,7 +6,10 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <unordered_map>
 
 namespace {
@@ -288,26 +291,144 @@ void RiverCaves_Finish(const std::vector<CaveFlowNode>& nodes, RiverCaveSet& set
     }
 }
 
-uint64_t RiverCaves_Hash(const RiverCaveSet& set) {
-    uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](const auto& v) {
-        unsigned char b[sizeof v];
-        std::memcpy(b, &v, sizeof v);
-        for (unsigned char c : b) { h ^= c; h *= 1099511628211ull; }
-    };
-    mix(kRiverCaveVersion);
-    for (const SinkRecord& s : set.sinks) {
-        mix(s.reach); mix(s.t); mix(s.point); mix(s.level); mix(s.share); mix(s.spring); mix(s.radius);
-        for (const Vector3& p : s.passage) mix(p);
-    }
-    for (const SpringRecord& s : set.springs) { mix(s.reach); mix(s.t); mix(s.point); mix(s.level); mix(s.outward); mix(s.river); mix(s.contact); }
-    for (const RiverMouthRecord& m : set.mouths) { mix(m.spring); mix(m.kind); mix(m.level); mix(m.fall); mix(m.point); mix(m.outward); }
-    for (const ReachFlowRecord& r : set.reaches) { mix(r.reach); mix(r.surface); mix(r.dryFrom); }
-    for (const SpringFallRecord& r : set.springFalls) {
-        const RiverNetwork::Fall& v = r.fall;
-        mix(r.spring); mix(r.reach); mix(v.lip); mix(v.down); mix(v.drop); mix(v.top); mix(v.halfWidth); mix(v.poolRadius); mix(v.poolDepth); mix(v.depth);
-    }
+namespace {
+// A .rivers file's records from another build of this file are rebuilt, as its network is from another rivers.cpp.
+constexpr const char* kCaveBuildStamp = __DATE__ " " __TIME__;
+constexpr char kCaveMagic[4] = { 'R', 'C', 'V', '1' };
+constexpr size_t kTrailer = 3 * sizeof(uint64_t) + sizeof kCaveMagic;
+constexpr const char* kJoinKey = "riverCaves ";
+
+uint64_t Fnv(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
+    for (size_t i = 0; i < n; ++i) { h ^= ((const unsigned char*)p)[i]; h *= 1099511628211ull; }
     return h;
+}
+
+// One field list for writing and reading (field by field: the structs have padding).
+struct Put {
+    std::vector<unsigned char>& b;
+    bool ok = true;
+    template <class T> void operator()(const T& v) { const auto* p = (const unsigned char*)&v; b.insert(b.end(), p, p + sizeof v); }
+    template <class T, class F> void list(const std::vector<T>& v, F&& each) { (*this)((uint32_t)v.size()); for (const T& x : v) each(x); }
+};
+struct Get {
+    const unsigned char* p;
+    size_t n, at = 0;
+    bool ok = true;
+    template <class T> void operator()(T& v) {
+        if (!ok || n - at < sizeof v) { ok = false; return; }
+        std::memcpy(&v, p + at, sizeof v);
+        at += sizeof v;
+    }
+    void operator()(bool& v) { uint8_t b = 0; (*this)(b); v = b != 0; }
+    template <class T, class F> void list(std::vector<T>& v, F&& each) {
+        uint32_t c = 0;
+        (*this)(c);
+        if (!ok || c > n - at) { ok = false; return; } // an entry is a byte at least
+        v.clear();
+        for (uint32_t i = 0; i < c && ok; ++i) { v.emplace_back(); each(v.back()); }
+    }
+};
+
+template <class Io, class Set> void Fields(Io& io, Set& set) {
+    io.list(set.sinks, [&](auto& s) {
+        io(s.reach); io(s.t); io(s.point); io(s.level); io(s.share); io(s.spring); io(s.radius);
+        io.list(s.passage, [&](auto& p) { io(p); });
+    });
+    io.list(set.springs, [&](auto& s) { io(s.reach); io(s.t); io(s.point); io(s.level); io(s.outward); io(s.river); io(s.contact); });
+    io.list(set.mouths, [&](auto& m) { io(m.spring); io(m.kind); io(m.level); io(m.fall); io(m.point); io(m.outward); });
+    io.list(set.reaches, [&](auto& r) { io(r.reach); io(r.surface); io(r.dryFrom); });
+    io.list(set.springFalls, [&](auto& r) {
+        io(r.spring); io(r.reach);
+        auto& v = r.fall;
+        io(v.lip); io(v.down); io(v.drop); io(v.top); io(v.halfWidth); io(v.t); io(v.linkLen); io(v.poolRadius); io(v.poolDepth); io(v.depth);
+    });
+}
+
+// The length of the file's records and trailer (0: it ends in none); the records' bytes into body when it is this build's
+// and whole.
+uint64_t Tail(const std::string& path, std::vector<unsigned char>* body) {
+    FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
+    if (!f) return 0;
+    uint64_t len = 0, sum = 0, stamp = 0, tail = 0;
+    char magic[4] = {};
+    long size = 0;
+    if (fseek(f, -(long)kTrailer, SEEK_END) == 0 && fread(&len, sizeof len, 1, f) == 1 && fread(&sum, sizeof sum, 1, f) == 1 &&
+        fread(&stamp, sizeof stamp, 1, f) == 1 && fread(magic, 1, 4, f) == 4 && std::memcmp(magic, kCaveMagic, 4) == 0 &&
+        (size = ftell(f)) > 0 && len <= (uint64_t)size - kTrailer) {
+        tail = len + kTrailer;
+        if (body && stamp == Fnv(kCaveBuildStamp, std::strlen(kCaveBuildStamp)) && fseek(f, -(long)tail, SEEK_END) == 0) {
+            body->resize((size_t)len);
+            if (fread(body->data(), 1, body->size(), f) != body->size() || Fnv(body->data(), body->size()) != sum) body->clear();
+        }
+    }
+    fclose(f);
+    return tail;
+}
+} // namespace
+
+void RiverCaves_Write(const RiverCaveSet& set, std::vector<unsigned char>& out) {
+    Put io{ out };
+    io(kRiverCaveVersion);
+    Fields(io, set);
+}
+
+bool RiverCaves_Read(const unsigned char* p, size_t n, RiverCaveSet& set) {
+    Get io{ p, n };
+    uint32_t version = 0;
+    io(version);
+    if (version != kRiverCaveVersion) return false;
+    RiverCaveSet got;
+    Fields(io, got);
+    if (!io.ok || io.at != n) return false;
+    for (const SinkRecord& s : got.sinks)
+        if (s.spring < 0 || s.spring >= (int)got.springs.size()) return false;
+    set = std::move(got);
+    return true;
+}
+
+uint64_t RiverCaves_Hash(const RiverCaveSet& set, uint64_t h) {
+    std::vector<unsigned char> b;
+    RiverCaves_Write(set, b);
+    return Fnv(b.data(), b.size(), h);
+}
+
+bool RiverCaves_Store(const std::string& path, const RiverCaveSet& set) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return false;
+    if (const uint64_t old = Tail(path, nullptr)) {
+        const uintmax_t size = std::filesystem::file_size(path, ec);
+        if (ec) return false;
+        std::filesystem::resize_file(path, size - old, ec);
+        if (ec) return false;
+    }
+    std::vector<unsigned char> b;
+    RiverCaves_Write(set, b);
+    const uint64_t len = b.size(), sum = Fnv(b.data(), b.size()), stamp = Fnv(kCaveBuildStamp, std::strlen(kCaveBuildStamp));
+    Put io{ b };
+    io(len); io(sum); io(stamp); io(kCaveMagic);
+    FILE* f = fopen(path.c_str(), "ab");
+    if (!f) return false;
+    const bool ok = fwrite(b.data(), 1, b.size(), f) == b.size();
+    return fclose(f) == 0 && ok; // (half written: no whole trailer, so Load refuses it; the network before it is untouched)
+}
+
+bool RiverCaves_Load(const std::string& path, RiverCaveSet& set) {
+    std::vector<unsigned char> body;
+    Tail(path, &body);
+    return !body.empty() && RiverCaves_Read(body.data(), body.size(), set);
+}
+
+std::string RiverCaves_JoinLine(uint64_t hash) { return kJoinKey + std::to_string(hash) + "\n"; }
+
+std::string RiverCaves_JoinRefusal(const std::string& worldgen, bool on, const uint64_t* ours) {
+    const std::string text = "\n" + worldgen, key = std::string("\n") + kJoinKey;
+    const size_t at = text.find(key);
+    if (at == std::string::npos)
+        return on ? "the server has river caves off: start the game without RAYLIBGAME_RIVER_CAVES" : "";
+    if (!on) return "the server has river caves on: start the game with RAYLIBGAME_RIVER_CAVES=1";
+    if (ours && std::strtoull(text.c_str() + at + key.size(), nullptr, 10) != *ours)
+        return "the server's river caves differ from the ones this game built (another build or cache)";
+    return "";
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -388,5 +509,80 @@ TEST(RiverCaves, SpringFallRecord) {
     const uint64_t h = RiverCaves_Hash(set);
     set.springFalls.pop_back();
     EXPECT_NE(RiverCaves_Hash(set), h);
+}
+
+namespace {
+// A set with every kind of record.
+RiverCaveSet CaveRecords() {
+    RiverCaveSet set;
+    set.springs = { CaveSpring(104, 5.0f, 17.0f) };
+    set.springs[0].contact = true;
+    set.sinks = { CaveSink(100, 0.5f, 0) };
+    set.sinks[0].passage = { { 1.0f, 2.0f, 3.0f }, { 4.0f, 5.0f, 6.0f } };
+    set.mouths = { { 0, MouthKind::Dry, CaveLevelClass::Dry40, true, { 7.0f, 8.0f, 9.0f }, { 0.0f, 0.0f, 1.0f } } };
+    RiverCaves_Finish(CaveStem(), set);
+    return set;
+}
+} // namespace
+
+TEST(RiverCaves, RecordsRoundTripAfterTheNetwork) {
+    const RiverCaveSet set = CaveRecords();
+    ASSERT_TRUE(!set.reaches.empty() && set.springFalls.size() == 1u);
+    std::vector<unsigned char> bytes, again;
+    RiverCaves_Write(set, bytes);
+    RiverCaveSet back;
+    ASSERT_TRUE(RiverCaves_Read(bytes.data(), bytes.size(), back));
+    RiverCaves_Write(back, again);
+    EXPECT_EQ(again, bytes);
+    EXPECT_FALSE(RiverCaves_Read(bytes.data(), bytes.size() - 1, back));
+
+    const std::string path = (std::filesystem::temp_directory_path() / "rivercaves-roundtrip.rivers").string();
+    const std::string net = "the network's bytes";
+    auto content = [&path] {
+        std::string s;
+        if (FILE* f = fopen(path.c_str(), "rb")) {
+            for (int ch; (ch = fgetc(f)) != EOF;) s += (char)ch;
+            fclose(f);
+        }
+        return s;
+    };
+    FILE* f = fopen(path.c_str(), "wb");
+    ASSERT_TRUE(f != nullptr);
+    fwrite(net.data(), 1, net.size(), f);
+    fclose(f);
+    EXPECT_FALSE(RiverCaves_Load(path, back)); // a network alone has no records
+    ASSERT_TRUE(RiverCaves_Store(path, set));
+    const std::string one = content();
+    EXPECT_EQ(one.compare(0, net.size(), net), 0);
+    ASSERT_TRUE(RiverCaves_Store(path, set)); // replaced, not piled up
+    EXPECT_EQ(content(), one);
+    ASSERT_TRUE(RiverCaves_Load(path, back));
+    EXPECT_EQ(RiverCaves_Hash(back), RiverCaves_Hash(set));
+    f = fopen(path.c_str(), "r+b");
+    ASSERT_TRUE(f != nullptr);
+    fseek(f, (long)net.size() + 8, SEEK_SET);
+    fputc(one[net.size() + 8] ^ 0x5a, f);
+    fclose(f);
+    EXPECT_FALSE(RiverCaves_Load(path, back)); // damaged
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+TEST(RiverCaves, JoinRefusedOnAnotherHashOrSwitch) {
+    const std::string off = "ocean 0\nmountains 1\n";
+    const uint64_t host = RiverCaves_Hash(CaveRecords(), 7u);
+    RiverCaveSet other = CaveRecords();
+    other.sinks[0].t = 0.6f;
+    const uint64_t differs = RiverCaves_Hash(other, 7u), otherNet = RiverCaves_Hash(CaveRecords(), 8u);
+    EXPECT_NE(differs, host);
+    EXPECT_NE(otherNet, host);
+    const std::string on = off + RiverCaves_JoinLine(host);
+    EXPECT_TRUE(RiverCaves_JoinRefusal(off, false).empty());
+    EXPECT_TRUE(RiverCaves_JoinRefusal(on, true).empty());
+    EXPECT_TRUE(RiverCaves_JoinRefusal(on, true, &host).empty());
+    EXPECT_FALSE(RiverCaves_JoinRefusal(on, true, &differs).empty());
+    EXPECT_FALSE(RiverCaves_JoinRefusal(on, true, &otherNet).empty());
+    EXPECT_FALSE(RiverCaves_JoinRefusal(on, false).empty());
+    EXPECT_FALSE(RiverCaves_JoinRefusal(off, true).empty());
 }
 #endif

@@ -1,0 +1,3 @@
+River caves (#2516): a host with RAYLIBGAME_RIVER_CAVES on adds "riverCaves <hash>" to the Welcome's worldgen text (its
+river content hash with the underground records), and a client whose switch or hash differs leaves at join. No message
+layout change.

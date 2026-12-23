@@ -1274,6 +1274,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     mix(has, sizeof has);
     for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off
+    if (RiverCaves_Enabled()) { mix("RIVER_CAVES", 11); mix(&kRiverCaveVersion, sizeof kRiverCaveVersion); } // (#2516) likewise
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -1375,10 +1376,12 @@ const RiverNetwork* PlanetField::rivers() const {
         const uint64_t key = storeOn && !path.empty() ? riverCacheKey() : 0;
         if (key) riverState->net = loadRivers(path, key);
         riverState->stored = riverState->net != nullptr;
+        riverState->filed = riverState->stored; // (#2516) the file holds this network
         const float loadS = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
         if (!riverState->stored) {
             riverState->net = buildRivers();
-            if (key && !riverState->net->save(path, key)) LOG_WARN("Rivers", "could not write the river network cache %s\n", path.c_str());
+            riverState->filed = key && riverState->net->save(path, key);
+            if (key && !riverState->filed) LOG_WARN("Rivers", "could not write the river network cache %s\n", path.c_str());
         }
         const float totalS = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
         const RiverNetwork::Stats st = riverState->net->stats();
@@ -1406,8 +1409,15 @@ const RiverCaveSet* PlanetField::riverCaves() const {
     // RiverCaves_Build must not reach a cave cell (CaveCell asks for this stage): it reads the network, elevation(),
     // waterElevation() and strataColumn() only.
     std::call_once(riverState->cavesOnce, [this, net] {
-        auto set = std::make_unique<RiverCaveSet>(RiverCaves_Build(*this));
-        riverState->cavesHash = net->contentHash() * 1099511628211ull ^ RiverCaves_Hash(*set);
+        // Records stored after this network are loaded; else built, and appended to the file that holds it.
+        auto set = std::make_unique<RiverCaveSet>();
+        const bool file = riverState->filed && !riverState->dev;
+        if (!(file && riverState->stored && RiverCaves_Load(riverState->cachePath, *set))) {
+            *set = RiverCaves_Build(*this);
+            if (file && !RiverCaves_Store(riverState->cachePath, *set))
+                LOG_WARN("Rivers", "could not write the underground records to %s\n", riverState->cachePath.c_str());
+        }
+        riverState->cavesHash = RiverCaves_Hash(*set, net->contentHash());
         riverState->caves = std::move(set);
         printf("rivers: underground records %zu sinks, %zu springs, %zu spring falls, hash %016llx\n", riverState->caves->sinks.size(),
                riverState->caves->springs.size(), riverState->caves->springFalls.size(), (unsigned long long)riverState->cavesHash);
@@ -6618,6 +6628,21 @@ TEST(Voxel, RiverReachesLeavesTheBakeAlone) {
     EXPECT_EQ(paramsOff, paramsOn);
     EXPECT_NE(riverOff, riverOn);
     EXPECT_EQ(riverOff, RiverCacheKey(RiverNetwork::Params{}, off, f.radius));
+    // (#2516) The river caves' switch: off or "0", the key (and so the stored file) is as without it.
+    auto caves = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_RIVER_CAVES", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_RIVER_CAVES", v, 1); else unsetenv("RAYLIBGAME_RIVER_CAVES");
+#endif
+    };
+    const char* was = getenv("RAYLIBGAME_RIVER_CAVES");
+    const std::string keep = was ? was : "";
+    caves("0");
+    EXPECT_EQ(riverOff, RiverCacheKey(RiverNetwork::Params{}, off, f.radius));
+    caves("1");
+    EXPECT_NE(riverOff, RiverCacheKey(RiverNetwork::Params{}, off, f.radius));
+    caves(was ? keep.c_str() : nullptr);
 }
 
 // (#1977) Biome variants over a whole 60 km planet, at a fixed 100 m elevation (no bake needed): the variant axis is

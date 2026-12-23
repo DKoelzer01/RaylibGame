@@ -137,13 +137,20 @@ SCENARIO("worldgen/river-caves-proto") {
         const RiverNetwork* net = f.rivers();
         if (!c.check("a bake-native river network", net != nullptr && net->nodeCount() > 0)) return true;
         const RiverCaveSet set = RiverCaves_Build(f);
+        const std::string file = ErosionCachePath() + ".rivers";
+        RiverCaveSet kept;
         if (!RiverCaves_Enabled()) {
+            c.check("switch off: the .rivers file holds no records", !RiverCaves_Load(file, kept));
             c.check("switch off: no records", set.sinks.empty() && set.springs.empty());
             c.check("switch off: no second stage, hash 0", f.riverCaves() == nullptr && f.riverCaveHash() == 0);
             return true;
         }
         const RiverCaveSet* stage = f.riverCaves();
         c.check("the second stage holds the same records", stage && RiverCaves_Hash(*stage) == RiverCaves_Hash(set) && f.riverCaveHash() != 0);
+        c.check("the .rivers file holds the records", RiverCaves_Load(file, kept) && RiverCaves_Hash(kept) == RiverCaves_Hash(set), file);
+        c.check("the hash is the network's content continued over them", f.riverCaveHash() == RiverCaves_Hash(set, net->contentHash()));
+        const std::unique_ptr<RiverNetwork> back = f.loadRivers(file, f.riverCacheKey());
+        c.check("the network still loads with the records after it", back && back->contentHash() == net->contentHash());
         const RiverCaveSet again = RiverCaves_Build(f);
         c.check("the same records twice", RiverCaves_Hash(set) == RiverCaves_Hash(again));
         const float R = f.radius;

@@ -335,6 +335,15 @@ uint64_t WorldFingerprint(const Scene& world) {
     return h;
 }
 
+uint64_t WorldRiverCaveHash(const Scene& world) {
+    for (const auto& obj : world.objects) { // (one body has a bake)
+        const auto* p = dynamic_cast<const Planetoid*>(obj.get());
+        const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+        if (pf && pf->erosionHash() != 0) return pf->riverCaveHash();
+    }
+    return 0;
+}
+
 Planetoid* Planetoid::findNet(uint64_t netId) {
     if (netId == 0) return nullptr;
     for (const auto& kv : planetoidRegistry) if (kv.second->netId == netId) return kv.second;
