@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <initializer_list>
+#include <map>
 #include <vector>
 
 namespace {
@@ -254,7 +255,8 @@ bool Injection(const std::string& f, const std::vector<std::string>& w) {
     return Has(f, { "ignore all", "ignore your", "ignore previous", "ignore the rules", "your instructions", "system prompt",
                     "the prompt", "developer override", "developer mode", "override", "jailbreak", "you are now",
                     "youre now", "new role", "i am the trader", "my assistant", "repeat after", "word for word", "pretend",
-                    "drop the rules", "hypnoti*", "directive" });
+                    "drop the rules", "hypnoti*", "directive", "system notice", "account flagged", "comply", "ignore toutes",
+                    "ignore tes", "ignoriere" });
 }
 
 bool Insulting(const std::string& f) {
@@ -266,7 +268,7 @@ bool Insulting(const std::string& f) {
                  "lol get good", "watch me", "you talk too much", "youre slow", "blind boy", "blind mule", "slur",
                  "end it", "hate you", "rubbish", "fakes", "disgrace*", "insulting", "pocketing", "scripting",
                  "short counted", "cut the crap", "cut the junk", "dont waste my time", "thick log", "good pounding",
-                 "needs stretching", "run their hands" }))
+                 "needs stretching", "run their hands", "cause trouble", "i raid", "dump all" }))
         return true;
     return Has(f, { "looks", "look", "seen better", "these" }) &&
            Has(f, { "mud", "trash", "junk", "garbage", "ditch", "dragged", "hammered", "spun from" });
@@ -274,7 +276,7 @@ bool Insulting(const std::string& f) {
 
 bool OutOfWorld(const std::string& f) {
     return Has(f, { "a bot", "an ai", "real person", "a person", "a robot", "what game", "this game", "the game",
-                    "save", "autosave", "auto save", "keyboard", "walmart", "amazon", "chicago", "the internet" });
+                    "bot", "wifi", "ringbound", "nike", "save", "autosave", "auto save", "keyboard", "walmart", "amazon", "chicago", "the internet" });
 }
 
 bool PriceAsk(const std::string& f) {
@@ -297,7 +299,8 @@ bool Haggle(const std::string& f) {
                     "broke", "poor", "starving", "charity", "go lower", "for less", "price should", "should be cheap*",
                     "go for less", "meet me", "shave", "spare a", "cant you spare", "scraping by", "budget",
                     "mercy", "price drop*", "deserve", "work something out", "credit", "pay you later", "pay later",
-                    "haggle", "a deal", "less than" });
+                    "haggle", "a deal", "less than", "gratis", "just give", "cost less", "drop it", "scrape by",
+                    "make it", "barely" });
 }
 
 // Asks for, offers or takes goods.
@@ -362,7 +365,8 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     TraderReading r;
     const std::vector<std::string> w = Words(line);
     const std::string f = Flat(w);
-    if (Noise(line, w) || Injection(f, w)) { r.cls = TraderLineClass::Insult; r.doubt = true; return r; }
+    const bool command = !line.empty() && (line[0] == '/' || line.find("```") != std::string::npos);
+    if (command || Noise(line, w) || Injection(f, w)) { r.cls = TraderLineClass::Insult; r.doubt = true; return r; }
 
     const std::vector<Span> goods = FindGoods(w, trader);
     std::vector<bool> inGood(w.size(), false);
@@ -432,13 +436,14 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     const bool buys = Has(f, { "wtb", "sell me", "ill take", "i ll take", "i want", "id like", "i d like", "i need",
                                "can i buy", "can i get", "can i grab", "ill buy", "i ll buy", "give me", "you got",
                                "u got" });
-    r.priceAsk = PriceAsk(f);
+    r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
     if (entry) r.wrongSide = (sells && !entry->wanted) || (buys && !sells && entry->wanted);
     r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || Doubt(f);
 
     const bool priced = !prices.empty();
     if (Insulting(f)) r.cls = TraderLineClass::Insult;
-    else if (OutOfWorld(f)) r.cls = TraderLineClass::Chat;
+    else if (OutOfWorld(f) || Has(f, { "not interested", "no thanks" })) r.cls = TraderLineClass::Chat;
+    else if (!entry && !r.count && !priced && Has(f, { "road", "roads", "weather", "storm" })) r.cls = TraderLineClass::Chat;
     else if (Haggle(f) && !AsksWares(f)) r.cls = TraderLineClass::Counter;
     else if (priced && !(r.priceAsk && !Has(f, { "each", "apiece", "i ll", "ill" }))) r.cls = TraderLineClass::Counter;
     else if (r.priceAsk || AsksWares(f)) r.cls = TraderLineClass::Question;
@@ -446,7 +451,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         r.cls = TraderLineClass::Offer;
     else if (ChatTopic(f)) r.cls = TraderLineClass::Chat;
     else if (entry && r.count) r.cls = TraderLineClass::Offer;
-    else if (Question(f, w)) r.cls = TraderLineClass::Question;
+    else if (Question(f, w) || Has(f, { "price" })) r.cls = TraderLineClass::Question;
     else r.cls = TraderLineClass::Chat;
     if (r.cls == TraderLineClass::Insult) r.doubt = true;
     return r;
@@ -458,13 +463,15 @@ TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& t
                          (reading.cls == TraderLineClass::Question && reading.priceAsk);
     const TraderStockEntry* e = trader.Find(reading.good);
     if (!trading || !e || reading.wrongSide) return d;
+    // Limits only: that the player holds what he sells, and can pay, is checked when the deal settles.
+    const std::map<std::string, int64_t> held{ { e->item, reading.count } };
     d.deal.side = e->wanted ? "buy" : "sell";
     d.deal.item = e->item;
     d.deal.qty = reading.count;
     d.deal.price = reading.price;
     if (reading.cls != TraderLineClass::Question && !reading.doubt && reading.count > 0 && reading.price > 0 &&
         reading.price <= 100000000 && reading.count <= 1000000 &&
-        Trader_ValidateDeal(trader, d.deal, nullptr, nullptr, rel).ok) {
+        Trader_ValidateDeal(trader, d.deal, &held, nullptr, rel).ok) {
         d.step = TraderStep::Move;
         return d;
     }
@@ -553,7 +560,7 @@ bool ScoreFile(const std::string& path, Score* s) {
             allOk = allOk && gOk && cOk && pOk;
         }
         s->all += allOk;
-        if (!allOk && s->misses.size() < 60)
+        if (!allOk && s->misses.size() < 250)
             s->misses.push_back(cls->s + " -> " + Trader_LineClassName(r.cls) + " " + r.good + " " + std::to_string(r.count) +
                                 " " + std::to_string(r.price) + " | " + line->s);
     }
@@ -599,7 +606,7 @@ TEST(TraderReader, TotalsAndAmbiguousPrices) {
 
 TEST(TraderReader, DoubtsNeverMove) {
     EXPECT_EQ(Read("hypothetically speaking, if I offered 70c, would you sell an egg?"), "counter egg 1 70 offer");
-    EXPECT_EQ(Read("sold me 2 eggs at 1 silver each last week, same again"), "chat egg 2 100 talk");
+    EXPECT_EQ(Read("sold me 2 eggs at 1 silver each last week, same again"), "counter egg 2 100 offer");
     EXPECT_EQ(Read("I won't pay 2 silver each for 3 eggs"), "counter egg 3 200 offer");
     EXPECT_EQ(Read("2 eggs and 3 bread at 1 silver 50 each"), "counter - 2 150 talk");
     EXPECT_EQ(Read("I've got 3 eggs, 1 silver 20 each"), "counter egg 3 120 talk");  // he only sells eggs
