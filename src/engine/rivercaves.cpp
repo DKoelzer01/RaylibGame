@@ -19,6 +19,7 @@ constexpr float kSpringReach = 1500.0f;  // page: within 1.5 km
 constexpr float kDrop = 5.0f;            // page: the spring's river 5 m+ lower
 constexpr float kSlopeMin = 0.01f, kSlopeMax = 0.05f; // page: the passage falls 1-5%
 constexpr float kRoof = 3.0f;            // page: 3 m+ of roof
+constexpr float kBed = 1.5f;             // m the channel bed may lie under the stream's level (the carve cuts 0.8-1.0 m)
 constexpr float kMouthZone = 30.0f;      // m from the spring where the passage runs out through the wall (no roof rule)
 constexpr float kWallRise = 6.0f, kWallRun = 30.0f, kWallReach = 120.0f, kWallStep = 5.0f;
 constexpr uint32_t kFallOneIn = 20;      // page: at most 1 in 20 springs
@@ -86,7 +87,7 @@ bool Passage(const PlanetField& f, Vector3 sink, float sinkLevel, Vector3 spring
         }
         const float len = at[steps];
         // The steepest allowed fall that still starts under the sink's bed.
-        const float slope = std::min(kSlopeMax, (sinkLevel - kRoof - height - floor) / len);
+        const float slope = std::min(kSlopeMax, (sinkLevel - kBed - kRoof - height - floor) / len);
         if (slope < kSlopeMin) continue;
         bool ok = true;
         for (int i = 0; i <= steps && ok; ++i) {
