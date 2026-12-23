@@ -28,6 +28,7 @@ void RealTime() {
 constexpr uint16_t kPort = 27986;
 struct State {
     NetClient bob;
+    NetClient carol; // stays by the plot while bob is away, so the host keeps turning it and publishing its speeds
     uint64_t bodyNet = 0;
     uint32_t plotId = 0;
     int crank = -1, shaft = -1, wheel = -1;
@@ -156,9 +157,16 @@ SCENARIO("net/remote-crank") {
         return true;
     });
     // A wheel with its speed set from the host turns at exactly that until told otherwise: nothing changes while he is away.
-    s.step("a steadily turning wheel: bob hears it", 15.0, [](ScenarioCtx& c) {
+    s.step("a steadily turning wheel: bob hears it", 40.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         Update();
+        if (S.carol.state == NetClient::State::Idle) NetClient_Connect(S.carol, TextFormat("127.0.0.1:%d", kPort), "carol");
+        NetClient_Update(S.carol);
+        if (S.carol.state != NetClient::State::Joined) {
+            c.waitingFor(TextFormat("carol %s", NetClient_StateName(S.carol.state)));
+            if (c.t - S.t0 > 30.0) c.fail("carol not joined after 30 s");
+            return false;
+        }
         if (!WheelHeard()) {
             Factory::SetSourceRpm(c.body->id, S.plotId, S.wheel, 16);
             c.waitingFor("the wheel's speed");
@@ -173,6 +181,7 @@ SCENARIO("net/remote-crank") {
     s.step("he rejoins: the host tells him its speed again", 40.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         RealTime();
+        NetClient_Update(S.carol);
         if (c.clock - S.t0 < 1.0) { c.waitingFor("bob away"); return false; }
         if (S.bob.state == NetClient::State::Idle) NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob");
         NetClient_Update(S.bob);
@@ -182,6 +191,7 @@ SCENARIO("net/remote-crank") {
             return false;
         }
         NetClient_Disconnect(S.bob);
+        NetClient_Disconnect(S.carol);
         return true;
     });
 }
