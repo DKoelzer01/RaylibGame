@@ -706,8 +706,9 @@ std::function<Column(int, int)> River(int x0, int x1) {
 }
 
 TEST(S0Sites, TheSourceRule) {
-    // 13.3 * 1^(5/3) * 0.1 / 0.03 = 44.3 m^3/s; at 2 m and 1% Manning is over Froude 1: 13.3 * 2 * sqrt(9.81 * 2) = 117.8
-    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 1000000, 10000), 44.33e9, 0.1e9);
+    // Manning, 13.3 * 1^(5/3) * sqrt(0.005) / 0.03 = 31.35 m^3/s; at 1% it is over Froude 1: 13.3 * d * sqrt(9.81 d)
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 1000000, 5000), 31.35e9, 0.1e9);
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 1000000, 10000), 41.66e9, 0.1e9);
     EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 2000000, 10000), 117.8e9, 0.3e9);
     EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 460000, 1000), 3.84e9, 0.03e9);
     EXPECT_EQ(s0sites::InflowMm3s(13300, 200000, 1), s0sites::InflowMm3s(13300, 200000, 1000));       // slope held
