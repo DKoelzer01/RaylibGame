@@ -120,7 +120,8 @@ enum class NetMsg : uint8_t {
     Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85, 86 are other open PRs')
     RitualRequest = 89, // client -> server (#5443): start a ritual; the server takes the site, the cost and the gates from its own copy of the player
     RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
-    GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is another branch's)
+    Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
+    GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -590,6 +591,7 @@ struct MsgSyncIndex { uint32_t snapshot = 0; uint16_t page = 0, pages = 1; uint3
 struct MsgSyncWant { uint32_t snapshot = 0; uint32_t total = 0; std::vector<uint8_t> bits; }; // bit i: entry i is wanted
 struct MsgSyncData { uint32_t snapshot = 0, entry = 0, offset = 0, size = 0; std::vector<uint8_t> bytes; };
 struct MsgSyncDone { uint32_t snapshot = 0, entries = 0; uint64_t bytes = 0; };
+struct MsgResync {};
 // #998: the erosion bake file, shipped to a joining client in order on the reliable channel.
 constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
 constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
@@ -620,6 +622,7 @@ void NetWrite(NetWriter& w, const MsgSyncIndex& m);
 void NetWrite(NetWriter& w, const MsgSyncWant& m);
 void NetWrite(NetWriter& w, const MsgSyncData& m);
 void NetWrite(NetWriter& w, const MsgSyncDone& m);
+void NetWrite(NetWriter& w, const MsgResync& m);
 bool NetRead(NetReader& r, MsgHello& m);
 bool NetRead(NetReader& r, MsgWelcome& m);
 bool NetRead(NetReader& r, MsgReject& m);
@@ -644,6 +647,7 @@ bool NetRead(NetReader& r, MsgSyncIndex& m);
 bool NetRead(NetReader& r, MsgSyncWant& m);
 bool NetRead(NetReader& r, MsgSyncData& m);
 bool NetRead(NetReader& r, MsgSyncDone& m);
+bool NetRead(NetReader& r, MsgResync& m);
 void NetWrite(NetWriter& w, const MsgBakeWant& m);
 bool NetRead(NetReader& r, MsgBakeWant& m);
 void NetWrite(NetWriter& w, const MsgBakeData& m);

@@ -31,6 +31,7 @@ struct Trader_Conversation {
     // The [here] time and place of the first turn built with a world (#3123): later turns reuse them, so the system
     // text stays byte-equal for KV reuse. Empty: not read yet. Stock is not frozen, it is read on every turn.
     std::string time, place;
+    unsigned id = 0;   // LlmRequest::conversationId (#3123), given by the first request built for it
 };
 // Append one exchange: push {d, reply} onto history keeping only the last 3 turns (drop the
 // oldest), then round = min(round + 1, 3).
@@ -134,6 +135,8 @@ struct TraderTalk {
 void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
                       Trader_Conversation* conv, int64_t* copper,
                       std::map<std::string, int64_t>* items, const Scene* world = nullptr);
+// #3123: reads what is known of conv's next request ahead, in the background (Llm_Prepare). world as for TalkBegin.
+void Trader_TalkPrepare(const TraderRecord& trader, Trader_Conversation& conv, const Scene* world);
 void Trader_TalkPump(TraderTalk& t);
 void Trader_TalkCancel(TraderTalk& t);
 bool Trader_TalkBusy(const TraderTalk& t);
