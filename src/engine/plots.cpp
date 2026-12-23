@@ -2909,13 +2909,19 @@ Plot* PlotSet::adopt(std::unique_ptr<Plot> plot) {
     plot->id = nextId++;
     plot->version++;
     plot->ringFloor = plot->version; // (#3652)
+    FarShadow_CastersChanged(); // (#4881) a whole plot arrives (a landing) with no section touched
     plots.push_back(std::move(plot));
     return plots.back().get();
 }
 
 std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
     for (auto it = plots.begin(); it != plots.end(); ++it)
-        if (it->get() == plot) { std::unique_ptr<Plot> p = std::move(*it); plots.erase(it); return p; }
+        if (it->get() == plot) {
+            FarShadow_CastersChanged(); // (#4881) and leaves (a launch)
+            std::unique_ptr<Plot> p = std::move(*it);
+            plots.erase(it);
+            return p;
+        }
     return nullptr;
 }
 
@@ -2923,6 +2929,18 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 // ---- Unit tests (#1098): stone buildings need bricks; loose ground and raw stone are terrain only ----
 #include "unit_helpers.h"
 #include "inventory.h"
+
+// (#4881) A launch or landing moves a whole plot between sets: the kept far shadow map must be redrawn.
+TEST(FarShadow, PlotMovesInvalidateTheKeptMap) {
+    PlotSet ground, vehicle;
+    Plot* p = ground.adopt(std::make_unique<Plot>());
+    uint32_t seen = FarShadow_CasterVersion();
+    std::unique_ptr<Plot> moved = ground.release(p);
+    EXPECT_NE(FarShadow_CasterVersion(), seen);
+    seen = FarShadow_CasterVersion();
+    vehicle.adopt(std::move(moved));
+    EXPECT_NE(FarShadow_CasterVersion(), seen);
+}
 
 // (#5422) The founding number: found() gives it, createAt (generators, clients) doesn't; it survives a save and a move to
 // another set (launch / land / dock); the join blob's form leaves it out; playerPlots is in founding order, empty plots left out.

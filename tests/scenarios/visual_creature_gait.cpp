@@ -8,8 +8,10 @@
 #include "animals.h"
 #include "creaturelegs.h"
 #include "player.h"
+#include "scene.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -142,20 +144,43 @@ SCENARIO("visual/creature-gait-flat") {
     });
 }
 
-// (#4881) The same pair from 45 m, past the near shadow map (+-32 m): their shadows lie in the far map. For captures with
-// RAYLIBGAME_FAR_SHADOW_SPREAD=1 RAYLIBGAME_SHADOW_QUALITY=0: the shadows must move with the creatures.
+// (#4881) The same pair from 65 m, well past the near shadow map (+-32 m): their shadows lie in the far map, with the far
+// shadow spread switched on at Low quality. Checks that the far map is kept while the creatures are drawn over it every
+// frame. The captures must show the shadows moving with the creatures.
 SCENARIO("visual/far-shadow-creature") {
     s.tags = { "creatures" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 120.0;
     s.needsRender = true;
-    s.step("two creatures, the camera 45 m off", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 45.0f, 18.0f); });
+    static bool wasSpread;
+    static int wasQuality;
+    s.step("two creatures, the camera 65 m off", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 60.0f, 24.0f); });
+    s.step("far shadow spread on", 5.0, [](ScenarioCtx& c) {
+        wasSpread = c.world.farSpread;
+        wasQuality = Scene_ShadowQuality();
+        c.world.farSpread = true;
+        Scene_SetShadowQuality(0);
+        return true;
+    });
     s.step("settle", 10.0, [](ScenarioCtx& c) { Follow(c); return c.t >= 1.5; });
     s.step("run", 15.0, [](ScenarioCtx& c) {
-        if (G.frames == 0) { Flee(); c.cue(); }
+        if (G.frames == 0) { c.world.resetFarShadowCount(); Flee(); c.cue(); }
         if (!Watch(c, 4.0)) return false;
+        for (uint64_t n : G.net) {
+            const int i = Animals_FindNet(n);
+            if (i < 0) continue; // Watch has failed it
+            const Vector3 at = c.body->toWorld(Animals_Position(i));
+            const Vector3 nearClip = Vector3Transform(at, c.world.lightSpaceNear), farClip = Vector3Transform(at, c.world.lightSpaceMatrix);
+            c.check("the creature is 8 m or more outside the near map", std::max(fabsf(nearClip.x), fabsf(nearClip.y)) > 1.25f);
+            c.check("the creature is inside the far map", std::max(fabsf(farClip.x), fabsf(farClip.y)) < 1.0f);
+        }
+        c.note(c.world.farShadowLine());
+        c.gt("frames with moving casters drawn over the kept map", (double)c.world.farShadowMovers, c.world.farShadowFrames * 0.9);
+        c.gt("frames against twice the static redraws", (double)c.world.farShadowFrames, c.world.farShadowRedraws * 2.0);
         c.shot("far-shadow-creature", 100.0);
+        c.world.farSpread = wasSpread;
+        Scene_SetShadowQuality(wasQuality);
         return true;
     });
 }

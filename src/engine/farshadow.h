@@ -1,7 +1,8 @@
 // (#4881) The far shadow map redraw, spread over frames. The map is kept while the stepped light and a coarse box around
 // the camera hold; a redraw fills a second map over kFarShadowSlices frames and then swaps it in. A map is described in
 // the frame of the body it was drawn on, so reusing it follows the planet's spin. Art models (creatures, avatars, arrows,
-// machine models) are left out of the kept map and drawn every frame into a copy of it, which is what the frame samples.
+// machine models) and vehicle bodies (rockets, contraptions, stations) are left out of the kept map and drawn every frame
+// into a copy of it, which is what the frame samples.
 #pragma once
 #include "dvec3.h"
 #include <raylib.h>

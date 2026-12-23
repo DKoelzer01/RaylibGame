@@ -366,11 +366,7 @@ Scene::Scene(std::string name, bool isActive)
 
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    farSpread = EnvFlag("RAYLIBGAME_FAR_SHADOW_SPREAD");
-    if (farSpread) {
-        farBack = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-        farKept = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    }
+    farSpread = EnvFlag("RAYLIBGAME_FAR_SHADOW_SPREAD"); // its two maps are made by the first shadow pass that wants them
     wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
     if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
@@ -831,7 +827,11 @@ void Scene::drawScene(int gamestate) {
                 shadowCtx.cullAxisPoint = cullCentre; shadowCtx.cullAxisDir = shadowSun;
                 shadowCtx.cullAxisRadius = cullRadius;
                 if (terrainPass) {
-                    for (const auto& obj : objects) obj->drawDepthOnly(shadowCtx);
+                    for (const auto& obj : objects) {
+                        // (#4881) Vehicle bodies (rockets, contraptions, stations) move against the ground: not into a kept map.
+                        if (const auto* p = slice < 0 ? nullptr : dynamic_cast<const Planetoid*>(obj.get()); p && p->vehicle) continue;
+                        obj->drawDepthOnly(shadowCtx);
+                    }
                     for (const auto& obj : rootObject.children) obj->drawDepthOnly(shadowCtx);
                 }
                 // (#4881) the cascade's time by caster: terrain and parts here, trees below, art in the cascade's own mark.
@@ -888,15 +888,22 @@ void Scene::drawScene(int gamestate) {
         out.up = b ? b->dirToWorld(p.up) : p.up;
         return true;
     };
-    auto keptMatrix = [&](const FarShadowPose& p, float distance, const Matrix& proj, Matrix& out) {
+    auto keptMatrix = [&](const FarShadowPose& p, float distance, const Matrix& proj, Matrix& out, Matrix* view = nullptr) {
         Placed at;
-        if (place(p, at)) out = MatrixMultiply(MatrixLookAt(Vector3Add(at.centre, Vector3Scale(at.sun, distance)), at.centre, at.up), proj);
+        if (!place(p, at)) return;
+        const Matrix v = MatrixLookAt(Vector3Add(at.centre, Vector3Scale(at.sun, distance)), at.centre, at.up);
+        out = MatrixMultiply(v, proj);
+        if (view) *view = v;
     };
     if (!gShadowsMinimal) {
     PROFILE_SCOPE("Shadow pass");
     const CascadeClip farClip = CascadeClipFor(shadowFarDistance); // #4840: the far cascade owns 2 km of light distance
     rlSetClipPlanes(farClip.clipNear, farClip.clipFar);
     ++farShadowFrames;
+    if (farSpread && farBack.id == 0 && gShadowQuality < 2) {
+        farBack = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+        farKept = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    }
     if (farSpread && farBack.id > 0 && gShadowQuality < 2) {
         if (!farSched.valid) { BeginTextureMode(shadowMap); ClearBackground(WHITE); EndTextureMode(); } // nothing drawn yet: lit
         const FarShadowPose want = poseOf(centre);
@@ -914,8 +921,24 @@ void Scene::drawScene(int gamestate) {
                 std::swap(farKept, farBack);
             }
         }
-        keptMatrix(farSched.valid ? farSched.front : want, farClip.distance, farProj, lightSpaceMatrix);
-        const bool movers = ArtDraw_QueuedCount() > 0;
+        Matrix farView = MatrixIdentity();
+        keptMatrix(farSched.valid ? farSched.front : want, farClip.distance, farProj, lightSpaceMatrix, &farView);
+        const Frustum farFrustum = Frustum::fromViewProj(lightSpaceMatrix);
+        std::vector<Planetoid*> vehicles; // those with parts in the far box
+        if (farSched.valid)
+            for (const auto& obj : objects) {
+                auto* p = dynamic_cast<Planetoid*>(obj.get());
+                if (!p || !p->vehicle || !p->isActive || !p->plots) continue;
+                for (const auto& pl : p->plots->plots) {
+                    Vector3 c{};
+                    float r = 0.0f;
+                    if (pl->bounds(c, r) && PlotSphereInFrustum(&farFrustum, Vector3Transform(c, pl->cellModel(*p, renderOrigin)), r + kFreeReachM)) {
+                        vehicles.push_back(p);
+                        break;
+                    }
+                }
+            }
+        const bool movers = !vehicles.empty() || ArtDraw_QueuedCount() > 0;
         if (FarShadow_Compose(farSched, act.swap, movers)) {
             rlDrawRenderBatchActive();
             static bool glChecked = false; // the first copy and draw only: a GL error there shows in every frame's
@@ -928,6 +951,13 @@ void Scene::drawScene(int gamestate) {
                 ++farShadowMovers;
                 BeginTextureMode(shadowMap);
                     rlEnableDepthTest();
+                    rlSetMatrixProjection(farProj); // for the vehicles' DrawMesh; EndTextureMode resets both
+                    rlSetMatrixModelview(farView);
+                    RenderContext moverCtx;
+                    moverCtx.depthMaterial = &depthMaterial;
+                    moverCtx.frustum = &farFrustum;
+                    moverCtx.renderOrigin = renderOrigin;
+                    for (Planetoid* p : vehicles) p->drawDepthOnly(moverCtx);
                     ArtDraw_DrawDepth(lightSpaceMatrix);
                     rlDisableDepthTest();
                 EndTextureMode();
