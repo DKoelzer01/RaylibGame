@@ -3736,17 +3736,6 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     return v;
 }
 
-// The bound follows densityNear's gates: the crags (6 m), stones and rock features (depth > -14) and cave rubble
-// (depth > -12) end by 14 m, the 3D band by kBand3DAbove. S0Terrain.NothingAboveAirFrom samples it.
-float PlanetField::airFrom(Vector3 dir) const {
-    if (!moon) {
-        const Vector3 s = Vector3Scale(dir, radius);
-        IslandInfo is;
-        if (IslandInCell(*this, (int)floorf(s.x / kIslandCell), (int)floorf(s.y / kIslandCell), (int)floorf(s.z / kIslandCell), is)) return INFINITY;
-    }
-    return gTerrain3D ? kBand3DAbove : 14.0f;
-}
-
 void PlanetField::baseDensityBlock(Vector3 o, float stride, int S, float fp, float* out) const {
     BlockGrid g;
     if (!prepareBlock(o, stride, S, fp, g)) { DensityField::baseDensityBlock(o, stride, S, fp, out); return; }

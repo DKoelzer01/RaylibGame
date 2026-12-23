@@ -528,9 +528,6 @@ public:
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }
-    // Metres over the column's surface elevation from which densityInColumn(footprint 0, col null) is air all the way up,
-    // in the column at dir; infinity where a floating island may hang. Edits are not in it.
-    float airFrom(Vector3 dir) const;
 private:
     std::shared_ptr<RiverState> riverState;
     unsigned int riverSeed = 0;
