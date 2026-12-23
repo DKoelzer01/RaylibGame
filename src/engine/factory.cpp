@@ -1375,7 +1375,7 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
             else refund(was);
             old.erase(o);
         } else if (const auto pend = pendingTubes.find(key); pend != pendingTubes.end()) {
-            if (pend->second.size() >= 2) { line.rr = atoi(pend->second[0].c_str()); srcRR = atoi(pend->second[1].c_str()); }
+            if (pend->second.size() >= 2) { line.rr = std::max(0, atoi(pend->second[0].c_str())); srcRR = std::max(0, atoi(pend->second[1].c_str())); } // they index the ties
             read(pend->second, 2, 3);
             pendingTubes.erase(pend);
         } else if (const auto belt = pendingBelts.find(key); belt != pendingBelts.end()) {
@@ -1406,12 +1406,13 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         }
         if (const int src = MachineAtEnd(ports, ps.tubeRuns[li], pts[0], pts[1]); src >= 0) { ps.tubeLoads.push_back({ (int)li, src }); ps.tubeLoaderIdle.push_back(0); }
     }
-    // A packet whose destination this layout no longer reaches gets another (none: -1, it takes the first way open).
+    // A packet whose destination this layout no longer reaches gets another, backed up or not: it can wait for it, and
+    // without one it could run into a dead end. (None reachable: -1, it takes the first way open.)
     for (size_t li = 0; li < ps.tubes.size(); ++li)
         for (TubePacket& p : ps.tubes[li].packets) {
             if (p.dest >= 0 && Tube_Reaches(ps.tubes, (int)li, p.item, p.dest)) continue;
             int cursor = 0;
-            const int to = Tube_ChooseDest(ps.tubes, (int)li, p.item, cursor, [](int, int) { return true; });
+            const int to = Tube_ChooseDest(ps.tubes, (int)li, p.item, cursor, [](int, int) { return true; }, false);
             p.dest = to >= 0 ? ps.tubes[to].sink : -1;
         }
 }
@@ -9149,6 +9150,32 @@ TEST(Factory, TubeItemsAnOlderSaveWroteAsBeltLinesLoadIntoTheTube) { // (#1695)
     for (int t = 0; t < 100; ++t) TickPlot(ps, 1, made, active);
     EXPECT_EQ(CountItems(ps.machines[ps.byPart.at(1)].in.data(), kChestSlots, tables.item("stone")), 2);
     EXPECT_TRUE(refunds.empty());
+    MbReset();
+}
+
+TEST(Factory, ATubeSaveWithNegativeCursorsLoadsThemAsZero) { // (#1695)
+    LoadRecipes();
+    MbReset();
+    Factory::LoadSaved(9, { "t 7 1 -5 -3 stone 100 -1" });
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kTube1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(InTubes(ps), 1);
+    EXPECT_EQ(ps.tubes[0].rr, 0);
+    EXPECT_EQ(ps.tubeSrcRR[0], 0);
+    MbReset();
+}
+
+TEST(Factory, ATubePacketGetsADestinationThatIsBackedUp) { // (#1695)
+    LoadRecipes();
+    MbReset();
+    std::string line = "t 7 1 0 0 stone 0 -1";
+    for (int i = 0; i < 13; ++i) line += " stone 16 -1"; // the whole run, front at its end and tail at its start
+    Factory::LoadSaved(9, { line });
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kTube1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(InTubes(ps), 14);
+    EXPECT_EQ(ps.tubes[0].tailPos, 0);
+    for (const TubePacket& p : ps.tubes[0].packets) EXPECT_EQ(p.dest, 1);
     MbReset();
 }
 
