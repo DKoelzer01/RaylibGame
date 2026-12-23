@@ -11,6 +11,8 @@ supersedes: []
 verified: 2026-12-22 83a98d1e kb-review-3893
 status: draft
 ---
+Env only, in no preset until measured (#4888, `src/engine/presetknobs.h`): `RAYLIBGAME_SHADOW_MAP` (256-4096, default 2048), `RAYLIBGAME_TREE_DIST` (100-10000 m), `RAYLIBGAME_GRASS_DIST` (10-200 m).
+
 The quality options in `GameSettings` are applied in `Settings_ApplyGraphics` (VSync, FPS cap and FOV in `Settings_Apply`); it does not pick values by GPU. Terrain detail Low also forces anti-aliasing off.
 
 **Scaled by a setting.**
