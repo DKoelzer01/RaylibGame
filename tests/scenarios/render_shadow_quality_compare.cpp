@@ -25,6 +25,8 @@
 #include "world.h"
 #include <raymath.h>
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <memory>
 
 namespace {
@@ -276,7 +278,10 @@ SCENARIO("render/shadow-quality-compare") {
 
     // One view: the camera, the sun and the level are set every frame of both steps. 25 degrees: long shadows, so the wide
     // cascade has something to show.
-    auto AddView = [&s](const char* label, const View* view, int quality, bool minimal, float elev = 25.0f, bool sideways = false) {
+    // Scratch: RAYLIBGAME_CMP_VIEWS=a,b grabs only those preset/oldmin pairs.
+    const char* want = std::getenv("RAYLIBGAME_CMP_VIEWS");
+    auto AddView = [&s, want](const char* label, const View* view, int quality, bool minimal, float elev = 25.0f, bool sideways = false) {
+        if (want) return;
         const std::string name = label;
         auto idleAt = std::make_shared<double>(-1.0);
         s.step(name + ": settle", 150.0, [view, quality, minimal, elev, sideways, idleAt](ScenarioCtx& c) {
@@ -324,7 +329,8 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("forest-dusk-minimal", &S.forest, 0, true, 4.0f, true);
 
     // (#5604) The same view with the minimum preset and with the old one.
-    auto AddPreset = [&s](const char* label, const View* view, float elev = 25.0f, bool sideways = false) {
+    auto AddPreset = [&s, want](const char* label, const View* view, float elev = 25.0f, bool sideways = false) {
+        if (want && (std::string(",") + want + ",").find(std::string(",") + label + ",") == std::string::npos) return;
         for (bool old : { false, true }) {
             const std::string name = std::string(old ? "oldmin-" : "preset-") + label;
             auto idleAt = std::make_shared<double>(-1.0);
