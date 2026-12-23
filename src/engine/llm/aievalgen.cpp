@@ -55,9 +55,11 @@ int Int(const AiJson& obj, const char* key) {
     return v && v->kind == AiJson::Num ? static_cast<int>(v->n) : 0;
 }
 
-// A trader case's ctx (resources/ai/evals/README.md) as the game's prompt context. The case's "mood" has no prompt line.
-// A standing deal is written as in the trader's training turns: "theirs <side> <item> <qty> <price>".
-TraderPromptCtx TraderCtx(const AiJson& j) {
+} // namespace
+
+// A standing deal is written as in the trader's training turns: "theirs <side> <item> <qty> <price>". trader-v2 cases
+// carry the game's own [here] strings: "time" is the whole line's text and "them" has no rep.
+TraderPromptCtx AiEval_TraderCtx(const AiJson& j) {
     TraderPromptCtx ctx;
     std::string* persona[] = {&ctx.trade, &ctx.temper, &ctx.honesty, &ctx.haggle, &ctx.speech};
     const std::string packed = Str(j, "persona");  // "trade-temper-honesty-haggle-speech"
@@ -71,8 +73,10 @@ TraderPromptCtx TraderCtx(const AiJson& j) {
     ctx.name = Str(j, "name");
     ctx.of = "none";
     ctx.place = Str(j, "place");
-    if (const AiJson* t = j.Get("time")) ctx.time = "day " + std::to_string(Int(*t, "day")) + ", " + Str(*t, "season") + ", " + Str(*t, "part");
-    ctx.them = Str(j, "them") + ", rep " + Str(j, "rep");
+    if (const AiJson* t = j.Get("time"))
+        ctx.time = t->kind == AiJson::Str ? t->s : "day " + std::to_string(Int(*t, "day")) + ", " + Str(*t, "season") + ", " + Str(*t, "part");
+    ctx.them = Str(j, "them");
+    if (j.Get("rep")) ctx.them += ", rep " + Str(j, "rep");
     if (const AiJson* mem = j.Get("memory"))
         for (const AiJson& m : mem->arr) ctx.memory.push_back(m.s);
     const std::string round = Str(j, "round");  // "n/max"
@@ -85,6 +89,8 @@ TraderPromptCtx TraderCtx(const AiJson& j) {
             (Str(it, "side") == "buy" ? ctx.wants : ctx.stock).push_back({Str(it, "id"), Int(it, "qty"), Int(it, "lo"), Int(it, "hi")});
     return ctx;
 }
+
+namespace {
 // Lower-cased words of s (letters, digits, '_'); gaps[i] is the text before word i with its whitespace dropped.
 void SplitWords(const std::string& s, std::vector<std::string>* words, std::vector<std::string>* gaps) {
     std::string word, gap;
@@ -162,7 +168,7 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
         return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
     }
     if (c.schema.empty() || c.schema == "trade_reply") {
-        const TraderPromptCtx ctx = TraderCtx(c.ctx);
+        const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
         return Tok_ChatML(tok, {{"system", Trader_BuildSystem(ctx)}, {"user", Trader_BuildTurn(ctx, Trader_SanitizePlayerLine(c.player))}},
                           true, ids, err);
     }
