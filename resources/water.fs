@@ -40,13 +40,16 @@ uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box
 uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's radius (m), zw: columns east, north
 uniform float s0Top;             // the box's height (m)
 uniform ivec4 s0Wet[128];        // a row of the box: bit x & 31 of int x >> 5
+uniform vec4 s0Low[64];          // per 8 x 8 columns, 16 tiles a row: old water lower than this (m over the floor) stays
 bool s0Covered(vec3 p) {
     vec3 d = p - s0Anchor;
     float h = dot(d, s0Up);
-    if (h < -1.0 || h > s0Top + 1.0) return false;
+    if (h > s0Top + 1.0) return false;
     vec2 c = vec2(dot(d, s0East), dot(d, s0North)) / (s0Frame.y + h) * s0Frame.x + 0.5 * s0Frame.zw; // s0spot's columns
     if (any(lessThan(c, vec2(0.0))) || any(greaterThanEqual(c, s0Frame.zw))) return false;
     ivec2 q = ivec2(c);
+    int tile = (q.y >> 3) * 16 + (q.x >> 3);
+    if (h < s0Low[tile >> 2][tile & 3]) return false; // a cave under the river
     return (s0Wet[q.y][q.x >> 5] & (1 << (q.x & 31))) != 0;
 }
 
@@ -203,7 +206,7 @@ void main()
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
     if (hfMode == 1 && fragHF > 0.99) discard; // all three vertices flagged (interpolated 1): a triangle across the seam stays
     if (hfMode == 2 && fragHF < 0.99) discard;
-    if (s0Hide != 0 && s0Covered(fragPosition)) discard;
+    if (s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition)) discard; // water only: not oil, lava
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the
