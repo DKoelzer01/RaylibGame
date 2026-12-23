@@ -14,9 +14,11 @@
 #include "startphases.h"
 #include "worldtypes.h"
 #include "factory.h"
+#include "contraption.h"
 #include "fluid.h"
 #include "fluid_render.h"
 #include "saveversion.h"
+#include "s0save.h"
 #include "savemigrate.h"
 #include "net.h"
 #include "rivers.h"
@@ -27,6 +29,7 @@
 #include "waterhf.h"
 #include "translucent.h"
 #include "uniformcache.h"
+#include "manadrift.h"
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -47,6 +50,7 @@
 #include <map>
 #include <mutex>
 #include <future>
+#include <string>
 #include <random>
 #include <unordered_set>
 #include <atomic>
@@ -214,6 +218,8 @@ Planetoid::Planetoid(std::string name, DVec3 wp, Vector3 rotation, float scale, 
     // Smallest level whose 2x2x2 root nodes (coords -1..0) cover the body plus room for added material.
     while (kVoxelSize * (float)(CHUNK_SIZE << rootLevel) < radius + 24.0f) rootLevel++;
     planetoidRegistry[id] = this;
+    auto small = std::const_pointer_cast<DensityField>(field); // (#2788) no worker has the field yet
+    if (auto* pf = dynamic_cast<PlanetoidField*>(small.get())) { pf->oreSeed = seed_; pf->bodyName = name; }
 }
 
 Planetoid::~Planetoid() { planetoidRegistry.erase(id); }
@@ -257,6 +263,7 @@ struct FingerprintSamples { std::weak_ptr<const FieldPtr::element_type> field; b
 std::mutex gFingerprintMutex;
 std::vector<FingerprintSamples> gFingerprintCache;
 std::future<void> gFingerprintWarm;
+bool gFingerprintWarmExpected = false; // (#2824) not started yet (the world is still loading)
 
 std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
@@ -288,12 +295,21 @@ std::vector<float> FingerprintSamplesOf(const FieldPtr& field, bool flat) {
 }
 }
 
+void WorldFingerprint_ExpectWarm() { gFingerprintWarmExpected = true; }
+bool WorldFingerprint_Ready() {
+    return !gFingerprintWarmExpected && (!gFingerprintWarm.valid() || gFingerprintWarm.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+}
+
 void WorldFingerprint_Warm(const Scene& world) {
+    gFingerprintWarmExpected = false;
     std::vector<std::pair<FieldPtr, bool>> fields;
     for (const auto& obj : world.objects)
         if (const auto* p = dynamic_cast<const Planetoid*>(obj.get()); p && NetId_Kind(p->netId) == NetKind::Body && p->field) fields.push_back({ p->field, p->flat });
-    gFingerprintWarm = std::async(std::launch::async, [fields]() {
+    const char* e = getenv("RAYLIBGAME_FINGERPRINT_HOLD"); // tests (#2824): a slow warm-up, held until this file exists
+    const std::string hold = e ? e : "";
+    gFingerprintWarm = std::async(std::launch::async, [fields, hold]() {
         const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; !hold.empty() && i < 3000 && !std::filesystem::exists(hold); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100)); // (5 min at most)
         for (const auto& [f, flat] : fields) FingerprintSamplesOf(f, flat);
         printf("server: the world fingerprint's samples took %.1f s (on a worker)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     });
@@ -783,11 +799,13 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             Translucent_BindOnce(bind, sh);
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
-            const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
-            static UniformLocs<3> cache; // (#4854)
-            const int* locs = cache.get(sh, { "translucent", "fieldFade", "time" });
+            const ManaDrift drift = ManaDriftAt(GetTime());
+            const float whole = 1.0f;
+            static UniformLocs<4> cache; // (#4854)
+            const int* locs = cache.get(sh, { "translucent", "fieldFade", "driftInner", "driftOuter" });
             const int loc = locs[0], fadeLoc = locs[1];
-            SetShaderValue(sh, locs[2], &t, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sh, locs[2], drift.inner.data(), SHADER_UNIFORM_VEC3);
+            SetShaderValue(sh, locs[3], drift.outer.data(), SHADER_UNIFORM_VEC3);
             SetShaderValue(sh, fadeLoc, &fade, SHADER_UNIFORM_FLOAT);
             SetShaderValue(sh, loc, &field, SHADER_UNIFORM_INT);
             DrawMesh(mesh, material, model);
@@ -796,6 +814,7 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             if (calls) ++*calls;
         });
     };
+    PROFILE_SCOPE("drawList:translucent"); // (#4869) one zone per pass over the draw list
     for (Chunk* ch : p.drawList) {
         if (ch->transFading.vaoId > 0 && now - ch->transFadeT0 >= Chunk::kFieldFadeSeconds) { UnloadMesh(ch->transFading); ch->transFading = Mesh{}; }
         if ((ch->transMesh.vaoId == 0 && ch->transFading.vaoId == 0) || ch->fadeOut || !ch->isActive) continue;
@@ -858,17 +877,21 @@ void Planetoid::draw(const RenderContext& ctx) {
     const double now = GetTime();
     // #243: nodes done fading out leave the list here, each frame, cheaply (re-running the LOD selection every frame while
     // a fade lasted cost walking ~2 ms of CPU); the next LOD pass frees them as undesired.
+    { PROFILE_SCOPE("drawList:fade erase");
     if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; }))
         drawList.erase(std::remove_if(drawList.begin(), drawList.end(), [&](Chunk* c) {
             if (!c->fadeOut || now - c->fadeT0 < Chunk::kLodFadeSeconds) return false;
             c->fadeOut = false; c->fadeT0 = -1.0;
             return true;
         }), drawList.end());
+    }
+    { PROFILE_SCOPE("drawList:queue");
     for (Chunk* c : *list) {
         if (!gOcclusionSkip.empty() && gOcclusionSkip.count(c)) continue; // #134 experiment
         if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal(), c->lodFade(now)); continue; }
         if (c->fadeOut) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
         c->drawChunk(c2, placer.model(c->key));
+    }
     }
     ArenaCull cull;
     cull.frustum = ctx.frustum;
@@ -917,11 +940,13 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Nearest first: with the stencil set up by the scene (one water layer per pixel), the closest
     // surface claims the pixel and overlapping LOD copies of the sea behind it are skipped.
     std::vector<std::pair<float, Chunk*>> order;
+    { PROFILE_SCOPE("drawList:water collect");
     for (Chunk* ch : drawList) {
         if (ch->waterMesh.vaoId == 0 || ch->fadeOut) continue; // a node fading out (#243): its replacement draws the water
         const Matrix m = placer.model(ch->key);
         const float h = ch->key.size() * 0.5f;
         order.push_back({ Vector3DistanceSqr(Vector3Transform({ h, h, h }, m), ctx.cameraPos), ch });
+    }
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     if (!c2.waterHandOver) {
@@ -951,6 +976,7 @@ void Planetoid::drawFoliage(const RenderContext& ctx) {
     const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
     const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
     rlSetUniform(ctx.grassOccluderLoc, occluder, RL_SHADER_UNIFORM_VEC4, 1);
+    PROFILE_SCOPE("drawList:foliage");
     for (Chunk* ch : drawList) if (ch->key.stride() <= 1.0f && !ch->fadeOut) ch->drawGrass(ctx, placer.model(ch->key)); // the levels that carry grass (foliage.cpp); not a node fading out (#243)
 }
 
@@ -971,6 +997,7 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     const bool column = ctx.cullAxisRadius > 0.0f;
     const Vector3 pL = column ? toLocal(ctx.cullAxisPoint) : Vector3{}, dL = column ? dirToLocal(ctx.cullAxisDir) : Vector3{};
     const float rL = column ? ctx.cullAxisRadius / std::max(scale, 1e-6f) : 0.0f;
+    { PROFILE_SCOPE("drawList:depth"); // once per body and cascade
     for (Chunk* c : drawList) {
         // (#2340) A node fading out (#243) casts no shadow: the main pass splits the pixels between it and its replacement
         // by screen noise, but the shadow map would hold both surfaces, and where the old one lies in front of the new one
@@ -985,6 +1012,7 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
         }
         if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal()); continue; } // frustum-culled on the GPU (depth ignores the clip)
         c->drawChunkDepth(c2, placer.model(c->key));
+    }
     }
     ArenaCull cull;
     cull.frustum = ctx.frustum;
@@ -2039,7 +2067,7 @@ static void RequestWater(Planetoid& p, Chunk& c, float priority) {
     c.waterDirty = false;
     c.waterMag = 0;
     std::shared_ptr<const DensityField> field = p.field;
-    std::shared_ptr<const ChunkWaterCache> cache = c.waterCache;
+    std::shared_ptr<const ChunkWaterCache> cache = c.waterCache();
     const uint64_t id = p.id;
     const NodeKey key = c.key;
     auto token = std::make_shared<WaterToken>();
@@ -2074,28 +2102,24 @@ static void UpdateWater(Scene& world) {
         c.waterBusy = false;
         c.waterBuiltAt = now;
         // Cut by terrain the chunk no longer has (a full build after an edit landed meanwhile): drawn again (#382 review).
-        if (r.waterCache != c.waterCache) { c.waterDirty = true; c.waterMag = 255; c.waterDirtySince = now; continue; }
+        if (r.waterCache != c.waterCache()) { c.waterDirty = true; c.waterMag = 255; c.waterDirtySince = now; continue; }
         if (r.waterSeq >= c.waterSeq) c.uploadWater(r);
     }
     // Water caches only for nodes on screen (#382 review: ring and cached nodes kept ~160 KB each, past 128 MB): a node
     // out of the draw list for 5 s drops it; drawn again, its next water change costs one full build.
-    // (#4867) Spread over kSweepSlices frames: a pass starts every 2 s and each frame walks 1/16 of every body's hash buckets
-    // (a one-frame walk over the ~40k-node ring was a periodic hitch). A rehash between slices can make a pass skip or repeat a
-    // few nodes; the next pass catches them.
+    // (#4867) A pass starts every 2 s, walks only the chunks that hold a cache and is spread over kSweepSlices frames (freeing
+    // many at once, or walking the ~40k-node ring, was a periodic hitch).
     static double lastSweep = 0.0;
-    static int sweepSlice = -1; // -1: no pass running, else the next slice
-    constexpr int kSweepSlices = 16;
-    if (sweepSlice < 0 && now - lastSweep > 2.0) { lastSweep = now; sweepSlice = 0; }
-    if (sweepSlice >= 0) {
-        for (auto& obj : world.objects)
-            if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
-                const size_t bc = p->nodes.bucket_count();
-                const size_t from = bc * (size_t)sweepSlice / kSweepSlices, to = bc * (size_t)(sweepSlice + 1) / kSweepSlices;
-                for (size_t b = from; b < to; ++b)
-                    for (auto it = p->nodes.begin(b); it != p->nodes.end(b); ++it)
-                        if (it->second->waterCache && !it->second->waterBusy && now - it->second->waterDrawnAt > 5.0) it->second->waterCache.reset();
-            }
-        if (++sweepSlice >= kSweepSlices) sweepSlice = -1;
+    static size_t sweepCursor = 0, sweepStep = 0; // cursor 0: no pass running
+    constexpr size_t kSweepSlices = 16;
+    if (sweepCursor == 0 && now - lastSweep > 2.0) {
+        lastSweep = now;
+        sweepCursor = Chunk::waterCachedCount();
+        sweepStep = (sweepCursor + kSweepSlices - 1) / kSweepSlices;
+    }
+    if (sweepCursor > 0) {
+        PROFILE_SCOPE("water: sweep"); // (#4867)
+        sweepCursor = Chunk::sweepWaterCaches(now, sweepCursor, sweepStep);
     }
     int budget = 64; // water jobs a frame
     // In flight at once: half the workers, so streaming always has the rest (a draining pond kept hundreds a second going).
@@ -2104,6 +2128,7 @@ static void UpdateWater(Scene& world) {
         auto* p = dynamic_cast<Planetoid*>(obj.get());
         if (!p || !p->isActive) continue;
         const Vector3 cam = p->toLocal(world.camera.position);
+        PROFILE_SCOPE("drawList:water update");
         for (Chunk* c : p->drawList) {
             c->waterDrawnAt = now;
             if (!c->waterDirty || c->waterBusy || !c->ready || budget <= 0 || gWaterInFlight.load() >= maxInFlight) continue;
@@ -2119,7 +2144,7 @@ static void UpdateWater(Scene& world) {
             if (c->waterMag < kShowMag[std::min(c->key.level, 4)] && now - c->waterDirtySince < 3.0) continue;
             --budget;
             const float priority = dist / (1.0f + c->key.level);
-            if (c->waterCache) { RequestWater(*p, *c, priority); continue; }
+            if (c->waterCache()) { RequestWater(*p, *c, priority); continue; }
             c->waterDirty = false; c->waterBuiltAt = now;
             // No cache: a full build keeps one - unless no simulated water reaches the node (then nothing to redraw).
             const WaterField::SnapshotPtr snap = WaterField::Current();
@@ -2379,7 +2404,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     for (auto& obj : world.objects) {
         if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
             stats.nodes += (int)p->nodes.size();
-            for (Chunk* c : p->drawList) stats.chunks += c->hasMesh() ? 1 : 0;
+            { PROFILE_SCOPE("drawList:stats"); for (Chunk* c : p->drawList) stats.chunks += c->hasMesh() ? 1 : 0; }
             stats.edits += (int)p->edits->strokes;
         }
     }
@@ -2973,6 +2998,7 @@ void unloadWorld(Scene& world) {
     const auto waitUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
     while (Jobs().running() > 0 && std::chrono::steady_clock::now() < waitUntil) std::this_thread::yield();
     Factory::Reset();      // machines belong to the old bodies
+    Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
@@ -3358,6 +3384,7 @@ bool SaveWorld(Scene& world) {
     std::filesystem::rename(tmpPath, SAVE_PATH_STR, ec); // replaces the old save in one step
     if (ec) { LOG_ERROR("World", "%s: could not replace the save: %s\n", SAVE_PATH, ec.message().c_str()); return false; }
     LOG_INFO("World", "saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
+    s0save::AfterWorldSave(SAVE_PATH_STR); // (#5739) S0 water, beside the save
     BackupSave();
     return true;
 }
@@ -3392,6 +3419,8 @@ void BackupSave(const char* prefix) {
     if (ec) { LOG_WARN("World", "backup of %s: %s\n", SAVE_PATH, ec.message().c_str()); return; }
     const fs::path players = SAVE_PATH_STR + ".players";
     if (fs::exists(players, ec)) fs::copy(players, to / players.filename(), fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    const fs::path s0 = s0save::PathFor(SAVE_PATH_STR); // (#5739)
+    if (fs::exists(s0, ec)) fs::copy_file(s0, to / s0.filename(), fs::copy_options::overwrite_existing, ec);
     std::vector<fs::path> all;
     for (const auto& e : fs::directory_iterator(root, ec)) if (e.is_directory() && e.path().filename().string().rfind("pre-v", 0) != 0) all.push_back(e.path());
     std::sort(all.begin(), all.end());
@@ -3603,7 +3632,9 @@ bool LoadWorldSave(Scene& world) {
                             lms(lt0), regenMs, regionsMs, plotsMs, fluidMs, lms(lt0) - regenMs - regionsMs - plotsMs - fluidMs);
     // Every body is in its saved state now (rotation above): positions kept in a body's frame go back to world space here
     // (#901: the player's record was read in the extras, before the rotation came back, and stood on the wrong ground).
+    Contraption_LoadDone(world); // (#3839) lifted bodies join the world, posed on their parents' saved rotation
     if (loadDoneHook) loadDoneHook();
+    s0save::AfterWorldLoad(); // (#5739)
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade
     return true;

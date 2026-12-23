@@ -35,7 +35,7 @@ transmute.txt #2389, the transmutation circle part and its strain #2391, chamber
   `beltsim.h` header comment "no code calls it yet (PR 3)" is stale: `factory.cpp` includes `beltsim.h` and `beltsync.h` and keeps
   `beltRuns` and `belts` per run (#1735 PRs 3 and 4). Item nets stay until the conversion is built.
 - Bugs filed from the card review: #3001 (saved recipe index loaded unchecked), #3004 (rotary pump on an essence run
-  not refused), #3005 (MbStart starts alternate rows without the alternate being chosen).
+  not refused).
 - Essence spills do not reach the fluid sim yet (comment in `src/space/alchemy.cpp:Alchemy_Update`).
 
 **Known test problems (all open):** #2422 (factory/rotation fails in ~10% of runner runs), #2497

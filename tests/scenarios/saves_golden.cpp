@@ -1,7 +1,7 @@
 // saves/golden-write and saves/golden-load (#1693): golden saves, one per save version, kept in git under tests/saves/v<N>/.
 //
 // golden-write builds a small known world (seed 42, the sandbox plane): a plot with a chest holding known items and a campfire
-// holding coal, a carved pit in the ground, the player at a known spot; saves it and copies the save (the world file, the
+// holding coal, a piston holding a filled chest mid-move (#3839), a carved pit in the ground, the player at a known spot; saves it and copies the save (the world file, the
 // player records, the region files; not the backups or the erosion cache) into <run dir>/golden-v<kSaveVersion>/ together with
 // facts.txt (what it built, read back by golden-load). The command that produces a new one:
 //   $GAME --seed 42 --scenario saves/golden-write --scenario-out <dir>   ->  <dir>/saves/golden-write/golden-v13/
@@ -10,10 +10,13 @@
 // golden-load loads every tests/saves/v*/ through the migration chain (a copy beside the run's save: the load never touches
 // the committed files) and checks facts.txt against the loaded world. No directory yet: it notes so and passes.
 #include "scenario.h"
+#include "contraption.h"
 #include "factory.h"
 #include "gamesave.h"
+#include "packs.h"
 #include "player.h"
 #include "plots.h"
+#include "rotationplot.h"
 #include "saveversion.h"
 #include "world.h"
 #include <raymath.h>
@@ -63,7 +66,28 @@ void CopySave(const fs::path& from, const fs::path& to) {
     }
 }
 
-struct Built { uint32_t plotId = 0; int chest = -1, fire = -1; Vector3 dig{}; } B;
+// (#5638, from v18) The pack table as facts lines.
+std::string PackFacts() {
+    std::ostringstream f;
+    const PackTable& t = Packs_Host();
+    for (const auto& [n, p] : t.packs) {
+        f << "pack " << n << " " << p.tier << "\n";
+        for (size_t i = 0; i < p.cells.size(); ++i)
+            if (!p.cells[i].id.empty()) f << "pack_cell " << n << " " << i << " " << p.cells[i].id << " " << p.cells[i].centi << "\n";
+    }
+    if (t.next > 1) f << "pack_next " << t.next << "\n";
+    return f.str();
+}
+
+struct Built { uint32_t plotId = 0; int chest = -1, fire = -1, piston = -1, carried = -1; Vector3 dig{}; } B;
+
+// (#3839) The chest a moving drive carries: on the moving body's one plot, under its old part index.
+std::vector<std::pair<std::string, int>> CarriedChest(int part) {
+    if (Contraption_All().size() != 1) return {};
+    const Planetoid* v = Planetoid::findNet(Contraption_All()[0].vehicleNetId);
+    if (!v || !v->plots || v->plots->plots.empty()) return {};
+    return Factory::ChestContents(v->id, v->plots->plots[0]->id, part);
+}
 }
 
 SCENARIO("saves/golden-write") {
@@ -77,7 +101,7 @@ SCENARIO("saves/golden-write") {
         const Vector3 dir = c.spawnDirLocal();
         const float ground = c.field->radius + c.field->elevation(dir);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
-        Plot* plot = c.body->plots->plotFor(Vector3Scale(dir, ground + 1.0f), 0.0f, true);
+        Plot* plot = c.body->plots->found(Vector3Scale(dir, ground + 1.0f)); // (#5422) a player's plot: it carries a founding number
         B.plotId = plot->id;
         B.chest = plot->place({ PartType::Chest, { 0, 0, 0 }, 0 });
         B.fire = plot->place({ PartType::Campfire, { 4, 0, 0 }, 0 });
@@ -87,6 +111,18 @@ SCENARIO("saves/golden-write") {
         Factory::Insert(c.body->id, B.plotId, B.chest, "iron_ingot", 40);
         Factory::Insert(c.body->id, B.plotId, B.chest, "copper_ingot", 7);
         Factory::InsertFuel(c.body->id, B.plotId, B.fire, "coal", 3);
+        // (#3839) A piston facing +x with a filled chest, and a cube that holds the load mid-move.
+        B.piston = plot->place({ PartType::Piston, { 0, 2, 8 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+        B.carried = plot->place(RotationPlot_PartAt(PartType::Chest, { 1, 2, 8 }, 0));
+        if (!c.check("piston and its chest placed", B.piston >= 0 && B.carried >= 0)) return true;
+        std::vector<std::pair<Int3, CellShape>> cells;
+        Plot::Footprint(plot->parts[B.carried], cells);
+        int front = 1;
+        for (const auto& cell : cells) front = std::max(front, cell.first.x);
+        c.check("the holding cube placed", plot->place({ PartType::Cube, { front + 2, 2, 8 }, 0, 0 }) >= 0);
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        Factory::Insert(c.body->id, B.plotId, B.carried, "gold_ingot", 12);
         Factory::WaitTicks(5);
         // A pit 12 m along the ground from the start.
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(dir, { 0.0f, 1.0f, 0.0f }));
@@ -97,11 +133,31 @@ SCENARIO("saves/golden-write") {
         c.camera(Vector3Add(B.dig, Vector3Scale(dir, 6.0f)), B.dig, dir);
         return true;
     });
+    s.step("the powered piston takes its chest", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("the chest to be held mid-move");
+        Plot* plot = c.body->plots->byId(B.plotId);
+        if (Contraption_All().empty()) {
+            Contraption drive;
+            const char* why = nullptr;
+            if (!c.check("the drive registers", Contraption_Assemble(*plot, c.body->netId, B.piston, drive, &why), why ? why : "")) return true;
+            c.check("the shaft placed", plot->place({ PartType::Shaft, { 0, 2, 7 }, 0, 0 }) >= 0);
+        }
+        if (c.t < 4.0) return false;
+        const Contraption& r = Contraption_All()[0];
+        c.check("held mid-move", r.state == kContraptionExtending && r.progress > 0 && r.progress < kPistonStroke);
+        return true;
+    });
     s.step("save and copy the save directory", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("the terrain edit applied");
-        if (c.T < 1.0) return false;
+        if (c.t < 1.0) return false;
         Factory::Sync(c.world);
         Factory::WaitTicks(3);
+        // (#5638) A backpack with its first and last cell filled; a second number used and gone, so pack_next says more than the packs.
+        Packs_Host() = PackTable{};
+        const uint32_t pk = Packs_Host().create(1);
+        Packs_Host().packs[pk].cells.front() = { "iron_ingot", 1250, -1 };
+        Packs_Host().packs[pk].cells.back() = { "coal", 300, -1 };
+        Packs_Host().lose(Packs_Host().create(0), "golden");
         const bool saved = SaveWorld(c.world);
         if (!c.check("saved", saved)) return true;
         const fs::path out = fs::path(Scenario_RunDir()) / ("golden-v" + std::to_string(kSaveVersion));
@@ -117,6 +173,10 @@ SCENARIO("saves/golden-write") {
         f << "plot " << B.plotId << " chest " << B.chest << " fire " << B.fire << "\n";
         for (const auto& [item, n] : Factory::ChestContents(c.body->id, B.plotId, B.chest)) f << "chest_item " << item << " " << n << "\n";
         f << "fire_coal " << FuelOf(c, c.body->id, B.plotId, B.fire) << "\n";
+        const Contraption& r = Contraption_All()[0];
+        f << "drive " << r.state << " " << r.progress << " " << B.carried << "\n";
+        for (const auto& [item, n] : CarriedChest(B.carried)) f << "drive_chest " << item << " " << n << "\n";
+        f << PackFacts();
         std::ofstream(out / "facts.txt") << f.str();
         c.note("golden save written to " + out.string());
         c.check("the copy holds the world file", fs::exists(out / "world.sav"));
@@ -203,17 +263,37 @@ SCENARIO("saves/golden-load") {
         // The chest holds what was put in: every chest_item fact (several lines: read the file again).
         std::ifstream in(L.copy / "facts.txt");
         std::string line;
-        std::map<std::string, int> want;
+        std::map<std::string, int> want, wantCarried;
         while (std::getline(in, line)) {
             std::istringstream ls(line);
             std::string key, item;
             int n = 0;
-            if ((ls >> key >> item >> n) && key == "chest_item") want[item] = n;
+            if (!(ls >> key >> item >> n)) continue;
+            if (key == "chest_item") want[item] = n;
+            if (key == "drive_chest") wantCarried[item] = n;
         }
         std::map<std::string, int> got;
         for (const auto& [item, n] : Factory::ChestContents(body->id, plotId, chest)) got[item] += n;
         c.check(name + ": the chest's items", got == want, std::to_string(got.size()) + " kinds, wanted " + std::to_string(want.size()));
         c.eq(name + ": the campfire's coal", FuelOf(c, body->id, plotId, fire), std::atof(L.facts["fire_coal"].c_str()));
+        if (L.facts.count("drive")) { // (#3839, from v16) a drive saved mid-move with a filled chest
+            const std::vector<double> d = vals("drive");
+            if (c.check(name + ": one drive", d.size() == 3 && Contraption_All().size() == 1)) {
+                c.eq(name + ": the drive's state", Contraption_All()[0].state, d[0]);
+                c.eq(name + ": the drive's progress", Contraption_All()[0].progress, d[1]);
+                std::map<std::string, int> carried;
+                for (const auto& [item, n] : CarriedChest((int)d[2])) carried[item] += n;
+                c.check(name + ": the carried chest's items", carried == wantCarried && !carried.empty(), std::to_string(carried.size()) + " kinds, wanted " + std::to_string(wantCarried.size()));
+            }
+        }
+        std::ifstream again(L.copy / "facts.txt");
+        std::string packs;
+        while (std::getline(again, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("pack", 0) == 0) packs += line + "\n";
+        }
+        if (std::atoi(L.facts["version"].c_str()) >= 18) c.check(name + ": the golden holds a pack", !packs.empty());
+        c.check(name + ": the pack table", PackFacts() == packs, PackFacts());
         ++L.i; L.phase = 0;
         return false;
     });

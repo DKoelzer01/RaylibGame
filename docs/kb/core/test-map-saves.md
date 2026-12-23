@@ -4,7 +4,7 @@ title: Tests that guard saves and migration
 kind: test-map
 area: core
 topics: [saves, tests, scenarios, golden]
-sources: [tests/scenarios/saves_golden.cpp, tests/scenarios/saves_roundtrip.cpp, tests/scenarios/saves_migrate.cpp, tests/scenarios/saves_frame_jump.cpp, tests/scenarios/saves_server_player.cpp, tests/saves/v13/facts.txt, tests/saves/v14/facts.txt, "src/space/gamesave.cpp:TEST(SaveVersions, OnlyTheSupportedRangeOpens)", "src/engine/plots.cpp:TEST(PartPalette, NamesRoundTripAndOldOrdersMap)", src/engine/savemigrate.cpp, "#1693", "#1881", "#1272", "#2074", "#2157"]
+sources: [tests/scenarios/saves_golden.cpp, tests/scenarios/saves_roundtrip.cpp, tests/scenarios/saves_migrate.cpp, tests/scenarios/saves_frame_jump.cpp, tests/scenarios/saves_server_player.cpp, tests/saves/v13/facts.txt, tests/saves/v14/facts.txt, "src/space/gamesave.cpp:TEST(SaveVersions, OnlyTheSupportedRangeOpens)", "src/engine/plots.cpp:TEST(PartPalette, NamesRoundTripAndOldOrdersMap)", src/engine/savemigrate.cpp, "#1693", "#1881", "#1272", "#2074", "#2157", "src/engine/world.cpp:SaveWorld", "src/engine/composed.cpp:Composed_ConvertInventory", "#3539", "#3551"]
 paths: [tests/scenarios/saves_golden.cpp, tests/scenarios/saves_roundtrip.cpp, tests/scenarios/saves_migrate.cpp, tests/saves]
 confidence: code-verified
 supersedes: []
@@ -37,3 +37,7 @@ src/engine/plots.cpp; `SaveReadLines.StripsCarriageReturnsOnEveryLineIncludingTh
 
 Where they run: sandbox-world ones are in the hosted null-GL shards unless excluded; planet ones on the runner
 (`core.test-map-where-tests-run`).
+
+**Traps.**
+- The world file's `time` line follows the world clock, which advances every frame. A byte-compare takes the second save in the load's own frame (as `saves/roundtrip` does) or lists the line in `kMoves` (#3539).
+- A damaged record can carry any count: the `slot` line only checks `c > 0`. Code that turns a saved count into an amount or a loop bound must cap it (as `Composed_ConvertInventory` and `Inventory::addAmount` do). `SaveTest.FuzzedPlayerRecordsNeverBreakTheRead` is where such counts show up (#3551).

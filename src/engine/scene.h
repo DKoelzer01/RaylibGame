@@ -51,7 +51,34 @@ extern bool benchMode; // true in --bench runs: no input-driven camera, scripted
 void Scene_SetShadowQuality(int quality);
 int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
+// (#4881) "Minimal", below Low (not in the menu yet): no sun shadow maps at all; the shaders gate the sun by the sky terms
+// instead (shadow.glsl sunGate). RAYLIBGAME_SHADOWS_MINIMAL=1 starts in it.
+// Known limits, accepted for this lowest level (board #6811): a low sun under an open-sided roof reads as plain shade (the
+// flags look straight up, where High's maps light the blocks); paler streaks near the top of a dug shaft's walls (a guess:
+// the 2 m depth rule is interpolated between vertices, so part of a wall triangle still takes sun).
+void Scene_SetShadowsMinimal(bool on);
+bool Scene_ShadowsMinimal();
+float Scene_SunShutAt(Vector3 renderPos); // Minimal, while a scene draws: how roofed or buried the point is (0 open .. 1); else 0
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
+// (#4845) The sun's shader colour: k (0..255, after cloud) times the tint, blue 6/255 up, in float (not stepped by a Color).
+Vector3 Scene_SunColour(float k, Vector3 tint);
+
+// One shadow cascade's clip planes and depth range from its light distance in metres (#4840): the
+// light camera sits `distance` back along the sun, the ortho box spans twice that, and the depth
+// range is the far plane minus one (the near plane's value in clip space).
+struct CascadeClip { float distance; float clipNear; float clipFar; float depthRange; };
+inline CascadeClip CascadeClipFor(float distance) { return { distance, 1.0f, distance * 2.0f, distance * 2.0f - 1.0f }; }
+
+// (#4840) The shadow box's vec2 uniforms (shadow.glsl), x near and y far cascade, as the terrain and the foliage shaders
+// both get them. Data, so a unit test holds type and count against the GLSL: a wrong one is only a GL error at run time
+// (the value stays 0 and the sun shadows are gone), which the null GL in CI cannot see.
+struct ShadowVecUniform { const char* name; float value[2]; int type; int count; };
+inline std::array<ShadowVecUniform, 2> ShadowBoxUniforms(float nearHalfExtent, float farHalfExtent, float nearDistance, float farDistance, int mapSize) {
+    return { { { "shadowTexel", { 2.0f * nearHalfExtent / mapSize, 2.0f * farHalfExtent / mapSize }, SHADER_UNIFORM_VEC2, 1 },
+               { "shadowDepthRange", { CascadeClipFor(nearDistance).depthRange, CascadeClipFor(farDistance).depthRange }, SHADER_UNIFORM_VEC2, 1 } } };
+}
+// render/foliage-shadows: the shaders bound as foliage (grass, trees, parts, water) read "shadows off"; the terrain keeps them.
+inline bool gFoliageSunShadowsOff = false;
 
 class Scene {
     public:
@@ -63,6 +90,7 @@ class Scene {
         Camera3D camera{}; // Camera for the scene
 
         std::vector<Light> lights; // Array of lights in the scene
+        Vector3 sunColour{ 1, 1, 1 }; // (#4845) slot 0's colour (sun or moon) as the shaders get it; lights[0].color is not used for it
         std::vector<LocalLight> localLights; // lamps, campfires, glowing machines, render space: filled by the game each frame (#139)
         HotShader lighting{ "resources/lighting.vs", "resources/lighting.fs" };
         HotShader depth{ "resources/depth.vs", "resources/depth.fs" };
@@ -121,6 +149,7 @@ class Scene {
         Vector3 sunDirection = { 1.0f, 0.0f, 0.0f };
         float shadowHalfExtent = 200.0f;   // half-width of the orthographic shadow box
         float sunDistance = 500.0f;
+        float shadowFarDistance = 2000.0f;
         Vector3 shadowSunLocal{ 0, 1, 0 }; uint64_t shadowSunBody = 0; // the stepped shadow light direction (ground frame)
 
         bool debugDraw = false;  // F3: light marker, shadow box, shadow-map preview
@@ -139,6 +168,7 @@ class Scene {
         float lightning = 0.0f;          // (#1162) a lightning flash now, 0..1 (set by the game): lights the sky and clouds
         Vector3 lightningDir = { 0, 1, 0 }; //   toward lightningDir (world, unit) and lifts the open-sky ambient briefly
         Vector3 cloudDrift = { 0, 0, 0 }; // weather: how far the wind has carried the clouds (planet-local m)
+        std::function<void()> onDrawOpaque3D; // (#4839) opaque world drawing + its flushes, run before the SSR copy and the water pass
         std::function<void()> onDraw3D;  // extra world-space drawing at the end of the main pass
         // (#2581) After the translucent flush, same lighting: what writes no depth and must not be painted over by glass
         // in front of it (particles).
@@ -146,12 +176,15 @@ class Scene {
         // (#2454) Art models for this frame (ArtDraw_Submit), before the shadow pass: they cast shadows and draw after onDraw3D.
         std::function<void()> onSubmitModels;
         std::function<void(Shader&)> frameLighting;  // set during onDraw3D: binds shadow cascades + headlamp to a shader
+        int opaqueDrawn = 0;             // (#4839) test hook: opaque creatures drawn so far this frame (Animals_Draw3D adds)
+        int opaqueDrawnBeforeWater = 0;  //   the value where the SSR copy and the water pass begin: 0 if they were drawn after
         Vector3 frameSun{ 0, 1, 0 }, frameAmbient{}, frameFog{}, frameAmbientUp{}; /* frameAmbientUp: hemisphere ambient up, #130 */ float frameFogDensity = 0.0f;
         Vector3 sunFade{ 0, 0, 0 };            // 1 - the sun light's colour this frame (#276: warm and dim when low), for shadow.glsl's sunTint()
         Vector3 lightDirection{ 1, 0, 0 };     // the directional light this frame: the sun, or the moon at night (#224); the sky keeps sunDirection
         float sunEclipse = 1.0f; // the share of the star's disc a moon leaves uncovered at the camera (1 = all; #1273, RAYLIBGAME_STAR=1)
         float moonLight = 0.0f, moonPhase = 0.0f; // the moon's share as the light (0..1) and its lit fraction (#224)
         Vector4 frameFogShell{};
+        std::function<void(Shader&)> frameSkyHaze; // (#4844) sets skyphys_haze.glsl's uniforms for this frame's haze
         // (#2140) The main view's frustum (render space) while onDraw3D runs, so its paths (animals, machine details, crops,
         // avatars, flares, waterfalls, particles) skip what is out of view. True outside onDraw3D, with frustum culling off
         // (the F-key debug toggle), and for the shadow passes, which never call it.

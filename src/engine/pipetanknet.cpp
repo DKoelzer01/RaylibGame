@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 
 int64_t PipeTankNet_RunCapacityMl(const ConduitRun& run) {
@@ -118,121 +119,102 @@ bool AddContent(PipeTankNetwork& net, int fluid, int64_t amount, int64_t residue
     net.residue += residue;
     return true;
 }
-} // namespace
 
-std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwork>& old, const std::vector<ConduitRun>& runs, int* refusedJoins) {
+// Carries the content of `old` onto `nw`, freshly built networks with capacities set and no content.
+std::vector<PipeTankNetwork> Carry(const std::vector<PipeTankNetwork>& old, std::vector<PipeTankNetwork> nw, int* refusedJoins) {
     if (refusedJoins) *refusedJoins = 0; // safety net counter
 
-    std::vector<PipeTankNetwork> nw = PipeTankNet_Build(runs);
-    if (nw.empty()) return nw;
-
-    // Map runId -> old-network index
-    std::map<int, int> runToOldNet;
-    for (size_t i = 0; i < old.size(); i++) {
-        for (int runId : old[i].runIds) {
-            runToOldNet[runId] = (int)i;
-        }
+    std::map<int64_t, size_t> memberNet;
+    for (size_t i = 0; i < nw.size(); i++) {
+        for (int64_t id : nw[i].runIds) memberNet[id] = i;
     }
 
-    // For each old network, find which new networks hold its runs
-    // oldNetIndex -> (newNetIndex -> runCount)
-    std::map<int, std::map<int, int>> oldToNew;
-    for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
-        for (int runId : old[oldIdx].runIds) {
-            auto it = runToOldNet.find(runId);
-            if (it == runToOldNet.end()) continue; // run not in old? shouldn't happen
-            // Find which new network holds this run
-            for (size_t newIdx = 0; newIdx < nw.size(); newIdx++) {
-                for (int nid : nw[newIdx].runIds) {
-                    if (nid == runId) {
-                        oldToNew[oldIdx][(int)newIdx]++;
-                        break;
-                    }
-                }
-            }
+    for (const PipeTankNetwork& o : old) {
+        std::map<size_t, int64_t> dests; // new network index (ascending) -> how many of o's members it holds
+        for (int64_t id : o.runIds) {
+            auto it = memberNet.find(id);
+            if (it != memberNet.end()) dests[it->second]++;
         }
-    }
+        if (dests.empty()) continue; // all members removed: nothing carries
 
-    // For each old network, split its tank if it spans multiple new networks
-    // oldNetIndex -> (sorted list of (newNetIndex, runCount), parts)
-    std::map<int, std::vector<std::pair<int, int>>> oldToDestSorted;
-    for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
-        const auto& dests = oldToNew[oldIdx];
-        std::vector<std::pair<int, int>> sorted;
+        // PipeTank_Split gives the remainder to the lowest indices; reversed weights give it to the highest
+        std::vector<int64_t> weightsRev;
+        for (auto it = dests.rbegin(); it != dests.rend(); ++it) weightsRev.push_back(it->second);
+        std::vector<PipeTank> partsRev;
+        // a single destination takes the tank as it is: Split's amount * members can overflow on a hostile save
+        if (dests.size() == 1) partsRev = { o.tank };
+        else if (!PipeTank_Split(o.tank, weightsRev, partsRev)) continue;
+
+        size_t i = 0;
         for (const auto& d : dests) {
-            sorted.push_back(d); // (newNetIndex, runCount)
-        }
-        std::sort(sorted.begin(), sorted.end()); // sort by newNetIndex ascending
-        oldToDestSorted[oldIdx] = sorted;
-    }
-
-    std::map<int, std::vector<PipeTank>> oldToParts;
-    for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
-        const auto& dests = oldToDestSorted[oldIdx];
-        if (dests.empty()) continue; // no runs carried
-
-        if (dests.size() == 1) {
-            // Single destination: whole tank carries
-            oldToParts[oldIdx].push_back(old[oldIdx].tank);
-        } else {
-            // Multiple destinations: split by weights (run counts), destinations ascending
-            // PipeTank_Split distributes remainder to lowest indices; reverse to give it to highest
-            std::vector<int64_t> weightsRev;
-            for (auto it = dests.rbegin(); it != dests.rend(); ++it) {
-                weightsRev.push_back(it->second);
-            }
-            std::vector<PipeTank> partsRev;
-            if (!PipeTank_Split(old[oldIdx].tank, weightsRev, partsRev)) {
-                continue;
-            }
-            // Reverse parts back to match ascending destination order
-            std::vector<PipeTank> parts(partsRev.rbegin(), partsRev.rend());
-            oldToParts[oldIdx] = parts;
-        }
-    }
-
-    // For each new network, join all parts from old networks that contribute to it
-    for (size_t newIdx = 0; newIdx < nw.size(); newIdx++) {
-        // For each old network that has runs in this new network
-        for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
-            const auto& dests = oldToDestSorted[oldIdx];
-            
-            // Find the part index: position in the sorted destination list
-            int partIdx = -1;
-            for (size_t i = 0; i < dests.size(); i++) {
-                if (dests[i].first == (int)newIdx) {
-                    partIdx = (int)i;
-                    break;
-                }
-            }
-            if (partIdx < 0 || partIdx >= (int)oldToParts[oldIdx].size()) continue;
-
-            const PipeTank& part = oldToParts[oldIdx][partIdx];
+            const PipeTank& part = partsRev[dests.size() - 1 - i];
             // the residue goes with the amount's remainder: the highest-index destination
-            const int64_t residue = partIdx + 1 == (int)dests.size() ? old[oldIdx].residue : 0;
-            if (!AddContent(nw[newIdx], part.fluid, part.amount, residue) && refusedJoins) {
-                (*refusedJoins)++;
-            }
-        }
-
-        // Recompute capacity from runs in this new network
-        int64_t totalCap = 0;
-        for (const ConduitRun& r : runs) {
-            for (int nid : nw[newIdx].runIds) {
-                if (r.id == nid) {
-                    totalCap += PipeTankNet_RunCapacityMl(r);
-                    break;
-                }
-            }
-        }
-        nw[newIdx].tank.capacity = totalCap;
-        while (nw[newIdx].residue >= kPipeTankFillUnitsPerCell && nw[newIdx].tank.amount < totalCap) {
-            nw[newIdx].tank.amount++;
-            nw[newIdx].residue -= kPipeTankFillUnitsPerCell;
+            const int64_t residue = ++i == dests.size() ? o.residue : 0;
+            if (!AddContent(nw[d.first], part.fluid, part.amount, residue) && refusedJoins) (*refusedJoins)++;
         }
     }
 
+    for (PipeTankNetwork& net : nw) {
+        while (net.residue >= kPipeTankFillUnitsPerCell && net.tank.amount < net.tank.capacity) {
+            net.tank.amount++;
+            net.residue -= kPipeTankFillUnitsPerCell;
+        }
+    }
     return nw;
+}
+
+// cell key: 21 bits per coordinate, so a face neighbour is one step added or taken
+constexpr int64_t kKeyBias = 1 << 20;
+constexpr int64_t kKeySteps[3] = { int64_t(1) << 42, int64_t(1) << 21, 1 };
+} // namespace
+
+int64_t PipeTankNet_CellKey(CInt3 cell) {
+    return (cell.x + kKeyBias) * kKeySteps[0] + (cell.y + kKeyBias) * kKeySteps[1] + (cell.z + kKeyBias);
+}
+
+std::vector<PipeTankNetwork> PipeTankNet_BuildCells(const std::vector<CInt3>& cells) {
+    std::set<int64_t> left;
+    for (const CInt3& cell : cells) left.insert(PipeTankNet_CellKey(cell));
+
+    std::vector<PipeTankNetwork> networks;
+    while (!left.empty()) {
+        PipeTankNetwork net;
+        net.runIds.push_back(*left.begin()); // the lowest key left: networks come out ascending
+        left.erase(left.begin());
+        for (size_t at = 0; at < net.runIds.size(); ++at) {
+            for (int64_t step : kKeySteps) {
+                for (int64_t n : { net.runIds[at] - step, net.runIds[at] + step }) {
+                    if (left.erase(n)) net.runIds.push_back(n);
+                }
+            }
+        }
+        std::sort(net.runIds.begin(), net.runIds.end());
+        net.tank.capacity = (int64_t)net.runIds.size() * kPipeTankCellMl;
+        networks.push_back(net);
+    }
+    return networks;
+}
+
+std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwork>& old, const std::vector<ConduitRun>& runs, int* refusedJoins) {
+    return Carry(old, PipeTankNet_Build(runs), refusedJoins);
+}
+
+std::vector<PipeTankNetwork> PipeTankNet_RebuildCells(const std::vector<PipeTankNetwork>& old, const std::vector<CInt3>& cells, int* refusedJoins) {
+    return Carry(old, PipeTankNet_BuildCells(cells), refusedJoins);
+}
+
+bool PipeTankNet_PlaceCellOk(const std::vector<PipeTankNetwork>& nets, CInt3 cell) {
+    const int64_t key = PipeTankNet_CellKey(cell);
+    PipeTankNetwork sum;
+    for (const PipeTankNetwork& net : nets) {
+        bool touches = false;
+        for (int64_t step : kKeySteps) {
+            touches = touches || std::binary_search(net.runIds.begin(), net.runIds.end(), key - step) ||
+                      std::binary_search(net.runIds.begin(), net.runIds.end(), key + step);
+        }
+        if (touches && !AddContent(sum, net.tank.fluid, net.tank.amount, net.residue)) return false;
+    }
+    return true;
 }
 
 bool PipeTankNet_PlaceOk(const std::vector<PipeTankNetwork>& nets, const std::vector<ConduitRun>& runs, const ConduitRun& candidate) {
@@ -242,7 +224,7 @@ bool PipeTankNet_PlaceOk(const std::vector<PipeTankNetwork>& nets, const std::ve
         if (!std::binary_search(joined.runIds.begin(), joined.runIds.end(), candidate.id)) continue;
         PipeTankNetwork sum;
         for (const PipeTankNetwork& net : nets) {
-            const bool touches = std::any_of(net.runIds.begin(), net.runIds.end(), [&](int id) {
+            const bool touches = std::any_of(net.runIds.begin(), net.runIds.end(), [&](int64_t id) {
                 return std::binary_search(joined.runIds.begin(), joined.runIds.end(), id);
             });
             if (touches && !AddContent(sum, net.tank.fluid, net.tank.amount, net.residue)) return false;
@@ -262,14 +244,14 @@ std::string PipeTankNet_SaveLines(const std::vector<PipeTankNetwork>& nets) {
 }
 
 bool PipeTankNet_LoadLine(std::vector<PipeTankNetwork>& nets, const char* line) {
-    int id = 0, fluid = 0;
-    long long amount = 0, residue = 0;
-    if (sscanf(line, " pipetank %d %d %lld %lld", &id, &fluid, &amount, &residue) != 4) return false;
+    int fluid = 0;
+    long long id = 0, amount = 0, residue = 0;
+    if (sscanf(line, " pipetank %lld %d %lld %lld", &id, &fluid, &amount, &residue) != 4) return false;
     constexpr long long kMax = 1000000000000000LL; // keeps amount * 255 inside int64
     if (fluid < 0 || amount < 0 || amount > kMax || residue < 0 || residue > kMax) return false;
     for (PipeTankNetwork& net : nets) {
         // one line per network: a second one would create fluid
-        if (std::binary_search(net.runIds.begin(), net.runIds.end(), id)) return !HasContent(net) && AddContent(net, fluid, amount, residue);
+        if (std::binary_search(net.runIds.begin(), net.runIds.end(), (int64_t)id)) return !HasContent(net) && AddContent(net, fluid, amount, residue);
     }
     return false;
 }
@@ -349,6 +331,41 @@ int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, co
         if (E == deb) tank.fluid = kPipeTankEmpty;
     }
     return credited;
+}
+
+int64_t PipeTankNet_UnitsForRoom(const PipeTank& tank, int64_t residue, int64_t roomLitres) {
+    const int64_t want = roomLitres * 1000 * kPipeTankFillUnitsPerCell - (tank.amount * kPipeTankFillUnitsPerCell + residue);
+    return want <= 0 ? 0 : (want + kPipeTankCellUnitMl - 1) / kPipeTankCellUnitMl;
+}
+
+PipeTankPass PipeTankNet_RunPass(PipeTank& tank, int64_t& residue, int64_t intakeUnits, const std::vector<int>& roomLitres,
+                                 int outlets, PipeTankLedger* ledger) {
+    PipeTankPass pass;
+    tank.capacity = INT64_MAX / 1024; // a pass-through: throughput is not limited by the pipes' volume
+    const int64_t units = std::max<int64_t>(0, intakeUnits);
+    const int64_t total = tank.amount * kPipeTankFillUnitsPerCell + residue + units * kPipeTankCellUnitMl; // 1/255 ml
+    const int64_t avail = total / kPipeTankFillUnitsPerCell;                                                 // ml
+    int64_t roomSum = 0;
+    for (int r : roomLitres) roomSum += std::max(0, r);
+    const int64_t tanks = (int64_t)roomLitres.size();
+    const int64_t share = outlets > 0 ? avail * tanks / std::max<int64_t>(1, tanks + outlets) : avail;
+    PipeTankNetTick tick;
+    tick.pumpUnits = { units };
+    int64_t drawnMl = 0;
+    for (int r : roomLitres) {
+        const int64_t room = std::max(0, r);
+        const int64_t litres = roomSum > 0 ? std::min(room, share * room / roomSum / 1000) : 0;
+        pass.drawLitres.push_back((int)litres);
+        tick.drawMl.push_back(litres * 1000);
+        drawnMl += litres * 1000;
+    }
+    if (outlets > 0) {
+        const int64_t pour = (total - drawnMl * kPipeTankFillUnitsPerCell) / kPipeTankCellUnitMl;
+        for (int i = 0; i < outlets; ++i) pass.outletUnits.push_back(pour / outlets + (i < pour % outlets ? 1 : 0));
+    }
+    tick.outletUnits = pass.outletUnits;
+    PipeTankNet_ExchangeTick(tank, 0, residue, tick, ledger);
+    return pass;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -889,4 +906,92 @@ TEST(PipeTankNet, ClosedLoopZeroDriftThroughSaveAndRebuild) {
     }
 }
 
+TEST(PipeTankNet, CellsJoinByFaceAndCarryThroughSplitAndMerge) {
+    // an L of 3 across zero, one cell diagonal to it, a repeat
+    const std::vector<CInt3> cells = {{0, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {1, 1, 1}, {0, 0, 0}};
+    std::vector<PipeTankNetwork> nets = PipeTankNet_BuildCells(cells);
+    ASSERT_EQ(nets.size(), 2u);
+    EXPECT_EQ(nets[0].runIds.front(), PipeTankNet_CellKey({-1, 0, 0}));
+    EXPECT_EQ(nets[0].tank.capacity, 3000);
+    EXPECT_EQ(nets[1].tank.capacity, 1000);
+
+    nets[0].tank.fluid = 0; nets[0].tank.amount = 2001; nets[0].residue = 7;
+    std::vector<PipeTankNetwork> cut = PipeTankNet_RebuildCells(nets, {{-1, 0, 0}, {0, 0, 1}}); // the corner goes
+    ASSERT_EQ(cut.size(), 2u);
+    EXPECT_EQ(cut[0].tank.amount, 1000);
+    EXPECT_EQ(cut[1].tank.amount, 1001); // the split's remainder, over capacity: kept
+    EXPECT_EQ(cut[1].residue, 7);
+    std::vector<PipeTankNetwork> whole = PipeTankNet_RebuildCells(cut, cells);
+    EXPECT_EQ(whole[0].tank.amount, 2001);
+    EXPECT_EQ(whole[0].residue, 7);
+}
+
+TEST(PipeTankNet, CellsRefuseMixedJoinAndReloadTheirLines) {
+    const std::vector<CInt3> cells = {{0, 0, 0}, {2, 0, 0}};
+    std::vector<PipeTankNetwork> nets = PipeTankNet_BuildCells(cells);
+    ASSERT_EQ(nets.size(), 2u);
+    nets[0].tank.fluid = 0; nets[0].tank.amount = 400;
+    nets[1].tank.fluid = 3; nets[1].tank.amount = 500;
+    EXPECT_FALSE(PipeTankNet_PlaceCellOk(nets, {1, 0, 0}));
+    EXPECT_TRUE(PipeTankNet_PlaceCellOk(nets, {1, 1, 0})); // touches neither by a face
+    EXPECT_TRUE(PipeTankNet_PlaceCellOk(nets, {3, 0, 0}));
+
+    const std::string text = PipeTankNet_SaveLines(nets);
+    std::vector<PipeTankNetwork> loaded = PipeTankNet_BuildCells(cells);
+    for (size_t at = 0; at < text.size(); at = text.find('\n', at) + 1) {
+        ASSERT_TRUE(PipeTankNet_LoadLine(loaded, text.c_str() + at)) << text;
+    }
+    EXPECT_EQ(PipeTankNet_SaveLines(loaded), text);
+}
+
+TEST(PipeTankNet, SingleDestinationCarriesAHugeAmountUnchanged) {
+    const std::vector<CInt3> cells = {{0, 0, 0}, {1, 0, 0}};
+    std::vector<PipeTankNetwork> nets = PipeTankNet_BuildCells(cells);
+    ASSERT_EQ(nets.size(), 1u);
+    nets[0].tank.fluid = 0;
+    nets[0].tank.amount = INT64_MAX / 2 + 1; // times two members is past int64
+    const std::vector<PipeTankNetwork> rebuilt = PipeTankNet_RebuildCells(nets, cells);
+    ASSERT_EQ(rebuilt.size(), 1u);
+    EXPECT_EQ(rebuilt[0].tank.amount, INT64_MAX / 2 + 1);
+}
+
+TEST(PipeTankNet, PassesLoseNoFillUnit) { // (#3682) closed loop: taken == poured + drawn + held, every pass
+    for (int outlets : { 0, 1, 3, 7 }) {
+        for (int tanks : { 0, 1, 2 }) {
+            if (outlets == 0 && tanks == 0) continue;
+            PipeTank tank;
+            int64_t residue = 0, taken = 0, given = 0; // 1/255 ml
+            PipeTankLedger ledger;
+            for (int n = 0; n < 500; ++n) {
+                const int64_t units = 1 + (n * 977) % 8160;
+                std::vector<int> rooms;
+                for (int t = 0; t < tanks; ++t) rooms.push_back(100 + (n * 131 + t * 977) % 3900);
+                const PipeTankPass p = PipeTankNet_RunPass(tank, residue, units, rooms, outlets, &ledger);
+                taken += units * kPipeTankCellUnitMl;
+                for (int64_t u : p.outletUnits) given += u * kPipeTankCellUnitMl;
+                for (size_t t = 0; t < p.drawLitres.size(); ++t) {
+                    ASSERT_LE(p.drawLitres[t], rooms[t]);
+                    given += (int64_t)p.drawLitres[t] * 1000 * kPipeTankFillUnitsPerCell;
+                }
+                ASSERT_EQ(taken, given + tank.amount * kPipeTankFillUnitsPerCell + residue) << outlets << "/" << tanks << " pass " << n;
+                if (outlets > 0) {
+                    ASSERT_LT(tank.amount, 1000 * (tanks + 1) + 62);
+                }
+            }
+            ASSERT_LE(std::abs(ledger.pumped - taken / kPipeTankFillUnitsPerCell), 500); // ApplyIntake floors once a pass
+        }
+    }
+}
+
+TEST(PipeTankNet, TanksAloneFillToTheirRoom) { // (#3682)
+    PipeTank tank;
+    int64_t residue = 0;
+    const int64_t units = PipeTankNet_UnitsForRoom(tank, residue, 500);
+    EXPECT_EQ(units, 8160); // one water unit
+    const PipeTankPass p = PipeTankNet_RunPass(tank, residue, units, { 500 }, 0);
+    ASSERT_EQ(p.drawLitres.size(), 1u);
+    EXPECT_EQ(p.drawLitres[0], 500);
+    EXPECT_EQ(tank.amount, 0);
+    EXPECT_EQ(residue, 0);
+}
 #endif // RAYLIBGAME_UNIT_TESTS

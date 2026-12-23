@@ -8,7 +8,7 @@ sources: [src/engine/frames.h:FramePos, src/engine/frames.h:FrameRef, src/engine
 paths: [src/engine/frames.h, src/engine/frames.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 1d40db8b kb-factcheck-3893-g1
 status: reviewed
 ---
 In `src/engine/frames.h`: positions, velocities and body poses are `DVec3` / `double` (`FramePos`, `BodyPose`); a frame

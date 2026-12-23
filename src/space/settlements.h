@@ -4,6 +4,7 @@
 #include "settlerneeds.h"
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -25,7 +26,10 @@ void Settlements_Tick(Scene& world, double dt);
 int Settlements_Food(uint64_t body);                        // 0 for an unknown body
 double Settlements_Mood(uint64_t body, uint64_t settlerId); // 0.0 when absent
 NeedsEnv Settlements_Env(uint64_t body, uint64_t settlerId); // all false when absent
+bool Settlements_Unfed(uint64_t body, uint64_t settlerId);  // (#3780) over a day without a meal and the stock empty
 std::vector<uint64_t> Settlements_TakeLeavers(uint64_t body); // empties the body's leaver list
+void Settlements_Remove(uint64_t body, uint64_t settlerId); // (#5270) drops one record; the food stays
+void Settlements_DropOrphans(const std::function<bool(uint64_t)>& exists); // (#5270) drops every record whose settler does not exist
 void Settlements_Reset();                                   // clears the whole registry (tests, world unload)
 void Settlements_Save(FILE* f);
 bool Settlements_LoadLine(FILE* f, const char* tok);

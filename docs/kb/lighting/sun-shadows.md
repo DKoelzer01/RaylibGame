@@ -1,6 +1,6 @@
 ---
 id: lighting.sun-shadows
-title: Sun shadows: three cascades, snapped and held in the body's frame
+title: "Sun shadows: three cascades, snapped and held in the body's frame"
 kind: subsystem
 area: lighting
 topics: [shadows, cascades, rendering, invariant, gotcha]
@@ -24,6 +24,8 @@ The directional light (the sun, or the moon deep in twilight) casts through thre
 **Stability.** The shadow light direction is held in the ground body's frame and moved in steps of 0.12 degrees. Cascade centres snap to whole texels in absolute body-local doubles against a 256 m anchor (#1120), so shadows do not crawl while walking or flying. `RAYLIBGAME_SHADOW_ANCHOR_SNAP=1` gives the old snapping for A/B. `Scene::shadowProbe` sums sub-texel drift for tests.
 
 **Lookup.** `resources/shadow.glsl` holds the near and far lookup (`sunShadowNormal`, `sunShadowSimple`: 2 x 2 hardware PCF, normal offset, slope bias; the near cascade blends into the far one over the last 8 % of its box), plus `localLights()`, `gridLight()` and `sunTint()`. It is included by lighting.fs, trees.fs, parts.fs, grass.fs, art.fs, water.fs, instanced.fs and particles.fs. The wide map is declared and read in lighting.fs only (`shadowMapWide`, `wideShadowOn`): only terrain receives wide shadows.
+
+**Invariant: one depth range for near and far.** `shadowDepthRange` (shadow.glsl, used by `shadowCascade` to scale the metre bias) feeds both cascade calls in `sunShadowCascades`. scene.cpp `Scene::drawScene` sets it in exactly two places: on the lighting shader, and in the `setFoliageLighting` lambda (bound as `ctx.bindSunLighting` and `frameLighting`). Moving one cascade's light camera or clip means splitting the range per cascade, or the other's bias changes. The wide cascade has its own `shadowWide` uniform. The near and far light cameras sit 500 m (`sunDistance`) toward the sun, so casters beyond that are clipped (#4840, open).
 
 **Sampler slots.** In the terrain shader the maps ride raylib material slots (`applyLightingShader`): `shadowMap` = BRDF, `shadowMapNear` = HEIGHT, `shadowMapWide` = EMISSION. Foliage, parts and `frameLighting` users get far and near on texture units 6 and 7. The wide lookup matrix is shifted by `renderOrigin - wideOrigin` because the origin can move between its renders.
 

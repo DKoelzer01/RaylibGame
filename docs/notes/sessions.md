@@ -222,9 +222,10 @@ through). Every other rule here applies. A local model knows less and guesses mo
   "noted"); a message marked "FYI" needs no reply. Batch your requests. Messages to the coordinator: the number + one line. **No "PR ready" message to the coordinator (#2469):**
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
   is listed by `tools/coord/pr_sweep.sh [hours]` for the coordinator's report.
-- **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
-  note each number in netproto.h's history comment. Read the current number from `src/engine/netproto.h` (88 on 2026-12-04),
-  never from here.
+- **kNetProtocol:** never written by hand (#5619). A wire change adds one file `src/engine/protocol/<issue>-<slug>.txt`
+  (what changed; a second change, a second file); the value is generated from the file names, so protocol PRs do not
+  conflict on it (a static check fails a NetMsg change without a file). `tools/ci/net_protocol.sh` prints it. Save and
+  erosion bake numbers are still reserved in `tools/ci/protocol_reservations.txt`.
 - **Part/type order:** new part types append at the end: `NetPart::type`, the join fingerprint and the part range predicates
   depend on the order. Saves do not (since save version 14 they name parts through a `part_palette` line, #1881).
 - **The lead session and resume requests (user, 2026-12-01):** when the user names a lead session (e.g. UI/UX on Magic) it may
@@ -277,6 +278,9 @@ through). Every other rule here applies. A local model knows less and guesses mo
   run yourself. CI red or conflicts on a `ready` PR reach the board inbox once per head SHA; fix and push. It also
   retargets a stacked PR after its base merges. The coordinator keeps staging -> develop -> main (the user's OK after a
   playtest).
+- **A "PR checks" run of yours with jobs queued but never starting (#5754):** not a plain `gh run cancel` ("CI ok" has
+  `if: always()` and queues again). `gh run cancel <run> --force`, then `gh run rerun <run> --failed`; on a superseded
+  head only the force-cancel. Your own runs only.
 - Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat`
   before pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
 - Commit trailers: `Co-Authored-By: Claude <your model, e.g. Opus 5.5 or Sonnet 5.5> <noreply@anthropic.com>` (the model that wrote the

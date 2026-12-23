@@ -8,10 +8,10 @@ sources: [tools/ci/unit_tests.sh, .github/workflows/selfhosted.yml, .github/work
 paths: [tools/ci/unit_tests.sh, .github/workflows/selfhosted.yml, .github/workflows/pr-checks.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 9457c6a6 kb-timeout
+verified: 2026-12-23 62047a66 unitsplit
 status: draft
 ---
-**Self-hosted** (`package` job of selfhosted.yml, not on the affected tier): two steps, `tools/ci/unit_tests.sh rest` (`-Swe*`) and `swe` (`Swe*`), each `timeout 840` seconds inside `timeout-minutes: 15`. `swe` also runs after a red `rest`, not after a failed build or a cancel. The step output prints load, cores, CPU quota and test counts, then the 10 slowest passed tests; on exit 124 also the last test started. The full log is `$RUN/game_tests-<half>.log` on the runner; the job does not upload it, and saves no run summary, so `ci_summary` has no unit-test times.
+**Self-hosted** (`package` job of selfhosted.yml, not on the affected tier): seven steps of `tools/ci/unit_tests.sh`: `rest1` (`Ipbf*`), `rest2` (`Fluid*`, `StructShell`), `rest3` (all other non-`Swe*`), `swe1` to `swe3` (the `Swe*` suites named in the script) and `swe4` (all other `Swe*`), each `timeout 840` seconds inside `timeout-minutes: 15`. All but `rest1` also run after a red earlier step, not after a failed build or a cancel. The step output prints load, cores, CPU quota and test counts, then the 10 slowest passed tests; on exit 124 also the last test started. The full log is `$RUN/game_tests-<part>.log` on the runner; the job does not upload it, and saves no run summary, so `ci_summary` has no unit-test times.
 
 **Hosted** (pr-checks.yml, the Linux and Windows jobs): one unit-test step each, with `--gtest_output=xml`; artifacts `game-tests-xml-linux` / `game-tests-xml-windows` (3 days) hold per-test times of the blocking run (tests in `tools/ci/known_gtest_failures.txt` excluded). A killed or timed-out binary writes no XML.
 

@@ -5,6 +5,7 @@
 #   2. again under the same name: its cache (the client save's regions) matches, so it fetches only what changed since (at
 #      most a tenth of the entries: the host's world moves on between the joins), and the
 #      fingerprint still matches.
+#   3. (#3699) with edits the server never saw, then /resync: the differing regions are dumped and fetched again.
 # Needs a GNS build: EXE (default build/gns/bin/game.exe). PORT (default 27961). EDITS (default 3000). LAG_MS (30).
 # Prints the "join: synced" lines, the host's fingerprints and "=== test_join_sync: PASS|FAIL". Capped at 15 minutes.
 set -u
@@ -39,6 +40,19 @@ for run in 1 2; do
     total="$(echo "$line" | grep -o 'synced: [0-9]* of [0-9]*' | cut -d' ' -f4)"
     if [ "$run" -ge 2 ] && [ $(( ${fetched:-999} * 10 )) -gt "${total:-0}" ]; then echo "run $run: fetched $fetched of $total entries with a cache of the same world (want at most a tenth)"; ok=0; fi
 done
+# 3. (#3699) a client whose terrain drifted from the server's says /resync: only the differing regions come again, each
+#    one written to saves/desync_dump.txt, and its fingerprint equals the host's afterwards.
+rm -f saves/desync_dump.txt
+RAYLIBGAME_JOIN_DESYNC=1 RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 timeout 400 "$exe" --join "127.0.0.1:$port" --name "$name" --bench 30 --test-join > "$tmp/client3.log" 2>&1
+before="$(grep "^join: desynced" "$tmp/client3.log" | grep -o '[0-9a-f]*$')"
+mine="$(grep "^join: after resync" "$tmp/client3.log" | grep -o '[0-9a-f]*$')"
+host="$(grep "terrain fingerprint" "$tmp/host.log" | tail -1 | grep -o '[0-9a-f]*$')"
+dumped="$(grep -c "^resync" saves/desync_dump.txt 2>/dev/null)"
+grep -h "resync" "$tmp/client3.log"
+echo "run 3: desynced $before, after resync $mine, host $host, ${dumped:-0} regions dumped"
+[ -n "$mine" ] && [ "$mine" = "$host" ] && [ "$before" != "$host" ] || { echo "run 3: the resync did not bring the terrain back"; ok=0; }
+# (20 strokes touch at most a few regions each: far fewer than the whole world)
+[ "${dumped:-0}" -ge 1 ] && [ "${dumped:-0}" -le 160 ] || { echo "run 3: the desync dump has ${dumped:-0} lines"; ok=0; }
 kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
 grep -h "join sync" "$tmp/host.log" | sed 's/^/host: /'
 echo "=== test_join_sync: $([ $ok = 1 ] && echo PASS || echo FAIL) (${SECONDS} s; logs in $tmp)"
