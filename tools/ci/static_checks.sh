@@ -5,18 +5,20 @@
 #                                         without it only the checks that need no history run
 #
 #   1. NetMsg ids (src/engine/netproto.h, enum class NetMsg) are unique, fit the uint8 wire id, and parse. Against BASE: a
-#      message added, removed or renumbered and kNetProtocol changes are listed in the job summary; a NetMsg change without
-#      a kNetProtocol bump is a warning annotation.
+#      message added, removed or renumbered and network protocol changes are listed in the job summary; a NetMsg change
+#      without an added src/engine/protocol/<issue>-<slug>.txt is an error (#5619; a revert that only removes messages
+#      removes its file instead), and a protocol file removed or renamed is a warning.
 #   2. The erosion bake (src/engine/erosion*.cpp/h) changed in code (not only comments) while kErosionBakeVersion did not:
 #      a warning annotation (stale <save>.erosion caches would load; CLAUDE.md "bump the version on ANY bake code change").
 #   3. A new `gh project` command in tools/ (forbidden by CLAUDE.md: it burns the shared GraphQL budget): an error.
 #   4. renderOrigin (the drawing-only floating origin, Plan 11 #1412) used more in a file than tools/ci/render_origin_baseline.txt
 #      records, or in a new file: a warning (simulation reads body-local doubles). --render-origin-baseline rewrites it.
 #   5. Every scenario lands in exactly one of the workflow's four `--scenario tag:...` lists (or carries a local-only tag): else an error.
-#   6. kNetProtocol (src/engine/netproto.h) is reserved in tools/ci/protocol_reservations.txt (#1480): else an error, so
-#      two branches can't ship the same number for different wire formats.
+#   6. The network protocol comes only from src/engine/protocol/ (#5619): a badly named file there, a kNetProtocol literal
+#      in netproto.h or a protocol number line in tools/ci/protocol_reservations.txt is an error; kSaveVersion and a changed
+#      kErosionBakeVersion are reserved in that file (#1881, #2009): else an error.
 #   7. The integer simulation files (tools/ci/sim_integer_files.txt) use no float, double or libm (#1015): else an error.
-#   8. A kNetProtocol / kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
+#   8. A kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
 #      origin/ladder or in an open PR into them (tools/ci/reservation_clash.sh, #2009): an error against BASE.
 #   8. Every tools/ci/known_failures.txt line's note starts "[<owner>, until <date>]", at most 7 days ahead (#2122): else an
 #      error; a line past its date is a warning.
@@ -46,8 +48,10 @@
 #  21. Every line of tools/ci/known_gtest_failures.txt is "Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>" with a
 #      parseable date (#5092): else an error; a date in the past is a warning. The filter script's own tests
 #      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
+#  22. The generated network protocol's own tests (tools/ci/net_protocol.tests.sh, #5619); STATIC_SKIP_SELFTESTS gates
+#      them like checks 13-16. An error.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20 and 21). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 and 22). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -92,7 +96,7 @@ netmsg_ids() { # reads the header on stdin
             }
         }'
 }
-protocol_of() { tr -d '\r' | sed -n 's/^[[:space:]]*constexpr[[:space:]]\{1,\}uint32_t[[:space:]]\{1,\}kNetProtocol[[:space:]]*=[[:space:]]*\([0-9]\{1,\}\).*/\1/p' | head -1; }
+PROTODIR=src/engine/protocol
 line_of() { grep -n "$2" "$1" | head -1 | cut -d: -f1; }
 
 sum "## Static checks"
@@ -125,17 +129,18 @@ else
         annot error "$NETPROTO" "${enum_line:-1}" "NetMsg ids must be 1..255 (uint8 on the wire): $(echo $big)"
         errors=$((errors + 1))
     fi
-    proto="$(protocol_of < "$NETPROTO")"
-    proto_line="$(line_of "$NETPROTO" 'constexpr uint32_t kNetProtocol')"
-    if [ -z "$proto" ]; then
-        annot error "$NETPROTO" 1 "static_checks: kNetProtocol not found in $NETPROTO"
+    if ! proto="$("$BASH" tools/ci/net_protocol.sh 2>&1)"; then
+        annot error "$PROTODIR" 1 "static_checks: $proto"
         errors=$((errors + 1))
+        proto=""
     fi
-    sum "**Network protocol:** kNetProtocol = ${proto:-?}, $count NetMsg ids, $( [ -z "$dups" ] && echo "no duplicates" || echo "**duplicates**")."
+    sum "**Network protocol:** ${proto:-?}, $count NetMsg ids, $( [ -z "$dups" ] && echo "no duplicates" || echo "**duplicates**")."
 
     if [ -n "$BASE" ] && git cat-file -e "$BASE:$NETPROTO" 2>/dev/null; then
         base_ids="$(git show "$BASE:$NETPROTO" | netmsg_ids | grep -v '^!' || true)"
-        base_proto="$(git show "$BASE:$NETPROTO" | protocol_of)"
+        base_proto="$("$BASH" tools/ci/net_protocol.sh "$BASE" 2>/dev/null)"
+        new_files="$(git diff --no-renames --diff-filter=A --name-only "$BASE" HEAD -- "$PROTODIR/*.txt")"
+        gone_files="$(git diff --no-renames --diff-filter=D --name-only "$BASE" HEAD -- "$PROTODIR/*.txt")"
         added="$(join -v2 <(printf '%s\n' "$base_ids" | sort) <(printf '%s\n' "$ids" | grep -v '^!' | sort) || true)"
         removed="$(join -v1 <(printf '%s\n' "$base_ids" | sort) <(printf '%s\n' "$ids" | grep -v '^!' | sort) || true)"
         renumbered="$(join <(printf '%s\n' "$base_ids" | sort) <(printf '%s\n' "$ids" | grep -v '^!' | sort) | awk '$2 != $3 { print $1 " " $2 " -> " $3 }' || true)"
@@ -144,12 +149,15 @@ else
         if [ -n "$removed" ]; then sum ""; sum "Removed NetMsg ids:"; while read -r n v; do sum "- \`$n = $v\`"; done <<< "$removed"; changed=1; fi
         if [ -n "$renumbered" ]; then sum ""; sum "Renumbered NetMsg ids:"; while read -r l; do sum "- \`$l\`"; done <<< "$renumbered"; changed=1; fi
         if [ -n "$proto" ] && [ -n "$base_proto" ] && [ "$proto" != "$base_proto" ]; then
-            sum ""; sum "**kNetProtocol bumped: $base_proto -> $proto**"
-            if [ "$proto" -lt "$base_proto" ]; then
-                annot warning "$NETPROTO" "${proto_line:-1}" "kNetProtocol went down ($base_proto -> $proto): clients and servers of the two builds would accept each other"
-            fi
-        elif [ "$changed" = 1 ]; then
-            annot warning "$NETPROTO" "${proto_line:-1}" "NetMsg ids changed but kNetProtocol is still $proto: bump it so mismatched builds refuse each other at the handshake"
+            sum ""; sum "**Network protocol changed: $base_proto -> $proto**"
+        fi
+        for f in $gone_files; do
+            annot warning "$PROTODIR" 1 "$f was removed or renamed: the protocol returns towards an older value, right only for a revert of that wire change"
+        done
+        # a revert: a file goes, and messages only go
+        if [ "$changed" = 1 ] && [ -z "$new_files" ] && ! { [ -n "$gone_files" ] && [ -z "$added$renumbered" ]; }; then
+            annot error "$NETPROTO" "${enum_line:-1}" "NetMsg ids changed but no file was added under $PROTODIR/: add <issue>-<slug>.txt (what changed), so mismatched builds refuse each other at the handshake (#5619)"
+            errors=$((errors + 1))
         fi
     fi
 fi
@@ -255,29 +263,21 @@ else
     sum ""; sum "**Scenario steps (#1367):** part 1 \`$part1\`, part 2 \`$part2\`, pose twins (nightly) \`$part3\`, world generation (full tier, manual runs) \`$part4\`; local-only tags \`$LOCAL_ONLY_TAGS\`${unplaced:+; not placed:$unplaced}"
 fi
 
-# ---- 6. kNetProtocol is reserved (#1480) ----
-# Each wire-format change takes the next number from tools/ci/protocol_reservations.txt ("<n> | <branch> | <issue> | <what>",
-# reserved in the PR before the bump). A number missing there, or marked "(unused)", is an error: two branches that bumped
-# independently would both claim it, and a client of one would join a server of the other with a different format.
+# ---- 6. the network protocol has one source (#5619); kSaveVersion and kErosionBakeVersion are reserved ----
+# The protocol is generated from src/engine/protocol/ (check 1 refuses a bad name there). A branch from before #5619 that
+# merges in with a hand-written number, or a number line in the reservation list, would be silently ignored: an error.
 RES=tools/ci/protocol_reservations.txt
-proto=$(grep -oE 'kNetProtocol = [0-9]+' "$NETPROTO" | head -1 | grep -oE '[0-9]+$')
-if [ -z "$proto" ]; then
-    echo "::error file=$NETPROTO::static check 6: kNetProtocol not found"; errors=$((errors + 1))
-elif [ ! -f "$RES" ]; then
-    echo "::error file=$RES::static check 6: the protocol reservation list is missing"; errors=$((errors + 1))
-else
-    line=$(tr -d '\r' < "$RES" | grep -E "^${proto}[[:space:]]*\|" | head -1)
-    if [ -z "$line" ]; then
-        echo "::error file=$NETPROTO::kNetProtocol $proto is not reserved in $RES: add a line \"$proto | <branch> | #<issue> | <what>\" (#1480)"
-        errors=$((errors + 1))
-    elif echo "$line" | grep -q "(unused)"; then
-        echo "::error file=$NETPROTO::kNetProtocol $proto is marked (unused) in $RES: reserve the next free number instead (#1480)"
-        errors=$((errors + 1))
-    else
-        sum ""; sum "**kNetProtocol $proto** reserved: \`$(echo "$line" | sed 's/  */ /g')\`"
-    fi
+if grep -qE 'constexpr[[:space:]].*kNetProtocol[[:space:]]*=' "$NETPROTO" 2>/dev/null; then
+    echo "::error file=$NETPROTO::static check 6: kNetProtocol is generated: remove the literal and add $PROTODIR/<issue>-<slug>.txt (#5619)"
+    errors=$((errors + 1))
 fi
-# (#1881) kSaveVersion the same way: a "save <n> | ..." line in the same file, not "(unused)". Two branches that bumped the
+if [ ! -f "$RES" ]; then
+    echo "::error file=$RES::static check 6: the version reservation list is missing"; errors=$((errors + 1))
+elif tr -d '\r' < "$RES" | grep -qE '^[0-9]+[[:space:]]*\|'; then
+    echo "::error file=$RES::static check 6: protocol numbers are no longer reserved here: delete the line and add $PROTODIR/<issue>-<slug>.txt (#5619)"
+    errors=$((errors + 1))
+fi
+# (#1881) kSaveVersion: a "save <n> | ..." line in the reservation list, not "(unused)". Two branches that bumped the
 # save version independently would each write a different format under one number, and the migration chain would read
 # one of them wrongly.
 SAVEVER=src/engine/saveversion.h
@@ -595,6 +595,16 @@ if [ "$gf_rc" -ne 0 ]; then
     printf '%s\n' "$gf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/gtest_filter.sh::gtest filter test /'
     errors=$((errors + 1))
 fi
+
+# ---- 22. (#5619) the generated network protocol's own tests ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then np_out="ok (skipped)"; np_rc=0; else
+np_out=$("$BASH" tools/ci/net_protocol.tests.sh 2>&1); np_rc=$?
+fi
+if [ "$np_rc" -ne 0 ]; then
+    printf '%s\n' "$np_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/net_protocol.sh::net protocol test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**net protocol tests (check 22):** $(printf '%s\n' "$np_out" | grep -c '^ok') ok, $(printf '%s\n' "$np_out" | grep -c '^FAIL') failed"
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

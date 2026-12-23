@@ -194,6 +194,8 @@ TEST(Subtitles, ShippedTableParses) {
     ASSERT_NE(t.find("machine_stall"), nullptr);
     EXPECT_TRUE(t.find("machine_stall")->important);
     EXPECT_NE(t.find("step_grass"), nullptr);
+    ASSERT_NE(t.find("alarm_oxygen_critical"), nullptr);
+    EXPECT_EQ(t.find("alarm_oxygen_critical")->text, "Low oxygen");
 }
 
 TEST(Subtitles, DirectionArrows) {

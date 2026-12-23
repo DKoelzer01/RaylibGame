@@ -101,7 +101,8 @@ and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m
   Each piece is a composed item of plate (hide to composite: protection), lining (fibre, wool, leather, fur: blunt
   padding and heat/cold) and fittings (durability). Flat armour = slot share (head 0.15, chest 0.40, legs 0.30, feet
   0.15) x (1 + 2 x plate hardness) x quality. Resistances from per-material profiles in data (metal good vs slash, poor
-  vs blunt; hide the reverse); total capped at ~95% per type; a full hide set gives ~50-60% mitigation; later space-age
+  vs blunt; hide the reverse); materials alone capped at 75% per type, affixes,
+  perks and wards raise it to 95% (#3687); a full hide set stays at ~42% (user, 2026-12-09); later space-age
   tech stacks further. Weight sets the load class: light under 15 kg, medium under 25, heavy above (guess); load
   classes cost stamina only, no speed penalty; servo legs lift one class. A gem in armour gives the matching
   resistance (ruby +0.15 heat). Suit modules add an energy shield (MV) and plating.
@@ -221,7 +222,7 @@ tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp)
   disassembly returns raw materials (2026-11-22, L7c).
 - 2026-11-22: anvil quality (see machines-and-logistics.md).
 - 2026-11-23 (#166): three-part armour and per-material profiles, cap ~95% (not the proposed 60%); a full hide set
-  ~50-60%; load classes cost stamina only, no speed penalty; gems in armour and 80/20 gem weapons; weakness shown after
+  ~50-60% (superseded: stays at ~42%, user, 2026-12-09 and 2026-12-22, #3687); load classes cost stamina only, no speed penalty; gems in armour and 80/20 gem weapons; weakness shown after
   the first hit; order armour + stats, load classes, gems, UI, tech modules.
 - 2026-11-23 (#1722): free look on the middle mouse button; lock-on unbound by default (stays rebindable).
 - 2026-11-24 (#1776): parry rework (RMB tap parries, hold blocks; parries negate projectiles and melee; a melee parry
@@ -242,7 +243,7 @@ Each step is a PR with an A/B switch and a test (design 11).
    armour_head/chest/legs/feet in composed_classes.txt; per-material profiles in armour_materials.txt (plate: flat,
    resist, poise, kg; lining: heat/cold padding; fittings: flat, kg); `ArmourStats(slot, plate, lining, fittings,
    quality)` (src/space/armour.h) is the one stat function (flat, resist[6], poise, weight, durability) that affixes
-   add to later; `Armour_Totals` sums the worn pieces (cap 0.95); `Combat_RefreshArmour` feeds the one damage path
+   add to later; `Armour_Totals` sums the worn pieces (materials capped at 0.75, affixes to 0.95, #3687); `Combat_RefreshArmour` feeds the one damage path
    (flat reduction plus resistances, poise 15 + 4.5 x armour + piece poise); load classes cost stamina only (x1,
    x1.25, x1.6); each landed hit wears every worn piece one point, a worn-out piece protects nothing but stays worn.
    A full hide set (leather plate) stops 42% of an 8 slash hit (user, 2026-12-09: keep it, leave room for affixes

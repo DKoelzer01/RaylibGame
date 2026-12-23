@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "s0spot.h"
 #include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
@@ -252,6 +253,10 @@ static void BeginWaterStencil() {
 static void EndWaterStencil() {
     rlDrawRenderBatchActive();
     if (glad_glDisable) glad_glDisable(0x0B90);
+}
+
+Vector3 Scene_SunColour(float k, Vector3 tint) {
+    return { k * tint.x / 255.0f, k * tint.y / 255.0f, std::min(255.0f, (k + 6.0f) * tint.z) / 255.0f };
 }
 
 void SetShadowCompare(unsigned int depthTexture, bool on);
@@ -751,11 +756,11 @@ void Scene::drawScene(int gamestate) {
             static const float direct = getenv("RAYLIBGAME_MOONLIGHT_DIRECT") ? (float)atof(getenv("RAYLIBGAME_MOONLIGHT_DIRECT")) : 0.025f;
             const float m = direct * moonLight * std::clamp(0.15f + 0.85f * moonPhase, 0.0f, 1.0f) * (1.0f - 0.7f * std::clamp(weatherCloud, 0.0f, 1.0f));
             tint = { 0.62f * m, 0.72f * m, 0.95f * m };
-            lights[0].color = { (unsigned char)std::lround(255.0f * tint.x), (unsigned char)std::lround(255.0f * tint.y), (unsigned char)std::lround(255.0f * tint.z), 255 };
+            sunColour = tint;
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z };
         } else {
             tint = Vector3Scale(tint, sunEclipse); // (#1273) an eclipse dims the direct light (the sky and ambient keep their own)
-            lights[0].color = { (unsigned char)(k * tint.x), (unsigned char)(k * tint.y), (unsigned char)std::min(255.0f, (k + 6.0f) * tint.z), 255 };
+            sunColour = Scene_SunColour(k, tint);
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z }; // the same tint for grass, trees, parts and instances
         }
     }
@@ -1027,7 +1032,7 @@ void Scene::drawScene(int gamestate) {
                 }
             }
         }
-        if (alt < 0.0f && IsUnderwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
+        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0spot::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(s, locFogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
@@ -1068,6 +1073,9 @@ void Scene::drawScene(int gamestate) {
         if (i < (int)lights.size()) UpdateLightValues(s, lights[i], i);
         else { Light off{}; UpdateLightValues(s, off, i); }
     }
+    // (#4845) The sun's / moon's colour in float over slot 0's 8-bit one (moonlight is only a few 1/255 steps).
+    const float sunRgba[4] = { sunColour.x, sunColour.y, sunColour.z, 1.0f };
+    SetShaderValue(s, GetShaderLocation(s, "lights[0].color"), sunRgba, SHADER_UNIFORM_VEC4);
 
     // --- Main pass ---
     int drawCalls = 0;
@@ -1085,17 +1093,20 @@ void Scene::drawScene(int gamestate) {
         const float haze = lut && !underwaterFog ? atmDensity * (1.0f - 0.6f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
         constexpr int kSkyUnit = 15; // past local lights (13, 14), terrain detail (12), layers (11), wind (10)
         if (lut) { rlActiveTextureSlot(kSkyUnit); rlEnableTexture(lut); rlActiveTextureSlot(0); }
-        for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
-            Shader& sh = hs->shader;
-            if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
-            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
+        frameSkyHaze = [haze, lut, atmUp, sun, kSkyUnit](Shader& sh) {
             SetShaderValue(sh, GetShaderLocation(sh, "skyHaze"), &haze, SHADER_UNIFORM_FLOAT);
-            if (!lut) continue;
+            if (!lut) return;
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeLut"), &kSkyUnit, SHADER_UNIFORM_INT);
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeUp"), &atmUp, SHADER_UNIFORM_VEC3);
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeSun"), &sun, SHADER_UNIFORM_VEC3);
             const float tint = SkyPhys_Tint();
             SetShaderValue(sh, GetShaderLocation(sh, "skyPhysTint"), &tint, SHADER_UNIFORM_FLOAT);
+        };
+        for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
+            Shader& sh = hs->shader;
+            if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
+            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
+            frameSkyHaze(sh);
         }
     }
     const bool revZ = SceneTarget_Available() && SceneTarget_Begin(clearColor); // false (e.g. a failed resize): old passes
@@ -1928,6 +1939,14 @@ TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {
     EXPECT_FALSE(UniformGateSet(f, 0.5f));
     EXPECT_TRUE(UniformGateSet(f, 0.25f));
     EXPECT_FLOAT_EQ(f, 0.25f);
+}
+
+TEST(SunColour, FloatKeepsWhatAByteColourStepped) {
+    const Vector3 c = Scene_SunColour(100.5f, { 1.0f, 0.5f, 0.01f });
+    EXPECT_FLOAT_EQ(c.x, 100.5f / 255.0f);
+    EXPECT_FLOAT_EQ(c.y, 50.25f / 255.0f);
+    EXPECT_FLOAT_EQ(c.z, 1.065f / 255.0f);
+    EXPECT_FLOAT_EQ(Scene_SunColour(255.0f, { 1.0f, 1.0f, 1.0f }).z, 1.0f); // blue is capped
 }
 
 TEST(StartPhases, TimedScopesAddUpInOnePhase) { // (#2433) the raster shader loads

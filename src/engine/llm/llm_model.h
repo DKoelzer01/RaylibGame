@@ -84,5 +84,30 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 int32_t Llm_MaskedPick(const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, const std::vector<float>& logits, std::vector<int>* set, std::vector<uint8_t>* allowed, std::vector<double>* maskMs);
 // Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed. ad (may be null) is the loaded adapter whose LoRA delta is applied on every forward step. prefix (may be null) is a shared KV cache of the leading prompt tokens built by Llm_KvPrefixBuild; the prompt argument then holds the tokens AFTER the prefix, generation resumes at prefix->len, and the call returns false when prefix->len + prompt.size() + maxNew exceeds min(m.ctx, 4096). onToken (may be null) is called with every generated token id after it is appended to out; it never changes the output. cancel (may be null) is checked per decode step and inside the batched prefill; when set the call returns false with *finished = false, and out keeps the tokens appended so far (out is empty only when the cancel is seen before the first token is produced).
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr, std::shared_ptr<const LlmKvPrefix> prefix = nullptr, const std::function<void(uint32_t)>* onToken = nullptr, const std::atomic<bool>* cancel = nullptr);
+// KV kept between the turns of one conversation (#3123). Invariant, on every exit of every call below, cancel included:
+// ids.size() == kv.len, and ids[t] is the token whose rows are at absolute position t (shared prefix positions included).
+// Not thread-safe: the owner serializes access, as for LlmPrefixCache. A default-constructed ConvKv is empty.
+struct ConvKv { uint64_t key = 0; LlmKv kv; std::vector<int32_t> ids; };
+// Memory limit (design): own-slab positions per conversation (the shared prefix is not counted), and conversations kept.
+struct LlmConvKvLimits { uint32_t ownPositions; uint32_t conversations; };
+inline constexpr LlmConvKvLimits kLlmConvKvLimit{512, 2};
+// True when a run of promptSize tokens (prefix included) and maxNew more fits a ConvKv and the context. When false,
+// the Llm_GenerateMasked overload below refuses the run: use the one-shot Llm_GenerateMasked above.
+bool Llm_ConvKvFits(const LlmModel& m, size_t promptSize, uint32_t prefixLen, uint32_t maxNew);
+// Llm_GenerateMasked on a caller-owned cache: same output as the one-shot call on the whole prompt, but only the tokens
+// after the start that `prompt` shares with conv->ids are fed (at least the last one, for its logits). prompt is the WHOLE
+// token list; with a prefix, its first prefix->len tokens are the ones the prefix was built from (the caller's duty).
+// The cache is dropped and rebuilt when the model, weightsHash, adapter, adapter scale, path or prefix length differs from
+// the last call's, or when the shared start is shorter than the prefix. prefilled (may be null) receives the number of
+// prompt tokens this call set out to feed. A call refused for its arguments leaves conv untouched.
+bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t weightsHash, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr, std::shared_ptr<const LlmKvPrefix> prefix = nullptr, const std::function<void(uint32_t)>* onToken = nullptr, const std::atomic<bool>* cancel = nullptr, size_t* prefilled = nullptr);
+// Feeds the known start of a coming prompt into conv, so that the Llm_GenerateMasked call above has only the rest to
+// feed. known is the start of that prompt's WHOLE token list (with a prefix, at least the prefix's prefix->len tokens);
+// model, weightsHash, adapter, path and prefix must be that call's. Rows conv already holds for known are kept, and it
+// is not shortened when it already holds all of them. The rest goes in chunks of kLlmConvKvChunk tokens: on cancel the
+// call returns false and conv keeps the whole chunks fed so far. onChunk (may be null) runs after every chunk;
+// prefilled (may be null) receives the number of tokens actually fed. False also for a refused argument (conv untouched).
+inline constexpr size_t kLlmConvKvChunk = 16;
+bool Llm_ConvKvPrefill(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t weightsHash, const std::vector<int32_t>& known, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr, std::shared_ptr<const LlmKvPrefix> prefix = nullptr, const std::atomic<bool>* cancel = nullptr, size_t* prefilled = nullptr, const std::function<void()>* onChunk = nullptr);
 // Same contract as Llm_GenerateMasked; mask from the lazy DFA; when the DFA hits its state cap the rest of the run uses the NFA path from the current state's set; *fellBack (may be null) reports it; a GDfa already initialised for g is reused warm.
 bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const GFlatTrie& flat, const LlmGrammar& g, GDfa* dfa, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, bool* fellBack);

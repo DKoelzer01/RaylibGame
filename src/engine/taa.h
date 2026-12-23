@@ -82,6 +82,9 @@ float SampleWeight(float dx, float dy, float jx, float jy);
 // that left the screen: nothing to blend with).
 constexpr float kCurrentWeight = 0.07f; // GUESS (the published scene value, design 3.4): ~14 frames to converge
 float BlendWeight(bool historyUsable);
+// (#4829) Motion factor from the reprojection matrix: 2.5 when still, falling to 1 with motion.
+// taa.fs relaxes the clip box by it; keep the GLSL mirror identical.
+float MotionFactor(const Matrix& m);
 
 } // namespace Taa
 
