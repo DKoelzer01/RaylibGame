@@ -661,16 +661,26 @@ static Color PlotCellColor(const Part& pp) {
 // (#3564 B) The plot's far LOD input: its frame and every opaque cell with that cell's solid colour, in the plot's own
 // cell order (deterministic). The filters are the ones buildSection applies: parts drawn turning (#1269), parts whose art
 // model draws them (#2452) and glass cells (#2581) are left out.
+// The cell's colour in the far copy; false: it has no far geometry.
+static bool PlotFarCell(const Plot& p, const Plot::CellRef& ref, Color& color) {
+    const Part& pp = p.parts[ref.part];
+    if (IsSpinningPart(pp.type)) return false; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+    if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) return false; // (#2452) its .glb draws it (artsubmit.cpp)
+    if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) return false; // (#2581) glass belongs to the translucent queue, not the far tiles
+    color = PlotCellColor(pp);
+    return true;
+}
+
+static FarFrame PlotFarFrame(const Plot& p) {
+    return { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
+}
+
 static void PlotFarSnapshot(const Plot& p, std::vector<FarCell>& out, FarFrame& frame) {
     out.clear();
-    frame = { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
-    for (const auto& kv : p.cells) {
-        const Part& pp = p.parts[kv.second.part];
-        if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
-        if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
-        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) continue; // (#2581) glass belongs to the translucent queue, not the far tiles
-        out.push_back({ kv.first, PlotCellColor(pp) });
-    }
+    frame = PlotFarFrame(p);
+    Color color;
+    for (const auto& kv : p.cells)
+        if (PlotFarCell(p, kv.second, color)) out.push_back({ kv.first, color });
 }
 
 // Cells of a part in part space, each with its shape.
@@ -1215,6 +1225,7 @@ static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
 
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
+    farStale.insert(key); // (#5492)
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
     if (s.version != version) { // (#3652) one ring entry per section per version bump
         s.version = version;
@@ -1462,7 +1473,7 @@ struct Plot::MicroJobState {
 
 // (#3564 B) The far tile bake jobs' shared state, mirroring MicroJobState: the worker pushes finished meshes,
 // the main thread uploads them.
-struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight; };
+struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight, pending; }; // pending: (#5492) tiles to re-bake
 
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
@@ -1582,6 +1593,52 @@ void Plot::farTiles(std::unordered_set<Int3>& out) const {
         for (int i = 0; i < 8; ++i)
             out.insert(PlotPointTile(*this, PlotSectionCorner(kv.first, i & 1, (i >> 1) & 1, (i >> 2) & 1)));
     }
+}
+
+// (#5492) One section's far cells. A face on the section's border is marked hidden when the far cell past it exists, so
+// the section merges on its own with the same faces as the whole plot. Every edit that changes such a mark touches this
+// section too (markDirty).
+static void PlotFarSectionCells(const Plot& p, const std::vector<Int3>& sectionCells, std::vector<FarCell>& out) {
+    for (const Int3& c : sectionCells) {
+        const auto it = p.cells.find(c);
+        FarCell fc{ c, {} };
+        if (it == p.cells.end() || !PlotFarCell(p, it->second, fc.color)) continue;
+        for (int f = 0; f < 6; ++f) {
+            const Int3 n = { c.x + (f == 0 ? -1 : f == 1 ? 1 : 0), c.y + (f == 2 ? -1 : f == 3 ? 1 : 0), c.z + (f == 4 ? -1 : f == 5 ? 1 : 0) };
+            if (SectionOf(n) == SectionOf(c)) continue; // inside the section: the merge sees it
+            const auto ni = p.cells.find(n);
+            Color unused;
+            if (ni != p.cells.end() && PlotFarCell(p, ni->second, unused)) fc.hidden |= (uint8_t)(1 << f);
+        }
+        out.push_back(fc);
+    }
+}
+
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut) {
+    const FarFrame frame = PlotFarFrame(p);
+    const FarPlotState* st = cache.plotState(p.id);
+    // Everything once: a new plot, another instance under the same id, or a moved frame.
+    const bool full = !st || st->serial != p.serial.v || !(st->frame.originD == frame.originD) || Vector3Distance(st->frame.east, frame.east) != 0.0f ||
+                      Vector3Distance(st->frame.up, frame.up) != 0.0f || Vector3Distance(st->frame.north, frame.north) != 0.0f;
+    FarSectionCells changed;
+    std::unordered_set<Int3> changedTiles;
+    auto read = [&](Int3 key, const std::vector<Int3>& sectionCells) {
+        changed.push_back({ key, {} });
+        Plot_Stats().farCellsRead += (long)sectionCells.size();
+        PlotFarSectionCells(p, sectionCells, changed.back().second);
+    };
+    if (full) {
+        for (const auto& kv : p.sections) read(kv.first, kv.second.cells);
+    } else {
+        for (const Int3& key : p.farStale) {
+            const auto it = p.sections.find(key);
+            if (it == p.sections.end()) continue;
+            read(key, it->second.cells);
+            for (int i = 0; i < 8; ++i) changedTiles.insert(PlotPointTile(p, PlotSectionCorner(key, i & 1, (i >> 1) & 1, (i >> 2) & 1)));
+        }
+    }
+    p.farStale.clear();
+    cache.updateSections(p.id, p.farVersion, p.serial.v, frame, tiles, full, std::move(changed), changedTiles, dirtyOut);
 }
 
 void Plot::rebuildDirty(const PlanetField* field) {
@@ -2675,7 +2732,7 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
     const Matrix inv = MatrixInvert(rlGetMatrixModelview());
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 };
     std::unordered_map<uint32_t, std::unordered_set<Int3>> tilesOf;
-    std::unordered_set<Int3> dirty;
+    std::unordered_set<Int3>& dirty = farJobs->pending; // (#5492) kept until a job starts for it: past the 4 a frame, or with one in flight
     std::vector<std::pair<Int3, Vector3>> centres;
     int budget = 256;
     for (const auto& plotPtr : plots) {
@@ -2683,18 +2740,15 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(static_cast<uint32_t>(p.id))) { p.farSkipTiles.clear(); continue; } // #134 experiment: a skipped plot draws no near sections, so no tile of it is skipped this frame
         std::unordered_set<Int3> tiles;
         const FarPlotState* st = far->plotState(p.id); // (#3564 B) one lookup: the memo below and the compare further on
-        if (st && st->version == p.farVersion) {
+        if (st && st->version == p.farVersion && st->serial == p.serial.v) {
             tiles = st->tiles; // an unchanged plot keeps its tiles: the memo makes its far cost O(1), not a walk of its sections
         } else {
             p.farTiles(tiles);
         }
         tilesOf[p.id] = tiles;
-        if (!st || st->version != p.farVersion || st->tiles != tiles) {
+        if (!st || st->version != p.farVersion || st->serial != p.serial.v || st->tiles != tiles) {
             if (budget-- <= 0) continue; // the state stays old, rechecked next frame
-            std::vector<FarCell> cells;
-            FarFrame frame;
-            PlotFarSnapshot(p, cells, frame);
-            far->invalidatePlot(p.id, p.farVersion, frame, cells, tiles, dirty);
+            PlotFarSync(*far, p, tiles, dirty);
         }
         for (const Int3& tk : tiles)
             centres.push_back({ tk, Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin)) });
@@ -2749,14 +2803,15 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         Plot_Stats().farTileTris += (int)t.data.pos.size() / 9;
     }
     // (#3564 B) Jobs: up to 4 tiles a frame, first the dirty ones, then a tile's first bake when it turns far.
-    std::unordered_set<Int3> want = dirty;
+    std::vector<Int3> want(dirty.begin(), dirty.end()); // dirty first
     for (const auto& kv : far->tiles)
-        if (kv.second.farActive && !kv.second.ready && !farJobs->inflight.count(kv.first)) want.insert(kv.first);
+        if (kv.second.farActive && !kv.second.ready && !dirty.count(kv.first)) want.push_back(kv.first);
     int started = 0;
     for (const Int3& tk : want) {
         if (started >= 4) break;
         if (farJobs->inflight.count(tk)) continue;
         farJobs->inflight.insert(tk);
+        dirty.erase(tk);
         ++started;
         auto st = farJobs;
         auto cache = far; // shared_ptr copies: the job outlives the frame, like microJobs
@@ -3968,6 +4023,83 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
     const long before = Plot_Stats().byIdCalls;
     plots.farUpdate(body, ctx);
     EXPECT_EQ(Plot_Stats().byIdCalls, before);
+}
+
+// (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.
+TEST(PlotFarIncremental, OneEditReadsOnlyTheTouchedSections) {
+    long read[2] = {};
+    const int sizes[2] = { 4, 16 }; // sections per side of a slab: 16x the parts
+    for (int i = 0; i < 2; ++i) {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+        ASSERT_NE(p, nullptr);
+        for (int x = 0; x < sizes[i] * 16; ++x)
+            for (int z = 0; z < sizes[i] * 16; ++z) ASSERT_GE(p->place({ PartType::Cube, { x, 0, z }, 0, 0 }), 0);
+        FarTileCache cache;
+        std::unordered_set<Int3> tiles, dirty;
+        p->farTiles(tiles);
+        PlotFarSync(cache, *p, tiles, dirty);
+        FarMeshData data;
+        cache.bakeTile(FarTileOfD(p->origin), data);
+        ASSERT_GE(p->place({ PartType::Cube, { 8, 1, 8 }, 0, 0 }), 0);
+        const long before = Plot_Stats().farCellsRead, mergedBefore = cache.cellsMerged;
+        PlotFarSync(cache, *p, tiles, dirty);
+        read[i] = Plot_Stats().farCellsRead - before;
+        cache.bakeTile(FarTileOfD(p->origin), data);
+        EXPECT_LE(cache.cellsMerged - mergedBefore, 7 * 16 * 16 * 16) << "a bake after one edit merges only the touched sections";
+    }
+    EXPECT_EQ(read[0], read[1]) << "what an edit reads must not grow with the plot";
+    EXPECT_LE(read[1], 7 * 16 * 16 * 16);
+    EXPECT_GT(read[1], 0);
+}
+
+// (#5492) Merged section by section the far copy has the faces of the whole plot's merge, after edits too (a cell on a
+// section border placed and removed changes the neighbour section's hidden faces).
+TEST(PlotFarIncremental, SectionsBakeTheSameSurfaceAsTheWholePlot) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 1.0f, 1.0f, 1.0f });
+    ASSERT_NE(p, nullptr);
+    int border = -1; // the row cell just past the section border, with a neighbour in the first section
+    for (int x = 10; x < 22; ++x)
+        for (int y = 0; y < 3; ++y) {
+            const int part = p->place({ PartType::Cube, { x, y, 3 }, 0, 0 });
+            ASSERT_GE(part, 0);
+            if (x == 16 && y == 1) border = part;
+        }
+    auto area = [](const FarMeshData& d) {
+        double sum = 0.0;
+        for (size_t i = 0; i + 8 < d.pos.size(); i += 9) {
+            const Vector3 a{ d.pos[i], d.pos[i + 1], d.pos[i + 2] }, b{ d.pos[i + 3], d.pos[i + 4], d.pos[i + 5] }, c{ d.pos[i + 6], d.pos[i + 7], d.pos[i + 8] };
+            sum += 0.5 * Vector3Length(Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a)));
+        }
+        return sum;
+    };
+    FarTileCache cache;
+    std::unordered_set<Int3> tiles, dirty;
+    auto check = [&](const char* when) {
+        tiles.clear();
+        p->farTiles(tiles);
+        PlotFarSync(cache, *p, tiles, dirty);
+        std::vector<FarCell> cells; FarFrame frame;
+        PlotFarSnapshot(*p, cells, frame);
+        FarTileCache whole;
+        whole.invalidatePlot(1, 1, frame, cells, tiles, dirty);
+        double a = 0.0, b = 0.0;
+        for (const Int3& tk : tiles) {
+            FarMeshData inc, all;
+            cache.bakeTile(tk, inc);
+            whole.bakeTile(tk, all);
+            a += area(inc);
+            b += area(all);
+        }
+        EXPECT_GT(b, 0.0) << when;
+        EXPECT_NEAR(a, b, 1e-3) << when;
+    };
+    check("first");
+    ASSERT_TRUE(p->remove(border));
+    check("removed on a border"); // (15,1,3)'s +x face shows: its section must be re-read
+    ASSERT_GE(p->place({ PartType::Cube, { 16, 1, 3 }, 0, 0 }), 0);
+    check("placed on a border");
 }
 
 // (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own
