@@ -44,6 +44,7 @@ SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit) {
     if (Potion_Left(ps, (int)PotionEffect::ColdResist) > 0.0f) s.cold = 0.0f;
     if (Potion_Left(ps, (int)PotionEffect::HeatResist) > 0.0f) // (#3668) a heat rating: the better of the draught and the suit, no stacking
         for (const PotionDef& p : Alchemy_Potions()) if (p.effect == PotionEffect::HeatResist) s.heat = std::max(s.heat, (int)p.amount);
+    if (Potion_Left(ps, (int)PotionEffect::GasFilter) > 0.0f) s.gasFilter = true; // (#3668) Survival_GasDrain reads it
     return s;
 }
 
@@ -63,7 +64,7 @@ std::string Potion_SaveText(const PotionState& ps) {
 bool Potion_LoadLine(PotionState& ps, const char* line) {
     int e = 0; float t = 0.0f; long long d = 0;
     if (sscanf(line, "magic_potion_cleansed %lld", &d) == 1) { ps.cleansedDay = d; return true; }
-    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::HeatResist && t > 0.0f) ps.left[e] = t; return true; }
+    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::GasFilter && t > 0.0f) ps.left[e] = t; return true; }
     return false;
 }
 
@@ -124,6 +125,7 @@ bool Potion_NightVision() { return Potion_Left(local, (int)PotionEffect::NightVi
 // ---- Unit tests (#1254): what each potion does ----
 #include <gtest/gtest.h>
 #include "tome.h"
+#include "itemdata.h"
 
 namespace {
 const PotionDef& Shipped(const char* id) {
@@ -224,6 +226,33 @@ TEST(Potions, TheHudReadsTheHeatDraughtsRating) {
     Potion_Local().left[(int)PotionEffect::HeatResist] = 10.0f;
     EXPECT_EQ(Survival_HudHeatRating(), std::max(bare, 1));
     Potion_Local() = before;
+}
+
+// (#3668) The magic answer to gas: the shipped draught brings the drain to the normal rate, and no lower with the affix too.
+TEST(Potions, TheGasDraughtStopsTheFasterDrain) {
+    const PotionDef& d = Shipped("gas_filter");
+    PotionState ps; MagicPlayerState m; SurvivalState s;
+    const SuitStats bare; const ArmourWorn none;
+    const uint8_t co2 = 1, methane = 2;
+    EXPECT_FLOAT_EQ(Survival_GasDrain(false, co2, Potion_Suit(ps, bare), none), 3.0f);
+    EXPECT_FLOAT_EQ(Survival_GasDrain(true, 0, Potion_Suit(ps, bare), none), 3.0f);
+    EXPECT_FLOAT_EQ(Survival_GasDrain(false, methane, Potion_Suit(ps, bare), none), 1.5f);
+    EXPECT_TRUE(Potion_Drink(d, ps, m, s, 0));
+    ArmourWorn worn;
+    Armour_Dress(worn, "leather");
+    worn.data[1] = ItemData::Set(worn.data[1], "a", "gas_filter:1000");
+    for (const ArmourWorn* w : { &none, (const ArmourWorn*)&worn }) {
+        EXPECT_FLOAT_EQ(Survival_GasDrain(false, co2, Potion_Suit(ps, bare), *w), 1.0f);
+        EXPECT_FLOAT_EQ(Survival_GasDrain(true, methane, Potion_Suit(ps, bare), *w), 1.0f);
+        EXPECT_FLOAT_EQ(Survival_GasDrain(false, methane, Potion_Suit(ps, bare), *w), 1.0f);
+    }
+    PotionState back;
+    const std::string text = Potion_SaveText(ps);
+    EXPECT_TRUE(Potion_LoadLine(back, text.substr(0, text.find('\n')).c_str()));
+    EXPECT_TRUE(Potion_Suit(back, bare).gasFilter) << "it survives a save, and reaches a joined client";
+    Potion_Tick(ps, d.seconds + 1.0f);
+    EXPECT_FALSE(Potion_Suit(ps, bare).gasFilter) << "worn off";
+    EXPECT_FLOAT_EQ(Survival_GasDrain(false, co2, Potion_Suit(ps, bare), worn), 1.0f) << "the affix alone";
 }
 
 TEST(Potions, StateSavesAndLoads) {

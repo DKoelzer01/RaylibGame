@@ -250,6 +250,8 @@ static void BuildDisassemblyIndex() {
         forward.push_back(std::move(d));
     }
     Composed_Is(""); // (its tables load here, on the loading thread: the sim reads them)
+    int slots[3];
+    Composed_SlotCounts("", slots[0], slots[1], slots[2]); // (and the slot counts: the sim and UI threads read them)
     Disassembly_Build(forward, gDisassemblyLadderTier);
     for (const std::string& n : Disassembly_Items()) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
 }
@@ -383,6 +385,10 @@ struct Machine {
     std::vector<Stack> in;                  // InSlots(): kSlots inputs, or a chest's kChestSlots of storage (#495: only chests pay for 50)
     Stack out[kSlots];
     Stack fuel;                             // fuel-burning machines and generators: their own fuel slot (#194)
+    // (#3361) Campfires, not saved (a load forgets the cook: no XP for it): who started the cook, how many hand-loaded
+    // food ingredients are still to be cooked for them (0: nobody's; belt-fed food adds none), their speed (percent).
+    uint32_t cook = 0;
+    int cookLeft = 0, cookPct = 100, cookAcc = 0;
     int water = 0, heat = 0;                // boilers (#229): litres in the tank; heat 0..kHeatMax
     uint8_t fire = kFireAuto;               // campfires (#1103): lit or put out by a player, else by itself
     uint8_t mode = 0;                       // (#1271 L6c) an assembler: 0 assembles, 1 disassembles (#1427; until then it idles)
@@ -547,6 +553,7 @@ struct PlotSim {
     bool hasCaches = false;     // (#2072) a sealed cache with a power lock among its machines (its charge is published)
     bool loadedSummary = false; // (#1302) loaded from a save while in the summary sim: far, it goes on there with its saved caps
     long long bucketSince = 0; bool bucketFull = false; // (#1261) the near crafts' current 30 s bucket began; a whole one before it
+    std::vector<std::pair<uint32_t, int>> cooked;       // (#3361) (who, food made) since the last hand-over, as completed
     std::vector<std::pair<int, int>> completed;         // (#1728) (item, count) of recipes this plot really finished since the last hand-over (TickPlot only: never the summary sim); emptied under viewMutex
     bool hasStructures = false;                         // (#1429 PR 4) a formed multiblock: far, it re-measures instead of going on with a save's caps (#1763)
     int mbRR = 0;                                       // (#1429 PR 4) the controller (machine index) that tries to start a recipe first next
@@ -751,6 +758,9 @@ struct ItemOut { int item = 0, count = 0; uint32_t to = 0; int centi = 0; std::s
 std::vector<ItemOut> results;     // sim -> main: (item, count) back to the inventory
 std::vector<ItemOut> cursorResults; // sim -> main: (item, count) onto the cursor (#192)
 struct MadeOut { uint64_t body = 0; uint32_t plot = 0; int item = 0, count = 0; };
+std::vector<std::pair<uint32_t, int>> cookedResults; // (#3361) sim -> main: (who, food made), for gFactoryCooked
+std::mutex cookSpeedMutex;
+std::map<uint32_t, int> cookSpeeds; // (#3361) player -> percent (cookSpeedMutex)
 std::vector<MadeOut> madeResults; // (#1728) sim -> main: recipes machines finished, in plot order (a hand-over to gFactoryMade by Sync)
 void (*cursorSink)(const std::string&, int, float, const std::string&, int64_t) = nullptr; // (#1446) data: one item's record // (#3802) fresh: ticks the stack carries, -1 = untracked
 std::vector<ItemOut> refunds;     // sim thread: contents of removed machines (to results)
@@ -996,6 +1006,27 @@ int InsertInto(Machine& m, int item, int count, bool toFuel, int& buckets, int64
 
 // Burns up to maxTicks of fuel (taking new fuel items from the fuel slot as needed); returns the
 // ticks actually burnt. m.energy holds the ticks left on the current item.
+// (#3361) Cooking: a recipe that makes food, the ingredients of such recipes in a machine's inputs, a new cook's start.
+bool MakesFood(const Recipe& r) { return !r.out.empty() && gFoodShelfDays && gFoodShelfDays(tables.name(r.out[0].item)) > 0; }
+int CookableCount(const Machine& m) {
+    int n = 0;
+    for (int i = 0; i < InSlots(m); ++i) {
+        if (m.in[i].count <= 0) continue;
+        bool food = false;
+        for (const Recipe& r : tables.recipes)
+            if (r.machine == m.type && MakesFood(r))
+                for (const Stack& s : r.in) food |= s.item == m.in[i].item;
+        if (food) n += m.in[i].count;
+    }
+    return n;
+}
+void StartCook(Machine& m, uint32_t who) {
+    m.cook = who; m.cookAcc = 0;
+    std::lock_guard<std::mutex> l(cookSpeedMutex);
+    auto it = cookSpeeds.find(who);
+    m.cookPct = it == cookSpeeds.end() ? 100 : it->second;
+}
+
 int BurnFuel(Machine& m, const MachineDef& def, int maxTicks) {
     int burnt = 0;
     while (burnt < maxTicks) {
@@ -1167,6 +1198,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
                 ConduitEdge e; e.a = m.powerNodes[0]; e.b = m.powerNodes[k]; e.runId = 0; e.capacity = 1LL << 40; e.length = 0;
                 ps.powerGraph.edges.push_back(e);
             }
+        Conduit_IndexNetworks(ps.powerGraph); // (#5439) with the inside-machine edges
     }
     // A network runs at the highest voltage of its generators and batteries (lower machines refuse it).
     for (Net& net : ps.powerNets) {
@@ -2458,6 +2490,10 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 if (ticks == 0) { m.status = MachineStatus::Idle; continue; }
             } else if (def.power == Power::Fuel) {
                 ticks = BurnFuel(m, def, std::min(dt + BellowsTicks(ps, m, dt), rTicks - m.progress)); // (#1271 L2) bellows: up to twice as fast
+                if (m.cookLeft > 0 && m.cookPct > 100 && MakesFood(r)) { // (#3361) the cook's speed, on the same fuel
+                    m.cookAcc += ticks * (m.cookPct - 100);
+                    ticks += m.cookAcc / 100; m.cookAcc %= 100;
+                }
             } else if (def.power == Power::Rotation) { // (#1269) at the shaft's speed: permille of a tick per tick, carried over
                 const int rate = ps.rot.ProgressPermille(m.part), acc = m.rotAcc + rate * dt;
                 ticks = acc / 1000; m.rotAcc = acc % 1000;
@@ -2531,6 +2567,10 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             ForgeReset(m); // (#1613) its session is over
             for (const Stack& s : r.in) TakeItems(m.in.data(), kSlots, s.item, s.count - (saved && s.count > 1 && &s == &r.in.front() ? 1 : 0)); // consumed now, at the end (#193)
             std::copy(trial, trial + kSlots, m.out);
+            if (m.type == PartType::Campfire && m.cookLeft > 0 && MakesFood(r)) { // (#3361) a food the cook loaded is done
+                for (const Stack& s : r.out) if (ps.cooked.size() < 4096) ps.cooked.emplace_back(m.cook, s.count);
+                for (const Stack& s : r.in) m.cookLeft = std::max(0, m.cookLeft - s.count);
+            }
             for (const Stack& s : r.out) { made += s.count; ps.stats.items[s.item].made.add(s.count); if (ps.completed.size() < 4096) ps.completed.emplace_back(s.item, s.count); } // (#1199; #1728 completed: counts for the owner's quests)
             for (const Stack& s : r.in) ps.stats.items[s.item].used.add(s.count);
             ++m.crafts[m.recipe]; // (#1261) the measuring window
@@ -3396,6 +3436,9 @@ void SimLoop() {
                 }
                 Machine& m = p->machines[it->second];
                 m.dirty = true; // (#1214) any command on a machine wakes it and its network
+                const bool campfire = m.type == PartType::Campfire; // (#3361) what the command found, for whose cook it is
+                const int hadFood = campfire ? CookableCount(m) : 0;
+                const bool hadFuel = m.fuel.count > 0 || m.energy > 0, wasOut = m.fire == kFireOut;
                 if (!p->nearPlayer && im.kind != 5 && im.kind != 7) BeginMeasuring(*p, tickCount.load()); // (#1261) a player's insert or take while far (not pipe flows: pumps, tanks)
                 if (!im.data.empty() && (im.kind == 0 || im.kind == 2 || im.kind == 6 || im.kind == 9)) { // (#1446 2b) one item with its record
                     bool placed = false;
@@ -3480,6 +3523,16 @@ void SimLoop() {
                     const int hot = s == m.out && HeatsItems(m.type) ? kHotItem : 0; // #580
                     for (int i = 0; i < n; ++i) if (!Empty(s[i]) && !tables.fluid(s[i].item)) { p->stats.items[s[i].item].handOut.add(s[i].count); ItemOut o{ s[i].item | hot, s[i].count, im.to, s[i].centi }; o.data = s[i].data; back.push_back(o); s[i] = Stack{}; } // (#1446) with its record
                 }
+                if (campfire) { // (#3361) Cooking: food put on a fire with nobody's cook, or a stopped fire set going, starts one
+                    const int food = CookableCount(m), added = im.kind == 0 || im.kind == 9 ? food - hadFood : 0;
+                    const bool relit = (im.kind == 10 && im.count && wasOut) || (im.kind == 6 && !hadFuel && m.fuel.count > 0);
+                    if (added > 0) {
+                        if (hadFood == 0 || m.cookLeft == 0) { StartCook(m, im.to); m.cookLeft = 0; }
+                        m.cookLeft += added;
+                    } else if (relit && food > 0) StartCook(m, im.to); // the cook and speed only: cookLeft stays the hand-loaded count
+                    if (food < hadFood) m.cookLeft -= hadFood - food; // taken back: no longer to be paid for (belt food does not replace it)
+                    m.cookLeft = std::clamp(m.cookLeft, 0, food);
+                }
             }
             const auto t1 = clk::now(); // (#1207) commands done
             // Tick: near plots every tick; far plots once a second with a 20x step.
@@ -3524,6 +3577,8 @@ void SimLoop() {
                 for (PlotSim& ps : plots) { // (#1728) finished recipes, in plot order (deterministic); a full queue drops the newest
                     for (const auto& [item, count] : ps.completed) if (madeResults.size() < 65536) madeResults.push_back({ ps.body, ps.plot, item, count });
                     ps.completed.clear();
+                    for (const auto& c : ps.cooked) if (cookedResults.size() < 65536) cookedResults.push_back(c); // (#3361)
+                    ps.cooked.clear();
                 }
                 for (const auto& [k, n] : drained) if (auto pit = pumpPending.find(k); pit != pumpPending.end() && (pit->second -= n) <= 0) pumpPending.erase(pit);
                 if (reset) pumpPending.clear();
@@ -3750,6 +3805,12 @@ void Factory::Sync(Scene& world) {
         std::lock_guard<std::mutex> v(viewMutex);
         finished.swap(madeResults);
     }
+    std::vector<std::pair<uint32_t, int>> cooked;
+    {
+        std::lock_guard<std::mutex> v(viewMutex);
+        cooked.swap(cookedResults);
+    }
+    if (gFactoryCooked) for (const auto& [to, count] : cooked) gFactoryCooked(to, count); // (#3361) Cooking XP
     if (gFactoryMade) for (const MadeOut& f : finished) gFactoryMade(f.body, f.plot, tables.name(f.item & ~kHotItem), f.count);
     // (#5327) The takes the sim performed, not what a view showed when they were asked: a second take of an emptied slot counts nothing.
     if (gFactoryCircleTaken) for (const std::vector<ItemOut>* out : { &back, &cur }) for (const ItemOut& o : *out) if (o.circle) gFactoryCircleTaken(o.to, tables.name(o.item & ~kHotItem), o.count);
@@ -4035,9 +4096,14 @@ std::vector<int> Factory::MoveFluids(const std::vector<FluidMove>& moves) {
     }
     return done;
 }
-void Factory::SetFire(uint64_t body, uint32_t plot, int part, bool lit) {
+void Factory::SetFire(uint64_t body, uint32_t plot, int part, bool lit, uint32_t to) {
     std::lock_guard<std::mutex> q(queueMutex);
-    itemQueue.push_back(ItemMsg{ 10, body, plot, part, -1, lit ? 1 : 0 });
+    ItemMsg m{ 10, body, plot, part, -1, lit ? 1 : 0 }; m.to = to;
+    itemQueue.push_back(m);
+}
+void Factory::SetCookSpeed(uint32_t to, int percent) {
+    std::lock_guard<std::mutex> l(cookSpeedMutex);
+    cookSpeeds[to] = std::clamp(percent, 100, 300);
 }
 void Factory::SetLockedOutputs(const std::vector<std::string>& outputs) { // (#1271 L6b)
     LoadRecipes();
@@ -4073,6 +4139,39 @@ void Factory::SetRemoteForge(uint64_t body, uint32_t plot, int part, const Forge
     std::lock_guard<std::mutex> l(remoteForgeMutex);
     remoteForge.clear(); // the host sends the one anvil we watch: an older session is a ghost
     if (v && v->pattern) remoteForge[std::make_tuple(body, plot, part)] = *v;
+}
+std::string Factory::AnvilJobItem(uint64_t body, uint32_t plot, int part) {
+    MachineView v;
+    if (remoteMode) v = View(body, plot, part);
+    else { // the sim itself, not View: no one-tick blank for an anvil not yet watched, and the host's watch stays where it is
+        std::lock_guard<std::mutex> lock(simMutex);
+        PlotSim* p = FindPlot(body, plot);
+        auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+        if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return "";
+        const Machine& m = p->machines[it->second];
+        FillView(*p, part, v);
+        const bool loaded = std::any_of(v.inSlots.begin(), v.inSlots.end(), [](const auto& s) { return !s.first.empty(); });
+        if (loaded && m.recipe >= 0 && !tables.recipes[m.recipe].out.empty()) return tables.name(tables.recipes[m.recipe].out[0].item);
+    }
+    std::string first;
+    for (size_t i = 0; i < v.inSlots.size(); ++i) {
+        if (v.inSlots[i].first.empty()) continue;
+        if (!v.inData[i].empty()) return v.inSlots[i].first; // a composed copy: the anvil's own job comes first (AnvilJob)
+        if (first.empty()) first = v.inSlots[i].first;
+    }
+    if (first.empty()) return "";
+    auto here = [&](const Stack& want) {
+        int n = 0;
+        for (const auto& s : v.inSlots) if (s.first == tables.name(want.item)) n += s.second;
+        return n >= want.count;
+    };
+    for (const auto& s : v.inSlots) // as the sim picks: the leftmost stack some recipe can use, then file order
+        for (const auto& r : tables.recipes) {
+            if (r.machine != PartType::Anvil || r.out.empty() || (!v.pick.empty() && tables.name(r.out[0].item) != v.pick)) continue;
+            if (std::any_of(r.in.begin(), r.in.end(), [&](const Stack& w) { return tables.name(w.item) == s.first; }) && std::all_of(r.in.begin(), r.in.end(), here))
+                return tables.name(r.out[0].item);
+        }
+    return v.pick.empty() ? first : v.pick;
 }
 bool Factory::QuickForge(uint64_t body, uint32_t plot, int part) { // under the normal lock: the strike path's wear needs a sure answer
     if (remoteMode) { ForgeSessionView v; return ForgeSession(body, plot, part, v) && v.quick; }
@@ -5139,6 +5238,32 @@ TEST(Factory, ALayoutRepeatedByANonFactoryEditWakesAndRebuildsNothing) {
     EXPECT_EQ(edited.netsAfter, edited.netsData) << "the item networks were not rebuilt";
     EXPECT_EQ(edited.made, plain.made) << "the same output as the factory that never saw an edit";
     EXPECT_EQ(edited.hash, plain.hash) << "every machine and network ends the same";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5439) A large one-plot factory: the first solve after a layout hands each cable network's own edges to the max-flow,
+// not the whole plot's once per network. Work counted, not timed (a loaded CI server).
+TEST(Factory, ALargePlotSolvesEachCableNetworkOnItsOwnEdges) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<std::array<int, 4>> parts;
+    ApplyLayout(TestChains(1, 200, parts));
+    PlotSim& ps = *FindPlot(7, 1);
+    for (const auto& g : parts) {
+        int buckets = 0;
+        InsertInto(ps.machines[ps.byPart.at(g[0])], tables.item("coal"), 16, false, buckets);
+        InsertInto(ps.machines[ps.byPart.at(g[1])], tables.item("stone"), 24, false, buckets);
+        InsertInto(ps.machines[ps.byPart.at(g[2])], tables.item("stone"), 24, false, buckets);
+    }
+    ASSERT_GE(ps.powerNets.size(), 200u);
+    long long made = 0; int active = 0;
+    std::vector<PlotJob> jobs{ { &ps, 1 } };
+    const int64_t before = Conduit_FlowWork();
+    TickPlots(jobs, 1, made, active);
+    const int64_t work = Conduit_FlowWork() - before;
+    EXPECT_GT(work, 0) << "the cables were solved";
+    EXPECT_LE(work, 11 * (int64_t)ps.powerGraph.edges.size()) << "at most 11 solves (a shortfall's halving) of each network's own edges";
     workerPool.stopAll();
     plots.clear(); plotIndexDirty = true;
 }
@@ -7343,6 +7468,78 @@ TEST(Factory, DisassemblyNeverReturnsMoreMetalThanTheItemTook) {
     }
 }
 
+// (#5602) Every composed tool and weapon that can be made, assembled with and without a binding or crafted by its own
+// recipe, gives back no more of any item than went into it.
+TEST(Factory, DisassemblyNeverReturnsMoreOfAnyItemThanTheToolTook) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Disassembly_Load());
+    BuildDisassemblyIndex(); // (other tests leave their own)
+    using Cost = std::map<std::string, double>;
+    // An item as the materials it takes: the cheapest way of each, down to stone, planks, fibre, hide and ingots
+    std::function<Cost(const std::string&)> raw = [&](const std::string& id) -> Cost {
+        const std::string item = id == "any_stone" ? "stone" : id == "any_planks" ? "oak_planks" : id;
+        const bool material = item == "stone" || item == "oak_planks" || item == "fibre" || item == "hide" ||
+                              (item.size() > 6 && item.compare(item.size() - 6, 6, "_ingot") == 0);
+        std::vector<Cost> ways;
+        if (!material) {
+            for (const ::Recipe& r : itemDB.recipes()) {
+                if (r.output != item || r.formShape || !r.variant.empty()) continue;
+                Cost c;
+                for (const auto& [in, n] : r.inputs) for (const auto& [m, v] : raw(in)) c[m] += v * n / r.outputCount;
+                ways.push_back(std::move(c));
+            }
+            for (const auto& r : tables.recipes) {
+                // (the forging and casting of heads only: the macerator and its like undo items)
+                if ((r.machine != PartType::Anvil && r.machine != PartType::Kiln) || r.out.empty() || tables.name(r.out[0].item) != item) continue;
+                Cost c;
+                for (const auto& in : r.in) for (const auto& [m, v] : raw(tables.name(in.item))) c[m] += v * in.count / r.out[0].count;
+                ways.push_back(std::move(c));
+            }
+        }
+        if (ways.empty()) return { { item, 1.0 } };
+        Cost least = ways[0];
+        for (const Cost& w : ways) for (auto& [m, v] : least) v = std::min(v, w.count(m) ? w.at(m) : 0.0);
+        return least;
+    };
+    int checked = 0;
+    auto check = [&](const std::string& cls, const std::vector<std::pair<std::string, int>>& took, const std::string& how) {
+        std::vector<std::string> ids;
+        Cost cost;
+        for (const auto& [in, n] : took) { ids.push_back(in); for (const auto& [m, v] : raw(in)) cost[m] += v * n; }
+        const std::string data = Composed_FromParts(cls, ids);
+        ASSERT_NE(data, "") << cls << " " << how;
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed(cls, data, e)) << cls << " " << how;
+        for (const DisassemblyPart& p : e.parts) EXPECT_LE(p.count, cost[p.item]) << cls << " " << how << ": " << p.item;
+        ++checked;
+    };
+    int classes = 0;
+    for (const std::string cls : { "tool_pickaxe", "tool_shovel", "tool_axe", "tool_hoe", "tool_hammer", "weapon_knife",
+                                   "weapon_sword", "weapon_greatsword", "weapon_spear", "weapon_mace" }) {
+        int head = 0, handle = 0, binding = 0;
+        ASSERT_TRUE(Composed_SlotCounts(cls, head, handle, binding)) << cls;
+        std::string part = Composed_Class(cls)->headPart;
+        std::replace(part.begin(), part.end(), ' ', '_');
+        for (const std::string& m : Composed_MaterialIds()) {
+            const std::string headItem = m + "_" + part;
+            if (!itemDB.find(headItem)) continue; // no such head: found only
+            std::vector<std::pair<std::string, int>> parts = { { headItem, head }, { "wood_handle", handle } };
+            check(cls, parts, m + " assembled without binding");
+            if (binding > 0) { parts.push_back({ "fibre_binding", binding }); check(cls, parts, m + " assembled with binding"); }
+            for (const ::Recipe& r : itemDB.recipes()) {
+                if (r.output != cls) continue;
+                if (std::any_of(r.inputs.begin(), r.inputs.end(), [&](const auto& in) { return in.first == headItem; }))
+                    check(cls, r.inputs, m + " crafted");
+            }
+        }
+        ++classes;
+    }
+    EXPECT_EQ(classes, 10);
+    EXPECT_GT(checked, 100);
+}
+
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
 // value (GUESS caps); both anvils and their recipes are in the data.
 TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
@@ -7571,6 +7768,44 @@ TEST(Factory, AJoinedSmithsCapScoresHisPieceAndTheStrokeCountIsCapped) {
     Factory::SetRemoteForge(7, 97, 0, nullptr);
     EXPECT_FALSE(Factory::ForgeSession(7, 97, 0, none));
     Factory::SetRemote(false);
+    plots.clear(); plotIndexDirty = true;
+}
+// (#5373) The job the hammer gate reads: the recipe in progress (armour from steel plate asks no tier, a steel hammer head one
+// less), "" with no inputs, the copy itself for a composed one; a joined client reads the same from the view.
+TEST(Factory, AnAnvilsJobIsTheRecipeItWorksOn) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L;
+    L.body = 7; L.plot = 98; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 98);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    EXPECT_EQ(Factory::AnvilJobItem(7, 98, 0), "") << "bare";
+    auto put = [&](std::initializer_list<const char*> items, const char* pick) {
+        for (int i = 0; i < kSlots; ++i) anvil.in[i] = Stack{};
+        anvil.recipe = -1; anvil.pick = pick ? tables.item(pick) : -1;
+        for (const char* id : items) { int b = 0; InsertInto(anvil, tables.item(id), 1, false, b); }
+        anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active);
+        return Factory::AnvilJobItem(7, 98, 0);
+    };
+    auto joined = [&] { // the same inputs as a joined client sees them
+        MachineView v; FillView(ps, 0, v);
+        Factory::SetRemote(true); Factory::SetRemoteView({ 7, 98, 0 }, v);
+        const std::string job = Factory::AnvilJobItem(7, 98, 0);
+        Factory::SetRemote(false);
+        return job;
+    };
+    EXPECT_EQ(put({ "steel_ingot" }, "steel_hammer_head"), "steel_hammer_head");
+    EXPECT_EQ(joined(), "steel_hammer_head");
+    EXPECT_EQ(put({ "steel_plate", "fibre_lining", "steel_fittings" }, nullptr), "armour_head") << "not its first input";
+    EXPECT_EQ(joined(), "armour_head");
+    EXPECT_EQ(put({ "steel_ingot" }, "steel_pick_head"), "steel_pick_head") << "too few ingots to start: the picked one";
+    EXPECT_EQ(joined(), "steel_pick_head");
+    anvil.in[0] = Stack{}; anvil.in[0].item = tables.item("tool_pickaxe"); anvil.in[0].count = 1; anvil.in[0].data = Composed_MakeData("steel");
+    EXPECT_EQ(joined(), "tool_pickaxe") << "a composed copy: its repair, any hammer";
     plots.clear(); plotIndexDirty = true;
 }
 // (#1271 L6c) The LV assembler: on a generator's power it assembles basic circuits from their parts; switched to
@@ -9532,5 +9767,105 @@ TEST(Factory, RegionsNotHashedNorSaved) {
     const std::string s3 = [&] { std::string t; for (size_t i = 0; i < lines3.size(); ++i) { if (i) t += "\n"; t += lines3[i]; } return t; }();
     EXPECT_EQ(s3, s1) << "and RebuildRegions leaves the save as it was";
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+}
+
+// (#3361) Cooking: the food a player put on a campfire is reported as theirs when it is done, at their speed; food that
+// nobody put there by hand (as a belt's) is nobody's.
+TEST(Factory, CampfireCookBelongsToWhoStartedIt) {
+    LoadRecipes();
+    Factory::Start();
+    {
+        LayoutMsg L{};
+        L.body = 13; L.plot = 1; L.version = 1;
+        for (int i = 0; i < 2; ++i) {
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ i * 3 + dx, dy, dz });
+            L.machines.push_back({ i, PartType::Campfire }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        std::lock_guard<std::mutex> q(queueMutex);
+        layoutQueue.push_back(L);
+    }
+    Factory::WaitTicks(2);
+    { std::lock_guard<std::mutex> v(viewMutex); cookedResults.clear(); }
+    Factory::SetCookSpeed(5, 200);
+    Factory::Insert(13, 1, 0, "raw_meat", 2, 5);
+    Factory::InsertFuel(13, 1, 0, "coal", 4, 9); // fuel under another's food on an unfuelled fire: they set it going
+    Factory::Insert(13, 1, 1, "oak_log", 1, 5);  // charcoal is not cooking
+    Factory::WaitTicks(2);
+    {
+        std::lock_guard<std::mutex> lock(simMutex);
+        PlotSim* p = FindPlot(13, 1);
+        ASSERT_TRUE(p);
+        const Machine& m = p->machines[p->byPart.at(0)];
+        EXPECT_EQ(m.cook, 9u);
+        EXPECT_EQ(m.cookLeft, 2);
+        EXPECT_EQ(p->machines[p->byPart.at(1)].cookLeft, 0);
+    }
+    Factory::SetFire(13, 1, 0, false, 9);
+    Factory::SetFire(13, 1, 0, true, 5); // relit by the loader: their cook, at their speed
+    Factory::WaitTicks(2);
+    {
+        std::lock_guard<std::mutex> lock(simMutex);
+        const Machine& m = FindPlot(13, 1)->machines[FindPlot(13, 1)->byPart.at(0)];
+        EXPECT_EQ(m.cook, 5u);
+        EXPECT_EQ(m.cookPct, 200);
+    }
+    Factory::WaitTicks(300); // 2 x 250 recipe ticks, at twice the speed
+    Factory::Stop();
+    int made = 0;
+    {
+        std::lock_guard<std::mutex> v(viewMutex);
+        for (const auto& [to, n] : cookedResults) { EXPECT_EQ(to, 5u); made += n; }
+        cookedResults.clear(); results.clear(); madeResults.clear();
+    }
+    EXPECT_EQ(made, 2);
+    plots.clear(); plotIndexDirty = true;
+    std::lock_guard<std::mutex> l(cookSpeedMutex);
+    cookSpeeds.clear();
+}
+
+// (#3361) Belt-fed food stays nobody's: relighting does not claim it, and hand-loaded food taken back is not replaced by it.
+TEST(Factory, CampfireBeltFoodPaysNobody) {
+    LoadRecipes();
+    Factory::Start();
+    {
+        LayoutMsg L{};
+        L.body = 14; L.plot = 1; L.version = 1;
+        std::vector<Int3> cells;
+        for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ dx, dy, dz });
+        L.machines.push_back({ 0, PartType::Campfire }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        std::lock_guard<std::mutex> q(queueMutex);
+        layoutQueue.push_back(L);
+    }
+    Factory::WaitTicks(2);
+    const auto belt = [](int count) {
+        std::lock_guard<std::mutex> lock(simMutex);
+        PlotSim* p = FindPlot(14, 1);
+        int buckets = 0;
+        InsertInto(p->machines[p->byPart.at(0)], tables.item("raw_meat"), count, false, buckets, -1);
+    };
+    const auto expect = [](int food, int left) {
+        std::lock_guard<std::mutex> lock(simMutex);
+        const Machine& m = FindPlot(14, 1)->machines[FindPlot(14, 1)->byPart.at(0)];
+        EXPECT_EQ(CookableCount(m), food);
+        EXPECT_EQ(m.cookLeft, left);
+    };
+    belt(2);
+    Factory::SetFire(14, 1, 0, false, 5);
+    Factory::SetFire(14, 1, 0, true, 5); // relit over belt food
+    Factory::WaitTicks(2);
+    expect(2, 0);
+    Factory::Insert(14, 1, 0, "raw_meat", 3, 5);
+    Factory::WaitTicks(2);
+    expect(5, 3);
+    Factory::TakeSlotToCursor(14, 1, 0, 0, 0, 3, 5); // the loader takes theirs back
+    Factory::WaitTicks(2);
+    expect(2, 0);
+    Factory::Stop();
+    {
+        std::lock_guard<std::mutex> v(viewMutex);
+        results.clear(); cursorResults.clear();
+    }
+    plots.clear(); plotIndexDirty = true;
 }
 #endif
