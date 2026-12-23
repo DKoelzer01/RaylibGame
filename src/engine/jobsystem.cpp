@@ -45,6 +45,8 @@ const char* JobTagName(JobTag t) {
 
 static thread_local JobTag tNextTag = JobTag::Other;
 void JobSystem::tagNext(JobTag t) { tNextTag = t; }
+static thread_local bool tBackgroundJob = false; // set per job by workerLoop
+bool JobSystem::inBackgroundJob() { return tBackgroundJob; }
 
 void JobSystem::submit(float priority, std::function<void()> fn, bool background, JobTag tag) {
     if (tag == JobTag::Other) tag = tNextTag;
@@ -90,6 +92,7 @@ void JobSystem::workerLoop() {
             jobs.pop();
             active++; // under the lock, so idle() never sees queued==0 && running==0 mid-handoff
         }
+        tBackgroundJob = !fg;
         fn();
         ++finished; // before active drops: done + queued + running never dips mid-handoff
         active--;

@@ -191,7 +191,7 @@ void Site::update(int px, int py) {
     jobs->submit(1.0f, [p = pend, c = cfg, src = source, nx, ny, cut = cutBoxes(nx, ny)] {
         p->b = Build(c, *src, nx, ny, cut);
         p->done.store(true);
-    });
+    }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
 
 void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
