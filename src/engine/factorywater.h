@@ -3,8 +3,7 @@
 
 // (#5768) The factory's side of S0 water: the waterworks intake, the outlets and the water bucket take and pour through
 // here, in integer column micrometres (1 um on a 1 m column = 1 ml). kNotS0: the old water decides this point, and the
-// caller calls Fluid:: as before. The S0 side is a stub that always says so until the game glue (s0spot::Take / Pour,
-// with these signatures) exists. Water only (kind 0). Main thread.
+// caller calls Fluid:: as before. The S0 side is s0spot::Take / Takeable / Pour (s0spot.h). Water only (kind 0). Main thread.
 
 #include <raylib.h>
 #include <cstdint>
@@ -20,16 +19,19 @@ constexpr float kBucketReachM = 1.5f;
 struct S0Side {
     int64_t (*take)(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm); // kNotS0, or 0..wantUm
     int64_t (*pour)(const Planetoid& body, Vector3 local, int64_t um);                   // kNotS0, or 0..um
+    // kNotS0, or the um a take at reachM could remove now. Only Scoop asks
+    int64_t (*takeable)(const Planetoid& body, Vector3 local, float reachM) = nullptr;
 };
-void SetS0Side(const S0Side* side); // null: the stub. Tests, and the glue later
+void SetS0Side(const S0Side* side); // null: s0spot's (the default). Tests put fakes here
 
 // kNotS0, or what was removed (0: dry). Any other negative answer counts as 0, never as the old water's turn.
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm);
 // kNotS0, or what was added (0: no room).
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
-// A bucketful: kNotS0, or what the bucket took (at least half of 1 m^3). Less than that is put back and returns 0.
+// The bucket holds 1 m^3 or nothing (no part fill to keep a short amount in):
+// A bucketful: kNotS0, or 1 m^3 taken. With less than that in reach nothing moves and it returns 0.
 int64_t Scoop(const Planetoid& body, Vector3 local);
-// Pouring a bucketful: kNotS0, or what was poured (at least half of 1 m^3). Less than that is taken back and returns 0.
+// Pouring a bucketful: kNotS0, or 1 m^3 poured. Less than that is taken back and returns 0.
 int64_t Tip(const Planetoid& body, Vector3 local);
 
 // The pipes count in world fill units (15625/255 ml, pipetanknet.h). The um of `units`, rounded down; `carry` (1/255 ml)

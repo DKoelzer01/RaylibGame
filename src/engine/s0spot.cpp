@@ -310,7 +310,9 @@ void Frame(Scene& world, double simS) {
                 const double riversMs = MsSince(t0);
                 t0 = std::chrono::steady_clock::now();
                 s0terrain::Spot t;
-                if (!s0terrain::Build(*pf, edits.get(), t, &why)) return nullptr;
+                // half the pool at most: a helper holds its worker to the last row, and chunks still have to stream
+                const int threads = std::max(1, (int)js.threadCount() / 2);
+                if (!s0terrain::Build(*pf, edits.get(), t, &why, &js, threads)) return nullptr;
                 const double terrainMs = MsSince(t0);
                 Inputs in;
                 in.radius = pf->radius;

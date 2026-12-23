@@ -1,0 +1,2 @@
+ChargeFx (NetMsg 93, #4235): the host tells joined players on the same body within 150 m of an explosion (kind, body,
+centre, radius, fuseTenths; the fuse kind has no sender yet), so they see its dust and hear its boom.

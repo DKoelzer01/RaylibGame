@@ -755,7 +755,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     if (const char* e = getenv("RAYLIBGAME_CANYON_GRADE"); e && e[0] == '0') { const int ng = 0x544; mix(&ng, sizeof ng); } // #544 A/B: ungraded canyons bake their own
     if (const char* e = getenv("RAYLIBGAME_SWAMP_BAKE"); e && e[0] == '0') { const int ns = 0x2524; mix(&ns, sizeof ns); } // #2524 A/B: the swamp floor after the bake
     if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); e && e[0] == '0') { const int nv = 0x2527; mix(&nv, sizeof nv); } // #2527 A/B: no cliff field bakes its own
-    if (RiverFloorOn()) { const int nf2 = 0x2516; const int v = 2; mix(&nf2, sizeof nf2); mix(&v, sizeof v); } // #2516 step 2 write-back; v: bump with riverfloor.h / riversolve.h (mixed only when on)
+    if (RiverFloorOn()) { const int nf2 = 0x2516; const int v = 3; mix(&nf2, sizeof nf2); mix(&v, sizeof v); } // #2516 step 2 write-back; v: bump with riverfloor.h / riversolve.h (mixed only when on)
     return h;
 }
 
@@ -2724,6 +2724,41 @@ TEST(RiverFloor, WriteBackStaysInsideItsLimitAndItsCorridor) {
     for (int g = 0; g < W * W; ++g) EXPECT_LE(std::fabs(h[g] - before[g]), riverfloor::kLimit + 1e-3f) << g;
     for (int y = 3; y < W; ++y) EXPECT_GE(h[y * W + 20], h[(y - 1) * W + 20] - 1e-3f) << y;
     for (int y = 0; y < W; ++y) { EXPECT_EQ(h[y * W], before[y * W]) << y; EXPECT_EQ(h[y * W + W - 1], before[y * W + W - 1]) << y; }
+}
+
+// #2516 step 2: a straight river (150 x 5 cells of 50 m), every river cell cut 1 m but one cut 40 m. The large cut fades
+// out of its own cell; it does not run along the river into banks far from it.
+TEST(RiverFloor, ACellsMoveFadesAlongTheRiverToo) {
+    constexpr int W = 150, H = 5, G = W * H, kDeep = 100;
+    constexpr float R = 60000.0f;
+    std::vector<float> h(G), hf(G), area(G, 0.0f), floor, keep;
+    std::vector<int> recv(G, -1);
+    std::vector<uint8_t> outlet(G, 0), ponds, held;
+    for (int j = 0; j < H; ++j)
+        for (int i = 0; i < W; ++i) {
+            const int g = j * W + i;
+            const float level = 10.0f + 0.5f * i;
+            h[g] = hf[g] = level + 60.0f;
+            if (j == 2) { hf[g] = level; h[g] = level + (i == kDeep ? 40.0f : 1.0f); area[g] = 5.0e6f; recv[g] = i ? g - 1 : -1; outlet[g] = i == 0; }
+        }
+    const std::vector<float> before = h;
+    auto nbs = [](int g, int out[8]) {
+        static const int dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+        for (int k = 0; k < 8; ++k) {
+            const int x = g % W + dx[k], y = g / W + dy[k];
+            out[k] = x >= 0 && y >= 0 && x < W && y < H ? y * W + x : -1;
+        }
+    };
+    auto dir = [](int g) { return Vector3Normalize(Vector3{ 1.0f, (g / W) * 50.0f / R, (g % W) * 50.0f / R }); };
+    riverfloor::WriteBack(h, hf, area, recv, outlet, ponds, nbs, dir, R, floor, held, keep);
+    auto cut = [&](int i, int j) { return before[j * W + i] - h[j * W + i]; };
+    EXPECT_NEAR(cut(kDeep, 2), 40.0f, 0.25f); // the solved floor is not exactly the levels given
+    EXPECT_NEAR(cut(kDeep, 3), 40.0f, 0.25f) << "whole on the cells beside its own";
+    for (int i = 2; i < W; ++i) {
+        if (i != kDeep) { EXPECT_NEAR(cut(i, 2), 1.0f, 0.25f) << i; }
+        // 40 m fading at kSide per m is under 1 m by two cells off (50 m each); the cells beside the deep one take it whole.
+        if (std::abs(i - kDeep) >= 3) for (int j : { 0, 1, 3, 4 }) EXPECT_LE(cut(i, j), 1.1f) << i << "," << j;
+    }
 }
 
 // #2516 step 2: a lake and a pond beside a river that moves. Their ground and level stay, no ring ground is raised above the
