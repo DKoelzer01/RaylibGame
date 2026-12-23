@@ -1,6 +1,7 @@
 #include "fallstrands.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <utility>
 
@@ -27,8 +28,6 @@ FaceEdge EdgeOf(const s0snap::Drop& d) {
 
 bool Wet(const s0snap::Drop& d) { return d.q > 0 && d.lipDepthM > 0; }
 
-float LipTop(const s0snap::Drop& d) { return d.lipBedM + d.lipDepthM; }
-
 struct Corner {
     float sum = 0, lo = 0, hi = 0;
     int n = 0;
@@ -36,7 +35,12 @@ struct Corner {
 
 } // namespace
 
-std::vector<Strand> Build(const s0snap::Snapshot& s) {
+std::vector<Strand> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
+    // water is drawn as drawn ground plus depth: what that adds to a height over the solver's bed of column (i, j)
+    const auto lift = [&](int i, int j) {
+        return groundUm.empty() ? 0.0f : (float)groundUm[(size_t)j * s.nx + i] * 1e-6f - s.at(i, j).bedM;
+    };
+    const auto LipTop = [&](const s0snap::Drop& d) { return d.lipBedM + d.lipDepthM + lift(d.i, d.j); };
     std::map<std::pair<int, int>, Corner> corners;
     for (const s0snap::Drop& d : s.drop) {
         if (!Wet(d)) continue;
@@ -60,6 +64,7 @@ std::vector<Strand> Build(const s0snap::Snapshot& s) {
             return c.hi - c.lo <= kJoinM ? c.sum / c.n : LipTop(d);
         };
         const float za = cornerZ(e.a), zb = cornerZ(e.b);
+        const float landM = d.landM + lift(d.li, d.lj);
         const float ax = e.a.first * s.cellM, ay = e.a.second * s.cellM;
         const float dx = e.b.first * s.cellM - ax, dy = e.b.second * s.cellM - ay;
 
@@ -72,7 +77,7 @@ std::vector<Strand> Build(const s0snap::Snapshot& s) {
             for (int side = 0; side < 2; ++side) {
                 const float along = (float)side;
                 const float lipZ = side ? zb : za;
-                const float fall = f * std::max(0.0f, lipZ - d.landM);
+                const float fall = f * std::max(0.0f, lipZ - landM);
                 const float lean = std::min(kMaxLeanM, std::max(0.0f, d.lipSpeed) * std::sqrt(2 * fall / kGravity));
                 const Vertex at = { ax + along * dx + e.outX * lean, ay + along * dy + e.outY * lean, lipZ - fall };
                 const float past = (side ? kFringeM : -kFringeM) / s.cellM; // in faces
@@ -206,6 +211,18 @@ TEST(FallStrands, FallsToTheLandingWithCappedLeanOnEveryFace) {
         EXPECT_FLOAT_EQ(v[2 * fallstrands::kRows].z, s.drop[k].landM);
         EXPECT_FLOAT_EQ(v[2 * fallstrands::kRows + 1].z, s.drop[k].landM);
     }
+}
+
+TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const s0snap::Drop& d = s.drop[0];
+    std::vector<int64_t> groundUm(s.col.size());
+    for (size_t q = 0; q < s.col.size(); ++q) groundUm[q] = std::llround((double)s.col[q].bedM * 1e6);
+    groundUm[(size_t)d.j * s.nx + d.i] += 125000; // drawn over the solver's bed at the lip,
+    groundUm[(size_t)d.lj * s.nx + d.li] -= 100000; // under it at the foot
+    const auto was = fallstrands::Build(s), now = fallstrands::Build(s, groundUm);
+    EXPECT_NEAR(now[0].v[0].z - was[0].v[0].z, 0.125f, 1e-5f);
+    EXPECT_NEAR(now[0].v[2 * fallstrands::kRows].z - was[0].v[2 * fallstrands::kRows].z, -0.1f, 1e-5f);
 }
 
 TEST(FallStrands, Deterministic) {

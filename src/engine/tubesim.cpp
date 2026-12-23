@@ -50,6 +50,11 @@ int64_t DistanceToSink(const std::vector<TubeLine>& lines, int node, int dest, i
     return best;
 }
 
+// Backed up to its entrance (a moving line's entrance is only busy, which must not send packets the long way).
+bool BackedUp(const TubeLine& line) {
+    return !line.packets.empty() && line.tailPos < kTubeGap && line.packets.front().gap <= 0;
+}
+
 template <typename RR>
 int ChooseTied(const std::vector<int>& tied, RR& rr) {
     if (tied.empty()) return -1;
@@ -100,8 +105,7 @@ int Tube_ChooseDest(std::vector<TubeLine>& lines, int from, int item, int& srcRR
     int64_t nearest = kInf;
     for (int i = 0; i < (int)lines.size(); ++i) {
         const TubeLine& line = lines[i];
-        // backed up to its entrance (a moving line's entrance is only busy, which must not send packets the long way)
-        const bool full = skipFull && !line.packets.empty() && line.tailPos < kTubeGap && line.packets.front().gap <= 0;
+        const bool full = skipFull && BackedUp(line);
         if (line.end != TubeEnd::Sink || line.sink < 0 || !Passable(lines, i, item) || full || dist[i] >= kInf ||
             dist[i] > nearest || !canAccept(line.sink, item)) continue;
         if (dist[i] < nearest) tied.clear();
@@ -132,6 +136,7 @@ uint32_t Tube_Checksum(const TubeLine& line) {
         mix((uint64_t)(int64_t)it.dest);
     }
     mix((uint64_t)(int64_t)line.rr);
+    mix((uint64_t)(int64_t)line.wait);
     return h;
 }
 
@@ -173,6 +178,36 @@ int InsertIndex(const TubeLine& line, int64_t pos, int64_t* ahead) {
         *ahead = at;
     }
     return (int)line.packets.size();
+}
+
+// (#5789) The front packet of junction `from` is held: take the nearest destination that accepts it now along a way other
+// than `blocked` whose entrance has room (ties take turns). True when it left, with its new destination.
+bool Reroute(std::vector<TubeLine>& lines, int from, int blocked, const TubeSinkFn& canAccept) {
+    TubePacket p = lines[from].packets.front();
+    std::vector<int> ways, dests; // the tied (out, destination) pairs
+    int64_t nearest = kInf;
+    for (int k = 0; k < (int)lines[from].outs.size(); ++k) {
+        const TubeOut& out = lines[from].outs[k];
+        if (k == blocked || out.line == from || !Passable(lines, out.line, p.item) || !Tube_HasRoom(lines[out.line], out.pos))
+            continue;
+        const std::vector<int64_t> dist = Distances(lines, out.line, p.item);
+        for (int i = 0; i < (int)lines.size(); ++i) {
+            const TubeLine& to = lines[i];
+            if (to.end != TubeEnd::Sink || to.sink < 0 || !Passable(lines, i, p.item) || BackedUp(to) || dist[i] >= kInf)
+                continue;
+            const int64_t cost = lines[out.line].length - out.pos + dist[i];
+            if (cost > nearest || (canAccept && !canAccept(to.sink, p.item))) continue;
+            if (cost < nearest) { ways.clear(); dests.clear(); }
+            nearest = cost;
+            ways.push_back(k);
+            dests.push_back(to.sink);
+        }
+    }
+    if (ways.empty()) return false;
+    const int t = lines[from].rr++ % (int)ways.size();
+    const TubeOut& out = lines[from].outs[ways[t]];
+    p.dest = dests[t];
+    return Tube_TryInsert(lines[out.line], p, out.pos);
 }
 } // namespace
 
@@ -216,17 +251,18 @@ bool MovePackets(TubeLine& L) {
 }
 } // namespace
 
-void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink) {
+void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink, const TubeSinkFn& canAccept) {
     std::vector<char> changed(lines.size(), 0);
     for (size_t i = 0; i < lines.size(); ++i) {
         TubeLine& L = lines[i];
         if (L.asleep) continue;
         if (L.packets.empty()) { L.asleep = true; continue; }
         bool moved = false;
+        bool held = false; // (#5789) the front packet is waiting to choose again
 
         // The front packet leaves first when it is at the end, so the packets behind it can close up this same tick.
+        bool left = false;
         if (L.packets.front().gap <= 0) {
-            bool left = false;
             if (L.end == TubeEnd::Sink && sink) {
                 left = sink(L.sink, L.packets.front().item);
             } else if (L.end == TubeEnd::Out) {
@@ -240,6 +276,14 @@ void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink) {
                 }
                 // A packet that stays takes no turn: retries aren't saved, so counting them would diverge after a load.
                 if (!left) L.rr = rr;
+                if (!left && L.outs.size() > 1 && L.packets.front().dest >= 0) {
+                    held = true;
+                    if (++L.wait > kTubeRechooseTicks) {
+                        L.wait = 1; // none accepts it: look again after as long
+                        left = Reroute(lines, (int)i, c, canAccept);
+                        if (left) for (const TubeOut& out : L.outs) if (out.line >= 0 && (size_t)out.line < lines.size()) changed[out.line] = 1;
+                    }
+                }
             }
             if (left) {
                 L.packets.pop_front(); // the next packet's gap to it becomes its gap to the end (the front was at the end)
@@ -248,9 +292,10 @@ void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink) {
             }
         }
 
+        if (left || !held) L.wait = 0;
         if (!L.packets.empty() && MovePackets(L)) moved = true;
         if (moved) changed[i] = 1;
-        else L.asleep = true;
+        else L.asleep = !held; // a held junction stays awake to count
     }
     // A line that changed may have made room for the lines merging into it.
     for (size_t i = 0; i < lines.size(); ++i) {
@@ -550,6 +595,67 @@ TEST(TubeSim, ABlockedJunctionKeepsItsTurnAcrossASave) {
     EXPECT_EQ(lines[0].packets.size(), 0u);
     EXPECT_EQ(lines[0].rr, 1);
     EXPECT_EQ(Tube_PlotChecksum(lines), Tube_PlotChecksum(loaded));
+}
+
+namespace {
+// A junction (line 0) with its packet bound for sink 9 (line 1, backed up and refusing); line 2 ends at sink 8.
+std::vector<TubeLine> HeldJunction() {
+    std::vector<TubeLine> lines(3);
+    for (TubeLine& l : lines) { l.length = 32; l.speed = 8; }
+    lines[0].end = TubeEnd::Out;
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
+    lines[0].packets.push_back({ 7, 0, 9 });
+    lines[0].tailPos = 32;
+    lines[1].end = TubeEnd::Sink;
+    lines[1].sink = 9;
+    lines[1].packets.push_back({ 2, 0, 9 });
+    lines[1].packets.push_back({ 2, 16, 9 });
+    lines[1].packets.push_back({ 2, 16, 9 });
+    lines[2].end = TubeEnd::Sink;
+    lines[2].sink = 8;
+    return lines;
+}
+} // namespace
+
+TEST(TubeSim, AHeldPacketChoosesAnotherDestinationAfterTheWait) {
+    std::vector<TubeLine> lines = HeldJunction();
+    const auto refuse = [](int, int) { return false; };
+    const auto only8 = [](int sink, int) { return sink == 8; };
+    for (int t = 0; t < kTubeRechooseTicks; ++t) Tube_Step(lines, refuse, only8);
+    ASSERT_EQ(lines[0].packets.size(), 1u);
+    EXPECT_EQ(lines[0].wait, kTubeRechooseTicks);
+    EXPECT_FALSE(lines[0].asleep);
+    Tube_Step(lines, refuse, only8);
+    EXPECT_TRUE(lines[0].packets.empty());
+    EXPECT_EQ(lines[0].wait, 0);
+    ASSERT_EQ(lines[2].packets.size(), 1u);
+    EXPECT_EQ(lines[2].packets.front().dest, 8);
+}
+
+TEST(TubeSim, AHeldPacketKeepsWaitingWithoutAnAcceptingBranch) {
+    std::vector<TubeLine> lines = HeldJunction();
+    const auto refuse = [](int, int) { return false; };
+    for (int t = 0; t < 5 * kTubeRechooseTicks; ++t) Tube_Step(lines, refuse, refuse);
+    ASSERT_EQ(lines[0].packets.size(), 1u);
+    EXPECT_EQ(lines[0].packets.front().dest, 9);
+    EXPECT_EQ(lines[0].rr, 0);
+    EXPECT_GT(lines[0].wait, 0);
+    EXPECT_TRUE(lines[2].packets.empty());
+}
+
+TEST(TubeSim, AHeldPacketsWaitContinuesAcrossASave) {
+    std::vector<TubeLine> lines = HeldJunction();
+    const auto refuse = [](int, int) { return false; };
+    const auto only8 = [](int sink, int) { return sink == 8; };
+    for (int t = 0; t < kTubeRechooseTicks / 2; ++t) Tube_Step(lines, refuse, only8);
+    std::vector<TubeLine> loaded = lines; // a load: the saved state, every line awake
+    for (TubeLine& l : loaded) l.asleep = false;
+    for (int t = 0; t < kTubeRechooseTicks; ++t) {
+        Tube_Step(lines, refuse, only8);
+        Tube_Step(loaded, refuse, only8);
+        ASSERT_EQ(Tube_PlotChecksum(lines), Tube_PlotChecksum(loaded)) << t;
+    }
+    EXPECT_TRUE(lines[0].packets.empty());
 }
 
 TEST(TubeSim, AMergeCountsOnlyTheRestOfTheLineEntered) {

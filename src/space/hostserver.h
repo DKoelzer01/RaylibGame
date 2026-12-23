@@ -32,6 +32,7 @@ class Planetoid;
 class Plot;
 struct PartEdit;
 struct TerrainEdit;
+struct Part;
 struct NetMessage;
 
 constexpr uint16_t kDefaultHostPort = 27015;
@@ -201,7 +202,13 @@ double Host_InventoryAmount(uint32_t session, const std::string& item);
 // Building (#330): parts placed or removed for players so far (tests); give a player items (the admin "give", tests):
 // into the server's copy of their inventory, and the delta to them. False: no such player or item.
 int Host_PartsApplied();
-void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own sphere edit (a conjured field's fill or unfill), applied here already: to every client
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own edit (a conjured field, a structure's ground), applied here already: to every client
+// (#5621) World structures built while hosting. The ground goes to the clients as the server's TerrainEdits, so the host
+// first rounds its own edits as the wire carries them (both sides then fold the same numbers). A built part is marked
+// kPlotEditGroundSent (netproto.h).
+void Host_WireTerrainEdits(std::vector<TerrainEdit>& edits); // not hosting: left as they are
+void Host_BroadcastTerrainEdits(const Planetoid& body, const std::vector<TerrainEdit>& edits);
+void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part& part, bool newPlot); // newPlot: its NewPlot first
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);

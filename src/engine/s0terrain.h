@@ -49,6 +49,7 @@ struct Spot {
     float fallDropM = 0.0f;         // the generated fall's own drop (before the basin)
     swe::Terrain3 rock;             // solid: every layer wholly under the bed, and any generated or placed rock above it
     std::vector<int64_t> bedUm;     // nx * ny: the true bed, um above the floor, through SnapBedUm
+    std::vector<int64_t> groundUm;  // nx * ny: the drawn surface (bedUm before SnapBedUm), um above the floor
     std::vector<int32_t> lakeUm;    // nx * ny: the lake's starting depth, um (setDepthUm)
     std::vector<int64_t> sourceMm3s; // nx * ny: the river in (setSourceMm3s)
     int64_t dischargeMm3s = 0;      // their sum

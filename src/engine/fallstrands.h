@@ -31,8 +31,9 @@ struct Strand {
     std::array<Vertex, 2 * (kRows + 1)> fringe;
 };
 
-// In the order of the snapshot's drops.
-std::vector<Strand> Build(const s0snap::Snapshot& s);
+// In the order of the snapshot's drops. groundUm (nx * ny, um above the box floor) is the drawn ground: lips and feet
+// are that plus the water's depth. Empty: the snapshot's beds are the drawn ground.
+std::vector<Strand> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm = {});
 
 // (#5756) Whether the strands show the river record's fall with its lip at box (x, y), so its old sheet is not drawn too:
 // the lip is over the box, and a strand starts within reach m of it and lands below midZ, the fall's mid height.

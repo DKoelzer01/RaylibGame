@@ -113,16 +113,14 @@ namespace {
     int64_t s0Tick = -1;
     int s0Logged[3] = { -1, -1, -1 };     // drops, strands, triangles last logged
     std::vector<fallstrands::Strand> s0Strands;
-    std::vector<int> s0Shown;             // falls (indices into `falls`) the strands have taken over from the old sheet
+    std::vector<int> s0Shown;             // falls (indices into `falls`) logged as taken over from the old sheet
 
     void ForgetS0Falls() {
         s0Spot = nullptr; s0Tick = -1; s0Verts.clear(); s0Strands.clear(); s0Shown.clear();
     }
 
-    // True: S0 draws this fall, so the old sheet and foam disc are not drawn. Once its strands have shown it stays so
-    // while the spot lives: a lip that runs dry does not bring the sheet back.
+    // True: S0 draws strands for this fall now, so the old sheet and foam disc are not drawn.
     bool S0ShowsFall(int i, const PlanetField& pf) {
-        if (std::find(s0Shown.begin(), s0Shown.end(), i) != s0Shown.end()) return true;
         if (!s0Spot || s0Strands.empty()) return false;
         const s0snap::Snapshot& snap = s0Spot->snapshot();
         const s0spot::Inputs& in = s0Spot->inputs();
@@ -134,15 +132,17 @@ namespace {
         const float y = Vector3DotProduct(f.lip, in.north) / along * in.radius + 0.5f * (float)snap.ny * snap.cellM;
         const float midZ = pf.radius + f.top - 0.5f * f.drop - in.floorRadius;
         if (!fallstrands::ShowsFall(snap, s0Strands, x, y, f.halfWidth + 8.0f, midZ)) return false;
-        s0Shown.push_back(i);
-        printf("s0falls: old sheet off for fall %d (drop %.1f m)\n", i, f.drop);
+        if (std::find(s0Shown.begin(), s0Shown.end(), i) == s0Shown.end()) {
+            s0Shown.push_back(i);
+            printf("s0falls: old sheet off for fall %d (drop %.1f m)\n", i, f.drop);
+        }
         return true;
     }
 
     void RebuildS0Falls(const s0spot::Spot& spot) {
         const s0snap::Snapshot& snap = spot.snapshot();
         const s0spot::Inputs& in = spot.inputs();
-        s0Strands = fallstrands::Build(snap);
+        s0Strands = fallstrands::Build(snap, in.groundUm);
         const std::vector<fallstrands::Strand>& strands = s0Strands;
         // Box metres to body-local (s0spot::Spot::At's inverse).
         auto local = [&](const fallstrands::Vertex& v) {
