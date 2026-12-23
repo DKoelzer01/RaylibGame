@@ -196,9 +196,9 @@ namespace {
     const double kFoundationFrameMs = [] { const char* e = getenv("RAYLIBGAME_FOUNDATION_MS"); return e ? atof(e) : 1.0; }();
     constexpr size_t kFoundationGroup = 4;      // edits applied together (one snapshot each); 2 measured no better (#1183)
 }
-void BuildTool_BeginFoundationBatch() { // RAYLIBGAME_BLUEPRINT_BATCH=0: a batch per part, as before (A/B)
+void BuildTool_BeginFoundationBatch(bool always) { // RAYLIBGAME_BLUEPRINT_BATCH=0: a batch per part, as before (A/B)
     static const bool on = !(getenv("RAYLIBGAME_BLUEPRINT_BATCH") && getenv("RAYLIBGAME_BLUEPRINT_BATCH")[0] == '0');
-    foundationBatching = on; foundationBatch.clear();
+    foundationBatching = on || always; foundationBatch.clear();
 }
 void BuildTool_EndFoundationBatch(Planetoid& body) {
     PROFILE_SCOPE("blueprint foundations");

@@ -122,7 +122,8 @@ enum class NetMsg : uint8_t {
     RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
     Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
-    AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is another branch's, 94 to 96 are #3859's)
+    ChargeFx = 93,      // server -> joined players within 150 m (#4235): an explosion (later a lit fuse) to show and hear
+    AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -338,7 +339,7 @@ struct NetClaim { uint32_t id = 0; int32_t team = 0; std::string teamName; uint3
 struct MsgClaims { std::vector<NetClaim> claims; }; // (#343) every claim (the full list: replaces)
 struct MsgSkillState { std::string text; }; // (#920) Skills_SaveText of the player's skills (the whole state: replaces the client's)
 struct MsgMagicState { std::string text; }; // (#2400) MagicSight_SaveText + Potion_SaveText of the player (the whole state: replaces the client's)
-struct MsgSkillSpend { std::string perk; }; // (#920) a perk id (skills.txt)
+struct MsgSkillSpend { std::string perk; }; // (#920) a perk id (skills.txt), or (#5648) "retrain:<skill id>"
 struct MsgSkillSlot { std::string perk; bool slot = true; }; // (#3377) a keystone's id: slot it (true) or take it out (false); the server's SkillState answers
 struct MsgGearBench { uint8_t op = 0; std::string item, data, affix, item2, data2; }; // (#3353) op 1 salvage, 2 add affix, 3 reroll the affixes, 4 raise the rarity by one, 5 transfer the copy's affixes onto the plain same-or-higher-tier copy item2 + data2 (sent only for op 5; #3354); the copy as item class + record (as MsgSetGem); affix is the affix id for op 2 (empty for the others)
 struct MsgTrapFx {
@@ -387,6 +388,11 @@ struct MsgSpellFx {
 // (#3907) a methane pocket set off on the host, to the clients near it: there it burns off and its blast shows.
 // id: the pocket's id; body: the planetoid's NetId; local: the centre, body-local (m); radius (m).
 struct MsgCaveGasBlast { uint32_t id = 0; uint64_t body = 0; DVec3 local{}; float radius = 0.0f; };
+// (#4235) an explosive charge's event on the host, to the clients near it. kind: kChargeFxFuse (a fuse was lit; no
+// sender yet) or kChargeFxBlast; a client ignores a kind it doesn't know. body: the planetoid's NetId; local: the
+// centre, body-local (m); radius: the blast radius (m); fuseTenths: the fuse left, in tenths of a second (0 for a blast).
+constexpr uint8_t kChargeFxFuse = 0, kChargeFxBlast = 1;
+struct MsgChargeFx { uint8_t kind = kChargeFxBlast; uint64_t body = 0; DVec3 local{}; float radius = 0.0f; uint16_t fuseTenths = 0; };
 // (#4032) Trade: a joined client's accepted trade goes to the host as a command; the host re-validates
 // it against the trader's stock and answers.
 struct MsgTradeRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item; int64_t qty = 0; int64_t price = 0; };
@@ -556,8 +562,12 @@ struct MsgPartRequest {
 enum class NetPartRefusal : uint8_t { Reach, Cost, Blocked, NoPlot, NoPart, Body, Kind, Rate, Claim, Count }; // Claim (#343)
 const char* NetPartRefusalText(NetPartRefusal r);
 struct MsgPartRefused { uint32_t seq = 0; NetPartRefusal why = NetPartRefusal::Reach; };
+// (#5621) A Place with session 0 and seq kPlotEditGroundSent is a part of a world structure the server built: its ground,
+// foundation included, comes as TerrainEdits, so the client places the part as sent and lays no foundation. A build that
+// does not know the marker lays its own and its ground differs from the server's.
+constexpr uint32_t kPlotEditGroundSent = 1;
 struct MsgPlotEdit {
-    uint32_t session = 0, seq = 0;    // whose request (0: the server's own)
+    uint32_t session = 0, seq = 0;    // whose request (0: the server's own; then seq 0, or kPlotEditGroundSent)
     NetPartOp op = NetPartOp::Place;
     uint64_t body = 0;
     uint32_t plot = 0;
@@ -747,6 +757,8 @@ void NetWrite(NetWriter& w, const MsgSpellFx& m);
 bool NetRead(NetReader& r, MsgSpellFx& m);
 void NetWrite(NetWriter& w, const MsgCaveGasBlast& m);
 bool NetRead(NetReader& r, MsgCaveGasBlast& m);
+void NetWrite(NetWriter& w, const MsgChargeFx& m);
+bool NetRead(NetReader& r, MsgChargeFx& m);
 void NetWrite(NetWriter& w, const MsgTradeRequest& m);
 bool NetRead(NetReader& r, MsgTradeRequest& m);
 void NetWrite(NetWriter& w, const MsgTradeResult& m);

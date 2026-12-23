@@ -1898,8 +1898,8 @@ static void DrawSkills() {
     if (spent > 0) {
         if (manuals > 0) {
             if (ImGui::Button(TextFormat("Retrain %s (uses a retraining manual: %d points back)", d.name.c_str(), spent))) {
-                inventory.remove("retraining_manual", 1);
-                Skills_Respec(st, d.id);
+                if (gSkillSpendRequest) gSkillSpendRequest(kSkillRetrainPrefix + d.id); // (#5648: joined, the server decides)
+                else Skills_Retrain(st, inventory, d.id);
             }
         } else ImGui::TextDisabled("A retraining manual (crafted: cloth, charcoal, planks) gives back every point of this tree.");
     }

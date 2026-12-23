@@ -1,6 +1,6 @@
 // world/river-solve-ground (#2516 step 2): one hash over the ground and water heights at fixed places (the planet at large
 // and the three highest falls near the start at 1.5 m), and the bake's hash. Run on two builds, or with and without
-// RAYLIBGAME_RIVER_SOLVE: with the switch off both hashes equal staging's.
+// RAYLIBGAME_RIVER_SOLVE or RAYLIBGAME_RIVER_FLOOR: with the switches off both hashes equal staging's.
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"

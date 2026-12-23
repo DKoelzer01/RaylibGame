@@ -152,6 +152,7 @@ struct Config3 {
                                  // Courant number of about 0.447 on it (5-8 m deep, 20 x 12 columns), under cflPermille.
                                  // At or above cflPermille: no effect (the CFL as before)
     int maxSubstepUs = 25000;    // longest substep, microseconds
+    bool skipDryLayers = true;   // (#5813) compute only the layers with water in or beside them (exact: the same state)
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
                                  // off: it arrives at rest (an A/B)
@@ -189,6 +190,9 @@ public:
     // made solid, or whose rock below is opened, has no share any more.
     bool setShareUm(int i, int j, int k, int32_t shareUm);
     void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
+    // Adds (or, negative, takes; never more than the cell holds) water in one open cell, counted in edits; returns the change.
+    // Taken water takes its share of the momentum, added water comes at rest: the cell's velocity never grows.
+    int64_t editFillUm(int i, int j, int k, int64_t deltaUm);
     void setVelE9(int i, int j, int k, int axis, int64_t vE9); // the cell's water moves at v along the axis (tests)
     // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
     // holding the level partial, the rest empty. Momentum zero. A lake at rest.
@@ -209,6 +213,9 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
+    // no state changes). Until one of the two ran, every cell reads as unsupported
+    void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
@@ -281,6 +288,9 @@ public:
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
     int awakeRows() const;            // rows of cells that changed in the last substep (0: the box is at rest)
+    // (#5813) the cells a substep computes while every row moves: per row, its lowest open layer to two above the water
+    int64_t activeCells() const;
+    int topK(int j) const { return rowTop[j]; }       // no cell of row j at or over this layer holds water
     int processedRows() const { return (int)proc.size(); } // rows the last substep computed
 
 private:
@@ -289,6 +299,7 @@ private:
     size_t fyi(int i, int j, int k) const { return ((size_t)k * (cfg.ny + 1) + j) * cfg.nx + i; }
     size_t fzi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
     bool open(int i, int j, int k) const; // inside the box and not solid
+    int64_t changeFillUm(int i, int j, int k, int64_t deltaUm); // editFillUm and exchangeTierUm, no ledger
     int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
     int32_t capAt(size_t c) const { return cap - shareAt(c); }
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
@@ -311,6 +322,7 @@ private:
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        bool down = false;     // a Down port reads it
         bool part = false;     // (#5334) its bed is not at a layer's edge
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
@@ -351,6 +363,13 @@ private:
     // is idle at any length up to d; a longer substep computes it again (rowIdleDtUs).
     std::vector<uint8_t> rowAwake;
     std::vector<int64_t> rowIdleDtUs;
+    // (#5813) see setBand. rowTopN: passCells' new tops (scratch: the rows run on the pool)
+    std::vector<int> rowTop, rowTopN, rowHi, rowLo, bandLo, bandHi;
+    std::vector<uint8_t> rowAll;
+    std::vector<std::vector<int>> rowExts;   // per row: the externals of its ports
+    void setBand(int j);
+    int wetHi(int j) const;
+    int lowestOpen(int j) const;
     std::vector<int> proc;                   // rows to compute this substep, ascending
     void wakeRow(int j) { rowAwake[j] = 1; dirtyRow(j); } // serial callers only (edits, port totals, sources)
     // (#4908) the hash caches: rowHash is valid for every row not in dirtyRows, hashMemo (the fold) while hashOk.

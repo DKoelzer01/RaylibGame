@@ -27,6 +27,9 @@ Explosives_Falloff Explosives_BlastAt(float dist, float radius, float damage);
 
 constexpr float kExplosivesKnockback = 6.0f; // m/s (GUESS: the methane blast's value, survival.cpp:307)
 
+// The blast's dust and boom at body-local `centre`: Explosives_Explode shows it here, and a joined client on ChargeFx.
+void Explosives_Fx(const Planetoid& body, const Vector3& centre, float radius);
+
 // Detonates at `centre` (absolute world space - DamageEvent::source semantics): carves the crater, clears
 // trees, bursts dust, damages creatures and players within `radius` with linear falloff and knockback.
 // No status effects. Returns the tally.
