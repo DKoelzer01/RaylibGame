@@ -98,6 +98,7 @@ struct World::Sim {
 
     void apply(const Command& c) {
         Result res{ (int)c.kind, c.who, c.body, c.at, 0, c.um };
+        if (c.kind == Command::Pour || c.kind == Command::Return) res.at = { c.x, c.y, 0 }; // region columns
         const int i = (int)c.x, j = (int)c.y;
         switch (c.kind) {
         case Command::Edit: site->setColumns(c.what, c.cols); return;
@@ -198,6 +199,7 @@ struct World::Sim {
 };
 
 struct World::Own {
+    struct Back { int64_t um = 0; int x = 0, y = 0; }; // a refused pour and its column
     struct Hand { // water taken for a Take or a Scoop
         int64_t held = 0;
         bool waiting = false;
@@ -218,7 +220,7 @@ struct World::Own {
     std::vector<Command> edits;
     std::map<std::pair<int, uint64_t>, Command> queued; // one a kind and `who`
     std::map<std::pair<int, uint64_t>, Hand> hands;     // (Command::Take or Scoop, who)
-    std::map<uint64_t, int64_t> returned;               // refused pours, by who
+    std::map<uint64_t, Back> returned;                  // refused pours, by who
     std::map<uint64_t, std::pair<bool, int64_t>> tips;  // who: decided, um
     int64_t pouring = 0;                                // um of pour commands queued or in flight
 
@@ -330,6 +332,19 @@ void World::Poll() {
     failed = false;
 }
 
+void World::CancelBucket(const Own* keep) {
+    for (auto& r : all) {
+        if (r.get() == keep) continue;
+        for (auto it = r->queued.begin(); it != r->queued.end();) {
+            const auto [kind, who] = it->first;
+            if (kind == Command::Scoop) r->hands[it->first].waiting = false; // answers 0: nothing taken
+            else if (kind == Command::Tip) r->tips[who] = { true, 0 };       // answers 0: refused
+            else { ++it; continue; }
+            it = r->queued.erase(it);
+        }
+    }
+}
+
 void World::Submit(Own& r, int ticks) {
     const bool building = r.shot() && r.shot()->building;
     r.run->withIdleSim([&](Sim& sim) {
@@ -400,6 +415,15 @@ void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
             r->queued.clear();
             Results(*r, sim.results);
             sim.results.clear();
+            // refused pours go into the nearest columns that take them: the save holds only the sites
+            for (auto it = r->returned.begin(); it != r->returned.end();) {
+                Own::Back& b = it->second;
+                for (int d = 0; d < r->cfg.window && b.um > 0; ++d)
+                    for (int j = -d; j <= d && b.um > 0; ++j)
+                        for (int i = -d; i <= d && b.um > 0; i += std::abs(j) == d ? 1 : 2 * d)
+                            b.um -= std::max<int64_t>(0, sim.site->pourUm(b.x + i, b.y + j, b.um));
+                if (b.um > 0) ++it; else it = r->returned.erase(it);
+            }
             fn(r->body, *sim.site);
         });
     }
@@ -419,7 +443,12 @@ void World::Results(Own& r, const std::vector<Result>& results) {
         case Command::Return:
         case Command::Pour:
             r.pouring -= res.sent;
-            if (res.um > 0) r.returned[res.who] += res.um;
+            if (res.um > 0) {
+                Own::Back& b = r.returned[res.who];
+                b.um += res.um;
+                b.x = (int)res.at.x;
+                b.y = (int)res.at.y;
+            }
             break;
         case Command::Receive:
             r.pouring -= res.sent;
@@ -429,19 +458,26 @@ void World::Results(Own& r, const std::vector<Result>& results) {
     }
 }
 
+void World::Leave() {
+    cur = nullptr;
+    CancelBucket(nullptr);
+}
+
 int World::Step(const Planetoid& body, Vector3 local, double simS) {
     if (gNetRole != NetRole::Offline) return 0;
     Poll();
     for (auto& r : all) Collect(*r, false);
     const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
-    if (!pf) { cur = nullptr; return 0; }
+    if (!pf) { Leave(); return 0; }
     const bool near = Vector3Length(local) < pf->radius + pf->maxElevation + kCeilingM;
     if (!Choose(body, local, pf->radius)) {
+        CancelBucket(nullptr);
         if (!near) return 0;
         StartRegion(body, local, pf->radius);
         if (!jobs) Poll();
         if (!Choose(body, local, pf->radius)) return 0;
     }
+    CancelBucket(cur); // only the player's region steps: a bucket queued elsewhere would wait for ever
     Own& r = *cur;
     Point p{};
     Place(r, local, p);
@@ -549,8 +585,8 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
     r->queuePour(Command::Pour, who, p.x, p.y, um);
     int64_t back = 0;
     if (const auto it = r->returned.find(who); it != r->returned.end()) {
-        back = std::min(it->second, um);
-        if ((it->second -= back) == 0) r->returned.erase(it);
+        back = std::min(it->second.um, um);
+        if ((it->second.um -= back) == 0) r->returned.erase(it);
     }
     return um - back;
 }
@@ -587,7 +623,7 @@ int64_t World::heldUm() const {
     for (const auto& r : all) {
         um += r->pouring;
         for (const auto& [key, h] : r->hands) um += h.held;
-        for (const auto& [who, back] : r->returned) um += back;
+        for (const auto& [who, back] : r->returned) um += back.um;
     }
     for (const Refused& f : refused) um += f.um;
     return um;
@@ -708,6 +744,7 @@ static bool Enabled() {
 }
 
 void Frame(const Planetoid* body, Vector3 local, double simS) {
+    if (!body && gWorld) gWorld->Leave();
     if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     PROFILE_SCOPE("s0: main");
     if (!gWorld) gWorld = std::make_unique<World>(gMaker, &WorldJobs());
@@ -1016,6 +1053,40 @@ TEST(S0World, WaterNobodyCollectsGoesBackAndASaveFindsItAll) {
         EXPECT_EQ(site.totalUm(), had + 5 * m3);
     });
     EXPECT_EQ(sites, 1);
+    EXPECT_EQ(w.heldUm(), 0);
+}
+
+TEST(S0World, LeavingTheRegionCancelsAQueuedBucket) {
+    for (const bool noGround : { false, true }) {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(Lake));
+        w.Step(a, Player(kMid), 0.0);
+        const s0sites::Site* first = w.site();
+        const int64_t had = first->totalUm(), m3 = s0spot::kUmPerM3;
+        const Vector3 lake = Over(kMid, kMid, 4.5f);
+        EXPECT_EQ(w.Scoop(a, lake, 1.5f, m3, 1), s0world::kPending);
+        EXPECT_EQ(w.Tip(a, lake, m3, 2), s0world::kPending);
+        if (noGround) w.Leave();
+        else w.Step(a, Over(kMid + 2000, kMid, 6.0f), 0.025); // another region, before either was submitted
+        EXPECT_EQ(w.Scoop(a, lake, 1.5f, m3, 1), 0);
+        EXPECT_EQ(w.Tip(a, lake, m3, 2), 0);
+        Lockstep(w, a, Player(kMid));
+        EXPECT_EQ(first->totalUm(), had) << noGround;
+        EXPECT_EQ(w.heldUm(), 0) << noGround;
+    }
+}
+
+TEST(S0World, ASaveWritesARefusedPourBack) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    w.Pour(a, Over(kMid, kMid, 4.5f), 3000 * m3, 5); // more than one column holds
+    Lockstep(w, a, Player(kMid));
+    ASSERT_GT(w.heldUm(), 0);
+    w.ForSave([&](uint64_t, s0sites::Site& site) { EXPECT_EQ(site.totalUm(), had + 3000 * m3); });
     EXPECT_EQ(w.heldUm(), 0);
 }
 

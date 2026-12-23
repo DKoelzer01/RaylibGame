@@ -14,7 +14,8 @@
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
 //   Pour   accepts at once; what the window did not accept is handed back at `who`'s next pour (it returns less).
-//   Scoop, Tip (the bucket) are all or nothing: kPending until the step has decided.
+//   Scoop, Tip (the bucket) are all or nothing: kPending until the step has decided. One still queued when the player
+//           leaves its region answers 0 (nothing moved).
 // Water held that way is not in the site: heldUm(). Ownership (kNotS0) is answered at once, from the published snapshot.
 //
 // The old water answers (queries false, take/pour kNotS0) wherever S0 does not: no source for the planet, the first
@@ -117,6 +118,8 @@ public:
     // Once per frame: the player at body-local `local` on `body`, simS seconds of sim time passed. Returns the ticks
     // submitted, at most kMaxTicksPerFrame (the rest of a late frame is dropped). Does nothing unless NetRole::Offline.
     int Step(const Planetoid& body, Vector3 local, double simS);
+    // The player is over no ground: no region steps until the next Step, and queued bucket commands are cancelled.
+    void Leave();
     // Blocks until no step is in flight and no window is being built; the snapshot is then the sites' state (a test in
     // lockstep, a save). Ticks nothing.
     void Wait();
@@ -167,6 +170,7 @@ private:
     void StartRegion(const Planetoid& body, Vector3 local, float radius);
     void Poll();
     void Submit(Own& r, int ticks);
+    void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
     void Settle(Own& r);
     void Results(Own& r, const std::vector<Result>& results);
