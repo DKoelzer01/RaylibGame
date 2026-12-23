@@ -127,7 +127,8 @@ TEST(FactoryWater, BucketOnTheRealSpotConservesWater) { // (#5768)
     for (int j = 0; j < 16; ++j)
         for (int i = 0; i < 16; ++i)
             for (int k = 0; k < 5; ++k) in.rock.set(i, j, k, true);
-    for (int k = 5; k < 8; ++k) in.rock.set(8, 12, k, true); // rock to the box's top: takes no water
+    in.bedUm[12 * 16 + 8] = 8000000; // column (8, 12) is rock to the box's top: takes no water
+    for (int k = 5; k < 8; ++k) in.rock.set(8, 12, k, true); // (#5334) the Spot takes the ground's height from bedUm
     const auto over = [&](int i, int j, float z) { // z m above the floor, over the middle of column (i, j)
         return Vector3Scale(Vector3Normalize({ (i + 0.5f - 8) / kR, 1.0f, -(j + 0.5f - 8) / kR }), kFloor + z);
     };
