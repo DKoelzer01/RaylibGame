@@ -28,8 +28,10 @@ struct TraderTalkResult {
     std::vector<std::string> sells, buys;  // talk only: the goods he sells and buys
 };
 struct TraderTalkPrompt { std::string system, user; };
-// `playerLine` is sanitised here (Trader_SanitizePlayerLine).
+// `playerLine` is sanitised here (Trader_SanitizePlayerLine). The goods lists go in only when it asks about goods.
 TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine);
+// Post-check: true when `speech` reuses 4 or more words in a row of the prompt (the player line included).
+bool Trader_TalkCopiesPrompt(const TraderTalkPrompt& prompt, const std::string& speech);
 // ChatML ids with the generation prompt; thinkBlock appends Qwen3's empty think block (false + *err without those tokens).
 bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
                           std::vector<int32_t>* ids, std::string* err);
