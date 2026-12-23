@@ -121,12 +121,15 @@ void Stand(ScenarioCtx& c, const State& st, float s) {
     c.world.camera.up = c.body->dirToWorld(up);
 }
 
-// Does S0 answer "water" just under the river's level at path metre s?
+// Does S0 answer "water" at path metre s: just over the river bed (the spot's basin too) or just under its natural level?
 void Sample(ScenarioCtx& c, State& st, float s) {
     const Point& p = At(st, s);
-    s0spot::Sample smp;
+    const float R = c.field->radius;
     ++st.samples;
-    st.wet += s0world::Query(*c.body, Vector3Scale(p.dir, c.field->radius + p.level - 0.2f), smp) && smp.underwater;
+    for (const float h : { c.field->elevation(p.dir) + 0.1f, p.level - 0.2f }) {
+        s0spot::Sample smp;
+        if (s0world::Query(*c.body, Vector3Scale(p.dir, R + h), smp) && smp.underwater) { ++st.wet; return; }
+    }
 }
 
 // The profile since the last report: the frame line and every s0 zone. Then start again.
