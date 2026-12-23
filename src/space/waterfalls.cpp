@@ -15,7 +15,6 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
