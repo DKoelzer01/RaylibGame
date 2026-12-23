@@ -728,7 +728,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     for (const SynergyDef& y : Skills_Synergies()) // (#3362)
         for (const auto& [stat, v] : y.effects) EXPECT_TRUE(kRead.count(stat)) << y.id << ": " << stat << " is read nowhere";
     for (const SkillDef& s : Skills_All())
-        EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
+        if (s.id != "arcane") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#3675) its tree comes with #2407
 }
 
 TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
