@@ -1376,6 +1376,13 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   tethered drones on the Belt); vehicles can travel by rocket or gate; a planet's export can be a vehicle part.
 - **Rails are Create-style:** track, stations, schedules, trains assembled as contraptions, station loaders into the item
   and fluid networks; colonists take work orders to lay track.
+- **Contraptions work as in Create and its addons (user, 2026-12-22, #5420 (contraption bearing)):** they are driven by the
+  rotation network. A higher RPM turns the bearing faster; no fixed speeds. "Basically exactly how Create and its addons
+  (Create Aeronautics and others) work" is the model for every contraption part, so a deliberate difference from Create
+  needs a stated reason. The bearing's cost is approved: 4 iron plate, 2 iron rod, 1 cogwheel.
+- **Planner reading of that ruling (revertible):** a bearing turns at its shaft's RPM (RPM x 6 degrees a second), in the
+  shaft's direction, and loads the network with stress; pistons and gantries follow RPM too; vehicles (#3841) take Create
+  Aeronautics as their reference. The bearing's quest row stays hidden before T2.
 
 ## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
 
