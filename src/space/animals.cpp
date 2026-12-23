@@ -1236,15 +1236,6 @@ bool Animals_HitEvent(int i, const DamageEvent& e, float* dealtOut) {
     return fell;
 }
 
-bool Animals_HitBySession(int i, const DamageEvent& e, uint32_t session) {
-    if (session == 0) return Animals_HitEvent(i, e);
-    if (i < 0 || i >= (int)animals.size()) return false;
-    ApplySessionHit(animals[i], e, false, nullptr, session);
-    if (animals[i].health <= 0.0f) { KillBy(i, session); return true; }
-    MaybeSplit(i, e.type);
-    return false;
-}
-
 const StatusState* Animals_Status(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].status : nullptr; } // (#1215 tests)
 const PoiseState* Animals_Poise(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].poise : nullptr; } // (#1217 tests)
 
@@ -3957,6 +3948,15 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     Animal& a = animals[i];
     ApplySessionHit(a, e, raw, dealtOut, player);
     if (a.health <= 0.0f) { Kill(i, &drops, false, player, combatLevel, gear); return true; }
+    return false;
+}
+
+bool Animals_HitBySession(int i, const DamageEvent& e, uint32_t session) {
+    if (session == 0) return Animals_HitEvent(i, e);
+    if (i < 0 || i >= (int)animals.size()) return false;
+    ApplySessionHit(animals[i], e, false, nullptr, session);
+    if (animals[i].health <= 0.0f) { KillBy(i, session); return true; }
+    MaybeSplit(i, e.type);
     return false;
 }
 
