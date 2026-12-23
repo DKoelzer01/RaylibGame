@@ -52,7 +52,9 @@ float Prepared(Vector3 dir, float radius);
 
 // The natural river at a column within its half width (RiverNetwork::nearest under NaturalScope; none on lake water):
 // the flow direction in the frame's axes (the downstream unit vector's east and north parts), the channel's width,
-// natural depth (not the carved ground's) and slope. widthM 0: no river there, all else 0.
+// natural depth (not the carved ground's) and slope. widthM 0: no river there, all else 0. In a fall's plunge pool
+// widthM is not the channel's width but the pool-rim width nearest() reports (twice the distance from the river out to
+// the rim through that column).
 struct RiverColumn { float east = 0.0f, north = 0.0f, widthM = 0.0f, depthM = 0.0f, slope = 0.0f; };
 
 // A river's channel where it crosses a rectangle's edge, and the rule that gives its flow (coordinator-5's: the one
