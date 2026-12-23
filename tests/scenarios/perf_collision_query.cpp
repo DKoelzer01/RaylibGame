@@ -1,7 +1,9 @@
 // perf/collision-query (#5707): what one terrain collision query costs, so a change to how the ground is sampled (terrain
 // step 4) shows it. A query is TerrainSurfaceDistance (7 density samples), what Player::collideBody asks per capsule
 // sphere; a density sample alone is its solid test. Fixed points around seed 42's start, 0.25 m off the ground along its
-// normal: flat ground, gorge walls and cave floors. One thread; one warming pass, then the median of 5 timed passes.
+// normal: flat ground, gorge walls and cave floors. One thread. Each point is asked once untimed, then kRepeats times timed:
+// the cave lookup keeps one 256 m cell per thread and the points lie cells apart, so a single call each would time mostly
+// that refill, which a player standing in one cell does not pay. The median of 5 passes.
 // Reported only (timing is meaningful on a quiet -O3 build).
 #include "scenario.h"
 #include "voxel.h"
@@ -26,11 +28,13 @@ SCENARIO("perf/collision-query") {
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
         auto dirAt = [&](float a, float b) { return Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, a / pf.radius), Vector3Scale(t2, b / pf.radius)))); };
         auto solid = [&](Vector3 p) { return body.densityAt(p) >= ISO_LEVEL; };
-        // The first ground (air above solid) along `dir` between radii `from` and `to`, to ~2 mm.
-        auto ground = [&](Vector3 dir, float from, float to, Vector3& out) {
-            bool air = false;
+        // The first ground (air above solid) along `dir` between radii `from` and `to`, to a few mm. `underRock`: only air
+        // with rock above it counts (a cave; without this, ground that lies below `from` in the open would pass for one).
+        auto ground = [&](Vector3 dir, float from, float to, Vector3& out, bool underRock) {
+            bool air = false, rock = false;
             for (float r = from; r > to; r -= 0.5f) {
-                if (!solid(Vector3Scale(dir, r))) { air = true; continue; }
+                if (!solid(Vector3Scale(dir, r))) { air = rock || !underRock; continue; }
+                rock = true;
                 if (!air) continue;
                 float lo = r, hi = r + 0.5f; // lo solid, hi air
                 for (int i = 0; i < 8; ++i) { const float m = 0.5f * (lo + hi); (solid(Vector3Scale(dir, m)) ? lo : hi) = m; }
@@ -64,7 +68,7 @@ SCENARIO("perf/collision-query") {
                 // Caves: a coarser grid, a floor under at least 3 m of the surface.
                 Vector3 p;
                 if (fmodf(a + kHalf, 30.0f) == 0.0f && fmodf(b + kHalf, 30.0f) == 0.0f &&
-                    ground(d, pf.radius + h - 3.0f, pf.radius + h - 50.0f, p))
+                    ground(d, pf.radius + h - 3.0f, pf.radius + h - 50.0f, p, true))
                     found[2].push_back(p);
             }
 
@@ -76,25 +80,34 @@ SCENARIO("perf/collision-query") {
                 Vector3 p = found[k][i], q;
                 if (k < 2) {
                     const float r = pf.radius + pf.elevation(p);
-                    if (!ground(p, r + 30.0f, r - 30.0f, p)) continue;
+                    if (!ground(p, r + 30.0f, r - 30.0f, p, false)) continue;
                 }
                 if (offGround(p, q)) local.push_back(q);
             }
             for (const Vector3& p : local) world.push_back(body.toWorld(p));
             if (!c.check(std::string(kName[k]) + " points", !local.empty(), TextFormat("%d", (int)local.size()))) continue;
+            constexpr int kRepeats = 16;
             double query[5], sample[5];
             int contacts = 0, inSolid = 0;
-            for (int pass = -1; pass < 5; ++pass) {
+            for (int pass = 0; pass < 5; ++pass) {
                 contacts = inSolid = 0;
-                const double t0 = GetTime(); // wall-clock: a metric (the cost per query)
-                for (const Vector3& w : world) {
+                double querySec = 0.0, sampleSec = 0.0;
+                for (size_t i = 0; i < world.size(); ++i) {
                     float dist; Vector3 n;
-                    if (TerrainSurfaceDistance(body, w, dist, n)) { ++contacts; sum += dist; }
+                    if (TerrainSurfaceDistance(body, world[i], dist, n)) ++contacts; // untimed: fills the cell
+                    const double t0 = GetTime(); // wall-clock: a metric (the cost per query)
+                    for (int r = 0; r < kRepeats; ++r)
+                        if (TerrainSurfaceDistance(body, world[i], dist, n)) sum += dist;
+                    const double t1s = GetTime(); // wall-clock: a metric
+                    int hits = 0;
+                    for (int r = 0; r < kRepeats; ++r) hits += solid(local[i]) ? 1 : 0;
+                    const double t2s = GetTime(); // wall-clock: a metric
+                    inSolid += hits > 0 ? 1 : 0;
+                    querySec += t1s - t0;
+                    sampleSec += t2s - t1s;
                 }
-                const double t1s = GetTime(); // wall-clock: a metric
-                for (const Vector3& p : local) inSolid += solid(p) ? 1 : 0;
-                const double t2s = GetTime(); // wall-clock: a metric
-                if (pass >= 0) { query[pass] = (t1s - t0) * 1e6 / (double)world.size(); sample[pass] = (t2s - t1s) * 1e6 / (double)local.size(); }
+                query[pass] = querySec * 1e6 / (double)(world.size() * kRepeats);
+                sample[pass] = sampleSec * 1e6 / (double)(local.size() * kRepeats);
             }
             std::sort(query, query + 5); std::sort(sample, sample + 5);
             c.metric(std::string("collision us per query (") + kName[k] + ")", query[2], "us");
