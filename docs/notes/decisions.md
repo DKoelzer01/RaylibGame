@@ -2162,3 +2162,27 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
   player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
   from anywhere only while the host has the trader switched on.
+
+## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
+- The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices
+  for the one terrain model, revertible. Planner's reading: a step still becomes the default only after the user has seen
+  pictures of it.
+- **Saves:** "There are no long-term saves, so breaking saves is fine." No migration or fallback code for old ground.
+- **Step 2 may move river ground by at most 120 m** (graded valley floor 100 m up or down, plus a rock cut of up to 20 m), and
+  the interbed probability may rise from 0.3 to 0.4. Planner's condition: a corrected and reviewed recount supports it. The
+  solver behind the falls spacing numbers had rivers running uphill, so those numbers are unverified until then.
+- Planner, revertible: the 20 m rock cut (the game has 6 m) is tried in step 1 on today's ground, and step 2 has to show a
+  clear gain over that. Step 2 may add up to 60 s of bake time on the budget machine.
+- **Waterfalls:** "The waterfalls can still be the old system waterfalls for now - once we switch on S0 water, it should be
+  replaced with the simulated falls and particles instead." No new drawn look for falls outside S0.
+
+## S0 water becomes the default early (user, 2026-12-22, 21:37 CST, #4176, #5335, #5655)
+- S0 becomes the default once (a) everything in the game that uses water works with it (digging, pumps, wheels, buckets, lava,
+  saving, all rivers and lakes) and (b) its look is in (simulated falls and particles). Caves and upper floors (#5335),
+  speed, stability and multiplayer continue after that. This replaces "#5335 before any wider use" (same day, 17:26 CST) and
+  the order of 2026-12-21.
+- The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
+  planning ahead of time". Terrain and water plan the merge now.
+- Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
+  old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
+  still holds the default; the milliseconds are measured and reported but do not hold it.
