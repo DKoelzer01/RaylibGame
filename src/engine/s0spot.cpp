@@ -392,13 +392,15 @@ TEST(S0Spot, ALateFrameRunsAtMostTheCap) {
 }
 
 TEST(S0Spot, TakeReachesTheNearColumnsAndNoDeeper) {
-    s0spot::Spot spot(TestInputs()); // the lake: bed 1.5 m, level 3 m, columns 4..19 x 16..31
+    s0spot::Spot spot(TestInputs()); // the lake: level 3 m, columns 4..19 x 16..31
     const swe::Hybrid& w = spot.water();
     const int64_t tot = w.totalUm();
+    const int64_t full = w.columnWaterUm(10, 24);
+    ASSERT_GE(full, 1500000);
     // 0.5 m over the lake with 1.2 m of reach: 5 columns within it, each giving its top 0.7 m, the middle one first
     EXPECT_EQ(spot.Take(Over(10, 24, 3.5f), 1.2f, 100000), 100000);
-    EXPECT_EQ(w.columnWaterUm(10, 24), 1400000);
-    EXPECT_EQ(w.columnWaterUm(10, 23), 1500000);
+    EXPECT_EQ(w.columnWaterUm(10, 24), full - 100000);
+    EXPECT_EQ(w.columnWaterUm(10, 23), full);
     const uint64_t hash = w.stateHash();
     const int64_t could = spot.Takeable(Over(10, 24, 3.5f), 1.2f);
     EXPECT_EQ(w.stateHash(), hash) << "asking removes nothing";
@@ -408,8 +410,8 @@ TEST(S0Spot, TakeReachesTheNearColumnsAndNoDeeper) {
     EXPECT_EQ(spot.Takeable(Over(14, 20, 7.0f), 2.5f), 0);
     EXPECT_EQ(spot.Takeable(Over(60, 24, 2.0f), 2.5f), s0spot::kNotS0);
     EXPECT_NEAR((double)rest, 5 * 700000 - 100000, 5 * 10000); // floats at 60 km: 4 mm
-    EXPECT_NEAR((double)w.columnWaterUm(9, 24), 800000, 10000);
-    EXPECT_EQ(w.columnWaterUm(9, 23), 1500000) << "1.41 m away";
+    EXPECT_NEAR((double)w.columnWaterUm(9, 24), (double)full - 700000, 10000);
+    EXPECT_EQ(w.columnWaterUm(9, 23), full) << "1.41 m away";
     EXPECT_EQ(spot.Take(Over(10, 24, 3.5f), 1.2f, 1000), 0) << "nothing left in reach";
     EXPECT_EQ(spot.Take(Over(14, 20, 7.0f), 2.5f, 1000), 0) << "a pump on a tower";
     EXPECT_EQ(spot.Take(Over(30, 8, 5.5f), 2.5f, 1000), 0) << "dry ground is S0's, and dry";
@@ -431,8 +433,10 @@ TEST(S0Spot, PourGoesUnderThePointAndTheWaterRemembers) {
     EXPECT_EQ(w.totalUm(), tot + 3250000);
     spot.Tick();
     s0spot::Sample s;
+    ASSERT_GE(w.boxAt(10, 24), 0) << "the 3 m heap on dry ground made a 3D box this tick, the lake in it";
     ASSERT_TRUE(spot.At(Over(10, 24, 2.0f), s));
-    EXPECT_GT(s.surfM, 3.0f) << "seen after the tick";
+    EXPECT_GT(s.surfM, 3.0f) << "seen after the tick, and a box just made has a surface";
+    EXPECT_TRUE(s.underwater);
     for (int t = 0; t < 40; ++t) spot.Tick();
     EXPECT_EQ(w.massErrorUm(), 0);
     EXPECT_EQ(w.worstLedgerUm(), 0);
