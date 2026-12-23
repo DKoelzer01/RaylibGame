@@ -164,6 +164,9 @@ struct CreatureSpec {
     // Its attack (the combat steps' timing: telegraphed wind-up, the strike, a cooldown).
     float damage = 8.0f, reach = 1.0f, windUp = 0.5f, cooldown = 1.2f, knockback = 6.0f, poise = 0.0f;
     bool parryResist = false; // (#3686) bosses/heavies resist a parry's stagger: the parry wears their poise instead (damage.h Poise_Parry); creatures.txt parry_resist=1
+    // (#3250) A horn charge: from chargemin to charge m from its target it winds up chargewind s, then rushes at chargespeed m/s
+    // in a straight line; one every chargecooldown s. charge=0: none. The hit is its damage, with 1.5 x the knockback.
+    float charge = 0.0f, chargeMin = 4.5f, chargeWindUp = 0.9f, chargeSpeed = 11.0f, chargeCooldown = 6.0f;
     // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
     float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)

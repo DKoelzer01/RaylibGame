@@ -90,7 +90,95 @@ void Build(ScenarioDef& s, bool old) {
         return true;
     });
 }
+
+// creatures/charge-thornback (#3250): the horn charge. 8 m off it stands winding up (the telegraph event and the wind-up
+// flag a joined player gets), then rushes in and hits; a second one, side stepped during the wind-up, runs past and misses.
+struct Ch { uint64_t net = 0; int tele0 = 0; Vector3 from{}; double windAt = -1; float health0 = 100.0f; bool stepped = false; } C;
+
+bool WindingOnWire(ScenarioCtx& c, uint64_t net) {
+    std::vector<AnimalNet> sent;
+    Animals_CollectNet(c.world, sent);
+    for (const AnimalNet& n : sent) if (n.netId == net) return (n.flags & 4) != 0;
+    return false;
 }
 
+bool SpawnCharger(ScenarioCtx& c) {
+    const Vector3 at = GroundAt(c, FeetLocal(c), Flat(c), 8.0f);
+    const int before = Animals_Count();
+    Animals_Spawn(c.world, *c.body, "thornback", at, 1, false, 0.01f);
+    if (!c.check("spawned", Animals_Count() > before)) { c.fail("no thornback"); return false; }
+    C = Ch{};
+    C.net = Animals_NetId(Animals_Count() - 1);
+    C.tele0 = Creature_EventCount(CreatureEvent::Telegraph);
+    survival.health = 100.0f; survival.dead = false;
+    return true;
+}
+
+void BuildCharge(ScenarioDef& s) {
+    s.tags = { "creatures", "combat" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 90.0;
+    s.step("settle, threats on", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play and an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        Animals_SetNaturalSpawns(false);
+        Animals_SetThreats(true);
+        worldDifficulty = 1;
+        player.flyMode = false;
+        player.spawnOn(c.world, *c.body, c.spawnDirWorld());
+        return true;
+    });
+    s.step("a thornback 8 m off", 5.0, [](ScenarioCtx& c) { if (c.t < 0.5) return false; SpawnCharger(c); return true; });
+    s.step("it lowers its horns, standing", 6.0, [](ScenarioCtx& c) {
+        const int i = Animals_FindNet(C.net);
+        if (i < 0) { c.fail("the thornback is gone"); return true; }
+        c.waitingFor("the wind-up");
+        if (C.windAt < 0) {
+            if (!WindingOnWire(c, C.net)) return false;
+            C.windAt = c.t; C.from = Animals_Position(i);
+            return false;
+        }
+        if (c.t - C.windAt < 0.6) return false;
+        c.grab("charge-windup");
+        c.check("still winding up after 0.6 s", WindingOnWire(c, C.net));
+        c.lt("moved while winding up (m)", Vector3Distance(Animals_Position(i), C.from), 0.7);
+        c.gt("telegraph events", Creature_EventCount(CreatureEvent::Telegraph) - C.tele0, 0.5);
+        c.near("no damage yet", 100.0f - survival.health, 0.0, 0.5);
+        return true;
+    });
+    s.step("it charges and hits", 4.0, [](ScenarioCtx& c) {
+        const int i = Animals_FindNet(C.net);
+        if (i < 0) { c.fail("the thornback is gone"); return true; }
+        c.waitingFor("the charge's hit");
+        if (survival.health > 99.5f) { c.grab("charge-rush"); return false; }
+        c.near("a charge: 8 at normal", 100.0f - survival.health, 8.0, 0.6);
+        c.gt("ground it covered (m)", Vector3Distance(Animals_Position(i), C.from), 4.0);
+        Animals_Despawn(C.net);
+        return true;
+    });
+    s.step("another one, 8 m off", 8.0, [](ScenarioCtx& c) { if (c.t < 3.0) return false; SpawnCharger(c); return true; });
+    s.step("a side step, and it runs past", 8.0, [](ScenarioCtx& c) {
+        const int i = Animals_FindNet(C.net);
+        if (i < 0) { c.fail("the thornback is gone"); return true; }
+        const bool winding = WindingOnWire(c, C.net);
+        c.waitingFor("the wind-up, then the end of the charge");
+        if (!C.stepped) {
+            if (!winding) return false;
+            C.stepped = true; C.from = Animals_Position(i);
+            const Vector3 feet = FeetLocal(c), up = Vector3Normalize(feet), to = Vector3Subtract(C.from, feet);
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, to));
+            const Vector3 at = GroundAt(c, feet, side, 3.5f);
+            player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Add(at, Vector3Scale(Vector3Normalize(at), 0.2f))));
+            return false;
+        }
+        if (winding) return false;
+        c.near("the charge missed", 100.0f - survival.health, 0.0, 0.5);
+        c.gt("ground it covered (m)", Vector3Distance(Animals_Position(i), C.from), 5.0);
+        return true;
+    });
+}
+}
+
+SCENARIO("creatures/charge-thornback") { BuildCharge(s); }
 SCENARIO("creatures/arena-thornback") { Build(s, false); }
 SCENARIO("creatures/arena-thornback-old") { Build(s, true); }

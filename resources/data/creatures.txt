@@ -25,7 +25,10 @@
 # and night, chases a player who hit it for 20 s up to 30 m, runs when under 35% health; the dusk stalker hunts within
 # 70 m after dark, keeps 14 m from fires and leaves at dawn. Both see everything in range (their old rule), strike 0.5 s
 # after the telegraph with a 1.2 s cooldown for 8 (x the difficulty), 2.5 poise a point.
-thornback    | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 hearing=12 damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 type=blunt habitat=surface say_windup=lowers_its_horns say_hit=rams_you mind=beast
+# (#3250) On top of that the thornback charges (all GUESSes): 4.5-10 m out it lowers its horns for 0.9 s, then rushes
+# straight at 11 m/s (charge= the trigger range, chargemin=, chargewind=, chargespeed=, chargecooldown=; same damage,
+# 1.5 x the knockback). Step aside to dodge it.
+thornback    | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 hearing=12 damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 type=blunt habitat=surface say_windup=lowers_its_horns say_hit=rams_you mind=beast charge=10 chargemin=4.5 chargewind=0.9 chargespeed=11 chargecooldown=6
 dusk_stalker | beast | aggro=predator range=70 chase=70 angry=20 retreat=0.35 sight=1000 darksight=1 hearing=20 sleeps=day fire=scares damage=8 reach=1.7 windup=0.5 cooldown=1.2 knock=3 type=pierce bite=1 habitat=night say_windup=crouches_to_pounce say_hit=bites_you essence=beast:1:0.12 mind=instinct
 
 # The first cave wave (Plan 12, #1224-#1228). Sound names are the audio side's to map (#1246).
