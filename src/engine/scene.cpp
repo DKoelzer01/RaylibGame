@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "s0spot.h"
 #include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
@@ -962,7 +963,7 @@ void Scene::drawScene(int gamestate) {
                 }
             }
         }
-        if (alt < 0.0f && IsUnderwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
+        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0spot::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(s, locFogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
