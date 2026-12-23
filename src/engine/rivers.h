@@ -26,18 +26,23 @@ class PlanetErosion;
 class DevRiver;
 
 // (#5817) Coarse terrain meshes: a channel narrower than the mesh's cells lets the ground through its water. With
-// RAYLIBGAME_RIVER_COARSE=1 (default off), from a sample footprint over 1 m the ground is lowered under the water level
-// out to RiverCoarseReach past the channel's edge, and by RiverCoarseDrop under it (more on a steep link: a lattice point
-// upstream stands on a higher level). Nothing at fp <= 1, so near ground is unchanged; capped at fp 8 (at most 4.2 m out,
-// 4.8 m down) so far meshes don't get trenches. Drawn ground and water only: nothing is baked, stored or sent at join.
+// RAYLIBGAME_RIVER_COARSE=1 (default off), at sample footprints over 1 m the ground is lowered under the water level:
+// flat at RiverCoarseDrop under it (more on a steep link: a lattice point upstream stands on a higher level) out to
+// RiverCoarseReach past the channel's edge (at most 4.2 m), then up the 0.6 bank, so it stays under the level for up to
+// drop / 0.6 (at most 8 m) more. Nothing at fp <= 1, so near ground is unchanged; full to fp 8, gone from fp 16 (no water is
+// added past fp 8: a trench there would stay dry). The drop at fp 2 is at most 2 m, the depth of the stride 1 chunks' LOD
+// skirt. Drawn ground only (which samples take water doesn't change): nothing is baked, stored or sent at join.
 inline float RiverCoarseFp(float fp) { // the footprint the rule sees: 0 with the switch off
     static const bool on = getenv("RAYLIBGAME_RIVER_COARSE") && getenv("RAYLIBGAME_RIVER_COARSE")[0] == '1';
     return on ? fp : 0.0f;
 }
-inline float RiverCoarseReach(float fp) { return 0.6f * std::clamp(fp - 1.0f, 0.0f, 7.0f); }
+inline bool RiverCoarseApplies(float fp) { return fp > 1.0f && fp < 16.0f; }
+inline float RiverCoarseFade(float fp) { return std::clamp((16.0f - fp) / 8.0f, 0.0f, 1.0f); }
+inline float RiverCoarseReach(float fp) { return 0.6f * std::clamp(fp - 1.0f, 0.0f, 7.0f) * RiverCoarseFade(fp); }
 inline float RiverCoarseDrop(float fp, float slope) {
     const float over = std::clamp(fp - 1.0f, 0.0f, 7.0f);
-    return 0.6f * std::min(1.0f, over / 3.0f) + std::min(4.2f, 2.5f * std::max(slope, 0.0f) * over);
+    const float steep = std::min({ 4.2f, 1.8f * over, 2.5f * std::max(slope, 0.0f) * over });
+    return (0.6f * std::min(1.0f, over / 3.0f) + steep) * RiverCoarseFade(fp);
 }
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by

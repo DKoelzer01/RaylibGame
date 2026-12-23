@@ -1592,7 +1592,7 @@ float RiverNetwork::carve(Vector3 dir, float h, float fp) const {
         const float dep = std::clamp(depth, 0.8f, 1.0f);
         const float bed = d < half ? level + 0.3f - (dep + 0.3f) * (1.0f - (d / half) * (d / half)) : level + 0.3f + (d - half) * kBank;
         h = std::min(h, bed);
-        if (fp > 1.0f) // (#5817) under the water out to half + wide, then the bank from there
+        if (RiverCoarseApplies(fp)) // (#5817) under the water out to half + wide, then the bank from there
             h = std::min(h, level - RiverCoarseDrop(fp, pc.reachSlope) + std::max(0.0f, d - half - wide) * kBank);
     }
     return h;
@@ -2207,9 +2207,6 @@ TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
     EXPECT_LT(on.lakeInfo(idOn).depth, off.lakeInfo(idOff).depth) << "the overfill above the rim left the lake";
 }
 
-// #4178: the flow state is int32 Q10 (1024 = 1 share); a released reach quantises to the nearest share and the
-// network eases back to it, repeatably. The network is built as in LakeLevelIsTheSpillHeight, on the plain-slope
-// height (no crater).
 // (#5817) The coarse-mesh channel rule leaves the near ground (fp <= 1) as it was and stays bounded far out.
 TEST(Rivers, CoarseChannelRuleIsOffNearAndCapped) {
     for (float fp : { 0.25f, 0.5f, 1.0f }) {
@@ -2217,10 +2214,51 @@ TEST(Rivers, CoarseChannelRuleIsOffNearAndCapped) {
         EXPECT_EQ(RiverCoarseDrop(fp, 0.5f), 0.0f);
     }
     EXPECT_GT(RiverCoarseDrop(4.0f, 0.2f), RiverCoarseDrop(4.0f, 0.0f));
-    EXPECT_EQ(RiverCoarseReach(512.0f), RiverCoarseReach(8.0f));
-    EXPECT_FLOAT_EQ(RiverCoarseDrop(512.0f, 5.0f), 4.8f); // the deepest, however steep or far
+    EXPECT_EQ(RiverCoarseReach(16.0f), 0.0f);
+    EXPECT_EQ(RiverCoarseDrop(16.0f, 0.5f), 0.0f);
+    EXPECT_FLOAT_EQ(RiverCoarseDrop(8.0f, 5.0f), 4.8f); // the deepest, however steep
+    EXPECT_FLOAT_EQ(RiverCoarseDrop(2.0f, 5.0f), 2.0f); // the stride 1 chunks' skirt depth
 }
 
+// (#5817) On a network: carve and freeboard at fp 1 and 16 give the old ground, at fp 4 they lower it beside a channel.
+TEST(Rivers, CoarseChannelRuleLowersTheNetworksGroundOnlyWhenCoarse) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [](Vector3 d, float) { return 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); }; // plain; sea in the south
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+    std::vector<RiverNetwork::Link> links;
+    net.forEachLink([&](const RiverNetwork::Link& l) { if (!l.inLake) links.push_back(l); });
+    ASSERT_FALSE(links.empty()) << "no river";
+    int carved = 0, banked = 0;
+    for (size_t i = 0; i < links.size(); i += std::max<size_t>(1, links.size() / 50)) {
+        const RiverNetwork::Link& l = links[i];
+        const Vector3 mid = Vector3Normalize(Vector3Lerp(l.a, l.b, 0.5f));
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(mid, Vector3Subtract(l.b, l.a)));
+        const float level = 0.5f * (l.la + l.lb);
+        for (float off = 0.0f; off <= 12.0f; off += 1.0f) {
+            const Vector3 d = Vector3Normalize(mid + side * ((0.25f * (l.wa + l.wb) + off) / R));
+            const float high = level + 20.0f, near = net.carve(d, high, 0.0f), far = net.carve(d, high, 4.0f);
+            EXPECT_EQ(net.carve(d, high, 1.0f), near);
+            EXPECT_EQ(net.carve(d, high, 16.0f), near);
+            EXPECT_LE(far, near);
+            carved += far < near - 0.1f;
+            const float low = level - 1.0f, up = net.freeboard(d, low, low, 0.0f), upFar = net.freeboard(d, low, low, 4.0f);
+            EXPECT_EQ(net.freeboard(d, low, low, 1.0f), up);
+            EXPECT_EQ(net.freeboard(d, low, low, 16.0f), up);
+            EXPECT_LE(upFar, up);
+            banked += upFar < up - 0.1f; // no bank in the lowered strip
+        }
+    }
+    EXPECT_GT(carved, 0);
+    EXPECT_GT(banked, 0);
+}
+
+// #4178: the flow state is int32 Q10 (1024 = 1 share); a released reach quantises to the nearest share and the
+// network eases back to it, repeatably. The network is built as in LakeLevelIsTheSpillHeight, on the plain-slope
+// height (no crater).
 TEST(Rivers, FlowFixedPointQ10) {
     const float R = 3000.0f;
     const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
