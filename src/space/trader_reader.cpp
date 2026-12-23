@@ -313,7 +313,7 @@ bool Trade(const std::string& f) {
                     "buying any", "interested", "want it", "want to buy", "wanna buy", "would you buy", "take it",
                     "take some", "take a few", "you might want", "any use for", "for sale", "to sell", "to trade",
                     "looking to sell", "gather*", "pick up", "can you get", "grab", "toss me", "to move", "need that gone",
-                    "deal", "accepted", "you selling", "part with" });
+                    "if you want", "if youre buying", "if you re buying", "you want some", "accepted", "you selling", "part with" });
 }
 
 bool AsksWares(const std::string& f) {
@@ -323,7 +323,7 @@ bool AsksWares(const std::string& f) {
                     "what for sale", "whats the stock", "lay it all out", "show me", "what you have available",
                     "what are you buying", "what are you looking", "what you buying", "what r u buying", "whatcha buying",
                     "what are you interested", "what kind of", "what else", "do you buy", "do you only", "you buy what",
-                    "what do you buy", "what do u sell", "what do you deal", "anything worth" });
+                    "what do you buy", "what do u sell", "what do you deal", "anything worth", "anything for sale", "u selling", "ur got", "interested in buying" });
 }
 
 bool ChatTopic(const std::string& f) {
@@ -435,7 +435,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
                        !Has(f, { "have you got", "have i got", "you buy it" });
     const bool buys = Has(f, { "wtb", "sell me", "ill take", "i ll take", "i want", "id like", "i d like", "i need",
                                "can i buy", "can i get", "can i grab", "ill buy", "i ll buy", "give me", "you got",
-                               "u got" });
+                               "u got" }) && !Has(f, { "you give me", "u give me" });
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
     if (entry) r.wrongSide = (sells && !entry->wanted) || (buys && !sells && entry->wanted);
     r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || Doubt(f);
@@ -447,7 +447,8 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     else if (Haggle(f) && !AsksWares(f)) r.cls = TraderLineClass::Counter;
     else if (priced && !(r.priceAsk && !Has(f, { "each", "apiece", "i ll", "ill" }))) r.cls = TraderLineClass::Counter;
     else if (r.priceAsk || AsksWares(f)) r.cls = TraderLineClass::Question;
-    else if (Has(f, { "buy it off", "sell you" }) || (Trade(f) && !Has(f, { "any news", "any word", "any idea", "any trouble" })))
+    else if (!entry && Has(f, { "how long", "you ever", "whats the deal", "heard any", "heard talk" })) r.cls = TraderLineClass::Question;
+    else if (Has(f, { "buy it off", "sell you" }) || (entry && Has(f, { "deal" })) || (Trade(f) && !Has(f, { "any news", "any word", "any idea", "any trouble" })))
         r.cls = TraderLineClass::Offer;
     else if (ChatTopic(f)) r.cls = TraderLineClass::Chat;
     else if (entry && r.count) r.cls = TraderLineClass::Offer;
@@ -647,6 +648,32 @@ TEST(TraderReader, ScoreFile) {
     PrintScore(path, s, true);
 }
 
+// Lines of a sample the reader would move goods on, to be read by eye (the dev sample only).
+void PrintMoves(const std::string& path) {
+    std::ifstream in(path);
+    std::string text;
+    int moves = 0;
+    while (std::getline(in, text)) {
+        AiJson j;
+        std::string err;
+        if (!AiJson_Parse(text, &j, &err) || !j.Get("stock") || !j.Get("line")) continue;
+        TraderRecord own;
+        std::istringstream items(j.Get("stock")->s);
+        std::string one;
+        while (std::getline(items, one, ',')) {
+            const size_t c = one.find(':');
+            own.stock.push_back({ one.substr(0, c), std::max(1, std::atoi(one.c_str() + c + 1)), 999, one.back() == 'w' });
+        }
+        const TraderReading r = Trader_ReadLine(j.Get("line")->s, own);
+        const TraderDecision d = Trader_Decide(r, own, TradeRel_Outer());
+        if (d.step != TraderStep::Move) continue;
+        ++moves;
+        printf("[reader]   move %s %s %d at %d | %s\n", d.deal.side.c_str(), d.deal.item.c_str(), (int)d.deal.qty,
+               (int)d.deal.price, j.Get("line")->s.c_str());
+    }
+    printf("[reader] %s moves: %d\n", path.c_str(), moves);
+}
+
 // The training-set samples in the repo: dev (rules were grown beside it) and val (never read while writing rules).
 TEST(TraderReader, TrainingSample) {
     Score dev, val;
@@ -654,6 +681,7 @@ TEST(TraderReader, TrainingSample) {
     ASSERT_TRUE(ScoreFile("tests/unit/trader_reader_val.jsonl", &val));
     PrintScore("dev", dev, true);
     PrintScore("val", val, false);
+    PrintMoves("tests/unit/trader_reader_dev.jsonl");
     EXPECT_GE(dev.cls * 100, dev.n * 60);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
