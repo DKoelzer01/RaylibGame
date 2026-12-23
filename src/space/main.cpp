@@ -160,6 +160,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "questtree.h"
 #include "ring_test.h"
 #include "rocket.h"
+#include "s0terrain.h" // (#5827) JoinRefusal
 #include "jobsystem.h"
 #include "rocket_test.h"
 #include "blueprint.h"
@@ -1938,6 +1939,13 @@ int main(int argc, char** argv)
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             if (gJoin.conn) NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
+        // (#5827) the S0 spot's switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = s0terrain::JoinRefusal(gJoin.welcome.worldgen, s0terrain::Enabled()); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }

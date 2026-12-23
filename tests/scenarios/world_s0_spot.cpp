@@ -210,6 +210,17 @@ SCENARIO("world/s0-spot") {
             lowest = std::min(lowest, g);
             prev = g; have = true;
         }
+        { // (#5827 temporary probe) the column that stepped, x -21 y -4.4
+            const Vector3 d = sp.columnDir(-21 + nx / 2, -5 + ny / 2, R);
+            const float elev = f.elevation(d, 0.0f);
+            for (float alt = elev - 0.5f; alt < elev + 2.0f; alt += 0.25f) {
+                const Vector3 p = Vector3Scale(d, R + alt);
+                snprintf(line, sizeof line, "probe alt %7.2f: elev %6.2f stone %7.3f rock %7.3f river %4.2f density %7.3f", alt, elev,
+                         f.stoneField(p, R + alt, R + elev, 0.0f), f.rockFeature(p, R + alt, R + elev, 0.0f), f.riverChannel(d),
+                         f.densityInColumn(p, R + alt, elev, 0.0f, nullptr));
+                c.note(line);
+            }
+        }
         c.metric("shore ring: largest step per metre (m)", worst, "m");
         c.metric("shore ring: lowest ground over the lake (m)", lowest - s0terrain::kLakeLevelM, "m");
         c.check("the shore is walkable", worst <= 1.0f);
