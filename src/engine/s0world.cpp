@@ -109,7 +109,7 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
         p->ok = p->job(p->region, p->why);
         p->done.store(true);
     } else {
-        // background: a long build must not keep WorldIdle() false
+        // background priority class for this job only: the site's own builds do count against WorldIdle()
         jobs->submit(1.0f, [p] {
             p->ok = p->job(p->region, p->why);
             p->done.store(true);
@@ -508,6 +508,61 @@ TEST(S0World, OnWorkersTheOldWaterAnswersUntilTheWindowIsIn) {
     while (!w.view().now) { w.Step(a, Player(kMid), 0.0); std::this_thread::yield(); }
     EXPECT_TRUE(w.Query(a, Over(kMid, kMid, 3.0f), s));
     EXPECT_TRUE(s.underwater);
+}
+
+// A river 6 columns wide flowing west, 5 mm/m, over a 6 m step at column kMid into a pool: 1.5 m^3/s at 0.26 m depth.
+Column FallRiver(int i, int j) {
+    auto bed = [](int x) { return x >= kMid ? 9000000ll + (x - kMid) * 5000 : std::max(500000ll, 3000000ll + (x - kMid) * 5000); };
+    Column c;
+    if (j < kMid - 3 || j >= kMid + 3) { c.bedUm = bed(i) + 2000000; return c; }
+    const bool pool = i >= kMid - 12 && i < kMid;
+    c.bedUm = pool ? bed(kMid - 13) - 1000000 : bed(i);
+    c.depthUm = pool ? 1260000 : 260000;
+    c.flow = s0sites::Flow::West;
+    c.widthMm = 6000;
+    c.carvedUm = 2000000;
+    c.slopeE6 = 5000;
+    return c;
+}
+
+// m^3/s westward over the lip, and how many of the river's six lip columns have water
+double LipFlow(const s0sites::Site& s, int& wet) {
+    const swe::Hybrid& w = *s.window();
+    double q = 0;
+    wet = 0;
+    for (int j = kMid - 3; j < kMid + 3; ++j) {
+        const int x = kMid - s.originX(), y = j - s.originY(), b = w.boxAt(x, y);
+        wet += w.columnWaterUm(x, y) > 0;
+        if (b < 0) { q -= (double)(w.g.qxE9(x, y) + w.g.qxE9(x + 1, y)) * 0.5e-9; continue; }
+        for (int k = 0; k < w.cells(b)->nz(); ++k) q -= (double)w.cells(b)->momentum(x - w.boxX(b), y - w.boxY(b), k, 0) * 1e-15;
+    }
+    return q;
+}
+
+// Planner 8235: a new window starts from the river's steady state (Site loads the generated depth and starts the flow), so
+// the fall runs at the swap. The flow over the lip is printed as it goes, for how far from steady it starts.
+TEST(S0World, ANewWindowsFallRunsFromTheSwap) {
+    Planetoid a = Body();
+    s0world::World w(MakerOf(FallRiver));
+    w.Step(a, Player(kMid, 12.0f), 0.0);
+    const s0sites::Site& site = *w.site();
+    int wet = 0;
+    LipFlow(site, wet);
+    EXPECT_EQ(wet, 6) << "the lip is wet over the river's width at the swap";
+    EXPECT_GT(site.sourceRateMm3s(), 0);
+    int tick = 0;
+    for (int until : { 1, 40, 200, 400, 1200, 2400 }) {
+        for (; tick < until; ++tick) w.Step(a, Player(kMid, 12.0f), 0.025);
+        const double q = LipFlow(site, wet);
+        std::printf("s0world fall: tick %d: %.3f m^3/s over the lip (source %.3f), %d of 6 lip columns wet, %zu drops\n", tick,
+                    q, (double)site.sourceRateMm3s() * 1e-9, wet, w.view().now->drop.size());
+        EXPECT_EQ(wet, 6) << tick;
+        if (until >= 40) {
+            EXPECT_GT(q, 0.75) << tick; // half the discharge
+            EXPECT_FALSE(w.view().now->drop.empty()) << tick;
+        }
+    }
+    EXPECT_EQ(site.massErrorUm(), 0);
 }
 
 TEST(S0World, OfflineOnly) {
