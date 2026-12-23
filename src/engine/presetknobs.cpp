@@ -40,19 +40,30 @@ TEST(PresetKnobs, ParseKeepsTheDefaultOrClamps) {
     EXPECT_FLOAT_EQ(PresetKnob_Parse("inf", 100.0f, 10.0f, 200.0f), 200.0f);
 }
 
+namespace {
+void SetKnobEnv(const char* name, const char* value) { // nullptr removes the variable
+#ifdef _WIN32
+    _putenv_s(name, value ? value : ""); // w64devkit has no setenv/unsetenv; an empty value removes it
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+} // namespace
+
 TEST(PresetKnobs, EnvSetsShadowMapAndDrawDistances) {
     const float tree = kTreeDrawDistance, grass = kGrassDrawDistance;
-    unsetenv("RAYLIBGAME_SHADOW_MAP"); unsetenv("RAYLIBGAME_TREE_DIST"); unsetenv("RAYLIBGAME_GRASS_DIST");
+    for (const char* name : { "RAYLIBGAME_SHADOW_MAP", "RAYLIBGAME_TREE_DIST", "RAYLIBGAME_GRASS_DIST" }) SetKnobEnv(name, nullptr);
     PresetKnobs_ApplyEnv();
     EXPECT_EQ(PresetKnob_ShadowMapSize(), 2048);
     EXPECT_FLOAT_EQ(kTreeDrawDistance, tree);
     EXPECT_FLOAT_EQ(kGrassDrawDistance, grass);
-    setenv("RAYLIBGAME_SHADOW_MAP", "1024", 1); setenv("RAYLIBGAME_TREE_DIST", "800", 1); setenv("RAYLIBGAME_GRASS_DIST", "60", 1);
+    SetKnobEnv("RAYLIBGAME_SHADOW_MAP", "1024"); SetKnobEnv("RAYLIBGAME_TREE_DIST", "800"); SetKnobEnv("RAYLIBGAME_GRASS_DIST", "60");
     PresetKnobs_ApplyEnv();
     EXPECT_EQ(PresetKnob_ShadowMapSize(), 1024);
     EXPECT_FLOAT_EQ(kTreeDrawDistance, 800.0f);
     EXPECT_FLOAT_EQ(kGrassDrawDistance, 60.0f);
-    unsetenv("RAYLIBGAME_SHADOW_MAP"); unsetenv("RAYLIBGAME_TREE_DIST"); unsetenv("RAYLIBGAME_GRASS_DIST");
+    for (const char* name : { "RAYLIBGAME_SHADOW_MAP", "RAYLIBGAME_TREE_DIST", "RAYLIBGAME_GRASS_DIST" }) SetKnobEnv(name, nullptr);
     kTreeDrawDistance = tree; kGrassDrawDistance = grass;
 }
 #endif
