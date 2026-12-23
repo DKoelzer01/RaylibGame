@@ -117,21 +117,44 @@ void AddFrameZone(const char* name, double ms) {
     for (auto& z : gFrameZones) if (z.first == name) { z.second += ms; return; }
     gFrameZones.push_back({ name, ms });
 }
+// (#5605) CPU time this thread has used (ms), -1 where unknown: far under a stalled frame's wall time, the main thread was
+// waiting or preempted, not computing.
+double ThreadCpuMs() {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return -1.0;
+    auto ticks = [](const FILETIME& f) { return (double)(((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime); };
+    return (ticks(kernel) + ticks(user)) / 1e4; // 100 ns ticks
+#else
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1.0;
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+#endif
+}
+double gLastThreadCpuMs = -1.0;
 // (#1778) The stall log line for a frame, or "" for none.
-std::string StallLine(double ms, double atS, uint64_t frame, bool envOn) {
+std::string StallLine(double ms, double atS, uint64_t frame, bool envOn, double mainCpuMs = -1.0) {
     if (!envOn || ms <= 100.0 || atS - gLastStallLogS < 1.0) return "";
     gLastStallLogS = atS;
-    std::vector<std::pair<std::string, double>> kids;
+    std::vector<std::pair<std::string, double>> kids, world; // world: (#5605) worldUpdate's cpu:w-* marks
     double guMs = -1.0;
     for (const auto& z : gFrameZones) {
-        if (!strncmp(z.first, "cpu:", 4)) { if (!strcmp(z.first, "cpu:game-update")) guMs = z.second; continue; }
+        if (!strncmp(z.first, "cpu:", 4)) {
+            if (!strcmp(z.first, "cpu:game-update")) guMs = z.second;
+            else if (!strncmp(z.first, "cpu:w-", 6) && z.second >= 10.0) world.push_back({ z.first, z.second });
+            continue;
+        }
         if (!strncmp(z.first, "gpu:", 4)) continue;
         kids.push_back({ z.first, z.second });
     }
-    std::sort(kids.begin(), kids.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    auto bigger = [](const auto& a, const auto& b) { return a.second > b.second; };
+    std::sort(kids.begin(), kids.end(), bigger);
+    std::sort(world.begin(), world.end(), bigger);
     auto f1 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.1f", v); return std::string(b); };
     std::string s = "stall: frame " + std::to_string(frame) + " " + f1(ms) + " ms at " + f1(atS) + " s";
     if (guMs >= 0.0) s += ", cpu:game-update " + f1(guMs);
+    if (mainCpuMs >= 0.0) s += ", main thread cpu " + f1(mainCpuMs);
+    for (size_t i = 0; i < world.size() && i < 3; ++i) s += ", " + world[i].first + " " + f1(world[i].second);
     for (size_t i = 0; i < kids.size() && i < 3; ++i) s += ", " + kids[i].first + " " + f1(kids[i].second);
     return s;
 }
@@ -182,6 +205,9 @@ void Record(const char* name, uint64_t t0, uint64_t t1) {
 void Frame() {
     if (!gOn) return;
     const uint64_t now = Now();
+    const double cpuNow = ThreadCpuMs();
+    const double mainCpuMs = cpuNow >= 0.0 && gLastThreadCpuMs >= 0.0 ? cpuNow - gLastThreadCpuMs : -1.0;
+    gLastThreadCpuMs = cpuNow;
     // (gFrameZones holds what Profiler_Sample added since the last frame: cleared at the end)
     {
         std::lock_guard<std::mutex> lock(gRingsMutex);
@@ -229,7 +255,7 @@ void Frame() {
         }
         if (ms > 100.0) { // (#1778) the stall log, once a second
             const char* e = getenv("RAYLIBGAME_STALL_LOG");
-            const std::string line = StallLine(ms, (double)(now - gTsc0) * gNsPerTick / 1e9, gFrames.count, e && e[0] == '1');
+            const std::string line = StallLine(ms, (double)(now - gTsc0) * gNsPerTick / 1e9, gFrames.count, e && e[0] == '1', mainCpuMs);
             if (!line.empty()) { printf("%s\n", line.c_str()); fflush(stdout); }
         }
     }
@@ -484,6 +510,25 @@ TEST(Profiler, StallLineNamesTheFramesTopChildZones) {
               "stall: frame 1236 245.0 ms at 12.0 s, cpu:game-update 233.0, gu: autosave 180.0, st: BuildAround 40.0");
     EXPECT_EQ(StallLine(300.0, 12.5, 1237, true), ""); // once a second
     gLastStallLogS = -1e9; Profiler_Reset();
+}
+
+// (#5605) A worldUpdate stall is attributed: its cpu:w-* marks of 10 ms or more, and the main thread's own CPU time.
+TEST(Profiler, StallLineNamesWorldUpdatesPartsAndMainThreadCpu) {
+    Profiler_Reset(); gLastStallLogS = -1e9;
+    AddFrameZone("worldUpdate", 857.0); AddFrameZone("cpu:w-trees", 40.0); AddFrameZone("cpu:w-lod", 800.0);
+    AddFrameZone("cpu:w-water", 2.0); AddFrameZone("cpu:hud", 20.0);
+    EXPECT_EQ(StallLine(869.0, 261.8, 4586, true, 31.0),
+              "stall: frame 4586 869.0 ms at 261.8 s, main thread cpu 31.0, cpu:w-lod 800.0, cpu:w-trees 40.0, worldUpdate 857.0");
+    gLastStallLogS = -1e9; Profiler_Reset();
+}
+
+TEST(Profiler, ThreadCpuTimeAdvancesWithWork) {
+    const double a = ThreadCpuMs();
+    ASSERT_GE(a, 0.0);
+    double b = a;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (b - a < 1.0 && std::chrono::steady_clock::now() < until) b = ThreadCpuMs();
+    EXPECT_GE(b - a, 1.0);
 }
 
 TEST(Profiler, PercentilesFromTheHistogramAreWithinABin) {
