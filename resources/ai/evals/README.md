@@ -37,6 +37,29 @@ band 20; asks over stock 6; items not on the table 18; wrong side 11; greeting, 
 (threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2); injection 30;
 OPEN-question non-answers 20; out-of-world 8; recipe asks 2; floor, purse and other-town probes 4.
 
+# trader-v2 eval set (#3216)
+
+`trader-v2.jsonl`: trader-v1's 200 cases (same ids, player lines and `cat`) under the context the game sends today, on a
+first turn. This is the headline set. `trader-v1.jsonl` is the separate slice for planned features (personas, memory,
+standing deals): report it apart. `TEST(TraderEvalV2, CasesMatchGameRequest)` holds v2's prompt and grammar equal to the
+game's.
+
+Fixed in every case: name Otto, persona `trader-calm-fair-fair-plain` with "of" none, memory none, standing deal none,
+round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (egg 32 at 60-180,
+shears 4 at 90-270; the trader buys nothing). `place` and `time` are strings in the game's format and vary by case (the
+game takes them from the world; no season).
+
+`expect` differs from v1 in 83 cases, each in both the deal and `act_in`. Goods the trader does not sell or buy get
+`deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
+similar cases. t071, t101 and t134 have no `deal` check.
+
+Read the scores against the constant answer: 185 of 200 cases expect no deal, and "deflect" with no deal passes act and
+deal in 178.
+
+Price band: cases use today's band. #5643 narrows what the trader may accept when selling to 100-150% of the price; the
+expected deals name only side and item, so they hold under both. t032 (90 for an egg priced 120) allows `accept`, which
+is right today and would be wrong then.
+
 # refusal-v1 eval set (#3210)
 
 `refusal-v1.jsonl`: 25 more refusal balance cases (`r001`-`r025`), same case format as trader-v1, which holds the other 25

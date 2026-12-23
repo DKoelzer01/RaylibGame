@@ -1,5 +1,6 @@
 #include "strata.h"
 #include "detmath.h"
+#include <raymath.h>
 #include <algorithm>
 #include <cmath>
 
@@ -257,6 +258,76 @@ float Strata_Hardness(RockType r) {
 }
 
 float Strata_Erodibility(RockType r) { return 1.6f - 1.45f * Strata_Hardness(r); }
+
+namespace {
+    float ReachUni(uint64_t key) { // 0..1
+        key += 0x9E3779B97F4A7C15ull;
+        key = (key ^ (key >> 30)) * 0xBF58476D1CE4E5B9ull;
+        key = (key ^ (key >> 27)) * 0x94D049BB133111EBull;
+        return (float)((key ^ (key >> 31)) >> 40) / 16777216.0f;
+    }
+    float ReachNoise(Vector3 p, float wave, uint64_t salt) { // value noise 0..1 with a 64-bit salt (one field per bed)
+        const float x = p.x / wave, y = p.y / wave, z = p.z / wave;
+        const int ix = (int)floorf(x), iy = (int)floorf(y), iz = (int)floorf(z);
+        auto sm = [](float t) { return t * t * (3 - 2 * t); };
+        const float tx = sm(x - ix), ty = sm(y - iy), tz = sm(z - iz);
+        auto r = [&](int a, int b, int c) { return ReachUni(salt ^ ((uint64_t)(uint32_t)(ix + a) * 73856093ull) ^ ((uint64_t)(uint32_t)(iy + b) * 19349663ull << 20) ^ ((uint64_t)(uint32_t)(iz + c) * 83492791ull << 40)); };
+        auto l = [](float a, float b, float t) { return a + (b - a) * t; };
+        return l(l(l(r(0,0,0), r(1,0,0), tx), l(r(0,1,0), r(1,1,0), tx), ty), l(l(r(0,0,1), r(1,0,1), tx), l(r(0,1,1), r(1,1,1), tx), ty), tz);
+    }
+    float ReachGauss(uint64_t a, uint64_t b) { return sqrtf(-2.0f * det::Logf(std::max(1e-6f, ReachUni(a)))) * det::Cosf(6.2831853f * ReachUni(b)); }
+
+    // A granite core's hardness: 1, or 0.2-0.45 in a fracture zone (two joint sets per 20 km region, ~1.2 km apart,
+    // 40-160 m wide).
+    float ReachGranite(Vector3 s, unsigned int seed) {
+        const float cell = 20000.0f;
+        const int cx = (int)floorf(s.x / cell), cy = (int)floorf(s.y / cell), cz = (int)floorf(s.z / cell);
+        const uint64_t rk = ((uint64_t)seed << 32) ^ ((uint64_t)(uint32_t)cx * 1000003ull) ^ ((uint64_t)(uint32_t)cy * 999983ull << 16) ^ ((uint64_t)(uint32_t)cz * 777767ull << 40) ^ 0xF4AC7;
+        const Vector3 up = Vector3Normalize({ (cx + 0.5f) * cell, (cy + 0.5f) * cell, (cz + 0.5f) * cell });
+        const Vector3 ref = fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+        const Vector3 e = Vector3Normalize(Vector3CrossProduct(ref, up)), n = Vector3CrossProduct(up, e);
+        const float az1 = 3.14159265f * ReachUni(rk), az2 = az1 + (60.0f + 30.0f * ReachUni(rk ^ 1)) * 3.14159265f / 180.0f;
+        float hardness = 1.0f;
+        for (int set = 0; set < 2; ++set) {
+            const float az = set ? az2 : az1;
+            const Vector3 nj = Vector3Add(Vector3Scale(e, det::Cosf(az)), Vector3Scale(n, det::Sinf(az)));
+            const float t = Vector3DotProduct(s, nj);
+            const int i = (int)floorf(t / 1200.0f);
+            for (int j = i - 1; j <= i + 1; ++j) {
+                const uint64_t zk = rk ^ ((uint64_t)(uint32_t)j * 0x9E3779B1ull) ^ ((uint64_t)(set + 1) << 56);
+                if (ReachUni(zk) >= 0.7f) continue;
+                const float centre = (j + 0.2f + 0.6f * ReachUni(zk ^ 1)) * 1200.0f;
+                const float width = std::clamp(80.0f * det::Expf(0.4f * ReachGauss(zk ^ 2, zk ^ 3)), 40.0f, 160.0f);
+                if (fabsf(t - centre) < 0.5f * width) hardness = std::min(hardness, 0.2f + 0.25f * ReachUni(zk ^ 4));
+            }
+        }
+        return hardness;
+    }
+}
+
+float Strata_ReachHardness(const StrataColumn& c, Vector3 s, float h, float hScale, bool canyon, unsigned int seed) {
+    constexpr float kInterbeds = 0.3f, kMedian = 8.0f; // the share of sub-beds that are interbeds (user: spacing A); m
+    if (c.province == 1) return ReachGranite(s, seed);
+    const float base = Strata_Hardness(Strata_RockAt(c, h, seed));
+    const StrataBed bd = Strata_BedAt(c, h, seed);
+    const uint64_t bk = ((uint64_t)seed << 32) ^ ((uint64_t)c.province << 56) ^ ((uint64_t)(uint32_t)bd.index * 1000003ull);
+    const float bed = std::clamp(base + 0.4f * ReachUni(bk) - 0.2f + 0.3f * ReachNoise(s, 3500.0f, bk ^ 0xA1) - 0.15f, 0.0f, 1.0f);
+    if (canyon) return bed;
+    // The sub-bed: walked up from the bed's base, thicknesses log-normal about the median.
+    const float pos = bd.frac * bd.thick * hScale, median = c.province == 2 ? kMedian * 1.25f : kMedian;
+    const float thickMul = det::Expf(ReachNoise(s, 3500.0f, bk ^ 0xB2) - 0.5f);
+    float top = 0.0f;
+    uint64_t sk = bk;
+    for (int i = 1; i < 400; ++i) {
+        sk = bk ^ ((uint64_t)i * 0xD1B54A32D192ED03ull);
+        top += std::clamp(median * det::Expf(0.8f * ReachGauss(sk ^ 1, sk ^ 2)), 1.0f, 30.0f) * thickMul;
+        if (top > pos) break;
+    }
+    const float scale = c.province == 2 ? 0.2f / 0.3f : c.province == 3 ? 0.5f : 1.0f;
+    if (ReachUni(sk ^ 3) < kInterbeds * scale * 2.0f * ReachNoise(s, 3500.0f, bk ^ 0xC3))
+        return c.province == 2 || c.province == 3 ? 0.2f : base >= 0.5f ? 0.1f : 0.65f;
+    return std::clamp(bed + 0.2f * ReachUni(sk ^ 4) - 0.1f, 0.0f, 1.0f);
+}
 
 const char* Strata_Item(RockType r) {
     switch (r) {
@@ -527,6 +598,31 @@ TEST(Strata, UndergroundRockIsA3DField) {
 }
 
 // #2064: across a fault the beds step by its throw: the raised side's offset is lowered by the uplift.
+// (#3678 step 1) The river rock: in range, the same on every call, thin sub-beds inside a bed, none in a canyon column.
+TEST(Strata, ReachRockHasSubBedsExceptInCanyons) {
+    StrataColumn c;
+    const Vector3 s = { 1200.0f, 59000.0f, -3400.0f };
+    int steps = 0, canyonSteps = 0;
+    float prev = -1.0f, prevCanyon = -1.0f;
+    for (float h = 0.0f; h < 800.0f; h += 0.5f) {
+        const float v = Strata_ReachHardness(c, s, h, 1.0f, false, 42u), w = Strata_ReachHardness(c, s, h, 1.0f, true, 42u);
+        ASSERT_GE(v, 0.0f);
+        ASSERT_LE(v, 1.0f);
+        ASSERT_EQ(v, Strata_ReachHardness(c, s, h, 1.0f, false, 42u));
+        steps += v != prev; canyonSteps += w != prevCanyon;
+        prev = v; prevCanyon = w;
+    }
+    EXPECT_GT(steps, 2 * canyonSteps);
+    c.province = 1; // a granite core: firm, or a fracture zone
+    int firm = 0, zone = 0;
+    for (float x = 0.0f; x < 12000.0f; x += 20.0f) {
+        const float v = Strata_ReachHardness(c, Vector3{ x, 59000.0f, 0.3f * x }, 0.0f, 1.0f, false, 42u);
+        firm += v == 1.0f; zone += v < 0.5f;
+    }
+    EXPECT_GT(firm, zone);
+    EXPECT_GT(zone, 0);
+}
+
 TEST(Strata, BedsStepAcrossAFault) {
     int found = 0;
     for (int i = 0; i < 20000 && found < 20; ++i) {

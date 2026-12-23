@@ -307,14 +307,8 @@ jobs:
           echo "build: $((SECONDS - start)) s"
           ccache -s | tee ccache-stats.txt
           { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
-      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
-      - name: Save ccache
-        if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/ccache
-          key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#2131) No save here: ccache-warm.yml saves the Linux cache on a push to staging or develop (this workflow's push
+      # runs wait for each other, so theirs was hours old). Keep its build steps the same as these.
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
         run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
