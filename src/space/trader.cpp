@@ -279,11 +279,13 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     LlmRequest request;
     request.persona = Trader_BuildSystem(ctx);
     // sharedPrefix (#3104): the fixed leading text of the persona - everything before the first
-    // per-trader section marker "\n[you]\n" - i.e. the trader_system.txt text, identical for every
-    // trader and every call. The engine KV prefix cache keys on it (LlmEngineRun in llm.cpp);
-    // empty when the marker is missing, and llm.cpp then falls back to the whole-persona split.
+    // per-trader section marker "[you]\n" - i.e. the trader_system.txt text and its newline,
+    // identical for every trader and every call. The newline belongs to it: real Qwen3 tokenizes
+    // ".\n" as one token, so a cut before it never matches the full prompt's ids. The engine KV
+    // prefix cache keys on it (LlmEngineRun in llm.cpp); empty when the marker is missing, and
+    // llm.cpp then falls back to the whole-persona split.
     const size_t youAt = request.persona.find("\n[you]\n");
-    if (youAt != std::string::npos) request.sharedPrefix = request.persona.substr(0, youAt);
+    if (youAt != std::string::npos) request.sharedPrefix = request.persona.substr(0, youAt + 1);
     for (const TraderTurn& t : history) {
         request.messages.push_back({"user", t.d});
         request.messages.push_back({"assistant", t.reply});
@@ -917,7 +919,8 @@ TEST(TraderRequest, SharedPrefixIsFixedSystemText) {
     const size_t youAt = ra.persona.find("\n[you]\n");
     ASSERT_NE(youAt, std::string::npos);
     EXPECT_FALSE(ra.sharedPrefix.empty());
-    EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt));
+    EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt + 1));
+    EXPECT_EQ(ra.sharedPrefix, Trader_SharedPrefixText() + "\n");  // the warm-up text in llm.cpp
     EXPECT_EQ(ra.sharedPrefix, rb.sharedPrefix);
     EXPECT_NE(ra.persona, rb.persona);
 }

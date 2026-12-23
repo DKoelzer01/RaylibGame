@@ -57,6 +57,7 @@ static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
     gLines.push_back(line);
     gInput[0] = '\0';
+    gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
     Trader_TalkBegin(gTalk, gRecord, line, &gConv, nullptr, nullptr, gWorld);
 }
 
@@ -159,6 +160,9 @@ void TraderPanel_Draw() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
+#include <chrono>
+#include <fstream>
+#include <thread>
 #ifdef _WIN32
 // _putenv is the native MSVC name for clearing a variable; unsetenv comes from <stdlib.h> on POSIX.
 #include <stdlib.h>
@@ -252,6 +256,48 @@ TEST(TraderPanel, EscapeClosesPanel) {
 
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
+}
+
+// The panel sends no earlier exchange: the second request has the round but not the first reply.
+TEST(TraderPanel, SendsNoHistory) {
+    { std::ofstream f("panel_dump.txt"); }  // truncate: the command appends the request bodies to it
+    auto setEnv = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        _putenv((std::string(name) + "=" + value).c_str());
+#else
+        if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+    };
+    const std::string content = "offer warm\\na zebra crossed my mind\\nsell egg 1 120\\n";
+#ifdef _WIN32
+    const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
+#else
+    const std::string cmd = "cat llm_body_*.json >> panel_dump.txt; printf '%s' '{\"content\":\"" + content + "\"}'";
+#endif
+    TraderPanelUnsetLlmEnv();
+    setEnv("RAYLIBGAME_TRADER_LLM", "1");
+    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", cmd);
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    for (int lines = 2; lines <= 4; lines += 2) {  // two sends, each settled into two display lines
+        TraderPanel_TestSend("Hello");
+        for (int i = 0; i < 1000 && TraderPanel_TestLineCount() < lines; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            TraderPanel_TestUpdate();
+        }
+        ASSERT_EQ(TraderPanel_TestLineCount(), lines);
+    }
+    TraderPanel_Close();
+    setEnv("RAYLIBGAME_TRADER_LLM", "");
+    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "");
+    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", "");
+    std::ifstream dump("panel_dump.txt");
+    const std::string bodies((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
+    EXPECT_NE(bodies.find("round: 1/3"), std::string::npos) << bodies;  // the first reply was accepted
+    EXPECT_EQ(bodies.find("zebra"), std::string::npos) << bodies;
+    std::remove("panel_dump.txt");
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {
