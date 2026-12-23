@@ -439,6 +439,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         if (!g.dropped && !Combat_CanLoot(g.owner, g.diedAt, who, now, gInOwnerTeamClaim && gInOwnerTeamClaim(g.owner, g.body, g.local))) { ++gi; continue; }
         auto& cells = inv.grid();
         std::vector<InvSlot> left;
+        bool full = false; // something stays for want of room (not by the pickup filter)
         for (size_t i = 0; i < g.items.size(); ++i) {
             const InvSlot& it = g.items[i];
             if ((int)i == g.offHand && cells[Inventory::kOffHand].empty()) {
@@ -451,15 +452,19 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
                 const int cell = inv.addInstance(it.id, it.data, it.heat);
                 if (!g.dropped) --inv.muted;
                 inv.overflowed = false;
-                if (cell >= 0) moved = true; else left.push_back(it);
+                if (cell >= 0) moved = true; else { left.push_back(it); full = true; }
                 continue;
             }
             if (!g.dropped) ++inv.muted; // a grave: no pickup feed line per stack (a dropped pile shows them)
-            const double rest = inv.addAmount(it.id, it.amount(), 0.0f, true, it.freshLeft); // (#3802) no fresher than it went in
+            // (#5637) a dropped pile keeps what the pickup filter leaves; a grave gives everything back
+            const double take = g.dropped ? inv.wanted(it.id, it.amount()) : it.amount();
+            const double unfit = inv.addAmount(it.id, take, 0.0f, true, it.freshLeft); // (#3802) no fresher than it went in
+            const double rest = it.amount() - take + unfit;
+            if (unfit > 0.0) full = true;
             if (!g.dropped) --inv.muted;
             inv.overflowed = false;
             if (rest < it.amount()) moved = true;
-            if (rest > 0.0) { left.push_back(it); left.back().centi = (int64_t)llround(rest * 100.0); } // (#3802) with its freshness
+            if (llround(rest * 100.0) > 0) { left.push_back(it); left.back().centi = (int64_t)llround(rest * 100.0); } // (#3802) with its freshness
         }
         if (!g.dropped && (left.empty() || g.items.size() != left.size())) fromGrave = true;
         if (left.empty()) {
@@ -473,7 +478,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         }
         if (g.items.size() != left.size()) ++graveVersion;
         g.items = std::move(left); g.offHand = -1;
-        if (local) {
+        if (local && full) {
             if (g.dropped) GameUI_Toast("No room: the rest stays on the ground");
             else GameUI_Toast(TextFormat("No room for the rest: %d stacks stay in %s", (int)g.items.size(), g.name.c_str()));
         }
@@ -1210,6 +1215,27 @@ TEST(Combat, DroppedPilesAgeAndGravesDoNot) {
     const int64_t shelf = gFoodShelfDays("berries") * Inventory::kTicksPerDay;
     EXPECT_EQ(take(40), std::make_pair(std::string("berries"), shelf - 100));
     EXPECT_EQ(take(0), std::make_pair(std::string("berries"), int64_t(100))) << "a grave stays frozen";
+    Combat_Reset();
+}
+
+// (#5637) A dropped pile keeps what the pickup filter leaves; the rest of it comes along.
+TEST(Combat, APileKeepsWhatThePickupFilterLeaves) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "stone", 1000 }, "alice-uuid"));
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "iron_ore", 300 }, "alice-uuid"));
+    Inventory inv;
+    inv.pickup.keep("stone", 4);
+    Combat_PickUpGravesFor("terra", { 0, 60000, 100 }, inv, "alice-uuid", false, false); // walked away: the pile arms
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 4.0);
+    EXPECT_DOUBLE_EQ(inv.amount("iron_ore"), 3.0);
+    ASSERT_EQ(Piles().size(), 1u);
+    inv.pickup.collect("stone");
+    Combat_PickUpGravesFor("terra", { 0, 60000, 100 }, inv, "alice-uuid", false, false);
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0);
+    EXPECT_TRUE(Piles().empty());
     Combat_Reset();
 }
 

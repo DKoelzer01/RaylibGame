@@ -1038,7 +1038,6 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
             g.gmask[(size_t)s * 6 + g.gcur * 2] = 0u; g.gmask[(size_t)s * 6 + g.gcur * 2 + 1] = 0u; // the apply pass marks it
         }
     }
-    static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
     gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
     gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) default off: the old path is the reference
     gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per substep like gApplyFast, so tests can flip it
@@ -1054,7 +1053,6 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
     const int listN = (int)list.size();
     const int W = std::max(1, std::min(listN, CpuThreads()));
     static const bool groupsOn = !(getenv("RAYLIBGAME_FLUID_GROUPS") && atoi(getenv("RAYLIBGAME_FLUID_GROUPS")) == 0);
-    static const bool quarterLocal = EnvFlag("FLUID_COL_QUARTER");
     const bool t = gPassTiming;
     if (fullFirst) g.groupsFull = true;
 
@@ -1174,7 +1172,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
                 });
 
                 // Pass 3 (column move) at ph+3, only if columns && !quarter
-                if (grp[j].columns && !quarterLocal) {
+                if (grp[j].columns && !quarter) {
                     bar.runPhase(ph + 3, [&](int, int u) {
                         const uint32_t* in = g.b.data();
                         uint32_t* out = g.a.data();

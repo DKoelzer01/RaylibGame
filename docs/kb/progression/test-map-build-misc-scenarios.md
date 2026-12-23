@@ -8,10 +8,11 @@ sources: [tests/scenarios/build_tile_walk.cpp, tests/scenarios/build_tile_ledges
 paths: [tests/scenarios/, tools/ci/scenario_owners.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 dbbcdab6 kb-progression3-g1
 status: reviewed
 ---
-`tools/ci/scenario_owners.txt` routes `factory|build|machines|research|magic|skills|craft|farm` to Progression.
+`tools/ci/scenario_owners.txt` routes `^(factory|build|contraption|machines|research|magic|skills|craft|farm|recipes)/`
+to Progression (also `progression/`, `building/` and `balance/t0-hand-gather-cap`; the first matching line wins).
 Asserts from the file headers (check lines not read for this card).
 
 **Progression's by that pattern**
