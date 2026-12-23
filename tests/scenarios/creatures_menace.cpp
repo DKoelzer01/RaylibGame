@@ -68,7 +68,8 @@ SCENARIO("creatures/menace") {
                 Animals_TestSetHome(i, Vector3Add(at, Vector3Scale(away, 10.0f)));
             }
             if (c.t - S.noiseAt >= 0.5) { S.noiseAt = c.t; Noise_Emit(c.body->id, FeetLocal(c), NoiseTune::kHit, Animals_Clock(), kPlayerSource); }
-            if (MoodNow() == "withdraw") { S.homeAt = c.t; S.health0 = survival.health; }
+            // (a bleed from the hits before the cap keeps ticking: cleared, so only a new hit counts)
+            if (MoodNow() == "withdraw") { S.homeAt = c.t; S.health0 = survival.health; survival.status = StatusState{}; }
             else c.waitingFor("the cap (mood " + MoodNow() + ")");
             return false;
         }
