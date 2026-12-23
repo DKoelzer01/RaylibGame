@@ -64,6 +64,39 @@ SCENARIO("world/s0-spot") {
         c.check("no cave passage near", spans.empty(), std::to_string(spans.size()));
         c.check("no cave entrance near", ents.empty(), std::to_string(ents.size()));
         c.check("no shaft near", shafts.empty(), std::to_string(shafts.size()));
+        // Where those passages run, in box coordinates (the query's box is axis aligned, so wider than the spot's): x, y,
+        // altitude, and the rock left between the passage's top and the ground over it.
+        int inBox = 0;
+        float leastCover = 1e9f;
+        for (const PlanetField::CaveSpan& sn : spans) {
+            bool in = false;
+            for (int k = 0; k <= 16; ++k) {
+                const Vector3 p = Vector3Lerp(sn.a, sn.b, (float)k / 16.0f);
+                const float r = sn.ra + (sn.rb - sn.ra) * (float)k / 16.0f, alt = Vector3Length(p) - R;
+                const Vector3 d = Vector3Normalize(p), q = Vector3Subtract(Vector3Scale(d, 1.0f / Vector3DotProduct(d, sp.up)), sp.up);
+                const float x = Vector3DotProduct(q, sp.east) * R, y = Vector3DotProduct(q, sp.north) * R;
+                if (fabsf(x) > 80.0f + r || fabsf(y) > 80.0f + r || alt > sp.floorM + (float)sp.nz + 16.0f + r || alt < sp.floorM - 16.0f - r) continue;
+                in = true;
+                const float cover = f.elevation(d, 0.0f) - (alt + r);
+                leastCover = std::min(leastCover, cover);
+                if (k % 8 == 0) { snprintf(line, sizeof line, "cave kind %d: x %+6.1f y %+6.1f alt %6.1f r %4.1f cover %5.1f", sn.kind, x, y, alt, r, cover); c.note(line); }
+            }
+            inBox += in;
+        }
+        c.metric("cave passages inside the box + 16 m", (float)inBox);
+        c.metric("least rock over one (m)", inBox ? leastCover : 0.0f, "m");
+        int shown = 0;
+        for (int j = 0; j < ny && shown < 40; ++j)
+            for (int i = 0; i < nx && shown < 40; ++i) {
+                const int k = sp.rock.lidK(i, j);
+                if (k >= sp.nz || (i % 5) || (j % 3)) continue;
+                const Vector3 d = sp.columnDir(i, j, R);
+                const float elev = f.elevation(d, 0.0f), alt = sp.floorM + (float)k + 0.5f;
+                snprintf(line, sizeof line, "roof x %+4d y %+4d: bed %6.2f ground %6.2f solid again at %6.1f density %.3f", i - nx / 2, j - ny / 2, bedM(i, j), elev, alt,
+                         f.densityInColumn(Vector3Scale(d, R + alt), R + alt, elev, 0.0f, nullptr));
+                c.note(line);
+                ++shown;
+            }
         int roofs = 0, tall = 0;
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) { roofs += sp.rock.lidK(i, j) < sp.nz; tall += sp.rock.groundK(i, j) >= sp.nz; }
