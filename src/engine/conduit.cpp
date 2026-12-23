@@ -380,7 +380,9 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
         if (o != 0 && o != run.id) {
             bool meets = false;
             for (const End& e : ends)
-                if (e.owner == o && compatible(o) && e.cap.count(s)) meets = true;
+                // (#1695) a tube splits where several tubes share an end block, and a slot records one of them: an end on a
+                // tube may overlap any compatible tube within its cap.
+                if ((tube ? compatible(e.owner) : e.owner == o) && compatible(o) && e.cap.count(s)) meets = true;
             if (!meets) { blocked.insert(s); continue; }
         }
         const CInt3 cell = Conduit_CellOf(s);
@@ -1381,6 +1383,17 @@ TEST(Conduit, ATubeLeavesAndEntersAMachinesFaces) { // (#1695) the machine cell 
     EXPECT_TRUE(r.ok) << r.why;
     r = Conduit_CheckPlace(MakeRun(3, ConduitKind::Tube, "tube", 2, { {4, 0, 4}, {40, 0, 4} }), plot.occ, plot.runs, solid, { a, b });
     EXPECT_FALSE(r.ok) << "deeper in the machine is not its port";
+}
+
+TEST(Conduit, ATubeSplitsIntoTwoBranches) { // (#1695) a trunk, then two tubes from its end
+    Plot plot;
+    plot.put(MakeRun(1, ConduitKind::Tube, "tube", 2, { {0, 0, 4}, {32, 0, 4} }));
+    plot.put(MakeRun(2, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {64, 0, 4} }));
+    const ConduitRun side = MakeRun(3, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {32, 0, 44} });
+    const ConduitPlaceResult r = Conduit_CheckPlace(side, plot.occ, plot.runs, kGround, {});
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_FALSE(Conduit_CheckPlace(MakeRun(4, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {8, 0, 4} }), plot.occ, plot.runs, kGround, {}).ok)
+        << "back along the trunk is still blocked";
 }
 
 TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
