@@ -31,6 +31,18 @@ namespace {
 constexpr int kRays = 8, kFrames = 600;
 constexpr float kDist[4] = { 5.0f, 15.0f, 30.0f, 60.0f };
 
+// Why is a ray slow: the slowest ones again (warm), and their density samples through a counting field.
+struct Cast { double ms; DVec3 to; int d; };
+struct CountingField : DensityField {
+    std::shared_ptr<const DensityField> in;
+    mutable long n = 0;
+    float baseDensity(Vector3 p) const override { ++n; return in->baseDensity(p); }
+    VoxelMaterial material(Vector3 p, float base) const override { return in->material(p, base); }
+    Vector3 fallbackUp(Vector3 p) const override { return in->fallbackUp(p); }
+    float maxRadius() const override { return in->maxRadius(); }
+};
+std::vector<Cast> gCasts;
+
 struct Cost {
     std::shared_ptr<const AudioScene> scene;
     std::vector<double> ray[4], frame, snapshot;
@@ -96,6 +108,7 @@ bool CostStep(ScenarioCtx& c) {
         const double ms = Ms(t0);
         frameMs += ms;
         C.ray[d].push_back(ms);
+        gCasts.push_back({ ms, to, d });
         C.blocked[d] += hit ? 1 : 0;
     }
     C.frame.push_back(frameMs);
@@ -112,6 +125,32 @@ bool CostStep(ScenarioCtx& c) {
     Report(c, "8 rays in a frame (the cap)", C.frame);
     Report(c, "scene snapshot (4 Hz, shared with Steam Audio)", C.snapshot);
     printf("OCCL zone 'audio:occlusion ray': mean %.4f ms, max %.4f ms\n", Profiler_ZoneMeanMs("audio:occlusion ray"), Profiler_ZoneMaxMs("audio:occlusion ray"));
+    std::sort(gCasts.begin(), gCasts.end(), [](const Cast& a, const Cast& b) { return a.ms > b.ms; });
+    AudioScene counted = *C.scene;
+    std::vector<std::shared_ptr<CountingField>> fields;
+    for (auto& b : counted.bodies) {
+        if (!b.field) continue;
+        auto f = std::make_shared<CountingField>();
+        f->in = b.field;
+        b.field = f;
+        fields.push_back(f);
+    }
+    for (size_t k = 0; k < gCasts.size() && k < 15; ++k) {
+        const Cast& q = gCasts[k];
+        std::vector<double> again;
+        for (int r = 0; r < 21; ++r) {
+            const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
+            Audio_OcclusionBlocked(*C.scene, C.scene->origin, ear, q.to);
+            again.push_back(Ms(t0));
+        }
+        std::sort(again.begin(), again.end());
+        for (auto& f : fields) f->n = 0;
+        const bool hit = Audio_OcclusionBlocked(counted, counted.origin, ear, q.to);
+        long samples = 0;
+        for (auto& f : fields) samples += f->n;
+        printf("OCCL slow %zu: %.0f m, first %.4f ms, again median %.4f ms (min %.4f, max %.4f), %ld density samples, %s\n",
+               k, (double)kDist[q.d], q.ms, again[10], again.front(), again.back(), samples, hit ? "blocked" : "free");
+    }
     c.check("rays cast", !all.empty());
     return true;
 }
