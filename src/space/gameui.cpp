@@ -2270,7 +2270,9 @@ static const char* PerkStatName(const std::string& stat) {
         { "fibre_yield", "Fibre per bush" }, { "stone_find", "Loose stone" }, { "crop_yield", "Crop per harvest" },
         { "seed_yield", "Seeds per harvest" }, { "break_speed", "Taking parts down" }, { "walk_speed", "Walk" },
         { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
-        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" } };
+        { "cook_speed", "Campfire cooking speed" }, { "food_value", "Food from cooked meals" },
+        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" },
+        { "breed_speed", "Breeding speed" }, { "animal_yield", "Animal product yield" } };
     for (const auto& n : kNames) if (stat == n.id) return n.name;
     return stat.c_str();
 }

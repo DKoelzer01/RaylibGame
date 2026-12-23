@@ -72,9 +72,9 @@ bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& 
         else if (m == "target") out.target = std::min(out.target + 1, 2); // 0 self, 1 touch, 2 area, capped
     }
 
-    // Strain: base 10 + 5 per ring GUESS; precision cut 0..1 via GlyphPrecisionBonus
+    // Strain: base 10 + 5 per ring GUESS; a cleaner drawing cuts up to 25% of it (GUESS)
     const int rings = (r.verb.empty() ? 0 : 1) + (int)r.modifiers.size();
-    out.strain = (10.0f + 5.0f * (float)rings) * (1.0f - GlyphPrecisionBonus(r.precision));
+    out.strain = (10.0f + 5.0f * (float)rings) * (1.0f - 0.25f * GlyphPrecisionBonus(r.precision));
 
     return true;
 }
@@ -253,7 +253,7 @@ TEST(GlyphRitual, StrainFormula) {
         EXPECT_TRUE(BindRitual(r, 2, outA, why));
         EXPECT_NEAR(outA.strain, 20.0f, 1e-4);
     }
-    // (b) same but precision 0.75 -> bonus 0.5, strain 10
+    // (b) same but precision 0.75 -> bonus 0.5, cut 12.5%, strain 17.5
     GlyphRitual outB;
     {
         GlyphReading r;
@@ -261,7 +261,17 @@ TEST(GlyphRitual, StrainFormula) {
         r.modifiers = {"range"};
         r.precision = 0.75f;
         EXPECT_TRUE(BindRitual(r, 2, outB, why));
-        EXPECT_NEAR(outB.strain, 10.0f, 1e-4);
+        EXPECT_NEAR(outB.strain, 17.5f, 1e-4);
+    }
+    // precision 1.0 -> full bonus, cut capped at 25%, strain 15
+    {
+        GlyphReading r;
+        r.ok = true; r.sigil = "fire"; r.verb = "push";
+        r.modifiers = {"range"};
+        r.precision = 1.0f;
+        GlyphRitual out;
+        EXPECT_TRUE(BindRitual(r, 2, out, why));
+        EXPECT_NEAR(out.strain, 15.0f, 1e-4);
     }
     // (c) practice glyph verb "", tier 1, no modifiers, precision 0.5 -> rings 0, strain 10
     GlyphRitual outC;

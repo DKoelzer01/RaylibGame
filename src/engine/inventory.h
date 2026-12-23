@@ -109,6 +109,19 @@ struct ItemGlow { Color color = BLACK; float strength = 0.0f; };
 ItemGlow Item_GlowOf(const std::string& id, float heat);
 inline ItemGlow Item_Glow(const InvSlot& s) { return s.empty() ? ItemGlow{} : Item_GlowOf(s.id, s.heat); }
 
+// (#5637) The pickup filter: per material collect (no rule, the default), keep up to N, or leave. It applies to what
+// digging, drops and pickups would create (Inventory::pickUp), never to crafting, trading, machine takes or graves.
+// Not saved and not sent yet; a joined player's digging is not filtered yet.
+struct PickupFilter {
+    std::unordered_map<std::string, int> keepUpTo; // item -> the most to hold; 0 = leave; no entry = collect
+    void collect(const std::string& id) { keepUpTo.erase(id); }
+    void leave(const std::string& id) { keepUpTo[id] = 0; }
+    void keep(const std::string& id, int n) { keepUpTo[id] = n > 0 ? n : 0; }
+    void clear() { keepUpTo.clear(); }
+    // How much of `amount` to take while `held` is already carried.
+    double allowed(const std::string& id, double held, double amount) const;
+};
+
 class Inventory {
 public:
     // The 10 x 5 grid (as wide as the hotbar, #495), then the hotbar's 10 cells (#209: the hotbar holds real stacks;
@@ -134,6 +147,11 @@ public:
     // addAmount. Credits `obtained` exactly as addAmount / addInstance do (an item with data: one, plus the old tool id a composed
     // tool counts as); never the pickup feed or onAdded (the cursor take is not a pickup; a server credits its joined players itself).
     void noteObtained(const std::string& id, double amount, const std::string& data = std::string());
+    // (#5637) Pickups go in through these: only what the filter allows. What it leaves is not created (a pile keeps it).
+    PickupFilter pickup;
+    double wanted(const std::string& id, double amount) const { return pickup.allowed(id, this->amount(id) + countInstances(id), amount); }
+    void pickUp(const std::string& id, int count) { addAmount(id, wanted(id, count)); }
+    double pickUpFractional(const std::string& id, float amount); // as addFractional; returns what the filter let through
     void cool(float dt);           // hot stacks cool to nothing over kCoolSeconds (#580)
     static constexpr float kCoolSeconds = 90.0f;
     static constexpr int64_t kTicksPerDay = 72000; // (#3802) 1200 s day at 60 Hz

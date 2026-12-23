@@ -164,6 +164,7 @@ ArmourStatBlock ArmourStatsOf(const std::string& cls, const std::string& data) {
             b.res[i] += b.resBonus[i];
         }
         b.weight *= 1.0f - m.get("lighter");
+        b.gasFilter = m.get("gas_filter") > 0.0f;
     }
     return b;
 }
@@ -198,6 +199,7 @@ ArmourTotals Armour_Totals(const ArmourWorn& w) {
         t.res.armour += b.flat;
         t.poise += b.poise;
         t.weight += b.weight;
+        t.gasFilter = t.gasFilter || b.gasFilter;
         for (int i = 0; i < (int)DamageType::Count; ++i) { t.res.r[i] += b.res[i] - b.resBonus[i]; bonus[i] += b.resBonus[i]; }
     }
     // (#3687) the materials' sum is held at the soft cap, then the bonuses add past it up to the hard cap
@@ -578,6 +580,8 @@ TEST(Armour, AffixTotalsKeepTheCap) {
 TEST(Armour, BonusesRaiseTheSoftCap) {
     ArmourTablesGuard g;
     ASSERT_TRUE(Armour_Load());
+    ASSERT_TRUE(Gear_Load());        // the shipped affix and unique rows, whatever an earlier Gear test left loaded
+    ASSERT_TRUE(Gear_LoadUniques());
     ArmourWorn w;
     Armour_Dress(w, "steel");
     for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::SetInt(w.data[i], "q", 130);
@@ -590,6 +594,19 @@ TEST(Armour, BonusesRaiseTheSoftCap) {
     EXPECT_NEAR(Armour_Totals(w).res.r[slash], ArmourTune::kResistCap, 1e-5f);
     for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(plain.data[i], "u", "aegis"); // +0.20 heat a piece
     EXPECT_NEAR(Armour_Totals(w).res.r[heat], ArmourTune::kResistCap, 1e-5f) << "0.195 + 0.8 held at the hard cap";
+}
+
+// (#3668) The explore answer to gas: one piece with the affix filters; a worn-out one does not.
+TEST(Armour, TheGasFilterAffixFilters) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    EXPECT_FALSE(Armour_Totals(w).gasFilter) << "plain armour";
+    w.data[2] = ItemData::Set(w.data[2], "a", "gas_filter:1000");
+    EXPECT_TRUE(Armour_Totals(w).gasFilter) << "one piece is enough";
+    w.data[2] = ItemData::SetInt(w.data[2], "w", 99999);
+    EXPECT_FALSE(Armour_Totals(w).gasFilter) << "a worn-out piece protects nothing";
 }
 
 TEST(Armour, SaveKeepsAffixes) {

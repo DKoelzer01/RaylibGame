@@ -36,13 +36,14 @@ struct ArmourStatBlock {
     float resBonus[(int)DamageType::Count] = {}; // (#3687) the part of res from affixes and uniques: it may pass the soft cap
     float poise = 0.0f, weight = 0.0f;
     int durability = 0, wear = 0;
+    bool gasFilter = false; // (#3668) the gas_filter affix
     bool broken() const { return valid && wear >= durability; }
 };
 
 // Worn pieces: the class id and the copy's record per slot ("" = empty).
 struct ArmourWorn { std::string id[kArmourSlots], data[kArmourSlots]; };
 
-struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; };
+struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; bool gasFilter = false; }; // gasFilter: any piece has it
 
 namespace ArmourTune {
     // (#3687) Resistance caps: materials alone stop at the soft cap; affixes, uniques, perks (and later wards) add past it,
