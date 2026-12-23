@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
+#include <utility>
 #include <vector>
 #include <raylib.h>
 
@@ -135,11 +136,13 @@ bool PriceTalk(const Words& w) {
 // "I have two hens": something owned or seen, so the number counts it.
 bool OwnedThings(const Words& w, size_t i, size_t end) {
     static const std::set<std::string> verbs = {"have", "has", "had", "saw", "see", "keep", "kept", "got", "own", "raise",
-        "raised", "met", "lost", "found", "are", "were"};
+        "raised", "met", "lost", "found"};
     static const std::set<std::string> irregular = {"children", "sheep", "geese", "oxen", "mice", "wives", "men"};
     const std::string& thing = At(w, end);
     const bool plural = irregular.count(thing) || (thing.size() > 3 && thing.back() == 's' && !Coin(thing) &&
-                                                   !OtherMoney(thing));
+                                                   !OtherMoney(thing) && thing != "bits" && thing != "crowns" &&
+                                                   thing != "marks" && thing != "grands" && thing != "quarters" &&
+                                                   thing != "pounds" && thing != "scores");
     return i > 0 && In(verbs, w[i - 1]) && plural;
 }
 
@@ -151,7 +154,7 @@ bool PronounOne(const TraderRecord& trader, const Words& w, size_t i, bool named
     for (const std::string& s : w)
         if (In(hard, s)) return false;
     for (size_t b = 1; b <= 2 && b <= i; ++b)  // "for one", "for only one"
-        if (w[i - b] == "for" || w[i - b] == "at") return false;
+        if (w[i - b] == "for" || w[i - b] == "at" || (b == 1 && w[i - b] == "be")) return false;
     return true;
 }
 
