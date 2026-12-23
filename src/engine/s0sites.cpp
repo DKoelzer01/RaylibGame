@@ -439,7 +439,9 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     StartFlow(w, W, b.sections, {});
     for (const Built::Src& s : b.srcs) w.setSourceMm3s(s.i, s.j, s.rate);
     w.setJobs(js);
-    w.evaluate();
+    // First on the 2D grid alone, then with the 3D boxes its steady flow asks for. A box holds a river up (0.26 m in a
+    // 13 m channel), and one the filling opened keeps itself open: two windows on one river would settle apart.
+    bool in3D = false;
     int64_t last = -1;
     int calm = 0;
     b.steady = false;
@@ -449,7 +451,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         for (int t = 1; t <= kSettleBlock; ++t) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
             PushSources(w, b.srcs);
-            w.tick();
+            if (in3D) w.tick();
+            else w.g.step(25000);
             if (t % kSettleStep) continue;
             for (size_t q = 0; q < col.size(); ++q)
                 if (col[q].flow != Flow::None && !b.wall[q]) sum += w.columnWaterUm((int)(q % W), (int)(q / W));
@@ -459,7 +462,13 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         const int64_t in = l.sourced - l0.sourced, out = l.leftEdges - l0.leftEdges;
         calm = last >= 0 && std::abs(sum - last) <= last / 1000 && std::abs(in - out) <= in / 50 ? calm + 1 : 0;
         last = sum;
-        b.steady = calm >= 2;
+        if (calm < 2) continue;
+        b.steady = in3D;
+        if (in3D) break;
+        in3D = true;
+        w.evaluate();
+        calm = 0;
+        last = -1;
     }
     if (std::all_of(known.begin(), known.end(), [](const Known& k) { return k.total < 0; })) { // it goes live as it is
         for (size_t q = 0; q < col.size(); ++q)
