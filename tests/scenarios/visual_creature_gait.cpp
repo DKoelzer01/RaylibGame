@@ -108,32 +108,54 @@ SCENARIO("visual/creature-gait-slope") {
     });
 }
 
+namespace {
+bool FlatPair(ScenarioCtx& c, float camSide, float camUp) {
+    c.waitingFor("1 s of play and an idle world");
+    if (c.T < 1.0 || !WorldIdle()) return false;
+    Animals_SetNaturalSpawns(false);
+    G = Gait();
+    const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+    G.up = Vector3Normalize(feet);
+    const Vector3 away = Vector3Normalize(Vector3CrossProduct(G.up, fabsf(G.up.z) < 0.9f ? Vector3{ 0, 0, 1 } : Vector3{ 1, 0, 0 }));
+    G.along = Vector3CrossProduct(away, G.up);
+    G.uphill = away; // the camera stands back toward the player
+    G.camSide = camSide; G.camUp = camUp;
+    const Vector3 at = Ground(c, Vector3Add(feet, Vector3Scale(away, 14.0f)));
+    if (!Spawn(c, "plains_runner", at, 0)) return true;
+    if (!Spawn(c, "woolback", Ground(c, Vector3Add(at, Vector3Add(Vector3Scale(G.along, -3.0f), Vector3Scale(away, 2.0f)))), 1)) return true;
+    Follow(c);
+    return true;
+}
+}
+
 SCENARIO("visual/creature-gait-flat") {
     s.tags = { "visual", "creatures" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 120.0;
     s.needsRender = true;
-    s.step("two creatures on flat ground", 30.0, [](ScenarioCtx& c) {
-        c.waitingFor("1 s of play and an idle world");
-        if (c.T < 1.0 || !WorldIdle()) return false;
-        Animals_SetNaturalSpawns(false);
-        G = Gait();
-        const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-        G.up = Vector3Normalize(feet);
-        const Vector3 away = Vector3Normalize(Vector3CrossProduct(G.up, fabsf(G.up.z) < 0.9f ? Vector3{ 0, 0, 1 } : Vector3{ 1, 0, 0 }));
-        G.along = Vector3CrossProduct(away, G.up);
-        G.uphill = away; // the camera stands back toward the player
-        G.camSide = 4.5f; G.camUp = 0.6f;
-        const Vector3 at = Ground(c, Vector3Add(feet, Vector3Scale(away, 14.0f)));
-        if (!Spawn(c, "plains_runner", at, 0)) return true;
-        if (!Spawn(c, "woolback", Ground(c, Vector3Add(at, Vector3Add(Vector3Scale(G.along, -3.0f), Vector3Scale(away, 2.0f)))), 1)) return true;
-        Follow(c);
-        return true;
-    });
+    s.step("two creatures on flat ground", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 4.5f, 0.6f); });
     s.step("settle", 10.0, [](ScenarioCtx& c) { Follow(c); return c.t >= 1.5; });
     s.step("run", 15.0, [](ScenarioCtx& c) {
         if (G.frames == 0) { Flee(); c.cue(); }
         return Watch(c, 7.0);
+    });
+}
+
+// (#4881) The same pair from 45 m, past the near shadow map (+-32 m): their shadows lie in the far map. For captures with
+// RAYLIBGAME_FAR_SHADOW_SPREAD=1 RAYLIBGAME_SHADOW_QUALITY=0: the shadows must move with the creatures.
+SCENARIO("visual/far-shadow-creature") {
+    s.tags = { "creatures" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day" };
+    s.timeout = 120.0;
+    s.needsRender = true;
+    s.step("two creatures, the camera 45 m off", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 45.0f, 18.0f); });
+    s.step("settle", 10.0, [](ScenarioCtx& c) { Follow(c); return c.t >= 1.5; });
+    s.step("run", 15.0, [](ScenarioCtx& c) {
+        if (G.frames == 0) { Flee(); c.cue(); }
+        if (!Watch(c, 4.0)) return false;
+        c.shot("far-shadow-creature", 100.0);
+        return true;
     });
 }
