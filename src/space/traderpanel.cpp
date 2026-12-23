@@ -356,13 +356,8 @@ TEST(TraderPanel, SendsNoHistory) {
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {
-    TraderTradeResult trade;
-    trade.ok = true; trade.qty = 2; trade.price = 120;
-    EXPECT_EQ(DealStatusText("offer warm\nTwo eggs for you.\nsell egg 2 120\n", trade),
-              "sold 2 egg for 240 copper (120 each)");
-    trade.qty = 3; trade.price = 100;
-    EXPECT_EQ(DealStatusText("counter wry\nEggs are cheap.\nbuy egg 3 100\n", trade),
-              "bought 3 egg for 300 copper (100 each)");
-    EXPECT_EQ(DealStatusText("hello there\n", trade), "sold/bought x3 for 300 copper");
+    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 240 copper (120 each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 300 copper (100 each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 300 copper (100 each)"); // (#5643) a part sale
 }
 #endif

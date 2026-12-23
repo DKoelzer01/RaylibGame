@@ -192,6 +192,7 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::GearBench, 66);
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
+    EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
 }
 
 TEST(NetGuardVoice, FiftyFramesASecondPassAndAFloodIsCutThenKicked) {
