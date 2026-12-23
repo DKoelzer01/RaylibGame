@@ -1439,6 +1439,26 @@ static double gCamJumpAt = -1e9; // (#2802) GetTime() of the last camera jump (o
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
 // overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
 // bridge nodes (#2723). Returns how many builds it requested.
+// (#1389 diag, not for merge) With RAYLIBGAME_LOD_LOG, a selection over 8 ms prints its parts' wall time, the thread's CPU
+// time (far below the wall time = the main thread was preempted, not working) and the counts.
+struct LodLaps {
+    const bool on = getenv("RAYLIBGAME_LOD_LOG") != nullptr;
+    double t0 = 0, last = 0, cpu0 = 0;
+    int n = 0; const char* names[8]; double ms[8];
+    size_t desired = 0, draw = 0, retained = 0, requests = 0, bridges = 0, nodes = 0;
+    int frees = 0;
+    LodLaps() { if (on) { t0 = last = GetTime(); cpu0 = Profiler_ThreadCpuSeconds(); } }
+    void lap(const char* name) { if (on && n < 8) { const double t = GetTime(); names[n] = name; ms[n++] = (t - last) * 1000.0; last = t; } }
+    ~LodLaps() {
+        if (!on) return;
+        const double wall = (GetTime() - t0) * 1000.0;
+        if (wall < 8.0) return;
+        printf("lod-slow: wall %.1f cpu %.1f ms |", wall, (Profiler_ThreadCpuSeconds() - cpu0) * 1000.0);
+        for (int i = 0; i < n; ++i) printf(" %s %.1f", names[i], ms[i]);
+        printf(" | nodes %zu desired %zu draw %zu retained %zu requests %zu bridges %zu frees %d\n", nodes, desired, draw, retained, requests, bridges, frees);
+    }
+};
+
 static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
@@ -1460,9 +1480,11 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     p.lodSelectedAt = nowSel;
     p.lodDirty = false;
     p.lodCamLocal = camLocal;
+    LodLaps laps;
     std::vector<NodeKey> desired;
     { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
     { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
+    laps.lap("collect");
     static FlatKeySet desiredSet;
     desiredSet.reset(desired.size());
     for (const NodeKey& k : desired) desiredSet.insert(k);
@@ -1500,6 +1522,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keepSet.insert(k); it->second->lastWanted = now; }
     }
 
+    laps.lap("requests");
     // Previously drawn nodes that are no longer desired, kept while a desired overlap is pending.
     // Overlap tests walk ancestors through hash sets (comparing every drawn node with every desired
     // one cost ~3 ms a frame with thousands of nodes while flying).
@@ -1590,6 +1613,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         if (retainedSet.insert(c->key)) retained.push_back(c);
     }
     for (const auto& b : bridges) { RequestNode(p, b.second, b.first); toRequest.push_back(b); }
+    laps.lap("keep");
     std::vector<Chunk*> draw = retained;
     for (const NodeKey& d : desired) {
         auto n = p.nodes.find(d);
@@ -1647,6 +1671,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         for (Chunk* c : keep) draw.push_back(c);
         // (Faded-out nodes leave the list in Planetoid::draw, not by re-running this every frame: #243 walk cost.)
     }
+    laps.lap("draw+fade");
     // Nearest first (front to back): the depth test then rejects most of the terrain hidden behind
     // nearer hills before the (costly) terrain shader runs on it. Unsorted, much of the screen was
     // shaded two or three times over: about a quarter of the frame.
@@ -1674,7 +1699,10 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         gLodUncovered[p.id] = uncovered;
     }
     if (gScenarioDrawTerrain) p.prevDrawList = p.drawList; // #4834: keep the outgoing list for the LOD pop meter only when a scenario hook is set (default: no copy)
+    laps.lap("sort+gaps");
+    laps.desired = desired.size(); laps.retained = retained.size(); laps.requests = toRequest.size(); laps.bridges = bridges.size();
     p.drawList = std::move(draw);
+    laps.draw = p.drawList.size(); laps.nodes = p.nodes.size();
 
     // Clip the one-cell overlap on axes where the +neighbour is drawn at the same level (it would
     // duplicate that neighbour's surface and z-fight); keep it toward other levels to hide cracks.
@@ -1693,6 +1721,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         c->clipMax.z = drawn.count({ k.level, k.x, k.y, k.z + 1 }) ? o.z + s : 1e30f;
     }
     p.syncDrawRecs(); // (#4869) the list, its fades and clips are final
+    laps.lap("clip+recs");
 
     // Free nodes that are neither desired, on screen, kept for the telescope nor in the preload ring (late results for
     // them are dropped). A node still building is freed at once, which cancels its queued work. Built ones go to the
@@ -1722,6 +1751,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         ++frees;
     }
 
+    laps.lap("free-scan");
     size_t cachedCount = cached.size();
     // Also while the terrain arena is over 85% full: the cache must never make it regrow (a GB-sized copy: a 30 ms frame
     // closing the telescope, whose zoomed nodes all landed in the cache at once). The old 4 s hold had this check.
@@ -1752,6 +1782,8 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     }
     gCachedCount[p.id] = (int)cached.size();
     gCacheUse[p.id] = { cachedVerts, cached.size() }; // (#1603) its share of the shared budget
+    laps.lap("evict");
+    laps.frees = frees;
     return (int)toRequest.size();
 }
 
