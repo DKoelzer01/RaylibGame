@@ -8,17 +8,18 @@ sources: [src/engine/inventory.cpp:ItemDB::load, src/engine/inventory.cpp:ItemDB
 paths: [src/engine/inventory.cpp, resources/data/items.txt, resources/data/recipes.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 ce0e85ca kb-batch-11
+verified: 2026-12-22 dbbcdab67 kbp3-g2
 status: draft
 ---
 `ItemDB::load` (`src/engine/inventory.cpp`) builds `byId[d.id] = itemList.size()`: item ids are string keys, not positions,
-so appending rows to the end of `resources/data/items.txt` is always safe (no test asserts absolute item counts or index
-order).
+so appending rows to the end of `resources/data/items.txt` does not break a test by position (no test asserts absolute
+item counts or index order). An id must be new: in `items.txt` a second row with an existing id silently takes over the first (`ItemDB::load`); an extra file's duplicate row is skipped (`loadExtraText`) (`ItemDBData.NoItemIdIsDefinedTwice` checks `items.txt` and `magic_items.txt`).
 
-The data-validation test for the shipped files is `ItemDBData.EveryRecipeItemResolves` (same file): it reads the raw
-`recipes.txt` lines and expects every output and input id to resolve ("(#2386) unknown item '<id>' in recipe line").
-`ItemDBExtra.ExtraTextKeepsWorldPartItemsResources` and `ItemDBExtra.MagicItemsAddWithoutReplacing` load `items.txt` and
-assert specific magic ids. Run: `$TESTS --gtest_brief=1 --gtest_filter=ItemDBData.*:ItemDBExtra.*`. Unit tests live in the
+`ItemDBData.EveryRecipeItemResolves` (same file) reads the raw `recipes.txt` lines and expects every input id to
+resolve ("(#2386) unknown item '<id>' in recipe line"); it does not check the output id. A line `ItemDB::load` drops
+(unknown item, output included, or no inputs) fails `RecipeReach.EveryRecipeInputIsObtainable` through `db.rejected()`.
+`ItemDBExtra.MagicItemsAddWithoutReplacing` asserts specific magic ids;
+`ItemDBExtra.ExtraTextKeepsWorldPartItemsResources` that an extra load keeps the parts' items' kinds. Run: `$TESTS --gtest_brief=1 --gtest_filter=ItemDBData.*:ItemDBExtra.*`. Unit tests live in the
 `RAYLIBGAME_UNIT_TESTS` block of the .cpp they test, not in `tests/`.
 
 **Reachability.** `--test-recipes` and `RecipeReach.EveryRecipeInputIsObtainable` share `RecipeReach_Compute`
