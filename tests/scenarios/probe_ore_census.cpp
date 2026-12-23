@@ -77,7 +77,7 @@ template <class Keep, class Emit> void Cell(const PlanetField& f, int cx, int cy
             if (fi < 0) continue;
             const OreFamily& fam = fams[fi];
             const float size = fam.minSize + (fam.maxSize - fam.minSize) * sizeRoll;
-            if (fam.shape == VeinShape::Geode && r - OreVeins_GeodeLining(size) < f.mantleRadius + 8.0f) continue;
+            if (fam.shape == VeinShape::Geode && r - OreVeins_GeodeLining(size) < f.mantleRadius + 20.0f) continue; // depthtable.h mantleClearance
             emit(v, gem, fi, fam, c, s.depth, Volume(fam, size));
         }
     }
