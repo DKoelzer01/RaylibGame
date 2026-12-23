@@ -142,6 +142,10 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
             const float e = Vector3DotProduct(hit.down, reg.frame.east), n = Vector3DotProduct(hit.down, reg.frame.north);
             c.flow = std::fabs(e) >= std::fabs(n) ? (e > 0.0f ? s0sites::Flow::East : s0sites::Flow::West)
                                                   : (n > 0.0f ? s0sites::Flow::North : s0sites::Flow::South);
+            // a direction over 0.25 off the major axis (about 15 degrees) also counts at the window's edges
+            if (std::min(std::fabs(e), std::fabs(n)) > 0.25f)
+                c.cross = std::fabs(e) >= std::fabs(n) ? (n > 0.0f ? s0sites::Flow::North : s0sites::Flow::South)
+                                                       : (e > 0.0f ? s0sites::Flow::East : s0sites::Flow::West);
             c.widthMm = (int32_t)std::lround(2000.0f * hit.halfWidth);
             c.carvedUm = (int32_t)std::lround(1e6f * hit.depth);
             c.slopeE6 = (int32_t)std::lround(1e6f * hit.slope);

@@ -1,6 +1,6 @@
 // world/s0-source (#4176, #5655): s0source::Source (the S0 window's ground from the planet) on the seed 42 home planet's
 // river at census link 331417: chunks match the sampler, the cache, a job thread and an edit; then s0sites::Site runs a
-// 256 m window on it and walks downstream: exact mass, no blow-up. Field queries and the sim only: no chunks needed.
+// 256 m window on it for 120 s (the river stays as deep as it opened) and walks downstream: exact mass, no blow-up. Field queries and the sim only: no chunks needed.
 #include "scenario.h"
 #include "jobsystem.h"
 #include "rivers.h"
@@ -32,7 +32,7 @@ int Differ(const std::vector<Column>& a, const std::vector<Column>& b) {
     int n = 0;
     for (size_t q = 0; q < a.size(); ++q) {
         const Column &x = a[q], &y = b[q];
-        n += x.bedUm != y.bedUm || x.depthUm != y.depthUm || x.roofK0 != y.roofK0 || x.roofK1 != y.roofK1 || x.flow != y.flow
+        n += x.bedUm != y.bedUm || x.depthUm != y.depthUm || x.roofK0 != y.roofK0 || x.roofK1 != y.roofK1 || x.flow != y.flow || x.cross != y.cross
              || x.widthMm != y.widthMm || x.carvedUm != y.carvedUm || x.slopeE6 != y.slopeE6;
     }
     return n;
@@ -48,6 +48,31 @@ void Extremes(const swe::Hybrid& h, int window, int& speedMmS, int64_t& depthUm)
             if (p.depthUm > 10000) speedMmS = std::max({ speedMmS, std::abs(p.uMmS), std::abs(p.vMmS), std::abs(p.vzMaxMmS) });
             depthUm = std::max(depthUm, h.columnWaterUm(i, j));
         }
+}
+
+// The window's river columns that generate water: their mean depth now (dry ones count as 0), m; and the generated mean, the
+// mean generated-to-carved ratio and the mean slope.
+struct Depths { double now = 0.0, generated = 0.0, overCarved = 0.0, slope = 0.0; int columns = 0; };
+Depths RiverDepths(const swe::Hybrid& h, const s0source::Source& src, int ox, int oy, int window) {
+    Depths d;
+    for (int cy = oy / kChunk; cy <= (oy + window - 1) / kChunk; ++cy)
+        for (int cx = ox / kChunk; cx <= (ox + window - 1) / kChunk; ++cx) {
+            const std::vector<Column> ch = Chunk(src, cx, cy);
+            for (int y = 0; y < kChunk; ++y)
+                for (int x = 0; x < kChunk; ++x) {
+                    const Column& col = ch[(size_t)y * kChunk + x];
+                    const int i = cx * kChunk + x - ox, j = cy * kChunk + y - oy;
+                    if (col.flow == s0sites::Flow::None || col.depthUm == 0 || i < 0 || j < 0 || i >= window || j >= window) continue;
+                    ++d.columns;
+                    d.now += h.columnWaterUm(i, j) * 1e-6;
+                    d.generated += col.depthUm * 1e-6;
+                    d.overCarved += col.depthUm > col.carvedUm;
+                    d.slope += col.slopeE6 * 1e-6;
+                }
+        }
+    const double n = std::max(1, d.columns);
+    d.now /= n; d.generated /= n; d.overCarved /= n; d.slope /= n;
+    return d;
 }
 
 // The window's river columns (the source's flow facts): how many hold water over 1 cm, their mean depth, how many move;
@@ -103,9 +128,9 @@ void River(const swe::Hybrid& h, const s0source::Source& src, const PlanetField&
 SCENARIO("world/s0-source") {
     s.tags = { "world", "water", "terrain" };
     s.world = ScenarioWorld::Planet;
-    s.timeout = 1500.0;
+    s.timeout = 2800.0;
     s.record = false;
-    s.step("river", 1400.0, [](ScenarioCtx& c) {
+    s.step("river", 2700.0, [](ScenarioCtx& c) {
         // the field lives as long as the scenario: an alias with no owner
         const std::shared_ptr<const PlanetField> field(std::shared_ptr<const PlanetField>(), c.field);
         const PlanetField& f = *field;
@@ -214,8 +239,25 @@ SCENARIO("world/s0-source") {
         c.check("the river flows into the window", site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
         site.tick(); // the grid's column speeds come from a step's discharges
         River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "at open (one tick)", c);
-        run("at the fall", 2400);
-        River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "after 60 s", c);
+        // 120 s at the fall: the mean depth every 10 s against the opening's
+        const Depths open = RiverDepths(*site.window(), *src, site.originX(), site.originY(), reg.config().window);
+        c.note("at open: " + std::to_string(open.columns) + " river columns with water, mean " + std::to_string(open.now) + " m (generated "
+               + std::to_string(open.generated) + "), over the carved depth " + std::to_string(open.overCarved) + " of them, mean slope "
+               + std::to_string(open.slope));
+        double lowest = open.now, highest = open.now;
+        for (int tens = 1; tens <= 12; ++tens) {
+            run(std::to_string(10 * tens) + " s at the fall", 400);
+            const Depths d = RiverDepths(*site.window(), *src, site.originX(), site.originY(), reg.config().window);
+            c.note(std::to_string(10 * tens) + " s: mean river depth " + std::to_string(d.now) + " m");
+            lowest = std::min(lowest, d.now);
+            highest = std::max(highest, d.now);
+        }
+        c.metric("river mean depth at open (m)", (float)open.now);
+        c.metric("river mean depth, lowest in 120 s (m)", (float)lowest);
+        c.metric("river mean depth, highest in 120 s (m)", (float)highest);
+        c.check("the river stays as deep as it opened (10%)", lowest > 0.9 * open.now && highest < 1.1 * open.now,
+                std::to_string(lowest) + " .. " + std::to_string(highest) + " of " + std::to_string(open.now));
+        River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "after 120 s", c);
         // downstream: follow the network from the spot, 80 m a step
         Vector3 at = spot;
         for (int step = 1; step <= 4; ++step) {
@@ -232,6 +274,7 @@ SCENARIO("world/s0-source") {
             c.metric(("window swap after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastSwapMs(), "ms");   // wall-clock: a metric
             run("step " + std::to_string(step) + (site.moves() > before ? " moved" : " stayed"), 800);
             River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "step " + std::to_string(step), c);
+            c.check(("step " + std::to_string(step) + ": the river flows in").c_str(), site.sourceRateMm3s() > 0);
         }
         c.check("the window moved", site.moves() >= 2, std::to_string(site.moves()));
 

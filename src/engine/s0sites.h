@@ -53,6 +53,7 @@ struct Column {
     int16_t roofK0 = 0, roofK1 = 0;   // rock layers [k0, k1) above the bed; empty: open sky
     // river facts, read only at the window's edges
     Flow flow = Flow::None;
+    Flow cross = Flow::None;          // a river at a slant: the side of its minor direction (None: none worth counting)
     int32_t widthMm = 0;              // visible width of the river
     int32_t carvedUm = 0;             // depth of its carved channel here
     int32_t slopeE6 = 0;              // its slope * 1e6
@@ -78,9 +79,11 @@ struct Config {
 // the floor it has now (-1: none). prevUm is kept while it still fits.
 int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevUm, int64_t capUm);
 
-// (#4176) The source rule: an inflowing river's discharge, mm^3/s: min(0.25 w, w d^(5/3) sqrt(S) / 0.035) m^3/s, w the
-// visible width, d the carved depth, S the slope held to 0.001..0.01.
-int64_t InflowMm3s(int32_t widthMm, int32_t carvedUm, int32_t slopeE6);
+// (#4176) The source rule: the steady flow of a river w wide and d deep, mm^3/s: Manning's w d^(5/3) sqrt(S) / n with the
+// solver's own n = 0.03, S the slope held to 0.001..0.01, and no faster than its waves (Froude 1, w d sqrt(g d): a guard
+// against blow-ups). A window's inflow reach takes its mean over its columns, d each column's generated depth, held to its
+// carved depth (a dig deeper than the channel adds nothing).
+int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6);
 
 // Water made and unmade, over every window so far. totalUm() == generated + sourced - sunk - leftEdges - evaporated + edits.
 struct Ledger {
