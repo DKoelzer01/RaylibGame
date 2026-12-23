@@ -51,6 +51,7 @@
 #include "gamerng.h"
 #include "tools.h"
 #include "composed.h"
+#include "assemblywin.h"
 #include "animals.h"
 #include "creatures.h"
 #include "footsteps.h" // (#1224) players' step noise for creature hearing
@@ -2171,7 +2172,7 @@ namespace {
     void ForgetSync(uint32_t conn); // (below, with the join sync)
     bool BakeOffer(const Scene& world, uint64_t& hash, uint64_t& bytes); // (#998, below, with the join sync)
     bool SaveRecord(uint32_t session); // (#346, below)
-    void StartSync(Scene& world, uint32_t conn, uint32_t session);
+    void StartSync(Scene& world, uint32_t conn, uint32_t session, bool terrainOnly = false);
     void Drop(uint32_t conn, NetBye why) {
         auto it = peers.find(conn);
         if (it == peers.end()) return;
@@ -2575,7 +2576,7 @@ namespace {
     // (loopback is counted too when RAYLIBGAME_MAX_PER_ADDRESS is set: the tests check the limit on one machine)
     bool Loopback(const std::string& host) { if (getenv("RAYLIBGAME_MAX_PER_ADDRESS")) return false; return host.empty() || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.rfind("[::ffff:127.", 0) == 0; }
     void OnHello(Scene& world, uint32_t conn, const MsgHello& h) {
-        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, TextFormat("server %u, client %u", kNetProtocol, h.protocol)); return; }
+        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, NetProtocolRefusalText(kNetProtocol, h.protocol)); return; }
         if (!h.build.empty() && !Build_SameCommit(Build_CommitOf(h.build), BuildCommit())) { // (#1906) e5f5f13 == e5f5f132
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }
@@ -3316,14 +3317,14 @@ namespace {
         it.bytes = std::move(plain);
         return it;
     }
-    void StartSync(Scene& world, uint32_t conn, uint32_t session) {
+    void StartSync(Scene& world, uint32_t conn, uint32_t session, bool terrainOnly) {
         SyncJob job;
         job.snapshot = nextSnapshot++; job.session = session; job.started = job.lastAt = GetTime();
         std::vector<std::pair<uint64_t, std::shared_ptr<const TerrainDeltas>>> snaps;
         for (auto& o : world.objects) {
             Planetoid* p = dynamic_cast<Planetoid*>(o.get());
             if (!p || !p->netId) continue;
-            if (p->plots && p->plots->hasContent()) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
+            if (!terrainOnly && p->plots && p->plots->hasContent()) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
             if (p->edits && !p->edits->empty()) snaps.push_back({ p->netId, p->edits }); // immutable: later edits make a new one
         }
         job.regions = std::async(std::launch::async, [snaps]() {
@@ -3695,6 +3696,17 @@ namespace {
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
+                if (q.perk.rfind(kSkillRetrainPrefix, 0) == 0) { // (#5648) retrain a tree: the server's skills and manual, as in single player
+                    Inventory& inv = rit->second.inventory;
+                    const auto before = AllAmounts(inv);
+                    rit->second.skillsDirty = true; rit->second.skillsSentAt = -1e9;
+                    if (!Skills_Retrain(rit->second.skills, inv, q.perk.substr(strlen(kSkillRetrainPrefix)))) {
+                        SendMsg(m.conn, MsgChat{ 0, "Can't retrain: no points spent there or no retraining manual" });
+                        return;
+                    }
+                    SendChangedItems(m.conn, inv, before);
+                    return;
+                }
                 if (!Skills_Buy(rit->second.skills, q.perk)) {
                     ++skillSpendsRefused;
                     const PerkDef* p = Skills_FindPerk(q.perk);
@@ -3899,6 +3911,29 @@ namespace {
                 crafts += made;
                 return;
             }
+            case NetMsg::AssembleRequest: { // (#5589) the assembly window's Assemble, on the inventory the server keeps
+                MsgAssembleRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end() || rit->second.survival.dead) return;
+                // The window opens from an unlocked recipe of the class: a class whose recipes are all locked for the team is
+                // refused, as CraftRequest refuses them. A class with no recipe line has nothing to lock.
+                std::vector<Recipe> ofClass;
+                for (const Recipe& rc : itemDB.recipes()) if (rc.output == q.cls) ofClass.push_back(rc);
+                if (!ofClass.empty() && !rit->second.creative) {
+                    const std::vector<char> open = CraftUnlockedFor(it->second.session, ofClass.data(), ofClass.size());
+                    if (std::find(open.begin(), open.end(), 1) == open.end()) { SendMsg(m.conn, MsgChat{ 0, "Your team hasn't unlocked " + q.cls + " yet" }); return; }
+                }
+                Inventory& inv = rit->second.inventory;
+                const auto before = AllAmounts(inv);
+                InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+                if (!Composed_Assemble(q.cls, AssemblySlots{ q.head, q.handle, q.binding }, inv, out, &why)) {
+                    SendMsg(m.conn, MsgChat{ 0, "Can't assemble that: " + AssemblyWin_WhyText(why) });
+                    return;
+                }
+                SendChangedItems(m.conn, inv, before); // (the new copy reaches the client through the instance journal)
+                return;
+            }
             case NetMsg::BedUse: { // (#800) a right-click on a bed: within reach, a bed there: that player's spawn
                 MsgBedUse b;
                 if (!it->second.joined || !NetRead(r, b)) return;
@@ -4031,6 +4066,14 @@ namespace {
                 if (!it->second.joined) return;
                 if (!NetRead(r, q)) { printf("host: an edit request from session %u didn't read (%zu bytes)\n", it->second.session, m.data.size()); return; } // (#1107)
                 OnEditRequest(world, m.conn, it->second.session, q);
+                return;
+            }
+            case NetMsg::Resync: { // (#3699) the terrain's region hashes again; the reply marks where its live edits start to wait
+                MsgResync q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                if (syncs.count(m.conn)) { SendMsg(m.conn, MsgChat{ 0, "resync: the server is still sending the last sync" }); return; }
+                StartSync(world, m.conn, it->second.session, true);
+                SendMsg(m.conn, MsgResync{});
                 return;
             }
             case NetMsg::SyncWant: {
@@ -4451,11 +4494,44 @@ double Host_InventoryAmount(uint32_t session, const std::string& item) {
 }
 int Host_PartsApplied() { return partsApplied; }
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits) { SendPartEdits(body.netId, plot.id, edits); } // (#1684)
-void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
-    if (!listening || e.box) return; // (spheres only: a conjured field's fill and unfill)
+static MsgTerrainEdit TerrainMsg(uint64_t body, const TerrainEdit& e) { // the server's own (session 0)
     MsgTerrainEdit out;
-    out.body = body.netId; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength; out.maxTier = e.maxTier;
-    out.flags = (e.carve ? 1 : 0) | (e.fill ? 2 : 0) | (e.softOnly ? 8 : 0) | (e.till ? 16 : 0) | (e.unfill ? 32 : 0);
+    out.body = body; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength; out.maxTier = e.maxTier;
+    out.flags = (e.carve ? 1 : 0) | (e.fill ? 2 : 0) | (e.box ? 4 : 0) | (e.softOnly ? 8 : 0) | (e.till ? 16 : 0) | (e.unfill ? 32 : 0);
+    if (e.box) {
+        out.hx = e.half.x; out.hy = e.half.y; out.hz = e.half.z;
+        out.ax[0] = e.ax.x; out.ax[1] = e.ax.y; out.ax[2] = e.ax.z; out.ay[0] = e.ay.x; out.ay[1] = e.ay.y; out.ay[2] = e.ay.z;
+    }
+    return out;
+}
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
+    if (!listening) return;
+    SendToJoined(TerrainMsg(body.netId, e));
+}
+void Host_WireTerrainEdits(std::vector<TerrainEdit>& edits) { // (#5621)
+    if (!listening) return;
+    for (TerrainEdit& e : edits) {
+        NetWriter w;
+        NetWrite(w, TerrainMsg(0, e));
+        NetReader r(w.bytes.data() + 1, w.bytes.size() - 1); // (past the message id)
+        MsgTerrainEdit m;
+        if (NetRead(r, m)) e = NetClient_ToEdit(m);
+        else printf("host: a terrain edit of %.1f m reach does not fit the wire: clients will not get it\n", e.radius);
+    }
+}
+void Host_BroadcastTerrainEdits(const Planetoid& body, const std::vector<TerrainEdit>& edits) {
+    for (const TerrainEdit& e : edits) Host_BroadcastTerrainEdit(body, e);
+}
+void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part& part, bool newPlot) {
+    if (!listening) return;
+    MsgPlotEdit out; out.session = 0; out.body = body.netId; out.plot = plot.id;
+    if (newPlot) { // (sent with its first part: a join snapshot has no empty plot)
+        const Vector3 anchor = plot.origin.toFloat();
+        out.seq = 0; out.op = NetPartOp::NewPlot; out.anchor[0] = anchor.x; out.anchor[1] = anchor.y; out.anchor[2] = anchor.z;
+        SendToJoined(out);
+    }
+    out.seq = kPlotEditGroundSent; out.op = NetPartOp::Place;
+    out.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     SendToJoined(out);
 }
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed) { // (#1429 PR 3) a host's own wrench or break: the clients hear it

@@ -251,6 +251,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         i = Inventory::SavedCell(i, savedCols); // a 9-wide save: its hotbar and off hand move up (#495)
         if (read && i >= 0 && i < Inventory::kCells && c > 0 && itemDB.find(id)) {
             InvSlot& s = t.inv.grid()[i];
+            c = std::min<long long>(c, Inventory::kMaxSavedCenti); // (#3552)
             if (s.empty()) { s.id = id; s.centi = c; } else { ++t.inv.muted; t.inv.addAmount(id, c / 100.0); --t.inv.muted; } // no pickup feed for a load
         }
         return true;
@@ -953,6 +954,23 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
 }
 
+// (#3552) A slot line with a count near 2^63 is clamped, so sums over the slots cannot overflow; a normal count is kept.
+TEST_F(SaveTest, SlotCountAtTheIntLimitIsClamped) {
+    const std::string p = dir + "/bigslot.txt";
+    Spit(p, "slot 0 iron_ingot 9223372036854775807\nslot 1 iron_ingot 9223372036854775807\nslot 2 iron_ingot 819200\n");
+    inventory.clear();
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    fclose(f);
+    EXPECT_EQ(inventory.grid()[0].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[1].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[2].centi, 819200);
+    inventory.clear();
+}
+
 // (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
 // record without it binds nothing, and the write puts it back.
 TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
@@ -1152,8 +1170,7 @@ const char* const kFuzzRecord =
     "survival 100.000000 0.000000 100.000000 0\nfood 99.999382\nbed terra 4 -2 5 9\nend_record\n";
 }
 
-// DISABLED until #3544 is fixed (a damaged structure_found count never ends: this seed reaches one in its first 2,000 inputs).
-TEST_F(SaveTest, DISABLED_FuzzedExtrasNeverBreakTheLoad_3544) {
+TEST_F(SaveTest, FuzzedExtrasNeverBreakTheLoad_3544) {
     Fuzz::RunFile("loadExtrasHook", dir, 2000, 35261, (size_t)64 << 20,
         [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzExtras, rng); },
         [&](const std::string& path) {

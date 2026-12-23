@@ -62,8 +62,10 @@
 //   sides through Ledger::seam and Ledger3::ports: g.seam + the boxes' ports (with those of boxes gone, kept in a
 //   retired ledger) == 0 holds across rebuilds, and the mass of 2D + 3D never changes (a lake at rest round-trips
 //   bit-exact, unit test). Port velocities of a rebuilt box restart at 0.
-// - The 2D bed of a column is the top of the rock run from the bottom; its lid the next rock above. Beds must be
-//   multiples of the cell size (cells are flat).
+// - The 2D bed of a column is the top of the rock run from the bottom, plus the solid share of the cell on it (#5334,
+//   Terrain3::setBedUm: the true ground height; none set: whole cells, as before); its lid the next rock above. 2D and 3D
+//   use the same integer (bedUm), so a level and a depth are the same on both sides of a switch. A box's cells carry the
+//   shares (Cells::setShareUm). While a column has a share the state hash also covers the beds; without one it is as before.
 
 #include "swe3d.h"
 
@@ -145,14 +147,15 @@ struct TierDecision {
 // tiles can be set on the pool, one thread per tile.
 class ProbeStore {
 public:
-    struct Dry { const int32_t* kb = nullptr; const int32_t* kl = nullptr; const uint8_t* src = nullptr; int nz = 0; int64_t cellUm = 0; };
+    struct Dry { const int32_t* kb = nullptr; const int32_t* kl = nullptr; const uint8_t* src = nullptr; int nz = 0; int64_t cellUm = 0;
+                 const int32_t* share = nullptr; };   // (#5334) share: um of rock over layer kb's floor; nullptr: none
     void reset(int nx, int ny, int tileSize);           // every tile dry, no blocks
     void bind(const Dry& d) { dry = d; }                // where the dry probes come from (the caller's per-column tables)
     bool sized(int nx_, int ny_, int tileSize) const { return nx == nx_ && ny == ny_ && S == tileSize && !blk.empty(); }
     int tileOf(int i, int j) const { return (j / S) * tx + i / S; }
     ColumnProbe dryProbe(size_t q) const {
         ColumnProbe p;
-        p.bedUm = dry.kb[q] * dry.cellUm;
+        p.bedUm = dry.kb[q] * dry.cellUm + (dry.share ? dry.share[q] : 0);
         p.lidUm = dry.kl[q] < dry.nz ? dry.kl[q] * dry.cellUm : INT64_MAX;
         p.source = dry.src[q] != 0;
         return p;
@@ -262,7 +265,8 @@ private:
     JobSystem* jobs = nullptr;
 };
 
-// Rock voxels over the whole domain, 1 cell (cellMm) per column and layer, layer 0 at z = 0.
+// Rock voxels over the whole domain, 1 cell (cellMm) per column and layer, layer 0 at z = 0. (#5334) The ground's true height
+// is set per column with setBedUm; a column without one has its bed on the top of its rock, a whole layer.
 struct Terrain3 {
     int nx = 0, ny = 0, nz = 0;
     std::vector<uint8_t> rock;
@@ -272,11 +276,23 @@ struct Terrain3 {
     void set(int i, int j, int k, bool s) { rock[((size_t)k * ny + j) * nx + i] = s ? 1 : 0; }
     int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
     int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
+    // (#5334) The bed of column (i, j) at bedUm, micrometres above z = 0, not rounded to layers. Kept as SnapBedUm(bedUm)
+    // (swe3d.h): moved by at most cellUm / 8, only where under a quarter of the bed's cell would stay open, so that 2D and
+    // 3D share one height. Below 0: 0; at or over the top layer's top: all rock. The rock from the bottom then ends at the
+    // bed's layer: layers under it become rock, layers from it up to the old ground open; rock above (a roof) stays. Returns
+    // the height kept. A set() that afterwards moves the column's groundK drops the part of a layer. cellUm is the cell edge
+    // (Config::cellMm * 1000): change it before the first setBedUm.
+    int64_t setBedUm(int i, int j, int64_t bedUm);
+    int64_t bedUm(int i, int j) const { return groundK(i, j) * cellUm + shareUm(i, j); }
+    int32_t shareUm(int i, int j) const;   // um of rock in the open layer groundK: 0 to 3/4 of a cell
+    int64_t cellUm = 1000000;
+private:
+    std::vector<int64_t> bedTop;      // per column the last setBedUm's height (0: none); empty until one has a share
 };
 
 // (#4903) The rock as Hybrid keeps it: each column's solid layers as maximal runs [k0, k1), ascending. Memory grows with
 // the columns and their runs (4 B per column + 8 B per run), not with nx * ny * nz as Terrain3's voxels (1 B per
-// layer). solid, groundK and lidK answer exactly as Terrain3's.
+// layer). solid, groundK, lidK and shareUm answer exactly as Terrain3's. (#5334) 4 B more per column if any has a share.
 struct RockColumns {
     int nx = 0, ny = 0, nz = 0;
     RockColumns() = default;
@@ -287,15 +303,18 @@ struct RockColumns {
     // column (i, j)'s runs: runs[2 r] (k0), runs[2 r + 1] (k1) for r in [first(i, j), first(i, j) + count(i, j))
     uint32_t first(int i, int j) const { return off[(size_t)j * nx + i]; }
     uint32_t count(int i, int j) const { const size_t q = (size_t)j * nx + i; return off[q + 1] - off[q]; }
-    size_t bytes() const { return off.size() * sizeof(uint32_t) + runs.size() * sizeof(int32_t); }
+    int32_t shareUm(int i, int j) const { return share.empty() ? 0 : share[(size_t)j * nx + i]; }
+    size_t bytes() const { return off.size() * sizeof(uint32_t) + runs.size() * sizeof(int32_t) + share.size() * sizeof(int32_t); }
     std::vector<uint32_t> off;        // nx * ny + 1, in runs
     std::vector<int32_t> runs;        // k0, k1 per run
+    std::vector<int32_t> share;       // (#5334) nx * ny: um of rock over groundK's floor; empty: none has any
+    int64_t cellUm = 1000000;         // Terrain3::cellUm
 };
 
 class Hybrid {
 public:
     // c3 gives the 3D model's settings (nx, ny, nz are set from the box and the terrain); c2 the grid (nx, ny must
-    // match the terrain). The 2D bed is set from the terrain.
+    // match the terrain). The 2D bed is set from the terrain (its cellUm must be c2.cellMm * 1000 if it has shares).
     Hybrid(const Config& c2, const Config3& c3, const Terrain3& terr, const TierConfig& tc);
     ~Hybrid();
     void setJobs(JobSystem* js);
@@ -306,6 +325,12 @@ public:
     // eventDelay ticks later (in 2D: onto the column; in 3D: into the highest open cell, falling). Returns the apply
     // tick.
     int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
+    // (#4176) Pumps and buckets: applied at once, between ticks (main thread), in 2D and in a box alike, counted in edits. No
+    // event: the ordinary triggers decide the tier. Both return the um moved; 0 outside the grid or for um <= 0.
+    // take: min(um, columnWaterUm), in a box from the top cell down. pour: onto the column's water (its bed when dry), at
+    // rest; no higher than the lid, or the top layer under open sky, so it never overfills a cell: what does not fit is not added.
+    int64_t takeUm(int i, int j, int64_t um);
+    int64_t pourUm(int i, int j, int64_t um);
     void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
     void tick();       // one 25 ms tick: due edits, the step (substeps checking the ledgers), evaluate
     // reads
@@ -332,6 +357,8 @@ public:
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
+    // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
+    int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
@@ -402,10 +429,12 @@ private:
     // The bed and lid in um are the layers times the cell (bedOf, lidOf), not stored: 9 B per column, not 21
     std::vector<int32_t> kb2, kl2;
     std::vector<uint8_t> src2;
-    int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000); }
+    int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]); }
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
     ProbeStore probes;   // (#4901) kept across ticks (see setEvalCache); (#4903) blocks only for tiles that are not dry
-    ProbeStore::Dry dryTables() const { return ProbeStore::Dry{ kb2.data(), kl2.data(), src2.data(), terr.nz, (int64_t)c3.cellMm * 1000 }; }
+    ProbeStore::Dry dryTables() const { return ProbeStore::Dry{ kb2.data(), kl2.data(), src2.data(), terr.nz, (int64_t)c3.cellMm * 1000,
+                                                                      terr.share.empty() ? nullptr : terr.share.data() }; }
+    uint64_t bedHash = 0;         // (#5334) of every column's bed when one has a share, else 0 (not in the state hash)
     std::vector<uint8_t> chgBlk, reprobeT, chgT; // grid blocks changed; tiles to probe again (sources); tiles whose probes changed
     std::vector<std::vector<uint8_t>> boxRows;   // per box: its rows of cells changed since the last evaluate
     std::vector<int> probeList, tileBox;         // tiles to probe this evaluate; the box holding each tile (-1: none)
