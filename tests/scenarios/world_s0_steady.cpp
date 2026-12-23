@@ -130,7 +130,7 @@ bool Pick(ScenarioCtx& c, const std::string& name, Vector3 from, float lo, float
     return c.check((name + ": a river").c_str(), best < 1e29f);
 }
 
-void Steady(Scenario& s, const char* name, float lo, float hi) {
+void Steady(ScenarioDef& s, const char* name, float lo, float hi) {
     s.tags = { "world", "water", "local" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 6000.0;
