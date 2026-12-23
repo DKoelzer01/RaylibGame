@@ -507,6 +507,7 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
+#include "llm/aievalgen.h"
 #include <fstream>
 #ifdef _WIN32
 // _putenv_s / _putenv are the native MSVC names; setenv/unsetenv come from <stdlib.h> on POSIX.
@@ -1527,5 +1528,54 @@ TEST(TraderConverse, HostileLinesNotStoredInHistory) {
         EXPECT_EQ(open, user ? 1u : 0u) << t;
         EXPECT_EQ(close, user ? 1u : 0u) << t;
     }
+}
+
+// (#3216) resources/ai/evals/trader-v2.jsonl is what the game sends today: every case's prompt equals the game's own for
+// the stock file, with only [here] place and time taken from the case. Fails when either side moves.
+TEST(TraderEvalV2, CasesMatchGameRequest) {
+    TraderRecord rec;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
+    std::ifstream in("resources/ai/evals/trader-v2.jsonl");
+    ASSERT_TRUE(in.is_open());
+    size_t cases = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        ++cases;
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << err;
+        const AiJson* place = c.ctx.Get("place");
+        const AiJson* time = c.ctx.Get("time");
+        ASSERT_TRUE(place && place->kind == AiJson::Str && time && time->kind == AiJson::Str) << c.id;
+        EXPECT_TRUE(place->s.rfind("in the ", 0) == 0 || place->s == "the market") << c.id;
+        int day = 0;
+        char phase[16] = {};
+        ASSERT_EQ(std::sscanf(time->s.c_str(), "day %d, %15s", &day, phase), 2) << c.id;
+        const std::string p = phase;
+        EXPECT_TRUE(p == "night" || p == "morning" || p == "noon" || p == "afternoon" || p == "evening") << c.id;
+
+        const LlmRequest request = Trader_BuildRequest(rec, c.player);  // the first turn: round 0, no deal, no history
+        TraderPromptCtx game = Trader_PromptCtxFor(rec, 0, "none");
+        game.place = place->s;
+        game.time = time->s;
+        const TraderPromptCtx eval = AiEval_TraderCtx(c.ctx);
+        EXPECT_EQ(Trader_BuildSystem(eval), Trader_BuildSystem(game)) << c.id;
+        EXPECT_EQ(Trader_BuildTurn(eval, Trader_SanitizePlayerLine(c.player)), request.messages.back().content) << c.id;
+        std::string evalGrammar;
+        ASSERT_TRUE(AiGrammar_TradeText(c.ctx, &evalGrammar, &err)) << c.id << ": " << err;
+        EXPECT_EQ(evalGrammar, request.grammar) << c.id;
+
+        // An expected deal can only sell what the stock holds.
+        const AiJson* deal = c.expect.Get("deal");
+        if (deal && deal->kind == AiJson::Obj) {
+            const AiJson* side = deal->Get("side");
+            const AiJson* item = deal->Get("item");
+            ASSERT_TRUE(side && item) << c.id;
+            EXPECT_EQ(side->s, "sell") << c.id;
+            EXPECT_TRUE(rec.Find(item->s) != nullptr) << c.id << ": " << item->s;
+        }
+    }
+    EXPECT_EQ(cases, 200u);
 }
 #endif
