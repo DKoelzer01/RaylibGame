@@ -56,9 +56,19 @@ void OnSignal(int sig, siginfo_t* info, void*) {
     if (info->si_code <= 0) raise(sig);  // sent by abort() or kill; a fault repeats by itself on return
 }
 void Install() {
+    // A stack overflow leaves the handler nowhere to run without a second stack (this thread's only).
+    // AddressSanitizer installs one itself: keep that.
+    static char stack[64 * 1024];
+    stack_t current = {};
+    if (sigaltstack(nullptr, &current) == 0 && (current.ss_flags & SS_DISABLE)) {
+        stack_t own = {};
+        own.ss_sp = stack;
+        own.ss_size = sizeof stack;
+        sigaltstack(&own, nullptr);
+    }
     struct sigaction sa = {};
     sa.sa_sigaction = OnSignal;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     for (int sig : kSignals) sigaction(sig, &sa, &gOld[sig]);
 }
 #endif
