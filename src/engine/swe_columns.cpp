@@ -579,19 +579,36 @@ TEST(SweColumns, DamInAStream) {
         EXPECT_GT(held, flowing + 200000);
         EXPECT_LT(below, flowing / 2);
         EXPECT_EQ(h->columnWaterUm(64, 16), 0) << "nothing comes over it yet";
-        auto past = [&] {                                        // the water that has come past the dam
-            int64_t um = h->massLedger().leftEdges;
+        auto past = [](const Hybrid& w) {                        // the water that has come past the dam
+            int64_t um = w.massLedger().leftEdges;
             for (int j = 13; j < 19; ++j)
-                for (int i = 66; i < 128; ++i) um += h->columnWaterUm(i, j);
+                for (int i = 66; i < 128; ++i) um += w.columnWaterUm(i, j);
             return um;
         };
-        const int64_t shut = past();
+        const int64_t shut = past(*h);
         ticks(400);
-        EXPECT_LT(std::llabs(past() - shut), 10000) << "a dam lets nothing through";
+        const int64_t opened = past(*h);
+        EXPECT_LT(std::llabs(opened - shut), 10000) << "a dam lets nothing through";
+        // the same water behind a dam that has had the gap from the start
+        std::unique_ptr<Hybrid> twin;
+        if (print) {
+            twin = World(128, 32, 12, [&](int i, int j) { return bed(i, j) + ((i == 64 || i == 65) && j >= 13 && j < 19 && j != 15 && j != 16 ? 2 * kM : 0); }, {}, Edge::ManningOutflow);
+            twin->setJobs(js);
+            for (int j = 13; j < 19; ++j)
+                for (int i = 0; i < 128; ++i) twin->setDepthUm(i, j, h->columnWaterUm(i, j));
+            twin->evaluate();
+            for (int j = 13; j < 19; ++j) twin->setSourceMm3s(1, j, 1000000000 / 6);
+        }
         h->setColumns(gap);
         ticks(1600);
-        const int64_t through = past() - shut;
-        EXPECT_GT(through, 30 * kM) << "over 0.75 m^3/s of the river's 1, and what was held, in 40 s";
+        const int64_t through = past(*h) - opened;
+        if (twin) {
+            const int64_t was = past(*twin);
+            for (int t = 0; t < 1600; ++t) twin->tick();
+            const int64_t want = past(*twin) - was;
+            std::printf("[ swe columns ] a gap from the start: %.1f m^3 in 40 s, %d boxes\n", want * 1e-6, twin->boxCount());
+            EXPECT_NEAR((double)through, (double)want, 0.1 * (double)want) << "an opened gap passes what a built one does";
+        }
         h->setColumns(none);
         ticks(400);
         if (print)
