@@ -100,9 +100,9 @@ SCENARIO("world/s0-spot") {
         s0terrain::Spot& sp = run.sp;
         std::string why;
         f.rivers(); // not part of the build's time
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: build time metric
         const bool built = s0terrain::Build(f, c.body->edits.get(), sp, &why);
-        const double buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); // wall-clock: build time metric
         if (!c.check("the spot builds", built, why)) return true;
         {
             char t[128];
@@ -113,9 +113,9 @@ SCENARIO("world/s0-spot") {
         for (int threads : { 1, 2, 7 }) {
             JobSystem pool((unsigned)std::max(1, threads - 1));
             s0terrain::Spot other;
-            const auto start = std::chrono::steady_clock::now();
+            const auto start = std::chrono::steady_clock::now(); // wall-clock: build time metric
             const bool ok = s0terrain::Build(f, c.body->edits.get(), other, &why, &pool, threads);
-            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); // wall-clock: build time metric
             char t[128];
             snprintf(t, sizeof t, "%d threads: build %.0f ms, spot hash %016llx", threads, ms, (unsigned long long)SpotHash(other));
             c.note(t);

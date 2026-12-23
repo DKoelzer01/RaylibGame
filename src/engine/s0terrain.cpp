@@ -145,11 +145,12 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     };
     JobSystem& pool = js ? *js : WorldJobs();
     std::atomic<int> nextRow{ 0 };
-    const int parts = std::min(threads > 0 ? threads : (int)pool.threadCount() + 1, ny);
+    // 8 at most: 63 threads built slower than 7
+    const int parts = std::min({ threads > 0 ? threads : (int)pool.threadCount() + 1, 8, ny });
     ParallelParts(pool, parts, [&](int) {
         for (int j; (j = nextRow.fetch_add(1)) < ny;)
             for (int i = 0; i < nx; ++i) column(i, j);
-    }, 1.0f, JobTag::Other);
+    }, kBackgroundPriority, JobTag::Other); // background: the in-game build must not keep WorldIdle() false
 
     // The lake: every column under the level that joins the basin's middle, inside its waterline circle.
     const int64_t levelUm = (int64_t)std::llround((double)(kLakeLevelM - out.floorM) * 1e6);

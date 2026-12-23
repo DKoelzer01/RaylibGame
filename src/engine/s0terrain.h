@@ -64,7 +64,7 @@ Vector3 DirAt(float x, float y, float radius);
 
 // False (with why) when the field is not the spot's planet or has no fall there. deltas may be null. Needs the field's
 // river network. Does not check the switch: without it the ground it reads has no basin.
-// The columns run on js (null: WorldJobs()) and the caller, on `threads` threads at most (0: all; 1: the caller alone);
+// The columns run on js (null: WorldJobs()) and the caller, on `threads` threads at most (0: all; 1: the caller alone), never above 8;
 // the Spot is the same whatever their number. Safe to call from a job of js.
 bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why, JobSystem* js = nullptr, int threads = 0);
 
