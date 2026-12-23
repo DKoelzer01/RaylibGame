@@ -1,6 +1,7 @@
 #include "waterfalls.h"
 #include "animclock.h"
 #include "audio.h"
+#include "devriver.h"
 #include "particles.h"
 #include "player.h"
 #include "rivers.h"
@@ -37,7 +38,7 @@ namespace {
     int drawnLast = 0;
     HotShader shader{ "resources/waterfall.vs", "resources/waterfall.fs" };
     bool shaderReady = false;
-    int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1;
+    int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1;
 
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
@@ -165,10 +166,11 @@ void Waterfalls_Update(Scene& world, float dt) {
 
 void Waterfalls_Draw3D(Scene& world) {
     drawnLast = 0;
-    if (near.empty()) return;
     Planetoid* p = StartBody(world);
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
     if (!pf || pf->rivers() != cachedNet) return;
+    const DevRiver* dev = pf->devRiver(); // dev river patch: its falls' sheets, split by the lip's crest
+    if (near.empty() && !dev) return;
     if (shader.reloadIfChanged(!shaderReady) || !shaderReady) {
         shaderReady = shader.shader.id > 0;
         locTime = GetShaderLocation(shader.shader, "time");
@@ -177,6 +179,7 @@ void Waterfalls_Draw3D(Scene& world) {
         locFog = GetShaderLocation(shader.shader, "fogColor");
         locFogDensity = GetShaderLocation(shader.shader, "fogDensity");
         locView = GetShaderLocation(shader.shader, "viewPos");
+        locFogShell = GetShaderLocation(shader.shader, "fogShell");
     }
     if (!shaderReady) return;
     const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
@@ -186,6 +189,8 @@ void Waterfalls_Draw3D(Scene& world) {
     SetShaderValue(shader.shader, locFog, &world.frameFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
+    SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
+    if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling();
     rlDisableDepthMask(); // translucent: tested against the ground, writes no depth
@@ -248,6 +253,21 @@ void Waterfalls_Draw3D(Scene& world) {
             }
         }
     }
+    if (dev)
+        for (const DevRiver::Sheet& sh : dev->sheets) {
+            const Vector3 c = { (float)sh.centre.x, (float)sh.centre.y, (float)sh.centre.z };
+            if (Vector3Distance(c, camL) >= kFarRange || !world.inView(toRender(sh.centre), sh.size * p->scale)) continue;
+            const Vector3 n = p->dirToWorld(sh.down);
+            const float fallMax = std::max(0.1f, sh.verts.empty() ? 1.0f : sh.verts.back().fallen);
+            for (const DevRiver::SheetVertex& v : sh.verts) {
+                const Vector3 q = toRender(v.pos);
+                rlColor4ub((unsigned char)(255.0f * v.share), (unsigned char)(255.0f * v.alpha), 255, 255);
+                rlNormal3f(n.x, n.y, n.z);
+                rlTexCoord2f(v.across, std::min(v.fallen, fallMax));
+                rlVertex3f(q.x, q.y, q.z);
+            }
+            ++drawnLast;
+        }
     rlEnd();
     EndShaderMode();
     rlEnableDepthMask();

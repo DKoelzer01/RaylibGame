@@ -11,6 +11,7 @@ bool Passable(const std::vector<TubeLine>& lines, int node, int item) {
     return node >= 0 && node < (int)lines.size() && Tube_FilterAccepts(lines[node].filter, item);
 }
 
+// From the end of `start` to the end of each line: a line entered at out.pos is only travelled from there.
 std::vector<int64_t> Distances(const std::vector<TubeLine>& lines, int start, int item) {
     const int n = (int)lines.size();
     std::vector<int64_t> dist(n, kInf);
@@ -31,7 +32,7 @@ std::vector<int64_t> Distances(const std::vector<TubeLine>& lines, int start, in
         for (const TubeOut& out : lines[best].outs) {
             const int next = out.line;
             if (!Passable(lines, next, item)) continue;
-            const int64_t alt = dist[best] + lines[next].length;
+            const int64_t alt = dist[best] + lines[next].length - out.pos;
             if (alt < dist[next]) dist[next] = alt;
         }
     }
@@ -66,7 +67,11 @@ bool Tube_FilterAccepts(const std::vector<int>& filter, int item) {
 int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
     if (from < 0 || from >= (int)lines.size()) return -1;
     if (lines[from].outs.empty()) return -1;
-    if (dest < 0) return 0;
+    if (dest < 0) { // no destination: the first way whose filter takes it
+        for (int k = 0; k < (int)lines[from].outs.size(); ++k)
+            if (Passable(lines, lines[from].outs[k].line, item)) return k;
+        return -1;
+    }
 
     std::vector<int64_t> costs(lines[from].outs.size(), kInf);
     int64_t minCost = kInf;
@@ -77,7 +82,7 @@ int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
             cost = 0;
         } else if (candidate.line >= 0 && candidate.line < (int)lines.size() && Passable(lines, candidate.line, item)) {
             const int64_t lineDist = DistanceToSink(lines, candidate.line, dest, item);
-            if (lineDist < kInf) cost = (int64_t)lines[candidate.line].length + lineDist;
+            if (lineDist < kInf) cost = lines[candidate.line].length - candidate.pos + lineDist;
         }
         costs[k] = cost;
         if (cost < minCost) minCost = cost;
@@ -88,20 +93,26 @@ int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
 }
 
 int Tube_ChooseDest(std::vector<TubeLine>& lines, int from, int item, int& srcRR,
-                    const std::function<bool(int dest, int item)>& canAccept) {
+                    const std::function<bool(int dest, int item)>& canAccept, bool skipFull) {
     if (from < 0 || from >= (int)lines.size()) return -1;
     const std::vector<int64_t> dist = Distances(lines, from, item);
-    std::vector<int> tied;
+    std::vector<int> tied; // the nearest destinations that take it
+    int64_t nearest = kInf;
     for (int i = 0; i < (int)lines.size(); ++i) {
         const TubeLine& line = lines[i];
-        const bool passable = Passable(lines, i, item);
-        const bool hasRoom = line.packets.empty() || line.tailPos >= kTubeGap;
-        if (line.end == TubeEnd::Sink && line.sink >= 0 && passable && hasRoom && canAccept(line.sink, item) &&
-            dist[i] < kInf) {
-            tied.push_back(i);
-        }
+        // backed up to its entrance (a moving line's entrance is only busy, which must not send packets the long way)
+        const bool full = skipFull && !line.packets.empty() && line.tailPos < kTubeGap && line.packets.front().gap <= 0;
+        if (line.end != TubeEnd::Sink || line.sink < 0 || !Passable(lines, i, item) || full || dist[i] >= kInf ||
+            dist[i] > nearest || !canAccept(line.sink, item)) continue;
+        if (dist[i] < nearest) tied.clear();
+        nearest = dist[i];
+        tied.push_back(i);
     }
     return ChooseTied(tied, srcRR);
+}
+
+bool Tube_Reaches(const std::vector<TubeLine>& lines, int from, int item, int dest) {
+    return DistanceToSink(lines, from, dest, item) < kInf;
 }
 
 uint32_t Tube_Checksum(const TubeLine& line) {
@@ -219,6 +230,7 @@ void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink) {
             if (L.end == TubeEnd::Sink && sink) {
                 left = sink(L.sink, L.packets.front().item);
             } else if (L.end == TubeEnd::Out) {
+                const int rr = L.rr;
                 const int c = Tube_ChooseOut(lines, (int)i, L.packets.front().item, L.packets.front().dest);
                 if (c >= 0 && c < (int)L.outs.size() && L.outs[c].line >= 0 && (size_t)L.outs[c].line < lines.size() &&
                     (size_t)L.outs[c].line != i) {
@@ -226,6 +238,8 @@ void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink) {
                     left = Tube_TryInsert(lines[L.outs[c].line], L.packets.front(), L.outs[c].pos);
                     if (left) changed[L.outs[c].line] = 1;
                 }
+                // A packet that stays takes no turn: retries aren't saved, so counting them would diverge after a load.
+                if (!left) L.rr = rr;
             }
             if (left) {
                 L.packets.pop_front(); // the next packet's gap to it becomes its gap to the end (the front was at the end)
@@ -434,6 +448,15 @@ TEST(TubeSim, PlotChecksumDeterministic) {
     EXPECT_EQ(Tube_PlotChecksum({}), 2166136261u);
 }
 
+TEST(TubeSim, APacketWithoutADestinationTakesTheFirstOpenWay) {
+    std::vector<TubeLine> lines(3);
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
+    lines[1].filter = { 8 };
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, -1), 1);
+    lines[2].filter = { 8 };
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, -1), -1);
+}
+
 TEST(TubeSim, FilterAcceptsEmptyAndListed) {
     EXPECT_TRUE(Tube_FilterAccepts({}, 7));
     EXPECT_TRUE(Tube_FilterAccepts({ 3, 7 }, 7));
@@ -498,6 +521,51 @@ TEST(TubeSim, ChooseOutEqualMinimaRotateRoundRobin) {
     EXPECT_EQ(lines[0].rr, 4);
 }
 
+TEST(TubeSim, ABlockedJunctionKeepsItsTurnAcrossASave) {
+    std::vector<TubeLine> lines(3);
+    lines[0].length = 32;
+    lines[0].speed = 8;
+    lines[0].end = TubeEnd::Out;
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
+    lines[0].packets.push_back({ 7, 0, 9 });
+    lines[0].tailPos = 32;
+    for (int i = 1; i < 3; ++i) { // equal ways to the same sink, both blocked at their entrance
+        lines[i].length = 32;
+        lines[i].speed = 8;
+        lines[i].end = TubeEnd::Sink;
+        lines[i].sink = 9;
+        lines[i].packets.push_back({ 2, 32, 9 });
+    }
+    const auto refuse = [](int, int) { return false; };
+    lines[1].speed = lines[2].speed = 0;
+    for (int t = 0; t < 3; ++t) { Tube_Wake(lines[0]); Tube_Step(lines, refuse); }
+    EXPECT_EQ(lines[0].rr, 0);
+
+    std::vector<TubeLine> loaded = lines; // a load: the same packets and cursors, every line awake
+    for (TubeLine& l : loaded) l.asleep = false;
+    for (std::vector<TubeLine>* v : { &lines, &loaded }) {
+        for (int i = 1; i < 3; ++i) { (*v)[i].speed = 8; Tube_Wake((*v)[i]); }
+        for (int t = 0; t < 8; ++t) Tube_Step(*v, refuse);
+    }
+    EXPECT_EQ(lines[0].packets.size(), 0u);
+    EXPECT_EQ(lines[0].rr, 1);
+    EXPECT_EQ(Tube_PlotChecksum(lines), Tube_PlotChecksum(loaded));
+}
+
+TEST(TubeSim, AMergeCountsOnlyTheRestOfTheLineEntered) {
+    std::vector<TubeLine> lines(4);
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
+    lines[1].length = 100; lines[1].end = TubeEnd::Sink; lines[1].sink = 8;
+    lines[2].length = 10; lines[2].end = TubeEnd::Out; lines[2].outs = { { 3, -1, 90 } }; // 10 + 10 to the sink
+    lines[3].length = 100; lines[3].end = TubeEnd::Sink; lines[3].sink = 9;
+    int rr = 0;
+    EXPECT_EQ(Tube_ChooseDest(lines, 0, 7, rr, [](int, int) { return true; }), 3);
+    lines[1].sink = 9;
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 1);
+    lines[0].outs = { { 1, -1, 0 }, { 3, -1, 90 } }; // merging straight from the junction
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 1);
+}
+
 TEST(TubeSim, ChooseDestSkipsAFullDestination) {
     std::vector<TubeLine> lines(3);
     lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
@@ -515,6 +583,20 @@ TEST(TubeSim, ChooseDestSkipsAFullDestination) {
     const auto rejects8 = [](int dest, int) { return dest == 9; };
     EXPECT_EQ(Tube_ChooseDest(lines, 0, 7, srcRR, rejects8), -1);
     EXPECT_EQ(srcRR, 5);
+}
+
+TEST(TubeSim, ChooseDestTakesTheNearestAndRotatesTies) {
+    std::vector<TubeLine> lines(3);
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
+    lines[1].length = 100; lines[1].end = TubeEnd::Sink; lines[1].sink = 9;
+    lines[2].length = 50;  lines[2].end = TubeEnd::Sink; lines[2].sink = 8;
+    const auto any = [](int, int) { return true; };
+    int rr = 0;
+    EXPECT_EQ(Tube_ChooseDest(lines, 0, 7, rr, any), 2);
+    EXPECT_EQ(Tube_ChooseDest(lines, 0, 7, rr, any), 2);
+    lines[1].length = 50;
+    EXPECT_EQ(Tube_ChooseDest(lines, 0, 7, rr, any), 1); // rr = 2 -> tied[0]
+    EXPECT_EQ(Tube_ChooseDest(lines, 0, 7, rr, any), 2);
 }
 
 TEST(TubeSim, ChecksumCoversItemGapAndDest) {
