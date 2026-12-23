@@ -918,6 +918,14 @@ namespace {
     }
     bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
     bool RatesOut(std::vector<uint8_t>& sent, const std::vector<uint8_t>& rates) { if (rates == sent) return false; sent = rates; return true; } // (#4211) whether the rates list changed since the last message
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int32_t, int32_t>>> machineSpeedsSent; // (#1311) (session, (body, plot)) -> turning parts last sent
+    // (#1311) What MachineStates carries of a plot's rotation: the turning parts only, in tenths of RPM (so a speed that
+    // barely moves sends nothing).
+    std::vector<std::pair<int32_t, int32_t>> TurningParts(const std::vector<std::pair<int, float>>& speeds) {
+        std::vector<std::pair<int32_t, int32_t>> out;
+        for (const auto& [part, rpm] : speeds) if (const long v = std::lround(rpm * 10.0f); v != 0) out.push_back({ part, (int32_t)v });
+        return out;
+    }
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -1034,11 +1042,17 @@ namespace {
                     std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
                     std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
                     auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }]; auto& sentRates = machineRatesSent[{ p.session, { b->id, pl->id } }];
-                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates); if (!workOut && !stalledOut && !unpoweredOut && !ratesOut) continue;
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates);
+                    std::vector<std::pair<int, float>> rpms; Factory::RotationSpeeds(b->id, pl->id, rpms); // (#1311)
+                    std::vector<std::pair<int32_t, int32_t>> speeds = TurningParts(rpms);
+                    auto& sentSpeeds = machineSpeedsSent[{ p.session, { b->id, pl->id } }];
+                    const bool speedsOut = speeds != sentSpeeds;
+                    if (!workOut && !stalledOut && !unpoweredOut && !ratesOut && !speedsOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
                     s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
                     s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
                     s.rates = rates; // (#4211) the whole list every time: a client replaces its plot's with it
+                    if (speedsOut) { s.hasSpeeds = true; s.speeds = speeds; sentSpeeds = std::move(speeds); } // (#1311) only when changed: a long shaft line is not resent with each machine
                     SendMsg(conn, s);
                 }
             }
@@ -4920,6 +4934,12 @@ TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
     EXPECT_TRUE(ListOut(sent, std::vector<int>{ 3 })) << "a machine stopped stalling"; EXPECT_EQ(sent, (std::vector<int>{ 3 })) << "the list last sent is recorded";
     EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3 })) << "and nothing goes out again";
     EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
+}
+
+// (#1311) Only turning parts go out, signed, in tenths of RPM.
+TEST(HostServer, TurningPartsDropTheStillAndRoundToTenths) {
+    EXPECT_EQ(TurningParts({ { 1, 0.0f }, { 2, 32.0f }, { 3, -16.04f }, { 4, 0.04f } }),
+              (std::vector<std::pair<int32_t, int32_t>>{ { 2, 320 }, { 3, -160 } }));
 }
 
 // (#4325) TreePlantPieces chunks the plant list into pieces of at most kNetTreePlantsMax.

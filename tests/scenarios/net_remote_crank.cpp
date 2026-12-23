@@ -1,7 +1,7 @@
 // net/remote-crank (#1311): a joined player turns a hand crank (MachineAction 21) and reads the shaft it drives. The game
 // hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes); bob joins and stands by a crank and a
 // shaft on the host. He watches the shaft (6) and gets it stopped; while he keeps cranking, the host's shaft turns and his
-// view says so.
+// view says so, and MachineStates carries the shaft's speed (what turns his models) until it stops.
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -33,7 +33,16 @@ struct State {
     int crank = -1, shaft = -1;
     double t0 = 0.0, sent = 0.0;
     bool skip = false;
+    bool heard = false;   // bob got the shaft's speed in MachineStates
 } S;
+// The shaft's signed tenths of RPM in the last MachineStates that carried speeds; false when that message is another's.
+bool ShaftSpeed(int& tenths) {
+    const MsgMachineStates& m = S.bob.lastMachineStates;
+    if (!m.hasSpeeds || m.plot != S.plotId) return false;
+    tenths = 0;
+    for (const auto& [part, v] : m.speeds) if (part == S.shaft) tenths = v;
+    return true;
+}
 void Update() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
 void Send(int part, int action) { NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, part, action, std::string(), 0, 0, 0); }
 }
@@ -115,12 +124,26 @@ SCENARIO("net/remote-crank") {
         }
         const float host = Factory::RotationAt(c.body->id, S.plotId, S.shaft).rpm;
         const MsgMachineView& v = S.bob.lastMachineView;
-        c.waitingFor(TextFormat("host shaft %.1f rpm, bob's view %.1f", host, v.view.rpm));
-        if (!(host != 0.0f && v.part == S.shaft && v.view.rpm > 0.0f)) {
+        int tenths = 0;
+        if (ShaftSpeed(tenths) && tenths != 0) S.heard = true;
+        c.waitingFor(TextFormat("host shaft %.1f rpm, bob's view %.1f, speeds %s", host, v.view.rpm, S.heard ? "heard" : "not heard"));
+        if (!(host != 0.0f && v.part == S.shaft && v.view.rpm > 0.0f && S.heard)) {
             if (c.t - S.t0 > 10.0) c.fail(TextFormat("no turning after 10 s (host %.1f, view %.1f)", host, v.view.rpm));
             return false;
         }
         c.check("the view's status", std::string(v.view.rotStatus) == "Running", v.view.rotStatus);
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("he lets go: bob hears the shaft stop", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update();
+        int tenths = 0;
+        c.waitingFor("a stopped shaft in MachineStates");
+        if (!(ShaftSpeed(tenths) && tenths == 0)) {
+            if (c.t - S.t0 > 10.0) c.fail("no stop after 10 s");
+            return false;
+        }
         NetClient_Disconnect(S.bob);
         return true;
     });
