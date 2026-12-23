@@ -1,0 +1,2 @@
+Quest book visited bodies (#1844). The book text in NetMsg QuestBook gains "quest_body <index>" lines: an older client skips
+them, so its copy of the team book has no visited bodies (and a claim budget of 1).
