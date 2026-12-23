@@ -2,7 +2,7 @@
 // Compiled with the worktree's src/engine/strata.cpp (the game's own rock). Inputs: the run log and the node dump.
 // build: g++ -O2 -std=c++17 -I src/engine -I <raylib>/src tools/scratch/falls_census/solve.cpp src/engine/strata.cpp
 // run log and node dump: world/falls-census with RAYLIBGAME_RIVER_CENSUS_DUMP=<nodes.csv> (RAYLIBGAME_CENSUS_BAKE reuses a bake).
-// usage: solve RUNLOG NODES.csv SEED OUTDIR
+// usage: solve RUNLOG NODES.csv SEED OUTDIR [extra]   ("extra": only the S0 limits, faults and face-layer figures)
 #include "strata.h"
 #include <algorithm>
 #include <cmath>
@@ -131,6 +131,20 @@ static bool Contact(const HardFn& f, const Node& nd, float lo, float hi, float n
         prev = v;
     }
     return false;
+}
+
+// ---- face-only layer (board 7439 point 5): beds 0.5..3 m, each its own offset of +-FINE in hardness. Read only by the face
+// classes; it never enters the profile or the count. Invented; none in granite or canyon columns.
+static float FINE = 0.0f;
+static float FineOff(const Node& nd, float h, const Shift& sh) {
+    if (FINE <= 0.0f || nd.col.province == 1 || nd.canyon > 0.3f) return 0.0f;
+    StrataColumn c = nd.col; c.offset += sh.dh / SCL;
+    const StrataBed bd = Strata_BedAt(c, h, SEED);
+    const uint64_t bk = ((uint64_t)SEED << 32) ^ ((uint64_t)c.province << 56) ^ ((uint64_t)(uint32_t)bd.index * 1000003ull) ^ 0xF17Eull;
+    const float pos = bd.frac * bd.thick * SCL;
+    float top = 0.0f; uint64_t sk = bk;
+    for (int i = 1; i < 2000 && top <= pos; ++i) { sk = bk ^ ((uint64_t)i * 0xD1B54A32D192ED03ull); top += 0.5f * powf(6.0f, Uni(sk ^ 1)); }
+    return FINE * (2.0f * Uni(sk ^ 2) - 1.0f);
 }
 
 // ---- network walking ----
@@ -264,8 +278,9 @@ static std::vector<Site> Candidates(const Cfg& c, const Shift& sh, bool shapes) 
         if (!(s.fault || s.hos || s.frac)) continue;
         s.slope = (B[k] - Interp(B, Go(k, 500.0f))) / 500.0f;
         if (shapes) {
-            int steps = 0; float prev = f(col, (hi + 0.25f) / SCL);
-            for (float h = hi; h >= lo - 0.25f; h -= 0.25f) { const float v = f(col, h / SCL); if (v <= prev - 0.15f) ++steps; prev = v; }
+            auto face = [&](float h) { return f(col, h / SCL) + FineOff(col, h / SCL, sh); };
+            int steps = 0; float prev = face(hi + 0.25f);
+            for (float h = hi; h >= lo - 0.25f; h -= 0.25f) { const float v = face(h); if (v <= prev - 0.15f) ++steps; prev = v; }
             s.tiers = std::max(1, steps);
             const float dip = fabsf(N[u.k].col.offset - N[d.k].col.offset) * SCL / window;
             float spacing;
@@ -328,6 +343,85 @@ static Null NullTest(const Cfg& c, const std::vector<Site>& base, float share) {
 }
 static std::vector<std::string> Split(const std::string& s) { std::vector<std::string> v; std::stringstream ss(s); std::string x; while (std::getline(ss, x, ',')) v.push_back(x); return v; }
 
+// ---- extra figures (boards 7482, 7439 points 4 and 5) ----
+// S0 2D limits per link: a fall (vertical drop over 1 m) or a link gradient over 0.5 (every river piece is 0.5 m deep or
+// more, and natural q = 0.25 m2/s, fluid.cpp #432). hold: once 3D, it stays 3D downstream while the gradient is over 1:7.
+static void S0Row(const char* name, const std::vector<float>& L, const std::vector<char>& fall, float floorSlope) {
+    const int n = (int)N.size();
+    auto grad = [&](int k) { return N[k].p < 0 || N[k].lake ? 0.0f : (L[k] - L[N[k].p]) / LenOf(k); };
+    for (int hold = 0; hold < 2; ++hold) {
+        std::vector<char> flag(n, 0);
+        for (int k : TOPO) {
+            if (N[k].lake) continue;
+            if (floorSlope > 0.0f ? grad(k) > floorSlope : (fall[k] || grad(k) > 0.5f)) flag[k] = 1;
+            const int p = N[k].p;
+            if (hold && flag[k] && p >= 0 && !N[p].lake && grad(p) > 1.0f / 7.0f) flag[p] = 1;
+        }
+        std::vector<float> run(n, 0.0f); double km = 0; float longest = 0;
+        for (int k : TOPO) {
+            if (!flag[k]) continue;
+            float up = 0; for (int j : KIDS[k]) up = std::max(up, run[j]);
+            run[k] = up + LenOf(k); km += LenOf(k) / 1000; longest = std::max(longest, run[k]);
+        }
+        printf("| %s | %s | %.1f | %.1f%% | %.0f |\n", name, hold ? "yes" : "no", km, 100.0 * km / KM, longest);
+        if (floorSlope > 0.0f) break;
+    }
+}
+static void Extra(const std::vector<std::vector<std::string>>& cf) {
+    const int n = (int)N.size();
+    const Cfg today{ GAME, false, {} }, step1{ GAME, true, {}, 6.0f }, after{ GRADED, true, {}, 1e9f };
+    printf("seed %u: river %.0f km (lakes out), eligible %.0f km\n", SEED, KM, KM4);
+    printf("\n### S0 2D limits\n| profile | stays 3D below (>1:7) | km outside | of all river | longest single stretch m |\n|---|---|---|---|---|\n");
+    {
+        std::vector<float> La(n); std::vector<char> fall(n, 0);
+        for (int k = 0; k < n; ++k) La[k] = N[k].La;
+        // a link with a game fall is a step, not a gradient: flatten it for the gradient test, flag it as a fall
+        int m = 0; for (const auto& v : cf) { const int k = stoi(v[1]); if (stof(v[4]) > 1.0f) { fall[k] = 1; ++m; } }
+        S0Row("today's game falls (baseline)", La, fall, 0.0f);
+        printf("(today: %d falls over 1 m)\n", m);
+        float dmin = 1e9f; for (int k = 0; k < n; ++k) if (!N[k].lake) dmin = std::min(dmin, N[k].depth);
+        printf("(shallowest river piece %.2f m)\n", dmin);
+    }
+    for (const auto& it : { std::make_pair("step 1 (today's levels, 6 m): caused falls", step1), std::make_pair("after step 2 (graded, unlimited): caused falls", after) }) {
+        const Cfg& c = it.second;
+        const HardFn f = Rock(c, {});
+        const std::vector<float> B = BaseLevels(c.base);
+        std::vector<float> hard(n); for (int k = 0; k < n; ++k) hard[k] = f(N[k], (B[k] - N[k].depth) / SCL);
+        const std::vector<float> L = Solve(c.base, hard, c.limit);
+        std::vector<char> fall(n, 0);
+        const auto cand = Candidates(c, {}, false);
+        std::vector<Site> fs; for (const Site& s : cand) if (s.fault) fs.push_back(s);
+        for (const Site& s : Falls(cand, 0.5f)) fall[s.k] = 1;
+        for (const Site& s : Dedup(fs)) fall[s.k] = 1;
+        S0Row(it.first, L, fall, 0.0f);
+        S0Row((std::string(it.first) + "; gradient over 0.5 alone, no falls").c_str(), L, std::vector<char>(n, 0), 0.0f);
+        int m = 0; for (char x : fall) m += x; printf("(%s: %d fall and fault links)\n", it.first, m);
+        S0Row((std::string(it.first) + "; worst case, steps over 1 m on every gradient over 6.5%").c_str(), L, fall, 0.065f);
+    }
+    printf("\n### faults as their own cause (link crossing raised to low, > 5 m over 400 m; no share rule)\n| column | limit m | fault sites | per 100 km eligible | within 200 m of a counted fall | hard over soft too |\n|---|---|---|---|---|---|\n");
+    struct R { const char* name; Cfg c; const char* lim; };
+    for (const R& r : { R{ "today's rock and levels", today, "6" }, R{ "step 1", step1, "6" }, R{ "after step 2", after, "unlimited" } }) {
+        const auto cand = Candidates(r.c, {}, false);
+        std::vector<Site> fs; for (const Site& s : cand) if (s.fault) fs.push_back(s);
+        const auto v = Dedup(fs);
+        std::vector<char> mark(n, 0); std::vector<int> touched;
+        for (const Site& s : Falls(cand, 0.5f)) if (!s.fault && !mark[s.k]) Ball(s.k, 200.0f, mark, touched);
+        int near = 0, hos = 0; for (const Site& s : v) { near += mark[s.k]; hos += s.hos; }
+        printf("| %s | %s | %zu | %.2f | %d | %d |\n", r.name, r.lim, v.size(), 100.0f * v.size() / KM4, near, hos);
+    }
+    printf("\n### faces with a face-only layer of 0.5-3 m beds (same falls, same count)\n| column | fine hardness +- | falls | tiered | slide | blocky | undercut | ledge |\n|---|---|---|---|---|---|---|---|\n");
+    for (const auto& it : { std::make_pair("step 1", step1), std::make_pair("after step 2", after) })
+        for (float amp : { 0.0f, 0.1f, 0.15f, 0.2f }) {
+            FINE = amp;
+            const auto v = Falls(Candidates(it.second, {}, true), 0.5f);
+            int face[5] = {}; for (const Site& s : v) ++face[s.face];
+            printf("| %s | %.2f | %zu |", it.first, amp, v.size());
+            for (int i = 0; i < 5; ++i) printf(" %.0f%% |", v.empty() ? 0.0 : 100.0 * face[i] / v.size());
+            printf("\n");
+        }
+    FINE = 0.0f;
+}
+
 int main(int argc, char** argv) {
     if (argc < 5) return 2;
     SEED = (unsigned)atoi(argv[3]);
@@ -341,7 +435,7 @@ int main(int argc, char** argv) {
             N.push_back(nd);
         }
     }
-    std::vector<std::vector<std::string>> cs, ch;
+    std::vector<std::vector<std::string>> cs, ch, cf;
     {
         std::ifstream in(argv[1]); std::string line;
         while (std::getline(in, line)) {
@@ -357,7 +451,8 @@ int main(int argc, char** argv) {
                 const auto v = Split(line); Node& nd = N[stoi(v[1])];
                 if (nd.p < 0) nd.len = stof(v[5]);
                 nd.q = stof(v[12]); nd.lake = stoi(v[13]);
-            } else if (line.rfind("CS,", 0) == 0) cs.push_back(Split(line));
+            } else if (line.rfind("CF,", 0) == 0) cf.push_back(Split(line));
+            else if (line.rfind("CS,", 0) == 0) cs.push_back(Split(line));
             else if (line.rfind("CH,", 0) == 0) ch.push_back(Split(line));
         }
     }
@@ -371,6 +466,7 @@ int main(int argc, char** argv) {
     for (int k = 0; k < n; ++k) for (int j : KIDS[k]) if (MAINUP[k] < 0 || N[j].q > N[MAINUP[k]].q) MAINUP[k] = j;
     for (int k = 0; k < n; ++k) { if (!N[k].lake) { KM += LenOf(k) / 1000; if (N[k].q >= 4e6f) KM4 += LenOf(k) / 1000; } }
     BuildGraded();
+    if (argc > 5) { Extra(cf); return 0; }
 
     // ---- faithfulness: the game's rock and the game's levels, re-made offline ----
     {
