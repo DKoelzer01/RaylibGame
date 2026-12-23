@@ -17,7 +17,6 @@
 #include "weather.h"
 #include "survival.h"
 #include "playerrecord.h"
-#include "ritual.h"
 
 bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* err) {
     std::ifstream f(path);
@@ -369,7 +368,7 @@ TraderTradeResult Trader_ApplyLocal(TraderRecord& trader, int64_t* playerCopper,
     if (r.ok && playerCopper) {
         if (const TraderStockEntry* e = trader.Find(r.item))
             TradeRel_RecordTrade(PlayerId_Local(), trader.name, r.item,
-                                 (r.side == "sell" ? r.qty : -r.qty) * e->priceCopper, Ritual_GameDay());
+                                 (r.side == "sell" ? r.qty : -r.qty) * e->priceCopper, TradeRel_Day(WorldTime()));
     }
     return r;
 }
@@ -383,18 +382,20 @@ std::string Trader_RulePriced(const std::string& text, const TraderRecord& trade
     int64_t qty = 0;
     std::string context = Trader_SanitizePlayerLine(playerLine);
     const TradeRel rel = Trader_LocalRel(trader);
-    TraderRecord priced = Trader_RuleRecord(trader, rel, false);
+    const TraderRecord pays = Trader_RuleRecord(trader, rel, false), receives = Trader_RuleRecord(trader, rel, true);
+    const TraderRecord *priced = &pays, *other = &receives; // no deal: the side is unknown, either rule price agrees
     const AiJson* d = obj.Get("deal");
     if (d->kind == AiJson::Obj) {
-        if (d->Get("side")->s == "buy") priced = Trader_RuleRecord(trader, rel, true);
-        const TraderStockEntry* e = priced.Find(d->Get("item")->s);
+        if (d->Get("side")->s == "buy") priced = &receives;
+        other = nullptr;
+        const TraderStockEntry* e = priced->Find(d->Get("item")->s);
         if (!e) return text;  // validated against this stock: cannot happen
         qty = static_cast<int64_t>(d->Get("qty")->n);
         deal = d->Get("side")->s + " " + e->item + " " + std::to_string(qty) + " " + std::to_string(e->priceCopper);
         context += " " + e->item;
     }
     return text.substr(0, text.find('\n') + 1) +
-           Trader_CheckSpeech(priced, Trader_PartialSpeech(text), context, qty) + "\n" + deal + "\n";
+           Trader_CheckSpeech(*priced, Trader_PartialSpeech(text), context, qty, nullptr, other) + "\n" + deal + "\n";
 }
 
 // Validation tail of a finished request (#3104): model text vs the trade reply schema.
@@ -569,8 +570,13 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
     if (!t.trader || Trader_EchoesRules(speech)) return "";
     // Only whole clauses that agree with the rule price; line 3 starting closes the last one.
     const bool closed = std::count(t.partial.begin(), t.partial.end(), '\n') >= 2;
-    return Trader_CheckedPartial(Trader_RuleRecord(*t.trader, Trader_LocalRel(*t.trader), false), speech, t.playerLine,
-                                 closed);
+    const TradeRel rel = Trader_LocalRel(*t.trader);
+    const TraderRecord pays = Trader_RuleRecord(*t.trader, rel, false), receives = Trader_RuleRecord(*t.trader, rel, true);
+    // Line 3, once it starts, may name the side; until then either rule price agrees.
+    const std::string deal = closed ? t.partial.substr(t.partial.find('\n', t.partial.find('\n') + 1) + 1) : "";
+    if (deal.rfind("buy ", 0) == 0) return Trader_CheckedPartial(receives, speech, t.playerLine, closed);
+    if (deal.rfind("sell ", 0) == 0) return Trader_CheckedPartial(pays, speech, t.playerLine, closed);
+    return Trader_CheckedPartial(pays, speech, t.playerLine, closed, &receives);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1405,6 +1411,43 @@ TEST(TraderPriceReply, StreamedWrongPriceIsHeldBack) {
     EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
     t.partial += " each.\n";
     EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
+}
+
+// A neutral egg (list 120): the player pays 162 and receives 72.
+TEST(TraderPriceReply, SellSideKeepsTheReceivePrice) {
+    const std::string pay = "Eggs, one silver sixty-two copper each.", receive = "Eggs, seventy-two copper each.";
+    const std::string wrong = "Eggs, ninety copper each.";
+    const auto checked = [](const std::string& speech, const char* deal) {
+        const TraderReply got = Trader_ValidateReply("inform warm\n" + speech + "\n" + deal + "\n", MakeRec2(), "eggs");
+        EXPECT_FALSE(got.usedFallback) << got.reason;
+        return Trader_PartialSpeech(got.text);
+    };
+    // Side unknown: either rule price stays, any other number goes.
+    EXPECT_EQ(checked(receive, "-"), receive);
+    EXPECT_EQ(checked(pay, "-"), pay);
+    EXPECT_EQ(checked(wrong, "-").find("ninety"), std::string::npos);
+    // Side known: only that side's price. (Reply validation refuses a buy deal today, so that one is priced directly.)
+    const auto buying = [](const std::string& speech) {
+        return Trader_PartialSpeech(Trader_RulePriced("counter wry\n" + speech + "\nbuy egg 2 100\n", MakeRec2(), "eggs"));
+    };
+    EXPECT_EQ(buying(receive), receive);
+    EXPECT_NE(buying(pay), pay);
+    EXPECT_NE(checked(receive, "sell egg 2 120"), receive);
+
+    TraderRecord rec = MakeRec2();
+    TraderTalk t;
+    t.trader = &rec;
+    t.playerLine = "eggs?";
+    const auto streamed = [&t](const std::string& speech, const char* rest) {
+        t.partial = "inform warm\n" + speech + rest;
+        return Trader_TalkSpeech(t);
+    };
+    EXPECT_EQ(streamed(receive, "|So"), receive);
+    EXPECT_EQ(streamed(pay, "|So"), pay);
+    EXPECT_EQ(streamed(wrong, "|So"), "");
+    EXPECT_EQ(streamed(receive, "\nbuy egg 2"), receive);
+    EXPECT_EQ(streamed(pay, "\nbuy egg 2"), "");
+    EXPECT_EQ(streamed(receive, "\nsell egg 2"), "");
 }
 
 TEST(TraderTalk, FlagOffDoneFallbackAtBegin) {

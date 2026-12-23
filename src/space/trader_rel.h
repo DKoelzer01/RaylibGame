@@ -36,6 +36,13 @@ TradeRel TradeRel_Outer();
 int64_t TradeRel_PayCopper(int64_t listCopper, int pct);
 int64_t TradeRel_ReceiveCopper(int64_t listCopper, int pct);
 
+// The day trade gains count by: one length world-wide, so travel between bodies does not start a new day.
+constexpr double kTradeDaySeconds = 1200.0; // GUESS
+long long TradeRel_Day(double worldSeconds);
+
+// Moves every trader's entry for `from` to `to` (a world opened on another PC continues as its owner).
+void TradeRel_ReplacePlayer(const std::string& from, const std::string& to);
+
 // A settled trade. listValue is units * list price, positive when the player bought and negative when he sold, so a
 // buy-back cancels. +1 point per 500 copper of net value per item per game day, the remainder carried; at most +5 a
 // day; trade alone stops at 40.

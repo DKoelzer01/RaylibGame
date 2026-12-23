@@ -27,5 +27,5 @@ line per call, never a valid 3-line trade reply: a test that needs a valid deal 
 
 Prices (`src/space/trader_price.cpp`, user ruling 12-22): an accepted reply's deal line is rewritten to the rule
 price (the local player's opening price by relationship, `src/space/trader_rel.cpp`), so the model's price never settles or shows. Speech clauses whose amounts disagree become a
-template line, and streaming shows only finished agreeing clauses, so test partials need a closing `|` or second newline.
+template line (with no deal line the side is unknown and either side's price agrees), and streaming shows only finished agreeing clauses, so test partials need a closing `|` or second newline.
 A test reply with a price in its speech must state the rule price (neutral egg: `one silver sixty-two` each).

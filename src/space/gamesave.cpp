@@ -604,6 +604,7 @@ void GameSave_Register() {
         if (!FileExists(from.c_str()) && !own.empty() && own != me && FileExists(PlayerRecord_Path(own).c_str())) {
             from = PlayerRecord_Path(own);
             Teams_ReplaceMember(own, me);
+            TradeRel_ReplacePlayer(own, me); // (#3212)
         }
         if (FileExists(from.c_str())) { if (ReadRecord(from)) recordReadFrom = from; }
         if (!playerLoaded && newPlayerHook) newPlayerHook(); // nobody's player here for us: start at the world's start
@@ -633,6 +634,7 @@ bool GameSave_TestSplit(Scene& world) {
     inventory.add("iron_ingot", 7);
     survival.health = 63.0f; survival.food = 41.0f;
     QuestBook_SetTier(2); QuestBook_Count("test_split", 7.0);
+    TradeRel_Reset(); TradeRel_RecordTrade(me, "Otto", "egg", 800, 0); // (#3212) one point, to follow the owner
     const DVec3 pos = player.position;
     auto same = [&](const char* when) {
         const bool ok = inventory.count("iron_ingot") == 7 && fabsf(survival.health - 63.0f) < 0.01f && fabsf(survival.food - 41.0f) < 0.01f &&
@@ -657,7 +659,8 @@ bool GameSave_TestSplit(Scene& world) {
     spit(save, w3);
     fs::rename(PlayerRecord_Path(me), PlayerRecord_Path(them), ec);
     scramble();
-    bool ok3 = LoadWorldSave(world) && GameSave_PlayerLoaded() && same("another PC's world") && Teams_Of(me) != 0 && Teams_Owner() == me;
+    bool ok3 = LoadWorldSave(world) && GameSave_PlayerLoaded() && same("another PC's world") && Teams_Of(me) != 0 && Teams_Owner() == me &&
+               TradeRel_Read(me, "Otto").points == 1;
     // 4: no record anywhere: a new player with the kit at the start; the world's quests stay.
     ok3 = ok3 && SaveWorld(world);
     fs::remove_all(PlayerRecord_Dir(), ec);

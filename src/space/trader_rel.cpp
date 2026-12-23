@@ -1,5 +1,6 @@
 #include "trader_rel.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -91,6 +92,14 @@ TradeRel TradeRel_Outer() {
 
 int64_t TradeRel_PayCopper(int64_t listCopper, int pct) { return (listCopper * pct + 99) / 100; }
 int64_t TradeRel_ReceiveCopper(int64_t listCopper, int pct) { return listCopper * pct / 100; }
+
+long long TradeRel_Day(double worldSeconds) { return (long long)std::floor(worldSeconds / kTradeDaySeconds); }
+
+void TradeRel_ReplacePlayer(const std::string& from, const std::string& to) {
+    if (from == to) return;
+    for (auto it = gTable.lower_bound({ from, "" }); it != gTable.end() && it->first.first == from; it = gTable.erase(it))
+        gTable[{ to, it->first.second }] = it->second;
+}
 
 void TradeRel_RecordTrade(const std::string& player, const std::string& trader, const std::string& item,
                           int64_t listValue, long long day) {
@@ -215,6 +224,33 @@ TEST(TraderRel, TradeGainsCarryCapsAndBuyBacks) {
     gTable[{ "p", "Otto" }].points = 55; // raised by something else: trade neither adds nor takes
     TradeRel_RecordTrade("p", "Otto", "egg", 100000, 30);
     EXPECT_EQ(points(), 55);
+    TradeRel_Reset();
+}
+
+TEST(TraderRel, TradeDayIsWorldWide) {
+    EXPECT_EQ(TradeRel_Day(0.0), 0);
+    EXPECT_EQ(TradeRel_Day(1199.9), 0);
+    EXPECT_EQ(TradeRel_Day(1200.0), 1);
+    TradeRel_Reset();
+    TradeRel_RecordTrade("p", "Otto", "egg", 100000, TradeRel_Day(10.0));
+    TradeRel_RecordTrade("p", "Otto", "egg", 100000, TradeRel_Day(1100.0)); // same day: the cap holds
+    EXPECT_EQ(TradeRel_Read("p", "Otto").points, 5);
+    TradeRel_Reset();
+}
+
+TEST(TraderRel, ReplacePlayerMovesEveryEntry) {
+    TradeRel_Reset();
+    TradeRel_RecordTrade("old", "Otto", "egg", 800, 3);
+    TradeRel_RecordTrade("old", "Bo", "egg", 1500, 3);
+    TradeRel_RecordTrade("other", "Otto", "egg", 500, 3);
+    TradeRel_ReplacePlayer("old", "new");
+    EXPECT_EQ(TradeRel_Read("new", "Otto").points, 1);
+    EXPECT_EQ(TradeRel_Read("new", "Bo").points, 3);
+    EXPECT_EQ(TradeRel_Read("old", "Otto").points, 0);
+    EXPECT_EQ(TradeRel_Read("old", "Bo").points, 0);
+    EXPECT_EQ(TradeRel_Read("other", "Otto").points, 1);
+    TradeRel_RecordTrade("new", "Otto", "egg", -800, 3); // the day's net moved too
+    EXPECT_EQ(TradeRel_Read("new", "Otto").points, 0);
     TradeRel_Reset();
 }
 
