@@ -106,8 +106,11 @@ struct AdapterPhaseState {
     TraderTalk talk; Trader_Conversation conv;
 };
 
-static void AdapterSettleChecks(ScenarioCtx& c, const char* tag, AdapterPhaseState& p) {
+// wantAdapter: LlmEngineAdapterStateForTests("trader") after the talk, 1 = adapter loaded, 0 = base only (#5567).
+static void AdapterSettleChecks(ScenarioCtx& c, const char* tag, int wantAdapter, AdapterPhaseState& p) {
     const std::string t = tag, eng = Llm_LastEngineError();
+    const int adapter = LlmEngineAdapterStateForTests("trader");
+    c.check(t + " adapter state", adapter == wantAdapter, "state=" + std::to_string(adapter) + " want=" + std::to_string(wantAdapter));
     const int st = (int)p.talk.state;
     c.check(t + " settled", st == (int)TraderTalkState::Done || st == (int)TraderTalkState::Failed, "state=" + std::to_string(st) + " reason=\"" + p.talk.reply.reason + "\" engine=\"" + eng + "\"");
     if (st == (int)TraderTalkState::Failed) {
@@ -216,7 +219,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         Trader_TalkPump(paLoaded.talk);
         return !Trader_TalkBusy(paLoaded.talk);
     });
-    s.step("adapter loaded settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter loaded", paLoaded); return true; });
+    s.step("adapter loaded settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter loaded", 1, paLoaded); return true; });
 
     s.step("adapter sha wrong fixture", 60.0, [&](ScenarioCtx& c) {
         std::string err;
@@ -232,7 +235,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         Trader_TalkPump(paSha.talk);
         return !Trader_TalkBusy(paSha.talk);
     });
-    s.step("adapter sha wrong settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter sha wrong", paSha); return true; });
+    s.step("adapter sha wrong settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter sha wrong", 0, paSha); return true; });
 
     s.step("adapter missing fixture", 60.0, [&](ScenarioCtx& c) {
         std::string err;
@@ -248,7 +251,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         Trader_TalkPump(paMissing.talk);
         return !Trader_TalkBusy(paMissing.talk);
     });
-    s.step("adapter missing settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter missing", paMissing); return true; });
+    s.step("adapter missing settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter missing", 0, paMissing); return true; });
 
     s.step("model off", 30.0, [&](ScenarioCtx& c) {
 #ifdef _WIN32
