@@ -524,7 +524,7 @@ const Plot* RiftFrame(const Planetoid& body, const RiftArch& arch, PlotSet& spar
 // The blocks of `item` the player has, or can polish from what they carry (recipes.txt).
 int RiftBlocksHeld(const std::string& item) {
     int n = inventory.count(item);
-    if (item == "quartz_block") n += inventory.count("quartz") / 4 + inventory.count("glow_crystal");
+    if (item == "quartz_block") n += inventory.count("quartz") / 4;
     else if (item == "amethyst_block") n += inventory.count("amethyst") / 4;
     return n;
 }
@@ -539,19 +539,19 @@ void UpdateRiftOutlines(Scene& world) {
     const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
     if (!pf) return;
     const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
-    static std::map<std::pair<const void*, unsigned int>, Vector3> starts; // findSpawnDir searches: once a land
+    auto open = [&](int k) { return Structures_RiftEndBuilt(body->name, k) && !Structures_RiftEndRepaired(body->name, k); };
+    if (!open(0) && !open(1)) return;
+    const Vector3 start = Structures_BodyStart(*body);
     std::map<std::string, int> missing;
-    for (int k = 0; k < 2; ++k) {
-        if (!Structures_RiftEndBuilt(body->name, k) || Structures_RiftEndRepaired(body->name, k)) continue;
-        const auto key = std::make_pair((const void*)pf, (unsigned int)body->seed);
-        auto at = starts.find(key);
-        if (at == starts.end()) at = starts.emplace(key, pf->findSpawnDir(body->seed)).first;
+    // the distance first: the arch is laid out only by an end (they are kilometres apart)
+    if (const int k = Structures_RiftEndAt(*body, start, me, kRiftOutline); k >= 0 && open(k)) {
         RiftOutline o;
         o.body = body->id;
-        if (!Structures_RiftArch(*body, at->second, k, o.arch) || Vector3Distance(o.arch.ground, me) > kRiftOutline) continue;
-        for (const RiftPiece& rp : o.arch.pieces)
-            if (rp.state != RiftCell::Right && rp.part.material < BuildMaterialCount()) ++missing[GetBuildMaterial(rp.part.material).item];
-        riftOutlines.push_back(std::move(o));
+        if (Structures_RiftArch(*body, start, k, o.arch)) {
+            for (const RiftPiece& rp : o.arch.pieces)
+                if (rp.state != RiftCell::Right && rp.part.material < BuildMaterialCount()) ++missing[GetBuildMaterial(rp.part.material).item];
+            riftOutlines.push_back(std::move(o));
+        }
     }
     for (const auto& [item, n] : missing) riftHint = riftHint || RiftBlocksHeld(item) < n;
     if (riftOutlines.empty()) return;

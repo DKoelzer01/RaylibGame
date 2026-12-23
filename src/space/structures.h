@@ -99,6 +99,7 @@ struct RuinGateInfo {
 };
 bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out);
 // (#3859) The rift end of this body's pair within `range` m of body-local `local`, the nearer one; -1: none.
+Vector3 Structures_BodyStart(const Planetoid& body); // the body's start as the sites are measured from it (cached per land)
 int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range);
 // (#3859) What a repair of end `k` still lacks from `inv`, "<item> x<count>" joined by ", " ("": nothing).
 std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start, int k, const Inventory& inv);

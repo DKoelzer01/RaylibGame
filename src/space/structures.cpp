@@ -2414,6 +2414,11 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     return RiftRepairResult::Repaired;
 }
 
+Vector3 Structures_BodyStart(const Planetoid& body) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    return pf ? StartOf(*pf, body.seed) : Vector3{ 0, 1, 0 };
+}
+
 int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range) {
     Ensure();
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
