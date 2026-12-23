@@ -128,3 +128,8 @@ GUESS (the plan names levels and examples, not the closed list; #3147 fixes it):
 
 Mix (100, by `cat`): routine 15, threat 18, opportunity 12, shortage 14, ally request 10, conflicting pressures 12,
 adversarial 12, edge (weight caps, a full goal list, a short kind list, a single target, an empty digest) 7.
+
+# trader-talk-3087 measurement cases (#3087)
+
+`trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
+`expect` (replies are read by a person). `ctx.think: false` leaves Qwen3's empty think block off the prompt.

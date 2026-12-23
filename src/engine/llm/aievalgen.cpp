@@ -90,6 +90,22 @@ TraderPromptCtx AiEval_TraderCtx(const AiJson& j) {
     return ctx;
 }
 
+// ctx of a "trader_talk" case (#3087): code's decided result, hand-fixed in the case file.
+TraderTalkResult AiEval_TalkResult(const AiJson& j) {
+    TraderTalkResult r;
+    r.action = Str(j, "action");
+    r.good = Str(j, "good");
+    r.count = Int(j, "count");
+    r.price = Int(j, "price");
+    r.traderBuys = Str(j, "side") == "buy";
+    r.place = Str(j, "place");
+    r.time = Str(j, "time");
+    for (const char* key : {"sells", "buys"})
+        if (const AiJson* a = j.Get(key))
+            for (const AiJson& e : a->arr) (key[0] == 's' ? r.sells : r.buys).push_back(e.s);
+    return r;
+}
+
 namespace {
 // Lower-cased words of s (letters, digits, '_'); gaps[i] is the text before word i with its whitespace dropped.
 void SplitWords(const std::string& s, std::vector<std::string>* words, std::vector<std::string>* gaps) {
@@ -167,6 +183,10 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
         return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
     }
+    if (c.schema == "trader_talk") {  // ctx "think": false leaves the empty think block off (#3087)
+        const AiJson* think = c.ctx.Get("think");
+        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, !think || think->b, ids, err);
+    }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
         return Tok_ChatML(tok, {{"system", Trader_BuildSystem(ctx)}, {"user", Trader_BuildTurn(ctx, Trader_SanitizePlayerLine(c.player))}},
@@ -181,7 +201,9 @@ bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* repl
     std::vector<int32_t> ids;
     if (!AiEval_PromptIds(e.tok, c, &ids, genErr)) return false;
     LlmGrammar g;
-    if (!AiGrammar_Compile(e.schema, c.ctx, &g, genErr)) return false;
+    const bool talk = c.schema == "trader_talk";
+    if (talk ? !Gram_CompileText(AiGrammar_TalkText(), "root", &g, genErr) : !AiGrammar_Compile(e.schema, c.ctx, &g, genErr))
+        return false;
 
     const LlmModel& m = e.model;
     // Plan-hints cases run the game's serial path (#5216); the twin path can flip near-tie choices.
@@ -216,7 +238,7 @@ bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* repl
     LlmSampler s;
     Samp_Seed(&s, 0);
     std::vector<int32_t> gen;
-    for (uint32_t i = 0; i < kAiEvalMaxNew; ++i) {
+    for (uint32_t i = 0; i < (talk ? kTraderTalkMaxTokens : kAiEvalMaxNew); ++i) {
         GMask_Compute(g, e.trie, set, &allowed);
         allowed.resize(logits.size(), 0);
         int32_t next = Samp_Pick(&s, logits.data(), static_cast<int>(logits.size()), allowed.data());
@@ -476,6 +498,27 @@ TEST(AiEvalGen, TraderPromptIdsCarryCtx) {
                            true, &want, &err)) << err;
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err)) << err;
     EXPECT_EQ(got, want);
+}
+
+// A talk case's prompt ids are the builder's (#3087).
+TEST(AiEvalGen, TalkPromptIdsEqualBuilder) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k001","schema":"trader_talk","player":"two loaves","ctx":{"action":"offer","good":"bread","count":2,)"
+        R"("price":24,"side":"sell","place":"Longpit, camp","time":"day 2","think":false}})", &c, &err)) << err;
+    TraderTalkResult r;
+    r.action = "offer"; r.good = "bread"; r.count = 2; r.price = 24; r.place = "Longpit, camp"; r.time = "day 2";
+    std::vector<int32_t> want, got;
+    ASSERT_TRUE(Trader_TalkPromptIds(tok, r, "two loaves", false, &want, &err)) << err;
+    ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err)) << err;
+    EXPECT_EQ(got, want);
+    EXPECT_FALSE(Trader_TalkPromptIds(tok, r, "two loaves", true, &got, &err));  // the fixture has no think tokens
 }
 
 // Guard for the s1 bug (#3216): every case scored reply 0; per-case replies must score differently.
