@@ -18,8 +18,11 @@
 //
 // Digging, dams and placed parts (#5863) come in through setColumns and are kept here, ground and parts apart: the
 // ColumnSource stays the generated terrain, or may show the edits too. A floor over a changed column stays while it is over the new ground.
-// A player's cut into the side of a deep lake: where the ground has an open cut below the floor, the lake drains into it and the counted water comes back up as
-// the floors go down. A tunnel wholly under a floor is sealed off by it: it stays dry, and the lake and the mass stand.
+// A player's cut into the side of a deep lake: where the ground has an open cut below the floor, the lake drains into it
+// and the counted water comes back up as the floors go down. A roofed column beside a floor raised to its roof or past it (a tunnel's
+// mouth under the simulated water) is REFUSED: not simulated, what it held stays in the store, and the lake and the mass
+// stand. It opens when the floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot
+// rise to meet the surface.) A mouth dug at run time stays shut in the window until the next build, which refuses or opens it.
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
 // Nothing in the game calls it yet: there is no terrain adapter, no chunk cache and no save hook.
 //
@@ -70,6 +73,7 @@ struct Config {
     int window = 256;                     // columns a side, a multiple of 16
     int moveAt = 64;                      // the window moves when the player is this far from its centre (either axis)
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
+    swe::TierConfig tier;                 // the window's 2D/3D switching
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
