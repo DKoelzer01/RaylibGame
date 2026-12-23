@@ -31,6 +31,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue"; case NetMsg::BeltSnapshot: return "belt snapshot"; case NetMsg::BeltSteps: return "belt steps"; case NetMsg::BeltResync: return "belt resync"; // (#1735)
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
+        case NetMsg::Resync: return "resync"; // (#3699)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
@@ -432,6 +433,8 @@ bool NetRead(NetReader& r, MsgSyncData& m) {
     if ((uint64_t)m.offset + m.bytes.size() > m.size) r.ok = false;
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgResync&) { Id(w, NetMsg::Resync); }
+bool NetRead(NetReader& r, MsgResync&) { return Done(r); }
 void NetWrite(NetWriter& w, const MsgSyncDone& m) { Id(w, NetMsg::SyncDone); w.u32(m.snapshot); w.varu(m.entries); w.varu(m.bytes); }
 bool NetRead(NetReader& r, MsgSyncDone& m) {
     m.snapshot = r.u32();
@@ -684,6 +687,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncWant: { MsgSyncWant m; return NetRead(r, m); }
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
+        case NetMsg::Resync: { MsgResync m; return NetRead(r, m); }
         case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
         case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
@@ -898,6 +902,7 @@ bool NetProto_Test() {
         MsgSyncData a, b; a.snapshot = 7; a.entry = 3; a.offset = 16384; a.size = 40000; a.bytes.assign(1000, 0xAB); std::vector<uint8_t> s;
         check(RoundTrip(a, b, &s) && b.entry == 3 && b.offset == 16384 && b.size == 40000 && b.bytes == a.bytes, "sync data"); samples.push_back(s);
     }
+    { MsgResync a, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s), "resync"); samples.push_back(s); } // (#3699)
     { MsgSyncDone a{ 7, 12, 123456789 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.entries == 12 && b.bytes == 123456789, "sync done"); samples.push_back(s); }
     { MsgBakeWant a{ 0x0123456789abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.hash == a.hash, "bake want"); samples.push_back(s); }
     { // (#998) a piece of the bake; a piece past the file's end is malformed
