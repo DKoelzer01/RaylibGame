@@ -885,6 +885,7 @@ TEST(BeltTool, AClickIsNotADrag) {
 TEST(TubeFilter, TheRequestIsChecked) {
     ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // the check knows items
     Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 }; // a bare Plot's axes are unset; the reach points need them
     ConduitRun tube; tube.kind = ConduitKind::Tube; tube.size = kTubeWidth; tube.material = kTubeMaterial; tube.points = { { 0, 0, 4 }, { 80, 0, 4 } };
     ConduitRun belt; belt.material = kBeltMaterial; belt.points = { { 0, 0, 40 }, { 80, 0, 40 } };
     const int t = plot.addRun(tube), b = plot.addBelt(belt);
