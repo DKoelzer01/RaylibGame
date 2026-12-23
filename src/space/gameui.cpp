@@ -3015,7 +3015,7 @@ std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::str
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
 bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window does
-    if (tubeFilter.open) return false; // (#1695) its window is what Esc closes, not a pop-out hidden behind it
+    if (GameUI_TubeFilterOpen()) { tubeFilter.open = false; inventoryOpen = false; return true; } // (#1695) Esc closes the filter window, nothing hidden behind it
     if (inventoryOpen && assemblyWinOpen && screen == GameScreen::Crafting) { assemblyWinOpen = false; return true; } // (#1723 s3) Esc closes the assembly window first
     if (inventoryOpen && recipePageOpen && screen == GameScreen::Crafting) { recipePageOpen = false; return true; }
     return inventoryOpen && screen == GameScreen::Quests && QuestTree_ClosePopout();
@@ -3375,12 +3375,13 @@ TEST(GameUiRecipePage, AClickOpensItBesideTheRecipeCraftOneQueuesAndEscClosesItF
     EXPECT_FALSE(GameUI_ClosePopout()) << "Esc again: nothing open, the window closes (main.cpp toggles it)";
 
     recipePageOpen = true; tubeFilter.open = true; // (#1695) the tube filter window over it
-    EXPECT_FALSE(GameUI_ClosePopout()) << "Esc closes the filter window";
-    EXPECT_TRUE(recipePageOpen);
-    tubeFilter.open = false; recipePageOpen = false;
+    EXPECT_TRUE(GameUI_ClosePopout()) << "Esc closes the filter window, and main.cpp does nothing more";
+    EXPECT_FALSE(GameUI_TubeFilterOpen());
+    EXPECT_FALSE(GameUI_InventoryOpen());
+    EXPECT_TRUE(recipePageOpen) << "the pop-up behind it is left alone";
+    recipePageOpen = false;
 
     craftQueue.clear(); selectedRecipe = -1;
-    GameUI_ToggleInventory();
     terrainTool.creative = creative0;
 }
 #endif
