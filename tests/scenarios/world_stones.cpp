@@ -3,6 +3,7 @@
 // search, PlanetField::nearestBiomeDir), and the scatter as generated within 200 m of it (Trees_CountScatter: no edits or removals).
 // Each biome must have at least 4 stones there (alpine is only reported: its high ground is bare by design). The trees and
 // bushes are reported too. Before #893 the swamp (clay and mud underfoot) and the desert (sand) had none.
+// Each pick's centre must also be out of inland water (#1937: the jungle pick was a lake).
 #include "scenario.h"
 #include "trees.h"
 #include "voxel.h"
@@ -23,6 +24,7 @@ SCENARIO("world/stones-per-biome") {
             const Vector3 dir = c.field->nearestBiomeDir(c.field->findSpawnDir(c.body->seed), (Biome)b); // (not gSpawnBiome: it caches one per field)
             const float e = c.field->elevation(dir);
             if (c.field->biomeAt(dir, e) != (Biome)b) { c.note(std::string("no patch of ") + name + " found (skipped)"); continue; }
+            c.check(std::string(name) + " pick is not in inland water (#1937)", !c.field->inlandWaterNear(dir, 0.0f));
             int trees = 0, bushes = 0, stones = 0;
             Trees_CountScatter(*c.field, seed, dir, 200.0f, trees, bushes, stones);
             c.metric(std::string(name) + " trees within 200 m", trees, "", false);

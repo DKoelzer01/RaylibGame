@@ -24,6 +24,7 @@ skill building "Building"
 skill athletics "Athletics"
 skill survival "Survival"
 skill smithing "Smithing"
+skill husbandry "Husbandry"
 # Saves from before the merge (#167) load their Mining and Digging XP into Excavation, summed; perk ids did not change
 # so learnt perks carry over.
 legacy_skill mining excavation
@@ -48,6 +49,25 @@ xp survival night 40
 xp survival eat 2
 # ---- Smithing (#1613): the caller scales n by metal tier and grade (5 x tier/head; x1.5 Fine, x2 Masterwork - GUESS). ----
 xp smithing forge_stroke 5
+
+# ---- Smithing's tree (#3361 slice 2), tiers 1-3. All numbers GUESS. forge_cap: quality points on the smith's cap, never past
+# 130; forge_repair: percent of durability an anvil repair gives on top of its half; forge_save: percent chance a forged head
+# keeps one unit of its metal.
+perk steady_hand smithing 1 1 3 "Steady Hand" "Quality cap +2 a rank (never past 130)"
+effect steady_hand forge_cap 0.02
+perk careful_mending smithing 1 1 3 "Careful Mending" "An anvil repair restores 5% more a rank"
+effect careful_mending forge_repair 0.05
+perk fine_work smithing 2 1 3 "Fine Work" "Quality cap +3 a rank (never past 130)"
+needs fine_work steady_hand
+effect fine_work forge_cap 0.03
+perk bar_saver smithing 2 1 3 "Bar Saver" "A forged head: 5% chance a rank to keep a unit of metal"
+effect bar_saver forge_save 0.05
+perk master_mender smithing 3 2 2 "Master Mender" "An anvil repair restores 5% more again a rank"
+needs master_mender careful_mending
+effect master_mender forge_repair 0.05
+perk thrifty_smith smithing 3 2 2 "Thrifty Smith" "5% more chance a rank to keep a unit of metal"
+needs thrifty_smith bar_saver
+effect thrifty_smith forge_save 0.05
 
 # ---- Excavation's rock tree (slice 1) ----
 perk quick_pick excavation 1 1 3 "Quick Pick" "Rock strokes 10% faster"
@@ -140,6 +160,83 @@ effect thick_skin cold -0.15
 perk hardy survival 2 2 1 "Hardy" "Hunger 15% slower again"
 needs hardy iron_stomach
 effect hardy hunger -0.15
+# ---- Upper tiers (#3361 slice 1): tier 4 and 5 passives, and infinite perks (the effect is the max bonus). All numbers GUESS. ----
+perk richer_veins excavation 4 1 15 "Richer Veins" "1% more ore per stroke a rank"
+effect richer_veins ore_yield 0.01
+perk tempered_picks excavation 4 1 10 "Tempered Picks" "Picks wear 2% slower a rank"
+effect tempered_picks pick_wear -0.02
+perk deep_yield excavation 5 1 15 "Deep Yield" "1% more ore per stroke a rank"
+effect deep_yield ore_yield 0.01
+perk grade excavation 5 1 15 "Grade" "Soil strokes 1% faster a rank"
+effect grade soil_speed 0.01
+perk endless_ore excavation 6 1 1 "Endless Ore" "More ore per stroke, up to +20%"
+kind endless_ore infinite
+effect endless_ore ore_yield 0.20
+perk endless_rock excavation 6 1 1 "Endless Rock" "Faster rock strokes, up to +15%"
+kind endless_rock infinite
+effect endless_rock rock_speed 0.15
+perk endless_soil excavation 6 1 1 "Endless Soil" "Faster soil strokes, up to +15%"
+kind endless_soil infinite
+effect endless_soil soil_speed 0.15
+perk timber_yield woodcutting 4 1 15 "Timber Yield" "1% more logs from a felled tree a rank"
+effect timber_yield log_yield 0.01
+perk edge_care woodcutting 4 1 10 "Edge Care" "Axes wear 2% slower a rank"
+effect edge_care axe_wear -0.02
+perk woods_mastery woodcutting 5 1 15 "Woods Mastery" "Chops 1% faster a rank"
+effect woods_mastery chop_speed 0.01
+perk endless_chop woodcutting 6 1 1 "Endless Chop" "Faster chops, up to +15%"
+kind endless_chop infinite
+effect endless_chop chop_speed 0.15
+perk endless_logs woodcutting 6 1 1 "Endless Logs" "More logs from a felled tree, up to +20%"
+kind endless_logs infinite
+effect endless_logs log_yield 0.20
+perk bounty foraging 4 1 15 "Bounty" "1% more fibre from a bush a rank"
+effect bounty fibre_yield 0.01
+perk seasons foraging 5 1 15 "Seasons" "1% more stone from loose stones a rank"
+effect seasons stone_find 0.01
+perk endless_fibre foraging 6 1 1 "Endless Fibre" "More fibre from a bush, up to +20%"
+kind endless_fibre infinite
+effect endless_fibre fibre_yield 0.20
+perk endless_stones foraging 6 1 1 "Endless Stones" "More stone from loose stones, up to +20%"
+kind endless_stones infinite
+effect endless_stones stone_find 0.20
+perk full_harvest farming 4 1 15 "Full Harvest" "1% more crop at harvest a rank"
+effect full_harvest crop_yield 0.01
+perk farm_mastery farming 5 1 15 "Farm Mastery" "1% more seeds at harvest a rank"
+effect farm_mastery seed_yield 0.01
+perk endless_crop farming 6 1 1 "Endless Crop" "More crop at harvest, up to +20%"
+kind endless_crop infinite
+effect endless_crop crop_yield 0.20
+perk endless_seeds farming 6 1 1 "Endless Seeds" "More seeds at harvest, up to +20%"
+kind endless_seeds infinite
+effect endless_seeds seed_yield 0.20
+perk dismantler building 4 1 15 "Dismantler" "Parts come down 1% faster a rank"
+effect dismantler break_speed 0.01
+perk build_mastery building 5 1 15 "Build Mastery" "Parts come down 1% faster a rank"
+effect build_mastery break_speed 0.01
+perk endless_teardown building 6 1 1 "Endless Teardown" "Parts come down faster, up to +20%"
+kind endless_teardown infinite
+effect endless_teardown break_speed 0.20
+perk pacer athletics 4 1 15 "Pacer" "Walk 1% faster a rank"
+effect pacer walk_speed 0.01
+perk agility athletics 5 1 15 "Agility" "Landings are safe 1% faster a rank"
+effect agility fall_safe 0.01
+perk endless_stride athletics 6 1 1 "Endless Stride" "Walk faster, up to +10%"
+kind endless_stride infinite
+effect endless_stride walk_speed 0.10
+perk endless_landing athletics 6 1 1 "Endless Landing" "Faster safe landings, up to +20%"
+kind endless_landing infinite
+effect endless_landing fall_safe 0.20
+perk endurance_ration survival 4 1 10 "Long Rations" "Hunger 2% slower a rank"
+effect endurance_ration hunger -0.02
+perk hardiness survival 5 1 10 "Hardiness" "The cold bites 2% less a rank"
+effect hardiness cold -0.02
+perk endless_appetite survival 6 1 1 "Endless Appetite" "Slower hunger, up to 15%"
+kind endless_appetite infinite
+effect endless_appetite hunger -0.15
+perk endless_warmth survival 6 1 1 "Endless Warmth" "The cold bites less, up to 15%"
+kind endless_warmth infinite
+effect endless_warmth cold -0.15
 
 # ---- Combat skills (#3358 slice A): melee and defence. Stats are "<skill>_<what>"; animals.cpp and combat.cpp read them. ----
 skill blades "Blades" combat
@@ -344,6 +441,21 @@ ability_def spear_flurry polearms 20 6.0 flurry 5 0.3
 ability_def haymaker knives_unarmed 25 9.0 heavy 1.5 3.0
 ability_def shield_charge shields 30 10.0 rush 2.0 0.6
 ability_def leap polearms 20 8.0 leap 6.0
+
+
+# ---- Husbandry (#3361 slice 3): XP from a feed that turns an animal fed (not from topping it up) and from collecting a product (wool, milk, eggs; the regrow time limits it). All numbers GUESS. ----
+xp husbandry animal_feed 3
+xp husbandry animal_product 5
+perk kind_hand husbandry 1 1 3 "Kind Hand" "An animal you feed waits less before breeding again (breeding speed +10%)"
+effect kind_hand breed_speed 0.10
+perk careful_hands husbandry 1 1 3 "Careful Hands" "10% more wool, milk and eggs"
+effect careful_hands animal_yield 0.10
+perk good_keeper husbandry 2 2 1 "Good Keeper" "25% more wool, milk and eggs again"
+needs good_keeper careful_hands
+effect good_keeper animal_yield 0.25
+perk broody husbandry 3 3 1 "Breeder" "Breeding speed +25% again for the animals you feed"
+needs broody kind_hand
+effect broody breed_speed 0.25
 
 
 # ---- Synergy perks (#3362, user 2026-12-21): both skills at 30+. No point cost. All numbers GUESS. ----

@@ -20,6 +20,9 @@
 #include "claims.h"
 #include "trees.h"
 #include "flares.h"
+#include "ritual.h"  // (#5443) a done weather call is applied here too
+#include "spellsounds.h"
+#include "weather.h" // (#5443)
 #ifdef _WIN32
 #include <process.h> // _getpid
 #else
@@ -320,7 +323,7 @@ namespace {
                 if (!p) return;
                 if (e.op == NetPartOp::NewPlot) {
                     if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] });
+                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] });
                     return;
                 }
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
@@ -602,12 +605,26 @@ namespace {
             case NetMsg::CaravanState: { // (#3781) the host's visiting caravan: a client mirrors it (a host in this process has the real one)
                 MsgCaravanState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 ++c.caravanMsgs;
+                c.lastCaravan = t;
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;
+            }
+            case NetMsg::RitualResult: { // (#5443) the server's answer to our ritual
+                MsgRitualResult m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.ritualResults; c.lastRitual = m;
+                if (m.glyph) { c.glyphPending = false; c.lastGlyph = m; }
+                c.chat.push_back(MsgChat{ 0, m.text }); if (c.chat.size() > 64) c.chat.pop_front();
+                // The weather override is per process: the caller's sky follows the call as the host's does.
+                const RitualDef* d = m.done && gNetRole == NetRole::Client ? Ritual_Find(m.id) : nullptr;
+                if (d && d->effect == RitualEffect::Weather) Weather_CallRitual(d->amount, d->duration);
+                if (gNetRole == NetRole::Client) // (#5254) the caller's own start or refusal cue
+                    SpellSounds_Cue(m.done ? "ritual_start" : "ritual_refuse", m.done ? Sfx::Craft : Sfx::Error, m.done ? 0.7f : 0.5f);
+                return;
             }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
                 MsgSpellFx f;
@@ -717,6 +734,7 @@ namespace {
                 std::vector<GraveInfo> list;
                 for (const auto& e : g.graves) { GraveInfo gi{ e.id, e.body, e.local, e.owner, e.name, e.style, e.diedAt }; gi.dropped = e.dropped; gi.items = e.items; list.push_back(std::move(gi)); }
                 c.lastGraves = (int)list.size();
+                c.graveEntries += c.lastGraves;
                 if (gNetRole == NetRole::Client) Combat_SetGraveMirror(list, c.name); // (a host in this process has the real list)
                 return;
             }
@@ -1101,12 +1119,13 @@ uint32_t NetClient_RequestEdit(NetClient& c, NetEditKind kind, const Planetoid& 
     return q.seq;
 }
 
-uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex) {
+uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
     if (c.state != NetClient::State::Joined) return 0;
     MsgPartRequest q;
     q.seq = ++c.partSeq; q.op = remove ? NetPartOp::Remove : NetPartOp::Place; q.body = body.netId;
     q.plot = plot ? plot->id : 0;
     q.anchor[0] = anchor.x; q.anchor[1] = anchor.y; q.anchor[2] = anchor.z;
+    q.facing[0] = facing.x; q.facing[1] = facing.y; q.facing[2] = facing.z;
     q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     q.partIndex = partIndex < 0 ? 0u : (uint32_t)partIndex;
     if (remove && !plot) return 0;
@@ -1376,6 +1395,15 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
 }
 void NetClient_Study(NetClient& c, const MsgStudy& m) {
     if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
+void NetClient_Ritual(NetClient& c, const std::string& id) {
+    if (c.state == NetClient::State::Joined && !id.empty()) SendMsg(c, MsgRitualRequest{ id });
+}
+bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m) {
+    if (c.state != NetClient::State::Joined || (c.glyphPending && GetTime() - c.glyphSentAt < 10.0)) return false;
+    c.glyphPending = true; c.glyphSentAt = GetTime();
+    SendMsg(c, m);
+    return true;
 }
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;
@@ -1820,6 +1848,25 @@ TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
     EXPECT_EQ(gTreePlants.Count(), 1u); EXPECT_EQ(gTreePlants.Find(7, 2), nullptr);
     EXPECT_EQ(c.treePlantMsgs, 6) << "every delivery counted";
     gNetRole = savedRole; TreePlants_Reset();
+}
+
+// (#5128) The server's NewPlot with a heading makes the plot here with that heading.
+TEST(NetClientPlot, ANewPlotTakesTheServersHeading) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 42;
+    NetClient c; c.state = NetClient::State::Joined;
+    const Vector3 anchor{ 30, 100, 40 }, facing = Vector3Normalize(Vector3{ 1, 0, -1 });
+    MsgPlotEdit e; e.op = NetPartOp::NewPlot; e.body = 42; e.plot = 9;
+    e.anchor[0] = anchor.x; e.anchor[1] = anchor.y; e.anchor[2] = anchor.z;
+    e.facing[0] = facing.x; e.facing[1] = facing.y; e.facing[2] = facing.z;
+    NetWriter wr; NetWrite(wr, e); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
+    ASSERT_NE(body.plots, nullptr);
+    const Plot* got = body.plots->byId(9);
+    ASSERT_NE(got, nullptr);
+    PlotSet ref;
+    const Plot* want = ref.createAt(1, anchor, facing);
+    EXPECT_NEAR(Vector3Distance(got->east, want->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(got->north, want->north), 0.0f, 1e-5f);
 }
 
 // (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).

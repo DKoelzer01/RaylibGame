@@ -254,6 +254,8 @@ void Skills_OnDeath(SkillState& s, double share) {
 int Skills_Level(const SkillState& s, const std::string& skill) { auto it = s.xp.find(skill); return Skills_LevelOf(it == s.xp.end() ? 0.0 : it->second); }
 
 int Skills_SmithingCap(int level) { return level >= 25 ? 130 : 105; } // (#1613) the quality ceiling (%) at a Smithing level
+int Skills_ForgePercent(const SkillState& s, const std::string& stat) { return (int)std::lround((Skills_Stat(s, stat) - 1.0) * 100.0); }
+int Skills_SmithingCapOf(const SkillState& s) { return std::min(130, Skills_SmithingCap(Skills_Level(s, "smithing")) + Skills_ForgePercent(s, "forge_cap")); }
 
 int Skills_CombatLevel(const SkillState& s) {
     int n = 0;
@@ -702,7 +704,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     // perk that does nothing. (#3433) the last group is the keystone hooks.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
-        "break_speed", "walk_speed", "fall_safe", "hunger", "cold",
+        "break_speed", "walk_speed", "fall_safe", "hunger", "cold", "breed_speed", "animal_yield",
         "blades_damage", "blades_stamina", "blades_speed", "blades_arc", "blades_poise",
         "blunt_damage", "blunt_poise", "blunt_stamina", "blunt_speed",
         "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
@@ -713,6 +715,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen",
         "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy", // (#3433) drawback flags; mobility stats read in Combat_MoveStepFor
         "jump_speed", "sprint_speed", "dodge_distance", "dodge_stamina",
+        "forge_cap", "forge_repair", "forge_save", // (#3361 slice 2) forgeplay and hostserver, into the factory
         // (#3433) keystone hooks
         "parry_refund", "bleed_on_hit", "poison_on_knife", "free_melee_stamina",
         "backhit_crit", "light_stagger_immune", "low_health_dmg", "not_low_health_dmg", "half_health_dmg", "armoured_dmg",
@@ -725,7 +728,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     for (const SynergyDef& y : Skills_Synergies()) // (#3362)
         for (const auto& [stat, v] : y.effects) EXPECT_TRUE(kRead.count(stat)) << y.id << ": " << stat << " is read nowhere";
     for (const SkillDef& s : Skills_All())
-        if (s.id != "smithing") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#1613) smithing's tree is #3361
+        EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
 }
 
 TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
@@ -838,7 +841,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 17u); // (#1613) smithing is the 17th skill
+    EXPECT_EQ(Skills_All().size(), 18u); // (#3361) husbandry is the 18th skill
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
@@ -854,6 +857,25 @@ TEST(Skills, SmithingLevelRaisesTheCapTo130At25) { // (#1613)
     EXPECT_EQ(Skills_SmithingCap(24), 105);
     EXPECT_EQ(Skills_SmithingCap(25), 130);
     EXPECT_EQ(Skills_SmithingCap(50), 130) << "the cap holds at 130";
+}
+
+TEST(Skills, SmithingTreeRaisesTheCapAndSurvivesASave) { // (#3361 slice 2)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    for (int n = 1; n <= 30; ++n) s.xp["smithing"] += Skills_XpForLevel(n);
+    for (const char* p : { "steady_hand", "careful_mending", "bar_saver", "master_mender", "thrifty_smith" }) EXPECT_TRUE(Skills_Buy(s, p)) << p;
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_cap"), 2);
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_repair"), 10);
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_save"), 10);
+    EXPECT_EQ(Skills_SmithingCapOf(s), 130) << "never past the normal cap";
+    SkillState young;
+    young.ranks["steady_hand"] = 3;
+    young.ranks["fine_work"] = 3;
+    EXPECT_EQ(Skills_SmithingCapOf(young), 120);
+    SkillState loaded;
+    std::istringstream lines(Skills_SaveText(s));
+    for (std::string line; std::getline(lines, line);) Skills_LoadLine(loaded, line.c_str());
+    EXPECT_EQ(loaded.ranks, s.ranks);
 }
 
 TEST(Skills, ForgeStrokeXpLevelsSmithing) { // (#1613) a stroke pays the table's smithing XP
@@ -879,6 +901,34 @@ TEST(SkillsData, TheNewTreesStackRankByRank) { // (#919) about +10% a rank, adde
     s.ranks["iron_stomach"] = 3; s.ranks["hardy"] = 1;
     EXPECT_LT(Skills_Stat(s, "hunger"), 0.8) << "hunger perks slow it";
     EXPECT_GT(Skills_Stat(s, "hunger"), 0.5);
+}
+
+TEST(SkillsData, TheOldTreesReachTheUpperTiers) { // (#3361 slice 1) tier 4, 5 and infinite nodes, locked below 50, 75 and 100
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    for (const char* skill : { "excavation", "woodcutting", "foraging", "farming", "building", "athletics", "survival" }) {
+        int found[3] = {};
+        for (const PerkDef& p : Skills_Perks()) {
+            const bool infinite = p.kind == PerkKind::Infinite;
+            if (p.skill != skill || (!infinite && p.tier != 4 && p.tier != 5)) continue;
+            ++found[infinite ? 2 : p.tier - 4];
+            const int need = infinite ? kInfiniteLevel : kSkillTierLevel[p.tier - 1];
+            double total = 0.0; // the XP that reaches `need`
+            for (int n = 1; n <= need; ++n) total += Skills_XpForLevel(n);
+            SkillState s;
+            s.xp[skill] = total - 1.0;
+            EXPECT_NE(Skills_CanBuy(s, p.id), "") << p.id << " opens before level " << need;
+            s.xp[skill] = total;
+            EXPECT_TRUE(Skills_Buy(s, p.id)) << p.id;
+            SkillState loaded;
+            std::istringstream lines(Skills_SaveText(s));
+            for (std::string line; std::getline(lines, line);) Skills_LoadLine(loaded, line.c_str());
+            EXPECT_EQ(loaded.ranks[p.id], 1) << p.id;
+            for (const auto& [stat, per] : p.effects) EXPECT_NE(Skills_Stat(loaded, stat), 1.0) << p.id << " " << stat;
+        }
+        EXPECT_GT(found[0], 0) << skill << " tier 4";
+        EXPECT_GT(found[1], 0) << skill << " tier 5";
+        EXPECT_GT(found[2], 0) << skill << " infinite";
+    }
 }
 
 TEST_F(SkillsTest, TeamShareIsATenthWithinRange) { // (#920)
@@ -1268,5 +1318,20 @@ skill blunt "Blunt" combat
 
     // Reload the real table so later tests never see the swap
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+}
+
+TEST(Skills, HusbandryPaysXpAndItsPerksSaveByName) { // (#3361)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    Skills_Event(s, "animal_feed", 1.0);
+    Skills_Event(s, "animal_product", 1.0);
+    EXPECT_NEAR(s.xp["husbandry"], 8.0 * WorldLengthFactor(), 1e-9);
+    SkillState t;
+    ASSERT_TRUE(Skills_LoadLine(t, "perk kind_hand 3"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk broody 1"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk careful_hands 3"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk good_keeper 1"));
+    EXPECT_NEAR(Skills_Stat(t, "breed_speed"), 1.55, 1e-9);
+    EXPECT_NEAR(Skills_Stat(t, "animal_yield"), 1.55, 1e-9);
 }
 #endif

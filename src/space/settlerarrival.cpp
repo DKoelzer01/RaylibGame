@@ -1,0 +1,381 @@
+// Settler arrival rules (#3778 part 2): the definitions of settlerarrival.h.
+#include "settlerarrival.h"
+#include "audio.h"      // Audio_GetListener
+#include "gamerng.h"
+#include "gameui.h"
+#include "net.h"
+#include "scene.h"
+#include "settlements.h"
+#include "settlerbody.h"
+#include "settlers.h"
+#include "subtitles.h"
+#include "voxel.h"      // PlanetField: the dry-land test
+#include "world.h"      // WorldTime
+#include "worldtypes.h"
+#include <raymath.h>
+#include <cmath>
+#include <cstdio>
+
+static double sPending = 0.0; // dt not yet given to Settlements_Tick
+
+void Arrival_Reset() { sPending = 0.0; }
+
+// A body settlers can arrive at: a player founded a plot on it (Settler_BasePlot) and it stays put.
+static bool IsBase(const Planetoid& b) { return b.netId != 0 && !b.vehicle && !b.freeFall && Settler_BasePlot(b); }
+
+// The body with the settlers' base: the best of each body's base plots.
+static Planetoid* BestBase(Scene& world) {
+    Planetoid* best = nullptr;
+    for (auto& o : world.objects)
+        if (auto* p = dynamic_cast<Planetoid*>(o.get()); p && IsBase(*p))
+            if (!best || Settler_BetterBase(*Settler_BasePlot(*p), *Settler_BasePlot(*best))) best = p;
+    return best;
+}
+
+// Where an arrival stands: a bed of the base plot, else on top of its first part's column.
+static DVec3 BasePoint(const Planetoid& body) {
+    const SettlerGoals& goals = Settler_GoalsFor(body);
+    if (!goals.bed.empty()) return DVec3(goals.bed.front());
+    const Plot& plot = *Settler_BasePlot(body); // IsBase: there is one
+    Int3 c{ 0, 0, 0 };
+    for (const Part& part : plot.parts)
+        if (part.type != PartType::Count) { c = part.origin; break; }
+    while (plot.partAt(c) >= 0) ++c.y;
+    return DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }));
+}
+
+static void Join(Scene& world, const Planetoid& body, uint64_t netId) {
+    Settlements_Register(world, body.netId, netId);
+    Settlements_AddFood(world, body.netId, kArrivalRations);
+}
+
+bool Arrival_Storyteller(Scene& world, Planetoid& body) {
+    if (!Net_IsAuthority() || !IsBase(body)) return false;
+    const uint64_t id = Settler_SpawnAt(body.name, BasePoint(body), false);
+    if (!id) return false;
+    Join(world, body, id);
+    GameUI_Toast("A settler has arrived");
+    return true;
+}
+
+bool Arrival_Recruit(Scene& world, uint64_t netId) {
+    if (!Net_IsAuthority()) return false;
+    Settler* s = nullptr;
+    for (Settler& o : Settlers())
+        if (o.netId == netId && o.waiting) { s = &o; break; }
+    if (!s) return false;
+    Planetoid* home = nullptr; // the survivor's body
+    for (auto& o : world.objects)
+        if (auto* p = dynamic_cast<Planetoid*>(o.get()); p && p->name == s->body) { home = p; break; }
+    DVec3 heardAt{}; // where the survivor was asked, in world space
+    if (home) heardAt = home->toWorldD(s->pos);
+    if (!home || !IsBase(*home)) {
+        const char* why = BestBase(world) ? "You need a base on this world first" : "You need a base first";
+        Subtitles_Event(why, true, home ? &heardAt : nullptr, Audio_GetListener());
+        return false;
+    }
+    s->pos = BasePoint(*home);
+    s->waiting = false;
+    Join(world, *home, netId);
+    // (#4024) the player asked for this: a subtitle, no pop-up. Arrive and leave keep a toast (the player may not see them).
+    Subtitles_Event("The survivor joins your settlement", true, &heardAt, Audio_GetListener());
+    return true;
+}
+
+// The survivor: about kSurvivorDistance from the spawn on dry land, the bearing from the world seed.
+static void PlaceSurvivor(Scene& world) {
+    if ((int)Settlers().size() >= kSettlerCap || world.objects.empty()) return; // stays due
+    auto* body = dynamic_cast<Planetoid*>(world.objects[0].get()); // the start body, as main.cpp's spawn
+    const auto* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
+    if (!pf) return;
+    Settlers_Arrival().survivorPlaced = true; // one try per world: findSpawnDir is too slow to repeat every frame
+    const Vector3 up = pf->findSpawnDir(body->seed);
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, up);
+    const float base = (float)((body->seed * 2654435761u) >> 16) / 65536.0f * 2.0f * PI;
+    for (const float dist : { kSurvivorDistance, kSurvivorDistance * 0.8f, kSurvivorDistance * 1.2f }) { // fallbacks: GUESS
+        for (int k = 0; k < 16; ++k) {
+            const float bearing = base + (float)k * (2.0f * PI / 16.0f);
+            const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(bearing)), Vector3Scale(t2, sinf(bearing)));
+            const Vector3 d = Vector3Normalize(Vector3Add(up, Vector3Scale(side, dist / pf->radius)));
+            const float e = pf->elevation(d);
+            if (e < 1.0f) continue; // into the sea, the test of events.cpp's Impact
+            if (pf->inlandWaterNear(d, 0.0f)) { const float w = pf->waterElevation(d); if (w != PlanetField::kNoWater && w > e - 0.5f) continue; }
+            Settler_SpawnAt(body->name, DVec3(Vector3Scale(d, pf->radius + e)), true);
+            return;
+        }
+    }
+    printf("arrival: no dry land for a survivor near the spawn on %s\n", body->name.c_str());
+}
+
+static double Gap() { return kArrivalMinGapSeconds + (kArrivalMaxGapSeconds - kArrivalMinGapSeconds) * GameRng_Unit(); }
+
+static void RunStoryteller(Scene& world) {
+    SettlerArrival& a = Settlers_Arrival();
+    Planetoid* base = BestBase(world);
+    if (!base) return; // nowhere to arrive: a due timer stays due
+    const double now = WorldTime();
+    if (a.nextTime < 0.0) a.nextTime = now + kArrivalFirstSeconds;
+    if (now < a.nextTime) return;
+    Arrival_Storyteller(world, *base); // at the cap nobody comes, and the next try is a full gap away
+    a.nextTime = now + Gap();
+}
+
+static void TickSettlements(Scene& world, double dt) {
+    Settlements_Tick(world, dt);
+    for (auto& o : world.objects) {
+        auto* p = dynamic_cast<Planetoid*>(o.get());
+        if (!p || !p->netId) continue;
+        for (const uint64_t id : Settlements_TakeLeavers(p->netId)) {
+            Settlements_Remove(p->netId, id);
+            if (Settler_Remove(id)) GameUI_Toast("A settler has left");
+        }
+    }
+}
+
+void Arrival_HostTick(Scene& world, float dt) {
+    if (!Net_IsAuthority()) return;
+    if (!Settlers_Arrival().survivorPlaced) PlaceSurvivor(world);
+    RunStoryteller(world);
+    sPending += dt;
+    if (sPending < 1.0) return;
+    TickSettlements(world, sPending);
+    sPending = 0.0;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "settlersched.h"
+#include "unit_helpers.h"
+
+namespace {
+// One body with a player's plot holding a bed and no spin (a 1200 s day); the survivor already placed.
+struct ArrivalRig {
+    Scene& world;
+    Planetoid* body;
+    explicit ArrivalRig(bool plot = true) : world(UnitTest::FieldOnlyScene()) {
+        SettlerSched_Reset(); Settlements_Reset(); Arrival_Reset();
+        world.objects.clear();
+        body = new Planetoid("arrival", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+        body->netId = 550100;
+        body->plots = std::make_unique<PlotSet>();
+        if (plot) body->plots->found({ 0.0f, 100.0f, 0.0f })->place(Part{ PartType::Bed, { 0, 0, 0 }, 0, 0 });
+        world.objects.push_back(std::unique_ptr<Object>(body));
+        Settlers_Arrival().survivorPlaced = true;
+    }
+    ~ArrivalRig() { SettlerSched_Reset(); Settlements_Reset(); Arrival_Reset(); world.objects.clear(); }
+};
+}
+
+TEST(SettlerArrivalRules, TimerStartsWithABaseAndFiresWhenDue) {
+    {
+        ArrivalRig bare(false);
+        Arrival_HostTick(bare.world, 0.1f);
+        EXPECT_LT(Settlers_Arrival().nextTime, 0.0); // no plot: nowhere to arrive
+        EXPECT_FALSE(Arrival_Storyteller(bare.world, *bare.body));
+    }
+    ArrivalRig rig;
+    const double now = WorldTime();
+    Arrival_HostTick(rig.world, 0.1f);
+    EXPECT_DOUBLE_EQ(Settlers_Arrival().nextTime, now + kArrivalFirstSeconds);
+    EXPECT_TRUE(Settlers().empty());
+    Settlers_Arrival().nextTime = now;
+    Arrival_HostTick(rig.world, 0.1f);
+    ASSERT_EQ(Settlers().size(), 1u);
+    EXPECT_FALSE(Settlers()[0].waiting);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550100, Settlers()[0].netId), 1.0);
+    EXPECT_EQ(Settlements_Food(550100), kArrivalRations);
+    EXPECT_GE(Settlers_Arrival().nextTime, now + kArrivalMinGapSeconds);
+    EXPECT_LE(Settlers_Arrival().nextTime, now + kArrivalMaxGapSeconds);
+}
+
+TEST(SettlerArrivalRules, SettlementTickIsThrottledAndConservesDt) {
+    ArrivalRig rig;
+    Settlers_Arrival().nextTime = 1e18;
+    Settlements_Register(rig.world, 550100, 1001);
+    Arrival_HostTick(rig.world, 0.4f);
+    Arrival_HostTick(rig.world, 0.4f);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550100, 1001), 1.0); // under a second: no tick yet
+    for (int i = 2; i < 250; ++i) Arrival_HostTick(rig.world, 0.4f);
+    // 100 s unhoused (bed and rest unmet, 0.25 a day each), less at most the second still pending.
+    EXPECT_NEAR(Settlements_Mood(550100, 1001), 1.0 - 0.5 * 100.0 / 1200.0, 0.5 / 1200.0);
+}
+
+TEST(SettlerArrivalRules, RecruitNeedsAWaitingSettlerAndABase) {
+    {
+        ArrivalRig bare(false);
+        const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+        EXPECT_FALSE(Arrival_Recruit(bare.world, id));
+        EXPECT_TRUE(Settlers()[0].waiting);
+    }
+    ArrivalRig rig;
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    EXPECT_FALSE(Arrival_Recruit(rig.world, id + 1));
+    EXPECT_TRUE(Arrival_Recruit(rig.world, id));
+    EXPECT_FALSE(Settlers()[0].waiting);
+    EXPECT_FALSE(Arrival_Recruit(rig.world, id)); // already joined
+    EXPECT_EQ(Settlements_Food(550100), kArrivalRations);
+}
+
+TEST(SettlerArrivalRules, ClientDoesNothing) {
+    ArrivalRig rig;
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    Settlers_Arrival().nextTime = 0.0;
+    const NetRole role = gNetRole;
+    gNetRole = NetRole::Client;
+    Arrival_HostTick(rig.world, 5.0f);
+    EXPECT_FALSE(Arrival_Storyteller(rig.world, *rig.body));
+    EXPECT_FALSE(Arrival_Recruit(rig.world, id));
+    gNetRole = role;
+    EXPECT_EQ(Settlers().size(), 1u);
+    EXPECT_DOUBLE_EQ(Settlers_Arrival().nextTime, 0.0);
+}
+
+static Plot* FoundWith(PlotSet& set, Vector3 at, int beds) {
+    Plot* p = set.found(at);
+    p->place(Part{ PartType::Table, { 0, 0, 0 }, 0, 0 });
+    for (int i = 0; i < beds; ++i) p->place(Part{ PartType::Bed, { 3 + 3 * i, 0, 0 }, 0, 0 });
+    return p;
+}
+
+TEST(SettlerArrivalRules, AnUnfoundedPlotIsNoBaseEvenWithBeds) {
+    ArrivalRig rig(false);
+    Plot* ruin = rig.body->plots->createAt(50u, { 100.0f, 0.0f, 0.0f });
+    ruin->place(Part{ PartType::Bed, { 0, 0, 0 }, 0, 0 });
+    EXPECT_EQ(Settler_BasePlot(*rig.body), nullptr);
+    EXPECT_TRUE(Settler_GoalsFor(*rig.body).bed.empty());
+    EXPECT_FALSE(Arrival_Storyteller(rig.world, *rig.body));
+    Arrival_HostTick(rig.world, 0.1f);
+    EXPECT_LT(Settlers_Arrival().nextTime, 0.0);
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    // The log is one line per text and an earlier test leaves this one in it: put it there without a direction, so only
+    // the recruit below (which gives the survivor's position) can make it directional.
+    Subtitles_Event("You need a base first", true, nullptr, Audio_GetListener());
+    bool directional = true;
+    ASSERT_TRUE(Subtitles_DebugLine("You need a base first", nullptr, &directional));
+    ASSERT_FALSE(directional);
+    EXPECT_FALSE(Arrival_Recruit(rig.world, id));
+    ASSERT_TRUE(Subtitles_DebugLine("You need a base first", nullptr, &directional));
+    EXPECT_TRUE(directional);
+    Plot* home = FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 0);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), home); // no bed needed, and the ruin's bed does not count
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), { 0.0f, 100.0f, 0.0f }), 5.0f);
+    ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+    EXPECT_LT(Vector3Distance(Settlers().back().pos.toFloat(), { 0.0f, 100.0f, 0.0f }), 5.0f);
+}
+
+TEST(SettlerArrivalRules, MostBedsWinsAndATieGoesToTheFirstFounded) {
+    ArrivalRig rig(false);
+    PlotSet& set = *rig.body->plots;
+    Plot* bare = FoundWith(set, { 100.0f, 0.0f, 0.0f }, 0);
+    Plot* bare2 = FoundWith(set, { -100.0f, 0.0f, 0.0f }, 0);
+    ASSERT_GT(bare2->founded, bare->founded);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), bare); // no beds anywhere
+    Plot* one = FoundWith(set, { 0.0f, 100.0f, 0.0f }, 1);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), one);
+    Plot* two = FoundWith(set, { 0.0f, 0.0f, 100.0f }, 2);
+    FoundWith(set, { 0.0f, 0.0f, -100.0f }, 2);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), two);
+    EXPECT_EQ(Settler_GoalsFor(*rig.body).bed.size(), 2u);
+}
+
+// A second body after the rig's in world.objects.
+static Planetoid* SecondBody(Scene& world) {
+    Planetoid* b = new Planetoid("arrival2", DVec3(1000.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    b->netId = 550101;
+    b->plots = std::make_unique<PlotSet>();
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    return b;
+}
+
+TEST(SettlerArrivalRules, MostBedsWinsAcrossBodies) {
+    ArrivalRig rig(false);
+    Planetoid* other = SecondBody(rig.world);
+    FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 1);
+    FoundWith(*other->plots, { 0.0f, 100.0f, 0.0f }, 2);
+    Settlers_Arrival().nextTime = WorldTime(); // the storyteller: one base for all bodies
+    Arrival_HostTick(rig.world, 0.1f);
+    ASSERT_EQ(Settlers().size(), 1u);
+    EXPECT_EQ(Settlers()[0].body, "arrival2");
+}
+
+TEST(SettlerArrivalRules, ATieAcrossBodiesGoesToTheFirstFounded) {
+    ArrivalRig rig(false);
+    Planetoid* other = SecondBody(rig.world);
+    const Plot* earlier = FoundWith(*other->plots, { 0.0f, 100.0f, 0.0f }, 1);
+    const Plot* later = FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 1);
+    ASSERT_LT(earlier->founded, later->founded);
+    Settlers_Arrival().nextTime = WorldTime(); // the storyteller: one base for all bodies
+    Arrival_HostTick(rig.world, 0.1f);
+    ASSERT_EQ(Settlers().size(), 1u);
+    EXPECT_EQ(Settlers()[0].body, "arrival2");
+}
+
+TEST(SettlerArrivalRules, ARecruitNeedsABaseOnTheSurvivorsBody) {
+    ArrivalRig rig(false);
+    Planetoid* other = SecondBody(rig.world);
+    FoundWith(*other->plots, { 0.0f, 100.0f, 0.0f }, 2);
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    const char* why = "You need a base on this world first";
+    // As above: an undirected copy first, so only the recruit below can make the line directional.
+    Subtitles_Event(why, true, nullptr, Audio_GetListener());
+    bool directional = true;
+    ASSERT_TRUE(Subtitles_DebugLine(why, nullptr, &directional));
+    ASSERT_FALSE(directional);
+    EXPECT_FALSE(Arrival_Recruit(rig.world, id));
+    ASSERT_TRUE(Subtitles_DebugLine(why, nullptr, &directional));
+    EXPECT_TRUE(directional);
+    EXPECT_TRUE(Settlers()[0].waiting);
+    EXPECT_EQ(Settlers()[0].body, "arrival");
+    EXPECT_EQ(Settlements_Food(550101), 0);
+    FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 0);
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id)); // the same survivor, asked again
+    EXPECT_FALSE(Settlers()[0].waiting);
+    EXPECT_EQ(Settlers()[0].body, "arrival");
+    EXPECT_EQ(Settlements_Food(550100), kArrivalRations);
+}
+
+TEST(SettlerArrivalRules, ARecruitStaysOnTheirBodyWhenAnotherHasTheBetterBase) {
+    ArrivalRig rig(false);
+    Planetoid* other = SecondBody(rig.world);
+    FoundWith(*other->plots, { 0.0f, 100.0f, 0.0f }, 2);
+    FoundWith(*rig.body->plots, { 100.0f, 0.0f, 0.0f }, 0);
+    FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 1); // the best on the survivor's body
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    EXPECT_EQ(Settlers()[0].body, "arrival");
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), { 0.0f, 100.0f, 0.0f }), 15.0f);
+    EXPECT_EQ(Settlements_Food(550100), kArrivalRations);
+    EXPECT_EQ(Settlements_Food(550101), 0);
+}
+
+TEST(SettlerArrivalRules, TheBasePlotFollowsBedsAndFoundingAfterAQuery) {
+    ArrivalRig rig(false);
+    PlotSet& set = *rig.body->plots;
+    Plot* first = FoundWith(set, { 100.0f, 0.0f, 0.0f }, 1);
+    Plot* second = FoundWith(set, { 0.0f, 100.0f, 0.0f }, 0);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), first);
+    ASSERT_GE(second->place(Part{ PartType::Bed, { 3, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(second->place(Part{ PartType::Bed, { 6, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), second); // beds changed
+    Plot* ruin = set.createAt(50u, { 0.0f, 0.0f, 100.0f });
+    for (int i = 0; i < 3; ++i) ASSERT_GE(ruin->place(Part{ PartType::Bed, { 3 * i, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), second);
+    PlotSet::MarkFounded(*ruin); // changes no version
+    EXPECT_EQ(Settler_BasePlot(*rig.body), ruin);
+}
+
+TEST(SettlerArrivalRules, NobodyArrivesAtTheCap) {
+    ArrivalRig rig;
+    while ((int)Settlers().size() < kSettlerCap) ASSERT_NE(Settler_SpawnAt("arrival", DVec3{}, false), 0u);
+    EXPECT_FALSE(Arrival_Storyteller(rig.world, *rig.body));
+    const double now = WorldTime();
+    Settlers_Arrival().nextTime = now;
+    Arrival_HostTick(rig.world, 0.1f);
+    EXPECT_EQ((int)Settlers().size(), kSettlerCap);
+    EXPECT_EQ(Settlements_Food(550100), 0);
+    EXPECT_GE(Settlers_Arrival().nextTime, now + kArrivalMinGapSeconds); // skipped, not left due
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS

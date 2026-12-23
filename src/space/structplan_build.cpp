@@ -66,6 +66,7 @@ bool StructPlan_BuildShell(const StructPlan& p, const SpLayout& L, SpBuilt& out)
     for (char c : p.name) h = (h ^ (uint32_t)(unsigned char)c) * 16777619u;
     const uint8_t wallM = (uint8_t)std::max(0, BuildMaterialForItem(p.wallMat.c_str()));
     const uint8_t floorM = (uint8_t)std::max(0, BuildMaterialForItem(p.floorMat.c_str()));
+    out.floorMat = floorM; // (#3979)
 
     // One Block per (floor, wall bu) at each of the storey's three levels; two rooms sharing a wall bu would
     // otherwise build the same wall twice.

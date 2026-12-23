@@ -619,10 +619,12 @@ Vector3 StartDir(const Planetoid& body, const PlanetField& pf) {
 }
 
 constexpr double kHerdSpawnMinPlayerDistM = 80.0; // GUESS (#3692): no herd within 80 m of a player
+constexpr double kHerdSpreadM = 18.0;             // (#3692) Animals_Spawn scatters a herd up to this far from its centre
 
-// (#3692) True when `at` (body-local m) is >= kHerdSpawnMinPlayerDistM from every player in `players`; double math (#1698).
-bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players) {
-    for (const DVec3& p : players) if ((at - p).length() < kHerdSpawnMinPlayerDistM) return false;
+// (#3692) True when `at` (body-local m) is >= minDist (3D) from every player in `players`. The default is for a herd
+// centre (the herd's spread on top of the distance); each member is checked too, as slopes change its 3D distance. Double math (#1698).
+bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players, double minDist = kHerdSpawnMinPlayerDistM + kHerdSpreadM) {
+    for (const DVec3& p : players) if ((at - p).length() < minDist) return false;
     return true;
 }
 
@@ -656,8 +658,11 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             Vector3 at; float e;
             if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
-            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd within 80 m of any player
+            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd centred near a player
+            const size_t first = animals.size();
             Animals_Spawn(world, body, s.id, at, n);
+            animals.erase(std::remove_if(animals.begin() + first, animals.end(), [&](const Animal& a) { // (#3692) nor any member
+                return !HerdSpawnClearOfPlayers(a.pos, players, kHerdSpawnMinPlayerDistM); }), animals.end());
         }
 }
 
@@ -758,7 +763,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
     // (#5294) plain loot into the local bag; what does not fit lies where the animal fell
     const auto takeOrDrop = [&a](InvSlot st, int n) {
-        if (const double left = inventory.addAmount(st.id, n); left > 0.0) {
+        if (const double left = inventory.addAmount(st.id, n, st.heat, true, st.freshLeft); left > 0.0) { // (#3802) stolen food keeps its age
             st.centi = (int64_t)llround(left * 100.0);
             Combat_DropFor(a.body, a.pos, st, "");
         }
@@ -1290,16 +1295,34 @@ float Animals_FleeTimerOf(uint64_t netId) { // (#3799 tests)
     return i < 0 ? -1.0f : animals[i].fleeTimer;
 }
 
+namespace {
+constexpr double kBreedWait = 300.0; // s of world time between an animal's young
+// (#3361) A fed animal. True when it was not fed before: only that feed pays Husbandry XP and takes the feeder's breed_speed
+// off the rest of its wait (kept in lastBred, which saves), so topping up a fed animal gives neither.
+bool FeedAnimal(Animal& a, double now, double breedSpeed) {
+    const bool fresh = !a.fed;
+    a.fed = true;
+    a.followUntil = now + 30.0;
+    a.fleeTimer = 0.0f;
+    const double left = kBreedWait - (now - a.lastBred);
+    if (fresh && left > 0.0 && breedSpeed > 1.0) a.lastBred -= left * (1.0 - 1.0 / breedSpeed);
+    return fresh;
+}
+// (#3361) Wool, milk or eggs into inv, with the collector's animal_yield.
+void TakeProduct(Animal& a, const Species& s, double now, Inventory& inv, const std::function<float(const char*)>& stat) {
+    inv.add(s.product, SkillScaled(s.product == "wool" ? 2 : 1, "animal_yield", stat));
+    a.productReady = now + s.regrow;
+}
+}
+
 bool Animals_Feed(int i) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
     const Species& s = species[a.species];
     for (const std::string& food : s.diet)
         if (inventory.count(food) > 0 && inventory.remove(food, 1)) {
-            a.fed = true;
-            a.followUntil = WorldTime() + 30.0;
+            if (FeedAnimal(a, WorldTime(), SkillStat("breed_speed")) && gSkillEvent) gSkillEvent("animal_feed", 1.0, Vector3{}); // (#3361)
             QuestBook_Count("feed");
-            a.fleeTimer = 0.0f;
             Audio_Play(Sfx::Pickup, 0.4f, 1.3f);
             return true;
         }
@@ -1794,6 +1817,7 @@ int Animals_SquadBusy(uint64_t group) { // (#3252 tests) the members of this gro
 }
 void Animals_TestProvokeAll(int part, int parts) { for (size_t i = 0; i < animals.size(); ++i) if (parts <= 1 || (int)(i % (size_t)parts) == part) { Animal& a = animals[i]; a.hurtPending = true; a.hurtBy = kPlayerPercept; a.angryUntil = simClock + 30.0; } } // (#1649; #1650: one part of them a call)
 float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].heading : 0.0f; } // (#1717)
+float Animals_StuckTime(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].stuckTime : 0.0f; } // (#3692)
 void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
 double Animals_Clock() { return simClock; }
 int Animals_CaveSites() { return caveSites; }
@@ -2850,10 +2874,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     // Breeding: two fed adults of a kind within 6 m make a young one (once every 5 min of world time).
     for (size_t i = 0; i < animals.size(); ++i) {
         Animal& a = animals[i];
-        if (!a.fed || a.age < 1.0f || now - a.lastBred < 300.0) continue;
+        if (!a.fed || a.age < 1.0f || now - a.lastBred < kBreedWait) continue;
         for (size_t j = i + 1; j < animals.size(); ++j) {
             Animal& b = animals[j];
-            if (b.species != a.species || b.body != a.body || !b.fed || b.age < 1.0f || now - b.lastBred < 300.0) continue;
+            if (b.species != a.species || b.body != a.body || !b.fed || b.age < 1.0f || now - b.lastBred < kBreedWait) continue;
             if ((a.pos - b.pos).length() > 6.0) continue;
             a.fed = b.fed = false;
             a.lastBred = b.lastBred = now;
@@ -3298,8 +3322,8 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
             else if (now < a.productReady) GameUI_Toast(TextFormat("Not yet (%.0f s)", a.productReady - now));
             else if (s.productTool != "-" && inventory.count(s.productTool) <= 0) GameUI_Toast(TextFormat("You need %s", s.productTool.c_str()));
             else {
-                inventory.add(s.product, s.product == "wool" ? 2 : 1);
-                a.productReady = now + s.regrow;
+                TakeProduct(a, s, now, inventory, nullptr);
+                if (gSkillEvent) gSkillEvent("animal_product", 1.0, Vector3{}); // (#3361)
                 Audio_Play(Sfx::Pickup, 0.5f);
             }
         }
@@ -3940,7 +3964,11 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     return false;
 }
 
-bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before) {
+bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before,
+                   const std::function<float(const char*)>& stat, const char** xpEvent) {
+    if (xpEvent) *xpEvent = nullptr;
+    // (#3361) No stat given: 1.0, never the host player's own perks.
+    const auto by = [&](const char* name) { return stat ? stat(name) : 1.0f; };
     const int i = Animals_FindNet(netId);
     if (i < 0) { why = "it isn't there"; return false; }
     Animal& a = animals[i];
@@ -3950,7 +3978,10 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
     if (!s.product.empty() && s.product != "-") before[s.product] = inv.amount(s.product);
     if (action == 1) { // feed: one of its foods from the player's inventory
         for (const std::string& food : s.diet)
-            if (inv.count(food) > 0 && inv.remove(food, 1)) { a.fed = true; a.followUntil = now + 30.0; a.fleeTimer = 0.0f; return true; }
+            if (inv.count(food) > 0 && inv.remove(food, 1)) {
+                if (FeedAnimal(a, now, by("breed_speed")) && xpEvent) *xpEvent = "animal_feed";
+                return true;
+            }
         why = "no food it eats"; return false;
     }
     if (action == 2) { // its product (wool, milk, eggs)
@@ -3958,8 +3989,8 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
         if (a.age < 1.0f) { why = "too young"; return false; }
         if (now < a.productReady) { why = "not yet"; return false; }
         if (s.productTool != "-" && inv.count(s.productTool) <= 0) { why = "needs " + s.productTool; return false; }
-        inv.add(s.product, s.product == "wool" ? 2 : 1);
-        a.productReady = now + s.regrow;
+        TakeProduct(a, s, now, inv, by);
+        if (xpEvent) *xpEvent = "animal_product";
         return true;
     }
     why = "unknown action"; return false;
@@ -4021,12 +4052,15 @@ TEST(AnimalAim, StaysOnTheSameAnimalWhenAnEarlierOneGoes) {
     aimed = saved;
 }
 
-TEST(HerdSpawnPlayerDistance, RejectsCandidatesWithin80mOfAnyPlayer) { // (#3692) ruling 2026-12-11
+TEST(HerdSpawnPlayerDistance, KeepsEveryHerdMember80mFromAnyPlayer) { // (#3692) ruling 2026-12-11
     const std::vector<DVec3> players{ DVec3(60000.0, 0.0, 0.0) }; // ~planet-scale body-local m
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players)) << "79 m rejected";
-    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "81 m accepted";
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 79.0, 0.0), players)) << "79 m other axis rejected";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "centre 81 m: a member 18 m nearer would be at 63 m";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60097.0, 0.0, 0.0), players)) << "97 m rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60099.0, 0.0, 0.0), players)) << "99 m accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 97.0, 0.0), players)) << "97 m other axis rejected";
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 79 m";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 81 m";
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
@@ -4887,6 +4921,38 @@ TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     Combat_Reset();
 }
 
+// (#3802) A thief killed locally gives stolen food back with the freshness it had, not a full shelf life.
+TEST(AnimalThief, LocalKillKeepsStolenFoodsFreshness) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9304;
+        a.rng = 12345;
+        InvSlot st{ "berries", 300 };
+        st.freshLeft = 4000;
+        a.carried.push_back(st);
+        animals.push_back(a);
+    }
+    Kill(0);
+    double amount = 0.0;
+    for (const InvSlot& s : inventory.grid())
+        if (s.id == "berries") { amount += s.amount(); EXPECT_EQ(s.freshLeft, 4000); }
+    EXPECT_DOUBLE_EQ(amount, 3.0);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
 // (#3666) A player's kill gives research insight: the local player's to their team, a joined player's through the host's hook.
 TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
     Combat_Reset(); Research_Reset();
@@ -5179,6 +5245,55 @@ TEST(DealtDamage, FieldDefaultsToZero) {
     EXPECT_FLOAT_EQ(sv.lastDealtDamage, -1.0f);
     sv.lastDealtDamage = 12.5f;
     EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
+}
+
+// (#3361) Husbandry: only a feed of an unfed animal and a ready product pay; perks shorten the wait and add product.
+TEST(AnimalHusbandry, PaysOncePerFeedAndProductAndAppliesPerks) {
+    LoadSpecies();
+    int k = -1;
+    for (size_t i = 0; i < species.size(); ++i) if (species[i].product == "wool" && !species[i].diet.empty()) k = (int)i;
+    ASSERT_GE(k, 0);
+    animals.clear();
+    inventory.clear();
+    Animal a;
+    a.species = k;
+    a.body = "earth";
+    a.netId = 7003;
+    a.lastBred = WorldTime(); // it has just had young
+    animals.push_back(a);
+    const std::string food = species[k].diet[0];
+    Inventory inv;
+    inv.add(food, 3);
+    inv.add(species[k].productTool, 1);
+    std::string why;
+    std::map<std::string, double> before;
+    const char* ev = nullptr;
+    const auto stat = [](const char* name) { return std::string(name) == "breed_speed" ? 2.0f : std::string(name) == "animal_yield" ? 2.0f : 1.0f; };
+    ASSERT_TRUE(Animals_UseNet(7003, 1, inv, why, before, stat, &ev));
+    EXPECT_STREQ(ev, "animal_feed");
+    const double shortened = animals[0].lastBred;
+    EXPECT_NEAR(shortened, WorldTime() - 150.0, 1.0) << "half the wait is gone";
+    ASSERT_TRUE(Animals_UseNet(7003, 1, inv, why, before, stat, &ev));
+    EXPECT_EQ(ev, nullptr) << "a fed animal pays nothing again";
+    EXPECT_EQ(animals[0].lastBred, shortened) << "and the wait is not cut twice";
+    ASSERT_TRUE(Animals_UseNet(7003, 2, inv, why, before, stat, &ev));
+    EXPECT_STREQ(ev, "animal_product");
+    EXPECT_EQ(inv.count("wool"), 4);
+    EXPECT_FALSE(Animals_UseNet(7003, 2, inv, why, before, stat, &ev));
+    EXPECT_EQ(ev, nullptr);
+
+    // The local player's feed pays through the skill event, once.
+    std::vector<std::string> events;
+    const auto old = gSkillEvent;
+    gSkillEvent = [&](const char* e, double, Vector3) { events.push_back(e); };
+    animals[0].fed = false;
+    inventory.add(food, 2);
+    EXPECT_TRUE(Animals_Feed(0));
+    EXPECT_TRUE(Animals_Feed(0));
+    gSkillEvent = old;
+    EXPECT_EQ(events, std::vector<std::string>{ "animal_feed" });
+    animals.clear();
+    inventory.clear();
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
