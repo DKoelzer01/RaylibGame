@@ -45,6 +45,9 @@ SCENARIO("world/s0-look") {
             c.cue();
             if (c.t < 10.0) return false;
             c.note(std::string(v.name) + (WorldIdle() ? ": world idle" : ": world NOT idle"));
+            const char* e = getenv("RAYLIBGAME_WATER_S0");
+            const bool on = e && std::string(e) == "1";
+            c.check(std::string(v.name) + ": the S0 spot exists exactly when switched on", (s0spot::Active() != nullptr) == on);
             return true;
         });
     }
