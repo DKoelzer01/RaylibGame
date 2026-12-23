@@ -8,7 +8,6 @@ in vec4 fragColor;
 uniform float time;
 uniform vec3 sunDir;      // towards the sun
 uniform vec3 ambient;
-uniform vec3 strandSun;   // (#5756) S0's strands only: the sun or moon's colour reaching them
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec3 viewPos;
@@ -35,8 +34,7 @@ void main() {
     vec3 water = vec3(0.55, 0.70, 0.78), foam = vec3(0.93, 0.96, 0.98);
     vec3 col;
     float alpha;
-    bool strand = fragColor.a > 0.25 && fragColor.a < 0.75; // (#5756) S0's
-    if (fragColor.a > 0.25) { // the sheet (a = 1) and S0's strands (a = 0.5)
+    if (fragColor.a > 0.5) {
         // The sheet: streaks running down, faster the further the water has fallen (v grows ~ t^2).
         // The pattern rides on the time water takes to fall this far (thrown at v0, pulled by g), less the clock: a
         // feature then always moves down, faster as it falls. (Scrolling by fallen - time * speed(fallen) ran upwards
@@ -52,11 +50,6 @@ void main() {
         float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
         edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
         alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * smoothstep(0.0, 0.03, s + 0.03);
-        if (strand) { // (#5756) more contrast between the streaks; its edges are the geometry's (g), not uv's
-            white = clamp(0.1 + 0.8 * streak + 0.4 * (fine - 0.5) + 0.5 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
-            col = mix(water, foam, white);
-            alpha = 0.75 + 0.25 * white;
-        }
     } else {
         // The foam where it lands: churning rings fading out from the middle.
         vec2 c = fragUV - 0.5;
@@ -66,9 +59,7 @@ void main() {
         alpha = (1.0 - smoothstep(0.35, 1.0, r)) * (0.45 + 0.5 * churn) * 0.85;
     }
     // (#4859) Light and fog mix in linear (ambient, fogColor). light is a display factor: decoded like the constants.
-    vec3 lit = ambient + vec3(pow(light, 2.2));
-    if (strand) lit = ambient + strandSun * (0.45 + 0.55 * abs(dot(n, sunDir))); // (#5756) no floor: dark at night
-    col = pow(col, vec3(2.2)) * lit;
+    col = pow(col, vec3(2.2)) * (ambient + vec3(pow(light, 2.2)));
     col = min(col, vec3(1.5)); // 1.2 on screen
     float dist = length(viewPos - fragPosition);
     float fogDist = dist; // (#4844) only the part of the view ray inside the air

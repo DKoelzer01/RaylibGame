@@ -1,43 +1,52 @@
 #ifndef FALLSTRANDS_H
 #define FALLSTRANDS_H
 
-// (#5655 step 4) Fall strand geometry from an S0 snapshot: CPU only, no GL, pure (the same snapshot gives the same
-// vertices). Drawing only shows the simulated water: one strand per wet drop face, none on a dry one. Vertices are in
-// the snapshot's box frame, metres. No smoothing of q over time and no drawn-ground clearance yet.
+// (#5756) Geometry of S0's falls from its snapshot, for the old waterfall sheet's material: CPU only, no GL. Drawing only
+// shows the simulated water: one sheet per contiguous run of wet lip faces, as wide as those faces, following each face's
+// water down every step under it, and only once it has reached the bottom. Vertices are in the snapshot's box frame,
+// metres. No smoothing of q over time.
 
 #include "s0snapshot.h"
 
-#include <array>
+#include <cstdint>
+#include <map>
 #include <vector>
 
 namespace fallstrands {
 
-constexpr int kRows = 8;            // strand segments from lip to landing
-constexpr float kFringeM = 0.4f;    // soft edge past each end of the face: it overlaps the neighbour and fades to nothing
-constexpr float kMaxLeanM = 0.5f;   // drawn lean away from the lip face: the foot stays in S0's landing column
-constexpr float kJoinM = 0.25f;     // wet faces meeting at a corner share its lip vertex if their heights are this near
+constexpr int kRows = 24;              // sheet segments from lip to foot
+constexpr float kOverlapM = 0.4f;      // the sheet starts this far behind the lip, over its water
+constexpr float kMaxLeanM = 0.5f;      // drawn lean away from a lip face: the foot stays in S0's landing column
+constexpr int kStepColumns = 4;        // a lower step's lip is looked for this far downstream of a landing
+constexpr float kStepTolM = 0.75f;     // and its water may stand this far over the water landing on it
+constexpr float kRunM = 1.0f;          // neighbouring lips at heights this near are one run
+constexpr int64_t kHoldTicks = 40;     // a fall that has landed stays drawn over a shorter gap in the water below it
+constexpr float kDropStepM = 1.0f;     // ground this far under a landing is another step (s0spot's drop threshold)
 
 struct Vertex {
     float x = 0, y = 0, z = 0;
 };
 
-struct Strand {
-    uint16_t i = 0, j = 0; // the drop's id (lip column and face)
-    uint8_t face = s0snap::kWest;
-    // rows from the lip (0) to the landing (kRows), two vertices each: [2r] at the face's lower x or y end, [2r + 1] at
-    // the other. Every row is as wide as the lip cell's face; row 0 is the lip edge, where the surface mesh has to end.
-    std::array<Vertex, 2 * (kRows + 1)> v;
-    // as v, kFringeM further out along the face: transparent there, opaque at v
-    std::array<Vertex, 2 * (kRows + 1)> fringe;
+struct Sheet {
+    uint8_t face = s0snap::kWest; // the lip faces' direction
+    int faces = 0;                // wet lip faces side by side: the sheet is that many columns wide
+    // (kRows + 1) rows from the lip to the foot, faces + 1 vertices each, lower x or y first: v[r * (faces + 1) + k]
+    std::vector<Vertex> v;
+    std::vector<float> fallen;    // as v: metres fallen so far
+    float widthM = 0, dropM = 0;  // faces * cellM; mean fall from lip to foot
+    Vertex foot;                  // the middle of the foot row
 };
 
-// In the order of the snapshot's drops. groundUm (nx * ny, um above the box floor) is the drawn ground: lips and feet
-// are that plus the water's depth. Empty: the snapshot's beds are the drawn ground.
-std::vector<Strand> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm = {});
+// The lip faces that have landed: (face, column) -> the last tick the water under it reached the bottom. One per spot.
+using Landed = std::map<uint32_t, int64_t>;
 
-// (#5756) Whether the strands show the river record's fall with its lip at box (x, y), so its old sheet is not drawn too:
-// the lip is over the box, and a strand starts within reach m of it and lands below midZ, the fall's mid height.
-bool ShowsFall(const s0snap::Snapshot& s, const std::vector<Strand>& strands, float x, float y, float reach, float midZ);
+// groundUm (nx * ny, um above the box floor) is the drawn ground: heights are that plus the water's depth. Empty: the
+// snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
+std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed);
+
+// Whether the sheets show the river record's fall with its lip at box (x, y), so its old sheet is not drawn too: the lip
+// is over the box, and a sheet starts within reach m of it and ends below midZ, the fall's mid height.
+bool ShowsFall(const s0snap::Snapshot& s, const std::vector<Sheet>& sheets, float x, float y, float reach, float midZ);
 
 } // namespace fallstrands
 
