@@ -4187,6 +4187,25 @@ TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
     EXPECT_FALSE(p->sectionDirtyAt(cube));
 }
 
+// (#5870) A PlotSet made where a destroyed one was (a world load) must not draw the dead set's far cache: PlotSetFarDepth
+// runs before the new set's first farUpdate. The memory is reused on purpose; game_tests_san reports a stale read.
+TEST(PlotFarLifetime, ANewSetAtADeadSetsAddressHasNoFarCache) {
+    Planetoid body("far-lifetime-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    Material depth{};
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    ctx.depthMaterial = &depth;
+    alignas(PlotSet) unsigned char mem[sizeof(PlotSet)];
+    PlotSet* first = new (mem) PlotSet;
+    first->farUpdate(body, ctx); // no plots: makes the cache, starts no job that would keep it alive
+    first->~PlotSet();
+    PlotSet* second = new (mem) PlotSet;
+    const long before = Plot_Stats().depthDraws;
+    PlotSetFarDepth(*second, body, ctx);
+    EXPECT_EQ(Plot_Stats().depthDraws, before);
+    second->~PlotSet();
+}
+
 // (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.
 TEST(PlotFarIncremental, OneEditReadsOnlyTheTouchedSections) {
     long read[2] = {};
