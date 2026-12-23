@@ -1,14 +1,15 @@
 #include "s0terrain.h"
 #include "envflag.h"
+#include "jobsystem.h"
 #include "rivers.h"
 #include "terraindeltas.h"
 #include "voxel.h"
+#include "world.h"
 
 #include <raymath.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <chrono>
-#include <cstdio>
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -90,7 +91,7 @@ Vector3 Spot::columnDir(int i, int j, float radius) const {
     return DirAt((float)i + 0.5f - 0.5f * (float)nx, (float)j + 0.5f - 0.5f * (float)ny, radius);
 }
 
-bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why) {
+bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why, JobSystem* js, int threads) {
     auto no = [why](const char* s) { if (why) *why = s; return false; };
     if (field.terrainSeed() != kFieldSeed || field.moon || field.sandbox) return no("not the spot's planet");
     const RiverNetwork* net = field.rivers();
@@ -116,42 +117,55 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     out.bedUm.assign((size_t)nx * ny, 0);
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
-    const bool edited = deltas && !deltas->empty();
-    const int64_t topUm = (int64_t)out.nz * 1000000;
-    double pMs[6]{}; long pN[6]{}, pSolid[6]{}, pRiver1 = 0;
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) {
-            const Vector3 d = out.columnDir(i, j, R);
-            pRiver1 += field.riverChannel(d) >= 1.0f;
-            const float elev = field.elevation(d, 0.0f);
-            auto solidAt = [&](float alt) {
-                const Vector3 p = Vector3Scale(d, R + alt);
-                const float h = alt - elev;
-                const int b = h < -3 ? 0 : h < 0 ? 1 : h < 6 ? 2 : h < 12 ? 3 : h < 14 ? 4 : 5;
-                const auto t0 = std::chrono::steady_clock::now();
-                const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
-                pMs[b] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                ++pN[b]; pSolid[b] += base >= ISO_LEVEL;
-                return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
-            };
-            // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
-            // elevation()) first opens going up, from under the generated surface.
-            float lo = std::max(out.floorM, elev - 8.0f);
-            while (lo > out.floorM && !solidAt(lo)) lo = std::max(out.floorM, lo - 2.0f);
-            float hi = lo;
-            while (hi < out.floorM + (float)out.nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
-            for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
-            const float bed = lo;
-            const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
-            const size_t q = (size_t)j * nx + i;
-            out.bedUm[q] = swe::SnapBedUm(um, 1000000);
-            const int ground = (int)(out.bedUm[q] / 1000000);
-            for (int k = 0; k < out.nz; ++k)
-                out.rock.set(i, j, k, k < ground || (k > ground && solidAt(out.floorM + (float)k + 0.5f)));
+    // Are there edits in or right beside the box? Then the rock can stand at any height.
+    bool edited = false;
+    if (deltas && !deltas->empty()) {
+        Vector3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
+        for (int k = 0; k < 8; ++k) {
+            const Vector3 d = DirAt((k & 1) ? kHalfM : -kHalfM, (k & 2) ? kHalfM : -kHalfM, R);
+            const Vector3 p = Vector3Scale(d, R + out.floorM + ((k & 4) ? (float)out.nz : 0.0f));
+            lo = Vector3Min(lo, p); hi = Vector3Max(hi, p);
         }
-
-    printf("s0prof: river1 columns %ld, 3d %d\n", pRiver1, (int)gTerrain3D);
-    for (int b = 0; b < 6; ++b) printf("s0prof: band %d: %ld samples, %ld solid, %.0f ms\n", b, pN[b], pSolid[b], pMs[b]);
+        std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> near;
+        deltas->chunksIn(Vector3SubtractValue(lo, 2.0f), Vector3AddValue(hi, 2.0f), near);
+        edited = !near.empty();
+    }
+    const int64_t topUm = (int64_t)out.nz * 1000000;
+    // One column. It writes only its own bed and rock bytes, so rows can run in any order on any thread.
+    auto column = [&](int i, int j) {
+        const Vector3 d = out.columnDir(i, j, R);
+        const float elev = field.elevation(d, 0.0f);
+        // Unedited, everything over this is air (0.1 m over the bound for float rounding at the planet's radius).
+        const float ceiling = edited ? INFINITY : elev + field.airFrom(d) + 0.1f;
+        auto solidAt = [&](float alt) {
+            const Vector3 p = Vector3Scale(d, R + alt);
+            const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+            return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
+        };
+        // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
+        // elevation()) first opens going up, from under the generated surface.
+        float lo = std::max(out.floorM, elev - 8.0f);
+        while (lo > out.floorM && !solidAt(lo)) lo = std::max(out.floorM, lo - 2.0f);
+        float hi = lo;
+        while (hi < out.floorM + (float)out.nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
+        for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
+        const float bed = lo;
+        const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
+        const size_t q = (size_t)j * nx + i;
+        out.bedUm[q] = swe::SnapBedUm(um, 1000000);
+        const int ground = (int)(out.bedUm[q] / 1000000);
+        for (int k = 0; k < out.nz; ++k) {
+            const float alt = out.floorM + (float)k + 0.5f;
+            out.rock.set(i, j, k, k < ground || (k > ground && alt <= ceiling && solidAt(alt)));
+        }
+    };
+    JobSystem& pool = js ? *js : WorldJobs();
+    std::atomic<int> nextRow{ 0 };
+    const int parts = std::min(threads > 0 ? threads : (int)pool.threadCount() + 1, ny);
+    ParallelParts(pool, parts, [&](int) {
+        for (int j; (j = nextRow.fetch_add(1)) < ny;)
+            for (int i = 0; i < nx; ++i) column(i, j);
+    }, 1.0f, JobTag::Other);
 
     // The lake: every column under the level that joins the basin's middle, inside its waterline circle.
     const int64_t levelUm = (int64_t)std::llround((double)(kLakeLevelM - out.floorM) * 1e6);
@@ -216,6 +230,29 @@ TEST(S0Terrain, GroundOnlyLowersAndOnlyAtTheSpot) {
     EXPECT_EQ(s0terrain::Ground(Vector3{ 0.0f, -1.0f, 0.0f }, R, H), H);
 }
 
+
+// Build skips the samples over airFrom: none of them may be rock, around the spot and over the planet.
+TEST(S0Terrain, NothingAboveAirFrom) {
+    const PlanetField f(s0terrain::kFieldSeed, 60000.0f, false);
+    const bool was = gTerrain3D;
+    for (bool band : { false, true }) {
+        gTerrain3D = band;
+        int columns = 0;
+        for (int n = 0; n < 2000; ++n) {
+            const Vector3 d = n < 1000 ? s0terrain::DirAt((float)(n % 40) * 3.2f - 62.4f, (float)(n / 40) * 5.0f - 60.0f, f.radius)
+                                       : Vector3Normalize({ sinf((float)n * 1.7f), sinf((float)n * 2.9f), cosf((float)n * 4.3f) });
+            const float elev = f.elevation(d, 0.0f), from = f.airFrom(d);
+            if (std::isinf(from)) continue;
+            ++columns;
+            for (float h = from + 0.1f; h < from + 12.0f; h += 0.5f) {
+                const float alt = f.radius + elev + h;
+                ASSERT_LT(f.densityInColumn(Vector3Scale(d, alt), alt, elev, 0.0f, nullptr), ISO_LEVEL) << n << " " << h;
+            }
+        }
+        EXPECT_GT(columns, 1500);
+    }
+    gTerrain3D = was;
+}
 
 TEST(S0Terrain, PreparedOverTheBoxAndNowhereFarFromIt) {
     const float R = 60000.0f;

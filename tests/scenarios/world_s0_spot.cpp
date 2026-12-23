@@ -109,6 +109,18 @@ SCENARIO("world/s0-spot") {
             snprintf(t, sizeof t, "build %.0f ms, spot hash %016llx", buildMs, (unsigned long long)SpotHash(sp));
             c.note(t);
         }
+        // The same Spot on 1, 2 and 7 threads.
+        for (int threads : { 1, 2, 7 }) {
+            JobSystem pool((unsigned)std::max(1, threads - 1));
+            s0terrain::Spot other;
+            const auto start = std::chrono::steady_clock::now();
+            const bool ok = s0terrain::Build(f, c.body->edits.get(), other, &why, &pool, threads);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            char t[128];
+            snprintf(t, sizeof t, "%d threads: build %.0f ms, spot hash %016llx", threads, ms, (unsigned long long)SpotHash(other));
+            c.note(t);
+            c.check("the same spot on " + std::to_string(threads) + " threads", ok && SpotHash(other) == SpotHash(sp), t);
+        }
         const int nx = sp.nx, ny = sp.ny;
         const float R = f.radius;
         auto bedM = [&](int i, int j) { return sp.floorM + (float)((double)sp.bedUm[(size_t)j * nx + i] * 1e-6); };
