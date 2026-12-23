@@ -1,5 +1,6 @@
 #include "strata.h"
 #include "detmath.h"
+#include <raymath.h>
 #include <algorithm>
 #include <cmath>
 
@@ -128,7 +129,73 @@ RockType Strata_RockAt(const StrataColumn& c, float h, unsigned int seed) {
     return kind < 0.55f ? RockType::Sandstone : RockType::Limestone;
 }
 
+namespace {
+    RockType SeqRock(const RockColumn& c, rockseq::Kind k) {
+        switch (k) {
+            case rockseq::SHALE: return RockType::Shale;
+            case rockseq::SILT: return RockType::Soft;
+            case rockseq::SAND: return RockType::Sandstone;
+            default: return c.baked ? RockType::Marble : RockType::Limestone;
+        }
+    }
+    template <class Column>
+    RockType RockAtDepthOf(const Column& c, Vector3 p, float h, float depth, float hScale, unsigned int seed);
+}
+
+StrataBed Strata_BedAt(const RockColumn& c, float h, unsigned int seed) {
+    if (!c.seq) return Strata_BedAt(static_cast<const StrataColumn&>(c), h, seed);
+    const rockseq::Member m = rockseq::MemberAt(c.q, h + c.offset);
+    return { m.cycle * rockseq::SLOTS + m.slot, std::clamp((m.pos - m.base) / std::max(m.thick, 1e-4f), 0.0f, 1.0f), m.thick,
+             rockseq::MemberHard(c.q, m) >= 0.5f };
+}
+
+float Strata_HardnessAt(const RockColumn& c, float h, unsigned int seed) {
+    if (!c.seq) return Strata_Hardness(Strata_RockAt(c, h, seed));
+    const float k = rockseq::At(c.q, h + c.offset).hard + (c.baked ? 0.2f : 0.0f) - 0.15f * c.shatter;
+    return std::clamp(k, 0.05f, 1.0f);
+}
+
+float Strata_LedgeAt(const RockColumn& c, float h) {
+    const float hard = rockseq::MemberHard(c.q, rockseq::MemberAt(c.q, h + c.offset));
+    return hard >= 0.5f ? 1.0f : hard >= 0.25f ? 0.5f : 0.0f; // (soft rock is 0.15 at most, a weak cap 0.35)
+}
+
+RockType Strata_RockAt(const RockColumn& c, float h, unsigned int seed) {
+    if (!c.seq) return Strata_RockAt(static_cast<const StrataColumn&>(c), h, seed);
+    return SeqRock(c, rockseq::At(c.q, h + c.offset).kind);
+}
+
+std::string Strata_JoinRefusal(const std::string& worldgen, bool on) {
+    const bool server = ("\n" + worldgen).find(std::string("\n") + kRockSeqJoinLine) != std::string::npos;
+    if (server == on) return std::string();
+    return server ? "the server has rock sequences on: start the game with RAYLIBGAME_ROCKSEQ=1"
+                  : "the server has rock sequences off: start the game without RAYLIBGAME_ROCKSEQ";
+}
+
+RockType Strata_FineRock(const RockColumn& c, float h, RockType r) {
+    if (!c.seq) return r;
+    rockseq::Kind k;
+    switch (r) {
+        case RockType::Shale: k = rockseq::SHALE; break;
+        case RockType::Soft: k = rockseq::SILT; break;
+        case RockType::Sandstone: k = rockseq::SAND; break;
+        case RockType::Limestone: case RockType::Marble: k = rockseq::LIMEST; break;
+        default: return r; // basement
+    }
+    const rockseq::Kind f = rockseq::Fine(c.q, h + c.offset, k);
+    return f == k ? r : SeqRock(c, f);
+}
+
 RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed) {
+    return RockAtDepthOf(c, p, h, depth, hScale, seed);
+}
+RockType Strata_RockAtDepth(const RockColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed) {
+    return RockAtDepthOf(c, p, h, depth, hScale, seed);
+}
+
+namespace {
+template <class Column>
+RockType RockAtDepthOf(const Column& c, Vector3 p, float h, float depth, float hScale, unsigned int seed) {
     if (!gStrataDeep || depth < 15.0f) return Strata_RockAt(c, h, seed);
     const float w = std::clamp((depth - 15.0f) / 25.0f, 0.0f, 1.0f); // the 3D field fades in from 15 to 40 m under the ground
     auto n = [&](float scale, uint32_t salt) { return ValueNoise(Scaled(p, 1.0f / scale), seed ^ salt) - 0.5f; }; // -0.5..0.5
@@ -156,6 +223,7 @@ RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float dep
     const RockType r = Strata_RockAt(c, h + warp / std::max(hScale, 1e-3f), seed);
     if (r == RockType::Soft && c.province == 0 && n(30.0f, 0x25181u) > 0.32f + 0.2f * (1.0f - w)) return RockType::Sandstone;
     return r;
+}
 }
 
 namespace {
@@ -202,11 +270,82 @@ float Strata_Hardness(RockType r) {
         case RockType::Marble: return 0.85f;
         case RockType::Sandstone: return 0.65f;
         case RockType::Limestone: return 0.55f;
+        case RockType::Shale: return 0.15f;
         default: return 0.1f;
     }
 }
 
 float Strata_Erodibility(RockType r) { return 1.6f - 1.45f * Strata_Hardness(r); }
+
+namespace {
+    float ReachUni(uint64_t key) { // 0..1
+        key += 0x9E3779B97F4A7C15ull;
+        key = (key ^ (key >> 30)) * 0xBF58476D1CE4E5B9ull;
+        key = (key ^ (key >> 27)) * 0x94D049BB133111EBull;
+        return (float)((key ^ (key >> 31)) >> 40) / 16777216.0f;
+    }
+    float ReachNoise(Vector3 p, float wave, uint64_t salt) { // value noise 0..1 with a 64-bit salt (one field per bed)
+        const float x = p.x / wave, y = p.y / wave, z = p.z / wave;
+        const int ix = (int)floorf(x), iy = (int)floorf(y), iz = (int)floorf(z);
+        auto sm = [](float t) { return t * t * (3 - 2 * t); };
+        const float tx = sm(x - ix), ty = sm(y - iy), tz = sm(z - iz);
+        auto r = [&](int a, int b, int c) { return ReachUni(salt ^ ((uint64_t)(uint32_t)(ix + a) * 73856093ull) ^ ((uint64_t)(uint32_t)(iy + b) * 19349663ull << 20) ^ ((uint64_t)(uint32_t)(iz + c) * 83492791ull << 40)); };
+        auto l = [](float a, float b, float t) { return a + (b - a) * t; };
+        return l(l(l(r(0,0,0), r(1,0,0), tx), l(r(0,1,0), r(1,1,0), tx), ty), l(l(r(0,0,1), r(1,0,1), tx), l(r(0,1,1), r(1,1,1), tx), ty), tz);
+    }
+    float ReachGauss(uint64_t a, uint64_t b) { return sqrtf(-2.0f * det::Logf(std::max(1e-6f, ReachUni(a)))) * det::Cosf(6.2831853f * ReachUni(b)); }
+
+    // A granite core's hardness: 1, or 0.2-0.45 in a fracture zone (two joint sets per 20 km region, ~1.2 km apart,
+    // 40-160 m wide).
+    float ReachGranite(Vector3 s, unsigned int seed) {
+        const float cell = 20000.0f;
+        const int cx = (int)floorf(s.x / cell), cy = (int)floorf(s.y / cell), cz = (int)floorf(s.z / cell);
+        const uint64_t rk = ((uint64_t)seed << 32) ^ ((uint64_t)(uint32_t)cx * 1000003ull) ^ ((uint64_t)(uint32_t)cy * 999983ull << 16) ^ ((uint64_t)(uint32_t)cz * 777767ull << 40) ^ 0xF4AC7;
+        const Vector3 up = Vector3Normalize({ (cx + 0.5f) * cell, (cy + 0.5f) * cell, (cz + 0.5f) * cell });
+        const Vector3 ref = fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+        const Vector3 e = Vector3Normalize(Vector3CrossProduct(ref, up)), n = Vector3CrossProduct(up, e);
+        const float az1 = 3.14159265f * ReachUni(rk), az2 = az1 + (60.0f + 30.0f * ReachUni(rk ^ 1)) * 3.14159265f / 180.0f;
+        float hardness = 1.0f;
+        for (int set = 0; set < 2; ++set) {
+            const float az = set ? az2 : az1;
+            const Vector3 nj = Vector3Add(Vector3Scale(e, det::Cosf(az)), Vector3Scale(n, det::Sinf(az)));
+            const float t = Vector3DotProduct(s, nj);
+            const int i = (int)floorf(t / 1200.0f);
+            for (int j = i - 1; j <= i + 1; ++j) {
+                const uint64_t zk = rk ^ ((uint64_t)(uint32_t)j * 0x9E3779B1ull) ^ ((uint64_t)(set + 1) << 56);
+                if (ReachUni(zk) >= 0.7f) continue;
+                const float centre = (j + 0.2f + 0.6f * ReachUni(zk ^ 1)) * 1200.0f;
+                const float width = std::clamp(80.0f * det::Expf(0.4f * ReachGauss(zk ^ 2, zk ^ 3)), 40.0f, 160.0f);
+                if (fabsf(t - centre) < 0.5f * width) hardness = std::min(hardness, 0.2f + 0.25f * ReachUni(zk ^ 4));
+            }
+        }
+        return hardness;
+    }
+}
+
+float Strata_ReachHardness(const StrataColumn& c, Vector3 s, float h, float hScale, bool canyon, unsigned int seed) {
+    constexpr float kInterbeds = 0.3f, kMedian = 8.0f; // the share of sub-beds that are interbeds (user: spacing A); m
+    if (c.province == 1) return ReachGranite(s, seed);
+    const float base = Strata_Hardness(Strata_RockAt(c, h, seed));
+    const StrataBed bd = Strata_BedAt(c, h, seed);
+    const uint64_t bk = ((uint64_t)seed << 32) ^ ((uint64_t)c.province << 56) ^ ((uint64_t)(uint32_t)bd.index * 1000003ull);
+    const float bed = std::clamp(base + 0.4f * ReachUni(bk) - 0.2f + 0.3f * ReachNoise(s, 3500.0f, bk ^ 0xA1) - 0.15f, 0.0f, 1.0f);
+    if (canyon) return bed;
+    // The sub-bed: walked up from the bed's base, thicknesses log-normal about the median.
+    const float pos = bd.frac * bd.thick * hScale, median = c.province == 2 ? kMedian * 1.25f : kMedian;
+    const float thickMul = det::Expf(ReachNoise(s, 3500.0f, bk ^ 0xB2) - 0.5f);
+    float top = 0.0f;
+    uint64_t sk = bk;
+    for (int i = 1; i < 400; ++i) {
+        sk = bk ^ ((uint64_t)i * 0xD1B54A32D192ED03ull);
+        top += std::clamp(median * det::Expf(0.8f * ReachGauss(sk ^ 1, sk ^ 2)), 1.0f, 30.0f) * thickMul;
+        if (top > pos) break;
+    }
+    const float scale = c.province == 2 ? 0.2f / 0.3f : c.province == 3 ? 0.5f : 1.0f;
+    if (ReachUni(sk ^ 3) < kInterbeds * scale * 2.0f * ReachNoise(s, 3500.0f, bk ^ 0xC3))
+        return c.province == 2 || c.province == 3 ? 0.2f : base >= 0.5f ? 0.1f : 0.65f;
+    return std::clamp(bed + 0.2f * ReachUni(sk ^ 4) - 0.1f, 0.0f, 1.0f);
+}
 
 const char* Strata_Item(RockType r) {
     switch (r) {
@@ -477,6 +616,31 @@ TEST(Strata, UndergroundRockIsA3DField) {
 }
 
 // #2064: across a fault the beds step by its throw: the raised side's offset is lowered by the uplift.
+// (#3678 step 1) The river rock: in range, the same on every call, thin sub-beds inside a bed, none in a canyon column.
+TEST(Strata, ReachRockHasSubBedsExceptInCanyons) {
+    StrataColumn c;
+    const Vector3 s = { 1200.0f, 59000.0f, -3400.0f };
+    int steps = 0, canyonSteps = 0;
+    float prev = -1.0f, prevCanyon = -1.0f;
+    for (float h = 0.0f; h < 800.0f; h += 0.5f) {
+        const float v = Strata_ReachHardness(c, s, h, 1.0f, false, 42u), w = Strata_ReachHardness(c, s, h, 1.0f, true, 42u);
+        ASSERT_GE(v, 0.0f);
+        ASSERT_LE(v, 1.0f);
+        ASSERT_EQ(v, Strata_ReachHardness(c, s, h, 1.0f, false, 42u));
+        steps += v != prev; canyonSteps += w != prevCanyon;
+        prev = v; prevCanyon = w;
+    }
+    EXPECT_GT(steps, 2 * canyonSteps);
+    c.province = 1; // a granite core: firm, or a fracture zone
+    int firm = 0, zone = 0;
+    for (float x = 0.0f; x < 12000.0f; x += 20.0f) {
+        const float v = Strata_ReachHardness(c, Vector3{ x, 59000.0f, 0.3f * x }, 0.0f, 1.0f, false, 42u);
+        firm += v == 1.0f; zone += v < 0.5f;
+    }
+    EXPECT_GT(firm, zone);
+    EXPECT_GT(zone, 0);
+}
+
 TEST(Strata, BedsStepAcrossAFault) {
     int found = 0;
     for (int i = 0; i < 20000 && found < 20; ++i) {
@@ -512,5 +676,122 @@ TEST(Strata, RockProvinceField) {
         EXPECT_EQ(p, Strata_RockProvince(dir, 42u, 250.0f));
     }
     EXPECT_GT(distinct, 1) << "one province everywhere: the field is not a province field";
+}
+// #3678: with the switch off (seq false) a RockColumn is the plain column; the bake's columns are plain.
+TEST(RockSeq, OffIsThePlainColumn) {
+    StrataColumn c; c.thick = 80.0f; c.hardShare = 115; c.offset = 13.0f;
+    RockColumn r; static_cast<StrataColumn&>(r) = c;
+    for (float h = -900.0f; h < 900.0f; h += 0.7f) {
+        const StrataBed a = Strata_BedAt(c, h, 42u), b = Strata_BedAt(r, h, 42u);
+        ASSERT_EQ(a.index, b.index); ASSERT_EQ(a.frac, b.frac); ASSERT_EQ(a.thick, b.thick); ASSERT_EQ(a.hard, b.hard);
+        ASSERT_EQ(Strata_RockAt(c, h, 42u), Strata_RockAt(r, h, 42u));
+        ASSERT_EQ(Strata_RockAtDepth(c, { h, 60000.0f, 0.0f }, h, 30.0f, 1.0f, 42u), Strata_RockAtDepth(r, { h, 60000.0f, 0.0f }, h, 30.0f, 1.0f, 42u));
+        ASSERT_EQ(Strata_FineRock(r, h, Strata_RockAt(r, h, 42u)), Strata_RockAt(r, h, 42u));
+        ASSERT_EQ(Strata_HardnessAt(r, h, 42u), Strata_Hardness(Strata_RockAt(c, h, 42u)));
+    }
+}
+
+// Weak caps (board 7773): about the share asked for of the sandstone and limestone members is weakly cemented, the rest
+// keeps its hardness, and share 0 changes nothing.
+TEST(RockSeq, WeakCapShare) {
+    rockseq::Column c; c.seed = 42;
+    int hard = 0, weak = 0, strong = 0;
+    for (int cyc = 0; cyc < 2000; ++cyc) {
+        float top = 0.0f;
+        for (int n = 0; n < rockseq::SLOTS && top < rockseq::CYCLE - 0.01f; ++n) {
+            const rockseq::Member m = rockseq::MemberAt(c, cyc * rockseq::CYCLE + top + 0.005f);
+            top = m.base + m.thick;
+            const float base = rockseq::HARD[rockseq::SLOT[m.slot]], k = rockseq::MemberHard(c, m);
+            rockseq::Column none = c; none.weakShare = 0.0f;
+            ASSERT_EQ(rockseq::MemberHard(none, m), base);
+            if (base < 0.5f) { ASSERT_EQ(k, base); continue; }
+            ++hard; weak += k < 0.5f; strong += k >= 0.5f;
+        }
+    }
+    ASSERT_GT(hard, 1000);
+    EXPECT_NEAR((float)weak / hard, rockseq::WEAK_SHARE, 0.05f);
+    EXPECT_GT(strong, 0);
+}
+
+// Members tile each 80 m cycle, keep running along a cliff (lenses thin out over hundreds of metres, no seam between
+// regions) and none swells far past its nominal thickness.
+TEST(RockSeq, MembersTileAndThinGently) {
+    float steepest = 0.0f, swell = 0.0f;
+    for (int reg = 0; reg < rockseq::REGIONS; ++reg) {
+        rockseq::Column c; c.seed = 42; c.w[0] = 0.0f; c.w[reg] = 1.0f;
+        for (int cyc = -3; cyc < 6; ++cyc) {
+            float last[rockseq::SLOTS] = {};
+            for (float x = 0.0f; x < 6000.0f; x += 10.0f) {
+                c.x = x;
+                float top = 0.0f;
+                for (int n = 0; n < rockseq::SLOTS && top < rockseq::CYCLE - 0.01f; ++n) {
+                    const rockseq::Member m = rockseq::MemberAt(c, cyc * rockseq::CYCLE + top + 0.005f);
+                    ASSERT_NEAR(m.base, top, 0.01f);
+                    if (x > 0.0f) steepest = std::max(steepest, std::fabs(m.thick - last[m.slot]));
+                    last[m.slot] = m.thick;
+                    if (m.nominal > 5.0f) swell = std::max(swell, m.thick / m.nominal);
+                    top = m.base + m.thick;
+                }
+                EXPECT_NEAR(top, rockseq::CYCLE, 0.05f);
+            }
+        }
+    }
+    printf("rockseq: most change in 10 m %.2f m, most swelling x%.2f\n", steepest, swell);
+    EXPECT_LT(steepest, 1.5f);
+    EXPECT_LT(swell, 2.0f);
+    // A blend of two regions lies between them: no seam.
+    rockseq::Column a; a.seed = 42;
+    for (float w = 0.0f; w < 1.0f; w += 0.01f) {
+        rockseq::Column p = a, q = a;
+        p.w[0] = 1.0f - w; p.w[2] = w; q.w[0] = 0.99f - w; q.w[2] = w + 0.01f;
+        for (float h = 1.0f; h < 800.0f; h += 80.0f) {
+            const rockseq::Member m = rockseq::MemberAt(p, h), n = rockseq::MemberAt(q, h);
+            if (m.slot == n.slot) EXPECT_LT(std::fabs(m.thick - n.thick), 4.0f);
+        }
+    }
+}
+
+// Every region has contacts a fall can sit on (hard >= 0.5 over softer by >= 0.3, cap >= 2 m), and shale, sandstone,
+// limestone and fine beds.
+TEST(RockSeq, ContactsAndRocksInEveryRegion) {
+    for (int reg = 0; reg < rockseq::REGIONS; ++reg) {
+        rockseq::Column c; c.seed = 42; c.w[0] = 0.0f; c.w[reg] = 1.0f;
+        int contacts = 0, seen[4] = {}, fine = 0; float metres = 0.0f;
+        for (int q = 0; q < 200; ++q) {
+            c.x = 97.0f * q; c.z = 131.0f * (q % 37);
+            float run = 0.0f, prev = 1.0f;
+            for (float h = 800.0f; h >= 0.0f; h -= 0.25f) {
+                const rockseq::Rock r = rockseq::At(c, h);
+                if (run >= 2.0f && r.hard <= prev - 0.3f) ++contacts;
+                run = r.hard >= 0.5f ? run + 0.25f : 0.0f; prev = r.hard;
+                ++seen[r.kind]; fine += rockseq::Fine(c, h, r.kind) != r.kind;
+            }
+            metres += 800.0f;
+        }
+        const float K = 100.0f * contacts / metres;
+        printf("rockseq: region %d K %.2f per 100 m\n", reg, K);
+        EXPECT_GT(K, 1.0f); EXPECT_LT(K, 5.0f);
+        for (int k = 0; k < 4; ++k) EXPECT_GT(seen[k], 0) << "region " << reg << " lacks rock " << k;
+        EXPECT_GT(fine, 0);
+    }
+}
+
+TEST(RockSeq, JoinRefusedWhenTheSwitchesDiffer) {
+    const std::string off = "ocean 0\nmountains 1\n", on = off + kRockSeqJoinLine;
+    EXPECT_TRUE(Strata_JoinRefusal(off, false).empty());
+    EXPECT_TRUE(Strata_JoinRefusal(on, true).empty());
+    EXPECT_FALSE(Strata_JoinRefusal(on, false).empty());
+    EXPECT_FALSE(Strata_JoinRefusal(off, true).empty());
+    EXPECT_TRUE(Strata_JoinRefusal(kRockSeqJoinLine, true).empty());
+}
+
+TEST(RockSeq, ShatterRampsWithoutAStep) {
+    EXPECT_EQ(Strata_Shatter(0.0f), 0.0f);
+    EXPECT_EQ(Strata_Shatter(1.0f), 1.0f);
+    for (float f = 0.0f; f < 1.0f; f += 0.001f) {
+        const float d = Strata_Shatter(f + 0.001f) - Strata_Shatter(f);
+        ASSERT_GE(d, 0.0f);
+        ASSERT_LT(d, 0.01f);
+    }
 }
 #endif

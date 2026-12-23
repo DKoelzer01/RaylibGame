@@ -220,6 +220,11 @@ public:
     // x0, y0 are multiples of the common tileSize; neither grid has a sponge.
     // Returns false, touching nothing, when any of that fails.
     bool crop(const Grid& o, int x0, int y0);
+    // (#4176, swe_carry.cpp) A window that moves: this fresh grid takes o's columns (i + x0, j + y0) for every own column (i, j)
+    // with keep[j * nx() + i] set (each lies in o, over the same bed): beds, depths, films' marks and clock, and the faces
+    // between two such columns with their velocity, discharge and remainder (an edge face where it is o's edge too). No
+    // source. x0, y0 may be negative. Counted in this ledger's edits; returns the um taken. See Hybrid::carry.
+    int64_t carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& keep);
     bool still() const;   // no depth, no source or sink, and no velocity or discharge on any face
 
     // ---- Stepping ----

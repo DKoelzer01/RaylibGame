@@ -85,7 +85,39 @@ void GameObject::drawDepthOnly(const RenderContext& ctx) {
 // Chunk
 // ---------------------------------------------------------------------------------------------
 
+std::vector<Chunk*>& Chunk::waterCached() {
+    static std::vector<Chunk*>* list = new std::vector<Chunk*>(); // never destroyed: a chunk may be freed during exit
+    return *list;
+}
+
+void Chunk::setWaterCache(std::shared_ptr<const ChunkWaterCache> cache) {
+    std::vector<Chunk*>& list = waterCached();
+    if (cache && !waterCache_) {
+        waterCachedAt = list.size();
+        list.push_back(this);
+    } else if (!cache && waterCache_) {
+        Chunk* last = list.back();
+        list[waterCachedAt] = last;
+        last->waterCachedAt = waterCachedAt;
+        list.pop_back();
+    }
+    waterCache_ = std::move(cache);
+}
+
+// Downwards: a removal moves the last entry, which is at or above the cursor or was already visited, so no chunk listed
+// when the pass started is missed; chunks added during a pass wait for the next one.
+size_t Chunk::sweepWaterCaches(double now, size_t cursor, size_t count) {
+    std::vector<Chunk*>& list = waterCached();
+    cursor = std::min(cursor, list.size());
+    for (; cursor > 0 && count > 0; --count) {
+        Chunk* c = list[--cursor];
+        if (!c->waterBusy && now - c->waterDrawnAt > 5.0) c->setWaterCache(nullptr);
+    }
+    return cursor;
+}
+
 Chunk::~Chunk() {
+    setWaterCache(nullptr);
     wanted->store(0);
     releaseMesh();
     if (transFading.vaoId > 0) UnloadMesh(transFading);
@@ -207,8 +239,17 @@ void Chunk::setMesh(const ChunkMeshData& data) {
         transFadeT0 = SimTime(); // (#2840) game time: a headless run steps faster than the wall clock
         transMesh = Mesh{};
     }
+    // (#4869) The arena slot (or own mesh) changes below, on several return paths: the body's flat record follows.
+    struct SyncRec {
+        Chunk& c;
+        ~SyncRec() {
+            Planetoid* p = static_cast<Planetoid*>(c.parent);
+            const size_t i = (size_t)c.drawIndex;
+            if (p && i < p->drawRecs.size() && i < p->drawList.size() && p->drawList[i] == &c) p->drawRecs[i] = c.drawRec();
+        }
+    } syncRec{ *this };
     releaseMesh(keepWater);
-    waterCache = data.waterCache;
+    setWaterCache(data.waterCache);
     // A change it must show (the kept water is cut by the old terrain): not held back by the coarse nodes' gate (#381 review).
     if (keepWater) { waterDirty = true; waterMag = 255; waterDirtySince = GetTime(); }
     else uploadWater(data);
@@ -326,7 +367,25 @@ void Chunk::drawChunk(const RenderContext& ctx, const Matrix& m) {
     if (ctx.drawCalls) (*ctx.drawCalls)++;
 }
 
-float Chunk::lodFade(double now) const {
+DrawRec Chunk::drawRec() const {
+    DrawRec r;
+    r.half = key.size() * 0.5f;
+    r.mid = Vector3AddValue(key.origin(), r.half);
+    r.clip = clipLocal();
+    r.slot = arena.valid() ? arena.slot : -1;
+    r.fadeT0 = fadeT0;
+    r.fadeOut = fadeOut;
+    r.active = isActive;
+    r.ownMesh = mesh.vaoId > 0;
+    return r;
+}
+
+void Planetoid::syncDrawRecs() {
+    drawRecs.resize(drawList.size());
+    for (size_t i = 0; i < drawList.size(); ++i) { drawList[i]->drawIndex = (int)i; drawRecs[i] = drawList[i]->drawRec(); }
+}
+
+float Chunk::LodFade(double fadeT0, bool fadeOut, double now) {
     if (fadeT0 < 0.0) return 0.0f;
     const float t = (float)((now - fadeT0) / kLodFadeSeconds);
     if (t >= 1.0f) return fadeOut ? -0.9999f : 0.0f; // done: an outgoing node is gone (until the list drops it), a new one whole
@@ -385,6 +444,37 @@ void Chunk::drawGrass(const RenderContext& ctx, const Matrix& m) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include <memory>
+// (#4869) The flat records follow drawList's order and each chunk's state.
+TEST(DrawRecs, MirrorTheDrawListInOrder) {
+    auto body = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 44u, 60000.0f);
+    Chunk a, b;
+    a.key = { 0, 1, -2, 3 };
+    b.key = { 2, -1, 0, 1 };
+    a.arena.slot = 7; a.arena.iCount = 3;
+    b.clipMax = { b.key.origin().x + 5.0f, 1e30f, 1e30f };
+    b.fadeT0 = 10.0; b.fadeOut = true;
+    body->drawList = { &b, &a };
+    body->syncDrawRecs();
+    ASSERT_EQ(body->drawRecs.size(), 2u);
+    const DrawRec &rb = body->drawRecs[0], &ra = body->drawRecs[1];
+    EXPECT_EQ(b.drawIndex, 0);
+    EXPECT_EQ(a.drawIndex, 1);
+    EXPECT_EQ(ra.slot, 7);
+    EXPECT_EQ(rb.slot, -1);
+    EXPECT_EQ(rb.half, b.key.size() * 0.5f);
+    EXPECT_EQ(rb.mid.x, b.key.origin().x + rb.half);
+    EXPECT_EQ(rb.mid.z, b.key.origin().z + rb.half);
+    EXPECT_EQ(rb.clip.x, b.clipLocal().x);
+    EXPECT_EQ(rb.clip.y, b.clipLocal().y);
+    EXPECT_TRUE(rb.fadeOut);
+    EXPECT_EQ(Chunk::LodFade(rb.fadeT0, rb.fadeOut, 10.1), b.lodFade(10.1));
+    EXPECT_LT(b.lodFade(10.1), 0.0f);
+    body->drawList.clear();
+    body->syncDrawRecs();
+    EXPECT_TRUE(body->drawRecs.empty());
+    a.arena = {}; // never allocated: nothing to free
+}
+
 static Color TestShellTint(int kind) { return { (unsigned char)(100 + kind), 7, 9, 255 }; }
 TEST(TranslucentShell, EachVertexTakesTheTintOfTheFieldItLiesOn) {
     ConjuredField_Clear();
@@ -406,5 +496,40 @@ TEST(TranslucentShell, EachVertexTakesTheTintOfTheFieldItLiesOn) {
     EXPECT_EQ(colors[4], 105); EXPECT_EQ(colors[7], 25);
     ConjuredField_SetShellTint(nullptr);
     ConjuredField_Clear();
+}
+
+// (#4867) The water-cache sweep walks only the chunks that hold one.
+TEST(WaterCacheSweep, DropsOnlyUndrawnIdleCachesInOnePassOfSlices) {
+    const size_t before = Chunk::waterCachedCount();
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    for (int i = 0; i < 40; ++i) {
+        chunks.push_back(std::make_unique<Chunk>());
+        chunks[i]->setWaterCache(std::make_shared<ChunkWaterCache>());
+        chunks[i]->waterDrawnAt = i % 4 == 0 ? 99.0 : 0.0; // drawn 1 s ago : long ago
+        chunks[i]->waterBusy = i % 4 == 1;
+    }
+    chunks[0]->setWaterCache(std::make_shared<ChunkWaterCache>()); // a replaced cache is listed once
+    chunks.push_back(std::make_unique<Chunk>());                  // never had one: not listed
+    ASSERT_EQ(Chunk::waterCachedCount(), before + 40);
+    size_t cursor = Chunk::waterCachedCount();
+    while (cursor > 0) cursor = Chunk::sweepWaterCaches(100.0, cursor, 3);
+    for (int i = 0; i < 40; ++i) EXPECT_EQ(chunks[i]->waterCache() != nullptr, i % 4 < 2) << i;
+    EXPECT_EQ(Chunk::waterCachedCount(), before + 20);
+    chunks.clear(); // a freed chunk leaves the list
+    EXPECT_EQ(Chunk::waterCachedCount(), before);
+}
+
+TEST(WaterCacheSweep, ChunksFreedBetweenSlicesDoNotHideTheRest) {
+    const size_t before = Chunk::waterCachedCount();
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    for (int i = 0; i < 20; ++i) {
+        chunks.push_back(std::make_unique<Chunk>());
+        chunks[i]->setWaterCache(std::make_shared<ChunkWaterCache>());
+    }
+    size_t cursor = Chunk::sweepWaterCaches(100.0, Chunk::waterCachedCount(), 5);
+    chunks[2].reset(); // one still to visit
+    chunks[7].reset();
+    while (cursor > 0) cursor = Chunk::sweepWaterCaches(100.0, cursor, 5);
+    EXPECT_EQ(Chunk::waterCachedCount(), before);
 }
 #endif

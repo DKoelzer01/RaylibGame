@@ -48,12 +48,15 @@ void GameUI_Draw(Scene& world);  // inside rlImGuiBegin()/rlImGuiEnd()
 void GameUI_DrawHudArrange(); // (#575) the Arrange HUD overlay: outlines, drag handling and the Done button (call after every HUD widget)
 void GameUI_DrawHUD(Scene& world); // plain raylib 2D HUD (status, toasts)
 void GameUI_Toast(const char* text);
+bool GameUI_ToastReady(); // (#3780) toasts are on and none is up: one shown now is neither dropped nor replaces another
+void GameUI_TestExpireToast(); // (#3780) tests: the toast that is up has run out
 void GameUI_InitPickupFeed(); // #208: "+N item" lines in the bottom right for everything that enters the inventory
 void GameUI_InstallKeyHints(); // (#827) the key hints line (the terrain tool's hook): bindings, size, fade
 void GameUI_TestHover(int cell); // (#1449) scenarios: show that inventory cell as hovered (its tooltip); -1 = off
 void GameUI_TestSkillsScroll(float y);  // (#167 scenarios) scroll the Skills tree to y px (1e9 = the end); < 0 = leave it
 void GameUI_TestHoverArmour(int slot); // (#1220) scenarios: show that armour slot (0 head..3 feet) as hovered (its tooltip); -1 = off
 int GameUI_TestToastCount(); // (#4024) tests: GameUI_Toast calls since process start
+const std::string& GameUI_TestLastToast(); // (#3780) tests: the text of the last toast shown
 struct InvSlot;
 InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell); // (#1219 tests) a left click on an inventory cell holding that stack; the cursor after
 bool GameUI_TestCursorStack();  // --test-inv-cursor (#192): pick up, put down, halves, ones, merge, swap, quick-move, return

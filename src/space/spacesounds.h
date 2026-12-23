@@ -25,6 +25,8 @@ struct SpaceEngineMix { bool playing = false; float volume = 0.0f, pitch = 1.0f;
 SpaceEngineMix SpaceSound_EngineMix(SpaceEngine engine, float level);
 // Once a frame: each craft's level now (0: off, left, destroyed, or out of play), which starts, sets or stops its loop.
 void SpaceSound_Engines(float rocketLevel, float shipLevel);
+// Tests: what the last SpaceSound_Engines call asked of this craft's loop (kept without engine v2 or an audio device).
+SpaceEngineMix SpaceSound_EngineAsked(SpaceEngine engine);
 
 // The minutes of cabin air at which the low warning sounds.
 constexpr float kSpaceAirLowMinutes = 2.0f; // GUESS

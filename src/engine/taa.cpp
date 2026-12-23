@@ -129,6 +129,19 @@ float SampleWeight(float dx, float dy, float jx, float jy) {
 
 float BlendWeight(bool historyUsable) { return historyUsable ? kCurrentWeight : 1.0f; }
 
+float MotionFactor(const Matrix& m) {
+    // reproj column 2 = eye step over the current near plane; 4x4 trace = 2 + 2 cos(turn).
+    const double tr = (double)MatAt(m, 0, 0) + MatAt(m, 1, 1) + MatAt(m, 2, 2) + MatAt(m, 3, 3);
+    const double turn = std::acos(std::clamp((tr - 2.0) * 0.5, -1.0, 1.0)); // rad
+    const double ux = MatAt(m, 0, 2), uy = MatAt(m, 1, 2), uz = MatAt(m, 3, 2);
+    const double u = std::sqrt(ux * ux + uy * uy + uz * uz); // near-plane units
+    const double s = std::clamp((u - 0.1) / 0.95, 0.0, 1.0);
+    const double a = std::clamp((turn - 0.008726646) / 0.078539816, 0.0, 1.0); // 0.5 deg .. 5 deg
+    return (float)(1.0 + 1.5 * (1.0 - std::max(s, a))); // 2.5 still .. 1 moving
+}
+
+bool Disoccluded(float expected, float farthestPrev) { return farthestPrev * 0.98f > expected; }
+
 } // namespace Taa
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -370,6 +383,22 @@ TEST(Taa, ReprojectNdcMatchesTheFullClipProductAndHandlesTheSky) {
     EXPECT_FALSE(ReprojectNdc(Reprojection(Yawed(0, 0, 0, 0), Yawed(0, 0, 0, 180.0)), 0.0f, 0.0f, 0.5f, px, py));
 }
 
+// (#4829) The z row of the reprojection gives the previous frame's depth, and the test rejects only a nearer history.
+TEST(Taa, DisocclusionRejectsOnlyANearerHistory) {
+    const Pose prev = Yawed(10.0, 1.7, -4.0, 0.0), cur = Yawed(10.5, 1.7, -4.4, 3.0);
+    const double w[3] = { 11.0, 1.0, -30.0 };
+    const H4 c = Clip(cur, w), want = Clip(prev, w);
+    const H4 r = Apply(Reprojection(prev, cur), { { c.v[0] / c.v[3], c.v[1] / c.v[3], c.v[2] / c.v[3], 1.0 } });
+    const float expected = (float)(r.v[2] / r.v[3]), stored = (float)(want.v[2] / want.v[3]);
+    EXPECT_NEAR(expected, stored, stored * 1e-4f);
+    EXPECT_FALSE(Disoccluded(expected, stored)) << "the same surface";
+    EXPECT_FALSE(Disoccluded(expected, stored * 1.01f)) << "1 % nearer: within the margin";
+    EXPECT_TRUE(Disoccluded(expected, stored * 1.1f)) << "something stood in front";
+    EXPECT_FALSE(Disoccluded(expected, stored * 0.5f)) << "a farther history is not rejected (one-sided)";
+    EXPECT_TRUE(Disoccluded(0.0f, stored)) << "sky now, a surface before";
+    EXPECT_FALSE(Disoccluded(0.0f, 0.0f)) << "sky both frames";
+}
+
 TEST(Taa, SampleWeightsUnJitterTheCurrentFrame) {
     EXPECT_FLOAT_EQ(SampleWeight(0, 0, 0, 0), 1.0f);
     // The sample nearest the true position weighs most: with the image shifted right by 0.4 px, content at pixel offset +1 sits at
@@ -389,5 +418,18 @@ TEST(Taa, BlendWeightIsTheCurrentFrameAloneWithoutHistory) {
     EXPECT_FLOAT_EQ(BlendWeight(false), 1.0f);
     EXPECT_FLOAT_EQ(BlendWeight(true), kCurrentWeight);
     EXPECT_GT(kCurrentWeight, 0.0f); EXPECT_LT(kCurrentWeight, 0.5f);
+}
+
+TEST(Taa, MotionFactorIsRelaxedWhenStillAndTightensWithMotion) {
+    Pose p = Yawed(10.0, 1.7, -4.0, 0.0); p.nearZ = 0.35f;
+    EXPECT_NEAR(MotionFactor(Reprojection(p, p)), 2.5f, 1e-5f);
+    Pose c = Yawed(10.02, 1.7, -4.0, 0.0); c.nearZ = 0.35f; // 2 cm: inside the ramp foot
+    EXPECT_NEAR(MotionFactor(Reprojection(p, c)), 2.5f, 1e-4f);
+    c = Yawed(10.5, 1.7, -4.0, 0.0); c.nearZ = 0.35f; // 50 cm: past the ramp
+    const float moved = MotionFactor(Reprojection(p, c));
+    EXPECT_GE(moved, 1.0f); EXPECT_LT(moved, 1.1f);
+    c = Yawed(10.0, 1.7, -4.0, 6.0); c.nearZ = 0.35f; // 6 deg of turn
+    const float turned = MotionFactor(Reprojection(p, c));
+    EXPECT_GE(turned, 1.0f); EXPECT_LT(turned, 1.1f);
 }
 #endif

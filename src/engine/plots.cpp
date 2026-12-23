@@ -1212,15 +1212,40 @@ int Plot::partAt(Int3 c) const {
 // (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
 // block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
 // the sun's texcoord as +2 (parts.vs takes it out).
-static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+template <class Blocks> static float SunShutPack(Blocks&& blocks, Int3 from, float terrainSky) { // blocks(cell): a part that shades stands there
     if (!gSunShutFlags) return 0.0f;
     bool shut = terrainSky < 0.45f;
-    for (int dy = 0; dy < 16 && !shut; ++dy) {
-        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
-        if (it == plot.cells.end()) continue;
-        shut = PartBlocksSky(plot.parts[it->second.part]);
-    }
+    for (int dy = 0; dy < 16 && !shut; ++dy) shut = blocks(Int3{ from.x, from.y + dy, from.z });
     return shut ? 2.0f : 0.0f;
+}
+
+// Whether the cell holds a part that shades: one read of the plot's cell map.
+static bool CellBlocksSky(const Plot& plot, Int3 c) {
+    auto it = plot.cells.find(c);
+    return it != plot.cells.end() && PartBlocksSky(plot.parts[it->second.part]);
+}
+
+static long gSkyCellReads = 0;
+long Plot_SkyCellReads() { return gSkyCellReads; }
+
+namespace {
+// (#5492) A section's light probes ask about the same cells thousands of times over, and in a large plot most reads of its
+// cell map miss the CPU cache. This keeps each answer for the length of one build, for the cells within reach of the
+// section's probes; a cell outside that box is read from the map every time.
+struct SectionSkyCells {
+    static constexpr int kReach = 20, kSide = kSectionCells + 2 * kReach; // cells: the longest probe ray is 16
+    const Plot& plot;
+    Int3 lo; // the box's lowest cell
+    std::vector<uint8_t> known = std::vector<uint8_t>((size_t)kSide * kSide * kSide, 0); // 0 not read, 1 open, 2 shaded
+    bool blocks(Int3 c) {
+        const unsigned x = (unsigned)(c.x - lo.x), y = (unsigned)(c.y - lo.y), z = (unsigned)(c.z - lo.z);
+        if (x >= kSide || y >= kSide || z >= kSide) return read(c);
+        uint8_t& k = known[((size_t)z * kSide + y) * kSide + x];
+        if (!k) k = read(c) ? 2 : 1;
+        return k == 2;
+    }
+    bool read(Int3 c) { ++gSkyCellReads; return CellBlocksSky(plot, c); }
+};
 }
 
 void Plot::touchSection(Int3 key) {
@@ -1305,7 +1330,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
-        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
+        if (SunShutPack([&](Int3 q) { return CellBlocksSky(*this, q); }, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1456,6 +1481,39 @@ void Plot::remeshAll() {
     for (const auto& kv : sections) keys.push_back(kv.first);
     for (const Int3& key : keys) touchSection(key);
     microAllDirty = true; // (#3405) the micro meshes cull against part shapes too, so they are rebuilt as well
+}
+
+void Plot::remeshWhere(const std::function<bool(const Part&)>& changed) {
+    std::unordered_set<Int3> keys;
+    for (const auto& c : cells) if (changed(parts[c.second.part])) keys.insert(SectionOf(c.first));
+    for (const Int3& key : keys) touchSection(key);
+}
+
+void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
+    struct Job { float d2; Plot* plot; Int3 key; };
+    std::vector<Job> jobs;
+    for (auto& p : plots) {
+        if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
+        const Matrix model = p->cellModel(body, renderOrigin);
+        for (const Int3& k : p->dirtyKeys)
+            jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
+    }
+    if (jobs.empty()) return;
+    PROFILE_SCOPE("plot remesh");
+    std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
+    const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unordered_set<Plot*> built;
+    for (const Job& j : jobs) {
+        Plot::Section& s = j.plot->sections[j.key];
+        j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+        built.insert(j.plot);
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
+    }
+    for (Plot* p : built) {
+        std::vector<Int3>& d = p->dirtyKeys;
+        d.erase(std::remove_if(d.begin(), d.end(), [p](const Int3& k) { return !p->sections[k].dirty; }), d.end());
+    }
 }
 
 // (#3405) One finished section: its near mesh and its far LOD mesh (the same section downsampled).
@@ -1677,6 +1735,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     std::vector<float> pos, nrm, sky; // per vertex u = how buried (1 - sky exposure; parts.vs / parts.fs, #216)
     std::vector<unsigned char> col;
     const Int3 lo = { key.x * kSectionCells, key.y * kSectionCells, key.z * kSectionCells };
+    SectionSkyCells skyCells{ *this, { lo.x - SectionSkyCells::kReach, lo.y - SectionSkyCells::kReach, lo.z - SectionSkyCells::kReach } };
     for (const Int3& c : sectionCells) {
         // Sky exposure of the cell (1 open, 0 buried ~10 m+): the terrain's own rule (materialSky's depth below
         // the original surface), from the cell centre. Parts underground took the full sky ambient (#216).
@@ -1718,10 +1777,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 for (float s : dist) {
                     const Vector3 q = Vector3Add(o, Vector3Scale(ray.d, s));
                     const Int3 qc = { (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
-                    auto it = cells.find(qc);
-                    if (it == cells.end()) continue;
-                    const Part& bp = parts[it->second.part];
-                    if (IsShape(bp.type) && PartPatternOf(bp) != PatGlass) { blocked = true; break; }
+                    if (skyCells.blocks(qc)) { blocked = true; break; }
                 }
                 if (!blocked) open += w;
             }
@@ -1734,7 +1790,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
             Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
             if (from == c) ++from.y;
-            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+            return 1.0f - cellSky + SunShutPack([&](Int3 b) { return skyCells.blocks(b); }, from, cellSky);
         };
         auto pushSky = [&](float fs) { // vertices without a face of their own
             for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
@@ -1753,10 +1809,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return it != vertexSky.end() ? it->second : (vertexSky[key] = faceSky(p, n));
         };
         auto solidCell = [&](Vector3 q) {
-            auto it = cells.find(Int3{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
-            if (it == cells.end()) return false;
-            const Part& bp = parts[it->second.part];
-            return IsShape(bp.type) && PartPatternOf(bp) != PatGlass;
+            return skyCells.blocks({ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
         };
         // (#933 layer 1) Corner ambient occlusion: a face corner looks at the 3 cells around it in the layer in front of the
         // face (the two sides and the diagonal; both sides solid = the darkest), as voxel games do. Room corners, wall/floor
@@ -1869,7 +1922,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
-        if (p.empty()) return;
+        if (p.empty() || !IsWindowReady()) return; // no window (a unit test): nothing to upload to
         m.vertexCount = (int)(p.size() / 3);
         m.triangleCount = m.vertexCount / 3;
         m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
@@ -1959,6 +2012,39 @@ static Matrix PlotSectionModel(const Plot& p, const Planetoid& body, const Rende
     return MatrixMultiply(r, bodyM);
 }
 
+namespace {
+// (#4891) The part meshes' draws into a shadow map, with the depth shader and vertex array state shared: DrawMesh binds
+// and unbinds the shader and the material's textures (resources/depth.fs samples none) around every section. Binds at
+// the first mesh, so a plot with nothing in the cascade touches no GL state.
+class PartDepthDraws {
+public:
+    explicit PartDepthDraws(const Material& m) : material(m) {}
+    PartDepthDraws(const PartDepthDraws&) = delete;
+    PartDepthDraws& operator=(const PartDepthDraws&) = delete;
+    ~PartDepthDraws() {
+        if (!bound) return;
+        rlDisableVertexArray();
+        rlDisableShader();
+    }
+    void draw(const Mesh& mesh, const Matrix& model) {
+        if (!bound) {
+            rlEnableShader(material.shader.id);
+            viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+            stack = rlGetMatrixTransform();
+            bound = true;
+        }
+        rlSetUniformMatrix(material.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(MatrixMultiply(model, stack), viewProj));
+        rlEnableVertexArray(mesh.vaoId); // every caller's mesh is uploaded (GL 4.3: it has a vertex array)
+        if (mesh.indices) rlDrawVertexArrayElements(0, mesh.triangleCount * 3, nullptr);
+        else rlDrawVertexArray(0, mesh.vertexCount);
+    }
+private:
+    const Material& material;
+    Matrix viewProj{}, stack{};
+    bool bound = false;
+};
+}
+
 // (#2672 batch H) The shapes' tile atlas (parts.fs `texture0`): loaded once; missing, the patterns stay procedural. Pixel tiles magnify nearest (#2550), minify through trilinear mips (parts.fs reads each tile's mean at mip 6).
 static Texture2D PartTiles() {
     static Texture2D tex{};
@@ -2034,7 +2120,6 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
     const double probeMicro0 = probeOn ? GetTime() : 0.0; // (#3564)
-    rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
     if (probeOn) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
@@ -2132,7 +2217,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
-    // (#3564) No rebuild here: Plot::draw runs rebuildDirty / updateMicro once a frame for every plot on the body, and
+    // (#3564) No rebuild here: PlotSet::meshDirty and Plot::draw (updateMicro) run once a frame before this, and
     // the shadow pass runs before the main pass, so a part placed this frame casts its shadow from the next one. What
     // is left is the cull. ctx.frustum is the cascade's frustum (scene.cpp renderCascade puts
     // Frustum::fromViewProj of the cascade's view-projection into the shadow context), so a plot or a section outside
@@ -2145,12 +2230,13 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     const auto casts = [&plotModel, fr](Int3 key) {
         return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM + kFreeReachM);
     };
+    PartDepthDraws draws(depth);
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections
         // cast nothing here: one tile, one depth draw.
         if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue;
         if (kv.second.mesh.vaoId && casts(kv.first)) {
-            DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second.mesh, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2161,7 +2247,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 0 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2171,7 +2257,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 1 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2563,6 +2649,13 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     }
 }
 
+// (#3552) A cell coordinate read from a save: far past any real plot, far enough from the int limits that footprint,
+// section and sky-cache offsets cannot overflow.
+static bool SaneLoadedCell(int x, int y, int z) {
+    constexpr int kMax = 1 << 24; // cells (0.5 m each)
+    return x >= -kMax && x <= kMax && y >= -kMax && y <= kMax && z >= -kMax && z <= kMax;
+}
+
 bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
@@ -2628,7 +2721,7 @@ bool PlotSet::load(FILE* f) {
             // Old saves: beams were iron.
             // (#1881) the saved number through the file's palette; a type this build doesn't have keeps its slot, empty
             const PartType type = PartPalette_Map(t);
-            if (type == PartType::Count) { p->parts.push_back(dead); continue; }
+            if (type == PartType::Count || !SaneLoadedCell(x, y, z)) { p->parts.push_back(dead); continue; }
             if (!materials && IsBeam(type)) m = BuildMaterialForItem("iron_plate");
             // A part that no longer fits still keeps its slot, so the indices after it don't shift.
             Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1), (uint8_t)std::clamp(tint, 0, 255) };
@@ -2684,6 +2777,7 @@ bool PlotSet::load(FILE* f) {
                 while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
                 MicroCell cell;
                 if (!MicroCell_Decode(text, cell) || cell.empty()) return false;
+                if (!SaneLoadedCell(cx, cy, cz)) continue; // (#3552)
                 const Int3 key{ cx, cy, cz };
                 if (p->microMin.x > p->microMax.x) p->microMin = p->microMax = key;
                 else {
@@ -2863,6 +2957,7 @@ void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderCont
     const FarTileCache* far = FarTilesOf(set);
     if (!far || !ctx.depthMaterial) return;
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    PartDepthDraws draws(*ctx.depthMaterial);
     for (const auto& kv : far->tiles) {
         const Int3& tk = kv.first;
         const FarTile& t = kv.second;
@@ -2870,7 +2965,7 @@ void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderCont
         const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
         if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
         const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
-        DrawMesh(t.mesh, *ctx.depthMaterial, model);
+        draws.draw(t.mesh, model);
         ++Plot_Stats().depthDraws;
     }
 }
@@ -3716,6 +3811,31 @@ TEST(FuzzSaves, PlotSetLoad) {
         });
 }
 
+// (#3552) A cell at the int limits in a save is dropped at the reader; a part keeps its slot so later indices do not shift.
+TEST(PlotSetSave, LoadDropsCellsAtIntLimits) {
+    MicroCell bit;
+    bit.setBox(0, 0, 0, 1, 1, 1, 0);
+    const std::string micro = MicroCell_Encode(bit);
+    const std::string path = UnitTest::ScratchDir() + "/plots.txt";
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "plots9 1\nplot 1 0.0 60000.0 0.0 3 0.0\n0 0 0 2147483646 0 0\n0 -2147483648 0 0 0 0\n0 1 2 3 0 0\n"
+               "wear 0 0.00\nformed 0\nbelts 0\nmicro 2\n2147483647 0 0 %s\n4 5 6 %s\n", micro.c_str(), micro.c_str());
+    rewind(f);
+    PlotSet set;
+    const bool ok = set.load(f);
+    fclose(f);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(set.plots.size(), 1u);
+    const Plot& p = *set.plots[0];
+    ASSERT_EQ(p.parts.size(), 3u);
+    EXPECT_EQ(p.parts[0].type, PartType::Count);
+    EXPECT_EQ(p.parts[1].type, PartType::Count);
+    EXPECT_EQ(p.partAt({ 1, 2, 3 }), 2);
+    EXPECT_EQ(p.micro.size(), 1u);
+    EXPECT_EQ(p.micro.count({ 4, 5, 6 }), 1u);
+}
+
 TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
     EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
@@ -4023,6 +4143,48 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
     const long before = Plot_Stats().byIdCalls;
     plots.farUpdate(body, ctx);
     EXPECT_EQ(Plot_Stats().byIdCalls, before);
+}
+
+// (#5690) A spent budget still builds one section a call, the nearest to the eye first; the rest stay dirty. The
+// sections are emptied first, so no mesh is uploaded (no GL here).
+TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 near = { 5, 5, 5 }, far = { 5 + 10 * kSectionCells, 5, 5 };
+    const int a = p->place({ PartType::Cube, far, 0, 0 }), b = p->place({ PartType::Cube, near, 0, 0 });
+    ASSERT_TRUE(p->remove(a));
+    ASSERT_TRUE(p->remove(b));
+    ASSERT_EQ(p->dirtySectionCount(), 2);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf(near)), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_FALSE(p->sectionDirtyAt(near));
+    EXPECT_TRUE(p->sectionDirtyAt(far));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+}
+
+// (#5690) An art swap dirties only the sections holding a part whose answer changed.
+TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
+    Planetoid body("remesh-where-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 cube = { 5, 5, 5 }, chest = { 5 + 10 * kSectionCells, 5, 5 };
+    ASSERT_GE(p->place({ PartType::Cube, cube, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Chest, chest, 0, 0 }), 0);
+    auto* const hook = gPartArtModelOf;
+    gPartArtModelOf = [](const Part&) { return true; }; // every part drawn by a model: empty meshes, no GL upload
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+    gPartArtModelOf = hook;
+    ASSERT_EQ(p->dirtySectionCount(), 0);
+    p->remeshWhere([](const Part& q) { return q.type == PartType::Chest; });
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_TRUE(p->sectionDirtyAt(chest));
+    EXPECT_FALSE(p->sectionDirtyAt(cube));
 }
 
 // (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.
@@ -4646,5 +4808,23 @@ TEST(Plot, RestoreAndPutAtKeepPartIndices) {
     EXPECT_EQ(empty.parts.size(), 5u);
     EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
     EXPECT_EQ(empty.partCount(), 1);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#5492) A section build's light probes read a cell of the plot's map once, however many rays pass through it: in a large
+// plot each read misses the CPU cache. One hollow 10x10x10 building: no ray leaves the 44^3 cells around it.
+TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    for (int x = 0; x < 10; ++x)
+        for (int y = 0; y < 10; ++y)
+            for (int z = 0; z < 10; ++z)
+                if (x == 0 || x == 9 || y == 0 || y == 9 || z == 0 || z == 9) {
+                    ASSERT_GE(p.place(Part{ PartType::Cube, { x + 3, y + 3, z + 3 }, 0, 0 }), 0);
+                }
+    const long before = Plot_SkyCellReads();
+    p.rebuildNow(nullptr);
+    EXPECT_GT(Plot_SkyCellReads(), before);
+    EXPECT_LE(Plot_SkyCellReads() - before, 44L * 44 * 44);
 }
 #endif

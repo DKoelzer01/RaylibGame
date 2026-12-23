@@ -107,7 +107,7 @@ struct FactoryStats {
 };
 
 // (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
-struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ };
+struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ long netGraphsBuilt = 0, netGraphsReused = 0; /* (#5439) cable networks' graphs */ };
 FactoryLayoutStats& Factory_LayoutStats();
 
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
@@ -216,6 +216,10 @@ namespace Factory {
     constexpr int kForgeMaxMoves = 4096;
     void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
     constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
+    // (#5373) The item an anvil's strikes work on, for the hammer gate: the recipe in progress, else the one picked, else the
+    // first input; "" with no inputs (no job: no wear). A composed copy on it (repair, re-forge) is its own job. A joined
+    // client has no recipe in progress: it reads the one the watched anvil's inputs and pick allow.
+    std::string AnvilJobItem(uint64_t bodyId, uint32_t plotId, int part);
     bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
