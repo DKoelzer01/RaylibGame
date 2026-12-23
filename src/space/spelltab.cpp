@@ -160,7 +160,7 @@ bool SendEdit(const std::string& program) {
     if (!r.ok) { GameUI_Toast(TextFormat("Inscribing failed: %s", r.error.c_str())); return false; }
     if (r.converted) {
         // The plain copy became an inscribed one in another cell: back into the hand it was in, and its drafts follow it.
-        const int cell = ses.inventory.findInstance(selItem, Focus_Record(r.book));
+        const int cell = Focus_FindCell(ses.inventory, selItem, r.book);
         if (wasHeld && cell >= 0 && cell != heldCell && ses.inventory.grid()[heldCell].empty()) ses.inventory.swapSlots(cell, heldCell);
         SpellEditor_Rekey(selItem, 0, r.book);
         selBook = r.book;
@@ -174,7 +174,7 @@ void PollPending() {
     if (!pending.on) return;
     if (gNetClient && gNetClient->focusSlotMsgs > pending.msgs0) {
         const uint32_t book = gNetClient->lastFocusSlot.book;
-        const bool mine = pending.book ? book == pending.book : LocalSession().inventory.findInstance(pending.item, Focus_Record(book)) >= 0;
+        const bool mine = pending.book ? book == pending.book : Focus_FindCell(LocalSession().inventory, pending.item, book) >= 0;
         if (mine) {
             if (pending.book == 0) {
                 SpellEditor_Rekey(pending.item, 0, book);

@@ -110,7 +110,7 @@ bool ToFloat(const std::string& v, float& out) {
 }
 // A kind a row may name: which class of item it lands on.
 bool IsKind(const std::string& k) {
-    static const char* kinds[] = { "weapon", "tool", "armour", "head", "chest", "legs", "feet", "shield", "ranged" };
+    static const char* kinds[] = { "weapon", "tool", "armour", "head", "chest", "legs", "feet", "shield", "ranged", "focus" };
     for (const char* k2 : kinds) if (k == k2) return true;
     return false;
 }
@@ -346,6 +346,8 @@ void Gear_Range(const GearRow& r, int tier, float& lo, float& hi) {
 
 std::vector<std::string> Gear_KindsOf(const std::string& cls) {
     if (cls == "ranged") return { "ranged" }; // (#3386) the pseudo-class of a launcher copy (bow, sling): affix rows of kind `ranged`
+    // (#3675) The spell foci (resources/data/foci.txt, a space table) are plain items, not composed classes.
+    if (cls == "wand" || cls == "staff" || cls == "scepter") return { "focus" };
     std::vector<std::string> out;
     const ComposedClass* c = Composed_Class(cls);
     if (!c) return out;
@@ -627,7 +629,7 @@ TEST(Gear, DefaultFilesLoad) {
     GearTablesGuard g;
     ASSERT_TRUE(Gear_Load());
     const std::vector<GearRow>& rows = Gear_Rows();
-    ASSERT_EQ(rows.size(), 50u);
+    ASSERT_EQ(rows.size(), 52u);
     int live = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].live) ++live;
@@ -635,7 +637,7 @@ TEST(Gear, DefaultFilesLoad) {
         EXPECT_LE(rows[i].lo7, rows[i].hi7) << rows[i].id;
         for (size_t j = i + 1; j < rows.size(); ++j) EXPECT_NE(rows[i].id, rows[j].id) << "ids are unique";
     }
-    EXPECT_EQ(live, 19);
+    EXPECT_EQ(live, 21);
     EXPECT_EQ(rows.back().id, "durability") << "durability stays last: file order is the roll's tie-break";
     ASSERT_NE(Gear_Row("res_all"), nullptr);
     EXPECT_EQ(Gear_Row("res_all")->minRarity, 3);
@@ -643,13 +645,22 @@ TEST(Gear, DefaultFilesLoad) {
     EXPECT_EQ(Gear_Row("leech")->minRarity, 2);
     // A bad line leaves the tables as they were: no half-swapped table.
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", ""));
-    EXPECT_EQ(Gear_Rows().size(), 50u);
+    EXPECT_EQ(Gear_Rows().size(), 52u);
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2\n", "")) << "nine columns";
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\nx | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", "")) << "one row per id";
-    EXPECT_EQ(Gear_Rows().size(), 50u) << "the rejected rows left the table alone";
+    EXPECT_EQ(Gear_Rows().size(), 52u) << "the rejected rows left the table alone";
     // A valid row with no tier rows swaps the tables in.
     EXPECT_TRUE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 1-2 | 1-2 | t\n", "")) << "no tier rows is fine";
     EXPECT_EQ(Gear_Rows().size(), 1u) << "the good row replaced the table";
+}
+
+TEST(Gear, FocusKind) { // (#3675)
+    GearTablesGuard g;
+    ASSERT_TRUE(Gear_Load());
+    const std::vector<std::string> want = { "focus_delay", "focus_recharge" };
+    for (const char* id : { "wand", "staff", "scepter" }) EXPECT_EQ(Gear_EligibleIds(id, "b=1", 1), want) << id;
+    EXPECT_FLOAT_EQ(Gear_ModsOf("wand", "b=1;r=1;a=focus_delay:80").get("focus_delay"), 0.08f);
+    EXPECT_EQ(Gear_ModsOf("weapon_sword", "r=1;a=focus_delay:80").get("focus_delay"), 0.0f);
 }
 
 TEST(Gear, Tiers) {
