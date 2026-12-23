@@ -30,6 +30,7 @@ const std::vector<std::pair<std::string, std::string>> kMoves = {
     { "player_up ", "a load with player_body rebuilds 'up' from the body at the next update (zero until then)" },
     { "player_vel ", "a load with player_body starts at rest" },
     { "last_seen ", "a player record's wall-clock stamp (whole seconds): the two saves can fall either side of a second (#2045)" },
+    { "saved_at ", "the world's wall-clock save stamp (#3553): the same second boundary" },
     { "grave_mp ", "a grave's wall-clock stamps move by the seconds since the save (Combat_LoadDone)" },
 };
 
