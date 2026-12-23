@@ -1,4 +1,5 @@
 #include "gameui.h"
+#include "pickupui.h" // (#5637)
 #include "barterui.h"
 #include "lightlevel.h"
 #include "claims.h"
@@ -849,12 +850,12 @@ static void DrawCell(int i, float cw, float cell) {
                 ImGui::Text("%s", (slot >= 0 ? Armour_Text(s.id, s.data) : parts).c_str());
                 for (const GearLine& l : Gear_AffixLines(s.id, s.data, !GearWornOut(s.id, s.data))) GearTipText(l);
                 for (const GearLine& l : GearTip_Lines(s.id, s.data, otherId, otherData)) GearTipText(l);
-                ImGui::Text("%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", d ? d->description.c_str() : "",
+                ImGui::Text("%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)\nCtrl+right-click: pickup rule", d ? d->description.c_str() : "",
                             GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
                 ImGui::EndTooltip();
             }
             else
-                ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)", d ? d->name.c_str() : s.id.c_str(),
+                ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)\nCtrl+right-click: pickup rule", d ? d->name.c_str() : s.id.c_str(),
                                   KindName(KindOf(s.id)), s.amount(), StackLimit(s.id), d ? d->description.c_str() : "",
                                   GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
         }
@@ -906,6 +907,9 @@ static void DrawGrid(float cell = 54.0f) {
     }
     ImGui::SameLine(0.0f, 8.0f); // (#887: beside the bin, a row saved)
     if (ImGui::Button("Sort (middle-click)")) { ReturnCursorStack(); inventory.sort(); }
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize("Pickup rules").x + 2.0f * ImGui::GetStyle().FramePadding.x) ImGui::NewLine();
+    if (ImGui::Button("Pickup rules")) PickupUI_Open(""); // (#5637)
     ImGui::SameLine();
     // Deposit (button or Q): items a nearby chest already holds go into it.
     const int nChests = uiWorld ? (int)Storage_NearbyChests(*uiWorld).size() : 0;
@@ -2389,10 +2393,11 @@ static bool PointerOutsideWindows() {
 static bool tabWindowJustOpened = true, tabWindowUnsaved = false; // (#1080) place it from settings on opening; a move or resize to save
 void GameUI_Draw(Scene& world) {
     uiWorld = &world;
+    inventory.onHand = &cursorStack; // (#5637)
     RecipeBook_Update(); // new recipes: a toast
     RunCraftQueue(); // (#824) queued crafts, window open or not
     BarterUI_Draw(); // (#3781) the caravan's barter window, open or not
-    if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
+    if (!inventoryOpen) { PickupUI_Close(); SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
     if (cursorStack.empty()) cursorCredited = false; // (#1728)
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
     CheckContainer(world);
@@ -2492,6 +2497,7 @@ void GameUI_Draw(Scene& world) {
         }
         if (items) ImGui::Columns(1);
         ImGui::EndChild();
+        PickupUI_Draw(); // (#5637) the pickup rules pop-up
     }
     ImGui::End();
     ImGui::PopStyleColor();
@@ -2520,7 +2526,7 @@ void GameUI_Draw(Scene& world) {
     }
     // The item rules (#862), once a frame: the mouse and keys with the slot under the mouse (Alt-clicks open the database).
     const bool heldBefore = !cursorStack.empty(); // (#894: only a stack already held when the click came may be dropped by it)
-    if (!io.KeyAlt && !databaseOpen) {
+    if (!io.KeyAlt && !databaseOpen && !PickupUI_IsOpen()) {
         SlotInput in;
         in.lPress = ImGui::IsMouseClicked(ImGuiMouseButton_Left); in.rPress = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
         in.mPress = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
@@ -2539,11 +2545,13 @@ void GameUI_Draw(Scene& world) {
         if (screen == GameScreen::Catalog) grids.push_back(&catalogGrid);
         SlotRules_SetHeld(&cursorStack);
         SlotRules_SetGrids(grids);
-        SlotRules_Frame(in, hoverGrid, hoverSlot);
+        // (#5637) Ctrl+right-click on your own item: its pickup rule (a plain right-click still takes half or puts one down)
+        if (in.rPress && in.ctrl && PickupUI_CtrlRightClick(hoverGrid == &playerGrid ? hoverSlot : -1, cursorStack)) SlotRules_Cancel();
+        else SlotRules_Frame(in, hoverGrid, hoverSlot);
     }
     // A click outside every window drops the held stack (right-click: one unit) at the feet (#564). Only a stack held before
     // this click, and only outside every window even while a cell's button is active (#894: a pickup click dropped it).
-    if (heldBefore && !cursorStack.empty() && PointerOutsideWindows()) {
+    if (heldBefore && !cursorStack.empty() && PointerOutsideWindows() && !PickupUI_IsOpen()) {
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) DropCursor(cursorStack.centi);
         else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) DropCursor(100);
     }
@@ -2883,6 +2891,7 @@ std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::str
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
 bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window does
+    if (inventoryOpen && PickupUI_IsOpen()) { PickupUI_Close(); return true; } // (#5637)
     if (inventoryOpen && assemblyWinOpen && screen == GameScreen::Crafting) { assemblyWinOpen = false; return true; } // (#1723 s3) Esc closes the assembly window first
     if (inventoryOpen && recipePageOpen && screen == GameScreen::Crafting) { recipePageOpen = false; return true; }
     return inventoryOpen && screen == GameScreen::Quests && QuestTree_ClosePopout();

@@ -235,6 +235,9 @@ constexpr int kMaxPins = 3;
 bool QuestBook_Pin(int tier, int task, bool on);   // false: already kMaxPins pinned (or no such task)
 bool QuestBook_Pinned(int tier, int task);
 const std::vector<std::pair<int, int>>& QuestBook_Pins();
+// (#5637) The text of the first pinned, unfinished task that needs more than `kept` of `item`: a "get" of it, or a "get" /
+// "place" whose own recipe takes it (one step, no deeper). "" = none.
+std::string QuestBook_PinnedNeed(const std::string& item, double kept);
 void QuestBook_ClearPins();
 void QuestBook_SavePins(FILE* f);
 bool QuestBook_LoadPinLine(const char* tok, FILE* f);

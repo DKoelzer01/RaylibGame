@@ -793,6 +793,20 @@ static int DrawWrapped(const std::string& text, int x, int y, int chars, int siz
 namespace { std::vector<std::pair<int, int>> pins; }
 const std::vector<std::pair<int, int>>& QuestBook_Pins() { return pins; }
 bool QuestBook_Pinned(int tier, int task) { return std::find(pins.begin(), pins.end(), std::make_pair(tier, task)) != pins.end(); }
+std::string QuestBook_PinnedNeed(const std::string& item, double kept) {
+    for (const auto& [t, k] : pins) {
+        if (k >= QuestBook_TaskCount(t) || QuestBook_TaskDone(t, k)) continue;
+        const Task& task = tiers[t].tasks[k];
+        if (task.kind != "get" && task.kind != "place") continue;
+        const double n = task.kind == "get" ? task.n : 1.0;
+        bool needs = task.kind == "get" && ItemMatches(task.target, item) && n > kept;
+        for (const Recipe& r : itemDB.recipes())
+            if (!needs && r.output == task.target)
+                for (const auto& in : r.inputs) needs = needs || (ItemMatches(in.first, item) && in.second * std::ceil(n / std::max(1, r.outputCount)) > kept);
+        if (needs) return task.text;
+    }
+    return "";
+}
 bool QuestBook_Pin(int tier, int task, bool on) {
     const auto it = std::find(pins.begin(), pins.end(), std::make_pair(tier, task));
     if (!on) { if (it != pins.end()) pins.erase(it); return true; }
