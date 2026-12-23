@@ -198,6 +198,42 @@ void Sheets(const PlanetField& f, const DevRiver& dev, Vector3 o, Vector3 e, Vec
     }
 }
 
+// From a camera to the sheet's vertices: what is solid in the way (#2516: the sheet only shows without the depth test).
+void Rays(const PlanetField& f, const DevRiver& dev, const DevRiver::View& v, Vector3 eyeDir, Vector3 o, Vector3 e, Vector3 n) {
+    const Vector3 eye = eyeDir * (f.radius + v.eyeAlt);
+    for (const DevRiver::Sheet& sh : dev.sheets)
+        for (float fp : { 0.0f, 0.5f, 1.0f }) {
+            Mesh mesh{ f, fp > 0.0f ? fp : 0.5f, o, e, n, {} };
+            long tried = 0, inSolid = 0, underMesh = 0;
+            int shown = 0;
+            double behind = 0.0;
+            for (size_t i = 0; i < sh.verts.size(); i += 53) {
+                if (sh.verts[i].alpha <= 0.0f) continue;
+                const Vector3 p = { (float)sh.verts[i].pos.x, (float)sh.verts[i].pos.y, (float)sh.verts[i].pos.z };
+                const float len = Vector3Distance(eye, p);
+                float first = -1.0f, firstMesh = -1.0f;
+                for (float t = 2.0f; t <= len && (first < 0.0f || firstMesh < 0.0f); t += 0.1f) {
+                    const Vector3 q = Vector3Lerp(eye, p, t / len);
+                    if (first < 0.0f && f.density(q, nullptr, fp) >= ISO_LEVEL) first = t;
+                    if (firstMesh < 0.0f && Vector3Length(q) - f.radius < mesh.ground(Vector3Normalize(q))) firstMesh = t;
+                }
+                ++tried;
+                underMesh += firstMesh >= 0.0f;
+                if (first < 0.0f) continue;
+                ++inSolid;
+                behind += len - first;
+                if (shown++ < 6) {
+                    const Vector3 q = Vector3Lerp(eye, p, first / len);
+                    printf("watergap: ray fp %.1f v %zu share %.2f: eye to vertex %.1f m, solid at %.1f m, there alt %.2f, height field %.2f; vertex alt %.2f, field under it %.2f\n",
+                           fp, i, sh.verts[i].share, len, first, Vector3Length(q) - f.radius, f.elevation(Vector3Normalize(q), fp), Vector3Length(p) - f.radius, f.elevation(Vector3Normalize(p), fp));
+                }
+            }
+            printf("watergap: rays %s fp %.1f: %ld, blocked by the density %ld (vertex %.1f m behind on average), by the height lattice %ld\n",
+                   v.name.c_str(), fp, tried, inSolid, inSolid ? behind / inSolid : 0.0, underMesh);
+        }
+    fflush(stdout);
+}
+
 Vector3 LatLon(float latDeg, float lonDeg) {
     const float la = latDeg * DEG2RAD, lo = lonDeg * DEG2RAD;
     return { cosf(la) * cosf(lo), sinf(la), cosf(la) * sinf(lo) };
@@ -236,6 +272,11 @@ SCENARIO("world/devriver-water") {
         for (const DevRiver::View& v : file->views)
             printf("watergap: view %s: %.0f m to its subject\n", v.name.c_str(),
                    Vector3Distance(LatLon(v.eyeLat, v.eyeLon) * (f.radius + v.eyeAlt), LatLon(v.atLat, v.atLon) * (f.radius + v.atAlt)));
+        if (std::getenv("RAYLIBGAME_WATERGAP_RAYS")) {
+            for (const DevRiver::View& v : file->views)
+                if (dev && v.name == "eye-fall") Rays(f, *dev, v, LatLon(v.eyeLat, v.eyeLon), o, e, n);
+            return true;
+        }
         if (std::getenv("RAYLIBGAME_WATERGAP_SHEETS")) { if (dev) Sheets(f, *dev, o, e, n); fflush(stdout); return true; }
         Gaps(f, segs, o, e, n);
         for (const DevRiver::View& v : file->views)
