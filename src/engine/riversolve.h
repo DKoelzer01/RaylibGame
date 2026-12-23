@@ -16,6 +16,7 @@ struct Node {
     float s = 1.0f;      // sqrt(discharge)
     bool held = false;   // keeps today's level (lakes; everything outside the basin being solved)
     bool anchor = false; // the graded base starts afresh here (lakes and filled basins)
+    bool shore = false;  // beside held water: never raised above today's level (the ground there stays under the water)
 };
 
 constexpr float kMaxSlope = 0.15f; // the steepest link, where the limit allows it
@@ -53,9 +54,12 @@ inline std::vector<float> Graded(const std::vector<int>& topo, const std::vector
 }
 
 // The valley floor: within `limit` m of today's (up or down, never under its mouth), no link steeper than maxSlope where
-// that band allows it, and otherwise as near the target G as the band and "downhill" permit. Held nodes and mouths keep
-// today's level. The result never rises going downstream. A rock cut comes on top of the limit and is not made here (the
-// working values: floor 100 + cut 20 = 120 m down).
+// that can be done without lifting a node above today's level, and otherwise as near the target G as the band and
+// "downhill" permit. The slope limit never lifts a node above today's level: where the river above cannot come down far
+// enough, the step stays steep there (a fall), and the reaches below are not perched over their lake. Held nodes, shore
+// nodes (the two rings round held water) and mouths keep today's level. The result never rises
+// going downstream. A rock cut comes on top of the limit and is not made here (the working values: floor 100 + cut 20 =
+// 120 m down).
 inline std::vector<float> Fit(const std::vector<int>& topo, const std::vector<Node>& nodes, const std::vector<float>& G,
                               float limit, float maxSlope = kMaxSlope) {
     const int n = (int)nodes.size();
@@ -64,14 +68,14 @@ inline std::vector<float> Fit(const std::vector<int>& topo, const std::vector<No
     for (int k = 0; k < n; ++k) {
         const bool fixed = nodes[k].down < 0 || nodes[k].held;
         lo[k] = fixed ? nodes[k].level : std::max(nodes[k].level - limit, mouth[k]);
-        hi[k] = fixed ? nodes[k].level : nodes[k].level + limit;
+        hi[k] = fixed || nodes[k].shore ? nodes[k].level : nodes[k].level + limit;
     }
     for (int k : topo) { // sources first: what the rivers above allow
         const int p = nodes[k].down;
         if (p < 0) continue;
         lo[k] = std::min(lo[k], hi[k]);
         hi[p] = std::min(hi[p], hi[k]);
-        if (nodes[p].down >= 0) lo[p] = std::max(lo[p], lo[k] - maxSlope * nodes[k].len);
+        if (nodes[p].down >= 0) lo[p] = std::max(lo[p], std::min(lo[k] - maxSlope * nodes[k].len, nodes[p].level));
     }
     for (int i = n - 1; i >= 0; --i) { // downstream first
         const int k = topo[i], p = nodes[k].down;
