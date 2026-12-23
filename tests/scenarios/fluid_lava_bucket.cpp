@@ -2,10 +2,12 @@
 // A 2.2 m ball is carved into the sandbox's flat ground, 3 m^3 of lava poured into it and left to pool. An empty bucket in
 // hand, aimed at the pit's floor: TerrainTool_Bucket turns it into one "lava_bucket" (no empty bucket left, the held tool
 // follows) and the lava in the pit falls by about 1 m^3. Then aimed at the ground beside the pit, the same call pours it:
-// the bucket is empty again and 1 m^3 of lava is on the ground (no water appears).
+// the bucket is empty again and 1 m^3 of lava is on the ground (no water appears). (#5567) The pour is the player's RMB
+// (TerrainTool_Update), and a second lava bucket is poured from the off hand with the off-hand key.
 #include "scenario.h"
 #include "fluid.h"
 #include "player.h"
+#include "playerinput.h"
 #include "playersession.h"
 #include "terraintool.h"
 #include "voxel.h"
@@ -74,7 +76,9 @@ SCENARIO("fluid/lava-bucket") {
         auto& inv = LocalSession().inventory;
         S.side0 = Fluid::FluidAt(*c.body, hl, 3.0f, S.lava);
         const float water0 = Fluid::FluidAt(*c.body, hl, 3.0f, 0);
-        TerrainTool_Bucket(c.world);
+        terrainTool.holdingItem = false;
+        PlayerInput in; in.press(Act::Secondary); // (#5567) the player's RMB, not the direct call
+        TerrainTool_Update(c.world, in, true);
         c.check("the bucket is empty again", inv.count("bucket") == 1 && inv.count("lava_bucket") == 0);
         c.check("the held tool is the empty bucket", terrainTool.heldTool == "bucket");
         c.lt("no water in the poured spot yet (m^3)", water0, 0.01);
@@ -88,6 +92,23 @@ SCENARIO("fluid/lava-bucket") {
         c.note(TextFormat("lava beside the pit %.2f -> %.2f m^3, water %.3f m^3", S.side0, side, water));
         c.gt("the poured bucket added about 1 m^3 of lava (m^3)", side - S.side0, 0.7);
         c.lt("no water appeared (m^3)", water, 0.01);
+        return true;
+    });
+    s.step("the off-hand key with a lava bucket in the off hand", 20.0, [](ScenarioCtx& c) {
+        c.camera(At(S.spot, 0.0f, 3.0f, -2.0f), S.spot, S.up);
+        c.waitingFor("the key taken by the frame");
+        auto& g = LocalSession().inventory.grid();
+        static bool pressed = false;
+        if (c.t < 0.5) { pressed = false; return false; }
+        if (!pressed) {
+            g[Inventory::kOffHand] = InvSlot{ "lava_bucket", 100 };
+            terrainTool.heldTool.clear();
+            gFakePressed |= 1ull << (int)Act::OffHandUse; // (#2369) read by this frame's key handling
+            pressed = true;
+            return false;
+        }
+        if (c.t < 1.5) return false;
+        c.check("the off hand holds the empty bucket after the key", g[Inventory::kOffHand].id == "bucket");
         return true;
     });
 }
