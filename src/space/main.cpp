@@ -11310,7 +11310,6 @@ int main(int argc, char** argv)
         gFrameSimSteps = paused ? -1 : simSteps;
         gFrameDroppedSim = paused ? 0.0 : std::max(0.0, (double)GameFrameTime() - frameDt) + (gSimDropped - simDroppedBefore);
         if (gameState == 1 && gameInput && alive && !loading && !ship.piloted && !Rocket_Boarded() && !player.flyMode) player.look(PlayerInput_Frame().look);
-        if (gameState == 1 && !paused && alive && !loading && !ship.piloted && !Rocket_Boarded()) Animals_LockOnView(world, frameDt); // (#1216) the soft lock-on eases the view
         for (int simStep = 0; simStep < simSteps; ++simStep) {
         const float simDt = SimDt();
         PlayerSession& session = LocalSession(); // single-player: one session (#313); a server steps each one
@@ -11692,7 +11691,15 @@ int main(int argc, char** argv)
                 const Vector3 t = Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)));
                 player.forward = Vector3Normalize(Vector3Subtract(Vector3Scale(Vector3Normalize(t), 0.8f), player.up)); // ~50 deg down
             }
-            if (!ship.piloted && !Rocket_Boarded()) { if (!gScenarioCamera) player.applyToCamera(world); Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); } // hit shake (#165); a scenario's own camera (#1105)
+            if (!ship.piloted && !Rocket_Boarded()) {
+                if (!gScenarioCamera) player.applyToCamera(world);
+                // (#1216) the soft lock-on eases the view; (#1712) after the camera is placed, so it aims from this frame's eye
+                if (gameState == 1 && !paused && alive && !loading) {
+                    Animals_LockOnView(world, frameDt);
+                    if (!gScenarioCamera && !player.flyMode) world.camera.target = Vector3Add(world.camera.position, player.forward);
+                }
+                Combat_ShakeCamera(world, LocalSession(), settings.reduceMotion); // hit shake (#165); a scenario's own camera (#1105)
+            }
             else if (Rocket_Boarded()) Rocket_View(world, PlayerInput_If(gameInput && alive, PlayerInput_Frame()), SimAlpha());
             if (bench && benchTelescope > 0.0f && !ship.piloted) AimAtTelescopeTarget(world); // after the camera is placed (#1337)
             { MAIN_BUDGET("machines", 1.0); Machine_Update(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); } // after the camera: aims with this frame's view (#285, as #222)

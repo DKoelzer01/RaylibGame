@@ -1376,6 +1376,21 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   tethered drones on the Belt); vehicles can travel by rocket or gate; a planet's export can be a vehicle part.
 - **Rails are Create-style:** track, stations, schedules, trains assembled as contraptions, station loaders into the item
   and fluid networks; colonists take work orders to lay track.
+- **Contraptions work as in Create and its addons (user, 2026-12-22, #5420 (contraption bearing)):** they are driven by the
+  rotation network. A higher RPM turns the bearing faster; no fixed speeds. "Basically exactly how Create and its addons
+  (Create Aeronautics and others) work" is the model for every contraption part, so a deliberate difference from Create
+  needs a stated reason. The bearing's cost is approved: 4 iron plate, 2 iron rod, 1 cogwheel.
+- **Planner reading of that ruling (revertible):** a bearing turns at its shaft's RPM (RPM x 6 degrees a second), in the
+  shaft's direction, and loads the network with stress; pistons and gantries follow RPM too; vehicles (#3841) take Create
+  Aeronautics as their reference. The bearing's quest row stays hidden before T2.
+- **Overload keeps slowing the network (user, 2026-12-22);** it does not stop it as Create does. Shaft speed limits may
+  depend on the shaft's material, with uses for thousands or tens of thousands of RPM in the mid to late game (#5636).
+- **A physics library is fine for vehicles (user, 2026-12-22)** if it is robust and fits our needs: trial first (#5635).
+- **Inventory and cargo (user, 2026-12-22, #5634):** items have weight, tools only a little, with no free allowance per
+  material; fewer starting slots, with suit mods and upgrades adding slots; upgradable backpacks and pouches (like the
+  Sophisticated Backpacks mod) for a few each of many types, with less weight inside. Stack sizes stay. Agreed safeguards:
+  small cells in pouches, starting slots set after measuring, a free pickup filter, packs inside the normal inventory
+  screen. Full design: docs/project/design/contraptions-vehicles-cargo.md.
 
 ## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
 
@@ -2093,6 +2108,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   12:55 CST), two minutes before the message above. The Planner holds that work until step 3 (walls by rock); revertible.
 - Planner's targets, GUESS, revertible: 20-35 falls over 5 m per 100 km, each with a stored cause; no fixed spacing, so
   they may cluster. First a cheap offline test on one mountain and one lowland basin, judged by the user.
+- **Spacing of falls over 5 m after step 2 (user, 2026-12-22, 20:03 CST):** option A, a hard-over-soft share of 0.3. That
+  is calculated as about one fall per 5.1 km of larger river (draining at least 4 km2) on seed 42 and one per 3.4 km on
+  seed 2554, as an average; falls may still cluster. Not chosen: B, share 0.1 (one per 8.9 and 5.6 km).
 
 ## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
 - The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
@@ -2137,3 +2155,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 ## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
 - A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
+
+## Trader AI: the model does the dialog, rules do the economy (user, 2026-12-22, 19:49 CST, #164, #3212)
+- The user: "the main appeal is for the actual dialog and interaction, not so much the trade system itself - it should
+  always have the rule-based economy behind it with strict minimums and maximums that the player could barter down to based
+  on their relationship."
+- So the model never sets a price, a limit or a deal; rules on the host do. How far a player can barter depends on their
+  relationship with that trader. Training and its scores are judged on dialog first.
+- Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
+  player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
+  from anywhere only while the host has the trader switched on.
