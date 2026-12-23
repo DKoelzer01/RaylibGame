@@ -389,7 +389,9 @@ void Draw() {
                 if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); }
             }
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", HoverText(idx, buildTool.material).c_str()); // (#3406 item 5)
+        const bool forced = idx == testHoverTile; // capture only
+        if (forced) ImGui::SetNextWindowPos(ImGui::GetItemRectMax());
+        if (forced || ImGui::IsItemHovered()) ImGui::SetTooltip("%s", HoverText(idx, buildTool.material).c_str()); // (#3406 item 5)
         ImGui::SameLine();
         char lbl[32];
         snprintf(lbl, sizeof(lbl), "%s##fav%d", IsFavourite(idx) ? "star on" : "star", idx);
