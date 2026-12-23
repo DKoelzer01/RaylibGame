@@ -2627,26 +2627,37 @@ TEST(SweSeam, TrueBedLakeAtRestBitExact) {
     }
 }
 
-// Gate: a step inside one layer at the seam holds water back both ways: 2D bed 0.6 m over the box's floor or the box's 0.6 m
-// over the 2D bed. Water under the step stays, bit-exact; water over it runs off until under 2 mm stand over the step.
-TEST(SweSeam, TrueBedStepHoldsWaterBack) {
-    for (bool boxHigh : { false, true })
-        for (int64_t depth : { 500000ll, 900000ll }) {
-            // the low side fills columns 0..5 with water, the high side (6..11) starts dry; the box is the low or the high side
-            auto sc = SlopeSeam(Cfg2(12, 3, 1000), C3(6, 3, 3), boxHigh ? 6 : 0, 0, [](int i, int) -> int64_t { return i >= 6 ? 600000 : 0; });
-            for (int j = 0; j < 3; ++j)
-                for (int i = 0; i < 6; ++i) { if (boxHigh) sc->g.setDepthUm(i, j, (int32_t)depth); else sc->c.setFillUm(i, j, 0, (int32_t)depth); }
-            // a drain at the far end of the high side
-            for (int j = 0; j < 3; ++j) { if (boxHigh) sc->c.setSourceMm3s(5, j, 0, -1000000000); else sc->g.setSourceMm3s(11, j, -1000000000); }
-            const uint64_t h0 = sc->s.stateHash();
-            for (int n = 0; n < 1200 * 40; ++n) sc->s.step(25000);
-            const double behind = (boxHigh ? sc->g.totalUm() : sc->c.totalUm()) / 18e6;
-            std::printf("[ swe3 ] seam step 0.6 m, %s high, water %.1f m deep: %.4f m behind it after 20 min\n", boxHigh ? "box" : "2D", depth * 1e-6, behind);
-            EXPECT_EQ(sc->s.massErrorUm(), 0);
-            EXPECT_EQ(sc->s.seamErrorUm(), 0);
-            if (depth < 600000) EXPECT_EQ(sc->s.stateHash(), h0);
-            else { EXPECT_GE(behind, 0.5999); EXPECT_LT(behind, 0.602); }
+// Gate: Swe3Share.SillDrainsAtAnySubstep's sill (0.6 m, column 6 of 12, water 0.9 m deep behind it, until it stands still for 5
+// minutes or 2 hours) with the seam on the sill's upstream side: the box behind a 2D sill, and the 2D grid behind a sill in the
+// box. At most 2 mm stay over it, as there. Water 0.5 m deep stays, bit-exact.
+TEST(SweSeam, TrueBedSillAtTheSeam) {
+    auto run = [](bool boxSill, int64_t depth) {
+        auto sc = SlopeSeam(Cfg2(12, 3, 1000), C3(6, 3, 3), boxSill ? 6 : 0, 0, [](int i, int) -> int64_t { return i == 6 ? 600000 : 0; });
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 6; ++i) { if (boxSill) sc->g.setDepthUm(i, j, (int32_t)depth); else sc->c.setFillUm(i, j, 0, (int32_t)depth); }
+        const uint64_t h0 = sc->s.stateHash();
+        auto over = [&] { return (boxSill ? sc->g.totalUm() : sc->c.totalUm()) / 18e3 - 600; };
+        double was = over();
+        int minutes = 0;
+        for (int same = 0; minutes < 120 && same < 5; ++minutes) {
+            for (int n = 0; n < 2400; ++n) sc->s.step(25000);
+            const double now = over();
+            same = std::fabs(now - was) < 0.0005 ? same + 1 : 0;
+            was = now;
         }
+        EXPECT_EQ(sc->s.massErrorUm(), 0);
+        EXPECT_EQ(sc->s.seamErrorUm(), 0);
+        if (depth < 600000) EXPECT_EQ(sc->s.stateHash(), h0);
+        std::printf("[ swe3 ] sill at the seam, %s: water %.1f m deep behind it, %.4f mm over the sill after %d min\n",
+                    boxSill ? "2D water, sill in the box" : "box water, 2D sill", depth * 1e-6, was, minutes);
+        return was;
+    };
+    for (bool boxSill : { false, true }) {
+        run(boxSill, 500000);
+        const double over = run(boxSill, 900000);
+        EXPECT_GE(over, 0.0);
+        EXPECT_LE(over, 2.0);
+    }
 }
 
 // Gate: exact mass and seam ledger every substep, no negative fill or depth, and one hash on 1, 4 and 8 threads and with 3D
