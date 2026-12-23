@@ -78,9 +78,9 @@ SCENARIO("world/s0-sample") {
         // A river: the test spot's fall, 128 m round it.
         const Vector3 spot = s0terrain::DirAt(0.0f, 0.0f, R);
         s0terrain::Table river;
-        const double t0 = GetTime();
+        const double t0 = GetTime(); // wall-clock: a metric
         if (!c.check("the river rectangle samples", sample(spot, 128, nullptr, river), why)) return true;
-        c.metric("128x128 sample (s)", (float)(GetTime() - t0), "s");
+        c.metric("128x128 sample (s)", (float)(GetTime() - t0), "s"); // wall-clock: a metric
         int in = 0, out = 0;
         for (const s0terrain::Reach& r : river.reaches) {
             (r.inflow ? in : out)++;
@@ -93,25 +93,36 @@ SCENARIO("world/s0-sample") {
         c.metric("walled edge columns", (float)river.walledColumns);
         c.check("river: the rock stands at the bed", BedsOff(river) == 0, std::to_string(BedsOff(river)));
 
-        // The bowl of the fall's plunge pool (0.7 of the fall record's radius) starts wet.
+        // The bowl of the fall's plunge pool (0.7 of the fall record's radius) starts wet. Dry columns out to the full
+        // radius are only noted.
         {
             const float floorM = river.floorM;
-            int inPool = 0, dry = 0;
+            int inPool = 0, dry = 0, rimDry = 0;
             net->forEachFallNear(s0terrain::DirAt(16.0f, 0.0f, R), 30.0f, [&](const RiverNetwork::Fall& fl) {
                 if (fl.poolRadius <= 0.0f) return;
                 const Vector3 lip = Vector3Scale(fl.lip, R), centre = Vector3Add(lip, Vector3Scale(fl.down, 0.6f * fl.poolRadius));
                 for (int j = 1; j < river.ny - 1; ++j)
                     for (int i = 1; i < river.nx - 1; ++i) {
                         const Vector3 p = Vector3Scale(river.columnDir(i, j, R), R);
-                        if (Vector3Distance(p, centre) >= 0.7f * fl.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), fl.down) < 0.0f) continue;
+                        if (Vector3Distance(p, centre) >= fl.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), fl.down) < 0.0f) continue;
                         if (floorM + (float)((double)river.bedUm[(size_t)j * river.nx + i] * 1e-6) >= fl.top - fl.drop - 0.05f) continue;
                         const size_t q = (size_t)j * river.nx + i;
-                        ++inPool;
-                        dry += river.riverUm[q] + river.lakeUm[q] == 0;
+                        const bool isDry = river.riverUm[q] + river.lakeUm[q] == 0;
+                        if (Vector3Distance(p, centre) < 0.7f * fl.poolRadius) { ++inPool; dry += isDry; continue; }
+                        if (!isDry) continue;
+                        ++rimDry;
+                        const Vector3 d = river.columnDir(i, j, R);
+                        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+                        const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+                        c.note("dry rim column " + std::to_string(i) + "," + std::to_string(j) + ": from centre " + std::to_string(Vector3Distance(p, centre))
+                               + " source kind " + std::to_string((int)ws.kind) + " level " + std::to_string(ws.level) + " bed " + std::to_string(BedM(river, i, j))
+                               + " lower water " + std::to_string(fl.top - fl.drop) + " river dist " + std::to_string(hit.found ? hit.dist : -1.0f)
+                               + " half width " + std::to_string(hit.found ? hit.halfWidth : 0.0f) + " hit level " + std::to_string(hit.found ? hit.level : 0.0f));
                     }
                 c.note("pool radius " + std::to_string(fl.poolRadius) + " half width " + std::to_string(fl.halfWidth));
             });
             c.metric("plunge-pool columns under the lower water", (float)inPool);
+            c.metric("dry plunge-pool rim columns", (float)rimDry);
             c.check("the plunge pool starts wet", inPool > 0 && dry == 0, std::to_string(dry) + " dry of " + std::to_string(inPool));
         }
         const int64_t err = Run(river, 400);
@@ -147,24 +158,24 @@ SCENARIO("world/s0-sample") {
             s0terrain::Rect west = r, east = r;
             west.i0 = -64; east.i0 = 0;
             s0terrain::Table a, b;
-            const double t1 = GetTime();
+            const double t1 = GetTime(); // wall-clock: a metric
             std::string wa, wb;
             std::thread other([&] { s0terrain::SampleGround(f, nullptr, west, a, &wa); });
             s0terrain::SampleGround(f, nullptr, east, b, &wb);
             other.join();
-            c.metric("two 64x64 chunks on two threads (s)", (float)(GetTime() - t1), "s");
+            c.metric("two 64x64 chunks on two threads (s)", (float)(GetTime() - t1), "s"); // wall-clock: a metric
             s0terrain::Table one;
-            const double t2 = GetTime();
+            const double t2 = GetTime(); // wall-clock: a metric
             s0terrain::SampleGround(f, nullptr, east, one, &why);
-            c.metric("one 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t2)), "ms");
+            c.metric("one 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t2)), "ms"); // wall-clock: a metric
             TerrainDeltasBuilder db{ TerrainDeltas{} };
             TerrainEdit dent{ Vector3Scale(one.columnDir(32, 32, R), R + BedM(one, 32, 32)), 3.0f, -1.0f, true };
             db.apply(dent, f);
             const auto edits = db.finish();
             s0terrain::Table dug;
-            const double t3 = GetTime();
+            const double t3 = GetTime(); // wall-clock: a metric
             s0terrain::SampleGround(f, edits.get(), east, dug, &why);
-            c.metric("one edited 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t3)), "ms");
+            c.metric("one edited 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t3)), "ms"); // wall-clock: a metric
             s0terrain::Table dugJob;
             std::thread job([&] { s0terrain::SampleGround(f, edits.get(), east, dugJob, &wa); });
             s0terrain::SampleGround(f, edits.get(), east, dug, &why);
