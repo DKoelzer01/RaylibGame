@@ -12,6 +12,7 @@
 #include "underground.h"
 #include "biomevariants.h"
 #include "envflag.h"
+#include "s0terrain.h"
 #include "utils/logger.h"
 #include "erosion.h"
 #include "detmath.h"
@@ -1007,6 +1008,8 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 }
             }
         }
+        // (#5655) The S0 test spot's lake basin, last, so the rivers' own shaping is under it. Off: nothing.
+        if (s0terrain::Enabled() && fieldSeed == s0terrain::kFieldSeed) h = s0terrain::Ground(dir, radius, h);
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the
