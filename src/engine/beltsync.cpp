@@ -11,6 +11,24 @@ uint32_t Belt_PlotChecksum(const std::vector<BeltLine>& lines) {
     return h;
 }
 
+bool TubeSync_Fits(const std::vector<ConduitRun>& runs, const std::vector<BeltLine>& lines,
+                   const std::vector<ConduitRun>& tubeRuns, const std::vector<TubeLine>& tubes) {
+    if (tubes.size() > kTubeSyncMaxLines || tubeRuns.size() != tubes.size()) return false;
+    // Worst-case bytes: a line's header, its run's points (3 varints), its outs, and a full line of items or packets.
+    uint64_t bytes = 0, outs = 0, packets = 0;
+    for (const ConduitRun& r : runs) bytes += 96 + 15 * (uint64_t)r.points.size();
+    for (const BeltLine& l : lines) bytes += 9 * (uint64_t)(l.length / kBeltGap + 1);
+    for (size_t i = 0; i < tubes.size(); ++i) {
+        const TubeLine& l = tubes[i];
+        if (l.outs.size() > kTubeSyncMaxOuts || l.filter.size() > (size_t)kTubeFilterMax) return false;
+        const uint64_t room = (uint64_t)(l.length / kTubeGap + 1);
+        outs += l.outs.size();
+        packets += room;
+        bytes += 96 + 15 * (uint64_t)tubeRuns[i].points.size() + 5 * (uint64_t)l.filter.size() + 10 * (uint64_t)l.outs.size() + 11 * room;
+    }
+    return outs <= kTubeSyncMaxTotalOuts && packets <= kTubeSyncMaxPackets && bytes <= kTubeSyncMaxBytes;
+}
+
 uint32_t BeltSync_Checksum(uint32_t belts, const std::vector<TubeLine>& tubes) {
     return tubes.empty() ? belts : (belts ^ Tube_PlotChecksum(tubes)) * 16777619u;
 }
@@ -420,6 +438,27 @@ TEST(BeltSync, ATubeEventThatDoesNotFitAsksForASnapshot) {
         rep.push(1, srv.step + 1, { e }, 0);
         EXPECT_FALSE(rep.playAll()) << kind;
         EXPECT_TRUE(rep.needResync()) << kind;
+    }
+}
+
+// (#3814) A replica whose tube state drifted from the server's (another destination or item in a packet) asks for a snapshot.
+TEST(BeltSync, ATubeStateDriftAsksForASnapshot) {
+    ConduitRun run; run.id = 1; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2; run.points = { { 0, 0, 0 }, { 40, 0, 0 } };
+    TubeLine line = Tube_MakeLine(run, 4);
+    line.end = TubeEnd::Sink; line.sink = 2;
+    ASSERT_TRUE(Tube_TryInsert(line, { 1, 0, 2 }, 0));
+    std::vector<TubeLine> server = { line };
+    TubeSync_Step(server, [](int, int) { return false; }, [](int, int) { return false; }, nullptr);
+    const uint32_t sum = BeltSync_Checksum(Belt_PlotChecksum({}), server);
+    for (int drift = 0; drift < 3; ++drift) { // none, the packet's destination, its item
+        BeltSyncSnapshot snap; snap.epoch = 1; snap.tubeRuns = { run }; snap.tubes = { line };
+        if (drift == 1) snap.tubes[0].packets[0].dest = 3;
+        if (drift == 2) snap.tubes[0].packets[0].item = 5;
+        BeltReplica rep;
+        rep.reset(snap);
+        rep.push(1, 1, { BeltSyncStep{} }, sum);
+        EXPECT_EQ(rep.playAll(), drift == 0) << drift;
+        EXPECT_EQ(rep.needResync(), drift != 0) << drift;
     }
 }
 #endif

@@ -2,3 +2,5 @@ Tube contents on joined clients (#3814). BeltSnapshot gains, after the belt line
 (run, ends, outputs, filter, round-robin cursor, wait and sleep flags, packets as item, gap, destination). Each BeltSteps step
 gains the tube wakes, the tube loads (line, item, destination) and the ordinals of Tube_Step's sink and canAccept calls that
 the server answered yes. The checksum mixes Tube_PlotChecksum in when the plot has tubes.
+Caps (beltsync.h, kTubeSync*): 512 tube lines, 16 ways out of a line, 1024 over the plot, 32768 packets of room, a 480 KB worst-case
+snapshot. A plot over any of them sends no tubes and its checksum is the belts' alone; a message over a cap is refused.

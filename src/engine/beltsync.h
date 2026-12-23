@@ -28,6 +28,15 @@ struct TubeSyncLoad {
     bool operator==(const TubeSyncLoad& o) const { return line == o.line && item == o.item && dest == o.dest; }
 };
 
+// (#3814) What a plot's tubes may hold to be synced; over any of these the server leaves them out (belts still go) and the
+// reader refuses the message. They bound a client's replay: every held junction searches the lines once per way out, every
+// tick. Real tubes leave a point at most 6 ways (one per direction).
+constexpr uint64_t kTubeSyncMaxLines = 512;
+constexpr uint64_t kTubeSyncMaxOuts = 16;        // ways out of one line
+constexpr uint64_t kTubeSyncMaxTotalOuts = 1024; // over all of a plot's lines
+constexpr uint64_t kTubeSyncMaxPackets = 32768;  // as many as the lines can hold
+constexpr uint64_t kTubeSyncMaxBytes = 480 * 1024; // worst-case snapshot, under the 512 KB reliable message limit
+
 struct BeltSyncStep {
     std::vector<int> wakes;                   // lines a machine woke since the step before (Belt_Wake), before the loads
     std::vector<std::pair<int, int>> loads;   // (line, item) put on at 0, in loader order, before the step
@@ -52,6 +61,10 @@ struct BeltSyncSnapshot {
     std::vector<TubeLine> tubes;
 };
 
+// (#3814) Whether the tubes can ride the sync. Uses only what the layout fixes (lengths, never what is in them now), so
+// the answer holds for a whole epoch.
+bool TubeSync_Fits(const std::vector<ConduitRun>& runs, const std::vector<BeltLine>& lines,
+                   const std::vector<ConduitRun>& tubeRuns, const std::vector<TubeLine>& tubes);
 // FNV-1a over every line's checksum, in line order.
 uint32_t Belt_PlotChecksum(const std::vector<BeltLine>& lines);
 // (#3814) A step's checksum: the belts' (Belt_PlotChecksum), with the tubes' (Tube_PlotChecksum) mixed in when there are any.

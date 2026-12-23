@@ -1741,9 +1741,9 @@ void ReadBeltNames(NetReader& r, std::vector<std::pair<int32_t, std::string>>& n
     }
 }
 int ReadBeltIndex(NetReader& r, uint64_t lines) { const uint64_t i = r.varu(); if (i >= lines) { r.ok = false; return 0; } return (int)i; }
-// (#3814) Tubes ride the belt messages. Caps: lines and points and names as belts; packets and out links per plot, filter
-// ids per line, yes-answer ordinals per step.
-constexpr uint64_t kMaxTubeLines = kMaxBeltLines, kMaxTubePackets = 32768, kMaxTubeOuts = 16384, kMaxTubeOrdinal = 1u << 24;
+// (#3814) Tubes ride the belt messages. Caps: points and names as belts; lines, out links and packets are kTubeSync*
+// (beltsync.h); filter ids per line, yes-answer ordinals per step.
+constexpr uint64_t kMaxTubeOrdinal = 1u << 24;
 constexpr int64_t kMaxTubeLength = int64_t(1) << 30, kMaxTubeSpeed = 1 << 20;
 void WriteRun(NetWriter& w, const ConduitRun& run) {
     w.vari(run.id); w.u8((uint8_t)run.kind); w.str(run.material); w.varu((uint64_t)std::max(1, run.size));
@@ -1760,10 +1760,10 @@ void ReadRun(NetReader& r, ConduitRun& run) {
     for (uint64_t p = 0; p < np && r.ok; ++p) { CInt3 c; c.x = (int)r.vari(); c.y = (int)r.vari(); c.z = (int)r.vari(); run.points.push_back(c); }
 }
 int64_t ReadRanged(NetReader& r, int64_t lo, int64_t hi) { const int64_t v = r.vari(); if (v < lo || v > hi) { r.ok = false; return lo; } return v; }
-void WriteTubes(NetWriter& w, const BeltSyncSnapshot& s) {
-    const size_t n = std::min<size_t>({ s.tubes.size(), s.tubeRuns.size(), (size_t)kMaxTubeLines });
+// The tube section as it is, caps unchecked (WriteTubes checks them).
+void WriteTubeLines(NetWriter& w, const BeltSyncSnapshot& s) {
+    const size_t n = std::min(s.tubes.size(), s.tubeRuns.size());
     w.varu(n);
-    size_t packets = 0, outs = 0; // (over a cap the rest is left out: the replica's checksum then differs)
     for (size_t i = 0; i < n; ++i) {
         const TubeLine& l = s.tubes[i];
         WriteRun(w, s.tubeRuns[i]);
@@ -1771,16 +1771,19 @@ void WriteTubes(NetWriter& w, const BeltSyncSnapshot& s) {
         w.vari(l.rr); w.vari(l.wait); w.boolean(l.asleep);
         const size_t nf = std::min<size_t>(l.filter.size(), kNetTubeFilterMax);
         w.varu(nf); for (size_t k = 0; k < nf; ++k) w.vari(l.filter[k]);
-        const size_t no = std::min<size_t>(l.outs.size(), kMaxTubeOuts - outs); outs += no;
-        w.varu(no); for (size_t k = 0; k < no; ++k) { w.vari(l.outs[k].line); w.vari(l.outs[k].pos); }
-        const size_t np = std::min<size_t>(l.packets.size(), kMaxTubePackets - packets); packets += np;
-        w.varu(np); for (size_t k = 0; k < np; ++k) { w.vari(l.packets[k].item); w.vari(l.packets[k].gap); w.vari(l.packets[k].dest); }
+        w.varu(l.outs.size()); for (const TubeOut& out : l.outs) { w.vari(out.line); w.vari(out.pos); }
+        w.varu(l.packets.size()); for (const TubePacket& p : l.packets) { w.vari(p.item); w.vari(p.gap); w.vari(p.dest); }
     }
+}
+// Over a cap or the size limit the whole section is left out (part of it would not replay).
+void WriteTubes(NetWriter& w, const BeltSyncSnapshot& s) {
+    if (TubeSync_Fits(s.runs, s.lines, s.tubeRuns, s.tubes)) WriteTubeLines(w, s);
+    else w.varu(0);
 }
 void ReadTubes(NetReader& r, BeltSyncSnapshot& s) {
     s.tubeRuns.clear(); s.tubes.clear();
     const uint64_t n = r.varu();
-    if (n > kMaxTubeLines) { r.ok = false; return; }
+    if (n > kTubeSyncMaxLines) { r.ok = false; return; }
     uint64_t packets = 0, outs = 0;
     for (uint64_t i = 0; i < n && r.ok; ++i) {
         ConduitRun run;
@@ -1796,14 +1799,14 @@ void ReadTubes(NetReader& r, BeltSyncSnapshot& s) {
         if (nf > kNetTubeFilterMax) { r.ok = false; break; }
         for (uint64_t k = 0; k < nf && r.ok; ++k) l.filter.push_back((int)ReadRanged(r, -1, kMaxBeltItemId));
         const uint64_t no = r.varu();
-        if (no > kMaxTubeOuts - outs) { r.ok = false; break; }
+        if (no > kTubeSyncMaxOuts || no > kTubeSyncMaxTotalOuts - outs) { r.ok = false; break; }
         outs += no;
         for (uint64_t k = 0; k < no && r.ok; ++k) {
             TubeOut out; out.line = (int)ReadRanged(r, 0, (int64_t)n - 1); out.pos = ReadRanged(r, 0, kMaxTubeLength);
             l.outs.push_back(out);
         }
         const uint64_t np = r.varu();
-        if (np > kMaxTubePackets - packets) { r.ok = false; break; }
+        if (np > kTubeSyncMaxPackets - packets) { r.ok = false; break; }
         packets += np;
         int64_t total = 0;
         for (uint64_t k = 0; k < np && r.ok; ++k) {
@@ -1926,11 +1929,11 @@ bool NetRead(NetReader& r, MsgBeltSteps& m) {
         c = r.varu(); if (c > kMaxBeltEvents) { r.ok = false; break; }
         for (uint64_t k = 0; k < c && r.ok; ++k) s.takes.push_back(ReadBeltIndex(r, kMaxBeltLines));
         c = r.varu(); if (c > kMaxBeltEvents) { r.ok = false; break; } // (#3814)
-        for (uint64_t k = 0; k < c && r.ok; ++k) s.tubeWakes.push_back(ReadBeltIndex(r, kMaxTubeLines));
+        for (uint64_t k = 0; k < c && r.ok; ++k) s.tubeWakes.push_back(ReadBeltIndex(r, kTubeSyncMaxLines));
         c = r.varu(); if (c > kMaxBeltEvents) { r.ok = false; break; }
         for (uint64_t k = 0; k < c && r.ok; ++k) {
             TubeSyncLoad l;
-            l.line = ReadBeltIndex(r, kMaxTubeLines); l.item = (int)ReadRanged(r, 0, kMaxBeltItemId); l.dest = (int)ReadRanged(r, -1, kMaxBeltItemId);
+            l.line = ReadBeltIndex(r, kTubeSyncMaxLines); l.item = (int)ReadRanged(r, 0, kMaxBeltItemId); l.dest = (int)ReadRanged(r, -1, kMaxBeltItemId);
             s.tubeLoads.push_back(l);
         }
         ReadOrdinals(r, s.tubeSinks); ReadOrdinals(r, s.tubeCans);
@@ -2681,10 +2684,47 @@ TEST(NetProto, BadTubeContentsAreRefused) {
     ASSERT_TRUE(reads(steps));
     steps.steps[0].tubeSinks = { 2, 2 };
     EXPECT_FALSE(reads(steps)) << "ordinals rise";
-    steps.steps[0].tubeSinks = {}; steps.steps[0].tubeWakes = { 4096 };
+    steps.steps[0].tubeSinks = {}; steps.steps[0].tubeWakes = { (int)kTubeSyncMaxLines };
     EXPECT_FALSE(reads(steps)) << "a line past the cap";
     steps.steps[0].tubeWakes = {}; steps.steps[0].tubeLoads = { { 0, -1, 0 } };
     EXPECT_FALSE(reads(steps)) << "an item below 0";
+}
+
+// (#3814) Over a tube cap: the writer leaves the tubes out, and a message that carries them anyway is refused.
+TEST(NetProto, OverCapTubesAreLeftOutAndRefused) {
+    ConduitRun run; run.id = 4; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2; run.points = { { 0, 8, 2 }, { 8, 8, 2 } };
+    const TubeLine plain = Tube_MakeLine(run, 4);
+    // `lines` lines, the first `junctions` of them with `ways` outs
+    auto make = [&](size_t lines, size_t junctions, size_t ways) {
+        MsgBeltSnapshot m; m.body = 9; m.plot = 2; m.snap.epoch = 1;
+        m.snap.tubeRuns.assign(lines, run); m.snap.tubes.assign(lines, plain);
+        for (size_t i = 0; i < junctions; ++i) { m.snap.tubes[i].end = TubeEnd::Out; m.snap.tubes[i].outs.assign(ways, TubeOut{ 0, -1, 8 }); }
+        return m;
+    };
+    auto read = [](const std::vector<uint8_t>& bytes, MsgBeltSnapshot& out) {
+        NetReader r(bytes.data() + 1, bytes.size() - 1);
+        return NetRead(r, out);
+    };
+    // The message with its tube section written unchecked: an empty one ends in two zero counts (tube lines, names).
+    auto forced = [](const MsgBeltSnapshot& m) {
+        MsgBeltSnapshot bare = m; bare.snap.tubes.clear(); bare.snap.tubeRuns.clear();
+        NetWriter w; NetWrite(w, bare);
+        w.bytes.resize(w.bytes.size() - 2);
+        WriteTubeLines(w, m.snap);
+        WriteBeltNames(w, m.names);
+        return w.bytes;
+    };
+    const size_t perLine = (size_t)kTubeSyncMaxOuts, full = (size_t)kTubeSyncMaxTotalOuts / perLine;
+    MsgBeltSnapshot got;
+    ASSERT_TRUE(read(forced(make(full, full, perLine)), got)) << "at the caps";
+    EXPECT_EQ(got.snap.tubes.size(), full);
+    const MsgBeltSnapshot over[] = { make(2, 1, perLine + 1), make(full + 1, full + 1, perLine), make((size_t)kTubeSyncMaxLines + 1, 0, 0) };
+    for (size_t i = 0; i < 3; ++i) {
+        EXPECT_FALSE(read(forced(over[i]), got)) << "refused, case " << i;
+        NetWriter w; NetWrite(w, over[i]);
+        ASSERT_TRUE(read(w.bytes, got)) << "the writer's own, case " << i;
+        EXPECT_TRUE(got.snap.tubes.empty()) << "case " << i;
+    }
 }
 
 TEST(NetProto, ATubeSnapshotRoundTrips) { // (#1695) a tube run crosses the belt snapshot wire

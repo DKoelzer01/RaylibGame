@@ -615,6 +615,7 @@ struct PlotSim {
     bool beltRecord = false;
     std::vector<int> beltWakes;
     std::vector<int> tubeWakes; // (#3814) the same record carries the tubes' events
+    bool tubeSync = true, tubeSkipLogged = false; // (#3814) TubeSync_Fits of this layout; false: clients get belts only
     std::vector<std::tuple<int64_t, BeltSyncStep, uint32_t>> beltRec; // (step, events, checksum after it)
     // (#1695) Item tubes (tubesim.h): one line per tube run, tubeRuns and tubeSrcRR (the loader's destination cursor)
     // parallel to it; a line's sink and a packet's dest are PART indices (stable across layouts, unlike machine indices).
@@ -1498,7 +1499,11 @@ void PublishBelts() {
         if (snap != beltSnaps.end() && !snap->second) {
             BeltSyncSnapshot s;
             s.epoch = ps.beltEpoch; s.step = ps.beltStep; s.runs = ps.beltRuns; s.lines = ps.belts;
-            s.tubeRuns = ps.tubeRuns; s.tubes = ps.tubes; // (#3814)
+            if (ps.tubeSync) { s.tubeRuns = ps.tubeRuns; s.tubes = ps.tubes; } // (#3814)
+            else if (!ps.tubeSkipLogged) {
+                ps.tubeSkipLogged = true;
+                LOG_WARN("Factory", "plot %u: %zu tube lines are over the sync limits, clients get its belts only\n", ps.plot, ps.tubes.size());
+            }
             snap->second = std::move(s);
         }
     }
@@ -1799,6 +1804,7 @@ void ApplyLayout(const LayoutMsg& L) {
     BuildBelts(*ps, L); // (#1735 PR 3)
     built(timer.belts);
     BuildTubes(*ps, L); // (#1695)
+    ps->tubeSync = TubeSync_Fits(ps->beltRuns, ps->belts, ps->tubeRuns, ps->tubes); ps->tubeSkipLogged = false;
     built(timer.tubes);
     ps->rot.Set(L.rotation); // (#1269)
     ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
@@ -2405,7 +2411,7 @@ void StepTubes(PlotSim& ps, int dt, std::vector<BeltSyncStep>& recs, std::vector
         return it == ps.byPart.end() ? nullptr : &ps.machines[it->second];
     };
     for (int t = 0; t < dt; ++t) {
-        BeltSyncStep* rec = ps.beltRecord ? &recs[t] : nullptr; // (#3814)
+        BeltSyncStep* rec = ps.beltRecord && ps.tubeSync ? &recs[t] : nullptr; // (#3814)
         if (rec) { rec->tubeWakes = std::move(ps.tubeWakes); ps.tubeWakes.clear(); }
         bool awake = false; // an idle loader looks again only while something in the tubes moves (or a machine changed)
         for (const TubeLine& l : ps.tubes) if (!l.asleep && !l.packets.empty() && l.wait == 0) { awake = true; break; } // (#5789) a held junction moves nothing
@@ -2838,7 +2844,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         for (size_t k = 0; k < ps.beltLoads.size(); ++k) // (#4877) the source changed; dirty is spent here (StepBelts runs after)
             if (ps.beltLoads[k].second == (int)mi) ps.beltLoaderIdle[k] = 0;
         if (mi < ps.tubesInto.size() && !ps.tubesInto[mi].empty()) { // (#1695) a destination changed: its lines and every loader look again
-            for (int li : ps.tubesInto[mi]) { Tube_Wake(ps.tubes[li]); if (ps.beltRecord) ps.tubeWakes.push_back(li); } // (#3814) a client replays it
+            for (int li : ps.tubesInto[mi]) { Tube_Wake(ps.tubes[li]); if (ps.beltRecord && ps.tubeSync) ps.tubeWakes.push_back(li); } // (#3814) a client replays it
             std::fill(ps.tubeLoaderIdle.begin(), ps.tubeLoaderIdle.end(), (char)0);
         }
         for (size_t k = 0; k < ps.tubeLoads.size(); ++k)
@@ -10257,6 +10263,39 @@ TEST(Factory, AClientsTubeReplicaMatchesThePlotEveryStep) {
     EXPECT_GT(loads, 0);
     EXPECT_GT(sinks, 0);
     EXPECT_GT(packets, 0) << "the replica has packets to draw";
+    clearSync();
+    MbReset();
+}
+
+// (#3814) A plot with more tubes than the sync carries: its belts still replay, with no drift from the tubes left out.
+TEST(Factory, APlotOverTheTubeSyncLimitStillSyncsItsBelts) {
+    LoadRecipes();
+    MbReset();
+    auto clearSync = [] { beltWatch.clear(); beltRings.clear(); beltSnaps.clear(); };
+    clearSync();
+    std::vector<ConduitRun> runs = { kBelt1 };
+    for (int i = 0; i <= (int)kTubeSyncMaxLines; ++i) runs.push_back(TubeRun(2 + i, { { 0, 0, 40 + 4 * i }, { 8, 0, 40 + 4 * i } }));
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, runs));
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_GT(ps->tubes.size(), (size_t)kTubeSyncMaxLines);
+    AddItems(ps->machines[ps->byPart.at(0)].in.data(), kChestSlots, tables.item("stone"), 40);
+    long long made = 0; int active = 0;
+    Factory::WatchBelts({ { 9, 7 } });
+    BeltSyncSnapshot snap;
+    EXPECT_FALSE(Factory::BeltSnapshot(9, 7, snap));
+    PublishBelts();
+    ASSERT_TRUE(Factory::BeltSnapshot(9, 7, snap));
+    EXPECT_TRUE(snap.tubes.empty());
+    ASSERT_EQ(snap.lines.size(), 1u);
+    BeltReplica rep;
+    rep.reset(snap);
+    for (int t = 0; t < 60; ++t) { TickPlot(*ps, 1, made, active); PublishBelts(); }
+    std::vector<BeltSyncStep> steps; int64_t first = 0; uint32_t sum = 0;
+    ASSERT_TRUE(Factory::BeltSteps(9, 7, snap.epoch, snap.step, 64, steps, first, sum));
+    ASSERT_EQ((int)steps.size(), 60);
+    EXPECT_EQ(sum, Belt_PlotChecksum(ps->belts)) << "the tubes are not mixed in";
+    rep.push(snap.epoch, first, steps, sum);
+    EXPECT_TRUE(rep.playAll());
     clearSync();
     MbReset();
 }
