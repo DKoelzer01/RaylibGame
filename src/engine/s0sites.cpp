@@ -1557,6 +1557,56 @@ TEST(S0Sites, AStepUnderAFallOpensNoBox) {
     }
 }
 
+// (#4176, board 8487) A pit dug in a flowing plain channel opens a box; the river upstream of the box stands within 10 cm of
+// the same river without the dig, all the while, and no water is lost when the box opens and closes.
+TEST(S0Sites, ADigInAChannelHoldsNoWaterUp) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    auto river = [](int i, int j) { // 12 m wide, 5 mm/m, flowing west: 13.8 m^3/s at 0.65 m
+        const int64_t bed = 3000000 + i * 5000;
+        if (j < 96 || j >= 108) return Ground(bed + 3000000);
+        Column col = Ground(bed, 650000);
+        col.flow = Flow::West;
+        col.widthMm = 12000;
+        col.carvedUm = 2000000;
+        col.slopeE6 = 5000;
+        return col;
+    };
+    const auto src = std::make_shared<FnSource>(river);
+    Site dug(c, src), same(c, src);
+    dug.update(128, 100);
+    same.update(128, 100);
+    ASSERT_NE(dug.window(), nullptr);
+    ASSERT_NE(same.window(), nullptr);
+    ASSERT_FALSE(dug.window()->hasBox());
+    std::vector<swe::ColumnRock> pit;
+    for (int j = 100; j < 104; ++j)
+        for (int i = 118; i < 122; ++i) pit.push_back({ i, j, { { 0, 2500000 } } });
+    dug.setColumns(swe::RockOf::Ground, pit);
+    int opened = -1, closed = -1;
+    double worst = 0, last = 0;
+    for (int t = 0; t < 14400; ++t) {
+        dug.tick();
+        same.tick();
+        ASSERT_EQ(dug.massErrorUm(), 0) << "tick " << t;
+        const swe::Hybrid& w = *dug.window();
+        if (w.hasBox() && opened < 0) opened = t;
+        if (!w.hasBox() && opened >= 0 && closed < 0) closed = t;
+        if (t % 40) continue;
+        for (int i = 144; i < 176; ++i) { // upstream of the box, over a tile from the source
+            if (w.boxAt(i - dug.originX(), 100 - dug.originY()) >= 0) continue;
+            last = MeanDepthM(dug, i) - MeanDepthM(same, i);
+            worst = std::max(worst, std::abs(last));
+        }
+    }
+    std::printf("s0sites dig in a channel: box opened at tick %d, closed at %d; upstream off by at most %.3f m, %+.3f m after 6 min\n",
+                opened, closed, worst, last);
+    EXPECT_GE(opened, 0);
+    EXPECT_LT(worst, 0.10);
+    EXPECT_EQ(dug.window()->worstLedgerUm(), 0);
+}
+
 // A window opens settled: from its first tick the river stays as it is. Started twice as deep as the flow keeps it.
 TEST(S0Sites, AWindowOpensSettled) {
     Config c = Small();
