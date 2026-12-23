@@ -512,8 +512,8 @@ TEST(SettlerArrivalRules, OnlyANearWaitingSurvivorInViewCanBeAsked) {
     EXPECT_NE(Arrival_Prompt().find("ask to join"), std::string::npos);
     const NetRole role = gNetRole;
     gNetRole = NetRole::Client;
-    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, at), 0u);
-    EXPECT_FALSE(Arrival_UseKey(rig.world, eye, at));
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, at), id); // (#5576) a client aims at its mirrored survivor
+    EXPECT_TRUE(Arrival_UseKey(rig.world, eye, at));          // and the press is theirs; the host decides
     gNetRole = role;
     EXPECT_TRUE(Settlers()[0].waiting);
     EXPECT_TRUE(Arrival_UseKey(rig.world, eye, at));

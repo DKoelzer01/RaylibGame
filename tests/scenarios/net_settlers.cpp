@@ -80,7 +80,7 @@ SCENARIO("net/settlers") {
         static int stage = 0;
         UpdateAll();
         Settler* sv = Survivor();
-        if (!c.check("the survivor is there", sv != nullptr)) return true;
+        if (!sv) { c.fail("the survivor is gone"); return true; }
         if (stage == 0) {
             if (c.t < 1.0) return false;
             c.eq("no answer to the far ask", S.bob.recruitResults, S.results);

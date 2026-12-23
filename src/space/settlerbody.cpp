@@ -90,9 +90,11 @@ bool Settlers_ApplyMirror(const MsgSettlerState& m, double now) {
 
 void Settlers_ClientStep(float dt, double now) {
     std::vector<Settler>& all = Settlers();
-    all.erase(std::remove_if(all.begin(), all.end(), [&](const Settler& s) { return now - s.netSeen > kSettlerNetTimeout; }), all.end());
+    // (netSeen < 0: not from the host's list, left alone)
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const Settler& s) { return s.netSeen >= 0.0 && now - s.netSeen > kSettlerNetTimeout; }), all.end());
     const float k = 1.0f - expf(-dt / 0.1f); // lists come 10 a second
     for (Settler& s : all) {
+        if (s.netSeen < 0.0) continue;
         s.pos += (DVec3(s.netPos) - s.pos) * (double)k;
         s.heading += remainderf(s.netHeading - s.heading, 2.0f * PI) * k;
     }
