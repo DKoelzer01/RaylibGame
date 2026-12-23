@@ -260,7 +260,8 @@ Rulings 2026-11-23 (user)
 - Plan 11 rendering track (#1703): shadows, particles, creature render/cull/light, wind and network interest move to
   body-local space (one per-body transform at draw time); Lighting does it, Water owns the Plan 11 core.
 - Armour (#166): three-part armour and per-material resistance profiles, **cap ~95% (not 60%)**, later (space-age) tech
-  stacks mitigation further; early armour must matter: **~50-60% for a full hide set or equivalent**. Load classes cost
+  stacks mitigation further; early armour must matter: ~50-60% for a full hide set or equivalent *(superseded: stays at ~42%, user, 2026-12-09,
+  confirmed 2026-12-22, #3687)*. Load classes cost
   stamina only, **no speed penalty** (medium/heavy cost more). Gems as recommended (armour gems give the matching
   resistance; gem weapons split 80/20); weakness discovery after the first hit; order: armour + stats, load classes,
   gems, UI, tech modules.
