@@ -7,6 +7,7 @@
 #include "s0terrain.h"
 #include "swe_tier.h"
 #include "voxel.h"
+#include "worldtypes.h"
 #include "bodies.h"
 #include <raymath.h>
 #include <algorithm>
