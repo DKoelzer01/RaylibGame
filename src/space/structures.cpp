@@ -1504,7 +1504,8 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     for (Part p : floorParts) { p.material = (uint8_t)BiomeStone(p.material, biome); job.parts.push_back({ p, "floor" }); } // (#3979) after the decay step: a floor never decays away
     // (#3979) On broken ground the floor (level, from the footprint's corners) stands over dips: footings run from the
     // foot row down to the ground, as the set's rule says. Probed before the site's edits, which cut nothing that low.
-    if (S.carves.empty() && S.yOffset == 0 && !noFootings) {
+    static const bool footingsOff = getenv("RAYLIBGAME_STRUCTURE_FOOTINGS") && getenv("RAYLIBGAME_STRUCTURE_FOOTINGS")[0] == '0'; // (A/B captures)
+    if (S.carves.empty() && S.yOffset == 0 && !noFootings && !footingsOff) {
         const FootRule& rule = FootRuleFor(S);
         std::map<std::pair<int, int>, uint8_t> foot; // (x, z) -> the material of the part standing there
         for (const auto& [p, table] : job.parts) {
@@ -2482,6 +2483,12 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         Site s; s.any = true; s.set = ruinSet; s.plan = -1; s.quarters = i & 3; s.seed = h;
         s.dir = Vector3Normalize(Vector3Add(up, Vector3Scale(side, dist / pf->radius)));
         const size_t p0 = pending.size();
+        if (getenv("RAYLIBGAME_GALLERY_HOLE")) { // (#3979) broken ground under the side the close frames look from
+            const Vector3 at = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir) - 1.0f);
+            TerrainEdit hole{ Vector3Add(at, Vector3Scale(Vector3Normalize(Vector3CrossProduct(s.dir, Vector3{ 0, 1, 0 })), 4.0f)), 5.0f, 0.0f };
+            hole.carve = true;
+            ApplyTerrainEdit(body, hole, EditCause::Structure);
+        }
         forcedBuilt = &built;
         const int placed = BuildSite(&world, body, *pf, kRingTile + 500 + (uint64_t)i, s, true);
         forcedBuilt = nullptr;
