@@ -861,7 +861,7 @@ namespace {
         riftSent = now;
     }
     // (#3859) A joined player's E at a rift end: judged from the host's copy of its place and inventory, one at a time
-    // (so an end is repaired, and paid for, once). The repair itself sends the arch's parts (Host_BroadcastBuiltPart).
+    // (so an end is repaired, and paid for, once).
     void OnRift(Scene& world, uint32_t conn, uint32_t session, const MsgRiftRequest& q) {
         auto rit = remotes.find(session);
         if (rit == remotes.end()) return;
@@ -877,11 +877,11 @@ namespace {
             std::map<std::string, double> before;
             for (const InvSlot& s : rm.inventory.grid()) if (!s.empty()) before[s.id] = rm.inventory.amount(s.id);
             if (q.op == NetRiftOp::Complete) {
-                switch (Structures_RepairRift(world, *body, *pf, start, q.end, rm.inventory)) {
+                switch (Structures_RepairRift(*body, *pf, start, q.end, rm.inventory)) {
                 case RiftRepairResult::Repaired: res.code = NetRiftCode::Repaired; break;
                 case RiftRepairResult::MissingPieces: res.code = NetRiftCode::NeedPieces; break;
                 case RiftRepairResult::AlreadyRepaired: res.code = NetRiftCode::AlreadyRepaired; break;
-                case RiftRepairResult::BuildFailed: res.code = NetRiftCode::Unfilled; break;
+                case RiftRepairResult::Unfilled: res.code = NetRiftCode::Unfilled; break;
                 default: break;
                 }
             } else {
@@ -903,13 +903,16 @@ namespace {
         }
         SendRiftChanges(world); // the state first: the client reads it with the answer
         SendMsg(conn, res);
-        if (res.code != NetRiftCode::Repaired) return;
-        for (const auto& [c, p] : peers) { // and the joined players within 150 m of it see and hear it
+        if (res.code == NetRiftCode::Repaired) TellRiftNear(world, conn, res, ps);
+    }
+    // (#3859) The joined players within 150 m of the one who acted see and hear it too.
+    void TellRiftNear(Scene& world, uint32_t conn, const MsgRiftResult& res, const MsgPlayerState& ps) {
+        for (const auto& [c, p] : peers) {
             if (c == conn || !p.joined) continue;
             const auto other = remotes.find(p.session);
             if (other == remotes.end()) continue;
             const MsgPlayerState o = StateOf(world, p.session, other->second);
-            if (o.body == q.body && (o.local - ps.local).length() < 150.0) SendMsg(c, res);
+            if (o.body == res.body && (o.local - ps.local).length() < 150.0) SendMsg(c, res);
         }
     }
     bool treePlantsResync = false; // (#4325) a load or reset cleared the store: resend next tick
@@ -3284,6 +3287,11 @@ namespace {
         SendInventoryDeltas(conn, rm.inventory, before);
         ++partsApplied;
     }
+    // (#3859) The keystone falls (`part`: it, as asked for or as it stood).
+    void SendKeystoneDropped(uint32_t conn, uint32_t session, const MsgPartRequest& q, const Part& part) {
+        MsgRiftResult res; res.code = NetRiftCode::KeystoneDropped; res.session = session; res.reqId = q.seq; res.body = q.body; res.part = ToNet(part);
+        SendMsg(conn, res);
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
@@ -3321,6 +3329,7 @@ namespace {
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
             if (q.partIndex >= plot->parts.size() || plot->parts[q.partIndex].type == PartType::Count) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
             if (PartUnbreakable(plot->parts[q.partIndex])) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#1641) a vault door, a portcullis or a lever is opened or pulled, never broken
+            if (Structures_RiftStump(*p, *plot, (int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3859)
             const Part removed = plot->parts[q.partIndex];
             const Vector3 at = plot->toBody({ (removed.origin.x + 0.5f) * kCellSize, (removed.origin.y + 0.5f) * kCellSize, (removed.origin.z + 0.5f) * kCellSize });
             if (!InBuildReach(world, rm, q.body, at, p->scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
@@ -3343,6 +3352,16 @@ namespace {
             for (const auto& [item, n] : give) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.add(item, n); }
             MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Remove; out.body = q.body; out.plot = q.plot; out.partIndex = q.partIndex;
             SendToJoined(out);
+            // (#3859) a filled, unlit rift arch that lost a piece drops its keystone, back to the breaker
+            if (const int key = Structures_RiftKeystoneLoose(*p, *plot); key >= 0) {
+                const Part stone = plot->parts[key];
+                if (plot->remove(key)) {
+                    before.emplace(PartItem(stone), rm.inventory.amount(PartItem(stone)));
+                    rm.inventory.add(PartItem(stone), PartCostCount(stone.type));
+                    SendPartEdits(q.body, q.plot, { PartEdit{ true, key, {} } });
+                    SendKeystoneDropped(conn, session, q, stone);
+                }
+            }
             SendUnformed(q.body, *plot); // (#1429 PR 3) a structure that lost a part
             if (bannerClaim) { Claims_Remove(bannerClaim); TellTeam(bannerTeam, TextFormat("Claim #%u is gone: its banner was broken", bannerClaim)); }
         } else {
@@ -3378,6 +3397,11 @@ namespace {
                 if (const uint32_t c = ConnOf(session)) SendMsg(c, MsgChat{ 0, "Your team hasn't written that machine's page in the Tome yet" });
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
+            if (plot && Structures_RiftKeystoneEarly(*p, *plot, part)) { // (#3859) not placed, not charged
+                rm.partTokens -= 1.0;
+                SendKeystoneDropped(conn, session, q, part);
+                return;
+            }
             uint32_t bannerClaim = 0; // (#343) a claim banner claims the land around it for the placer's team (or is refused: budget, overlap)
             if (const int tier = ClaimBannerTier(part.type); tier >= 0) {
                 const int team = TeamOfSession(session);
@@ -3407,6 +3431,17 @@ namespace {
             MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Place; out.body = q.body; out.plot = plot->id; out.part = q.part; out.part.material = part.material;
             SendToJoined(out);
             SendUnformed(q.body, *plot); // (#1429 PR 3) a part in a structure's air cell, or one in the way
+            // (#3859) the last piece of a rift arch repairs it: the placer's relics, once
+            for (const InvSlot& s : rm.inventory.grid()) if (!s.empty()) before.emplace(s.id, rm.inventory.amount(s.id));
+            int end = -1;
+            if (Structures_RiftAfterPlace(*p, *plot, rm.inventory, &end) == RiftRepairResult::Repaired) {
+                MsgRiftResult res; res.code = NetRiftCode::Repaired; res.session = session; res.reqId = q.seq; res.body = q.body;
+                const MsgPlayerState ps = StateOf(world, session, rm);
+                res.end = (uint8_t)end;
+                SendRiftChanges(world); // the state first
+                SendMsg(conn, res);
+                TellRiftNear(world, conn, res, ps);
+            }
         }
         rm.partTokens -= 1.0;
         SendInventoryDeltas(conn, rm.inventory, before);

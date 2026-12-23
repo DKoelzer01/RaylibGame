@@ -1,6 +1,6 @@
 // world/rift-puzzle-view (#3859 slice 1): the outlines at a fallen rift end on Terra (seed 42), from the player's eye.
 // The approach (9 outlines, the hint), the hover label on a post, a wrong block (red with crosses), then quartz carried
-// (the hint goes) and the repair (the outlines go).
+// (the hint goes), a filled arch waiting for its relics, and the repair (the outlines go).
 // Capture: --scenario world/rift-puzzle-view --scenario-no-record with the recorder's own flags; the recording starts on cue.
 #include "scenario.h"
 #include "buildtool.h"
@@ -152,13 +152,24 @@ SCENARIO("world/rift-puzzle-view") {
         c.eq("cells missing again", st.missing, 9);
         return true;
     });
+    s.step("filled, no relics: the arch names them", 20.0, [](ScenarioCtx& c) {
+        if (!S.any) return true;
+        static bool filled = false;
+        if (!filled) { filled = true; c.eq("pieces filled", Structures_TestFillRift(*c.body, S.start, 0), 9); }
+        LookAt(c, ArchMiddle(*ArchPlot(c)));
+        if (c.t < 3.0) return false;
+        const std::string whole = BuildTool_TestRiftOutlines().whole;
+        c.check("the line names the relics", whole.find("relic") != std::string::npos, whole);
+        return true;
+    });
     s.step("repaired: no outlines", 30.0, [](ScenarioCtx& c) {
         if (!S.any) return true;
         static bool asked = false;
         if (!asked) {
             asked = true;
-            for (const char* item : { "ancient_relic", "relic_shard", "relic_dust", "quartz_block", "amethyst_block" }) inventory.add(item, 64);
-            c.check("repaired", Structures_RepairRift(c.world, *c.body, *c.field, S.start, 0, inventory) == RiftRepairResult::Repaired);
+            for (const char* item : { "ancient_relic", "relic_shard", "relic_dust" }) inventory.add(item, 64);
+            Structures_TestFillRift(*c.body, S.start, 0);
+            c.check("repaired", Structures_RepairRift(*c.body, *c.field, S.start, 0, inventory) == RiftRepairResult::Repaired);
         }
         LookAt(c, ArchMiddle(*ArchPlot(c)));
         if (c.t < 3.0 || Structures_JobsPending() > 0) return false;
