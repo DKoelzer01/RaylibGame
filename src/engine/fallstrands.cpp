@@ -135,18 +135,17 @@ TEST(FallStrands, TheOldSheetGivesWayOnlyToStrandsOfThatFall) {
     EXPECT_FALSE(fallstrands::ShowsFall(s, fallstrands::Build(s), 80.0f, 64.5f, 8.0f, 16.0f));
 }
 
-TEST(FallStrands, LipHasNoGapAndAFullRunHasNoHoles) {
+TEST(FallStrands, LipHasNoGapAndTheRunHasNoHoles) {
     s0snap::Snapshot s = s0snap::BuildMockSnapshot();
-    const auto thin = fallstrands::Build(s);
-    for (size_t k = 1; k < thin.size(); ++k) EXPECT_EQ(SharedLipVertices(thin[k - 1], thin[k]), 1) << k;
-    for (s0snap::Drop& d : s.drop) d.q = fallstrands::kFullQ;
-    const auto full = fallstrands::Build(s);
-    for (size_t k = 1; k < full.size(); ++k)
+    const auto strands = fallstrands::Build(s);
+    for (size_t k = 1; k < strands.size(); ++k) {
+        EXPECT_EQ(SharedLipVertices(strands[k - 1], strands[k]), 1) << k;
         for (int r = 0; r <= fallstrands::kRows; ++r) {
-            EXPECT_FLOAT_EQ(full[k - 1].v[2 * r + 1].y, full[k].v[2 * r].y) << k << " row " << r;
-            EXPECT_FLOAT_EQ(full[k - 1].v[2 * r + 1].x, full[k].v[2 * r].x) << k << " row " << r;
-            EXPECT_FLOAT_EQ(full[k - 1].v[2 * r + 1].z, full[k].v[2 * r].z) << k << " row " << r;
+            EXPECT_FLOAT_EQ(strands[k - 1].v[2 * r + 1].y, strands[k].v[2 * r].y) << k << " row " << r;
+            EXPECT_FLOAT_EQ(strands[k - 1].v[2 * r + 1].x, strands[k].v[2 * r].x) << k << " row " << r;
+            EXPECT_FLOAT_EQ(strands[k - 1].v[2 * r + 1].z, strands[k].v[2 * r].z) << k << " row " << r;
         }
+    }
 }
 
 TEST(FallStrands, NearHeightsJoinAndAHigherFaceSplits) {
