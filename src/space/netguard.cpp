@@ -137,6 +137,7 @@ bool NetGuard_Test() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2597): the cast request's bucket, and the table's head-room ----
 #include <gtest/gtest.h>
+#include "machineact.h" // kCrankSendEvery
 
 TEST(NetGuardCast, ThirtyRequestsInASecondAdmitAtMostTwelveAndNeverKick) {
     NetGuard g; std::string why;
@@ -193,6 +194,14 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::GearBench, 66);
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
+    EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
+}
+
+TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
+    NetGuard g; std::string why;
+    for (int i = 0; i * kCrankSendEvery < 120.0; ++i)
+        ASSERT_EQ(NetGuard_Admit(g, NetMsg::MachineAction, 24, true, i * kCrankSendEvery, why), GuardVerdict::Accept) << i << ": " << why;
+    EXPECT_EQ(g.dropped, 0u);
 }
 
 TEST(NetGuardVoice, FiftyFramesASecondPassAndAFloodIsCutThenKicked) {

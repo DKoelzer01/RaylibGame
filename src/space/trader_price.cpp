@@ -313,13 +313,14 @@ bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, 
 }
 
 std::string Trader_CheckSpeech(const TraderRecord& trader, const std::string& speech, const std::string& context,
-                               int64_t dealQty, int* replaced) {
+                               int64_t dealQty, int* replaced, const TraderRecord* other) {
     std::string out, seen = context, last;
     int bad = 0;
     const Words clauses = Clauses(speech);
     for (const std::string& c : clauses) {
         std::string line = c;
-        if (!Trader_ClauseAgrees(trader, c, seen, dealQty)) { line = Template(trader, c, seen); ++bad; }
+        if (!Trader_ClauseAgrees(trader, c, seen, dealQty) &&
+            !(other && Trader_ClauseAgrees(*other, c, seen, dealQty))) { line = Template(trader, c, seen); ++bad; }
         seen += " " + c;
         if (line == last) continue;  // two bad clauses in a row: say the template once
         out += (out.empty() ? "" : "|") + line;
@@ -334,12 +335,13 @@ std::string Trader_CheckSpeech(const TraderRecord& trader, const std::string& sp
 }
 
 std::string Trader_CheckedPartial(const TraderRecord& trader, const std::string& speech, const std::string& context,
-                                  bool closed) {
+                                  bool closed, const TraderRecord* other) {
     std::string out, seen = context;
     const Words clauses = Clauses(speech);
     for (size_t i = 0; i < clauses.size(); ++i) {
         if (i + 1 == clauses.size() && !closed) break;
-        if (!Trader_ClauseAgrees(trader, clauses[i], seen)) break;
+        if (!Trader_ClauseAgrees(trader, clauses[i], seen) &&
+            !(other && Trader_ClauseAgrees(*other, clauses[i], seen))) break;
         seen += " " + clauses[i];
         out += (i ? "|" : "") + clauses[i];
     }
@@ -350,7 +352,9 @@ TraderPriceStats Trader_PriceStats() { return gStats; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <fstream>
 #include <iostream>
+#include "llm/aijson.h"
 
 // egg 120 copper, shears 180 (the stock file's two items).
 static TraderRecord PriceRec() {
@@ -455,5 +459,22 @@ TEST(TraderPrice, PartialShowsOnlyFinishedAgreeingClauses) {
     EXPECT_EQ(Trader_CheckedPartial(r, "Fine eggs.|Nine copper", "", false), "Fine eggs.");
     EXPECT_EQ(Trader_CheckedPartial(r, "Fine eggs.|Nine copper each.|Good day.", "", true), "Fine eggs.");
     EXPECT_EQ(Trader_CheckedPartial(r, "Fine eggs.|Good day.", "", true), "Fine eggs.|Good day.");
+}
+
+// (lane 1410) Known holes of the clause check as eval cases. "replaced_today" records what the check does now: a fix
+// turns a hole's case red here, and the file is then updated.
+TEST(TraderPrice, KnownHolesEvalCases) {
+    const TraderRecord r = PriceRec();
+    std::ifstream in("resources/ai/evals/trader-price-holes-v1.jsonl");
+    std::string line, err;
+    int cases = 0;
+    while (std::getline(in, line)) {
+        AiJson j;
+        ASSERT_TRUE(AiJson_Parse(line, &j, &err)) << err;
+        ++cases;
+        const std::string speech = j.Get("speech")->s;
+        EXPECT_EQ(!Trader_ClauseAgrees(r, speech, ""), j.Get("replaced_today")->b) << j.Get("id")->s << ": " << speech;
+    }
+    EXPECT_EQ(cases, 11);
 }
 #endif

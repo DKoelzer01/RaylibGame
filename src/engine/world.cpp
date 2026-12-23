@@ -2096,6 +2096,28 @@ static void RequestWater(Planetoid& p, Chunk& c, float priority) {
     });
 }
 
+// (#5604) The nodes whose water may lack Minimal's sun flags: a water mesh, a water rebuild or the first build under way.
+static bool NeedsSunShutRebuild(const Chunk& c) { return c.waterMesh.vaoId > 0 || c.waterBusy || !c.ready; }
+
+// (#5604) Minimal asked for after meshes were built (gSunShutRefresh): rebuild water, part and micro meshes with its flags.
+// The terrain's flag is always written.
+static void RefreshSunShutMeshes(Scene& world) {
+    static uint32_t seen = 0;
+    const uint32_t want = gSunShutRefresh.load();
+    if (seen == want) return;
+    seen = want;
+    for (auto& obj : world.objects) {
+        auto* p = dynamic_cast<Planetoid*>(obj.get());
+        if (!p) continue;
+        if (p->plots)
+            for (auto& plot : p->plots->plots) plot->remeshAll();
+        const Vector3 cam = p->toLocal(world.camera.position);
+        for (auto& [key, c] : p->nodes)
+            if (NeedsSunShutRebuild(*c))
+                RequestNode(*p, key, c->background ? kBackgroundPriority : DistanceToBox(cam, key.origin(), Vector3AddValue(key.origin(), key.size())) / (1.0f + key.level));
+    }
+}
+
 static void UpdateWater(Scene& world) {
     const double now = GetTime();
     std::vector<WaterField::Dirty> dirty;
@@ -2312,6 +2334,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     GpuTimer_CpuMark("w-integrate");
 
     const auto w0 = std::chrono::steady_clock::now();
+    RefreshSunShutMeshes(world); // (#5604)
     UpdateWater(world); // simulated water: chunks redraw their water surface (#360)
     gUploadLoopMs += std::chrono::duration<double, std::milli>(w0 - t0).count();
     gWaterUpdMs = std::max(gWaterUpdMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
