@@ -248,6 +248,7 @@ bool LoadSet(const std::string& path, Set& s) {
             }), s.parts.end());
         } else if (cmd == "plant") {
             std::string k; ss >> k; s.plant = WoodSpeciesByName(k.c_str());
+            if (s.plant < 0) fprintf(stderr, "structures: %s: no wood species %s (woodspecies.h): nothing planted\n", path.c_str(), k.c_str());
         } else if (cmd == "dungeon") {
             ss >> s.dungeon;
         } else if (cmd == "theme") { // (#1641) a dungeon room template's theme
@@ -3671,6 +3672,9 @@ TEST(Structures, GiantOakSitePlantsAGiant) { // (#164)
     uint64_t id = 0; Vector3 ground{}; // at the site centre
     ASSERT_TRUE(PlantedLocate(*pf, *body.edits, Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir)), id, ground));
     EXPECT_EQ(recs[0].id, id);
+    // No pad, no interior cut: the ground at the centre is as generated (the stones' foundations are metres away).
+    for (float h = -0.25f; h <= 2.0f; h += 0.25f)
+        EXPECT_EQ(body.edits->sample(Vector3Add(ground, Vector3Scale(site.dir, h))), 0.0f) << "ground shaped " << h << " m over the centre";
     Structures_Reset();
     TreePlants_Reset();
 }
