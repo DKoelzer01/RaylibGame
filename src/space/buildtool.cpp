@@ -586,6 +586,7 @@ void UpdateRiftOutlines(Scene& world) {
 }
 
 void DrawRiftOutlines(Scene& world) {
+    return; // capture only: the "before" picture of #5938
     std::vector<std::pair<Int3, CellShape>> fp;
     for (const RiftOutline& o : riftOutlines) {
         Planetoid* body = Planetoid::find(o.body);
@@ -606,6 +607,7 @@ void DrawRiftOutlines(Scene& world) {
 }
 
 void DrawRiftHUD() {
+    return; // capture only: the "before" picture of #5938
     const int cx = GetScreenWidth() / 2;
     if (!riftHover.empty()) DrawText(riftHover.c_str(), cx - MeasureText(riftHover.c_str(), 20) / 2, GetScreenHeight() / 2 + 34, 20, RAYWHITE);
     if (riftHint) DrawText(kRiftHint, cx - MeasureText(kRiftHint, 18) / 2, GetScreenHeight() - 184, 18, SKYBLUE);
