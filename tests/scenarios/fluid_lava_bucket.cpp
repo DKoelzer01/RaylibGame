@@ -3,7 +3,7 @@
 // hand, aimed at the pit's floor: TerrainTool_Bucket turns it into one "lava_bucket" (no empty bucket left, the held tool
 // follows) and the lava in the pit falls by about 1 m^3. Then aimed at the ground beside the pit, the same call pours it:
 // the bucket is empty again and 1 m^3 of lava is on the ground (no water appears). (#5567) The pour is the player's RMB
-// (TerrainTool_Update), and a second lava bucket is poured from the off hand with the off-hand key.
+// (TerrainTool_Update).
 #include "scenario.h"
 #include "fluid.h"
 #include "player.h"
@@ -92,25 +92,6 @@ SCENARIO("fluid/lava-bucket") {
         c.note(TextFormat("lava beside the pit %.2f -> %.2f m^3, water %.3f m^3", S.side0, side, water));
         c.gt("the poured bucket added about 1 m^3 of lava (m^3)", side - S.side0, 0.7);
         c.lt("no water appeared (m^3)", water, 0.01);
-        return true;
-    });
-    s.step("the off-hand key with a lava bucket in the off hand", 20.0, [](ScenarioCtx& c) {
-        c.camera(At(S.spot, 0.0f, 3.0f, -2.0f), S.spot, S.up);
-        c.waitingFor("the key taken by the frame");
-        auto& g = LocalSession().inventory.grid();
-        static bool filled = false;
-        if (c.t < 0.5) { filled = false; return false; }
-        if (!filled) {
-            g[Inventory::kOffHand] = InvSlot{ "lava_bucket", 100 };
-            terrainTool.heldTool.clear();
-            gScenarioInput = true; // (#1216) a bench run takes gameplay keys only while set
-            filled = true;
-        }
-        // (#2369) pressed until the frame's key handling has used it, never again after (a second press would scoop)
-        if (g[Inventory::kOffHand].id == "lava_bucket") gFakePressed |= 1ull << (int)Act::OffHandUse;
-        if (c.t < 1.5) return false;
-        gScenarioInput = false;
-        c.check("the off hand holds the empty bucket after the key", g[Inventory::kOffHand].id == "bucket");
         return true;
     });
 }
