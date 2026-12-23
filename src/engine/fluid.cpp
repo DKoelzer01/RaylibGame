@@ -7269,7 +7269,7 @@ TEST(FluidFlatSleep, TiltOverTheToleranceBreaksFlatnessAndRestartsTheStreak) {
 }
 TEST(FluidFlatSleep, StreamAndDrainKeepRunning) {
     Brick b = FlatPond(); b.flatSince = 0; // a streak long enough
-    b.colFlow[2 * (3 + 16 * 4)] = 600; // 6 m/s east in column 3 + 16 * 4: 120x the SteadyNet() default of 5.0 cm/s (fluid.cpp:122)
+    b.colFlow[2 * (3 + 16 * 4)] = 600; // 6 m/s east in column 3 + 16 * 4: 120x the SteadyNet() default of 5.0 cm/s (SteadyNetFrom)
     EXPECT_FALSE(FlatSleepDue(b, kFlatSleepSteps + 50)); // a stream keeps running (#3437)
     b.colFlow[2 * (3 + 16 * 4)] = 0;
     b.checkVol = 0.0f; // statVolume 1.0 m^3 against checkVol 0: a drain, over the 0.002 * side^2 tolerance (0.032 m^3 at 4 m)
