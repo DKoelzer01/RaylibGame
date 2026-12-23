@@ -3037,6 +3037,7 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
     int parts[2] = {}, strokes[2] = {}, floorParts = 0;
     const bool wasNoDungeons = noDungeons;
     noDungeons = true;
+    noFootings = true; // (the floor's cost alone)
     for (int withFloor = 0; withFloor < 2; ++withFloor) {
         Planetoid body("floorcost", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
         body.field = pf;
@@ -3057,6 +3058,7 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
                 }
     }
     noDungeons = wasNoDungeons;
+    noFootings = false;
     Structures_Reset();
     sets.resize(realSets);
     printf("floor cost, small medieval cottage: parts %d -> %d (%d floor parts), terrain edits %d -> %d\n",
@@ -3095,12 +3097,14 @@ TEST(StructuresSite, NoColumnOverAirOnBrokenGround) {
     pf->foliageSeed = 4242u;
     const Vector3 spawn = pf->findSpawnDir(7u);
     Vector3 t1, t2; TangentAxes(spawn, t1, t2);
-    Vector3 slope = spawn; // a natural slope near the spawn: 1.5 m or more over a 12 m square
-    for (int k = 1; k < 2000; ++k) {
-        const float a = 2.4f * k, d = 20.0f + k;
-        const Vector3 dir = Vector3Normalize(Vector3Add(spawn, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a))), d / pf->radius)));
-        if (!Wet(*pf, dir) && !SpotOk(*pf, dir, { 24, 8, 24 }, nullptr, 1.5f) && SpotOk(*pf, dir, { 24, 8, 24 }, nullptr)) { slope = dir; break; }
+    Vector3 slope{}; // a natural slope away from the spawn: too steep for an "avoid" site, not for the site check
+    bool found = false;
+    for (int k = 1; k < 4000 && !found; ++k) {
+        const float a = 2.4f * k, d = 200.0f + 2.0f * k;
+        slope = Vector3Normalize(Vector3Add(spawn, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a))), d / pf->radius)));
+        found = !SpotOk(*pf, slope, { 24, 8, 24 }, nullptr, 1.5f) && SpotOk(*pf, slope, { 24, 8, 24 }, nullptr);
     }
+    ASSERT_TRUE(found);
     const size_t realSets = sets.size();
     Set pool; pool.name = "Footing pool"; pool.kind = "foottest"; pool.pool = "ruin";
     sets.push_back(pool);
