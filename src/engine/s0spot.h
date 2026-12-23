@@ -13,7 +13,9 @@
 
 #include <raylib.h>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 class JobSystem;
@@ -63,6 +65,9 @@ public:
     const s0snap::Snapshot& previous() const { return prev; } // the tick before, for drawing to blend
     const Inputs& inputs() const { return in; }
     const swe::Hybrid& water() const { return *h; }
+    // what the constructor's parts took, ms: the Hybrid, the starting water, evaluate, the first snapshot
+    struct BuildMs { double hybrid = 0, fill = 0, evaluate = 0, publish = 0; };
+    const BuildMs& buildMs() const { return ms; }
 
 private:
     // local in columns (x, y; the column is their whole part) and metres above the floor; false: not over the box
@@ -75,13 +80,20 @@ private:
     std::unique_ptr<swe::Hybrid> h;
     s0snap::Snapshot snap, prev;
     double owedS = 0;
+    BuildMs ms;
 };
 
 // ---- Game glue: the one spot of the running world ----
-// Once per frame with the sim time the frame stepped (0 while paused): builds the spot on first use, then steps it.
+// Once per frame with the sim time the frame stepped (0 while paused): on first use starts the spot's build on a worker
+// (the old water answers until the finished spot is swapped in), then steps it.
 void Frame(Scene& world, double simS);
-void Reset(); // the world goes (unload, load)
-void Install(std::unique_ptr<Spot> spot, uint64_t bodyId); // Frame's own; tests
+void Reset(); // the world goes (unload, load); a build still running is dropped
+void Install(std::unique_ptr<Spot> spot, uint64_t bodyId); // Poll's own; tests
+// Builds a spot on js. make runs on a worker and must own all it reads; null with why: there is none.
+using Maker = std::function<std::unique_ptr<Spot>(std::string& why)>;
+void StartBuild(uint64_t bodyId, Maker make, JobSystem& js); // Frame's own; tests
+void Poll(); // main thread: swaps a finished build in (Frame's own; tests)
+bool Building(); // a build is on its way
 const Spot* Active();                                      // null: none (drawing reads its snapshots)
 // local is body-local on body. False: not S0's (switch off, other body, outside the box).
 bool Query(const Planetoid& body, Vector3 local, Sample& out);

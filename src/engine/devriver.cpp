@@ -152,7 +152,7 @@ bool DevRiver::finish() {
         f.centre = Vector3Normalize(Vector3Add(a, b));
         const Vector3 chord = Vector3Subtract(b, a);
         f.right = Vector3Normalize(Vector3Subtract(chord, Vector3Scale(f.centre, Vector3DotProduct(chord, f.centre))));
-        f.down = Vector3Normalize(Vector3CrossProduct(f.centre, f.right));
+        f.down = Vector3Normalize(Vector3CrossProduct(f.right, f.centre)); // lat/lon: across x up is downstream (as waterfalls.cpp)
         float lowest = 0.0f;
         for (LipPoint& p : f.lip) { Local(f, R, p.dir, p.u, p.s); lowest = std::min(lowest, p.crest); }
         std::stable_sort(f.lip.begin(), f.lip.end(), [](const LipPoint& x, const LipPoint& y) { return x.u < y.u; });
@@ -338,3 +338,22 @@ void DevRiver::buildSheets() {
         sheets.push_back(std::move(sh));
     }
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <filesystem>
+#include <gtest/gtest.h>
+
+// The patch writer's frame (tools/devpatch/make_patch.py): flowing north, the lip's right end is at the greater longitude.
+TEST(DevRiver, FallFacesDownstreamOfItsLip) {
+    const std::string path = (std::filesystem::temp_directory_path() / "devriver_fall_frame.patch").string();
+    std::ofstream(path) << "fall 20 10 vertical 85\nlip 0 -0.01 -0.5\nlip 0 0.01 -0.5\n";
+    const auto d = DevRiver::Load(path, 60000.0f);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(d);
+    float north = 0.0f, south = 0.0f;
+    ASSERT_TRUE(d->water(Dir(0.005f, 0.0f), north));
+    ASSERT_TRUE(d->water(Dir(-0.005f, 0.0f), south));
+    EXPECT_FLOAT_EQ(north, 10.0f);
+    EXPECT_FLOAT_EQ(south, 20.0f);
+}
+#endif
