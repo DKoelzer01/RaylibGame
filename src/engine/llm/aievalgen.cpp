@@ -161,7 +161,20 @@ bool AiEval_PlanPromptLeak(const std::vector<LlmChatMessage>& msgs, const AiEval
     return false;
 }
 
+static bool PromptIdsAsSent(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err);
 bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
+    if (!PromptIdsAsSent(tok, c, ids, err)) return false;
+    if (c.ctx.Get("think_off")) {  // #3087 measurement: Qwen3's template with thinking off ends with an empty think block
+        const auto open = tok.idOf.find("<think>"), close = tok.idOf.find("</think>");
+        if (open == tok.idOf.end() || close == tok.idOf.end()) { if (err) *err = "no think tokens"; return false; }
+        ids->push_back(open->second);
+        Tok_Encode(tok, "\n\n", false, ids);
+        ids->push_back(close->second);
+        Tok_Encode(tok, "\n\n", false, ids);
+    }
+    return true;
+}
+static bool PromptIdsAsSent(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
     ids->clear();
     if (c.schema == "layout_hints_building") {
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
