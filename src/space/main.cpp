@@ -49,6 +49,7 @@
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
+#include "presetknobs.h"
 #include "profiler.h"
 #include "mainbudget.h"
 #include "terraintool.h"
@@ -1063,6 +1064,7 @@ int main(int argc, char** argv)
     // (#5170) RAYLIBGAME_SETTINGS=min, before the flags below so --lod, --preload and the like still win in benches and
     // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
     if (Settings_MinPreset()) Settings_ApplyGraphics();
+    PresetKnobs_ApplyEnv(); // (#4888) before the flags: --tree-dist and --grass-dist win
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
         if (std::string(argv[i]) == "--bench") benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0;
