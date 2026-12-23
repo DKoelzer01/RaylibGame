@@ -39,7 +39,7 @@ SCENARIO("world/s0-look") {
             auto at = [R](float x, float y, float alt) { return Vector3Scale(s0terrain::DirAt(x, y, R), R + alt); };
             if (c.t < 0.5) c.camera(at(v.ex, v.ey, v.ealt), at(v.tx, v.ty, v.talt), s0terrain::DirAt(v.ex, v.ey, R));
             c.waitingFor("the terrain there built");
-            return c.t >= 3.0 && (WorldIdle() || c.t >= 30.0);
+            return c.t >= 3.0 && (WorldIdle() || c.t >= 15.0); // 15: all three views fit 360 frames at every 12th
         });
         s.step(v.name, 100.0, [&v](ScenarioCtx& c) {
             c.cue();
