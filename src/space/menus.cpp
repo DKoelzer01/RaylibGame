@@ -412,8 +412,8 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
                 changed |= Choice({ x, y, w, h }, "Subtitles", kSub, 3, settings.subtitles); next();
             }
             // (#3134) voice chat: what we hear, the mic (off until turned on here), and the push-to-talk key or button
-            changed |= Toggle({ x, y, w, h }, "Voice chat: hear players", settings.voiceIncoming); next();
-            changed |= Toggle({ x, y, w, h }, "Voice chat: microphone", settings.voiceMicEnabled); next();
+            changed |= Toggle({ x, y, w, h }, "Hear players", settings.voiceIncoming); next();
+            changed |= Toggle({ x, y, w, h }, "Microphone", settings.voiceMicEnabled); next();
             static bool waiting = false; // for the next key or button, as on the Keys tab (Back is not drawn meanwhile)
             const bool waited = waiting;
             if (Button({ x, y, w, h }, waiting ? "press a key... (Esc or click keeps the old one)" : TextFormat("Push to talk: %s", PlayerInput_KeyName(settings.voicePttKey)))) waiting = true;
