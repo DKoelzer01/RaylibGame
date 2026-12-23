@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 #include <raylib.h>
+#include "plots.h" // Part, held by value in RiftPiece
 
 class Scene;
 class Planetoid;

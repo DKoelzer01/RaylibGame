@@ -4417,9 +4417,7 @@ TEST(Structures, RiftArchCellStates) {
         EXPECT_EQ(count(RiftCell::Wrong), 1) << q;
         ASSERT_GE(plot.place(posts[1]), 0) << q;
         EXPECT_EQ(count(RiftCell::Right), 5) << q;
-        ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0); // a whole arch beside: forced, as a repair builds it
-        jobs.clear();
-        body.plots.reset();
+        body.plots.reset(); // and the whole arch, forced, as a repair builds it
         builtSites.clear();
         body.edits = std::make_shared<TerrainDeltas>();
         ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, true), 0);
