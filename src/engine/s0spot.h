@@ -31,6 +31,7 @@ struct Inputs {
     Vector3 east{}, north{}, up{}; // body-local axes at the box centre
     swe::Terrain3 rock;          // gives nx, ny (multiples of 16), nz
     std::vector<int64_t> bedUm;  // nx * ny, the true bed, um above the floor (the solver keeps SnapBedUm of it)
+    std::vector<int64_t> groundUm; // nx * ny, the drawn ground (drawing only); empty: the solver's beds
     std::vector<int32_t> lakeUm; // nx * ny, starting depth over the true bed
     std::vector<int64_t> sourceMm3s; // nx * ny
     swe::Edge edge[4] = { swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall };
@@ -61,6 +62,9 @@ public:
     int64_t Take(Vector3 local, float reachM, int64_t wantUm);
     int64_t Takeable(Vector3 local, float reachM) const;
     int64_t Pour(Vector3 local, int64_t um);
+    // the glue's SetColumns and ColumnAt below for this box
+    swe::ColumnsDone SetColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
+    bool ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const;
     const s0snap::Snapshot& snapshot() const { return snap; }
     const s0snap::Snapshot& previous() const { return prev; } // the tick before, for drawing to blend
     const Inputs& inputs() const { return in; }
@@ -78,6 +82,8 @@ private:
     void Publish();
     Inputs in;
     std::unique_ptr<swe::Hybrid> h;
+    swe::RockColumns ground; // as built
+    swe::RockEdits edits;    // and what changed since
     s0snap::Snapshot snap, prev;
     double owedS = 0;
     BuildMs ms;
@@ -106,6 +112,15 @@ bool Query(const Planetoid& body, Vector3 local, Sample& out);
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm);
 int64_t Takeable(const Planetoid& body, Vector3 local, float reachM);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
+// (#5863) These columns' rock is now this: swe::Hybrid::setColumns (swe_tier.h) for the spot's box, columns and heights in the box
+// frame (ColumnAt). Main thread, applied at once, water volume exact; seen by Query after the next tick.
+// Ground: the whole ground of each column after a terrain edit. Parts: everything solid that stands or hangs in the column
+// now, placed parts only (an empty list: none left). Neither call needs to know what the other said.
+// Nothing happens without a spot on this body (or when hosting or joined), and for columns outside the box. Not saved, and
+// a build under way does not hear of it: it reads the terrain of its start.
+swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
+// The box's column over a body-local point and the point's height over the box floor, um. False: not over the box.
+bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
 } // namespace s0spot

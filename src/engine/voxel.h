@@ -99,14 +99,17 @@ inline bool gSpawnPond = false;
 inline bool gErosionPrototype = true; // erosion-baked terrain by default (user 2026-11-15, #362); RAYLIBGAME_EROSION=0: the old noise terrain
 // The 3D surface band (cliffs, overhangs: terrain3D). Off while the erosion bake is being tested (user, 2026-11-13: keep
 // it out of the erosion comparisons); RAYLIBGAME_3D=1 turns it back on.
-inline bool gTerrain3D = true;
+inline bool gTerrain3D = false;
 inline bool gGullies = true; // erosion-filter gullies on the baked height (#357); RAYLIBGAME_GULLIES=0 for A/B
 inline bool gCliffFaces = true; // one face per steep resistant layer (#588, Plan 9 step 5); RAYLIBGAME_CLIFF_FACES=0 for A/B
 inline bool gTerrainAO = true; // per-vertex ambient occlusion in chunk meshing (#132); RAYLIBGAME_AO=0 for A/B
 inline bool gSkyProbes = true; // sky light under overhangs from short rays (#369); RAYLIBGAME_SKY_PROBES=0 for A/B
 // (#4881) Water and part meshing probes Minimal's sun flags only once Minimal has been asked for (RAYLIBGAME_SHADOWS_MINIMAL=1
-// or Scene_SetShadowsMinimal), so the other shadow levels don't pay for them. A mesh built before that has none until remeshed.
+// or Scene_SetShadowsMinimal), so the other shadow levels don't pay for them. A mesh built before that has none until remeshed:
+// worldUpdate rebuilds them when gSunShutRefresh changes (#5604).
 inline std::atomic<bool> gSunShutFlags{ std::getenv("RAYLIBGAME_SHADOWS_MINIMAL") && std::getenv("RAYLIBGAME_SHADOWS_MINIMAL")[0] == '1' };
+inline std::atomic<uint32_t> gSunShutRefresh{ 0 };
+inline void SunShutFlags_Require() { if (!gSunShutFlags.exchange(true)) ++gSunShutRefresh; }
 class PlanetErosion;
 const char* BiomeName(Biome b);
 const char* VoxelMaterialName(VoxelMaterial m);
@@ -435,8 +438,21 @@ public:
     float rockFeature(Vector3 p, float d, float surface, float footprint) const;
     // (#4835) Stone size classes near the surface: metres inside the nearest stone (< 0 outside).
     float stoneField(Vector3 p, float d, float surface, float footprint) const;
+    // (#5829) Tors, boulders and stones keep clear of building footprints, which the game layer knows. The hook: metres
+    // along the ground from dir to the nearest footprint's edge (<= 0 inside it; >= 1e8: none). It looks at every footprint
+    // within `reach` m. Called from the mesh workers: thread-safe and a pure function of (this field, dir).
+    using ClearHook = std::function<float(const PlanetField&, Vector3 dir, float reach)>;
+    ClearHook clearHook; // copied from the default at construction, as oreHook
+    static void SetDefaultClearHook(ClearHook h);
+    float rockClearance(Vector3 dir, float reach = 0.0f) const; // 1e9 without a hook or inside a RawRocks scope
+    // Whether clearing rock can change a sample of this block (the GPU port has no footprints: such a block goes to the CPU).
+    bool blockRocksCleared(Vector3 origin, float stride, int S, float footprint, const std::vector<float>& heights) const;
+    static inline thread_local int tRawRocks = 0;
+    // This thread sees the rock scatter without clearings while one lives (the spawn search, cave mouths, the clearings'
+    // own site search, GPU comparisons).
+    struct RawRocks { RawRocks() { ++tRawRocks; } ~RawRocks() { --tRawRocks; } };
     // 3D terrain: metres the surface is raised (+) or carved (-) here by the 3D noise band (0 outside it).
-    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
+    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0 (2 in the S0 spot's box, #5827); // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
     // With the height-map elevation and 3D-band column at p already known (gridSurface, from the chunk's block grid):
     // chunk meshing (#148) skips re-evaluating the height map at every vertex (~80% of the per-vertex cost).
     VoxelMaterial materialSkyHinted(Vector3 p, float base, float footprint, Vector3 normal, float& sky, const float* elevHint, const Column3D* colHint) const;
@@ -535,6 +551,7 @@ public:
     static bool LakeRiver();
     static void SetLakeRiver(bool on);
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
+    const PlanetErosion* testErosion() const { return erosion(); } // (#2516 tests) the bake, for its hash and key
     float testRiverRockCut() const { return riverParams().rockCut; } // (#3678 step 1 tests) the built network's setting
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).

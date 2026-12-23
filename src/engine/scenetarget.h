@@ -48,6 +48,9 @@ void SceneTarget_Unload();
 void SceneTarget_SetTonemap(int curve);
 int SceneTarget_Tonemap();
 void SceneTarget_SetBrightness(float ev); // (#1166) Settings > Brightness: stops, -1..+1
+// (#5604) Settings > Effects; RAYLIBGAME_SSAO, _CONTACT_SHADOWS and _BLOOM win. The getter gives what draws.
+void SceneTarget_SetPostEffects(bool ssao, bool contact, bool bloom);
+void SceneTarget_PostEffects(bool& ssao, bool& contact, bool& bloom);
 // (#1610) Settings > Anti-aliasing: the scene target's MSAA samples (0: none) and FXAA (after the tonemap). Live: a new
 // sample count re-creates the target at the next frame. Force (--aa) makes later Set calls no-ops (benches, captures).
 // (#3430, #1924 B2) taa: the temporal mode (--aa taa, Settings value 4): the scene is drawn with one sample (samples and fxaa are
