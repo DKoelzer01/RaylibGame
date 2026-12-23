@@ -27,6 +27,20 @@ int HolesUnderBed(const s0terrain::Table& t) {
     return holes;
 }
 
+// Columns of part (same frame, floor and layer count as whole, and inside it) that differ from it in bed, water or a layer.
+int Differ(const s0terrain::Table& part, const s0terrain::Table& whole) {
+    int differ = 0;
+    for (int j = 0; j < part.ny; ++j)
+        for (int i = 0; i < part.nx; ++i) {
+            const int wi = part.i0 - whole.i0 + i, wj = part.j0 - whole.j0 + j;
+            const size_t q = (size_t)j * part.nx + i, w = (size_t)wj * whole.nx + wi;
+            bool same = part.bedUm[q] == whole.bedUm[w] && part.riverUm[q] == whole.riverUm[w] && part.lakeUm[q] == whole.lakeUm[w];
+            for (int k = 0; same && k < part.nz; ++k) same = part.rock.solid(i, j, k) == whole.rock.solid(wi, wj, k);
+            differ += !same;
+        }
+    return differ;
+}
+
 // Columns whose rock does not stand at the table's bed (setBedUm).
 int BedsOff(const s0terrain::Table& t) {
     int off = 0;
@@ -148,6 +162,111 @@ SCENARIO("world/s0-sample") {
             }
         }
 
+        // The generated water, not the live flow: the same table under a dammed river.
+        if (!river.reaches.empty()) {
+            std::vector<std::pair<int, float>> dam, undo;
+            for (const s0terrain::Reach& r : river.reaches) { dam.push_back({ r.piece, 0.0f }); undo.push_back({ r.piece, net->flowOf(r.piece) }); }
+            const int q = river.reaches[0].columns[0];
+            const Vector3 d = river.columnDir(q % river.nx, q / river.nx, R);
+            const float wide = net->nearest(d, 60.0f).halfWidth;
+            net->setFlowState(dam, {});
+            const float dammed = net->nearest(d, 60.0f).halfWidth;
+            s0terrain::Table t;
+            const bool ok = sample(spot, 128, nullptr, t);
+            net->setFlowState(undo, {});
+            c.check("the dam narrows the live river", dammed < wide, std::to_string(dammed) + " of " + std::to_string(wide));
+            c.check("a dammed river samples as generated", ok && t.riverUm == river.riverUm && t.bedUm == river.bedUm
+                    && t.sourceMm3s == river.sourceMm3s && t.reaches.size() == river.reaches.size());
+        }
+
+        // A river through a corner, diagonally (the frame turned 45 degrees, the south-east corner on the river upstream of
+        // the fall): one inflow, and no source on the outer ring, which an opened side walls.
+        {
+            float best = 1e9f;
+            Vector3 on{};
+            for (float y = -20.0f; y <= 20.0f; y += 0.5f) {
+                const Vector3 d = s0terrain::DirAt(40.0f, y, R);
+                const RiverNetwork::Hit h = net->nearest(d, 60.0f);
+                if (h.found && h.dist < best) { best = h.dist; on = d; }
+            }
+            s0terrain::Rect r = s0terrain::Centred(on, 48, 48);
+            const Vector3 e = r.frame.east, n = r.frame.north;
+            r.frame.east = Vector3Normalize(Vector3Add(e, n));
+            r.frame.north = Vector3Normalize(Vector3Subtract(n, e));
+            r.i0 = -(r.nx - 2); r.j0 = -1;
+            s0terrain::Table t;
+            if (c.check("the corner rectangle samples", s0terrain::Sample(f, nullptr, r, [](const s0terrain::Channel&) { return 1.0; }, t, &why), why)) {
+                int in = 0, outer = 0;
+                int64_t sum = 0;
+                for (const s0terrain::Reach& reach : t.reaches) in += reach.inflow;
+                for (int j = 0; j < t.ny; ++j)
+                    for (int i = 0; i < t.nx; ++i) {
+                        const int64_t v = t.sourceMm3s[(size_t)j * t.nx + i];
+                        sum += v;
+                        outer += v != 0 && (i == 0 || j == 0 || i == t.nx - 1 || j == t.ny - 1);
+                    }
+                auto wet = [&](int i, int j) { return t.riverUm[(size_t)j * t.nx + i] > 0; };
+                c.check("the river covers both legs of the corner", wet(t.nx - 2, 3) && wet(t.nx - 4, 1) && wet(t.nx - 2, 0));
+                c.check("a diagonal corner crossing flows in once", in == 1 && sum == t.dischargeMm3s && sum > 990000000 && sum <= 1000000000,
+                        std::to_string(in) + " in, " + std::to_string((double)sum * 1e-9) + " m^3/s");
+                c.check("no source on the outer ring", outer == 0, std::to_string(outer));
+            }
+        }
+
+        // A rectangle far from its anchor sits where its columns are.
+        {
+            s0terrain::Rect r = s0terrain::Centred(spot, 64, 64);
+            r.i0 = 500; r.floorM = river.floorM; r.nz = river.nz;
+            s0terrain::Table t;
+            if (c.check("the far rectangle samples", s0terrain::SampleGround(f, nullptr, r, t, &why), why)) {
+                float off = 0.0f;
+                for (int j = 0; j < t.ny; ++j)
+                    for (int i = 0; i < t.nx; ++i) {
+                        const Vector3 at = Vector3Add(t.origin, Vector3Add(Vector3Scale(t.east, (float)i + 0.5f), Vector3Scale(t.north, (float)j + 0.5f)));
+                        off = std::max(off, Vector3Distance(at, Vector3Scale(t.columnDir(i, j, R), R + t.floorM)));
+                    }
+                c.check("origin agrees with columnDir", off < 1.0f, std::to_string(off) + " m"); // 0.55 expected; float positions at 60 km step 4 mm
+            }
+        }
+
+        // What a column holds does not depend on the rectangle that asks: after a dig at the chunk seam and a block placed
+        // beside it, chunks near to and far from the edits match one window, and columns away from them are unchanged.
+        {
+            s0terrain::Rect w = s0terrain::Centred(spot, 128, 128);
+            w.floorM = river.floorM; w.nz = river.nz;
+            s0terrain::Table before;
+            s0terrain::SampleGround(f, nullptr, w, before, &why);
+            TerrainDeltasBuilder b{ TerrainDeltas{} };
+            const TerrainEdit dig{ Vector3Scale(before.columnDir(64, 64, R), R + BedM(before, 64, 64)), 3.0f, -1.0f, true };
+            b.apply(dig, f);
+            TerrainEdit block{ Vector3Scale(before.columnDir(120, 64, R), R + BedM(before, 120, 64) + 3.0f), 2.0f, 1.0f };
+            block.fill = true;
+            b.apply(block, f);
+            const auto edits = b.finish();
+            s0terrain::Table window;
+            s0terrain::SampleGround(f, edits.get(), w, window, &why);
+            const int at[][3] = { { -32, -16, 32 }, { 0, -16, 32 }, { 40, -16, 24 }, { -64, -64, 24 } }; // i0, j0, size: west and east of the seam, the block's, a far corner
+            for (const auto& a : at) {
+                s0terrain::Rect r = w;
+                r.i0 = a[0]; r.j0 = a[1]; r.nx = r.ny = a[2];
+                s0terrain::Table part;
+                s0terrain::SampleGround(f, edits.get(), r, part, &why);
+                const int differ = Differ(part, window);
+                c.check(("edited chunk matches the edited window at " + std::to_string(a[0]) + "," + std::to_string(a[1])).c_str(), differ == 0, std::to_string(differ));
+            }
+            int moved = 0;
+            for (int j = 0; j < 128; ++j)
+                for (int i = 0; i < 128; ++i) {
+                    if (std::hypot((float)(i - 64), (float)(j - 64)) < 8.0f || std::hypot((float)(i - 120), (float)(j - 64)) < 8.0f) continue;
+                    const size_t q = (size_t)j * 128 + i;
+                    bool same = window.bedUm[q] == before.bedUm[q];
+                    for (int k = 0; same && k < window.nz; ++k) same = window.rock.solid(i, j, k) == before.rock.solid(i, j, k);
+                    moved += !same;
+                }
+            c.check("an edit changes no column away from it", moved == 0, std::to_string(moved));
+            c.check("the dig lowers the bed at the seam", before.bedUm[64 * 128 + 64] - window.bedUm[64 * 128 + 64] >= 1000000);
+        }
+
         // 64 m chunks of one frame, floor and layer count: they match the rectangle column for column, on jobs too.
         {
             int riverWet = 0;
@@ -191,7 +310,9 @@ SCENARIO("world/s0-sample") {
                         differ += river.bedUm[eq] != wall && b.bedUm[q] != river.bedUm[eq];
                     }
             c.check("chunks line up with the rectangle", a.bedUm.size() == 4096 && b.bedUm.size() == 4096 && differ == 0, std::to_string(differ));
-            c.check("a job gives the same chunk", b.bedUm == one.bedUm && b.rock.rock == one.rock.rock);
+            s0terrain::Table alone;
+            s0terrain::SampleGround(f, nullptr, west, alone, &why);
+            c.check("a job gives the same chunk", a.bedUm == alone.bedUm && a.rock.rock == alone.rock.rock);
         }
 
         // A lake: the first one found among the planet's directions.

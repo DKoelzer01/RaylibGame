@@ -73,7 +73,10 @@ struct Rect {
 Rect Centred(Vector3 dir, int nx, int ny); // anchored at dir, with dir in the middle
 
 struct Table {
-    // The frame (body-local): the corner of column (0, 0) at the box floor, and the axes at the box centre.
+    // The frame (body-local): the corner of column (0, 0) at the box floor, and the frame's axes (the tangent plane's at its
+    // anchor). origin + i east + j north is exact at the box's middle on the floor; away from it a column is off columnDir
+    // by up to floorM / radius of that distance (1 % at 600 m on the home planet) plus that distance times the box's
+    // offset from the anchor / radius (the plane's tilt there).
     Vector3 origin{}, east{}, north{}, up{};
     int nx = kNx, ny = kNy, nz = 0; // 1 m columns and layers (nz: kNz once built)
     float floorM = 0.0f;            // the box floor, m above sea level
@@ -101,6 +104,8 @@ using Spot = Table; // the test spot's table
 // The body-local direction of box coordinates (x east, y north, m from the box centre).
 Vector3 DirAt(float x, float y, float radius);
 
+// Both calls below read the generated water (RiverNetwork::NaturalScope), not the live flow under a dam or a release, so
+// chunks sampled at different ticks match.
 // The ground of any rectangle: rock (the generator's voids below the top ground filled, in this input only; player
 // edits stay as they are), true bed, lakes and ponds, the rivers' starting depth. False (with why) on a moon or the
 // sandbox plane, or a rectangle under 4 x 4. deltas may be null. Only reads the field and the deltas snapshot, so it
