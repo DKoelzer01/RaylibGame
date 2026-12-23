@@ -552,7 +552,7 @@ bool ScoreFile(const std::string& path, Score* s) {
             const AiJson* c = j.Get("count");
             const AiJson* p = j.Get("price");
             const bool gOk = r.good == (g->kind == AiJson::Str ? g->s : std::string());
-            const bool cOk = !c || r.count == (int64_t)c->n;
+            const bool cOk = !c || r.count == (int64_t)c->n;  // null reads as 0
             const bool pOk = !p || r.price == (int64_t)p->n;
             ++s->slots;
             s->good += gOk;
@@ -637,6 +637,22 @@ TEST(TraderReader, GoodsAndCoins) {
     EXPECT_EQ(Read("i'll take 2 cooked meat at 3 silver each"), "counter cooked_meat 2 300 move");
     EXPECT_EQ(Read("wtb 1 egg, 1s 32c"), "counter egg 1 132 move");
     EXPECT_EQ(Read("i'll take a dozen eggs at one silver twenty each"), "counter egg 12 120 move");
+}
+
+TEST(TraderReader, ScoreCountsSlots) {
+    const std::string path = testing::TempDir() + "trader_reader_score.jsonl";
+    std::ofstream(path) << "{\"line\":\"wtb 5 bread at 30c each\",\"class\":\"counter\",\"good\":\"bread\",\"count\":5,\"price\":30}\n"
+                           "{\"line\":\"what do you got for sale?\",\"class\":\"question\",\"good\":null,\"count\":null,\"price\":null}\n"
+                           "{\"line\":\"how much for the rope?\",\"class\":\"question\",\"good\":\"salt\",\"count\":0,\"price\":0}\n";
+    Score s;
+    ASSERT_TRUE(ScoreFile(path, &s));
+    EXPECT_EQ(s.n, 3);
+    EXPECT_EQ(s.cls, 3);
+    EXPECT_EQ(s.slots, 3);
+    EXPECT_EQ(s.good, 2);
+    EXPECT_EQ(s.count, 3);
+    EXPECT_EQ(s.price, 3);
+    EXPECT_EQ(s.all, 2);
 }
 
 // TRADER_READER_JSONL=<file> prints that file's score and its first misses.
