@@ -2955,6 +2955,13 @@ Vector3 AnimalCentre(const Animal& a) {
 }
 } // namespace
 
+Vector3 Animals_CentreOf(int i) { return i >= 0 && i < (int)animals.size() ? AnimalCentre(animals[i]) : Vector3{ 0, 0, 0 }; }
+bool Animals_Resists(int i, const DamageEvent& e) { // (#3391) a resistance (not armour, not a weakness) to a component of the hit
+    if (i < 0 || i >= (int)animals.size() || !Combat1_On()) return false;
+    const Resistances res = ResistOf(animals[i]);
+    return res.r[(int)e.type] > 0.0f || (e.extraAmount > 0.0f && res.r[(int)e.extraType] > 0.0f);
+}
+
 int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radius, Vector3* at) {
     const float len = Vector3Distance(a, b);
     int best = -1; float bestT = 1e30f;
@@ -3152,8 +3159,8 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
             // (#3475) armour once on the sum; (#3477) the predicted total also pays the hit's XP share (the host's MsgSkillState replaces it)
             const float predicted = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a));
-            survival.lastDealtDamage = predicted; // (#3758) record the dealt damage for the hit-stop
-            { float v1, v2; DamageNumbers_Split(predicted, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
+            survival.lastDealtDamage = predicted; // (#3758) for the hit-stop until the host's MsgHitResult replaces it (#3391)
+            // (#3391) no predicted number: the host's answer floats it, with its crit (netclient.cpp NetClient_ApplyHitResult)
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, predicted, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);

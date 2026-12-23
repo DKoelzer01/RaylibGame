@@ -131,6 +131,7 @@ struct NetClient {
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgCaravanState lastCaravan; // (#3700) the last one, as sent
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
+    int hitResults = 0; MsgHitResult lastHitResult; // (#3391) the host's answers to our hits on creatures
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest

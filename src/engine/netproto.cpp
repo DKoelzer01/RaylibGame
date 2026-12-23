@@ -34,6 +34,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
         case NetMsg::TreePlants: return "tree plants"; // (#4325)
         case NetMsg::FlareThrow: return "flare throw"; // (#2079)
+        case NetMsg::HitResult: return "hit result"; // (#3391)
         case NetMsg::VoiceChat: return "voice chat"; // (#3134)
         case NetMsg::BarterRequest: return "barter request"; // (#3781)
         case NetMsg::BarterResult: return "barter result";
@@ -729,6 +730,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::FluidAction: { MsgFluidAction m; return NetRead(r, m); } // (#333)
         case NetMsg::TreePlants: { MsgTreePlants m; return NetRead(r, m); } // (#4325)
         case NetMsg::FlareThrow: { MsgFlareThrow m; return NetRead(r, m); } // (#2079)
+        case NetMsg::HitResult: { MsgHitResult m; return NetRead(r, m); } // (#3391)
         case NetMsg::BarterRequest: { MsgBarterRequest m; return NetRead(r, m); } // (#3781)
         case NetMsg::BarterResult: { MsgBarterResult m; return NetRead(r, m); }
         case NetMsg::CaravanState: { MsgCaravanState m; return NetRead(r, m); } // (#3781)
@@ -1272,6 +1274,18 @@ bool NetRead(NetReader& r, MsgDamage& m) {
         || m.type > 6 || m.extraType > 6 || m.outcome > 7
         || !(m.knockX > -100.0f && m.knockX < 100.0f) || !(m.knockY > -100.0f && m.knockY < 100.0f)
         || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 4 || m.status > 5 || m.shot > 3) r.ok = false;
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgHitResult& m) { // (#3391)
+    Id(w, NetMsg::HitResult); w.varu(m.netId); w.varu(m.body); w.pos(m.pos); w.f32(m.dealt); w.f32(m.extraDealt);
+    w.u8(m.type); w.u8(m.extraType); w.u8(m.source); w.u8(m.flags);
+}
+bool NetRead(NetReader& r, MsgHitResult& m) {
+    m.netId = r.varu(); m.body = r.varu(); m.pos = r.pos(); m.dealt = r.f32(); m.extraDealt = r.f32();
+    m.type = r.u8(); m.extraType = r.u8(); m.source = r.u8(); m.flags = r.u8();
+    // (1e6: a crit on a heavy charged hit stays far under it; a NaN fails both)
+    if (!(m.dealt >= 0.0f && m.dealt < 1e6f) || !(m.extraDealt >= 0.0f && m.extraDealt < 1e6f)
+        || m.type > 6 || m.extraType > 6 || m.source > kNetHitSpell || m.flags > (kNetHitCrit | kNetHitResisted)) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgTrapFx& m) {
@@ -2588,6 +2602,23 @@ TEST(NetProto, FreshnessFieldsRoundTrip) { // (#3906)
         mv3.view.inFresh[2] = 48000;
         EXPECT_FALSE(RoundTrip(mv3, mvr3)) << "inFresh slot index >= inSlots.size() is refused";
     }
+}
+
+TEST(NetProto, HitResultRoundTripsAndRefusesBadValues) { // (#3391)
+    MsgHitResult a{ 7, 42, DVec3{ 10.0, 60000.0, -3.0 }, 13.5f, 2.25f, 2, 4, kNetHitShot, kNetHitCrit | kNetHitResisted }, b;
+    ASSERT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.netId, 7u); EXPECT_EQ(b.body, 42u);
+    EXPECT_NEAR(b.pos.y, 60000.0, 0.01);
+    EXPECT_FLOAT_EQ(b.dealt, 13.5f); EXPECT_FLOAT_EQ(b.extraDealt, 2.25f);
+    EXPECT_EQ((int)b.type, 2); EXPECT_EQ((int)b.extraType, 4);
+    EXPECT_EQ((int)b.source, (int)kNetHitShot); EXPECT_EQ((int)b.flags, 3);
+    MsgHitResult zero, z2;
+    ASSERT_TRUE(RoundTrip(zero, z2)) << "a hit with 0 dealt";
+    EXPECT_FLOAT_EQ(z2.dealt, 0.0f);
+    MsgHitResult bad = a; bad.dealt = -1.0f; EXPECT_FALSE(RoundTrip(bad, b));
+    bad = a; bad.type = 7; EXPECT_FALSE(RoundTrip(bad, b));
+    bad = a; bad.source = 3; EXPECT_FALSE(RoundTrip(bad, b));
+    bad = a; bad.flags = 4; EXPECT_FALSE(RoundTrip(bad, b));
 }
 
 TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
