@@ -5,8 +5,9 @@
 // body with an EmptyField), carries them 1 m along its facing and places them back under their old part indices. The registry
 // here, keyed (source body netId, plot id, drive part), owns the record. Progress is an integer advanced once per sim tick.
 // Offline only until slice (c): no net message.
-// Slice (b): a bearing is the second drive. It turns the parts in front of it about its facing while powered, and when the
-// power goes it runs on to the next quarter turn and places them back there (turned), or after a full turn where they started.
+// Slice (b): a bearing is the second drive, a consumer in the rotation network with one shaft port on its back. It turns the
+// parts in front of it at its shaft's signed speed (6 degrees a second per RPM, up to 256) and, when the shaft stops, settles
+// to the nearest quarter turn and places them back there, turned (Create's mechanical bearing, "place always").
 
 #include <cstdint>
 #include <cstdio>
@@ -33,10 +34,14 @@ constexpr int kContraptionUnit = 1024;       // progress units per plot cell
 constexpr int kPistonStroke = 2 * kContraptionUnit; // a piston's travel: 1 m
 constexpr int kPistonStep = kContraptionUnit / 60;  // units per sim tick extending (~0.5 m/s); retracting is twice this
 constexpr int kContraptionMaxParts = 512;
-constexpr int kQuarterTurn = kContraptionUnit; // a bearing's progress units per 90 degrees
+// A bearing's progress is its angle in ten-thousandths of a degree, so one 60 Hz sim tick at 1 milli-RPM is exactly 1 unit.
+constexpr int kQuarterTurn = 900000;
 constexpr int kFullTurn = 4 * kQuarterTurn;
-// GUESS (#3839): a quarter turn in about 4.3 s (~21 degrees a second), untuned.
-constexpr int kBearingStep = 4;                // units per sim tick; divides kQuarterTurn
+constexpr int kContraptionMaxRpm = 256;        // the drive's own limit, not the network's (#5636 may raise shafts)
+constexpr int kBearingSettleStep = kQuarterTurn / 24; // a stopped bearing covers at most half a quarter in 12 ticks (0.2 s)
+constexpr int kBearingLoadGrace = 60;          // ticks a loaded turn waits for its shaft to report before a stop counts
+constexpr float kBearingSubstep = 0.2f;        // metres of arc at the farthest cell between two collision checks
+constexpr int kBearingSampleBudget = 2048;     // cells x substeps a tick (at least one substep): a bigger, faster body turns slower
 constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried again this many sim ticks later (4 a second)
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
@@ -89,6 +94,9 @@ inline std::function<void(const Planetoid& body, const Plot& pl, const std::vect
 // (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
 // extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
+// (#3839) A bearing's shaft speed (signed milli-RPM about the plot axis), false while unknown (a far or not yet simulated
+// plot: the bearing holds). Unset: the factory's (Factory::RotationAt). Unit tests set it.
+inline std::function<bool(uint64_t netId, uint32_t plotId, int drive, int& milliRpm)> gContraptionSpeed;
 // (#3839) Where the player is told why a drive will not lift (set by the game; unset in tests).
 inline std::function<void(const char*)> gContraptionNotice;
 

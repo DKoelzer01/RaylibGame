@@ -16,6 +16,7 @@
 #include "player.h"
 #include "plots.h"
 #include "scene.h"
+#include "simclock.h"
 #include "voxel.h"
 #include "worldtypes.h"
 
@@ -55,6 +56,20 @@ bool DrivePowered(const Plot& pl, int anchor) {
             if (n >= 0 && n < (int)pl.parts.size() && pl.parts[n].type != PartType::Count && IsRotationPart(pl.parts[n].type)) return true;
         }
     return false;
+}
+
+// (#3839) The bearing's shaft speed now, capped at the drive's limit. False while unknown.
+bool DriveSpeed(const Planetoid& parent, const Plot& own, int drive, int& milli) {
+    milli = 0;
+    if (gContraptionSpeed) {
+        if (!gContraptionSpeed(parent.netId, own.id, drive, milli)) return false;
+    } else {
+        const RotationView v = Factory::RotationAt(parent.id, own.id, drive);
+        if (!v.valid) return false;
+        milli = (int)std::lround(v.rpm * 1000.0f);
+    }
+    milli = std::clamp(milli, -kContraptionMaxRpm * 1000, kContraptionMaxRpm * 1000);
+    return true;
 }
 
 } // namespace
@@ -158,7 +173,9 @@ Int3 TurnCell(Int3 d, int axis, int quarters) {
     return d;
 }
 
-float Angle(const Contraption& c, int progress) { return (float)(c.dir * progress) / kQuarterTurn * (PI / 2.0f); }
+// A bearing's angle in plot coordinates. The plot frame is left-handed, so a positive shaft speed (signed in the body, as the
+// shaft models draw it) is a negative turn here.
+float Angle(int progress) { return -(float)((double)progress / kQuarterTurn * (PI / 2.0)); }
 
 // The one cell of the drive (also after it is gone: a removed part keeps its origin and orient).
 Int3 DriveCell(const Plot& own, int drive) {
@@ -179,16 +196,16 @@ Vector3 Pivot(const Plot& own, int drive) {
 
 // (#3839 b) Would the turning body be in something at angle `to`, having come from `from`? Each cell is sampled at its
 // centre and eight inset corners; terrain at the centre and the leading face. A cell on the axis turns in place: skipped.
-bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, const Plot& moving,
-                 const std::vector<int>& parts, const std::vector<char>& ignore, uint64_t self, int from, int to) {
+bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, const std::vector<Int3>& cells,
+                 const std::vector<char>& ignore, uint64_t self, int from, int to) {
     const Vector3 pivot = Pivot(own, c.anchor);
     const Vector3 feet = own.toPlot(parent.toLocalOf(player.position, world.renderOrigin));
-    for (const Int3& q : CellsOf(moving, parts)) {
+    for (const Int3& q : cells) {
         const Vector3 rel = Vector3Subtract({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize }, pivot);
         const float out = c.axis == 0 ? fabsf(rel.y) + fabsf(rel.z) : (c.axis == 1 ? fabsf(rel.x) + fabsf(rel.z) : fabsf(rel.x) + fabsf(rel.y));
         if (out < 0.5f * kCellSize) continue;
-        const Vector3 mid = Vector3Add(pivot, Turn(rel, c.axis, Angle(c, to)));
-        const Vector3 was = Vector3Add(pivot, Turn(rel, c.axis, Angle(c, from)));
+        const Vector3 mid = Vector3Add(pivot, Turn(rel, c.axis, Angle(to)));
+        const Vector3 was = Vector3Add(pivot, Turn(rel, c.axis, Angle(from)));
         // The player: the cell as a ball around its centre against the capsule's segment.
         const float y = std::clamp(mid.y, feet.y + player.radius, feet.y + player.height - player.radius);
         if (Vector3Distance(mid, { feet.x, y, feet.z }) < player.radius + 0.3f) return true;
@@ -197,7 +214,7 @@ bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, co
         for (int s = 0; s < 9; ++s) {
             const float in = 0.2f;
             const Vector3 corner = s == 8 ? Vector3{ 0, 0, 0 } : Vector3{ (s & 1) ? in : -in, (s & 2) ? in : -in, (s & 4) ? in : -in };
-            const Vector3 pt = Vector3Add(mid, Turn(corner, c.axis, Angle(c, to)));
+            const Vector3 pt = Vector3Add(mid, Turn(corner, c.axis, Angle(to)));
             const Int3 cell = own.cellAt(pt);
             const int n = own.partAt(cell);
             if (n >= 0 && !(n < (int)ignore.size() && ignore[n])) return true;
@@ -206,6 +223,31 @@ bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, co
         }
     }
     return false;
+}
+
+// (#3839) How much of the signed turn `delta` from angle `from` the body makes: in substeps of at most kBearingSubstep of arc
+// at its farthest cell, stopping before the first one that is blocked. At most kBearingSampleBudget cell samples a call, so
+// past that the body turns slower, never skipping.
+int SweepTurn(Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, const std::vector<Int3>& cells,
+              const std::vector<char>& ignore, uint64_t self, int from, int delta) {
+    const Vector3 pivot = Pivot(own, c.anchor);
+    float reach = 0.0f;
+    for (const Int3& q : cells) {
+        Vector3 rel = Vector3Subtract({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize }, pivot);
+        (c.axis == 0 ? rel.x : (c.axis == 1 ? rel.y : rel.z)) = 0.0f;
+        reach = std::max(reach, Vector3Length(rel) + 0.7f * kCellSize); // its outer corner
+    }
+    const int span = std::abs(delta), sign = delta < 0 ? -1 : 1;
+    if (span == 0) return 0;
+    const int parts = std::max(1, (int)std::ceil(reach * std::fabs(Angle(span)) / kBearingSubstep));
+    const int step = (span + parts - 1) / parts;
+    int most = std::max(1, kBearingSampleBudget / std::max(1, (int)cells.size())), done = 0;
+    for (; most > 0 && done < span; --most) {
+        const int next = std::min(span, done + step);
+        if (BlockedTurn(world, c, parent, own, cells, ignore, self, from + sign * done, from + sign * next)) break;
+        done = next;
+    }
+    return sign * done;
 }
 
 // (#3839) Would the body be in something with its cells `offset` units along the axis from `cells` (the lift pose)?
@@ -258,7 +300,7 @@ int Offset(const Contraption& c, int progress) {
 void Pose(const Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, Planetoid& v) {
     Vector3 at{ 0, 0, 0 }, x{ 1, 0, 0 }, y{ 0, 1, 0 }, z{ 0, 0, 1 }; // the moving plot's origin and axes, in `own`'s plot space
     if (c.state == kContraptionTurning) {
-        const float a = Angle(c, c.progress);
+        const float a = Angle(c.progress);
         const Vector3 pivot = Pivot(own, c.anchor);
         at = Vector3Subtract(pivot, Turn(pivot, c.axis, a));
         x = Turn(x, c.axis, a); y = Turn(y, c.axis, a); z = Turn(z, c.axis, a);
@@ -299,8 +341,9 @@ void Tell(Contraption& c, const char* why) {
     c.said = why;
 }
 
-// Idle and powered (retracted, or a bearing) or unpowered (extended): take the body off the plot, unless its first step is blocked.
-void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int state) {
+// Idle and powered (retracted, or a bearing) or unpowered (extended): take the body off the plot, unless its first step is
+// blocked. `turn` is a bearing's speed.
+void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int state, int turn) {
     if (gNetRole != NetRole::Offline) return; // slice (c): a dedicated server is a Host
     const char* why = nullptr;
     std::vector<int> parts;
@@ -311,7 +354,7 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
     if (state == kContraptionTurning) c.progress = 0; // the angle counts from the lift: a loaded record's may be stale
     bool blocked;
     if (state == kContraptionTurning) {
-        blocked = BlockedTurn(world, c, parent, own, own, parts, ignore, 0, 0, kBearingStep);
+        blocked = SweepTurn(world, c, parent, own, CellsOf(own, parts), ignore, 0, 0, turn) == 0;
     } else {
         const int next = state == kContraptionExtending ? std::min(kPistonStroke, c.progress + kPistonStep) : std::max(0, c.progress - 2 * kPistonStep);
         const int sign = state == kContraptionExtending ? c.dir : -c.dir;
@@ -349,7 +392,7 @@ Part Landed(const Contraption& c, const Plot& own, const Plot& moving, int i) {
         p.origin = { p.origin.x + by.x, p.origin.y + by.y, p.origin.z + by.z };
         return p;
     }
-    const int q = (c.progress / kQuarterTurn) % 4, quarters = c.dir > 0 ? q : (4 - q) % 4;
+    const int quarters = (4 - (c.progress / kQuarterTurn) % 4) % 4; // Angle is the negative of progress
     if (quarters == 0) return p;
     const Int3 pivot = DriveCell(own, c.anchor);
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -376,7 +419,7 @@ bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planeto
     for (int i : c.parts) {
         if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(Landed(c, own, moving, i))) return false;
     }
-    if (!putBack && (turning ? BlockedTurn(world, c, parent, own, moving, c.parts, {}, v.netId, c.progress, c.progress)
+    if (!putBack && (turning ? BlockedTurn(world, c, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.progress, c.progress)
                              : Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir))) return false;
     const bool append = gContraptionWatched && gContraptionWatched(); // (#5426) new indices: the clients' copies append
     std::vector<int> at;
@@ -534,32 +577,43 @@ void Contraption_UpdateWorld(Scene& world) {
         const bool alive = HasDriveSlot(*own, c.anchor) && IsContraptionDrive(own->parts[c.anchor].type);
         if (c.state == kContraptionIdle) {
             if (!alive) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); continue; }
-            const bool powered = DrivePowered(*own, c.anchor);
-            int go = kContraptionIdle;
+            int go = kContraptionIdle, turn = 0;
             if (own->parts[c.anchor].type == PartType::Bearing) {
                 c.progress = 0; // at rest a bearing has no angle: a loaded one must not keep it from being released
-                if (powered) go = kContraptionTurning;
+                if (DriveSpeed(*parent, *own, c.anchor, turn) && turn != 0) go = kContraptionTurning;
+            } else {
+                const bool powered = DrivePowered(*own, c.anchor);
+                if (powered && c.progress == 0) go = kContraptionExtending;
+                else if (!powered && c.progress == kPistonStroke) go = kContraptionRetracting;
             }
-            else if (powered && c.progress == 0) go = kContraptionExtending;
-            else if (!powered && c.progress == kPistonStroke) go = kContraptionRetracting;
             // A lift walks the whole load, so a refused or blocked one is not tried again every tick.
             if (go == kContraptionIdle) c.wait = 0;
             else if (c.wait > 0) --c.wait;
             else {
-                TryLift(world, c, *parent, *own, go);
+                TryLift(world, c, *parent, *own, go, turn);
                 if (c.state == kContraptionIdle) c.wait = kPistonRetryTicks - 1;
             }
         }
         if (c.state != kContraptionIdle && gNetRole == NetRole::Offline) {
             Planetoid* v = BodyOf(world, c.vehicleNetId);
             if (v && v->plots && !v->plots->plots.empty() && c.state == kContraptionTurning) {
-                const bool powered = DrivePowered(*own, c.anchor);
-                if (powered || c.progress % kQuarterTurn != 0) { // no power: on to the next quarter
-                    const int next = c.progress + kBearingStep;
-                    if (!BlockedTurn(world, c, *parent, *own, *v->plots->plots[0], c.parts, {}, v->netId, c.progress, next)) c.progress = next % kFullTurn;
+                int speed = 0;
+                const bool known = !alive || DriveSpeed(*parent, *own, c.anchor, speed); // a mined drive is a stopped one
+                if (c.wait > 0) c.wait = known && speed != 0 ? 0 : c.wait - 1;
+                const bool stopped = known && speed == 0 && c.wait == 0;
+                int delta = speed; // per 60 Hz tick: 1 unit a milli-RPM
+                static_assert(kSimHz == 60);
+                if (stopped) { // settle to the nearest quarter
+                    const int past = c.progress % kQuarterTurn;
+                    if (past != 0) delta = past < kQuarterTurn / 2 ? -std::min(past, kBearingSettleStep) : std::min(kQuarterTurn - past, kBearingSettleStep);
+                }
+                if (delta != 0) {
+                    const int made = SweepTurn(world, c, *parent, *own, CellsOf(*v->plots->plots[0], c.parts), {}, v->netId, c.progress, delta);
+                    c.progress = (c.progress + made + kFullTurn) % kFullTurn;
                 }
                 Pose(world, c, *parent, *own, *v);
-                if (!powered && c.progress % kQuarterTurn == 0) TryLand(world, c, *parent, *own, *v);
+                if (speed != 0) Factory::Crank(parent->id, own->id, c.anchor); // a turning bearing loads its shaft (RotationPlot::Hold)
+                if (stopped && c.progress % kQuarterTurn == 0) TryLand(world, c, *parent, *own, *v);
             } else if (v && v->plots && !v->plots->plots.empty()) {
                 const bool out = c.state == kContraptionExtending;
                 const int target = out ? kPistonStroke : 0;
@@ -623,7 +677,7 @@ bool Contraption_LoadLine(const std::string& line) {
     if (is >> c.state >> c.progress >> c.team >> vid) {
         if (c.state < kContraptionIdle || c.state > kContraptionTurning) return false;
         c.progress = std::clamp(c.progress, 0, c.state == kContraptionTurning ? kFullTurn - 1 : kPistonStroke);
-        if (c.state == kContraptionTurning) c.progress -= c.progress % kBearingStep; // the quarters stay reachable
+        if (c.state == kContraptionTurning) c.wait = kBearingLoadGrace; // its shaft has not reported yet
         c.vehicleNetId = vid;
     } else c.state = kContraptionIdle, c.progress = 0;
     if (c.state == kContraptionIdle) c.parts.clear();
@@ -724,6 +778,7 @@ struct Rig {
         player.position = DVec3(0.0, -5000.0, 0.0);
     }
     ~Rig() {
+        gContraptionSpeed = nullptr;
         player.position = playerWas;
         Contraption_Reset();
         world.objects.clear();
@@ -1039,10 +1094,13 @@ TEST(Contraption, LoadLineRejectsGarbageAndReadsALineWithoutATail) {
 }
 
 namespace {
-// The rig with a bearing facing up: an arm cube above it (1) and one further out along x (2), a chest beyond (3), and the
-// shaft that powers it beside the bearing (4).
+constexpr int kSpeed = 3600; // milli-RPM: a quarter turn in 250 ticks
+// The rig with a bearing facing up: an arm cube above it (1) and one further out along x (2), a chest beyond (3). `milli` is
+// its shaft's speed.
 struct TurnRig : Rig {
+    int milli = kSpeed;
     explicit TurnRig(float height = 60.0f) : Rig(height) {
+        gContraptionSpeed = [this](uint64_t, uint32_t, int, int& out) { out = milli; return true; };
         plot->north = { 0, 0, -1 }; // as a real plot (up x east): a turning body's pose needs a right-handed frame
         plot->remove(0); plot->remove(1); plot->remove(2);
         plot->parts.clear();
@@ -1052,10 +1110,8 @@ struct TurnRig : Rig {
         plot->place({ PartType::Cube, { d.x, d.y + 1, d.z }, 0, 1, 3 });
         plot->place({ PartType::Cube, { d.x + 1, d.y + 1, d.z }, 0, 2, 5 });
         plot->place(RotationPlot_PartAt(PartType::Chest, { d.x + 2, d.y + 1, d.z }, 0));
-        shaft = plot->place({ PartType::Shaft, { d.x - 1, d.y, d.z }, 0, 0 });
     }
     Int3 hub{};
-    int shaft = -1;
     std::vector<Int3> cellsOf(int part) const {
         std::vector<std::pair<Int3, CellShape>> fp;
         Plot::Footprint(plot->parts[part], fp);
@@ -1065,7 +1121,7 @@ struct TurnRig : Rig {
         return out;
     }
     std::vector<std::vector<Int3>> arm() const { return { cellsOf(1), cellsOf(2), cellsOf(3) }; }
-    void unpower() { plot->remove(shaft); }
+    void unpower() { milli = 0; }
 };
 std::vector<Int3> Turned(std::vector<Int3> cells, int quarters) {
     for (Int3& c : cells) c = TurnCell(c, 1, quarters);
@@ -1074,34 +1130,133 @@ std::vector<Int3> Turned(std::vector<Int3> cells, int quarters) {
 }
 } // namespace
 
-TEST(Contraption, BearingRunsOnToTheNextQuarterAndLandsTurned) {
+TEST(Contraption, BearingSettlesToTheNearestQuarterAndLandsTurned) {
+    for (const bool over : { false, true }) { // 36 degrees goes back to the start, 54 on to the quarter
+        TurnRig r;
+        const auto before = r.arm();
+        ASSERT_TRUE(r.assemble());
+        const int ticks = over ? 150 : 100;
+        r.run(ticks);
+        EXPECT_EQ(r.record().state, kContraptionTurning);
+        EXPECT_EQ(r.record().progress, ticks * kSpeed);
+        EXPECT_EQ(r.record().parts, (std::vector<int>{ 1, 2, 3 }));
+        r.unpower();
+        r.run(12); // 0.2 s at most
+        EXPECT_EQ(r.record().state, kContraptionIdle);
+        EXPECT_EQ(r.record().progress, 0);
+        EXPECT_EQ(r.world.objects.size(), 1u);
+        for (int i = 0; i < 3; ++i) EXPECT_EQ(r.cellsOf(i + 1), Turned(before[i], over ? 3 : 0)) << "part " << i + 1;
+        EXPECT_EQ(r.plot->parts[1].orient, over ? RotateOrientation(RotateOrientation(RotateOrientation(0, 1), 1), 1) : 0);
+        EXPECT_EQ(r.plot->parts[2].material, 2);
+        EXPECT_EQ(r.plot->parts[2].tint, 5);
+    }
+}
+
+TEST(Contraption, BearingTurnsAtItsShaftsSignedSpeedUpToItsLimit) {
     TurnRig r;
-    const auto before = r.arm();
+    ASSERT_TRUE(r.assemble());
+    r.run(10);
+    EXPECT_EQ(r.record().progress, 10 * kSpeed) << "6 degrees a second per RPM";
+    r.milli = 2 * kSpeed;
+    r.run(10);
+    EXPECT_EQ(r.record().progress, 30 * kSpeed) << "twice the RPM, twice the rate";
+    r.milli = -kSpeed;
+    r.run(40);
+    EXPECT_EQ(r.record().progress, kFullTurn - 10 * kSpeed) << "a reversed shaft turns it back past the start";
+    r.milli = 1000000;
+    const int was = r.record().progress;
+    r.run(1);
+    EXPECT_EQ(r.record().progress, (was + kContraptionMaxRpm * 1000) % kFullTurn) << "256 RPM at most";
+    r.run(37); // any angle
+    r.unpower();
+    r.run(12);
+    EXPECT_EQ(r.record().state, kContraptionIdle) << "and it still lands on a quarter";
+}
+
+TEST(Contraption, BearingAtFullSpeedIsSweptNotSampled) {
+    TurnRig r;
+    for (int x = 4; x <= 20; ++x) ASSERT_GE(r.plot->place({ PartType::Cube, { r.hub.x + x, r.hub.y + 1, r.hub.z }, 0, 0 }), 0);
+    r.milli = 256000;
+    ASSERT_TRUE(r.assemble());
+    // One tick is 25.6 degrees: the tip, 10 m out, moves 4.5 m. A post half way along that arc is in neither end pose.
+    const float a = 12.8f * PI / 180.0f;
+    const Int3 post{ r.hub.x + (int)lroundf(19.0f * cosf(a)), r.hub.y + 1, r.hub.z + (int)lroundf(19.0f * sinf(a)) };
+    ASSERT_GE(r.plot->place({ PartType::Cube, post, 0, 0 }), 0);
+    r.run(30);
+    EXPECT_EQ(r.record().state, kContraptionTurning);
+    EXPECT_GT(r.record().progress, 0);
+    EXPECT_LT(r.record().progress, 128000) << "held before the post, not past it";
+}
+
+TEST(Contraption, ABigBodyAtFullSpeedTurnsSlowerRatherThanSkipping) {
+    TurnRig r;
+    for (int x = 4; x <= 20; ++x) for (int z = 0; z < 8; ++z) ASSERT_GE(r.plot->place({ PartType::Cube, { r.hub.x + x, r.hub.y + 1, r.hub.z - z }, 0, 0 }), 0);
+    r.milli = 256000;
+    ASSERT_TRUE(r.assemble());
+    r.run(1);
+    EXPECT_GT(r.record().progress, 0);
+    EXPECT_LT(r.record().progress, 256000) << "the work limit";
+}
+
+TEST(Contraption, ALoadedTurnWaitsForItsShaftBeforeAStopCounts) {
+    TurnRig r;
     ASSERT_TRUE(r.assemble());
     r.run(100);
-    EXPECT_EQ(r.record().state, kContraptionTurning);
-    EXPECT_EQ(r.record().progress, 100 * kBearingStep);
-    EXPECT_EQ(r.record().parts, (std::vector<int>{ 1, 2, 3 }));
+    const uint64_t vid = r.record().vehicleNetId;
+    ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 0 1 1 0.000000 3 1 2 3 3 360000 0 " + std::to_string(vid))); // as a load leaves it
+    r.unpower(); // a water wheel not sampled yet
+    r.run(kBearingLoadGrace - 1);
+    EXPECT_EQ(r.record().progress, 360000) << "held, not snapped";
+    r.milli = kSpeed;
+    r.run(10);
+    EXPECT_EQ(r.record().progress, 360000 + 10 * kSpeed);
     r.unpower();
-    r.run(kQuarterTurn / kBearingStep - 100);
+    r.run(12);
     EXPECT_EQ(r.record().state, kContraptionIdle);
-    EXPECT_EQ(r.record().progress, 0);
-    EXPECT_EQ(r.world.objects.size(), 1u);
-    for (int i = 0; i < 3; ++i) EXPECT_EQ(r.cellsOf(i + 1), Turned(before[i], 1)) << "part " << i + 1;
-    EXPECT_EQ(r.plot->parts[1].orient, RotateOrientation(0, 1));
-    EXPECT_EQ(r.plot->parts[2].material, 2);
-    EXPECT_EQ(r.plot->parts[2].tint, 5);
+}
+
+// (#3839) The bearing in the rotation graph: a consumer with one port, on its back.
+TEST(Contraption, BearingIsARotationConsumerOfFourSuPerRpm) {
+    RotationPlot rp;
+    std::vector<RotationPartMsg> msgs;
+    const int up = RotationPlot_OrientFor({ 0, 1, 0 });
+    auto add = [&](PartType t, Int3 at, int orient) {
+        RotationPartMsg m;
+        ASSERT_TRUE(RotationPlot_Describe(RotationPlot_PartAt(t, at, orient), (int)msgs.size(), m));
+        msgs.push_back(m);
+    };
+    add(PartType::HandCrank, { 0, 0, 0 }, up);                                  // 0: 256 SU at 32 RPM
+    add(PartType::Gearbox, { 0, 1, 0 }, 0);                                     // 1: shafts out of its x and y faces
+    add(PartType::Bearing, { 0, 2, 0 }, up);                                    // 2: on top
+    add(PartType::Bearing, { 1, 1, 0 }, RotationPlot_OrientFor({ 1, 0, 0 }));   // 3 and 4: on its sides, facing away
+    add(PartType::Bearing, { -1, 1, 0 }, RotationPlot_OrientFor({ -1, 0, 0 }));
+    add(PartType::Bearing, { 1, 0, 0 }, up);                                    // 5: beside the crank: no port there
+    rp.Set(msgs);
+    rp.Hold(0);
+    rp.Step(1);
+    EXPECT_EQ(rp.SpeedMilli(2), 32000);
+    EXPECT_EQ(rp.SpeedMilli(5), 0);
+    EXPECT_EQ(rp.NetOf(2)->demandMilli, 0) << "nothing on them is turning";
+    rp.Hold(0); rp.Hold(2); rp.Hold(3);
+    rp.Step(1);
+    EXPECT_EQ(rp.NetOf(2)->demandMilli, 2 * 4 * 32000);
+    EXPECT_EQ(rp.SpeedMilli(2), 32000) << "256 of 256 SU";
+    rp.Hold(0); rp.Hold(2); rp.Hold(3); rp.Hold(4);
+    rp.Step(1);
+    EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000 * 666 / 1000) << "384 of 256 SU: slowed, not stopped";
+    for (int i = 0; i <= kCrankHoldTicks; ++i) rp.Step(1);
+    EXPECT_EQ(rp.SpeedMilli(2), 0) << "a stopped shaft is no power";
 }
 
 TEST(Contraption, BearingQuartersAboutEveryAxisAndAFullTurnReturnsToStart) {
     TurnRig r;
     const auto before = r.arm();
     ASSERT_TRUE(r.assemble());
-    r.run(kFullTurn / kBearingStep + 10);
-    EXPECT_EQ(r.record().progress, 10 * kBearingStep) << "the angle wraps";
-    r.run(kFullTurn / kBearingStep - 20);
+    r.run(kFullTurn / kSpeed + 10);
+    EXPECT_EQ(r.record().progress, 10 * kSpeed) << "the angle wraps";
+    r.run(kFullTurn / kSpeed - 20);
     r.unpower();
-    r.run(20);
+    r.run(12);
     EXPECT_EQ(r.record().state, kContraptionIdle);
     EXPECT_EQ(r.arm(), before);
     EXPECT_EQ(r.plot->parts[3].orient, 0);
@@ -1120,19 +1275,21 @@ TEST(Contraption, BearingBodyPoseMatchesItsCellsThroughAWholeTurn) {
     ASSERT_TRUE(r.assemble());
     r.run(1);
     const Vector3 cell = { (r.hub.x + 1.5f) * kCellSize, (r.hub.y + 1.5f) * kCellSize, (r.hub.z + 0.5f) * kCellSize };
-    for (int i = 0; i < kFullTurn / kBearingStep; ++i) { // includes the quarter headings, where the Euler angles fold
+    for (int i = 0; i < kFullTurn / kSpeed; ++i) { // includes the quarter headings, where the Euler angles fold
         r.run(1);
         const Planetoid* v = Planetoid::findNet(r.record().vehicleNetId);
         ASSERT_NE(v, nullptr);
         const Vector3 pivot = Pivot(*r.plot, 0);
-        const Vector3 want = r.plot->toBody(Vector3Add(pivot, Turn(Vector3Subtract(cell, pivot), 1, Angle(r.record(), r.record().progress))));
+        const Vector3 want = r.plot->toBody(Vector3Add(pivot, Turn(Vector3Subtract(cell, pivot), 1, Angle(r.record().progress))));
         const Vector3 got = r.body->toLocalD(v->toWorldD(DVec3(v->plots->plots[0]->toBody(cell)))).toFloat();
         ASSERT_LT(Vector3Distance(want, got), 0.05f) << "progress " << r.record().progress;
     }
 }
 
-TEST(Contraption, BearingFacingAlongANegativeAxisTurnsTheOtherWay) {
+TEST(Contraption, BearingFacingAlongANegativeAxisTurnsAsItsShaft) {
     Rig r;
+    int milli = kSpeed;
+    gContraptionSpeed = [&](uint64_t, uint32_t, int, int& out) { out = milli; return true; };
     r.plot->remove(0); r.plot->remove(2);
     const int drive = r.plot->place(RotationPlot_PartAt(PartType::Bearing, { 0, 0, 0 }, RotationPlot_OrientFor({ -1, 0, 0 })));
     const Int3 hub = DriveCell(*r.plot, drive);
@@ -1140,12 +1297,11 @@ TEST(Contraption, BearingFacingAlongANegativeAxisTurnsTheOtherWay) {
     r.plot->remove(1);
     const int near = r.plot->place({ PartType::Cube, { -1, 0, 0 }, 0, 0 });
     const int far = r.plot->place({ PartType::Cube, { -1, 1, 0 }, 0, 0 });
-    const int shaft = r.plot->place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 });
     Contraption c;
     ASSERT_TRUE(Contraption_Assemble(*r.plot, kBody, drive, c));
-    r.run(10);
-    r.plot->remove(shaft);
-    r.run(kQuarterTurn / kBearingStep);
+    r.run(150);
+    milli = 0;
+    r.run(12);
     EXPECT_EQ(r.record().state, kContraptionIdle);
     EXPECT_EQ(r.plot->partAt({ -1, 0, 0 }), near) << "on the axis: it turns in place";
     const Vector3 want = Turn({ 0.0f, 1.0f, 0.0f }, 0, -PI / 2.0f);
@@ -1178,9 +1334,10 @@ TEST(Contraption, BearingSavedMidTurnLoadsAndFinishes) {
     Contraption_LoadDone(r.world);
     ASSERT_EQ(r.world.objects.size(), 2u);
     EXPECT_EQ(r.record().state, kContraptionTurning);
-    EXPECT_EQ(r.record().progress, 300 * kBearingStep);
+    EXPECT_EQ(r.record().progress, 300 * kSpeed);
+    r.run(100); // 144 degrees: on to 180
     r.unpower();
-    r.run(2 * kQuarterTurn / kBearingStep);
+    r.run(12);
     EXPECT_EQ(r.record().state, kContraptionIdle);
     for (int i = 0; i < 3; ++i) EXPECT_EQ(r.cellsOf(i + 1), Turned(before[i], 2)) << "part " << i + 1;
 }
@@ -1189,7 +1346,7 @@ TEST(Contraption, BearingStopsAtAPartInItsSweepAndRefusesFreePlacedParts) {
     {
         TurnRig r;
         ASSERT_TRUE(r.assemble());
-        const Int3 side = TurnCell({ 2, 1, 0 }, 1, 1); // a quarter on, where the chest sweeps
+        const Int3 side = TurnCell({ 2, 1, 0 }, 1, 3); // a quarter on, where the chest sweeps
         const int wall = r.plot->place({ PartType::Cube, { r.hub.x + side.x, r.hub.y + side.y, r.hub.z + side.z }, 0, 0 });
         ASSERT_GE(wall, 0);
         r.run(600);
@@ -1197,11 +1354,12 @@ TEST(Contraption, BearingStopsAtAPartInItsSweepAndRefusesFreePlacedParts) {
         const int held = r.record().progress;
         EXPECT_GT(held, 0);
         EXPECT_LT(held, kQuarterTurn);
+        EXPECT_GT(held, kQuarterTurn / 2) << "the quarter is the nearer one";
         r.unpower();
         r.run(100);
         EXPECT_EQ(r.record().progress, held) << "not pushed through to the quarter, not dropped";
         r.plot->remove(wall);
-        r.run(kQuarterTurn / kBearingStep);
+        r.run(12);
         EXPECT_EQ(r.record().state, kContraptionIdle);
     }
     TurnRig r;
@@ -1231,7 +1389,7 @@ void ExpectHeldMidTurn(TurnRig& r, const std::function<void()>& block, const std
 }
 // The cell the chest reaches a quarter turn on.
 Int3 AQuarterOn(const TurnRig& r) {
-    const Int3 d = TurnCell({ 2, 1, 0 }, 1, 1);
+    const Int3 d = TurnCell({ 2, 1, 0 }, 1, 3);
     return { r.hub.x + d.x, r.hub.y + d.y, r.hub.z + d.z };
 }
 } // namespace
@@ -1264,12 +1422,12 @@ TEST(Contraption, BearingHoldsForTerrainMidTurn) {
     TurnRig r(0.9f);
     // The plot stands on its side: the arm starts level and a quarter turn would take it 1.5 m down, into the ground.
     r.plot->up = { 1, 0, 0 }; r.plot->east = { 0, 0, -1 }; r.plot->north = { 0, 1, 0 };
+    r.milli = -kSpeed; // the way down
     ASSERT_TRUE(r.assemble());
     r.run(600);
     ASSERT_EQ(r.record().state, kContraptionTurning);
     const int held = r.record().progress;
-    EXPECT_GT(held, 0);
-    EXPECT_LT(held, kQuarterTurn);
+    EXPECT_GT(held, kFullTurn - kQuarterTurn);
     r.run(50);
     EXPECT_EQ(r.record().progress, held);
 }
@@ -1286,7 +1444,7 @@ TEST(Contraption, LoadedAnchorAndStaleAngleAreNotTrusted) {
     ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 0 1 1 0.500000 0 0 1024 0 0"));
     r.run(1);
     EXPECT_EQ(r.record().state, kContraptionTurning);
-    EXPECT_EQ(r.record().progress, kBearingStep);
+    EXPECT_EQ(r.record().progress, kSpeed);
     // A turning record that names no part holds: the body stays, hosted or not.
     const uint64_t vid = r.record().vehicleNetId;
     Contraption_Reset();
@@ -1306,7 +1464,7 @@ TEST(Contraption, ABearingIsNotReleasedMidTurnAndItsBodyFollowsASpinningParent) 
     TurnRig r;
     ASSERT_TRUE(r.assemble());
     r.body->spin = { 30.0f, 0.0f, 0.0f };
-    r.run(kFullTurn / kBearingStep); // the angle has wrapped to 0: still moving
+    r.run(kFullTurn / kSpeed); // the angle has wrapped to 0: still moving
     ASSERT_EQ(r.record().state, kContraptionTurning);
     ASSERT_EQ(r.record().progress, 0);
     Contraption c = r.record();
@@ -1336,7 +1494,7 @@ TEST(Contraption, ADamagedBearingRecordIsNotTrustedByThePoseOrTheRelease) {
     EXPECT_EQ(r.record().progress, 0);
     // Turning with a drive index the plot does not have: the pose leaves it alone.
     Contraption_Reset();
-    r.shaft = r.plot->place({ PartType::Shaft, { r.hub.x - 1, r.hub.y, r.hub.z }, 0, 0 });
+    r.milli = kSpeed;
     ASSERT_TRUE(r.assemble());
     r.run(10);
     const uint64_t vid = r.record().vehicleNetId;
