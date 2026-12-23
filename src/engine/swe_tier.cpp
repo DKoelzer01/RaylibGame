@@ -357,6 +357,15 @@ void TierMask::commit(int64_t tick, const TierDecision& d) {
     nSteady.clear();
 }
 
+void TierMask::promoteNow(int64_t tick, int t) {
+    if (tierV[t] == (uint8_t)Tier::D3) return;
+    tierV[t] = (uint8_t)Tier::D3;
+    ageV[t] = 0; steadyV[t] = 0; baseSpeedV[t] = 0; pendV[t] = 0;
+    ++changesV[t];
+    lastChangeV[t] = tick;
+    ++nProm;
+}
+
 bool TierMask::absorb(const TierMask& o, int dtx, int dty) {
     if (o.cfg.tileSize != cfg.tileSize || dtx < 0 || dty < 0 || dtx + o.tx > tx || dty + o.ty > ty) return false;
     copyFrom(o, 0, 0, o.tx, o.ty, dtx, dty);
@@ -523,10 +532,14 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
             kl2[q] = terr.lidK(i, j);
             g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
         }
-    if (!terr.share.empty()) {
-        bedHash = 0xcbf29ce484222325ull;
-        for (size_t q = 0; q < n; ++q) bedHash = Mix(bedHash, (uint64_t)bedOf(q));
-    }
+    hashBeds();
+}
+
+void Hybrid::hashBeds() {
+    bedHash = 0;
+    if (terr.share.empty()) return;
+    bedHash = 0xcbf29ce484222325ull;
+    for (size_t q = 0; q < kb2.size(); ++q) bedHash = Mix(bedHash, (uint64_t)bedOf(q));
 }
 
 Hybrid::~Hybrid() { boxes.clear(); }

@@ -128,6 +128,7 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     auto t0 = std::chrono::steady_clock::now();
     auto lap = [&t0] { const double d = MsSince(t0); t0 = std::chrono::steady_clock::now(); return d; };
     h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, in.rock, swe::TierConfig{});
+    ground = h->terrain();
     h->setJobs(js);
     ms.hybrid = lap();
     for (int j = 0; j < c2.ny; ++j)
@@ -254,6 +255,25 @@ int64_t Spot::Pour(Vector3 local, int64_t um) {
     return Place(local, x, y, z) ? h->pourUm((int)x, (int)y, um) : kNotS0;
 }
 
+swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
+    std::vector<swe::ColumnRock> all;
+    for (const swe::ColumnRock& c : cols) {
+        if (c.i < 0 || c.j < 0 || c.i >= ground.nx || c.j >= ground.ny) continue;
+        edits.set(what, c);
+        all.push_back(edits.column(c.i, c.j, ground, c.i, c.j));
+    }
+    return h->setColumns(all);
+}
+
+bool Spot::ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const {
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
+    i = (int)x;
+    j = (int)y;
+    zUm = std::llround((double)z * 1e6);
+    return true;
+}
+
 bool Spot::At(Vector3 local, Sample& out) const {
     float x, y, z;
     if (!Place(local, x, y, z)) return false;
@@ -370,6 +390,14 @@ int64_t Takeable(const Planetoid& body, Vector3 local, float reachM) {
 
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um) {
     return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Pour(local, um) : kNotS0;
+}
+
+swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->SetColumns(what, cols) : swe::ColumnsDone{};
+}
+
+bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm) {
+    return gSpot && body.id == gBody && gSpot->ColumnAt(local, i, j, zUm);
 }
 
 bool Underwater(Scene& world, Vector3 renderPoint) {
@@ -524,6 +552,35 @@ TEST(S0Spot, PourGoesUnderThePointAndTheWaterRemembers) {
     ASSERT_TRUE(spot.At(Over(10, 24, 2.0f), s));
     EXPECT_GT(s.surfM, 3.0f) << "seen after the tick, and a box just made has a surface";
     EXPECT_TRUE(s.underwater);
+    for (int t = 0; t < 40; ++t) spot.Tick();
+    EXPECT_EQ(w.massErrorUm(), 0);
+    EXPECT_EQ(w.worstLedgerUm(), 0);
+}
+
+// A dam placed as a part across the channel, the ground dug beside the lake, the dam taken away.
+TEST(S0Spot, ColumnsChangeUnderTheWater) {
+    s0spot::Spot spot(TestInputs());
+    const swe::Hybrid& w = spot.water();
+    for (int t = 0; t < 200; ++t) spot.Tick();
+    int i = 0, j = 0;
+    int64_t z = 0;
+    ASSERT_TRUE(spot.ColumnAt(Over(20, 24, 5.0f), i, j, z));
+    EXPECT_EQ(i, 20);
+    EXPECT_EQ(j, 24);
+    EXPECT_NEAR((double)z, 5e6, 20000);
+    EXPECT_FALSE(spot.ColumnAt(Over(60, 24, 5.0f), i, j, z));
+    std::vector<swe::ColumnRock> dam, gone;
+    for (int r = 38; r <= 40; ++r) { dam.push_back({ 24, r, { { 1000000, 4000000 } } }); gone.push_back({ 24, r, {} }); }
+    const int64_t tot = w.totalUm();
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Parts, dam).changed, 3);
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Ground, { { 20, 24, { { 0, 1500000 } } } }).changed, 1);
+    EXPECT_EQ(w.totalUm(), tot);
+    for (int t = 0; t < 800; ++t) spot.Tick();
+    EXPECT_FLOAT_EQ(spot.snapshot().at(24, 39).bedM, 4.0f);
+    EXPECT_GT(w.columnWaterUm(28, 39), w.columnWaterUm(20, 39) + 100000);
+    EXPECT_GT(w.columnWaterUm(20, 24), 1000000) << "the lake took the dug column";
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Parts, gone).changed, 3);
+    EXPECT_EQ(w.bedUm(24, 39), 1000000);
     for (int t = 0; t < 40; ++t) spot.Tick();
     EXPECT_EQ(w.massErrorUm(), 0);
     EXPECT_EQ(w.worstLedgerUm(), 0);
