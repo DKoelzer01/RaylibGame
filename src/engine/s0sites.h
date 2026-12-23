@@ -46,6 +46,7 @@ namespace s0sites {
 constexpr int kChunk = 64; // columns a side of a ColumnSource chunk
 constexpr int64_t kRoomUm = 4000000;   // a floor is set this far under the cap: room for drops and waves
 constexpr int64_t kSlackUm = 10000000; // and lowered once the water over it is this much less than it was set for
+constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds for new floors: waves cross the thresholds
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 
@@ -202,6 +203,7 @@ private:
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
     std::vector<std::array<int, 2>> sinceBuild;  // changed while `pend` was building: it does not have them
+    int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<uint8_t> tiles; // scratch: the tiles whose water changed
     int nRebuilds = 0;
     int64_t loadedUm = 0;     // what the window was given (its ledger counts that as edits)
