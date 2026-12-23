@@ -1881,7 +1881,9 @@ namespace {
         last = GetTime();
         if (action != 0) { // (#334 slice 2) feed it, or take its product: from and into that player's inventory as the server keeps it
             std::string why; std::map<std::string, double> before;
-            const bool done = Animals_UseNet(netId, action, rit->second.inventory, why, before);
+            const char* xpEvent = nullptr; // (#3361) Husbandry
+            const bool done = Animals_UseNet(netId, action, rit->second.inventory, why, before, StatsOf(rit->second), &xpEvent);
+            if (xpEvent) RemoteXp(session, xpEvent);
             if (const uint32_t conn = ConnOf(session)) {
                 if (done) SendInventoryDeltas(conn, rit->second.inventory, before);
                 if (done && action == 1) TeamEvent(session, "count", "feed"); // (#338)
@@ -3106,9 +3108,10 @@ namespace {
             }
             if (!plot) { // a new plot, made here first (the clients make the same one from the same id and anchor)
                 if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                plot = p->plots->found(anchor);
+                plot = p->plots->found(anchor, Vector3{ q.facing[0], q.facing[1], q.facing[2] }); // (#5128) range-checked by NetRead
                 MsgPlotEdit made; made.session = session; made.seq = q.seq; made.op = NetPartOp::NewPlot; made.body = q.body; made.plot = plot->id;
                 made.anchor[0] = anchor.x; made.anchor[1] = anchor.y; made.anchor[2] = anchor.z;
+                std::copy(std::begin(q.facing), std::end(q.facing), made.facing);
                 SendToJoined(made);
             }
             before.emplace(item, rm.inventory.amount(item));

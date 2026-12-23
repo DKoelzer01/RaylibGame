@@ -49,6 +49,8 @@
 #include "simclock.h"
 #include "audio.h"
 #include "playercues.h"
+#include "creaturecues.h"
+#include "creaturesounds.h" // (#5255) the shot cue
 #include "subtitles.h"
 #include "creatures.h"
 #include "worldtypes.h"
@@ -169,7 +171,9 @@ namespace {
     static std::string NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return "";
         if (dm.hitFx != 4) { // (#3907) a miss is a caption only
-            PlayerCue_PlayHit((dm.outcome & 1) != 0, (dm.outcome & 2) != 0, (dm.outcome & 4) != 0); // as the host's (animals.cpp)
+            const bool parried = (dm.outcome & 1) != 0, dodged = (dm.outcome & 2) != 0, blocked = (dm.outcome & 4) != 0; // as the host's (animals.cpp)
+            if (dm.kind == (uint8_t)DamageKind::Projectile && Audio_V2()) CreatureCue_Play(CreatureSound_ShotCue(parried, dodged, blocked)); // (#5255) v2 only
+            else PlayerCue_PlayHit(parried, dodged, blocked);
             if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
                 if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
         }
@@ -324,7 +328,7 @@ namespace {
                 if (!p) return;
                 if (e.op == NetPartOp::NewPlot) {
                     if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] });
+                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] });
                     return;
                 }
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
@@ -1128,12 +1132,13 @@ uint32_t NetClient_RequestEdit(NetClient& c, NetEditKind kind, const Planetoid& 
     return q.seq;
 }
 
-uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex) {
+uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
     if (c.state != NetClient::State::Joined) return 0;
     MsgPartRequest q;
     q.seq = ++c.partSeq; q.op = remove ? NetPartOp::Remove : NetPartOp::Place; q.body = body.netId;
     q.plot = plot ? plot->id : 0;
     q.anchor[0] = anchor.x; q.anchor[1] = anchor.y; q.anchor[2] = anchor.z;
+    q.facing[0] = facing.x; q.facing[1] = facing.y; q.facing[2] = facing.z;
     q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     q.partIndex = partIndex < 0 ? 0u : (uint32_t)partIndex;
     if (remove && !plot) return 0;
@@ -1862,6 +1867,25 @@ TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
     EXPECT_EQ(gTreePlants.Count(), 1u); EXPECT_EQ(gTreePlants.Find(7, 2), nullptr);
     EXPECT_EQ(c.treePlantMsgs, 6) << "every delivery counted";
     gNetRole = savedRole; TreePlants_Reset();
+}
+
+// (#5128) The server's NewPlot with a heading makes the plot here with that heading.
+TEST(NetClientPlot, ANewPlotTakesTheServersHeading) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 42;
+    NetClient c; c.state = NetClient::State::Joined;
+    const Vector3 anchor{ 30, 100, 40 }, facing = Vector3Normalize(Vector3{ 1, 0, -1 });
+    MsgPlotEdit e; e.op = NetPartOp::NewPlot; e.body = 42; e.plot = 9;
+    e.anchor[0] = anchor.x; e.anchor[1] = anchor.y; e.anchor[2] = anchor.z;
+    e.facing[0] = facing.x; e.facing[1] = facing.y; e.facing[2] = facing.z;
+    NetWriter wr; NetWrite(wr, e); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
+    ASSERT_NE(body.plots, nullptr);
+    const Plot* got = body.plots->byId(9);
+    ASSERT_NE(got, nullptr);
+    PlotSet ref;
+    const Plot* want = ref.createAt(1, anchor, facing);
+    EXPECT_NEAR(Vector3Distance(got->east, want->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(got->north, want->north), 0.0f, 1e-5f);
 }
 
 // (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).
