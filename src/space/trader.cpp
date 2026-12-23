@@ -423,6 +423,11 @@ TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& tra
 }
 }  // namespace
 
+// eval/kv-mem only (#3123): the request Trader_TalkBegin builds for one turn of conv.
+LlmRequest Trader_KvMemRequest(const TraderRecord& trader, const std::string& line, Trader_Conversation& conv) {
+    return Trader_BuildRequest(trader, line, conv.history, conv.round, conv.deal, nullptr, &conv);
+}
+
 TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine,
                                 std::function<void(const std::string&)> onPartial) {
     LlmRequest request = Trader_BuildRequest(trader, playerLine);

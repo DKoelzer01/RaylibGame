@@ -2689,4 +2689,68 @@ TEST(Llm, EngineConvKvClearedOnReloadAndOffByDefault) {
     EXPECT_TRUE(LlmEngineModel().convs.empty());
     StopConvEngine();
 }
+
+// eval/kv-mem only (#3123, never merged): real memory of two trader conversations. Needs models/*.rbm and resources/ in cwd.
+LlmRequest Trader_KvMemRequest(const TraderRecord& trader, const std::string& line, Trader_Conversation& conv);
+
+static long KvMemStatusKiB(const char* key) {
+    std::ifstream f("/proc/self/status");
+    std::string line;
+    while (std::getline(f, line))
+        if (line.compare(0, std::strlen(key), key) == 0) return std::atol(line.c_str() + std::strlen(key));
+    return -1;
+}
+
+TEST(KvMem, Real) {
+    if (!getenv("RG_KVMEM")) GTEST_SKIP();
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    const char* mode = EngineConvKvEnabled() ? "on" : "off";
+    printf("KVMEM mode=%s start rss_kib=%ld hwm_kib=%ld\n", mode, KvMemStatusKiB("VmRSS:"), KvMemStatusKiB("VmHWM:"));
+    ASSERT_TRUE(LlmEngineLoad(&err)) << err;
+    EngineModel& em = LlmEngineModel();
+    printf("KVMEM mode=%s loaded rss_kib=%ld hwm_kib=%ld file_bytes=%zu layers=%u kvheads=%u headdim=%u ctx=%u\n", mode,
+           KvMemStatusKiB("VmRSS:"), KvMemStatusKiB("VmHWM:"), em.bytes.size(), em.model.nLayers, em.model.nKvHeads,
+           em.model.headDim, em.model.ctx);
+    fflush(stdout);
+    Trader_Conversation convs[2];
+    const char* lines[3][2] = {{"Hello, what do you sell?", "Good day. How much is one egg?"},
+                               {"I will take two of them.", "That is too dear, can you go lower?"},
+                               {"Fine, deal. Anything else?", "No thanks, goodbye."}};
+    for (int turn = 0; turn < 3; ++turn) {
+        for (int c = 0; c < 2; ++c) {
+            const LlmRequest req = FencedRequest(Trader_KvMemRequest(trader, lines[turn][c], convs[c]));
+            ASSERT_FALSE(req.grammar.empty());
+            std::vector<int32_t> ids;
+            ASSERT_TRUE(Llm_PromptIds(em.tok, req, &ids, &err)) << err;
+            std::string text, rerr;
+            bool ok = false;
+            const auto t0 = std::chrono::steady_clock::now();
+            std::thread([&] { ok = LlmEngineRun(req, &text, &rerr); }).join();   // a fresh thread per request, as the game
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            Trader_Conversation_AddTurn(convs[c], req.messages.back().content,
+                                        ok ? text : "deflect flat\nNot today, friend.\n-\n");
+            size_t slab = 0, idBytes = 0, own = 0;
+            for (const EngineConv& e : em.convs) {
+                slab += (e.kv.kv.k.capacity() + e.kv.kv.v.capacity()) * sizeof(float) +
+                        (e.kv.kv.kq.capacity() + e.kv.kv.vq.capacity()) * sizeof(LlmQ8Block);
+                idBytes += e.kv.ids.capacity() * sizeof(int32_t);
+                own += e.kv.kv.len - (e.kv.kv.prefix ? e.kv.kv.prefix->len : 0u);
+            }
+            printf("KVMEM mode=%s turn=%d conv=%d ok=%d err='%s' prompt_tokens=%zu prefilled_kept=%zu sec=%.1f convs=%zu "
+                   "own_positions_total=%zu slab_bytes=%zu id_bytes=%zu prefix_entries=%zu prefix_bytes=%zu rss_kib=%ld hwm_kib=%ld\n",
+                   mode, turn, c, ok ? 1 : 0, rerr.c_str(), ids.size(), em.convPrefilled, sec, em.convs.size(), own, slab,
+                   idBytes, em.prefixes.Count(), em.prefixes.Bytes(), KvMemStatusKiB("VmRSS:"), KvMemStatusKiB("VmHWM:"));
+            fflush(stdout);
+        }
+    }
+    size_t slab = 0;
+    for (const EngineConv& e : em.convs)
+        slab += (e.kv.kv.k.capacity() + e.kv.kv.v.capacity()) * sizeof(float) +
+                (e.kv.kv.kq.capacity() + e.kv.kv.vq.capacity()) * sizeof(LlmQ8Block);
+    printf("KVMEM RESULT mode=%s convs=%zu slab_bytes=%zu prefix_bytes=%zu rss_kib=%ld hwm_kib=%ld\n", mode,
+           em.convs.size(), slab, em.prefixes.Bytes(), KvMemStatusKiB("VmRSS:"), KvMemStatusKiB("VmHWM:"));
+    fflush(stdout);
+}
 #endif
