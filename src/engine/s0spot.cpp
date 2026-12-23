@@ -556,7 +556,7 @@ TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
 TEST(S0Spot, ABuildOnAWorkerIsNotSeenUntilTheSwap) {
     Planetoid a("s0a", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
     s0spot::Reset();
-    JobSystem js(2);
+    JobSystem js(1); // one worker, busy with the build: its parts' helpers are still queued at the check below
     std::atomic<bool> release{ false }, built{ false };
     s0spot::StartBuild(a.id, [&](std::string&) {
         auto spot = std::make_unique<s0spot::Spot>(TestInputs(), &js);
