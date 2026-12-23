@@ -384,9 +384,9 @@ Vector3 Over(int i, int j, float z) {
 Vector3 Player(int i, float z = 6.0f) { return i == kMid ? Vector3{ 0, kFloor + z, 0 } : Over(i, kMid, z); }
 
 // a body with a planet's ground field (the constructor's own is an asteroid's, which S0 leaves to the old water)
-struct TestBody {
+struct HomeBody {
     Planetoid p;
-    explicit TestBody(const char* name = "s0w") : p(name, DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR) {
+    explicit HomeBody(const char* name = "s0w") : p(name, DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR) {
         p.field = std::make_shared<PlanetField>(42u, kR, false);
     }
 };
@@ -394,7 +394,7 @@ struct TestBody {
 } // namespace
 
 TEST(S0World, TheGameQueriesAnswerFromTheWindow) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     s0world::World w(MakerOf(Lake));
     EXPECT_EQ(w.view().now, nullptr);
@@ -411,7 +411,7 @@ TEST(S0World, TheGameQueriesAnswerFromTheWindow) {
     EXPECT_FALSE(w.Query(a, Over(kMid + 100, kMid, 3.0f), s)) << "outside the window";
     EXPECT_FALSE(w.Query(a, Over(kMid, kMid, -1.0f), s)) << "under the floor";
     EXPECT_FALSE(w.Query(a, Over(kMid, kMid, 20.0f), s)) << "over the top";
-    TestBody tb("s0other");
+    HomeBody tb("s0other");
     Planetoid& b = tb.p;
     EXPECT_FALSE(w.Query(b, Over(kMid, kMid, 3.0f), s));
     EXPECT_EQ(w.Take(a, Over(kMid + 100, kMid, 3.0f), 2.5f, 1000), s0spot::kNotS0);
@@ -419,7 +419,7 @@ TEST(S0World, TheGameQueriesAnswerFromTheWindow) {
 }
 
 TEST(S0World, TakeAndPourAreExact) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     s0world::World w(MakerOf(Lake));
     w.Step(a, Player(kMid), 0.0);
@@ -439,7 +439,7 @@ TEST(S0World, TakeAndPourAreExact) {
 }
 
 TEST(S0World, ALateFrameRunsAtMostTheCapAndPublishesEveryTick) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     s0world::World w(MakerOf(Lake));
     EXPECT_EQ(w.Step(a, Player(kMid), 0.0), 0);
@@ -452,7 +452,7 @@ TEST(S0World, ALateFrameRunsAtMostTheCapAndPublishesEveryTick) {
 }
 
 TEST(S0World, TheWindowFollowsThePlayerAndADrainedLakeStaysS0s) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     s0world::World w(MakerOf(Lake));
     w.Step(a, Player(kMid), 0.0);
@@ -476,7 +476,7 @@ TEST(S0World, TheWindowFollowsThePlayerAndADrainedLakeStaysS0s) {
 }
 
 TEST(S0World, AWindowWithNoWaterIsTheOldWaters) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     s0world::World w(MakerOf([](int, int) { Column c; c.bedUm = 5000000; return c; }));
     w.Step(a, Player(kMid), 0.0);
@@ -486,7 +486,7 @@ TEST(S0World, AWindowWithNoWaterIsTheOldWaters) {
 }
 
 TEST(S0World, FastTravelFallsBackAndAFarPlayerGetsANewRegion) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     int made = 0;
     s0world::World w(MakerOf(Lake, &made));
@@ -506,7 +506,7 @@ TEST(S0World, FastTravelFallsBackAndAFarPlayerGetsANewRegion) {
 }
 
 TEST(S0World, ARefusedRegionIsNotAskedForEveryFrame) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     int made = 0;
     s0world::World w([&](const Planetoid&, const s0world::Anchor&) -> s0world::Job { ++made; return nullptr; });
@@ -517,7 +517,7 @@ TEST(S0World, ARefusedRegionIsNotAskedForEveryFrame) {
 }
 
 TEST(S0World, OnWorkersTheOldWaterAnswersUntilTheWindowIsIn) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     JobSystem js(2);
     s0world::World w(MakerOf(Lake), &js);
@@ -560,7 +560,7 @@ double LipFlow(const s0sites::Site& s, int& wet) {
 // Planner 8235: a new window starts from the river's steady state (Site loads the generated depth and starts the flow), so
 // the fall runs at the swap. The flow over the lip is printed as it goes, for how far from steady it starts.
 TEST(S0World, ANewWindowsFallRunsFromTheSwap) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     s0world::World w(MakerOf(FallRiver));
     w.Step(a, Player(kMid, 12.0f), 0.0);
@@ -586,7 +586,7 @@ TEST(S0World, ANewWindowsFallRunsFromTheSwap) {
 }
 
 TEST(S0World, OfflineOnly) {
-    TestBody ta;
+    HomeBody ta;
     Planetoid& a = ta.p;
     int made = 0;
     s0world::World w(MakerOf(Lake, &made));
