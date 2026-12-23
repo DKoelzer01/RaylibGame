@@ -245,7 +245,7 @@ SCENARIO("world/s0-source-tunnel") {
         s0sites::Site win(reg.config(), after);
         win.update(px, py);
         if (!c.check("a window", win.window() != nullptr)) return true;
-        const swe::Terrain3& rock = win.window()->terrain();
+        const auto& rock = win.window()->terrain();
         int roofs = 0, missing = 0;
         for (const Site& site : sites)
             for (const auto& [i, j] : site.cols) {
