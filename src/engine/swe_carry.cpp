@@ -140,6 +140,14 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
         Box nb;
         nb.r = r;
         nb.grownAt = ob.grownAt;
+        // the steady clock goes on (moves come faster than steadyCloseTicks); not over columns that come in
+        nb.stillAt = ob.stillAt;
+        for (int j = r.y0; j < r.y1 && !ob.ref.empty(); ++j)
+            for (int i = r.x0; i < r.x1; ++i) {
+                if (!keep[(size_t)j * nx + i]) { ob.ref.clear(); break; }
+                nb.ref.push_back(ob.ref[(size_t)(j - f.y0) * (f.x1 - f.x0) + (i - f.x0)]);
+            }
+        if (ob.ref.empty()) nb.ref.clear();
         if (whole) {
             nb.s = std::make_unique<Coupled>(g, *ob.c, *ob.s, x0, y0);
             ob.s.reset();
@@ -185,6 +193,8 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
     worstLedger = std::max(worstLedger, o.worstLedger);
     nRebuild += o.nRebuild;
     nShrinkRefused += o.nShrinkRefused;
+    nSteadyClosed += o.nSteadyClosed; nCapClosed += o.nCapClosed; nCapRefused += o.nCapRefused; nCapLogged += o.nCapLogged;
+    capLogAt = o.capLogAt;
     nProbed += o.nProbed;
     evalCache = o.evalCache;
     probesOk = false;
@@ -316,6 +326,38 @@ TEST(SweCarry, CutBoxKeepsItsWaterAndMomentum) {
         }
         EXPECT_EQ(hash[0], hash[1]);
         EXPECT_EQ(hash[0], hash[2]);
+    }
+}
+
+// A box at rest keeps its steady clock (TierConfig::steadyCloseTicks), moved whole or cut: else a walking player's moves
+// would keep every box open for good.
+TEST(SweCarry, SteadyClockGoesOn) {
+    for (const int x0 : { 16, 64 }) {
+        SCOPED_TRACE(x0);
+        Terrain3 t(160, 160, 8);
+        for (int j = 0; j < 160; ++j)
+            for (int i = 0; i < 160; ++i) t.setBedUm(i, j, 2000000);
+        Config c;
+        c.nx = c.ny = 160;
+        Hybrid a(c, Config3{}, t, TierConfig{}), n(c, Config3{}, t, TierConfig{});
+        for (int j = 0; j < 160; ++j)
+            for (int i = 0; i < 160; ++i) a.setDepthUm(i, j, 2000000);
+        a.evaluate();
+        a.receiveDrop(80, 80, 81, 81, 1000);
+        for (int k = 0; k < 100; ++k) a.tick();
+        ASSERT_EQ(a.boxCount(), 1);
+        const int64_t steady = a.steadyTicks(0);
+        ASSERT_GT(steady, 50);
+        ASSERT_EQ(a.cutBoxes(x0, 0, 160, 160).empty(), x0 == 16);
+        const auto keep = n.carryColumns(a, x0, 0);
+        n.carry(a, x0, 0, keep);
+        ASSERT_EQ(n.boxCount(), 1);
+        EXPECT_EQ(n.steadyTicks(0), steady);
+        EXPECT_EQ(n.massErrorUm(), 0);
+        if (x0 == 16) { // nothing near the box came in: it stays steady
+            for (int k = 0; k < 20; ++k) n.tick();
+            EXPECT_EQ(n.steadyTicks(0), steady + 20);
+        }
     }
 }
 
