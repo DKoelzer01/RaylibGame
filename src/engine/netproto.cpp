@@ -2718,8 +2718,18 @@ TEST(NetProto, OverCapTubesAreLeftOutAndRefused) {
     MsgBeltSnapshot got;
     ASSERT_TRUE(read(forced(make(full, full, perLine)), got)) << "at the caps";
     EXPECT_EQ(got.snap.tubes.size(), full);
-    const MsgBeltSnapshot over[] = { make(2, 1, perLine + 1), make(full + 1, full + 1, perLine), make((size_t)kTubeSyncMaxLines + 1, 0, 0) };
-    for (size_t i = 0; i < 3; ++i) {
+    // one line long enough to hold `n` packets
+    auto packed = [&](size_t n) {
+        MsgBeltSnapshot m = make(1, 0, 0);
+        m.snap.tubes[0].length = (int)(n * kTubeGap);
+        m.snap.tubes[0].packets.assign(n, TubePacket{ 0, kTubeGap, -1 });
+        return m;
+    };
+    ASSERT_TRUE(read(forced(packed((size_t)kTubeSyncMaxPackets)), got)) << "packets at the cap";
+    EXPECT_EQ(got.snap.tubes[0].packets.size(), (size_t)kTubeSyncMaxPackets);
+    const MsgBeltSnapshot over[] = { make(2, 1, perLine + 1), make(full + 1, full + 1, perLine), make((size_t)kTubeSyncMaxLines + 1, 0, 0),
+                                     packed((size_t)kTubeSyncMaxPackets + 1) };
+    for (size_t i = 0; i < std::size(over); ++i) {
         EXPECT_FALSE(read(forced(over[i]), got)) << "refused, case " << i;
         NetWriter w; NetWrite(w, over[i]);
         ASSERT_TRUE(read(w.bytes, got)) << "the writer's own, case " << i;
