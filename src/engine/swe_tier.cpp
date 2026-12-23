@@ -891,9 +891,10 @@ std::vector<Hybrid::Rect> Hybrid::settle(const std::vector<uint8_t>& is3In, cons
     return tr;
 }
 
-// The region of is3 is over maxCells3: take the promoted tiles (D2 in the mask) out, then let their 8-connected groups in one
+// The region of is3 is over maxCells3, or joining tiles take it over 9/10 of that (the rest is for water that rises in open boxes): take the promoted tiles (D2 in the mask) out, then let their 8-connected groups in one
 // by one, in tile order, each if the region then fits; boxes steady for capCloseTicks close for it, the longest-steady
-// first, unless even all of them would not make room. refusedT: the tiles left out.
+// first, unless even all of them would not make room. refusedT: the tiles left out. Boxes over the cap by themselves (their
+// water rose): the steady ones close, then the others, the longest without a trigger first, but none with water 2D cannot hold.
 void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& refusedT) const {
     const int TX = mask.tilesX(), TY = mask.tilesY();
     const int64_t cap = mask.config().maxCells3;
@@ -908,17 +909,30 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
     std::vector<Rect> held;
     int dummy = 0;
     // true, and `closing` with the boxes it took, when the region of `with` fits
-    auto fits = [&](const std::vector<uint8_t>& with) {
+    auto fits = [&](const std::vector<uint8_t>& with, int64_t limit) {
         std::vector<uint8_t> c = closing;
         for (size_t s = 0;; ++s) {
-            if (regionCells(settle(with, c, held, dummy)) <= cap) { closing = c; return true; }
+            if (regionCells(settle(with, c, held, dummy)) <= limit) { closing = c; return true; }
             while (s < steady.size() && c[steady[s]]) ++s;
             if (s >= steady.size()) return false;
             c[steady[s]] = 1;
         }
     };
-    if (!fits(is3)) {                                     // over it without any new tile (sites merged): all that can, goes
+    if (!fits(is3, cap)) {
+        const int S = mask.config().tileSize;
         for (size_t b : steady) closing[b] = 1;
+        steady.clear();
+        for (size_t b = 0; b < boxes.size(); ++b) {
+            const Rect& r = boxes[b].r;
+            bool may = !closing[b];
+            for (int y = r.y0 / S; y <= (r.y1 - 1) / S; ++y)
+                for (int x = r.x0 / S; x <= (r.x1 - 1) / S; ++x) may = may && !mask.needs3D(y * TX + x);
+            if (may) steady.push_back(b);
+        }
+        std::stable_sort(steady.begin(), steady.end(), [&](size_t a, size_t b) { return boxes[a].grownAt < boxes[b].grownAt; });
+        if (!fits(is3, cap))
+            for (size_t b : steady) closing[b] = 1;
+        steady.clear();
     }
     std::vector<int> group, stack;
     for (int t0 = 0; t0 < TX * TY; ++t0) {
@@ -936,7 +950,7 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         }
         std::vector<uint8_t> with = is3;
         for (int t : group) with[t] = 1;
-        if (fits(with)) is3 = std::move(with);
+        if (fits(with, cap - cap / 10)) is3 = std::move(with);
         else for (int t : group) refusedT[t] = 1;
     }
 }
@@ -1039,17 +1053,19 @@ void Hybrid::evaluate() {
         watchSteady(boxes[b]);
         if (tc.steadyCloseTicks <= 0 || boxes[b].ref.empty() || tickN - boxes[b].stillAt < tc.steadyCloseTicks) continue;
         const Rect& r = boxes[b].r;
-        bool grows = false;
+        bool beside = false;
         for (int t : d.promote)
-            grows = grows || (is3[t] && t % TX >= r.x0 / S - 1 && t % TX <= (r.x1 - 1) / S + 1 && t / TX >= r.y0 / S - 1 && t / TX <= (r.y1 - 1) / S + 1);
-        if (grows) continue;
+            beside = beside || (is3[t] && t % TX >= r.x0 / S - 1 && t % TX <= (r.x1 - 1) / S + 1 && t / TX >= r.y0 / S - 1 && t / TX <= (r.y1 - 1) / S + 1);
+        if (beside) continue;
         closing[b] = 1;
         ++nSteadyClosed;
     }
     std::vector<Rect> held;
     int stepRefused = 0;
     std::vector<Rect> tr = settle(is3, closing, held, stepRefused);
-    if (tc.maxCells3 > 0 && regionCells(tr) > tc.maxCells3) {
+    bool grows = false;                                   // tiles joining: only up to 9/10 of the cap (capRegion)
+    for (int t = 0; t < TX * TY && !grows; ++t) grows = is3[t] && mask.tier(t) == Tier::D2;
+    if (tc.maxCells3 > 0 && regionCells(tr) > tc.maxCells3 - (grows ? tc.maxCells3 / 10 : 0)) {
         const std::vector<uint8_t> timed = closing;
         capRegion(is3, closing, refusedT);
         for (size_t b = 0; b < boxes.size(); ++b) nCapClosed += closing[b] && !timed[b];
@@ -4524,7 +4540,7 @@ TEST(SweHybrid, CapClosesTheLongestSteadyFirst) {
 // Gate: an edit whose box alone is over the cap (a blast across a lake) opens none, and its water all lands on the 2D water.
 TEST(SweHybrid, EditOverTheCapLandsOn2D) {
     TierConfig tc;
-    tc.maxCells3 = 48 * 48 * 6 - 1;                              // one less than an edit's 3 x 3 tiles: 4 layers of water, two over it
+    tc.maxCells3 = 15350;                                        // 9/10: 13,815. An edit's 3 x 3 tiles: 48 x 48 x 6 = 13,824
     auto h = Lake(3500000, tc);
     const int64_t tot = h->totalUm();
     h->receiveDrop(24, 24, 25, 25, 800000);
@@ -4532,12 +4548,24 @@ TEST(SweHybrid, EditOverTheCapLandsOn2D) {
     EXPECT_EQ(h->capRefusedEdits(), 1);
     EXPECT_EQ(h->totalUm(), tot + 4 * 800000);
     EXPECT_EQ(h->worstLedgerUm(), 0);
-    tc.maxCells3 = 48 * 48 * 6;
+    tc.maxCells3 = 15360;                                        // 9/10: 13,824
     h = Lake(3500000, tc);
-    h->receiveDrop(24, 24, 25, 25, 800000);
+    h->receiveDrop(24, 24, 25, 25, 0);
     h->tick();
-    EXPECT_EQ(h->cells3(), tc.maxCells3) << "at the cap it opens";
+    EXPECT_EQ(h->cells3(), 48 * 48 * 6) << "4 layers of water and two over them: it opens";
     EXPECT_EQ(h->capRefusedEdits(), 0);
+    // water rising into the next layer takes the open box over the cap: it closes, busy as it is, and stays under it
+    const int64_t tot2 = h->totalUm();
+    int64_t put = 0;
+    for (int j = 0; j < 48; ++j) put += h->pourUm(36, j, 600000);
+    EXPECT_GT(h->cells3(), tc.maxCells3);
+    h->tick();
+    EXPECT_FALSE(h->hasBox());
+    EXPECT_EQ(h->capCloses(), 1);
+    for (int k = 0; k < 80; ++k) { h->tick(); ASSERT_LE(h->cells3(), tc.maxCells3) << k; }
+    EXPECT_EQ(h->totalUm(), tot2 + put);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    EXPECT_EQ(h->seamErrorUm(), 0);
 }
 
 // (#4176) A study, skipped unless SWE_BOX_COST is set: what a tick of one 48 x 48 box costs by its layers and its water's

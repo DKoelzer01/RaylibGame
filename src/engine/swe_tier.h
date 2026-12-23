@@ -58,7 +58,7 @@
 //   steadyUm for steadyCloseTicks (60 s) closes whatever the step, all its columns to 2D as in a shrink (mass exact).
 // - Cap (#4176): the boxes together hold at most maxCells3 cells, counting the layers the solver computes
 //   (Cells::activeCells: up to two over the water, not the empty ones above). Tiles whose box would pass it stay 2D: first the longest-steady boxes close to make room, and if that is
-//   not enough the tiles are refused. An edit there still lands, on the 2D water, and is counted (capRefusedEdits, a log line).
+//   not enough the tiles are refused (they may fill 9/10 of it; water rising in open boxes has the rest, then boxes close). An edit there still lands, on the 2D water, and is counted (capRefusedEdits, a log line).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
@@ -382,8 +382,8 @@ public:
     // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
     int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
-    // the cells every box computes a substep (Cells::activeCells). A box opens only if they stay within maxCells3; water rising
-    // or falling in from above adds layers to an open box, and may pass it until boxes close
+    // the cells every box computes a substep (Cells::activeCells). After an evaluate at most maxCells3, unless what is left over it
+    // are boxes with water a 2D column cannot hold (under a roof, over a gap): those stay open
     int64_t cells3() const { int64_t n = 0; for (const Box& b : boxes) n += b.c->activeCells(); return n; }
     int64_t steadyCloses() const { return nSteadyClosed; }     // boxes closed by steadyCloseTicks
     int64_t capCloses() const { return nCapClosed; }           // boxes closed early to make room under maxCells3
