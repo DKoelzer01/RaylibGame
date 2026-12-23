@@ -2,7 +2,8 @@
 #define S0TERRAIN_H
 
 // (#5655 step 2) The terrain side of the S0 water test spot: one river fall on the home planet of seed 42 (census link
-// 331417), with a lake basin cut at its foot. Behind RAYLIBGAME_WATER_S0=1; without it the ground is unchanged.
+// 331417), with a lake basin cut at its foot. Behind RAYLIBGAME_WATER_S0_SPOT=1, its own switch: without it the ground is
+// unchanged, so the main S0 water switch (RAYLIBGAME_WATER_S0) runs on natural ground.
 // The interface's table (rock, beds, lake fill, sources, outflow) is filled by Build; the S0 glue (s0spot, the game
 // loop) owns the swe::Hybrid and feeds it from the Spot.
 // Box axes: column (i, j) has i growing east and j growing north (tangent plane at the box centre), k growing up.
@@ -31,7 +32,7 @@ constexpr float kHalfM = 64.0f;        // m: the box's half width
 constexpr int kNz = 32;                // the box's height, 1 m layers
 constexpr float kPrepFadeM = 12.0f;    // m outside the box over which the crags and boulders come back
 
-bool Enabled(); // RAYLIBGAME_WATER_S0, read once
+bool Enabled(); // the test spot: RAYLIBGAME_WATER_S0_SPOT, read once
 
 // The ground (m above sea level) at dir with the basin cut into h: never higher than h, h itself away from the spot.
 // PlanetField::elevation calls it when Enabled(). Pure: needs no switch.

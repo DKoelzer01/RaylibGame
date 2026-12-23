@@ -324,7 +324,7 @@ bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& r
 }
 
 bool Enabled() {
-    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
+    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0_SPOT");
     return on;
 }
 
