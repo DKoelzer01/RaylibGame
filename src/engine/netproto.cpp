@@ -32,6 +32,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
         case NetMsg::Resync: return "resync"; // (#3699)
+        case NetMsg::Contraption: return "contraption"; // (#3839)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
@@ -438,6 +439,34 @@ bool NetRead(NetReader& r, MsgSyncData& m) {
 }
 void NetWrite(NetWriter& w, const MsgResync&) { Id(w, NetMsg::Resync); }
 bool NetRead(NetReader& r, MsgResync&) { return Done(r); }
+void NetWrite(NetWriter& w, const MsgContraption& m) { // (#3839)
+    Id(w, NetMsg::Contraption); w.u8(m.landed); w.varu(m.body); w.u32(m.plot); w.u32(m.anchor); w.u8(m.axis); w.u8(m.forward); w.u8(m.state);
+    w.u32(m.progress); w.u32(m.from); w.vari(m.rate); w.varu(m.vehicle);
+    w.varu(m.parts.size());
+    for (uint32_t i : m.parts) w.varu(i);
+    w.blob(m.blob.data(), m.blob.size());
+}
+bool NetRead(NetReader& r, MsgContraption& m) {
+    m.landed = r.u8(); m.body = r.varu(); m.plot = r.u32(); m.anchor = r.u32(); m.axis = r.u8(); m.forward = r.u8(); m.state = r.u8();
+    m.progress = r.u32(); m.from = r.u32();
+    const int64_t rate = r.vari();
+    m.vehicle = r.varu();
+    const uint64_t n = r.varu();
+    if (n > kNetContraptionPartsMax) r.ok = false;
+    m.parts.clear();
+    for (uint64_t i = 0; r.ok && i < n; ++i) {
+        const uint64_t part = r.varu();
+        if (part > 1000000 || (!m.parts.empty() && part <= m.parts.back())) r.ok = false;
+        m.parts.push_back((uint32_t)part);
+    }
+    m.blob = r.blob(kNetContraptionBlobMax);
+    if (rate < -kNetContraptionRateMax || rate > kNetContraptionRateMax) r.ok = false;
+    m.rate = (int32_t)rate;
+    if (m.landed > 1 || m.anchor > 1000000 || m.axis > 2 || m.forward > 1 || m.state < 1 || m.state > 3 || m.from > kNetContraptionStrokeMax
+        || (m.state == 3 ? m.progress >= kNetContraptionTurnMax : m.progress > kNetContraptionStrokeMax)) r.ok = false;
+    if (m.blob.empty() != m.parts.empty()) r.ok = false;
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgSyncDone& m) { Id(w, NetMsg::SyncDone); w.u32(m.snapshot); w.varu(m.entries); w.varu(m.bytes); }
 bool NetRead(NetReader& r, MsgSyncDone& m) {
     m.snapshot = r.u32();
@@ -702,6 +731,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
         case NetMsg::Resync: { MsgResync m; return NetRead(r, m); }
+        case NetMsg::Contraption: { MsgContraption m; return NetRead(r, m); } // (#3839)
         case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
         case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
@@ -923,6 +953,12 @@ bool NetProto_Test() {
         check(RoundTrip(a, b, &s) && b.entry == 3 && b.offset == 16384 && b.size == 40000 && b.bytes == a.bytes, "sync data"); samples.push_back(s);
     }
     { MsgResync a, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s), "resync"); samples.push_back(s); } // (#3699)
+    { // (#3839) a lift with its moving plot
+        MsgContraption a, b; a.body = 900; a.plot = 7; a.anchor = 2; a.state = 3; a.progress = 3599999; a.rate = -256000; a.vehicle = 12345;
+        a.parts = { 1, 4, 700 }; a.blob = { 'p', 'l', 'o', 't' }; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.parts == a.parts && b.blob == a.blob && b.rate == a.rate && b.progress == a.progress && b.vehicle == a.vehicle, "contraption");
+        samples.push_back(s);
+    }
     { MsgSyncDone a{ 7, 12, 123456789 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.entries == 12 && b.bytes == 123456789, "sync done"); samples.push_back(s); }
     { MsgBakeWant a{ 0x0123456789abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.hash == a.hash, "bake want"); samples.push_back(s); }
     { // (#998) a piece of the bake; a piece past the file's end is malformed
@@ -2129,6 +2165,28 @@ TEST(NetProto, SelfTestEveryMessageRoundTrips) {
     const bool ok = NetProto_Test();
     const std::string out = testing::internal::GetCapturedStdout();
     EXPECT_TRUE(ok) << out;
+}
+
+TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
+    MsgContraption good, back;
+    good.state = 1; good.progress = 2048; good.from = 1024; good.rate = 12750; good.parts = { 1, 2 }; good.blob = { 'x' };
+    ASSERT_TRUE(RoundTrip(good, back));
+    EXPECT_EQ(back.from, 1024u);
+    for (int bad = 0; bad < 11; ++bad) {
+        MsgContraption x = good;
+        if (bad == 0) x.state = 0;
+        if (bad == 1) x.state = 4;
+        if (bad == 2) x.progress = 2049;
+        if (bad == 3) x.state = 3, x.progress = kNetContraptionTurnMax;
+        if (bad == 4) x.rate = kNetContraptionRateMax + 1;
+        if (bad == 5) x.axis = 3;
+        if (bad == 6) x.parts = { 2, 1 };
+        if (bad == 7) x.parts.assign(kNetContraptionPartsMax + 1, 1);
+        if (bad == 8) x.blob.assign(kNetContraptionBlobMax + 1, 0);
+        if (bad == 9) x.blob.clear(); // parts without their plot
+        if (bad == 10) x.from = 2049;
+        EXPECT_FALSE(RoundTrip(x, back)) << bad;
+    }
 }
 
 TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)

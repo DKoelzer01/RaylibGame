@@ -1564,11 +1564,12 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         SpaceSound_Play(open ? SpaceCue::HatchOpen : SpaceCue::HatchShut);
         return;
     }
-    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston or bearing: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston or bearing: E or RMB (outside build mode) registers it as a drive, or releases it. Joined: the host does it
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* pb = Planetoid::find(machineAim.body);
         Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
         if (!pp || machineAim.part >= (int)pp->parts.size() || !IsContraptionDrive(pp->parts[machineAim.part].type)) return;
+        if (MachineAct_Remote()) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActDrive, std::string(), 0, 0, 0); return; }
         if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
             if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
             if (reg->progress != 0) { GameUI_Toast("The drive is extended: cut its power and let it come back first"); return; }
@@ -1577,11 +1578,10 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             GameUI_Toast("Released");
             return;
         }
-        if (gNetRole != NetRole::Offline) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
         if (pb->vehicle || pb->ringRock >= 0) { GameUI_Toast("The ground here is too loose for a drive"); return; }
         Contraption c;
         const char* why = nullptr;
-        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why)) GameUI_Toast("Drive engaged: power moves the load");
+        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why, gNetRole == NetRole::Host ? LocalTeam() : 0)) GameUI_Toast("Drive engaged: power moves the load");
         else GameUI_Toast(why ? why : "Nothing to move");
         return;
     }
