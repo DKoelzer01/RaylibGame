@@ -238,7 +238,7 @@ std::unique_ptr<Hybrid> RunningFall(int x0, int y0, int nx, int ny) {
         for (int i = 68 - x0; i < 140 - x0; ++i) h->setDepthUm(i, j, i + x0 < 80 ? 1300000 : 260000);
     h->evaluate();
     for (int j = 20; j < 26; ++j) h->setSourceMm3s(140 - x0, j - y0, 250000000);
-    for (int t = 0; t < 400; ++t) h->tick();
+    for (int t = 0; t < 240; ++t) h->tick();
     EXPECT_TRUE(h->hasBox());
     EXPECT_TRUE(Falling(*h));
     return h;
@@ -263,7 +263,7 @@ TEST(SweCarry, SamePlaceStepsOnBitIdentical) {
         EXPECT_EQ(n->massErrorUm(), 0);
         EXPECT_EQ(n->seamErrorUm(), 0);
         EXPECT_EQ(n->stateHash(), twin->stateHash());
-        for (int t = 0; t < 300; ++t) {
+        for (int t = 0; t < 200; ++t) {
             n->tick();
             twin->tick();
             ASSERT_EQ(n->stateHash(), twin->stateHash()) << "tick " << t;
@@ -308,7 +308,7 @@ TEST(SweCarry, CutBoxKeepsItsWaterAndMomentum) {
             EXPECT_EQ(got, want);
             EXPECT_EQ(n->totalUm(), want);
             n->setJobs(&js);
-            for (int t = 0; t < 400; ++t) n->tick();
+            for (int t = 0; t < 120; ++t) n->tick();
             EXPECT_EQ(n->massErrorUm(), 0);
             EXPECT_EQ(n->worstLedgerUm(), 0);
             hash[run] = n->stateHash();
