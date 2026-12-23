@@ -500,7 +500,7 @@ static bool BrushStroke(bool digging) {
 
 // The mining sphere for the current hit: centred on the surface point, the tool's radius.
 // Rock and ore under the crosshair (skills: Mining's perks act on a pickaxe there, #883).
-static bool HitRock() { return hasHit && (hit.material == VoxelMaterial::Rock || (hit.material >= VoxelMaterial::Granite && hit.material <= VoxelMaterial::Marble)); }
+static bool HitRock() { return hasHit && VoxelMaterialBedrock(hit.material); }
 static bool HitOre() { return hasHit && hit.material == VoxelMaterial::Ore; }
 int SkillScaled(int n, const char* stat, const std::function<float(const char*)>& by) {
     const double v = n * (double)(by ? by(stat) : SkillStat(stat));
@@ -513,7 +513,7 @@ int SkillScaled(int n, const char* stat, const std::function<float(const char*)>
 DigPerkScale TerrainTool_DigPerkScale(bool pickaxe, int material, const std::function<float(const char*)>& stat) {
     const VoxelMaterial m = (VoxelMaterial)material;
     const bool ore = m == VoxelMaterial::Ore;
-    const bool rock = m == VoxelMaterial::Rock || (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble);
+    const bool rock = VoxelMaterialBedrock(m);
     const auto s = [&](const char* name) { return stat ? stat(name) : 1.0f; };
     DigPerkScale k;
     if (pickaxe && (rock || ore)) { k.rate = s("rock_speed") * (ore ? s("ore_speed") : 1.0f); k.radius = s("rock_radius"); }

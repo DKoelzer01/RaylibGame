@@ -8,11 +8,12 @@
 // A column (StrataColumn, from region-scale fields only, so the bake's cells and the mesher's vertices agree) holds the
 // province and how its layers lie; Strata_RockAt gives the rock at a height. Heights are in the bake's simulation units
 // (the bake rescales its result by PlanetErosion::heightScale: divide a final height by it first).
+#include "rockseq.h"
 #include <raylib.h>
 #include <cstdint>
 #include <vector>
 
-enum class RockType : uint8_t { Soft = 0, Granite, Basalt, Sandstone, Limestone, Marble, Count };
+enum class RockType : uint8_t { Soft = 0, Granite, Basalt, Sandstone, Limestone, Marble, Shale, Count };
 
 struct StrataColumn {
     uint8_t province = 0;   // 0 layered sedimentary rock, 1 a granite core (mountains), 2 basalt (sea floor, volcanic), 3 karst limestone
@@ -37,6 +38,20 @@ StrataBed Strata_BedAt(const StrataColumn& c, float h, unsigned int seed);
 // surface point s (m). `seed` = the planet's terrain seed.
 StrataColumn Strata_Column(Vector3 s, float continent, unsigned int seed);
 RockType Strata_RockAt(const StrataColumn& c, float h, unsigned int seed);
+// (#3678) Rock sequences (rockseq.h): a column that also knows its sequence. Only runtime readers build one
+// (PlanetField::rockColumn); the erosion bake keeps plain StrataColumns, so it never changes with the switch. With `seq`
+// false (the switch off, or not layered rock) every overload below is the plain column's.
+struct RockColumn : StrataColumn {
+    bool seq = false;
+    bool shattered = false; // a canyon line: the same beds, weaker (ledges lower, river bed softer)
+    bool baked = false;     // within ~200 m of a granite core: harder, limestone is marble
+    rockseq::Column q;
+};
+StrataBed Strata_BedAt(const RockColumn& c, float h, unsigned int seed); // seq: the whole member (no interbeds)
+RockType Strata_RockAt(const RockColumn& c, float h, unsigned int seed); // seq: members and interbeds
+RockType Strata_RockAtDepth(const RockColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed);
+RockType Strata_FineRock(const RockColumn& c, float h, RockType r); // seq: the fine beds' sibling rock, else r
+
 // (#2517) The rock at body-local point p (m), h as for Strata_RockAt, `depth` m under the ground and hScale the bake's
 // height scale (metres per h unit). Within 15 m of the ground it is Strata_RockAt (the surface, the bake and the cliffs keep
 // theirs); deeper, a 3D field takes over by 40 m: sedimentary beds warp and carry lenses, and under the sediment pile
@@ -75,6 +90,7 @@ float Strata_Volcano(Vector3 s, float planetRadius, unsigned int seed, float* we
 inline bool gStrataFolds = true; // #591; RAYLIBGAME_FOLDS=0 for A/B (its own bake cache)
 inline bool gStrataBeds = true;  // #2064: skewed, lenticular beds and fault throw; RAYLIBGAME_STRATA_BEDS=0 for A/B (its own bake cache)
 inline bool gStrataDeep = true;  // #2517: the underground rock from a 3D field; RAYLIBGAME_STRATA_DEEP=0 for A/B (mesh only, no bake)
+inline bool gStrataSeq = false;    // #3678: rock sequences; RAYLIBGAME_ROCKSEQ=1 (never read by the bake)
 inline bool gStrataClimate = true; // #1990 step 4: caprock where dry, karst where humid; RAYLIBGAME_STRATA_CLIMATE=0 for A/B
 
 #endif

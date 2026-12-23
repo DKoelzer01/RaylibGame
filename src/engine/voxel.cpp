@@ -908,7 +908,7 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
     for (const SimplexNoise* f : fields) { float p[4]; f->gpuParams(p); out.insert(out.end(), p, p + 4); }
 }
 
-static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
+static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
 
 float PlanetField::elevation(Vector3 dir, float fp) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
@@ -953,7 +953,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             // 0 soft .. 1 hardest -> 0.5 .. 6 m/m, GUESS).
             // The strata column is fetched once per sample, only when a wall is climbed. The callback captures one pointer (it
             // stays in std::function's own buffer: no allocation per elevation() call).
-            struct RockCtx { const PlanetField* f; Vector3 dir; StrataColumn col; bool have; } rc{ this, dir, {}, false };
+            struct RockCtx { const PlanetField* f; Vector3 dir; RockColumn col; bool have; } rc{ this, dir, {}, false };
             const RiverNetwork::RockSlope rockSlope = [c = &rc](float hh, float& span) {
                 if (!c->have) { c->col = CachedColumn(*c->f, Vector3Scale(c->dir, c->f->radius), c->f->radius); c->have = true; }
                 const float scl = c->f->erosion()->heightScale > 0.0f ? c->f->erosion()->heightScale : 1.0f;
@@ -1288,8 +1288,12 @@ RiverNetwork::Params PlanetField::riverParams() const {
         // network must come out the same on every machine (its content hash, test_join).
         if (ero->bFace >= 0)
             rp.bedRock = [this, ero](Vector3 d, float h) {
-                const StrataColumn col = strataColumn(d);
+                const RockColumn col = rockColumn(d);
                 const RockType r = Strata_RockAt(col, h / (ero->heightScale > 0.0f ? ero->heightScale : 1.0f), fieldSeed);
+                if (col.baked || col.shattered) { // (#3678)
+                    const float k = std::clamp(Strata_Hardness(r) + (col.baked ? 0.2f : 0.0f) - (col.shattered ? 0.15f : 0.0f), 0.05f, 1.0f);
+                    return RiverNetwork::BedRock{ 1.6f - 1.45f * k, k };
+                }
                 return RiverNetwork::BedRock{ Strata_Erodibility(r), Strata_Hardness(r) };
             };
     }
@@ -3078,7 +3082,7 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                 net->forEachFallNear(Vector3Scale(mid, 1.0f / ml), pad, [&](const RiverNetwork::Fall& fl) {
                     if (fl.poolRadius <= 0.0f || fl.drop <= 0.0f) return;
                     const float scl = f.strataHeightScale(); // #587: the strata walk is in simulation heights; the same conversion as voxel.cpp:954
-                    const StrataColumn col = f.strataColumn(fl.lip);
+                    const RockColumn col = f.rockColumn(fl.lip);
                     float h = (fl.top + 12.0f) / scl, roofBase = 0.0f;
                     bool found = false;
                     for (int k = 0; k < 8 && !found; ++k) {
@@ -4147,6 +4151,7 @@ static VoxelMaterial RockMaterialOf(RockType r) {
         case RockType::Sandstone: return VoxelMaterial::Sandstone;
         case RockType::Limestone: return VoxelMaterial::Limestone;
         case RockType::Marble: return VoxelMaterial::Marble;
+        case RockType::Shale: return VoxelMaterial::Shale;
         default: return VoxelMaterial::Rock;
     }
 }
@@ -4173,7 +4178,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     sky = std::clamp(1.0f - (depth - 2.0f - slack) / 8.0f, 0.0f, 1.0f); // buried more than ~10 m: no sky (caves, deep pits)
     if (moon) return depth < 2.5f + slack ? VoxelMaterial::Regolith : (oreKind(p, depth) >= 0 ? VoxelMaterial::Ore : VoxelMaterial::Rock); // grey dust over rock; (#1276) ore pockets under the dust
     // Bare rock is its stratum's (#587): granite, basalt, sandstone, limestone, marble, or plain (soft) rock.
-    auto rockHere = [&] { return RockMaterialOf(rockTypeAt(p, depth)); };
+    auto rockHere = [&] { return RockMaterialOf(rockTypeAt(p, depth, fp < 4.0f)); }; // (fine beds only where the mesh can hold them)
     if (depth < -15.0f) return Vector3DotProduct(normal, up) > 0.35f ? VoxelMaterial::Grass : rockHere(); // floating islands: turf on top, rock beneath
     // (#1591) How far up a volcano this is (0 off one, 1 at the vent); only the surface asks
     const float vw = depth < 2.5f + slack && gen.volcanoes ? volcanoWeight(p) : 0.0f;
@@ -5788,7 +5793,7 @@ namespace {
     float OreUnit(uint32_t& h) { return OreVeins_Unit(h); }
     float MinDepth(int kind) { const OreDef* o = Ores_Get(kind); return o ? o->minDepth : 1e30f; }
     const char* RockName(RockType r) {
-        static const char* n[] = { "rock", "granite", "basalt", "sandstone", "limestone", "marble" };
+        static const char* n[] = { "rock", "granite", "basalt", "sandstone", "limestone", "marble", "rock" }; // shale hosts ores as rock
         return (int)r < (int)(sizeof(n) / sizeof(n[0])) ? n[(int)r] : "rock";
     }
 }
@@ -6060,12 +6065,12 @@ float PlanetField::canyonFault(float sx, float sy, float sz) const {
 
 // The strata column at a body-local point: it varies over kilometres, so it is cached per thread on a 16 m grid (the
 // mesher asks for every rock vertex, land() for every fine sample on steep rock).
-static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d) {
-    struct Entry { const PlanetField* f = nullptr; int32_t x = 0, y = 0, z = 0; StrataColumn c; };
+static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d) {
+    struct Entry { const PlanetField* f = nullptr; int32_t x = 0, y = 0, z = 0; RockColumn c; };
     thread_local Entry cache[1024];
     const int32_t qx = (int32_t)floorf(p.x / 16.0f), qy = (int32_t)floorf(p.y / 16.0f), qz = (int32_t)floorf(p.z / 16.0f);
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u) & 1023u];
-    if (e.f != &pf || e.x != qx || e.y != qy || e.z != qz) { e.f = &pf; e.x = qx; e.y = qy; e.z = qz; e.c = pf.strataColumn(Vector3Scale(p, 1.0f / d)); }
+    if (e.f != &pf || e.x != qx || e.y != qy || e.z != qz) { e.f = &pf; e.x = qx; e.y = qy; e.z = qz; e.c = pf.rockColumn(Vector3Scale(p, 1.0f / d)); }
     return e.c;
 }
 
@@ -6075,13 +6080,36 @@ RockType PlanetField::rockTypeAt(Vector3 p) const {
     return rockTypeAt(p, radius + elevation(Vector3Scale(p, 1.0f / d)) - d);
 }
 
-RockType PlanetField::rockTypeAt(Vector3 p, float depth) const {
+RockColumn PlanetField::rockColumn(Vector3 dir) const {
+    RockColumn r;
+    static_cast<StrataColumn&>(r) = strataColumn(dir);
+    if (!gStrataSeq || moon || r.province != 0) return r;
+    const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
+    const float c = continents.fractalLimited(4, 2000.0f, sx, sy, sz) - 0.15f * gen.ocean;
+    r.seq = true;
+    r.q.x = sx; r.q.y = sy; r.q.z = sz; r.q.seed = fieldSeed; r.q.caprock = r.caprock;
+    rockseq::Weights(sx, sy, sz, c, fieldSeed, r.q.w);
+    r.shattered = canyonFault(sx, sy, sz) > 0.3f;
+    // The baked zone: a granite core within 200 m along the surface.
+    const Vector3 e = Vector3Normalize(Vector3CrossProduct(fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, dir));
+    const Vector3 n = Vector3CrossProduct(dir, e);
+    for (const Vector3 t : { e, Vector3Negate(e), n, Vector3Negate(n) })
+        if (Strata_Column({ sx + 200.0f * t.x, sy + 200.0f * t.y, sz + 200.0f * t.z }, c, fieldSeed).province == 1) { r.baked = true; break; }
+    return r;
+}
+
+RockType PlanetField::rockTypeAt(Vector3 p, float depth, bool fine) const {
     if (moon) return RockType::Basalt; // the maria: dark basalt plains
     const float d = Vector3Length(p);
     if (d < 1.0f) return RockType::Soft;
     const PlanetErosion* eroded = erosion();
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
-    return Strata_RockAtDepth(CachedColumn(*this, p, d), p, (d - radius) / scale, depth, scale, fieldSeed);
+    const RockColumn& cached = CachedColumn(*this, p, d);
+    if (!cached.seq) return Strata_RockAtDepth(static_cast<const StrataColumn&>(cached), p, (d - radius) / scale, depth, scale, fieldSeed);
+    RockColumn c = cached; // (the sequence's lateral changes at this point, not the 16 m cell's first one)
+    c.q.x = p.x * radius / d; c.q.y = p.y * radius / d; c.q.z = p.z * radius / d;
+    const RockType r = Strata_RockAtDepth(c, p, (d - radius) / scale, depth, scale, fieldSeed);
+    return fine && depth < 15.0f ? Strata_FineRock(c, (d - radius) / scale, r) : r;
 }
 
 float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
@@ -6096,15 +6124,18 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     if (steep <= 0.0f) return 0.0f;
     const float d = Vector3Length(s);
     if (d < 1.0f) return 0.0f;
-    const StrataColumn& c = CachedColumn(*this, s, d);
-    if (c.province == 1) return 0.0f;
+    const RockColumn& cached = CachedColumn(*this, s, d);
+    if (cached.province == 1) return 0.0f;
+    RockColumn c = cached;
+    if (c.seq) { c.q.x = s.x; c.q.y = s.y; c.q.z = s.z; }
     const PlanetErosion* eroded = erosion();
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
     const float hs = h / scale;
-    if (Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
+    if (!c.seq && Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
     const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
     const float face = Smoothstep(0.25f, 0.75f, b.frac);
-    return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
+    if (c.seq && !b.hard) return 0.0f; // (the whole member: an interbed cutting it would jump the ground where it pinches out)
+    return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f) * (c.shattered ? 0.6f : 1.0f);
 }
 
 // The rock item at a point: its stratum's (#587: one data source with the bake and the surface material).
