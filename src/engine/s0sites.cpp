@@ -1405,7 +1405,7 @@ TEST(S0Probe, River) {
     Config c;
     c.regionNx = c.regionNy = 1024;
     c.layers = src->head[6];
-    JobSystem js(8);
+    JobSystem js(2);
     Site s(c, src, &js);
     const auto t0 = std::chrono::steady_clock::now();
     auto wall = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
@@ -1446,7 +1446,7 @@ TEST(S0Probe, River) {
         if (t % 200 == 0 && wall() > wallS) { report(t); break; }
     }
     // end state of the window, for offline reading
-    FILE* f = std::fopen((std::string(dir) + "/" + name + ".end").c_str(), "wb");
+    FILE* f = std::fopen((std::string(dir) + "/" + name + "." + std::string(std::getenv("S0_VAR") ? std::getenv("S0_VAR") : "0") + ".end").c_str(), "wb");
     const int oh[2] = { s.originX(), s.originY() };
     std::fwrite(oh, 4, 2, f);
     for (int j = 0; j < W; ++j)
