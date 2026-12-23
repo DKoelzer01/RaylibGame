@@ -605,7 +605,7 @@ void GameSave_Register() {
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
         std::string from = PlayerRecord_Path(me);
-        const std::string& own = Teams_Owner();
+        const std::string own = Teams_Owner(); // a copy: Teams_ReplaceMember changes the owner
         if (!FileExists(from.c_str()) && !own.empty() && own != me && FileExists(PlayerRecord_Path(own).c_str())) {
             from = PlayerRecord_Path(own);
             Teams_ReplaceMember(own, me);
