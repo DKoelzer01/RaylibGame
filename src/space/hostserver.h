@@ -110,6 +110,9 @@ int Host_FiresRefused();                              // (#1222 tests) and refus
 std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason
 int Host_ConnectionsRefused();                        // (#1868) connections refused at admission (per-address or pending cap)
 int Host_SilentDropped();                             // (#1868) connections closed for never saying Hello
+// (#5576) A line about the settlement on `body` (arrivals, leavers, food) to the joined players it concerns: the online
+// members of the team whose claim holds the settlers' base plot, else every joined player (plots have no owner of their own).
+void Host_SettlementSay(const Planetoid& body, const std::string& text); // nothing when not hosting
 void Host_Update(Scene& world);                       // per frame: autosave, poll, the handshake, pings, timeouts
 bool Host_SaveOnShutdown(Scene& world);               // before the scene goes away
 void Host_Stop();                                     // tells every client the server closed

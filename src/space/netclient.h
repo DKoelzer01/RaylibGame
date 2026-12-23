@@ -130,6 +130,8 @@ struct NetClient {
     MsgBarterResult lastBarter;
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgCaravanState lastCaravan; // (#3700) the last one, as sent
+    int settlerMsgs = 0, recruitResults = 0; // (#5576) SettlerState and RecruitResult messages heard
+    MsgSettlerState lastSettlers; MsgRecruitResult lastRecruit; // the last of each, as sent
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer
@@ -284,6 +286,7 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
 void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty); // (#3781) a joined player's caravan barter click, to the host (side 0 buys, 1 sells)
+void NetClient_Recruit(NetClient& c, uint64_t netId); // (#5576) ask a waiting survivor to join
 void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price); // (#4032) a joined player's accepted trade, to the host
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2 = "", const std::string& data2 = ""); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
 void NetClient_SendArmourOp(NetClient& c, uint8_t op, uint8_t slot, const std::string& item = "", const std::string& data = ""); // (#3345)

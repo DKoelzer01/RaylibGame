@@ -4,6 +4,8 @@
 #include "farming.h"
 #include "factory.h"
 #include "gameui.h"
+#include "hostserver.h" // (#5576) Host_SettlementSay
+#include "menus.h"      // settings.showToasts
 #include "inventory.h"
 #include "net.h"
 #include "netproto.h"
@@ -117,12 +119,14 @@ void ServeBody(Scene& world, uint64_t netId, Served& s, double dt) {
 // Tells the player what was taken since the last time, at most once a day. The totals stay until the toast can be shown.
 void Notice(uint64_t netId, Served& s) {
     const Planetoid* body = Planetoid::findNet(netId);
-    if (!body || s.noticeWait > 0.0 || s.tookGrain + s.tookSeeds + s.tookFlour == 0 || !GameUI_ToastReady()) return;
+    // (a host whose toasts are turned off still tells its joined players, #5576)
+    if (!body || s.noticeWait > 0.0 || s.tookGrain + s.tookSeeds + s.tookFlour == 0 || !(GameUI_ToastReady() || (!settings.showToasts && Host_Listening()))) return;
     std::string text = "Your settlers took ";
     if (s.tookGrain + s.tookSeeds > 0) text += std::to_string(s.tookGrain) + " grain and " + std::to_string(s.tookSeeds) + " seeds from your field";
     if (s.tookGrain + s.tookSeeds > 0 && s.tookFlour > 0) text += ", ";
     if (s.tookFlour > 0) text += std::to_string(s.tookFlour) + " flour from your mill";
     GameUI_Toast(text.c_str());
+    Host_SettlementSay(*body, text); // (#5576)
     s.tookGrain = s.tookSeeds = s.tookFlour = 0;
     s.noticeWait = DayLengthSeconds(*body);
 }

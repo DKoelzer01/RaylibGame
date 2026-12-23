@@ -223,6 +223,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 }
 
 void Settlers_HostTick(Scene& world, float dt) {
+    if (gNetRole == NetRole::Client) { Settlers_ClientStep(dt, GetTime()); return; } // (#5576) the host runs them; ours ease toward its states
     if (!Net_IsAuthority()) return;
     // The planner's owner is only updated while its body is in the scene: give the slot back once it is gone.
     if (gSchedPlanningOwner >= 0) {

@@ -15090,7 +15090,7 @@ int main(int argc, char** argv)
                 gAvatars = gBenchAvatars; // (#328)
                 gAvatars.insert(gAvatars.end(), Avatar_TestAvatars().begin(), Avatar_TestAvatars().end()); // (#2646) scenarios
                 if (gNetClient) NetClient_FillAvatars(*gNetClient, world, gAvatars); // the other players on the server (#750)
-                if (Net_IsAuthority()) Settler_SubmitArt(world, gAvatars); // (#3778) settlers and the survivor; a joined client has none yet (#5576)
+                Settler_SubmitArt(world, gAvatars); // (#3778) settlers and the survivor (a joined client's are the host's, #5576)
                 // Joined to a server as a client (#329): the terrain tool asks it to dig and place; our inventory follows it.
                 if (gNetClient && gNetRole == NetRole::Client && gNetClient->state == NetClient::State::Joined) {
                     if (gNetClient->inventory != &inventory) { inventory.clear(); gNetClient->inventory = &inventory; } // (#804) ours follows the server's alone: no local starting kit; its deltas so far apply next update
@@ -15106,7 +15106,8 @@ int main(int argc, char** argv)
                         gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };
                     if (!gBeltToolNetEdit) // (#2054) the belt tool asks it to lay and take up belt runs
                         gBeltToolNetEdit = [](Planetoid& body, Plot& plot, const ConduitRun& run, int removeId) { NetClient_RequestBelt(*gNetClient, body, plot, run, removeId); };
-                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; }
+                    if (!gRecruitRequest) gRecruitRequest = [](uint64_t netId) { NetClient_Recruit(*gNetClient, netId); }; // (#5576) E at a survivor
+                } else { gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gBeltToolNetEdit = nullptr; gRecruitRequest = nullptr; }
                 if (avatarSelf) { // RAYLIBGAME_AVATAR_SELF=1: yourself, 3 m ahead and facing you (a mirror)
                     AvatarState a = Avatar_FromPlayer(player, 0);
                     const Vector3 ahead = a.facing;

@@ -3,6 +3,8 @@
 #include "audio.h"      // Audio_GetListener
 #include "gamerng.h"
 #include "gameui.h"
+#include "hostserver.h" // (#5576) Host_SettlementSay
+#include "netproto.h"   // (#5576) kNetRecruit*
 #include "net.h"
 #include "playerinput.h" // the Use key's name for the prompt
 #include "scene.h"
@@ -20,6 +22,13 @@
 
 static double sPending = 0.0; // dt not yet given to Settlements_Tick
 static std::string sPrompt;
+std::function<void(uint64_t)> gRecruitRequest;
+
+// (#5576) A line about `body`'s settlement: on this screen, and to the joined players it concerns.
+static void Say(const Planetoid& body, const char* text) {
+    GameUI_Toast(text);
+    Host_SettlementSay(body, text);
+}
 
 void Arrival_Reset() { sPending = 0.0; sPrompt.clear(); }
 
@@ -87,36 +96,47 @@ bool Arrival_Storyteller(Scene& world, Planetoid& body) {
     const uint64_t id = Settler_SpawnAt(body.name, BasePoint(body), false);
     if (!id) return false;
     Join(world, body, id);
-    GameUI_Toast("A settler has arrived");
+    Say(body, "A settler has arrived");
     return true;
 }
 
-bool Arrival_Recruit(Scene& world, uint64_t netId) {
-    if (!Net_IsAuthority()) return false;
+uint8_t Arrival_Ask(Scene& world, uint64_t netId, const Planetoid*& heardOn, DVec3& askedAt) {
+    heardOn = nullptr;
+    if (!Net_IsAuthority()) return 0;
     Settler* s = nullptr;
     for (Settler& o : Settlers())
         if (o.netId == netId && o.waiting) { s = &o; break; }
-    if (!s) return false;
+    if (!s) return 0;
     Planetoid* home = nullptr; // the survivor's body
     for (auto& o : world.objects)
         if (auto* p = dynamic_cast<Planetoid*>(o.get()); p && p->name == s->body) { home = p; break; }
-    DVec3 heardAt{}; // where the survivor was asked, in world space
-    if (home) heardAt = home->toWorldD(s->pos);
-    if (!home || !IsBase(*home)) {
-        const char* why = BestBase(world) ? "You need a base on this world first" : "You need a base first";
-        Subtitles_Event(why, true, home ? &heardAt : nullptr, Audio_GetListener());
-        return false;
-    }
+    heardOn = home;
+    askedAt = s->pos; // where the survivor was asked
+    if (!home || !IsBase(*home)) return BestBase(world) ? kNetRecruitNoBaseHere : kNetRecruitNoBase;
     s->pos = BasePoint(*home);
     s->waiting = false;
     Join(world, *home, netId);
+    return kNetRecruitJoined;
+}
+
+void Arrival_Hear(uint8_t code, const Planetoid* home, DVec3 askedAt) {
+    const char* line = code == kNetRecruitJoined ? "The survivor joins your settlement"
+        : code == kNetRecruitNoBaseHere ? "You need a base on this world first" : "You need a base first";
+    DVec3 heardAt{}; // world space
+    if (home) heardAt = home->toWorldD(askedAt);
     // (#4024) the player asked for this: a subtitle, no pop-up. Arrive and leave keep a toast (the player may not see them).
-    Subtitles_Event("The survivor joins your settlement", true, &heardAt, Audio_GetListener());
-    return true;
+    Subtitles_Event(line, true, home ? &heardAt : nullptr, Audio_GetListener());
+}
+
+bool Arrival_Recruit(Scene& world, uint64_t netId) {
+    const Planetoid* home = nullptr;
+    DVec3 askedAt{};
+    const uint8_t code = Arrival_Ask(world, netId, home, askedAt);
+    if (code) Arrival_Hear(code, home, askedAt);
+    return code == kNetRecruitJoined;
 }
 
 uint64_t Arrival_AimedSurvivor(Scene& world, DVec3 eye, Vector3 dir) {
-    if (!Net_IsAuthority()) return 0;
     for (const Settler& s : Settlers()) {
         if (!s.waiting) continue;
         for (auto& o : world.objects) {
@@ -136,7 +156,8 @@ uint64_t Arrival_AimedSurvivor(Scene& world, DVec3 eye, Vector3 dir) {
 bool Arrival_UseKey(Scene& world, DVec3 eye, Vector3 dir) {
     const uint64_t id = Arrival_AimedSurvivor(world, eye, dir);
     if (!id) return false;
-    Arrival_Recruit(world, id);
+    if (Net_IsAuthority()) Arrival_Recruit(world, id);
+    else if (gRecruitRequest) gRecruitRequest(id); // (#5576)
     return true;
 }
 
@@ -202,7 +223,7 @@ static void TickSettlements(Scene& world, double dt) {
         for (const uint64_t id : Settlements_TakeLeavers(p->netId)) {
             const bool unfed = Settlements_Unfed(p->netId, id); // (#3780) asked while the record is there
             Settlements_Remove(p->netId, id);
-            if (Settler_Remove(id)) GameUI_Toast(unfed ? "A settler has left: there was no food" : "A settler has left");
+            if (Settler_Remove(id)) Say(*p, unfed ? "A settler has left: there was no food" : "A settler has left");
         }
     }
 }
@@ -498,6 +519,20 @@ TEST(SettlerArrivalRules, OnlyANearWaitingSurvivorInViewCanBeAsked) {
     EXPECT_TRUE(Arrival_UseKey(rig.world, eye, at));
     EXPECT_FALSE(Settlers()[0].waiting);
     EXPECT_FALSE(Arrival_UseKey(rig.world, eye, at)); // joined: nothing to ask
+}
+
+TEST(SettlerArrivalRules, AJoinedClientsKeyAsksTheHost) { // (#5576)
+    ArrivalRig rig;
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{ 0.0, 100.0, 0.0 }, true);
+    uint64_t asked = 0;
+    gRecruitRequest = [&](uint64_t netId) { asked = netId; };
+    const NetRole role = gNetRole;
+    gNetRole = NetRole::Client;
+    EXPECT_TRUE(Arrival_UseKey(rig.world, DVec3{ 0.0, 101.6, 2.0 }, Vector3Normalize({ 0.0f, -0.5f, -2.0f })));
+    gNetRole = role;
+    gRecruitRequest = nullptr;
+    EXPECT_EQ(asked, id);
+    EXPECT_TRUE(Settlers()[0].waiting); // the client changes nothing itself
 }
 
 TEST(SettlerArrivalRules, ARefusedAskStillTakesTheKeyPress) {
