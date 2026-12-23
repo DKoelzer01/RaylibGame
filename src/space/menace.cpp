@@ -65,6 +65,7 @@ BrainInput CaveInput(double now, float dist) {
 CreatureSpec CaveSpec() {
     CreatureSpec c;
     EXPECT_TRUE(Creatures_ParseLine("x | lurker | aggro=predator range=24 sight=30 damage=9 reach=1.5 windup=0.4 habitat=cave", c));
+    c.factionIdx = Factions().find(c.faction); // the parse leaves it -1: neutral to everyone
     return c;
 }
 }
@@ -116,5 +117,18 @@ TEST(Menace, AtTheCapItGoesHomeAndFightsOnlyWhenHit) {
     EXPECT_EQ(Brain_Step(s, c, in, 0.1f).mood, Mood::Attack);
     in.hurt = false; in.now = 8.0; // 5 s on, it leaves again
     EXPECT_EQ(Brain_Step(s, c, in, 0.1f).mood, Mood::Withdraw);
+}
+
+TEST(Menace, BackingOffKeepsTheWarningAndEachPlayerGetsOne) {
+    const CreatureSpec c = CaveSpec();
+    BrainState s;
+    EXPECT_EQ(Brain_Step(s, c, CaveInput(1.0, 7.0f), 0.1f).mood, Mood::Warn);
+    EXPECT_EQ(Brain_Step(s, c, CaveInput(2.0, 11.0f), 0.1f).mood, Mood::Warn); // past the warn range: no charge yet
+    EXPECT_EQ(Brain_Step(s, c, CaveInput(3.1, 1.0f), 0.1f).mood, Mood::Attack);
+    BrainInput in = CaveInput(4.0, 1.0f);
+    in.others[0].id = kPlayerSource | 1; // the target is now another player
+    const BrainOut o = Brain_Step(s, c, in, 0.1f);
+    EXPECT_EQ(o.mood, Mood::Warn);
+    EXPECT_TRUE(o.warnStarted);
 }
 #endif

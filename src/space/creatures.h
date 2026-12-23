@@ -426,6 +426,7 @@ struct BrainState {
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
     double warnUntil = -1.0;   // (#3690) the warning runs until then (-1 none)
     bool warned = false;       // (#3690) it has given its warning; forgotten after WarnTune::kForget without a target
+    uint64_t warnedId = 0;     // (#3690) the player the warning (running or given) is for
     double targetAt = -1e9;    // (#3690) when it last had a target
     double corneredUntil = -1.0; // (#3690) hit while withdrawing: it fights until then
     Knobs knobs; bool personaSet = false; // (#3249) from the creature's id, never saved

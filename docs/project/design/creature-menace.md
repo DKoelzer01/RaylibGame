@@ -20,9 +20,11 @@ Only player noise with a cave creature within 48 m (GUESS) counts: menace += 5 x
 Not heard yet (later): gunshots, explosions, machines, dropped items, a remote player's digging and hits.
 
 ## States
-- **Calm**: the creature brain as before (idle, alert at a noise, chase).
-- **Warn**: the first time a cave creature has a player within 8 m (GUESS), it stops, faces them and calls for 2 s (GUESS)
-  before it may attack. Being hit ends the warning. It warns again after 10 s without a target (GUESS).
+- **Calm**: the creature brain as before (idle, alert at a noise, chase), but a cave creature makes no alert call when it
+  notices something: its alert call means only the warning.
+- **Warn**: the first time a cave creature targets a player within 8 m (GUESS), it stops, faces them and calls for 2 s
+  (GUESS) before it may attack. Backing off does not end the warning; being hit does. It warns again after 10 s without a
+  target (GUESS), or when its target changes to another player (it remembers only one, so changing back warns again).
 - **Attack**: as before.
 - **Withdraw**: menace reaches the cap, 100 (GUESS). Creatures within 48 m of that player go back to their spawn floor and
   take no new target for 30 s (GUESS); noise then does not count, and the level starts again from 0. A hit one fights for

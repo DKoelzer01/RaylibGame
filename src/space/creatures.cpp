@@ -831,6 +831,7 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     }
     if (in.cave && in.hurt) { // (#3690) hit: no more warning, and a withdrawing one stands its ground
         s.warned = true; s.warnUntil = -1.0;
+        if (in.hurtBy & kPlayerSource) s.warnedId = in.hurtBy;
         if (in.withdraw) s.corneredUntil = in.now + WarnTune::kCornered;
     }
     // Fleeing or retreating: away from what it runs from until the timer runs out (no attacks meanwhile).
@@ -904,7 +905,8 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     if (in.cave) { // (#3690) it warns a player before the first attack
         if (in.now - s.targetAt > WarnTune::kForget && !in.hurt) { s.warned = false; s.warnUntil = -1.0; }
         s.targetAt = in.now;
-        if (!s.warned && (best->id & kPlayerSource) && best->dist <= WarnTune::kRange) {
+        if ((best->id & kPlayerSource) && best->id != s.warnedId) { s.warned = false; s.warnUntil = -1.0; s.warnedId = best->id; } // each player gets one
+        if (!s.warned && (best->id & kPlayerSource) && (s.warnUntil >= 0.0 || best->dist <= WarnTune::kRange)) { // backing off does not end it
             if (s.warnUntil < 0.0) { s.warnUntil = in.now + WarnTune::kWarnFor; o.warnStarted = true; }
             if (in.now < s.warnUntil) {
                 Motor_Cancel(s.motor);
