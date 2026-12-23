@@ -25,6 +25,8 @@
 
 class Scene;
 class Inventory;
+class Plot;
+struct Part;
 enum class PartType : uint8_t;
 
 struct AlchemySettings {
