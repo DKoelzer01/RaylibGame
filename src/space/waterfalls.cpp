@@ -253,8 +253,18 @@ void Waterfalls_Draw3D(Scene& world) {
             }
         }
     }
+    if (dev && getenv("SHEET_TEST")) { rlDrawRenderBatchActive(); rlDisableDepthTest(); } // TEMPORARY
     if (dev)
         for (const DevRiver::Sheet& sh : dev->sheets) {
+            static int dbg = 0; // TEMPORARY
+            if (getenv("SHEET_TEST") && dbg++ % 200 == 0 && !sh.verts.empty()) {
+                for (size_t i = 0; i < sh.verts.size(); i += sh.verts.size() / 12) {
+                    const Vector3 q = toRender(sh.verts[i].pos);
+                    const Vector2 sc = GetWorldToScreen(q, world.camera);
+                    printf("devsheet: v %zu screen %.0f %.0f dist %.1f alpha %.2f share %.2f\n", i, sc.x, sc.y, Vector3Distance(q, world.camera.position), sh.verts[i].alpha, sh.verts[i].share);
+                }
+                fflush(stdout);
+            }
             const Vector3 c = { (float)sh.centre.x, (float)sh.centre.y, (float)sh.centre.z };
             if (Vector3Distance(c, camL) >= kFarRange || !world.inView(toRender(sh.centre), sh.size * p->scale)) continue;
             const Vector3 n = p->dirToWorld(sh.down);
@@ -270,6 +280,7 @@ void Waterfalls_Draw3D(Scene& world) {
         }
     rlEnd();
     EndShaderMode();
+    rlEnableDepthTest(); // TEMPORARY
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
 }
