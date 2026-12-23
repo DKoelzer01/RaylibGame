@@ -36,9 +36,9 @@ tungsten    | Tungsten    | 95,95,105   | dust ingot
 # (#1473, #1614) The material column's alloys, one new per tier: brass (T3 valves, pistons), solder (T4 circuits), electrum
 # (T5 fine wire) and invar (T5 precision parts), stainless steel (T6 structure), tungsten steel (T7 high heat). Only the
 # component shapes the material column gives them (#1614 PR 4): the form table makes them by hand and by machine.
-brass           | Brass           | 215,175,80  | ingot plate rod screw spring
-solder          | Solder          | 170,170,175 | ingot wire
-electrum        | Electrum        | 225,210,130 | ingot wire
+brass           | Brass           | 215,175,80  | dust ingot plate rod screw spring
+solder          | Solder          | 170,170,175 | dust ingot wire
+electrum        | Electrum        | 225,210,130 | dust ingot wire
 invar           | Invar           | 160,165,160 | ingot plate rod screw
 stainless_steel | Stainless steel | 195,200,205 | ingot plate rod screw spring gear
 tungstensteel   | Tungsten steel  | 80,85,100   | ingot plate rod
