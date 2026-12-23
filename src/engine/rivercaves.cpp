@@ -155,6 +155,7 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
         const float surface = s.area - lost[k];
         const bool on = karst[k] && surface >= kSinkMinArea && surface < kSinkMaxArea;
         const float before = run[k];
+        if (!on && tried[k]) { reject(tried[k]); tried[k] = 0; } // the stream left the karst or grew past 4 km^2 unsunk
         if (on && otherRock[k]) entered[k] = 1;
         run[k] = on ? before + len(k) : 0.0f;
         const float need = kRunMin + kRunSpan * (PlaceHash(seed, s.a, 0x51u) % 1024u) / 1024.0f;
