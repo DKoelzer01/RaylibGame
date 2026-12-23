@@ -166,9 +166,9 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    # (#4510 task 592, #5377) The step caps add up to 105 (build 60 + unit tests 3 x 15); the other 10 are for checkout,
+    # (#4510 task 592, #5377) The step caps add up to 135 (build 60 + unit tests 5 x 15); the other 10 are for checkout,
     # env and upload (kb invariant-step-timeout-fits-job). The build cap stays above compile_slot.sh's 45 min slot wait.
-    timeout-minutes: 115
+    timeout-minutes: 145
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,21 +187,30 @@ jobs:
           bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
           bash tools/ci/compile_slot.sh -- cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests
           echo "build: $((SECONDS - start)) s ($RAYLIBGAME_VERSION)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Unit tests (game_tests, all but Swe*)
+      - name: Unit tests (game_tests, Ipbf* and Fluid*)
         # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
         # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
-        # (#5377) Hit 840 s on 12-22: three parts, each with its own 840 s limit (tools/ci/unit_tests.sh holds the suite patterns).
+        # (#5377) Hit 840 s on 12-22 and again, in three parts, on 12-23: five parts, each with its own 840 s limit
+        # (tools/ci/unit_tests.sh holds the suite patterns).
         timeout-minutes: 15
-        run: bash tools/ci/unit_tests.sh rest
-      - name: Unit tests (game_tests, Swe* part 1 of 2)
+        run: bash tools/ci/unit_tests.sh rest1
+      - name: Unit tests (game_tests, all but Swe*, Ipbf*, Fluid*)
         # (#5377) also after a red earlier part; not when the build failed
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh rest2
+      - name: Unit tests (game_tests, Swe* part 1 of 3)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh swe1
-      - name: Unit tests (game_tests, Swe* part 2 of 2)
+      - name: Unit tests (game_tests, Swe* part 2 of 3)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh swe2
+      - name: Unit tests (game_tests, Swe* part 3 of 3)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh swe3
       - name: Upload the server package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
