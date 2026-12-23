@@ -4128,6 +4128,46 @@ TEST(SweHybrid, PumpsMassSpeedAndThreads) {
     EXPECT_EQ(run(nullptr, false, false), a) << "every column probed every tick";
 }
 
+// (#4176) A study, skipped unless SWE_BOX_COST is set: what a tick of one 48 x 48 box costs by its layers and its water's
+// depth (a flat lake kept sloshing, so no row sleeps), to pick TierConfig::maxCells3. Only an -O3 run on a quiet machine
+// says anything about time.
+TEST(SweHybrid, BoxCostStudy) {
+    if (!std::getenv("SWE_BOX_COST")) GTEST_SKIP() << "a study: SWE_BOX_COST=1";
+    for (const auto& [layers, depth] : std::vector<std::array<int, 2>>{ { 8, 1 }, { 16, 1 }, { 32, 1 }, { 64, 1 }, { 64, 4 }, { 64, 8 }, { 16, 8 } }) {
+        double best[2] = { 1e30, 1e30 }, grid = 1e30;
+        int64_t cells = 0, wet = 0, subs = 0;
+        for (int rep = 0; rep < 3; ++rep)
+            for (int th = 0; th < 3; ++th) {                     // the box on 1 and 4 threads; the same lake all 2D on 4
+                TierConfig tc; tc.windowTicks = 1000000000;
+                Config c2; c2.tileSize = 16;
+                Hybrid h(c2, Config3{}, Terrain3(80, 80, layers), tc);
+                JobSystem js(4);
+                if (th) h.setJobs(&js);
+                for (int j = 0; j < 80; ++j)
+                    for (int i = 0; i < 80; ++i) h.setDepthUm(i, j, depth * 1000000 - 500000 + (i < 16 ? 100000 : 0));
+                h.evaluate();
+                if (th < 2) h.receiveDrop(39, 39, 40, 40, 0);
+                for (int k = 0; k < 80; ++k) h.tick();
+                if (th < 2) { ASSERT_EQ(h.boxCount(), 1); }
+                const int64_t s0 = h.hasBox() ? h.cells()->substeps() : 0;
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int k = 0; k < 80; ++k) h.tick();
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 80;
+                if (th == 2) { grid = std::min(grid, ms); continue; }
+                best[th] = std::min(best[th], ms);
+                const Cells& c = *h.cells();
+                subs = c.substeps() - s0;
+                cells = (int64_t)c.nx() * c.ny() * c.nz();
+                wet = 0;
+                for (int k = 0; k < c.nz(); ++k)
+                    for (int j = 0; j < c.ny(); ++j)
+                        for (int i = 0; i < c.nx(); ++i) wet += c.fillUm(i, j, k) > 0;
+            }
+        std::printf("[ swe hybrid ] box cost: %lld cells (%d layers), %lld wet, %.2f substeps a tick: %.3f ms a tick on 1 thread, %.3f on 4 "
+                    "(the same lake all 2D on 4: %.3f)\n", (long long)cells, layers, (long long)wet, subs / 80.0, best[0], best[1], grid);
+    }
+}
+
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
 // of its bed round the deepest sample in the Hybrid (whole-metre beds, the study sets none; the window's edges are
 // walls), a 4 x 4 m block of water 0.8 m deep dropped in to make a 3D box. Run once with the tier rules as they are and
