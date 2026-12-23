@@ -3003,8 +3003,14 @@ static bool AlcoveSegRecord(const RiverNetwork::Fall& f, float roofBase, float p
     const Vector3 axis = Vector3Scale(tg, -1.0f / tl), side = Vector3Normalize(Vector3CrossProduct(up, axis));
     const Vector3 lipW = Vector3Scale(f.lip, planetRadius + f.top);
     const Vector3 a = Vector3Subtract(lipW, Vector3Scale(axis, 0.5f * depth)), b = Vector3Add(lipW, Vector3Scale(axis, 0.5f * depth));
-    const float W = std::max(4.0f, 2.0f * f.halfWidth + 0.5f * f.poolRadius), rr = 1.5f * depth + 4.0f;
-    const Vector3 slo = Vector3SubtractValue(Vector3Min(a, b), rr), shi = Vector3AddValue(Vector3Max(a, b), rr);
+    const float W = std::max(4.0f, 2.0f * f.halfWidth + 0.5f * f.poolRadius);
+    // (#5450) The box of the recess itself (a..b, +-W across, downDrop under to upRise over); GatherCaveSegs grows it by
+    // the gather's reach. A box smaller than the shape cuts it, and the single sample's shrunk box dropped it altogether.
+    Vector3 slo = Vector3Min(a, b), shi = Vector3Max(a, b);
+    const Vector3 across = Vector3Scale({ fabsf(side.x), fabsf(side.y), fabsf(side.z) }, W);
+    slo = Vector3Subtract(slo, across); shi = Vector3Add(shi, across);
+    const Vector3 over = Vector3Scale(up, upRise), under = Vector3Scale(up, -downDrop);
+    slo = Vector3Add(slo, Vector3Min(over, under)); shi = Vector3Add(shi, Vector3Max(over, under));
     const float e[24] = { a.x, a.y, a.z, upRise, b.x, b.y, b.z, W, up.x, up.y, up.z, downDrop,
                           slo.x, slo.y, slo.z, (float)CaveKind::Alcove, shi.x, shi.y, shi.z, 0.0f,
                           side.x, side.y, side.z, 0.0f };
@@ -3102,6 +3108,10 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                     }
                     float s[24];
                     if (found && AlcoveSegRecord(fl, roofBase, fl.top - fl.drop, f.radius, s)) {
+                        // (#5450) Every record's box holds the reach: a single sample shrinks the boxes of its 36 m gather
+                        // (caveDistance), a block reads them as they are. Twice the reach: the recess is a box, its
+                        // meshing reach at a corner is reach x sqrt(3).
+                        for (int k = 0; k < 3; ++k) { s[12 + k] -= 2.0f * reach; s[16 + k] += 2.0f * reach; }
                         const Vector3 slo = { s[12], s[13], s[14] }, shi = { s[16], s[17], s[18] };
                         if (!(shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z))
                             out.insert(out.end(), s, s + 24);
@@ -7140,6 +7150,48 @@ TEST(Voxel, AlcoveSegRecordLayout) {
     EXPECT_LT(std::abs(Vector3DotProduct(Vector3Scale(ab, 1.0f / depth), up)), 1e-3f);
     EXPECT_FALSE(AlcoveSegRecord(fl, 300.0f, 260.0f, 32000.0f, s));
     EXPECT_FALSE(AlcoveSegRecord(fl, 315.0f, 299.0f, 32000.0f, s));
+}
+
+// (#5450) An alcove's recess reads the same from a block (the mesher) and from single samples (collision): the single
+// sample's shrunk boxes had dropped it, so it was drawn open and collided as rock.
+TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
+    if (!PlanetField::CavesGraph()) GTEST_SKIP() << "no graph caves";
+    PlanetField f(42u, 16000.0f, false); // (a small planet: its bake is quick)
+    f.bakeErosion("");                   // the falls are the baked network's
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    int falls = 0, carved = 0, differ = 0;
+    for (const RiverNetwork::Fall& fl : net->waterfalls()) {
+        if (falls >= 200) break;
+        if (fl.poolRadius <= 0.0f || fl.drop < 3.0f) continue;
+        ++falls;
+        const Vector3 up = Vector3Normalize(fl.lip);
+        const Vector3 tg = Vector3Normalize(Vector3Subtract(fl.down, Vector3Scale(up, Vector3DotProduct(fl.down, up))));
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, tg));
+        const float W = std::max(4.0f, 2.0f * fl.halfWidth + 0.5f * fl.poolRadius);
+        // Through the recess (behind the lip, across it, under and over its water), keeping the samples in the ground:
+        // open air reads the same either way. The single sample takes the block's own height and column
+        // (densityInColumn), so only the cave segment list differs: at a fall the lattice is metres off the exact height.
+        for (float u : { -0.9f, -0.5f, 0.0f, 0.5f, 0.9f })
+            for (float along : { -7.0f, -4.0f, 0.0f, 4.0f, 7.0f })
+                for (float h = -fl.drop + 3.0f; h <= 12.0f; h += 1.0f) {
+                    const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(up, f.radius + fl.top + h), Vector3Scale(side, u * W)), Vector3Scale(tg, along));
+                    PlanetField::BlockGrid g;
+                    float elev = 0.0f;
+                    PlanetField::Column3D col;
+                    const float d = Vector3Length(p);
+                    if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g) || !f.gridSurface(g, p, elev, col) || f.radius + elev - d < 3.0f) continue;
+                    float block = 0.0f;
+                    f.sampleBlock(p, 1.0f, 1, 1.0f, g, &block);
+                    if (block >= ISO_LEVEL) continue;
+                    ++carved;
+                    const float point = f.densityInColumn(p, d, elev, 1.0f, &col);
+                    if (point >= ISO_LEVEL) { ++differ; if (differ < 4) printf("alcove: block %.3f point %.3f at %.1f %.1f %.1f\n", block, point, p.x, p.y, p.z); }
+                }
+    }
+    printf("alcove: %d falls, %d carved block samples, %d solid as single samples\n", falls, carved, differ);
+    EXPECT_GT(carved, 0) << falls << " falls looked at";
+    EXPECT_EQ(differ, 0) << differ << " of " << carved;
 }
 
 // (#1276) A moon places pockets only of ores its world file's resources list names.
