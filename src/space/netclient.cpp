@@ -649,6 +649,10 @@ namespace {
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
+            case NetMsg::Wallet: { // (#5643) our copper and the traders' purses, as the host has them
+                MsgWallet t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                c.wallet = t; ++c.wallets; return;
+            }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;

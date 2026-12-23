@@ -3,15 +3,23 @@
 #include "llm.h"
 #include "llm/aischema.h"
 #include "gameui.h"
+#include "inventory.h"
+#include "net.h"
+#include "netclient.h"
+#include "playerrecord.h"
+#include "survival.h"
 #include "uicues.h"
+#include "world.h"
 #include <vector>
 
 #include "imgui.h"
 #include <raylib.h>
 #include <algorithm>
 
-// The panel keeps the trader record loaded once per process: the stock file never changes mid-game.
-static TraderRecord gRecord;
+static TraderRecord* gRecord = nullptr; // Trader_Stock(): the record the host settles joined players' deals on too
+// (#5643) A joined player's deal at the host, until its answer comes (0: none).
+static uint32_t gPendingReq = 0, gNextReq = 0;
+static TradeDeal gPendingDeal;
 static TraderTalk gTalk;
 static Trader_Conversation gConv;
 static const Scene* gWorld = nullptr;   // the Scene Update was last given; null without one
@@ -20,19 +28,13 @@ static std::vector<std::string> gLines; // display lines: what was said, what th
 static size_t gLastLineCount = 0;       // history line count at the last Draw
 static std::string gStatus;             // the last deal or refusal, drawn under the lines
 static bool gOpen = false;
-static bool gStockLoaded = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
 static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
-    if (!gStockLoaded) {
-        // The stock file is loaded once per process and cached in gRecord; the name check below runs on every Open.
-        std::string err;
-        if (!Trader_LoadStock("resources/data/trader_stock.txt", &gRecord, &err)) return;
-        gStockLoaded = true;
-    }
-    if (gRecord.name != traderName) return; // unknown trader name: the panel stays shut, in any test order
+    gRecord = Trader_Stock(); // loaded once per process; the name check below runs on every Open
+    if (!gRecord || gRecord->name != traderName) return; // unknown trader name: the panel stays shut, in any test order
     gOpen = gFocus = true;
     gInput[0] = '\0';
     gLines.clear();
@@ -46,6 +48,7 @@ void TraderPanel_Open(const std::string& traderName) {
 void TraderPanel_Close() {
     Llm_CancelPrepare();
     gPrepare = false;
+    gPendingReq = 0; // (the host still settles it; MsgWallet and the inventory show what happened)
     if (Trader_TalkBusy(gTalk)) Trader_TalkCancel(gTalk);
     gOpen = gFocus = false;
     gWorld = nullptr;
@@ -64,34 +67,57 @@ static void Send(const std::string& line) {
     gLines.push_back(line);
     gInput[0] = '\0';
     gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
-    Trader_TalkBegin(gTalk, gRecord, line, &gConv, nullptr, nullptr, gWorld);
+    Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
 }
 
 void TraderPanel_TestSend(const std::string& line) { Send(line); }
 
-// (#3212) Deal status: side word, qty, item, total, unit price. The item comes from re-parsing the
-// validated reply (TraderTradeResult has no item); a parse failure keeps the old wording.
-static std::string DealStatusText(const std::string& replyText, const TraderTradeResult& trade) {
-    const std::string legacy = "sold/bought x" + std::to_string(trade.qty) + " for " + std::to_string(trade.price * trade.qty) + " copper";
-    AiJson obj;
-    if (!Ai_ParseTradeText(replyText, &obj, nullptr)) return legacy;
-    const AiJson* deal = obj.Get("deal");
-    const AiJson* side = deal ? deal->Get("side") : nullptr;
-    const AiJson* item = deal ? deal->Get("item") : nullptr;
-    if (!deal || deal->kind != AiJson::Obj || !side || side->kind != AiJson::Str || !item || item->kind != AiJson::Str) return legacy;
-    return std::string(side->s == "sell" ? "sold" : "bought") + " " + std::to_string(trade.qty) + " " + item->s +
-           " for " + std::to_string(trade.price * trade.qty) + " copper (" + std::to_string(trade.price) + " each)";
+static NetClient* JoinedClient() {
+    return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr;
+}
+
+// (#3212) Deal status: side word (the trader's), qty, item, total, unit price. (#5643) A part sale says "3 of 10".
+static std::string DealStatusText(const TradeDeal& deal, int64_t filled) {
+    return std::string(deal.side == "sell" ? "sold " : "bought ") + std::to_string(filled) +
+           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + deal.item + " for " +
+           std::to_string(deal.price * filled) + " copper (" + std::to_string(deal.price) + " each)";
+}
+
+// (#5643) An accepted reply's deal: settled here, or sent to the host when we have joined one. Returns the status line.
+static std::string SettleDeal(const TradeDeal& deal) {
+    if (NetClient* c = JoinedClient()) {
+        gPendingDeal = deal;
+        gPendingReq = ++gNextReq;
+        NetClient_Trade(*c, gPendingReq, deal.side == "sell" ? 0 : 1, deal.item, deal.qty, deal.price);
+        return "waiting for the trader";
+    }
+    const TraderTradeResult r = Trader_Settle(*gRecord, inventory, survival.copper, deal, PlayerId_Local());
+    if (!r.ok) return r.reason;
+    UiCue_Play(UiCue::Trade); // (#5256) a settled deal only
+    return DealStatusText(deal, r.qty);
+}
+
+// The host's answer to our deal, if it is in.
+static void PollHost() {
+    if (!gPendingReq) return;
+    NetClient* c = JoinedClient();
+    if (!c) { gPendingReq = 0; return; }
+    if (c->lastTrade.reqId != gPendingReq) return;
+    gPendingReq = 0;
+    if (c->lastTrade.applied) UiCue_Play(UiCue::Trade);
+    gStatus = c->lastTrade.applied ? DealStatusText(gPendingDeal, c->lastTrade.filled) : c->lastTrade.reason;
 }
 
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
+    PollHost();
     Trader_TalkPump(gTalk);
     if (Trader_TalkBusy(gTalk)) return;
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
         gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
-        if (!gTalk.reply.usedFallback && gTalk.trade.ok) UiCue_Play(UiCue::Trade); // (#5256) an accepted deal only
+        TradeDeal deal;
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
-                  : gTalk.trade.ok ? DealStatusText(gTalk.reply.text, gTalk.trade)
+                  : Trader_ReplyDeal(gTalk.reply.text, &deal) ? SettleDeal(deal)
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
         Trader_TalkCancel(gTalk);
         gPrepare = true;
@@ -99,7 +125,7 @@ static void Step() {
     if (gPrepare && gOpen) {
         gPrepare = false;
         gConv.history.clear();  // as Send: the panel's prompts carry no history
-        Trader_TalkPrepare(gRecord, gConv, gWorld);
+        Trader_TalkPrepare(*gRecord, gConv, gWorld);
     }
 }
 
@@ -152,6 +178,11 @@ void TraderPanel_Draw() {
     if (!gStatus.empty()) {
         ImGui::TextDisabled("%s", gStatus.c_str());
     }
+
+    // (#5643) Both purses: ours and what the trader can still pay.
+    NetClient* joined = JoinedClient();
+    ImGui::Text("You have %lld copper. Trader has %lld copper.", (long long)(joined ? joined->wallet.copper : survival.copper),
+                (long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left));
 
     // Focus the input on the first open frame.
     if (firstFrame) {
