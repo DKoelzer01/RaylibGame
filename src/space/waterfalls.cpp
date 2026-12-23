@@ -185,7 +185,22 @@ namespace {
         return shows;
     }
 
-    void RebuildS0Falls(const s0spot::Spot& spot) {
+    // Where the foam and spray of a sheet go: its foot, but not under the pool as drawn. That is still the river's water, at
+    // the record's foot height, which can stand a little over S0's.
+    fallstrands::Vertex S0Foot(const fallstrands::Sheet& sh, const PlanetField& pf, const s0spot::Inputs& in, const s0snap::Snapshot& snap) {
+        fallstrands::Vertex foot = sh.foot;
+        for (const RiverNetwork::Fall& f : falls) {
+            const float along = Vector3DotProduct(f.lip, in.up);
+            if (along <= 0) continue;
+            const float dx = Vector3DotProduct(f.lip, in.east) / along * in.radius + 0.5f * (float)snap.nx * snap.cellM - sh.foot.x;
+            const float dy = Vector3DotProduct(f.lip, in.north) / along * in.radius + 0.5f * (float)snap.ny * snap.cellM - sh.foot.y;
+            const float reach = f.halfWidth + 8.0f, level = pf.radius + f.top - f.drop - in.floorRadius;
+            if (dx * dx + dy * dy <= reach * reach && std::fabs(level - sh.foot.z) < 1.5f) foot.z = std::max(foot.z, level);
+        }
+        return foot;
+    }
+
+    void RebuildS0Falls(const s0spot::Spot& spot, const PlanetField& pf) {
         const s0snap::Snapshot& snap = spot.snapshot();
         const s0spot::Inputs& in = spot.inputs();
         s0Sheets = fallstrands::Build(snap, in.groundUm, s0Landed);
@@ -219,7 +234,7 @@ namespace {
             fr.across = alongY ? in.north : in.east;
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
-            s0Falls.push_back({ fr, local(sh.foot), s0Verts.size() });
+            s0Falls.push_back({ fr, local(S0Foot(sh, pf, in, snap)), s0Verts.size() });
         }
         const int now[3] = { (int)snap.drop.size(), (int)s0Sheets.size(), (int)s0Verts.size() / 3 };
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
@@ -239,7 +254,7 @@ namespace {
             if (spot != s0Spot) { s0Landed.clear(); s0Shown.clear(); }
             s0Spot = spot;
             s0Tick = spot->snapshot().tick;
-            RebuildS0Falls(*spot);
+            RebuildS0Falls(*spot, *pf);
         }
         if (s0Falls.empty() || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
