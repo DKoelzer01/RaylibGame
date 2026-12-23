@@ -13,6 +13,7 @@ namespace {
     std::vector<SkillDef> skills;
     std::vector<PerkDef> perks;
     std::vector<AbilityDef> abilityDefs;
+    std::vector<SynergyDef> synergies;
     bool loaded = false;
     // Old ids from saves made before a rename, mapped to the new id (skills.txt's legacy_skill / legacy_perk lines).
     std::map<std::string, std::string> legacySkills, legacyPerks;
@@ -31,10 +32,11 @@ namespace {
     }
     SkillDef* FindSkillMut(const std::string& id) { for (SkillDef& d : skills) if (d.id == id) return &d; return nullptr; }
     PerkDef* FindPerkMut(const std::string& id) { for (PerkDef& p : perks) if (p.id == id) return &p; return nullptr; }
+    SynergyDef* FindSynergyMut(const std::string& id) { for (SynergyDef& y : synergies) if (y.id == id) return &y; return nullptr; }
 }
 
 bool Skills_LoadText(const std::string& text) {
-    skills.clear(); perks.clear(); abilityDefs.clear(); legacySkills.clear(); legacyPerks.clear();
+    skills.clear(); perks.clear(); abilityDefs.clear(); synergies.clear(); legacySkills.clear(); legacyPerks.clear();
     std::istringstream in(text);
     std::string line;
     bool ok = true;
@@ -53,7 +55,11 @@ bool Skills_LoadText(const std::string& text) {
             p.ranks = std::max(1, atoi(f[5].c_str())); p.name = f[6]; p.text = f[7];
             if (!FindSkillMut(p.skill)) ok = false; else perks.push_back(std::move(p));
         } else if (f[0] == "needs" && f.size() >= 3) { if (PerkDef* p = FindPerkMut(f[1])) p->needs.push_back(f[2]); else ok = false; }
-        else if (f[0] == "effect" && f.size() >= 4) { if (PerkDef* p = FindPerkMut(f[1])) p->effects.push_back({ f[2], atof(f[3].c_str()) }); else ok = false; }
+        else if (f[0] == "effect" && f.size() >= 4) { if (PerkDef* p = FindPerkMut(f[1])) p->effects.push_back({ f[2], atof(f[3].c_str()) }); else if (SynergyDef* y = FindSynergyMut(f[1])) y->effects.push_back({ f[2], atof(f[3].c_str()) }); else ok = false; }
+        else if (f[0] == "synergy" && f.size() >= 7) { // (#3362)
+            SynergyDef y; y.id = f[1]; y.skill[0] = f[2]; y.skill[1] = f[3]; y.level = std::max(1, atoi(f[4].c_str())); y.name = f[5]; y.text = f[6];
+            if (!FindSkillMut(y.skill[0]) || !FindSkillMut(y.skill[1])) ok = false; else synergies.push_back(std::move(y));
+        }
         else if (f[0] == "ability" && f.size() >= 3) { if (PerkDef* p = FindPerkMut(f[1])) p->ability = f[2]; else ok = false; }
         else if (f[0] == "kind" && f.size() >= 3) {
             PerkDef* p = FindPerkMut(f[1]);
@@ -84,6 +90,53 @@ bool Skills_Load(const char* path) {
 
 const std::vector<SkillDef>& Skills_All() { if (!loaded) Skills_Load(); return skills; }
 const std::vector<PerkDef>& Skills_Perks() { if (!loaded) Skills_Load(); return perks; }
+const std::vector<SynergyDef>& Skills_Synergies() { if (!loaded) Skills_Load(); return synergies; }
+const char* Skills_StatName(const std::string& stat) {
+    static const struct { const char* id; const char* name; } kNames[] = {
+        { "rock_speed", "Rock strokes" }, { "ore_speed", "Ore strokes" }, { "rock_radius", "Rock stroke reach" },
+        { "ore_yield", "Ore per stroke" }, { "stone_yield", "Stone of the rock's kind" },
+        { "gem_sense", "Gem formations in the ore scan" }, { "pick_wear", "Pick wear" },
+        { "soil_speed", "Soil strokes" }, { "soil_radius", "Soil stroke reach" }, { "shovel_wear", "Shovel wear" },
+        { "chop_speed", "Chops" }, { "log_yield", "Logs per tree" }, { "axe_wear", "Axe wear" },
+        { "fibre_yield", "Fibre per bush" }, { "stone_find", "Loose stone" }, { "crop_yield", "Crop per harvest" },
+        { "seed_yield", "Seeds per harvest" }, { "break_speed", "Taking parts down" }, { "walk_speed", "Walk" },
+        { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
+        { "cook_speed", "Campfire cooking speed" }, { "food_value", "Food from cooked meals" },
+        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" },
+        { "breed_speed", "Breeding speed" }, { "animal_yield", "Animal product yield" }, { "jump_speed", "Jump" },
+        { "sprint_speed", "Sprint" }, { "dodge_distance", "Dodge distance" }, { "dodge_stamina", "Dodge stamina cost" },
+        { "blades_damage", "Blade damage" }, { "blades_stamina", "Blade stamina cost" },
+        { "blades_speed", "Blade swing speed" }, { "blades_arc", "Blade sweep" },
+        { "blades_poise", "Blade poise damage" }, { "blades_crit_chance", "Blade crit chance" },
+        { "blunt_damage", "Blunt damage" }, { "blunt_poise", "Blunt poise damage" },
+        { "blunt_stamina", "Blunt stamina cost" }, { "blunt_speed", "Blunt swing speed" },
+        { "polearms_damage", "Polearm damage" }, { "polearms_reach", "Polearm reach" },
+        { "polearms_arc", "Polearm sweep" }, { "polearms_poise", "Polearm poise damage" },
+        { "polearms_crit_dmg", "Polearm crit damage" }, { "knives_unarmed_speed", "Knife and fist speed" },
+        { "knives_unarmed_damage", "Knife and fist damage" }, { "knives_unarmed_poise", "Knife and fist poise damage" },
+        { "knives_unarmed_backhit", "Knife and fist back-hit damage" },
+        { "knives_unarmed_crit_chance", "Knife and fist crit chance" },
+        { "knives_unarmed_crit_dmg", "Knife and fist crit damage" }, { "shields_block", "Shield blocking" },
+        { "shields_parry_window", "Parry window" }, { "armour_load", "Armour load cost" },
+        { "armour_light_load", "Light armour load cost" }, { "armour_heavy_flat", "Heavy armour protection" },
+        { "armour_medium_stamina_regen", "Medium armour stamina regen" }, { "bows_damage", "Bow damage" },
+        { "bows_draw", "Bow draw speed" }, { "bows_speed", "Arrow speed" }, { "bows_recover", "Arrow recovery" },
+        { "firearms_damage", "Firearm damage" }, { "firearms_poise", "Firearm poise damage" },
+        { "firearms_crit_chance", "Firearm crit chance" }, { "thrown_damage", "Thrown damage" },
+        { "thrown_recover", "Thrown weapon recovery" }, { "parry_refund", "Parry stamina refund" },
+        { "bleed_on_hit", "Hits cause bleeding" }, { "poison_on_knife", "Knife hits poison" },
+        { "free_melee_stamina", "Free knife and fist swings" }, { "backhit_crit", "Back hits crit" },
+        { "light_stagger_immune", "No stagger from light hits" },
+        { "low_health_dmg", "Damage to targets under 30% health" }, { "not_low_health_dmg", "Damage to other targets" },
+        { "half_health_dmg", "Damage to targets under half health" }, { "armoured_dmg", "Damage to armoured targets" },
+        { "front_dmg", "Damage from the front" }, { "after_dodge_dmg", "Damage after a jump or dodge" },
+        { "grounded_light_dmg", "Grounded light attack damage" }, { "no_block", "No blocking" },
+        { "no_parry", "No parrying" }, { "no_dodge_roll", "No dodge-roll" }, { "no_sprint", "No sprinting" },
+        { "no_charge_heavy", "No heavy charge" },
+    };
+    for (const auto& n : kNames) if (stat == n.id) return n.name;
+    return stat.c_str();
+}
 const SkillDef* Skills_Find(const std::string& id) { for (const SkillDef& d : Skills_All()) if (d.id == id) return &d; return nullptr; }
 const PerkDef* Skills_FindPerk(const std::string& id) { for (const PerkDef& p : Skills_Perks()) if (p.id == id) return &p; return nullptr; }
 const std::vector<AbilityDef>& Skills_Abilities() { if (!loaded) Skills_Load(); return abilityDefs; }
@@ -247,6 +300,8 @@ void Skills_OnDeath(SkillState& s, double share) {
 int Skills_Level(const SkillState& s, const std::string& skill) { auto it = s.xp.find(skill); return Skills_LevelOf(it == s.xp.end() ? 0.0 : it->second); }
 
 int Skills_SmithingCap(int level) { return level >= 25 ? 130 : 105; } // (#1613) the quality ceiling (%) at a Smithing level
+int Skills_ForgePercent(const SkillState& s, const std::string& stat) { return (int)std::lround((Skills_Stat(s, stat) - 1.0) * 100.0); }
+int Skills_SmithingCapOf(const SkillState& s) { return std::min(130, Skills_SmithingCap(Skills_Level(s, "smithing")) + Skills_ForgePercent(s, "forge_cap")); }
 
 int Skills_CombatLevel(const SkillState& s) {
     int n = 0;
@@ -402,6 +457,10 @@ double Skills_InfiniteBonus(double maxBonus, int rank) {
     return rank <= 0 ? 0.0 : maxBonus * (1.0 - std::pow(0.97, (double)rank));
 }
 
+bool Skills_SynergyActive(const SkillState& s, const SynergyDef& y) {
+    return Skills_Level(s, y.skill[0]) >= y.level && Skills_Level(s, y.skill[1]) >= y.level;
+}
+
 double Skills_Stat(const SkillState& s, const std::string& stat) {
     double m = 1.0;
     for (const auto& [id, r] : s.ranks) {
@@ -411,6 +470,8 @@ double Skills_Stat(const SkillState& s, const std::string& stat) {
         for (const auto& [st, per] : p->effects) if (st == stat)
             m += p->kind == PerkKind::Infinite ? Skills_InfiniteBonus(per, r) : per * std::min(r, p->ranks); // capped by the perk's ranks
     }
+    for (const SynergyDef& y : Skills_Synergies())
+        for (const auto& [st, v] : y.effects) if (st == stat && Skills_SynergyActive(s, y)) m += v; // (#3362)
     return std::max(0.1, m);
 }
 
@@ -682,6 +743,14 @@ TEST(SkillsData, TheShippedTableLoadsCleanly) {
 }
 
 #include <set>
+TEST(SkillsData, EveryPerkStatHasADisplayName) { // the Stats panel prints an unnamed stat's id
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    for (const PerkDef& p : Skills_Perks())
+        for (const auto& [stat, per] : p.effects) EXPECT_NE(Skills_StatName(stat), stat.c_str()) << p.id << ": " << stat;
+    for (const SynergyDef& y : Skills_Synergies())
+        for (const auto& [stat, v] : y.effects) EXPECT_NE(Skills_StatName(stat), stat.c_str()) << y.id << ": " << stat;
+}
+
 TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     std::set<std::string> withTree;
@@ -689,7 +758,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     // perk that does nothing. (#3433) the last group is the keystone hooks.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
-        "break_speed", "walk_speed", "fall_safe", "hunger", "cold",
+        "break_speed", "walk_speed", "fall_safe", "hunger", "cold", "cook_speed", "food_value", "breed_speed", "animal_yield",
         "blades_damage", "blades_stamina", "blades_speed", "blades_arc", "blades_poise",
         "blunt_damage", "blunt_poise", "blunt_stamina", "blunt_speed",
         "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
@@ -700,6 +769,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen",
         "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy", // (#3433) drawback flags; mobility stats read in Combat_MoveStepFor
         "jump_speed", "sprint_speed", "dodge_distance", "dodge_stamina",
+        "forge_cap", "forge_repair", "forge_save", // (#3361 slice 2) forgeplay and hostserver, into the factory
         // (#3433) keystone hooks
         "parry_refund", "bleed_on_hit", "poison_on_knife", "free_melee_stamina",
         "backhit_crit", "light_stagger_immune", "low_health_dmg", "not_low_health_dmg", "half_health_dmg", "armoured_dmg",
@@ -709,8 +779,30 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         for (const auto& [stat, per] : p.effects) EXPECT_TRUE(kRead.count(stat)) << p.id << ": " << stat << " is read nowhere";
         for (const std::string& q : p.needs) { const PerkDef* n = Skills_FindPerk(q); if (n) EXPECT_EQ(n->skill, p.skill) << p.id << " needs " << q << " of another skill"; }
     }
+    for (const SynergyDef& y : Skills_Synergies()) // (#3362)
+        for (const auto& [stat, v] : y.effects) EXPECT_TRUE(kRead.count(stat)) << y.id << ": " << stat << " is read nowhere";
     for (const SkillDef& s : Skills_All())
-        if (s.id != "smithing") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#1613) smithing's tree is #3361
+        EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
+}
+
+TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    ASSERT_EQ(Skills_Synergies().size(), 3u);
+    const struct { const char* a; const char* b; const char* stat; double on; } rows[] = {
+        { "polearms", "shields", "polearms_poise", 1.15 }, { "blunt", "armour", "armour_load", 0.90 }, { "knives_unarmed", "thrown", "thrown_damage", 1.08 } };
+    const auto to = [](int level) { double t = 0.0; for (int k = 1; k <= level; ++k) t += Skills_XpForLevel(k); return t; };
+    for (const auto& row : rows) {
+        SkillState s;
+        s.xp[row.a] = to(30);
+        s.xp[row.b] = to(29);
+        EXPECT_DOUBLE_EQ(Skills_Stat(s, row.stat), 1.0) << row.stat << ": one skill at 29";
+        s.xp[row.b] = to(30);
+        EXPECT_DOUBLE_EQ(Skills_Stat(s, row.stat), row.on) << row.stat << ": 30 and 30";
+        SkillState loaded;
+        std::istringstream in(Skills_SaveText(s));
+        for (std::string line; std::getline(in, line);) Skills_LoadLine(loaded, line.c_str());
+        EXPECT_DOUBLE_EQ(Skills_Stat(loaded, row.stat), Skills_Stat(s, row.stat));
+    }
 }
 
 TEST(SkillsCombatData, NineTreesLoad) { // (#3358)
@@ -803,7 +895,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 17u); // (#1613) smithing is the 17th skill
+    EXPECT_EQ(Skills_All().size(), 19u); // (#1613) smithing, (#3361) husbandry and cooking
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
@@ -819,6 +911,25 @@ TEST(Skills, SmithingLevelRaisesTheCapTo130At25) { // (#1613)
     EXPECT_EQ(Skills_SmithingCap(24), 105);
     EXPECT_EQ(Skills_SmithingCap(25), 130);
     EXPECT_EQ(Skills_SmithingCap(50), 130) << "the cap holds at 130";
+}
+
+TEST(Skills, SmithingTreeRaisesTheCapAndSurvivesASave) { // (#3361 slice 2)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    for (int n = 1; n <= 30; ++n) s.xp["smithing"] += Skills_XpForLevel(n);
+    for (const char* p : { "steady_hand", "careful_mending", "bar_saver", "master_mender", "thrifty_smith" }) EXPECT_TRUE(Skills_Buy(s, p)) << p;
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_cap"), 2);
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_repair"), 10);
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_save"), 10);
+    EXPECT_EQ(Skills_SmithingCapOf(s), 130) << "never past the normal cap";
+    SkillState young;
+    young.ranks["steady_hand"] = 3;
+    young.ranks["fine_work"] = 3;
+    EXPECT_EQ(Skills_SmithingCapOf(young), 120);
+    SkillState loaded;
+    std::istringstream lines(Skills_SaveText(s));
+    for (std::string line; std::getline(lines, line);) Skills_LoadLine(loaded, line.c_str());
+    EXPECT_EQ(loaded.ranks, s.ranks);
 }
 
 TEST(Skills, ForgeStrokeXpLevelsSmithing) { // (#1613) a stroke pays the table's smithing XP
@@ -844,6 +955,34 @@ TEST(SkillsData, TheNewTreesStackRankByRank) { // (#919) about +10% a rank, adde
     s.ranks["iron_stomach"] = 3; s.ranks["hardy"] = 1;
     EXPECT_LT(Skills_Stat(s, "hunger"), 0.8) << "hunger perks slow it";
     EXPECT_GT(Skills_Stat(s, "hunger"), 0.5);
+}
+
+TEST(SkillsData, TheOldTreesReachTheUpperTiers) { // (#3361 slice 1) tier 4, 5 and infinite nodes, locked below 50, 75 and 100
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    for (const char* skill : { "excavation", "woodcutting", "foraging", "farming", "building", "athletics", "survival" }) {
+        int found[3] = {};
+        for (const PerkDef& p : Skills_Perks()) {
+            const bool infinite = p.kind == PerkKind::Infinite;
+            if (p.skill != skill || (!infinite && p.tier != 4 && p.tier != 5)) continue;
+            ++found[infinite ? 2 : p.tier - 4];
+            const int need = infinite ? kInfiniteLevel : kSkillTierLevel[p.tier - 1];
+            double total = 0.0; // the XP that reaches `need`
+            for (int n = 1; n <= need; ++n) total += Skills_XpForLevel(n);
+            SkillState s;
+            s.xp[skill] = total - 1.0;
+            EXPECT_NE(Skills_CanBuy(s, p.id), "") << p.id << " opens before level " << need;
+            s.xp[skill] = total;
+            EXPECT_TRUE(Skills_Buy(s, p.id)) << p.id;
+            SkillState loaded;
+            std::istringstream lines(Skills_SaveText(s));
+            for (std::string line; std::getline(lines, line);) Skills_LoadLine(loaded, line.c_str());
+            EXPECT_EQ(loaded.ranks[p.id], 1) << p.id;
+            for (const auto& [stat, per] : p.effects) EXPECT_NE(Skills_Stat(loaded, stat), 1.0) << p.id << " " << stat;
+        }
+        EXPECT_GT(found[0], 0) << skill << " tier 4";
+        EXPECT_GT(found[1], 0) << skill << " tier 5";
+        EXPECT_GT(found[2], 0) << skill << " infinite";
+    }
 }
 
 TEST_F(SkillsTest, TeamShareIsATenthWithinRange) { // (#920)
@@ -1233,5 +1372,20 @@ skill blunt "Blunt" combat
 
     // Reload the real table so later tests never see the swap
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+}
+
+TEST(Skills, HusbandryPaysXpAndItsPerksSaveByName) { // (#3361)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    Skills_Event(s, "animal_feed", 1.0);
+    Skills_Event(s, "animal_product", 1.0);
+    EXPECT_NEAR(s.xp["husbandry"], 8.0 * WorldLengthFactor(), 1e-9);
+    SkillState t;
+    ASSERT_TRUE(Skills_LoadLine(t, "perk kind_hand 3"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk broody 1"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk careful_hands 3"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk good_keeper 1"));
+    EXPECT_NEAR(Skills_Stat(t, "breed_speed"), 1.55, 1e-9);
+    EXPECT_NEAR(Skills_Stat(t, "animal_yield"), 1.55, 1e-9);
 }
 #endif

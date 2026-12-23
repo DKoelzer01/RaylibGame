@@ -11,14 +11,20 @@ uniform vec3 ambient;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec3 viewPos;
+uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the whole distance)
+
+#include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
 
 out vec4 finalColor;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// (#4843) The lattice repeats every 32 cells, so every scroll below is unchanged when the clock wraps
+// (kWaterfallClockPeriod, src/engine/animclock.h: check a new scroll rate there).
+float cell(vec2 i) { return hash(mod(i, 32.0)); }
 float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+    return mix(mix(cell(i), cell(i + vec2(1, 0)), u.x), mix(cell(i + vec2(0, 1)), cell(i + vec2(1, 1)), u.x), u.y);
 }
 
 void main() {
@@ -52,10 +58,20 @@ void main() {
         col = foam;
         alpha = (1.0 - smoothstep(0.35, 1.0, r)) * (0.45 + 0.5 * churn) * 0.85;
     }
-    col *= ambient + vec3(light);
-    col = clamp(col, 0.0, 1.2);
+    // (#4859) Light and fog mix in linear (ambient, fogColor). light is a display factor: decoded like the constants.
+    col = pow(col, vec3(2.2)) * (ambient + vec3(pow(light, 2.2)));
+    col = min(col, vec3(1.5)); // 1.2 on screen
     float dist = length(viewPos - fragPosition);
-    float fogF = 1.0 - exp(-dist * fogDensity);
+    float fogDist = dist; // (#4844) only the part of the view ray inside the air
+    if (fogShell.w > 0.0) {
+        vec3 rd = (fragPosition - viewPos) / max(dist, 1e-3);
+        vec3 oc = viewPos - fogShell.xyz;
+        float b = dot(oc, rd), cc = dot(oc, oc) - fogShell.w * fogShell.w, disc = b * b - cc;
+        float t0 = disc > 0.0 ? -b - sqrt(disc) : 0.0, t1 = disc > 0.0 ? -b + sqrt(disc) : 0.0;
+        fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
+    }
+    vec3 fogColor = SkyPhysFog(fragPosition, viewPos, fogColor); // (#4844) the terrain's: shadows the uniform from here
+    float fogF = 1.0 - exp(-fogDist * fogDensity);
     col = mix(col, fogColor, clamp(fogF, 0.0, 1.0));
-    finalColor = vec4(col, alpha * fragColor.g); // g: fades in from the far range (#612)
+    finalColor = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), alpha * fragColor.g); // g: fades in from the far range (#612)
 }

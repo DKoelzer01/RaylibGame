@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "arcangle.h"
 #include "structplan.h" // (#3159) plan pools
 #include "ruincache.h" // (#2072) cache lines
 #include "cacheopeners.h"
@@ -68,6 +69,7 @@ struct Set {
     std::vector<std::pair<Int3, std::string>> breakLoot; // (#1641 slice 2c) props that break open for a loot table ("part ... <material> loot <table>"): by the part's origin
     std::vector<std::pair<Int3, float>> mounds; // (#3244 E13 C36b) terrain fills from a worn v2 build: (cell before turning, radius m)
     std::string pool;            // (#3159) plan pool kind: "ruin" | "camp" (plans <kind>); empty = a literal set
+    int floorMat = -1;           // (#3979) a built plan's ground-floor material
     int plan = -1;               // (#3159) plan this set's site builds (-2: none, RuleWrite); unused for literal sets
 };
 std::vector<Set> sets;
@@ -91,6 +93,12 @@ constexpr int kPrecursorTries = 96;        // draws per site before it is left o
 constexpr uint64_t kPrecursorTile = 8ull << 48; // (#3822) precursor tiles kPrecursorTile + k; past rift (6<<48) and ring (7<<48)
 std::unordered_map<std::string, int> precursorCounts; // (#3822) body -> precursor sites; absent or 0 = off
 int PrecursorCount(const std::string& body) { auto it = precursorCounts.find(body); return it == precursorCounts.end() ? 0 : it->second; }
+// (#3822) The tiles TileOf never returns (ring, rift ends, the body's precursor sites): a scan adds them itself.
+std::vector<uint64_t> ReservedTiles(const std::string& body) {
+    std::vector<uint64_t> tiles = { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 };
+    for (int k = 0, n = PrecursorCount(body); k < n; ++k) tiles.push_back(kPrecursorTile + (uint64_t)k);
+    return tiles;
+}
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
 // (#1468) The underground sites of the cells looked at this session, by body (a cell's site is a pure function of the
 // seed; finding it reads the cave graph, and a cell whose site is out of range or native is looked at again every second).
@@ -354,6 +362,34 @@ std::vector<SiteRect> SiteInteriorRects(const std::vector<uint8_t>& wall, int w,
     return out;
 }
 
+// (#3979) The ground floor: upper-half slabs (turned over) one cell under the floor level over the inside rectangles, so
+// their tops are flush with it and the cells above stay free for props. 2 x 2 where it fits, single cells at odd edges.
+// Cells are in the wall grid's frame, y -1.
+std::vector<Part> SiteFloorParts(const std::vector<SiteRect>& inside, uint8_t mat) {
+    const uint8_t over = (uint8_t)RotateOrientation(RotateOrientation(0, 0), 0); // half a turn about x
+    std::vector<std::pair<Int3, CellShape>> fp;
+    std::vector<Part> out;
+    auto lay = [&](PartType type, int x, int z) {
+        Plot::Footprint(Part{ type, { 0, 0, 0 }, over, mat }, fp);
+        Int3 mn = fp[0].first;
+        for (const auto& c : fp) mn = { std::min(mn.x, c.first.x), std::min(mn.y, c.first.y), std::min(mn.z, c.first.z) };
+        out.push_back({ type, { x - mn.x, -1 - mn.y, z - mn.z }, over, mat });
+    };
+    std::set<std::pair<int, int>> open; // (z, x): tiled over the rects' union, so a plan of one-row rects still gets 2 x 2s
+    for (const SiteRect& r : inside)
+        for (int z = r.z0; z <= r.z1; ++z)
+            for (int x = r.x0; x <= r.x1; ++x) open.insert({ z, x });
+    while (!open.empty()) {
+        const auto [z, x] = *open.begin();
+        if (open.count({ z, x + 1 }) && open.count({ z + 1, x }) && open.count({ z + 1, x + 1 })) {
+            lay(PartType::Slab2, x, z);
+            open.erase({ z, x + 1 }); open.erase({ z + 1, x }); open.erase({ z + 1, x + 1 });
+        } else lay(PartType::Slab, x, z);
+        open.erase({ z, x });
+    }
+    return out;
+}
+
 // (#3244 part 12) Where a hill stands over a building's level floor it is cut back as a batter, not a pit wall: within
 // 1 m of the walls the ground may stand 0.25 m over the floor, then 0.5 m higher per metre further out. Wall columns
 // are cut too (their own parts clear their cells): the grid also marks trim at a wall's foot. Columns are
@@ -438,7 +474,7 @@ uint64_t TileOf(Vector3 dir, float radius, Vector3* centre) {
 struct Site { bool any = false; int set = -1; int plan = -1; Vector3 dir{}; int quarters = 0; uint32_t seed = 0; }; // plan (#3159): pool set's plan index, -2 = none (RuleWrite), -1 = not a pool
 
 // Metres along the ground between two directions on a body of this radius.
-float GroundDistance(Vector3 a, Vector3 b, float radius) { return acosf(std::clamp(Vector3DotProduct(a, b), -1.0f, 1.0f)) * radius; }
+float GroundDistance(Vector3 a, Vector3 b, float radius) { return (float)(ArcAngle(a, b) * radius); }
 // Tangent axes at a direction (the same everywhere this file needs them).
 void TangentAxes(Vector3 dir, Vector3& t1, Vector3& t2) {
     t1 = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -684,10 +720,11 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
         const auto& [p, table] = job.parts[job.next++];
         const int idx = plot->place(p);
         if (idx >= 0) {
-            BuildTool_LayFoundation(body, *plot, p);
+            const bool floor = table == "floor"; // (#3979) its cells are in the site's interior cut: no foundation
+            if (!floor) BuildTool_LayFoundation(body, *plot, p);
             ++lastPlaced;
             if (table.compare(0, 6, "break:") == 0) breakables.push_back({ body.name, plot->id, idx, p.origin, p.type, table.substr(6), Hash(job.seed + idx) }); // a prop that breaks open (#1641 slice 2c)
-            else if (!table.empty()) pending.push_back({ body.name, plot->id, idx, table, Hash(job.seed + idx) });
+            else if (!floor && !table.empty()) pending.push_back({ body.name, plot->id, idx, table, Hash(job.seed + idx) });
         }
         if (spent() > budgetMs) break;
     }
@@ -739,6 +776,13 @@ DungeonPlan lastDungeon; // tests: the last dungeon planned (plot metres)
 bool forceDungeon = false; // tests: every ruin with a dungeon chance gets one
 bool noDungeons = false;   // tests: none (--test-structures checks the surface sets and their chests)
 uint32_t lastSitePlot = 0; // tests (#1637): the plot the last site was built on
+int lastSiteFloorY = 0;   // tests (#3979): its floor level's cell; slabs under it are the ground floor
+bool IsSiteFloorPart(const Part& p) { // by its cell, not its origin: a slab turned over keeps its origin at the floor level
+    if (p.type != PartType::Slab && p.type != PartType::Slab2) return false;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(p, fp);
+    return fp[0].first.y == lastSiteFloorY - 1;
+}
 struct DungeonArgs { float floorY = 0.0f, half = 0.0f; int stone = 0; };
 DungeonArgs lastDungeonArgs; // tests: what the last site would plan its dungeon with (built with noDungeons, then planned by hand)
 void PlanDungeon(BuildJob& job, Planetoid& body, const PlanetField& pf, const Plot& plot, float floorY, float ruinHalfX, uint32_t seed, int stoneMat) {
@@ -1192,6 +1236,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             out.parts = forcedBuilt->parts; out.loots = forcedBuilt->loots; out.size = forcedBuilt->size;
             out.bury = forcedBuilt->bury; out.guards = forcedBuilt->guards;
             out.mounds = forcedBuilt->mounds;
+            out.floorMat = forcedBuilt->floorMat;
             built = true;
         } else {
             const SiteBrief brief = StructPlan_PlaceholderBrief(S0.kind, BiomeName((Biome)biome), site.seed);
@@ -1209,6 +1254,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             poolSet.yOffset = 0; // StructPlan_BuildDetail's Normalise step already put the parts at a 0 corner
             poolSet.guards.clear();
             poolSet.mounds = out.mounds;
+            poolSet.floorMat = out.floorMat;
             for (const auto& g : out.guards) poolSet.guards.push_back({ g.first, g.second });
             Sp = &poolSet;
         } else {
@@ -1252,6 +1298,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     // (#1778) The site's ground edits (carves, the pad, the interior, the doorways) go in as one snapshot: one at a time,
     // each copied the edit map and queued its remesh (a site took 410 ms on the sandbox).
     std::vector<TerrainEdit> siteEdits;
+    std::vector<Part> floorParts; // (#3979) pool builds: the ground floor, in placed cells
     // Wonders shape the ground first (#164): each carve turned with the site, from the site's centre at ground level.
     for (const auto& c : S.carves) {
         Vector3 o = c.first;
@@ -1263,6 +1310,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         siteEdits.push_back(ce);
     }
     const Int3 shift = { -(mn.x + mx.x + 1) / 2, dy, -(mn.z + mx.z + 1) / 2 };
+    lastSiteFloorY = dy;
     // The ground pad (#164 design): over the footprint and a metre round it, ground more than 0.5 m above the floor is
     // cut away (up to 2 m: a structure on a slope stands in a level cut, not half inside the hill). Flat ground is left
     // alone (cutting down to the floor sank flat sites into a pit); the parts clear their own cells, and the ground under
@@ -1303,10 +1351,15 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             for (const Int3& c : solidCell) if (c.y == 0 || c.y == 1) wallGrid[(c.x - mn.x) + (c.z - mn.z) * gridW] = 1;
             insideRects = SiteInteriorRects(wallGrid, gridW, gridH);
         }
+        if (interiors && S.floorMat >= 0) {
+            floorParts = SiteFloorParts(insideRects, (uint8_t)S.floorMat);
+            for (Part& p : floorParts) p.origin = { p.origin.x + mn.x + shift.x, p.origin.y + shift.y, p.origin.z + mn.z + shift.z };
+        }
         if (interiors && S.pool.empty() && mx.x - mn.x >= 2 && mx.z - mn.z >= 2)
             box((mn.x + 1 + shift.x) * cs, (mx.x + shift.x) * cs, yb, yt, (mn.z + 1 + shift.z) * cs, (mx.z + shift.z) * cs);
+        const float insideBase = floorParts.empty() ? yb : yb - cs; // (#3979) the floor's row is cut with the inside: no foundation carve per floor cell
         for (const SiteRect& r : insideRects)
-            if (interiors) box((mn.x + r.x0 + shift.x) * cs, (mn.x + r.x1 + 1 + shift.x) * cs, yb, yt, (mn.z + r.z0 + shift.z) * cs, (mn.z + r.z1 + 1 + shift.z) * cs);
+            if (interiors) box((mn.x + r.x0 + shift.x) * cs, (mn.x + r.x1 + 1 + shift.x) * cs, insideBase, yt, (mn.z + r.z0 + shift.z) * cs, (mn.z + r.z1 + 1 + shift.z) * cs);
         // (#3244 part 12) pool builds: the hill over the floor is cut back as a batter (SiteBatterCuts) and turfed, in place of the pad's pit walls
         if (!S.pool.empty() && !wallGrid.empty()) {
             const int margin = 16, step = 4; // cells: 8 m round the walls; the ground sampled every 2 m
@@ -1391,6 +1444,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         if (!chest) if (const std::string bt = Decor_PartBreakTable(p); !bt.empty() && lootTables.count(bt)) table = "break:" + bt; // (#3244 E11 C31) a wreck or crate breaks open for its table
         job.parts.push_back({ p, table });
     }
+    for (Part p : floorParts) { p.material = (uint8_t)BiomeStone(p.material, biome); job.parts.push_back({ p, "floor" }); } // (#3979) after the decay step: a floor never decays away
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
     uint32_t dh = Hash((uint64_t)site.seed ^ 0xd0d0ull);
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
@@ -1705,7 +1759,9 @@ void DiscoverNear(Scene& world, Planetoid& body, Vector3 me) {
     Vector3 centre;
     const uint64_t tile = TileOf(hd, pf->radius, &centre);
     const Vector3 start = StartOf(*pf, body.seed);
-    for (uint64_t t : { tile, kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 }) {
+    std::vector<uint64_t> tiles = ReservedTiles(body.name);
+    tiles.insert(tiles.begin(), tile);
+    for (uint64_t t : tiles) {
         const Site s = SiteOf(*pf, t, centre, pf->radius, start, body.name);
         if (s.any && GroundDistance(s.dir, hd, pf->radius) < kFoundRange) Discover(body, t, s.dir, sets[s.set].name, sets[s.set].kind);
     }
@@ -1868,6 +1924,13 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
         const float d = Vector3Distance(p, local);
         if (d < best) { best = d; at = p; set = sets[s.set].name; found = true; }
     }
+    for (int k = 0, n = PrecursorCount(body.name); k < n; ++k) { // (#3822) and the precursor sites
+        const Site s = SiteOf(*pf, kPrecursorTile + (uint64_t)k, up, pf->radius, StartOf(*pf, body.seed), body.name);
+        if (!s.any) continue;
+        const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+        const float d = Vector3Distance(p, local);
+        if (d < best) { best = d; at = p; set = sets[s.set].name; found = true; }
+    }
     return found;
 }
 
@@ -1895,7 +1958,7 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
             const float d = Vector3Distance(p, local);
             if (d < best) { best = d; hit = true; bestTile = tile; bestDir = s.dir; bestSet = s.set; }
         }
-    for (uint64_t t : { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 }) { // and the ring sites and rift ends near the start
+    for (uint64_t t : ReservedTiles(body.name)) { // and the ring sites, rift ends and precursor sites
         if (foundTiles[body.name].count(t)) continue;
         const Site s = SiteOf(*pf, t, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name);
         if (!s.any) continue;
@@ -1966,6 +2029,9 @@ RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 
     int k = -1; float best = range;
     for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
     if (k < 0) return RiftRepairResult::NotNear;
+    // (#3859) There is no server request for a repair yet: a joined client would build the arch and take the relics
+    // from its own copy only.
+    if (!Net_IsAuthority()) return RiftRepairResult::HostOnly;
     const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
     if (r == RiftRepairResult::MissingPieces) {
         int riftSet = -1;
@@ -1998,6 +2064,28 @@ RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 l
     return RiftTravelResult::Travelled;
 }
 
+SiteEntry Structures_EntryFor(bool ruin, bool dungeon, float groundDistance, float depth) {
+    if (dungeon && groundDistance < 40.0f && depth > 4.0f) return SiteEntry::Dungeon;
+    if (ruin && groundDistance < 8.0f && fabsf(depth) < 8.0f) return SiteEntry::Ruin;
+    return SiteEntry::None;
+}
+
+SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || Vector3Length(local) < 1.0f) return SiteEntry::None;
+    const Vector3 up = Vector3Normalize(local);
+    const float depth = pf->radius + pf->elevation(up) - Vector3Length(local);
+    std::vector<SiteInfo> near;
+    Structures_SitesNear(body, local, 80.0f, near); // from the seed: a joined client has no built-site list
+    for (const SiteInfo& s : near) {
+        const Vector3 dir = Vector3Normalize(s.at);
+        const float ground = GroundDistance(dir, up, pf->radius);
+        const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, ground, depth);
+        if (e != SiteEntry::None) return e;
+    }
+    return SiteEntry::None;
+}
+
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out) {
     out.clear();
     Ensure();
@@ -2027,6 +2115,8 @@ int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std:
         }
     for (int k = 0; k < 2; ++k) add(RingSite(*pf, StartOf(*pf, body.seed), k)); // and the ring sites near the start
     for (int k = 0; k < 2; ++k) add(RiftEnd(*pf, StartOf(*pf, body.seed), k, body.name)); // and the rift ends (#3804)
+    for (int k = 0, n = PrecursorCount(body.name); k < n; ++k) // (#3822) and the precursor sites
+        add(SiteOf(*pf, kPrecursorTile + (uint64_t)k, up, pf->radius, StartOf(*pf, body.seed), body.name));
     std::sort(out.begin(), out.end(), [](const SiteInfo& x, const SiteInfo& y) { return x.distance < y.distance; });
     out.erase(std::unique(out.begin(), out.end(), [](const SiteInfo& x, const SiteInfo& y) { return Vector3Distance(x.at, y.at) < 1.0f; }), out.end());
     return (int)out.size();
@@ -2122,7 +2212,8 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
     // (#1637) Each set that stands on the ground (not the wonders, which shape their own) built forced 40 m apart round the
     // player, each on the side of a hill raised beside it (a sphere of ground 9 m across, its centre 7 m to one side and a
     // metre down): the hill reaches into the rooms. Then every cell inside the walls (the parts' bounds inset a cell) with no
-    // part in it must be air.
+    // part in it must be air. (#5414) A planned (pool) build's bounds are not its walls (eaves, an L plan's empty corner,
+    // the ground battered up to the walls): inside is SiteInteriorRects of the placed foot rows, as BuildSite cuts it.
     std::vector<StructureInterior> out;
     Ensure();
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
@@ -2151,14 +2242,27 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        const bool planned = !sets[i].pool.empty();
+        r.planned = planned;
+        std::vector<SiteRect> walls;
+        if (planned) {
+            const int w = hi.x - lo.x + 1, h = hi.z - lo.z + 1;
+            std::vector<uint8_t> wall((size_t)w * (size_t)h, 0);
+            for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y <= lo.y + 1) wall[(c.first.x - lo.x) + (c.first.z - lo.z) * w] = 1; }
+            walls = SiteInteriorRects(wall, w, h);
+        }
         for (int x = lo.x + 1; x < hi.x; ++x)
-            for (int z = lo.z + 1; z < hi.z; ++z)
+            for (int z = lo.z + 1; z < hi.z; ++z) {
+                const bool inside = !planned || std::any_of(walls.begin(), walls.end(), [&](const SiteRect& a) { return x - lo.x >= a.x0 && x - lo.x <= a.x1 && z - lo.z >= a.z0 && z - lo.z <= a.z1; });
                 for (int y = lo.y; y <= hi.y; ++y) {
                     if (plot->partAt({ x, y, z }) >= 0) continue;
-                    ++r.cells;
                     const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
-                    if (body.densityAt(c) >= ISO_LEVEL) ++r.solid;
+                    const bool solid = body.densityAt(c) >= ISO_LEVEL;
+                    if (!inside) { if (solid) ++r.outside; continue; }
+                    ++r.cells;
+                    if (solid) ++r.solid;
                 }
+            }
         out.push_back(r);
     }
     noDungeons = false;
@@ -2210,16 +2314,24 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (IsSiteFloorPart(p)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
-        for (int x = lo.x + 1; x < hi.x; ++x)
-            for (int z = lo.z + 1; z < hi.z; ++z)
-                for (int y = lo.y; y <= hi.y; ++y) {
-                    if (plot->partAt({ x, y, z }) >= 0) continue;
-                    const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
-                    if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
-                }
+        // Inside the walls only, as BuildSite cuts a pool build (SiteInteriorRects): elsewhere in the parts' bounds (under the
+        // eaves, an L plan's empty corner) the hill is left as a batter.
+        const int roomW = hi.x - lo.x + 1, roomD = hi.z - lo.z + 1;
+        std::vector<uint8_t> wall((size_t)roomW * (size_t)roomD, 0);
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y == lo.y || c.first.y == lo.y + 1) wall[(size_t)(c.first.x - lo.x) + (size_t)(c.first.z - lo.z) * roomW] = 1; }
+        const std::vector<SiteRect> rooms = SiteInteriorRects(wall, roomW, roomD);
+        for (const SiteRect& q : rooms)
+            for (int x = lo.x + q.x0; x <= lo.x + q.x1; ++x)
+                for (int z = lo.z + q.z0; z <= lo.z + q.z1; ++z)
+                    for (int y = lo.y; y <= hi.y; ++y) {
+                        if (plot->partAt({ x, y, z }) >= 0) continue;
+                        const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
+                        if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
+                    }
+        if (rooms.empty()) r.groundInside = -1; // no enclosed column: the check must not pass on nothing
         std::vector<std::pair<std::string, Int3>> loots;
         for (size_t j = p0; j < pending.size(); ++j) loots.push_back({ pending[j].table, plot->parts[pending[j].part].origin });
         for (size_t j = p0; j < pending.size(); ++j) {
@@ -2228,6 +2340,7 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         }
         pending.erase(pending.begin() + (long)p0, pending.end());
         std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
+        local.erase(std::remove_if(local.begin(), local.end(), IsSiteFloorPart), local.end()); // (#3979)
         for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
         for (auto& l : loots) l.second = { l.second.x - lo.x, l.second.y - lo.y, l.second.z - lo.z };
         std::vector<SpIssue> iss;
@@ -2327,7 +2440,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (IsSiteFloorPart(p)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         r.halfSpan = 0.5f * (float)std::max(hi.x - lo.x + 1, hi.z - lo.z + 1) * kCellSize;
@@ -2423,6 +2536,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
                 }
         std::vector<std::pair<std::string, Int3>> loots;
         std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
+        local.erase(std::remove_if(local.begin(), local.end(), IsSiteFloorPart), local.end()); // (#3979)
         for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
         std::vector<SpIssue> vissues;
         StructPlan_ValidateParts(local, loots, kd->name, vissues, brief.size);
@@ -2814,6 +2928,75 @@ TEST(StructuresSite, InteriorRects) {
     }
 }
 
+TEST(StructuresSite, FloorPartsCoverTheInsideFlushWithTheFloor) { // (#3979) dirt floors
+    const std::vector<SiteRect> inside = { { 1, 5, 1, 3 }, { 7, 7, 2, 2 } }; // odd sizes: single slabs at the edges
+    std::set<std::pair<int, int>> cells;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& p : SiteFloorParts(inside, 3)) {
+        EXPECT_EQ(p.material, 3);
+        Plot::Footprint(p, fp);
+        for (const auto& c : fp) {
+            EXPECT_EQ(c.first.y, -1);
+            ASSERT_EQ(c.second.planes, 1);
+            EXPECT_LT(c.second.n[0].y, -0.5f); // the upper half: its top face is the floor level
+            EXPECT_TRUE(cells.insert({ c.first.x, c.first.z }).second) << "covered twice";
+        }
+    }
+    std::set<std::pair<int, int>> want;
+    for (const SiteRect& r : inside)
+        for (int x = r.x0; x <= r.x1; ++x)
+            for (int z = r.z0; z <= r.z1; ++z) want.insert({ x, z });
+    EXPECT_EQ(cells, want);
+}
+
+TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits the ground floor adds to a small house
+    Ensure();
+    SiteBrief brief;
+    brief.building = "cottage"; brief.culture = "medieval"; brief.size = "small"; brief.storeys = 1;
+    SpBuilt house; std::vector<SpIssue> issues;
+    ASSERT_TRUE(StructPlan_BuildV2(brief, 1u, house, issues));
+    ASSERT_GE(house.floorMat, 0);
+    house.floorMat = BuildMaterialForItem("stone_brick");
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    const size_t realSets = sets.size();
+    Set pool; pool.name = "Cost pool"; pool.kind = "costtest"; pool.pool = "ruin";
+    sets.push_back(pool);
+    Site site; site.any = true; site.set = (int)realSets; site.plan = -1; site.seed = 7u;
+    site.dir = pf->findSpawnDir(7u);
+    const Biome biome = pf->biomeAt(site.dir, pf->elevation(site.dir));
+    int parts[2] = {}, strokes[2] = {}, floorParts = 0;
+    const bool wasNoDungeons = noDungeons;
+    noDungeons = true;
+    for (int withFloor = 0; withFloor < 2; ++withFloor) {
+        Planetoid body("floorcost", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+        body.field = pf;
+        SpBuilt built = house;
+        if (!withFloor) built.floorMat = -1; // the build as it was before the floor
+        Structures_Reset();
+        forcedBuilt = &built;
+        parts[withFloor] = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 901, site, true);
+        forcedBuilt = nullptr;
+        EditCursor cursor = body.editLog.tail();
+        body.editLog.read(cursor, [&](const EditRecord& r) { strokes[withFloor] += (int)r.strokes; return true; });
+        Plot* plot = body.plots ? body.plots->byId(lastSitePlot) : nullptr;
+        if (withFloor && plot)
+            for (const Part& p : plot->parts)
+                if (IsSiteFloorPart(p)) {
+                    ++floorParts;
+                    EXPECT_EQ((int)p.material, BiomeStone(house.floorMat, biome));
+                }
+    }
+    noDungeons = wasNoDungeons;
+    Structures_Reset();
+    sets.resize(realSets);
+    printf("floor cost, small medieval cottage: parts %d -> %d (%d floor parts), terrain edits %d -> %d\n",
+           parts[0], parts[1], floorParts, strokes[0], strokes[1]);
+    EXPECT_GT(floorParts, 0);
+    EXPECT_EQ(parts[1] - parts[0], floorParts);
+    EXPECT_LE(strokes[1] - strokes[0], 0); // the floor cuts no foundations of its own
+}
+
 TEST(StructuresSite, BatterCuts) {
     auto mark = [&](std::vector<uint8_t>& wall, int w, int x0, int x1, int z0, int z1) {
         for (int x = x0; x <= x1; ++x) { wall[x + z0 * w] = 1; wall[x + z1 * w] = 1; }
@@ -2952,6 +3135,98 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     ASSERT_TRUE(Structures_NearestSite(body, local, 100.0f, at, set));
     EXPECT_EQ(set, "Rift arch");
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
+}
+
+TEST(Structures, EnteringARuinOrADungeon) {
+    EXPECT_EQ(Structures_EntryFor(true, false, 3.0f, 0.0f), SiteEntry::Ruin);
+    EXPECT_EQ(Structures_EntryFor(true, false, 20.0f, 0.0f), SiteEntry::None);
+    EXPECT_EQ(Structures_EntryFor(false, false, 3.0f, 0.0f), SiteEntry::None);  // a camp
+    EXPECT_EQ(Structures_EntryFor(true, false, 3.0f, 30.0f), SiteEntry::None);  // a cave far below a ruin
+    EXPECT_EQ(Structures_EntryFor(true, true, 15.0f, 6.0f), SiteEntry::Dungeon);
+    EXPECT_EQ(Structures_EntryFor(true, true, 3.0f, 0.0f), SiteEntry::Ruin);    // above a dungeon
+}
+
+// (#5256) Entry is judged from the seed alone: nothing is built here (as on a joined client).
+TEST(Structures, EnteringARuinNeedsNoBuiltSites) {
+    Ensure();
+    Planetoid body("entrytest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u; // a bare PlanetField defaults foliageSeed to 0
+    body.field = pf;
+    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1); // the start Structures_EntryAt uses
+    ASSERT_TRUE(ruin.any);
+    const float ground = pf->radius + pf->elevation(ruin.dir);
+    EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground)), SiteEntry::Ruin);
+    EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground + 100.0f)), SiteEntry::None);
+}
+
+// (#5256) The 8 m ruin limit holds on a 60 km body, where a float acos of the dot reads 0 or 21 m and nothing between.
+TEST(Structures, RuinEntryDistanceHoldsOn60kmBody) {
+    Ensure();
+    Planetoid body("entrytest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1);
+    ASSERT_TRUE(ruin.any);
+    Vector3 t1, t2; TangentAxes(ruin.dir, t1, t2);
+    int missedInside = 0, enteredOutside = 0;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 16; ++metres) {
+            if (metres > 6 && metres < 10) continue; // clear of the limit itself
+            const float a = bearing * PI / 8.0f, r = metres / pf->radius;
+            const Vector3 d = Vector3Normalize(Vector3Add(ruin.dir, Vector3Add(Vector3Scale(t1, cosf(a) * r), Vector3Scale(t2, sinf(a) * r))));
+            const SiteEntry e = Structures_EntryAt(body, Vector3Scale(d, pf->radius + pf->elevation(d)));
+            if (metres <= 6 && e != SiteEntry::Ruin) ++missedInside;
+            if (metres >= 10 && e != SiteEntry::None) ++enteredOutside;
+        }
+    EXPECT_EQ(missedInside, 0);
+    EXPECT_EQ(enteredOutside, 0);
+}
+
+// (#5799) Short ground distances are exact on a 60 km body (a float acos of the dot read 0 or 21 m), and long ones still hold.
+TEST(Structures, GroundDistanceHoldsAtShortRange) {
+    const float R = 60000.0f;
+    const Vector3 a = Vector3Normalize({ 0.3f, 0.8f, -0.5f });
+    Vector3 t1, t2; TangentAxes(a, t1, t2);
+    float worst = 0.0f;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 200; ++metres) {
+            const float h = bearing * PI / 8.0f, r = metres / R;
+            const Vector3 b = Vector3Normalize(Vector3Add(a, Vector3Add(Vector3Scale(t1, cosf(h) * r), Vector3Scale(t2, sinf(h) * r))));
+            worst = std::max(worst, fabsf(GroundDistance(a, b, R) - metres));
+        }
+    EXPECT_LT(worst, 0.05f);
+    EXPECT_NEAR(GroundDistance(a, t1, R), PI * 0.5f * R, 0.1f);
+    EXPECT_NEAR(GroundDistance(a, Vector3Negate(a), R), PI * R, 0.1f);
+}
+
+// (#3822) The site scans see an UNBUILT precursor site: its tile is reserved, so no grid sample returns it.
+TEST(Structures, SiteScansSeeUnbuiltPrecursorSites) {
+    Ensure();
+    Planetoid body("precscan", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    precursorCounts["precscan"] = 1;
+    const Site site = SiteOf(*pf, kPrecursorTile, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name);
+    const Vector3 local = Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir));
+    Vector3 at{};
+    std::string set, revealed;
+    const bool nearest = Structures_NearestSite(body, local, 100.0f, at, set);
+    std::vector<SiteInfo> near;
+    Structures_SitesNear(body, local, 100.0f, near);
+    const bool hit = Structures_RevealFragment(body, local, 100.0f, revealed);
+    const size_t marked = foundTiles["precscan"].count(kPrecursorTile);
+    precursorCounts.erase("precscan"); // leave no mark for later tests
+    foundTiles.erase("precscan");
+    ASSERT_TRUE(site.any);
+    EXPECT_TRUE(nearest);
+    EXPECT_LT(Vector3Distance(at, local), 1.0f);
+    EXPECT_EQ(near.size(), 1u);
+    if (!near.empty()) EXPECT_LT(near[0].distance, 1.0f);
+    EXPECT_TRUE(hit);
+    EXPECT_EQ(marked, 1u);
 }
 
 // (#1692) The fragment reveal finds the nearest undiscovered site round a point, skips the tiles already revealed,
@@ -3294,6 +3569,38 @@ TEST(Structures, RiftInteractFindsTheNearEnd) {
     EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
     EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
     repairedEnds.clear();
+}
+
+// (#3859) A joined client's press at a rift end changes nothing on its side: no parts, no pieces or blocks taken.
+TEST(Structures, RiftInteractOnAJoinedClientChangesNothing) {
+    Ensure();
+    Planetoid body("riftclient", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    const Vector3 at = Vector3Scale(end.dir, pf->radius + pf->elevation(end.dir));
+    Inventory inv;
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", 99);
+    inv.add("amethyst_block", 99);
+    std::string missing;
+    struct Joined { const NetRole was = gNetRole; Joined() { gNetRole = NetRole::Client; } ~Joined() { gNetRole = was; } };
+    {
+        Joined joined;
+        EXPECT_EQ(Structures_InteractRift(world, body, start, at, 30.0f, inv, missing), RiftRepairResult::HostOnly);
+    }
+    for (const auto& rp : relicPieces) EXPECT_EQ(inv.count(rp.first), rp.second);
+    EXPECT_EQ(inv.count("quartz_block"), 99);
+    EXPECT_EQ(inv.count("amethyst_block"), 99);
+    EXPECT_TRUE(jobs.empty());
+    EXPECT_TRUE(!body.plots || body.plots->plots.empty());
+    EXPECT_TRUE(repairedEnds.empty());
+    Structures_Reset();
 }
 
 // (#3860) Travel: unrepaired refuses; repaired without charge refuses; with charge it moves to the

@@ -29,7 +29,7 @@
 #     landform downs <height> <wavelength>   (#1980) the variant's own ground, added to the baked height (never to the
 #                            bake's input): relief in m (added above the bake's ground, never below), one hill's size in m. Fades out at the variant's and the type's
 #                            borders, near the coast, lakes, ponds and streams. Meadow, desert, badlands and savanna
-#                            only. RAYLIBGAME_LANDFORM=0: off. Values: GUESS.
+#                            only. Off unless RAYLIBGAME_LANDFORM=1. Values: GUESS.
 # Variants cross-fade over ~200 m at their borders (the flora reads its variant ~100 m off per plant).
 # Weights and gates are GUESSes for the first playtests (the user approved the set, 2026-11-27).
 
