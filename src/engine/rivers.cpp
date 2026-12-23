@@ -901,6 +901,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // banks at the filled width read other ground and stepped neighbouring pieces' levels apart by up to 1 m).
     auto discWidthOf = [&](int k) { return std::max(1.0f, discOf(k) * headRamp(area[k])); };
     auto depthOf = [&](int k) { return std::max(0.5f, std::min(1.0f + 0.7f * sOf(k), 6.0f) * headRamp(area[k])); };
+    const std::vector<float> ownRaw = own; // probe (#2516)
     // Banks (#640): the bake's level stood over the real ground beside a third of the rivers (the runtime adds detail the
     // bake's 50 m cells average away), and the water ended there as a wall. Each node's level is held 0.3 m under the bank
     // ground sampled 2 m and 6 m beyond both edges, at the node and halfway along its link, lowered by at most kMaxLower
@@ -944,6 +945,30 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         L[k] = std::max(floorL[k], std::min(own[k], minChild[k]));
         const int p = nodeParent[k];
         if (p >= 0) minChild[p] = std::min(minChild[p], L[k]);
+    }
+    // Probe (#2516, not for merge): from each asked "lat,lon", upstream along the children that set the running minimum,
+    // to the node whose own level does.
+    if (const char* ask = getenv("RAYLIBGAME_RIVER_PIN")) {
+        std::vector<int> low(M, -1);
+        for (int k = 0; k < M; ++k) if (const int p = nodeParent[k]; p >= 0 && (low[p] < 0 || L[k] < L[low[p]])) low[p] = k;
+        for (const char* a = ask; a && *a; a = strchr(a, ';'), a = a ? a + 1 : a) {
+            float lat = 0, lon = 0;
+            if (sscanf(a, "%f,%f", &lat, &lon) != 2) break;
+            const Vector3 d{ cosf(lat * DEG2RAD) * cosf(lon * DEG2RAD), sinf(lat * DEG2RAD), cosf(lat * DEG2RAD) * sinf(lon * DEG2RAD) };
+            int at = 0;
+            for (int k = 1; k < M; ++k) if (Vector3DotProduct(pos[k], d) > Vector3DotProduct(pos[at], d)) at = k;
+            int k = at, steps = 0; float run = 0.0f;
+            while (low[k] >= 0 && own[k] > L[low[k]]) { run += Vector3Distance(pos[k], pos[low[k]]) * R; k = low[k]; ++steps; }
+            auto say = [&](const char* what, int n) {
+                printf("river-pin: %.4f,%.4f %s node at %.7f %.7f: L %.2f, own %.2f (before bank hold %.2f), floorL %.2f, lake %d, area %.1f km2\n", lat, lon, what,
+                       asinf(pos[n].y) * RAD2DEG, atan2f(pos[n].z, pos[n].x) * RAD2DEG, L[n], own[n], ownRaw[n], floorL[n], (int)fillLevel.count(nodeCell[n]), area[n] / 1e6f);
+            };
+            say("asked", at);
+            say("pinning", k);
+            printf("river-pin: %.4f,%.4f pinning node is %d links, %.0f m upstream\n", lat, lon, steps, run);
+            for (int c = 0; c < M; ++c) if (nodeParent[c] == k) say("  above the pin:", c);
+        }
+        fflush(stdout);
     }
     // (#2525, surface model step 4) The long profile by rock. The levels above follow the ground link by link; a river
     // grades its bed by what it runs on. One implicit stream-power step per node, outlets first (the Braun-Willett form the

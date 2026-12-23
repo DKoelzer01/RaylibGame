@@ -22,7 +22,7 @@ for label in ${LABELS:-today step2}; do
       esac
       "$GAME" --scenario world/devriver-views --scenario-no-record > "$O/$mode-$label.log" 2>&1 ) || { rc=1; echo "$label: exit non-zero"; }
     mkdir -p /cache/pics2516/$label && cp saves/bench.sav.* /cache/pics2516/$label/ 2>/dev/null
-    grep "^devriver: \(check\|search\|probe\)\|^river-floor\|^scenario: .*FAIL\|^scenario: .*PASS" "$O/$mode-$label.log" | cut -c1-240
+    grep "^devriver: \(check\|search\|probe\)\|^river-floor\|^river-pin\|^scenario: .*FAIL\|^scenario: .*PASS" "$O/$mode-$label.log" | cut -c1-240
     files="$files $O/search-$label.txt"
 done
 [ "$mode" = search ] && python3 tools/devpatch/pick_views.py $files | tee "$O/picked.views"
