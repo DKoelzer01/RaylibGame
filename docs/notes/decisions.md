@@ -2245,3 +2245,15 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
 - Resistance soft cap 75%; perks, affixes and wards raise it to 95%.
+
+## Saved wallet and trader purses (#5643; user, 2026-12-22, 23:47 CST for the purses)
+
+- User: a trader has a fixed amount of money, refilled slowly every day and full again after one in-game week.
+- Planner, revertible (board 7471): one saved wallet per player, a number, for every trader; kept on death. The player
+  pays 100-150% of list and receives 50-90%, enforced by the host. `/trade` works from anywhere for the stand-in trader,
+  only while the host has the trader switched on.
+- Planner, revertible (board 7801): until haggling below the opening price exists, a trader quotes the tier's best price.
+- Planner, revertible (board 7808): one purse per trader, shared by all players, saved with the world; a short trader
+  buys only what it can pay for. Sizes in `resources/data/trader_purse.txt` are guesses.
+- Guess, revertible (#5643): the caravan's egg costs 120, as Otto's (was 12: buy from the caravan and sell to Otto made
+  copper), and its purse is 1300.

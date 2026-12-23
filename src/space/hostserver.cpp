@@ -224,8 +224,8 @@ namespace {
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
+        std::string walletSeen;  // (#5643) last MsgWallet bytes sent to this client
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
-        int64_t barterCopper = 0;   // (#3781) its copper ledger with the caravan (unsaved, like the local one: no persistent copper yet, #3079)
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
@@ -859,6 +859,27 @@ namespace {
         caravanSentRev = Caravan_StateRev(); lastCaravanSend = SimTick();
         const MsgCaravanState m = Caravan_StateMsg();
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendCaravanTo(conn, it->second, world, m);
+    }
+    // (#5643) Each player's copper, the traders' purses and their best prices, when they differ from what was last sent
+    // (the join, a deal by anyone, a new trade day).
+    void SendWallet(uint32_t conn, Remote& r) {
+        const long long day = TradeRel_Day(WorldTime());
+        MsgWallet m;
+        m.copper = r.survival.copper;
+        m.caravanPurse = TradePurse_Get(kCaravanPurseId, day).left;
+        if (const TraderRecord* t = Trader_Stock()) {
+            m.traderPurse = TradePurse_Get(t->name, day).left;
+            const TradeRel rel = TradeRel_Read(r.record.uuid, t->name);
+            m.payPct = (uint16_t)rel.payBestPct; m.receivePct = (uint16_t)rel.receiveBestPct;
+        }
+        NetWriter w; NetWrite(w, m);
+        std::string bytes((const char*)w.bytes.data(), w.bytes.size());
+        if (bytes == r.walletSeen) return;
+        r.walletSeen = std::move(bytes);
+        SendMsg(conn, m);
+    }
+    void SendWallets() {
+        for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendWallet(conn, it->second);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -1639,7 +1660,6 @@ namespace {
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
-    static TraderRecord gTradeStock; static bool gTradeStockLoaded = false; // (#4032) the trader the host validates against: the stand-in stock file, loaded on the first request
     int armourActs = 0, armourRefused = 0; // (#3345 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
@@ -2681,7 +2701,8 @@ namespace {
             Remote& rm = remotes[s->id];
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
-            rm.gravesSeen.clear(); rm.caravanSeen.clear(); // (#3700) the new client has neither
+            rm.gravesSeen.clear(); rm.caravanSeen.clear(); rm.walletSeen.clear(); // (#3700) the new client has none of them
+            rm.lastBarterReq = rm.lastTradeReq = 0; // (#5643) and counts its requests from 1
         }
         SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
@@ -3809,34 +3830,43 @@ namespace {
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
                 Remote& rm = rit->second;
-                auto answer = [&](bool ok, const std::string& why) { SendMsg(m.conn, MsgBarterResult{ q.reqId, ok, why, rm.barterCopper }); };
+                int64_t filled = 0;
+                auto answer = [&](bool ok, const std::string& why) {
+                    SendWallet(m.conn, rm);
+                    SendMsg(m.conn, MsgBarterResult{ q.reqId, ok, why, rm.survival.copper, filled, TradePurse_Get(kCaravanPurseId, TradeRel_Day(WorldTime())).left });
+                };
                 if (q.reqId <= rm.lastBarterReq) { answer(false, "replay"); return; }
                 rm.lastBarterReq = q.reqId;
                 Player::NetState feet; const Planetoid* body = rm.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
                 if (!body || !Caravan_NearStand(body->id, feet.local)) { answer(false, "no caravan here"); return; }
                 auto before = AllAmounts(rm.inventory);
                 std::string why;
-                if (!BarterUI_Apply(rm.inventory, rm.barterCopper, q.item, (int)q.qty, q.side == 0, &why)) { answer(false, why); return; }
+                if (!BarterUI_Apply(rm.inventory, rm.survival.copper, q.item, (int)q.qty, q.side == 0, &why, &filled)) { answer(false, why); return; }
                 SendChangedItems(m.conn, rm.inventory, before);
                 answer(true, "");
                 return;
             }
-            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate and answer; refused until joined players have copper (#5632)
+            case NetMsg::TradeRequest: { // (#4032, #5643) a trade with the stand-in trader: validated and settled here
                 MsgTradeRequest q;
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end()) return;
                 Remote& rm = rit->second;
-                if (q.reqId <= rm.lastTradeReq) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, "replay" }); return; }
+                TraderRecord* stock = Trader_Stock();
+                auto answer = [&](bool ok, const std::string& why, int64_t filled) {
+                    SendWallet(m.conn, rm);
+                    SendMsg(m.conn, MsgTradeResult{ q.reqId, ok, why, filled, stock ? TradePurse_Get(stock->name, TradeRel_Day(WorldTime())).left : 0 });
+                };
+                if (q.reqId <= rm.lastTradeReq) { answer(false, "replay", 0); return; }
                 rm.lastTradeReq = q.reqId;
-                if (!gTradeStockLoaded) { gTradeStockLoaded = true; std::string err; Trader_LoadStock("resources/data/trader_stock.txt", &gTradeStock, &err); }
-                TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
-                std::map<std::string, int64_t> items;
-                for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
-                const auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr,
-                                                     TradeRel_Read(rm.record.uuid, gTradeStock.name));
-                // (#5632) The host keeps no copper for a joined player: a deal that passes is refused too, so goods never move unpaid.
-                SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.ok ? "player copper unknown" : res.reason });
+                // The stand-in has no body to stand near: only while the host has the trader switched on.
+                if (!stock || !Trader_LlmEnabled()) { answer(false, "no trader here", 0); return; }
+                const TradeDeal deal{ q.side == 0 ? "sell" : "buy", q.item, q.qty, q.price };
+                auto before = AllAmounts(rm.inventory);
+                const TraderTradeResult res = Trader_Settle(*stock, rm.inventory, rm.survival.copper, deal, rm.record.uuid);
+                if (!res.ok) { answer(false, res.reason, 0); return; }
+                SendChangedItems(m.conn, rm.inventory, before);
+                answer(true, "", res.qty);
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
@@ -4459,6 +4489,7 @@ void Host_Update(Scene& world) {
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
+    SendWallets();        // (#5643) and each player's copper and the traders' purses, when they changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send

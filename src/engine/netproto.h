@@ -124,6 +124,7 @@ enum class NetMsg : uint8_t {
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
     ChargeFx = 93,      // server -> joined players within 150 m (#4235): an explosion (later a lit fuse) to show and hear
     AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
+    Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102-105 are other branches')
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -396,7 +397,10 @@ struct MsgChargeFx { uint8_t kind = kChargeFxBlast; uint64_t body = 0; DVec3 loc
 // (#4032) Trade: a joined client's accepted trade goes to the host as a command; the host re-validates
 // it against the trader's stock and answers.
 struct MsgTradeRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item; int64_t qty = 0; int64_t price = 0; };
-struct MsgTradeResult { uint32_t reqId = 0; bool applied = false; std::string reason; }; // reason empty when applied
+struct MsgTradeResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t filled = 0, purse = 0; }; // reason empty when applied; (#5643) filled: units moved (a short trader takes part of a sale), purse: the trader's copper after
+// (#5643) The player's copper, what the two traders can still pay, and the relationship's best prices with the stand-in
+// trader in % of list (0: unknown).
+struct MsgWallet { int64_t copper = 0, caravanPurse = 0, traderPurse = 0; uint16_t payPct = 0, receivePct = 0; };
 // (#333) the fluid lockstep wire (docs/notes/water-lockstep-netcode-plan.md): the host owns the fluid clock and its state
 // hash; clients step to the stamped tick and compare hashes, and a diverged or lagging client asks for a resync.
 // An unknown FluidAction kind is ignored by the receiver, like SpellFx, so new kinds need no protocol number.
@@ -419,7 +423,7 @@ struct MsgBarterRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item
 constexpr size_t kNetCaravanGoodsMax = 32;
 struct NetCaravanGood { std::string item; int64_t stock = 0; };
 struct MsgCaravanState { uint32_t seq = 0; bool active = false; uint32_t visitId = 0; double visitEnd = 0.0; uint64_t body = 0; DVec3 stand{}; std::vector<NetCaravanGood> goods; };
-struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t copper = 0; }; // (#3781) copper: the player's ledger after
+struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t copper = 0, filled = 0, purse = 0; }; // (#3781) copper: the player's wallet after; (#5643) filled, purse as MsgTradeResult
 // (#1613 slice 4) A joined smith at an anvil. op 1: one stroke (stroke 0..4 = ForgeStroke, x 0..11, y 0..7, dx and dy -1..1);
 // 2: the piece is done; 3: Quick forge on, 4: off; 5: one strike of a Quick forge. Never a skill cap or a hammer: the host reads
 // the player's own Smithing level and held hammer. ForgeState: active 0 = no session on that anvil (the grid fields are then 0).
@@ -763,6 +767,8 @@ void NetWrite(NetWriter& w, const MsgTradeRequest& m);
 bool NetRead(NetReader& r, MsgTradeRequest& m);
 void NetWrite(NetWriter& w, const MsgTradeResult& m);
 bool NetRead(NetReader& r, MsgTradeResult& m);
+void NetWrite(NetWriter& w, const MsgWallet& m); // (#5643)
+bool NetRead(NetReader& r, MsgWallet& m);
 void NetWrite(NetWriter& w, const MsgFluidStamp& m); // (#333)
 bool NetRead(NetReader& r, MsgFluidStamp& m);
 void NetWrite(NetWriter& w, const MsgFluidMismatch& m);

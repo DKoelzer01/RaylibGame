@@ -8,7 +8,9 @@ bool BarterUI_Buy(const std::string& item, int qty);    // the player pays buyCo
 bool BarterUI_Sell(const std::string& item, int qty);   // the player gives the item and gets buyCopper / 2 per unit
 // The same deal on any inventory and ledger (the host runs a joined player's through it, #3781); `why` gets the refusal or "".
 class Inventory;
-bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, int qty, bool playerBuys, std::string* why);
+// (#5643) The caravan buys only what its purse pays for: *filled gets the units moved.
+bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, int qty, bool playerBuys, std::string* why,
+                    int64_t* filled = nullptr);
 // (#3781) Joined as a client the buttons go to the host: the host's CaravanState is the visit the panel shows (Caravan_*),
 // a click is a BarterRequest, and the BarterResult it answers with sets the reason line and the copper shown.
 struct NetClient;
