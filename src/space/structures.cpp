@@ -3124,6 +3124,7 @@ TEST(StructuresSite, NoColumnOverAirOnBrokenGround) {
     noDungeons = true;
     const struct { const char* culture; const char* building; const char* size; const char* style; } kCases[] = {
         { "medieval", "cottage", "small", "avoid" }, { "medieval", "hall", "medium", "embank" }, { "colony", "hab", "medium", "piers" } };
+    int natural = 0; // cases whose natural site failed without footings
     for (const auto& kc : kCases) {
         SiteBrief brief;
         brief.building = kc.building; brief.culture = kc.culture; brief.size = kc.size; brief.storeys = 1;
@@ -3188,10 +3189,12 @@ TEST(StructuresSite, NoColumnOverAirOnBrokenGround) {
             }
             printf("footings, %s %s %s, %s: %d foot columns, over air %d -> %d, parts %d -> %d\n", kc.culture, kc.size, kc.building,
                    broken ? "hole" : "natural slope", columns, left[0], left[1], parts[0], parts[1]);
-            EXPECT_GT(left[0], 0);
+            // A natural dip shallower than a cell leaves no column over air (the small cottage's footprint finds none deeper).
+            if (broken || dip > kCellSize) { EXPECT_GT(left[0], 0); natural += broken ? 0 : 1; }
             EXPECT_EQ(left[1], 0);
         }
     }
+    EXPECT_GE(natural, 2); // the medium builds' footprints do find one
     noDungeons = wasNoDungeons;
     Structures_Reset();
     sets.resize(realSets);
