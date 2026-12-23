@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
+#include <future>
 #include <map>
 #include <set>
 #include <string>
@@ -81,6 +82,12 @@ struct NetClockFilter {
         rtt[heard++ % kWindow] = ms;
         return ms <= *std::min_element(rtt, rtt + std::min(heard, kWindow)) * 1.25 + 5.0;
     }
+};
+
+// (#3699) A resync's hashes of the terrain regions we hold, by (body, region), made on a worker.
+struct NetResyncHashes {
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> mine;
+    double ms = 0.0; // the worker's time
 };
 
 struct NetClient {
@@ -205,7 +212,14 @@ struct NetClient {
     bool syncing = false;
     bool resyncAsked = false, resyncing = false; // (#3699) /resync: asked, then comparing
     double resyncAskedAt = 0.0;                  // an unanswered ask is forgotten after 10 s
+    bool resyncQuiet = false;                    // the running one is automatic: no chat line
+    bool resyncWanted = false;                   // its SyncWant is sent: what it fetches is chosen
+    bool resyncAgain = false;                    // /resync typed after that: a full one follows
     int resyncDiffered = 0;                      // regions the last resync found different (each in saves/desync_dump.txt)
+    std::future<NetResyncHashes> resyncHashes;   // valid: a resync's compare waits for it
+    // (body, region) -> (ours, the server's) when last refetched: the same pair again is a difference refetching does not
+    // cure (an oil seep's basin, cut on this side only), which the automatic compare then leaves alone.
+    std::map<std::pair<uint64_t, uint64_t>, std::pair<uint64_t, uint64_t>> resyncSeen;
     bool syncAssumeEmpty = false;                // tests: ask for everything, as a client with nothing cached
     // A joining game holds the sync's messages until its world is generated (they arrive with the Welcome, before the
     // bodies exist: installing then found no body); clear it when ready and they are handled, in order.
@@ -293,7 +307,8 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
 void NetClient_Disconnect(NetClient& c); // a clean Bye(quit)
 void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat line; "/command" lines go to ops' commands on the server
-// (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync").
+// (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync";
+// NetClient_Update also does it every 10 minutes, without the chat line).
 void NetClient_Resync(NetClient& c);
 // (#3134) One Opus frame, unreliable; talk: kNetVoiceContinue, Start or End. Main thread only (the capture callback runs on
 // the device's thread: queue there). false: not joined, or len outside 1..kNetVoiceOpusMax.
