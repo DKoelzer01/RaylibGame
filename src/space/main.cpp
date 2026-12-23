@@ -11692,6 +11692,13 @@ int main(int argc, char** argv)
                 }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
                 NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
+                { // (#3916) our swing, for the others' view of our arm and their cue
+                    static HandSwing hands;
+                    const std::string& held = terrainTool.heldTool;
+                    const int kind = Ranged_RmbAims(held) ? 0 : ToolOf(held).type == ToolType::Axe ? 2 : 1;
+                    HandSwing_Step(hands, terrainTool.swings, terrainTool.swingTime, kind, frameDt);
+                    gJoin.action = hands.action; gJoin.actionPhase = hands.phase;
+                }
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
                 if (!cacheSaved && gJoin.syncDoneAt > 0.0) {
                     cacheSaved = true;
