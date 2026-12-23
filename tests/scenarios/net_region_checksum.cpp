@@ -195,15 +195,15 @@ SCENARIO("net/region-checksum-reload") {
         c.check("the table has lines", !gBefore.empty());
         gSavedBefore = SavedFactoryLines(c.body->id);
         // every kind of line and state this covers is there before the save: tube packets, a deposit, a claimed job, charge
-        auto saved = [](const std::string& start, const std::string& has) {
+        auto written = [](const std::string& start, const std::string& has) {
             return std::any_of(gSavedBefore.begin(), gSavedBefore.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0 && l.find(has) != std::string::npos; });
         };
         const std::string battery = "m " + std::to_string(gPlotId) + " " + std::to_string(gBattery) + " -1 0 ";
         const std::string at = "m " + std::to_string(gPlotId) + " " + std::to_string(gCtl) + " ";
-        c.check("items wait in the tube", saved("t ", "iron_ore"));
-        c.check("the miner's deposit is written", saved("d ", ""));
-        c.check("the large macerator holds a job", saved(at, " mbjob "));
-        c.check("the battery holds charge", saved(battery, "") && !saved(battery + "0 ", ""));
+        c.check("items wait in the tube", written("t ", "iron_ore"));
+        c.check("the miner's deposit is written", written("d ", ""));
+        c.check("the large macerator holds a job", written(at, " mbjob "));
+        c.check("the battery holds charge", written(battery, "") && !written(battery + "0 ", ""));
         Factory::WaitTicks(20);
         c.check("the machines stand still", c.regionChecksumLines() == gBefore && SavedFactoryLines(c.body->id) == gSavedBefore);
         c.dumpRegionChecksums("before");
