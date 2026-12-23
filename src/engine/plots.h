@@ -273,6 +273,7 @@ public:
     int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
+    bool setRunFilter(int id, const std::vector<std::string>& filter); // (#1695) a tube run's filter; false: no tube with that id
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
@@ -466,6 +467,9 @@ public:
     void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
+    // (#5870) The far passes (plotfar.h) read `far` from the set itself: the cache lives and dies with its PlotSet.
+    friend void PlotSetFarDraw(const PlotSet&, const Planetoid&, const RenderContext&);
+    friend void PlotSetFarDepth(const PlotSet&, const Planetoid&, const RenderContext&);
     uint32_t nextId = 1;
     std::shared_ptr<FarTileCache> far; // (#3564 B) lazy, like Plot::microJobs
     struct FarJobState; // add PlotSet::FarJobState

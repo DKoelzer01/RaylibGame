@@ -23,6 +23,7 @@ namespace {
 struct Slot {
     bool talking = false; // a packet arrived within kVoiceIdleSeconds
     float idle = 0.0f;
+    float gain = 1.0f;
     int src = -1;
     VoiceResampler resampler;
     bool refused = false;    // the last push wrote nothing
@@ -59,6 +60,7 @@ void Sink(int playerId, const float* pcm, int n, const DVec3& pos) {
     if (s.src < 0 || n > kVoiceCodecFrame) return;
     float out[kVoiceCodecFrame];
     const int m = VoiceResample(s.resampler, pcm, n, out);
+    for (int i = 0; i < m; ++i) out[i] *= s.gain;
     s.refused = g_api.push(s.src, out, m) == 0;
     if (!s.refused) s.refusedFor = 0.0f;
 }
@@ -125,6 +127,14 @@ void VoiceRuntime_OnPacket(int playerId, unsigned int seq, const unsigned char* 
     s.talking = true;
     s.idle = 0.0f;
     VoicePlayback_PushPacket(playerId, seq, bytes, len);
+}
+
+void VoiceRuntime_SetPlayerGain(int playerId, float gain) {
+    if (playerId >= 0 && playerId < kVoiceMaxPlayers) g_slots[playerId].gain = gain;
+}
+
+void VoiceRuntime_DropPlayer(int playerId) {
+    if (playerId >= 0 && playerId < kVoiceMaxPlayers) FreeSlot(playerId);
 }
 
 void VoiceRuntime_Update(float dt, Vector3 listenerPos) {

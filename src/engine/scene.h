@@ -51,7 +51,7 @@ extern bool benchMode; // true in --bench runs: no input-driven camera, scripted
 void Scene_SetShadowQuality(int quality);
 int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
-// (#4881) "Minimal", below Low (not in the menu yet): no sun shadow maps at all; the shaders gate the sun by the sky terms
+// (#4881) "Minimal", below Low (settings.shadowQuality -1, #5604): no sun shadow maps at all; the shaders gate the sun by the sky terms
 // instead (shadow.glsl sunGate). RAYLIBGAME_SHADOWS_MINIMAL=1 starts in it.
 // Known limits, accepted for this lowest level (board #6811): a low sun under an open-sided roof reads as plain shade (the
 // flags look straight up, where High's maps light the blocks); paler streaks near the top of a dug shaft's walls (a guess:
