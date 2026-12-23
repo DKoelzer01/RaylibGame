@@ -1930,7 +1930,7 @@ TEST(Rivers, SolvedFloorKeepsItsLimitAndNeverRunsUphill) {
     const int down[9] = { -1, 0, 1, 2, 3, 4, 5, 2, 7 };
     const std::vector<int> topo = { 8, 6, 7, 5, 4, 3, 2, 1, 0 };
     std::vector<riversolve::Node> nodes(9);
-    for (int k = 0; k < 9; ++k) nodes[k] = { down[k], today[k], 50.0f, 1.0f, k == 4 };
+    for (int k = 0; k < 9; ++k) nodes[k] = { down[k], today[k], 50.0f, 1.0f, k == 4, k == 4 };
     for (float limit : { 0.0f, 20.0f, 100.0f, 1000.0f }) {
         const std::vector<float> L = riversolve::Floor(topo, nodes, limit);
         EXPECT_FLOAT_EQ(L[0], today[0]);
