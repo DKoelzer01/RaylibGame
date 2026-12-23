@@ -1,6 +1,6 @@
 ---
 id: space.rocket-warp
-title: Time warp: what speeds up with a coasting rocket
+title: "Time warp: what speeds up with a coasting rocket"
 kind: subsystem
 area: space
 topics: [rocket, warp, time, main-loop]
@@ -8,7 +8,7 @@ sources: [src/space/rocket.cpp:Rocket_Warp, src/space/rocket.cpp:Rocket_SetWarp,
 paths: [src/space/rocket.cpp, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 dd25b264 kb-factcheck
 status: reviewed
 ---
 **Levels.** `kWarps = {1, 2, 5, 10, 25, 50, 100}`; `Rocket_SetWarp(level)` takes 0..6 (level 6 = 100x).

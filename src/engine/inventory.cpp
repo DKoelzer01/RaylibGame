@@ -23,12 +23,10 @@ double (*gSpoilRateScale)() = nullptr; // (#3802) see inventory.h
 namespace {
 // A placeable part's item stacks as a block (256). Not shapes, the lever, or the parts only the world places (#812): a
 // meteorite and dungeon traps name the material they break into (nickel-iron ore, stone), which must stay a resource.
-// ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
-// placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
     // (#3244 E1) Arch, Column, WindowFrame, Decor and DecorTall are material-costed build pieces outside IsShape
     // (they draw as their material, plots.cpp PartItem): their default cost item stone_brick must stay a Resource (#3727).
-    return !IsShape(t) && t != PartType::ValleyRoof
+    return !IsShape(t)
         && t != PartType::Arch && t != PartType::Column && t != PartType::WindowFrame && t != PartType::Decor && t != PartType::DecorTall
         && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
@@ -92,7 +90,7 @@ bool ItemDB::loadExtraText(const std::string& text) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str()); rejectedList.push_back(rl); }
     }
     // Placeable parts named here are blocks, as load() makes them (#1858 M16: the same parts skipped, or stone and nickel-iron
     // ore from the world-only parts became blocks stacking to 256).
@@ -106,6 +104,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
     itemList.clear();
     byId.clear();
     recipeList.clear();
+    rejectedList.clear();
 
     std::ifstream items(itemsPath);
     if (!items) { LOG_ERROR("Items", "Cannot open %s\n", itemsPath); return false; }
@@ -179,7 +178,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str()); rejectedList.push_back(line); }
     }
     // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
     // where recipes.txt has no recipe for that output
@@ -273,6 +272,22 @@ void Inventory::addFractional(const std::string& id, float amount) {
     if (hundredths >= 1.0) { p -= (float)(hundredths / 100.0); addAmount(id, hundredths / 100.0); }
 }
 
+double PickupFilter::allowed(const std::string& id, double held, double amount) const {
+    const auto it = keepUpTo.find(id);
+    if (it == keepUpTo.end()) return amount;
+    return std::clamp((double)it->second - held, 0.0, std::max(0.0, amount));
+}
+
+double Inventory::pickUpFractional(const std::string& id, float amount) {
+    if (amount <= 0.0f) return 0.0;
+    if (!pickup.keepUpTo.count(id)) { addFractional(id, amount); return amount; }
+    const auto it = partial.find(id); // the remainder still waiting counts toward N
+    const double room = pickup.allowed(id, this->amount(id) + countInstances(id) + (it == partial.end() ? 0.0f : it->second), amount);
+    if (room <= 0.0) return 0.0;
+    addFractional(id, room < amount ? (float)(room + 1e-6) : amount); // (the nudge: N is reached despite float remainders)
+    return room;
+}
+
 ItemGlow Item_GlowOf(const std::string& id, float heat) {
     // Constant glows (radioactive materials, #580): resources/data/item_glow.txt "id | r,g,b | strength", read once.
     static std::unordered_map<std::string, ItemGlow> table;
@@ -309,7 +324,7 @@ static float MixHeat(int64_t a, float ha, int64_t b, float hb) {
     return a + b > 0 ? (float)(((double)a * ha + (double)b * hb) / (double)(a + b)) : 0.0f;
 }
 
-static int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
+int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
     if (fa < 0) return fb;
     if (fb < 0) return fa;
     return a + b > 0 ? (int64_t)(((double)a * fa + (double)b * fb) / (double)(a + b)) : -1; }
@@ -588,16 +603,28 @@ const char* WeightedOreAt(Vector3 local, unsigned int seed, const std::vector<Bo
     return profile.back().id.c_str(); // weights sum to 100: unreachable
 }
 
-const char* OreKindOf(const Planetoid& body, Vector3 local) {
-    if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) {
-        const float d = Vector3Length(local);
-        if (d > 1.0f) {
-            const float depth = pf->radius + pf->elevation(Vector3Scale(local, 1.0f / d)) - d;
-            const int k = pf->oreKind(local, depth);
-            if (k >= 0) return PlanetField::OreKindName(k);
-        }
-        return "iron_ore"; // (ore material where oreKind finds none: only at a different detail level)
+const char* OreKindAtBody(Vector3 local, unsigned int seed, const std::string& bodyName) {
+    if (const std::vector<BodyOreWeight>* prof = BodyOreProfile(bodyName); prof && !prof->empty())
+        return WeightedOreAt(local, seed, *prof); // #1279
+    return OreKindAt(local, seed);
+}
+
+const char* PlanetField::oreItem(Vector3 p) const {
+    const float d = Vector3Length(p);
+    if (d > 1.0f) {
+        const float depth = radius + elevation(Vector3Scale(p, 1.0f / d)) - d;
+        const int k = oreKind(p, depth);
+        if (k >= 0) return OreKindName(k);
     }
+    return "iron_ore"; // (ore material where oreKind finds none: only at a different detail level)
+}
+
+const char* PlanetoidField::oreItem(Vector3 p) const {
+    return metalRich ? nullptr : OreKindAtBody(p, oreSeed, bodyName);
+}
+
+const char* OreKindOf(const Planetoid& body, Vector3 local) {
+    if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) return pf->oreItem(local);
     if (body.ringRock >= 0) {
         // Ring rocks (M24): metal-rich - nickel-iron most, then iron, platinum, a little iridium and copper
         // (deposits ~48 m across, as on asteroids).
@@ -607,9 +634,7 @@ const char* OreKindOf(const Planetoid& body, Vector3 local) {
         const unsigned r = h % 100;
         return r < 45 ? "nickel_iron_ore" : r < 65 ? "iron_ore" : r < 80 ? "platinum_ore" : r < 86 ? "iridium_ore" : "copper_ore";
     }
-    if (const std::vector<BodyOreWeight>* prof = BodyOreProfile(body.name); prof && !prof->empty())
-        return WeightedOreAt(local, body.seed, *prof); // #1279
-    return OreKindAt(local, body.seed);
+    return OreKindAtBody(local, body.seed, body.name);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -664,6 +689,43 @@ TEST_F(InventoryTest, ToolsGoToTheHotbarAndNeverStack) {
     EXPECT_EQ(inv.grid()[Inventory::kGrid].centi, 100);
     inv.add("stone", 5); // resources fill the main grid first
     EXPECT_EQ(inv.grid()[0].id, "stone");
+}
+
+TEST_F(InventoryTest, PickupFilterCollectsByDefaultLeavesAndKeepsUpToN) { // (#5637)
+    PickupFilter f;
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 500.0, 3.0), 3.0);
+    f.leave("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 0.0, 3.0), 0.0);
+    f.keep("stone", 10);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 8.0, 3.0), 2.0);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 0.0);
+    EXPECT_DOUBLE_EQ(f.allowed("iron_ore", 12.0, 3.0), 3.0);
+    f.collect("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 3.0);
+}
+
+TEST_F(InventoryTest, PickupFilterLeftMaterialIsNotCreatedAndOresStillArrive) { // (#5637) 100 m3 at 2 items a m3
+    Inventory inv;
+    inv.pickup.leave("stone");
+    for (int i = 0; i < 400; ++i) { inv.pickUpFractional("stone", 0.5f); inv.pickUpFractional("iron_ore", 0.25f); }
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0);
+    EXPECT_EQ(inv.obtainedTotal("stone"), 0.0);
+    EXPECT_NEAR(inv.amount("iron_ore"), 100.0, 0.02);
+    inv.pickup.collect("stone");
+    inv.pickUpFractional("stone", 0.004f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0); // nothing that was left is still waiting in the remainder
+}
+
+TEST_F(InventoryTest, PickupFilterKeepsUpToNThroughFractionalStrokes) { // (#5637)
+    Inventory inv;
+    inv.pickup.keep("stone", 200);
+    for (int i = 0; i < 700; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    inv.pickUp("stone", 5);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    ASSERT_TRUE(inv.remove("stone", 3)); // used some: digging tops it up again
+    for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
 }
 
 TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {
@@ -835,21 +897,26 @@ TEST_F(InventoryTest, HaftingAHeadMakesAComposedToolThatCountsAsTheOldOne) {
     EXPECT_EQ(Composed_LegacyId("weapon_sword", Composed_MakeData("steel")), "");
 }
 
-// (#1723) The per-material composed tool and weapon recipes are gone from recipes.txt: the only tool_ outputs left are the
-// 4 titanium lines (until a rod-haft path exists), and the only weapon_ outputs are the plain sling and bow.
-TEST_F(InventoryTest, NoPerMaterialComposedRecipeLinesRemain) {
+// (#1723, #5530) No per-material composed recipes but the stone ones (each shows its shape's cell, which opens the assembly
+// window) and the 4 titanium tools (until a rod-haft path exists); the other weapon_ outputs are the plain sling and bow.
+// Every class has such a cell.
+TEST_F(InventoryTest, OnlyStoneAndTitaniumComposedRecipeLinesRemain) {
     UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Composed_Load());
     int titaniumTools = 0;
+    std::set<std::string> stone;
     for (const Recipe& r : itemDB.recipes()) {
-        if (r.output.rfind("tool_", 0) == 0) {
-            ASSERT_FALSE(r.inputs.empty()) << r.output;
+        if (r.output.rfind("tool_", 0) != 0 && r.output.rfind("weapon_", 0) != 0) continue;
+        if (r.output == "weapon_sling" || r.output == "weapon_bow") continue;
+        ASSERT_FALSE(r.inputs.empty()) << r.output;
+        if (r.inputs[0].first.rfind("stone_", 0) == 0) stone.insert(r.output);
+        else {
             EXPECT_EQ(r.inputs[0].first.rfind("titanium_", 0), 0u) << r.output << " from " << r.inputs[0].first;
             ++titaniumTools;
-        } else if (r.output.rfind("weapon_", 0) == 0) {
-            EXPECT_TRUE(r.output == "weapon_sling" || r.output == "weapon_bow") << r.output << " is a plain item or gone";
         }
     }
     EXPECT_EQ(titaniumTools, 4);
+    EXPECT_EQ(stone.size(), 10u) << "one cell per assembly class";
 }
 
 TEST_F(InventoryTest, NoteObtainedCreditsLikeAddAmountAndACreditedStackDoesNotDoubleOnReturn) { // (#1728)

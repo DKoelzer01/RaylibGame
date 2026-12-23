@@ -4,7 +4,7 @@ title: Streaming, LOD and seam tests
 kind: test-map
 area: terrain
 topics: [testing, streaming, lod, performance]
-sources: [tests/scenarios/perf_teleport_refine.cpp, tests/scenarios/perf_flyby_gaps.cpp, tests/scenarios/visual_far_seams.cpp, tests/scenarios/visual_crack_check.cpp, "docs/notes/testing.md", "#2723", "#2321", "#2370"]
+sources: [tests/scenarios/perf_teleport_refine.cpp, tests/scenarios/perf_flyby_gaps.cpp, tests/scenarios/visual_far_seams.cpp, tests/scenarios/visual_crack_check.cpp, "docs/notes/testing.md", "#2723", "#2321", "#2370", tests/scenarios/perf_preload_cap4.cpp, .github/workflows/selfhosted.yml]
 paths: [tests/scenarios, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
@@ -26,6 +26,9 @@ needs a -O3 build in a quiet window.
 - `visual/crack-check` (tags `visual, terrain, planet`; `--crack-check --look-down`): hole pixels < 50.
 - Benches from docs/notes/testing.md: `--bench 20 --bench-fly 60` (streaming in flight), `--preload-spawn` (the spawn
   preload, timed).
+
+`perf/preload-cap4` (the spawn preload ring finishes at `RAYLIBGAME_CPU_THREADS=4`, #4089) is the exception to
+the tag rule: `selfhosted.yml` names it in the full tier's drawing list.
 
 Unit tests do not cover `UpdateLod`. A change to selection, bridges, the preload ring or the budgets is judged by the
 two perf scenarios plus a capture of a teleport and a fast flight; say which were run.

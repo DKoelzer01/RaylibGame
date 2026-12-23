@@ -40,6 +40,8 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::CaravanState: return "caravan state"; // (#3781)
         case NetMsg::ForgeAction: return "forge action"; case NetMsg::ForgeState: return "forge state"; // (#1613)
         case NetMsg::Study: return "study"; // (#5327)
+        case NetMsg::RitualRequest: return "ritual request"; case NetMsg::RitualResult: return "ritual result"; // (#5443)
+        case NetMsg::GlyphCast: return "glyph cast"; // (#5443)
         default: return "?";
     }
 }
@@ -311,18 +313,18 @@ bool NetRead(NetReader& r, MsgPlayerSnapshot& m, const std::function<bool(uint32
 
 void NetWrite(NetWriter& w, const MsgTerrainEdit& m) {
     Id(w, NetMsg::TerrainEdit);
-    w.varu(m.body); w.pos(m.center); w.f32(m.radius); w.u8(m.flags); w.u8((uint8_t)m.paint);
+    w.varu(m.body); w.pos(m.center); w.f32(m.radius); w.u8(m.flags); w.u8((uint8_t)m.paint); w.u8(m.maxTier);
     if (m.flags & 4) { w.f32(m.hx); w.f32(m.hy); w.f32(m.hz); w.unit(m.ax[0], m.ax[1], m.ax[2]); w.unit(m.ay[0], m.ay[1], m.ay[2]); }
     w.f32(m.strength); w.varu(m.session); w.u32(m.seq); w.u32(m.fluidTick);
 }
 bool NetRead(NetReader& r, MsgTerrainEdit& m) {
-    m.body = r.varu(); m.center = r.pos(); m.radius = r.f32(); m.flags = r.u8(); m.paint = (int8_t)r.u8();
+    m.body = r.varu(); m.center = r.pos(); m.radius = r.f32(); m.flags = r.u8(); m.paint = (int8_t)r.u8(); m.maxTier = r.u8();
     if (m.flags & 4) { m.hx = r.f32(); m.hy = r.f32(); m.hz = r.f32(); r.unit(m.ax[0], m.ax[1], m.ax[2]); r.unit(m.ay[0], m.ay[1], m.ay[2]); }
     m.strength = r.f32();
     const uint64_t s = r.varu();
     m.session = (uint32_t)s; m.seq = r.u32();
     m.fluidTick = r.u32();
-    if (m.radius < 0.0f || m.radius > 64.0f || (m.flags & ~0x3F) /* 32: an unfill (#2789, #3010) */ || !(std::fabs(m.strength) <= 4.0f) || s > 0xFFFFFFFFull) r.ok = false; // a dig is metres, not a planet
+    if (m.radius < 0.0f || m.radius > 64.0f || (m.flags & ~0x3F) /* 32: an unfill (#2789, #3010) */ || !(std::fabs(m.strength) <= 4.0f) || s > 0xFFFFFFFFull || m.maxTier > 4) r.ok = false; // a dig is metres, not a planet
     return Done(r);
 }
 
@@ -525,10 +527,12 @@ static void ReadMicro(NetReader& r, NetMicro& u, bool request) {
     }
 }
 static void ReadAnchor(NetReader& r, float a[3]) { a[0] = r.f32(); a[1] = r.f32(); a[2] = r.f32(); for (int i = 0; i < 3; ++i) if (!(std::fabs(a[i]) < 1e8f)) r.ok = false; }
+// (#5128) a new plot's heading: each component finite and within -1.01..1.01; the vector's length is not checked.
+static void ReadFacing(NetReader& r, float f[3]) { for (int i = 0; i < 3; ++i) { f[i] = r.f32(); if (!(std::fabs(f[i]) <= 1.01f)) r.ok = false; } }
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
     w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
-    if (m.op == NetPartOp::Place) { if (m.plot == 0) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); } WritePart(w, m.part); }
+    if (m.op == NetPartOp::Place) { if (m.plot == 0) { for (float v : m.anchor) w.f32(v); for (float v : m.facing) w.f32(v); } WritePart(w, m.part); }
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
@@ -541,7 +545,7 @@ bool NetRead(NetReader& r, MsgPartRequest& m) {
     const uint64_t plot = r.varu();
     if (plot > 0xFFFFFFFFull) r.ok = false;
     m.plot = (uint32_t)plot;
-    if (m.op == NetPartOp::Place) { if (m.plot == 0) ReadAnchor(r, m.anchor); ReadPart(r, m.part); }
+    if (m.op == NetPartOp::Place) { if (m.plot == 0) { ReadAnchor(r, m.anchor); ReadFacing(r, m.facing); } ReadPart(r, m.part); }
     else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
     else if (m.op == NetPartOp::Micro) { if (m.plot == 0) r.ok = false; ReadMicro(r, m.micro, true); } // (#3405) into a plot there is
     else {
@@ -563,7 +567,7 @@ bool NetRead(NetReader& r, MsgPartRefused& m) {
 void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     Id(w, NetMsg::PlotEdit);
     w.varu(m.session); w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
-    if (m.op == NetPartOp::NewPlot) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); }
+    if (m.op == NetPartOp::NewPlot) { for (float v : m.anchor) w.f32(v); for (float v : m.facing) w.f32(v); }
     else if (m.op == NetPartOp::Place) WritePart(w, m.part);
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
@@ -578,7 +582,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     const uint64_t plot = r.varu();
     if (plot == 0 || plot > 0xFFFFFFFFull) r.ok = false;
     m.plot = (uint32_t)plot;
-    if (m.op == NetPartOp::NewPlot) ReadAnchor(r, m.anchor);
+    if (m.op == NetPartOp::NewPlot) { ReadAnchor(r, m.anchor); ReadFacing(r, m.facing); }
     else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
     else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
     else if (m.op == NetPartOp::Micro) ReadMicro(r, m.micro, false); // (#3405) the host's expanded boxes
@@ -678,6 +682,9 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Vitals: { MsgVitals m; return NetRead(r, m); }
         case NetMsg::UseItem: { MsgUseItem m; return NetRead(r, m); }
         case NetMsg::Study: { MsgStudy m; return NetRead(r, m); }
+        case NetMsg::RitualRequest: { MsgRitualRequest m; return NetRead(r, m); }
+        case NetMsg::RitualResult: { MsgRitualResult m; return NetRead(r, m); }
+        case NetMsg::GlyphCast: { MsgGlyphCast m; return NetRead(r, m); }
         case NetMsg::BedUse: { MsgBedUse m; return NetRead(r, m); }
         case NetMsg::Graves: { MsgGraves m; return NetRead(r, m); }
         case NetMsg::QuestBook: { MsgQuestBook m; return NetRead(r, m); }
@@ -793,10 +800,10 @@ bool NetProto_Test() {
     }
     {
         MsgTerrainEdit a; a.body = 1; a.center = { 100.25, 59950.5, -3.75 }; a.radius = 1.5f; a.flags = 1 | 4; a.hx = 0.25f; a.hy = 0.5f; a.hz = 0.25f;
-        a.ay[0] = 0.0f; a.ay[1] = 0.6f; a.ay[2] = 0.8f; a.paint = 3; a.strength = 0.6f; a.session = 4; a.seq = 77; a.fluidTick = 4242;
+        a.ay[0] = 0.0f; a.ay[1] = 0.6f; a.ay[2] = 0.8f; a.paint = 3; a.maxTier = 2; a.strength = 0.6f; a.session = 4; a.seq = 77; a.fluidTick = 4242;
         MsgTerrainEdit b; std::vector<uint8_t> s;
         check(RoundTrip(a, b, &s) && b.body == 1 && std::fabs(b.center.y - a.center.y) < 0.001 && b.radius == a.radius && b.flags == a.flags &&
-              b.hy == a.hy && fabsf(b.ay[2] - 0.8f) < 1e-3f && b.paint == 3 && b.strength == 0.6f && b.session == 4 && b.seq == 77 && b.fluidTick == 4242, "terrain edit (box)");
+              b.hy == a.hy && fabsf(b.ay[2] - 0.8f) < 1e-3f && b.paint == 3 && b.maxTier == 2 && b.strength == 0.6f && b.session == 4 && b.seq == 77 && b.fluidTick == 4242, "terrain edit (box)");
         samples.push_back(s);
     }
     { MsgShower a{ 3600.5, 3900.25, 17 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.start == a.start && b.end == a.end && b.id == 17, "shower"); samples.push_back(s); }
@@ -956,6 +963,13 @@ bool NetProto_Test() {
         check(RoundTrip(ua, ub, &s5) && ub.item == "berries", "use item"); samples.push_back(s5);
         MsgStudy uya{ 2, 7, { 1.5f, -60000.25f, 3.0f } }, uyb; std::vector<uint8_t> uys;
         check(RoundTrip(uya, uyb, &uys) && uyb.kind == 2 && uyb.id == 7 && uyb.at[1] == -60000.25f, "study (#5327)"); samples.push_back(uys);
+        MsgRitualRequest rqa{ "purification" }, rqb; std::vector<uint8_t> rqs;
+        check(RoundTrip(rqa, rqb, &rqs) && rqb.id == "purification", "ritual request (#5443)"); samples.push_back(rqs);
+        MsgRitualResult rra{ true, "purification", "Purification complete" }, rrb; std::vector<uint8_t> rrs;
+        check(RoundTrip(rra, rrb, &rrs) && rrb.done && rrb.id == "purification" && rrb.text == "Purification complete", "ritual result (#5443)"); samples.push_back(rrs);
+        MsgGlyphCast gca, gcb; std::vector<uint8_t> gcs;
+        gca.strokes = { { { 0, 0 }, { 255, 128 } }, { { 7, 9 } } };
+        check(RoundTrip(gca, gcb, &gcs) && gcb.strokes == gca.strokes && gcb.picks.empty(), "glyph cast (#5443)"); samples.push_back(gcs);
         MsgBedUse ba{ "terra", 7, { -3, 12, 40 } }, bb; std::vector<uint8_t> s6;
         check(RoundTrip(ba, bb, &s6) && bb.body == "terra" && bb.plot == 7 && bb.cell[0] == -3 && bb.cell[1] == 12 && bb.cell[2] == 40, "bed use"); samples.push_back(s6);
         MsgGraves ga, gb; ga.graves.push_back({ 7, "terra", DVec3{ 1.5, 60000.25, -3.0 }, "victim", "victim's grave 7", 2, 1795000000 }); std::vector<uint8_t> s7;
@@ -1356,6 +1370,38 @@ bool NetRead(NetReader& r, MsgVitals& m) {
 }
 void NetWrite(NetWriter& w, const MsgUseItem& m) { Id(w, NetMsg::UseItem); w.str(m.item.substr(0, 48)); }
 bool NetRead(NetReader& r, MsgUseItem& m) { m.item = r.str(48); return Done(r) && !m.item.empty(); }
+void NetWrite(NetWriter& w, const MsgRitualRequest& m) { Id(w, NetMsg::RitualRequest); w.str(m.id.substr(0, 48)); }
+bool NetRead(NetReader& r, MsgRitualRequest& m) { m.id = r.str(48); return Done(r) && !m.id.empty(); }
+void NetWrite(NetWriter& w, const MsgRitualResult& m) { Id(w, NetMsg::RitualResult); w.u8(m.done ? 1 : 0); w.str(m.id.substr(0, 48)); w.str(m.text.substr(0, 96)); w.boolean(m.glyph); }
+bool NetRead(NetReader& r, MsgRitualResult& m) { const uint8_t done = r.u8(); m.done = done != 0; m.id = r.str(48); m.text = r.str(96); m.glyph = r.boolean(); return Done(r) && done <= 1; }
+void NetWrite(NetWriter& w, const MsgGlyphCast& m) {
+    Id(w, NetMsg::GlyphCast);
+    w.u8((uint8_t)m.strokes.size());
+    for (const NetGlyphStroke& s : m.strokes) {
+        w.u16((uint16_t)s.size());
+        for (const auto& p : s) { w.u8(p[0]); w.u8(p[1]); }
+    }
+    w.u8((uint8_t)m.picks.size());
+    for (uint8_t p : m.picks) w.u8(p);
+}
+bool NetRead(NetReader& r, MsgGlyphCast& m) {
+    m.strokes.clear(); m.picks.clear();
+    const size_t strokes = r.u8();
+    if (strokes > kNetGlyphMaxStrokes) return false;
+    size_t total = 0;
+    for (size_t i = 0; i < strokes && r.ok; ++i) {
+        const size_t n = r.u16();
+        total += n;
+        if (n == 0 || n > kNetGlyphMaxStrokePoints || total > kNetGlyphMaxPoints) return false;
+        NetGlyphStroke s(n);
+        for (auto& p : s) { p[0] = r.u8(); p[1] = r.u8(); }
+        m.strokes.push_back(std::move(s));
+    }
+    const size_t picks = r.u8();
+    if (picks > kNetGlyphMaxPicks) return false;
+    for (size_t i = 0; i < picks; ++i) m.picks.push_back(r.u8());
+    return Done(r) && m.strokes.empty() != m.picks.empty(); // a drawing or picks
+}
 void NetWrite(NetWriter& w, const MsgStudy& m) { Id(w, NetMsg::Study); w.u8(m.kind); w.u64(m.id); for (float v : m.at) w.f32(v); }
 bool NetRead(NetReader& r, MsgStudy& m) {
     m.kind = r.u8(); m.id = r.u64();
