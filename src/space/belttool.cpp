@@ -884,6 +884,7 @@ TEST(BeltTool, AClickIsNotADrag) {
 
 // (#1695) The filter request's host checks.
 TEST(TubeFilter, TheRequestIsChecked) {
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // the check knows items
     Plot plot;
     ConduitRun tube; tube.kind = ConduitKind::Tube; tube.size = kTubeWidth; tube.material = kTubeMaterial; tube.points = { { 0, 0, 4 }, { 80, 0, 4 } };
     ConduitRun belt; belt.material = kBeltMaterial; belt.points = { { 0, 0, 40 }, { 80, 0, 40 } };
