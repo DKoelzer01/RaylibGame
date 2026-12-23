@@ -1020,6 +1020,7 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - **Light spoilage, #3802 (light food spoilage):** simple food spoilage is added; the civ settlers' food stock needs it too. The stasis
   and tidy-and-keep wards counter it. Supersedes "nutrition and spoilage" being out of scope for spoilage; nutrition
   stays out.
+  Planner's call (board #7556), not a user ruling: food in dropped piles spoils, food in graves does not.
 - **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
   condition: the Vigil crisis"; space.md amended).
 - The mirror rule and the "no grind" wording in "Game scope: routes, pillars and length" are approved as written.

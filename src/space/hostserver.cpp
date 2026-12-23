@@ -4339,6 +4339,11 @@ void Host_Update(Scene& world) {
             }
         }
     }
+    for (auto& [session, r] : remotes) { // (#3668) a hit broke a worn piece (any hit path): its client's armour, for the HUD
+        if (!r.survival.armourBroke) continue;
+        r.survival.armourBroke = false;
+        if (const uint32_t conn = ConnOf(session)) SendArmourWorn(conn, r.survival.worn);
+    }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)

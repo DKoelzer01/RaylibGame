@@ -36,6 +36,7 @@ struct ArmourStatBlock {
     float resBonus[(int)DamageType::Count] = {}; // (#3687) the part of res from affixes and uniques: it may pass the soft cap
     float poise = 0.0f, weight = 0.0f;
     int durability = 0, wear = 0;
+    int heat = 0; // (#3668) depth heat rating from the depth_heat affix
     bool gasFilter = false; // (#3668) the gas_filter affix
     bool broken() const { return valid && wear >= durability; }
 };
@@ -43,7 +44,7 @@ struct ArmourStatBlock {
 // Worn pieces: the class id and the copy's record per slot ("" = empty).
 struct ArmourWorn { std::string id[kArmourSlots], data[kArmourSlots]; };
 
-struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; bool gasFilter = false; }; // gasFilter: any piece has it
+struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; int heat = 0; bool gasFilter = false; }; // heat: the best piece's, no stacking; gasFilter: any piece has it
 
 namespace ArmourTune {
     // (#3687) Resistance caps: materials alone stop at the soft cap; affixes, uniques, perks (and later wards) add past it,
@@ -76,7 +77,7 @@ Resistances Armour_SetResist(const std::string& set);     // Armour_Totals of th
 ArmourTotals Armour_Totals(const ArmourWorn& w);
 LoadClass Armour_LoadClassOf(float kg);          // kg < kLightMaxKg Light, < kMediumMaxKg Medium, else Heavy
 float Armour_StaminaScale(LoadClass c);          // 1.0, kStaminaMedium, kStaminaHeavy
-void Armour_AddWear(ArmourWorn& w, int strokes); // every worn piece wears (a hit taken); a worn-out piece stays worn and protects nothing
+bool Armour_AddWear(ArmourWorn& w, int strokes); // every worn piece wears (a hit taken); a worn-out piece stays worn and protects nothing. True: a piece broke now
 
 // Wear a piece from the bag (the copy with exactly this record); a worn piece goes back into the bag (a swap: the freed cell is
 // taken). False if it is no armour or not in the bag. TakeOff refuses (false, the piece stays worn) when the bag has no free cell.

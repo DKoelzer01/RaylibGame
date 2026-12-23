@@ -282,13 +282,14 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
     return true;
 }
 
-// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
-// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
 float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn) {
     const float drain = ventGas || caveGas == (uint8_t)CaveGasKind::CO2 ? 3.0f : caveGas == (uint8_t)CaveGasKind::Methane ? 1.5f : 1.0f;
     return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
 }
+int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
 
+// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
+// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
 void Survival_Update(Scene& world, float dt, const PlayerInput& in) {
     survival.invulnerable = LocalSession().terrainTool.creative; // (#1561) creative: no damage, no death (a server sets its players')
     Survival_StepFor(world, dt, in, survival, player, inventory, Potion_Suit(Potion_Local(), Suit_Stats()), true); // (#1254) potions: water breathing, cold resistance
@@ -418,11 +419,12 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
             depth = pf->radius + pf->elevation(Vector3Normalize(p.toFloat())) - (float)p.length();
         }
         survival.heatLevel = Survival_HeatLevel(depth, survival.temperature);
-        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, stats.heat, dt);
+        const int heatRating = Survival_HeatRating(stats, survival.worn);
+        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, heatRating, dt);
         if (survival.heat >= 100.0f) { survival.health -= kHeatDamagePerSec * dt; survival.lastHarm = "heat"; }
         if (survival.heat >= 50.0f && !survival.heatWarned) {
             survival.heatWarned = true;
-            if (local) { GameUI_Toast(survival.heatLevel - stats.heat >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
+            if (local) { GameUI_Toast(survival.heatLevel - heatRating >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
         } else if (survival.heat < 25.0f) survival.heatWarned = false;
     }
 
@@ -468,7 +470,7 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
-int Survival_HudHeatRating() { return Potion_Suit(Potion_Local(), Suit_Stats()).heat; } // (#3668) the rating the survival step uses
+int Survival_HudHeatRating() { return Survival_HeatRating(Potion_Suit(Potion_Local(), Suit_Stats()), LocalSession().survival.worn); } // (#3668) the rating the survival step uses
 SuitStats Survival_HudSuit() { return Potion_Suit(Potion_Local(), Suit_Stats()); } // (#5294) the figures the survival step uses
 
 void Survival_DrawHUD() {

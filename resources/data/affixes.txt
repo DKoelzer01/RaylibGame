@@ -31,6 +31,8 @@ res_heat | armour | res_heat | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% 
 res_cold | armour | res_cold | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% cold resistance
 res_energy | armour | res_energy | 0 | 40 | 1 | 100 | 0.03-0.06 | 0.12-0.20 | +{v}% energy resistance
 res_all | armour | res_all | 3 | 20 | 1 | 100 | 0.01-0.02 | 0.05-0.08 | +{v}% to all resistances
+# (#3668) the explore answer to depth heat: heat rating 1 (250-500 m) from one piece; the best rating wins. Rare+, so loot (not the bench). GUESS.
+depth_heat | armour | - | 2 | 15 | 1 | 1 | 1-1 | 1-1 | stands the depth heat to 500 m
 max_health | armour | - | 0 | 60 | 0 | 1 | 5-10 | 40-70 | +{v} max health
 poise | armour | - | 0 | 50 | 0 | 100 | 0.10-0.15 | 0.30-0.40 | +{v}% poise
 stamina_regen | armour | - | 0 | 50 | 0 | 100 | 0.05-0.08 | 0.20-0.25 | +{v}% stamina regeneration

@@ -164,6 +164,7 @@ ArmourStatBlock ArmourStatsOf(const std::string& cls, const std::string& data) {
             b.res[i] += b.resBonus[i];
         }
         b.weight *= 1.0f - m.get("lighter");
+        b.heat = m.get("depth_heat") > 0.0f ? 1 : 0;
         b.gasFilter = m.get("gas_filter") > 0.0f;
     }
     return b;
@@ -199,6 +200,7 @@ ArmourTotals Armour_Totals(const ArmourWorn& w) {
         t.res.armour += b.flat;
         t.poise += b.poise;
         t.weight += b.weight;
+        t.heat = std::max(t.heat, b.heat);
         t.gasFilter = t.gasFilter || b.gasFilter;
         for (int i = 0; i < (int)DamageType::Count; ++i) { t.res.r[i] += b.res[i] - b.resBonus[i]; bonus[i] += b.resBonus[i]; }
     }
@@ -217,13 +219,16 @@ float Armour_StaminaScale(LoadClass c) {
     if (c == LoadClass::Heavy) return ArmourTune::kStaminaHeavy;
     return 1.0f;
 }
-void Armour_AddWear(ArmourWorn& w, int strokes) {
+bool Armour_AddWear(ArmourWorn& w, int strokes) {
+    bool broke = false;
     for (int s = 0; s < kArmourSlots; ++s) {
         if (w.id[s].empty()) continue;
         const ArmourStatBlock b = ArmourStatsOf(w.id[s], w.data[s]);
         if (!b.valid || b.broken()) continue;
         w.data[s] = ItemData::SetInt(w.data[s], "w", std::min(b.durability, b.wear + std::max(0, strokes)));
+        broke = broke || b.wear + std::max(0, strokes) >= b.durability;
     }
+    return broke;
 }
 
 bool Armour_Wear(ArmourWorn& w, Inventory& inv, const std::string& id, const std::string& data) {
@@ -308,6 +313,8 @@ std::string Armour_Text(const std::string& cls, const std::string& data) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "playersession.h"
+#include "survival.h"
 
 namespace {
 struct ArmourTablesGuard { // the default table back after a test swaps it
@@ -569,6 +576,29 @@ TEST(Armour, AffixTotalsKeepTheCap) {
     for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(base[i], "a", "res_slash:9000");
     EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Slash], 0.45f + 0.22f, 1e-4f) << "a hostile value reads clamped to 0.22 per piece";
     for (int i = 0; i < kArmourSlots; ++i) EXPECT_FLOAT_EQ(GearTune::kSlotShare[i], ArmourTune::kSlotShare[i]);
+}
+
+// (#3668) The explore answer to depth heat: one piece with the affix stands the middle band, and two don't stack.
+TEST(Armour, TheDepthHeatAffixGivesAHeatRating) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    EXPECT_EQ(Armour_Totals(w).heat, 0) << "plain armour";
+    w.data[0] = ItemData::Set(w.data[0], "a", "depth_heat:1000");
+    EXPECT_EQ(Armour_Totals(w).heat, 1) << "one piece is enough";
+    w.data[1] = ItemData::Set(w.data[1], "a", "depth_heat:1000");
+    EXPECT_EQ(Armour_Totals(w).heat, 1) << "no stacking";
+
+    const ArmourWorn before = LocalSession().survival.worn;
+    LocalSession().survival.worn = ArmourWorn{};
+    const int bare = Survival_HudHeatRating();
+    LocalSession().survival.worn = w;
+    EXPECT_EQ(Survival_HudHeatRating(), std::max(bare, 1)) << "the rating the survival step uses";
+    LocalSession().survival.worn = before;
+
+    for (int i = 0; i < 2; ++i) w.data[i] = ItemData::SetInt(w.data[i], "w", 99999);
+    EXPECT_EQ(Armour_Totals(w).heat, 0) << "a worn-out piece protects nothing";
 }
 
 // (#3687) Materials stop at the soft cap (steel at 130% quality: 0.78 slash); affixes and uniques add past it, to 0.95.
