@@ -54,9 +54,10 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
         };
         return from(1, 0) || from(-1, 0) || from(0, 1) || from(0, -1);
     };
+    std::vector<uint8_t> film((size_t)nx * ny, 0); // 1 where step
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i)
-            if (Wet(s.at(i, j))) out.drawn[(size_t)j * nx + i] = step(i, j) ? kHidesOnly : kQuad;
+            if (Wet(s.at(i, j))) film[(size_t)j * nx + i] = step(i, j);
 
     // Whether the drawn ground of a dry column hides a quad at z out to its edges, but for those the water itself is at.
     const auto hidden = [&](int i, int j, float z) {
@@ -77,7 +78,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
         for (int i = 0; i < nx; ++i) {
             const s0snap::Column& c = s.at(i, j);
             const size_t q = (size_t)j * nx + i;
-            if (Wet(c)) { level[q] = surf[q]; continue; }
+            if (Wet(c)) { level[q] = surf[q]; out.drawn[q] = !film[q]; continue; }
             if (c.depthM > 0) continue;
             float beside[8];
             int n = 0;
@@ -85,15 +86,14 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
                 for (int di = -1; di <= 1; ++di) {
                     if (!inside(i + di, j + dj)) continue;
                     const size_t o = (size_t)(j + dj) * nx + i + di;
-                    if (Wet(s.col[o]) && out.drawn[o] == kQuad && surf[o] <= out.ground[q]) beside[n++] = surf[o];
+                    if (Wet(s.col[o]) && !film[o] && surf[o] <= out.ground[q]) beside[n++] = surf[o];
                 }
-            if (n) out.drawn[q] = kHidesOnly;
             std::sort(beside, beside + n, std::greater<float>());
             for (int a = 0, b = 0; a < n; a = b) {
                 float sum = 0;
                 for (; b < n && beside[a] - beside[b] <= kJoinM; ++b) sum += beside[b];
                 level[q] = sum / (b - a);
-                if (hidden(i, j, level[q])) { out.drawn[q] = kQuad; break; }
+                if (hidden(i, j, level[q])) { out.drawn[q] = 1; break; }
             }
         }
 
@@ -101,7 +101,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
             const size_t q = (size_t)j * nx + i;
-            if (out.drawn[q] != kQuad) continue;
+            if (!out.drawn[q]) continue;
             for (int k = 0; k < 4; ++k) {
                 const int cx = i + kCx[k], cy = j + kCy[k];
                 Vertex v;
@@ -130,7 +130,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
     // Normals: the mean of the quads that meet at a corner at the same height.
     std::vector<Vector3> quad((size_t)nx * ny, Vector3{ 0, 0, 1 });
     for (size_t q = 0; q < quad.size(); ++q) {
-        if (out.drawn[q] != kQuad) continue;
+        if (!out.drawn[q]) continue;
         const Vertex* c = &corner[q * 4];
         const float dx = (c[1].z + c[3].z - c[0].z - c[2].z) / (2 * s.cellM);
         const float dy = (c[2].z + c[3].z - c[0].z - c[1].z) / (2 * s.cellM);
@@ -147,7 +147,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
                     const int a = cx - kCx[m], b = cy - kCy[m];
                     if (!inside(a, b)) continue;
                     const size_t o = (size_t)b * nx + a;
-                    if (out.drawn[o] == kQuad && std::fabs(corner[o * 4 + m].z - v[k].z) < 1e-3f) n = Vector3Add(n, quad[o]);
+                    if (out.drawn[o] && std::fabs(corner[o * 4 + m].z - v[k].z) < 1e-3f) n = Vector3Add(n, quad[o]);
                 }
                 n = Vector3Normalize(n);
                 v[k].nx = n.x; v[k].ny = n.y; v[k].nz = n.z;
@@ -170,12 +170,11 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
             const auto& face = kFaces[f];
             if (!inside(i + face.di, j + face.dj)) continue;
             const size_t o = (size_t)(j + face.dj) * nx + i + face.di;
-            const bool quad = out.drawn[o] == kQuad;
-            const bool fall = falls.count({ i, j, f }) > 0 || (out.drawn[o] == kHidesOnly && out.ground[o] < level[q]);
-            if (!quad && !fall) continue;
+            const bool fall = falls.count({ i, j, f }) > 0 || (film[o] && out.ground[o] < level[q]);
+            if (!out.drawn[o] && !fall) continue;
             const Vertex top[2] = { corner[q * 4 + face.a], corner[q * 4 + face.b] };
             float low[2] = { out.ground[q], out.ground[q] };
-            if (quad) { low[0] = corner[o * 4 + face.na].z; low[1] = corner[o * 4 + face.nb].z; }
+            if (out.drawn[o]) { low[0] = corner[o * 4 + face.na].z; low[1] = corner[o * 4 + face.nb].z; }
             if (fall) for (float& z : low) z = std::max(z, out.ground[q]);
             if (top[0].z - low[0] < 1e-3f && top[1].z - low[1] < 1e-3f) continue; // the other side draws it, or none
             Vertex v[4] = { top[0], top[1], top[0], top[1] };
@@ -194,7 +193,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
             const auto each = [&](const auto& add) {
                 for (int j = tj; j < std::min(ny, tj + kTile); ++j)
                     for (int i = ti; i < std::min(nx, ti + kTile); ++i)
-                        if (out.drawn[(size_t)j * nx + i] == kQuad) add(i, j);
+                        if (out.drawn[(size_t)j * nx + i]) add(i, j);
             };
             each([&](int i, int j) {
                 addQuad(i, j);
@@ -217,7 +216,7 @@ std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m) {
     for (int j = 0; j < std::min(s.ny, kMaxColumns); ++j)
         for (int i = 0; i < std::min(s.nx, kMaxColumns); ++i) {
             const size_t q = (size_t)j * s.nx + i;
-            if (m.drawn[q]) floor[(size_t)j * kMaxColumns + i] = m.ground[q] - 0.5f;
+            floor[(size_t)j * kMaxColumns + i] = m.ground[q] - 0.5f;
         }
     return floor;
 }
@@ -528,7 +527,7 @@ TEST(S0Surface, NothingLevelOnACliffsFace) {
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(v.z < 12.8f || v.z > 21.4f) << v.x << "," << v.y << "," << v.z;
     const std::vector<float> floor = s0surface::Floor(s, m);
     for (int j = 2; j <= 5; ++j) {
-        EXPECT_EQ(m.drawn[(size_t)j * 8 + 4], s0surface::kHidesOnly);
+        EXPECT_EQ(m.drawn[(size_t)j * 8 + 4], 0);
         EXPECT_FLOAT_EQ(floor[(size_t)j * s0surface::kMaxColumns + 4], 16.77f);
         int front = 0; // the lip's water is closed towards the cliff though no drop is listed
         for (const s0surface::Mesh::Tile& t : m.tiles)
@@ -543,9 +542,9 @@ TEST(S0Surface, NothingLevelOnACliffsFace) {
 TEST(S0Surface, ABankNeverFloatsBetweenTwoWaters) {
     s0snap::Snapshot s = Cliff();
     s0surface::Mesh m = s0surface::Build(s, {});
-    EXPECT_EQ(m.drawn[1 * 8 + 4], s0surface::kQuad); // on the cliff: at the pool's level
-    EXPECT_EQ(m.drawn[1 * 8 + 5], s0surface::kHidesOnly);
-    EXPECT_EQ(m.drawn[1 * 8 + 6], s0surface::kQuad);
+    EXPECT_EQ(m.drawn[1 * 8 + 4], 1); // on the cliff: at the pool's level
+    EXPECT_EQ(m.drawn[1 * 8 + 5], 0);
+    EXPECT_EQ(m.drawn[1 * 8 + 6], 1);
     s = Flat(8); // a ridge at x = 4 between a pool at 4 m and one at 2 m
     for (int j = 0; j < 8; ++j)
         for (int i = 0; i < 8; ++i) {
@@ -553,7 +552,7 @@ TEST(S0Surface, ABankNeverFloatsBetweenTwoWaters) {
             else Fill(s, i, j, i < 4 ? 3.5f : 1.0f, i < 4 ? 0.5f : 1.0f);
         }
     m = s0surface::Build(s, {});
-    EXPECT_EQ(m.drawn[3 * 8 + 4], s0surface::kQuad);
+    EXPECT_EQ(m.drawn[3 * 8 + 4], 1);
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 2) < 1e-4f || std::fabs(v.z - 4) < 1e-4f) << v.z;
 }
 
@@ -623,8 +622,9 @@ TEST(S0Surface, MeetsAFallsSheetAtItsLip) {
         }
 }
 
-// Old water in a cave under the river stays, also under the high side of a drop: the floor is each column's own.
-TEST(S0Surface, OldWaterUnderTheBedIsKept) {
+// The old water is left out over the whole box, dry columns too, and nowhere past it. In a cave under the ground it stays, also
+// under the high side of a drop: the floor is each column's own.
+TEST(S0Surface, NoOldWaterOverTheBoxButUnderItsGround) {
     s0snap::Snapshot s = Flat(16);
     Fill(s, 1, 1, 6, 1);
     Fill(s, 2, 1, 2, 1);
@@ -632,9 +632,10 @@ TEST(S0Surface, OldWaterUnderTheBedIsKept) {
     ASSERT_EQ(floor.size(), (size_t)s0surface::kMaxColumns * s0surface::kMaxColumns);
     EXPECT_FLOAT_EQ(floor[s0surface::kMaxColumns + 1], 5.5f);
     EXPECT_FLOAT_EQ(floor[s0surface::kMaxColumns + 2], 1.5f);
-    int drawn = 0;
-    for (float z : floor) drawn += z < 1e8f;
-    EXPECT_EQ(drawn, 2);
+    int hidden = 0;
+    for (float z : floor) hidden += z < 1e8f;
+    EXPECT_EQ(hidden, 16 * 16);
+    EXPECT_FLOAT_EQ(floor[9 * s0surface::kMaxColumns + 9], 0.5f); // dry
 }
 
 // Every vertex is in exactly one tile, and each tile holds its own columns only.

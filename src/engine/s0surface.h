@@ -2,9 +2,9 @@
 #define S0SURFACE_H
 
 // (#5756) The S0 spot's water surface, from its snapshot: one quad per wet 1 m column (plus the dry bank columns beside
-// them, whose ground hides it) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs), which also leaves the old water
-// out over those columns. With RAYLIBGAME_WATER_S0=1 (no spot without it) and RAYLIBGAME_FALLS_DRAW=1, both off by
-// default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
+// them, whose ground hides it) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs),
+// which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
+// RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
 // column only: no second layer under an overhang, no falling water (fallstrands.h).
 
 #include "s0snapshot.h"
@@ -32,12 +32,8 @@ struct Vertex {
     float depth = 0, velX = 0, velY = 0;
 };
 
-// kHidesOnly: the old water is left out but no quad is drawn: water on a cliff's face (a step of a fall, its sheet's) and a
-// dry bank there, whose ground would not hide one.
-enum Drawn : uint8_t { kNotDrawn, kQuad, kHidesOnly };
-
 struct Mesh { // not raylib's
-    std::vector<uint8_t> drawn; // nx * ny: a Drawn
+    std::vector<uint8_t> drawn; // nx * ny: 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it)
     std::vector<float> ground;  // nx * ny: the drawn ground, m above the floor of the box
     // Triangles by tile (of kTile x kTile columns, by row): six vertices per drawn column, by j, then i, then six per wall.
     // Walls close each step between two neighbours' edges down to the lower one. Where a drop falls they end at the lip's
@@ -54,12 +50,12 @@ struct Mesh { // not raylib's
 // groundUm as fallstrands::Build's: water is drawn on the drawn ground, so the surface meets a fall's sheet at its lip.
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm);
 
-// water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each column drawn or kHidesOnly, 1e9
-// elsewhere. Old water over it is left out; water under it (a cave below the river) stays.
+// water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
+// decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
 std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m);
 
 // The part of one water pass of one body that is S0's. While it lives the water programs leave the old water out over the
-// drawn columns; nothing is touched when there is nothing to draw (switch off, no spot, another body, a dry box).
+// whole box; nothing is touched when there is nothing to draw (switch off, no spot, another body, a dry box).
 class Pass {
 public:
     Pass(const Planetoid& body, const RenderContext& ctx);
