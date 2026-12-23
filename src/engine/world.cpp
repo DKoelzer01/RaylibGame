@@ -18,6 +18,7 @@
 #include "fluid.h"
 #include "fluid_render.h"
 #include "saveversion.h"
+#include "s0save.h"
 #include "savemigrate.h"
 #include "net.h"
 #include "rivers.h"
@@ -3385,6 +3386,7 @@ bool SaveWorld(Scene& world) {
     std::filesystem::rename(tmpPath, SAVE_PATH_STR, ec); // replaces the old save in one step
     if (ec) { LOG_ERROR("World", "%s: could not replace the save: %s\n", SAVE_PATH, ec.message().c_str()); return false; }
     LOG_INFO("World", "saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
+    s0save::AfterWorldSave(SAVE_PATH_STR); // (#5739) S0 water, beside the save
     BackupSave();
     return true;
 }
@@ -3419,6 +3421,8 @@ void BackupSave(const char* prefix) {
     if (ec) { LOG_WARN("World", "backup of %s: %s\n", SAVE_PATH, ec.message().c_str()); return; }
     const fs::path players = SAVE_PATH_STR + ".players";
     if (fs::exists(players, ec)) fs::copy(players, to / players.filename(), fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    const fs::path s0 = s0save::PathFor(SAVE_PATH_STR); // (#5739)
+    if (fs::exists(s0, ec)) fs::copy_file(s0, to / s0.filename(), fs::copy_options::overwrite_existing, ec);
     std::vector<fs::path> all;
     for (const auto& e : fs::directory_iterator(root, ec)) if (e.is_directory() && e.path().filename().string().rfind("pre-v", 0) != 0) all.push_back(e.path());
     std::sort(all.begin(), all.end());
@@ -3633,6 +3637,7 @@ bool LoadWorldSave(Scene& world) {
     // (#901: the player's record was read in the extras, before the rotation came back, and stood on the wrong ground).
     Contraption_LoadDone(world); // (#3839) lifted bodies join the world, posed on their parents' saved rotation
     if (loadDoneHook) loadDoneHook();
+    s0save::AfterWorldLoad(); // (#5739)
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade
     return true;

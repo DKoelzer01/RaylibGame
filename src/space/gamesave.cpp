@@ -1152,8 +1152,7 @@ const char* const kFuzzRecord =
     "survival 100.000000 0.000000 100.000000 0\nfood 99.999382\nbed terra 4 -2 5 9\nend_record\n";
 }
 
-// DISABLED until #3544 is fixed (a damaged structure_found count never ends: this seed reaches one in its first 2,000 inputs).
-TEST_F(SaveTest, DISABLED_FuzzedExtrasNeverBreakTheLoad_3544) {
+TEST_F(SaveTest, FuzzedExtrasNeverBreakTheLoad_3544) {
     Fuzz::RunFile("loadExtrasHook", dir, 2000, 35261, (size_t)64 << 20,
         [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzExtras, rng); },
         [&](const std::string& path) {

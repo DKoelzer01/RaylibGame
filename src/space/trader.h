@@ -28,6 +28,10 @@ struct Trader_Conversation {
     std::vector<TraderTurn> history;
     int round = 0;
     std::string deal = "none";
+    // The [here] time and place of the first turn built with a world (#3123): later turns reuse them, so the system
+    // text stays byte-equal for KV reuse. Empty: not read yet. Stock is not frozen, it is read on every turn.
+    std::string time, place;
+    unsigned id = 0;   // LlmRequest::conversationId (#3123), given by the first request built for it
 };
 // Append one exchange: push {d, reply} onto history keeping only the last 3 turns (drop the
 // oldest), then round = min(round + 1, 3).

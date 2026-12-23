@@ -27,9 +27,11 @@
 #include <cstdlib>
 #include <fstream>
 #include <cstring>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -158,6 +160,8 @@ std::vector<LlmChatMessage> EngineChatMessages(const std::string& persona,
 
 struct EngineAdapter { bool loaded = false; std::vector<uint8_t> bytes; RbmFile file; LlmAdapter ad; };  // bytes own the .rba bytes; file/ad are views into them: assign bytes before file/ad.
 
+struct EngineConv { unsigned id = 0; ConvKv kv; };   // #3123: the KV kept for one conversation
+
 struct EngineModel {
     bool loaded = false;
     std::vector<uint8_t> bytes;
@@ -167,6 +171,8 @@ struct EngineModel {
     LlmModel model;
     std::map<std::string, EngineAdapter> adapters;
     LlmPrefixCache prefixes;    // keyed by EnginePrefixKey; LRU under the default byte cap (#3123)
+    std::list<EngineConv> convs;   // most recently used first, at most kLlmConvKvLimit.conversations; cleared on load
+    size_t convPrefilled = 0;      // prompt tokens the last request fed into a kept KV; 0 = it ran one-shot
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
 // #3598: whether the last LlmEngineRun used the shared pool; the test-only accessor reads it.
@@ -186,6 +192,35 @@ std::string EngineAdapterClass(const std::string& path) {
 bool EnginePrefixEnabled() {
     const char* v = getenv("RAYLIBGAME_LLM_PREFIX");
     return !(v && std::strcmp(v, "0") == 0);
+}
+
+// Kept conversation KV switch (#3123): OFF unless RAYLIBGAME_LLM_CONV_KV is exactly "1", until the memory the
+// kept conversations really take (kLlmConvKvLimit) has been measured.
+bool EngineConvKvEnabled() {
+    const char* v = getenv("RAYLIBGAME_LLM_CONV_KV");
+    return v && std::strcmp(v, "1") == 0;
+}
+
+static_assert(kLlmConvKvLimit.conversations >= 1, "EngineConvFor reuses the last entry when the list is full");
+
+// The KV of conversation `id`, moved to the front. A new id gets a new entry, or takes over the least recently
+// used one, emptied: its slab is filled again from the start.
+ConvKv* EngineConvFor(std::list<EngineConv>& convs, unsigned id) {
+    auto it = std::find_if(convs.begin(), convs.end(), [id](const EngineConv& c) { return c.id == id; });
+    if (it == convs.end() && convs.size() < kLlmConvKvLimit.conversations) {
+        convs.emplace_front();
+    } else {
+        if (it == convs.end()) {
+            it = std::prev(convs.end());
+            it->kv.key = 0;
+            it->kv.ids.clear();
+            it->kv.kv.len = 0;
+            it->kv.kv.prefix.reset();
+        }
+        convs.splice(convs.begin(), convs, it);
+    }
+    convs.front().id = id;
+    return &convs.front().kv;
 }
 
 // #3598: engine pool is OPT-IN: on only when RAYLIBGAME_LLM_ENGINE_POOL=="1"; read once per process.
@@ -286,6 +321,7 @@ bool WeightsBypass() {
 bool LlmEngineLoad(std::string* err) {
     EngineModel& em = LlmEngineModel();
     if (em.loaded) return true;
+    em.convs.clear();   // a kept KV belongs to the model that filled it
     std::vector<AiManifestEntry> adapterEntries;   // "adapter" lines are loaded per class below, never verified here
     // models/manifest.txt: parse and verify every pack file against its hash (#3213).
     // Missing manifest: no check, continue as today.
@@ -454,7 +490,25 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     std::function<void(uint32_t)> onTok;
     if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, path, ids, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, pool, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
+    // #3123: a conversation's kept KV takes the WHOLE token list; a run it cannot hold, or has no memory for,
+    // goes the one-shot way with the same full prompt: history is never cut.
+    bool ok = false, kept = false;
+    em.convPrefilled = 0;
+    if (req.conversationId != 0 && EngineConvKvEnabled() &&
+        Llm_ConvKvFits(em.model, all.size(), prefix ? prefix->len : 0u, maxNew)) {
+        try {
+            ConvKv* conv = EngineConvFor(em.convs, req.conversationId);
+            ok = Llm_GenerateMasked(em.model, path, conv, em.weightsHash, all, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, pool, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel, &em.convPrefilled);
+            kept = true;
+        } catch (const std::bad_alloc&) {
+            em.convs.clear();   // give the one-shot run the memory back
+            em.convPrefilled = 0;
+            Samp_Seed(&sampler, 0);
+            fprintf(stderr, "[llm] no memory to keep a conversation's KV: running without\n");
+        }
+    }
+    if (!kept) ok = Llm_GenerateMasked(em.model, path, ids, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, pool, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel);
+    if (!ok) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -2510,5 +2564,129 @@ TEST(Llm, EnginePrefixNotReusedAcrossReweights) {
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
+}
+
+namespace {
+// A request of conversation `id`: a shared prefix, one user line, and a reply of four letters the model picks.
+LlmRequest ConvRequest(unsigned id, const std::string& line) {
+    LlmRequest r;
+    r.sharedPrefix = "You are a trader of the skyport.";
+    r.persona = r.sharedPrefix + " Brann, western gate.";
+    r.messages.push_back({"user", line});
+    r.grammar = "root ::= [a-z] [a-z] [a-z] [a-z]";
+    r.maxTokens = 16;
+    r.conversationId = id;
+    return r;
+}
+
+// The synthetic base with its context raised past the own-positions limit, and kept conversation KV on.
+void StartConvEngine() {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&err)) << err;
+    LlmEngineModel().model.ctx = 2048;
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    SetEnv("RAYLIBGAME_LLM_CONV_KV", "1");
+}
+
+void StopConvEngine() {
+    UnsetEnv("RAYLIBGAME_LLM_CONV_KV");
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+bool HasConv(unsigned id) {
+    const std::list<EngineConv>& convs = LlmEngineModel().convs;
+    return std::any_of(convs.begin(), convs.end(), [id](const EngineConv& c) { return c.id == id; });
+}
+} // namespace
+
+// The second turn feeds only the tokens the kept KV does not hold, and replies as a rebuilt run does (#3123).
+TEST(Llm, EngineConvKvFeedsOnlyNewTokensAndRepliesAsRebuilt) {
+    ASSERT_NO_FATAL_FAILURE(StartConvEngine());
+    EngineModel& em = LlmEngineModel();
+    LlmRequest r = ConvRequest(1, "sell?");
+    std::string first, second, rebuilt, err;
+    ASSERT_TRUE(LlmEngineRun(r, &first, &err)) << err;
+    ASSERT_EQ(em.convs.size(), 1u);
+    ASSERT_NE(em.convs.front().kv.kv.prefix, nullptr);
+    const size_t plen = em.convs.front().kv.kv.prefix->len;
+    std::vector<int32_t> turn1, turn2;
+    ASSERT_TRUE(Llm_PromptIds(em.tok, r, &turn1, &err)) << err;
+    EXPECT_EQ(em.convPrefilled, turn1.size() - plen);
+
+    r.messages.push_back({"assistant", first});
+    r.messages.push_back({"user", "and now?"});
+    ASSERT_TRUE(Llm_PromptIds(em.tok, r, &turn2, &err)) << err;
+    const std::vector<int32_t>& cached = em.convs.front().kv.ids;
+    size_t common = 0;
+    while (common < cached.size() && common < turn2.size() && cached[common] == turn2[common]) ++common;
+    EXPECT_GT(common, plen + 8);   // the first turn's line is in the shared start
+    ASSERT_TRUE(LlmEngineRun(r, &second, &err)) << err;
+    EXPECT_EQ(em.convPrefilled, turn2.size() - common);
+
+    r.conversationId = 0;
+    ASSERT_TRUE(LlmEngineRun(r, &rebuilt, &err)) << err;
+    EXPECT_EQ(em.convPrefilled, 0u);
+    EXPECT_EQ(second, rebuilt);
+    StopConvEngine();
+}
+
+// One conversation more than the limit evicts the least recently used one, which then starts over (#3123).
+TEST(Llm, EngineConvKvEvictsLeastRecentlyUsed) {
+    ASSERT_NO_FATAL_FAILURE(StartConvEngine());
+    EngineModel& em = LlmEngineModel();
+    const unsigned n = kLlmConvKvLimit.conversations;
+    const unsigned evicted = n > 1 ? 2u : 1u;
+    std::string reply, err;
+    for (unsigned id = 1; id <= n; ++id) ASSERT_TRUE(LlmEngineRun(ConvRequest(id, "sell?"), &reply, &err)) << err;
+    ASSERT_TRUE(LlmEngineRun(ConvRequest(1, "sell?"), &reply, &err)) << err;
+    EXPECT_EQ(em.convPrefilled, 1u);   // held: only the last token is fed again, for its logits
+    ASSERT_TRUE(LlmEngineRun(ConvRequest(n + 1, "sell?"), &reply, &err)) << err;
+    EXPECT_EQ(em.convs.size(), static_cast<size_t>(n));
+    EXPECT_TRUE(HasConv(n + 1));
+    EXPECT_FALSE(HasConv(evicted));
+    if (n > 1) { EXPECT_TRUE(HasConv(1)); }
+    const LlmRequest again = ConvRequest(evicted, "sell?");
+    std::vector<int32_t> ids;
+    ASSERT_TRUE(Llm_PromptIds(em.tok, again, &ids, &err)) << err;
+    ASSERT_TRUE(LlmEngineRun(again, &reply, &err)) << err;
+    ASSERT_NE(em.convs.front().kv.kv.prefix, nullptr);
+    EXPECT_EQ(em.convPrefilled, ids.size() - em.convs.front().kv.kv.prefix->len);
+    StopConvEngine();
+}
+
+// A prompt over the own-positions limit keeps nothing and runs one-shot on the whole prompt (#3123).
+TEST(Llm, EngineConvKvOverLimitRunsOneShot) {
+    ASSERT_NO_FATAL_FAILURE(StartConvEngine());
+    EngineModel& em = LlmEngineModel();
+    const LlmRequest r = ConvRequest(1, std::string(700, 'x'));
+    std::vector<int32_t> ids;
+    std::string reply, err;
+    ASSERT_TRUE(Llm_PromptIds(em.tok, r, &ids, &err)) << err;
+    ASSERT_GT(ids.size(), static_cast<size_t>(kLlmConvKvLimit.ownPositions) + 80u);   // over, prefix or not
+    ASSERT_TRUE(LlmEngineRun(r, &reply, &err)) << err;
+    EXPECT_FALSE(reply.empty());
+    EXPECT_TRUE(em.convs.empty());
+    EXPECT_EQ(em.convPrefilled, 0u);
+    StopConvEngine();
+}
+
+// A model load drops every kept conversation, and so does nothing being kept with the switch unset (#3123).
+TEST(Llm, EngineConvKvClearedOnReloadAndOffByDefault) {
+    ASSERT_NO_FATAL_FAILURE(StartConvEngine());
+    std::string reply, err;
+    ASSERT_TRUE(LlmEngineRun(ConvRequest(1, "sell?"), &reply, &err)) << err;
+    ASSERT_EQ(LlmEngineModel().convs.size(), 1u);
+    { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel().loaded = false; }
+    ASSERT_TRUE(LlmEngineLoad(&err)) << err;
+    EXPECT_TRUE(LlmEngineModel().convs.empty());
+    LlmEngineModel().model.ctx = 2048;
+    UnsetEnv("RAYLIBGAME_LLM_CONV_KV");
+    ASSERT_TRUE(LlmEngineRun(ConvRequest(1, "sell?"), &reply, &err)) << err;
+    EXPECT_TRUE(LlmEngineModel().convs.empty());
+    StopConvEngine();
 }
 #endif
