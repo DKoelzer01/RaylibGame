@@ -406,7 +406,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         const size_t q = (size_t)y * W + x;
         const swe::RockRuns now = h->terrain().column(x, y);
         if (BedUm(now) != BedUm(swe::RunsOf(rock[n].solid, cfg.layers, kCellUm))) { // ColumnsDone::shut: until it is sent again
-            edits.set(swe::RockOf::Ground, { x + ox, y + oy, h->terrain().spans(x, y) });
+            edits.shut(x + ox, y + oy, BedUm(now));
             trueUm[q] = BedUm(now);
             topUm[q] = TopUm(now, cfg.layers);
         }
@@ -455,7 +455,7 @@ void Site::swapIn(Built b) {
             if (b.wall[q]) { again = true; continue; }
             rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q]));
         }
-        again = ShutMouths(cfg.window, cfg.layers, *b.h, b.wall, b.trueUm, b.topUm, rock);
+        again = ShutMouths(cfg.window, cfg.layers, *b.h, b.wall, b.trueUm, b.topUm, rock) || again;
         b.h->setColumns(rock);
         sinceBuild.clear();
     }
@@ -1501,6 +1501,48 @@ TEST(S0Sites, AnEditDuringABuildIsNotLost) {
     EXPECT_EQ(s.totalUm(), lake);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// A wall column edited while a window is being built still gets the build that decides it.
+TEST(S0Sites, AMouthOpenedDuringABuildOpens) {
+    const Config c = Tall(60);
+    auto src = std::make_shared<FnSource>(DeepLake(60));
+    JobSystem js(2);
+    Site s(c, src, &js);
+    auto settle = [&](int px) { do { s.update(px, 32); std::this_thread::yield(); } while (!s.window() || s.building()); };
+    settle(32);
+    std::vector<swe::ColumnRock> tunnel, cut;
+    for (int j = 31; j < 33; ++j)
+        for (int i = kLake1; i < 56; ++i) {
+            tunnel.push_back({ i, j, { { 0, kM }, { 3 * kM, 65 * kM } } });
+            cut.push_back({ i, j, { { 0, 40 * kM } } });
+        }
+    s.setColumns(swe::RockOf::Ground, tunnel);
+    for (int t = 0; t < 200; ++t) { settle(32); s.tick(); }
+    ASSERT_FALSE(s.loaded(kLake1, 31));
+    const int moves = s.moves();
+    src->hold = true;
+    s.update(48, 32);
+    ASSERT_TRUE(s.building());
+    s.setColumns(swe::RockOf::Ground, cut);
+    src->hold = false;
+    while (s.moves() == moves) { s.update(48, 32); std::this_thread::yield(); }
+    for (int t = 0; t < 200; ++t) { settle(48); s.tick(); }
+    EXPECT_TRUE(s.loaded(kLake1, 31));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// An opening with no room for a 3D box stays shut, and the part that was in its column does not become ground.
+TEST(S0Sites, AShutOpeningKeepsPartsApart) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    Site s(c, std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    s.setColumns(swe::RockOf::Parts, { { 95, 95, { { 2 * kM, 3 * kM } } } });
+    EXPECT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    s.takeUm(95, 95, 100 * kM);
+    s.setColumns(swe::RockOf::Parts, { { 95, 95, {} } });
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
 }
 
 // Under a deep lake's floor the counted water gives way to rock and fills a hole, the lake's level hardly moving; the floors
