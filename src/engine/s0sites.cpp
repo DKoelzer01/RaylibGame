@@ -364,6 +364,10 @@ TEST(S0Sites, WalkOutAndBackKeepsTheLake) {
     EXPECT_EQ(s.ledger().generated, lake); // nothing filled twice
     EXPECT_EQ(s.totalUm(), lake);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
+    // the hash is the window's: jump away and back to stand on the first window's origin again
+    s.update(300, 100);
+    s.update(100, 100);
+    ASSERT_EQ(s.originX(), 64);
     EXPECT_EQ(s.window()->stateHash(), hash);
 }
 
