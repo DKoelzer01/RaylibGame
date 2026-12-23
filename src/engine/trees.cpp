@@ -1,4 +1,5 @@
 #include "trees.h"
+#include "scenery.h"
 #include "biomevariants.h"
 #include "envflag.h"
 #include "gpumem.h"
@@ -1850,7 +1851,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             glUniform1ui(gTcN, (GLuint)count[set][slot]);
             glUniform1ui(gTcCmd, (GLuint)slot);
             // #745: the far-forest boost grows far trees up to 1.7x in trees.vs; pad the bound to match (RAYLIBGAME_FAR_FOREST=0: off).
-            static const float farPad = [] { const char* e = getenv("RAYLIBGAME_FAR_FOREST"); return e && e[0] == '0' ? 1.0f : 1.7f; }(); // on by default (user, 2026-11-19); up to 1.7x
+            const float farPad = Scenery_FarForest() ? 1.7f : 1.0f; // on by default (user, 2026-11-19); up to 1.7x
             glUniform1f(gTcRadius, CullReach(Variant(mesh, lod)) * farPad);
             glDispatchCompute((GLuint)((count[set][slot] + 63) / 64), 1, 1);
         }
@@ -1879,7 +1880,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
                 kindLoc = glGetUniformLocation(prog, "foliageKind");
                 offLoc = glGetUniformLocation(prog, "foliageTexOff");
             }
-            static const float texOff = getenv("RAYLIBGAME_FOLIAGE_TEX") && !EnvFlag("RAYLIBGAME_FOLIAGE_TEX") ? 1.0f : 0.0f;
+            const float texOff = Scenery_FoliageTex() ? 0.0f : 1.0f;
             const float kind = v < kFirstBush ? (float)(int)WoodSpeciesInfo(SpeciesOfVariant(v)).texture : IsStoneVariant(v) ? 6.0f : 5.0f; // BarkTexture 0-4
             if (kindLoc >= 0) glUniform1f(kindLoc, kind);
             if (offLoc >= 0) glUniform1f(offLoc, texOff);

@@ -3,6 +3,7 @@
 #include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
+#include "scenery.h"
 #include "fluid.h"
 #include "wind.h"
 #include "gpumem.h"
@@ -225,14 +226,14 @@ void KickGpu() { rlDrawRenderBatchActive(); if (glad_glFlush) glad_glFlush(); }
 // MSAA sample count of the 3D pass (the scene target is made with the window's), read once: a glGet each frame
 // can stall the driver (#204, #267).
 // #745: distant forests read better (far trees grow, crowns and the canopy tint deepen). On by default (user, 2026-11-19, stronger); RAYLIBGAME_FAR_FOREST=0: off.
-static float FarForestOn() {
-    static const float on = [] { const char* e = getenv("RAYLIBGAME_FAR_FOREST"); return e && e[0] == '0' ? 0.0f : 1.0f; }();
-    return on;
-}
+static float FarForestOn() { return Scenery_FarForest() ? 1.0f : 0.0f; }
 // #1979: per-tree height, width, lean and leaf hue (trees.vs / trees.fs). On by default; RAYLIBGAME_TREE_VARIATION=0: off (A/B).
-static float TreeVariationOff() {
-    static const float off = [] { const char* e = getenv("RAYLIBGAME_TREE_VARIATION"); return e && e[0] && !EnvFlag("RAYLIBGAME_TREE_VARIATION") ? 1.0f : 0.0f; }();
-    return off;
+static float TreeVariationOff() { return Scenery_TreeVariation() ? 0.0f : 1.0f; }
+// (#5712) The looks-only switches of trees.vs, on both the lit and the depth program (the shadows must match).
+static void BindTreeScenery(const Shader& s) {
+    const float still = Scenery_TreeWind() ? 0.0f : 1.0f, aoOff = Scenery_FoliageAo() ? 0.0f : 1.0f;
+    rlSetUniform(GetShaderLocation(s, "treeStill"), &still, RL_SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(GetShaderLocation(s, "treeAoOff"), &aoOff, RL_SHADER_UNIFORM_FLOAT, 1);
 }
 
 static int SceneSamples() {
@@ -822,6 +823,7 @@ void Scene::drawScene(int gamestate) {
                     const float now = WrappedClock(GameClock(), kSinClockPeriod);
                     rlSetUniform(tdLocs.time, &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
+            BindTreeScenery(ts);
                     RenderContext tctx = shadowCtx;
                     tctx.treeShader = &ts;
                     tctx.treeModelLoc = tdLocs.model;
@@ -995,7 +997,7 @@ void Scene::drawScene(int gamestate) {
         SetShaderValue(s, GetShaderLocation(s, "toolSphere"), ts, SHADER_UNIFORM_VEC4);
         SetShaderValue(s, GetShaderLocation(s, "toolSphereColor"), tc, SHADER_UNIFORM_VEC4);
     }
-    { static const float floorAo = getenv("RAYLIBGAME_FOLIAGE_AO") && getenv("RAYLIBGAME_FOLIAGE_AO")[0] == '0' ? 0.0f : (getenv("RAYLIBGAME_FOLIAGE_AO_STRENGTH") ? (float)atof(getenv("RAYLIBGAME_FOLIAGE_AO_STRENGTH")) : 2.0f); SetShaderValue(s, GetShaderLocation(s, "forestFloorAo"), &floorAo, SHADER_UNIFORM_FLOAT); } // (#933 layer 2)
+    { const float floorAo = !Scenery_FoliageAo() ? 0.0f : (getenv("RAYLIBGAME_FOLIAGE_AO_STRENGTH") ? (float)atof(getenv("RAYLIBGAME_FOLIAGE_AO_STRENGTH")) : 2.0f); SetShaderValue(s, GetShaderLocation(s, "forestFloorAo"), &floorAo, SHADER_UNIFORM_FLOAT); } // (#933 layer 2)
     SetShaderValue(s, locViewPos, &camera.position, SHADER_UNIFORM_VEC3);
     // Upload every slot the shader has, so unused slots are explicitly disabled.
     for (int i = 0; i < MAX_LIGHTS; ++i) {
@@ -1267,7 +1269,7 @@ void Scene::drawScene(int gamestate) {
             ctx.waterHandLoc = Lw.hfMode;
         };
         prepareWater();
-        static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
+        const bool ssrAllowed = Scenery_WaterReflections(); // #3042, #5712
         // The water's copy of the opaque scene as drawn so far (colour and depth, with this view's matrix): resolves it, binds it
         // and sets ssrOn for both water programs, off when `want` is false or there is no copy.
         auto bindWaterCopy = [&](bool want) {
@@ -1353,6 +1355,7 @@ void Scene::drawScene(int gamestate) {
             rlSetUniform(GetShaderLocation(ts, "fogShell"), shell, RL_SHADER_UNIFORM_VEC4, 1);
             rlSetUniform(GetShaderLocation(ts, "time"), &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
+            BindTreeScenery(ts);
             setFoliageLighting(ts);
             RenderContext tctx = ctx;
             tctx.treeShader = &ts;

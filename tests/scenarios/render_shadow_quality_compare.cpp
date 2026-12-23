@@ -44,7 +44,7 @@ void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_S
 void Preset(bool old) {
     const GameSettings saved = settings;
     Settings_FillMin(settings);
-    if (old) { settings.shadowQuality = 0; settings.ssao = settings.contactShadows = settings.bloom = true; settings.treeNear = 400; settings.terrainAniso = 8; }
+    if (old) { settings.shadowQuality = 0; settings.ssao = settings.contactShadows = settings.bloom = true; settings.treeNear = 400; settings.terrainAniso = 8; settings.treeWind = settings.treeDetail = settings.waterReflections = settings.physicalSky = true; }
     Settings_ApplyGraphics();
     settings = saved;
 }
