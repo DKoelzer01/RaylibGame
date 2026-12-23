@@ -64,7 +64,7 @@ void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, fl
 void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass);
 // (#919) (#5648) After a step on foot: adds the ground distance to walked and returns the whole 10 m stretches completed
 // (walk_10m events). The local player and the host's copy of a joined one count by this.
-class Player;
+struct Player;
 int SkillPlay_WalkEvents(double& walked, const Player& p, float dt);
 // (#919) Once a sim step on foot: Athletics' walk_10m (every 10 m walked on the ground) and Survival's night (a night
 // lived through: the sun was down a minute or more and came up again with the player alive).
