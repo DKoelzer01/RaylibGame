@@ -507,7 +507,9 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 } // namespace s0spot
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "terraindeltas.h"
 #include <gtest/gtest.h>
+#include <filesystem>
 #include <thread>
 
 namespace {
@@ -767,6 +769,94 @@ TEST(S0Spot, ADroppedBuildJobLeavesNoSpotWaiting) {
     s0spot::StartBuild(7, [](std::string&) { return std::make_unique<s0spot::Spot>(TestInputs()); }, js);
     while (!s0spot::Active()) s0spot::Poll();
     EXPECT_FALSE(ran);
+    s0spot::Reset();
+}
+
+// (#5863) The rock is not saved with the water: after a load the first build reads the saved edits, and gives the columns
+// the water saw before the save.
+TEST(S0Spot, TheBuildAfterALoadHasTheColumnsSeenBeforeTheSave) {
+    constexpr float R = 16000.0f;
+    constexpr int N = 32, NZ = 32;
+    s0spot::Reset();
+    auto field = std::make_shared<PlanetField>(42u, R, false);
+    Planetoid p("s0load", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, R);
+    p.field = field;
+    const Vector3 up{ 0, 1, 0 }, east{ 1, 0, 0 }, north{ 0, 0, -1 };
+    const float floorM = std::floor(field->elevation(up, 0.0f)) - 16.0f;
+    auto dir = [&](int i, int j) {
+        return Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(east, (float)(i - N / 2 + 0.5f) / R),
+                                                          Vector3Scale(north, (float)(j - N / 2 + 0.5f) / R))));
+    };
+    // the box as s0terrain::Build fills it
+    auto build = [&](const TerrainDeltas* deltas) {
+        s0spot::Inputs in;
+        in.radius = R;
+        in.floorRadius = R + floorM;
+        in.east = east; in.north = north; in.up = up;
+        in.rock = swe::Terrain3(N, N, NZ);
+        in.bedUm.assign(N * N, 0);
+        in.lakeUm.assign(N * N, 0);
+        in.sourceMm3s.assign(N * N, 0);
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                const auto solid = s0terrain::ScanColumn(*field, deltas, dir(i, j), floorM, NZ);
+                in.bedUm[(size_t)j * N + i] = solid[0].z1Um;
+                for (int k = 0; k < (int)(solid[0].z1Um / 1000000); ++k) in.rock.set(i, j, k, true);
+                for (size_t s = 1; s < solid.size(); ++s) in.rock.set(i, j, (int)(solid[s].z0Um / 1000000), true);
+            }
+        return std::make_unique<s0spot::Spot>(std::move(in));
+    };
+    struct Columns {
+        std::vector<int64_t> bed;
+        std::vector<bool> rock;
+        bool operator==(const Columns& o) const { return bed == o.bed && rock == o.rock; }
+    };
+    auto seen = [&] {
+        const swe::Hybrid& w = s0spot::Active()->water();
+        Columns c;
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                c.bed.push_back(w.bedUm(i, j));
+                for (int k = 0; k < NZ; ++k) c.rock.push_back(w.terrain().solid(i, j, k));
+            }
+        return c;
+    };
+
+    s0spot::Install(build(nullptr), p.id);
+    const Columns natural = seen();
+    // a trench, a dam, and a tunnel 12 m down, through the game's edit path
+    std::vector<TerrainEdit> edits;
+    auto stroke = [&](int i, int j, float overM, bool carve) {
+        TerrainEdit e{};
+        const Vector3 d = dir(i, j);
+        e.center = Vector3Scale(d, R + field->elevation(d, 0.0f) + overM);
+        e.radius = 2.5f;
+        e.carve = carve;
+        e.fill = !carve;
+        edits.push_back(e);
+    };
+    for (int i = 4; i <= 20; i += 2) stroke(i, 8, -1.0f, true);
+    for (int j = 14; j <= 26; j += 2) stroke(24, j, 1.0f, false);
+    stroke(8, 22, -12.0f, true);
+    ApplyTerrainEdits(p, edits.data(), edits.size());
+    int shut = 0;
+    do shut += s0spot::SendEditedColumns(p).shut;
+    while (s0spot::WaitingColumns() > 0);
+    ASSERT_EQ(shut, 0);
+    const Columns before = seen();
+    ASSERT_FALSE(before == natural);
+
+    const std::filesystem::path tmp = std::filesystem::temp_directory_path() / ("s0load-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(tmp);
+    std::unordered_set<TerrainDeltas::Key> dirty;
+    bool allDirty = true;
+    std::string savedTo;
+    EXPECT_GT(SaveRegionsFor(*p.edits, dirty, allDirty, savedTo, 0, tmp.string()), 0);
+    s0spot::Reset(); // as LoadWorldSave: the spot goes, the saved edits come back, then a build
+    p.edits = LoadRegionsFor(0, tmp.string(), p.edits->strokes);
+    std::filesystem::remove_all(tmp);
+    s0spot::Install(build(p.edits.get()), p.id);
+    EXPECT_TRUE(seen() == before);
     s0spot::Reset();
 }
 #endif
