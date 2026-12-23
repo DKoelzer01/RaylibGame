@@ -6,7 +6,9 @@
 // focus's budgets. Centre: the canvas. Right: the palette. Bottom: what each step costs and does, and the issues. The rules
 // (pins, wires, hit-testing, drafts) are spelleditor.h's; this file draws them (the look: spellstyle.h, spellicons.h) and
 // turns the mouse into its calls. Edits go to a local draft; only Inscribe and Clear slot reach the host: a direct
-// SpellHost_ApplyEdit offline and on a host, a FocusEdit message on a joined client (#2595).
+// SpellHost_ApplyEdit offline and on a host, a FocusEdit message on a joined client (#2595). The right column's "Mine" and
+// "Team" tabs (#2920) keep the draft under a name, load a kept spell into the draft and remove one: the list directly offline
+// and on a host, a SpellLibraryEdit message on a joined client.
 
 #include <cstdint>
 #include <string>
@@ -31,6 +33,11 @@ void SpellTab_TestBox(float x0, float y0, float x1, float y1);
 std::vector<int> SpellTab_TestSelectedNodes();
 bool SpellTab_TestDeleteSelection();
 bool SpellTab_TestUndo();
+void SpellTab_TestShowPane(int pane);                                    // (#2920) 0 parts, 1 own library, 2 team spellbook
+int SpellTab_TestLibraryRows();                                          // kept spells listed by the last frame
+bool SpellTab_TestKeep(int scope, const std::string& name);              // keeps the draft (scope 0 own, 1 team); false: refused
+bool SpellTab_TestLoad(int scope, const std::string& name);              // loads a kept spell into the draft
+bool SpellTab_TestRemove(int scope, const std::string& name);
 bool SpellTab_TestArrow(int dx, int dy, bool ctrl); // (#2917) an arrow key's action on the current draft; true when the graph changed
 void SpellTab_TestWheel(float wheel, bool shift, bool ctrl); // (#3032) a wheel notch over the canvas's centre (+ zooms in / pans left or up)
 void SpellTab_TestView(float& zoom, float& panX, float& panY); // (#3032) the canvas's zoom and its top left in cells
