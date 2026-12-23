@@ -356,9 +356,16 @@ namespace {
         if (!Combat1_On()) return 0;
         return (uint8_t)Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite);
     }
-    void Host_StepRemoteStatus(Remote& r, float dt) { // (#4021) a remote's status timers decay here; the DOT damage stays with #3907.
-        if (!Combat1_On() || r.survival.dead) return;
-        Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
+    // (#4021) A remote's status timers and their damage over time, as Combat_Step runs them for the local player; the
+    // health reaches its client in Vitals.
+    void Host_StepRemoteStatus(Remote& r, float dt) {
+        SurvivalState& sv = r.survival;
+        if (!Combat1_On() || sv.dead) return;
+        const float dot = Status_Step(sv.status, dt, r.player.inWater, sv.resist);
+        if (dot > 0.0f && !sv.invulnerable) {
+            sv.health -= dot;
+            sv.lastHarm = sv.status.poison > 0.0f ? "poison" : sv.status.burn > 0.0f ? "burn" : "bleed";
+        }
     }
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
     void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
@@ -389,6 +396,7 @@ namespace {
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false);
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
             Host_RemoteMagicEvents(world, session, r, (float)(SimTick() - r.tick) * SimDt()); // (#5327)
+            Host_StepRemoteStatus(r, (float)(SimTick() - r.tick) * SimDt()); // (#4021) by the sim time passed, as magic
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
             while (r.inputs.size() > kMaxQueuedInputs) { r.carried |= r.inputs.front().pressed; r.inputs.pop_front(); }
@@ -424,7 +432,7 @@ namespace {
                     const std::string offHand = r.inventory.offHand().id;
                     const bool rmbBlocks = Host_BlocksWith(m.held, HeldItem(session)) && Combat_IsShield(offHand);
                     Combat_BlockStepFor(r.survival, r.skills, offHand, rmbBlocks, in.down(Act::Secondary), SimDt(), false); // (#3433) no status bar on the host
-                    r.player.statusSpeed = 1.0f; // (#3433) status effects set statusSpeed locally; a remote has none
+                    r.player.statusSpeed = Combat1_On() ? Status_SpeedFactor(r.survival.status) : 1.0f; // (#4021) chilled, frozen: as Combat_Step
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
                 if (!m.aboard) EndRide(r);
@@ -442,7 +450,6 @@ namespace {
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 RemoteSurvivalStep(world, r, in, SimDt());
             }
-            Host_StepRemoteStatus(r, (float)SimDt());
         }
     }
     MsgPlayerState StateOf(Scene& world, uint32_t session, const Remote& r) {
@@ -5270,6 +5277,22 @@ TEST(HostStatus, RemoteStatusTimersDecayHere) {
     r.survival.status.poison = 5.0f;
     Host_StepRemoteStatus(r, 1.0f);
     EXPECT_FLOAT_EQ(r.survival.status.poison, 5.0f) << "a dead player's timers stand still";
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusDamageLandsUnlessInvulnerable) {
+    const uint32_t id = 0xF4022;
+    Remote& r = remotes[id];
+    r.survival.health = 100.0f;
+    r.survival.status.poison = 5.0f;
+    Host_StepRemoteStatus(r, 2.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - 2.0f * StatusTune::kPoisonDps, 1e-4f);
+    EXPECT_STREQ(r.survival.lastHarm, "poison");
+    r.survival.invulnerable = true; // creative
+    const float before = r.survival.health;
+    Host_StepRemoteStatus(r, 2.0f);
+    EXPECT_FLOAT_EQ(r.survival.health, before);
+    EXPECT_NEAR(r.survival.status.poison, 1.0f, 1e-4f) << "the timer still runs";
     remotes.erase(id);
 }
 
