@@ -144,7 +144,7 @@ SCENARIO("visual/creature-gait-flat") {
     });
 }
 
-// (#4881) The same pair from 65 m, well past the near shadow map (+-32 m): their shadows lie in the far map, with the far
+// (#4881) The same pair from 93 m, well past the near shadow map (+-32 m): their shadows lie in the far map, with the far
 // shadow spread switched on at Low quality. Checks that the far map is kept while the creatures are drawn over it every
 // frame. The captures must show the shadows moving with the creatures.
 SCENARIO("visual/far-shadow-creature") {
@@ -155,7 +155,7 @@ SCENARIO("visual/far-shadow-creature") {
     s.needsRender = true;
     static bool wasSpread;
     static int wasQuality;
-    s.step("two creatures, the camera 65 m off", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 60.0f, 24.0f); });
+    s.step("two creatures, the camera 93 m off", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 90.0f, 24.0f); });
     s.step("far shadow spread on", 5.0, [](ScenarioCtx& c) {
         wasSpread = c.world.farSpread;
         wasQuality = Scene_ShadowQuality();
