@@ -3061,6 +3061,19 @@ Vector3 AnimalCentre(const Animal& a) {
     const Vector3 p = a.pos.toFloat();
     return Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.5f * s.size.y * (0.6f + 0.4f * a.age)));
 }
+
+// Where it is drawn this frame: between the last two simulation steps (#315; a jump over 2 m is a teleport).
+static DVec3 DrawnPos(const Animal& a) {
+    if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) return a.prevPos + (a.pos - a.prevPos) * (double)SimAlpha();
+    return a.pos;
+}
+
+// (#1712) AnimalCentre where it is drawn, in render space.
+Vector3 DrawnCentre(const Scene& world, const Planetoid& body, const Animal& a) {
+    const DVec3 p = DrawnPos(a);
+    const Vector3 up = Vector3Normalize(p.toFloat());
+    return RenderPos(world, body, p + DVec3(up) * (double)(0.5f * species[a.species].size.y * (0.6f + 0.4f * a.age)));
+}
 } // namespace
 
 int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radius, Vector3* at) {
@@ -3141,7 +3154,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     int lockIdx = gLockNet ? IndexOfNet(gLockNet) : -1;
     if (gLockNet && (lockIdx < 0 || animals[lockIdx].body != here->name ||
                      Vector3Distance(AnimalCentre(animals[lockIdx]), eye) > MeleeTune::kLockKeep)) { gLockNet = 0; lockIdx = -1; }
-    gLockScreen = lockIdx >= 0 ? GetWorldToScreen(here->toWorld(AnimalCentre(animals[lockIdx])), world.camera) : Vector2{ -1.0f, -1.0f };
+    gLockScreen = lockIdx >= 0 ? GetWorldToScreen(DrawnCentre(world, *here, animals[lockIdx]), world.camera) : Vector2{ -1.0f, -1.0f };
 
     // A creature the light swing would reach (from the view as it is now).
     auto inArc = [&]() {
@@ -3300,7 +3313,9 @@ void Animals_LockOnView(Scene& world, float dt) {
     const int i = gLockNet ? IndexOfNet(gLockNet) : -1;
     Planetoid* here = player.nearest;
     if (i < 0 || !here || player.flyMode) { gLockPrevNet = 0; return; }
-    const Vector3 to = Vector3Subtract(here->toWorld(AnimalCentre(animals[i])), world.camera.position);
+    // (#1712) The creature where it is drawn, from the eye as drawn: the last step's position against a camera between steps
+    // (or last frame's) made the bearing, and so the view, shake with the frame time.
+    const Vector3 to = Vector3Subtract(DrawnCentre(world, *here, animals[i]), world.camera.position);
     // (#1216 playtest: "does not lock to the enemy hard enough when strafing sideways") The ease alone trails a target whose
     // bearing keeps turning (strafing at 5 m/s, 3 m away: ~1.7 rad/s x 0.12 s = ~11 degrees behind). First the view turns
     // with the bearing's own change since last frame, then the ease takes out what is left of the offset.
@@ -3610,12 +3625,11 @@ static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string
     auto bit = bodies.find(a.body);
     Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
     if (!body) return false;
-    // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
-    DVec3 at = a.pos;
+    // Between the last two simulation steps (#315): smooth at any frame rate.
+    const DVec3 at = DrawnPos(a);
     float heading = a.heading;
     if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) {
         const double al = SimAlpha();
-        at = a.prevPos + (a.pos - a.prevPos) * al;
         heading = a.prevHeading + remainderf(a.heading - a.prevHeading, 2.0f * PI) * (float)al;
     }
     v.at = at;
@@ -5468,6 +5482,13 @@ TEST(AnimalHusbandry, PaysOncePerFeedAndProductAndAppliesPerks) {
     inventory.clear();
 }
 #endif
+bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {
+    if (i < 0 || i >= (int)animals.size()) return false;
+    Planetoid* body = BodyNamed(world, animals[i].body);
+    if (!body) return false;
+    out = DrawnCentre(world, *body, animals[i]);
+    return true;
+}
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
 void Animals_TestPin(int i, Vector3 pos, Vector3 face) {
     if (i < 0 || i >= (int)animals.size()) return;
