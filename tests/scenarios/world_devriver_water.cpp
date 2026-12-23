@@ -110,6 +110,7 @@ struct Sum {
 
 void Gaps(const PlanetField& f, const std::vector<Seg>& segs, Vector3 o, Vector3 e, Vector3 n) {
     for (float fp : { 1.0f, 2.0f, 4.0f, 8.0f }) {
+        if (std::getenv("RAYLIBGAME_WATERGAP_MINFP") && fp < atof(std::getenv("RAYLIBGAME_WATERGAP_MINFP"))) continue;
         Mesh mesh{ f, fp, o, e, n, {} };
         RealMesh real{ f, 2 + (int)std::lround(std::log2(fp)), {} };
         const bool useReal = std::getenv("RAYLIBGAME_WATERGAP_REAL") != nullptr;
