@@ -4138,6 +4138,39 @@ void Factory::SetRemoteForge(uint64_t body, uint32_t plot, int part, const Forge
     remoteForge.clear(); // the host sends the one anvil we watch: an older session is a ghost
     if (v && v->pattern) remoteForge[std::make_tuple(body, plot, part)] = *v;
 }
+std::string Factory::AnvilJobItem(uint64_t body, uint32_t plot, int part) {
+    MachineView v;
+    if (remoteMode) v = View(body, plot, part);
+    else { // the sim itself, not View: no one-tick blank for an anvil not yet watched, and the host's watch stays where it is
+        std::lock_guard<std::mutex> lock(simMutex);
+        PlotSim* p = FindPlot(body, plot);
+        auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+        if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return "";
+        const Machine& m = p->machines[it->second];
+        FillView(*p, part, v);
+        const bool loaded = std::any_of(v.inSlots.begin(), v.inSlots.end(), [](const auto& s) { return !s.first.empty(); });
+        if (loaded && m.recipe >= 0 && !tables.recipes[m.recipe].out.empty()) return tables.name(tables.recipes[m.recipe].out[0].item);
+    }
+    std::string first;
+    for (size_t i = 0; i < v.inSlots.size(); ++i) {
+        if (v.inSlots[i].first.empty()) continue;
+        if (!v.inData[i].empty()) return v.inSlots[i].first; // a composed copy: the anvil's own job comes first (AnvilJob)
+        if (first.empty()) first = v.inSlots[i].first;
+    }
+    if (first.empty()) return "";
+    auto here = [&](const Stack& want) {
+        int n = 0;
+        for (const auto& s : v.inSlots) if (s.first == tables.name(want.item)) n += s.second;
+        return n >= want.count;
+    };
+    for (const auto& s : v.inSlots) // as the sim picks: the leftmost stack some recipe can use, then file order
+        for (const auto& r : tables.recipes) {
+            if (r.machine != PartType::Anvil || r.out.empty() || (!v.pick.empty() && tables.name(r.out[0].item) != v.pick)) continue;
+            if (std::any_of(r.in.begin(), r.in.end(), [&](const Stack& w) { return tables.name(w.item) == s.first; }) && std::all_of(r.in.begin(), r.in.end(), here))
+                return tables.name(r.out[0].item);
+        }
+    return v.pick.empty() ? first : v.pick;
+}
 bool Factory::QuickForge(uint64_t body, uint32_t plot, int part) { // under the normal lock: the strike path's wear needs a sure answer
     if (remoteMode) { ForgeSessionView v; return ForgeSession(body, plot, part, v) && v.quick; }
     std::lock_guard<std::mutex> lock(simMutex);
@@ -7661,6 +7694,44 @@ TEST(Factory, AJoinedSmithsCapScoresHisPieceAndTheStrokeCountIsCapped) {
     Factory::SetRemoteForge(7, 97, 0, nullptr);
     EXPECT_FALSE(Factory::ForgeSession(7, 97, 0, none));
     Factory::SetRemote(false);
+    plots.clear(); plotIndexDirty = true;
+}
+// (#5373) The job the hammer gate reads: the recipe in progress (armour from steel plate asks no tier, a steel hammer head one
+// less), "" with no inputs, the copy itself for a composed one; a joined client reads the same from the view.
+TEST(Factory, AnAnvilsJobIsTheRecipeItWorksOn) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L;
+    L.body = 7; L.plot = 98; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 98);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    EXPECT_EQ(Factory::AnvilJobItem(7, 98, 0), "") << "bare";
+    auto put = [&](std::initializer_list<const char*> items, const char* pick) {
+        for (int i = 0; i < kSlots; ++i) anvil.in[i] = Stack{};
+        anvil.recipe = -1; anvil.pick = pick ? tables.item(pick) : -1;
+        for (const char* id : items) { int b = 0; InsertInto(anvil, tables.item(id), 1, false, b); }
+        anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active);
+        return Factory::AnvilJobItem(7, 98, 0);
+    };
+    auto joined = [&] { // the same inputs as a joined client sees them
+        MachineView v; FillView(ps, 0, v);
+        Factory::SetRemote(true); Factory::SetRemoteView({ 7, 98, 0 }, v);
+        const std::string job = Factory::AnvilJobItem(7, 98, 0);
+        Factory::SetRemote(false);
+        return job;
+    };
+    EXPECT_EQ(put({ "steel_ingot" }, "steel_hammer_head"), "steel_hammer_head");
+    EXPECT_EQ(joined(), "steel_hammer_head");
+    EXPECT_EQ(put({ "steel_plate", "fibre_lining", "steel_fittings" }, nullptr), "armour_head") << "not its first input";
+    EXPECT_EQ(joined(), "armour_head");
+    EXPECT_EQ(put({ "steel_ingot" }, "steel_pick_head"), "steel_pick_head") << "too few ingots to start: the picked one";
+    EXPECT_EQ(joined(), "steel_pick_head");
+    anvil.in[0] = Stack{}; anvil.in[0].item = tables.item("tool_pickaxe"); anvil.in[0].count = 1; anvil.in[0].data = Composed_MakeData("steel");
+    EXPECT_EQ(joined(), "tool_pickaxe") << "a composed copy: its repair, any hammer";
     plots.clear(); plotIndexDirty = true;
 }
 // (#1271 L6c) The LV assembler: on a generator's power it assembles basic circuits from their parts; switched to
