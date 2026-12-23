@@ -37,7 +37,7 @@ inline float RiverCoarseFp(float fp) { // the footprint the rule sees: 0 with th
 inline float RiverCoarseReach(float fp) { return 0.6f * std::clamp(fp - 1.0f, 0.0f, 7.0f); }
 inline float RiverCoarseDrop(float fp, float slope) {
     const float over = std::clamp(fp - 1.0f, 0.0f, 7.0f);
-    return 0.6f * std::min(1.0f, over / 3.0f) + std::min(4.2f, 2.0f * std::max(slope, 0.0f) * over);
+    return 0.6f * std::min(1.0f, over / 3.0f) + std::min(4.2f, 2.5f * std::max(slope, 0.0f) * over);
 }
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by
