@@ -56,7 +56,8 @@ TEST(Caches, ApplyTeamGivesATomePageAndTheShippedPagesExist) {
     Tome_Reset();
     CacheRoll page; page.kind = CacheReward::Page; page.id = "wider_sight";
     CacheRoll ghost; ghost.kind = CacheReward::Page; ghost.id = "no_such_page";
-    Caches_ApplyTeam(7, { page, ghost });
+    std::vector<CacheRoll> found{ page, ghost };
+    Caches_ApplyTeam(7, found);
     EXPECT_TRUE(Tome_Team(7).Has("wider_sight"));
     EXPECT_FALSE(Tome_Team(7).Has("no_such_page"));
     EXPECT_FALSE(Tome_Team(8).Has("wider_sight")) << "only the opening team's tome";
