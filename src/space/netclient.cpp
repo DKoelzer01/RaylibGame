@@ -366,7 +366,7 @@ namespace {
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
-                } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove) { // (#2054) the server's belt layout
+                } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove || e.op == NetPartOp::TubeFilter) { // (#2054, #1695) the server's belt layout
                     NetClient_ApplyBeltEdit(*plot, e);
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
@@ -1239,6 +1239,7 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
 
 bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
     if (e.op == NetPartOp::BeltRemove) return plot.removeBelt((int)e.belt.id);
+    if (e.op == NetPartOp::TubeFilter) return plot.setRunFilter((int)e.belt.id, e.belt.filter); // (#1695)
     if (e.op != NetPartOp::BeltAdd || e.belt.id == 0) return false;
     ConduitRun run;
     run.material = e.belt.material;
@@ -1264,6 +1265,14 @@ uint32_t NetClient_RequestBelt(NetClient& c, const Planetoid& body, const Plot& 
         q.op = NetPartOp::BeltAdd; q.belt.material = run.material;
         for (const CInt3& p : run.points) { q.belt.points.push_back(p.x); q.belt.points.push_back(p.y); q.belt.points.push_back(p.z); }
     }
+    SendMsg(c, q);
+    return q.seq;
+}
+
+uint32_t NetClient_RequestTubeFilter(NetClient& c, const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter) {
+    if (c.state != NetClient::State::Joined || runId <= 0 || filter.size() > kNetTubeFilterMax) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.op = NetPartOp::TubeFilter; q.body = body.netId; q.plot = plot.id; q.belt.id = (uint32_t)runId; q.belt.filter = filter;
     SendMsg(c, q);
     return q.seq;
 }
