@@ -9,6 +9,7 @@
 #include "player.h"
 #include "playersession.h"
 #include "plots.h"
+#include "storage.h"
 #include "terraintool.h"
 #include "world.h"
 #include <raylib.h>
@@ -41,7 +42,8 @@ SCENARIO("ui/q-press") {
         terrainTool.creative = false;
         buildTool.active = false;
         LocalSession().player.flyMode = false;
-        const Vector3 dir = c.spawnDirLocal();
+        // At the player's feet, not the spawn direction: the chest has to be within reach for Q to deposit.
+        const Vector3 dir = Vector3Normalize(c.body->toLocalOf(player.position, c.world.renderOrigin));
         const float ground = c.field->radius + c.field->elevation(dir);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         Plot* plot = c.body->plots->plotFor(Vector3Scale(dir, ground + 0.05f), 0.0f, true);
@@ -64,6 +66,7 @@ SCENARIO("ui/q-press") {
 
     s.step("Q over the dirt", 10.0, [](ScenarioCtx& c) {
         if (c.frame - frame0 < 5) return false;
+        c.check("the chest is in reach", !Storage_NearbyChests(c.world).empty());
         PressQ(c);
         return true;
     });
@@ -79,6 +82,7 @@ SCENARIO("ui/q-press") {
 
     s.step("Q over no item", 10.0, [](ScenarioCtx& c) {
         if (c.frame - frame0 < 3) return false;
+        c.check("the chest is still in reach", !Storage_NearbyChests(c.world).empty());
         PressQ(c);
         return true;
     });
