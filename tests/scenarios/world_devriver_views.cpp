@@ -25,10 +25,10 @@ Vector3 Dir(float latDeg, float lonDeg) {
 }
 
 float Ground(const PlanetField& f, Vector3 p) { return f.elevation(Vector3Normalize(p), 0.0f); }
-// Is the ray from eye to target over the ground, the last few metres at the subject not counted?
-bool Sees(const PlanetField& f, Vector3 eye, Vector3 at) {
+// Is the ray from eye to target over the ground, the last `skip` metres (at least 4% of the way) at the subject not counted?
+bool Sees(const PlanetField& f, Vector3 eye, Vector3 at, float skip = 4.0f) {
     const float len = Vector3Distance(eye, at);
-    for (float x = 1.0f; x < len - std::max(4.0f, 0.04f * len); x += std::max(1.0f, len / 300.0f)) {
+    for (float x = 1.0f; x < len - std::max(skip, 0.04f * len); x += std::max(1.0f, len / 300.0f)) {
         const Vector3 q = Vector3Lerp(eye, at, x / len);
         if (Ground(f, q) + 0.2f > Vector3Length(q) - f.radius) return false;
     }
@@ -88,18 +88,23 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
             printf("devriver: cliff at %.5f %.5f falls %.0f m over 40 m, seen %d\n", v.atLat, v.atLon, best, (int)seen);
         }
         const Vector3 n = Dir(v.atLat, v.atLon), east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
-        const Vector3 at = n * (R + v.atAlt), off = Vector3Subtract(Dir(v.eyeLat, v.eyeLon), n) * R;
-        const float e0 = Vector3DotProduct(off, east), n0 = Vector3DotProduct(off, north);
-        const float dist = std::sqrt(e0 * e0 + n0 * n0), bearing = std::atan2(n0, e0);
-        const bool eyeLevel = v.name.rfind("eye", 0) == 0 && v.name.rfind("eye-cliff", 0) != 0;
-        bool clear = false;
-        Vector3 eye = Dir(v.eyeLat, v.eyeLon) * (R + v.eyeAlt);
         auto floorAt = [&](Vector3 q) {
             const float h = f.elevation(q, 0.0f), w = f.waterElevation(q, 0.0f);
             return w != PlanetField::kNoWater ? std::max(h, w) : h;
         };
-        // Eye and "fall" cameras stand on a bank, never over water.
+        const bool eyeLevel = v.name.rfind("eye", 0) == 0 && v.name.rfind("eye-cliff", 0) != 0;
+        // Eye and "fall" cameras stand on a bank, never over water, and aim no lower than the water or ground there (a
+        // subject under it can't be seen from anywhere).
         const bool onBank = eyeLevel || v.name.rfind("fall", 0) == 0;
+        const float water = f.waterElevation(n, 0.0f);
+        printf("devriver: subject of %s: asked %.2f, ground %.2f, water %.2f\n", v.name.c_str(), v.atAlt, f.elevation(n, 0.0f),
+               water == PlanetField::kNoWater ? -9999.0f : water);
+        if (onBank) v.atAlt = std::max(v.atAlt, floorAt(n) + 0.2f);
+        const Vector3 at = n * (R + v.atAlt), off = Vector3Subtract(Dir(v.eyeLat, v.eyeLon), n) * R;
+        const float e0 = Vector3DotProduct(off, east), n0 = Vector3DotProduct(off, north);
+        const float dist = std::sqrt(e0 * e0 + n0 * n0), bearing = std::atan2(n0, e0);
+        bool clear = false;
+        Vector3 eye = Dir(v.eyeLat, v.eyeLon) * (R + v.eyeAlt);
         auto dry = [&](Vector3 q) {
             const float w = f.waterElevation(q, 0.0f);
             return w == PlanetField::kNoWater || f.elevation(q, 0.0f) > w + 0.3f;
@@ -124,15 +129,25 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
                 }
             if (clear) printf("devriver: fall camera %.0f m over the subject's water, %.0f m away\n", Vector3Length(eye) - R - v.atAlt, Vector3Distance(eye, at));
         }
-        for (float m : { 1.0f, 1.4f, 0.7f, 2.0f, 3.0f })
+        // Eye views: the nearest dry standing spot that sees the water to within a metre of the subject (a narrow channel is
+        // hidden by its own bank from further off).
+        for (float away : { 8.0f, 12.0f, 18.0f, 25.0f, 32.0f, 40.0f, 50.0f, 65.0f, 90.0f })
             for (float turn : { 0.0f, 25.0f, -25.0f, 50.0f, -50.0f, 80.0f, -80.0f, 120.0f, -120.0f, 180.0f }) {
                 if (clear || !eyeLevel) break;
                 const float a = bearing + turn * DEG2RAD;
-                const Vector3 q = Vector3Normalize(n * R + east * (std::cos(a) * dist * m) + north * (std::sin(a) * dist * m));
-                eye = q * (R + f.elevation(q, 0.0f) + 1.7f); // standing height
-                clear = dry(q) && Sees(f, eye, at);
+                const Vector3 q = Vector3Normalize(n * R + east * (std::cos(a) * away) + north * (std::sin(a) * away));
+                const Vector3 spot = q * (R + f.elevation(q, 0.0f) + 1.7f); // standing height
+                if (!dry(q) || !Sees(f, spot, at, 1.0f)) continue;
+                eye = spot;
+                clear = true;
             }
-        for (int up = 0; !eyeLevel && !clear && up < 12; ++up) {
+        // No bank spot found: stand off towards the start point, above the ground (never left at the start point, which is
+        // far underground), and rise until the subject shows. Reported as BLOCKED if it never does.
+        if (!clear && onBank) {
+            const Vector3 q = Vector3Normalize(n * R + east * (std::cos(bearing) * 60.0f) + north * (std::sin(bearing) * 60.0f));
+            eye = q * (R + std::max(floorAt(q) + 8.0f, v.atAlt + 15.0f));
+        }
+        for (int up = 0; !clear && up < 12; ++up) {
             clear = Sees(f, eye, at);
             if (!clear) eye = Vector3Normalize(eye) * (Vector3Length(eye) + 25.0f);
         }
@@ -226,7 +241,7 @@ SCENARIO("world/devriver-views") {
         if (!WorldIdle()) gIdleSince = -1.0;
         else if (gIdleSince < 0.0) gIdleSince = c.wall;
         const bool settled = t > 5.0 && gIdleSince >= 0.0 && c.wall - gIdleSince > 2.0;
-        if (!settled && t < 150.0) return false;
+        if (!settled && t < 270.0) return false;
         c.grab(v.name);
         Caption(v.name);
         printf("devriver: camera %s in this variant: %s\n", v.name.c_str(), Sees(*c.field, eye, at) ? "clear" : "BLOCKED");

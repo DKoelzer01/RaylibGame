@@ -1,5 +1,6 @@
-# picked with RAYLIBGAME_DEVPATCH_PICK=2; start points: valley and fall by hand (board 7672), eyes from make_patch.py
-view valley 68.9573783 0.1146903 894.00 69.5611430 -2.3545150 244.00
+# picked in the job (RAYLIBGAME_DEVPATCH_PICK=1); start points: valley on the main stem where it is on the mountain flank,
+# fall where the variants differ most (board 7672), eyes from make_patch.py
+view valley 69.2500000 -2.2000000 800.00 69.6101599 -3.2122963 489.00
 view fall 69.5774660 -2.7621542 -1000.00 69.6124340 -3.0178490 432.10
 view eye-third 69.7756348 7.4313173 -1000.00 69.8055954 7.4138741 19.67
 view eye-twothirds 68.8159790 15.1879425 -1000.00 68.8415146 15.1414595 13.32
