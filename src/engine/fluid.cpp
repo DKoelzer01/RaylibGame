@@ -1717,6 +1717,7 @@ void RunJob() {
         bool records = false; // its column records were computed this publish (#3450)
         bool handFlip = false; int flipBox[4] = {}; // (#3453) columns the height surface took or gave back this publish: their x0 y0 x1 y1 (the chunks there redraw their flags)
         std::string diag; // (#3895) RAYLIBGAME_FLUID_DIAG lines for this brick (empty when off)
+        std::array<uint64_t, 4> wetAbove{}; // (#5528) thinning pass: columns with water in the brick above's bottom row
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1764,7 +1765,7 @@ void RunJob() {
                             const bool ground = b.shut[i] > 0 || (z > 0 ? (b.flags[Idx(x, y, z - 1)] & kSolid) != 0
                                                                         : b.nbr[4] && (b.nbr[4]->flags[Idx(x, y, B - 1)] & kSolid) != 0);
                             if (!ground || !DryStep(f, filmThin, soilCell)) continue;
-                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : b.nbr[5] && b.nbr[5]->fill[Idx(x, y, 0)] != 0)) continue; // water over it: deeper than a puddle
+                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : ((out.wetAbove[y >> 2] >> ((y & 3) * B + x)) & 1u) != 0)) continue; // water over it: deeper than a puddle
                             b.fill[i] = (uint8_t)(f <= 2 ? 0 : f - 1);
                             ledgerUnits[kLedgerDried] += f <= 2 ? f : 1;
                             dried = true;
@@ -1980,6 +1981,14 @@ void RunJob() {
     {
         const int n = (int)outs.size();
         const int parts = std::max(1, std::min(n / 64, CpuThreads()));
+        // (#5528) Read before any brick dries: the brick above may dry its bottom row in this same pass, and whether it
+        // had by then depended on the order, so on the thread count. Only a thinning pass asks (puddles, not films).
+        if (filmThin)
+            for (PubOut& out : outs)
+                if (const Brick* up = out.b->nbr[5]; up && !out.b->active)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x)
+                            if (up->fill[Idx(x, y, 0)]) out.wetAbove[y >> 2] |= 1ull << ((y & 3) * B + x);
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
         // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
         // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.
@@ -5424,6 +5433,45 @@ TEST(FluidFilmDry, SleepingBricksWithNothingToDrySkipTheCellWalkWithIdenticalRes
     EXPECT_EQ(skip.scanned + skip.skipped, full.scanned) << "every sleeping brick is either walked or skipped";
     EXPECT_LT(skip.scanned, full.scanned / 4) << "the walk shrinks to the edited bricks and the bricks that dried something";
     EXPECT_GT(skip.skipped, 0);
+}
+
+// (#5528) The thinning pass asks whether water lies over a puddle's top cell. A speck in the brick above dries in the same
+// pass: the answer is the fill from before the pass, not whichever brick happened to be walked first.
+TEST(FluidFilmDry, WaterOverAPuddleIsReadBeforeTheBrickAboveDries) {
+    constexpr int kPairs = 16; // enough stacks that the bricks' walk order puts some upper brick before its lower one
+    gCpuSlots = false; gCpuLod = false; gDryPasses = kFilmThinEvery - 1; // the next dry pass thins
+    const int puddle = kindMinSpread[0]; // not a film
+    ASSERT_LT(puddle, (int)(kPuddleDryDepth * 255.0f / WaterField::CellSize())) << "a shallow puddle";
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* low[kPairs]; Brick* high[kPairs];
+    const int top = Idx(5, 9, B - 1), bottom = Idx(5, 9, 0);
+    const int open = Idx(6, 9, B - 1); // the control: the next column, nothing over it
+    for (int p = 0; p < kPairs; ++p) {
+        auto lo = std::make_unique<Brick>(), hi = std::make_unique<Brick>();
+        lo->bi = hi->bi = 2 * p; hi->bk = 1;
+        low[p] = lo.get(); high[p] = hi.get();
+        lo->nbr[5] = hi.get(); hi->nbr[4] = lo.get();
+        lo->ready = hi->ready = true; lo->active = hi->active = false;
+        lo->shut[top] = 1; lo->fill[top] = (uint8_t)puddle;
+        lo->shut[open] = 1; lo->fill[open] = (uint8_t)puddle;
+        hi->shut[bottom] = 1; hi->fill[bottom] = 2; // a speck: dries in this pass
+        s.bricks[Key(2 * p, 0, 0)] = std::move(lo);
+        s.bricks[Key(2 * p, 0, 1)] = std::move(hi);
+    }
+    sites.push_back(std::move(site));
+    gFilmDryDue = true;
+    RunJob();
+    for (int p = 0; p < kPairs; ++p) {
+        EXPECT_EQ((int)high[p]->fill[bottom], 0) << "pair " << p;
+        EXPECT_EQ((int)low[p]->fill[top], puddle) << "pair " << p << ": water lay over it when the pass began";
+        EXPECT_EQ((int)low[p]->fill[open], puddle - 1) << "pair " << p << ": an uncovered puddle thins";
+    }
+    CpuSlotTableClear();
+    sites.pop_back();
+    WaterField::Clear();
 }
 
 namespace {
