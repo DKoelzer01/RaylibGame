@@ -73,7 +73,7 @@ std::vector<LogEntry> MakeLog(int ticks) {
     std::mt19937 rng(7);
     std::vector<LogEntry> log;
     for (int t = 0; t < ticks; ++t)
-        for (int k = (int)(rng() % 3); k > 0; --k) log.push_back({ (uint64_t)t, { (int)(rng() % 16), rng() } });
+        for (int k = (int)(rng() % 3); k > 0; --k) log.push_back({ (uint64_t)t, { (int)(rng() % 16), (uint32_t)rng() } });
     return log;
 }
 
@@ -230,7 +230,7 @@ TEST(S0StepRunner, Stress) {
             ++made;
             for (int i = (int)(rng() % 20); i > 0; --i) {
                 const uint32_t what = rng() % 8;
-                if (what < 4) r.submit((int)(rng() % 3), { { r.nextTick(), { (int)(rng() % 16), rng() } } });
+                if (what < 4) r.submit((int)(rng() % 3), { { r.nextTick(), { (int)(rng() % 16), (uint32_t)rng() } } });
                 else if (what == 4) js.clearQueued();
                 else if (what == 5) r.wait();
                 else r.poll();
