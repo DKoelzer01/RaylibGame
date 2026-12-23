@@ -23,7 +23,7 @@ read only when frames are on and the rocket is flying). It is written only while
 ordinary plot of its body, and loading the `rocket` line calls `Rocket_Reset`, so a player boarded on the pad is on
 foot after a load.
 
-**Station.** `station <parentName> <r xyz> <v xyz> <rot xyz> <radius>`, its plots and machines, `station_id <netId>`.
+**Station.** `station <parentName> <r xyz> <v xyz> <rot xyz> <radius>`, its plots and machines, `station_id <netId>`, `station_reserve <m3>`.
 Elements are rebuilt from r and v; the parent is found by name.
 
 **Ring rocks** (outside the extras block, written by `RingSystem::save` after the bodies). `ringrock <ringNo> <rock> strokes <N>` with plots and machines; the body save skips `vehicle` bodies

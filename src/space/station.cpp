@@ -9,6 +9,7 @@
 #include "frames.h"
 #include "stationvolumes.h"
 #include "spacesounds.h"
+#include "rocket.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -33,6 +34,7 @@ namespace {
     struct Station {
         std::unordered_map<uint32_t, PlotAir> air; // by plot id
         double lastAirStep = 0.0; // WorldTime() of the last air step (#1275)
+        float reserve = 0.0f;     // (#1275) air reserve, m^3 at 1 atm: rooms refill from it; canisters fill it (saved)
         uint64_t body = 0, parent = 0;
         std::string parentName;
         double mu = 1.0, a = 1.0, e = 0.0, n = 0.0, M0 = 0.0, t0 = 0.0;
@@ -220,7 +222,7 @@ void Station_Update(Scene& world) {
                 PlotAir& pa = EnsureAir(*it, *plot);
                 for (size_t i = 0; i < pa.pressure.size(); ++i) {
                     const bool thin = pa.pressure[i] < 0.5f;
-                    Station_StepRoomAir(pa.pressure[i], (float)dt, pa.hasCore);
+                    Station_StepRoomAir(pa.pressure[i], (float)dt, pa.hasCore, pa.rooms[i].volume, it->reserve);
                     if (thin && pa.pressure[i] >= 0.5f) SpaceSound_PlayAt(SpaceCue::Pressurise, RoomPos(*b, *plot, pa.rooms[i])); // breathable again
                 }
             }
@@ -244,6 +246,21 @@ bool Station_Pressurised(Planetoid& body, DVec3 worldPos) {
         }
     }
     return false;
+}
+
+float Station_AirReserve(const Planetoid& body) {
+    for (const Station& s : stations) if (s.body == body.id) return s.reserve;
+    return 0.0f;
+}
+
+float Station_AddAir(Planetoid& body, float m3) {
+    for (Station& s : stations) {
+        if (s.body != body.id) continue;
+        const float added = std::max(0.0f, std::min(m3, Rocket_StationAirCapacity() - s.reserve));
+        s.reserve += added;
+        return added;
+    }
+    return 0.0f;
 }
 
 DockPortCheck Station_DockPort(Planetoid& body, DVec3 ship, double range) {
@@ -320,6 +337,7 @@ void Station_Save(FILE* f) {
         b->plots->save(f, b->netId);
         Factory::Save(f, b->id);
         fprintf(f, "station_id %llu\n", (unsigned long long)b->netId); // its own line: older builds skip it (#317)
+        fprintf(f, "station_reserve %.2f\n", s.reserve); // (#1275)
     }
 }
 
@@ -328,6 +346,12 @@ bool Station_LoadLine(const char* tok, FILE* f) {
         unsigned long long id = 0;
         if (fscanf(f, " %llu", &id) == 1 && id != 0 && lastStationLoaded && !stations.empty())
             if (Planetoid* b = Body(stations.back().body)) { b->netId = id; NetId_Note(id); }
+        return true;
+    }
+    if (strcmp(tok, "station_reserve") == 0) { // (#1275) the station loaded last
+        float m3 = 0.0f;
+        if (fscanf(f, " %f", &m3) == 1 && lastStationLoaded && !stations.empty())
+            stations.back().reserve = m3 > 0.0f ? std::min(m3, Rocket_StationAirCapacity()) : 0.0f;
         return true;
     }
     if (strcmp(tok, "station") != 0) return false;
@@ -349,6 +373,7 @@ bool Station_LoadLine(const char* tok, FILE* f) {
     s.parentName = par->name;
     s.mu = Mu(*par);
     s.rotation = { ex, ey, ez };
+    s.reserve = Rocket_StationAirCapacity(); // (#1275) a save without a "station_reserve" line loads full
     if (!Elements(s, DVec3(rx, ry, rz), DVec3(vx, vy, vz), WorldTime())) return true;
     auto body = std::make_unique<Planetoid>("station", par->worldPos + DVec3(rx, ry, rz), std::make_shared<EmptyField>(extent), extent);
     body->netId = NetId_Allocate(NetKind::Station); // a save from before #317; its "station_id" line replaces it
@@ -369,7 +394,6 @@ void Station_Init(Scene* world) { gScene = world; }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "stationair.h"
-#include "rocket.h"
 #include "dockaid.h"
 
 namespace {
@@ -457,7 +481,8 @@ TEST(StationAirStep, ADestroyedWallBreachesAndRepairBringsAnEmptyRoomThatRefills
     PlotAir& pa = EnsureAir(s, p);
     ASSERT_EQ(pa.rooms.size(), 1u);
     EXPECT_EQ(pa.pressure[0], 0.0f);
-    Station_StepRoomAir(pa.pressure[0], 1.0f, pa.hasCore);
+    float reserve = 100.0f;
+    Station_StepRoomAir(pa.pressure[0], 1.0f, pa.hasCore, pa.rooms[0].volume, reserve);
     EXPECT_GT(pa.pressure[0], 0.0f);
 }
 
@@ -473,6 +498,29 @@ TEST(StationAirStep, ADestroyedCoreDoesNotRefill) {
     EXPECT_FALSE(EnsureAir(s, p).hasCore);
     Rocket_DamagePart(p, core, -1.0f);
     EXPECT_TRUE(EnsureAir(s, p).hasCore);
+}
+
+TEST(StationReserve, AddAirClampsAndTheLineSetsIt) { // (#1275; no Scene: the station is pushed by hand)
+    Planetoid body("station", DVec3(0, 0, 0), std::make_shared<EmptyField>(6.0f), 6.0f);
+    Station s;
+    s.body = body.id;
+    stations.push_back(s);
+    const float cap = Rocket_StationAirCapacity();
+    ASSERT_GT(cap, 0.0f);
+    EXPECT_EQ(Station_AirReserve(body), 0.0f); // a new station starts empty
+    EXPECT_EQ(Station_AddAir(body, 10.0f), 10.0f);
+    EXPECT_EQ(Station_AddAir(body, cap), cap - 10.0f); // only what fits
+    EXPECT_EQ(Station_AirReserve(body), cap);
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    fputs(" 12.50\n", f);
+    rewind(f);
+    lastStationLoaded = true;
+    EXPECT_TRUE(Station_LoadLine("station_reserve", f));
+    EXPECT_EQ(Station_AirReserve(body), 12.5f);
+    fclose(f);
+    lastStationLoaded = false;
+    stations.pop_back();
 }
 
 namespace {

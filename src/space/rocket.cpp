@@ -50,6 +50,7 @@ namespace {
     std::map<std::string, PartStat> partStats;
     std::map<std::string, float> materialMass;  // kg per cell
     float fuelPerItem = 100.0f;
+    float stationAirPerCanister = 20.0f, stationAirCapacity = 200.0f; // (#1275) m^3; ship_parts.txt
     bool loaded = false;
 
     // Flight state.
@@ -110,6 +111,8 @@ namespace {
             ss >> first;
             if (first == "material") { std::string m; float kg; if (ss >> m >> kg) materialMass[m] = kg; continue; }
             if (first == "fuel") { std::string id; float kg; if (ss >> id >> kg) fuelPerItem = kg; continue; }
+            if (first == "station_air_canister") { float m3; if (ss >> m3 && m3 > 0.0f) stationAirPerCanister = m3; continue; }
+            if (first == "station_air_capacity") { float m3; if (ss >> m3) stationAirCapacity = m3; continue; }
             if (first == "heat") { std::string id; float c; if (ss >> id >> c) heatLimit[id] = c; continue; }
             std::vector<std::string> cols;
             size_t start = 0, bar;
@@ -872,6 +875,11 @@ bool Rocket_Exit(Scene& world) {
     return true;
 }
 
+static bool HasStationCore(const Plot& plot) {
+    for (const Part& p : plot.parts) if (p.type == PartType::StationCore) return true;
+    return false;
+}
+
 void Rocket_SetThrottle(float t) { throttle = std::clamp(t, 0.0f, 1.0f); }
 void Rocket_SetAutopilot(RocketAutopilot mode, double target) { autopilot = mode; autoTarget = target; }
 
@@ -933,7 +941,9 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (in.hit(Act::Insert)) {
             const int n = Rocket_LoadFuel(*hit, 1 << 20);
             const int air = Rocket_LoadAir(*hit, 1 << 20);
-            if (n > 0 || air > 0) GameUI_Toast(TextFormat("Loaded %d rocket fuel (%.0f kg), %d oxygen canister(s) (%d min of air)", n, n * fuelPerItem, air, air * 10));
+            const int station = Rocket_LoadStationAir(*body, *hit, 1 << 20);
+            if (station > 0) GameUI_Toast(TextFormat("Station air: added %d oxygen canister(s), reserve %.0f of %.0f m3; loaded %d rocket fuel, %d cockpit/cabin canister(s)", station, Station_AirReserve(*body), Rocket_StationAirCapacity(), n, air));
+            else if (n > 0 || air > 0) GameUI_Toast(TextFormat("Loaded %d rocket fuel (%.0f kg), %d oxygen canister(s) (%d min of air)", n, n * fuelPerItem, air, air * 10));
             else GameUI_Toast("Nothing to load (rocket fuel, oxygen canisters), or it is full");
         }
         if (aimCockpit && in.hit(Act::Use)) { Rocket_Board(world, *body, *hit); GameUI_Toast("Aboard: P autopilot (to orbit / down to land), Shift throttle up, Ctrl down, X cut, W/S/A/D/Z/C steer, M map, E leave"); }
@@ -1273,7 +1283,8 @@ void Rocket_DrawHUD(Scene& world) {
         Plot* plot = body && body->plots ? body->plots->byId(aimPlot) : nullptr;
         if (!plot) return;
         const RocketStats s = Rocket_Stats(*plot, body);
-        const int panelH = 150 + 20 * (int)s.missing.size() + (s.stageDeltaV.empty() ? 0 : 20);
+        const bool stationCore = body && Station_Is(*body) && HasStationCore(*plot);
+        const int panelH = 150 + 20 * (int)s.missing.size() + (s.stageDeltaV.empty() ? 0 : 20) + (stationCore ? 22 : 0);
         DrawRectangle(x - 8, y - 8, w, panelH, Fade(BLACK, 0.55f));
         DrawText("ROCKET  launch check", x, y, 20, SKYBLUE); y += 26;
         DrawText(TextFormat("mass %.1f t (dry %.1f t)   thrust %.0f kN   TWR %.2f", (s.dryMass + s.fuel) / 1000.0f, s.dryMass / 1000.0f, s.thrust / 1000.0f, s.twr), x, y, 16, RAYWHITE); y += 20;
@@ -1286,6 +1297,7 @@ void Rocket_DrawHUD(Scene& world) {
         DrawText(TextFormat("%d engine(s), %d tank(s), %d landing leg(s)", s.engines, s.tanks, s.legs), x, y, 16, RAYWHITE); y += 24;
         if (s.damagedParts > 0) { DrawText(TextFormat("DAMAGE: %d part(s), %.0f%% overall%s - repair kits mend them (hotbar)", s.damagedParts, s.damage * 100.0f, s.leak > 0.0f ? ", tanks leaking" : ""), x, y, 16, ORANGE); y += 22; }
         if (s.airCapacity > 0.0f) { DrawText(TextFormat("Air: %.0f of %.0f min (oxygen canisters, I) - %d seat(s)", plot->air, s.airCapacity, s.seats), x, y, 16, plot->air > 0.0f ? RAYWHITE : ORANGE); y += 22; }
+        if (stationCore) { const float r = Station_AirReserve(*body); DrawText(TextFormat("Station air reserve: %.0f of %.0f m3 (oxygen canisters, I)", r, Rocket_StationAirCapacity()), x, y, 16, r > 0.0f ? RAYWHITE : ORANGE); y += 22; }
         if (s.ready) { DrawText("READY", x, y, 18, Ui().good); y += 22; }
         for (const std::string& m : s.missing) { DrawText(TextFormat("needs %s", m.c_str()), x, y, 16, ORANGE); y += 20; }
         DrawText(aimCockpit ? "E board   I load fuel" : "I load fuel (look at the cockpit to board)", x, y + 4, 16, Fade(RAYWHITE, 0.8f));
@@ -1469,6 +1481,17 @@ int Rocket_LoadAir(Plot& plot, int canisters) {
     if (n <= 0 || !inventory.remove("oxygen_canister", n)) return 0;
     plot.air += n * 10.0f;
     QuestBook_Count("lifesupport", n);
+    return n;
+}
+
+float Rocket_StationAirCapacity() { Load(); return stationAirCapacity; }
+
+int Rocket_LoadStationAir(Planetoid& body, const Plot& plot, int canisters) {
+    if (!Station_Is(body) || !HasStationCore(plot)) return 0;
+    const int room = (int)((Rocket_StationAirCapacity() - Station_AirReserve(body)) / stationAirPerCanister);
+    const int n = std::min({ canisters, room, inventory.count("oxygen_canister") });
+    if (n <= 0 || !inventory.remove("oxygen_canister", n)) return 0;
+    Station_AddAir(body, n * stationAirPerCanister);
     return n;
 }
 

@@ -47,6 +47,9 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body);
 bool Rocket_UseRepairKit();
 // Life support: oxygen canisters loaded into a rocket (I, with the fuel), 10 minutes of air each.
 int Rocket_LoadAir(Plot& plot, int canisters);
+// (#1275) Canisters into a station's air reserve (I on the plot with its StationCore). Returns how many were used.
+int Rocket_LoadStationAir(Planetoid& body, const Plot& plot, int canisters);
+float Rocket_StationAirCapacity(); // m^3 (ship_parts.txt)
 // Aboard outside breathable air, the cockpit spends its air: true while there is some.
 bool Rocket_BreatheAboard(float dt);
 float Rocket_AirMinutes();

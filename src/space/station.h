@@ -26,6 +26,11 @@ int Station_Count();
 // (#1275) True when a world position is inside a sealed room of the station `body` with air to breathe (>= 0.5 atm). A room
 // opened to space (a missing or destroyed wall) is not a room, so it has none.
 bool Station_Pressurised(Planetoid& body, DVec3 worldPos);
+// (#1275) The station's air reserve, m^3 of air at 1 atm: rooms of a plot with a working StationCore refill from it. It is
+// saved; a new station starts empty, one from an older save loads full. AddAir is the neutral input (canisters today, other
+// sources later): it returns what fitted under Rocket_StationAirCapacity().
+float Station_AirReserve(const Planetoid& body);
+float Station_AddAir(Planetoid& body, float m3);
 Planetoid* Station_Nearest(Scene& world, DVec3 pos, float range); // a station body within range
 // (#1275) Docking against the station's ports (PartType::DockingPort on a plot with a StationCore; a docked rocket's own ports do
 // not count). NoPorts: the station has none, and the plain distance and speed rules apply. Open: the ship at world position

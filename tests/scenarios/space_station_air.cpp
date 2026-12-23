@@ -2,7 +2,7 @@
 //   space/station-air: a station is founded over Terra and a sealed 9x9x9-cell cube of parts is built on its plot. A player
 //     standing inside breathes with no vacuum clock (Survival_StepFor on copies of the player and the survival state). The
 //     plot's wall cell is then removed (a breach): the room is gone, and the same player is in vacuum and cannot breathe.
-//     Patched again, the room is back but empty (no air carried from a vented space). With a StationCore it refills; a wall
+//     Patched again, the room is back but empty (no air carried from a vented space). With a StationCore and air in the reserve it refills (not with an empty one); a wall
 //     destroyed by damage vents it, and repaired it refills again.
 #include "scenario.h"
 #include "inventory.h"
@@ -82,6 +82,14 @@ SCENARIO("space/station-air") {
         c.waitingFor("the core to refill the room");
         return Stand(c, *b->st, *b->plot, feet).breathable;
     };
+    s.step("an empty reserve refills nothing", 10.0, [b, feet](ScenarioCtx& c) {
+        if (!b->plot) return true;
+        c.waitingFor("two seconds of air steps");
+        if (c.t < 2.0) return false;
+        c.check("no reserve: still empty", Station_AirReserve(*b->st) == 0.0f && !Stand(c, *b->st, *b->plot, feet).breathable);
+        c.check("air added", Station_AddAir(*b->st, 100.0f) == 100.0f);
+        return true;
+    });
     s.step("the core refills the room", 30.0, refilled);
     s.step("a destroyed wall vents it; repaired: empty", 10.0, [b, feet](ScenarioCtx& c) {
         if (!b->plot) return true;
@@ -94,4 +102,8 @@ SCENARIO("space/station-air") {
         return true;
     });
     s.step("repaired: breathable again", 30.0, refilled);
+    s.step("the refills came out of the reserve", 5.0, [b](ScenarioCtx& c) {
+        if (b->st) c.check("reserve drawn down", Station_AirReserve(*b->st) < 100.0f);
+        return true;
+    });
 }

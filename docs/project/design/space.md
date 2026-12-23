@@ -133,10 +133,12 @@ Stations (tier 8)
 - Pressure: sealed modules hold air; a breach vents the module it is in; doors isolate it; a suit's seal module lets you
   work outside. As built: rooms are found by flood fill over the plot's cells; full parts and shut doors (Hatch, Airlock)
   wall them off, open doors join them. Pressure is not saved and starts at 1 atm on load. A removed or destroyed wall
-  vents its room at once; once sealed again the room is empty and refills, free, while the plot has a working StationCore.
+  vents its room at once; once sealed again the room is empty and refills while the plot has a working StationCore and the
+  station's air reserve lasts.
   The airlock is two doors with an interlock, no pump.
-- Air (decided, not built): a canister-fed reserve comes first; holes and airlock use drain it, repairs stop the loss;
-  the input is a neutral "add air" one, so other sources can feed it later.
+- Air: a canister-fed reserve comes first. As built: one reserve per station (saved; a new station starts empty, older
+  saves load full), filled with oxygen canisters (I on the core plot) through a neutral "add air" input; refilling a
+  vented room or lock chamber costs reserve. Sizes are GUESS (ship_parts.txt). Not built: a hole that keeps leaking.
 - Damage: a destroyed part stays attached and stops working until repaired. As built: walls, doors, ports, module parts
   and the core stop working when destroyed, and the repair kit mends them; machines and power ignore damage, clients are
   not sent it, and nothing damages a station yet. Sources (decided, not built): micrometeorites (rare), collisions.

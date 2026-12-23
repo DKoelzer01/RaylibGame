@@ -129,15 +129,16 @@ TEST(StationRooms, AWireThroughAWallLeaks) {
     EXPECT_TRUE(Station_FindRooms(p).empty()); // a cable fills no air-tight cell
 }
 TEST(StationRooms, ASealedRoomRefillsTowardOneAtm) {
-    float p = 0.0f;
+    float p = 0.0f, reserve = 1000.0f;
     for (int i = 0; i < 250; ++i) { // 25 s in 0.1 s steps
-        Station_StepRoomAir(p, 0.1f, true);
+        Station_StepRoomAir(p, 0.1f, true, 10.0f, reserve);
         ASSERT_GE(p, 0.0f); // never negative
     }
     EXPECT_FLOAT_EQ(p, 1.0f); // 0.05 atm/s over 25 s: reaches 1 atm
-    Station_StepRoomAir(p, 1.0f, true);
+    EXPECT_NEAR(reserve, 990.0f, 0.01f); // 10 m^3 from empty to 1 atm
+    Station_StepRoomAir(p, 1.0f, true, 10.0f, reserve);
     EXPECT_FLOAT_EQ(p, 1.0f); // capped at 1.0
-    Station_StepRoomAir(p, 1.0f, false);
+    Station_StepRoomAir(p, 1.0f, false, 10.0f, reserve);
     EXPECT_FLOAT_EQ(p, 1.0f); // not supplied: unchanged
 }
 
@@ -153,7 +154,17 @@ TEST(StationRooms, ARepairedRoomRefillsThroughTheCore) {
     std::vector<float> pr = Station_CarryPressure({}, {}, sealed, false); // patched: starts empty
     ASSERT_EQ(pr.size(), 1u);
     EXPECT_FLOAT_EQ(pr[0], 0.0f);
-    for (int i = 0; i < 200 && pr[0] < 0.5f; ++i) Station_StepRoomAir(pr[0], 0.1f, true);
+    float reserve = 100.0f;
+    for (int i = 0; i < 200 && pr[0] < 0.5f; ++i) Station_StepRoomAir(pr[0], 0.1f, true, sealed[0].volume, reserve);
     EXPECT_GE(pr[0], 0.5f); // supplied: refilled to breathable
+}
+
+TEST(StationRooms, RefillDrainsTheReserveToZeroAndStops) { // (#1275)
+    float p = 0.0f, reserve = 4.0f; // m^3: 0.4 atm of a 10 m^3 room
+    for (int i = 0; i < 300; ++i) Station_StepRoomAir(p, 0.1f, true, 10.0f, reserve);
+    EXPECT_NEAR(p, 0.4f, 1e-4f);
+    EXPECT_NEAR(reserve, 0.0f, 1e-4f);
+    Station_StepRoomAir(p, 1.0f, true, 10.0f, reserve);
+    EXPECT_NEAR(p, 0.4f, 1e-4f); // empty: nothing more
 }
 #endif
