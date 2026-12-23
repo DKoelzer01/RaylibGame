@@ -947,14 +947,14 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // grades its bed by what it runs on. One implicit stream-power step per node, outlets first (the Braun-Willett form the
     // bake uses): a node moves toward the level it drains to by f = kProfile x the bed rock's erodibility x sqrt(discharge)
     // per 50 m of link, so a soft reach settles toward its base level (in steady state it cuts f x its link's drop) and a
-    // big river grades more than a stream. A resistant bed keeps its level: a node is lowered by at most kSoftCut on the
+    // big river grades more than a stream. A resistant bed keeps its level: a node is lowered by at most params.rockCut on the
     // softest rock, fading to nothing at hardness kHoldHard (the levels only go down - water never rises over its banks -
     // and the valleys follow them, so the limit is how deep a soft reach may trench). The drop a soft reach gives up
     // gathers on the resistant bed upstream of it: a link from a resistant bed onto a bed softer by kStepContrast, dropping
     // more than kFallMin, is a waterfall, its lip where the rock changes along the link (or where the ground first falls
     // under its level, if sooner). Lakes, filled basins and mouths keep their levels. RAYLIBGAME_RIVER_PROFILE=0: off (A/B).
-    // GUESSES: kProfile 1, kSoftCut 6 m, kHoldHard 0.5 (every rock but the soft beds holds), kStepContrast 0.3.
-    constexpr float kProfile = 1.0f, kSoftCut = 6.0f, kHoldHard = 0.5f, kStepContrast = 0.3f;
+    // GUESSES: kProfile 1, rockCut 6 m (20 with RAYLIBGAME_RIVER_REACHES), kHoldHard 0.5 (every rock but the soft beds holds), kStepContrast 0.3.
+    constexpr float kProfile = 1.0f, kHoldHard = 0.5f, kStepContrast = 0.3f;
     const bool profile = params.bedRock && !(getenv("RAYLIBGAME_RIVER_PROFILE") && getenv("RAYLIBGAME_RIVER_PROFILE")[0] == '0');
     std::vector<float> rockT(M, -1.0f); // a rock step's place along its link (0..1), -1: none
     std::vector<char> softBed(M, 0);    // the bed is soft rock: its steep links are rapids the river graded, not falls
@@ -975,7 +975,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             const int p = nodeParent[k];
             if (p < 0 || fillLevel.count(nodeCell[k])) continue; // mouths, lakes and filled basins keep their levels
             f[k] = kProfile * rock[k].erodibility * sOf(k) * 50.0f / std::max(1.0f, Vector3Distance(pos[k], pos[p]) * R);
-            maxCut[k] = kSoftCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
+            maxCut[k] = params.rockCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
         }
         GradeProfile(topo, nodeParent, f, maxCut, floorL, L);
         for (int k = 0; k < M; ++k)
@@ -1853,7 +1853,7 @@ std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64
 }
 
 bool RiverReachesOn() {
-    const char* e = getenv("RAYLIBGAME_RIVER_REACHES"); // read each time (only the cache key asks): tests flip it
+    const char* e = getenv("RAYLIBGAME_RIVER_REACHES"); // read each time (asked once per build and key): tests flip it
     return e && e[0] == '1';
 }
 
@@ -1973,7 +1973,12 @@ TEST(RiverReaches, UniformRockHasNoFalls) {
 TEST(RiverReaches, FlatHardOverSoftMakesOneFall) {
     const std::vector<ReachNode> r = ReachRiver();
     auto rock = [](int, float h) { return h >= 118.0f ? 0.65f : 0.1f; }; // the bed (level - 1) crosses it below node 20
-    const std::vector<ReachFall> falls = RiverReachFalls(r, rock);
+    const std::vector<ReachFall> deep = RiverReachFalls(r, rock); // the switch's 20 m cut: the same lip, more drop
+    ASSERT_EQ(deep.size(), 1u);
+    EXPECT_EQ(deep[0].node, 20);
+    EXPECT_GT(deep[0].drop, 15.0f);
+    EXPECT_LE(deep[0].drop, 1.0f + kRiverReachRockCut);
+    const std::vector<ReachFall> falls = RiverReachFalls(r, rock, kRiverRockCut);
     ASSERT_EQ(falls.size(), 1u);
     EXPECT_EQ(falls[0].node, 20);
     EXPECT_NEAR(falls[0].drop, 7.0f, 0.1f);
@@ -1992,6 +1997,7 @@ TEST(RiverReaches, CanyonOrProvinceEdgeHasNoFall) {
 TEST(RiverReaches, SwitchIsOffUnlessSetToOne) {
     ASSERT_EQ(getenv("RAYLIBGAME_RIVER_REACHES"), nullptr);
     EXPECT_FALSE(RiverReachesOn());
+    EXPECT_EQ(RiverRockCut(), 6.0f);
 }
 
 // #2525: the long profile's step on one river of 8 nodes (node 0 the source, 7 the mouth) falling 4 m a link, with a

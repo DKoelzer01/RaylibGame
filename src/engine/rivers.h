@@ -23,9 +23,14 @@
 class PlanetErosion;
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by
-// default. Today it only gives the river network its own cache key: nothing builds from the new rock or the rule yet, and
-// the erosion bake never reads either. It must be sent at join (with a kNetProtocol bump) before anything builds from it.
+// default. On: the long profile cuts soft rock up to kRiverReachRockCut m and the network has its own cache key. Nothing
+// builds from the new rock or the fall rule yet, and the erosion bake never reads either. The switch is not sent at join:
+// host and clients must be set alike until it is (with a kNetProtocol bump).
 bool RiverReachesOn();
+// The most the long profile (#2525) lowers a node, on the softest rock. 6 m was a first guess: levels only go down and the
+// valleys follow them, so it is how deep a soft reach may trench.
+constexpr float kRiverRockCut = 6.0f, kRiverReachRockCut = 20.0f; // m, switch off / on
+inline float RiverRockCut() { return RiverReachesOn() ? kRiverReachRockCut : kRiverRockCut; }
 
 // One node of a river for RiverReachFalls. Levels in m.
 struct ReachNode {
@@ -42,7 +47,7 @@ struct ReachFall { int node = 0; float drop = 0.0f, extra = 0.0f; }; // the fall
 // against uniform rock, draining 4 km^2 or more, with rock >= 0.5 over rock softer by 0.3 in ONE column (the node's), one
 // per 200 m. hardness(node, h): the rock of the node's column at height h. So a canyon or province edge, where only the
 // column changes, is no fall. Faults and granite fracture zones are not causes here yet.
-std::vector<ReachFall> RiverReachFalls(const std::vector<ReachNode>& nodes, const std::function<float(int, float)>& hardness, float limit = 6.0f);
+std::vector<ReachFall> RiverReachFalls(const std::vector<ReachNode>& nodes, const std::function<float(int, float)>& hardness, float limit = kRiverReachRockCut);
 
 class RiverNetwork {
 public:
@@ -68,6 +73,7 @@ public:
         // long profile by rock (soft reaches grade down toward the level below them, resistant beds hold theirs) and a
         // step from a resistant bed onto a softer one is a waterfall. RAYLIBGAME_RIVER_PROFILE=0: not used (A/B).
         std::function<BedRock(Vector3 dir, float h)> bedRock;
+        float rockCut = kRiverRockCut;  // m: the most that profile lowers a node
     };
     // height(dir): smooth land height (m above sea level) for a unit direction.
     RiverNetwork(float radius, unsigned int seed, const std::function<float(Vector3)>& height, const Params& params);
