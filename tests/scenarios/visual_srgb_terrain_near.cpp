@@ -13,7 +13,7 @@ namespace {
 constexpr int kHoldFrames = 90; // still frames after the view settles (3 samples at --record-every 30)
 constexpr float kEyeHeight = 2.0f;
 
-struct State { Vector3 dir{}, ahead{}; float score = 0.0f, share[3] = {}; bool mud = false; long hold = -1; double idleAt = -1.0; };
+struct State { Vector3 dir{}, ahead{}; float score = 0.0f, share[3] = {}; bool mud = false, placed = false; long hold = -1; double idleAt = -1.0; };
 State st;
 
 Vector3 Tangent(Vector3 up) { return Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })); }
@@ -125,8 +125,9 @@ SCENARIO("visual/srgb-terrain-near") {
 
     s.step("near noon", 180.0, [](ScenarioCtx& c) {
         static Vector3 eye{}, target{};
-        if (c.t <= 0.1) {
-            eye = Vector3Scale(st.dir, c.field->radius + Surface(c, st.dir) + kEyeHeight);
+        if (!st.placed) { // (not c.t: a loading screen can run the step clock before the first call)
+            st.placed = true;
+            eye =Vector3Scale(st.dir, c.field->radius + Surface(c, st.dir) + kEyeHeight);
             target = Vector3Scale(st.ahead, c.field->radius + Surface(c, st.ahead));
         }
         gScenarioCamera = true;
