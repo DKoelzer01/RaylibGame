@@ -1,12 +1,14 @@
 // net/torch-methane (#3910): a joined player's held torch sets off a methane pocket above his head. The game hosts (--host;
 // needs a GameNetworkingSockets build, else one SKIP check passes); bob joins with a torch in his hand, a methane pocket
 // is placed round his head on the host's body, and the host steps his survival. Checked: the host blasts exactly one
-// pocket, bob's health drops from it, and no send was refused.
+// pocket, bob's health drops from it, and no send was refused. Then (#5567) the host's own player dies and a second pocket
+// is placed round bob's head: the host still blasts it.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
 #include "net.h"
 #include "cavegas.h"
+#include "playersession.h"
 #include "world.h"
 #include "simclock.h"
 #include <raymath.h>
@@ -30,7 +32,7 @@ struct State {
     std::unique_ptr<Player> bobSelf;
     long long stepped = 0;
     double t0 = 0.0;
-    bool skip = false, pocket = false;
+    bool skip = false, pocket = false, deadPocket = false;
     uint32_t blasts0 = 0;
     float hp0 = 100.0f;
 } S;
@@ -111,13 +113,49 @@ SCENARIO("net/torch-methane") {
             c.waitingFor("the blast reaching bob's vitals");
             if (!(S.bob.vitalsMsgs > 0 && S.bob.vitals.health < S.hp0 - 1.0f)) return false;
             c.check("bob saw the blast: his health dropped", true);
-            c.eq("no send refused", Net_SendFailures(), 0);
-            NetClient_Disconnect(S.bob);
             return true;
         }
         if (c.clock - S.t0 > 45.0)
             c.fail(TextFormat("no blast in 45 s: %d blasts, health %.1f of %.1f (vitals msgs %d)",
                 CaveGas_Stats().blasts - (int)S.blasts0, S.bob.vitals.health, S.hp0, S.bob.vitalsMsgs));
         return false;
+    });
+    s.step("the host's player is dead: bob's torch still sets off a second pocket", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        RealTime(); NetClient_Update(S.bob);
+        if (S.bobSelf)
+            for (; S.stepped < SimTick(); ++S.stepped) {
+                PlayerInput in; in.enabled = true;
+                NetClient_Step(S.bob, c.world, *S.bobSelf, in);
+            }
+        if (!S.deadPocket) {
+            uint64_t bodyId = 0; DVec3 feet;
+            if (!Host_PlayerLocal(c.world, Bob(), bodyId, feet) || bodyId != c.body->netId) {
+                c.waitingFor("bob's player on the scenario body"); return false;
+            }
+            c.check("bob still holds the torch", Host_HeldItem(Bob()) == "torch");
+            LocalSession().survival.dead = true;
+            LocalSession().survival.deathTime = SimTime(); // he respawns 3 s after it
+            CaveGasPocket p;
+            p.up = Vector3Normalize(feet.toFloat());
+            p.centre = Vector3Add(feet.toFloat(), Vector3Scale(p.up, 2.0f));
+            p.radius = 5.0f;
+            p.kind = CaveGasKind::Methane;
+            CaveGas_TestAdd(*c.body, p);
+            S.deadPocket = true; S.t0 = c.clock;
+            return false;
+        }
+        const int blasts = CaveGas_Stats().blasts - (int)S.blasts0;
+        if (!LocalSession().survival.dead) { c.fail("the host's player respawned before the second blast"); return false; }
+        if (blasts < 2) {
+            c.waitingFor("the second blast");
+            if (c.clock - S.t0 > 10.0) c.fail("no blast in 10 s with the host's player dead");
+            return false;
+        }
+        c.eq("the host set off the second pocket while dead", blasts, 2);
+        LocalSession().survival.dead = false;
+        c.eq("no send refused", Net_SendFailures(), 0);
+        NetClient_Disconnect(S.bob);
+        return true;
     });
 }
