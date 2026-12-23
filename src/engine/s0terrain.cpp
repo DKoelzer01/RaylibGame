@@ -45,7 +45,280 @@ float Cap(float x, float y) {
     return kLakeLevelM - kLakeDepthM * (1.0f - (r / kBasinR) * (r / kBasinR));
 }
 
+constexpr float kDigSearchM = 64.0f; // how far under the generated ground a dug bed is looked for
+
+// The direction of frame coordinates (x, y) m from the anchor.
+Vector3 DirOf(const Table& t, float x, float y, float radius) {
+    return Vector3Normalize(Vector3Add(t.up, Vector3Add(Vector3Scale(t.east, x / radius), Vector3Scale(t.north, y / radius))));
+}
+
+// Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
+// both from the ground and the water levels.
+void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
+          const std::vector<float>& waterLevel, bool countVoids) {
+    const int nx = out.nx, ny = out.ny;
+    const float R = field.radius;
+    struct Col { float elev, top, bed; };
+    std::vector<Col> cols((size_t)nx * ny);
+    const bool dug = deltas && !deltas->empty();
+    // The solid at altitude alt of column direction d, whose generated top ground is top.
+    auto solidAt = [&](Vector3 d, float elev, float top, float alt) {
+        const Vector3 p = Vector3Scale(d, R + alt);
+        const float delta = dug ? deltas->sample(p) : 0.0f;
+        if (delta == 0.0f && alt <= top) return true;
+        float base = alt <= top ? std::max(field.densityNoCaves(p, R + alt, elev, nullptr), ISO_LEVEL + DENSITY_GRADIENT * (top - alt))
+                                : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        return base + delta >= ISO_LEVEL;
+    };
+    // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
+    Vector3 lo3{ 1e9f, 1e9f, 1e9f }, hi3{ -1e9f, -1e9f, -1e9f };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const Vector3 d = out.columnDir(i, j, R);
+            Col& col = cols[(size_t)j * nx + i];
+            col.elev = field.elevation(d, 0.0f);
+            PlanetField::Column3D c3 = field.terrain3DColumn(d, col.elev);
+            c3.river = field.riverChannel(d);
+            auto ground = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, &c3) >= ISO_LEVEL; };
+            const bool band = c3.mask > 0.0f;
+            const float step = band ? 1.5f : 0.5f;
+            float hi = col.elev + (band ? 48.0f : 3.0f), lo = hi;
+            while (lo > col.elev - 32.0f && !ground(lo)) { hi = lo; lo -= step; }
+            for (int k = 0; k < 8; ++k) { const float m = 0.5f * (lo + hi); (ground(m) ? lo : hi) = m; }
+            col.top = col.bed = lo;
+            const Vector3 p = Vector3Scale(d, R + lo);
+            lo3 = Vector3Min(lo3, p); hi3 = Vector3Max(hi3, p);
+        }
+    // Only skips work: with no delta chunk in reach of the bed search, no column of the rectangle would be touched. What a
+    // column holds must not depend on the rectangle that asks for it, so nothing else reads this.
+    bool nearEdits = false;
+    if (dug) {
+        std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> near;
+        deltas->chunksIn(Vector3SubtractValue(lo3, kDigSearchM), Vector3AddValue(hi3, kDigSearchM), near);
+        nearEdits = !near.empty();
+    }
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const Vector3 d = out.columnDir(i, j, R);
+            Col& col = cols[(size_t)j * nx + i];
+            if (nearEdits) { // dug or placed: the bed is the top of the lowest run of solid, so a built roof or bridge stays a roof
+                bool touched = false; // this column's own probes met an edit; else its bed stays the generated top
+                auto bedSolid = [&](float alt) {
+                    if (deltas->sample(Vector3Scale(d, R + alt)) == 0.0f) return alt <= col.top; // no rubble or islands on the top
+                    touched = true;
+                    return solidAt(d, col.elev, col.top, alt);
+                };
+                float a = col.top - kDigSearchM;
+                while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.5f;
+                float under = a - 0.5f, over = a;
+                for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (bedSolid(m) ? under : over) = m; }
+                if (touched) col.bed = under;
+            }
+            if (!countVoids) continue;
+            // A cave, shaft or undercut under the top: the field has air somewhere in the 32 m below it.
+            for (float a = col.top - 1.0f; a > col.top - 32.0f; a -= 2.0f)
+                if (field.densityInColumn(Vector3Scale(d, R + a), R + a, col.elev, 0.0f, nullptr) < ISO_LEVEL) { ++out.filledColumns; break; }
+        }
+    if (nz <= 0) {
+        float lowest = 1e9f, highest = -1e9f;
+        for (size_t q = 0; q < cols.size(); ++q) {
+            lowest = std::min(lowest, cols[q].bed);
+            highest = std::max({ highest, cols[q].bed, waterLevel[q] });
+        }
+        floorM = std::floor(lowest) - 2.0f;
+        nz = (int)std::ceil(highest - floorM) + 8;
+    }
+    out.floorM = floorM;
+    out.nz = nz;
+    // The box's middle where columnDir puts it, its corner half the box back along the axes (as Build's box).
+    const Vector3 mid = DirOf(out, (float)out.i0 + 0.5f * (float)nx, (float)out.j0 + 0.5f * (float)ny, R);
+    out.origin = Vector3Subtract(Vector3Scale(mid, R + floorM),
+                                 Vector3Add(Vector3Scale(out.east, 0.5f * (float)nx), Vector3Scale(out.north, 0.5f * (float)ny)));
+    out.rock = swe::Terrain3(nx, ny, nz);
+    out.bedUm.assign((size_t)nx * ny, 0);
+    out.lakeUm.assign((size_t)nx * ny, 0);
+    out.riverUm.assign((size_t)nx * ny, 0);
+    out.sourceMm3s.assign((size_t)nx * ny, 0);
+    const int64_t topUm = (int64_t)nz * 1000000;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const size_t q = (size_t)j * nx + i;
+            const Col& col = cols[q];
+            const Vector3 d = out.columnDir(i, j, R);
+            const int64_t um = std::clamp<int64_t>(std::llround((double)(col.bed - floorM) * 1e6), 0, topUm);
+            out.bedUm[q] = swe::SnapBedUm(um, 1000000);
+            const int ground = (int)(out.bedUm[q] / 1000000);
+            // Over the top ground only boulders and builds are left: 16 m of it, and higher up what was placed.
+            auto layer = [&](float alt) {
+                if (alt >= col.top + 16.0f && !(dug && deltas->sample(Vector3Scale(d, R + alt)) > 0.0f)) return false;
+                return solidAt(d, col.elev, col.top, alt);
+            };
+            for (int k = 0; k < nz; ++k) {
+                const float alt = floorM + (float)k + 0.5f;
+                out.rock.set(i, j, k, k < ground || (k > ground && layer(alt)));
+            }
+            out.rock.setBedUm(i, j, out.bedUm[q]); // last: the part of a layer is dropped by a later set() that moves the ground
+        }
+}
+
+// The rivers crossing the edges: sources where one flows in, an open side where one flows out. The columns one in from
+// the edges are walked as one loop, each once, so a crossing at a corner is one reach on one side, and no source lands
+// on the outer ring, which an opened side walls.
+void Crossings(const PlanetField& field, const SourceRule& rule, Table& out) {
+    const RiverNetwork* net = field.rivers();
+    if (!net) return;
+    const int nx = out.nx, ny = out.ny;
+    const float R = field.radius;
+    const Vector3 inward[4] = { out.east, Vector3Negate(out.east), out.north, Vector3Negate(out.north) }; // by swe::Side
+    static_assert(swe::West == 0 && swe::East == 1 && swe::South == 2 && swe::North == 3);
+    auto onSide = [&](int q, int s) {
+        const int i = q % nx, j = q / nx;
+        return s == swe::West ? i == 1 : s == swe::East ? i == nx - 2 : s == swe::South ? j == 1 : j == ny - 2;
+    };
+    std::vector<int> ring;
+    for (int i = 1; i <= nx - 2; ++i) ring.push_back(nx + i);
+    for (int j = 2; j <= ny - 2; ++j) ring.push_back(j * nx + nx - 2);
+    for (int i = nx - 3; i >= 1; --i) ring.push_back((ny - 2) * nx + i);
+    for (int j = ny - 3; j >= 2; --j) ring.push_back(j * nx + 1);
+    std::vector<RiverNetwork::Hit> hits;
+    std::vector<char> wet;
+    for (int q : ring) {
+        const RiverNetwork::Hit hit = net->nearest(out.columnDir(q % nx, q / nx, R), 60.0f);
+        hits.push_back(hit);
+        wet.push_back(hit.found && hit.dist <= hit.halfWidth && !out.lakeUm[q]);
+    }
+    std::vector<int> run;
+    RiverNetwork::Hit best;
+    int flows = 0; // the run's direction: 1 in, -1 out, 0 along the edge so far
+    auto close = [&]() {
+        if (run.empty()) return;
+        int side = -1;
+        float dot = 0.0f;
+        for (int s = 0; s < 4; ++s) {
+            const float d = Vector3DotProduct(best.down, inward[s]);
+            if (std::fabs(d) > std::fabs(dot) && std::any_of(run.begin(), run.end(), [&](int q) { return onSide(q, s); })) { side = s; dot = d; }
+        }
+        if (std::fabs(dot) > 0.25f) { // else it runs along the edge
+            Reach r;
+            r.side = (swe::Side)side; r.inflow = dot > 0.0f; r.piece = best.piece;
+            int64_t low = INT64_MAX;
+            for (int q : run)
+                if (onSide(q, side)) { r.columns.push_back(q); low = std::min(low, out.bedUm[q]); }
+            r.channel.widthM = 2.0f * best.halfWidth;
+            r.channel.depthM = std::max(0.0f, best.level - out.floorM - (float)((double)low * 1e-6));
+            r.channel.slope = best.slope;
+            if (r.inflow) {
+                std::vector<int> deep;
+                for (int q : r.columns) if (out.bedUm[q] <= low + 500000) deep.push_back(q);
+                const double flow = rule ? rule(r.channel) : PlaceholderDischarge(r.channel);
+                const int64_t each = (int64_t)std::llround(flow * 1e9) / (int64_t)deep.size();
+                for (int q : deep) { out.sourceMm3s[q] += each; out.dischargeMm3s += each; r.mm3s += each; }
+            }
+            out.reaches.push_back(std::move(r));
+        }
+        run.clear();
+        flows = 0;
+    };
+    const int len = (int)ring.size();
+    int start = 0; // a dry column, so that no crossing is cut in two where the loop closes
+    while (start < len && wet[start]) ++start;
+    for (int k = 0; k < len; ++k) {
+        const int t = (start + k) % len, q = ring[t];
+        if (!wet[t]) { close(); continue; }
+        const RiverNetwork::Hit& hit = hits[t];
+        float dot = 0.0f;
+        for (int s = 0; s < 4; ++s) {
+            const float d = Vector3DotProduct(hit.down, inward[s]);
+            if (onSide(q, s) && std::fabs(d) > std::fabs(dot)) dot = d;
+        }
+        const int way = dot > 0.25f ? 1 : dot < -0.25f ? -1 : 0;
+        if (way * flows < 0) close(); // in and out side by side (a river cutting a corner) are two crossings
+        if (way) flows = way;
+        if (run.empty() || hit.dist < best.dist) best = hit;
+        run.push_back(q);
+    }
+    close();
+    // Outlets. Config has one edge type per side, so an opened side's other edge columns are walled in the input.
+    for (int s = 0; s < 4; ++s) {
+        std::vector<char> open;
+        for (const Reach& r : out.reaches) {
+            if (r.inflow || r.side != s) continue;
+            const bool we = s == swe::West || s == swe::East;
+            if (open.empty()) open.assign(we ? ny : nx, 0);
+            for (int q : r.columns) open[we ? q / nx : q % nx] = 1;
+            out.edge[s] = swe::Edge::ManningOutflow;
+            out.edgeSlopeE6[s] = std::max(out.edgeSlopeE6[s], (int)std::lround(std::clamp(r.channel.slope, 0.001f, 0.1f) * 1e6f));
+        }
+        for (int t = 0; t < (int)open.size(); ++t) {
+            if (open[t]) continue;
+            const int i = s == swe::West ? 0 : s == swe::East ? nx - 1 : t, j = s == swe::South ? 0 : s == swe::North ? ny - 1 : t;
+            const size_t q = (size_t)j * nx + i;
+            for (int k = 0; k < out.nz; ++k) out.rock.set(i, j, k, true);
+            out.bedUm[q] = (int64_t)out.nz * 1000000;
+            out.lakeUm[q] = out.riverUm[q] = 0;
+            ++out.walledColumns;
+        }
+    }
+}
+
 } // namespace
+
+double PlaceholderDischarge(const Channel& c) { return kChannelShare * c.widthM; }
+
+Frame FrameAt(Vector3 dir) {
+    Frame f;
+    f.up = Vector3Normalize(dir);
+    const Vector3 pole = std::fabs(f.up.y) < 0.999f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+    f.east = Vector3Normalize(Vector3CrossProduct(f.up, pole));
+    f.north = Vector3CrossProduct(f.east, f.up);
+    return f;
+}
+
+Rect Centred(Vector3 dir, int nx, int ny) {
+    Rect r;
+    r.frame = FrameAt(dir);
+    r.i0 = -nx / 2; r.j0 = -ny / 2; r.nx = nx; r.ny = ny;
+    return r;
+}
+
+bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why) {
+    auto no = [why](const char* s) { if (why) *why = s; return false; };
+    if (field.moon || field.sandbox) return no("no water on this body");
+    if (rect.nx < 4 || rect.ny < 4) return no("rectangle too small");
+    out = Table{};
+    out.nx = rect.nx; out.ny = rect.ny; out.i0 = rect.i0; out.j0 = rect.j0;
+    out.up = rect.frame.up; out.east = rect.frame.east; out.north = rect.frame.north;
+    const float R = field.radius;
+    const RiverNetwork::NaturalScope natural; // the generated water: a dam's or a release's flow override is not read
+    // The water first: its levels set an unfixed box's top. A fall's plunge pool is in it: nearest() reports the lower
+    // water out to the pool's rim (the fall record's radius).
+    std::vector<float> level((size_t)out.nx * out.ny, -1e9f);
+    std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
+    for (int j = 0; j < out.ny; ++j)
+        for (int i = 0; i < out.nx; ++i) {
+            const PlanetField::WaterSource ws = field.waterSourceAt(out.columnDir(i, j, R));
+            if (ws.kind) { level[(size_t)j * out.nx + i] = ws.level; kind[(size_t)j * out.nx + i] = (uint8_t)ws.kind; }
+        }
+    Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids);
+    const int64_t topUm = (int64_t)out.nz * 1000000;
+    for (size_t q = 0; q < level.size(); ++q) {
+        if (!kind[q]) continue;
+        const int64_t um = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm) - out.bedUm[q];
+        if (um > 0) (kind[q] == 1 ? out.riverUm : out.lakeUm)[q] = (int32_t)um;
+    }
+    return true;
+}
+
+void AddRivers(const PlanetField& field, const SourceRule& rule, Table& window) {
+    const RiverNetwork::NaturalScope natural;
+    Crossings(field, rule, window);
+}
+
+bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, const SourceRule& rule, Table& out, std::string* why) {
+    if (!SampleGround(field, deltas, rect, out, why)) return false;
+    AddRivers(field, rule, out);
+    return true;
+}
 
 bool Enabled() {
     static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
@@ -84,8 +357,8 @@ float Ground(Vector3 dir, float radius, float h) {
     return cap < h ? h + (cap - h) * w : h;
 }
 
-Vector3 Spot::columnDir(int i, int j, float radius) const {
-    return DirAt((float)i + 0.5f - 0.5f * (float)nx, (float)j + 0.5f - 0.5f * (float)ny, radius);
+Vector3 Table::columnDir(int i, int j, float radius) const {
+    return DirOf(*this, (float)(i0 + i) + 0.5f, (float)(j0 + j) + 0.5f, radius);
 }
 
 bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why) {
@@ -97,6 +370,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     const Axes a = BoxAxes(R);
     out = Spot{};
     out.east = a.e; out.north = a.n; out.up = a.c;
+    out.i0 = -out.nx / 2; out.j0 = -out.ny / 2;
     // The fall, where the box expects it.
     const Vector3 lipDir = DirAt(kLipX, 0.0f, R);
     RiverNetwork::Fall fall;
@@ -115,6 +389,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     out.groundUm.assign((size_t)nx * ny, 0);
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
+    out.riverUm.assign((size_t)nx * ny, 0);
     const bool edited = deltas && !deltas->empty();
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (int j = 0; j < ny; ++j)
