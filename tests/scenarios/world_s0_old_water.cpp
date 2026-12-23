@@ -38,6 +38,7 @@ struct State {
     Vector3 lake{}, dry{}; // where old water is poured, on the real ground
     double dryM3 = 0, lakeM3 = 0, takenM3 = 0;
     int64_t windowUm = 0;
+    double beforeDropM3 = 0; // the old sim over the lake, just before the window goes
     Image shown{}, again{};
 } S;
 
@@ -159,6 +160,7 @@ SCENARIO("world/s0-old-water") {
         s0world::Cover cover;
         if (s0world::Active()) {
             c.check("covered again with a drawer", s0world::CoverNow(*c.body, cover));
+            S.beforeDropM3 = Fluid::WaterAt(*c.body, S.lake, 8.0f);
             s0world::SetMaker(nullptr); // the window goes; the drawer stays
         }
         if (c.t < 3.0) return false; // a few frames without it
@@ -167,7 +169,10 @@ SCENARIO("world/s0-old-water") {
         const double left = Changed(S.shown, back), hidden = Changed(S.shown, S.again);
         c.note(TextFormat("after the drop, difference from the old water shown: %.2f", left));
         c.check("the old surface is drawn again", hidden > 2.0 * left, std::to_string(left));
-        c.check("the old sim still has its water over the lake", Fluid::WaterAt(*c.body, S.lake, 8.0f) > 1.0);
+        const double after = Fluid::WaterAt(*c.body, S.lake, 8.0f);
+        c.note(TextFormat("old sim over the lake: %.4f m^3 before the drop, %.4f after", S.beforeDropM3, after));
+        c.check("the drop leaves the old sim's water over the lake", S.beforeDropM3 > 0.5 && std::fabs(after - S.beforeDropM3) < 0.05 * S.beforeDropM3,
+                std::to_string(after));
         c.shot("4_window_dropped", 100.0);
         s0world::SetDrawn(false);
         UnloadImage(back);
