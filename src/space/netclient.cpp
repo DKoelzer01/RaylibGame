@@ -135,19 +135,40 @@ namespace {
     }
     // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
     // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
-    // own edit; NewPlot/Micro have no single cell -> silent. NetPartOp: netproto.h:408.
+    // own edit; NewPlot is silent. `formed`: Form formed, or Micro adding (mode 0). NetPartOp: netproto.h.
     static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
         if (session == ownSession || session == 0) return 0;
         switch (op) {
             case NetPartOp::Place: case NetPartOp::BeltAdd: return 1;
-            case NetPartOp::Form: return formed ? 1 : 2;
+            case NetPartOp::Form: case NetPartOp::Micro: return formed ? 1 : 2;
             case NetPartOp::Remove: case NetPartOp::BeltRemove: return 2;
-            default: return 0; // NewPlot, Micro, unknown
+            default: return 0; // NewPlot, TubeFilter, unknown
         }
     }
-    // (#3916) World centre of a plot cell: fluid.cpp:3443 pattern.
-    static DVec3 EditCellWorld(const Planetoid& p, const Plot& plot, const Int3& cell) {
-        return p.toWorldD(DVec3(plot.toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize })));
+    // (#3916) Where a remote edit sounds, plot-local metres; read before the edit is applied (a removed thing is still there).
+    static bool EditCuePoint(const Plot& plot, const MsgPlotEdit& e, Vector3& at) {
+        auto cell = [&](float x, float y, float z) { at = { x * kCellSize, y * kCellSize, z * kCellSize }; return true; };
+        constexpr float kSlot = 1.0f / 8.0f, kBit = 1.0f / 16.0f; // cells: a belt point's slot, a micro bit
+        switch (e.op) {
+            case NetPartOp::Place: return cell(e.part.x + 0.5f, e.part.y + 0.5f, e.part.z + 0.5f);
+            case NetPartOp::Form: case NetPartOp::Remove: {
+                if (e.partIndex >= plot.parts.size()) return false;
+                const Int3 o = plot.parts[e.partIndex].origin;
+                return cell(o.x + 0.5f, o.y + 0.5f, o.z + 0.5f);
+            }
+            case NetPartOp::BeltAdd: // a run sounds at its first corner
+                return e.belt.points.size() >= 3 && cell(e.belt.points[0] * kSlot, e.belt.points[1] * kSlot, e.belt.points[2] * kSlot);
+            case NetPartOp::BeltRemove:
+                for (const ConduitRun& b : plot.belts)
+                    if (b.id == (int)e.belt.id && !b.points.empty()) return cell(b.points[0].x * kSlot, b.points[0].y * kSlot, b.points[0].z * kSlot);
+                return false;
+            case NetPartOp::Micro: {
+                if (e.micro.boxes.empty()) return false;
+                const NetMicroBox& b = e.micro.boxes[0];
+                return cell((e.micro.x + b.ox + b.sx * 0.5f) * kBit, (e.micro.y + b.oy + b.sy * 0.5f) * kBit, (e.micro.z + b.oz + b.sz * 0.5f) * kBit);
+            }
+            default: return false;
+        }
     }
     // (#3916) Audible range: 48 m from the listener.
     static bool EditCueAudible(const DVec3& at) {
@@ -423,16 +444,11 @@ namespace {
                 if (NetClient_ApplyBuilt(*p, e)) return;
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
                 if (!plot) return;
-                const int cue = EditCueOf(e.op, e.formed != 0, e.session, c.welcome.session);
+                const int cue = EditCueOf(e.op, e.op == NetPartOp::Micro ? e.micro.mode == 0 : e.formed != 0, e.session, c.welcome.session);
                 DVec3 at{};
-                bool have = false;
-                if (cue) {
-                    if (e.op == NetPartOp::Place) { at = EditCellWorld(*p, *plot, { e.part.x, e.part.y, e.part.z }); have = true; }
-                    else if (e.op == NetPartOp::Form || e.op == NetPartOp::Remove) {
-                        if (e.partIndex < plot->parts.size()) { const Int3 o = plot->parts[e.partIndex].origin; at = EditCellWorld(*p, *plot, o); have = true; }
-                    }
-                    // Belt ops: no single cell -> silent.
-                }
+                Vector3 local{};
+                const bool have = cue && EditCuePoint(*plot, e, local);
+                if (have) at = p->toWorldD(DVec3(plot->toBody(local)));
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
@@ -2054,7 +2070,30 @@ TEST(NetClientEditSounds, RemoteOpsMapToBuildAndDig) {
     EXPECT_EQ(EditCueOf(NetPartOp::BeltRemove, false, 5, 7), 2);
     EXPECT_EQ(EditCueOf(NetPartOp::Form, false, 5, 7), 2); // unform = removal
     EXPECT_EQ(EditCueOf(NetPartOp::NewPlot, false, 5, 7), 0);
-    EXPECT_EQ(EditCueOf(NetPartOp::Micro, false, 5, 7), 0);
+    EXPECT_EQ(EditCueOf(NetPartOp::Micro, true, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::Micro, false, 5, 7), 2);
+}
+TEST(NetClientEditSounds, BeltAndMicroEditsHaveAPlace) {
+    Plot pl;
+    Vector3 at{};
+    MsgPlotEdit e;
+    e.op = NetPartOp::BeltAdd; e.belt.id = 7; e.belt.material = "basic";
+    e.belt.points = { 16, 8, 24, 40, 8, 24 };
+    ASSERT_TRUE(EditCuePoint(pl, e, at));
+    EXPECT_FLOAT_EQ(at.x, 2.0f * kCellSize);
+    EXPECT_FLOAT_EQ(at.z, 3.0f * kCellSize);
+    MsgPlotEdit r;
+    r.op = NetPartOp::BeltRemove; r.belt.id = 7;
+    EXPECT_FALSE(EditCuePoint(pl, r, at)); // no such run here
+    ASSERT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    at = {};
+    ASSERT_TRUE(EditCuePoint(pl, r, at));
+    EXPECT_FLOAT_EQ(at.x, 2.0f * kCellSize);
+    MsgPlotEdit m;
+    m.op = NetPartOp::Micro; m.micro.x = 32; m.micro.boxes = { { 16, 0, 0, 16, 16, 16 } };
+    ASSERT_TRUE(EditCuePoint(pl, m, at));
+    EXPECT_FLOAT_EQ(at.x, 3.5f * kCellSize);
+    EXPECT_FLOAT_EQ(at.y, 0.5f * kCellSize);
 }
 TEST(NetClientEditSounds, CullBeyond48Metres) {
     Audio_SetListener(DVec3(Vector3{0,0,0}), Vector3{0,1,0}, Vector3{0,0,1});
