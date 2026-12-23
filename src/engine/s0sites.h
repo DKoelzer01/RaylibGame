@@ -115,6 +115,7 @@ private:
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         struct Src { int i, j; int64_t rate; };
         std::vector<Src> srcs;        // window columns
+        double ms = 0;                // the build's wall time (not sim state)
     };
     struct Pending { Built b; std::atomic<bool> done{ false }; };
     struct Tile {                     // 16 x 16 columns of the store
@@ -122,6 +123,7 @@ private:
         std::bitset<256> seen;
     };
 
+    bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
     static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy);
     void swapIn(Built b);
     void close(); // the window's water to the store, its ledger to `past`
@@ -138,7 +140,8 @@ private:
     int64_t loadedUm = 0;     // what the window was given (its ledger counts that as edits)
     int64_t dropTick = -1;    // the window's tick the last drop lands at
     int64_t srcRate = 0;
-    int nMoves = 0;
+    int nMoves = 0, nStale = 0;
+    double buildMs = 0, swapMs = 0;
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;

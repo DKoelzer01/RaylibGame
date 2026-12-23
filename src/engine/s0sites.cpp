@@ -3,6 +3,7 @@
 #include "net.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 
 namespace s0sites {
@@ -12,6 +13,9 @@ constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
 
 uint32_t TileKey(int i, int j) { return ((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16); }
 int TileCell(int i, int j) { return (j % 16) * 16 + i % 16; }
+double MsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
 
 } // namespace
 
@@ -30,6 +34,7 @@ Site::~Site() = default; // a build still running owns all it touches
 
 // Runs on a job: reads the source and nothing of the site's.
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy) {
+    const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
     std::vector<Column> col((size_t)W * W);
     std::vector<Column> ch((size_t)kChunk * kChunk);
@@ -122,14 +127,20 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             if (col[q].depthUm > 0 && !b.wall[q])
                 b.genUm[q] = (int32_t)std::max<int64_t>(0, col[q].bedUm + col[q].depthUm - b.h->bedUm(i, j));
         }
+    b.ms = MsSince(start);
     return b;
 }
 
 void Site::update(int px, int py) {
     if (gNetRole != NetRole::Offline) return;
-    if (pend && pend->done.load() && !(h && h->tickNo() <= dropTick)) {
-        swapIn(std::move(pend->b));
-        pend.reset();
+    if (pend && pend->done.load()) {
+        if (!covers(pend->b.ox, pend->b.oy, px, py)) { // fast travel: left behind before it was ready
+            pend.reset();
+            ++nStale;
+        } else if (!(h && h->tickNo() <= dropTick)) {
+            swapIn(std::move(pend->b));
+            pend.reset();
+        }
     }
     if (pend) return;
     const int W = cfg.window;
@@ -165,6 +176,8 @@ void Site::close() {
 }
 
 void Site::swapIn(Built b) {
+    const auto start = std::chrono::steady_clock::now();
+    buildMs = b.ms;
     const bool moved = h != nullptr;
     close();
     h = std::move(b.h);
@@ -194,6 +207,7 @@ void Site::swapIn(Built b) {
     h->evaluate();
     if (moved) ++nMoves;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
+    swapMs = MsSince(start);
 }
 
 void Site::tick() {
@@ -207,6 +221,29 @@ int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
             if (!loaded(i, j)) return -1;
     dropTick = h->receiveDrop(i0 - ox, j0 - oy, i1 - ox, j1 - oy, depthUm);
     return dropTick;
+}
+
+bool Site::covers(int x0, int y0, int px, int py) const {
+    const int W = cfg.window, m = W / 8;
+    auto in = [&](int p, int o, int n) { return p >= o + (o > 0 ? m : 0) && p < o + W - (o + W < n ? m : 0); };
+    return in(px, x0, cfg.regionNx) && in(py, y0, cfg.regionNy);
+}
+
+int64_t Site::takeUm(int i, int j, int64_t um) {
+    int64_t* s = loaded(i, j) ? nullptr : stored(i, j);
+    if (!s || um < 0) return -1;
+    const int64_t got = std::min(um, *s);
+    *s -= got;
+    past.edits -= got;
+    return got;
+}
+
+int64_t Site::pourUm(int i, int j, int64_t um) {
+    int64_t* s = loaded(i, j) ? nullptr : stored(i, j);
+    if (!s || um < 0) return -1;
+    *s += um;
+    past.edits += um;
+    return um;
 }
 
 bool Site::loaded(int i, int j) const {
@@ -497,6 +534,46 @@ TEST(S0Sites, TheOldWindowRunsWhileTheNewOneBuilds) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// Fast travel: the player leaves a window before its build is in. The old water answers (covers false), the stale build is
+// dropped, never shown.
+TEST(S0Sites, FastTravelDropsTheStaleWindow) {
+    auto src = std::make_shared<FnSource>(Basin);
+    JobSystem js(2);
+    Site s(Small(), src, &js);
+    while (!s.covers(100, 100)) { s.update(100, 100); std::this_thread::yield(); }
+    const int ox = s.originX();
+    src->hold = true;
+    s.update(200, 100);
+    EXPECT_FALSE(s.covers(200, 100));
+    s.update(400, 100);
+    src->hold = false;
+    while (!s.covers(400, 100)) {
+        s.update(400, 100);
+        EXPECT_TRUE(s.originX() == ox || s.covers(400, 100)); // the window for 200 never appears
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(s.staleBuilds(), 1);
+    EXPECT_EQ(s.moves(), 1);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, TakeAndPourOutsideTheWindowGoThroughTheStore) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    EXPECT_EQ(s.takeUm(100, 100, 5), -1); // loaded
+    Walk(s, 100, 300, 100);
+    EXPECT_EQ(s.takeUm(400, 400, 5), -1); // never visited
+    EXPECT_EQ(s.takeUm(100, 100, 500000), 500000);
+    EXPECT_EQ(s.takeUm(101, 100, 9000000), 2000000); // no more than it holds
+    EXPECT_EQ(s.pourUm(102, 100, 300000), 300000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    Walk(s, 300, 100, 100, 0);
+    EXPECT_EQ(s.waterUm(100, 100), 1500000);
+    EXPECT_EQ(s.waterUm(101, 100), 0);
+    EXPECT_EQ(s.waterUm(102, 100), 2300000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 TEST(S0Sites, OfflineOnly) {
     Site s(Small(), std::make_shared<FnSource>(Basin));
     const NetRole was = gNetRole;
@@ -506,38 +583,36 @@ TEST(S0Sites, OfflineOnly) {
     gNetRole = was;
 }
 
-// Prints the cost of the default 256 x 256 window; asserts no time (test builds are -O1: not a performance result).
-TEST(S0Sites, FullWindowTimesArePrinted) {
+// Prints the cost of a move of the default 256 x 256 window: the build (job), the swap and the worst S0 frame (update and
+// one tick, the caller's thread). Asserts no time (test builds are -O1: not a performance result).
+TEST(S0Sites, FullWindowMoveTimesArePrinted) {
     Config c;
     c.layers = 32;
-    Site s(c, std::make_shared<FnSource>(River(0, 4096)));
-    using Clock = std::chrono::steady_clock;
-    auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
-    auto t0 = Clock::now();
-    s.update(2000, 100);
-    const double build = ms(t0);
-    ASSERT_NE(s.window(), nullptr);
-    double tick = 0, read = 0;
-    int64_t sum = 0;
-    for (int t = 0; t < 40; ++t) {
-        t0 = Clock::now();
+    JobSystem js(4);
+    Site s(c, std::make_shared<FnSource>(River(0, 4096)), &js);
+    auto frame = [&](int x) { // returns the ms of update + tick
+        const auto t0 = std::chrono::steady_clock::now();
+        s.update(x, 100);
         s.tick();
-        tick += ms(t0);
-        // a stand-in for the drawing snapshot: every column's bed, water and velocity
-        t0 = Clock::now();
-        const swe::Hybrid& w = *s.window();
-        for (int j = 0; j < c.window; ++j)
-            for (int i = 0; i < c.window; ++i) sum += w.bedUm(i, j) + w.columnWaterUm(i, j) + w.g.velXMmS(i, j) + w.g.velYMmS(i, j);
-        read += ms(t0);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        return ms;
+    };
+    double first = 0;
+    while (!s.window()) first = std::max(first, frame(2000));
+    const double firstBuild = s.lastBuildMs();
+    double steady = 0, moving = 0, swap = 0, build = 0;
+    for (int t = 0; t < 120; ++t) steady = std::max(steady, frame(2000));
+    for (int move = 1; move <= 3; ++move) {
+        for (int n = 0; s.moves() < move && n < 3000; ++n) moving = std::max(moving, frame(2000 + 64 * move));
+        ASSERT_EQ(s.moves(), move);
+        swap = std::max(swap, s.lastSwapMs());
+        build = std::max(build, s.lastBuildMs());
     }
-    t0 = Clock::now();
-    s.update(2064, 100);
-    const double move = ms(t0);
-    EXPECT_EQ(s.moves(), 1);
-    EXPECT_EQ(s.massErrorUm(), 0);
-    EXPECT_NE(sum, 0);
-    std::printf("s0sites 256x256, one thread: first build+swap %.1f ms, tick %.2f ms, column read %.2f ms, move %.1f ms\n",
-                build, tick / 40, read / 40, move);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+    std::printf("s0sites 256x256x32: first window build %.1f ms; 3 moves, worst: build (job) %.1f ms, swap %.1f ms, frame "
+                "at a move %.1f ms; frame without a move %.2f ms\n",
+                firstBuild, build, swap, moving, steady);
 }
 
 } // namespace
