@@ -5,7 +5,7 @@
     task | get any_log 2          | Chop a tree for logs (LMB on a trunk)
     task | get fibre 2            | Harvest a bush for fibre
     task | get stone 4            | Pick up loose stones (LMB) until you have 4 stone
-    task | get stone_pickaxe 1    | Craft a stone pick head (stone_pick_head), then haft it with planks and fibre into a pickaxe (tool_pickaxe, Tab)
+    task | get stone_pickaxe 1    | Craft a stone pick head (stone_pick_head), then click the pickaxe cell on the Crafting screen (Tab) and assemble it with wood handles and fibre binding (tool_pickaxe)
     task | get any_stone 8        | Dig stone with the pickaxe (tool_pickaxe; any rock counts: granite, basalt, sandstone, limestone, marble)
     task | place campfire         | Place a campfire (G) and feed it logs or planks (I)
     task | get fired_crucible 1   | Mould a crucible mould (crucible_mold) from clay and fire it in the campfire into a fired crucible (fired_crucible)
@@ -18,7 +18,7 @@
     task | get rough_bronze_pick_head 1 | Cast a pick head: 2 bronze ingots into the fired mould, in the kiln
     task | place anvil            | Make an anvil (6 bronze ingots) and place it
     task | get bronze_pick_head 1 | Hammer the rough head at the anvil (hold RMB on it)
-    task | get bronze_pickaxe 1   | Haft the head into a bronze pickaxe (Tab)
+    task | get bronze_pickaxe 1   | Assemble the head into a bronze pickaxe (the pickaxe cell on the Crafting screen, Tab)
     milestone | settlers-housed 3 | Hamlet: 3 settlers housed | CIV
     milestone | room-role workshop 1 | Workshop: an enclosed workshop room with a door | CIV
     milestone | needs-met 3 2 | Fed and safe: 3 settlers' needs met for 2 days | CIV

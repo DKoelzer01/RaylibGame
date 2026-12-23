@@ -19,6 +19,7 @@
 #include "machineact.h"
 #include "trees.h"
 #include "composed.h"
+#include "assemblywin.h"
 #include "helpmanual.h"
 #include <sstream>
 #include <cstring>
@@ -34,17 +35,6 @@ static double gActSeconds = 0.0;
 static bool gActFirst = true;
 
 namespace {
-
-struct ComposedRow {
-    const char* task;
-    const char* cls;
-    const char* head;
-};
-
-static const ComposedRow composedTable[] = {
-    {"stone_pickaxe", "tool_pickaxe", "stone_pick_head"},
-    {"bronze_pickaxe", "tool_pickaxe", "bronze_pick_head"}
-};
 
 static std::vector<std::string> handbook;
 
@@ -233,12 +223,19 @@ bool PtAct_Handbook_Append(const std::string& line) {
 }
 
 bool PtAct_ComposedLookup(const std::string& task, std::string& cls, std::string& head) {
-    for (const auto& row : composedTable) {
-        if (task == row.task) {
-            cls = row.cls;
-            head = row.head;
-            return true;
-        }
+    // "<material>_<tool or weapon>" (stone_pickaxe, iron_sword) as its class and head part.
+    const size_t u = task.find('_');
+    if (u == std::string::npos) return false;
+    const std::string material = task.substr(0, u), type = task.substr(u + 1);
+    const PartMaterial* m = Composed_Material(material);
+    if (!m || m->tier < 1) return false;
+    for (const char* prefix : { "tool_", "weapon_" }) {
+        std::string part;
+        int heads = 0, handles = 0, bindings = 0;
+        if (!AssemblyWin_SlotDef(prefix + type, part, heads, handles, bindings)) continue;
+        cls = prefix + type;
+        head = material + "_" + part;
+        return true;
     }
     return false;
 }
@@ -257,6 +254,13 @@ int PtAct_FindCell(const std::vector<InvSlot>& grid, const std::string& id) {
         if (grid[i].id == id) return i;
     }
     return -1;
+}
+
+static std::string PtAct_ShapeText(const Recipe& r) { // (#5530) what the assembly window takes for one
+    std::string text = r.output + " (assembled on the Crafting screen) from";
+    for (size_t i = 0; i < r.inputs.size(); ++i)
+        text += (i ? ", " : " ") + r.inputs[i].first + " x" + std::to_string(r.inputs[i].second);
+    return text;
 }
 
 std::string PtAct_RecipeText(const Recipe& r) {
@@ -336,32 +340,34 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
     if (!gStarted && gAct.verb == "craft") {
         gStarted = true;
         std::string cls, head;
-        const bool composed = PtAct_ComposedLookup(gAct.a, cls, head);
+        bool composed = PtAct_ComposedLookup(gAct.a, cls, head);
+        std::string part;
+        int heads = 0, handles = 0, bindings = 0;
+        if (!composed && AssemblyWin_SlotDef(gAct.a, part, heads, handles, bindings)) { // a class id: the head held, else stone
+            const std::string held = AssemblyWin_HeldHead(gAct.a, inventory);
+            cls = gAct.a; head = (held.empty() ? "stone" : held) + "_" + part; composed = true;
+        }
         // Composed tasks (stone_pickaxe) craft class items one cell at a time (count() never counts them).
         gBefore = composed ? PtAct_CountCells(inventory.grid(), cls, PtAct_HeadMaterial(head)) : PtAct_ItemCount(inventory.grid(), gAct.a);
 
-        // Find the recipe index for the craft
-        const auto& recipes = itemDB.recipes();
+        // Find the recipe index for the craft. A composed task has no recipe line (#5530): the assembly window makes it,
+        // so its shape is planned as one more recipe past the table's end and assembled here instead of crafted.
+        std::vector<Recipe> recipes = itemDB.recipes();
+        const int table = (int)recipes.size();
         int idx = -1;
 
-        // First try exact match on act.a
-        for (int i = 0; i < (int)recipes.size(); ++i) {
-            if (recipes[i].output == gAct.a) {
-                idx = i;
-                break;
+        if (composed) {
+            if (itemDB.find(head)) {
+                recipes.push_back(AssemblyWin_ShapeRecipe(cls, PtAct_HeadMaterial(head)));
+                idx = table;
+                gCraftCls = cls; gCraftHeadMat = PtAct_HeadMaterial(head);
             }
-        }
-
-        // If no match, try composed lookup
-        if (idx < 0) {
-            if (composed) {
-                // The class output's recipe that takes the task's head part, not the first class recipe.
-                for (int i = 0; i < (int)recipes.size(); ++i) {
-                    bool hasHead = false;
-                    for (const auto& in : recipes[i].inputs) hasHead = hasHead || in.first == head;
-                    if (recipes[i].output == cls && hasHead) { idx = i; break; }
+        } else {
+            for (int i = 0; i < table; ++i) {
+                if (recipes[i].output == gAct.a) {
+                    idx = i;
+                    break;
                 }
-                if (idx >= 0) { gCraftCls = cls; gCraftHeadMat = PtAct_HeadMaterial(head); }
             }
         }
 
@@ -385,7 +391,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         }
 
         // Check if recipe is known
-        if (!RecipeBook_Known(r)) {
+        if (composed ? !AssemblyWin_Known(cls) : !RecipeBook_Known(r)) {
             out.ok = false;
             out.code = "not_known";
             gDone = true;
@@ -398,6 +404,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         for (const auto& [id, count] : invAll) {
             carried[id] = count;
         }
+        if (composed) carried[head] = inventory.held(head); // (a forged head carries data: count() skips it)
 
         // Build machineMade set from Factory::RecipeList()
         std::set<std::string> machineMade;
@@ -409,7 +416,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         }
 
         // Build the craft plan
-        auto knownLambda = [&](int k) { return RecipeBook_Known(recipes[k]); };
+        auto knownLambda = [&](int k) { return k == idx || RecipeBook_Known(recipes[k]); };
         CraftPlan plan = CraftPlan_Make(recipes, knownLambda, carried, idx, gAct.n, machineMade);
 
         // Check if plan is ok
@@ -435,13 +442,39 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             return true;
         }
 
+        if (composed && gCraftRequest) { // (#5589) the window assembles on the local inventory only
+            out.ok = false;
+            out.code = "joined_no_assemble";
+            gDone = true;
+            return true;
+        }
+
         // Try to craft each step
         for (const auto& step : plan.steps) {
+            if (step.recipe >= table) continue; // the assembly itself, below
             if (!Crafting_Request(step.recipe, step.times)) {
                 out.ok = false;
                 out.code = "inventory_full";
                 gDone = true;
                 return true;
+            }
+        }
+
+        if (composed) {
+            for (int k = 0; k < gAct.n; ++k) {
+                AssemblyWin w;
+                w.cls = cls;
+                w.slots.head = head; w.slots.handle = "wood_handle";
+                if (inventory.count("fibre_binding") > 0) w.slots.binding = "fibre_binding";
+                InvSlot made;
+                AssemblyWhy why = AssemblyWhy::Ok;
+                if (!AssemblyWin_Assemble(w, inventory, made, &why)) {
+                    out.ok = false;
+                    out.code = why == AssemblyWhy::NoRoom ? "inventory_full" : "missing";
+                    out.text = AssemblyWin_WhyText(why);
+                    gDone = true;
+                    return true;
+                }
             }
         }
 
@@ -532,13 +565,26 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             const std::string want = PtAct_RecipeNameFor(gAct.b);
             const auto& recipes = itemDB.recipes();
             int idx = -1;
-            for (int i = 0; i < (int)recipes.size(); ++i) {
+            std::string part;
+            int heads = 0, handles = 0, bindings = 0;
+            if (AssemblyWin_SlotDef(want, part, heads, handles, bindings)) { // (#5530) a shape: no recipe line
+                std::string cls, head;
+                if (!PtAct_ComposedLookup(gAct.b, cls, head)) head = "stone_" + part;
+                if (!AssemblyWin_Known(want)) out.code = "not_known";
+                else {
+                    out.ok = true;
+                    const std::string text = PtAct_ShapeText(AssemblyWin_ShapeRecipe(want, PtAct_HeadMaterial(head)));
+                    out.text = want == gAct.b ? text : gAct.b + " is the old name of " + want + ": " + text;
+                }
+            } else for (int i = 0; i < (int)recipes.size(); ++i) {
                 if (recipes[i].output == want) {
                     idx = i;
                     break;
                 }
             }
-            if (idx < 0) {
+            if (!part.empty()) {
+                // answered above
+            } else if (idx < 0) {
                 out.code = "unknown";
                 // Point at the whole list instead of dead-ending on one missing output.
                 out.text = "no recipe makes " + gAct.b + "; try read recipes";
@@ -562,6 +608,8 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                 if (!listed.insert(r.output).second) continue;
                 lines.push_back(PtAct_RecipeText(r));
             }
+            for (const std::string& cls : AssemblyWin_Classes()) // (#5530) the shapes, stone head shown; beside a titanium line too
+                if (AssemblyWin_Known(cls)) lines.push_back(PtAct_ShapeText(AssemblyWin_ShapeRecipe(cls, "stone")));
             int shown = 0;
             std::string text;
             for (const auto& line : lines) {
@@ -1154,7 +1202,12 @@ TEST(PtAct, ComposedTable) {
     EXPECT_EQ(cls, "tool_pickaxe");
     EXPECT_EQ(head, "bronze_pick_head");
     
+    EXPECT_TRUE(PtAct_ComposedLookup("iron_sword", cls, head));
+    EXPECT_EQ(cls, "weapon_sword");
+    EXPECT_EQ(head, "iron_blade");
+
     EXPECT_FALSE(PtAct_ComposedLookup("dirt", cls, head));
+    EXPECT_FALSE(PtAct_ComposedLookup("oak_log", cls, head));
 }
 
 TEST(PtAct, ReadRecipeAliasNamesComposedTool) {

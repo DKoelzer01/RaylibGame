@@ -2,6 +2,9 @@
 #include "imgui.h"
 #include "inventory.h"
 #include "recipebook.h"
+#include "terraintool.h"
+#include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -24,6 +27,7 @@ struct WinSlotDef {
 };
 
 std::unordered_map<std::string, WinSlotDef> gSlots;
+std::vector<std::string> gClassOrder;
 bool gSlotsLoaded = false;
 
 void WinSlots() {
@@ -47,6 +51,7 @@ void WinSlots() {
         }
         p.push_back(Trim(cur));
         if (p.size() < 5) continue;
+        if (!gSlots.count(p[0])) gClassOrder.push_back(p[0]);
         gSlots[p[0]] = WinSlotDef{ p[1], atoi(p[2].c_str()), atoi(p[3].c_str()), atoi(p[4].c_str()) };
     }
 }
@@ -83,6 +88,65 @@ bool AssemblyWin_SlotDef(const std::string& cls, std::string& headPart, int& hea
     handleCount = def->handleCount;
     bindingCount = def->bindingCount;
     return true;
+}
+
+const std::vector<std::string>& AssemblyWin_Classes() {
+    WinSlots();
+    return gClassOrder;
+}
+
+bool AssemblyWin_Known(const std::string& cls) {
+    const WinSlotDef* def = SlotDefOf(cls);
+    if (!def || !itemDB.find(cls)) return false;
+    if (terrainTool.creative) return true;
+    bool had = false;
+    for (const std::string& m : Composed_MaterialIds()) {
+        const std::string id = m + "_" + def->headPart;
+        had = had || (itemDB.find(id) && (RecipeBook_Discovered(id) || inventory.held(id) > 0));
+    }
+    Recipe probe;
+    probe.output = cls;
+    return had && RecipeBook_Unlocked(probe);
+}
+
+Recipe AssemblyWin_ShapeRecipe(const std::string& cls, const std::string& material) {
+    Recipe r;
+    r.output = cls;
+    if (const WinSlotDef* def = SlotDefOf(cls)) {
+        r.inputs.push_back({ material + "_" + def->headPart, def->headCount });
+        r.inputs.push_back({ "wood_handle", def->handleCount });
+        if (def->bindingCount > 0) r.inputs.push_back({ "fibre_binding", def->bindingCount });
+    }
+    return r;
+}
+
+bool AssemblyWin_Takes(const std::string& cls, const std::string& itemId) {
+    const WinSlotDef* def = SlotDefOf(cls);
+    if (!def) return false;
+    return Composed_IsHeadPartOf(cls, itemId) || (def->handleCount > 0 && IsPartId(itemId, "handle"))
+        || (def->bindingCount > 0 && IsPartId(itemId, "binding"));
+}
+
+std::string AssemblyWin_HeldHead(const std::string& cls, const Inventory& inv) {
+    const WinSlotDef* def = SlotDefOf(cls);
+    if (!def) return "";
+    for (const std::string& m : Composed_MaterialIds())
+        if (inv.held(m + "_" + def->headPart) >= def->headCount) return m;
+    return "";
+}
+
+bool AssemblyWin_CanMake(const std::string& cls, const Inventory& inv) {
+    const WinSlotDef* def = SlotDefOf(cls);
+    if (!def || AssemblyWin_HeldHead(cls, inv).empty()) return false;
+    const int need = def->handleCount - inv.held("wood_handle");
+    if (need <= 0) return true;
+    const int r = AssemblyWin_PartRecipe("wood_handle");
+    if (r < 0) return false;
+    Recipe batches = itemDB.recipes()[r];
+    const int n = (need + batches.outputCount - 1) / batches.outputCount; // a spear's 3 handles are two crafts of 2
+    for (auto& in : batches.inputs) in.second *= n;
+    batches.outputCount *= n;
+    return inv.canCraft(batches);
 }
 
 std::vector<AssemblyPartOption> AssemblyWin_Options(const std::string& cls, AssemblyPartSlot slot, Inventory& inv) {
@@ -189,6 +253,10 @@ bool AssemblyWin_SubCraft(const std::string& partId) {
 }
 
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
+    // (#5530) The slots outlive a change of class (another cell, "same again"), and a class without a binding slot
+    // shows no row to clear one with: drop it here.
+    const WinSlotDef* def = SlotDefOf(w.cls);
+    if (def && def->bindingCount <= 0) w.slots.binding.clear();
     if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
     w.last = w.slots;
     w.hasLast = true;
@@ -215,7 +283,8 @@ std::string AssemblyWin_WhyText(AssemblyWhy why) {
 static std::string note;
 
 void AssemblyWin_Draw(AssemblyWin& w) {
-    if (!ImGui::Begin("Assemble", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::Begin("Assemble", nullptr, flags)) {
         ImGui::End();
         return;
     }
@@ -232,6 +301,14 @@ void AssemblyWin_Draw(AssemblyWin& w) {
     const char* name[3] = { "Head", "Handle", "Binding" };
     int counts[3] = { headCount, handleCount, bindingCount };
 
+    // (#5530) The part rows scroll in their own child, as tall as they are up to what the screen leaves beside the title
+    // bar and the footer (Same again, Assemble, the note), so Assemble is on screen at any interface size.
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float footer = 2.0f * ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
+    const float chrome = ImGui::GetFrameHeight() + 2.0f * st.WindowPadding.y + st.ItemSpacing.y;
+    const float room = std::max(3.0f * ImGui::GetFrameHeightWithSpacing(), ImGui::GetIO().DisplaySize.y - 16.0f - chrome - footer);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, room));
+    ImGui::BeginChild("parts", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY);
     for (int s = 0; s < 3; ++s) {
         if (kind[s] == AssemblyPartSlot::Binding && bindingCount <= 0) continue;
 
@@ -244,7 +321,7 @@ void AssemblyWin_Draw(AssemblyWin& w) {
             bool usable = o.held > 0 || o.craftable;
             if (!usable) ImGui::BeginDisabled();
             if (ImGui::Button(label.c_str())) {
-                if (o.held == 0) {
+                if (o.held < counts[s] && o.craftable) { // short: craft one more (a spear's third handle)
                     if (!AssemblyWin_SubCraft(o.id)) note = "Crafting failed";
                     else AssemblyWin_FillFromPart(w, kind[s], o.id, inventory);
                 } else {
@@ -262,6 +339,8 @@ void AssemblyWin_Draw(AssemblyWin& w) {
             }
         }
     }
+
+    ImGui::EndChild();
 
     if (!w.hasLast) ImGui::BeginDisabled();
     if (ImGui::Button("Same again")) AssemblyWin_SameAgain(w);
@@ -359,6 +438,64 @@ TEST(AssemblyWin, ForgedHeadQualityAndSameAgain) { // a forged head's q carries 
     EXPECT_EQ(w.slots.binding, "");
     AssemblyWin fresh;
     EXPECT_FALSE(AssemblyWin_SameAgain(fresh));
+}
+
+TEST(AssemblyWin, AShapeIsShownOnceOneOfItsHeadsIsHad) { // (#5530) the cell has no recipe line to hang on
+    UnitTest::EnsureItemDB(); Composed_Load();
+    const Inventory saved = inventory;
+    const bool creative = terrainTool.creative;
+    terrainTool.creative = false;
+    inventory = Inventory{};
+    EXPECT_EQ(AssemblyWin_Classes().size(), 10u);
+    for (const std::string& cls : AssemblyWin_Classes()) EXPECT_FALSE(AssemblyWin_Known(cls)) << cls;
+    inventory.noteObtained("stone_blade", 1.0); // had once, not held now
+    EXPECT_TRUE(AssemblyWin_Known("weapon_sword"));
+    EXPECT_FALSE(AssemblyWin_Known("tool_pickaxe"));
+    EXPECT_FALSE(AssemblyWin_CanMake("weapon_sword", inventory));
+    inventory.add("stone_blade", 2); inventory.add("oak_planks", 2);
+    EXPECT_TRUE(AssemblyWin_CanMake("weapon_sword", inventory)) << "one click crafts the handle";
+    EXPECT_TRUE(AssemblyWin_Takes("weapon_sword", "wood_handle"));
+    EXPECT_FALSE(AssemblyWin_Takes("weapon_sword", "fibre_binding")) << "no binding slot";
+    inventory = saved; terrainTool.creative = creative;
+}
+
+TEST(AssemblyWin, ASpearNeedsPlanksForTwoHandleCrafts) { // (#5530) 3 handles, a craft makes 2
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.add("stone_spearhead", 1); inv.add("oak_planks", 2);
+    EXPECT_FALSE(AssemblyWin_CanMake("weapon_spear", inv)) << "one craft is 2 of the 3 handles";
+    inv.add("oak_planks", 2);
+    EXPECT_TRUE(AssemblyWin_CanMake("weapon_spear", inv));
+    inv.removeAmount("oak_planks", 2); inv.add("wood_handle", 1);
+    EXPECT_TRUE(AssemblyWin_CanMake("weapon_spear", inv)) << "1 held, one craft covers the other 2";
+}
+
+TEST(AssemblyWin, SwordAfterPickaxeDropsTheHiddenBinding) { // (#5530) one window: the pickaxe's binding must not block a class without one
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.add("stone_pick_head", 2); inv.add("steel_blade", 4); inv.add("wood_handle", 6); inv.add("fibre_binding", 6);
+    AssemblyWin w;
+    InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+    auto fill = [&](AssemblyPartSlot s, const char* id) { return AssemblyWin_FillFromPart(w, s, id, inv); };
+    auto pickaxe = [&] {
+        w.cls = "tool_pickaxe";
+        ASSERT_TRUE(fill(AssemblyPartSlot::Head, "stone_pick_head"));
+        ASSERT_TRUE(fill(AssemblyPartSlot::Handle, "wood_handle"));
+        ASSERT_TRUE(fill(AssemblyPartSlot::Binding, "fibre_binding"));
+        ASSERT_TRUE(AssemblyWin_Assemble(w, inv, out, &why));
+    };
+    pickaxe();
+    w.cls = "weapon_sword"; // directly: another cell changes only the class
+    ASSERT_TRUE(fill(AssemblyPartSlot::Head, "steel_blade"));
+    ASSERT_TRUE(fill(AssemblyPartSlot::Handle, "wood_handle"));
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)) << AssemblyWin_WhyText(why);
+    EXPECT_EQ(inv.count("fibre_binding"), 4) << "the sword takes no binding";
+    pickaxe();
+    w.cls = "weapon_sword"; // through Same again: it brings the pickaxe's binding back
+    ASSERT_TRUE(AssemblyWin_SameAgain(w));
+    ASSERT_TRUE(fill(AssemblyPartSlot::Head, "steel_blade"));
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)) << AssemblyWin_WhyText(why);
+    EXPECT_EQ(inv.count("fibre_binding"), 2);
 }
 
 #endif

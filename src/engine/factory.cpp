@@ -251,7 +251,9 @@ static void BuildDisassemblyIndex() {
     }
     Composed_Is(""); // (its tables load here, on the loading thread: the sim reads them)
     Disassembly_Build(forward, gDisassemblyLadderTier);
-    for (const std::string& n : Disassembly_Items()) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
+    std::vector<std::string> takes = Disassembly_Items();
+    for (const ItemDef& d : itemDB.items()) if (Composed_Is(d.id)) takes.push_back(d.id); // (#5530) taken apart by their record: no recipe line needed
+    for (const std::string& n : takes) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
 }
 
 void LoadRecipes() {
@@ -7786,6 +7788,13 @@ TEST(Factory, TheMotorBlueprintVariantDoesNotCutTheDisassemblyYield) {
     int wire = 0;
     for (const DisassemblyPart& pt : e->parts) if (pt.item == "copper_wire") wire += pt.count;
     EXPECT_EQ(wire, 4) << "the base recipe's wire (the variant makes 2)";
+}
+
+TEST(Factory, ADisassemblerTakesEveryAssembledToolAndWeapon) { // (#5530) no recipe line puts most of them out
+    LoadRecipes();
+    for (const char* cls : { "tool_pickaxe", "tool_shovel", "tool_axe", "tool_hoe", "tool_hammer",
+                             "weapon_knife", "weapon_sword", "weapon_greatsword", "weapon_spear", "weapon_mace" })
+        EXPECT_TRUE(Disassembles(tables.item(cls))) << cls;
 }
 
 TEST(Factory, AnLvAssemblerMakesCircuitsAndWaitsWhenSetToDisassemble) {

@@ -359,3 +359,6 @@ lv_heating_coil 1 blueprint_lv_heating_coil = copper_wire 6, steel_screw 1
 # --- (#5043) steel and tungsten steel anvils (costs are GUESS, scaled from the bronze anvil's 6 ingots) ---
 steel_anvil 1          = steel_ingot 8
 tungsten_steel_anvil 1 = tungstensteel_ingot 8
+# (#1723) Hafting parts, two at a time so one click in the assembly window covers a tool's two slots.
+wood_handle 2          = any_planks 2
+fibre_binding 2        = fibre 2

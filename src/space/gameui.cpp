@@ -16,6 +16,7 @@
 #include "toolwear.h"
 #include "gearbenchplay.h"
 #include "composed.h"
+#include "imgui_internal.h"
 #include "assemblywin.h"
 #include "questtree.h"
 #include "researchtab.h"
@@ -966,9 +967,8 @@ namespace {
     float recipePageH = 0.0f;
     bool assemblyWinOpen = false; // (#1723 s3) the assembly window is open (a composed recipe was clicked)
     AssemblyWin assemblyWin;
-    int assemblyRecipe = -1; // (#1723 s3) the recipe the window was opened for
     ImVec2 assemblyAnchorMin{}, assemblyAnchorMax{}; // (#1723 s3) the cell it is anchored to
-    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; int composedRecipe = -1; ImVec2 assembleBtn{}; } recipeTest; // (unit tests: where things were drawn)
+    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; std::string composedCls; ImVec2 assembleBtn{}, usedByShape{}; std::map<std::string, std::pair<int, bool>> cells{}; } recipeTest; // (unit tests: where things were drawn)
 }
 
 // The queue runs whether the window is open or not (GameUI_Draw calls it every frame).
@@ -1022,6 +1022,7 @@ static void DrawCrafting() {
     // (#1149, the user) A category chip only when some known recipe is in it (All and Craftable always).
     bool catKnown[(int)CraftCat::Count] = { true, true };
     for (const Recipe& r : recipes) if (RecipeBook_Known(r)) catKnown[(int)CategoryOf(r.output)] = true;
+    for (const std::string& cls : AssemblyWin_Classes()) if (AssemblyWin_Known(cls)) catKnown[(int)CategoryOf(cls)] = true;
     if (!catKnown[(int)cat]) cat = CraftCat::All;
     for (int c = 0; c < (int)CraftCat::Count; ++c) { // the category chips, wrapping in the column
         if (!catKnown[c]) continue;
@@ -1085,7 +1086,7 @@ static void DrawCrafting() {
     // but for the queue under them. (#921) A click on one opens its page in a pop-up beside it.
     const int queueRows = std::min(6, 1 + (int)craftQueue.size());
     const float queueH = queueRows * ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f + 4.0f;
-    struct CellHit { ImVec2 a, b; int recipe; };
+    struct CellHit { ImVec2 a, b; int recipe; std::string output; }; // recipe -1: a shape's cell (#5530)
     std::vector<CellHit> cellsDrawn; // (the pop-up's clicks on other recipes)
     int hidden = 0, shown = 0;
     ImGui::BeginChild("recipes", ImVec2(0.0f, std::max(ImGui::GetFrameHeight() * 3.0f, ImGui::GetContentRegionAvail().y - queueH)));
@@ -1096,35 +1097,65 @@ static void DrawCrafting() {
     const int cols = std::max(3, (int)((usable + gap) / (want + gap)));
     const float cell = std::min(want, (usable - (cols - 1) * gap) / (float)cols);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    for (size_t i = 0; i < recipes.size(); ++i) {
-        const Recipe& r = recipes[i];
-        const bool known = RecipeBook_Known(r), locked = !known && RecipeBook_LockedByResearch(r); // (#1271 L6b) found, but its research not done: shown locked
+    // (#5530) The recipes, then a cell for each assembly shape. A shape's cell stands for the recipe lines that put it out
+    // too (the titanium tools'): one cell a tool.
+    const std::vector<std::string>& shapes = AssemblyWin_Classes();
+    recipeTest.cells.clear();
+    for (size_t i = 0; i < recipes.size() + shapes.size(); ++i) {
+        const bool isShape = i >= recipes.size();
+        Recipe shape;
+        int line = -1; // a shape's cell: a known recipe line that can make it now
+        std::string part;
+        int heads = 0, handles = 0, bindings = 0;
+        if (!isShape && AssemblyWin_SlotDef(recipes[i].output, part, heads, handles, bindings)) continue;
+        if (isShape) {
+            const std::string& cls = shapes[i - recipes.size()];
+            if (!AssemblyWin_Known(cls)) { ++hidden; continue; }
+            shape.output = cls;
+            for (const std::string& m : Composed_MaterialIds()) { // (the search finds it by any head had)
+                const Recipe with = AssemblyWin_ShapeRecipe(cls, m);
+                if (RecipeBook_Discovered(with.inputs[0].first)) shape.inputs.insert(shape.inputs.end(), with.inputs.begin(), with.inputs.end());
+            }
+            for (int k = 0; k < (int)recipes.size(); ++k) {
+                if (recipes[k].output != cls || !RecipeBook_Known(recipes[k])) continue;
+                shape.inputs.insert(shape.inputs.end(), recipes[k].inputs.begin(), recipes[k].inputs.end());
+                if (line < 0 && canMakeAt(k)) line = k;
+            }
+        }
+        const Recipe& r = isShape ? shape : recipes[i];
+        const bool known = isShape || RecipeBook_Known(r), locked = !known && RecipeBook_LockedByResearch(r); // (#1271 L6b) found, but its research not done: shown locked
         if (!known && !locked) { ++hidden; continue; }
         if (!RecipeBook_Matches(r, q)) continue;
-        const bool can = !locked && canMakeAt((int)i); // (#928: intermediates counted)
+        const bool window = isShape && (creative || AssemblyWin_CanMake(r.output, inventory));
+        const bool can = !locked && (isShape ? window || line >= 0 : canMakeAt((int)i)); // (#928: intermediates counted)
+        // The recipe this cell's page shows; -1: it opens the assembly window. Only a line can make it: its page.
+        const int cellRecipe = !isShape ? (int)i : window ? -1 : line;
         if (cat == CraftCat::CanMake && !can) continue;
         if (cat != CraftCat::All && cat != CraftCat::CanMake && CategoryOf(r.output) != cat) continue;
         if (shown % cols != 0) ImGui::SameLine(0.0f, gap);
         ++shown;
+        { auto& drawn = recipeTest.cells[r.output]; ++drawn.first; drawn.second = drawn.second || can; }
         const ItemDef* out = itemDB.find(r.output);
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
         if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) {
-            selectedRecipe = (int)i;
-            if (Composed_Is(r.output)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
-                recipePageOpen = false; assemblyWinOpen = true; assemblyRecipe = (int)i;
+            selectedRecipe = cellRecipe;
+            if (Composed_Is(r.output) && !(isShape && cellRecipe >= 0)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
+                recipePageOpen = false; assemblyWinOpen = true;
                 assemblyWin.cls = r.output; assemblyAnchorMin = p; assemblyAnchorMax = qd;
             } else { recipePageOpen = true; assemblyWinOpen = false; }
         }
-        const bool hover = ImGui::IsItemHovered(), sel = recipePageOpen && selectedRecipe == (int)i;
+        const bool hover = ImGui::IsItemHovered();
+        const bool sel = recipePageOpen && selectedRecipe >= 0 && selectedRecipe < (int)recipes.size()
+                         && (isShape ? recipes[selectedRecipe].output == r.output : selectedRecipe == (int)i);
         if (ImGui::IsItemVisible()) {
-            cellsDrawn.push_back({ p, qd, (int)i });
-            if (recipeTest.composedRecipe < 0 && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
-                recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedRecipe = (int)i;
+            cellsDrawn.push_back({ p, qd, cellRecipe, r.output });
+            if (recipeTest.composedCls.empty() && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
+                recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedCls = r.output;
             }
         }
         if (sel) { recipeAnchorMin = p; recipeAnchorMax = qd; } // (follows the cell as the grid scrolls)
-        if (assemblyWinOpen && assemblyRecipe == (int)i) { assemblyAnchorMin = p; assemblyAnchorMax = qd; } // (#1723 s3) follows the cell
+        if (assemblyWinOpen && assemblyWin.cls == r.output) { assemblyAnchorMin = p; assemblyAnchorMax = qd; } // (#1723 s3) follows the cell
         if (shown == 1) { recipeTest.firstCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.firstRecipe = (int)i; }
         dl->AddRectFilled(p, qd, can ? IM_COL32(34, 40, 36, 230) : IM_COL32(30, 31, 34, 200), 4.0f);
         DrawItemIcon(dl, ImVec2(p.x + 4, p.y + 2), cell - 8, r.output, !can);
@@ -1172,7 +1203,10 @@ static void DrawCrafting() {
             const ImVec2 mp = ImGui::GetIO().MousePos;
             for (const CellHit& c : cellsDrawn)
                 if (mp.x >= c.a.x && mp.x < c.b.x && mp.y >= c.a.y && mp.y < c.b.y) {
-                    if (c.recipe == selectedRecipe) { craftOne(c.recipe); recipePageReopen = true; } // (#1149: its icon again crafts one; the page stays: ImGui closed it on the click, it opens again)
+                    if (c.recipe < 0) { // (#5530) a shape's cell: its window, the page closed
+                        recipePageOpen = false; assemblyWinOpen = true; assemblyWin.cls = c.output; assemblyAnchorMin = c.a; assemblyAnchorMax = c.b;
+                    }
+                    else if (c.recipe == selectedRecipe) { craftOne(c.recipe); recipePageReopen = true; } // (#1149: its icon again crafts one; the page stays: ImGui closed it on the click, it opens again)
                     else { selectedRecipe = c.recipe; recipePageReopen = true; recipeAnchorMin = c.a; recipeAnchorMax = c.b; }
                     break;
                 }
@@ -1246,7 +1280,7 @@ static void DrawCrafting() {
         ImGui::EndDisabled();
         if (Composed_Is(r.output)) { // (#1723 s3) the page of a composed output offers the assembly window
             if (ImGui::SmallButton("Assemble")) {
-                assemblyWinOpen = true; assemblyRecipe = selectedRecipe; assemblyWin.cls = r.output;
+                assemblyWinOpen = true; assemblyWin.cls = r.output;
                 assemblyAnchorMin = recipeAnchorMin; assemblyAnchorMax = recipeAnchorMax;
             }
             { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); recipeTest.assembleBtn = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f); }
@@ -1274,6 +1308,26 @@ static void DrawCrafting() {
             ImGui::PopID();
             if (++uses % 3 != 0) ImGui::SameLine();
         }
+        // (#5530) The shapes this is a part of: the button opens the assembly window.
+        for (size_t k = 0; k < AssemblyWin_Classes().size(); ++k) {
+            const std::string& cls = AssemblyWin_Classes()[k];
+            if (!AssemblyWin_Takes(cls, r.output) || !AssemblyWin_Known(cls)) continue;
+            bool listed = false; // (a known recipe line already offers it)
+            for (const Recipe& u : recipes)
+                if (u.output == cls && RecipeBook_Known(u))
+                    for (const auto& in : u.inputs) listed = listed || ItemMatches(in.first, r.output);
+            if (listed) continue;
+            const ItemDef* ud = itemDB.find(cls);
+            ImGui::PushID(30000 + (int)k);
+            if (ImGui::SmallButton(ud ? ud->name.c_str() : cls.c_str())) {
+                recipePageOpen = false; assemblyWinOpen = true; assemblyWin.cls = cls;
+                assemblyAnchorMin = recipeAnchorMin; assemblyAnchorMax = recipeAnchorMax;
+                ImGui::CloseCurrentPopup();
+            }
+            { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); if (recipeTest.usedByShape.x == 0.0f) recipeTest.usedByShape = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f); }
+            ImGui::PopID();
+            if (++uses % 3 != 0) ImGui::SameLine();
+        }
         if (uses == 0) ImGui::TextDisabled("nothing you know yet");
         else if (uses % 3 != 0) ImGui::NewLine();
       }
@@ -1289,8 +1343,11 @@ static void DrawCrafting() {
         const float colRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
         float x = assemblyAnchorMax.x + m;
         if (x + w > colRight) x = assemblyAnchorMin.x - m - w;
-        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - 260.0f));
-        ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
+        // (#5530) Kept whole on screen: its height from the last frame (every head material is a row, so it is tall).
+        const ImGuiWindow* aw = ImGui::FindWindowByName("Assemble");
+        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - (aw ? aw->Size.y : 260.0f) - m));
+        x = std::clamp(x, m, std::max(m, dsz.x - (aw ? aw->Size.x : w) - m));
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         AssemblyWin_Draw(assemblyWin);
     }
     // The queue: what's being crafted, next first.
@@ -3486,4 +3543,179 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
+// ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
+static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiScale` is the Interface size setting
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const float uiScale0 = settings.uiScale;
+    settings.uiScale = uiScale * (2.0f * 720.0f / 1080.0f) / (GameUI_Scale() / (settings.uiScale > 0.0f ? settings.uiScale : 1.0f));
+    ImGui::GetStyle().ScaleAllSizes(GameUI_Scale()); // as GameUI_ApplyStyleScale does in the game at 720 p
+    ImGui::GetStyle().FontScaleMain = GameUI_Scale();
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    inventory = Inventory{}; // nothing ever obtained
+    inventory.add("stone", 4); inventory.add("oak_planks", 2); inventory.add("fibre", 2);
+    inventory.add("stone_pick_head", 1); // knapped from the recipe page: its discovery shows the pickaxe's cell
+    craftQueue.clear(); recipePageOpen = false; assemblyWinOpen = false; selectedRecipe = -1; recipeTest.composedCls.clear();
+    assemblyWin = AssemblyWin{};
+    GameUI_ShowScreen(GameScreen::Crafting);
+    auto frame = [&](ImVec2 m, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(m.x, m.y); io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::SetCursorPosX(640.0f);
+        ImGui::BeginChild("craftcol", ImVec2(0.0f, 0.0f));
+        DrawCrafting();
+        ImGui::EndChild();
+        ImGui::End();
+        ImGui::Render();
+    };
+    auto click = [&](ImVec2 m) { frame(m, false); frame(m, true); frame(m, false); frame(m, false); };
+    const ImVec2 away(5.0f, 5.0f);
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    { // the pickaxe's recipe is near the end of the grid: turned to with the mouse wheel, as a player does
+        ImGuiWindow* grid = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (strstr(c->Name, "/recipes_")) grid = c;
+        ASSERT_NE(grid, nullptr);
+        for (int k = 0; k < 100; ++k) {
+            recipeTest.composedCls.clear(); // where the cell is this frame
+            frame(away, false);
+            if (!recipeTest.composedCls.empty() && grid->InnerClipRect.Contains(recipeTest.composedCell)) break;
+            const ImVec2 over(grid->Pos.x + 4.0f, grid->Pos.y + 4.0f);
+            frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f); frame(over, false);
+        }
+    }
+    ASSERT_FALSE(recipeTest.composedCls.empty()) << "a composed cell can be scrolled to";
+    click(recipeTest.composedCell);
+    ASSERT_TRUE(assemblyWinOpen);
+    ASSERT_EQ(assemblyWin.cls, "tool_pickaxe");
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    {
+        const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        ASSERT_NE(w, nullptr);
+        EXPECT_GE(w->Pos.x, 0.0f);
+        EXPECT_GE(w->Pos.y, 0.0f);
+        EXPECT_LE(w->Pos.x + w->Size.x, 1280.0f) << "x " << w->Pos.x << " w " << w->Size.x;
+        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the whole window is on screen: y " << w->Pos.y << " h " << w->Size.y;
+        EXPECT_EQ(w->ScrollMax.y, 0.0f) << "only the part rows scroll, never Assemble: h " << w->Size.y;
+    }
+    // The button with that label: part buttons are in the window's scrolling child (turned with the mouse wheel), the
+    // footer's in the window itself. Found by sweeping the mouse down the left edge, then clicked.
+    auto press = [&](const char* label) {
+        ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        if (!w) return false;
+        ImGuiWindow* parts = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (c->ParentWindow == w) parts = c;
+        if (!parts) return false;
+        auto sweep = [&](ImGuiWindow* in) {
+            const ImGuiID id = in->GetID(label);
+            const float pad = in == w ? ImGui::GetStyle().WindowPadding.x : 0.0f;
+            for (float y = in->Pos.y; y < std::min(in->Pos.y + in->Size.y, 720.0f); y += 4.0f) {
+                const ImVec2 m(in->Pos.x + pad + 4.0f, y);
+                frame(m, false); frame(m, false);
+                if (ImGui::GetCurrentContext()->HoveredId == id) { click(m); frame(away, false); return true; }
+            }
+            return false;
+        };
+        if (sweep(w)) return true;
+        const ImVec2 over(parts->Pos.x + 4.0f, parts->Pos.y + 4.0f);
+        auto wheel = [&](float by) { frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, by); frame(over, false); frame(over, false); };
+        wheel(100.0f); // back to the top
+        for (int k = 0; k < 40; ++k) {
+            if (sweep(parts)) return true;
+            if (parts->Scroll.y >= parts->ScrollMax.y) break;
+            wheel(-1.0f);
+        }
+        return false;
+    };
+    ASSERT_TRUE(press("stone_pick_head (1)"));
+    ASSERT_TRUE(press("wood_handle")) << "none held: the button crafts them";
+    ASSERT_TRUE(press("fibre_binding"));
+    EXPECT_EQ(inventory.count("wood_handle"), 2);
+    EXPECT_EQ(inventory.count("fibre_binding"), 2);
+    ASSERT_TRUE(press("Assemble"));
+    EXPECT_GE(inventory.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
+    EXPECT_EQ(inventory.count("oak_planks"), 0);
+    EXPECT_EQ(inventory.count("fibre"), 0);
+    assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipeTest.composedCls.clear(); selectedRecipe = -1;
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+    settings.uiScale = uiScale0;
+}
+TEST(GameUiAssembly, AHeadsUsedByButtonOpensTheWindow) { // (#5530) no recipe line: the page's button leads to the shape
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    inventory = Inventory{};
+    inventory.add("stone", 4);
+    craftQueue.clear(); assemblyWinOpen = false; assemblyWin = AssemblyWin{};
+    int head = -1;
+    for (int k = 0; k < (int)itemDB.recipes().size(); ++k) if (itemDB.recipes()[k].output == "stone_pick_head") head = k;
+    ASSERT_GE(head, 0);
+    inventory.noteObtained("stone_pick_head", 1.0);
+    GameUI_ShowScreen(GameScreen::Crafting);
+    GameUI_SelectRecipe(head);
+    auto frame = [&](ImVec2 m, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(m.x, m.y); io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        DrawCrafting();
+        ImGui::End();
+        ImGui::Render();
+    };
+    const ImVec2 away(5.0f, 5.0f);
+    recipeTest.usedByShape = ImVec2();
+    for (int k = 0; k < 4; ++k) frame(away, false);
+    const ImVec2 at = recipeTest.usedByShape;
+    ASSERT_GT(at.x, 0.0f) << "the head's page lists the pickaxe under Used by";
+    frame(at, false); frame(at, true); frame(at, false); frame(at, false);
+    EXPECT_TRUE(assemblyWinOpen);
+    EXPECT_EQ(assemblyWin.cls, "tool_pickaxe");
+    assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipePageOpen = false; selectedRecipe = -1;
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+}
+TEST(GameUiAssembly, ATitaniumLineDoesNotHideTheShapesCell) { // (#5530) one cell a tool: the stone route and the titanium line
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    craftQueue.clear(); recipePageOpen = false; assemblyWinOpen = false; selectedRecipe = -1;
+    GameUI_ShowScreen(GameScreen::Crafting);
+    auto draw = [&] {
+        for (int k = 0; k < 3; ++k) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+            ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+            DrawCrafting();
+            ImGui::End();
+            ImGui::Render();
+        }
+    };
+    inventory = Inventory{}; // the titanium line known, its head not carried; a stone pickaxe's parts carried
+    for (const char* id : { "titanium_pick_head", "steel_rod" }) inventory.noteObtained(id, 1.0);
+    inventory.add("stone_pick_head", 1); inventory.add("wood_handle", 2);
+    draw();
+    EXPECT_EQ(recipeTest.cells["tool_pickaxe"].first, 1);
+    EXPECT_TRUE(recipeTest.cells["tool_pickaxe"].second) << "the stone parts make it";
+    inventory = Inventory{}; // only the titanium line can make it
+    inventory.add("titanium_pick_head", 1); inventory.add("steel_rod", 1);
+    draw();
+    EXPECT_EQ(recipeTest.cells["tool_pickaxe"].first, 1);
+    EXPECT_TRUE(recipeTest.cells["tool_pickaxe"].second) << "the titanium line makes it";
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+}
+TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) { ClickAssembleAStonePickaxe(1.0f); }
+TEST(GameUiAssembly, TheSameClicksAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f); }
 #endif
