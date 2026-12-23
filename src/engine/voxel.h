@@ -316,6 +316,8 @@ public:
     StrataColumn strataColumn(Vector3 dir) const;
     // (#3678) strataColumn plus the rock sequence, for runtime readers; the same as strataColumn with the switch off.
     RockColumn rockColumn(Vector3 dir) const;
+    // The erosion bake's own height at dir (no detail, no cliff faces, so the rock switches don't move it); false without a bake.
+    bool bakeHeight(Vector3 dir, float& h) const;
     // #1990: the erosion bake's column: strataColumn + the biome's bake multipliers (biomes.txt `bake`), from a bake-free
     // estimate at the input land height h0 (m): biomeOf/variantAt on climateAt(dir, h0), never elevation() or the bake.
     StrataColumn bakeStrataColumn(Vector3 dir, float h0) const;

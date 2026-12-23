@@ -2,7 +2,6 @@
 // with RAYLIBGAME_ROCKSEQ=0 and once with =1 (RAYLIBGAME_SLIDE_SHOTS=<folder>): the spots come from the bake and the
 // region field only, so both runs stand at the same places in the same light. No checks beyond "the sites exist".
 #include "scenario.h"
-#include "erosion.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
@@ -24,8 +23,8 @@ SCENARIO("world/rock-views") {
 
     s.step("settle", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
     s.step("pick the sites", 120.0, [](ScenarioCtx& c) {
-        const PlanetErosion* ero = c.field->erosion();
-        if (!c.check("an erosion bake", ero != nullptr)) return true;
+        float probe = 0.0f;
+        if (!c.check("an erosion bake", c.field->bakeHeight({ 1, 0, 0 }, probe))) return true;
         const double R = c.field->radius;
         const char* names[rockseq::REGIONS] = { "coastal-cycles", "sandy-red-beds", "deep-water", "platform-carbonate" };
         for (int r = 0; r < rockseq::REGIONS; ++r) sRock[r] = { names[r] };
@@ -33,12 +32,13 @@ SCENARIO("world/rock-views") {
         for (int i = 0; i < N; ++i) {
             const float y = 1.0f - 2.0f * (i + 0.5f) / N, rr = std::sqrt(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
             const Vector3 d = { rr * std::cos(a), y, rr * std::sin(a) };
-            const PlanetErosion::Slope sl = ero->slopeAt(d, 0.0f);
-            const float steep = Vector3Length(sl.grad);
-            if (steep < 0.7f || sl.h < 20.0f) continue;
-            const Vector3 u = Vector3Normalize(Vector3Subtract(sl.grad, Vector3Scale(d, Vector3DotProduct(sl.grad, d))));
+            const Vector3 grad = c.field->uphillAt(d); // the bake's gradient
+            float h = 0.0f;
+            if (Vector3Length(grad) < 0.7f || !c.field->bakeHeight(d, h) || h < 20.0f) continue;
+            const Vector3 u = Vector3Normalize(Vector3Subtract(grad, Vector3Scale(d, Vector3DotProduct(grad, d))));
             auto at = [&](double m) { return Vector3Normalize(d + u * (float)(m / R)); };
-            const float low = ero->slopeAt(at(-60.0), 0.0f).h, high = ero->slopeAt(at(60.0), 0.0f).h;
+            float low = 0.0f, high = 0.0f;
+            c.field->bakeHeight(at(-60.0), low); c.field->bakeHeight(at(60.0), high);
             if (low < 2.0f || high - low < 40.0f) continue;
             if (c.field->strataColumn(d).province != 0) continue; // layered rock only
             float w[rockseq::REGIONS];
@@ -52,7 +52,7 @@ SCENARIO("world/rock-views") {
                 sRock[r].rise = high - low;
                 sRock[r].up = eye;
                 sRock[r].eye = Vector3Scale(eye, (float)(R + eyeH));
-                sRock[r].target = Vector3Scale(d, (float)(R + sl.h));
+                sRock[r].target = Vector3Scale(d, (float)(R + h));
             }
         }
         for (const RockView& v : sRock) {

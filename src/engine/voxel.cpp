@@ -6080,6 +6080,12 @@ RockType PlanetField::rockTypeAt(Vector3 p) const {
     return rockTypeAt(p, radius + elevation(Vector3Scale(p, 1.0f / d)) - d);
 }
 
+bool PlanetField::bakeHeight(Vector3 dir, float& h) const {
+    const PlanetErosion* eroded = erosion();
+    if (eroded) h = eroded->slopeAt(dir, 0.0f).h;
+    return eroded != nullptr;
+}
+
 RockColumn PlanetField::rockColumn(Vector3 dir) const {
     RockColumn r;
     static_cast<StrataColumn&>(r) = strataColumn(dir);
