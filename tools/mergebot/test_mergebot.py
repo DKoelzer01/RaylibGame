@@ -213,7 +213,7 @@ class StepTimeout(unittest.TestCase):
         path = os.path.join(self.dir.name, "fail_lines.txt")
         with open(path, "wb") as f:
             f.write(b"".join(x if isinstance(x, bytes) else x.encode() + b"\n" for x in lines))
-        mb.glob.glob = lambda pattern: [path]
+        mb.glob.glob = lambda pattern: [path if pattern.endswith("fail_lines.txt") else self.dir.name]
         commits = [{"sha": "m1", "parents": [{"sha": "green"}], "commit": {"message": "Merge pull request #11 from a/b"}},
                    {"sha": "tip", "parents": [{"sha": "m1"}], "commit": {"message": "Merge pull request #12 from a/c"}}]
         install(Fake([(("GET", "/compare/"), {"commits": commits})]))
@@ -238,6 +238,14 @@ class StepTimeout(unittest.TestCase):
     def test_a_normal_failure_with_a_split_character_has_no_timeout_note(self):
         body = self.judge(["scenario: a/b -> FAIL: expected 1", b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
         self.assertNotIn("Timed out", body)
+
+    def test_a_split_character_does_not_stop_the_real_ci_known_ok(self):
+        mb.ci_known_ok = self.saved[2]
+        for name, data in (("meta.json", b"{}"), ("known_failures.txt", b"# cut \xe2\x80\n")):
+            with open(os.path.join(self.dir.name, name), "wb") as f:
+                f.write(data)
+        body = self.judge([b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
+        self.assertIn("is red with a new failure", body)
 
     def test_no_green_baseline_still_reports_the_timeout(self):
         self.assertIn("157 never ran", self.judge(self.KILLED, green=None))

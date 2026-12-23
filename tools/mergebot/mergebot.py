@@ -179,7 +179,7 @@ def ci_known_ok(run_id, base=None, pr=None):
         found = True
         pats = list(extra)
         try:
-            for line in open(os.path.join(jd, "known_failures.txt")):
+            for line in open(os.path.join(jd, "known_failures.txt"), errors="replace"):
                 if line.strip() and not line.lstrip().startswith("#"):
                     p = [x.strip() for x in line.split("|")]
                     if len(p) >= 2:
@@ -187,7 +187,7 @@ def ci_known_ok(run_id, base=None, pr=None):
         except OSError:
             pass
         try:
-            for line in open(os.path.join(jd, "fail_lines.txt")):
+            for line in open(os.path.join(jd, "fail_lines.txt"), errors="replace"):  # lines are cut by bytes
                 if "-> FAIL" in line and not any(re.search(p, line) for p in pats):
                     if pr is None:
                         return False, flaky
