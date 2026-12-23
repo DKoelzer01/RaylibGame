@@ -21,6 +21,7 @@ std::set<std::string> excluded;
 std::vector<std::string> excludedSuffixes;
 std::map<std::string, PartLine> partLines;
 std::map<std::string, std::map<std::string, int>> headCounts; // material -> head part -> its `heads` line amount
+std::map<std::pair<std::string, std::string>, int> woodPaid; // (#5602) (class, head material) with a recipe of its own: the least wood it takes
 std::unordered_map<std::string, DisassemblyEntry> entries;
 std::unordered_map<std::string, int> tiers; // voltage tier per item, memoised by Disassembly_Build
 bool loaded = false;
@@ -41,7 +42,7 @@ std::string Resolve(const std::string& item) { auto it = wildcards.find(item); r
 } // namespace
 
 bool Disassembly_LoadText(const std::string& text) {
-    wildcards.clear(); excluded.clear(); excludedSuffixes.clear(); partLines.clear(); headCounts.clear();
+    wildcards.clear(); excluded.clear(); excludedSuffixes.clear(); partLines.clear(); headCounts.clear(); woodPaid.clear();
     std::stringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
@@ -95,7 +96,22 @@ bool Disassembly_Excluded(const std::string& item) {
 
 void Disassembly_Build(const std::vector<DisassemblyRecipe>& recipes, const std::function<int(const std::string&)>& ladderTier) {
     if (!loaded) Disassembly_Load();
-    entries.clear(); tiers.clear();
+    entries.clear(); tiers.clear(); woodPaid.clear();
+    // (#5602) A composed item crafted by recipe has the same record as an assembled one: note what wood each recipe takes
+    const std::string wood = partLines.count("wood") ? partLines["wood"].role[1].item : std::string();
+    for (const DisassemblyRecipe& r : recipes) {
+        if (!Composed_Is(r.output)) continue;
+        std::vector<std::string> ids;
+        int paid = 0;
+        for (const auto& [in, n] : r.in) {
+            ids.push_back(in);
+            if (Resolve(in) == wood || in == "wood_handle") paid += n; // (a wood handle is one plank)
+        }
+        const std::string head = ItemData::Get(Composed_FromParts(r.output, ids), "h");
+        if (head.empty()) continue;
+        const auto [it, fresh] = woodPaid.try_emplace({ r.output, head }, paid);
+        if (!fresh) it->second = std::min(it->second, paid);
+    }
     // Every way of making an item, wildcards resolved.
     std::map<std::string, std::vector<const DisassemblyRecipe*>> ways;
     for (const DisassemblyRecipe& r : recipes) if (!r.output.empty() && r.outCount > 0 && !r.in.empty()) ways[r.output].push_back(&r);
@@ -176,7 +192,12 @@ bool Disassembly_Composed(const std::string& cls, const std::string& data, Disas
     out = DisassemblyEntry{};
     out.ticks = handTicks; out.eu = handEu; out.outCount = 1;
     int ladder = 0;
-    // A `heads` material: the head gives what its own head part cost, and the default iron binding (no item pays for it) nothing
+    // A `heads` material: the head gives what its own head part cost
+    // (#5602) A tool or weapon gives back no more handle or binding than it takes. The default binding gives nothing: the
+    // record is the same when the binding slot was left empty
+    int headSlots = 0, handleSlots = 0, bindingSlots = 0;
+    const bool slotted = Composed_SlotCounts(cls, headSlots, handleSlots, bindingSlots);
+    const bool defaultBinding = mats[2] == ItemData::Get(Composed_MakeData(st.head), "b");
     const auto costed = headCounts.find(st.head);
     std::string headPart = Composed_Class(cls)->headPart;
     std::replace(headPart.begin(), headPart.end(), ' ', '_');
@@ -186,8 +207,15 @@ bool Disassembly_Composed(const std::string& cls, const std::string& data, Disas
         ladder = std::max(ladder, it->second.ladderTier);
         if (!it->second.has[r]) continue;
         DisassemblyPart p = it->second.role[r];
+        if (slotted && r == 1) {
+            p.count = std::min(p.count, handleSlots);
+            const auto paid = woodPaid.find({ cls, st.head });
+            if (mats[r] == "wood" && paid != woodPaid.end()) p.count = std::min(p.count, paid->second);
+        }
+        if (slotted && r == 2) p.count = defaultBinding ? 0 : std::min(p.count, bindingSlots);
+        if (p.count <= 0) continue;
         if (costed != headCounts.end()) {
-            if (r == 2 && mats[r] == "iron") continue;
+            if (r == 2 && mats[r] == "iron") continue; // (armour: no default iron fittings back)
             const auto n = costed->second.find(headPart);
             if (r == 0 && n != costed->second.end()) p.count = n->second;
         }
@@ -346,10 +374,14 @@ TEST(Disassembly, AComposedToolGivesItsPartsRawMaterials) {
     }
     EXPECT_EQ(ingots, 3) << "an iron head: 3 ingots";
     EXPECT_EQ(planks, 2) << "the default wood handle";
-    EXPECT_EQ(fibre, 2) << "the default fibre binding (iron's)";
+    EXPECT_EQ(fibre, 0) << "the default binding: the slot may have been empty (#5602)";
     EXPECT_EQ(e.tier, 2 - 4) << "iron parts: ladder tier 2, two under LV";
     ASSERT_TRUE(Disassembly_Composed("tool_pickaxe", Composed_MakeData("steel"), e));
     EXPECT_EQ(e.tier, -1) << "steel: ladder tier 3";
+    ASSERT_TRUE(Disassembly_Composed("tool_hoe", Composed_MakeData("steel", "wood", "fibre"), e));
+    int bound = 0;
+    for (const DisassemblyPart& p : e.parts) if (p.item == "fibre") bound = p.count;
+    EXPECT_EQ(bound, 1) << "a binding that is not the default was paid for: the hoe's one (#5602)";
     EXPECT_FALSE(Disassembly_Composed("iron_ingot", "", e)) << "not a composed item";
 }
 

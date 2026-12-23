@@ -300,6 +300,9 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "cn_twohandpunish") ok = num(c.cn.twoHandPunish);
         else if (k == "cn_shieldcircle") ok = num(c.cn.shieldCircle);
         else if (k == "cn_shieldheavy") ok = num(c.cn.shieldHeavy);
+        else if (k == "cn_aimclose") ok = num(c.cn.aimClose);
+        else if (k == "cn_aimcircle") ok = num(c.cn.aimCircle);
+        else if (k == "cn_aimback") ok = num(c.cn.aimBack);
         else if (k == "heavywind") ok = num(c.heavyWind);
         else if (k == "heavydamage") ok = num(c.heavyDamage);
         else if (k == "feintgap") ok = num(c.feintGap);
@@ -1203,6 +1206,11 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
                 mul(MoveKind::Light, mix(c.cn.windedAttack), "cn_windedattack", "target winded");
                 mul(MoveKind::Heavy, mix(c.cn.windedAttack), "cn_windedattack", "target winded");
             }
+            if (sn->aiming) { // (#3284) a ranged weapon is up: close in off its line (weights of moves not on offer stay 0)
+                mul(MoveKind::Approach, mix(c.cn.aimClose), "cn_aimclose", "target aiming: close in");
+                mul(MoveKind::Circle, mix(c.cn.aimCircle), "cn_aimcircle", "target aiming: sidestep");
+                mul(MoveKind::BackOff, mix(c.cn.aimBack), "cn_aimback", "target aiming: give no range");
+            }
             if (sn->weaponReach > 0.0f && dist < sn->weaponReach && dist >= c.reach) { // its weapon reaches, ours does not
                 mul(MoveKind::BackOff, mix(c.cn.outreachBack), "cn_outreachback", "target outreaches us");
                 mul(MoveKind::Circle, mix(c.cn.outreachCircle), "cn_outreachcircle", "target outreaches us");
@@ -1724,6 +1732,32 @@ TEST(Creatures, MindCapsPersonalityKnob) {
         EXPECT_NEAR(w[(int)MoveKind::Light], want[r], 1e-4f) << rows[r];
         Move_Weights(c, mem, 0.5f, true, 100.0, w, nullptr, &kn); // nothing seen: the knob alone changes nothing
         EXPECT_FLOAT_EQ(w[(int)MoveKind::Light], 1.0f) << rows[r];
+    }
+}
+
+// (#3284) A target that draws or aims: cunning minds close in and sidestep, beasts and instinct minds sense nothing.
+TEST(Creatures, AimingTargetShiftsWeights) {
+    auto weights = [](const char* row, bool aiming, float out[(int)MoveKind::Count]) {
+        const CreatureSpec c = MindRow(row);
+        Senses s; s.known = true; s.aiming = aiming;
+        s = Mind_Senses(c.mind, s);
+        FightMemory mem; mem.lastSwing = 100.0;
+        Move_Weights(c, mem, 2.0f, true, 100.0, out, &s); // past reach 1.6, inside the circle and back-off ranges
+    };
+    float off[(int)MoveKind::Count], on[(int)MoveKind::Count];
+    for (const char* row : { "cunning=1 mind=cunning1", "cunning=1 mind=cunning2 cn_aimclose=3" }) {
+        weights(row, false, off);
+        weights(row, true, on);
+        const float cap = Mind_EffCunningCap(MindRow(row));
+        const float close = MindRow(row).cn.aimClose;
+        EXPECT_NEAR(on[(int)MoveKind::Approach] / off[(int)MoveKind::Approach], 1.0f + cap * (close - 1.0f), 1e-4f) << row;
+        EXPECT_NEAR(on[(int)MoveKind::Circle] / off[(int)MoveKind::Circle], 1.0f + cap * 0.6f, 1e-4f) << row;
+        EXPECT_NEAR(on[(int)MoveKind::BackOff] / off[(int)MoveKind::BackOff], 1.0f - cap * 0.5f, 1e-4f) << row;
+    }
+    for (const char* row : { "cunning=1 mind=beast", "cunning=1 mind=instinct" }) {
+        weights(row, false, off);
+        weights(row, true, on);
+        for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_FLOAT_EQ(on[i], off[i]) << row << " move " << i;
     }
 }
 

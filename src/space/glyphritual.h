@@ -32,7 +32,8 @@ GlyphReading Glyph_ReadCast(const MsgGlyphCast& m, const MagicPlayerState& me, i
 
 // (#3799) A glyph cast at the circle or shrine by bodyLocal with a creature on it is drawn on a living thing: record the
 // forbidden cast on this caster. True: it was.
-bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, const Planetoid& body, const DVec3& bodyLocal,
+bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, float& health, const Planetoid& body,
+                                 const DVec3& bodyLocal,
                                  uint64_t casterId, long long day, int rings, bool localQuest);
 
 // Start a glyph-bound ritual (#3793 step 4b): BindRitual, find the ritual whose aspect == sigil

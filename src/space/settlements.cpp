@@ -56,12 +56,7 @@ void Settlements_DropOrphans(const std::function<bool(uint64_t)>& exists) {
         s.leavers.erase(std::remove_if(s.leavers.begin(), s.leavers.end(), [&](uint64_t id) { return !exists(id); }), s.leavers.end());
     }
 }
-// (#5270) BodyHasBedroom's last answer per plot, reused while the plot is unchanged; keyed by the plot instance's serial.
-namespace {
-struct BedroomScan { uint32_t version = 0; uint64_t farVersion = 0; bool bedroom = false; };
-std::map<uint64_t, BedroomScan> gBedroomScans;
-}
-void Settlements_Reset() { gSettlements.clear(); gBedroomScans.clear(); }
+void Settlements_Reset() { gSettlements.clear(); Settlement_ResetRooms(); }
 
 void Settlements_Save(FILE* f) {
     for (const auto& e : gSettlements) {
@@ -118,16 +113,9 @@ static bool PlotHasBedroom(const Plot& plot) {
         bed = bed || p.type == PartType::Bed;
     }
     if (!door || !bed) return false;
-    // Damage can change without a version bump and unseals a wall, so a damaged plot is never cached.
-    const bool sound = plot.damage.empty();
-    const auto it = gBedroomScans.find(plot.serial.v);
-    if (sound && it != gBedroomScans.end() && it->second.version == plot.version && it->second.farVersion == plot.farVersion) return it->second.bedroom;
-    bool found = false;
-    for (const SettlementRoom& r : Settlement_FindRooms(plot))
-        if (r.role == kRoleBedroom && r.furniture[kRoleBedroom] >= 1) { found = true; break; }
-    if (sound) gBedroomScans[plot.serial.v] = { plot.version, plot.farVersion, found };
-    else gBedroomScans.erase(plot.serial.v);
-    return found;
+    for (const SettlementRoom& r : Settlement_Rooms(plot))
+        if (r.role == kRoleBedroom && r.furniture[kRoleBedroom] >= 1) return true;
+    return false;
 }
 
 // v0 housed: any plot of the body holds a bedroom-role room with at least one bed.
@@ -146,6 +134,14 @@ static bool HostileNear(const Planetoid& body, Vector3 at) {
         if (Vector3Distance(at, Animals_Position(j)) < kSafeRadius) return true;
     }
     return false;
+}
+
+bool Settlements_Unfed(uint64_t body, uint64_t settlerId) {
+    const auto b = gSettlements.find(body);
+    if (b == gSettlements.end() || b->second.food > 0) return false;
+    const auto s = b->second.settlers.find(settlerId);
+    const Planetoid* p = Planetoid::findNet(body);
+    return p && s != b->second.settlers.end() && s->second.needs.hunger > BodyDayLengthSeconds(*p);
 }
 
 void Settlements_Tick(Scene& world, double dt) {
@@ -179,6 +175,10 @@ void Settlements_Tick(Scene& world, double dt) {
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include "scene.h"
+#include "jobsystem.h"
+#include "world.h"
+#include <chrono>
+#include <thread>
 
 namespace {
 void BuildShell(Plot& p, int nx, int ny, int nz) {
@@ -262,6 +262,22 @@ TEST(Settlements, BedroomScanFollowsPlotEditsAndDamage) { // (#5270) the cached 
     EXPECT_TRUE(housed());
 }
 
+TEST(Settlements, ALargeBedroomHallHousesOnceItsJobLands) { // (#5611)
+    BodyRig rig("hall", 550013);
+    Settlements_Register(rig.world, 550013, 1001);
+    BuildShell(rig.plot(), 16, 8, 16); // too large to scan in place
+    AddGateDoor(rig.plot());
+    ASSERT_GE(rig.plot().place(Part{ PartType::Bed, { 1, 1, 1 }, 0, 0 }), 0);
+    const int inPlace = Settlement_InPlaceScans();
+    const auto housed = [&] { Settlements_Tick(rig.world, 1.0); return Settlements_Env(550013, 1001).bedMet; };
+    EXPECT_FALSE(housed()); // no scan has finished yet
+    while (!WorldJobs().idle()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_TRUE(housed());
+    ASSERT_GE(rig.plot().place(Part{ PartType::Cube, { 3, 1, 3 }, 0, 0 }), 0);
+    EXPECT_TRUE(housed()); // the last scan stands while the next runs
+    EXPECT_EQ(Settlement_InPlaceScans(), inPlace);
+}
+
 TEST(Settlements, RemoveAndDropOrphans) { // (#5270)
     Settlements_Reset();
     Scene& world = UnitTest::FieldOnlyScene();
@@ -295,6 +311,17 @@ TEST(Settlements, EatDecrementsStockAndResetsHunger) {
     for (int i = 0; i < 1201; ++i) Settlements_Tick(rig.world, 1.0); // hunger passes a day, no stock
     EXPECT_FALSE(Settlements_Env(550002, 1001).mealMet);
     EXPECT_EQ(Settlements_Food(550002), 0);
+}
+
+TEST(Settlements, UnfedOnlyAfterADayWithoutAMealWithAnEmptyStock) { // (#3780)
+    BodyRig rig("unfed", 550012);
+    Settlements_Register(rig.world, 550012, 1001);
+    Settlements_Tick(rig.world, 600.0);
+    EXPECT_FALSE(Settlements_Unfed(550012, 1001)); // the stock is empty, but half a day since a meal
+    Settlements_Tick(rig.world, 700.0);
+    EXPECT_TRUE(Settlements_Unfed(550012, 1001));
+    Settlements_AddFood(rig.world, 550012, 1);
+    EXPECT_FALSE(Settlements_Unfed(550012, 1001)); // food is waiting
 }
 
 TEST(Settlements, SaveLoadRoundTrip) {

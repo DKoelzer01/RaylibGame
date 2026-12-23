@@ -14,6 +14,7 @@
 #include "llm/llm_gmask.h"
 #include "llm/llm_model.h"
 #include "llm/llm_tokenizer.h"
+#include "llm/trader_prompt.h"
 
 const uint32_t kAiEvalMaxNew = 128;  // Trader_BuildRequest in the game asks for 44 (#3104)
 
@@ -31,6 +32,8 @@ struct AiEvalEngine {
 };
 
 bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err);
+// A trader case's ctx (resources/ai/evals/README.md) as the game's prompt context. The case's "mood" has no prompt line.
+TraderPromptCtx AiEval_TraderCtx(const AiJson& ctx);
 // True (+ *err "prompt leak: <word>") when the prompt, outside the player's sentence, holds a value of the plan-hints case:
 // a size or purpose of its ctx, its maxStoreys or sizeBudget, or a value of its expect. A list naming every option of a ctx
 // vocabulary with two or more ("small, medium or large") is fixed text, not a leak. AiEval_PromptIds fails such a case.
