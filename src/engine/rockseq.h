@@ -103,11 +103,13 @@ inline Member MemberAt(const Column& c, float h) {
 
 struct Rock { Kind kind; float hard; bool interbed; };
 
-// The rock at h: the member's, or an opposite-hardness interbed in one of its ~8 m sub-beds.
-inline Rock At(const Column& c, float h) {
+// The rock at h: the member's, or an opposite-hardness interbed in one of its ~8 m sub-beds. probability >= 0 replaces
+// the regions' interbed probability (offline tools).
+inline Rock At(const Column& c, float h, float probability = -1.0f) {
     const Member m = MemberAt(c, h);
     Rock a{ SLOT[m.slot], HARD[SLOT[m.slot]], false };
     float p = 0; for (int r = 0; r < REGIONS; ++r) p += c.w[r] * INTERBED[r];
+    if (probability >= 0.0f) p = probability;
     // Sub-beds are measured in nominal metres, so they thin with their member.
     const float u = std::clamp((m.pos - m.base) / std::max(0.01f, m.thick), 0.0f, 1.0f) * std::max(0.5f, m.nominal);
     const uint64_t mk = Mix(Mix((uint64_t)c.seed << 32 | 0x5EB, (uint32_t)m.cycle), m.slot);
@@ -115,7 +117,7 @@ inline Rock At(const Column& c, float h) {
     for (int i = 1; i < 64; ++i) {
         sk = Mix(mk, i);
         const float q = Uni(sk ^ 2);
-        len = 2.0f + 24.0f * q * q * q;
+        len = 4.0f + 28.0f * q * q * q; // median 7.5 m, mean 11 m
         top += len;
         if (top > u) break;
     }
