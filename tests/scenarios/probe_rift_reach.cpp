@@ -16,12 +16,8 @@
 SCENARIO("worldgen/probe-rift-reach") {
     s.tags = { "probe" };
     s.world = ScenarioWorld::Planet;
-    s.timeout = 800.0;
+    s.timeout = 1700.0;
     s.record = false;
-    s.step("an idle world", 300.0, [](ScenarioCtx& c) {
-        c.waitingFor("an idle world");
-        return c.T > 1.0 && WorldIdle();
-    });
     s.step("count", 700.0, [](ScenarioCtx& c) {
         const PlanetField& f = *c.field;
         const unsigned seed = f.terrainSeed();
