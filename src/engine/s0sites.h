@@ -58,12 +58,13 @@ struct Column {
     int64_t bedUm = 0;                // the true ground height
     int32_t depthUm = 0;              // generated water over it (lake or river): what a column never visited starts with
     int16_t roofK0 = 0, roofK1 = 0;   // rock layers [k0, k1) above the bed; empty: open sky
-    // river facts, read only at the window's edges
+    // river facts
+    int64_t riverMm3s = 0;            // the river's natural discharge at this place, mm^3/s; 0: no river, or none that flows
     Flow flow = Flow::None;
     Flow cross = Flow::None;          // a river at a slant: the side of its minor direction (None: none worth counting)
-    int32_t widthMm = 0;              // visible width of the river
+    int32_t widthMm = 0;              // visible width of the river (not read by the window)
     int32_t carvedUm = 0;             // depth of its carved channel here
-    int32_t slopeE6 = 0;              // its slope * 1e6
+    int32_t slopeE6 = 0;              // its slope * 1e6 (not read by the window)
 };
 
 // A further rock run [k0, k1) of a chunk's column q (j * kChunk + i), above Column's roof (stacked roofs, #5863).
@@ -92,24 +93,27 @@ struct Config {
     int moveAt = 64;                      // the window moves when the player is this far from its centre (either axis)
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
-    int settleMaxTicks = 72000;           // a window with new river columns is run to its steady flow on the build job, at
-                                          // most this many ticks (30 min); not steady by then: not used. 0: no settling
+    int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
+                                          // flow on the build job, at most this many ticks (30 min); not steady by then: the
+                                          // window is not used. 0: no settling, they start with the generated water
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
 // the floor it has now (-1: none). prevUm is kept while it still fits.
 int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevUm, int64_t capUm);
 
-// (#4176) The source rule: the steady flow of a river w wide and d deep, mm^3/s: Manning's w d^(5/3) sqrt(S) / n with the
-// solver's own n = 0.03, S the slope held to 0.001..0.01, and no faster than its waves (Froude 1, w d sqrt(g d): a guard
-// against blow-ups). A window takes it once for all its rivers: the mean slope of their columns and the depth of their
-// middle cross-section (each column's generated depth, held to its carved depth: a dig deeper than the channel adds
-// nothing), times the discharge width where the river comes in. In a head (carved under 1 m) that depth is as much
-// shallower, and what a river gains on its way through the window joins it there.
+// (#4176) The steady flow of a channel w wide and d deep, mm^3/s: Manning's w d^(5/3) sqrt(S) / n with the solver's own
+// n = 0.03, S the slope held to 0.001..0.01, and no faster than its waves (Froude 1, w d sqrt(g d): a guard against blow-ups).
 int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6);
 // The width a river's discharge alone gives it, from its carved depth (rivers.cpp: 6 + 8 s m wide, 1 + 0.7 s m deep), at most
 // its width here: the drawn one also fills 0.8 of the valley floor and swings from 13 to 57 m with it on one river.
 int32_t DischargeWidthMm(int32_t widthMm, int32_t carvedUm);
+// (#4176) The source rule: a natural river's discharge from its own size at a place, so it is the same whichever window asks.
+// InflowMm3s over the water of the generated channel (rivers.cpp carve: a parabola 0.8 to 1 m deep in the middle) on its
+// discharge width, at a slope of 1%: what a river falls on the mean is that or more, in flat pools and steep drops, and its
+// slope at one place says nothing about its flow. In a head (carved under 1 m, ramped up from a trickle) the water is as much
+// shallower. A lowland river flatter than 1% for longer than its window stands higher than the river table with it.
+int64_t RiverMm3s(int32_t widthMm, int32_t carvedUm);
 
 // Water made and unmade, over every window so far. totalUm() == generated + sourced - sunk - leftEdges - evaporated + edits.
 struct Ledger {
@@ -198,9 +202,9 @@ private:
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };
         std::vector<Section> sections; // only while the window has an inflow
-        // settled: the steady flow's velocity on every column's west face and south face; empty: not settled
+        // settled: the steady flow's velocity on every column's west face and south face; empty: not settled. (Between
+        // StartProfile and Settle: the profile's)
         std::vector<int64_t> velX, velY;
-        std::vector<int> in3D;        // the tiles its 3D boxes stand on: how deep a river settles depends on them
         bool whole = false;           // h is the settled run itself (no column of the window was visited before)
         int settleTicks = 0;          // ticks run; steady: it stopped changing in time (true where nothing had to settle)
         bool steady = true, stopped = false; // stopped: given up, the player had gone
@@ -215,8 +219,9 @@ private:
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
     std::map<uint32_t, Tile> savedTiles() const;
     Ledger savedLedger() const;
-    // A column the site already knows, for the build's floors: its total water and its floor in the window (-1: none).
-    struct Known { int64_t total = -1, floor = -1; };
+    // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
+    // faces' velocity.
+    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; };
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
     static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const swe::RockEdits& edits,
                        const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
@@ -234,10 +239,19 @@ private:
     void close(int nx, int ny, const std::vector<uint8_t>& keep);
     static void PushSources(swe::Hybrid& w, const std::vector<Built::Src>& s); // before each tick: their water's velocity
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep);
+    static int64_t FaceVel(const swe::Hybrid& w, int axis, int i, int j); // 1e-9 m/s; in 3D the two columns' mean
+    // What the river's columns never visited start with: its steady profile (s0profile.h) down to `outlets` and to the water
+    // that is there already. Into genUm, velX and velY
+    static void StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
+                             const std::vector<int>& outlets);
     // Runs a copy of the built window (known: what the site knows of its columns; floor: the floors) to its steady flow, and
     // makes that the generated water of the columns never visited
     static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,
                        const std::vector<Known>& known, const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop);
+    // The same for a window that moved: only the river columns that came in and kNear tiles round them run, on the 2D grid.
+    // One tile further the water is held as it is in the live window, which goes on unchanged.
+    static void SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
+                            const std::vector<int64_t>& floor, const std::atomic<bool>* stop);
     int64_t* stored(int i, int j);        // null: never visited
     const int64_t* stored(int i, int j) const;
 

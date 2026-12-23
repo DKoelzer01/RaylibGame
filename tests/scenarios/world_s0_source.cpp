@@ -33,7 +33,8 @@ int Differ(const std::vector<Column>& a, const std::vector<Column>& b) {
     for (size_t q = 0; q < a.size(); ++q) {
         const Column &x = a[q], &y = b[q];
         n += x.bedUm != y.bedUm || x.depthUm != y.depthUm || x.roofK0 != y.roofK0 || x.roofK1 != y.roofK1 || x.flow != y.flow || x.cross != y.cross
-             || x.widthMm != y.widthMm || x.carvedUm != y.carvedUm || x.slopeE6 != y.slopeE6;
+             || x.widthMm != y.widthMm || x.carvedUm != y.carvedUm || x.slopeE6 != y.slopeE6
+             || x.riverMm3s != y.riverMm3s;
     }
     return n;
 }
@@ -193,7 +194,7 @@ SCENARIO("world/s0-source") {
                         if (col.flow == s0sites::Flow::None) continue;
                         ++river;
                         const double q = s0source::NaturalDischargeM3s(f, s0source::ColumnDir(reg, x * kChunk + i, y * kChunk + j, R));
-                        const double mine = 1e-9 * (double)s0sites::InflowMm3s(col.widthMm, col.carvedUm, col.slopeE6);
+                        const double mine = 1e-9 * (double)col.riverMm3s;
                         rateOff += std::fabs(q - mine) > 1e-6;
                         natural = std::max(natural, q);
                     }

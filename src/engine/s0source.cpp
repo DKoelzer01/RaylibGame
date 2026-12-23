@@ -91,8 +91,7 @@ double NaturalDischargeM3s(const PlanetField& field, Vector3 dir) {
     const RiverNetwork* net = field.rivers();
     RiverNetwork::Hit hit;
     if (!net || !RiverAt(*net, dir, hit)) return 0.0;
-    return 1e-9 * (double)s0sites::InflowMm3s((int32_t)std::lround(2000.0f * hit.halfWidth), (int32_t)std::lround(1e6f * hit.depth),
-                                              (int32_t)std::lround(1e6f * hit.slope));
+    return 1e-9 * (double)s0sites::RiverMm3s((int32_t)std::lround(2000.0f * hit.halfWidth), (int32_t)std::lround(1e6f * hit.depth));
 }
 
 std::shared_ptr<Source> Make(std::shared_ptr<const PlanetField> field, std::shared_ptr<const TerrainDeltas> deltas,
@@ -165,6 +164,7 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
             c.widthMm = (int32_t)std::lround(2000.0f * hit.halfWidth);
             c.carvedUm = (int32_t)std::lround(1e6f * hit.depth);
             c.slopeE6 = (int32_t)std::lround(1e6f * hit.slope);
+            c.riverMm3s = s0sites::RiverMm3s(c.widthMm, c.carvedUm);
         }
     // Plunge pools from the fall record: a dry column in a pool's bowl, under the lower water, starts filled to it. The
     // bowl is centred 0.6 of its radius past the lip (RiverNetwork::Fall).

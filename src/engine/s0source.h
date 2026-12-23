@@ -6,8 +6,7 @@
 // it). Columns are cached by 64 m chunk, and chunk() runs on any thread: the field is immutable and thread-safe
 // (DensityField), the edits are an immutable snapshot.
 // The river facts (flow, width, depth, slope) are the NATURAL channel's (the river network's, not the carved ground or a
-// dam's live flow), s0sites' source rule at an inflow edge uses them with the columns' generated depth, held to the carved depth: a dig
-// does not raise the discharge.
+// dam's live flow), and so is the discharge they give (s0sites::RiverMm3s): a dig does not raise it.
 
 #include "s0sites.h"
 #include "s0terrain.h"
@@ -43,8 +42,7 @@ Vector3 ColumnDir(const Region& r, int i, int j, float radius);
 // The region column under dir. False: outside the region.
 bool ColumnOf(const Region& r, Vector3 dir, float radius, int& i, int& j);
 
-// The source rule (s0sites::InflowMm3s) on the natural river's width and CARVED depth at dir, m^3/s; 0 where there is no
-// river. A window's inflow uses the columns' generated depth, which is at most that.
+// The source rule (s0sites::RiverMm3s) on the natural river's width and carved depth at dir, m^3/s; 0 where there is no river.
 double NaturalDischargeM3s(const PlanetField& field, Vector3 dir);
 
 struct Stats {
