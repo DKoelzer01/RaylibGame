@@ -1038,6 +1038,8 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - Animal herds never spawn within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays.
   Today herds spawn in 128 m tiles within 300 m including the player's own tile, so #3692's slice 2 changes the spawn
   rule and its no-spawn-in-perception scenario asserts 80 m.
+- Night hunters spawn at least 80 m from any player, like herds; cave creatures and structure guards stay as they are
+  (user, 2026-12-21, board #6339).
 
 ## Phases III-IV: milestones, numbering and voltages (user, 2026-12-11, #3664 (design phases III-IV), #3665 (tier renumbering and voltages); draft `Z:\claude-media\notes\design\2026-12-11-milestones-phase3-4-draft.md`)
 The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is playable today.
