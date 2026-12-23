@@ -6385,7 +6385,7 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
                bits(expf(-x * 3.0f)), bits(powf(x * 7.0f, 0.45f)), bits(logf(x * 1000.0f)), bits(asinf(x - 0.5f)));
     }
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
-    constexpr uint64_t kGolden = 13703065494217841619ull; // be2b11770cc45bd3, Linux GCC (sandbox) (#5412: single samples read the mesh's lattice)
+    constexpr uint64_t kGolden = 0xa4bb0b89a43475e8ull; // Linux GCC (hosted CI); without the 3D band, as the game runs (#2516), single samples on the mesh's lattice (#5412)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
@@ -6561,6 +6561,59 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
     constexpr uint64_t kGolden = 0x273659eee8d9496aull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
+}
+
+// (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
+// switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
+// cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
+// elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
+// its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
+// Measured in a fresh process (a threadsafe death test): the ground and the rivers read differently after other planets
+// have lived in the same process (per-thread caches keyed by the field's address, among others), so in-process values
+// depend on which tests ran before. The constants are what a fresh process gets, as a game does at start.
+static void CheckBakedGroundGolden() {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    ASSERT_TRUE(net->bakeNative());
+    std::vector<Vector3> dirs;
+    for (int i = 0; i < 256; ++i) { // a Fibonacci sphere (det:: trig)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        dirs.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
+    }
+    std::vector<Vector3> wet;
+    net->forEachCentrePoint(50.0f, [&wet](Vector3 d, float, float) { wet.push_back(d); });
+    ASSERT_GE(wet.size(), 64u) << "the planet needs rivers to pin the ground beside them";
+    for (size_t i = 0, step = std::max<size_t>(1, wet.size() / 256); i < wet.size() && dirs.size() < 512; i += step) dirs.push_back(wet[i]);
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](float v) { uint32_t u; memcpy(&u, &v, sizeof u); for (int b = 0; b < 4; ++b) h = (h ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
+    for (size_t k = 0; k < dirs.size(); ++k) {
+        const float e = f.elevation(dirs[k]);
+        const float r = f.radius + e;
+        mix(e);
+        for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
+        if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
+    }
+    // The params key as the cache file holds it (bakeErosion fills the params from the biome table and env).
+    const std::string path = ::testing::TempDir() + "test-2516.erosion";
+    uint64_t key = 0; unsigned seed = 0;
+    ASSERT_TRUE(f.testErosion()->save(path) && PlanetErosion::PeekKey(path, key, seed));
+    std::remove(path.c_str());
+    const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
+    printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
+           (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0xcf7969fe111aefc3ull; // Linux GCC
+    EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
+    EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
+    EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
+    EXPECT_EQ(h, kGround) << std::hex << "the ground a player gets changed. got 0x" << h;
+}
+TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
+    EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
+                ::testing::ExitedWithCode(0), "");
 }
 
 // (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is
