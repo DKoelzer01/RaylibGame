@@ -18,7 +18,8 @@ shot() {
 basin() {
     O=/cache/step0/$1
     case $V in ""|step12)
-    shot $O/step12 $3 1 $3 "seed 42 $1 basin, steps 1+2, unlimited lowering (column A: counterfactual, fall > 5 m over 50 m, half from rock)" ;; esac
+    shot $O/pick $3 2 - "cameras on today's ground"
+    shot $O/step12 $O/pick/views.txt 1 $3 "seed 42 $1 basin, steps 1+2, unlimited lowering (column A: counterfactual, fall > 5 m over 50 m, half from rock)" ;; esac
     case $V in ""|today)
     shot $O/today $O/step12/views.txt 0 - "seed 42 $1 basin, today (no census column)" ;; esac
     case $V in ""|step1)
@@ -31,7 +32,8 @@ for s in "$@"; do
     case $s in *:*) V=${s#*:}; s=${s%%:*} ;; esac
     case $s in
     hash) echo "== switch off"; run world/devriver-ground ;;
-    demo) shot /cache/step0/demo/on $P/demo.patch 1 $P/demo.patch "hand-made fall (demo, no census column)"
+    demo) shot /cache/step0/demo/pick $P/demo.patch 2 - "cameras on today's ground"
+          shot /cache/step0/demo/on /cache/step0/demo/pick/views.txt 1 $P/demo.patch "hand-made fall (demo, no census column)"
           shot /cache/step0/demo/today /cache/step0/demo/on/views.txt 0 - "today (no census column)" ;;
     cliff) [ "$V" = subbeds ] || shot /cache/step0/cliff/today tools/devpatch/cliff.views 1 - "today: one face per bed"
            shot /cache/step0/cliff/subbeds /cache/step0/cliff/today/views.txt 0 - "sub-beds, median 8 m (invented values)" 8 ;;

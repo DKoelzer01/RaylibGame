@@ -43,7 +43,7 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
     FILE* out = std::fopen((dir + "/views.txt").c_str(), "w");
     for (DevRiver::View& v : d.views) {
         // "eye-cliff": the subject is the steepest rock other than soft and granite within 1.5 km of the named point.
-        if (v.name.rfind("eye-cliff", 0) == 0) {
+        if (v.name.rfind("eye-cliff", 0) == 0 && std::fabs(v.eyeLat - v.atLat) < 1e-4f) {
             const Vector3 c0 = Dir(v.atLat, v.atLon), e = Vector3Normalize(Vector3CrossProduct(c0, Vector3{ 0, 1, 0 })), no = Vector3CrossProduct(e, c0);
             float best = 0.0f;
             Vector3 bd = c0, down = e;
@@ -74,15 +74,18 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
         const bool eyeLevel = v.name.rfind("eye", 0) == 0;
         bool clear = false;
         Vector3 eye = Dir(v.eyeLat, v.eyeLon) * (R + v.eyeAlt);
+        auto floorAt = [&](Vector3 q) {
+            const float h = f.elevation(q, 0.0f), w = f.waterElevation(q, 0.0f);
+            return w != PlanetField::kNoWater ? std::max(h, w) : h;
+        };
+        // A camera already clear of the ground and water here stays (it was picked on today's ground: same in every variant).
+        clear = v.eyeAlt >= floorAt(Dir(v.eyeLat, v.eyeLon)) + 1.2f && Sees(f, eye, at);
         for (float m : { 1.0f, 1.4f, 0.7f, 2.0f })
             for (float turn : { 0.0f, 25.0f, -25.0f, 50.0f, -50.0f, 80.0f, -80.0f, 120.0f, -120.0f, 180.0f }) {
                 if (clear || !eyeLevel) break;
                 const float a = bearing + turn * DEG2RAD;
                 const Vector3 q = Vector3Normalize(n * R + east * (std::cos(a) * dist * m) + north * (std::sin(a) * dist * m));
-                float h = f.elevation(q, 0.0f);
-                const float w = f.waterElevation(q, 0.0f);
-                if (w != PlanetField::kNoWater) h = std::max(h, w);
-                eye = q * (R + h + 1.8f);
+                eye = q * (R + std::max(floorAt(q) + 1.8f, v.eyeAlt)); // never under what today's pick stood on
                 clear = Sees(f, eye, at);
             }
         for (int up = 0; !eyeLevel && !clear && up < 12; ++up) {
@@ -135,7 +138,8 @@ SCENARIO("world/devriver-views") {
     });
     s.step("pick", 200.0, [](ScenarioCtx& c) {
         const char* pick = std::getenv("RAYLIBGAME_DEVPATCH_PICK");
-        if (gViews && pick && pick[0] == '1') Pick(c, *gViews);
+        if (gViews && pick && (pick[0] == '1' || pick[0] == '2')) Pick(c, *gViews);
+        if (pick && pick[0] == '2') gViews.reset(); // cameras only, no pictures
         return true;
     });
     s.step("shoot", 800.0, [](ScenarioCtx& c) {
