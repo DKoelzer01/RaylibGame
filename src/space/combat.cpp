@@ -495,7 +495,10 @@ int Combat_UpdateGraveOwners(const std::vector<std::string>& online, int64_t now
         Grave& g = graves[gi];
         if (g.dropped || g.owner.empty()) { ++gi; continue; }
         for (const std::string& n : online) if (Combat_SameTeam(g.owner, n)) { g.ownerSeen = now; break; }
-        if (now - g.ownerSeen > kGraveDecaySeconds) { graves.erase(graves.begin() + gi); ++removed; ++graveVersion; continue; }
+        if (now - g.ownerSeen > kGraveDecaySeconds) {
+            for (const InvSlot& it : g.items) if (const uint32_t pk = Pack_Number(it.data)) Packs_Host().lose(pk, "grave decayed"); // (#5638)
+            graves.erase(graves.begin() + gi); ++removed; ++graveVersion; continue;
+        }
         ++gi;
     }
     return removed;
@@ -575,11 +578,16 @@ bool Combat_GraveMark(const std::string& body, const std::string& name, std::str
 
 
 // (#1225) Thieves: the nearest dropped pile (not a grave) within `radius` of `at` on `body`; and taking one (its items into `out`).
+// (#5638) Never a pile with a pack: what a thief carries is not saved, so a reload would lose the pack.
+static bool ThiefMayTake(const Grave& g) {
+    return g.dropped && std::none_of(g.items.begin(), g.items.end(), [](const InvSlot& it) { return Pack_Number(it.data) != 0; });
+}
+
 bool Combat_PileNear(const std::string& body, Vector3 at, float radius, Vector3& pileAt) {
     double best = radius;
     bool found = false;
     for (const Grave& g : graves) {
-        if (!g.dropped || g.body != body) continue;
+        if (!ThiefMayTake(g) || g.body != body) continue;
         const double d = (g.local - DVec3(at)).length();
         if (d < best) { best = d; pileAt = g.local.toFloat(); found = true; }
     }
@@ -590,7 +598,7 @@ bool Combat_TakePileNear(const std::string& body, Vector3 at, float radius, std:
     int bestI = -1; double best = radius;
     for (size_t i = 0; i < graves.size(); ++i) {
         const Grave& g = graves[i];
-        if (!g.dropped || g.body != body) continue;
+        if (!ThiefMayTake(g) || g.body != body) continue;
         const double d = (g.local - DVec3(at)).length();
         if (d < best) { best = d; bestI = (int)i; }
     }
@@ -1881,5 +1889,27 @@ TEST(TraumaShake, ResetClearsTraumaState) { // (#3684) a new world starts with n
     EXPECT_FLOAT_EQ(gTrauma.scale, 1.0f);
     EXPECT_DOUBLE_EQ(gTraumaAt, -1e9);
     EXPECT_DOUBLE_EQ(gTraumaHitAt, -1e9);
+}
+
+// (#5638) A thief leaves a pile with a pack alone; a decayed grave takes its pack's contents with it.
+TEST(Combat, PacksAreNotStolenAndGoWithADecayedGrave) {
+    Combat_Reset();
+    Packs_Host() = PackTable{};
+    const uint32_t pk = Packs_Host().create(0);
+    InvSlot pouch{ "stone", 100 }; // any known item: the record makes it a pack (the pouch item is slice 2)
+    pouch.data = ItemData::SetInt("", "pk", (int)pk);
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, pouch, "alice-uuid"));
+    Vector3 at{};
+    std::vector<InvSlot> taken;
+    EXPECT_FALSE(Combat_PileNear("terra", { 0, 60000, 0 }, 5.0f, at));
+    EXPECT_FALSE(Combat_TakePileNear("terra", { 0, 60000, 0 }, 5.0f, taken));
+    Combat_Reset();
+    SaveAndLoad("grave terra 0 60000 0 -1 1 stone|pk=" + std::to_string(pk) + " 100 Grave 1\ngrave_mp 1 100 100 0 alice-uuid\n");
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, 101), 0);
+    EXPECT_EQ(Packs_Host().packs.count(pk), 1u);
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, 100 + kGraveDecaySeconds + 1), 1);
+    EXPECT_EQ(Packs_Host().packs.count(pk), 0u);
+    Packs_Host() = PackTable{};
+    Combat_Reset();
 }
 #endif

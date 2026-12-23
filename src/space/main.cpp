@@ -463,6 +463,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         DungeonTraps_Reset();
         CaveGas_Reset();
         Combat_Reset();
+        Packs_Host() = PackTable{}; // (#5638)
         DamageNumbers_Reset(); // (#3388)
         Blueprint_ResetGhosts(); // (#1018)
         Claims_Reset(); // (#343)
