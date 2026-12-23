@@ -637,6 +637,8 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
         if (!strncmp(argv[i], "--bench", 7) || !strncmp(argv[i], "--test-", 7) || !strncmp(argv[i], "--shot-", 7) || !strcmp(argv[i], "--host") || !strcmp(argv[i], "--server") || !strcmp(argv[i], "--join")) { // (servers and clients too: their logs are read live, #348)
             setvbuf(stdout, nullptr, _IONBF, 0); break; }
+    for (int i = 1; i < argc; ++i) // (#5690) screenshot runs mesh every dirty plot section in the frame, as before the budget
+        if (!strncmp(argv[i], "--test-", 7) || !strncmp(argv[i], "--shot-", 7)) gPlotMeshBudgetMs = kPlotMeshNoBudget;
     Log_Open("log.txt");
     Log_SetThreadName("main");
     Log_SetBuild(kGameVersion); // (#1526) in every crash entry (and logged with the pid); minidumps go to saves/logs
