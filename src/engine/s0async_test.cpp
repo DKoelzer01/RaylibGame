@@ -1,4 +1,4 @@
-// (#4176) The S0 step runner (s0async.h) with a fake simulation. Also built under ThreadSanitizer (s0async_tsan).
+// (#4176) The S0 step runner (s0async.h) with a fake simulation.
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "s0async.h"
 
