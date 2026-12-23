@@ -28,6 +28,7 @@ class Scene;
 #include "player.h"
 #include "avatar.h"
 #include <vector>
+struct AssemblySlots; // composed.h
 
 // Movement (#327): the client predicts its own player from its inputs (the same Player physics as the server) and
 // keeps them; each authoritative state of its own player says which input the server applied last. Where the
@@ -312,6 +313,7 @@ bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m);
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]); // (#800) make that bed my spawn
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
+void NetClient_Assemble(NetClient& c, const std::string& cls, const AssemblySlots& slots); // (#5589) assemble on the server
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
 void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty); // (#3781) a joined player's caravan barter click, to the host (side 0 buys, 1 sells)
 void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price); // (#4032) a joined player's accepted trade, to the host

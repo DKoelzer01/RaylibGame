@@ -123,6 +123,7 @@ enum class NetMsg : uint8_t {
     Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
     ChargeFx = 93,      // server -> joined players within 150 m (#4235): an explosion (later a lit fuse) to show and hear
+    AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -303,6 +304,7 @@ struct MsgMapPin { // #1886: the team's pins come back in the store's "pins" sec
     float dir[3] = { 0, 1, 0 };            // body-local unit direction (f32: a unit vector's int16 is ~2 m on a 60 km planet)
 };
 struct MsgResearchQueue { uint8_t op = 1; std::string node; }; // #1886: op as ResearchQueueOp (1 add, 2 remove, 3 up); the store answers
+struct MsgAssembleRequest { std::string cls, head, handle, binding; }; // (#5589) binding "" = the class default
 struct MsgCraftRequest { uint32_t recipe = 0; std::string output; uint8_t count = 1; bool useChests = false; bool recursive = false; }; // recursive (#946): the server plans and crafts the missing intermediates first (#928) // useChests (#854): what the inventory lacks, from the chests near the player // #338 (output: a check that both sides mean the same recipe)
 // #332. action: 1 insert item (count), 2 insert all it takes, 3 insert fuel (item, count), 4 extract the outputs,
 // 5 take one slot (slot, which: 0 inputs, 1 outputs, 2 fuel), 6 watch (its screen opened), 7 unwatch.
@@ -689,6 +691,8 @@ void NetWrite(NetWriter& w, const MsgMapPin& m);
 bool NetRead(NetReader& r, MsgMapPin& m);
 void NetWrite(NetWriter& w, const MsgResearchQueue& m);
 bool NetRead(NetReader& r, MsgResearchQueue& m);
+void NetWrite(NetWriter& w, const MsgAssembleRequest& m);
+bool NetRead(NetReader& r, MsgAssembleRequest& m);
 void NetWrite(NetWriter& w, const MsgCraftRequest& m);
 bool NetRead(NetReader& r, MsgCraftRequest& m);
 void NetWrite(NetWriter& w, const MsgMachineAction& m);
