@@ -41,6 +41,11 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
     const float R = f.radius;
     std::string dir = std::getenv("RAYLIBGAME_SLIDE_SHOTS") ? std::getenv("RAYLIBGAME_SLIDE_SHOTS") : ".";
     FILE* out = std::fopen((dir + "/views.txt").c_str(), "w");
+    // Picked on today's ground (no patch): a copy in the media store, which the later jobs of the other variants read.
+    const char* root = std::getenv("RAYLIBGAME_CAPTURE_ROOT");
+    const char* from = std::getenv("RAYLIBGAME_DEVPATCH_VIEWS");
+    FILE* shared = root && from && !std::getenv("RAYLIBGAME_RIVER_DEVPATCH")
+        ? std::fopen((std::string(root) + "/step0-inputs/" + GetFileName(from) + ".picked").c_str(), "w") : nullptr;
     for (DevRiver::View& v : d.views) {
         // "eye-cliff": the subject is the steepest rock other than soft and granite within 1.5 km of the named point.
         // "eye-cliff": the bedded rock face (not soft, not granite) falling furthest over 40 m within 1.5 km of the named
@@ -136,9 +141,11 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
         v.eyeLon = std::atan2(u.z, u.x) * RAD2DEG;
         v.eyeAlt = Vector3Length(eye) - R;
         printf("devriver: camera %s %s\n", v.name.c_str(), clear ? "sees its subject" : "BLOCKED");
-        if (out) std::fprintf(out, "view %s %.7f %.7f %.2f %.7f %.7f %.2f\n", v.name.c_str(), v.eyeLat, v.eyeLon, v.eyeAlt, v.atLat, v.atLon, v.atAlt);
+        for (FILE* to : { stdout, out, shared })
+            if (to) std::fprintf(to, "view %s %.7f %.7f %.2f %.7f %.7f %.2f\n", v.name.c_str(), v.eyeLat, v.eyeLon, v.eyeAlt, v.atLat, v.atLon, v.atAlt);
     }
     if (out) std::fclose(out);
+    if (shared) std::fclose(shared);
 }
 // The caption (which variant, which census column) written onto the saved picture.
 void Caption(const std::string& name) {
