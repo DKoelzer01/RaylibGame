@@ -152,6 +152,7 @@ struct Config3 {
                                  // Courant number of about 0.447 on it (5-8 m deep, 20 x 12 columns), under cflPermille.
                                  // At or above cflPermille: no effect (the CFL as before)
     int maxSubstepUs = 25000;    // longest substep, microseconds
+    bool skipDryLayers = true;   // (#5813) compute only the layers with water in or beside them (exact: the same state)
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
                                  // off: it arrives at rest (an A/B)
@@ -287,6 +288,9 @@ public:
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
     int awakeRows() const;            // rows of cells that changed in the last substep (0: the box is at rest)
+    // (#5813) the cells a substep computes while every row moves: per row, its lowest open layer to two above the water
+    int64_t activeCells() const;
+    int topK(int j) const { return rowTop[j]; }       // no cell of row j at or over this layer holds water
     int processedRows() const { return (int)proc.size(); } // rows the last substep computed
 
 private:
@@ -318,6 +322,7 @@ private:
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        bool down = false;     // a Down port reads it
         bool part = false;     // (#5334) its bed is not at a layer's edge
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
@@ -358,6 +363,13 @@ private:
     // is idle at any length up to d; a longer substep computes it again (rowIdleDtUs).
     std::vector<uint8_t> rowAwake;
     std::vector<int64_t> rowIdleDtUs;
+    // (#5813) see setBand. rowTopN: passCells' new tops (scratch: the rows run on the pool)
+    std::vector<int> rowTop, rowTopN, rowHi, rowLo, bandLo, bandHi;
+    std::vector<uint8_t> rowAll;
+    std::vector<std::vector<int>> rowExts;   // per row: the externals of its ports
+    void setBand(int j);
+    int wetHi(int j) const;
+    int lowestOpen(int j) const;
     std::vector<int> proc;                   // rows to compute this substep, ascending
     void wakeRow(int j) { rowAwake[j] = 1; dirtyRow(j); } // serial callers only (edits, port totals, sources)
     // (#4908) the hash caches: rowHash is valid for every row not in dirtyRows, hashMemo (the fold) while hashOk.
