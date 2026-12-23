@@ -32,6 +32,24 @@ uniform int fluidDebug;         // #695: 1 = water coloured by its speed, stripe
 
 out vec4 finalColor;
 
+// (#5756) The S0 spot draws its own water (s0surface.cpp): the old surface over the columns it draws is left out. s0Hide is
+// 0 (the default) unless RAYLIBGAME_FALLS_DRAW=1 draws it, and for S0's own draw.
+uniform int s0Hide;
+uniform vec3 s0Anchor;           // render space: the middle of the box's floor
+uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box's axes
+uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's radius (m), zw: columns east, north
+uniform float s0Top;             // the box's height (m)
+uniform ivec4 s0Wet[128];        // a row of the box: bit x & 31 of int x >> 5
+bool s0Covered(vec3 p) {
+    vec3 d = p - s0Anchor;
+    float h = dot(d, s0Up);
+    if (h < -1.0 || h > s0Top + 1.0) return false;
+    vec2 c = vec2(dot(d, s0East), dot(d, s0North)) / (s0Frame.y + h) * s0Frame.x + 0.5 * s0Frame.zw; // s0spot's columns
+    if (any(lessThan(c, vec2(0.0))) || any(greaterThanEqual(c, s0Frame.zw))) return false;
+    ivec2 q = ivec2(c);
+    return (s0Wet[q.y][q.x >> 5] & (1 << (q.x & 31))) != 0;
+}
+
 // Value noise on a 0.5 m lattice that repeats every 20 m (40 cells), like the ripples: fragTexPos wraps per chunk.
 float latticeHash(ivec3 c)
 {
@@ -185,6 +203,7 @@ void main()
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
     if (hfMode == 1 && fragHF > 0.99) discard; // all three vertices flagged (interpolated 1): a triangle across the seam stays
     if (hfMode == 2 && fragHF < 0.99) discard;
+    if (s0Hide != 0 && s0Covered(fragPosition)) discard;
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the

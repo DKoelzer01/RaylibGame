@@ -22,6 +22,7 @@
 #include "savemigrate.h"
 #include "net.h"
 #include "rivers.h"
+#include "s0surface.h"
 #include "s0spot.h"
 #include "terraingpu.h"
 #include "gputimer.h"
@@ -932,6 +933,7 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
     // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
     const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    s0surface::Pass s0(*this, ctx); // (#5756) the S0 spot's surface (off by default); declared first: resets after the batch
     int tiles = 0;
     if (handOver) tiles = WaterHF::Prepare(*this, ctx);
     else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
@@ -954,8 +956,11 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     }
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    // (#5756) S0's surface takes its place in the nearest-first order, as one item.
+    const auto s0Before = [&](float d2) { if (s0.pending() && s0.dist2() <= d2) s0.draw(c2, batch); };
     if (!c2.waterHandOver) {
-        for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+        for (auto& o : order) { s0Before(o.first); o.second->drawWater(c2, placer.model(o.second->key)); }
+        s0.draw(c2, batch);
         return;
     }
     int next = 0; // the next tile to draw (they are sorted by their distance as the chunks are by theirs)
@@ -964,9 +969,11 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
         int to = next;
         while (to < tiles && WaterHF::TileDist2(to) <= o.first) ++to;
         if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
+        s0Before(o.first);
         if (o.second->drawWater(c2, placer.model(o.second->key))) late.push_back(o.second);
     }
     if (next < tiles) { WaterHF::DrawTiles(*this, ctx, occluder, next, tiles); batch.rebind(); }
+    s0.draw(c2, batch);
     // What the grid did not claim of the flagged surface (its column stopped being simple, the tile is out of view or capacity)
     // shows from the marched mesh after all: the stencil keeps it off every pixel something drew.
     for (Chunk* ch : late) ch->drawWater(c2, placer.model(ch->key), 1);
