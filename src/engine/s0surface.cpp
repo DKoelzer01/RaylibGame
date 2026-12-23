@@ -37,8 +37,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
     for (size_t q = 0; q < surf.size(); ++q) {
         const s0snap::Column& c = s.col[q];
         out.ground[q] = groundUm.empty() ? c.bedM : (float)groundUm[q] * 1e-6f;
-        const float thin = std::clamp((kDeepM - c.depthM) / (kDeepM - kThinM), 0.0f, 1.0f);
-        surf[q] = c.surfM + thin * (out.ground[q] - c.bedM);
+        surf[q] = c.surfM + fallstrands::DrawnLift(out.ground[q], c.bedM, c.depthM);
     }
 
     // Each drawn column's level: its surface, or (a dry bank whose ground is over the water beside it) that water's.
@@ -99,10 +98,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
         const float dy = (c[2].z + c[3].z - c[0].z - c[1].z) / (2 * s.cellM);
         quad[q] = Vector3Normalize({ -dx, -dy, 1.0f });
     }
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) {
+    const auto addQuad = [&](int i, int j) {
             const size_t q = (size_t)j * nx + i;
-            if (!out.drawn[q]) continue;
             Vertex v[4];
             for (int k = 0; k < 4; ++k) {
                 v[k] = corner[q * 4 + k];
@@ -118,7 +115,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
                 v[k].nx = n.x; v[k].ny = n.y; v[k].nz = n.z;
             }
             for (int k : { 0, 1, 3, 0, 3, 2 }) out.verts.push_back(v[k]);
-        }
+    };
 
     // Walls: neighbours average different columns round a shared corner, so their edges can part there, not only at a step.
     std::set<std::tuple<int, int, int>> falls;
@@ -128,46 +125,62 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
     // neighbour's corners at the same two places.
     constexpr struct { int di, dj, a, b, na, nb; } kFaces[4] = { { -1, 0, 2, 0, 3, 1 }, { 1, 0, 1, 3, 0, 2 },
                                                                 { 0, -1, 0, 1, 2, 3 }, { 0, 1, 3, 2, 1, 0 } };
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) {
-            const size_t q = (size_t)j * nx + i;
-            if (!out.drawn[q]) continue;
-            for (int f = 0; f < 4; ++f) {
-                const auto& face = kFaces[f];
-                if (!inside(i + face.di, j + face.dj)) continue;
-                const size_t o = (size_t)(j + face.dj) * nx + i + face.di;
-                if (!out.drawn[o] || falls.count({ i, j, f })) continue;
-                const Vertex top[2] = { corner[q * 4 + face.a], corner[q * 4 + face.b] };
-                const Vertex low[2] = { corner[o * 4 + face.na], corner[o * 4 + face.nb] };
-                if (top[0].z - low[0].z < 1e-3f && top[1].z - low[1].z < 1e-3f) continue; // the other side draws it, or none
-                Vertex v[4] = { top[0], top[1], top[0], top[1] };
-                for (int k = 0; k < 2; ++k) v[2 + k].z = std::min(top[k].z, low[k].z);
-                for (Vertex& w : v) { w.nx = (float)face.di; w.ny = (float)face.dj; w.nz = 0; }
-                for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(v[k]);
-                ++out.walls;
-            }
+    const auto addWalls = [&](int i, int j) {
+        const size_t q = (size_t)j * nx + i;
+        int n = 0;
+        for (int f = 0; f < 4; ++f) {
+            const auto& face = kFaces[f];
+            if (!inside(i + face.di, j + face.dj)) continue;
+            const size_t o = (size_t)(j + face.dj) * nx + i + face.di;
+            const bool fall = falls.count({ i, j, f }) > 0;
+            if (!out.drawn[o] && !fall) continue;
+            const Vertex top[2] = { corner[q * 4 + face.a], corner[q * 4 + face.b] };
+            float low[2] = { out.ground[q], out.ground[q] };
+            if (out.drawn[o]) { low[0] = corner[o * 4 + face.na].z; low[1] = corner[o * 4 + face.nb].z; }
+            if (fall) for (float& z : low) z = std::max(z, out.ground[q]);
+            if (top[0].z - low[0] < 1e-3f && top[1].z - low[1] < 1e-3f) continue; // the other side draws it, or none
+            Vertex v[4] = { top[0], top[1], top[0], top[1] };
+            for (int k = 0; k < 2; ++k) v[2 + k].z = std::min(top[k].z, low[k]);
+            for (Vertex& w : v) { w.nx = (float)face.di; w.ny = (float)face.dj; w.nz = 0; }
+            for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(v[k]);
+            ++n;
+        }
+        return n;
+    };
+
+    for (int tj = 0; tj < ny; tj += kTile)
+        for (int ti = 0; ti < nx; ti += kTile) {
+            Mesh::Tile t;
+            t.first = (int)out.verts.size();
+            const auto each = [&](const auto& add) {
+                for (int j = tj; j < std::min(ny, tj + kTile); ++j)
+                    for (int i = ti; i < std::min(nx, ti + kTile); ++i)
+                        if (out.drawn[(size_t)j * nx + i]) add(i, j);
+            };
+            each([&](int i, int j) {
+                addQuad(i, j);
+                ++t.quads;
+                t.x += (i + 0.5f) * s.cellM;
+                t.y += (j + 0.5f) * s.cellM;
+                t.z += level[(size_t)j * nx + i];
+            });
+            if (!t.quads) continue;
+            each([&](int i, int j) { t.walls += addWalls(i, j); });
+            t.x /= t.quads; t.y /= t.quads; t.z /= t.quads;
+            out.walls += t.walls;
+            out.tiles.push_back(t);
         }
     return out;
 }
 
-std::vector<int> Mask(const s0snap::Snapshot& s, const Mesh& m) {
-    std::vector<uint32_t> bits((size_t)kMaxColumns * 4, 0);
-    for (int j = 0; j < std::min(s.ny, kMaxColumns); ++j)
-        for (int i = 0; i < std::min(s.nx, kMaxColumns); ++i)
-            if (m.drawn[(size_t)j * s.nx + i]) bits[(size_t)j * 4 + i / 32] |= 1u << (i & 31);
-    return std::vector<int>(bits.begin(), bits.end());
-}
-
-std::array<float, kTiles * kTiles> Low(const s0snap::Snapshot& s, const Mesh& m) {
-    std::array<float, kTiles * kTiles> low;
-    low.fill(1e9f);
+std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m) {
+    std::vector<float> floor((size_t)kMaxColumns * kMaxColumns, 1e9f);
     for (int j = 0; j < std::min(s.ny, kMaxColumns); ++j)
         for (int i = 0; i < std::min(s.nx, kMaxColumns); ++i) {
             const size_t q = (size_t)j * s.nx + i;
-            float& at = low[(size_t)(j / kTile) * kTiles + i / kTile];
-            if (m.drawn[q]) at = std::min(at, m.ground[q] - 0.5f);
+            if (m.drawn[q]) floor[(size_t)j * kMaxColumns + i] = m.ground[q] - 0.5f;
         }
-    return low;
+    return floor;
 }
 
 // ---- GL ----
@@ -175,11 +188,12 @@ namespace {
 
 ::Mesh gMesh{};                      // buffers of gRoom vertices, of which vertexCount are drawn
 int gRoom = 0;
-std::vector<int> gMask;
-std::array<float, kTiles * kTiles> gLow{};
+std::vector<Mesh::Tile> gTiles;
+std::vector<Vector3> gMiddle;        // of each tile, from the anchor, body-local
+unsigned int gFloor = 0;             // the texture Floor fills
+constexpr int kFloorUnit = 19;       // past the height surface's tiles and the light grid (18)
 const s0spot::Spot* gSpot = nullptr; // whose tick gMesh holds
 int64_t gTick = -1;
-float gLo[3], gHi[3];                // the drawn quads' bounds, box metres
 
 // Box metres to body-local (s0spot::Spot::At's inverse).
 DVec3 Local(const s0spot::Inputs& in, const s0snap::Snapshot& s, float bx, float by, float bz) {
@@ -198,18 +212,19 @@ void Upload(const s0spot::Spot& spot) {
     const s0snap::Snapshot& s = spot.snapshot();
     const s0spot::Inputs& in = spot.inputs();
     const Mesh m = Build(s, in.groundUm);
-    gMask = Mask(s, m);
-    gLow = Low(s, m);
+    gTiles = m.tiles;
     gMesh.vertexCount = (int)m.verts.size();
     gMesh.triangleCount = gMesh.vertexCount / 3;
     if (m.verts.empty()) return;
+    const std::vector<float> floor = Floor(s, m);
+    if (!gFloor) gFloor = rlLoadTexture(floor.data(), kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
+    else rlUpdateTexture(gFloor, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, floor.data());
     const DVec3 anchor = Anchor(in);
+    gMiddle.clear();
+    for (const Mesh::Tile& t : gTiles) gMiddle.push_back((Local(in, s, t.x, t.y, t.z) - anchor).toFloat());
     std::vector<float> pos, normal, uv;
     std::vector<unsigned char> color;
-    for (int k = 0; k < 3; ++k) { gLo[k] = 1e9f; gHi[k] = -1e9f; }
     for (const Vertex& v : m.verts) {
-        const float at[3] = { v.x, v.y, v.z };
-        for (int k = 0; k < 3; ++k) { gLo[k] = std::min(gLo[k], at[k]); gHi[k] = std::max(gHi[k], at[k]); }
         const Vector3 p = (Local(in, s, v.x, v.y, v.z) - anchor).toFloat();
         const Vector3 n = Vector3Add(Vector3Add(Vector3Scale(in.east, v.nx), Vector3Scale(in.north, v.ny)), Vector3Scale(in.up, v.nz));
         const Vector3 flow = Vector3Add(Vector3Scale(in.east, v.velX), Vector3Scale(in.north, v.velY));
@@ -264,24 +279,23 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         Upload(*spot);
     }
     if (!gMesh.vertexCount) return;
-    todo = active = true;
-    // The camera in box metres, then its distance to the drawn bounds.
-    const s0spot::Inputs& in = spot->inputs();
-    const Vector3 cam = body.toLocal(ctx.cameraPos);
-    const float along = std::max(1.0f, Vector3DotProduct(cam, in.up));
-    const float at[3] = { Vector3DotProduct(cam, in.east) / along * in.radius + 0.5f * s.nx * s.cellM,
-                          Vector3DotProduct(cam, in.north) / along * in.radius + 0.5f * s.ny * s.cellM,
-                          Vector3Length(cam) - in.floorRadius };
-    for (int k = 0; k < 3; ++k) {
-        const float d = std::max({ gLo[k] - at[k], at[k] - gHi[k], 0.0f }) * body.scale;
-        d2 += d * d;
-    }
+    active = true;
+    model = body.localModel(Anchor(spot->inputs()), ctx.renderOrigin);
+    for (size_t t = 0; t < gTiles.size(); ++t)
+        order.push_back({ Vector3DistanceSqr(Vector3Transform(gMiddle[t], model), ctx.cameraPos), (int)t });
+    std::sort(order.begin(), order.end());
+    rlActiveTextureSlot(kFloorUnit);
+    rlEnableTexture(gFloor);
+    rlActiveTextureSlot(0);
     hide(ctx, 1);
 }
 
 Pass::~Pass() {
     if (!active) return;
     hide(ctx, 0);
+    rlActiveTextureSlot(kFloorUnit);
+    rlDisableTexture();
+    rlActiveTextureSlot(0);
     rlDisableShader(); // SetShaderValue leaves a program bound
 }
 
@@ -307,14 +321,12 @@ void Pass::hide(const RenderContext& c, int on) const {
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Up"), &axis[2], SHADER_UNIFORM_VEC3);
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Frame"), frame, SHADER_UNIFORM_VEC4);
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Top"), &top, SHADER_UNIFORM_FLOAT);
-        SetShaderValueV(*sh, GetShaderLocation(*sh, "s0Wet"), gMask.data(), SHADER_UNIFORM_IVEC4, kMaxColumns);
-        SetShaderValueV(*sh, GetShaderLocation(*sh, "s0Low"), gLow.data(), SHADER_UNIFORM_VEC4, (int)gLow.size() / 4);
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Floor"), &kFloorUnit, SHADER_UNIFORM_INT);
     }
 }
 
-void Pass::draw(const RenderContext& c, ChunkBatch& batch) {
-    if (!todo) return;
-    todo = false;
+void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
+    if (next >= order.size() || order[next].first > d2) return;
     const s0spot::Spot* spot = s0spot::Active();
     if (!spot) return;
     batch.rebind();
@@ -323,16 +335,20 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch) {
     const auto wrap = [period](double v) { return (float)(fmod(fmod(v, period) + period, period)); };
     const Vector3 tex = { wrap(anchor.x), wrap(anchor.y), wrap(anchor.z) };
     const float noClip[3] = { 1e9f, 1e9f, 1e9f };
-    const int own = 0, all = 0;
+    const int own = 0, all = 0, on = 1;
     const int loc = GetShaderLocation(c.waterMaterial->shader, "s0Hide");
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
-    batch.draw(gMesh, body.localModel(anchor, c.renderOrigin));
-    const int on = 1;
+    for (; next < order.size() && order[next].first <= d2; ++next) {
+        const Mesh::Tile& t = gTiles[order[next].second];
+        // the walls first: seen from outside the water a wall is in front of all of its tile's surface that it overlaps
+        if (t.walls) batch.drawPart(gMesh, model, t.first + t.quads * 6, t.walls * 6);
+        batch.drawPart(gMesh, model, t.first, t.quads * 6);
+        if (c.drawCalls) *c.drawCalls += t.walls ? 2 : 1;
+    }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
-    if (c.drawCalls) ++*c.drawCalls;
 }
 
 } // namespace s0surface
@@ -398,48 +414,54 @@ TEST(S0Surface, NeighboursShareCornersAndADropKeepsEachLevel) {
     EXPECT_FLOAT_EQ(m.verts[6].z, 5.0f);
 }
 
-// A wall closes a step on each of the four sides, facing out over the lower water; none where a drop falls.
-TEST(S0Surface, AWallClosesAStepButNotAFall) {
+// A wall closes a step on each of the four sides, facing out over the lower water; where a drop falls, only the lip's water.
+TEST(S0Surface, AWallClosesAStepAndTheFrontOfALip) {
     const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 }; // s0snap::Face
     for (int f = 0; f < 4; ++f) {
         s0snap::Snapshot s = Flat(8);
-        Fill(s, 3, 3, 1, 4.0f);
+        Fill(s, 3, 3, 4, 1.0f);
         Fill(s, 3 + di[f], 3 + dj[f], 1, 1.0f);
-        s0surface::Mesh m = s0surface::Build(s, {});
-        ASSERT_EQ(m.walls, 1) << f;
-        ASSERT_EQ(m.verts.size(), 18u) << f;
-        const s0surface::Vertex* w = &m.verts[12];
-        float lo = 1e9f, hi = -1e9f;
-        for (int k = 0; k < 6; ++k) { lo = std::min(lo, w[k].z); hi = std::max(hi, w[k].z); }
-        EXPECT_FLOAT_EQ(lo, 2.0f);
-        EXPECT_FLOAT_EQ(hi, 5.0f);
-        const Vector3 a = { w[1].x - w[0].x, w[1].y - w[0].y, w[1].z - w[0].z }, b = { w[2].x - w[0].x, w[2].y - w[0].y, w[2].z - w[0].z };
-        const Vector3 n = Vector3Normalize(Vector3CrossProduct(a, b));
-        EXPECT_NEAR(n.x, di[f], 1e-5f) << f; // counter-clockwise seen from the lower side
-        EXPECT_NEAR(n.y, dj[f], 1e-5f) << f;
+        const auto wall = [&](float bottom) {
+            const s0surface::Mesh m = s0surface::Build(s, {});
+            ASSERT_EQ(m.walls, 1) << f;
+            ASSERT_EQ(m.verts.size(), 18u) << f;
+            ASSERT_EQ(m.tiles.size(), 1u);
+            EXPECT_EQ(m.tiles[0].quads, 2);
+            const s0surface::Vertex* w = &m.verts[12];
+            float lo = 1e9f, hi = -1e9f;
+            for (int k = 0; k < 6; ++k) { lo = std::min(lo, w[k].z); hi = std::max(hi, w[k].z); }
+            EXPECT_FLOAT_EQ(lo, bottom) << f;
+            EXPECT_FLOAT_EQ(hi, 5.0f) << f;
+            const Vector3 a = { w[1].x - w[0].x, w[1].y - w[0].y, w[1].z - w[0].z }, b = { w[2].x - w[0].x, w[2].y - w[0].y, w[2].z - w[0].z };
+            const Vector3 n = Vector3Normalize(Vector3CrossProduct(a, b));
+            EXPECT_NEAR(n.x, di[f], 1e-5f) << f; // counter-clockwise seen from the lower side
+            EXPECT_NEAR(n.y, dj[f], 1e-5f) << f;
+        };
+        wall(2.0f); // the lower water
         s0snap::Drop d;
         d.i = d.j = 3;
         d.face = (uint8_t)f;
         d.q = 1;
-        d.lipDepthM = 4;
+        d.lipDepthM = 1;
         s.drop.push_back(d);
-        m = s0surface::Build(s, {});
-        EXPECT_EQ(m.walls, 0) << f;
+        wall(4.0f); // the lip's bed
+        s.col[(size_t)(3 + dj[f]) * 8 + 3 + di[f]] = s0snap::Column{}; // a dry foot: the lip's front is still closed
+        const s0surface::Mesh m = s0surface::Build(s, {});
+        EXPECT_EQ(m.walls, 1) << f;
     }
 }
 
-// Every edge two drawn columns share is closed, whatever their levels: both sides' heights are equal, or a wall spans them.
 TEST(S0Surface, NoOpenSlitBetweenColumns) {
-    s0snap::Snapshot s = Flat(12);
+    s0snap::Snapshot s = Flat(8);
     uint32_t r = 1;
-    for (int j = 0; j < 12; ++j)
-        for (int i = 0; i < 12; ++i) { r = r * 1664525u + 1013904223u; Fill(s, i, j, 1, 0.1f + (r >> 24) / 100.0f); }
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) { r = r * 1664525u + 1013904223u; Fill(s, i, j, 1, 0.1f + (r >> 24) / 100.0f); }
     const s0surface::Mesh m = s0surface::Build(s, {});
-    const size_t quads = 12 * 12 * 6;
+    const size_t quads = 8 * 8 * 6;
     ASSERT_EQ(m.verts.size(), quads + 6 * (size_t)m.walls);
     const auto z = [&](int i, int j, int k) { // corner k of column (i, j), from its quad's order 0 1 3 0 3 2
         const int at[4] = { 0, 1, 5, 2 };
-        return m.verts[((size_t)j * 12 + i) * 6 + at[k]].z;
+        return m.verts[((size_t)j * 8 + i) * 6 + at[k]].z;
     };
     const auto closed = [&](float x, float y, float a, float b) {
         if (std::fabs(a - b) < 2e-3f) return true;
@@ -451,13 +473,13 @@ TEST(S0Surface, NoOpenSlitBetweenColumns) {
         }
         return lo && hi;
     };
-    for (int j = 0; j < 12; ++j)
-        for (int i = 0; i < 12; ++i) {
-            if (i < 11) {
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (i < 7) {
                 EXPECT_TRUE(closed(i + 1, j, z(i, j, 1), z(i + 1, j, 0))) << i << "," << j;
                 EXPECT_TRUE(closed(i + 1, j + 1, z(i, j, 3), z(i + 1, j, 2))) << i << "," << j;
             }
-            if (j < 11) {
+            if (j < 7) {
                 EXPECT_TRUE(closed(i, j + 1, z(i, j, 2), z(i, j + 1, 0))) << i << "," << j;
                 EXPECT_TRUE(closed(i + 1, j + 1, z(i, j, 3), z(i, j + 1, 1))) << i << "," << j;
             }
@@ -478,9 +500,11 @@ TEST(S0Surface, ThinWaterFollowsTheDrawnGroundAndALakeIsFlat) {
 
 TEST(S0Surface, MeetsAFallsSheetAtItsLip) {
     const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    std::vector<int64_t> ground(s.col.size());
+    for (size_t q = 0; q < ground.size(); ++q) ground[q] = std::llround((double)s.col[q].bedM * 1e6) + 125000;
     fallstrands::Landed landed;
-    const auto sheets = fallstrands::Build(s, {}, landed);
-    const s0surface::Mesh m = s0surface::Build(s, {});
+    const auto sheets = fallstrands::Build(s, ground, landed);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
     ASSERT_FALSE(sheets.empty());
     for (const fallstrands::Sheet& sh : sheets)
         for (int k = 0; k <= sh.faces; ++k) { // its first row lies over the lip column: the surface there is as high
@@ -491,28 +515,34 @@ TEST(S0Surface, MeetsAFallsSheetAtItsLip) {
         }
 }
 
-// Old water in a cave under the river stays: the hidden heights start just under the drawn bed.
+// Old water in a cave under the river stays, also under the high side of a drop: the floor is each column's own.
 TEST(S0Surface, OldWaterUnderTheBedIsKept) {
     s0snap::Snapshot s = Flat(16);
     Fill(s, 1, 1, 6, 1);
-    Fill(s, 2, 1, 5, 1);
-    Fill(s, 9, 9, 2, 1);
-    const auto low = s0surface::Low(s, s0surface::Build(s, {}));
-    EXPECT_FLOAT_EQ(low[0], 4.5f);
-    EXPECT_FLOAT_EQ(low[s0surface::kTiles + 1], 1.5f);
-    EXPECT_GT(low[1], 1e8f);
+    Fill(s, 2, 1, 2, 1);
+    const std::vector<float> floor = s0surface::Floor(s, s0surface::Build(s, {}));
+    ASSERT_EQ(floor.size(), (size_t)s0surface::kMaxColumns * s0surface::kMaxColumns);
+    EXPECT_FLOAT_EQ(floor[s0surface::kMaxColumns + 1], 5.5f);
+    EXPECT_FLOAT_EQ(floor[s0surface::kMaxColumns + 2], 1.5f);
+    int drawn = 0;
+    for (float z : floor) drawn += z < 1e8f;
+    EXPECT_EQ(drawn, 2);
 }
 
-TEST(S0Surface, TheMaskHasTheDrawnColumnsOnly) {
-    s0snap::Snapshot s = Flat(64);
-    Fill(s, 0, 0, 1, 1);
-    Fill(s, 63, 40, 1, 1);
-    const std::vector<int> bits = s0surface::Mask(s, s0surface::Build(s, {}));
-    ASSERT_EQ(bits.size(), (size_t)s0surface::kMaxColumns * 4);
-    EXPECT_EQ(bits[0], 1);
-    EXPECT_EQ((uint32_t)bits[40 * 4 + 1], 0x80000000u);
-    int set = 0;
-    for (int b : bits) set += b != 0;
-    EXPECT_EQ(set, 2);
+// Every vertex is in exactly one tile, and each tile holds its own columns only.
+TEST(S0Surface, TilesShareOutTheVertices) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    ASSERT_GT(m.tiles.size(), 1u);
+    int at = 0;
+    for (const s0surface::Mesh::Tile& t : m.tiles) {
+        EXPECT_EQ(t.first, at);
+        at += (t.quads + t.walls) * 6;
+        const float x0 = std::floor(t.x / 8) * 8, y0 = std::floor(t.y / 8) * 8;
+        for (int k = t.first; k < at; ++k) {
+            EXPECT_TRUE(m.verts[k].x >= x0 && m.verts[k].x <= x0 + 8 && m.verts[k].y >= y0 && m.verts[k].y <= y0 + 8);
+        }
+    }
+    EXPECT_EQ((size_t)at, m.verts.size());
 }
 #endif

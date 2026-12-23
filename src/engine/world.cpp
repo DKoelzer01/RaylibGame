@@ -960,11 +960,11 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     }
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    // (#5756) S0's surface takes its place in the nearest-first order, as one item.
-    const auto s0Before = [&](float d2) { if (s0.pending() && s0.dist2() <= d2) s0.draw(c2, batch); };
+    // (#5756) S0's surface takes its place in the nearest-first order, tile by tile.
+    const auto s0Before = [&](float d2) { s0.draw(c2, batch, d2); };
     if (!c2.waterHandOver) {
         for (auto& o : order) { s0Before(o.first); o.second->drawWater(c2, placer.model(o.second->key)); }
-        s0.draw(c2, batch);
+        s0.draw(c2, batch, 1e30f);
         return;
     }
     int next = 0; // the next tile to draw (they are sorted by their distance as the chunks are by theirs)
@@ -977,7 +977,7 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
         if (o.second->drawWater(c2, placer.model(o.second->key))) late.push_back(o.second);
     }
     if (next < tiles) { WaterHF::DrawTiles(*this, ctx, occluder, next, tiles); batch.rebind(); }
-    s0.draw(c2, batch);
+    s0.draw(c2, batch, 1e30f);
     // What the grid did not claim of the flagged surface (its column stopped being simple, the tile is out of view or capacity)
     // shows from the marched mesh after all: the stencil keeps it off every pixel something drew.
     for (Chunk* ch : late) ch->drawWater(c2, placer.model(ch->key), 1);
