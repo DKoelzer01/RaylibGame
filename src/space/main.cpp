@@ -11587,7 +11587,7 @@ int main(int argc, char** argv)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
-        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0.
+        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
         // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
