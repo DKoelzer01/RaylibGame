@@ -3682,7 +3682,7 @@ namespace {
                 answer(true, "");
                 return;
             }
-            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
+            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate and answer; refused until joined players have copper (#5632)
                 MsgTradeRequest q;
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
@@ -3694,14 +3694,9 @@ namespace {
                 TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
                 std::map<std::string, int64_t> items;
                 for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
-                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr); // the host keeps no copper
-                if (!res.ok) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.reason }); return; }
-                auto before = AllAmounts(rm.inventory); // the CraftRequest case's delta pattern
-                if (deal.side == "sell") rm.inventory.add(deal.item, (int)deal.qty);
-                else rm.inventory.remove(deal.item, (int)deal.qty);
-                if (TraderStockEntry* e = const_cast<TraderStockEntry*>(gTradeStock.Find(deal.item))) e->stock += deal.side == "sell" ? -deal.qty : deal.qty;
-                SendChangedItems(m.conn, rm.inventory, before);
-                SendMsg(m.conn, MsgTradeResult{ q.reqId, true, "" });
+                const auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr);
+                // (#5632) The host keeps no copper for a joined player: a deal that passes is refused too, so goods never move unpaid.
+                SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.ok ? "player copper unknown" : res.reason });
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
