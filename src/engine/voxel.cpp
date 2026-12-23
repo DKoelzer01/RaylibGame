@@ -1566,9 +1566,11 @@ PlanetField::Column3D PlanetField::terrain3DColumn(Vector3 dir, float elev) cons
 float PlanetField::riverChannel(Vector3 dir) const {
     const RiverNetwork* net = rivers();
     if (!net) return 0.0f;
+    // (#5655) The S0 test spot's ground is prepared: no crags or boulders in its box.
+    const float spot = s0terrain::Enabled() && fieldSeed == s0terrain::kFieldSeed ? s0terrain::Prepared(dir, radius) : 0.0f;
     const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
-    if (!rh.found) return 0.0f;
-    return 1.0f - Smoothstep(rh.halfWidth + 3.0f, rh.halfWidth + 15.0f, rh.dist);
+    if (!rh.found) return spot;
+    return std::max(spot, 1.0f - Smoothstep(rh.halfWidth + 3.0f, rh.halfWidth + 15.0f, rh.dist));
 }
 
 float PlanetField::caveWetColumn(Vector3 dir, float elev) const {

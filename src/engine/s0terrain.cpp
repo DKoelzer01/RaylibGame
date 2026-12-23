@@ -62,6 +62,15 @@ namespace {
 float FloorM() { return std::floor(kLakeLevelM - kLakeDepthM - 2.0f); }
 } // namespace
 
+float Prepared(Vector3 dir, float radius) {
+    const Axes a = BoxAxes(radius);
+    const float up = Vector3DotProduct(dir, a.c);
+    if (up < 0.9f) return 0.0f;
+    const float x = Vector3DotProduct(dir, a.e) / up * radius, y = Vector3DotProduct(dir, a.n) / up * radius;
+    const float out = std::max(std::fabs(x), std::fabs(y)) - kHalfM;
+    return std::clamp(1.0f - out / kPrepFadeM, 0.0f, 1.0f);
+}
+
 float Ground(Vector3 dir, float radius, float h) {
     const Axes c = CandAxes();
     if (Vector3DotProduct(dir, c.c) < 1.0f - 0.5f * (200.0f / radius) * (200.0f / radius)) return h; // over 200 m off
@@ -195,4 +204,15 @@ TEST(S0Terrain, GroundOnlyLowersAndOnlyAtTheSpot) {
     EXPECT_EQ(s0terrain::Ground(Vector3{ 0.0f, -1.0f, 0.0f }, R, H), H);
 }
 
+
+TEST(S0Terrain, PreparedOverTheBoxAndNowhereFarFromIt) {
+    const float R = 60000.0f;
+    using s0terrain::DirAt;
+    using s0terrain::Prepared;
+    EXPECT_EQ(Prepared(DirAt(0.0f, 0.0f, R), R), 1.0f);
+    EXPECT_EQ(Prepared(DirAt(63.0f, -63.0f, R), R), 1.0f);
+    EXPECT_NEAR(Prepared(DirAt(70.0f, 0.0f, R), R), 0.5f, 0.05f);
+    EXPECT_EQ(Prepared(DirAt(90.0f, 0.0f, R), R), 0.0f);
+    EXPECT_EQ(Prepared(Vector3{ 0.0f, -1.0f, 0.0f }, R), 0.0f);
+}
 #endif
