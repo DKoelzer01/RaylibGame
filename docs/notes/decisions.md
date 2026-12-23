@@ -2140,6 +2140,14 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
   tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
 
+## Stations: air, damage, docking (user, 2026-12-21, #1275)
+- Station air is a canister-fed reserve first. Holes and airlock use drain it; repairs stop the loss. Its input is a
+  neutral "add air" one.
+- Damage sources: micrometeorites (rare) and collisions.
+- Docking is manual with aids.
+- Destroyed parts stay attached and work again once repaired.
+- The airlock keeps the two-door interlock; no pump.
+
 ## Adapter training on our 2080, no rented GPUs (user, 2026-12-22, 16:46 CST, #164)
 - Training the trader's language model adapter may run as a normal GPU job on our RTX 2080 SUPER. The user is not open to
   renting GPU compute. If a run does not fit 8 GB it is made smaller, not moved to a rented host.

@@ -2,12 +2,14 @@
 //   space/station-air: a station is founded over Terra and a sealed 9x9x9-cell cube of parts is built on its plot. A player
 //     standing inside breathes with no vacuum clock (Survival_StepFor on copies of the player and the survival state). The
 //     plot's wall cell is then removed (a breach): the room is gone, and the same player is in vacuum and cannot breathe.
-//     Patched again, the room is back but empty (no air carried from a vented space).
+//     Patched again, the room is back but empty (no air carried from a vented space). With a StationCore it refills; a wall
+//     destroyed by damage vents it, and repaired it refills again.
 #include "scenario.h"
 #include "inventory.h"
 #include "player.h"
 #include "playerinput.h"
 #include "plots.h"
+#include "rocket.h"
 #include "station.h"
 #include "suit.h"
 #include "survival.h"
@@ -15,6 +17,7 @@
 #include "worldtypes.h"
 #include <raymath.h>
 #include <cmath>
+#include <memory>
 
 namespace {
 double Mu(const Planetoid& b) { const double R = b.gravityRadius > 0.0f ? b.gravityRadius : b.radius * b.scale; return b.surfaceGravity * R * R; }
@@ -39,7 +42,10 @@ SCENARIO("space/station-air") {
     s.world = ScenarioWorld::Planet;
     s.timeout = 120.0;
     s.step("an idle world", 90.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
-    s.step("a station with a sealed room: breathable; breached: vacuum; patched: empty", 20.0, [](ScenarioCtx& c) {
+    struct Built { Planetoid* st = nullptr; Plot* plot = nullptr; };
+    auto b = std::make_shared<Built>();
+    const Vector3 feet = { 2.25f, 0.55f, 2.25f }; // on the floor, in the middle (plot metres)
+    s.step("a station with a sealed room: breathable; breached: vacuum; patched: empty", 20.0, [b, feet](ScenarioCtx& c) {
         Planetoid& t = *c.body;
         const double R = t.radius * t.scale, r = R + 45000.0, mu = Mu(t);
         const DVec3 pos = t.worldPos + DVec3(0.0, 1.0, 0.0) * r;
@@ -54,7 +60,6 @@ SCENARIO("space/station-air") {
             for (int y = 0; y < n; ++y)
                 for (int x = 0; x < n; ++x)
                     if (x == 0 || y == 0 || z == 0 || x == n - 1 || y == n - 1 || z == n - 1) plot->place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
-        const Vector3 feet = { 2.25f, 0.55f, 2.25f }; // on the floor, in the middle (plot metres)
         c.check("a room at its feet", Station_Pressurised(*st, st->toWorldD(DVec3(plot->toBody(feet)))));
         SurvivalState inside = Stand(c, *st, *plot, feet);
         c.check("sealed: breathes, no vacuum", inside.breathable && !inside.inVacuum);
@@ -67,6 +72,26 @@ SCENARIO("space/station-air") {
         plot->place(hole);
         SurvivalState empty = Stand(c, *st, *plot, feet);
         c.check("patched: the room is back but holds no air", !empty.breathable && empty.inVacuum);
+        c.check("a core is placed", plot->place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }) >= 0);
+        b->st = st;
+        b->plot = plot;
         return true;
     });
+    auto refilled = [b, feet](ScenarioCtx& c) {
+        if (!b->plot) return true; // the step above failed
+        c.waitingFor("the core to refill the room");
+        return Stand(c, *b->st, *b->plot, feet).breathable;
+    };
+    s.step("the core refills the room", 30.0, refilled);
+    s.step("a destroyed wall vents it; repaired: empty", 10.0, [b, feet](ScenarioCtx& c) {
+        if (!b->plot) return true;
+        const int wall = b->plot->partAt({ 4, 0, 4 });
+        Rocket_DamagePart(*b->plot, wall, 1.0f);
+        SurvivalState vented = Stand(c, *b->st, *b->plot, feet);
+        c.check("wall destroyed: vacuum", vented.inVacuum && !vented.breathable);
+        Rocket_DamagePart(*b->plot, wall, -1.0f);
+        c.check("repaired: still empty", !Stand(c, *b->st, *b->plot, feet).breathable);
+        return true;
+    });
+    s.step("repaired: breathable again", 30.0, refilled);
 }

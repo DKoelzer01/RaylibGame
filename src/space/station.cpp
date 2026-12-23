@@ -24,10 +24,10 @@ namespace {
     // station's rooms start at 1 atm; a wall that is gone is the breach (stationvolumes.h).
     struct PlotAir {
         bool seen = false;
-        uint32_t version = 0;
+        uint32_t version = 0, damageVersion = 0;
         std::vector<AirRoom> rooms;
         std::vector<float> pressure;
-        bool hasCore = false; // the plot carries a StationCore: rooms refill (#1275)
+        bool hasCore = false; // the plot carries a working StationCore: rooms refill (#1275)
     };
     // A two-body orbit around the parent: elements from the state at founding (or at a load).
     struct Station {
@@ -116,9 +116,9 @@ namespace {
         return body.toWorldD(DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize })));
     }
 
-    PlotAir& EnsureAir(Station& s, Plot& plot) { // the plot's air, rebuilt when plot.version changed
+    PlotAir& EnsureAir(Station& s, Plot& plot) { // the plot's air, rebuilt when its parts or their damage changed
         PlotAir& pa = s.air[plot.id];
-        if (!pa.seen || pa.version != plot.version) {
+        if (!pa.seen || pa.version != plot.version || pa.damageVersion != plot.damageVersion) {
             std::vector<AirRoom> rooms = Station_FindRooms(plot);
             std::vector<float> pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
             const int vented = pa.seen ? SpaceSound_VentedRoom(pa.rooms, pa.pressure, rooms, pressure) : -1;
@@ -126,9 +126,14 @@ namespace {
             pa.pressure = std::move(pressure);
             pa.rooms = std::move(rooms);
             pa.hasCore = false;
-            for (const Part& part : plot.parts) if (part.type == PartType::StationCore) { pa.hasCore = true; break; }
+            for (int i = 0; i < (int)plot.parts.size(); ++i) {
+                if (plot.parts[i].type != PartType::StationCore) continue;
+                const auto d = plot.damage.find(i);
+                if (d == plot.damage.end() || d->second < 1.0f) { pa.hasCore = true; break; }
+            }
             pa.seen = true;
             pa.version = plot.version;
+            pa.damageVersion = plot.damageVersion;
         }
         return pa;
     }
@@ -364,6 +369,7 @@ void Station_Init(Scene* world) { gScene = world; }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "stationair.h"
+#include "rocket.h"
 #include "dockaid.h"
 
 namespace {
@@ -431,6 +437,42 @@ TEST(StationAirStep, EnsureAirScansRoomsAndCore) {
     ASSERT_GE(p.place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }), 0); // 2x2x2 core inside the room
     PlotAir& again = EnsureAir(s, p); // version bumped: rescanned
     EXPECT_TRUE(again.hasCore);
+}
+
+TEST(StationAirStep, ADestroyedWallBreachesAndRepairBringsAnEmptyRoomThatRefills) {
+    Plot p;
+    for (int z = 0; z < 5; ++z)
+        for (int y = 0; y < 5; ++y)
+            for (int x = 0; x < 5; ++x)
+                if (x == 0 || y == 0 || z == 0 || x == 4 || y == 4 || z == 4) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+    ASSERT_GE(p.place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }), 0);
+    Station s;
+    ASSERT_EQ(EnsureAir(s, p).rooms.size(), 1u);
+    const int wall = p.partAt({ 3, 0, 3 }); // open air behind it (the core covers cells 1..2)
+    const uint32_t version = p.version;
+    Rocket_DamagePart(p, wall, 1.0f); // no other edit
+    EXPECT_EQ(p.version, version);
+    EXPECT_TRUE(EnsureAir(s, p).rooms.empty());
+    Rocket_DamagePart(p, wall, -1.0f); // repaired
+    PlotAir& pa = EnsureAir(s, p);
+    ASSERT_EQ(pa.rooms.size(), 1u);
+    EXPECT_EQ(pa.pressure[0], 0.0f);
+    Station_StepRoomAir(pa.pressure[0], 1.0f, pa.hasCore);
+    EXPECT_GT(pa.pressure[0], 0.0f);
+}
+
+TEST(StationAirStep, ADestroyedCoreDoesNotRefill) {
+    Plot p;
+    const int core = p.place(Part{ PartType::StationCore, { 0, 0, 0 }, 0, 0 });
+    ASSERT_GE(core, 0);
+    Station s;
+    EXPECT_TRUE(EnsureAir(s, p).hasCore);
+    Rocket_DamagePart(p, core, 0.5f); // hurt, still working
+    EXPECT_TRUE(EnsureAir(s, p).hasCore);
+    Rocket_DamagePart(p, core, 0.5f);
+    EXPECT_FALSE(EnsureAir(s, p).hasCore);
+    Rocket_DamagePart(p, core, -1.0f);
+    EXPECT_TRUE(EnsureAir(s, p).hasCore);
 }
 
 namespace {
