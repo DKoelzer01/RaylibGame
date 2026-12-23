@@ -190,14 +190,35 @@ TraderTradeResult Trader_Settle(TraderRecord& trader, Inventory& inv, int64_t& c
     return result;
 }
 
+static bool gStockLoaded = false;
+
 TraderRecord* Trader_Stock() {
-    static TraderRecord rec;
-    static bool loaded = false;
-    if (!loaded) {
+    static TraderRecord rec; // reloaded in place: the panel keeps the pointer
+    if (!gStockLoaded) {
         std::string err;
-        loaded = Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err);
+        gStockLoaded = Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err);
     }
-    return loaded ? &rec : nullptr;
+    return gStockLoaded ? &rec : nullptr;
+}
+
+void Trader_StockReset() { gStockLoaded = false; }
+
+void Trader_StockSave(FILE* f) {
+    const TraderRecord* t = Trader_Stock();
+    if (!t) return;
+    for (const TraderStockEntry& e : t->stock)
+        fprintf(f, "tstock %s %s %lld\n", t->name.c_str(), e.item.c_str(), (long long)e.stock);
+}
+
+bool Trader_StockLoadLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "tstock") != 0) return false;
+    char line[256] = {}, name[64] = {}, item[64] = {};
+    long long qty = 0;
+    if (!fgets(line, sizeof line, f) || sscanf(line, " %63s %63s %lld", name, item, &qty) != 3) return true;
+    if (TraderRecord* t = Trader_Stock())
+        for (TraderStockEntry& e : t->stock)
+            if (t->name == name && e.item == item) e.stock = std::max<long long>(qty, 0);
+    return true;
 }
 
 TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDeal& deal,

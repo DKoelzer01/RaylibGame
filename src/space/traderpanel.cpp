@@ -20,6 +20,7 @@ static TraderRecord* gRecord = nullptr; // Trader_Stock(): the record the host s
 // (#5643) A joined player's deal at the host, until its answer comes (0: none).
 static uint32_t gPendingReq = 0, gNextReq = 0;
 static TradeDeal gPendingDeal;
+static TradeDeal gOffer; // (#5643) an offered or countered deal the player has not agreed to (side empty: none)
 static TraderTalk gTalk;
 static Trader_Conversation gConv;
 static const Scene* gWorld = nullptr;   // the Scene Update was last given; null without one
@@ -40,6 +41,7 @@ void TraderPanel_Open(const std::string& traderName) {
     gLines.clear();
     gLastLineCount = 0;
     gStatus.clear();
+    gOffer = {};
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
     gPrepare = true;  // on the first step, when gWorld is known
@@ -56,6 +58,7 @@ void TraderPanel_Close() {
     gLines.clear();
     gLastLineCount = 0;
     gStatus.clear();
+    gOffer = {};
     gConv = Trader_Conversation{};
 }
 
@@ -66,6 +69,7 @@ static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
     gLines.push_back(line);
     gInput[0] = '\0';
+    gOffer = {};
     gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
     Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
 }
@@ -83,7 +87,7 @@ static std::string DealStatusText(const TradeDeal& deal, int64_t filled) {
            std::to_string(deal.price * filled) + " copper (" + std::to_string(deal.price) + " each)";
 }
 
-// (#5643) An accepted reply's deal: settled here, or sent to the host when we have joined one. Returns the status line.
+// (#5643) A deal the player agreed to: settled here, or sent to the host when we have joined one. Returns the status line.
 static std::string SettleDeal(const TradeDeal& deal) {
     if (NetClient* c = JoinedClient()) {
         gPendingDeal = deal;
@@ -95,6 +99,27 @@ static std::string SettleDeal(const TradeDeal& deal) {
     if (!r.ok) return r.reason;
     UiCue_Play(UiCue::Trade); // (#5256) a settled deal only
     return DealStatusText(deal, r.qty);
+}
+
+// (#5643) "Buy 2 egg for 300 copper": the offered deal as the player's choice.
+static std::string OfferText(const TradeDeal& deal) {
+    return std::string(deal.side == "sell" ? "Buy " : "Sell ") + std::to_string(deal.qty) + " " + deal.item + " for " +
+           std::to_string(deal.price * deal.qty) + " copper";
+}
+
+// (#5643) The reply's deal. "accept" settles it; "offer" and "counter" only quote a price, so the deal waits for the
+// player (TraderPanel_Agree): asking a price moves nothing.
+static std::string TakeDeal(const std::string& replyText, const TradeDeal& deal) {
+    if (replyText.rfind("accept ", 0) == 0) return SettleDeal(deal);
+    gOffer = deal;
+    return "not agreed yet: " + OfferText(deal) + "?";
+}
+
+void TraderPanel_Agree() {
+    if (gOffer.side.empty()) return;
+    const TradeDeal deal = gOffer;
+    gOffer = {};
+    gStatus = SettleDeal(deal);
 }
 
 // The host's answer to our deal, if it is in.
@@ -117,7 +142,7 @@ static void Step() {
         gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
         TradeDeal deal;
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
-                  : Trader_ReplyDeal(gTalk.reply.text, &deal) ? SettleDeal(deal)
+                  : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
         Trader_TalkCancel(gTalk);
         gPrepare = true;
@@ -178,6 +203,7 @@ void TraderPanel_Draw() {
     if (!gStatus.empty()) {
         ImGui::TextDisabled("%s", gStatus.c_str());
     }
+    if (!gOffer.side.empty() && ImGui::Button(OfferText(gOffer).c_str())) TraderPanel_Agree();
 
     // (#5643) Both purses: ours and what the trader can still pay.
     NetClient* joined = JoinedClient();
@@ -353,6 +379,41 @@ TEST(TraderPanel, SendsNoHistory) {
     const std::string bodies((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
     EXPECT_NE(bodies.find("round: 1/3"), std::string::npos) << bodies;  // the first reply was accepted
     EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
+}
+
+// (#5643) Only "accept" moves copper and goods; an offered or countered price waits for the player's agreement.
+TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const TradeDeal deal{ "sell", "egg", 2, 150 };
+    const int eggs = inventory.count("egg");
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    for (const char* act : { "offer", "counter" }) {
+        gStatus = TakeDeal(std::string(act) + " warm\nTwo eggs.\nsell egg 2 150\n", deal);
+        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 egg for 300 copper?");
+        EXPECT_EQ(survival.copper, 1000) << act;
+        EXPECT_EQ(inventory.count("egg"), eggs) << act;
+        EXPECT_EQ(Trader_Stock()->Find("egg")->stock, 32) << act;
+    }
+    TraderPanel_Agree();
+    TraderPanel_Agree(); // one agreement, one trade
+    EXPECT_EQ(survival.copper, 700);
+    EXPECT_EQ(inventory.count("egg"), eggs + 2);
+    gStatus = TakeDeal("accept glad\nDone.\nsell egg 2 150\n", deal);
+    EXPECT_EQ(survival.copper, 400);
+    EXPECT_EQ(inventory.count("egg"), eggs + 4);
+    inventory.remove("egg", 4);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {

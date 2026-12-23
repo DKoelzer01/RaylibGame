@@ -27,6 +27,7 @@
 #include "playerrecord.h"
 #include "teamquests.h"
 #include "townquests.h"
+#include "trader.h"
 #include "trader_purse.h"
 #include "trader_rel.h"
 #include "world.h"
@@ -483,6 +484,7 @@ void GameSave_Register() {
         TownQuests_Save(f);  // #3818 town quest board
         TradeRel_Save(f);    // (#3212) trader relationships
         TradePurse_Save(f);  // (#5643) what each trader can still pay
+        Trader_StockSave(f); // (#5643) and what it still carries
         Rocket_Save(f);
         Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
@@ -561,6 +563,7 @@ void GameSave_Register() {
         TownQuests_Reset(); // #3818
         TradeRel_Reset(); // (#3212) a save without traderel lines: everyone neutral
         TradePurse_Reset(); // (#5643) a save without purse lines: full
+        Trader_StockReset(); // (#5643) likewise tstock lines
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
         SettlementFood_Reset(); // (#3780) settlefood lines bring it back
@@ -603,6 +606,7 @@ void GameSave_Register() {
             if (TownQuests_LoadLine(tok, f)) continue;
             if (TradeRel_LoadLine(tok, f)) continue; // (#3212)
             if (TradePurse_LoadLine(tok, f)) continue; // (#5643)
+            if (Trader_StockLoadLine(tok, f)) continue; // (#5643)
             if (Rocket_LoadLine(tok, f)) continue;
             if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;

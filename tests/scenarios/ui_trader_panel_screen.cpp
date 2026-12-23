@@ -71,6 +71,10 @@ SCENARIO("trader/panel-screen") {
         c.check("no partials", TraderPanel_TestStreaming() == "");
         // egg 120 copper, stock 32 (resources/data/trader_stock.txt): a neutral player pays 150 a piece. The fixture's model
         // price (100) disagrees with the rule price, so the shown line is the template and the deal settles at 150.
+        // (#5643) an offer moves nothing until the player agrees
+        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 300 copper?", TraderPanel_TestStatus());
+        c.check("nothing moved yet", inventory.count("egg") == 0 && survival.copper == 1000, std::to_string(survival.copper));
+        TraderPanel_Agree();
         c.check("sold at the rule price", TraderPanel_TestStatus() == "sold 2 egg for 300 copper (150 each)", TraderPanel_TestStatus());
         c.check("the eggs arrived", inventory.count("egg") == 2, std::to_string(inventory.count("egg")));
         c.check("the copper left the wallet", survival.copper == 700, std::to_string(survival.copper));

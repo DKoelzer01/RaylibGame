@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <string>
@@ -80,6 +81,11 @@ bool Trader_ReplyDeal(const std::string& replyText, TradeDeal* out);
 // The stand-in trader of resources/data/trader_stock.txt, loaded once: one stock record for the host and its panel.
 // nullptr when the file does not load.
 TraderRecord* Trader_Stock();
+// (#5643) The units it carries go with the world, like its purse: a world without "tstock <trader> <item> <units>"
+// lines has the file's stock.
+void Trader_StockReset();
+void Trader_StockSave(FILE* f);
+bool Trader_StockLoadLine(const char* tok, FILE* f);
 // Parses replyText (3-line trade text) via Ai_ParseTradeText ("llm/aischema.h"), applies the deal:
 // sell: copper -= price*qty, items[item] += qty, stock -= qty. buy: items[item] -= qty (erase at 0),
 // copper += price*qty, stock += qty. Reject, no state change, reason: parse fails or no deal

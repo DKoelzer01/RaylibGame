@@ -154,4 +154,25 @@ TEST(TradePurse, NoBuyAndSellLoopBetweenTradersGainsCopper) {
         }
     }
 }
+
+// The stock goes with the world: saved, read back, and the file's again in a world without the lines.
+TEST(TradePurse, TraderStockSavesAndResets) {
+    Trader_StockReset();
+    TraderRecord* t = Trader_Stock();
+    ASSERT_NE(t, nullptr);
+    const int64_t full = t->Find("egg")->stock;
+    for (TraderStockEntry& e : t->stock) if (e.item == "egg") e.stock = 0;
+    const std::string path = UnitTest::ScratchDir() + "/tstock.txt";
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_NE(f, nullptr);
+    Trader_StockSave(f);
+    Trader_StockReset();
+    EXPECT_EQ(Trader_Stock()->Find("egg")->stock, full);
+    rewind(f);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(Trader_StockLoadLine(tok, f)) << tok;
+    fclose(f);
+    EXPECT_EQ(Trader_Stock()->Find("egg")->stock, 0);
+    Trader_StockReset();
+}
 #endif
