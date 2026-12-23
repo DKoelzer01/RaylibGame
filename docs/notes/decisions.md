@@ -1621,6 +1621,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
   (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
   staging, never force-pushes, and the lane reviews each pass before `ready`.
+  Changed 2026-12-22: several at once, see "S0 as default: more hands, other lanes paused" below.
 - Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
   bench, then the -O3 timing.
 - **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
@@ -1641,6 +1642,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
   interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
   store and neighbour iteration.
+
+## S0 as default: more hands, other lanes paused (user, 2026-12-22, 22:19-22:32 CST, #4176, #5655)
+- **Bare minimum:** only the two blocking pieces hold the default: everything that uses water works with S0, and its look is in.
+  Early January is later than the user wants.
+- **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
+  subagent at a time" of 2026-12-15 for the path to the default.
+- **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
+  the local route then.
+- **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
+  & balance. The Mistral trial keeps running.
+- Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
+  distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
+  water site of the planet-wide version, not a separate stage.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
