@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <exception>
 #include <vector>
 
 // Positions of layer l, position p inside the cache: one contiguous block of kvDim floats per (layer, position), so
@@ -752,11 +753,11 @@ bool Llm_ConvKvFits(const LlmModel& m, size_t promptSize, uint32_t prefixLen, ui
 }
 
 // Everything besides the tokens that decides the cached rows: the fields of the game's EnginePrefixKey, plus the path.
-static uint64_t ConvKvKey(const LlmModel& m, uint64_t weightsHash, const LlmAdapter* ad, LlmPath path) {
+static uint64_t ConvKvKey(const LlmModel& m, uint64_t weightsHash, const LlmAdapter* ad, LlmPath path, bool q8Prefix) {
     uint32_t scaleBits = 0u;
     if (ad != nullptr) std::memcpy(&scaleBits, &ad->scale, sizeof(scaleBits));
     const uint64_t f[] = {m.id, weightsHash, ad ? ad->baseHash : 0ull, ad ? ad->rank : 0u, ad ? ad->id : 0ull,
-                          ad ? 1u : 0u, scaleBits, static_cast<uint64_t>(path)};
+                          ad ? 1u : 0u, scaleBits, static_cast<uint64_t>(path), q8Prefix ? 1u : 0u};
     return Rbm_Fnv1a64(reinterpret_cast<const uint8_t*>(f), sizeof(f));
 }
 
@@ -780,8 +781,14 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t 
     size_t keep = 0;
     while (keep < conv->ids.size() && keep + 1 < prompt.size() && conv->ids[keep] == prompt[keep]) ++keep;
 
-    conv->ids.reserve(prompt.size() + static_cast<size_t>(maxNew));  // no allocation can split ids from kv.len below
-    const uint64_t key = ConvKvKey(m, weightsHash, ad, path);
+    conv->ids.reserve(prompt.size() + static_cast<size_t>(maxNew));  // so no append to ids below can throw
+    // A forward pass advances kv.len before its last allocations: if one throws, drop the positions ids never got.
+    struct LenGuard {
+        ConvKv* c;
+        int thrown = std::uncaught_exceptions();
+        ~LenGuard() { if (std::uncaught_exceptions() > thrown) c->kv.len = static_cast<uint32_t>(c->ids.size()); }
+    } lenGuard{conv};
+    const uint64_t key = ConvKvKey(m, weightsHash, ad, path, prefix && prefix->q8);
     const uint32_t slab = KvScratchCap(m, kLlmConvKvLimit.ownPositions);
     const uint32_t oldPlen = conv->kv.prefix ? conv->kv.prefix->len : 0u;
     if (conv->key != key || conv->kv.cap != slab || oldPlen != plen || keep < plen) {
@@ -2794,6 +2801,29 @@ TEST_F(LlmConvKv, SharedPrefixIsKeptAndAChangedOneRebuilds) {
     const ConvRun r3 = Reused(changed, nullptr, pre2);
     ExpectFresh(r3, changed);
     EXPECT_EQ(r3.prefilled, changed.size() - head2.size());
+}
+
+// Own rows computed over an f32 prefix are not the rows a q8 prefix of the same length gives.
+TEST_F(LlmConvKv, PrefixQuantisationChangeRebuilds) {
+    const std::vector<int32_t> head(first.begin(), first.begin() + 4);
+    auto pre = std::make_shared<LlmKvPrefix>();
+    auto preQ8 = std::make_shared<LlmKvPrefix>();
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, head, pre.get()));
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, head, preQ8.get(), true));
+    ASSERT_TRUE(preQ8->q8);
+    const ConvRun r1 = Reused(first, nullptr, pre);
+    ASSERT_TRUE(r1.ok);
+
+    const std::vector<int32_t> p2 = Cat(Cat(first, r1.out), next);
+    const ConvRun r2 = Reused(p2, nullptr, preQ8);
+    EXPECT_TRUE(r2.ok);
+    EXPECT_EQ(r2.prefilled, p2.size() - head.size());
+    const std::vector<int32_t> suffix(p2.begin() + 4, p2.end());
+    LlmSampler s = Sampler();
+    std::vector<int32_t> fresh;
+    bool finished = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, suffix, 8, tok, trie, g, &s, &fresh, &finished, nullptr, nullptr, nullptr, preQ8));
+    EXPECT_EQ(r2.out, fresh);
 }
 
 TEST_F(LlmConvKv, CancelInPrefillKeepsTheInvariant) {
