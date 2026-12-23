@@ -75,7 +75,6 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
 bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
 // Cost: gate_relics.txt pieces + one build material block for each arch part not standing yet; consumed only on success.
-// BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
 // HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
 // (#3859) The puzzle: nothing is placed by the repair. Unfilled: a cell of the arch is missing or wrong. Repaired: every cell
 // was right, the relics are taken (once) and the end is marked.

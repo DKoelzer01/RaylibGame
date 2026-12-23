@@ -3886,8 +3886,8 @@ TEST(Structures, RiftCellTakesAPostAnyWayAndNothingElse) {
         EXPECT_EQ(state(), RiftCell::Wrong);
         ASSERT_TRUE(b.plot().remove(put));
     }
-    const Int3 lo{ cell.x * 8, cell.y * 8, cell.z * 8 };
-    b.plot().microApply({ lo, { lo.x + 8, lo.y + 8, lo.z + 8 }, post.material }); // a whole cell of quartz microblocks
+    const Int3 lo{ cell.x * kMicroBits, cell.y * kMicroBits, cell.z * kMicroBits };
+    b.plot().microApply({ lo, { lo.x + kMicroBits, lo.y + kMicroBits, lo.z + kMicroBits }, post.material }); // a whole cell of quartz microblocks
     EXPECT_EQ(state(), RiftCell::Wrong);
 }
 
