@@ -24,7 +24,7 @@ SCENARIO("world/s0-drycount") {
         std::vector<Vector3> pts;
         net->forEachCentrePoint(40.0f, [&](Vector3 d, float level, float) { if (level > 20.0f) pts.push_back(d); });
         const float lo[3] = { 2.0f, 7.0f, 16.0f }, hi[3] = { 4.0f, 10.0f, 45.0f };
-        for (int cls = 0; cls < 3; ++cls) {
+        for (int cls = 2; cls >= 0; --cls) {
             Vector3 at{};
             bool found = false;
             for (size_t k = pts.size() * cls / 5; k < pts.size() && !found; ++k) {
@@ -38,7 +38,7 @@ SCENARIO("world/s0-drycount") {
             std::vector<Vector3> path;
             std::set<int> pieces;
             float hwMin = 1e9f, hwMax = 0.0f;
-            for (int m = 0; m < 800; ++m) {
+            for (int m = 0; m < 480; ++m) {
                 const RiverNetwork::Hit h = net->nearest(at, 60.0f);
                 if (!h.found) break;
                 path.push_back(at);
@@ -61,15 +61,15 @@ SCENARIO("world/s0-drycount") {
                 const auto mid = frameCol(path[(a + end) / 2]);
                 s0terrain::Rect rect;
                 rect.frame = frame;
-                rect.nx = rect.ny = 224;
-                rect.i0 = mid.first - 112; rect.j0 = mid.second - 112;
+                rect.nx = rect.ny = 192;
+                rect.i0 = mid.first - 96; rect.j0 = mid.second - 96;
                 s0terrain::Table t;
                 std::string why;
                 if (!s0terrain::SampleGround(f, nullptr, rect, t, &why)) break;
                 for (size_t p = a; p < end; p += 4) {
                     const auto pc = frameCol(path[p]);
                     const RiverNetwork::Hit ph = net->nearest(path[p], 60.0f);
-                    const int rad = std::min(60, (int)(2.0f * ph.halfWidth) + 15);
+                    const int rad = std::min(45, (int)(1.3f * ph.halfWidth) + 12);
                     for (int dj = -rad; dj <= rad; ++dj)
                         for (int di = -rad; di <= rad; ++di) {
                             const std::pair<int, int> key{ pc.first + di, pc.second + dj };
@@ -132,6 +132,7 @@ SCENARIO("world/s0-drycount") {
             }
             printf("DRY class %d: half width %.2f..%.2f, walk %zu m, channel columns %zu (wet %d), inner-60%% %d, inner dry nosource %d rock %d ground %d, wet pieces %zu\n",
                    cls, hwMin, hwMax, path.size(), cells.size(), wetCols, inner, dry[0], dry[1], dry[2], sizes.size());
+            fflush(stdout);
             printf("DRY class %d: max above level: rock %.2f m, ground %.2f m\n", cls, rockMax, groundMax);
         }
         c.check("counted", true);
