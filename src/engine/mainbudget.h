@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "profiler.h"
+#include "joinprobe.h"
 
 struct MainBudgetStat {
     const char* name;  // the scope's name ("structures")
@@ -31,7 +32,7 @@ namespace MainBudgetDetail {
 struct Scope {
     const char* name; double budgetMs; std::chrono::steady_clock::time_point t0;
     Scope(const char* n, double ms) : name(n), budgetMs(ms), t0(std::chrono::steady_clock::now()) {}
-    ~Scope() { MainBudget_Record(name, budgetMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); }
+    ~Scope() { JP::Add((std::string("b:") + name).c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); MainBudget_Record(name, budgetMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); }
     Scope(const Scope&) = delete; Scope& operator=(const Scope&) = delete;
 };
 }

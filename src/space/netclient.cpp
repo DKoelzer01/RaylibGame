@@ -1,3 +1,4 @@
+#include "joinprobe.h"
 #include "netclient.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
@@ -352,6 +353,7 @@ namespace {
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
+                JP_SCOPE("net.syncindex");
                 MsgSyncIndex x;
                 if (c.state != NetClient::State::Joined || !NetRead(r, x) || !c.syncing) return;
                 if (x.snapshot != c.syncSnapshot || c.syncPages == 0) { c.syncSnapshot = x.snapshot; c.syncPages = x.pages; c.syncPagesGot = 0; c.syncIndex.assign(x.total, NetSyncEntry{}); }
@@ -387,6 +389,7 @@ namespace {
                 return;
             }
             case NetMsg::SyncData: {
+                JP_SCOPE("net.syncdata");
                 MsgSyncData d;
                 if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || d.entry >= c.syncWanted.size() || !c.syncWanted[d.entry]) return; // (#3481) syncWanted is sized only once the index is complete
                 const NetSyncEntry& e = c.syncIndex[d.entry]; // (e.size: as stored; d.size: as sent, compressed)
@@ -399,10 +402,11 @@ namespace {
                 // Complete: check it, install it.
                 c.syncWanted[d.entry] = 0; ++c.syncEntriesDone;
                 std::vector<uint8_t> plain; // (sent DEFLATE-compressed; hashed as stored)
-                SyncInflate(buf, e.size, plain); // #3550: capped; a damaged stream leaves plain empty, the hash check counts it bad
+                { JP_SCOPE("net.decode"); SyncInflate(buf, e.size, plain); } // #3550: capped; a damaged stream leaves plain empty, the hash check counts it bad
                 if (Region_Hash(plain) != e.hash) ++c.syncHashBad;
                 else if (!Host_Listening()) {
                     if (Planetoid* p = Planetoid::findNet(e.body)) {
+                        JP_SCOPE(e.kind == NetSyncKind::Region ? "net.region_install" : "net.plots_install");
                         const bool ok = e.kind == NetSyncKind::Region ? Region_Install(*p, e.key, plain.data(), plain.size()) : Plots_Install(*p, plain);
                         if (ok) ++c.syncInstalled; else ++c.syncHashBad;
                     }
@@ -414,6 +418,7 @@ namespace {
                 MsgSyncDone d;
                 if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot) return;
                 c.syncing = false; c.syncDoneAt = GetTime();
+                JP_SCOPE("net.held_edits");
                 std::vector<NetMessage> held;
                 held.swap(c.syncQueue);
                 for (const NetMessage& q : held) OnMessage(c, q);
@@ -801,6 +806,7 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 }
 
 void NetClient_Update(NetClient& c) {
+    JP_SCOPE("net");
     if (c.state == NetClient::State::Idle || c.state == NetClient::State::Rejected || c.state == NetClient::State::Closed) return;
     if (c.inventory && !c.pendingInventory.empty()) { // (#803) deltas that arrived before the inventory was attached
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
@@ -828,7 +834,7 @@ void NetClient_Update(NetClient& c) {
     if (Host_Listening()) in = Host_TakeLocalClientMessages(c.conn);
     else { // several clients in one process (#348: a bot swarm): one poll, each message kept for its own client
         static std::unordered_map<uint32_t, std::vector<NetMessage>> inbox;
-        Net_Poll();
+        JP_SCOPE("net.recv"); Net_Poll();
         std::vector<NetMessage> got; Net_Receive(got, 1024);
         for (NetMessage& m : got) inbox[m.conn].push_back(std::move(m));
         auto it = inbox.find(c.conn); if (it != inbox.end()) { in.swap(it->second); inbox.erase(it); }
@@ -892,6 +898,7 @@ Player::NetState NetClient_FromMsg(const MsgPlayerState& s) {
 }
 
 static void NetClient_SendSteps(NetClient& c) {
+    { static bool first = true; if (first) { first = false; fprintf(stderr, "PROBE firstinput t=%.3f\n", JP::Wall()); } }
     // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
     MsgInputs m;
     m.action = (uint8_t)std::clamp(c.action, 0, 3); m.actionPhase = std::clamp(c.actionPhase, 0.0f, 1.0f);
@@ -1276,6 +1283,7 @@ bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
     fclose(f);
     auto set = std::make_unique<PlotSet>();
     bool ok = false;
+    JP_SCOPE("net.plots_load");
     if ((f = fopen(kTemp, "r"))) { ok = set->load(f); fclose(f); }
     std::remove(kTemp);
     if (ok) body.plots = std::move(set);

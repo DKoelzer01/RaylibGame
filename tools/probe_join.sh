@@ -8,7 +8,7 @@ PROBE_N=$n PROBE_PER_PLOT=$n PROBE_SAVEPATH="$tmp/gen.sav" timeout 300 "$GAME" -
 grep -a "^PROBE CASE" "$tmp/gen.log"
 ls "$tmp"
 [ -f "$tmp/gen.sav" ] || { tail -30 "$tmp/gen.log"; exit 1; }
-for s in 1 2 3; do
+for s in $(seq ${PROBE_SAMPLES:-3}); do
     d="$tmp/s$s"; mkdir -p "$d"
     for f in "$tmp"/gen.sav*; do cp "$f" "$d/host.sav${f#"$tmp/gen.sav"}"; done
     port=$((28100 + s))
@@ -24,7 +24,7 @@ for s in 1 2 3; do
     kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
     for side in host client; do
         echo "--- $side s$s"
-        grep -aE "^PROBE (frame|simtick|sync|tick)|world ready|World ready|joined as session| left|^bench: join|listening on port" "$d/$side.log" | cut -c1-260 > "$d/$side.probe"
+        grep -aE "^PROBE (gap|drop|joinsynced|syncdone|firstinput|simtick)|world ready|World ready|joined as session| left|^bench: join|listening on port|^join: (synced|disconnected|joined|the player)|timed out" "$d/$side.log" | cut -c1-600 > "$d/$side.probe"
         cat "$d/$side.probe"
     done
 done

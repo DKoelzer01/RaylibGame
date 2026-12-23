@@ -11502,7 +11502,7 @@ int main(int argc, char** argv)
                     player.flyAllowed = terrainTool.creative || bench; // F flies in creative mode only (#531; benches fly their cameras)
                     player.doubleTapFly = terrainTool.creative; // (#1562) and a double-tap of Space (not for benches: they jump on their own)
                     RenderOriginScope frame(world, player.position);
-                    if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_Step(gJoin, world, player, moveIn); // --join: send, predict, reconcile (#327)
+                    if (gJoinSynced && gJoin.state == NetClient::State::Joined) { JP_SCOPE("client.step"); NetClient_Step(gJoin, world, player, moveIn); } // --join: send, predict, reconcile (#327)
                     else if (joinAddr.empty()) player.update(world, moveIn, simDt); // (a client waits for its first state)
                     if (benchLoadHold && loadHoldStage == 2 && !world.objects.empty()) {
                         // --test-load-hold (#901): from the first step after the pause menu's Load (its loading screen), 20 s
@@ -11596,6 +11596,7 @@ int main(int argc, char** argv)
             { // PROBE
                 static double last = 0.0; const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
                 if (last > 0.0 && now - last > 0.04) fprintf(stderr, "PROBE frame t=%.3f ms=%.1f\n", now, (now - last) * 1000.0);
+                if (last > 0.0) JP::Frame((now - last) * 1000.0);
                 last = now;
             }
             Factory::Sync(world);                                // machine layouts in, items out
@@ -11732,6 +11733,7 @@ int main(int argc, char** argv)
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
                 if (!cacheSaved && gJoin.syncDoneAt > 0.0) {
                     cacheSaved = true;
+                    fprintf(stderr, "PROBE syncdone t=%.3f\n", JP::Wall()); JP_SCOPE("client.savecache");
                     const int written = NetClient_SaveCache(world, WorldSavePath(), gJoin.welcome.seed, gJoin.welcome.fingerprint);
                     printf("join: synced: %d of %zu entries fetched (%d installed, %d cleared, %d bad), %.2f MB in %.2f s, %d live edits held; %d regions cached; terrain fingerprint %016llx\n",
                            gJoin.syncEntriesDone, gJoin.syncIndex.size(), gJoin.syncInstalled, gJoin.syncCleared, gJoin.syncHashBad, gJoin.syncBytes / 1048576.0,
@@ -11744,6 +11746,7 @@ int main(int argc, char** argv)
                         player.applyNetState(world, NetClient_FromMsg(gJoin.own));
                         gJoinSynced = true;
                         printf("join: the player starts at the server's state (session %u)\n", gJoin.welcome.session);
+                        fprintf(stderr, "PROBE joinsynced t=%.3f\n", JP::Wall());
                         if (!gJoin.welcome.motd.empty()) { GameUI_Toast(gJoin.welcome.motd.c_str()); printf("join: motd: %s\n", gJoin.welcome.motd.c_str()); } // (#326)
                     }
                 // Tests (#326): RAYLIBGAME_JOIN_CHAT="line|/command|..." - sent one a second, starting 2 s after the player synced.
@@ -15393,7 +15396,7 @@ int main(int argc, char** argv)
             static int perfSaves = 0;
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
-        EndDrawing();
+        { JP_SCOPE("present"); EndDrawing(); }
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.
