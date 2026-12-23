@@ -58,7 +58,7 @@ float WaterStep(const PlanetField& f, const Point& p) {
 } // namespace
 
 SCENARIO("water/lake-margin-river") {
-    s.tags = { "water", "terrain" };
+    s.tags = { "world", "water", "terrain" };
     s.world = ScenarioWorld::Planet;
     s.seed = 42;
     s.timeout = 300.0;
