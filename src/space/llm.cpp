@@ -511,6 +511,14 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     if (!ok) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
+    if (getenv("RG_KVGAME")) {   // eval/kv-game only (#3123): what went in, what came out, and whether the KV was kept
+        std::string esc;
+        for (char c : *text) { if (c == '\n') esc += "\\n"; else esc += c; }
+        printf("KVGAME GEN conv=%u prompt_tokens=%zu prompt_hash=%016llx out_tokens=%zu out_hash=%016llx prefilled_kept=%zu raw=[%s]\n",
+               req.conversationId, all.size(), (unsigned long long)Rbm_Fnv1a64(reinterpret_cast<const uint8_t*>(all.data()), all.size() * 4),
+               out.size(), (unsigned long long)Rbm_Fnv1a64(reinterpret_cast<const uint8_t*>(out.data()), out.size() * 4), em.convPrefilled, esc.c_str());
+        fflush(stdout);
+    }
     return true;
 }
 
@@ -522,6 +530,20 @@ bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<i
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
 void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
+
+// eval/kv-game only (#3123): what the engine holds right now. Waits for a running load or request.
+void Llm_KvGameStats(int* loaded, size_t* convs, size_t* slabBytes, size_t* prefixBytes) {
+    std::lock_guard<std::mutex> lock(g_engineMu);
+    EngineModel& em = LlmEngineModel();
+    *loaded = em.loaded ? 1 : 0;
+    *convs = em.convs.size();
+    *prefixBytes = em.prefixes.Bytes();
+    size_t slab = 0;
+    for (const EngineConv& e : em.convs)
+        slab += (e.kv.kv.k.capacity() + e.kv.kv.v.capacity()) * sizeof(float) +
+                (e.kv.kv.kq.capacity() + e.kv.kv.vq.capacity()) * sizeof(LlmQ8Block);
+    *slabBytes = slab;
+}
 
 int LlmEngineAdapterStateForTests(const std::string& cls) {
     std::lock_guard<std::mutex> lock(g_engineMu);
