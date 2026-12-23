@@ -433,6 +433,7 @@ struct Machine {
     long long forgeT0 = 0;
     int forgeTier = 1;
     int forgeCap = 0, forgeMoves = 0; // (#1613 slice 4) the skill cap a joined smith's request carried (0: the local one), the strokes sent so far (not saved)
+    int smithRepair = 0, smithSave = 0; // (#3361) that joined smith's perks, read only while forgeCap > 0 (not saved)
     // (#1427 L7c) an assembler set to disassemble: the input slot it is taking apart (-1: none), that job's time and EU a
     // tick (overclocked), the raw parts' fractions carried (hundredths, by item id) and the chance rolls' state (both saved)
     int disSlot = -1, disTicks = 0, disEu = 0;
@@ -1802,6 +1803,7 @@ void ForgetCacheCharges(uint64_t body, uint32_t plot) { // a new layout: part in
 constexpr int kAnvilJobTicks = 80;           // two strikes (GUESS)
 // (#1613) The forge session. The player's smithing skill cap (Forge_Quality's skillCap): 130 (none) until the skill lands.
 std::atomic<int> gSmithingSkillCap{ 130 };
+std::atomic<int> gSmithRepair{ 0 }, gSmithSave{ 0 }; // (#3361) the local smith's perks
 void ForgeReset(Machine& m) { m.forgePat = nullptr; m.forgePlan.clear(); m.forgePos = 0; m.forgeJob = -1; m.strokes = 0; m.quality = 100; m.playMoves.clear(); m.playing = m.finish = false; m.forgeCap = 0; m.forgeMoves = 0; }
 void ForgeBegin(Machine& m, const ForgePattern* pat, int metalTier, int job) {
     ForgeReset(m);
@@ -1880,7 +1882,7 @@ bool AnvilJob(PlotSim& ps, Machine& m, int& active) {
     if (q1 < 0 || (job == 2 && q2 < 0)) { m.status = MachineStatus::OutputFull; return true; }
     std::string d = m.in[di].data;
     if (job == 1 || job == 3) {
-        if (job == 1) d = ItemData::SetInt(d, "w", std::max(0, st.wear - st.durability / 2));
+        if (job == 1) d = ItemData::SetInt(d, "w", std::max(0, st.wear - st.durability / 2 - st.durability * (m.forgeCap > 0 ? m.smithRepair : gSmithRepair.load()) / 100));
         else { // (#1613) re-forged: the better of the old and the new quality, the wear reset, a unit of its material used
             const int q = std::max(st.qualityPct, m.quality);
             if (q != 100) d = ItemData::SetInt(d, "q", q);
@@ -2542,9 +2544,12 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             }
             if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); m.chanceCarry = std::move(carry); }
             for (const auto& [id, n] : lucky) { made += n; ps.stats.items[id].made.add(n); if (ps.completed.size() < 4096) ps.completed.emplace_back(id, n); }
+            // (#3361) Bar Saver: a forged head may keep one unit of its first input, never the only one (a free head would disassemble into metal); the roll as the gem's: replays agree
+            const uint32_t roll = (uint32_t)(ps.plot * 2654435761u) ^ (uint32_t)(m.part * 40503u) ^ (uint32_t)(tickCount.load() * 2246822519u);
+            const bool saved = m.forgePat && (int)((roll >> 7) % 100) < (m.forgeCap > 0 ? m.smithSave : gSmithSave.load());
             m.quality = 100; // (#1446 2c) used
             ForgeReset(m); // (#1613) its session is over
-            for (const Stack& s : r.in) TakeItems(m.in.data(), kSlots, s.item, s.count); // consumed now, at the end (#193)
+            for (const Stack& s : r.in) TakeItems(m.in.data(), kSlots, s.item, s.count - (saved && s.count > 1 && &s == &r.in.front() ? 1 : 0)); // consumed now, at the end (#193)
             std::copy(trial, trial + kSlots, m.out);
             if (m.type == PartType::Campfire && m.cookLeft > 0 && MakesFood(r)) { // (#3361) a food the cook loaded is done
                 for (const Stack& s : r.out) if (ps.cooked.size() < 4096) ps.cooked.emplace_back(m.cook, s.count);
@@ -3399,7 +3404,7 @@ void SimLoop() {
                 if (im.kind == 11) { if (p) p->rot.Hold(im.part); continue; } // (#1269) a player turns a hand crank
                 if (im.kind == 14) { if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; if (im.count < 0) { sm.pick = im.item; if (sm.recipe >= 0 && sm.pick >= 0 && (tables.recipes[sm.recipe].out.empty() || tables.recipes[sm.recipe].out[0].item != sm.pick)) { sm.recipe = -1; sm.progress = 0; } } else { sm.mode = (uint8_t)std::clamp(im.count, 0, 1); sm.recipe = -1; sm.progress = 0; sm.disSlot = -1; sm.disTicks = 0; } sm.dirty = true; } continue; } // (#1271 L6c) an assembler's mode (count 0/1), or a machine's recipe pick (count -1: item, -1 any)
                 if (im.kind == 13) { // (#1271 L2) a strike on an anvil: its work, up to two strikes ahead
-                    if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.dirty = true; }
+                    if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.smithRepair = std::max(0, im.item) / 1000; sm.smithSave = std::max(0, im.item) % 1000; /* (#3361) */ sm.dirty = true; }
                     continue;
                 }
                 if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count); continue; } // (#1270) a water wheel's or windmill's sampled speed
@@ -4105,6 +4110,7 @@ void Factory::SetPick(uint64_t body, uint32_t plot, int part, const std::string&
 // forge: an anvil set to it makes a head in one strike at Forge_QuickQuality() (95), the caps still applying.
 void Factory::SetSmithingSkillCap(int cap) { gSmithingSkillCap = std::max(75, std::min(130, cap)); }
 int Factory::SmithingSkillCap() { return gSmithingSkillCap; }
+void Factory::SetSmithingPerks(int repairPct, int savePct) { gSmithRepair = std::clamp(repairPct, 0, 50); gSmithSave = std::clamp(savePct, 0, 100); }
 bool Factory::SetQuickForge(uint64_t body, uint32_t plot, int part, bool quick) {
     std::lock_guard<std::mutex> lock(simMutex);
     PlotSim* p = FindPlot(body, plot);
@@ -4158,7 +4164,7 @@ bool Factory::ForgeSession(uint64_t body, uint32_t plot, int part, ForgeSessionV
 // These write the machine under simMutex from the caller's thread (Strike goes through itemQueue instead), and the tick stamp is
 // this sim's tickCount. A joined client has no sim: its strokes go to the host as ForgeAction requests (forgeplay), which the
 // host replays here with the requester's own skill cap.
-bool Factory::ForgeStroke(uint64_t body, uint32_t plot, int part, ForgeMove mv, int skillCap) {
+bool Factory::ForgeStroke(uint64_t body, uint32_t plot, int part, ForgeMove mv, Smith smith) {
     if (remoteMode) return false;
     std::lock_guard<std::mutex> lock(simMutex);
     PlotSim* p = FindPlot(body, plot);
@@ -4167,12 +4173,12 @@ bool Factory::ForgeStroke(uint64_t body, uint32_t plot, int part, ForgeMove mv, 
     Machine& m = p->machines[it->second];
     if (!m.forgePat || m.quick || m.finish || (int)m.playMoves.size() >= kForgeStrokeQueue || m.forgeMoves >= kForgeMaxMoves) return false;
     m.playing = true; ++m.forgeMoves;
-    m.forgeCap = skillCap > 0 ? std::clamp(skillCap, 75, 130) : 0; // each request sets the cap (0: the local one), so no earlier toucher's cap lingers
+    m.forgeCap = smith.cap > 0 ? std::clamp(smith.cap, 75, 130) : 0; m.smithRepair = smith.repairPct; m.smithSave = smith.savePct; // each request sets the cap (0: the local one), so no earlier toucher's cap lingers
     mv.tick = (uint32_t)std::max<long long>(0, tickCount.load() - m.forgeT0);
     m.playMoves.push_back(mv); m.dirty = true;
     return true;
 }
-bool Factory::ForgeFinish(uint64_t body, uint32_t plot, int part, int skillCap) {
+bool Factory::ForgeFinish(uint64_t body, uint32_t plot, int part, Smith smith) {
     if (remoteMode) return false;
     std::lock_guard<std::mutex> lock(simMutex);
     PlotSim* p = FindPlot(body, plot);
@@ -4181,13 +4187,13 @@ bool Factory::ForgeFinish(uint64_t body, uint32_t plot, int part, int skillCap) 
     Machine& m = p->machines[it->second];
     if (!m.forgePat || m.quick) return false;
     m.playing = m.finish = true; // (finishing a block never worked is the player's choice too)
-    m.forgeCap = skillCap > 0 ? std::clamp(skillCap, 75, 130) : 0; // (as ForgeStroke)
+    m.forgeCap = smith.cap > 0 ? std::clamp(smith.cap, 75, 130) : 0; m.smithRepair = smith.repairPct; m.smithSave = smith.savePct; // (as ForgeStroke)
     m.dirty = true;
     return true;
 }
-void Factory::Strike(uint64_t body, uint32_t plot, int part, int skillCap) { // (#1271 L2; #1613 slice 4: skillCap, a joined smith's own)
+void Factory::Strike(uint64_t body, uint32_t plot, int part, Smith smith) { // (#1271 L2; #1613 slice 4: skillCap, a joined smith's own)
     std::lock_guard<std::mutex> q(queueMutex);
-    itemQueue.push_back(ItemMsg{ 13, body, plot, part, -1, skillCap });
+    itemQueue.push_back(ItemMsg{ 13, body, plot, part, smith.repairPct * 1000 + smith.savePct, smith.cap }); // (#3361) item: the perks
 }
 float Factory::CacheCharged(uint64_t body, uint32_t plot, int part) { // (#2072)
     if (remoteMode) { // (#2181) a joined client simulates none of the host's plots: the host's view of the cache (View asks
@@ -7104,6 +7110,63 @@ TEST(Factory, ReforgeRaisesQualityCostsMaterialAndResetsWear) {
     Factory::SetSmithingSkillCap(105);
     EXPECT_EQ(ItemData::GetInt(reforge(Composed_MakeData("bronze")), "q", 100), 105);
     Factory::SetSmithingSkillCap(130);
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#3361 slice 2) The smith's forge perks: a repair gives more durability back, a forged head can keep its metal; a joined
+// smith's own travel on his request.
+TEST(Factory, SmithingPerksRepairMoreAndSaveMetal) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 94; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 94);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    const std::string worn = ItemData::SetInt(Composed_MakeData("bronze"), "w", Composed_Stats("tool_pickaxe", Composed_MakeData("bronze")).durability);
+    const int durability = Composed_Stats("tool_pickaxe", worn).durability;
+    auto repair = [&]() -> int { // the wear left after one repair
+        for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        anvil.in[0] = Stack{}; anvil.in[0].item = tables.item("tool_pickaxe"); anvil.in[0].count = 1; anvil.in[0].data = worn;
+        int b = 0;
+        InsertInto(anvil, tables.item("bronze_ingot"), 1, false, b);
+        for (int t = 0; t < 2 * kAnvilJobTicks; ++t) {
+            anvil.strike = kStrikeTicks; anvil.dirty = true;
+            TickPlot(ps, 1, made, active);
+            for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && !anvil.out[q].data.empty()) return ItemData::GetInt(anvil.out[q].data, "w", 0);
+        }
+        return -1;
+    };
+    EXPECT_EQ(repair(), durability - durability / 2);
+    Factory::SetSmithingPerks(20, 0);
+    EXPECT_EQ(repair(), durability - durability / 2 - durability * 20 / 100);
+    Factory::SetSmithingPerks(0, 0);
+
+    anvil.in[0] = Stack{};
+    const int head = tables.item("iron_pick_head"), ingot = tables.item("iron_ingot");
+    const std::vector<ForgeMove> plan = Forge_Solve(*Forge_PatternFor("iron_pick_head"), Forge_MetalTier("iron_ingot"));
+    auto headsOut = [&]() { int n = 0; for (int q = 0; q < kSlots; ++q) if (anvil.out[q].item == head) n += anvil.out[q].count; return n; }; // (a forged head carries its quality)
+    auto metalLeft = [&](Factory::Smith smith) -> int { // ingots left after one head forged from a stack of 8
+        for (int q = 0; q < kSlots; ++q) { anvil.in[q] = Stack{}; anvil.out[q] = Stack{}; }
+        anvil.pick = head; int b = 0;
+        InsertInto(anvil, ingot, 8, false, b);
+        anvil.dirty = true; anvil.asleep = false;
+        TickPlot(ps, 1, made, active);
+        for (const ForgeMove& mv : plan) { EXPECT_TRUE(Factory::ForgeStroke(7, 94, 0, mv, smith)); TickPlot(ps, 1, made, active); }
+        EXPECT_TRUE(Factory::ForgeFinish(7, 94, 0, smith));
+        for (int t = 0; t < 5 && headsOut() == 0; ++t) TickPlot(ps, 1, made, active);
+        EXPECT_EQ(headsOut(), 1);
+        return CountItems(anvil.in.data(), InSlots(anvil), ingot);
+    };
+    const int plain = metalLeft({});
+    Factory::SetSmithingPerks(0, 100);
+    EXPECT_EQ(metalLeft({}), plain + 1) << "the local smith keeps one";
+    EXPECT_EQ(metalLeft({ 130, 0, 0 }), plain) << "a joined smith without the perk does not get the host's";
+    Factory::SetSmithingPerks(0, 0);
+    EXPECT_EQ(metalLeft({ 130, 0, 100 }), plain + 1) << "a joined smith's own";
     plots.clear(); plotIndexDirty = true;
 }
 

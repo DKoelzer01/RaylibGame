@@ -225,6 +225,16 @@ TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
     EXPECT_GE(LoadBudgetScale(-4), 1.0);
 }
 
+// (#4089) The budget is counted from the screen's start, so a screen that has prepared the spawn ring keeps
+// the ring's budget after the ring completes: a ring that took longer than 20 s must not time out on its last frame.
+TEST(LoadBudgetScale, KeepsTheRingBudgetAfterTheRingCompletes) {
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(true, true, 4), 180.0);
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, true, 4), 180.0);
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, true, 16), 90.0);
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, false, 4), 40.0); // a spawn or teleport with no ring
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, false, 16), 20.0);
+}
+
 // (#4089) cap-4 regression guard: the pool RAYLIBGAME_CPU_THREADS=4 makes is 3 workers and the
 // preload ring keeps more builds in flight than that, each fanning out from inside a pool job
 // and waiting at a barrier (the ParallelParts shape, #1671). A job that waits on a job needing

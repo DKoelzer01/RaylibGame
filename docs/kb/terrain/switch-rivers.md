@@ -27,8 +27,8 @@ only: no fluid sim file reads it (FluidSimSwitchAudit scans only fluid.cpp, flui
 FluidCpu brick rig cannot exercise it; A/B it by building RiverNetwork twice with the env set and unset around each
 build.
 
-Seven of them are mixed into the river cache key (`RiverCacheKey`: FALL_CUT,
-PERCHED_OLD, STEPS, FALL_POOL, CORRIDOR_STORED, LEVELS_BAKE, LAKE_SPILL - raw string, "-" when unset), so those A/B runs store their own network. `RIVER_FREEBOARD` and `RIVER_DETAIL_MASK`
+Eight of them are mixed into the river cache key (`RiverCacheKey`: FALL_CUT,
+PERCHED_OLD, STEPS, FALL_POOL, CORRIDOR_STORED, LEVELS_BAKE, PROFILE, LAKE_SPILL - raw string, "-" when unset), so those A/B runs store their own network. `RIVER_FREEBOARD` and `RIVER_DETAIL_MASK`
 act in `elevation` only.
 
 On staging since #2526: `RAYLIBGAME_STILL_WATER` (default on; a leading `0` gives the old pond/lake rule; read in

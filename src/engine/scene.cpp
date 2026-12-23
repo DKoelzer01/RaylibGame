@@ -254,6 +254,10 @@ static void EndWaterStencil() {
     if (glad_glDisable) glad_glDisable(0x0B90);
 }
 
+Vector3 Scene_SunColour(float k, Vector3 tint) {
+    return { k * tint.x / 255.0f, k * tint.y / 255.0f, std::min(255.0f, (k + 6.0f) * tint.z) / 255.0f };
+}
+
 void SetShadowCompare(unsigned int depthTexture, bool on);
 static RenderTexture2D LoadShadowmapRenderTexture(int width, int height) {
     RenderTexture2D target = { 0 };
@@ -749,11 +753,11 @@ void Scene::drawScene(int gamestate) {
             static const float direct = getenv("RAYLIBGAME_MOONLIGHT_DIRECT") ? (float)atof(getenv("RAYLIBGAME_MOONLIGHT_DIRECT")) : 0.025f;
             const float m = direct * moonLight * std::clamp(0.15f + 0.85f * moonPhase, 0.0f, 1.0f) * (1.0f - 0.7f * std::clamp(weatherCloud, 0.0f, 1.0f));
             tint = { 0.62f * m, 0.72f * m, 0.95f * m };
-            lights[0].color = { (unsigned char)std::lround(255.0f * tint.x), (unsigned char)std::lround(255.0f * tint.y), (unsigned char)std::lround(255.0f * tint.z), 255 };
+            sunColour = tint;
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z };
         } else {
             tint = Vector3Scale(tint, sunEclipse); // (#1273) an eclipse dims the direct light (the sky and ambient keep their own)
-            lights[0].color = { (unsigned char)(k * tint.x), (unsigned char)(k * tint.y), (unsigned char)std::min(255.0f, (k + 6.0f) * tint.z), 255 };
+            sunColour = Scene_SunColour(k, tint);
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z }; // the same tint for grass, trees, parts and instances
         }
     }
@@ -998,6 +1002,9 @@ void Scene::drawScene(int gamestate) {
         if (i < (int)lights.size()) UpdateLightValues(s, lights[i], i);
         else { Light off{}; UpdateLightValues(s, off, i); }
     }
+    // (#4845) The sun's / moon's colour in float over slot 0's 8-bit one (moonlight is only a few 1/255 steps).
+    const float sunRgba[4] = { sunColour.x, sunColour.y, sunColour.z, 1.0f };
+    SetShaderValue(s, GetShaderLocation(s, "lights[0].color"), sunRgba, SHADER_UNIFORM_VEC4);
 
     // --- Main pass ---
     int drawCalls = 0;
@@ -1857,6 +1864,14 @@ TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {
     EXPECT_FALSE(UniformGateSet(f, 0.5f));
     EXPECT_TRUE(UniformGateSet(f, 0.25f));
     EXPECT_FLOAT_EQ(f, 0.25f);
+}
+
+TEST(SunColour, FloatKeepsWhatAByteColourStepped) {
+    const Vector3 c = Scene_SunColour(100.5f, { 1.0f, 0.5f, 0.01f });
+    EXPECT_FLOAT_EQ(c.x, 100.5f / 255.0f);
+    EXPECT_FLOAT_EQ(c.y, 50.25f / 255.0f);
+    EXPECT_FLOAT_EQ(c.z, 1.065f / 255.0f);
+    EXPECT_FLOAT_EQ(Scene_SunColour(255.0f, { 1.0f, 1.0f, 1.0f }).z, 1.0f); // blue is capped
 }
 
 TEST(StartPhases, TimedScopesAddUpInOnePhase) { // (#2433) the raster shader loads

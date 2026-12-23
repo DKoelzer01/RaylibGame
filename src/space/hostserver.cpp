@@ -74,6 +74,8 @@
 #include "shrine.h"    // (#5327) a joined player's night cure
 #include "transmute.h" // (#5327) and hand-take strain
 #include "ritual.h"    // (#5443) a joined player's ritual
+#include "glyphritual.h" // (#5443) and glyph
+#include "glyphui.h"     // (#5443) kGlyphCircleTier
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -203,6 +205,7 @@ namespace {
         bool magicSynced = false;    // (#2400) false: none sent yet (send at the join)
         double magicSentAt = -1e9;
         double studiedAt = -1e9;     // (#5327) wall time of the last study counted
+        bool badGlyphLogged = false; // (#5443) its first unreadable glyph cast is logged, the rest only refused
         ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
@@ -315,6 +318,11 @@ namespace {
         }
         Potion_Tick(r.potions, dt); Potion_Tick(r.potionsSeen, dt); // (#5327) the client runs its own timers down too
     }
+    // The host's survival step and touchdown for a remote player (also run by the tests' hooks below).
+    void RemoteLanding(Remote& r, float impactSpeed) { Survival_OnLandingFor(r.survival, r.suitStats, impactSpeed, false, &r.skills); }
+    void RemoteSurvivalStep(Scene& world, Remote& r, const PlayerInput& in, float dt) {
+        Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
@@ -366,10 +374,10 @@ namespace {
                     r.player.flyMode = false; r.player.flyAllowed = false;
                     r.player.update(world, in, SimDt());
                     r.player.flyAllowed = flyAllowed;
-                    if (r.player.landingSpeed > 0.0f) Survival_OnLandingFor(r.survival, r.suitStats, r.player.landingSpeed, false);
+                    if (r.player.landingSpeed > 0.0f) RemoteLanding(r, r.player.landingSpeed);
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
-                Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false); // (#337)
+                RemoteSurvivalStep(world, r, in, SimDt());
             }
             Host_StepRemoteStatus(r, (float)SimDt());
         }
@@ -1256,7 +1264,8 @@ namespace {
         std::string claimOut;
         const char* why = ForgeRefusal(isAnvil, dist, claimWhy, rit->second.creative, job, held, heldData, &claimOut);
         if (why) { ++forgeRefused; SendMsg(conn, MsgChat{ 0, claimOut.empty() ? std::string(why) : claimOut }); return; }
-        const int cap = Skills_SmithingCap(Skills_Level(rit->second.skills, "smithing")); // the player's own, as the server counts it
+        const Factory::Smith cap{ Skills_SmithingCapOf(rit->second.skills), Skills_ForgePercent(rit->second.skills, "forge_repair"),
+                                  Skills_ForgePercent(rit->second.skills, "forge_save") }; // the player's own, as the server counts them
         ++forgeActions;
         switch (a.op) {
             case 1: { // one stroke: the queue, the session's stroke count and a finished session refuse it (silently: a held key)
@@ -1607,17 +1616,55 @@ namespace {
     // (#5443) A joined player's ritual, judged and run as the host's own: the client names it, and the site, the reagents,
     // the gates and the day are read from the server's copy of the player. Weather is this process's (the caller's client
     // applies it from the answer). why: the refusal.
-    bool Host_Ritual(uint32_t session, Remote& r, const std::string& id, std::string& why) {
+    // The circle or shrine a joined player stands at ("" none), its body and their spot on it.
+    std::string RemoteSite(const Remote& r, const Planetoid*& b, Vector3& local) {
+        uint64_t body = 0; double scale = 1.0;
+        b = RemoteLocal(r, body, local, scale) ? Planetoid::findNet(body) : nullptr;
+        return b && b->plots ? Ritual_NearSite(*b->plots, DVec3(local)) : std::string();
+    }
+    // asSite (#5443): a glyph starts its rite as that rite's first site, as the host's own glyph does.
+    bool Host_Ritual(uint32_t session, Remote& r, const std::string& id, std::string& why, float precision = kRitualPrecision, const std::string& asSite = "") {
         if (r.survival.dead) { why = "you are dead"; return false; }
         if (Magic_Enabled() && Tome_Pages().empty()) Tome_Load(); // (no pages would read as every ritual being free)
-        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
-        const Planetoid* b = RemoteLocal(r, body, local, scale) ? Planetoid::findNet(body) : nullptr;
-        const std::string site = b && b->plots ? Ritual_NearSite(*b->plots, DVec3(local)) : std::string();
+        const Planetoid* b = nullptr; Vector3 local{};
+        const std::string site = RemoteSite(r, b, local);
         if (site.empty()) { why = "stand at a transmutation circle or a shrine"; return false; }
         const RitualCaster by{ r.magic, r.survival.health, r.inventory, TeamOfSession(session), Potion_DayOn(b) };
-        const bool done = Ritual_Perform(by, id, site, kRitualPrecision, why);
+        const bool done = Ritual_Perform(by, id, asSite.empty() ? site : asSite, precision, why);
         if (done || why == "backlash") r.magicSentAt = -1e9;
         if (done) TeamEvent(session, "count", "arcane_ritual");
+        return done;
+    }
+    // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
+    // host's rules on the server's copy of the player. def: the rite it named, if any (before: its reagents as they
+    // were). text: the line to show the caster.
+    bool Host_Glyph(Scene& world, uint32_t session, Remote& r, const MsgGlyphCast& m, const RitualDef*& def,
+                    std::map<std::string, double>& before, std::string& text) {
+        const Planetoid* b = nullptr; Vector3 local{};
+        std::string why;
+        bool done = false;
+        GlyphReading g;
+        if (r.survival.dead) why = "you are dead";
+        else if (!Magic_Enabled()) why = "magic is off";
+        else if (RemoteSite(r, b, local).empty()) why = "stand at a transmutation circle or a shrine";
+        else {
+            g = Glyph_ReadCast(m, r.magic, kGlyphCircleTier);
+            const GlyphStart start = [&](const RitualDef& d, float precision, std::string& inner) {
+                def = &d;
+                for (const auto& kv : d.reagents) before[kv.first] = r.inventory.amount(kv.first);
+                return Host_Ritual(session, r, d.id, inner, precision, d.sites.front());
+            };
+            done = Glyph_Perform(r.magic, r.survival.health, g, kGlyphCircleTier, start, why);
+        }
+        if (done || why == "backlash") r.magicSentAt = -1e9;
+        text = done ? def->name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you")
+                                                                 : (def ? def->name : std::string("Glyph")) + ": " + why;
+        // Forbidden magic is this caster's (#3799), never the host's.
+        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
+                                                (g.verb.empty() ? 0 : 1) + (int)g.modifiers.size(), false)) {
+            TeamEvent(session, "count", "forbidden_cast");
+            text += ". The glyph bites into living flesh";
+        }
         return done;
     }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
@@ -1830,7 +1877,9 @@ namespace {
         last = GetTime();
         if (action != 0) { // (#334 slice 2) feed it, or take its product: from and into that player's inventory as the server keeps it
             std::string why; std::map<std::string, double> before;
-            const bool done = Animals_UseNet(netId, action, rit->second.inventory, why, before);
+            const char* xpEvent = nullptr; // (#3361) Husbandry
+            const bool done = Animals_UseNet(netId, action, rit->second.inventory, why, before, StatsOf(rit->second), &xpEvent);
+            if (xpEvent) RemoteXp(session, xpEvent);
             if (const uint32_t conn = ConnOf(session)) {
                 if (done) SendInventoryDeltas(conn, rit->second.inventory, before);
                 if (done && action == 1) TeamEvent(session, "count", "feed"); // (#338)
@@ -3054,9 +3103,10 @@ namespace {
             }
             if (!plot) { // a new plot, made here first (the clients make the same one from the same id and anchor)
                 if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                plot = p->plots->found(anchor);
+                plot = p->plots->found(anchor, Vector3{ q.facing[0], q.facing[1], q.facing[2] }); // (#5128) range-checked by NetRead
                 MsgPlotEdit made; made.session = session; made.seq = q.seq; made.op = NetPartOp::NewPlot; made.body = q.body; made.plot = plot->id;
                 made.anchor[0] = anchor.x; made.anchor[1] = anchor.y; made.anchor[2] = anchor.z;
+                std::copy(std::begin(q.facing), std::end(q.facing), made.facing);
                 SendToJoined(made);
             }
             before.emplace(item, rm.inventory.amount(item));
@@ -3366,7 +3416,9 @@ namespace {
         if (NetPeek(m.data) == NetMsg::Input) it->second.inGame = true; // (#1033)
         { // (#349) size, kind, form and rate first: a bad message is dropped; a client that keeps sending them is kicked
             std::string why;
-            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), NetWellFormed(m.data), arrived, why);
+            // (#5443) A glyph cast past its own bounds is answered below, not counted towards a kick.
+            const bool wellFormed = NetPeek(m.data) == NetMsg::GlyphCast || NetWellFormed(m.data);
+            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), wellFormed, arrived, why);
             if (v != GuardVerdict::Accept) {
                 // (#1107) the first drops are logged: a player's request lost here was silent ("can't interact")
                 if (guardDropped < 20) printf("host: dropped a %s from session %u (%zu bytes): %s\n", NetMsgName(NetPeek(m.data)), it->second.session, m.data.size(), why.c_str());
@@ -3482,6 +3534,25 @@ namespace {
                 if (done) SendInventoryDeltas(m.conn, rit->second.inventory, before);
                 const std::string name = def ? def->name : q.id;
                 SendMsg(m.conn, MsgRitualResult{ done, q.id, done ? name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you") : name + ": " + why });
+                return;
+            }
+            case NetMsg::GlyphCast: { // (#5443) a drawn or picked glyph; handled at once, so one at a time
+                if (!it->second.joined || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                MsgGlyphCast q;
+                if (!NetRead(r, q)) {
+                    if (!rit->second.badGlyphLogged) printf("host: refused a bad glyph cast from session %u (%zu bytes)\n", it->second.session, m.data.size());
+                    rit->second.badGlyphLogged = true;
+                    SendMsg(m.conn, MsgRitualResult{ false, "", "Glyph: that drawing cannot be read", true });
+                    return;
+                }
+                const RitualDef* def = nullptr;
+                std::map<std::string, double> before;
+                std::string text;
+                const bool done = Host_Glyph(*hostWorld, it->second.session, rit->second, q, def, before, text);
+                if (done) SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                SendMsg(m.conn, MsgRitualResult{ done, def ? def->id : std::string(), text, true });
                 return;
             }
             case NetMsg::Study: { // (#5327) a finished study with the magic sight
@@ -4413,6 +4484,34 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     return true;
 }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
+float Host_TestLanding(uint32_t session, float impactSpeed) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return -1.0f;
+    SurvivalState& s = it->second.survival;
+    const SurvivalState saved = s;
+    s.health = 100.0f; s.dead = false; s.invulnerable = false;
+    RemoteLanding(it->second, impactSpeed);
+    const float lost = 100.0f - s.health;
+    s = saved;
+    return lost;
+}
+float Host_TestFoodDrain(Scene& world, uint32_t session, float temperature) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return -1.0f;
+    Remote& r = it->second;
+    const SurvivalState saved = r.survival;
+    RenderOriginScope frame(world, r.player.position);
+    r.survival.dead = false; r.survival.food = 50.0f; r.survival.health = 100.0f; r.survival.sickUntil = 0.0;
+    float drained = 0.0f;
+    for (int k = 0; k < 100; ++k) { // short steps, the felt temperature held: it eases toward the air's each step
+        r.survival.temperature = temperature;
+        const float before = r.survival.food;
+        RemoteSurvivalStep(world, r, PlayerInput::None(), 0.01f);
+        drained += before - r.survival.food;
+    }
+    r.survival = saved;
+    return drained;
+}
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;

@@ -368,7 +368,7 @@ TEST(SettlerSched, HostTickChangesDutyWithTheClockAndWalksToThePlotsBed) {
     Planetoid* body = new Planetoid("schedhost", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 60.0f);
     body->field = field;
     body->plots = std::make_unique<PlotSet>();
-    Plot* plot = body->plots->createAt(9u, { 0.0f, 110.0f, 0.0f });
+    Plot* plot = body->plots->found({ 0.0f, 110.0f, 0.0f });
     ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
     world.objects.push_back(std::unique_ptr<Object>(body));
     Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 7; s.body = "schedhost"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
@@ -441,7 +441,7 @@ TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {
 TEST(SettlerSched, ResetDropsTheCachedGoals) {
     Planetoid body("schedcache", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 15u, 60.0f);
     body.plots = std::make_unique<PlotSet>();
-    Plot* plot = body.plots->createAt(15u, { 0.0f, 110.0f, 0.0f });
+    Plot* plot = body.plots->found({ 0.0f, 110.0f, 0.0f });
     ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
     SettlerSched_Reset();
     ASSERT_EQ(Settler_GoalsFor(body).bed.size(), 1u);
