@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -136,7 +137,13 @@ SCENARIO("worldgen/river-caves-proto") {
         const RiverNetwork* net = f.rivers();
         if (!c.check("a bake-native river network", net != nullptr && net->nodeCount() > 0)) return true;
         const RiverCaveSet set = RiverCaves_Build(f);
-        if (!RiverCaves_Enabled()) { c.check("switch off: no records", set.sinks.empty() && set.springs.empty()); return true; }
+        if (!RiverCaves_Enabled()) {
+            c.check("switch off: no records", set.sinks.empty() && set.springs.empty());
+            c.check("switch off: no second stage, hash 0", f.riverCaves() == nullptr && f.riverCaveHash() == 0);
+            return true;
+        }
+        const RiverCaveSet* stage = f.riverCaves();
+        c.check("the second stage holds the same records", stage && RiverCaves_Hash(*stage) == RiverCaves_Hash(set) && f.riverCaveHash() != 0);
         const RiverCaveSet again = RiverCaves_Build(f);
         c.check("the same records twice", RiverCaves_Hash(set) == RiverCaves_Hash(again));
         const float R = f.radius;
@@ -144,6 +151,17 @@ SCENARIO("worldgen/river-caves-proto") {
         for (const SinkRecord& s : set.sinks)
             all = all && s.spring >= 0 && s.spring < (int)set.springs.size() && s.passage.size() >= 2 && set.springs[s.spring].level < s.level;
         c.check("every sink has a passage to a spring below it", all);
+        std::unordered_set<int> cells;
+        for (int k = 0; k < net->nodeCount(); ++k) cells.insert(net->node(k).cell);
+        bool ids = true, heights = true;
+        for (const SinkRecord& s : set.sinks) ids = ids && s.reach >= 0 && cells.count(s.reach) != 0;
+        for (const SpringRecord& s : set.springs) {
+            ids = ids && s.reach >= 0 && cells.count(s.reach) != 0;
+            const float up = s.level - s.river;
+            heights = heights && (up < 1.0f || (up >= 4.99f && up <= 20.01f)); // at the river, or a fall mouth
+        }
+        c.check("every reach id is a stored bake cell", ids);
+        c.check("a raised spring mouth stands 5-20 m over its river", heights);
         int contact = 0, falls = 0, dry15 = 0, dry40 = 0;
         for (const SpringRecord& s : set.springs) contact += s.contact;
         for (const RiverMouthRecord& m : set.mouths) {

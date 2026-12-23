@@ -18,6 +18,7 @@
 #include "canyons.h"
 #include <thread>
 #include "rivers.h"
+#include "rivercaves.h"
 #include "foliage.h"
 #include "terrainarena.h"
 #include "trees.h"
@@ -1347,6 +1348,25 @@ const RiverNetwork* PlanetField::rivers() const {
     return riverState->net.get();
 }
 
+const RiverCaveSet* PlanetField::riverCaves() const {
+    static const bool on = RiverCaves_Enabled();
+    if (!on) return nullptr;
+    const RiverNetwork* net = rivers(); // before cavesOnce: the network is set, and its once-flag released
+    if (!net) return nullptr;
+    // RiverCaves_Build must not reach a cave cell (CaveCell asks for this stage): it reads the network, elevation(),
+    // waterElevation() and strataColumn() only.
+    std::call_once(riverState->cavesOnce, [this, net] {
+        auto set = std::make_unique<RiverCaveSet>(RiverCaves_Build(*this));
+        riverState->cavesHash = net->contentHash() * 1099511628211ull ^ RiverCaves_Hash(*set);
+        riverState->caves = std::move(set);
+        printf("rivers: underground records %zu sinks, %zu springs, hash %016llx\n", riverState->caves->sinks.size(),
+               riverState->caves->springs.size(), (unsigned long long)riverState->cavesHash);
+    });
+    return riverState->caves.get();
+}
+
+uint64_t PlanetField::riverCaveHash() const { return riverCaves() ? riverState->cavesHash : 0; }
+
 bool PlanetField::wetBed(Vector3 local) const {
     const float d = Vector3Length(local);
     if (moon || d < 1.0f) return false;
@@ -1730,7 +1750,8 @@ constexpr int kCaveBands = 3;
 constexpr float kCaveBandSphere[kCaveBands] = { 0.0f, 375.0f, 700.0f }; // m under the sea-level radius (band middles, GUESS)
 constexpr float kCaveBandReach = 200.0f; // m: a band's segments' reach (radius, swell, wander) + the ground's relief across a box (GUESS)
 struct CaveCellKey { unsigned seed; int x, y, z; uint32_t epoch = 0; bool baked = false; int band = 0;
-    bool operator==(const CaveCellKey& o) const { return seed == o.seed && x == o.x && y == o.y && z == o.z && epoch == o.epoch && baked == o.baked && band == o.band; } };
+    uint64_t river = 0; // (#2516) riverCaveHash(); not in CaveCellHash, which also seeds the cell's numbers
+    bool operator==(const CaveCellKey& o) const { return seed == o.seed && x == o.x && y == o.y && z == o.z && epoch == o.epoch && baked == o.baked && band == o.band && river == o.river; } };
 struct CaveCellHash { size_t operator()(const CaveCellKey& k) const { return ((size_t)k.seed * 2654435761u) ^ ((size_t)k.x * 73856093u) ^ ((size_t)k.y * 19349663u) ^ ((size_t)k.z * 83492791u) ^ ((size_t)k.band * 0x632BE5ABu); } };
 struct CaveCache {
     struct Shard { std::mutex m; std::unordered_map<CaveCellKey, std::shared_ptr<const CaveCellData>, CaveCellHash> map; };
@@ -1788,7 +1809,7 @@ constexpr CaveBandWalk kCaveBandWalk[kCaveBands] = {
 // (A walk's worst straight reach, main plus a last side passage, stays about band 0's ~750 m: inside the gather's
 // kCaveCellReach cells from its start cell.)
 static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsigned seed, int cx, int cy, int cz, int band = 0) {
-    const CaveCellKey key{ seed, cx, cy, cz, f.caveEpoch, f.caveBaked(), band };
+    const CaveCellKey key{ seed, cx, cy, cz, f.caveEpoch, f.caveBaked(), band, f.riverCaveHash() }; // (#2516: the records exist first)
     CaveCache::Shard& sh = Caves().shards[CaveCellHash{}(key) % 32];
     {
         std::lock_guard<std::mutex> lock(sh.m);
@@ -6644,6 +6665,10 @@ TEST(Voxel, CaveBandsByDepth) {
     EXPECT_EQ(CaveCellHash{}(k0), ((size_t)7u * 2654435761u) ^ ((size_t)1 * 73856093u) ^ ((size_t)2 * 19349663u) ^ ((size_t)3 * 83492791u));
     EXPECT_NE(CaveCellHash{}(k1), CaveCellHash{}(k0));
     EXPECT_FALSE(k0 == k1);
+    CaveCellKey k2 = k0;
+    k2.river = 9u; // (#2516) another river content is another cell, with the same numbers
+    EXPECT_EQ(CaveCellHash{}(k2), CaveCellHash{}(k0));
+    EXPECT_FALSE(k0 == k2);
 }
 // (#2070 step 3) The middle and deep networks: every passage point of the middle band lies 250-500 m under its own ground,
 // every one of the deep band 500 m+ under it with its radius clear of the mantle by mantleClearance; the large caverns are

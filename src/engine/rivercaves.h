@@ -1,12 +1,13 @@
 #ifndef RIVERCAVES_H
 #define RIVERCAVES_H
 
-// Caves meet rivers (#2516 step 5, contract v1.1 record 5): an OFFLINE prototype of the underground record and its
-// placement. Nothing in the game calls it: no terrain, water, cave or save reads it, and the bake is not touched. Switch
-// RAYLIBGAME_RIVER_CAVES (off by default): off, Build gives an empty set. Placement runs on a finished network; in S2 it
-// goes between the levels and the discharge.
+// Caves meet rivers (#2516 step 5, contract v1.2 record 5): an OFFLINE prototype of the underground record and its
+// placement. No terrain, water or save reads it, and the bake is not touched; with the switch on, PlanetField::riverCaves()
+// builds it before the first cave cell and its hash keys the cave cache. Switch
+// RAYLIBGAME_RIVER_CAVES (off by default): off, Build gives an empty set. Placement runs on a finished network, as a second
+// stage of S2.
 //
-// Written by RiverCaves_Build from (seed, network, ground, strata); read by nobody yet. Units: points body-local m,
+// Written by RiverCaves_Build from (seed, network, ground, strata); the records are read by nobody yet. Units: points body-local m,
 // directions unit vectors, levels and heights m above sea level, areas m^2 of drainage, shares Q10 (1024 = all the flow;
 // the sink share, not the play flow share). Reach id = the bake cell of its upstream node. RiverCaves_Hash covers every
 // record field.
@@ -17,7 +18,7 @@
 
 class PlanetField;
 
-constexpr uint32_t kRiverCaveVersion = 1;
+constexpr uint32_t kRiverCaveVersion = 2;
 
 // Where a small stream entering karst goes underground; its bed below is dry down to the spring.
 struct SinkRecord {

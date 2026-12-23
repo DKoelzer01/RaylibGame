@@ -190,9 +190,9 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
                         sp.contact = !karst[x] || r.area >= kSinkMaxArea;
                         Vector3 at;
                         if (!WallPoint(f, w, sp.level, opening, at) || !Passage(f, point, level, at, sp.level, radius, sink.passage)) continue;
-                        // A fall mouth: 5-15 m over the river on a limestone wall, the passage still fitting.
+                        // A fall mouth: 5-20 m over the river on a limestone wall, the passage still fitting.
                         const uint32_t h = PlaceHash(seed, r.a, 0xfa11u);
-                        const float high = r.la + 5.0f + (float)((h >> 8) % 11u);
+                        const float high = r.la + 5.0f + (float)((h >> 8) % 16u);
                         Vector3 up;
                         std::vector<Vector3> fallPassage;
                         if (h % kFallOneIn == 0u && WallPoint(f, w, high, opening, up) &&
