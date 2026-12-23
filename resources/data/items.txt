@@ -609,3 +609,6 @@ tungsten_blade        | Tungsten blade | 64 | 95,95,105 | Forged at an anvil. Ha
 tungsten_spearhead    | Tungsten spearhead | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) on planks into a spear.
 tungsten_mace_head    | Tungsten mace head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a mace.
 tungsten_hammer_head  | Tungsten hammer head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a hammer.
+# (#1723) Hafting parts for the assembly window: without them nothing can be assembled.
+wood_handle           | Wood handle | 64 | 150,110,70 | A haft cut from planks. Every assembled tool and weapon needs one or more (Tab).
+fibre_binding         | Fibre binding | 64 | 170,190,110 | Twisted plant fibre that lashes a tool head to its handle (Tab).

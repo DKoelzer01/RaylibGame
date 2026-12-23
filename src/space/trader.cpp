@@ -8,7 +8,7 @@
 #include "llm/aischema.h"
 #include "llm/aigrammar.h"
 #include "envflag.h"
-#include "trader_prompt.h"
+#include "llm/trader_prompt.h"
 #include "textsafe.h"
 #include "trader_here.h"
 #include "world.h"
@@ -114,6 +114,12 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
     const TraderTradeResult valid = Trader_ValidateDeal(trader, deal, playerItems, playerCopper);
     if (!valid.ok) {
         return valid;
+    }
+    // (#5503) A sell takes the player's copper: with no wallet nothing may move. Checked here, not in
+    // Trader_ValidateDeal, because the host validates a TradeRequest with no copper.
+    if (side == "sell" && !playerCopper) {
+        result.reason = "player copper unknown";
+        return result;
     }
 
     TraderStockEntry* entry = nullptr;
@@ -257,31 +263,6 @@ TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const
         ctx.stock.push_back({e.item, static_cast<int>(e.stock), static_cast<int>(lo), static_cast<int>(hi)});
     }
     return ctx;
-}
-// The player line alone is sanitized (#3105): TextSafe_Sanitize first (valid UTF-8 out, 512-byte Prompt cap),
-// then whole « (C2 AB) and » (C2 BB) code points are removed in one pass - the wire2 turn supplies its own -
-// then the spaces the removal leaves collapse to one and both ends trim.
-std::string Trader_SanitizePlayerLine(const std::string& line) {
-    const std::string san = TextSafe_Sanitize(line, TextKind::Prompt);
-    std::string stripped;
-    stripped.reserve(san.size());
-    for (size_t i = 0; i < san.size();) {
-        const unsigned char b = (unsigned char)san[i];
-        if (b == 0xC2 && i + 1 < san.size()
-            && ((unsigned char)san[i + 1] == 0xAB || (unsigned char)san[i + 1] == 0xBB)) { i += 2; continue; }
-        stripped.push_back(san[i]);
-        ++i;
-    }
-    std::string out;
-    out.reserve(stripped.size());
-    bool pendingSpace = false;
-    for (const char c : stripped) {
-        if (c == ' ') { pendingSpace = true; continue; }
-        if (pendingSpace && !out.empty()) out.push_back(' ');
-        pendingSpace = false;
-        out.push_back(c);
-    }
-    return out;
 }
 // One trade ask's LlmRequest (#3104): persona from the prompt builder, wire2 history then the
 // player turn as the user messages. A failed ctx or grammar build leaves the grammar empty:
@@ -1127,6 +1108,17 @@ TEST(TraderDeal, NullCopperSkipsTheCopperCheck) {
         EXPECT_EQ(res.reason, "");
         EXPECT_EQ(copper, 100);
     }
+}
+
+TEST(TraderDeal, SellWithoutCopperIsRefused) {
+    TraderRecord trader = MakeRecord();
+    std::map<std::string, int64_t> items;
+    const TraderTradeResult res = Trader_ApplyTrade(trader, nullptr, &items, "offer warm\nTwo eggs for you.\nsell egg 2 120\n");
+    EXPECT_FALSE(res.ok);
+    EXPECT_EQ(res.reason, "player copper unknown");
+    EXPECT_TRUE(items.empty());
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
 }
 
 TEST(TraderConverse, UsesConversationHistory) {

@@ -44,6 +44,7 @@
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
+#include "forgehud.h"
 #include "forgeplay.h" // (#1613 slice 3)
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
@@ -695,7 +696,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (breakHeld < BreakHold()) return;
     const Part removed = hitPlot->parts[part];
     if (gBuildToolNetEdit) { // joined (#330): the server removes it, refunds, and tells everyone
-        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part);
+        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{});
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
         breakPart = -1;
         breakHeld = -0.15f;
@@ -906,7 +907,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // origin back along its east and north axes (as PlotSet::plotFor will set them) by half the footprint, so
             // the middle of the part's bottom face sits on the aim point.
             frame.up = Vector3Normalize(ground);
-            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            aim.facing = ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V
             PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
@@ -963,7 +964,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
-        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1);
+        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
     }
@@ -1126,7 +1127,7 @@ void BuildTool_DrawHUD() {
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
     if (IsFreePlaceable(t)) // (#3289)
-        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine   (saved; not drawn yet)", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
+        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
                                  : "Free placement is single player only, without a blueprint", 10, GetScreenHeight() - 54, 20, Fade(RAYWHITE, 0.7f));
     DrawText(IsShape(t) ? "Ctrl+wheel shape   wheel hotbar   R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar"
                         : "R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar",
@@ -1294,6 +1295,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             break;
         }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::HostOnly: Audio_Play(Sfx::Error, 0.5f); break; // (#4024) heard, no pop-up
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
     }
@@ -1721,7 +1723,11 @@ void Machine_DrawHUD() {
     }
     // (#2071) a drill: what is left of the deposit it works
     const std::string depLine = v.depositLeft >= 0 ? TextFormat("deposit: %lld units left", v.depositLeft) : "";
-    const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1);
+    // The anvil's key hint is wider than the panel: wrapped, so the forge panel can keep off the whole readout.
+    const bool anvil = machineAim.type == PartType::Anvil;
+    const std::vector<std::string> hint = !anvil ? std::vector<std::string>{} : ForgeHud_Wrap(BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge" /* (#1613) */, w - 16, [](const std::string& t) { return MeasureText(t.c_str(), 16); });
+    const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1) + (anvil ? (int)hint.size() - 1 : 0);
+    float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
     DrawRectangle(x - 8, y - 6, w, 72 + 20 * lines, Fade(BLACK, 0.55f));
     DrawText(TextFormat("%s: %s", PartName(machineAim.type), v.valid ? MachineStatusName(v.status) : "..."), x, y, 20, SKYBLUE);
     if (v.duration > 0) {
@@ -1731,6 +1737,7 @@ void Machine_DrawHUD() {
     int ty = y + 40;
     if (v.rotation) { // (#1269) the shaft it runs on
         DrawRectangle(x - 8, y + 66 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+        bottom += 22;
         DrawText(TextFormat("%.1f RPM (%s), stress %d%% - running at %d%%", v.rpm, v.rotStatus, v.stressPercent, v.speedPercent), x, y + 68 + 20 * lines, 16,
                  v.stressPercent > 100 ? Color{ 255, 190, 70, 255 } : RAYWHITE);
     }
@@ -1740,6 +1747,7 @@ void Machine_DrawHUD() {
         if (!note.empty()) {
             const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });
         }
     }
@@ -1749,8 +1757,9 @@ void Machine_DrawHUD() {
     if (!altLine.empty()) { DrawText(altLine.c_str(), x, ty, 16, Color{ 150, 230, 170, 255 }); ty += 20; }
     if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
-    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
-    if (machineAim.type == PartType::Anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part); // (#1613 slice 3) its forge grid, with a session
+    else if (anvil) { for (const std::string& l : hint) { DrawText(l.c_str(), x, ty, 16, Fade(RAYWHITE, 0.7f)); ty += 20; } }
+    else DrawText(chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    if (anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part, Rectangle{ (float)(x - 8), (float)(y - 6), (float)w, bottom - (y - 6) }); // (#1613 slice 3) its forge grid, with a session
 }
 
 // The world is going (#902): the aim points into its bodies and plots.
