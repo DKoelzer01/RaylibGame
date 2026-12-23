@@ -112,25 +112,31 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (const Column& c : col)
         if (c.flow != Flow::None && c.depthUm > 0) { slopeSum += c.slopeE6; ++slopeN; }
     const int32_t meanSlope = slopeN ? (int32_t)(slopeSum / slopeN) : 0;
-    auto runMm3s = [&](const Run& r, int32_t width) { // the source rule's mean over the run's columns
+    // the source rule's mean over the run's columns, their depth times share (1e-6)
+    auto runMm3s = [&](const Run& r, int32_t width, int64_t share) {
         int64_t sum = 0;
-        for (int k = 0; k < r.n; ++k) sum += InflowMm3s(width, std::min(col[idx(r, k)].depthUm, col[idx(r, k)].carvedUm), meanSlope);
+        for (int k = 0; k < r.n; ++k)
+            sum += InflowMm3s(width, (int32_t)(std::min(col[idx(r, k)].depthUm, col[idx(r, k)].carvedUm) * share / 1000000), meanSlope);
         return sum / r.n;
     };
     std::vector<size_t> mid;
     for (size_t k = 0; k < runs.size(); ++k)
-        if ((runs[k].unit = runMm3s(runs[k], 1000)) > 0) mid.push_back(k);
+        if ((runs[k].unit = runMm3s(runs[k], 1000, 1000000)) > 0) mid.push_back(k);
     std::nth_element(mid.begin(), mid.begin() + (long)(mid.size() / 2), mid.end(), [&](size_t x, size_t y) {
         return runs[x].unit != runs[y].unit ? runs[x].unit < runs[y].unit : x < y;
     });
+    // Under 1 m a channel is a head, still ramping up from its trickle (rivers.cpp): its flow is as much shallower.
     auto riverMm3s = [&](int32_t width, int32_t carved) {
-        return mid.empty() ? (int64_t)0 : runMm3s(runs[mid[mid.size() / 2]], DischargeWidthMm(width, carved));
+        return mid.empty() ? (int64_t)0 : runMm3s(runs[mid[mid.size() / 2]], DischargeWidthMm(width, carved), std::min(carved, 1000000));
     };
     bool leaves[4] = {};
     // A river at a slant can cross a side its columns do not name (their `flow` is the major direction). Where the major
     // directions give no inflow or no outlet, the edges are read again with the minor ones too.
     bool slant = false;
     auto goes = [&](const Column& c, Flow f) { return c.flow == f || (slant && c.cross == f); };
+    // where a river crosses a side, all of its columns that go that way at all: one that bends there crosses with a few by
+    // their major direction and the rest by the minor
+    auto crosses = [](const Column& c, Flow f) { return c.flow == f || c.cross == f; };
     for (int pass = 0; pass < 2 && b.srcs.empty(); ++pass) {
         slant = pass != 0;
         bool anyOut = false;
@@ -146,13 +152,16 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         // Flood guard: none when no river leaves the window.
         for (int s = 0; anyOut && s < 4; ++s)
             for (int p = 1; p < W - 1; ++p) {
-                if (!goes(col[at(s, p, 0)], in[s])) continue;
+                if (!crosses(col[at(s, p, 0)], in[s])) continue;
                 int q = p;
+                bool comes = false;
                 int32_t width = 0, carved = 0;
-                for (; q < W - 1 && goes(col[at(s, q, 0)], in[s]); ++q) {
+                for (; q < W - 1 && crosses(col[at(s, q, 0)], in[s]); ++q) {
+                    comes |= goes(col[at(s, q, 0)], in[s]);
                     width = std::max(width, col[at(s, q, 0)].widthMm);
                     carved = std::max(carved, col[at(s, q, 0)].carvedUm);
                 }
+                if (!comes) { p = q - 1; continue; }
                 std::vector<size_t> deep;
                 for (int k = p; k < q; ++k) {
                     if (col[at(s, k, 0)].carvedUm < carved / 2) continue;
@@ -180,6 +189,42 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     swe::Config c2;
     c2.nx = c2.ny = W;
     c2.tileSize = 16;
+    // A river gains water along its way, a head most of all (4 to 13 m wide in 200 m). What each cross-section has more
+    // than the one before joins it, gathered over 64 x 64 columns into the one tile there with the most river (a tile with
+    // a source stays 2D). A step of over a quarter is no gain: the river there joins a larger one.
+    if (open) {
+        std::vector<int> runOf(col.size(), -1);
+        for (size_t k = 0; k < runs.size(); ++k)
+            for (int n = 0; n < runs[k].n; ++n) runOf[idx(runs[k], n)] = (int)k;
+        std::vector<int64_t> rate(runs.size());
+        for (size_t k = 0; k < runs.size(); ++k) rate[k] = riverMm3s(runs[k].width, runs[k].carved);
+        std::vector<uint8_t> taken(col.size(), 0); // a column has one source
+        for (const Built::Src& q : b.srcs) taken[(size_t)q.j * W + q.i] = 1;
+        constexpr int kBlock = 64, kTile = 16;
+        for (int by = 0; by < W; by += kBlock)
+            for (int bx = 0; bx < W; bx += kBlock) {
+                int64_t gain = 0;
+                std::vector<size_t> tile[(kBlock / kTile) * (kBlock / kTile)];
+                for (int j = by; j < std::min(W, by + kBlock); ++j)
+                    for (int i = bx; i < std::min(W, bx + kBlock); ++i) {
+                        const size_t q = (size_t)j * W + i;
+                        const int r = runOf[q];
+                        if (r < 0) continue;
+                        const bool edge = i == 0 || j == 0 || i == W - 1 || j == W - 1;
+                        if (col[q].depthUm > 0 && !taken[q] && !edge) tile[(j - by) / kTile * (kBlock / kTile) + (i - bx) / kTile].push_back(q);
+                        const Flow f = col[q].flow;
+                        const int ni = i + (f == Flow::East) - (f == Flow::West), nj = j + (f == Flow::North) - (f == Flow::South);
+                        if (ni < 0 || nj < 0 || ni >= W || nj >= W) continue;
+                        const int n = runOf[(size_t)nj * W + ni];
+                        if (n < 0 || rate[n] <= rate[r] || rate[n] > rate[r] + rate[r] / 4) continue;
+                        gain += (rate[n] - rate[r]) / runs[r].n;
+                    }
+                const auto& most = *std::max_element(std::begin(tile), std::end(tile), [](const auto& x, const auto& y) { return x.size() < y.size(); });
+                const int64_t n = (int64_t)most.size();
+                for (int64_t k = 0; k < n && gain >= 1000000; ++k) // from 1 l/s
+                    b.srcs.push_back({ (int)(most[(size_t)k] % W), (int)(most[(size_t)k] / W), gain / n + (k < gain % n ? 1 : 0) });
+            }
+    }
     int64_t inflow = 0;
     __int128 passes = 0; // the outlet columns' depth^(5/3), um * (1e4 m^(1/3))^2
     for (const Built::Src& q : b.srcs) inflow += q.rate;
@@ -187,7 +232,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (!leaves[s]) continue;
         for (int p = 0; p < W; ++p) {
             const Column& c = col[at(s, p, 0)];
-            if (p == 0 || p == W - 1 || !goes(c, out[s])) { b.wall[at(s, p, 0)] = 1; continue; }
+            if (p == 0 || p == W - 1 || !crosses(c, out[s])) { b.wall[at(s, p, 0)] = 1; continue; }
             const __int128 r = swe::CbrtE4(c.depthUm);
             passes += r * r * c.depthUm;
         }
@@ -331,6 +376,7 @@ void Site::update(int px, int py) {
 
 void Site::PushSources(swe::Hybrid& w, const std::vector<Built::Src>& srcs) {
     for (const Built::Src& s : srcs) {
+        if (s.velX == 0 && s.velY == 0) continue; // joins at the river's own velocity
         const int64_t um = s.rate / 40000; // a 25 ms tick of mm^3/s on a square metre
         if (w.boxAt(s.i, s.j) < 0) w.g.addSeamMomentum(s.i, s.j, um * s.velX, um * s.velY, um);
     }
