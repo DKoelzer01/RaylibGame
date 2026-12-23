@@ -136,6 +136,7 @@ struct NetClient {
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
+    int spellLibraryMsgs = 0; std::string spellLibraryText; // (#2920) SpellLibrary heard, and the last one's text
     std::set<uint32_t> focusBooksHeard; // (#3050 tests) every book id a FocusSlot has named
     int focusSlotMsgs = 0; // (#2595) FocusSlot heard: a focus book's slot as the server keeps it (mirrored into FocusBooks)
     int treePlantMsgs = 0; // (#4325) TreePlants messages heard
@@ -263,6 +264,9 @@ bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t tal
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name);
 // (#1886) a research queue change (op: ResearchQueueOp 1 add, 2 remove, 3 up); the host's next team store shows the result
 bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& node);
+// (#2920) keep (op 0) or remove (op 1) a spell in the personal library (scope 0) or the team spellbook (1). The server
+// answers with SpellLibrary (personal), the team store (team) or a chat line (refused).
+bool NetClient_SendSpellLibraryEdit(NetClient& c, int scope, int op, const std::string& name, const std::string& program);
 bool NetClient_SendFocusEdit(NetClient& c, const std::string& item, uint32_t book, int slot, const std::string& program); // (#2595) inscribe a spell program ("" clears the slot): the server decides, FocusSlot answers
 bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page);
 // (#2597) A press of the cast key: `slot` of the focus copy with `book` (0: a plain copy), aimed at creature `hint` (0 none).

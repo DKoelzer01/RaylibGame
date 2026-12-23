@@ -226,6 +226,8 @@ int Host_TomeUnlocksRefused();                                                 /
 int Host_FocusEdits();                                                         // (#2595 tests) FocusEdit requests applied
 int Host_FocusEditsRefused();                                                  // (#2595 tests) FocusEdit requests refused
 int Host_FocusSlotsSent();                                                     // (#2595 tests) FocusSlot messages sent
+int Host_SpellLibraryEdits();                                                  // (#2920 tests) SpellLibraryEdit requests applied
+int Host_SpellLibraryRefused();                                                // (#2920 tests) and refused
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
 int Host_ForgeRefused();                                                       // (#1613 tests)

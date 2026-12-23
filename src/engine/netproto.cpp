@@ -42,6 +42,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Study: return "study"; // (#5327)
         case NetMsg::RitualRequest: return "ritual request"; case NetMsg::RitualResult: return "ritual result"; // (#5443)
         case NetMsg::GlyphCast: return "glyph cast"; // (#5443)
+        case NetMsg::SpellLibraryEdit: return "spell library edit"; case NetMsg::SpellLibrary: return "spell library"; // (#2920)
         default: return "?";
     }
 }
@@ -713,6 +714,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
         case NetMsg::FocusEdit: { MsgFocusEdit m; return NetRead(r, m); }
         case NetMsg::FocusSlot: { MsgFocusSlot m; return NetRead(r, m); }
+        case NetMsg::SpellLibraryEdit: { MsgSpellLibraryEdit m; return NetRead(r, m); }
+        case NetMsg::SpellLibrary: { MsgSpellLibrary m; return NetRead(r, m); }
         case NetMsg::Fire: { MsgFire m; return NetRead(r, m); }
         case NetMsg::CastRequest: { MsgCastRequest m; return NetRead(r, m); }
         case NetMsg::CastResult: { MsgCastResult m; return NetRead(r, m); }
@@ -1087,6 +1090,17 @@ bool NetProto_Test() {
         NetReader lr3(lw3.bytes.data() + 1, lw3.bytes.size() - 1); MsgFocusEdit lo3; check(!NetRead(lr3, lo3), "focus edit: an item over 32 characters is malformed");
         NetWriter lw4; Id(lw4, NetMsg::FocusEdit); lw4.str("wand"); lw4.u32(7); lw4.u8(1); lw4.str("G1/RT@1_4");
         NetReader lr4(lw4.bytes.data() + 1, lw4.bytes.size() - 1); MsgFocusEdit lo4; check(!NetRead(lr4, lo4), "focus edit: a program with an uppercase letter is malformed");
+    }
+    { // (#2920) the spell library messages
+        MsgSpellLibraryEdit a{ 1, 0, "my burn", "g1/rt/" }, b; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.scope == 1 && b.op == 0 && b.name == "my burn" && b.program == "g1/rt/", "spell library edit");
+        samples.push_back(s);
+        MsgSpellLibraryEdit sc{ 2, 0, "x", "" }, o; check(!RoundTrip(sc, o), "spell library edit: scope 2 is malformed");
+        MsgSpellLibraryEdit nn{ 0, 1, "", "" }; check(!RoundTrip(nn, o), "spell library edit: no name is malformed");
+        MsgSpellLibraryEdit up{ 0, 0, "x", "G1" }; check(!RoundTrip(up, o), "spell library edit: a program with an uppercase letter is malformed");
+        MsgSpellLibrary la{ "version 1\n" }, lb; std::vector<uint8_t> ls;
+        check(RoundTrip(la, lb, &ls) && lb.text == "version 1\n", "spell library");
+        samples.push_back(ls);
     }
     { // (#2595) focus slot: the round trip, and the malformed cases
         MsgFocusSlot a{ 7, 5, "g1/rt/" }, b; std::vector<uint8_t> s;
@@ -1852,6 +1866,19 @@ bool NetRead(NetReader& r, MsgTomePages& m) {
 }
 // (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.
 static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
+// (#2920) the spell library
+void NetWrite(NetWriter& w, const MsgSpellLibraryEdit& m) {
+    Id(w, NetMsg::SpellLibraryEdit); w.u8(m.scope); w.u8(m.op); w.str(m.name.substr(0, kMaxSpellEntryName)); w.str(m.program.substr(0, kMaxFocusProgram));
+}
+bool NetRead(NetReader& r, MsgSpellLibraryEdit& m) {
+    m.scope = r.u8(); m.op = r.u8();
+    m.name = r.str(kMaxSpellEntryName);
+    m.program = r.str(kMaxFocusProgram);
+    if (!Done(r) || m.scope > 1 || m.op > 1 || m.name.empty() || m.name.size() > kMaxSpellEntryName || m.program.size() > kMaxFocusProgram) return false;
+    return std::all_of(m.program.begin(), m.program.end(), FocusProgramChar);
+}
+void NetWrite(NetWriter& w, const MsgSpellLibrary& m) { Id(w, NetMsg::SpellLibrary); w.str(m.text.substr(0, kMaxSpellLibraryText)); }
+bool NetRead(NetReader& r, MsgSpellLibrary& m) { m.text = r.str(kMaxSpellLibraryText); return Done(r) && m.text.size() <= kMaxSpellLibraryText; }
 // (#2595) inscribe a spell program into a slot of a focus
 void NetWrite(NetWriter& w, const MsgFocusEdit& m) {
     Id(w, NetMsg::FocusEdit); w.str(m.item.substr(0, kMaxFocusItemId)); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
