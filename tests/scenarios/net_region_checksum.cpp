@@ -4,7 +4,7 @@
 // recipe pick, a campfire's fire). The world's machines hold state that stands still while ticks run, so the two sides
 // compare exactly: a campfire out of fuel half way through a craft, one done with fuel ticks left, an unpowered furnace
 // with ore and a picked recipe, a chest feeding a belt that leads nowhere, a chest feeding a tube into an
-// unpowered macerator, a drained generator and its battery, a hand crank let go with its millstone part way, an
+// unpowered macerator, a generator with banked fire after its cabled macerator's one craft, a hand crank let go with its millstone part way, an
 // unpowered large macerator with claimed jobs, and an unpowered miner on a deposit. No server, no wire, no save-format change.
 #include "scenario.h"
 #include "belttool.h"
@@ -33,7 +33,7 @@ std::vector<std::string> gBefore; // the table before the save, as dump lines
 std::vector<std::string> gSavedBefore; // the factory's save lines before the save, sorted
 uint32_t gPlotId = 0;             // the plot the machines sit in
 int gChest = -1, gHalf = -1, gDone = -1, gFurnace = -1; // part indices: chest, stalled campfire, finished campfire, furnace
-int gBattery = -1, gMill = -1, gCtl = -1; // part indices: the battery, the millstone, the multiblock's controller
+int gGen = -1, gMill = -1, gCtl = -1; // part indices: the generator, the millstone, the multiblock's controller
 long gLoadFrame = 0;              // the frame the load ran: the layouts reach the factory after it
 // (#3699) A "region factory" line with its body id (the token after "region factory") replaced by "<body>".
 std::string CompareLine(const std::string& line) {
@@ -132,12 +132,14 @@ SCENARIO("net/region-checksum-reload") {
         ConduitRun tube; tube.kind = ConduitKind::Tube; tube.size = kTubeWidth; tube.material = kTubeMaterial;
         tube.points = { { tubeEast * 8 + 6, 0, 132 }, { 8 * 8, 0, 132 } };
         c.check("the tube added to the plot", tubeChest >= 0 && sink >= 0 && plot->addRun(tube) > 0);
-        // A power net: a generator with one plank and the battery it charges, touching.
+        // A power net: a generator with one plank and a cable to a macerator with one ore; the fire it banks then stands.
         const int gen = plot->place({ PartType::Generator, { 0, 0, 20 }, 0 });
         int genEast = 0;
         while (plot->partAt({ genEast + 1, 0, 20 }) == gen) ++genEast;
-        gBattery = plot->place({ PartType::Battery, { genEast + 1, 0, 20 }, 0 });
-        c.check("generator and battery placed", gen >= 0 && gBattery >= 0);
+        const int cable = plot->place({ PartType::Cable, { genEast + 1, 0, 20 }, 0 });
+        const int powered = plot->place({ PartType::Macerator, { genEast + 2, 0, 20 }, 0 });
+        c.check("generator, cable and macerator placed", gen >= 0 && cable >= 0 && powered >= 0);
+        gGen = gen;
         // A millstone under a vertical shaft and a gearbox a hand crank drives (factory/rotation's one mill).
         gMill = plot->place(RotationPlot_PartAt(PartType::Millstone, { 1, 0, 24 }, 0));
         const int shaft = plot->place(RotationPlot_PartAt(PartType::Shaft, { 1, 2, 24 }, RotationPlot_OrientFor({ 0, 1, 0 })));
@@ -155,6 +157,7 @@ SCENARIO("net/region-checksum-reload") {
         Factory::WaitTicks(3);
         Factory::Insert(c.body->id, gPlotId, tubeChest, "iron_ore", 200); // more than the macerator's buffer of 64
         Factory::InsertFuel(c.body->id, gPlotId, gen, "oak_planks", 1);
+        Factory::Insert(c.body->id, gPlotId, powered, "iron_ore", 1);
         Factory::Insert(c.body->id, gPlotId, gMill, "stone", 8);
         Factory::Insert(c.body->id, gPlotId, inHatch, "iron_ore", 8);
         Factory::WaitTicks(2);
@@ -196,12 +199,12 @@ SCENARIO("net/region-checksum-reload") {
         auto written = [](const std::string& start, const std::string& has) {
             return std::any_of(gSavedBefore.begin(), gSavedBefore.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0 && l.find(has) != std::string::npos; });
         };
-        const std::string battery = "m " + std::to_string(gPlotId) + " " + std::to_string(gBattery) + " -1 0 ";
+        const std::string gen = "m " + std::to_string(gPlotId) + " " + std::to_string(gGen) + " -1 0 ";
         const std::string at = "m " + std::to_string(gPlotId) + " " + std::to_string(gCtl) + " ";
         c.check("items wait in the tube", written("t ", "iron_ore"));
         c.check("the miner's deposit is written", written("d ", ""));
         c.check("the large macerator holds a job", written(at, " mbjob "));
-        c.check("the battery holds charge", written(battery, "") && !written(battery + "0 ", ""));
+        c.check("the generator holds banked fire", written(gen, "") && !written(gen + "0 ", ""));
         Factory::WaitTicks(20);
         c.check("the machines stand still", c.regionChecksumLines() == gBefore && SavedFactoryLines(c.body->id) == gSavedBefore);
         c.dumpRegionChecksums("before");
