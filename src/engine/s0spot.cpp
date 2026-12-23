@@ -1,4 +1,5 @@
 #include "s0spot.h"
+#include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
 #include "scene.h"
@@ -7,6 +8,8 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -22,6 +25,19 @@ constexpr int kLogTicks = 400;      // 10 s
 std::unique_ptr<Spot> gSpot;
 uint64_t gBody = 0;
 bool gTried = false; // one build per world
+
+// A build on its way. The job and gPend share it; a dropped one is let go of and the job's result dies with it.
+struct Pending {
+    std::unique_ptr<Spot> spot;
+    std::string why;
+    uint64_t body = 0;
+    std::atomic<bool> done{ false };
+};
+std::shared_ptr<Pending> gPend;
+
+double MsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
 
 // One column of a 3D box: its supported water (the snapshot's Column) and its falling stretches.
 void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s0snap::Column& col,
@@ -109,8 +125,11 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     // (#5334) the solver's beds are the true ones, set on the rock before the Hybrid takes its copy
     for (int j = 0; j < c2.ny; ++j)
         for (int i = 0; i < c2.nx; ++i) in.rock.setBedUm(i, j, in.bedUm[(size_t)j * c2.nx + i]);
+    auto t0 = std::chrono::steady_clock::now();
+    auto lap = [&t0] { const double d = MsSince(t0); t0 = std::chrono::steady_clock::now(); return d; };
     h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, in.rock, swe::TierConfig{});
     h->setJobs(js);
+    ms.hybrid = lap();
     for (int j = 0; j < c2.ny; ++j)
         for (int i = 0; i < c2.nx; ++i) {
             const size_t q = (size_t)j * c2.nx + i;
@@ -119,9 +138,12 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
                 h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, in.bedUm[q] + in.lakeUm[q] - h->bedUm(i, j)));
             if (in.sourceMm3s[q] != 0) h->setSourceMm3s(i, j, in.sourceMm3s[q]);
         }
+    ms.fill = lap();
     h->evaluate();
+    ms.evaluate = lap();
     Publish();
     prev = snap;
+    ms.publish = lap();
 }
 
 void Spot::Publish() {
@@ -245,31 +267,71 @@ bool Spot::At(Vector3 local, Sample& out) const {
     return true;
 }
 
+void StartBuild(uint64_t bodyId, Maker make, JobSystem& js) {
+    gTried = true;
+    gPend = std::make_shared<Pending>();
+    gPend->body = bodyId;
+    // background: a build of many seconds must not keep WorldIdle() false (foregroundIdle)
+    js.submit(1.0f, [p = gPend, make = std::move(make)] {
+        p->spot = make(p->why);
+        p->done.store(true);
+    }, true);
+}
+
+void Poll() {
+    if (!gPend) return;
+    if (!gPend->done.load()) {
+        // a job dropped unrun (JobSystem::clearQueued) let go of its Pending: build again
+        if (gPend.use_count() == 1 && !gPend->done.load()) { gPend.reset(); gTried = false; }
+        return;
+    }
+    const std::shared_ptr<Pending> p = std::move(gPend);
+    if (!p->spot) { printf("s0: no spot: %s\n", p->why.c_str()); return; }
+    Install(std::move(p->spot), p->body);
+    printf("s0: spot in, %lld um of water\n", (long long)gSpot->water().totalUm());
+}
+
+bool Building() { return gPend != nullptr; }
+
 void Frame(Scene& world, double simS) {
     if (!s0terrain::Enabled() || gNetRole != NetRole::Offline) return;
     if (!gSpot && !gTried) {
         for (auto& obj : world.objects) {
             auto* p = dynamic_cast<Planetoid*>(obj.get());
-            const auto* pf = p && p->field ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (!p) continue;
+            std::shared_ptr<const PlanetField> pf = std::dynamic_pointer_cast<const PlanetField>(p->field);
             if (!pf || pf->terrainSeed() != s0terrain::kFieldSeed) continue;
-            gTried = true;
-            s0terrain::Spot t;
-            std::string why;
-            if (!s0terrain::Build(*pf, p->edits.get(), t, &why)) { printf("s0: no spot: %s\n", why.c_str()); return; }
-            Inputs in;
-            in.radius = pf->radius;
-            in.floorRadius = pf->radius + t.floorM;
-            in.east = t.east; in.north = t.north; in.up = t.up;
-            in.rock = std::move(t.rock);
-            in.bedUm = std::move(t.bedUm);
-            in.lakeUm = std::move(t.lakeUm);
-            in.sourceMm3s = std::move(t.sourceMm3s);
-            for (int s = 0; s < 4; ++s) { in.edge[s] = t.edge[s]; in.edgeSlopeE6[s] = t.edgeSlopeE6[s]; }
-            Install(std::make_unique<Spot>(std::move(in), &WorldJobs()), p->id);
-            printf("s0: spot built, %lld um of water\n", (long long)gSpot->water().totalUm());
+            // The job owns what it reads: the field (immutable, shared with the chunk workers; rivers() is call_once) and
+            // the edits snapshot of this moment (immutable; an edit makes a new one).
+            JobSystem& js = WorldJobs();
+            StartBuild(p->id, [pf, edits = p->edits, &js](std::string& why) -> std::unique_ptr<Spot> {
+                auto t0 = std::chrono::steady_clock::now();
+                pf->rivers();
+                const double riversMs = MsSince(t0);
+                t0 = std::chrono::steady_clock::now();
+                s0terrain::Spot t;
+                if (!s0terrain::Build(*pf, edits.get(), t, &why)) return nullptr;
+                const double terrainMs = MsSince(t0);
+                Inputs in;
+                in.radius = pf->radius;
+                in.floorRadius = pf->radius + t.floorM;
+                in.east = t.east; in.north = t.north; in.up = t.up;
+                in.rock = std::move(t.rock);
+                in.bedUm = std::move(t.bedUm);
+                in.lakeUm = std::move(t.lakeUm);
+                in.sourceMm3s = std::move(t.sourceMm3s);
+                for (int s = 0; s < 4; ++s) { in.edge[s] = t.edge[s]; in.edgeSlopeE6[s] = t.edgeSlopeE6[s]; }
+                auto spot = std::make_unique<Spot>(std::move(in), &js);
+                const Spot::BuildMs& b = spot->buildMs();
+                printf("s0: spot built on a worker: rivers %.0f ms, terrain %.0f ms, hybrid %.0f ms, fill %.0f ms, "
+                       "evaluate %.0f ms, snapshot %.0f ms\n",
+                       riversMs, terrainMs, b.hybrid, b.fill, b.evaluate, b.publish);
+                return spot;
+            }, js);
             break;
         }
     }
+    Poll();
     if (!gSpot) return;
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS);
@@ -280,12 +342,14 @@ void Frame(Scene& world, double simS) {
 }
 
 void Reset() {
+    gPend.reset();
     gSpot.reset();
     gBody = 0;
     gTried = false;
 }
 
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
+    gPend.reset();
     gSpot = std::move(spot);
     gBody = bodyId;
 }
@@ -319,6 +383,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <thread>
 
 namespace {
 constexpr float kR = 60000.0f, kFloor = 60600.0f;
@@ -483,5 +548,71 @@ TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
     EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
     EXPECT_EQ(s0spot::Pour(a, Over(10, 24, 2.5f), 1000), s0spot::kNotS0);
     EXPECT_FALSE(s0spot::Query(a, Over(10, 24, 2.5f), s));
+}
+
+// The build on a worker: nothing is seen until Poll swaps the finished spot in.
+TEST(S0Spot, ABuildOnAWorkerIsNotSeenUntilTheSwap) {
+    Planetoid a("s0a", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
+    s0spot::Reset();
+    JobSystem js(2);
+    std::atomic<bool> release{ false }, built{ false };
+    s0spot::StartBuild(a.id, [&](std::string&) {
+        auto spot = std::make_unique<s0spot::Spot>(TestInputs(), &js);
+        built.store(true);
+        while (!release.load()) std::this_thread::yield();
+        return spot;
+    }, js);
+    while (!built.load()) std::this_thread::yield();
+    EXPECT_TRUE(js.foregroundIdle()) << "the world does not wait for the build";
+    s0spot::Poll();
+    s0spot::Sample s;
+    EXPECT_EQ(s0spot::Active(), nullptr);
+    EXPECT_FALSE(s0spot::Query(a, Over(10, 24, 2.5f), s)) << "the old water answers";
+    EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
+    release.store(true);
+    while (!s0spot::Active()) s0spot::Poll();
+    EXPECT_TRUE(s0spot::Query(a, Over(10, 24, 2.5f), s));
+    EXPECT_TRUE(s.underwater);
+    // built with the pool or without it, the same water
+    EXPECT_EQ(s0spot::Active()->water().stateHash(), s0spot::Spot(TestInputs()).water().stateHash());
+    s0spot::Reset();
+}
+
+TEST(S0Spot, AResetDropsTheRunningBuild) {
+    s0spot::Reset();
+    std::atomic<bool> release{ false }, started{ false };
+    {
+        JobSystem js(1);
+        s0spot::StartBuild(7, [&](std::string&) {
+            started.store(true);
+            while (!release.load()) std::this_thread::yield();
+            return std::make_unique<s0spot::Spot>(TestInputs());
+        }, js);
+        while (!started.load()) std::this_thread::yield();
+        s0spot::Reset(); // the world goes while the job runs
+        EXPECT_FALSE(s0spot::Building());
+        release.store(true);
+    } // the pool's end waits for the job
+    s0spot::Poll();
+    EXPECT_EQ(s0spot::Active(), nullptr);
+}
+
+TEST(S0Spot, ADroppedBuildJobLeavesNoSpotWaiting) {
+    s0spot::Reset();
+    JobSystem js(1);
+    std::atomic<bool> release{ false }, started{ false };
+    js.submit(0.0f, [&] { started.store(true); while (!release.load()) std::this_thread::yield(); });
+    while (!started.load()) std::this_thread::yield();
+    bool ran = false;
+    s0spot::StartBuild(7, [&](std::string&) { ran = true; return std::unique_ptr<s0spot::Spot>(); }, js);
+    EXPECT_TRUE(s0spot::Building());
+    js.clearQueued();
+    release.store(true);
+    s0spot::Poll();
+    EXPECT_FALSE(s0spot::Building()) << "the dropped build is not waited for";
+    s0spot::StartBuild(7, [](std::string&) { return std::make_unique<s0spot::Spot>(TestInputs()); }, js);
+    while (!s0spot::Active()) s0spot::Poll();
+    EXPECT_FALSE(ran);
+    s0spot::Reset();
 }
 #endif
