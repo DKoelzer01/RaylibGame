@@ -41,3 +41,4 @@ space_launch       all         Engines ignite
 space_land         all         Touchdown
 space_dock         all         Docking latches
 space_deploy       all         Station deploying
+space_engine       all         Engines burning
