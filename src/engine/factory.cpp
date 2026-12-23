@@ -7224,7 +7224,7 @@ TEST(Factory, DisassemblyNeverReturnsMoreOfAnyItemThanTheToolTook) {
                 for (const auto& [in, n] : r.inputs) for (const auto& [m, v] : raw(in)) c[m] += v * n / r.outputCount;
                 ways.push_back(std::move(c));
             }
-            for (const Recipe& r : tables.recipes) {
+            for (const auto& r : tables.recipes) {
                 // (the forging and casting of heads only: the macerator and its like undo items)
                 if ((r.machine != PartType::Anvil && r.machine != PartType::Kiln) || r.out.empty() || tables.name(r.out[0].item) != item) continue;
                 Cost c;
