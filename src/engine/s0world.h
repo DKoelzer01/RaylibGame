@@ -48,6 +48,7 @@
 // and Column::bedUm and the layers count from floorRadius (metres from the body's centre).
 
 #include "s0async.h"
+#include "s0save.h"
 #include "s0sites.h"
 #include "s0spot.h"
 
@@ -107,6 +108,31 @@ struct Cover {
 // Old water a window took over (Receive) and then had no room for, um: the caller's to put back.
 struct Refused { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
 
+// (#5739) What the sidecar file (s0save.h) holds: every region the world has, visited since the load or not. A region's
+// water is its site's store (s0sites::Site::saveIo), so the window's place is not part of it.
+struct Stored {
+    struct Owed { uint64_t who = 0; int64_t um = 0; };
+    uint64_t body = 0;             // Planetoid::netId
+    uint32_t seed = 0;             // Planetoid::seed: another world's region is not this one's
+    Anchor anchor;
+    int32_t regionNx = 0, regionNy = 0;
+    uint8_t current = 0;           // the player's region at the save
+    int64_t um = 0;                // the site's water
+    std::vector<uint8_t> words;    // the site's
+    std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
+    std::vector<Owed> returned;    // refused pours, not handed back yet
+    std::vector<Owed> tips;        // buckets in the window already, their caller not told yet
+};
+struct Saved final : s0save::Site {
+    struct Back { uint64_t body = 0; Vector3 at{}; int64_t um = 0; }; // Refused, body by netId
+    std::vector<Stored> regions;
+    std::vector<Back> refused;
+    uint64_t key() const override;
+    void io(s0save::Io& io) override;
+    int64_t totalUm() const override;
+    uint64_t stateHash() const override;
+};
+
 // All regions of one world. Every region keeps its site (store and last window); only the player's one is moved and ticked.
 // One thread (the main thread) calls it. Without a job system every Step waits for its own step: lockstep.
 class World {
@@ -123,6 +149,11 @@ public:
     // The save's way in: waits, applies the commands still queued, puts water held for takers back, then lends each
     // region's site. (Water a full column refused stays in heldUm().)
     void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn);
+    // (#5739) Everything for the sidecar, through ForSave's steps. Queued Tips stay queued (the bucket still holds them).
+    void Save(Saved& out);
+    // Into a World with no region yet. Each region is built when the player is over it again, with its saved anchor, and
+    // takes its water before its first update().
+    void Restore(Saved in);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or window building
 
     // As s0spot's: false / kNotS0 where the old water decides.
@@ -165,6 +196,8 @@ private:
     static bool Place(const Own& r, Vector3 local, Point& out); // false: the other side of the planet
     bool Choose(const Planetoid& body, Vector3 local, float radius);
     void StartRegion(const Planetoid& body, Vector3 local, float radius);
+    int Kept(const Planetoid& body, Vector3 local, float radius) const; // the saved region to build here; -1: none
+    void Flush(const std::function<void(Own&, Sim&)>& fn);
     void Poll();
     void Submit(Own& r, int ticks);
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
@@ -181,6 +214,7 @@ private:
     bool detail = true;
     uint64_t nBehind = 0;
     std::vector<Refused> refused;
+    Saved kept; // loaded and not built yet
     uint64_t handedTag = 0;  // the last NewColumns: its region and cover (0: nothing was covered)
     Cover handed;
     std::shared_ptr<Pending> pend;

@@ -3578,7 +3578,7 @@ bool LoadWorldSave(Scene& world) {
     Save_SetLoadingVersion(version);
     Fluid::Reset(); // the save carries its own water
     s0spot::Reset(); // (#5655) not saved: the spot refills
-    s0world::Reset(); // (#4176) not saved yet
+    s0world::Reset(); // (#4176) its water comes from the sidecar (s0save::AfterWorldLoad)
     unsigned int seed = 0;
     SystemDef sys;
     double c[6];

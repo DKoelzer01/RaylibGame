@@ -6,6 +6,7 @@
 #include "net.h"
 #include "profiler.h"
 #include "s0terrain.h"
+#include "utils/logger.h"
 #include "voxel.h"
 #include "world.h"
 
@@ -39,6 +40,40 @@ Anchor AnchorAt(Vector3 local, float radius) {
     a.east = f.east;
     a.north = f.north;
     return a;
+}
+
+uint64_t Saved::key() const { return 0x53305741544552ull; } // the regions carry their body and seed
+
+void Saved::io(s0save::Io& io) {
+    auto v3 = [&](Vector3& v) { io.value(v.x); io.value(v.y); io.value(v.z); };
+    regions.resize(io.count(regions.size(), 64));
+    for (Stored& s : regions) {
+        io.value(s.body); io.value(s.seed);
+        v3(s.anchor.up); v3(s.anchor.east); v3(s.anchor.north); io.value(s.anchor.radius);
+        io.value(s.regionNx); io.value(s.regionNy); io.value(s.current); io.value(s.um);
+        io.list(s.words); io.list(s.wet); io.list(s.returned); io.list(s.tips);
+    }
+    refused.resize(io.count(refused.size(), 28));
+    for (Back& b : refused) { io.value(b.body); v3(b.at); io.value(b.um); }
+}
+
+int64_t Saved::totalUm() const {
+    int64_t um = 0;
+    for (const Stored& s : regions) {
+        um += s.um;
+        for (const Stored::Owed& o : s.returned) um += o.um;
+    }
+    for (const Back& b : refused) um += b.um;
+    return um;
+}
+
+uint64_t Saved::stateHash() const {
+    std::vector<uint8_t> words;
+    s0save::Io out(words);
+    const_cast<Saved*>(this)->io(out); // saving changes nothing
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (const uint8_t b : words) h = (h ^ b) * 0x100000001b3ull;
+    return h;
 }
 
 // Applied in this order within a step, then by `who`: the same whatever order the calls came in.
@@ -205,6 +240,8 @@ struct World::Own {
         uint64_t used = 0; // the tick of the last call
     };
     uint64_t body = 0;
+    uint64_t netId = 0; // the body's, for the save
+    uint32_t seed = 0;
     Anchor anchor;
     float floorRadius = 0;
     s0sites::Config cfg;
@@ -238,6 +275,9 @@ struct World::Pending {
     Anchor anchor;
     std::string why;
     uint64_t body = 0;
+    uint64_t netId = 0;
+    uint32_t seed = 0;
+    std::unique_ptr<Stored> from; // a saved region on its way back (a copy: kept holds it until the site has the water)
     Vector3 at{};
     bool ok = false;
     std::atomic<bool> done{ false };
@@ -274,12 +314,33 @@ bool World::Choose(const Planetoid& body, Vector3 local, float radius) {
     return cur != nullptr;
 }
 
+// The one the player was in at the save first; any of this body's that holds `local`, to its edge.
+int World::Kept(const Planetoid& body, Vector3 local, float radius) const {
+    int found = -1;
+    for (size_t k = 0; k < kept.regions.size(); ++k) {
+        const Stored& s = kept.regions[k];
+        if (s.body != body.netId || s.seed != body.seed || s.anchor.radius != radius) continue;
+        const float along = Vector3DotProduct(local, s.anchor.up);
+        if (along <= 0) continue;
+        const float x = Vector3DotProduct(local, s.anchor.east) / along * radius + 0.5f * (float)s.regionNx;
+        const float y = Vector3DotProduct(local, s.anchor.north) / along * radius + 0.5f * (float)s.regionNy;
+        if (!(x >= 0 && y >= 0 && x < (float)s.regionNx && y < (float)s.regionNy)) continue;
+        if (s.current) return (int)k;
+        if (found < 0) found = (int)k;
+    }
+    return found;
+}
+
 void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
     if (pend || !make) return;
     if (failed && failedBody == body.id && Vector3Distance(local, failedAt) < kRetryM) return;
     auto p = std::make_shared<Pending>();
-    p->anchor = AnchorAt(local, radius);
+    const int k = Kept(body, local, radius);
+    if (k >= 0) p->from = std::make_unique<Stored>(kept.regions[(size_t)k]);
+    p->anchor = p->from ? p->from->anchor : AnchorAt(local, radius);
     p->body = body.id;
+    p->netId = body.netId;
+    p->seed = body.seed;
     p->at = local;
     p->job = make(body, p->anchor);
     pend = p;
@@ -316,6 +377,8 @@ void World::Poll() {
     }
     auto r = std::make_unique<Own>();
     r->body = p->body;
+    r->netId = p->netId;
+    r->seed = p->seed;
     r->anchor = p->anchor;
     r->floorRadius = p->region.floorRadius;
     r->cfg = c;
@@ -325,6 +388,24 @@ void World::Poll() {
     auto sim = std::make_unique<Sim>();
     sim->cfg = c;
     sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
+    if (const Stored* from = p->from.get()) { // the water before the first update()
+        s0save::Io io(from->words.data(), from->words.size());
+        if (c.regionNx == from->regionNx && c.regionNy == from->regionNy) sim->site->saveIo(io);
+        else io.fail();
+        if (io.ok() && io.remaining() == 0 && sim->site->savedTotalUm() == from->um) {
+            sim->wetTiles.insert(from->wet.begin(), from->wet.end());
+            for (const Stored::Owed& o : from->returned) r->returned[o.who] += o.um;
+            for (const Stored::Owed& o : from->tips) r->tips[o.who] = { true, o.um };
+        } else {
+            printf("s0: a saved region does not fit, it fills as new (%lld um lost)\n", (long long)from->um);
+            sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
+        }
+        const auto it = std::find_if(kept.regions.begin(), kept.regions.end(), [&](const Stored& s) {
+            return s.body == from->body && s.seed == from->seed && Vector3Equals(s.anchor.up, from->anchor.up);
+        });
+        if (it != kept.regions.end()) kept.regions.erase(it);
+        cur = r.get(); // it stays the player's up to its edge, as before the save
+    }
     r->run = std::make_unique<s0async::StepRunner<Sim>>(jobs ? *jobs : *own, std::move(sim));
     all.push_back(std::move(r));
     failed = false;
@@ -385,7 +466,7 @@ void World::Wait() {
     for (auto& r : all) Settle(*r);
 }
 
-void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
+void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
     for (auto& r : all) {
         Settle(*r);
         for (auto& [key, h] : r->hands)
@@ -394,15 +475,53 @@ void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
         // applied at once: a save must not move the sim clock
         r->run->withIdleSim([&](Sim& sim) {
             for (const Command& c : r->edits) sim.apply(c);
-            for (const auto& [key, c] : r->queued)
-                if (c.kind != Command::Take && c.kind != Command::Scoop) sim.apply(c);
+            // a Tip stays queued: its bucket is still full, in the running game and in the save
+            std::erase_if(r->queued, [&](const auto& q) {
+                const Command::Kind kind = q.second.kind;
+                if (kind == Command::Tip) return false;
+                if (kind != Command::Take && kind != Command::Scoop) sim.apply(q.second);
+                return true;
+            });
             r->edits.clear();
-            r->queued.clear();
             Results(*r, sim.results);
             sim.results.clear();
-            fn(r->body, *sim.site);
+            fn(*r, sim);
         });
     }
+}
+
+void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
+    Flush([&](Own& r, Sim& sim) { fn(r.body, *sim.site); });
+}
+
+void World::Save(Saved& out) {
+    out.regions = kept.regions;
+    out.refused = kept.refused;
+    for (Stored& s : out.regions)
+        if (cur) s.current = 0;
+    Flush([&](Own& r, Sim& sim) {
+        Stored s;
+        s.body = r.netId;
+        s.seed = r.seed;
+        s.anchor = r.anchor;
+        s.regionNx = r.cfg.regionNx;
+        s.regionNy = r.cfg.regionNy;
+        s.current = &r == cur;
+        s0save::Io io(s.words);
+        sim.site->saveIo(io);
+        s.um = sim.site->savedTotalUm();
+        s.wet.assign(sim.wetTiles.begin(), sim.wetTiles.end());
+        for (const auto& [who, um] : r.returned) s.returned.push_back({ who, um });
+        for (const auto& [who, tip] : r.tips)
+            if (tip.first) s.tips.push_back({ who, tip.second });
+        out.regions.push_back(std::move(s));
+    });
+    for (const Refused& f : refused) // (a body gone since takes its water with it)
+        if (const Planetoid* p = Planetoid::find(f.body)) out.refused.push_back({ p->netId, f.at, f.um });
+}
+
+void World::Restore(Saved in) {
+    if (all.empty() && !pend) kept = std::move(in);
 }
 
 void World::Results(Own& r, const std::vector<Result>& results) {
@@ -433,6 +552,11 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     if (gNetRole != NetRole::Offline) return 0;
     Poll();
     for (auto& r : all) Collect(*r, false);
+    std::erase_if(kept.refused, [&](const Saved::Back& b) { // its body has a runtime id again
+        if (b.body != body.netId) return false;
+        refused.push_back({ body.id, b.at, b.um });
+        return true;
+    });
     const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
     if (!pf) { cur = nullptr; return 0; }
     const bool near = Vector3Length(local) < pf->radius + pf->maxElevation + kCeilingM;
@@ -590,6 +714,9 @@ int64_t World::heldUm() const {
         for (const auto& [who, back] : r->returned) um += back;
     }
     for (const Refused& f : refused) um += f.um;
+    for (const Stored& s : kept.regions)
+        for (const Stored::Owed& o : s.returned) um += o.um;
+    for (const Saved::Back& b : kept.refused) um += b.um;
     return um;
 }
 
@@ -677,6 +804,33 @@ Maker gMaker;
 std::unique_ptr<World> gWorld;
 bool gDrawn = false;
 
+// (#5739) The sidecar, s0save::gHost. A loaded file waits here for the World; without one (S0 off) the file stays.
+std::unique_ptr<Saved> gLoaded;
+
+s0save::Site* SaveCurrent() {
+    static Saved out;
+    if (!gWorld) return nullptr;
+    out = Saved{};
+    gWorld->Save(out);
+    return out.regions.empty() && out.refused.empty() ? nullptr : &out;
+}
+void SaveLoaded() {
+    gLoaded = std::make_unique<Saved>();
+    const std::string path = s0save::PathFor(WorldSavePath());
+    const s0save::Result res = s0save::Load(path, *gLoaded);
+    if (res == s0save::Result::Ok) return;
+    if (res != s0save::Result::NoFile) LOG_ERROR("World", "%s: the S0 water was refused, it fills as new\n", path.c_str());
+    gLoaded.reset();
+}
+void SaveUnloaded() {
+    gWorld.reset();
+    gLoaded.reset();
+}
+const bool gHooked = [] {
+    s0save::gHost = { SaveCurrent, SaveLoaded, SaveUnloaded };
+    return true;
+}();
+
 // The old sim's water into the window (s0world.h): asks for the newly covered columns, pours what came back.
 void HandOver(const Planetoid& body) {
     const double unitM3 = (double)WaterField::CellVolume() / 255.0;
@@ -710,7 +864,11 @@ static bool Enabled() {
 void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     PROFILE_SCOPE("s0: main");
-    if (!gWorld) gWorld = std::make_unique<World>(gMaker, &WorldJobs());
+    if (!gWorld) {
+        gWorld = std::make_unique<World>(gMaker, &WorldJobs());
+        if (gLoaded) gWorld->Restore(std::move(*gLoaded));
+        gLoaded.reset();
+    }
     gWorld->SetDetail(gDrawn);
     gWorld->Step(*body, local, simS);
     if (gDrawn) HandOver(*body);
@@ -771,6 +929,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <filesystem>
 #include <thread>
 
 namespace {
@@ -832,8 +991,8 @@ int Lockstep(s0world::World& w, const Planetoid& a, Vector3 player, double simS 
 // a body with a planet's ground field (the constructor's own is an asteroid's, which S0 leaves to the old water)
 struct HomeBody {
     Planetoid p;
-    explicit HomeBody(const char* name = "s0w") : p(name, DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR) {
-        p.field = std::make_shared<PlanetField>(42u, kR, false);
+    explicit HomeBody(const char* name = "s0w", unsigned seed = 42u) : p(name, DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, seed, kR) {
+        p.field = std::make_shared<PlanetField>(seed, kR, false);
     }
 };
 
@@ -1354,6 +1513,128 @@ TEST(S0World, TheLeanSnapshotIsTheFullOnesColumns) {
     lean.Step(a, Player(kMid + 59), 0.0);
     ASSERT_EQ(lean.view().now->box.size(), full.view().now->box.size());
     for (const s0snap::Box3& b : lean.view().now->box) EXPECT_EQ(b.cells.size(), (size_t)b.nx * b.ny * b.nz);
+}
+
+namespace {
+
+// the sidecar file there and back, into a new World
+void Reload(s0world::World& from, s0world::World& to, const char* name) {
+    const std::string path = (std::filesystem::temp_directory_path() / name).string();
+    s0world::Saved out, in;
+    from.Save(out);
+    ASSERT_TRUE(s0save::Save(path, out));
+    ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+    EXPECT_EQ(in.totalUm(), out.totalUm());
+    std::filesystem::remove(path);
+    to.Restore(std::move(in));
+}
+
+// the lake, and a pit dug beside it (the source shows it after a load, as body->edits do)
+Column LakeAndPit(int i, int j) {
+    Column c = Lake(i, j);
+    if (i >= kMid + 16 && i < kMid + 20 && j >= kMid && j < kMid + 4) c.bedUm = 1000000;
+    return c;
+}
+
+std::vector<int64_t> Columns(const s0sites::Site& s) {
+    std::vector<int64_t> um;
+    for (int j = kMid - 32; j < kMid + 32; ++j)
+        for (int i = kMid - 32; i < kMid + 32; ++i) um.push_back(s.waterUm(i, j));
+    return um;
+}
+
+} // namespace
+
+// (#5739) Dig, fill, save, load: the same water in the same columns.
+TEST(S0World, ADugAndFilledPitLoadsColumnForColumn) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    std::vector<swe::ColumnRock> dug;
+    for (int j = kMid; j < kMid + 4; ++j)
+        for (int i = kMid + 16; i < kMid + 20; ++i) dug.push_back({ i, j, { { 0, 1000000 } } });
+    w.SetColumns(a, swe::RockOf::Ground, dug);
+    Lockstep(w, a, Player(kMid));
+    w.Pour(a, Over(kMid + 17, kMid + 1, 4.0f), 20 * m3, 5);
+    for (int t = 0; t < 40; ++t) Lockstep(w, a, Player(kMid));
+    s0world::World again(MakerOf(LakeAndPit));
+    Reload(w, again, "s0world-pit.s0");
+    const std::vector<int64_t> before = Columns(*w.site());
+    EXPECT_GT(w.site()->waterUm(kMid + 17, kMid + 1), 0) << "the pit holds water";
+    again.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(again.site(), nullptr);
+    EXPECT_EQ(Columns(*again.site()), before);
+    EXPECT_EQ(again.site()->totalUm(), had + 20 * m3);
+    EXPECT_EQ(again.site()->massErrorUm(), 0);
+}
+
+// (#5739) What the column refused from a pourer that stopped, and a bucket whose answer was not collected.
+TEST(S0World, WaterOwedToACallerSurvivesALoad) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    w.Pour(a, at, 3000 * m3, 5); // and never again before the save
+    EXPECT_EQ(w.Tip(a, Over(kMid + 4, kMid, 4.5f), m3, 1), s0world::kPending);
+    Lockstep(w, a, Player(kMid));
+    const int64_t refused = w.heldUm();
+    ASSERT_GT(refused, 100 * m3);
+    s0world::World again(MakerOf(Lake));
+    Reload(w, again, "s0world-owed.s0");
+    again.Step(a, Player(kMid), 0.0);
+    EXPECT_EQ(again.heldUm(), refused);
+    EXPECT_EQ(again.site()->totalUm() + again.heldUm(), had + 3001 * m3);
+    EXPECT_EQ(again.Tip(a, at, m3, 1), m3) << "in the window already: the bucket empties, nothing is added";
+    EXPECT_EQ(again.Pour(a, at, 100 * m3, 5), 0) << "handed back";
+}
+
+// (#5739) A save with a Tip queued: the bucket is still full, so the water is not in the save.
+TEST(S0World, AQueuedTipIsNotSavedTwice) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    w.Tip(a, Over(kMid, kMid, 4.5f), m3, 1);
+    s0world::Saved out;
+    w.Save(out);
+    EXPECT_EQ(out.totalUm(), had);
+    Lockstep(w, a, Player(kMid)); // the running game still gets it
+    EXPECT_EQ(w.Tip(a, Over(kMid, kMid, 4.5f), m3, 1), m3);
+    EXPECT_EQ(w.site()->totalUm(), had + m3);
+}
+
+// (#5739) Every region is saved, the ones not visited since the load too; another world's body takes none.
+TEST(S0World, ARegionNotVisitedSinceTheLoadStaysSaved) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    w.Pour(a, Over(kMid, kMid, 4.5f), 7 * m3, 2);
+    Lockstep(w, a, Player(kMid));
+    const Vector3 far = Over(kMid + 2000, kMid, 6.0f);
+    w.Step(a, far, 0.0);
+    ASSERT_EQ(w.regions(), 2);
+    s0world::World second(MakerOf(Lake));
+    Reload(w, second, "s0world-two.s0");
+    second.Step(a, far, 0.0);
+    EXPECT_EQ(second.regions(), 1);
+    s0world::World third(MakerOf(Lake));
+    Reload(second, third, "s0world-two.s0"); // the first region passed through unbuilt
+    third.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(third.site(), nullptr);
+    EXPECT_EQ(third.site()->totalUm(), had + 7 * m3);
+
+    HomeBody tb("s0w", 43u);
+    s0world::World other(MakerOf(Lake));
+    Reload(w, other, "s0world-two.s0");
+    other.Step(tb.p, Player(kMid), 0.0);
+    EXPECT_EQ(other.site()->totalUm(), had) << "another seed: a new region";
 }
 
 TEST(S0World, OfflineOnly) {

@@ -224,7 +224,7 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (net.refusedUm > 0 && !outParts.empty())
                     held = std::min(want, (net.tank.amount * kPipeTankFillUnitsPerCell + net.residue + net.pourCarry
                                            + kPipeTankCellUnitMl - 1) / kPipeTankCellUnitMl);
-                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got, Who(body->id, pl->id, pump));
+                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got, Who(body->netId, pl->id, pump));
                 if (gotUm <= 0.0 && (held == 0 || held < want)) ++stats.dry; // it asked and got nothing
                 if (gotUm <= 0.0 && held == 0) continue;
                 if (gotUm > 0.0) {
@@ -243,7 +243,7 @@ void Waterworks_Update(Scene& world, float dt) {
                 for (size_t i = 0; i < outParts.size(); ++i) {
                     Plot::Footprint(pl->parts[outParts[i]], fp);
                     const Int3 c = fp.empty() ? pl->parts[outParts[i]].origin : fp[0].first;
-                    Outflow(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), pass.outletUnits[i], net, Who(body->id, pl->id, outParts[i]));
+                    Outflow(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), pass.outletUnits[i], net, Who(body->netId, pl->id, outParts[i]));
                 }
             }
         }
