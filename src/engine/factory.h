@@ -369,7 +369,7 @@ namespace Factory {
 // from alchemy.txt): called once when the factory first loads its tables, after machine_recipes.txt. Set it before then.
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
-inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data, int64_t fresh)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record; #3906: fresh, as cursorSink's)
 // (#5327) Server: a player (`to`) hand-took `count` of a transmutation circle's output (TakeSlot / TakeSlotToCursor), called
 // from Factory::Sync for each take the sim performed.
 inline std::function<void(uint32_t to, const std::string& item, int count)> gFactoryCircleTaken;

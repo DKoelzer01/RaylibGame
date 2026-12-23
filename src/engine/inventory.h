@@ -160,6 +160,10 @@ public:
     static constexpr float kCoolSeconds = 90.0f;
     static constexpr int64_t kTicksPerDay = 72000; // (#3802) 1200 s day at 60 Hz
     void spoil(int64_t dtTicks); // (#3802) age tracked stacks; spent ones become rot
+    // (#3906) A joined client's copy: it ages in step with the host's but never rots (the host's deltas say what did).
+    void ageMirror(int64_t dtTicks);
+    int64_t freshOf(const std::string& id) const;        // (#3906) the plain tracked stacks' freshness, by amount; -1 none
+    void setFresh(const std::string& id, int64_t ticks); // (#3906) every plain stack of `id` takes it
     void add(const std::string& id, int count) { if (count > 0) addAmount(id, count); }
     bool remove(const std::string& id, int count) { return removeAmount(id, count); }
     // Plain items only (#1446): add, remove, count and amount never touch a cell with data, so paying for a recipe or a
