@@ -260,4 +260,67 @@ TEST(SaveMigrate16, NumbersThePlayersPlotsAndLeavesGeneratedOnes) {
         "plot 10 0.0000 -59000.0000 1700.0000 4 0.0 3", "plot 6 100.0000 0.0000 0.0000 1 0.0 4" }));
 }
 
+// (#3540) Every step: from each supported version the chain reaches the current one. A version bump with no step fails here.
+TEST(SaveMigrate, EverySupportedVersionReachesTheCurrentOne) {
+    for (int v = kOldestSaveVersion; v <= kSaveVersion; ++v) {
+        std::vector<std::string> lines = { "RAYLIBGAME_SAVE " + std::to_string(v), "camera 1 2 3" };
+        MigrateContext ctx;
+        std::string error;
+        ASSERT_TRUE(Save_Migrate(v, lines, ctx, error)) << "from " << v << ": " << error;
+        EXPECT_EQ(lines[0], "RAYLIBGAME_SAVE " + std::to_string(kSaveVersion));
+        EXPECT_EQ(ctx.from, v);
+        EXPECT_EQ(ctx.to, kSaveVersion);
+        EXPECT_TRUE(ctx.dropped.empty());
+    }
+}
+
+// The golden save of each version (tests/saves/v<N>) migrates, and changes only what its steps say: the header, the palette
+// line a 13 file gets after its camera line (14), and a founding number on the end of plot headers (17).
+TEST(SaveMigrate, EveryGoldenSaveChangesOnlyWhatItsStepsSay) {
+    for (int v = kOldestSaveVersion; v <= kSaveVersion; ++v) {
+        SCOPED_TRACE("tests/saves/v" + std::to_string(v));
+        std::vector<std::string> before;
+        ASSERT_TRUE(Save_ReadLines("tests/saves/v" + std::to_string(v) + "/world.sav", before)) << "no golden save (or not run from the repo root)";
+        ASSERT_FALSE(before.empty());
+        ASSERT_EQ(before[0], "RAYLIBGAME_SAVE " + std::to_string(v));
+        std::vector<std::string> lines = before;
+        MigrateContext ctx;
+        std::string error;
+        ASSERT_TRUE(Save_Migrate(v, lines, ctx, error)) << error;
+        if (v == 13) {
+            const auto at = std::find(lines.begin(), lines.end(), std::string(PartPalette_V13Line()));
+            ASSERT_NE(at, lines.end());
+            EXPECT_EQ((at - 1)->rfind("camera ", 0), 0u);
+            lines.erase(at);
+        }
+        ASSERT_EQ(lines.size(), before.size());
+        for (size_t i = 1; i < lines.size(); ++i) {
+            if (lines[i] == before[i]) continue;
+            EXPECT_LT(v, 17) << before[i];
+            EXPECT_EQ(before[i].rfind("plot ", 0), 0u) << before[i];
+            EXPECT_EQ(lines[i].rfind(before[i] + " ", 0), 0u) << lines[i];
+        }
+    }
+}
+
+TEST(SaveMigrate13, ThePaletteLineGoesAfterTheCameraLine) {
+    std::vector<std::string> lines = { "RAYLIBGAME_SAVE 13", "seed 42", "camera 1 2 3", "body 0" };
+    MigrateContext ctx;
+    std::string error;
+    ASSERT_TRUE(Save_Migrate(13, lines, ctx, error)) << error;
+    EXPECT_EQ(lines, (std::vector<std::string>{ "RAYLIBGAME_SAVE " + std::to_string(kSaveVersion), "seed 42", "camera 1 2 3",
+        PartPalette_V13Line(), "body 0" }));
+}
+
+// What cannot load: a 13 file with no camera line, and a version with no step from it.
+TEST(SaveMigrate13, NoCameraLineFailsAndSoDoesAVersionBeforeTheOldest) {
+    std::vector<std::string> lines = { "RAYLIBGAME_SAVE 13", "seed 42" };
+    MigrateContext ctx;
+    std::string error;
+    EXPECT_FALSE(Save_Migrate(13, lines, ctx, error));
+    EXPECT_NE(error.find("migration from version 13 failed"), std::string::npos) << error;
+    EXPECT_FALSE(Save_Migrate(kOldestSaveVersion - 1, lines, ctx, error));
+    EXPECT_NE(error.find("no migration from version"), std::string::npos) << error;
+}
+
 #endif // RAYLIBGAME_UNIT_TESTS
