@@ -78,6 +78,7 @@
 #include "swe3d.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -248,6 +249,8 @@ public:
     // kept columns. The history of the tiles left out (ages, last change, last event) goes: a D2 tile's decisions do not
     // read it.
     bool crop(const TierMask& o, int dtx, int dty);
+    // (#4176, swe_carry.cpp) this fresh mask takes the tiles it shares with o, o's tile (a + tx0, b + ty0) at (a, b)
+    void carry(const TierMask& o, int tx0, int ty0);
     // sets live[t] = 1 for every tile that is 3D or queued, or that a received event not yet processed reaches
     void markLive(std::vector<uint8_t>& live) const;
     uint64_t hash() const;
@@ -433,6 +436,20 @@ public:
     // nothing here holds or can make water: no box, source, sink, pending drop, event, 3D or queued tile; every depth, face
     // velocity and discharge 0 (reads every column)
     bool still() const;
+    // (#4176, swe_carry.cpp) A window that moves with its water flowing: this Hybrid is new (never ticked), o the one it
+    // replaces, this column (i, j) being o's (i + x0, j + y0); x0, y0 may be negative.
+    // carryColumns: 1 for each own column that o has over the same rock; empty when nothing can be carried (no overlap, x0
+    // or y0 not a multiple of both tile sizes, other tiles or layers, a sponge, a drop still pending).
+    // carry: those columns' water with its momentum, in 2D and in boxes, falling water included; the mask, the tick and the
+    // films' clock go on. A box wholly inside both windows is moved, cells and ports; one at an edge of either is made
+    // again and its shared part copied. Columns not in keep hold what setDepthUm gave them before. No source is carried.
+    // The water is counted as edits here, o's ledger stays with o; returns the um taken. o is then only fit to be deleted.
+    std::vector<uint8_t> carryColumns(const Hybrid& o, int x0, int y0) const;
+    int64_t carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& keep);
+    // Work done ahead, off the main thread: cutBoxes lists o's boxes that a window (nx x ny columns at x0, y0) would have to
+    // make again, as { x0, y0, x1, y1 } in its columns; prepareBox makes such a box's empty cells. carry uses those that fit
+    std::vector<std::array<int, 4>> cutBoxes(int x0, int y0, int nx, int ny) const;
+    void prepareBox(const std::array<int, 4>& r);
     // the grid's ledger with the boxes' (and retired boxes') added; seam is then seamErrorUm
     Ledger massLedger() const;
 
@@ -483,6 +500,7 @@ private:
     std::vector<int32_t> probeN;                 // per tile: columns probed this evaluate
     bool probesOk = false, evalCache = true;
     int64_t nProbed = 0;
+    std::vector<Box> spare;       // (#4176) prepareBox: cells without water or ports, until carry
     std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
     JobSystem* jobs = nullptr;
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)

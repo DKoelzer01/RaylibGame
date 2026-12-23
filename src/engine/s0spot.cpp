@@ -310,7 +310,9 @@ void Frame(Scene& world, double simS) {
                 const double riversMs = MsSince(t0);
                 t0 = std::chrono::steady_clock::now();
                 s0terrain::Spot t;
-                if (!s0terrain::Build(*pf, edits.get(), t, &why)) return nullptr;
+                // half the pool at most: a helper holds its worker to the last row, and chunks still have to stream
+                const int threads = std::max(1, (int)js.threadCount() / 2);
+                if (!s0terrain::Build(*pf, edits.get(), t, &why, &js, threads)) return nullptr;
                 const double terrainMs = MsSince(t0);
                 Inputs in;
                 in.radius = pf->radius;
@@ -554,7 +556,7 @@ TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
 TEST(S0Spot, ABuildOnAWorkerIsNotSeenUntilTheSwap) {
     Planetoid a("s0a", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
     s0spot::Reset();
-    JobSystem js(2);
+    JobSystem js(1); // one worker, busy with the build: its parts' helpers are still queued at the check below
     std::atomic<bool> release{ false }, built{ false };
     s0spot::StartBuild(a.id, [&](std::string&) {
         auto spot = std::make_unique<s0spot::Spot>(TestInputs(), &js);

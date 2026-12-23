@@ -19,6 +19,7 @@
 #include "underground.h"
 #include "envflag.h"
 #include "cliflags.h"
+#include "textsafe.h" // (#3105) --test-teams
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
@@ -49,6 +50,7 @@
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
+#include "presetknobs.h"
 #include "profiler.h"
 #include "mainbudget.h"
 #include "terraintool.h"
@@ -1061,6 +1063,7 @@ int main(int argc, char** argv)
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_DEEP")) gStrataDeep = g[0] == '1'; // #2517 A/B (underground rock field)
+    if (const char* g = getenv("RAYLIBGAME_ROCKSEQ")) gStrataSeq = g[0] == '1'; // #3678 rock sequences, off by default
     if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
@@ -1068,6 +1071,7 @@ int main(int argc, char** argv)
     // (#5170) RAYLIBGAME_SETTINGS=min, before the flags below so --lod, --preload and the like still win in benches and
     // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
     if (Settings_MinPreset()) Settings_ApplyGraphics();
+    PresetKnobs_ApplyEnv(); // (#4888) before the flags: --tree-dist and --grass-dist win
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
         if (std::string(argv[i]) == "--bench") benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0;
@@ -1948,6 +1952,13 @@ int main(int argc, char** argv)
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             if (gJoin.conn) NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
+        // (#3678) the rock sequences' switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = Strata_JoinRefusal(gJoin.welcome.worldgen, gStrataSeq); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
@@ -14242,18 +14253,25 @@ int main(int argc, char** argv)
         }
         // --test-teams (#604, with --host <save>): alice, bob and carol join over loopback (clients in this process); alice
         // invites bob, bob sees it and accepts; both hear a team of two (bob online, with his health); bob's team chat reaches
-        // alice, not carol; carol (not the owner, another team) can't kick; alice kicks bob: a team of one again.
+        // alice, not carol, a listed word in it masked (#3105), and unmasked with the filter off; carol (not the owner, another team) can't kick; alice kicks bob: a team of one again.
         // (#1921) Built without ENABLE_GNS the host never listens: SKIP rather than wait for it until the timeout.
         if (benchTeams && gameState == 1 && !loading && WorldIdle() && !Net_Available()) { printf("bench: teams: built without ENABLE_GNS -> SKIP\n"); benchTeams = false; }
         if (benchTeams && gameState == 1 && !loading && WorldIdle() && Host_Listening()) {
             static NetClient alice, bob, carol;
             static int step = 0;
             static double t0 = -1.0, stepAt = 0.0;
-            static bool invited = false, bobsKept = false, together = false, healthSeen = false, chatToTeam = false, chatNotOthers = true, carolRefused = false, kicked = false;
+            static bool invited = false, bobsKept = false, together = false, healthSeen = false, chatToTeam = false, chatNotOthers = true, masked = false, unmasked = false, carolRefused = false, kicked = false;
             if (t0 < 0.0) t0 = GetTime();
             const char* addr = TextFormat("127.0.0.1:%d", hostPort);
             for (NetClient* c : { &alice, &bob, &carol }) NetClient_Update(*c);
             auto said = [](const NetClient& c, const char* text) { for (const MsgChat& m : c.chat) if (m.text.find(text) != std::string::npos) return true; return false; };
+            // (#5822) On a loaded machine one host frame can outlast the connect, silence and Hello limits, and these clients can't
+            // run while it blocks: while still joining, a closed one joins again. The waits below end as soon as they're met.
+            if (step == 1) for (auto [c, name] : { std::pair{ &alice, "alice" }, std::pair{ &bob, "bob" }, std::pair{ &carol, "carol" } })
+                if (c->state == NetClient::State::Closed || c->state == NetClient::State::Rejected) {
+                    printf("bench: team test: %s's connection closed, joining again\n", name);
+                    NetClient_Disconnect(*c); *c = NetClient{}; NetClient_Connect(*c, addr, name);
+                }
             if (step == 0) { NetClient_Connect(alice, addr, "alice"); NetClient_Connect(bob, addr, "bob"); NetClient_Connect(carol, addr, "carol"); step = 1; }
             else if (step == 1 && alice.state == NetClient::State::Joined && bob.state == NetClient::State::Joined && carol.state == NetClient::State::Joined && bob.teamMsgs > 0) {
                 NetClient_SendChat(alice, "/team invite bob"); step = 2;
@@ -14266,23 +14284,30 @@ int main(int argc, char** argv)
                 bobsKept = TeamQuests_Book(Teams_Of(PlayerId_FromName("alice"))).treeDone.count("e0f") > 0;
                 for (const auto& m : alice.team.members) if (m.name == "bob") healthSeen = m.online && m.health > 0.0f;
                 NetClient_SendChat(bob, "/t hello team"); stepAt = GetTime(); step = 4;
-            } else if (step == 4 && (said(alice, "[team] bob: hello team") || GetTime() - stepAt > 3.0)) {
+            } else if (step == 4 && (said(alice, "[team] bob: hello team") || GetTime() - stepAt > 30.0)) {
                 chatToTeam = said(alice, "[team] bob: hello team"); chatNotOthers = !said(carol, "hello team");
+                NetClient_SendChat(bob, "/t shit happens"); stepAt = GetTime(); step = 41; // (#3105) a listed word
+            } else if (step == 41 && (said(alice, "happens") || GetTime() - stepAt > 30.0)) {
+                masked = said(alice, "[team] bob: **** happens");
+                TextSafe_SetFilter(false); NetClient_SendChat(bob, "/t shit again"); stepAt = GetTime(); step = 42;
+            } else if (step == 42 && (said(alice, "again") || GetTime() - stepAt > 30.0)) {
+                unmasked = said(alice, "[team] bob: shit again");
+                TextSafe_SetFilter(true);
                 NetClient_SendChat(carol, "/team kick bob"); stepAt = GetTime(); step = 5;
-            } else if (step == 5 && (said(carol, "isn't in your team") || GetTime() - stepAt > 3.0)) {
+            } else if (step == 5 && (said(carol, "isn't in your team") || GetTime() - stepAt > 30.0)) {
                 carolRefused = said(carol, "isn't in your team") && bob.team.members.size() == 2; // (carol owns her own team of one: bob isn't in it)
                 NetClient_SendChat(alice, "/team kick bob"); stepAt = GetTime(); step = 6;
-            } else if (step == 6 && ((bob.team.members.size() == 1 && alice.team.members.size() == 1) || GetTime() - stepAt > 4.0)) {
+            } else if (step == 6 && ((bob.team.members.size() == 1 && alice.team.members.size() == 1) || GetTime() - stepAt > 30.0)) {
                 kicked = bob.team.members.size() == 1 && alice.team.members.size() == 1 && bob.team.team != alice.team.team &&
                          Teams_Of(PlayerId_FromName("bob")) != Teams_Of(PlayerId_FromName("alice")) &&
                          TeamQuests_Book(Teams_Of(PlayerId_FromName("bob"))).treeDone.count("e0f") > 0; // (a team of one with a copy of the progress)
                 step = 7;
             }
-            if (step == 7 || GetTime() - t0 > 60.0) {
-                const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && carolRefused && kicked;
-                printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d; "
+            if (step == 7 || GetTime() - t0 > 180.0) {
+                const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && masked && unmasked && carolRefused && kicked;
+                printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d, a listed word masked %d, unmasked with the filter off %d; "
                        "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; step %d -> %s\n",
-                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, carolRefused, kicked, step, ok ? "PASS" : "FAIL");
+                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, masked, unmasked, carolRefused, kicked, step, ok ? "PASS" : "FAIL");
                 for (NetClient* c : { &alice, &bob, &carol }) NetClient_Disconnect(*c);
                 benchTeams = false;
             }

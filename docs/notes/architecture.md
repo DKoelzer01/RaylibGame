@@ -22,7 +22,7 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   B7) is an Anti-aliasing mode, not the default: one sample, the projection jittered (Halton, `m8`/`m9`), and `SceneTarget_End` resolves
   the composite (tonemapped, render size) against two R11F_G11F_B10F history textures: 3x3 un-jitter (Gaussian), camera-only
   reprojection with `SceneTarget_TaaReprojection()` and the nearest depth, Catmull-Rom history, YCoCg variance clip (`RAYLIBGAME_TAA_CLIP`,
-  1.25), current weight 0.07 (GUESS); then the upscale pass draws it to the window. No per-object motion vectors: movers trail
+  1.25), disocclusion by last frame's depth (`RAYLIBGAME_TAA_DEPTH=0` off), current weight 0.07 (GUESS); then the upscale pass draws it to the window. No per-object motion vectors: movers trail
   faintly. `RAYLIBGAME_TAA_JITTER=1` = jitter and bookkeeping without a resolve (B1), `=0` in the mode = the jitter held at zero,
   `RAYLIBGAME_TAA_DEBUG=1` = red where history was clipped, magenta where rejected (feeds back into the history: a view only).
   Frames differ by design under the jitter: compare TAA captures with the jitter held or not at all. Tests: `render/taa-resolve`.
