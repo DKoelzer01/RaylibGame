@@ -123,6 +123,9 @@ enum class NetMsg : uint8_t {
     Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
     ChargeFx = 93,      // server -> joined players within 150 m (#4235): an explosion (later a lit fuse) to show and hear
+    RiftRequest = 94,  // client -> server (#3859): repair a rift end, or travel from it
+    RiftResult = 95,   // server -> client (#3859): its answer
+    RiftState = 96,    // server -> client (#3859): the rift ends whose arch was built, and which are repaired
     AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
     Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102-105 are other branches')
     Count
@@ -594,6 +597,16 @@ struct MsgVoiceChat { uint32_t from = 0, seq = 0; uint8_t talk = kNetVoiceContin
 // sends its index in pages; the client answers with the entries it lacks (it compares each region's hash with its own:
 // a rejoin with a cached client save fetches only what changed); the server streams those, nearest first, in pieces
 // within a byte budget, then SyncDone. Live edits after the snapshot follow as usual (the client applies them after).
+// (#3859) A rift gate for a joined player: ids only, the server judges the player's place, cost and charge from its own copy.
+enum class NetRiftOp : uint8_t { Complete = 0, Travel = 1, Count };
+struct MsgRiftRequest { uint32_t reqId = 0; NetRiftOp op = NetRiftOp::Complete; uint64_t body = 0; uint8_t end = 0; };
+// KeystoneDropped and `part` are for the construction puzzle (not built yet); Unfilled: something in the way of the arch.
+enum class NetRiftCode : uint8_t { Repaired = 0, Travelled, KeystoneDropped, Unfilled, NeedPieces, NotNear, NotRepaired, NoCharge, AlreadyRepaired, Count };
+struct MsgRiftResult { NetRiftCode code = NetRiftCode::NotNear; uint32_t session = 0, reqId = 0; uint64_t body = 0; uint8_t end = 0; NetPart part; }; // session, reqId: whose request
+constexpr size_t kNetRiftEndsMax = 64;
+struct NetRiftEnd { uint64_t body = 0; uint8_t end = 0; uint32_t plot = 0; bool repaired = false; }; // plot 0: none stands
+struct MsgRiftState { bool clear = false; std::vector<NetRiftEnd> ends; }; // clear: forget what was known first
+
 enum class NetSyncKind : uint8_t { Region = 0, Plots = 1, Count };
 struct NetSyncEntry { NetSyncKind kind = NetSyncKind::Region; uint64_t body = 0, key = 0, hash = 0; uint32_t size = 0; }; // key: the region (Plots: 0)
 constexpr size_t kSyncIndexPage = 256;      // entries a page
@@ -682,6 +695,12 @@ void NetWrite(NetWriter& w, const MsgUseItem& m);
 bool NetRead(NetReader& r, MsgUseItem& m);
 void NetWrite(NetWriter& w, const MsgStudy& m);
 bool NetRead(NetReader& r, MsgStudy& m);
+void NetWrite(NetWriter& w, const MsgRiftRequest& m);
+bool NetRead(NetReader& r, MsgRiftRequest& m);
+void NetWrite(NetWriter& w, const MsgRiftResult& m);
+bool NetRead(NetReader& r, MsgRiftResult& m);
+void NetWrite(NetWriter& w, const MsgRiftState& m);
+bool NetRead(NetReader& r, MsgRiftState& m);
 void NetWrite(NetWriter& w, const MsgRitualRequest& m);
 bool NetRead(NetReader& r, MsgRitualRequest& m);
 void NetWrite(NetWriter& w, const MsgRitualResult& m);

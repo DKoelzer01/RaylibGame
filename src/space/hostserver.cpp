@@ -226,6 +226,7 @@ namespace {
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
         std::string walletSeen;  // (#5643) last MsgWallet bytes sent to this client
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
+        bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
@@ -436,6 +437,7 @@ namespace {
                 r.lastHeld = m.held; // (#334: a block held when an animal bites)
                 r.carried = 0;
                 r.lastApplied = m.tick;
+                r.aboard = m.aboard;
                 r.forwardLocal = { m.fx, m.fy, m.fz };
                 if (Planetoid* b = r.player.nearest ? r.player.nearest : StartBody(world)) r.player.forward = b->dirToWorld(r.forwardLocal);
                 RenderOriginScope frame(world, r.player.position);
@@ -825,6 +827,88 @@ namespace {
         for (const auto& [conn, p] : peers) if (p.joined) conns.push_back(conn);
         SendTreePlantPieces(treePlantChanges, false, conns);
         treePlantChanges.clear();
+    }
+    // (#3859) Rift gates. riftSent: the built ends as the joined clients last heard them; a change sends that end, a loss
+    // (a load or reset) the whole set.
+    std::vector<NetRiftEnd> riftSent;
+    double nextRiftCheck = 0.0; // the tick looks once a second; a request and a join look at once
+    std::vector<NetRiftEnd> RiftEndsNow(Scene& world) {
+        std::vector<RiftEndState> ends;
+        Structures_RiftStates(world, ends);
+        std::vector<NetRiftEnd> out;
+        for (const RiftEndState& e : ends) out.push_back({ e.body, (uint8_t)e.end, e.plot, e.repaired });
+        return out;
+    }
+    void SendRiftEnds(const std::vector<NetRiftEnd>& ends, bool clear, uint32_t conn) { // conn 0: every joined client
+        for (size_t at = 0; at < ends.size() || (clear && at == 0); at += kNetRiftEndsMax) {
+            MsgRiftState m; m.clear = clear && at == 0;
+            m.ends.assign(ends.begin() + at, ends.begin() + std::min(ends.size(), at + kNetRiftEndsMax));
+            if (conn) SendMsg(conn, m); else SendToJoined(m);
+        }
+    }
+    void SendRiftChanges(Scene& world) {
+        if (std::none_of(peers.begin(), peers.end(), [](const auto& p) { return p.second.joined; })) return; // (a join sends the whole set)
+        nextRiftCheck = GetTime() + 1.0;
+        const std::vector<NetRiftEnd> now = RiftEndsNow(world);
+        auto at = [](const std::vector<NetRiftEnd>& v, const NetRiftEnd& e) { return std::find_if(v.begin(), v.end(), [&](const NetRiftEnd& o) { return o.body == e.body && o.end == e.end; }); };
+        std::vector<NetRiftEnd> changed;
+        for (const NetRiftEnd& e : now) { const auto it = at(riftSent, e); if (it == riftSent.end() || it->plot != e.plot || it->repaired != e.repaired) changed.push_back(e); }
+        const bool lost = std::any_of(riftSent.begin(), riftSent.end(), [&](const NetRiftEnd& e) { return at(now, e) == now.end(); });
+        if (lost) SendRiftEnds(now, true, 0);
+        else if (!changed.empty()) SendRiftEnds(changed, false, 0);
+        riftSent = now;
+    }
+    // (#3859) A joined player's E at a rift end: judged from the host's copy of its place and inventory, one at a time
+    // (so an end is repaired, and paid for, once). The repair itself sends the arch's parts (Host_BroadcastBuiltPart).
+    void OnRift(Scene& world, uint32_t conn, uint32_t session, const MsgRiftRequest& q) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return;
+        Remote& rm = rit->second;
+        MsgRiftResult res; res.session = session; res.reqId = q.reqId; res.body = q.body; res.end = q.end;
+        Planetoid* body = Planetoid::findNet(q.body);
+        const auto* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
+        const MsgPlayerState ps = StateOf(world, session, rm);
+        const Vector3 me = ps.local.toFloat();
+        constexpr float kRiftReach = 30.0f; // as the local player's press (MachineInteract)
+        const Vector3 start = pf ? pf->findSpawnDir(body->seed) : Vector3{ 0, 1, 0 };
+        if (pf && ps.body == q.body && !rm.survival.dead && !rm.aboard && Structures_RiftEndAt(*body, start, me, kRiftReach) == q.end) {
+            std::map<std::string, double> before;
+            for (const InvSlot& s : rm.inventory.grid()) if (!s.empty()) before[s.id] = rm.inventory.amount(s.id);
+            if (q.op == NetRiftOp::Complete) {
+                switch (Structures_RepairRift(world, *body, *pf, start, q.end, rm.inventory)) {
+                case RiftRepairResult::Repaired: res.code = NetRiftCode::Repaired; break;
+                case RiftRepairResult::MissingPieces: res.code = NetRiftCode::NeedPieces; break;
+                case RiftRepairResult::AlreadyRepaired: res.code = NetRiftCode::AlreadyRepaired; break;
+                case RiftRepairResult::BuildFailed: res.code = NetRiftCode::Unfilled; break;
+                default: break;
+                }
+            } else {
+                RiftTravel travel;
+                switch (Structures_TravelRift(*body, start, me, kRiftReach, rm.inventory, travel)) {
+                case RiftTravelResult::Travelled: { // 1 m over the other end, at rest, as the local player's jump
+                    const float r = pf->radius + pf->elevation(travel.destDir) + 1.0f;
+                    Host_TeleportPlayer(world, session, q.body, DVec3(travel.destDir) * (double)r, false);
+                    rm.restValid = false; // (#844) or a gap in its inputs would put it back where it stood
+                    res.code = NetRiftCode::Travelled;
+                    break;
+                }
+                case RiftTravelResult::NotRepaired: res.code = NetRiftCode::NotRepaired; break;
+                case RiftTravelResult::NoCharge: res.code = NetRiftCode::NoCharge; break;
+                default: break;
+                }
+            }
+            SendInventoryDeltas(conn, rm.inventory, before);
+        }
+        SendRiftChanges(world); // the state first: the client reads it with the answer
+        SendMsg(conn, res);
+        if (res.code != NetRiftCode::Repaired) return;
+        for (const auto& [c, p] : peers) { // and the joined players within 150 m of it see and hear it
+            if (c == conn || !p.joined) continue;
+            const auto other = remotes.find(p.session);
+            if (other == remotes.end()) continue;
+            const MsgPlayerState o = StateOf(world, p.session, other->second);
+            if (o.body == q.body && (o.local - ps.local).length() < 150.0) SendMsg(c, res);
+        }
     }
     bool treePlantsResync = false; // (#4325) a load or reset cleared the store: resend next tick
     void SendTreePlantResync() {
@@ -2749,6 +2833,8 @@ namespace {
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
+        SendRiftChanges(world); // (#3859) the others are up to date first,
+        SendRiftEnds(riftSent, true, conn); // then the whole set to the newcomer
         SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
     }
 
@@ -3664,6 +3750,12 @@ namespace {
                 ++itemsUsed;
                 return;
             }
+            case NetMsg::RiftRequest: { // (#3859)
+                MsgRiftRequest q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                OnRift(*hostWorld, m.conn, it->second.session, q);
+                return;
+            }
             case NetMsg::RitualRequest: { // (#5443) start a ritual at the circle or shrine the player stands at
                 MsgRitualRequest q;
                 if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
@@ -4488,6 +4580,7 @@ void Host_Update(Scene& world) {
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
+    if (GetTime() >= nextRiftCheck) SendRiftChanges(world); // (#3859) a rift end built, repaired (by anyone) or gone
     SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
     SendWallets();        // (#5643) and each player's copper and the traders' purses, when they changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes

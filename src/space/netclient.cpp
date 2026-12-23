@@ -726,6 +726,22 @@ namespace {
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;
             }
+            case NetMsg::RiftState: { // (#3859) the built rift ends and which are repaired
+                MsgRiftState m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                if (m.clear) c.riftEnds.clear();
+                for (const NetRiftEnd& e : m.ends) c.riftEnds[{ e.body, e.end }] = e;
+                ++c.riftStates;
+                return;
+            }
+            case NetMsg::RiftResult: { // (#3859) the answer to our rift request, or a repair by a player nearby
+                MsgRiftResult m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                c.lastRift = m; ++c.riftResultMsgs;
+                c.riftResults.push_back(m); while (c.riftResults.size() > 8) c.riftResults.pop_front();
+                if (m.code == NetRiftCode::Travelled && m.session == c.welcome.session) c.respawnGraceUntil = GetTime() + 3.0; // the server moved us: no prediction miss
+                return;
+            }
             case NetMsg::RitualResult: { // (#5443) the server's answer to our ritual
                 MsgRitualResult m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
@@ -1619,6 +1635,11 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
 }
 void NetClient_Study(NetClient& c, const MsgStudy& m) {
     if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
+bool NetClient_SendRift(NetClient& c, NetRiftOp op, uint64_t body, uint8_t end) {
+    if (c.state != NetClient::State::Joined) return false;
+    SendMsg(c, MsgRiftRequest{ ++c.riftSeq, op, body, end });
+    return true;
 }
 void NetClient_Ritual(NetClient& c, const std::string& id) {
     if (c.state == NetClient::State::Joined && !id.empty()) SendMsg(c, MsgRitualRequest{ id });

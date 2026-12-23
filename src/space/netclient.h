@@ -167,6 +167,10 @@ struct NetClient {
     MsgWallet wallet; int wallets = 0; // (#5643) our copper and the traders' purses as the host has them; messages heard
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer
+    // (#3859) rift gates: what the server last said of each built end (RiftState, key body and end), and its answers to
+    // RiftRequest (and others' repairs nearby), not yet shown (buildtool pops them; at most 8 kept)
+    std::map<std::pair<uint64_t, uint8_t>, NetRiftEnd> riftEnds; int riftStates = 0;
+    std::deque<MsgRiftResult> riftResults; MsgRiftResult lastRift; int riftResultMsgs = 0; uint32_t riftSeq = 0;
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     int chargeFxMsgs = 0; MsgChargeFx lastChargeFx; // (#4235) ChargeFx heard (counted), and the latest
@@ -297,6 +301,8 @@ int NetClient_SaveCache(class Scene& world, const std::string& save, uint32_t se
 int NetSync_ScatterStrokes(class Scene& world, int strokes, uint32_t seed);
 // The game's client (null: not connected to a server). main.cpp draws its other players.
 extern NetClient* gNetClient;
+// (#3859) Asks the server to repair rift end `end` of the body with net id `body`, or to travel from it. False: not joined.
+bool NetClient_SendRift(NetClient& c, NetRiftOp op, uint64_t body, uint8_t end);
 // A player's state on the wire and back (#327; server and client use the same).
 MsgPlayerState NetClient_ToMsg(const Player::NetState& n);
 Player::NetState NetClient_FromMsg(const MsgPlayerState& s);
