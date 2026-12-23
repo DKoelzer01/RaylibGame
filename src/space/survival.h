@@ -91,6 +91,7 @@ struct SurvivalState {
     float dodgeInvuln = 0.0f;                                 // s of a dodge's invulnerability left
     bool invulnerable = false;                                // (#1561) creative mode: no damage of any kind, no death (set every step)
     int dodges = 0, parries = 0;                              // counters (a melee swing sees dodges; tests)
+    double riposteParryAt = -1e9;                             // (#3362) sim time of the last parry a blade hit has not used yet (not saved)
     float shieldStops = 0.75f, shieldArcDeg = 60.0f, shieldParryWindow = 0.15f; // the off hand's shield (Combat_Step sets it)
     DoubleTap taps;                                           // the double-tap dodge's last presses
     bool dead = false;

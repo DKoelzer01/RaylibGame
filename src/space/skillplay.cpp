@@ -4,6 +4,7 @@
 #include "projectiles.h" // (#3433) ProjSpawn: the shot the launcher's speed, crit and recover perks change
 #include "creaturetier.h"
 #include "skills.h"
+#include "survival.h"
 #include "playersession.h"
 #include "terraintool.h"
 #include "tools.h"
@@ -129,6 +130,16 @@ void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem,
     e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "damage");
     e.poise *= (float)SkillPlay_MeleeStatOf(s, heldItem, "poise");
     if (e.fromBehind) e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "backhit");
+}
+
+void SkillPlay_ApplyRiposte(const SkillState& s, SurvivalState& sv, const std::string& heldItem, DamageEvent& e) {
+    if (Skills_WeaponSkill(heldItem) != "blades") return;
+    const double window = Skills_Stat(s, "riposte_window") - 1.0; // 0 while the synergy is off
+    if (window <= 0.0 || SimTime() - sv.riposteParryAt > window) return;
+    const float bonus = (float)Skills_Stat(s, "riposte_bonus");
+    e.amount *= bonus;
+    e.extraAmount *= bonus;
+    sv.riposteParryAt = -1e9; // one hit
 }
 
 // (#3433) The slotted combat keystones' conditions on one landed hit: the stat of each condition, the held item's skill for the
@@ -737,3 +748,35 @@ effect dragoon grounded_light_dmg -0.25
     EXPECT_NEAR(hit(true, true), 16.0, 1e-4) << "airborne heavy: 10 x 1.6";
 }
 #endif
+
+TEST(SkillPlayRiposte, OneBladeHitInsideTheWindow) { // (#3362)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const auto to = [](int level) { double t = 0.0; for (int k = 1; k <= level; ++k) t += Skills_XpForLevel(k); return t; };
+    SkillState s;
+    s.xp["blades"] = to(30);
+    s.xp["shields"] = to(29);
+    SurvivalState sv;
+    const auto hit = [&](double sinceParry, const char* item) {
+        sv.riposteParryAt = SimTime() - sinceParry;
+        DamageEvent e;
+        e.amount = 10.0f;
+        e.extraAmount = 4.0f;
+        SkillPlay_ApplyRiposte(s, sv, item, e);
+        EXPECT_FLOAT_EQ(e.extraAmount, e.amount * 0.4f) << "both parts scale together";
+        return e.amount;
+    };
+    EXPECT_FLOAT_EQ(hit(0.0, "weapon_sword"), 10.0f) << "locked at 29 and 30";
+    s.xp["shields"] = to(30);
+    EXPECT_FLOAT_EQ(hit(1.9, "weapon_sword"), 12.5f) << "unlocked at 30 and 30, 1.9 s after the parry";
+    DamageEvent second;
+    second.amount = 10.0f;
+    SkillPlay_ApplyRiposte(s, sv, "weapon_sword", second);
+    EXPECT_FLOAT_EQ(second.amount, 10.0f) << "one hit uses it up";
+    EXPECT_FLOAT_EQ(hit(2.1, "weapon_sword"), 10.0f) << "2.1 s after the parry";
+    EXPECT_FLOAT_EQ(hit(0.5, "weapon_mace"), 10.0f) << "not a blade";
+    DamageEvent blade;
+    blade.amount = 10.0f;
+    SkillPlay_ApplyRiposte(s, sv, "weapon_sword", blade);
+    EXPECT_FLOAT_EQ(blade.amount, 12.5f) << "the mace hit left it for the next blade hit";
+}
+

@@ -468,6 +468,10 @@ effect juggernaut armour_load -0.10
 synergy skirmisher knives_unarmed thrown 30 "Skirmisher" "Knife, unarmed and thrown damage +8%"
 effect skirmisher knives_unarmed_damage 0.08
 effect skirmisher thrown_damage 0.08
+# riposte_window is the seconds after a parry, riposte_bonus the extra damage of that one blade hit.
+synergy riposte blades shields 30 "Riposte" "After a parry, the next blade hit within 2 s does 25% more damage"
+effect riposte riposte_window 2.0
+effect riposte riposte_bonus 0.25
 
 # ---- Cooking (#3361): XP per food a campfire finishes for the player who started the cook (not charcoal, not belt-fed food). All numbers GUESS. ----
 skill cooking "Cooking"

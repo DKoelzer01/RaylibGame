@@ -3251,6 +3251,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         e.poise = Melee_Poise(gMelee, w);
         e.amount *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "damage"); // (#3358) the held item's skill perks the blow
         e.poise *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "poise");
+        SkillPlay_ApplyRiposte(LocalSession().skills, survival, HeldSkillItem(), e); // (#3362) the first blade hit after a parry
         if (Ability_Active(gAbility, now)) { // (#3433) the active ability's numbers
             const AbilityDef* ad = Skills_FindAbility(gAbility.active);
             if (ad && ad->kind == "spin" && ad->params.size() >= 2) e.amount *= (float)ad->params[1]; // whirlwind: damage mult

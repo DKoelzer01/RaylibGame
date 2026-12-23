@@ -15,6 +15,7 @@ enum class PartType : uint8_t;
 class Planetoid;
 struct SkillState;
 struct DamageEvent;
+struct SurvivalState;
 struct ProjSpawn;
 
 void SkillPlay_Init();                                              // once at start-up: sets the terrain tool's hooks
@@ -36,6 +37,9 @@ double SkillPlay_RangedStat(const std::string& launcherItem, const char* suffix)
 double SkillPlay_MeleeStatOf(const SkillState& s, const std::string& heldItem, const char* suffix);   // Skills_Stat(s, Skills_WeaponSkill(heldItem) + "_" + suffix); 1.0 when no skill
 double SkillPlay_RangedStatOf(const SkillState& s, const std::string& launcherItem, const char* suffix); // same with Skills_RangedSkill
 void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem, DamageEvent& e); // e.amount *= "damage" stat; e.poise *= "poise" stat; a fromBehind hit also *= "backhit" stat
+// (#3362) The Riposte synergy: a blade hit within riposte_window - 1 seconds of this player's last parry does riposte_bonus
+// times the damage (both parts), and uses the parry up. Any other weapon, a late hit or the synergy off: e is unchanged.
+void SkillPlay_ApplyRiposte(const SkillState& s, SurvivalState& sv, const std::string& heldItem, DamageEvent& e);
 // (#3433) The slotted combat keystones' conditions on one landed hit: `stat` = Skills_Stat(s, <name>) (1.0 unslotted), `flag` = Skills_Flag(s, <name>).
 // In order: flag bleed_on_hit and flag poison_on_knife (heldItem's skill "knives_unarmed") set e.status when it is still StatusKind::None;
 // e.amount *= stat low_health_dmg when targetHealthFrac < 0.30, else stat not_low_health_dmg; stat half_health_dmg when targetHealthFrac < 0.50;
