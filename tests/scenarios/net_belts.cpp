@@ -120,7 +120,7 @@ SCENARIO("net/belts") {
         if (!c.check("two more chests placed", more && S.chestC >= 0)) return true;
         ConduitRun tube; tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2;
         tube.points = { { xa * 8 + 6, 0, 36 }, { xb * 8, 0, 36 } };
-        c.check("the tube added to the plot", S.plot->addBelt(tube) > 0);
+        c.check("the tube added to the plot", S.plot->addRun(tube) > 0);
         Factory::Sync(c.world);
         Look(c);
         return true;
