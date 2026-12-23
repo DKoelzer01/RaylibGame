@@ -558,7 +558,7 @@ namespace {
         occMemoryNext = (occMemoryNext + 1) % AudioMixer::kVoices;
     }
 
-    // The newest answer cast from about here to about there; else muffled when the source is under cover.
+    // The newest answer cast from about here to about there; else muffled when the source is under cover and the listener is not.
     float GuessOcclusion(const DVec3& src, double now) {
         const OccMemory* best = nullptr;
         for (const OccMemory& m : occMemory)
@@ -567,7 +567,8 @@ namespace {
                 && (listener.pos - Audio_AnchorPos(m.listenerAnchor, m.listener)).length() <= kOcclusionMove)
                 best = &m;
         if (best) return best->value;
-        return worldScene->underCover((src - Audio_AnchorPos(worldAnchor, worldScene->origin)).toFloat()) ? 1.0f : 0.0f;
+        const DVec3 origin = Audio_AnchorPos(worldAnchor, worldScene->origin);
+        return worldScene->underCover((src - origin).toFloat()) && !worldScene->underCover((listener.pos - origin).toFloat()) ? 1.0f : 0.0f;
     }
 
     // (#1020) Whether our own rays occlude this voice, and where it is. Not while Steam Audio occludes (#1293), nor with
@@ -603,7 +604,6 @@ namespace {
 
     // Audio_Update's rays: the stale voices, as many as the frame's budget has room for.
     void CastDueOcclusionRays(double now) {
-        occlusionBudget.BeginFrame();
         AudioRayBudget::Request due[AudioMixer::kVoices];
         DVec3 src[AudioMixer::kVoices];
         int n = 0;
@@ -677,6 +677,24 @@ namespace {
         const VoiceState& s = vs[v];
         if (s.emitter >= 0) if (const AudioEmitters::Emitter* e = emitters.get(s.emitter)) return e->spatial;
         return s.positional ? Audio_Spatialize(listener, Audio_AnchorPos(s.anchor, s.pos), s.att) : Audio_Spatialize2D(listener);
+    }
+
+    // Audio_Update's voices: the due rays, then every voice's gain, pan and pitch.
+    void UpdateVoices(double now) {
+        CastDueOcclusionRays(now);
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
+            float pitch = mixer.voice(v).pitch;
+            if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
+            ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
+            // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
+            if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
+                if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
+                    Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
+        }
+        // The next frame starts here: a sound played before the next update casts from a full budget, and that update's
+        // refreshes get what is left.
+        occlusionBudget.BeginFrame();
     }
 
     void PlayOneShot(int sound, AudioBus bus, AudioPriority priority, float volume, float pitch, const DVec3* pos, const AudioAttenuation& att) {
@@ -840,17 +858,7 @@ void Audio_Update() {
         }
     }
     mixer.update(now, dt);
-    CastDueOcclusionRays(now);
-    for (int v = 0; v < AudioMixer::kVoices; ++v) {
-        if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
-        float pitch = mixer.voice(v).pitch;
-        if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
-        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
-        // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
-        if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
-            if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
-                Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
-    }
+    UpdateVoices(now);
     // (#1293) The occlusion simulation: where each placed voice is, the listener, the world snapshot.
     if (SteamAudio::Simulating() && worldScene) {
         PROFILE_SCOPE("audio:occlusion inputs");
@@ -1431,5 +1439,37 @@ TEST(AudioOcclusionVoice, GuessesWhenTheBudgetIsSpentThenFadesToTheRay) {
     pcmSources[0].used = false;
     worldScene.reset();
     occlusionBudget.SetTimed(true);
+}
+
+// (#1020) Refreshes that spend an update's rays leave a sound played before the next update its own ray.
+TEST(AudioOcclusionVoice, ANewSoundAfterTheUpdateCastsItsOwnRay) {
+    listener = AudioListener{};
+    worldScene = std::make_shared<AudioScene>();
+    worldAnchor = {};
+    for (OccMemory& m : occMemory) m = {};
+    occlusionBudget.SetTimed(false);
+    occlusionBudget.BeginFrame();
+    constexpr int n = AudioRayBudget::kMaxRays;
+    const DVec3 at{ 10, 0, 0 };
+    int old[n];
+    for (int i = 0; i < n; ++i) {
+        old[i] = BeginRingVoice(0.0, i, AudioBus::Effects, AudioPriority::Normal, &at, {});
+        ASSERT_GT(old[i], -1);
+        CastOcclusionRay(old[i], at, 100.0);
+    }
+    UpdateVoices(101.0); // every old answer is due: the update casts all it may
+    for (int i = 0; i < n; ++i) EXPECT_DOUBLE_EQ(vs[old[i]].occTime, 101.0);
+    const int v = BeginRingVoice(0.0, n, AudioBus::Effects, AudioPriority::Normal, &at, {});
+    ASSERT_GT(v, -1);
+    VoiceOcclusion(v, 101.01);
+    EXPECT_DOUBLE_EQ(vs[v].occTime, 101.01);
+    EXPECT_FALSE(vs[v].occGuessed);
+    for (int i = 0; i <= n; ++i) {
+        StopRingSource(i);
+        pcmSources[i].used = false;
+    }
+    worldScene.reset();
+    occlusionBudget.SetTimed(true);
+    occlusionBudget.BeginFrame();
 }
 #endif // RAYLIBGAME_UNIT_TESTS
