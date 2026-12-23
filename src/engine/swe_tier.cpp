@@ -1044,7 +1044,19 @@ void Hybrid::evaluate() {
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
     // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
     // back to 2D, a held rectangle is split there, and the region is recomputed
+    // (#4176) so does a tile with water on an outflow edge: a box has no way out there (its side on the grid's edge is a
+    // wall, the rating is the grid's), so it would dam the outlet. Cut along the edge: a row for south and north
     std::vector<uint8_t> src(TX * TY, 0);
+    auto outlet = [&](int side) { return g.config().edge[side] == Edge::ManningOutflow || g.config().edge[side] == Edge::FreeOutflow; };
+    auto wetAt = [&](int i, int j) { return P.at(i, j).depthUm >= mask.config().wetUm; };
+    for (int i = 0; i < nx; ++i) {
+        if (outlet(South) && wetAt(i, 0)) src[mask.tileOf(i, 0)] = 2;
+        if (outlet(North) && wetAt(i, ny - 1)) src[mask.tileOf(i, ny - 1)] = 2;
+    }
+    for (int j = 0; j < ny; ++j) {
+        if (outlet(West) && wetAt(0, j)) src[mask.tileOf(0, j)] = 1;
+        if (outlet(East) && wetAt(nx - 1, j)) src[mask.tileOf(nx - 1, j)] = 1;
+    }
     for (const Src& q : srcs)
         if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
     std::vector<uint8_t> is3(TX * TY, 0);
@@ -1092,17 +1104,28 @@ void Hybrid::evaluate() {
                     if (mask.tier(y * TX + x) == Tier::D3) is3[y * TX + x] = 0;
     for (;;) {
         tr = regionRects(is3, held);
-        int sa = -1;
+        int sa = -1, sb = -1;
+        bool row = false;
         Rect cr;
         for (const Rect& q : tr) {
             for (int b = q.y0; b <= q.y1 && sa < 0; ++b)
                 for (int a = q.x0; a <= q.x1 && sa < 0; ++a)
-                    if (src[b * TX + a]) { sa = a; cr = q; }
+                    if (src[b * TX + a]) { sa = a; sb = b; row = src[b * TX + a] == 2; cr = q; }
             if (sa >= 0) break;
         }
         if (sa < 0) break;
-        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
         std::vector<Rect> split;
+        if (row) {
+            for (int a = cr.x0; a <= cr.x1; ++a) is3[sb * TX + a] = 0;
+            for (const Rect& q : held) {
+                if (q.y0 > sb || q.y1 < sb || q.x0 > cr.x1 || q.x1 < cr.x0) { split.push_back(q); continue; }
+                if (q.y0 < sb) split.push_back(Rect{ q.x0, q.y0, q.x1, sb - 1 });
+                if (q.y1 > sb) split.push_back(Rect{ q.x0, sb + 1, q.x1, q.y1 });
+            }
+            held = std::move(split);
+            continue;
+        }
+        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
         for (const Rect& q : held) {
             if (q.x0 > sa || q.x1 < sa || q.y0 > cr.y1 || q.y1 < cr.y0) { split.push_back(q); continue; }
             if (q.x0 < sa) split.push_back(Rect{ q.x0, q.y0, sa - 1, q.y1 });
