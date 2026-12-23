@@ -15,6 +15,7 @@
 #include <deque>
 #include <map>
 #include <atomic>
+#include <cfloat>
 #include <memory>
 #include <mutex>
 
@@ -77,6 +78,69 @@ namespace {
         std::vector<float> pGrid, pIsl, pCav;
     };
 
+    // (#5605) Superseded jobs are cheap to take out of the queue and dear to free (grid, island and cave vectors, two
+    // closures: ~7 us each, 110k of them in one pump = an 800 ms frame). So the pump moves them aside (node handles, no
+    // free) under the lock and frees a few a frame outside it.
+    using JobQueue = std::map<std::pair<float, uint64_t>, GpuBlockJob>;
+    using DeadJobs = std::vector<JobQueue::node_type>;
+    constexpr int kStaleFreePerPump = 2048;   // freed a frame: far above the request rate, so the dead don't pile up
+    constexpr int kStaleTakePerPump = 16384;  // moved aside by the batch walks a frame: a long stale front clears in a few frames
+    constexpr int kSweepPerPump = 4096;       // entries the sweep looks at a frame (stale ones behind the live front)
+    constexpr size_t kSweepAbove = 2048;      // shorter queues are left to the batch walk
+    const std::pair<float, uint64_t> kSweepStart{ -FLT_MAX, 0 };
+
+    bool Stale(const GpuBlockJob& j) { return j.wanted && !j.wanted(); }
+
+    JobQueue::iterator Retire(JobQueue& q, JobQueue::iterator it, DeadJobs& dead) {
+        const auto next = std::next(it);
+        dead.push_back(q.extract(it));
+        return next;
+    }
+
+    // Looks at up to `visits` entries from the saved key on (wrapping) and retires the stale ones; saves where it stopped.
+    void SweepStale(JobQueue& q, std::pair<float, uint64_t>& from, int visits, DeadJobs& dead) {
+        auto it = q.lower_bound(from);
+        for (int n = std::min(visits, (int)q.size()); n > 0 && !q.empty(); --n) {
+            if (it == q.end()) it = q.begin();
+            it = Stale(it->second) ? Retire(q, it, dead) : std::next(it);
+        }
+        from = it == q.end() ? kSweepStart : it->first;
+    }
+
+    // One batch off the queue into `jobs`: live blocks of one field, in priority order. `staleLeft`: stale entries the
+    // walk may still retire this pump; at 0 it stops, and the next pump finds the front that much shorter.
+    void TakeBatch(JobQueue& q, std::vector<GpuBlockJob>& jobs, int maxBlocks, bool hold, bool& backgroundSent, int& staleLeft, DeadJobs& dead) {
+        const PlanetField* f = nullptr;
+        int background = 0, skipped = 0;
+        for (auto it = q.begin(); it != q.end() && (int)jobs.size() < maxBlocks;) {
+            GpuBlockJob& j = it->second;
+            if (hold && j.priority >= 0.0f) break; // #387 back-pressure: only edits while the uploads catch up
+            if (Stale(j)) {
+                if (staleLeft <= 0) break;
+                --staleLeft;
+                it = Retire(q, it, dead);
+                continue;
+            }
+            if (gBackgroundThrottle && j.priority >= gBackgroundFrom) { // the rest of the queue is background too
+                if (backgroundSent || background >= kMaxBackgroundBlocks) break;
+                ++background;
+            }
+            if (f && j.field != f) { // another body's block: the next batch takes it (#387: don't walk the whole queue)
+                if (++skipped > kMaxSkipped) break;
+                ++it;
+                continue;
+            }
+            f = j.field;
+            jobs.push_back(std::move(j));
+            it = q.erase(it);
+        }
+        if (background > 0) backgroundSent = true;
+    }
+
+    void FreeDead(DeadJobs& dead, int most) {
+        for (; most > 0 && !dead.empty(); --most) dead.pop_back();
+    }
+
     struct State {
         bool tried = false, ok = false;
         ComputeProgram prog;
@@ -85,7 +149,9 @@ namespace {
         // In priority order (lower first, FIFO among equals by submission number). A map, not a deque (#387): view blocks
         // inserted ahead of the preload ring's long background tail, and blocks taken out of the middle, moved every job
         // behind them (O(n) under the lock the main thread's pump waits on), which grew with the queue until 3 FPS.
-        std::map<std::pair<float, uint64_t>, GpuBlockJob> queue;
+        JobQueue queue;
+        DeadJobs dead;                                        // (#5605) retired, not yet freed; main thread only
+        std::pair<float, uint64_t> sweepFrom = kSweepStart;   // (#5605) where the next sweep starts
         uint64_t nextSeq = 0;
         const PlanetField* field = nullptr;   // whose uniforms are set
         // Fields checked against the CPU (their first batch). A set, not one pointer: with the planet and its moon both
@@ -275,6 +341,8 @@ int TerrainGpu_Pending() {
 void TerrainGpu_ClearQueued() {
     std::lock_guard<std::mutex> lock(S.m);
     S.queue.clear(); // their fields (the old world's, with its erosion bake) go with them
+    S.dead.clear();
+    S.sweepFrom = kSweepStart;
 }
 
 static std::atomic<bool> gHold{ false };
@@ -398,6 +466,11 @@ void TerrainGpu_Pump() {
     bool backgroundSent = false;
     int launched = 0; // (#1122) batches started this frame
     double budgetLeft = gFrameBudgetMs; // (#1924) GPU ms this frame's new batches may take
+    int staleLeft = kStaleTakePerPump; // (#5605)
+    { // (#5605) superseded blocks behind the live front are reclaimed too, a slice of a long queue a frame
+        std::lock_guard<std::mutex> lock(S.m);
+        if (S.queue.size() > kSweepAbove) SweepStale(S.queue, S.sweepFrom, kSweepPerPump, S.dead);
+    }
     for (Slot& sl : S.slots) {
         if (sl.fence || !sl.jobs.empty()) continue;
         if (launched >= gLaunchLimit) break;                         // (#1122) the frame's share
@@ -411,26 +484,7 @@ void TerrainGpu_Pump() {
         }
         {
             std::lock_guard<std::mutex> lock(S.m);
-            const PlanetField* f = nullptr;
-            int background = 0, skipped = 0;
-            for (auto it = S.queue.begin(); it != S.queue.end() && (int)sl.jobs.size() < maxBlocks;) {
-                GpuBlockJob& j = it->second;
-                if (gHold.load() && j.priority >= 0.0f) break; // #387 back-pressure: only edits while the uploads catch up
-                if (j.wanted && !j.wanted()) { it = S.queue.erase(it); continue; }
-                if (gBackgroundThrottle && j.priority >= gBackgroundFrom) { // the rest of the queue is background too
-                    if (backgroundSent || background >= kMaxBackgroundBlocks) break;
-                    ++background;
-                }
-                if (f && j.field != f) { // another body's block: the next batch takes it (#387: don't walk the whole queue)
-                    if (++skipped > kMaxSkipped) break;
-                    ++it;
-                    continue;
-                }
-                f = j.field;
-                sl.jobs.push_back(std::move(j));
-                it = S.queue.erase(it);
-            }
-            if (background > 0) backgroundSent = true;
+            TakeBatch(S.queue, sl.jobs, maxBlocks, gHold.load(), backgroundSent, staleLeft, S.dead);
         }
         if (sl.jobs.empty()) break;
         ++launched;
@@ -450,6 +504,7 @@ void TerrainGpu_Pump() {
         }
         Dispatch(sl, true);
     }
+    FreeDead(S.dead, kStaleFreePerPump); // (#5605) outside the lock: submitting workers don't wait for the frees
 }
 
 bool TerrainGpu_SampleBlock(const PlanetField& pf, Vector3 o, float stride, int SS, float fp,
@@ -513,6 +568,8 @@ void TerrainGpu_Unload() {
     S.prog.unload();
     std::lock_guard<std::mutex> lock(S.m);
     S.queue.clear();
+    S.dead.clear();
+    S.sweepFrom = kSweepStart;
     S.tried = S.ok = false;
     S.field = nullptr;
     S.verified.clear();
@@ -536,5 +593,67 @@ TEST(TerrainGpuFence, WaitSyncWithoutFenceFails) {
     Slot sl; // fence == nullptr: no GL call
     EXPECT_EQ(WaitSync(sl, 0), -1);
     EXPECT_EQ(WaitSync(sl, 1000000000ull), -1);
+}
+
+namespace {
+    void Push(JobQueue& q, float priority, uint64_t seq, bool live, const std::shared_ptr<int>& token) {
+        GpuBlockJob j;
+        j.priority = priority;
+        j.wanted = [live, token] { return live; };
+        q.emplace(std::make_pair(priority, seq), std::move(j));
+    }
+}
+TEST(TerrainGpuQueue, ShortQueueTakesLiveBlocksInOrderAndRetiresStale) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    for (int i = 0; i < 10; ++i) Push(q, (float)i, (uint64_t)i, i % 2 == 0, token);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 3, false, backgroundSent, staleLeft, dead);
+    ASSERT_EQ(jobs.size(), 3u);
+    EXPECT_EQ(jobs[0].priority, 0.0f); EXPECT_EQ(jobs[1].priority, 2.0f); EXPECT_EQ(jobs[2].priority, 4.0f);
+    EXPECT_EQ(dead.size(), 2u);
+    EXPECT_EQ(q.size(), 5u);
+    FreeDead(dead, kStaleFreePerPump);
+    EXPECT_TRUE(dead.empty());
+}
+TEST(TerrainGpuQueue, LongStaleFrontIsBoundedAndDoesNotStarveLiveBlocks) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    const int stale = 100000, live = 40;
+    uint64_t seq = 0;
+    for (int i = 0; i < stale; ++i) Push(q, 1.0f, seq++, false, token);
+    for (int i = 0; i < live; ++i) Push(q, 2.0f, seq++, true, token);
+    auto from = kSweepStart;
+    int pumps = 0, taken = 0;
+    while (!q.empty() || !dead.empty()) {
+        ASSERT_LT(++pumps, 100);
+        int staleLeft = kStaleTakePerPump;
+        bool backgroundSent = false;
+        if (q.size() > kSweepAbove) SweepStale(q, from, kSweepPerPump, dead);
+        std::vector<GpuBlockJob> jobs;
+        TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead);
+        taken += (int)jobs.size();
+        if (pumps == stale / kStaleTakePerPump + 1) EXPECT_GT(taken, 0); // live work within a few frames
+        const size_t before = dead.size();
+        FreeDead(dead, kStaleFreePerPump);
+        EXPECT_LE(before - dead.size(), (size_t)kStaleFreePerPump);
+    }
+    EXPECT_EQ(taken, live);             // none lost, none twice
+    EXPECT_EQ(token.use_count(), 1);    // every retired job's closures freed
+}
+TEST(TerrainGpuQueue, SweepReclaimsStaleBehindTheLiveFrontAcrossCalls) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    for (int i = 0; i < 100; ++i) Push(q, (float)i, (uint64_t)i, i < 50 || i % 2 == 0, token);
+    auto from = kSweepStart;
+    SweepStale(q, from, 60, dead);
+    EXPECT_EQ(dead.size(), 5u);
+    EXPECT_EQ(from.second, 60u);        // resumes, not from the front
+    SweepStale(q, from, 40, dead);
+    EXPECT_EQ(dead.size(), 25u);
+    EXPECT_EQ(q.size(), 75u);
+    EXPECT_EQ(from, kSweepStart);       // wraps
 }
 #endif
