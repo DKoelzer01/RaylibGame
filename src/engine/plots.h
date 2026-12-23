@@ -436,7 +436,7 @@ public:
     // (#5422) A new plot a player founds at a body-local point: createAt with the next id, then MarkFounded.
     Plot* found(Vector3 bodyLocal, Vector3 facing = {});
     // (#5422) Give a plot the next founding number (one that has a number keeps it). The number stays with the plot through
-    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: clients don't get them.
+    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: a client's are the join blob's copy.
     static void MarkFounded(Plot& plot);
     // (#5422) The players' plots of this body, first founded first. Empty plots are left out (save drops them).
     std::vector<const Plot*> playerPlots() const;
@@ -445,7 +445,7 @@ public:
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
-    // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
+    // founded (#5422): write the founding numbers (false leaves them out); the join blob writes them (#5576)
     void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
     bool load(FILE* f);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload

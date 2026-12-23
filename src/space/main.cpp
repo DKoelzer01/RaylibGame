@@ -11565,7 +11565,7 @@ int main(int argc, char** argv)
             if (!loading) ConjuredField_Update(SimTime()); // conjured mana fields expire (#2789; a client has none: the host's edits reach it)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
             if (!loading) { PROFILE_SCOPE("gu: Caravan_Update"); Caravan_Update(world, frameDt); } // caravan visits (#3781)
-            if (!loading && !paused) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule, host only; not on an idle-paused server (#3776)
+            if (!loading && !paused) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule on the host, a client eases its copies (#5576); not on an idle-paused server (#3776)
             if (!loading && !paused) { PROFILE_SCOPE("gu: Arrival_HostTick"); Arrival_HostTick(world, frameDt); } // (#3778) survivor, arrivals, settlement needs; host only
             if (!loading) Arrival_UpdatePrompt(world, ViewEye(world), ViewDir(world), SurvivorUseOpen());
             if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)

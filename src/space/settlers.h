@@ -12,8 +12,8 @@ struct SettlerGoals { std::vector<Vector3> bed, table, work; };
 // (c.z + 0.5f) * kCellSize }), c the part's cell. In plot.parts order.
 SettlerGoals Settler_Goals(const Plot& plot);
 // The player's base on this body (#3778): of the plots a player founded (PlotSet::playerPlots), the one with the most
-// beds; on a tie, or with no beds, the one founded first. nullptr when a player founded none. Host only (clients have no
-// founding numbers).
+// beds; on a tie, or with no beds, the one founded first. nullptr when a player founded none. Only the host calls it: a
+// joined client has the founding numbers of the join blob's plots, none for a plot founded after it joined.
 const Plot* Settler_BasePlot(const Planetoid& body);
 // Whether player plot `a` makes a better base than `b`, by that rule (also across bodies).
 bool Settler_BetterBase(const Plot& a, const Plot& b);

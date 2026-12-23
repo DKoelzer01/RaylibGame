@@ -6,6 +6,7 @@
 #include "net.h"    // Net_IsAuthority: a joined client runs no schedule
 #include "scene.h"  // Scene::objects: the bodies to tick
 #include "world.h"  // WorldTime: the saved clock the hours are read from
+#include "simclock.h" // SimTime: when a client heard of a settler (#5576)
 #include <algorithm> // std::clamp: the needs stay in 0..1
 #include <cmath>     // fmod: the hour wraps at 24
 #include <raymath.h> // Vector3Distance: the nearest goal point
@@ -223,7 +224,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 }
 
 void Settlers_HostTick(Scene& world, float dt) {
-    if (gNetRole == NetRole::Client) { Settlers_ClientStep(dt, GetTime()); return; } // (#5576) the host runs them; ours ease toward its states
+    if (gNetRole == NetRole::Client) { Settlers_ClientStep(dt, SimTime()); return; } // (#5576) the host runs them; ours ease toward its states
     if (!Net_IsAuthority()) return;
     // The planner's owner is only updated while its body is in the scene: give the slot back once it is gone.
     if (gSchedPlanningOwner >= 0) {
@@ -401,6 +402,32 @@ TEST(SettlerSched, HostTickChangesDutyWithTheClockAndWalksToThePlotsBed) {
     Settlers_HostTick(world, 1.0f / 60.0f);
     SetWorldTime(before);
     Settlers().clear(); SettlerSched_All().clear(); world.objects.clear();
+}
+
+TEST(SettlerSched, AJoinedClientsHostTickEasesAndExpiresItsSettlers) { // (#5576)
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    const NetRole role = gNetRole;
+    const long long tick = gSimTick;
+    Settlers().clear(); SettlerSched_All().clear();
+    Settler s; s.netId = 7; s.body = "mirrortick"; s.pos = DVec3{ 0.0, 100.0, 0.0 };
+    s.netPos = { 1.0f, 100.0f, 0.0f }; s.netSeen = SimTime();
+    Settlers().push_back(s);
+    gNetRole = NetRole::Client;
+
+    Settlers_HostTick(world, 0.05f);
+    EXPECT_EQ(Settlers().size(), 1u);
+    if (!Settlers().empty()) {
+        EXPECT_GT(Settlers()[0].pos.x, 0.0);
+        EXPECT_LT(Settlers()[0].pos.x, 1.0);
+    }
+    gSimTick += (long long)((kSettlerNetTimeout + 1.0) * kSimHz); // unheard of for longer than the timeout
+    Settlers_HostTick(world, 0.05f);
+    EXPECT_TRUE(Settlers().empty());
+
+    gNetRole = role;
+    gSimTick = tick;
+    Settlers().clear();
 }
 
 TEST(SettlerSched, ASettlerThatTurnsIdleGivesUpItsSearch) {

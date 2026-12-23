@@ -617,7 +617,7 @@ namespace {
                 MsgSettlerState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 ++c.settlerMsgs;
                 c.lastSettlers = t;
-                if (gNetRole == NetRole::Client) Settlers_ApplyMirror(t, GetTime());
+                if (gNetRole == NetRole::Client) Settlers_ApplyMirror(t, SimTime());
                 return;
             }
             case NetMsg::RecruitResult: { // (#5576) the host's answer to our E at a survivor: the same subtitle as the host's player gets
@@ -1291,7 +1291,7 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f); // (#5576) with the founding numbers: a client finds the settlers' base plot (Settler_BasePlot) by them
+    plots.save(f); // (#5576) with the founding numbers, so a client's copy of these plots has them too (no client code reads them yet)
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
