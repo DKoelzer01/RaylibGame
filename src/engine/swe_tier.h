@@ -43,6 +43,8 @@
 // - Sources (pass n): a tile holding a running source is never D3 (its triggers and its neighbours' halos are vetoed,
 //   and a rectangle that would cover it is cut, below), so a source always pours into 2D outside the boxes. Pass l's
 //   bounding box took G's 30 m^3/s source in, and it poured into a full bottom cell under 5 m of water.
+// - Outlets (#4176): a tile with water on an outflow edge is never D3 either (cut along the edge): a box's side on
+//   the grid's edge is a wall, so a box there dammed the river (measured: outflow 4.4 to 0 m^3/s once one stood there).
 // - Hold (pass n): a box keeps its rectangle (decide's demotes inside it vetoed) until it has been quiet for
 //   TierConfig::regionHoldTicks (10 s): not grown, and none of its tiles with a K1/K2/K3/G2 trigger or airborne water
 //   (G1, a roof, is geometry and does not count); then it shrinks to the rectangles of the tiles still D3 (or goes). Pass l's one
