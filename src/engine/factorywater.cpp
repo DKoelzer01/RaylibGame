@@ -2,35 +2,11 @@
 #include "pipetanknet.h"
 #include "s0spot.h"
 
-#include <raymath.h>
-#include <algorithm>
-#include <cmath>
-
 namespace factorywater {
 namespace {
     static_assert(kNotS0 == s0spot::kNotS0 && kUmPerM3 == s0spot::kUmPerM3);
 
-    // The um s0spot::Take would find within reachM of local, read from the live water (the snapshot Query reads is a tick
-    // old). The same columns as s0spot::Spot::Take: keep the two alike.
-    int64_t SpotHeld(const Planetoid& body, Vector3 local, float reachM) {
-        if (s0spot::Take(body, local, reachM, 0) == kNotS0) return kNotS0; // moves nothing: whose point this is
-        const s0spot::Inputs& in = s0spot::Active()->inputs();
-        const swe::Hybrid& w = s0spot::Active()->water();
-        const int nx = w.g.nx(), ny = w.g.ny();
-        const float cellM = w.g.config().cellMm * 1e-3f, along = Vector3DotProduct(local, in.up);
-        const float x = Vector3DotProduct(local, in.east) / along * in.radius / cellM + 0.5f * (float)nx;
-        const float y = Vector3DotProduct(local, in.north) / along * in.radius / cellM + 0.5f * (float)ny;
-        const float z = Vector3Length(local) - in.floorRadius, r = std::min(reachM / cellM, (float)(nx + ny));
-        const int64_t lowUm = std::llround(((double)z - reachM) * 1e6), highUm = std::llround(((double)z + reachM) * 1e6);
-        int64_t held = 0;
-        for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(ny - 1, (int)(y + r + 1)); ++j)
-            for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(nx - 1, (int)(x + r + 1)); ++i) {
-                const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y;
-                if (dx * dx + dy * dy <= r * r && w.bedUm(i, j) < highUm) held += w.columnWaterAboveUm(i, j, lowUm);
-            }
-        return held;
-    }
-    constexpr S0Side kSpot = { s0spot::Take, s0spot::Pour, SpotHeld };
+    constexpr S0Side kSpot = { s0spot::Take, s0spot::Pour, s0spot::Takeable };
     S0Side s0 = kSpot;
     // Taking back a short pour: all the depth, nearest first, so the column just poured into gives it back.
     constexpr float kUndoReachM = 1000.0f;
@@ -47,9 +23,9 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um) { return Answer(s
 
 int64_t Scoop(const Planetoid& body, Vector3 local) {
     // Decided before taking: a short take could not go back where it came from (one column, maybe full or roofed).
-    const int64_t held = s0.held(body, local, kBucketReachM);
-    if (held == kNotS0) return kNotS0;
-    return held < kUmPerM3 ? 0 : Take(body, local, kBucketReachM, kUmPerM3);
+    const int64_t could = s0.takeable(body, local, kBucketReachM);
+    if (could == kNotS0) return kNotS0;
+    return could < kUmPerM3 ? 0 : Take(body, local, kBucketReachM, kUmPerM3);
 }
 
 int64_t Tip(const Planetoid& body, Vector3 local) {
@@ -87,8 +63,8 @@ namespace {
         pouredBackUm += added;
         return added;
     }
-    int64_t FakeHeld(const Planetoid&, Vector3, float) { return columnUm; }
-    const factorywater::S0Side kFake = { FakeTake, FakePour, FakeHeld };
+    int64_t FakeTakeable(const Planetoid&, Vector3, float) { return columnUm; }
+    const factorywater::S0Side kFake = { FakeTake, FakePour, FakeTakeable };
 }
 
 TEST(FactoryWater, NoSpotLeavesEveryPointToTheOldWater) { // (#5768)
