@@ -136,7 +136,7 @@ SCENARIO("world/devriver-views") {
     s.tags = { "scratch" };
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "20" } };
-    s.args = { "--window", "1280", "720", "--native-window", "--no-hud" }; // not --day: it pins one world sun over ours
+    s.args = { "--window", "1280", "720", "--native-window", "--no-hud", "--day" }; // --day pins the world sun; the planet is turned under it per view
     s.timeout = 800.0;
     s.record = false;
     s.needsRender = true;
@@ -166,7 +166,6 @@ SCENARIO("world/devriver-views") {
         Vector3 up = Vector3Normalize(eye);
         const Vector3 look = Vector3Normalize(at - eye);
         if (std::fabs(Vector3DotProduct(look, up)) > 0.98f) up = Vector3Normalize(Vector3CrossProduct(Vector3CrossProduct(Vector3{ 0, 1, 0 }, up), up) * -1.0f); // plan view: north up
-        c.camera(eye, at, up);
         // A fixed sun 50 degrees up, the same in every variant (the planet turns under a fixed world direction).
         const Vector3 n = Dir(v.atLat, v.atLon), east = Vector3Normalize(Vector3CrossProduct(Vector3{ 0, 1, 0 }, n));
         Vector3 sun = Vector3Normalize(n * 0.77f + east * 0.45f + Vector3CrossProduct(n, east) * 0.45f);
@@ -174,7 +173,23 @@ SCENARIO("world/devriver-views") {
             const Vector3 back = Vector3Normalize(Dir(v.eyeLat, v.eyeLon) - n * Vector3DotProduct(Dir(v.eyeLat, v.eyeLon), n));
             sun = Vector3Normalize(n * 0.64f + back * 0.72f + Vector3CrossProduct(n, back) * 0.27f);
         }
-        c.world.sunDirection = c.body->dirToWorld(sun);
+        if (gStart < 0.0) { // --day's sun is fixed in the world: stop the planet and turn it until that sun stands at `sun` here
+            c.body->spin = { 0.0f, 0.0f, 0.0f };
+            const Vector3 want = Vector3Normalize(c.world.sunDirection);
+            Vector3 best = c.body->rotation;
+            float most = -2.0f;
+            for (int x = 0; x < 360; x += 6)
+                for (int y = 0; y < 360; y += 6)
+                    for (int z = 0; z < 360; z += 6) {
+                        c.body->rotation = { (float)x, (float)y, (float)z };
+                        const float dot = Vector3DotProduct(c.body->dirToWorld(sun), want);
+                        if (dot > most) { most = dot; best = c.body->rotation; }
+                    }
+            c.body->rotation = best;
+            c.world.syncRenderPositions();
+            printf("devriver: sun for %s within %.0f degrees of the wanted one\n", v.name.c_str(), std::acos(std::min(most, 1.0f)) * RAD2DEG);
+        }
+        c.camera(eye, at, up);
         if (gStart < 0.0) { gStart = c.wall; gIdleSince = -1.0; }
         const double t = c.wall - gStart;
         if (!WorldIdle()) gIdleSince = -1.0;
