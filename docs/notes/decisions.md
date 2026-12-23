@@ -2253,7 +2253,16 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   pays 100-150% of list and receives 50-90%, enforced by the host. `/trade` works from anywhere for the stand-in trader,
   only while the host has the trader switched on.
 - Planner, revertible (board 7801): until haggling below the opening price exists, a trader quotes the tier's best price.
+- Planner, revertible (board 7504, #5757): "list" is the price the trader shows at that moment; the model's table offers
+  100-150% of it for what he sells and 50-90% for what he wants (6 sells + 3 wants in `trader_stock.txt`, GUESS goods).
+  No scarcity price exists yet, so list is the stock file's price.
 - Planner, revertible (board 7808): one purse per trader, shared by all players, saved with the world; a short trader
   buys only what it can pay for. Sizes in `resources/data/trader_purse.txt` are guesses.
 - Guess, revertible (#5643): the caravan's egg costs 120, as Otto's (was 12: buy from the caravan and sell to Otto made
   copper), and its purse is 1300.
+
+## River step 2: a floor is lifted no more than its height above the river's mouth (Planner, revertible, 2026-12-23, #2516)
+- Not a user ruling. The solved floor is raised by at most 100 m and by no more than today's level stands above its
+  river's mouth ("coast" rule, board 8340); cutting keeps 100 m. Within the user's "at most 120 m" ground change.
+- Counts at seed 42: land raised over 50 m 1.27% to 0.55%; falls over 5 m 4267 to 4249 (today 6734).
+- Step 2 stays off until the user has seen pictures.

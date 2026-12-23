@@ -21,11 +21,14 @@
 // water) is REFUSED: not simulated, what it held stays in the store, and the lake and the mass stand. It opens when the
 // floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot rise to meet the surface.)
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
-// Nothing in the game calls it yet: there is no terrain adapter, no chunk cache and no save hook.
+// Saving (SaveSite, below): only each column's water and the ledger. A loaded site starts with all its water at rest in the
+// store: momentum, 3D boxes, falling water, where water stood in a column, film drying clocks and the tick are lost.
+// Nothing in the game calls it yet: there is no terrain adapter and no chunk cache.
 //
 // Columns are region columns (i east, j north), heights micrometres above the region's floor, water volumes column
 // micrometres (swe::Ledger).
 
+#include "s0save.h"
 #include "swe_tier.h"
 
 #include <array>
@@ -129,6 +132,13 @@ public:
     int rebuilds() const { return nRebuilds; }           // windows built again in place for new floors
     bool visited(int i, int j) const { return waterUm(i, j) >= 0; }
 
+    // The saved state (SaveSite): the store with the window's water written into it, and the ledger, both with the drops
+    // that have not landed yet. Saving changes nothing. Loading is into a site that has had no update().
+    void saveIo(s0save::Io& io);
+    int64_t savedTotalUm() const; // totalUm() + the drops in the air
+    uint64_t savedHash() const;   // of every visited column's water and the ledger
+    const Config& config() const { return cfg; }
+
     Ledger ledger() const;
     int64_t totalUm() const;          // stored columns the window has not loaded + the window
     int64_t massErrorUm() const;      // totalUm() against the ledger: 0
@@ -156,6 +166,8 @@ private:
     };
 
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
+    std::map<uint32_t, Tile> savedTiles() const;
+    Ledger savedLedger() const;
     // A column the site already knows, for the build's floors: its total water and its floor in the window (-1: none).
     struct Known { int64_t total = -1, floor = -1; };
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
@@ -186,6 +198,8 @@ private:
     int nRebuilds = 0;
     int64_t loadedUm = 0;     // what the window was given (its ledger counts that as edits)
     int64_t dropTick = -1;    // the window's tick the last drop lands at
+    struct Drop { int i0, j0, i1, j1; int32_t depthUm; int64_t apply; }; // region columns
+    std::vector<Drop> dropped; // those that have not landed, for a save (and some that have, until the next drop)
     bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
     int nMoves = 0, nStale = 0;
@@ -193,6 +207,24 @@ private:
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;
+};
+
+// (#5739) The site's water as the sidecar file keeps it. The key is the world seed, the body and the region's size: not the
+// window. The game's glue holds one beside its Site and returns it from s0save::gHost.current. To load: build a Site, and
+// before its first update() call s0save::Load(s0save::PathFor(worldSave), saveSite); on any result but Ok build the Site
+// again (it fills as new).
+class SaveSite final : public s0save::Site {
+public:
+    SaveSite(s0sites::Site& site, uint32_t worldSeed, uint64_t bodyId) : site(site), seed(worldSeed), body(bodyId) {}
+    uint64_t key() const override;
+    void io(s0save::Io& io) override { site.saveIo(io); }
+    int64_t totalUm() const override { return site.savedTotalUm(); }
+    uint64_t stateHash() const override { return site.savedHash(); }
+
+private:
+    s0sites::Site& site;
+    uint32_t seed;
+    uint64_t body;
 };
 
 } // namespace s0sites

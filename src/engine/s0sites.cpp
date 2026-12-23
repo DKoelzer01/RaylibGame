@@ -18,6 +18,12 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 }
 constexpr int64_t kCellUm = 1000000; // swe::Config::cellMm and Terrain3::cellUm, as Build leaves them
 
+uint64_t Mix(uint64_t h, uint64_t v) { // FNV-1a over v's bytes
+    for (int b = 0; b < 8; ++b) h = (h ^ ((v >> (8 * b)) & 0xff)) * 0x100000001b3ull;
+    return h;
+}
+constexpr uint64_t kHashStart = 0xcbf29ce484222325ull;
+
 } // namespace
 
 int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
@@ -350,6 +356,7 @@ void Site::swapIn(Built b) {
     refloor = false;
     loadedUm = 0;
     dropTick = -1;
+    dropped.clear(); // all landed: the swap waits for them
     srcRate = 0;
     const int W = cfg.window;
     for (int y = 0; y < W; y += 16)
@@ -431,6 +438,10 @@ int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
         for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i)
             if (!loaded(i, j)) return -1;
     dropTick = h->receiveDrop(i0 - ox, j0 - oy, i1 - ox, j1 - oy, depthUm);
+    // a drop lands in the tick that starts at its apply tick
+    dropped.erase(std::remove_if(dropped.begin(), dropped.end(), [&](const Drop& d) { return d.apply < h->tickNo(); }), dropped.end());
+    if (depthUm > 0)
+        dropped.push_back({ std::min(i0, i1), std::min(j0, j1), std::max(i0, i1), std::max(j0, j1), depthUm, dropTick });
     return dropTick;
 }
 
@@ -531,6 +542,86 @@ int64_t Site::massErrorUm() const {
     return totalUm() - (l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated + l.edits);
 }
 
+std::map<uint32_t, Site::Tile> Site::savedTiles() const {
+    std::map<uint32_t, Tile> out = store;
+    if (!h) return out;
+    for (int j = oy; j < oy + cfg.window; ++j)
+        for (int i = ox; i < ox + cfg.window; ++i) {
+            if (!loaded(i, j)) continue;
+            Tile& t = out[TileKey(i, j)];
+            t.um[TileCell(i, j)] = waterUm(i, j);
+            t.seen.set(TileCell(i, j));
+        }
+    for (const Drop& d : dropped) {
+        if (d.apply < h->tickNo()) continue; // landed
+        for (int j = d.j0; j <= d.j1; ++j)
+            for (int i = d.i0; i <= d.i1; ++i) out[TileKey(i, j)].um[TileCell(i, j)] += d.depthUm;
+    }
+    return out;
+}
+
+Ledger Site::savedLedger() const {
+    Ledger l = ledger();
+    l.edits += savedTotalUm() - totalUm();
+    return l;
+}
+
+int64_t Site::savedTotalUm() const {
+    int64_t sum = totalUm();
+    for (const Drop& d : dropped)
+        if (h && d.apply >= h->tickNo()) sum += (int64_t)(d.i1 - d.i0 + 1) * (d.j1 - d.j0 + 1) * d.depthUm;
+    return sum;
+}
+
+uint64_t Site::savedHash() const {
+    uint64_t x = kHashStart;
+    for (const auto& [key, t] : savedTiles())
+        for (int c = 0; c < 256; ++c)
+            if (t.seen[c]) x = Mix(Mix(Mix(x, key), (uint64_t)c), (uint64_t)t.um[c]);
+    const Ledger l = savedLedger();
+    for (const int64_t v : { l.generated, l.sourced, l.sunk, l.leftEdges, l.evaporated, l.edits }) x = Mix(x, (uint64_t)v);
+    return x;
+}
+
+// The words: the ledger, the number of tiles, then per tile (keys ascending) its key, the visited bits and one um for
+// each visited column.
+void Site::saveIo(s0save::Io& io) {
+    if (!io.saving() && (h || pend || !store.empty())) return io.fail(); // only into a new site
+    std::map<uint32_t, Tile> tiles = io.saving() ? savedTiles() : std::map<uint32_t, Tile>{};
+    Ledger l = io.saving() ? savedLedger() : Ledger{};
+    for (int64_t* v : { &l.generated, &l.sourced, &l.sunk, &l.leftEdges, &l.evaporated, &l.edits }) io.value(*v);
+    const size_t n = io.count(tiles.size(), sizeof(uint32_t) + 4 * sizeof(uint64_t));
+    auto it = tiles.begin();
+    int64_t prev = -1;
+    for (size_t k = 0; k < n && io.ok(); ++k) {
+        uint32_t key = io.saving() ? it->first : 0;
+        io.value(key);
+        Tile read;
+        Tile& t = io.saving() ? (it++)->second : read;
+        for (int w = 0; w < 4; ++w) {
+            uint64_t bits = 0;
+            for (int b = 0; b < 64; ++b) bits |= (uint64_t)t.seen[w * 64 + b] << b;
+            io.value(bits);
+            for (int b = 0; b < 64; ++b) t.seen[w * 64 + b] = (bits >> b) & 1;
+        }
+        for (int c = 0; c < 256; ++c) {
+            if (!t.seen[c]) continue;
+            io.value(t.um[c]);
+            if (t.um[c] < 0) io.fail();
+        }
+        if (io.saving()) continue;
+        if ((int64_t)key <= prev || (int)(key & 0xffff) >= cfg.regionNx / 16 || (int)(key >> 16) >= cfg.regionNy / 16) return io.fail();
+        prev = key;
+        store.emplace(key, t);
+    }
+    if (!io.saving()) past = l;
+}
+
+uint64_t SaveSite::key() const {
+    const Config& c = site.config();
+    return Mix(Mix(Mix(Mix(kHashStart, seed), body), (uint64_t)c.regionNx), (uint64_t)c.regionNy);
+}
+
 } // namespace s0sites
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -538,6 +629,7 @@ int64_t Site::massErrorUm() const {
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <thread>
 
@@ -1306,6 +1398,142 @@ TEST(S0Sites, FullWindowMoveTimesArePrinted) {
     std::printf("s0sites 256x256x32: first window build %.1f ms; 3 moves, worst: build (job) %.1f ms, swap %.1f ms, frame "
                 "at a move %.1f ms; frame without a move %.2f ms\n",
                 firstBuild, build, swap, moving, steady);
+}
+
+// (#5739) Saving. A save file in a directory of its own.
+struct SaveFile {
+    std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                (std::string("s0sites-") + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+    std::string path;
+    SaveFile() {
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        path = s0save::PathFor((dir / "world.sav").string());
+    }
+    ~SaveFile() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
+};
+
+// A drained and pumped lake, a river, the walk away and back: the store and the window both hold changed water.
+TEST(S0Sites, SaveAndLoadKeepEveryColumnsWater) {
+    const Config c = Small();
+    const auto src = std::make_shared<FnSource>(Block);
+    SaveFile file;
+    Site s(c, src);
+    s.update(110, 100);
+    for (int t = 0; t < 400; ++t) s.tick();
+    Walk(s, 110, 310, 100);
+    ASSERT_FALSE(s.loaded(103, 99));
+    ASSERT_GT(s.pourUm(103, 99, 250000), 0); // a stored column
+    ASSERT_GT(s.pourUm(310, 100, 700000), 0); // a loaded one
+    const uint64_t window = s.window()->stateHash();
+    const int64_t total = s.totalUm();
+    s0sites::SaveSite from(s, 1234, 2);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    EXPECT_EQ(s.window()->stateHash(), window); // saving changes nothing
+    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(from.totalUm(), total);
+
+    Site b(c, src);
+    s0sites::SaveSite into(b, 1234, 2);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.totalUm(), total);
+    EXPECT_EQ(into.stateHash(), from.stateHash());
+    EXPECT_EQ(b.massErrorUm(), 0);
+    for (int j = 0; j < c.regionNy; ++j)
+        for (int i = 0; i < c.regionNx; ++i) ASSERT_EQ(b.waterUm(i, j), s.waterUm(i, j)) << i << ", " << j;
+    // the window built again takes the saved water, and generates nothing twice
+    b.update(110, 100);
+    EXPECT_EQ(b.waterUm(103, 99), s.waterUm(103, 99));
+    EXPECT_EQ(b.ledger().generated, s.ledger().generated);
+    EXPECT_EQ(b.totalUm(), total);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+// Water at rest: the loaded site's window is the saved one, to its hash.
+TEST(S0Sites, ALoadedRestingLakeGivesTheSameWindow) {
+    const Config c = Small();
+    const auto src = std::make_shared<FnSource>(Basin);
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(100, 100);
+    for (int t = 0; t < 40; ++t) s.tick();
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    b.update(100, 100);
+    for (int t = 0; t < 40; ++t) b.tick();
+    EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
+    EXPECT_EQ(into.stateHash(), from.stateHash());
+}
+
+// The counted water of a deep lake, and a drop that has not landed when the game is saved.
+TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
+    const Config c = Tall(100);
+    const auto src = std::make_shared<FnSource>(DeepLake(100));
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    ASSERT_GT(s.countedUm(30, 30), 0);
+    ASSERT_GE(s.receiveDrop(30, 30, 33, 33, 800000), 0);
+    s.tick();
+    const int64_t all = (int64_t)kLakeCols * 100 * kM + 16 * 800000;
+    ASSERT_EQ(s.totalUm(), all - 16 * 800000); // in the air
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.totalUm(), all);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(b.waterUm(30, 30), 100 * kM + 800000);
+    b.update(32, 32);
+    EXPECT_EQ(b.totalUm(), all);
+    EXPECT_GT(b.countedUm(30, 30), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectCapped(b, c));
+    // after it has landed it is not saved twice
+    for (int t = 0; t < 20; ++t) s.tick();
+    EXPECT_EQ(s.totalUm(), all);
+    EXPECT_EQ(from.totalUm(), all);
+}
+
+// Saved in the middle of a splash, with 3D boxes live: every um is in some column.
+TEST(S0Sites, SaveDuringASplashKeepsTheWater) {
+    Config c = Tall(100);
+    c.tier.maxCells3 = 200000; // as DropOnADeepLake: the default leaves the drop in 2D
+    const auto src = std::make_shared<FnSource>(DeepLake(100));
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    for (int t = 0; t < 40; ++t) s.tick();
+    ASSERT_GE(s.receiveDrop(30, 30, 33, 33, 800000), 0);
+    for (int t = 0; t < 100 && !s.window()->hasBox(); ++t) s.tick();
+    ASSERT_TRUE(s.window()->hasBox());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_TRUE(s.window()->hasBox());
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.totalUm(), from.totalUm());
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
+    const auto src = std::make_shared<FnSource>(Basin);
+    SaveFile file;
+    Site s(Small(), src), b(Small(), src);
+    s.update(100, 100);
+    s0sites::SaveSite from(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    s0sites::SaveSite otherSeed(b, 2, 1), otherBody(b, 1, 2);
+    EXPECT_EQ(s0save::Load(file.path, otherSeed), s0save::Result::Mismatch);
+    EXPECT_EQ(s0save::Load(file.path, otherBody), s0save::Result::Mismatch);
+    EXPECT_EQ(b.totalUm(), 0);
+    Config wide = Small();
+    wide.window = 128; // the window is not part of the key
+    Site w(wide, src);
+    s0sites::SaveSite intoWide(w, 1, 1);
+    EXPECT_EQ(s0save::Load(file.path, intoWide), s0save::Result::Ok);
+    EXPECT_EQ(w.totalUm(), s.totalUm());
+    EXPECT_EQ(s0save::Load(file.path, from), s0save::Result::Damaged); // a site already running
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 } // namespace

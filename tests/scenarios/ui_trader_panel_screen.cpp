@@ -28,7 +28,7 @@ SCENARIO("trader/panel-screen") {
         // would settle as the fallback, "the trader is busy"). So the dev-backend command replays a fixture instead.
         const bool ok = PtLlm_WriteFile("trader_panel_fixture.json",
             "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
-            "\"offer warm\\nTwo eggs for two silver.\\nsell egg 2 100\\n\"},\"finish_reason\":\"stop\"}]}");
+            "\"offer warm\\nTwo eggs for two silver.\\nsell egg 2 130\\n\"},\"finish_reason\":\"stop\"}]}");
         c.check("fixture written", ok);
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
@@ -70,7 +70,7 @@ SCENARIO("trader/panel-screen") {
         c.check("trader line landed", TraderPanel_TestLineCount() == 2);
         c.check("no partials", TraderPanel_TestStreaming() == "");
         // egg 120 copper, stock 32 (resources/data/trader_stock.txt): a neutral player pays 150 a piece. The fixture's model
-        // price (100) disagrees with the rule price, so the shown line is the template and the deal settles at 150.
+        // price (130) disagrees with the rule price, so the shown line is the template and the deal settles at 150.
         // (#5643) an offer moves nothing until the player agrees
         c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 300 copper?", TraderPanel_TestStatus());
         c.check("nothing moved yet", inventory.count("egg") == 0 && survival.copper == 1000, std::to_string(survival.copper));

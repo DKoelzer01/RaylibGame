@@ -127,6 +127,10 @@ void VoiceRuntime_OnPacket(int playerId, unsigned int seq, const unsigned char* 
     VoicePlayback_PushPacket(playerId, seq, bytes, len);
 }
 
+void VoiceRuntime_DropPlayer(int playerId) {
+    if (playerId >= 0 && playerId < kVoiceMaxPlayers) FreeSlot(playerId);
+}
+
 void VoiceRuntime_Update(float dt, Vector3 listenerPos) {
     VoicePlayback_Update(dt, DVec3(listenerPos), g_posFn);
     for (int id = 0; id < kVoiceMaxPlayers; ++id) {
