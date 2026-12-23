@@ -153,17 +153,17 @@ namespace {
         Status_Apply(sv.status, (StatusKind)status);
     }
     // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
-    static std::string HitTurnedCaption(uint8_t outcome, const std::string& name) {
-        if (outcome & 1) return "Parried! The " + name + " staggers";
+    static std::string HitTurnedCaption(uint8_t outcome, const std::string& name, bool resists = false) {
+        if (outcome & 1) return resists ? "You parry the " + name : "Parried! The " + name + " staggers"; // (#3686, GUESS wording) a resister may hold, and the wire does not say
         if (outcome & 2) return "You dodge the " + name;
         if (outcome & 4) return "You block the " + name;
         return "";
     }
     // (#3907) The caption of a creature's strike, as the host's (animals.cpp): missed, turned aside (melee kinds only) or landed; "" none.
-    static std::string HitMeleeCaption(const MsgDamage& dm, const std::string& name, const std::string& sayHit) {
+    static std::string HitMeleeCaption(const MsgDamage& dm, const std::string& name, const std::string& sayHit, bool resists = false) {
         if (dm.hitFx == 4) return name + " misses";
         const bool melee = dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee;
-        if (dm.hitFx != 1) return melee ? HitTurnedCaption(dm.outcome, name) : std::string(); // (#4021) turned aside reads by caption too; never a toast
+        if (dm.hitFx != 1) return melee ? HitTurnedCaption(dm.outcome, name, resists) : std::string(); // (#4021) turned aside reads by caption too; never a toast
         return name + " " + (!sayHit.empty() ? sayHit : std::string(dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you"));
     }
     // The hit's sound and shove and its caption (returned; "" none).
@@ -187,7 +187,7 @@ namespace {
             const auto sp = Animals_SpeciesOf(ai);
             if (sp.second.empty()) return "";
             const CreatureSpec* cs = Creature_Spec(sp.first);
-            line = HitMeleeCaption(dm, sp.second, cs ? cs->sayHit : std::string());
+            line = HitMeleeCaption(dm, sp.second, cs ? cs->sayHit : std::string(), cs && cs->parryResist);
         }
         if (!line.empty()) Subtitles_Event(line, dm.hitFx != 4, &at, Audio_GetListener()); // (a miss is not important, as the host's)
         return line;
@@ -1527,6 +1527,7 @@ TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {
 
 TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
     EXPECT_EQ(HitTurnedCaption(1, "boar"), "Parried! The boar staggers");
+    EXPECT_EQ(HitTurnedCaption(1, "sentinel", true), "You parry the sentinel") << "(#3686) no stagger claimed for a resister";
     EXPECT_EQ(HitTurnedCaption(2, "boar"), "You dodge the boar");
     EXPECT_EQ(HitTurnedCaption(4, "boar"), "You block the boar");
     EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
