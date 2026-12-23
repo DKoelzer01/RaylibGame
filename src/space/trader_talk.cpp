@@ -53,7 +53,9 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     if (!ClauseShape(clause)) return false;
     const std::string f = Flat(clause);
     if (Says(f, { "copper", "coppers", "silver", "silvers", "gold", "coin", "coins", "platinum" })) return false;
-    if (!Trader_ClauseAgrees(TraderRecord{}, clause, "")) return false;  // an empty stock: no amount can agree
+    TraderRecord unpriced = trader;  // the goods are known, so "two eggs" counts them, but no amount can agree
+    for (TraderStockEntry& e : unpriced.stock) e.priceCopper = 0;
+    if (!Trader_ClauseAgrees(unpriced, clause, "")) return false;
     if (r.action == "talk") return true;
     for (const TraderStockEntry& e : trader.stock) {
         if (e.item == r.good) continue;
@@ -249,6 +251,15 @@ TEST(TraderTalkReply, BadClausesAreDropped) {
         EXPECT_EQ(got, "offer flat\nGood eggs.|For egg, one silver fifty each.\nsell egg 2 150\n") << bad;
         EXPECT_NE(why, "") << bad;
     }
+}
+
+TEST(TraderTalkReply, CountedGoodsAreNoMoney) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    std::string why;
+    EXPECT_EQ(Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nTwo eggs for you.\n", &why),
+              "offer warm\nTwo eggs for you.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(why, "");
 }
 
 TEST(TraderTalkReply, TalkKeepsTheModelsAnswerAndNeutralLineOnlyOnAFailedCheck) {
