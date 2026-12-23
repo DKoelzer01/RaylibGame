@@ -1,0 +1,39 @@
+#ifndef FACTORYWATER_H
+#define FACTORYWATER_H
+
+// (#5768) The factory's side of S0 water: the waterworks intake, the outlets and the water bucket take and pour through
+// here, in integer column micrometres (1 um on a 1 m column = 1 ml). kNotS0: the old water decides this point, and the
+// caller calls Fluid:: as before. The S0 side is a stub that always says so until the game glue (s0spot::Take / Pour,
+// with these signatures) exists. Water only (kind 0). Main thread.
+
+#include <raylib.h>
+#include <cstdint>
+
+class Planetoid;
+
+namespace factorywater {
+
+constexpr int64_t kUmPerM3 = 1'000'000;
+constexpr int64_t kNotS0 = -1;
+constexpr float kBucketReachM = 1.5f;
+
+struct S0Side {
+    int64_t (*take)(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm); // kNotS0, or 0..wantUm
+    int64_t (*pour)(const Planetoid& body, Vector3 local, int64_t um);                   // kNotS0, or 0..um
+};
+void SetS0Side(const S0Side* side); // null: the stub. Tests, and the glue later
+
+// kNotS0, or what was removed (0: dry). Any other negative answer counts as 0, never as the old water's turn.
+int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm);
+// kNotS0, or what was added (0: no room).
+int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
+// A bucketful: kNotS0, or what the bucket took (at least half of 1 m^3). Less than that is put back and returns 0.
+int64_t Scoop(const Planetoid& body, Vector3 local);
+
+// The pipes count in world fill units (15625/255 ml, pipetanknet.h). The um of `units`, rounded down; `carry` (1/255 ml)
+// keeps the rest for the next call, so the sum over calls is exact.
+int64_t UmFromUnits(int64_t units, int64_t& carry);
+
+} // namespace factorywater
+
+#endif

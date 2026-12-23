@@ -14,6 +14,7 @@
 #include "tools.h"
 #include "plots.h"
 #include "fluid.h"
+#include "factorywater.h"
 #include "ores.h"
 #include "plantedfault.h"
 
@@ -208,7 +209,10 @@ bool TerrainTool_Bucket(Scene& world) {
             const Vector3 q = Vector3Add(world.camera.position, Vector3Scale(dir, s));
             if (!IsUnderwater(world, q)) continue;
             found = true;
-            if (Fluid::Take(body, body.toLocal(q), 1.0f, 1.5f) >= 0.5f && inventory.remove("bucket", 1)) {
+            const Vector3 at = body.toLocal(q);
+            const int64_t um = factorywater::Scoop(body, at); // (#5768) S0's water first
+            const bool got = um == factorywater::kNotS0 ? Fluid::Take(body, at, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0;
+            if (got && inventory.remove("bucket", 1)) {
                 inventory.add("water_bucket", 1);
                 terrainTool.heldTool = "water_bucket";
                 PlayerCue_Play(PlayerCue::WaterScoop);
@@ -222,7 +226,11 @@ bool TerrainTool_Bucket(Scene& world) {
     } else {
         const Vector3 up = Vector3Normalize(hit.local);
         const int poured = Fluid::BucketKind(from); // the kind the bucket holds
-        Fluid::Pour(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.6f)), 1.0f, poured);
+        const Vector3 at = Vector3Add(hit.local, Vector3Scale(up, 0.6f));
+        // (#5768) S0 takes water only; other kinds stay in the old sim.
+        const int64_t um = poured == 0 ? factorywater::Pour(*hit.planetoid, at, factorywater::kUmPerM3) : factorywater::kNotS0;
+        if (um == 0) { Toast("No room to pour here"); return true; }
+        if (um == factorywater::kNotS0) Fluid::Pour(*hit.planetoid, at, 1.0f, poured);
         ParticleBurst splash;
         splash.kind = ParticleKind::Splash; splash.color = poured > 0 ? Color{ 255, 140, 40, 230 } : Color{ 150, 190, 235, 220 };
         splash.count = 18; splash.size = 0.08f; splash.life = 0.9f; splash.speed = 2.5f; splash.spread = 0.7f;
