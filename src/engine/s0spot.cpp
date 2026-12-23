@@ -271,10 +271,11 @@ void StartBuild(uint64_t bodyId, Maker make, JobSystem& js) {
     gTried = true;
     gPend = std::make_shared<Pending>();
     gPend->body = bodyId;
+    // background: a build of many seconds must not keep WorldIdle() false (foregroundIdle)
     js.submit(1.0f, [p = gPend, make = std::move(make)] {
         p->spot = make(p->why);
         p->done.store(true);
-    });
+    }, true);
 }
 
 void Poll() {
@@ -562,6 +563,7 @@ TEST(S0Spot, ABuildOnAWorkerIsNotSeenUntilTheSwap) {
         return spot;
     }, js);
     while (!built.load()) std::this_thread::yield();
+    EXPECT_TRUE(js.foregroundIdle()) << "the world does not wait for the build";
     s0spot::Poll();
     s0spot::Sample s;
     EXPECT_EQ(s0spot::Active(), nullptr);
