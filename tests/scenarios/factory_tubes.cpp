@@ -70,6 +70,7 @@ SCENARIO("factory/tubes") {
     });
     s.step("every stone arrives after the load", 60.0, [](ScenarioCtx& c) {
         if (c.frame - R.loadFrame < 20) return false; // the layouts reach the factory
+        R.body = c.body->id; // a load makes the bodies anew, with new ids
         Factory::Sync(c.world);
         c.waitingFor("the destination to hold every stone");
         if (Stone(R.to) < kStone && c.t < 45.0) return false;
