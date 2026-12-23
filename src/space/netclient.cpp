@@ -202,6 +202,17 @@ namespace {
         if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
         DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
     }
+    // (#5637) The host's saved rules replace ours once; then every change of ours goes to it, two a second at most.
+    void SyncPickupRules(NetClient& c) {
+        if (!c.inventory || !c.pickupSynced) return;
+        auto& mine = c.inventory->pickup.keepUpTo;
+        if (c.pickupPending) { mine = c.pickupSent; c.pickupPending = false; return; }
+        if (c.state != NetClient::State::Joined || mine == c.pickupSent || GetTime() - c.pickupSentAt < 0.5) return;
+        c.pickupSent = mine; c.pickupSentAt = GetTime();
+        MsgPickupRules m;
+        for (const auto& [item, n] : mine) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
+        SendMsg(c, m);
+    }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
@@ -310,6 +321,15 @@ namespace {
                 ++c.inventoryDeltas;
                 if (c.inventory) ApplyInventoryDelta(*c.inventory, d);
                 else c.pendingInventory.push_back(d); // (#803) before the game attached its inventory: kept for then
+                return;
+            }
+            case NetMsg::PickupRules: { // (#5637) the rules the host has saved for us, at the join
+                MsgPickupRules m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                c.pickupSent.clear();
+                for (const auto& [item, n] : m.rules) c.pickupSent[item] = (int)n;
+                c.pickupSynced = c.pickupPending = true;
+                SyncPickupRules(c);
                 return;
             }
             case NetMsg::PlotEdit: { // (#330) in the server's order; a host in this process already changed the world
@@ -813,6 +833,7 @@ const char* NetClient_StateName(NetClient::State s) {
 bool NetClient_Connect(NetClient& c, const char* address, const std::string& name, const std::string& password) {
     if (!Host_Listening()) { std::string err; if (!Net_Init(err)) { c.state = NetClient::State::Closed; return false; } }
     c.name = name; c.password = password;
+    c.pickupSynced = c.pickupPending = false; c.pickupSent.clear(); // (#5637)
     c.conn = Net_Connect(address);
     if (!c.conn) { c.state = NetClient::State::Closed; return false; }
     if (Host_Listening()) Host_SetLocalClient(c.conn); // a host in this process receives for us
@@ -827,6 +848,7 @@ void NetClient_Update(NetClient& c) {
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
+    SyncPickupRules(c);
     if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
@@ -1832,6 +1854,16 @@ TEST(NetClientDamage, VictimNumbersSplitAndTurnedAsideFloatNothing) {
 
 // (#4325) A joiner hears a change twice at worst (hostserver.cpp:632-633): the TreePlants apply path must leave
 // the store alone on a double delivery, so a snapshot and a change are each applied twice here.
+TEST(NetClientPickup, TheHostsSavedRulesReplaceOurs) { // (#5637)
+    NetClient c; c.state = NetClient::State::Joined;
+    NetMessage msg; NetWriter w; NetWrite(w, MsgPickupRules{ { { "stone", 200 }, { "dirt", 0 } } }); msg.data = w.bytes;
+    OnMessage(c, msg); // heard before an inventory is attached
+    Inventory inv; inv.pickup.leave("iron_ore");
+    c.inventory = &inv;
+    SyncPickupRules(c);
+    EXPECT_EQ(inv.pickup.keepUpTo, (std::unordered_map<std::string, int>{ { "stone", 200 }, { "dirt", 0 } }));
+}
+
 TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
     const NetRole savedRole = gNetRole; // the apply half runs only for a client (netclient.cpp:636)
     TreePlants_Reset(); gNetRole = NetRole::Client;

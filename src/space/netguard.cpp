@@ -46,6 +46,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::BarterRequest: return { 2, 6 }; // (#3781) a barter click
         case NetMsg::TradeRequest: return { 2, 6 }; // (#4032) a trade command, as a gear bench op
         case NetMsg::ForgeAction: return { 10, 24 }; // (#1613) a stroke a click, a few a second; the host's stroke queue and cap are checked behind this
+        case NetMsg::PickupRules: return { 4, 8 };   // (#5637: a change of the rules; the client sends at most two a second)
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }

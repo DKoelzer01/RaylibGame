@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <functional>
 #include <vector>
 
@@ -113,6 +114,7 @@ enum class NetMsg : uint8_t {
     RitualRequest = 89, // client -> server (#5443): start a ritual; the server takes the site, the cost and the gates from its own copy of the player
     RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is another branch's)
+    PickupRules = 102,  // client -> server (#5637): a joined player's whole set of pickup rules; server -> owner once at join: the set it has saved (98-101 are others')
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -343,6 +345,8 @@ struct MsgTrapFx {
 constexpr int kNetArmourSlots = 4; // (#3345) mirrors kArmourSlots in armour.h
 struct MsgArmourOp { uint8_t op = 0; uint8_t slot = 0; std::string item, data; }; // (#3345) op 1 wear: item class + record (as MsgSetGem); op 2 take off: slot (0 head, 1 chest, 2 legs, 3 feet)
 struct MsgArmourWorn { std::string item[kNetArmourSlots], data[kNetArmourSlots]; }; // (#3345) the whole worn set; "" = nothing worn
+constexpr size_t kNetPickupRulesMax = 64, kNetPickupItemMax = 48; // (#5637) 64 rules of 48 characters stay under a client message's 4096 bytes
+struct MsgPickupRules { std::vector<std::pair<std::string, uint32_t>> rules; }; // (#5637) item -> the most to hold (0 = leave); the whole set
 constexpr size_t kMaxTomePageId = 32, kMaxTomePages = 128; // (#2592) a page id's length, and the pages one TomePages carries
 constexpr size_t kMaxFocusItemId = 32, kMaxFocusProgram = 400, kFocusSlots = 6; // (#2595) focus item id, program length, and slots
 struct MsgTomeUnlock { std::string page; }; // (#2592) a page id (tome.txt), at most kMaxTomePageId characters
@@ -712,7 +716,9 @@ bool NetRead(NetReader& r, MsgGearBench& m);
 void NetWrite(NetWriter& w, const MsgArmourOp& m); // (#3345)
 bool NetRead(NetReader& r, MsgArmourOp& m);
 void NetWrite(NetWriter& w, const MsgArmourWorn& m);
+void NetWrite(NetWriter& w, const MsgPickupRules& m); // (#5637)
 bool NetRead(NetReader& r, MsgArmourWorn& m);
+bool NetRead(NetReader& r, MsgPickupRules& m);
 void NetWrite(NetWriter& w, const MsgSkillSpend& m);
 bool NetRead(NetReader& r, MsgSkillSpend& m);
 void NetWrite(NetWriter& w, const MsgTomeUnlock& m);
