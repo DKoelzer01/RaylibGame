@@ -122,7 +122,8 @@ SCENARIO("world/s0-world") {
         c.check("exact mass", w.site()->massErrorUm() == 0, std::to_string(w.site()->massErrorUm()));
         c.metric("window build (ms)", w.site()->lastBuildMs(), "ms");
         c.metric("window swap (ms)", w.site()->lastSwapMs(), "ms");
-        const int64_t before = w.site()->totalUm();
+        // held: the pump's next request (its collect call asked again) goes back into the window at a save
+        const int64_t before = w.site()->totalUm() + w.heldUm();
         factorywater::Pour(*c.body, At(160.5f, 0.5f, 4.5f), 2 * factorywater::kUmPerM3, 8); // still queued at the save
         c.check("the save", SaveWorld(c.world));
         gSavedUm = before + 2 * factorywater::kUmPerM3;
