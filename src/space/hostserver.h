@@ -213,6 +213,7 @@ std::string Host_SessionUuid(uint32_t session); // (#1086) the player's id (from
 double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silence before a connection counts as gone
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
 bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
+bool Host_TestKill(uint32_t session);                                           // (tests) a remote player dies, as its survival step marks it; false: no such player or dead
 bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
 float Host_TestLanding(uint32_t session, float impactSpeed);                    // (tests) a remote player's touchdown as the host applies it, from full health: health lost; -1: no such player
 float Host_TestFoodDrain(class Scene& world, uint32_t session, float temperature); // (tests) food a remote player loses in 1 s of the host's survival steps, from 50 food at this felt temperature; -1: no such player
