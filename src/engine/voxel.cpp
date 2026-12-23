@@ -1409,8 +1409,8 @@ const RiverCaveSet* PlanetField::riverCaves() const {
         auto set = std::make_unique<RiverCaveSet>(RiverCaves_Build(*this));
         riverState->cavesHash = net->contentHash() * 1099511628211ull ^ RiverCaves_Hash(*set);
         riverState->caves = std::move(set);
-        printf("rivers: underground records %zu sinks, %zu springs, hash %016llx\n", riverState->caves->sinks.size(),
-               riverState->caves->springs.size(), (unsigned long long)riverState->cavesHash);
+        printf("rivers: underground records %zu sinks, %zu springs, %zu spring falls, hash %016llx\n", riverState->caves->sinks.size(),
+               riverState->caves->springs.size(), riverState->caves->springFalls.size(), (unsigned long long)riverState->cavesHash);
     });
     return riverState->caves.get();
 }

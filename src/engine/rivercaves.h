@@ -7,18 +7,23 @@
 // RAYLIBGAME_RIVER_CAVES (off by default): off, Build gives an empty set. Placement runs on a finished network, as a second
 // stage of S2.
 //
-// Written by RiverCaves_Build from (seed, network, ground, strata); the records are read by nobody yet. Units: points body-local m,
+// Written by RiverCaves_Build from (seed, network, ground, strata); the records are read by nobody yet. After placement,
+// RiverCaves_Finish derives, in the contract's order, the surface share of each reach and then the spring falls (record 2);
+// they are not in the .rivers file yet, and RiverNetwork::waterfalls() does not list the spring falls. Units: points body-local m,
 // directions unit vectors, levels and heights m above sea level, areas m^2 of drainage, shares Q10 (1024 = all the flow;
 // the sink share, not the play flow share). Reach id = the bake cell of its upstream node. RiverCaves_Hash covers every
 // record field.
 
+#include "rivers.h"
 #include <raylib.h>
 #include <cstdint>
 #include <vector>
 
 class PlanetField;
 
-constexpr uint32_t kRiverCaveVersion = 2;
+constexpr uint32_t kRiverCaveVersion = 3;
+// A mouth this far over its river is a fall (contract: 5 m; 1 cm of float rounding).
+constexpr float kSpringFallDrop = 4.99f;
 
 // Where a small stream entering karst goes underground; its bed below is dry down to the spring.
 struct SinkRecord {
@@ -58,10 +63,33 @@ struct RiverMouthRecord {
     Vector3 outward{};
 };
 
+// Record 2's fields for a reach the sinks take water from; a reach without one has surface share 1024 and is not dry.
+struct ReachFlowRecord {
+    int32_t reach = -1;
+    uint16_t surface = 1024; // Q10: the part of the natural discharge still on the surface
+    float dryFrom = 1.0f;    // 0..1 along the reach; 1 = not dry (only a surface share of 0 is dry)
+};
+
+// Record 2's fall of cause "spring": lip the mouth, down the mouth's outward direction, half width the passage radius (of
+// the spring's first sink), depth 0 (not fixed yet), a plunge pool sized as a river fall's.
+struct SpringFallRecord {
+    int32_t spring = -1;
+    int32_t reach = -1; // the receiving river's
+    RiverNetwork::Fall fall{};
+};
+
+// What RiverCaves_Finish reads of a network node (RiverNetwork::Node).
+struct CaveFlowNode { int parent = -1; float area = 0.0f; int cell = -1; };
+
 struct RiverCaveSet {
     std::vector<SinkRecord> sinks;
     std::vector<SpringRecord> springs;
     std::vector<RiverMouthRecord> mouths;
+    std::vector<ReachFlowRecord> reaches;
+    std::vector<SpringFallRecord> springFalls; // counted apart from the river's falls
+    // Spring-fall funnel, not part of the record: of all springs, those whose wall reaches a fall mouth's height, of
+    // those on limestone, of those with a passage that fits; and those the 1 in 20 draw picked (fitting or not).
+    int fallWall = 0, fallRock = 0, fallRoom = 0, fallDrawn = 0;
     // Counts for the judge, not part of the record. An entry: a stream under 4 km^2 that comes onto karst and runs far
     // enough on it to sink. Rejected entries by the furthest any of its tries got.
     int entries = 0, noDrop = 0, noWall = 0, noPassage = 0;
@@ -70,6 +98,8 @@ struct RiverCaveSet {
 
 bool RiverCaves_Enabled();
 RiverCaveSet RiverCaves_Build(const PlanetField& f);
+// Fills reaches, then springFalls, from the set's sinks (sources first) and springs. Pure.
+void RiverCaves_Finish(const std::vector<CaveFlowNode>& nodes, RiverCaveSet& set);
 uint64_t RiverCaves_Hash(const RiverCaveSet& set);
 
 #endif

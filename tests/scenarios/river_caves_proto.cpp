@@ -162,6 +162,20 @@ SCENARIO("worldgen/river-caves-proto") {
         }
         c.check("every reach id is a stored bake cell", ids);
         c.check("a raised spring mouth stands 5-20 m over its river", heights);
+        std::unordered_map<int, ReachFlowRecord> flow;
+        for (const ReachFlowRecord& r : set.reaches) flow[r.reach] = r;
+        bool sunk = true;
+        for (const SinkRecord& s : set.sinks) sunk = sunk && flow.count(s.reach) && flow[s.reach].surface == 0 && flow[s.reach].dryFrom == s.t;
+        c.check("every sink's reach is dry from the sink", sunk);
+        int dryReaches = 0;
+        for (const ReachFlowRecord& r : set.reaches) dryReaches += r.surface == 0;
+        size_t raised = 0;
+        for (const RiverMouthRecord& m : set.mouths) raised += m.fall;
+        c.check("one spring-fall record per fall mouth", raised == set.springFalls.size());
+        printf("RCAVE reaches under 1024: %zu (%d with a dry part)\n", set.reaches.size(), dryReaches);
+        printf("RCAVE falls: river %zu, spring %zu\n", net->waterfalls().size(), set.springFalls.size());
+        printf("RCAVE spring-fall funnel of %zu springs: wall high enough %d, then limestone %d, then passage fits %d; drawn 1 in 20: %d\n",
+               set.springs.size(), set.fallWall, set.fallRock, set.fallRoom, set.fallDrawn);
         int contact = 0, falls = 0, dry15 = 0, dry40 = 0;
         for (const SpringRecord& s : set.springs) contact += s.contact;
         for (const RiverMouthRecord& m : set.mouths) {

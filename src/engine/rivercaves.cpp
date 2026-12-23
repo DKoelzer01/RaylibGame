@@ -195,11 +195,12 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
                         const float high = r.la + 5.0f + (float)((h >> 8) % 16u);
                         Vector3 up;
                         std::vector<Vector3> fallPassage;
-                        if (h % kFallOneIn == 0u && WallPoint(f, w, high, opening, up) &&
-                            Strata_RockAt(f.strataColumn(Vector3Normalize(up)), high / scale, seed) == RockType::Limestone &&
-                            Passage(f, point, level, up, high, radius, fallPassage)) {
-                            at = up; sp.level = high; sink.passage = std::move(fallPassage);
-                        }
+                        const bool wall = WallPoint(f, w, high, opening, up);
+                        const bool rock = wall && Strata_RockAt(f.strataColumn(Vector3Normalize(up)), high / scale, seed) == RockType::Limestone;
+                        const bool room = rock && Passage(f, point, level, up, high, radius, fallPassage);
+                        const bool drawn = h % kFallOneIn == 0u;
+                        out.fallWall += wall; out.fallRock += rock; out.fallRoom += room; out.fallDrawn += drawn;
+                        if (drawn && room) { at = up; sp.level = high; sink.passage = std::move(fallPassage); }
                         sp.point = at;
                         const Vector3 n0 = Vector3Normalize(at);
                         const Vector3 to = Vector3Subtract(r.a, at);
@@ -231,7 +232,7 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
     // them under every sink that feeds it (the roof).
     for (int id = 0; id < (int)out.springs.size(); ++id) {
         const SpringRecord& sp = out.springs[id];
-        const bool fall = sp.level - sp.river >= 5.0f;
+        const bool fall = sp.level - sp.river >= kSpringFallDrop;
         out.mouths.push_back({ id, MouthKind::Spring, CaveLevelClass::Live, fall, sp.point, sp.outward });
         for (int c = 0; c < 2; ++c) {
             const float lv = sp.river + (c ? 40.0f : 15.0f);
@@ -240,7 +241,51 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
             out.mouths.push_back({ id, MouthKind::Dry, c ? CaveLevelClass::Dry40 : CaveLevelClass::Dry15, false, at, sp.outward });
         }
     }
+    std::vector<CaveFlowNode> flow(M);
+    for (int k = 0; k < M; ++k) flow[k] = { n[k].parent, n[k].area, n[k].cell };
+    RiverCaves_Finish(flow, out);
     return out;
+}
+
+void RiverCaves_Finish(const std::vector<CaveFlowNode>& nodes, RiverCaveSet& set) {
+    const int M = (int)nodes.size();
+    std::unordered_map<int, int> byCell;
+    for (int k = 0; k < M; ++k) byCell[nodes[k].cell] = k;
+    // Surface shares: at a sink all that is left on the surface goes under, and every reach below it down to, not
+    // including, the spring's carries that much less.
+    std::vector<float> lost(M, 0.0f), dryAt(M, -1.0f);
+    for (const SinkRecord& s : set.sinks) { // sources first: what an upstream sink took is already gone
+        const int k = byCell.at(s.reach), back = byCell.at(set.springs[s.spring].reach);
+        const float q = std::max(0.0f, nodes[k].area - lost[k]);
+        dryAt[k] = s.t;
+        for (int y = nodes[k].parent; y >= 0 && y != back; y = nodes[y].parent) lost[y] += q;
+    }
+    set.reaches.clear();
+    for (int k = 0; k < M; ++k) {
+        if (dryAt[k] >= 0.0f) { set.reaches.push_back({ nodes[k].cell, 0, dryAt[k] }); continue; }
+        if (lost[k] <= 0.0f) continue;
+        const long q10 = std::lround(1024.0f * std::max(0.0f, nodes[k].area - lost[k]) / std::max(1.0f, nodes[k].area));
+        if (q10 < 1024) set.reaches.push_back({ nodes[k].cell, (uint16_t)q10, q10 == 0 ? 0.0f : 1.0f });
+    }
+    // Spring falls, after the shares.
+    set.springFalls.clear();
+    for (int id = 0; id < (int)set.springs.size(); ++id) {
+        const SpringRecord& sp = set.springs[id];
+        const float drop = sp.level - sp.river;
+        if (drop < kSpringFallDrop) continue; // under 5 m: no fall record, no pool
+        SpringFallRecord r;
+        r.spring = id;
+        r.reach = sp.reach;
+        r.fall.lip = Vector3Normalize(sp.point);
+        r.fall.down = sp.outward;
+        r.fall.drop = drop;
+        r.fall.top = sp.level;
+        for (const SinkRecord& s : set.sinks)
+            if (s.spring == id) { r.fall.halfWidth = s.radius; break; }
+        r.fall.poolRadius = std::min(25.0f, r.fall.halfWidth + 0.3f * drop); // as a river fall's (rivers.cpp buildSites)
+        r.fall.poolDepth = std::clamp(0.25f * drop, 1.0f, 6.0f);
+        set.springFalls.push_back(r);
+    }
 }
 
 uint64_t RiverCaves_Hash(const RiverCaveSet& set) {
@@ -257,5 +302,91 @@ uint64_t RiverCaves_Hash(const RiverCaveSet& set) {
     }
     for (const SpringRecord& s : set.springs) { mix(s.reach); mix(s.t); mix(s.point); mix(s.level); mix(s.outward); mix(s.river); mix(s.contact); }
     for (const RiverMouthRecord& m : set.mouths) { mix(m.spring); mix(m.kind); mix(m.level); mix(m.fall); mix(m.point); mix(m.outward); }
+    for (const ReachFlowRecord& r : set.reaches) { mix(r.reach); mix(r.surface); mix(r.dryFrom); }
+    for (const SpringFallRecord& r : set.springFalls) {
+        const RiverNetwork::Fall& v = r.fall;
+        mix(r.spring); mix(r.reach); mix(v.lip); mix(v.down); mix(v.drop); mix(v.top); mix(v.halfWidth); mix(v.poolRadius); mix(v.poolDepth); mix(v.depth);
+    }
     return h;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+// A main stem 0 -> 1 -> 2 -> 3 -> 4 -> the sea (cells 100..104) with a tributary 5 (cell 105) joining at 2.
+std::vector<CaveFlowNode> CaveStem() {
+    return { { 1, 1.0e6f, 100 }, { 2, 1.0e6f, 101 }, { 3, 4.0e6f, 102 }, { 4, 4.0e6f, 103 }, { -1, 4.0e6f, 104 }, { 2, 3.0e6f, 105 } };
+}
+SinkRecord CaveSink(int cell, float t, int spring) {
+    SinkRecord s;
+    s.reach = cell; s.t = t; s.spring = spring; s.radius = 2.0f;
+    return s;
+}
+SpringRecord CaveSpring(int cell, float river, float level) {
+    SpringRecord s;
+    s.reach = cell; s.river = river; s.level = level; s.point = { 0.0f, 1000.0f, 0.0f }; s.outward = { 1.0f, 0.0f, 0.0f };
+    return s;
+}
+const ReachFlowRecord* CaveReach(const RiverCaveSet& set, int cell) {
+    for (const ReachFlowRecord& r : set.reaches)
+        if (r.reach == cell) return &r;
+    return nullptr;
+}
+} // namespace
+
+TEST(RiverCaves, SurfaceShareAndDryFromPerReach) {
+    RiverCaveSet set;
+    set.springs = { CaveSpring(104, 10.0f, 10.5f) };
+    set.sinks = { CaveSink(100, 0.25f, 0), CaveSink(105, 0.5f, 0) };
+    RiverCaves_Finish(CaveStem(), set);
+    ASSERT_TRUE(CaveReach(set, 100) && CaveReach(set, 101) && CaveReach(set, 102) && CaveReach(set, 103) && CaveReach(set, 105));
+    EXPECT_EQ(CaveReach(set, 100)->surface, 0);
+    EXPECT_EQ(CaveReach(set, 100)->dryFrom, 0.25f);
+    EXPECT_EQ(CaveReach(set, 101)->surface, 0); // nothing joined: dry over its whole length
+    EXPECT_EQ(CaveReach(set, 101)->dryFrom, 0.0f);
+    EXPECT_EQ(CaveReach(set, 105)->dryFrom, 0.5f);
+    EXPECT_EQ(CaveReach(set, 102)->surface, 0); // 4 km^2 less the 1 and the 3 km^2 gone under
+    EXPECT_EQ(CaveReach(set, 103)->surface, 0);
+    EXPECT_EQ(CaveReach(set, 104), nullptr); // the spring's reach has all of it back
+}
+
+TEST(RiverCaves, SinksInSeriesSubtractWhatIsLeft) {
+    std::vector<CaveFlowNode> nodes = CaveStem();
+    nodes[5].area = 1.0e6f;
+    nodes[2].area = 3.0e6f;
+    RiverCaveSet set;
+    set.springs = { CaveSpring(103, 10.0f, 10.5f), CaveSpring(104, 5.0f, 5.5f) };
+    set.sinks = { CaveSink(100, 0.5f, 0), CaveSink(102, 0.5f, 1) }; // the second takes 3 - 1 = 2 km^2
+    RiverCaves_Finish(nodes, set);
+    ASSERT_TRUE(CaveReach(set, 102) != nullptr);
+    EXPECT_EQ(CaveReach(set, 102)->surface, 0);
+    // Reach 103: the first sink's 1 km^2 is back, the second's 2 of 4 km^2 are gone.
+    ASSERT_TRUE(CaveReach(set, 103) != nullptr);
+    EXPECT_EQ(CaveReach(set, 103)->surface, 512);
+    EXPECT_EQ(CaveReach(set, 103)->dryFrom, 1.0f);
+    EXPECT_EQ(CaveReach(set, 104), nullptr);
+}
+
+TEST(RiverCaves, SpringFallRecord) {
+    RiverCaveSet set;
+    set.springs = { CaveSpring(103, 10.0f, 10.5f), CaveSpring(104, 5.0f, 9.0f), CaveSpring(104, 100.3f, 105.3f), CaveSpring(104, 5.0f, 17.0f) };
+    set.sinks = { CaveSink(100, 0.5f, 3) };
+    RiverCaves_Finish(CaveStem(), set);
+    ASSERT_EQ(set.springFalls.size(), 2u); // 0.5 and 4 m are no falls; 5 m is, whatever the rounding
+    EXPECT_EQ(set.springFalls[0].spring, 2);
+    const SpringFallRecord& r = set.springFalls[1];
+    EXPECT_EQ(r.spring, 3);
+    EXPECT_EQ(r.reach, 104);
+    EXPECT_FLOAT_EQ(r.fall.drop, 12.0f);
+    EXPECT_FLOAT_EQ(r.fall.top, 17.0f);
+    EXPECT_FLOAT_EQ(r.fall.halfWidth, 2.0f);
+    EXPECT_FLOAT_EQ(r.fall.lip.y, 1.0f);
+    EXPECT_FLOAT_EQ(r.fall.down.x, 1.0f);
+    EXPECT_FLOAT_EQ(r.fall.poolRadius, 5.6f);
+    EXPECT_FLOAT_EQ(r.fall.poolDepth, 3.0f);
+    const uint64_t h = RiverCaves_Hash(set);
+    set.springFalls.pop_back();
+    EXPECT_NE(RiverCaves_Hash(set), h);
+}
+#endif
