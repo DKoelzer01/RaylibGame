@@ -22,6 +22,28 @@
 
 class PlanetErosion;
 
+// (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by
+// default. Today it only gives the river network its own cache key: nothing builds from the new rock or the rule yet, and
+// the erosion bake never reads either. It must be sent at join (with a kNetProtocol bump) before anything builds from it.
+bool RiverReachesOn();
+
+// One node of a river for RiverReachFalls. Levels in m.
+struct ReachNode {
+    int down = -1;                        // the node it drains to (-1: a mouth)
+    float level = 0.0f, floorLevel = 0.0f; // the water before grading; never graded under floorLevel
+    float depth = 0.0f, length = 50.0f;   // the water's depth and the link's length
+    float power = 1.0f;                   // the grading step's discharge term (sqrt of discharge)
+    float area = 0.0f;                    // drainage, m^2
+    bool fixed = false;                   // a lake or filled basin: keeps its level
+};
+struct ReachFall { int node = 0; float drop = 0.0f, extra = 0.0f; }; // the fall is on the link below `node`
+// The step 1 fall rule, a pure function (design 2026-12-22): the long profile is solved twice, on the column's rock and on
+// uniform rock, lowering a node by at most `limit` m. A fall is a drop over 5 m in 50 m, at least half of it extra
+// against uniform rock, draining 4 km^2 or more, with rock >= 0.5 over rock softer by 0.3 in ONE column (the node's), one
+// per 200 m. hardness(node, h): the rock of the node's column at height h. So a canyon or province edge, where only the
+// column changes, is no fall. Faults and granite fracture zones are not causes here yet.
+std::vector<ReachFall> RiverReachFalls(const std::vector<ReachNode>& nodes, const std::function<float(int, float)>& hardness, float limit = 6.0f);
+
 class RiverNetwork {
 public:
     // The network's grid and rivers. With the erosion bake (Plan 7 step 5, #359): the bake's 200 m cells, rivers from
