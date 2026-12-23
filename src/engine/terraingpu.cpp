@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstddef>
+#include <cstdio>
+#include <chrono>
+#include <ctime>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -22,6 +25,49 @@ namespace {
     struct BlockGpu { float o[4], n[4], t1[4], t2[4], s[4]; int a[4], b[4], c[4]; }; // terrain_density.comp Block (c: #615 cave segments)
     // std430 block Blocks (resources/compute/terrain_density.comp): struct Block { vec4 o, n, t1, t2, s; ivec4 a, b, c; }, eight 16-byte rows.
     static_assert(sizeof(BlockGpu) == 128 && offsetof(BlockGpu, o) == 0 && offsetof(BlockGpu, n) == 16 && offsetof(BlockGpu, t1) == 32 && offsetof(BlockGpu, t2) == 48 && offsetof(BlockGpu, s) == 64 && offsetof(BlockGpu, a) == 80 && offsetof(BlockGpu, b) == 96 && offsetof(BlockGpu, c) == 112, "std430 Block: terrain_density.comp");
+
+    // (#5605, diag only) Where a slow TerrainGpu_Pump spends its time: wall and thread CPU per part, the time the thread was
+    // runnable but not running (Linux schedstat; the rest of wall - CPU is blocked on a lock or in the driver), the queue walk.
+    struct PumpDiag {
+        enum Part { Fence, Readback, Handout, LockWait, Walk, Dispatch_, Parts };
+        double wall[Parts] = {}, cpu[Parts] = {};
+        double w0 = 0.0, c0 = 0.0, w = 0.0, c = 0.0, d0 = 0.0;
+        size_t queued = 0, erased = 0, taken = 0;
+        static double Wall() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+        static double Cpu() {
+#ifndef _WIN32
+            timespec ts{};
+            if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+#endif
+            return 0.0;
+        }
+        static double RunDelay() {
+            double run = 0.0, delay = 0.0;
+#ifdef __linux__
+            if (FILE* f = fopen("/proc/thread-self/schedstat", "r")) {
+                if (fscanf(f, "%lf %lf", &run, &delay) != 2) delay = 0.0;
+                fclose(f);
+            }
+#endif
+            return delay / 1e6;
+        }
+        PumpDiag() { d0 = RunDelay(); w0 = w = Wall(); c0 = c = Cpu(); }
+        void lap(int part) { // the time since the last lap or skip goes to part (-1: to none)
+            const double nw = Wall(), nc = Cpu();
+            if (part >= 0) { wall[part] += nw - w; cpu[part] += nc - c; }
+            w = nw; c = nc;
+        }
+        ~PumpDiag() {
+            const double total = Wall() - w0;
+            if (total < 100.0) return;
+            static const char* const kNames[Parts] = { "fence", "readback", "handout", "lock-wait", "walk", "dispatch" };
+            printf("terraingpu: slow pump %.1f ms (cpu %.1f, run-queue wait %.1f): queued %zu, erased %zu, taken %zu; wall/cpu",
+                   total, Cpu() - c0, RunDelay() - d0, queued, erased, taken);
+            for (int i = 0; i < Parts; ++i) printf(" %s %.1f/%.1f", kNames[i], wall[i], cpu[i]);
+            printf("\n");
+            fflush(stdout);
+        }
+    };
 
     constexpr int kMaxBlocks = 32;          // per batch
     constexpr int kSlots = 2;               // batches in flight
@@ -290,10 +336,13 @@ void TerrainGpu_SetFrameBudget(float ms) { gFrameBudgetMs = ms; }
 
 void TerrainGpu_Pump() {
     if (!S.ok) return;
+    PumpDiag diag; // (#5605)
     // Finished batches: hand out their samples.
     for (Slot& sl : S.slots) {
         if (!sl.fence) continue;
+        diag.lap(-1);
         const int w = WaitSync(sl, 0);
+        diag.lap(PumpDiag::Fence);
         if (w == 0) continue;
         if (w < 0) { FinishOnCpu(sl); continue; } // (#3040) failed wait: recover, never wedge the slot
         glDeleteSync(sl.fence);
@@ -386,12 +435,14 @@ void TerrainGpu_Pump() {
             }
             all = std::shared_ptr<const float>(v, v->data());
         }
+        diag.lap(PumpDiag::Readback);
         for (size_t k = 0; k < sl.jobs.size(); ++k) {
             GpuBlockJob& j = sl.jobs[k];
             if (j.wanted && !j.wanted()) continue;
             j.done(all, sl.outOffset[k]); // the worker reads its slice: no per-block copy on the main thread
         }
         sl.jobs.clear();
+        diag.lap(PumpDiag::Handout);
     }
     // Free slots: the next batch (blocks of one field, still wanted). The queue is in priority order, so background
     // blocks (#296) only come after the rest; while throttled, one small batch of them a frame.
@@ -409,14 +460,17 @@ void TerrainGpu_Pump() {
             if (fit < 1 && launched > 0) break;
             maxBlocks = std::clamp(fit, 1, kMaxBlocks);
         }
+        diag.lap(-1);
         {
             std::lock_guard<std::mutex> lock(S.m);
+            diag.lap(PumpDiag::LockWait);
+            diag.queued = std::max(diag.queued, S.queue.size());
             const PlanetField* f = nullptr;
             int background = 0, skipped = 0;
             for (auto it = S.queue.begin(); it != S.queue.end() && (int)sl.jobs.size() < maxBlocks;) {
                 GpuBlockJob& j = it->second;
                 if (gHold.load() && j.priority >= 0.0f) break; // #387 back-pressure: only edits while the uploads catch up
-                if (j.wanted && !j.wanted()) { it = S.queue.erase(it); continue; }
+                if (j.wanted && !j.wanted()) { it = S.queue.erase(it); ++diag.erased; continue; }
                 if (gBackgroundThrottle && j.priority >= gBackgroundFrom) { // the rest of the queue is background too
                     if (backgroundSent || background >= kMaxBackgroundBlocks) break;
                     ++background;
@@ -432,6 +486,8 @@ void TerrainGpu_Pump() {
             }
             if (background > 0) backgroundSent = true;
         }
+        diag.lap(PumpDiag::Walk);
+        diag.taken += sl.jobs.size();
         if (sl.jobs.empty()) break;
         ++launched;
         budgetLeft -= (double)sl.jobs.size() * S.msPerBlock;
@@ -449,6 +505,7 @@ void TerrainGpu_Pump() {
             continue;
         }
         Dispatch(sl, true);
+        diag.lap(PumpDiag::Dispatch_);
     }
 }
 
