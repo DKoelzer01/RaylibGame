@@ -123,7 +123,7 @@ void CloseMap(const PlanetField& f, const RiverNetwork& net, const RiverCaveSet&
 } // namespace
 
 SCENARIO("worldgen/river-caves-proto") {
-    s.tags = { "probe" };
+    s.tags = { "probe", "local" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 850.0;
     s.record = false;
