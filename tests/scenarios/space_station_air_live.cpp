@@ -1,11 +1,15 @@
 // Station air in normal play (#5568): nobody sets `player.nearest`.
 //   space/station-air-live: a station is founded over Terra with a sealed 9x9x9-cell cube of parts on its plot (a new room
 //     holds air). The player is put inside with 20 oxygen and then left to the game's own update: the oxygen must refill,
-//     with no vacuum clock, while they stay in the room.
+//     with no vacuum clock, while they stay in the room. Then the step a host runs for a joined player (Survival_StepFor,
+//     local false) on the same player as the update left them. The host's input loop and a real join are not covered.
 #include "scenario.h"
+#include "inventory.h"
 #include "player.h"
+#include "playerinput.h"
 #include "plots.h"
 #include "station.h"
+#include "suit.h"
 #include "survival.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -51,6 +55,7 @@ SCENARIO("space/station-air-live") {
         player.position = feetW;
         player.up = Vector3Normalize((headW - feetW).toFloat());
         player.velocity = st->linearVelocity;
+        player.anchorTo(t); // as a step aboard leaves them (carried with Terra, whose frame the next update moves them in)
         survival.oxygen = 20.0f;
         survival.vacuumTime = 0.0f;
         live.station = st->id;
@@ -62,6 +67,9 @@ SCENARIO("space/station-air-live") {
         if (!st) { c.fail("the station is gone"); return true; }
         ++live.frames;
         live.inRoom += Station_Pressurised(*st, player.position + DVec3(player.up) * (double)player.eyeHeight);
+        const Plot& plot = *st->plots->plots.front();
+        const Vector3 at = plot.toPlot(st->toLocalD(player.position));
+        if (live.frames <= 3 || live.frames % 60 == 0) c.note(TextFormat("frame %d: feet at plot (%.2f, %.2f, %.2f), put at (%.2f, %.2f, %.2f)", live.frames, at.x, at.y, at.z, kFeet.x, kFeet.y, kFeet.z));
         c.waitingFor("3 s aboard");
         if (c.T - live.t0 < 3.0) return false;
         c.note(TextFormat("after %.2f s: oxygen %.1f (from 20), breathable %d, inVacuum %d, vacuum clock %.2f s, head in the room %d of %d frames, nearest '%s'",
@@ -70,6 +78,11 @@ SCENARIO("space/station-air-live") {
         c.check("still in the room", live.inRoom == live.frames);
         c.check("breathable, no vacuum", survival.breathable && !survival.inVacuum && survival.vacuumTime == 0.0f);
         c.check("the oxygen refilled", survival.oxygen > 25.0f);
+        SurvivalState joined = survival;
+        Player p = player;
+        joined.oxygen = 20.0f;
+        Survival_StepFor(c.world, 0.1f, PlayerInput::None(), joined, p, inventory, Suit_Stats(), false);
+        c.check("the host's step for a joined player: breathable, no vacuum", joined.breathable && !joined.inVacuum && joined.oxygen > 20.0f);
         return true;
     });
 }
