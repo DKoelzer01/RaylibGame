@@ -3161,6 +3161,13 @@ static bool RegionSizesFit(int32_t densityBytes, int32_t materialBytes, long lon
     return densityBytes > 0 && materialBytes >= 0 && (long long)densityBytes + (long long)materialBytes <= remaining;
 }
 
+// (#3552) A chunk coordinate from a file or the wire. Chunks are 8 m; the largest body (the star) has a radius of
+// 1,000,000 m = 125,000 chunks. This limit is over four times that and inside KeyOf's 21 bits (+-1,048,576).
+static bool SaneLoadedChunk(int x, int y, int z) {
+    constexpr int kMax = 1 << 19;
+    return x >= -kMax && x <= kMax && y >= -kMax && y <= kMax && z >= -kMax && z <= kMax;
+}
+
 static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -3174,7 +3181,7 @@ static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     std::vector<unsigned char> comp;
     for (int32_t i = 0; ok && i < n; ++i) {
         int32_t hdr[5] = {};
-        if (fread(hdr, 4, 5, f) != 5 || hdr[3] <= 0 || hdr[4] < 0) { ok = false; break; }
+        if (fread(hdr, 4, 5, f) != 5 || hdr[3] <= 0 || hdr[4] < 0 || !SaneLoadedChunk(hdr[0], hdr[1], hdr[2])) { ok = false; break; }
         if (!RegionSizesFit(hdr[3], hdr[4], fileSize - (long long)ftell(f))) { ok = false; break; } // (#3532)
         comp.resize((size_t)hdr[3]);
         if (fread(comp.data(), 1, comp.size(), f) != comp.size()) { ok = false; break; }
@@ -3286,7 +3293,7 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
         if (!take(magic, 4) || memcmp(magic, "RGN5", 4) != 0 || !take(&n, 4) || n < 0 || n > kRegionChunks * kRegionChunks * kRegionChunks) return false;
         for (int32_t i = 0; i < n; ++i) {
             int32_t hdr[5];
-            if (!take(hdr, sizeof hdr) || hdr[3] <= 0 || hdr[4] < 0 || at + (size_t)hdr[3] + (size_t)hdr[4] > size || (hdr[3] & 1) || (hdr[4] & 1)) return false;
+            if (!take(hdr, sizeof hdr) || hdr[3] <= 0 || hdr[4] < 0 || at + (size_t)hdr[3] + (size_t)hdr[4] > size || (hdr[3] & 1) || (hdr[4] & 1) || !SaneLoadedChunk(hdr[0], hdr[1], hdr[2])) return false;
             auto chunk = std::make_shared<DeltaChunk>();
             std::vector<uint16_t> words((size_t)hdr[3] / 2), mats((size_t)hdr[4] / 2);
             take(words.data(), (size_t)hdr[3]);

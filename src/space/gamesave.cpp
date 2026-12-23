@@ -251,6 +251,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         i = Inventory::SavedCell(i, savedCols); // a 9-wide save: its hotbar and off hand move up (#495)
         if (read && i >= 0 && i < Inventory::kCells && c > 0 && itemDB.find(id)) {
             InvSlot& s = t.inv.grid()[i];
+            c = std::min<long long>(c, Inventory::kMaxSavedCenti); // (#3552)
             if (s.empty()) { s.id = id; s.centi = c; } else { ++t.inv.muted; t.inv.addAmount(id, c / 100.0); --t.inv.muted; } // no pickup feed for a load
         }
         return true;

@@ -68,7 +68,7 @@ bool Packs_LoadLine(PackTable& t, const char* tok, FILE* f) {
             return true;
         }
         const std::string retired = RetiredItem(id);
-        it->second.cells[i] = { retired.empty() ? std::string(id) : retired, centi, fresh };
+        it->second.cells[i] = { retired.empty() ? std::string(id) : retired, std::min<int64_t>(centi, Inventory::kMaxSavedCenti), fresh }; // (#3552)
         return true;
     }
     if (strcmp(tok, "pack_next") == 0) {
