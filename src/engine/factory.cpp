@@ -3389,7 +3389,7 @@ void SimLoop() {
                 }
                 auto it = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
                 if (!p || it == p->byPart.end()) {
-                    if (im.kind == 0 || im.kind == 9) { ItemOut o{ im.item, im.count, im.to, im.centi }; o.data = im.data; o.fresh = im.fresh; back.push_back(o); } // (#1849) and its fraction; (#3802) freshness; (#3471) an item's record comes back whole
+                    if (im.kind == 0 || im.kind == 6 || im.kind == 9) { ItemOut o{ im.item, im.count, im.to, im.centi }; o.data = im.data; o.fresh = im.fresh; back.push_back(o); } // (#5546) fuel too; (#1849) and its fraction; (#3802) freshness; (#3471) an item's record comes back whole
                     if (im.kind == 5) drained.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
                     if (im.kind == 7) filled.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
                     continue;
@@ -6878,6 +6878,20 @@ TEST(Factory, ARecordItemRefundedFromAnUnknownMachineKeepsItsRecord) {
     { std::lock_guard<std::mutex> v(viewMutex); for (const ItemOut& r : results) if (!r.data.empty()) dback.push_back(r.data); }
     EXPECT_EQ(dback.size(), 2u) << "both unknown-machine refunds carry the item's record";
     for (const std::string& s : dback) EXPECT_EQ(s, d);
+    Factory::Stop();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    { std::lock_guard<std::mutex> v(viewMutex); results.clear(); }
+}
+
+TEST(Factory, FuelSentToAnUnknownMachineIsRefunded) { // (#5546)
+    LoadRecipes();
+    Factory::Start();
+    { std::lock_guard<std::mutex> v(viewMutex); results.clear(); }
+    Factory::InsertFuel(12, 3, 7, "coal", 5, 4);
+    Factory::WaitTicks(3);
+    int back = 0;
+    { std::lock_guard<std::mutex> v(viewMutex); for (const ItemOut& r : results) if (r.item == tables.item("coal") && r.to == 4) back += r.count; }
+    EXPECT_EQ(back, 5);
     Factory::Stop();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
     { std::lock_guard<std::mutex> v(viewMutex); results.clear(); }
