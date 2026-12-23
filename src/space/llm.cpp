@@ -3,6 +3,7 @@
 #include "ptllm.h"
 #include "ptjson.h"
 #include "textsafe.h"
+#include "trader.h"
 #include "llm/trader_prompt.h"
 #include "llm/llm_format.h"
 #include "llm/llm_tokenizer.h"
@@ -813,7 +814,7 @@ void Llm_WarmUp() {
                 return;
             }
         }
-        LlmEngineWarmPrefix(Trader_SharedPrefixText() + "\n", "trader");   // the newline: see Trader_BuildRequest
+        LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader");
     }).detach();
 }
 

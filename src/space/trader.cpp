@@ -307,6 +307,8 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     return request;
 }
 
+std::string Trader_WarmPrefixText() { return Trader_SharedPrefixText() + "\n"; }
+
 // (#3105) Lowercase ASCII words; every other byte (punctuation, '|') only separates them.
 static std::vector<std::string> Trader_EchoWords(const std::string& s) {
     std::vector<std::string> words(1);
@@ -920,7 +922,7 @@ TEST(TraderRequest, SharedPrefixIsFixedSystemText) {
     ASSERT_NE(youAt, std::string::npos);
     EXPECT_FALSE(ra.sharedPrefix.empty());
     EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt + 1));
-    EXPECT_EQ(ra.sharedPrefix, Trader_SharedPrefixText() + "\n");  // the warm-up text in llm.cpp
+    EXPECT_EQ(ra.sharedPrefix, Trader_WarmPrefixText());  // the warm-up text in llm.cpp
     EXPECT_EQ(ra.sharedPrefix, rb.sharedPrefix);
     EXPECT_NE(ra.persona, rb.persona);
 }

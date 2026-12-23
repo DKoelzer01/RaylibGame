@@ -161,6 +161,7 @@ void TraderPanel_Draw() {
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <thread>
 #ifdef _WIN32
@@ -268,7 +269,22 @@ TEST(TraderPanel, SendsNoHistory) {
         if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
 #endif
     };
-    const std::string content = "offer warm\\na zebra crossed my mind\\nsell egg 1 120\\n";
+    // Restores the env, the panel and the dump file, also when an assert returns early.
+    struct Restore {
+        decltype(setEnv)& set;
+        std::vector<std::pair<const char*, std::string>> saved;
+        ~Restore() {
+            TraderPanel_Close();
+            for (const auto& v : saved) set(v.first, v.second);
+            std::remove("panel_dump.txt");
+        }
+    } restore{setEnv, {}};
+    for (const char* name : {"RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_SCRIPTED_FILE",
+                             "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_PLAYTEST_LLM_CMD"}) {
+        const char* v = std::getenv(name);
+        restore.saved.emplace_back(name, v ? v : "");
+    }
+    const std::string content = "offer warm\\na quokka crossed my mind\\nsell egg 1 120\\n";
 #ifdef _WIN32
     const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
 #else
@@ -289,15 +305,10 @@ TEST(TraderPanel, SendsNoHistory) {
         }
         ASSERT_EQ(TraderPanel_TestLineCount(), lines);
     }
-    TraderPanel_Close();
-    setEnv("RAYLIBGAME_TRADER_LLM", "");
-    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "");
-    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", "");
     std::ifstream dump("panel_dump.txt");
     const std::string bodies((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
     EXPECT_NE(bodies.find("round: 1/3"), std::string::npos) << bodies;  // the first reply was accepted
-    EXPECT_EQ(bodies.find("zebra"), std::string::npos) << bodies;
-    std::remove("panel_dump.txt");
+    EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {
