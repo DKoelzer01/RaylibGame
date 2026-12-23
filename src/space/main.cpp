@@ -602,6 +602,14 @@ int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): 
 
 int main(int argc, char** argv)
 {
+#ifndef _WIN32
+    if (const char* jr = getenv("PROBE_JOINRUN")) { // PROBE (#5439, scratch only): the two-process join script, for a GPU job
+        setenv("GAME", argv[0], 1);
+        const std::string cmd = "n=\"$PROBE_JOINRUN\"; unset PROBE_JOINRUN; for i in $n; do bash tools/probe_join.sh $i; done 2>&1";
+        fflush(stdout);
+        return system(cmd.c_str()) ? 1 : 0;
+    }
+#endif
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
