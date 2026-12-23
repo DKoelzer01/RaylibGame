@@ -123,7 +123,7 @@ SCENARIO("world/devriver-views") {
     s.tags = { "scratch" };
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "20" } };
-    s.args = { "--window", "1280", "720", "--native-window", "--no-hud", "--day" };
+    s.args = { "--window", "1280", "720", "--native-window", "--no-hud" }; // not --day: it pins one world sun over ours
     s.timeout = 800.0;
     s.record = false;
     s.needsRender = true;
