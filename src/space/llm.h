@@ -18,6 +18,7 @@ struct LlmRequest {
     double deadlineSec = 0.0;         // absolute steady_clock-seconds deadline; 0 = none
     std::string adapterClass;         // class key of a models/ LoRA adapter ("trader"); empty = base model only.
     bool prefenced = false; // user messages are already in the trained wire2 format; the caller sanitized the player text (#3105)
+    unsigned conversationId = 0; // #3123: requests with one id may reuse the KV the engine kept from the last one (RAYLIBGAME_LLM_CONV_KV=1; off by default); 0 = none
     std::function<void(const std::string&)> onPartial; // whole (filtered) reply text so far, not a delta, on the Llm_Pump thread; engine backend only; never after cancel or expiry; final text still via onDone
 };
 struct LlmResult { LlmStatus status = LlmStatus::Ok; std::string text; double ms = 0.0; };
@@ -28,6 +29,12 @@ LlmRequestId Llm_Submit(const LlmRequest & req, LlmCallback onDone);
 // prompt). Expects req as Llm_Submit leaves it: user text already fenced unless req.prefenced.
 bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<int32_t>* ids, std::string* err);
 void Llm_Cancel(LlmRequestId id);
+// #3123: feeds what is already known of a conversation's next prompt into its kept KV on a background thread, so the
+// coming request has less to read. req is that request without the new turn (messages: the history only). Main thread;
+// never blocks. The next Llm_Submit or Llm_Prepare cancels it. No-op unless Llm_PrepareWanted().
+void Llm_Prepare(const LlmRequest& req);
+void Llm_CancelPrepare();  // main thread; never blocks
+bool Llm_PrepareWanted();  // the engine backend with weights present and RAYLIBGAME_LLM_CONV_KV=1
 void Llm_Pump();           // main thread, once per frame: delivers results, expires deadlines
 void Llm_WarmUp();          // #3104: starts loading the engine model on a detached thread; no-op when the engine backend is off or weights are missing; never blocks; a failed load is logged and the first request loads inline
 void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapterClass = ""); // #3598: pre-builds the shared-prefix KV entry for prefixText on the loaded engine model so the first request leading with it hits the cache; adapterClass selects the adapter the entry is keyed on ("" or an unloaded class: null adapter, the base key); no-op when RAYLIBGAME_LLM_PREFIX=0, the text is empty or under the 16-token floor, or no model is loaded; serializes with requests on the engine mutex - call off the game thread
@@ -35,4 +42,5 @@ bool Llm_WeightsPresent(); // defined in a later chunk; declare only here
 bool Llm_WeightsStatus(std::string* out); // #3213: one-line status of the base weights; true when the base model is usable; never loads or caches the model
 const char* Llm_LastEngineError(); // the engine error behind the last scripted-reply fallback; "" if none (#3105)
 void LlmEngineResetForTests(); // test-only: clears the process-wide engine-model cache; call off the game thread
+int LlmEngineAdapterStateForTests(const std::string& cls); // test-only (#5567): -1 = no engine model loaded, 0 = loaded without the class's adapter, 1 = with it
 void LlmWeightsBypassForTests(int mode); // test-only (#3213): -1 = clear the override (read the env var again), 0 = force bypass off, 1 = force on

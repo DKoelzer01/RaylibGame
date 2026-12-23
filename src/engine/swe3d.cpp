@@ -130,7 +130,7 @@ bool Cells::setShareUm(int i, int j, int k, int32_t shareUm) {
     f[c] = 0;
     for (auto& v : p) v[c] = 0;
     for (int pi : rowPorts[j])
-        if (ports[pi].i == i && ports[pi].k == k) ports[pi].u = 0;       // its side ports are walls now
+        if (ports[pi].i == i && ports[pi].k == k) ports[pi].u = 0;       // its water is gone, its side ports' speed with it
     terrOk = false;
     wakeRow(j);
     return true;
@@ -157,17 +157,54 @@ void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (vE9 < 0 ? -vE9 : vE9) / 1000);
 }
 
-void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
+int64_t Cells::changeFillUm(int i, int j, int k, int64_t deltaUm) {
     size_t c = idx(i, j, k);
-    if (sol[c] || deltaUm == 0) return;
+    if (sol[c] || deltaUm == 0) return 0;
     int64_t nf = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)f[c] + deltaUm));
     if (nf < f[c])
         for (auto& v : p) v[c] = nf == 0 ? 0 : (int64_t)((__int128)v[c] * nf / f[c]);
-    led.ports += nf - f[c];
+    const int64_t moved = nf - f[c];
     f[c] = (int32_t)nf;
     wakeRow(j);
     int64_t d = nf >= capAt(c) ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
+    return moved;
+}
+
+void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) { led.ports += changeFillUm(i, j, k, deltaUm); }
+
+int64_t Cells::editFillUm(int i, int j, int k, int64_t deltaUm) {
+    const int64_t moved = changeFillUm(i, j, k, deltaUm);
+    led.edits += moved;
+    return moved;
+}
+
+int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9) {
+    int64_t rem = depthUm;
+    int last = -1;
+    for (int k = k0; k < k1 && rem > 0; ++k) {
+        const int64_t put = std::min<int64_t>(rem, openUm(i, j, k));
+        exchangeTierUm(i, j, k, put);
+        rem -= put;
+        last = k;
+    }
+    if (last < 0) return 0;
+    exchangeTierUm(i, j, last, rem);                 // more than the run holds (a lid): overfill
+    for (int k = k0; k <= last; ++k) { setVelE9(i, j, k, 0, uE9); setVelE9(i, j, k, 1, vE9); }
+    return depthUm;
+}
+
+int64_t Cells::leaveColumnUm(int i, int j, int64_t mom[2]) {
+    int64_t sum = 0;
+    mom[0] = mom[1] = 0;
+    for (int k = 0; k < cfg.nz; ++k) {
+        const int64_t fc = solid(i, j, k) ? 0 : fillUm(i, j, k);
+        if (fc <= 0) continue;
+        sum += fc;
+        for (int a = 0; a < 2; ++a) mom[a] += momentum(i, j, k, a);
+        exchangeTierUm(i, j, k, -fc);
+    }
+    return sum;
 }
 
 void Cells::adoptState(const Cells& o, int di, int dj) {
@@ -241,6 +278,9 @@ void Cells::setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm,
     availUm = std::max<int64_t>(0, availUm);
     e.vel[0] = velXE9; e.vel[1] = velYE9;            // read by an inflowing port only (no wake of its own)
     if (e.head == headUm && e.bed == bedUm && e.avail == availUm) return;
+    const bool part = (bedUm - cfg.originZUm) % cap != 0;
+    nPartBeds += (int)part - (int)e.part;
+    e.part = part;
     e.head = headUm; e.bed = bedUm; e.avail = availUm;
     for (int j : e.rows) wakeRow(j);                 // its ports' rows see a new neighbour
 }
@@ -594,7 +634,7 @@ void Cells::passFaces(int j) {
         Port& pt = ports[pi];
         const External& e = exts[pt.ext];
         const int s = InSign(pt.dir), a = AxisOf(pt.dir);
-        const int64_t z = floorUm(k), top = z + cap;
+        const int64_t z = floorUm(k) + shareAt(ci), cc = capAt(ci), top = floorUm(k) + cap;   // (#5334) the cell's own floor
         T = 0; A = 0;
         // the face is open from its bottom to the cell top; a Down port needs the 2D bed below the box floor
         int64_t bottom = pt.dir == PortDir::Down ? z : std::max(z, e.bed);
@@ -608,13 +648,13 @@ void Cells::passFaces(int j) {
             wetOut = held && e.avail > 0 ? cap : 0;
         } else {
             accIn = RoundDivBy((i128)kG * (std::max(e.head, bottom) - std::max(H[ci], bottom)) * dt, capDiv);
-            wetIn = Clamp64(z + std::min<int64_t>(fcell, cap) - bottom, 0, cap);
+            wetIn = Clamp64(z + std::min(fcell, cc) - bottom, 0, cap);
             wetOut = e.avail > 0 ? Clamp64(std::min(e.head, top) - bottom, 0, cap) : 0;
         }
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
-        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
+        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cc - ten[ci]) cIn = -cOut;  // drowned: as an interior face
         else if (pt.dir != PortDir::Down && cIn > 0) {
             // (#4176 S0 seam pump) a free-surface side face's inflow memory is advected from upwind, as a 2D face's
             // momentum is: semi-implicit, cIn = (cIn dx + L v_ref) / (dx + L), L = |u| dt. v_ref is the velocity of
@@ -662,7 +702,7 @@ void Cells::passFaces(int j) {
             if (i == 0 || i == nx) {
                 int pi = portAt(0, i, j, k);
                 size_t ci = idx(i == 0 ? 0 : nx - 1, j, k);
-                if (pi >= 0 && !sol[ci] && shareAt(ci) == 0) port(pi, ci, k, T, A);
+                if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
                 else { T = 0; A = 0; }
                 keep(rx[fi]);
                 continue;
@@ -683,7 +723,7 @@ void Cells::passFaces(int j) {
                 if (jj == 0 || jj == ny) {
                     int pi = portAt(1, i, jj, k);
                     size_t ci = idx(i, jj == 0 ? 0 : ny - 1, k);
-                    if (pi >= 0 && !sol[ci] && shareAt(ci) == 0) port(pi, ci, k, T, A);
+                    if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
                     else { T = 0; A = 0; }
                     keep(ry[fi]);
                     continue;
@@ -750,15 +790,18 @@ void Cells::passImpulse(int j) {
         int ni = i + (a == 0 ? dir : 0), nj = jj + (a == 1 ? dir : 0), nk = k + (a == 2 ? dir : 0);
         if (ni >= 0 && nj >= 0 && nk >= 0 && ni < nx && nj < ny && nk < nz) return sol[idx(ni, nj, nk)] != 0;
         int up = dir > 0 ? 1 : 0;                          // face index: the cell's own (behind) or the next (ahead)
-        return portAt(a, i + (a == 0 ? up : 0), jj + (a == 1 ? up : 0), k + (a == 2 ? up : 0)) < 0 || shareAt(idx(i, jj, k)) != 0;
+        return portAt(a, i + (a == 0 ? up : 0), jj + (a == 1 ? up : 0), k + (a == 2 ? up : 0)) < 0;
     };
-    // (#5334) The part of cell c's wet height that is over the floor of its neighbour on a side, um: its water open to that
-    // side face. All of it without a higher share there (rock and the box edge are wall()'s business).
-    auto openTo = [&](size_t c, int64_t wet, int a, int i, int jj, int k, int dir) -> int64_t {
-        const int ni = i + (a == 0 ? dir : 0), nj = jj + (a == 1 ? dir : 0);
-        if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) return wet;
-        const size_t n = idx(ni, nj, k);
-        return sol[n] || share[n] <= share[c] ? wet : Clamp64(share[c] + wet - share[n], 0, wet);
+    // (#5334) How high the floor beyond side face q (west, east, south, north) of cell (i, jj, k) stands in the cell's layer,
+    // um: the neighbour's share, or at a port the 2D bed (a whole cell: the port is shut). 0 for rock and a box edge
+    // without a port (wall()'s business).
+    const bool steps = nShares > 0 || nPartBeds > 0;
+    auto stepAt = [&](int q, int i, int jj, int k) -> int64_t {
+        const int a = q / 2, up = q & 1;
+        const int ni = i + (a == 0 ? 2 * up - 1 : 0), nj = jj + (a == 1 ? 2 * up - 1 : 0);
+        if (ni >= 0 && nj >= 0 && ni < nx && nj < ny) return shareAt(idx(ni, nj, k));       // 0 in rock
+        const int pi = portAt(a, i + (a == 0 ? up : 0), jj + (a == 1 ? up : 0), k);
+        return pi < 0 ? 0 : Clamp64(exts[ports[pi].ext].bed - floorUm(k), 0, cap);
     };
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i) {
@@ -775,15 +818,20 @@ void Cells::passImpulse(int j) {
             int64_t dv[3];
             dv[0] = RoundDiv((i128)ax[xw] + ax[xe], 2);
             dv[1] = RoundDiv((i128)ay[ys] + ay[yn], 2);
-            int64_t opn[4] = { wet, wet, wet, wet };                // open to the west, east, south, north face
-            if (nShares > 0) {
-                for (int q = 0; q < 4; ++q) opn[q] = openTo(c, wet, q / 2, i, j, k, (q & 1) ? 1 : -1);
+            int64_t opn[4] = { wet, wet, wet, wet };                // its water over the floor beyond the west, east, south, north face
+            if (steps) {
+                const int64_t own = shareAt(c);
+                int64_t st[4];
+                for (int q = 0; q < 4; ++q) {
+                    st[q] = stepAt(q, i, j, k);
+                    if (st[q] > own) opn[q] = Clamp64(own + wet - st[q], 0, wet);
+                }
                 // a face's force counts by its open height over the cell's (none for water wholly under the step). By wet
                 // heights instead, water behind a sill ran over it at a lower rate (Swe3Share.SillHoldsWaterBack: 24 mm
                 // left over the sill after 120 s, 17 mm so, 8 mm in the 2D grid).
-                auto part = [&](int q, size_t n) -> int64_t { return opn[q] == wet ? cc : opn[q] > 0 ? cap - share[n] : 0; };
-                if (opn[0] != wet || opn[1] != wet) dv[0] = RoundDiv((i128)ax[xw] * part(0, c - 1) + (i128)ax[xe] * part(1, c + 1), 2 * cc);
-                if (opn[2] != wet || opn[3] != wet) dv[1] = RoundDiv((i128)ay[ys] * part(2, c - nx) + (i128)ay[yn] * part(3, c + nx), 2 * cc);
+                auto part = [&](int q) -> int64_t { return opn[q] == wet ? cc : opn[q] > 0 ? cap - st[q] : 0; };
+                if (opn[0] != wet || opn[1] != wet) dv[0] = RoundDiv((i128)ax[xw] * part(0) + (i128)ax[xe] * part(1), 2 * cc);
+                if (opn[2] != wet || opn[3] != wet) dv[1] = RoundDiv((i128)ay[ys] * part(2) + (i128)ay[yn] * part(3), 2 * cc);
             }
             const bool underWater = k + 1 < nz && !sol[idx(i, j, k + 1)] && f[idx(i, j, k + 1)] > 0 && sup[idx(i, j, k + 1)];
             if (!sup[c]) {
@@ -1099,8 +1147,14 @@ void Coupled::autoPorts(bool lateral, bool down) {
 
 void Coupled::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
+    readHeads();
     g.substep(dtUs);
     substepBox(dtUs);
+}
+
+void Coupled::readHeads() {
+    extHead.resize(extCol.size());
+    for (size_t e = 0; e < extCol.size(); ++e) extHead[e] = g.surfaceUm(extCol[e] % g.nx(), extCol[e] / g.nx());
 }
 
 void Coupled::substepBox(int64_t dtUs) {
@@ -1114,7 +1168,7 @@ void Coupled::substepBox(int64_t dtUs) {
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
         const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
         const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
+        c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
@@ -1634,7 +1688,7 @@ struct SeamScene {
 // The block replaces its 2D columns: lift their bed above everything so they hold no 2D water.
 void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
     for (int j = oy; j < oy + ny; ++j)
-        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
+        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, kBlockedBedUm);
 }
 
 // Films (swe.h, kFilmDryUm) round a 3D box: none of the water of one inside the box (Cells has no drying rule) and one in
@@ -2540,6 +2594,234 @@ TEST(SweSeam, HashIndependentOfThreads) {
     JobSystem js(8);
     EXPECT_EQ(SeamThreadScene(&js), ref);
     EXPECT_EQ(SeamThreadScene(nullptr, false), ref) << "3D sleep off";
+}
+
+// ---- The seam on the true bed (#5334, slice 2) ----
+
+// A 2D grid with a 3D box in it, both on one bed (bedUm(i, j), snapped): cells with shares inside, the same height as the
+// 2D bed outside. Lateral ports on every side.
+template <class Bed> std::unique_ptr<SeamScene> SlopeSeam(const Config& c2, const Config3& c3, int ox, int oy, Bed&& bedUm, JobSystem* js = nullptr) {
+    auto sc = std::make_unique<SeamScene>(ox, oy, c2, c3);
+    for (int j = 0; j < c2.ny; ++j)
+        for (int i = 0; i < c2.nx; ++i) sc->g.setBedUm(i, j, (int32_t)SnapBedUm(bedUm(i, j), c3.cellMm * 1000));
+    BlockOut(sc->g, ox, oy, c3.nx, c3.ny);
+    for (int j = 0; j < c3.ny; ++j)
+        for (int i = 0; i < c3.nx; ++i) ShareBed(sc->c, i, j, bedUm(ox + i, oy + j));
+    sc->s.autoPorts(true, false);
+    sc->s.setJobs(js);
+    return sc;
+}
+
+// Gate: a lake at rest over a seam on random beds (steps up and down across it, dry banks, shut ports, overhangs, capped
+// cells): bit-identical on both sides, no transfer, and the box asleep. Levels inside a layer, at its edge, in the shares.
+TEST(SweSeam, TrueBedLakeAtRestBitExact) {
+    for (int64_t level : { 5000000ll, 4600050ll, 1450000ll }) {
+        Lcg3 r(3);
+        std::vector<int64_t> bed(40 * 30);
+        for (int64_t& z : bed) z = r.range(0, 2500000);
+        auto sc = SlopeSeam(Cfg2(40, 30, 1000), C3(10, 10, 8), 15, 10, [&](int i, int j) { return bed[(size_t)j * 40 + i]; });
+        for (int j = 0; j < 10; ++j)
+            for (int i = 0; i < 10; ++i)
+                for (int k = 4; k < 7; ++k) if (r.range(1, 4) == 1) sc->c.setSolid(i, j, k, true);
+        sc->g.fillToLevelUm(level);
+        sc->c.fillToLevelUm(level);
+        const uint64_t h2 = sc->g.stateHash(), h3 = sc->c.stateHash();
+        for (int n = 0; n < 3000; ++n) sc->s.substep(10000);
+        EXPECT_EQ(sc->g.stateHash(), h2) << "2D, level " << level;
+        EXPECT_EQ(sc->c.stateHash(), h3) << "3D, level " << level;
+        EXPECT_EQ(sc->g.ledger().seam, 0);
+        EXPECT_TRUE(NoTransfers(sc->c));
+        EXPECT_EQ(sc->c.awakeRows(), 0) << "the box sleeps beside a 2D lake at rest";
+    }
+}
+
+// Gate: Swe3Share.SillDrainsAtAnySubstep's sill (0.6 m, column 6 of 12, water 0.9 m deep behind it, until it stands still for 5
+// minutes or 2 hours) with the seam on the sill's upstream side: the box behind a 2D sill, and the 2D grid behind a sill in the
+// box. At most 2 mm stay over it, as there. Water 0.5 m deep stays, bit-exact.
+TEST(SweSeam, TrueBedSillAtTheSeam) {
+    auto run = [](bool boxSill, int64_t depth) {
+        auto sc = SlopeSeam(Cfg2(12, 3, 1000), C3(6, 3, 3), boxSill ? 6 : 0, 0, [](int i, int) -> int64_t { return i == 6 ? 600000 : 0; });
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 6; ++i) { if (boxSill) sc->g.setDepthUm(i, j, (int32_t)depth); else sc->c.setFillUm(i, j, 0, (int32_t)depth); }
+        const uint64_t h0 = sc->s.stateHash();
+        auto over = [&] { return (boxSill ? sc->g.totalUm() : sc->c.totalUm()) / 18e3 - 600; };
+        double was = over();
+        int minutes = 0;
+        for (int same = 0; minutes < 120 && same < 5; ++minutes) {
+            for (int n = 0; n < 2400; ++n) sc->s.step(25000);
+            const double now = over();
+            same = std::fabs(now - was) < 0.0005 ? same + 1 : 0;
+            was = now;
+        }
+        EXPECT_EQ(sc->s.massErrorUm(), 0);
+        EXPECT_EQ(sc->s.seamErrorUm(), 0);
+        if (depth < 600000) EXPECT_EQ(sc->s.stateHash(), h0);
+        std::printf("[ swe3 ] sill at the seam, %s: water %.1f m deep behind it, %.4f mm over the sill after %d min\n",
+                    boxSill ? "2D water, sill in the box" : "box water, 2D sill", depth * 1e-6, was, minutes);
+        return was;
+    };
+    for (bool boxSill : { false, true }) {
+        run(boxSill, 500000);
+        EXPECT_LE(run(boxSill, 900000), 2.0);
+    }
+}
+
+// Gate: exact mass and seam ledger every substep, no negative fill or depth, and one hash on 1, 4 and 8 threads and with 3D
+// sleep off: a dam break into a box on a random sloping bed.
+uint64_t TrueBedDam(JobSystem* js, bool sleep = true) {
+    Config c2 = Cfg2(40, 24, 1000);
+    c2.edge[East] = Edge::FreeOutflow;
+    Config3 c3 = C3(10, 12, 7);
+    c3.sleep = sleep;
+    Lcg3 r(8);
+    std::vector<int64_t> bed(40 * 24);
+    for (int q = 0; q < 40 * 24; ++q) bed[q] = (39 - q % 40) * 50000 + r.range(0, 600000);
+    auto sc = SlopeSeam(c2, c3, 14, 6, [&](int i, int j) { return bed[(size_t)j * 40 + i]; }, js);
+    for (int j = 0; j < 24; ++j)
+        for (int i = 0; i < 12; ++i) sc->g.setDepthUm(i, j, 2500000);
+    sc->c.setSourceMm3s(5, 6, 6, 200000000);
+    int64_t worst = 0, moved = 0;
+    int negative = 0;
+    for (int n = 0; n < 2000; ++n) {
+        sc->s.substep(10000);
+        worst = std::max<int64_t>(worst, std::llabs(sc->g.massErrorUm()) + std::llabs(sc->c.massErrorUm()) + std::llabs(sc->s.seamErrorUm()));
+        for (int e = 0; e < sc->c.externalCount(); ++e) moved += std::llabs(sc->c.externalNetUm(e));
+        if (n % 20) continue;
+        for (int j = 0; j < 24; ++j) for (int i = 0; i < 40; ++i) negative += sc->g.depthUm(i, j) < 0;
+        for (int k = 0; k < 7; ++k) for (int j = 0; j < 12; ++j) for (int i = 0; i < 10; ++i) negative += sc->c.fillUm(i, j, k) < 0;
+    }
+    EXPECT_EQ(worst, 0);
+    EXPECT_EQ(negative, 0);
+    EXPECT_GT(moved, 10000000) << "over 10 cell-m^3 crossed the seam";
+    return sc->s.stateHash();
+}
+TEST(SweSeam, TrueBedMassAndThreads) {
+    const uint64_t ref = TrueBedDam(nullptr);
+    JobSystem js4(4), js8(8);
+    EXPECT_EQ(TrueBedDam(&js4), ref) << "4 threads";
+    EXPECT_EQ(TrueBedDam(&js8), ref) << "8 threads";
+    EXPECT_EQ(TrueBedDam(nullptr, false), ref) << "3D sleep off";
+}
+
+// Gate: a lake on a slope goes 2D -> 3D -> 2D (the column calls Hybrid::rebuild uses): the level is the same on both sides, 20 s
+// as cells change nothing, and every depth and the grid's hash come back bit-exact.
+TEST(SweSeam, TrueBedLakeRoundTripBitExact) {
+    auto bed = [](int i, int j) -> int64_t { return i * 100000 + j * 37000; };
+    Grid ref(Cfg2(32, 24, 1000));
+    for (int j = 0; j < 24; ++j) for (int i = 0; i < 32; ++i) ref.setBedUm(i, j, (int32_t)SnapBedUm(bed(i, j), 1000000));
+    ref.fillToLevelUm(3456789);                     // the lake's shore crosses the box
+    auto sc = SlopeSeam(Cfg2(32, 24, 1000), C3(16, 12, 6), 14, 6, bed);
+    Grid& g = sc->g;
+    Cells& c = sc->c;
+    for (int j = 0; j < 24; ++j) for (int i = 0; i < 32; ++i) g.setDepthUm(i, j, ref.depthUm(i, j));
+    int thin = 0;
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 16; ++i) {
+            const int kb = (int)(SnapBedUm(bed(14 + i, 6 + j), 1000000) / 1000000);
+            const int32_t h = g.depthUm(14 + i, 6 + j);
+            ASSERT_EQ(c.cellFloorUm(i, j, kb), ref.bedUm(14 + i, 6 + j));
+            g.exchangeSeamUm(14 + i, 6 + j, -c.enterColumnUm(i, j, kb, 6, h, 0, 0));
+            if (h > 0) { EXPECT_EQ(ColumnUm(c, i, j), 3456789); }
+            thin += h > 0 && c.shareUm(i, j, kb) > 0;
+        }
+    EXPECT_GT(thin, 50);
+    EXPECT_EQ(sc->s.seamErrorUm(), 0);
+    const uint64_t h3 = c.stateHash();
+    for (int n = 0; n < 800; ++n) sc->s.step(25000);
+    EXPECT_EQ(c.stateHash(), h3);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 16; ++i) {
+            int64_t mom[2];
+            g.setBedUm(14 + i, 6 + j, ref.bedUm(14 + i, 6 + j));
+            g.exchangeSeamUm(14 + i, 6 + j, c.leaveColumnUm(i, j, mom));
+            EXPECT_EQ(mom[0] | mom[1], 0);
+        }
+    for (int j = 0; j < 24; ++j) for (int i = 0; i < 32; ++i) ASSERT_EQ(g.depthUm(i, j), ref.depthUm(i, j)) << i << ", " << j;
+    EXPECT_EQ(g.stateHash(), ref.stateHash());
+    EXPECT_EQ(g.ledger().seam, 0);
+    EXPECT_EQ(sc->s.massErrorUm(), 0);
+}
+
+// Gates of SweHybrid.SeamLakeHoldsLevel and SeamCornerLakeStill, limits unchanged, on a sloping bed: a 40 x 30 lake, level
+// 5.2 m, 1:20 along x and 1:50 along y with 6 cm of noise; the box over columns 20..39 (all rows, or 12..29: the corner).
+struct SlopeLake { double worstAvg = 0, lateAvg = 0, vz = 0, vLate = 0, keEarly = 0, keLate = 0, worstCol = 0; int64_t err = 0; uint64_t hash = 0; };
+SlopeLake RunSlopeLake(bool corner, int32_t bump, int seconds, JobSystem* js = nullptr) {
+    Lcg3 r(5);
+    std::vector<int64_t> bed(1200);
+    for (int q = 0; q < 1200; ++q) bed[q] = q % 40 * 50000 + q / 40 * 20000 + r.range(0, 60000);
+    const int oy = corner ? 12 : 0, ny = 30 - oy;
+    auto sc = SlopeSeam(Cfg2(40, 30, 1000), C3(20, ny, 8), 20, oy, [&](int i, int j) { return bed[(size_t)j * 40 + i]; }, js);
+    sc->g.fillToLevelUm(5200000);
+    sc->c.fillToLevelUm(5200000);
+    int bumped = 0;
+    for (int j = 0; j < 30; ++j)
+        for (int i = 0; i < 40; ++i) {
+            if (!(i < 4 || (corner && j < 4))) continue;
+            ++bumped;
+            sc->g.setDepthUm(i, j, sc->g.depthUm(i, j) + bump);
+        }
+    const double level = 5.2 + bump * 1e-6 * bumped / 1200;
+    SlopeLake o;
+    std::vector<double> box;
+    double late = 0;
+    for (int s = 1; s <= seconds; ++s) {
+        for (int q = 0; q < 40; ++q) sc->s.step(25000);
+        o.err = std::max<int64_t>(o.err, std::llabs(sc->s.massErrorUm()) + std::llabs(sc->s.seamErrorUm()));
+        double mean = 0, vz = 0, v = 0, ke = 0, col = 0;
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < 20; ++i) {
+                double w = sc->c.cellFloorUm(i, j, (int)(SnapBedUm(bed[(size_t)(oy + j) * 40 + 20 + i], 1000000) / 1000000)) * 1e-6;
+                for (int k = 0; k < 8; ++k) {
+                    const int32_t f = sc->c.fillUm(i, j, k);
+                    if (f == 0) continue;
+                    w += f * 1e-6;
+                    const double q = Speed3(sc->c, i, j, k);
+                    vz = std::max(vz, std::fabs(sc->c.velE9(i, j, k, 2) * 1e-9));
+                    v = std::max(v, q);
+                    ke += 0.5 * q * q * f * 1e-6;
+                }
+                mean += w / (20 * ny);
+                col = std::max(col, std::fabs(w - level));
+            }
+        box.push_back(mean);
+        if (s >= 20) {
+            double a = 0;
+            for (int q = s - 20; q < s; ++q) a += box[(size_t)q] / 20;
+            o.worstAvg = std::max(o.worstAvg, std::fabs(a - level));
+        }
+        if (s > seconds / 2) {
+            o.vz = std::max(o.vz, vz); o.vLate = std::max(o.vLate, v); o.keLate = std::max(o.keLate, ke); o.worstCol = std::max(o.worstCol, col);
+            late += (mean - level) / (seconds - seconds / 2);
+        } else o.keEarly = std::max(o.keEarly, ke);
+    }
+    o.lateAvg = late;
+    o.hash = sc->s.stateHash();
+    std::printf("[ swe3 ] sloping lake, %s, %.1f cm bump, %d s: box level (20 s mean) off by at most %.3f mm, late mean %.3f mm, late |vz| %.4f |v| %.4f "
+                "m/s, worst column %.3f mm, KE %.4f then %.4f\n", corner ? "corner box" : "east box", bump * 1e-4, seconds, o.worstAvg * 1e3, o.lateAvg * 1e3,
+                o.vz, o.vLate, o.worstCol * 1e3, o.keEarly, o.keLate);
+    return o;
+}
+TEST(SweSeam, TrueBedLakeHoldsLevel) {
+    const SlopeLake a = RunSlopeLake(false, 5000, 120), b = RunSlopeLake(false, 50000, 120);
+    EXPECT_LT(a.worstAvg, 0.001);
+    EXPECT_LT(a.vz, 0.01);
+    EXPECT_LT(std::fabs(b.lateAvg), 0.001);
+    EXPECT_EQ(a.err + b.err, 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = RunSlopeLake(false, 50000, 20).hash;
+    EXPECT_EQ(RunSlopeLake(false, 50000, 20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(RunSlopeLake(false, 50000, 20, &js8).hash, h1) << "8 threads";
+}
+TEST(SweSeam, TrueBedCornerLakeStill) {
+    const SlopeLake r = RunSlopeLake(true, 50000, 120);
+    EXPECT_LT(r.vLate, 0.1);
+    EXPECT_LT(r.keLate, r.keEarly);
+    EXPECT_LT(r.keLate, 0.5);
+    EXPECT_EQ(r.err, 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = RunSlopeLake(true, 50000, 20).hash;
+    EXPECT_EQ(RunSlopeLake(true, 50000, 20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(RunSlopeLake(true, 50000, 20, &js8).hash, h1) << "8 threads";
 }
 
 } // namespace

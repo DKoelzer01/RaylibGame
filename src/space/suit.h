@@ -25,6 +25,7 @@ struct SuitStats {
     int heat = 0;
     bool grip = false, scanner = false, servo = false;
     bool gasSensor = false;              // (#1472) cave gas warnings from 15 m, with a direction
+    bool gasFilter = false;              // (#3668) protected from gas's faster oxygen drain (a draught; later a tech module)
     bool hover = false;                  // flight pack (#163): hover mode (H)
     bool powered = false;                // a battery pack fitted: suit power at all (#217: the basic suit has none)
     bool jetpack = false;                // a thruster pack fitted: a jetpack at all (#217: flight comes at MV)

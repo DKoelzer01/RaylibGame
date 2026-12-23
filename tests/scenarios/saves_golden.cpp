@@ -13,6 +13,7 @@
 #include "contraption.h"
 #include "factory.h"
 #include "gamesave.h"
+#include "packs.h"
 #include "player.h"
 #include "plots.h"
 #include "rotationplot.h"
@@ -63,6 +64,19 @@ void CopySave(const fs::path& from, const fs::path& to) {
             n.find(".erosion") != std::string::npos || n.find(".migrating") != std::string::npos) continue;
         fs::copy(e.path(), to / n, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     }
+}
+
+// (#5638, from v18) The pack table as facts lines.
+std::string PackFacts() {
+    std::ostringstream f;
+    const PackTable& t = Packs_Host();
+    for (const auto& [n, p] : t.packs) {
+        f << "pack " << n << " " << p.tier << "\n";
+        for (size_t i = 0; i < p.cells.size(); ++i)
+            if (!p.cells[i].id.empty()) f << "pack_cell " << n << " " << i << " " << p.cells[i].id << " " << p.cells[i].centi << "\n";
+    }
+    if (t.next > 1) f << "pack_next " << t.next << "\n";
+    return f.str();
 }
 
 struct Built { uint32_t plotId = 0; int chest = -1, fire = -1, piston = -1, carried = -1; Vector3 dig{}; } B;
@@ -138,6 +152,12 @@ SCENARIO("saves/golden-write") {
         if (c.t < 1.0) return false;
         Factory::Sync(c.world);
         Factory::WaitTicks(3);
+        // (#5638) A backpack with its first and last cell filled; a second number used and gone, so pack_next says more than the packs.
+        Packs_Host() = PackTable{};
+        const uint32_t pk = Packs_Host().create(1);
+        Packs_Host().packs[pk].cells.front() = { "iron_ingot", 1250, -1 };
+        Packs_Host().packs[pk].cells.back() = { "coal", 300, -1 };
+        Packs_Host().lose(Packs_Host().create(0), "golden");
         const bool saved = SaveWorld(c.world);
         if (!c.check("saved", saved)) return true;
         const fs::path out = fs::path(Scenario_RunDir()) / ("golden-v" + std::to_string(kSaveVersion));
@@ -156,6 +176,7 @@ SCENARIO("saves/golden-write") {
         const Contraption& r = Contraption_All()[0];
         f << "drive " << r.state << " " << r.progress << " " << B.carried << "\n";
         for (const auto& [item, n] : CarriedChest(B.carried)) f << "drive_chest " << item << " " << n << "\n";
+        f << PackFacts();
         std::ofstream(out / "facts.txt") << f.str();
         c.note("golden save written to " + out.string());
         c.check("the copy holds the world file", fs::exists(out / "world.sav"));
@@ -265,6 +286,14 @@ SCENARIO("saves/golden-load") {
                 c.check(name + ": the carried chest's items", carried == wantCarried && !carried.empty(), std::to_string(carried.size()) + " kinds, wanted " + std::to_string(wantCarried.size()));
             }
         }
+        std::ifstream again(L.copy / "facts.txt");
+        std::string packs;
+        while (std::getline(again, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("pack", 0) == 0) packs += line + "\n";
+        }
+        if (std::atoi(L.facts["version"].c_str()) >= 18) c.check(name + ": the golden holds a pack", !packs.empty());
+        c.check(name + ": the pack table", PackFacts() == packs, PackFacts());
         ++L.i; L.phase = 0;
         return false;
     });
