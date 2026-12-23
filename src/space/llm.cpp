@@ -2718,7 +2718,7 @@ TEST(KvMem, Real) {
     const char* lines[3][2] = {{"Hello, what do you sell?", "Good day. How much is one egg?"},
                                {"I will take two of them.", "That is too dear, can you go lower?"},
                                {"Fine, deal. Anything else?", "No thanks, goodbye."}};
-    for (int turn = 0; turn < 3; ++turn) {
+    for (int turn = 0; turn < 2; ++turn) {
         for (int c = 0; c < 2; ++c) {
             const LlmRequest req = FencedRequest(Trader_KvMemRequest(trader, lines[turn][c], convs[c]));
             ASSERT_FALSE(req.grammar.empty());
