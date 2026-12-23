@@ -860,6 +860,16 @@ namespace {
         else if (!changed.empty()) SendRiftEnds(changed, false, 0);
         riftSent = now;
     }
+    // (#3859) The joined players within 150 m of the one who acted see and hear it too.
+    void TellRiftNear(Scene& world, uint32_t conn, const MsgRiftResult& res, const MsgPlayerState& ps) {
+        for (const auto& [c, p] : peers) {
+            if (c == conn || !p.joined) continue;
+            const auto other = remotes.find(p.session);
+            if (other == remotes.end()) continue;
+            const MsgPlayerState o = StateOf(world, p.session, other->second);
+            if (o.body == res.body && (o.local - ps.local).length() < 150.0) SendMsg(c, res);
+        }
+    }
     // (#3859) A joined player's E at a rift end: judged from the host's copy of its place and inventory, one at a time
     // (so an end is repaired, and paid for, once).
     void OnRift(Scene& world, uint32_t conn, uint32_t session, const MsgRiftRequest& q) {
@@ -904,16 +914,6 @@ namespace {
         SendRiftChanges(world); // the state first: the client reads it with the answer
         SendMsg(conn, res);
         if (res.code == NetRiftCode::Repaired) TellRiftNear(world, conn, res, ps);
-    }
-    // (#3859) The joined players within 150 m of the one who acted see and hear it too.
-    void TellRiftNear(Scene& world, uint32_t conn, const MsgRiftResult& res, const MsgPlayerState& ps) {
-        for (const auto& [c, p] : peers) {
-            if (c == conn || !p.joined) continue;
-            const auto other = remotes.find(p.session);
-            if (other == remotes.end()) continue;
-            const MsgPlayerState o = StateOf(world, p.session, other->second);
-            if (o.body == res.body && (o.local - ps.local).length() < 150.0) SendMsg(c, res);
-        }
     }
     bool treePlantsResync = false; // (#4325) a load or reset cleared the store: resend next tick
     void SendTreePlantResync() {
