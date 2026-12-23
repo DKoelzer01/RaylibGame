@@ -11593,6 +11593,11 @@ int main(int argc, char** argv)
             if (!loading) { MAIN_BUDGET("weather", 12.0); Weather_Update(world, simDt * timeScale * gDebugTimeScale, simDt); } // the sky, rain and snow, lightning (the gusts on real time, #888)
             {
             MAIN_BUDGET("factory", 1.0); // the factory's main-thread side: sync, research, magic, blueprints
+            { // PROBE
+                static double last = 0.0; const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+                if (last > 0.0 && now - last > 0.04) fprintf(stderr, "PROBE frame t=%.3f ms=%.1f\n", now, (now - last) * 1000.0);
+                last = now;
+            }
             Factory::Sync(world);                                // machine layouts in, items out
             ResearchLabs_Update(world, SimTime());                // (#1193) labs: steered to their team's queue, their units counted
             ResearchGate_Update();                                // (#1271 L6b) machine recipes the research has not unlocked

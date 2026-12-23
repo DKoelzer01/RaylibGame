@@ -3539,6 +3539,7 @@ void SimLoop() {
             const float viewMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
             if (tickRingClear.exchange(false)) tickRingAt = 0;
             tickRing[tickRingAt++ % kTickRing] = { cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs };
+            if (cmdMs + tickMs + viewMs > 30.0f) fprintf(stderr, "PROBE simtick t=%.3f ms=%.1f layouts=%zu machines=%d\n", std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), cmdMs + tickMs + viewMs, layouts.size(), machines);
             {
                 static int after = 0; static float worstAfter = 0.0f;
                 if (!layouts.empty()) {
