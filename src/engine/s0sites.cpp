@@ -392,16 +392,19 @@ TEST(S0Sites, MoveMidFallKeepsTheVolume) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
-// a 2 mm film: it dries after 10 s left alone (swe.h, kFilmDryWindowUs); a move restarts that clock
+// A 2 mm film in a one-column hole. Loading it is an edit, which keeps it for one 10 s window (swe.h, kFilmDryWindowUs): it
+// loses at 20 s. A move restarts that clock.
 TEST(S0Sites, AMoveRestartsTheFilmClock) {
-    auto src = std::make_shared<FnSource>([](int i, int j) { return Ground(5000000, i == 100 && j == 100 ? 2000 : 0); });
+    auto src = std::make_shared<FnSource>([](int i, int j) {
+        return i == 100 && j == 100 ? Ground(4000000, 2000) : Ground(5000000);
+    });
     Site stay(Small(), src), move(Small(), src);
     stay.update(100, 100);
     move.update(100, 100);
     for (int t = 0; t < 360; ++t) { stay.tick(); move.tick(); } // 9 s
     move.update(120, 100);
     ASSERT_EQ(move.moves(), 1);
-    for (int t = 0; t < 360; ++t) { stay.tick(); move.tick(); }
+    for (int t = 0; t < 520; ++t) { stay.tick(); move.tick(); } // 22 s in all
     EXPECT_GT(stay.ledger().evaporated, 0);
     EXPECT_EQ(move.ledger().evaporated, 0);
     EXPECT_EQ(stay.massErrorUm(), 0);
