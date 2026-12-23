@@ -42,6 +42,7 @@ bool Tube_FilterAccepts(const std::vector<int>& filter, int item);
 int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest);
 int Tube_ChooseDest(std::vector<TubeLine>& lines, int from, int item, int& srcRR,
                     const std::function<bool(int dest, int item)>& canAccept);
+bool Tube_Reaches(const std::vector<TubeLine>& lines, int from, int item, int dest); // a way from `from` to that sink
 uint32_t Tube_Checksum(const TubeLine& line);
 uint32_t Tube_PlotChecksum(const std::vector<TubeLine>& lines);
 TubeLine Tube_MakeLine(const ConduitRun& run, int speed);
