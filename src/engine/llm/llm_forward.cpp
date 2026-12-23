@@ -801,6 +801,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t 
         conv->ids.assign(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(plen));
         conv->key = key;
     } else {
+        conv->kv.prefix = prefix;  // same rows (key and first plen tokens match): hold the caller's copy, not a second one
         Llm_KvTruncate(&conv->kv, static_cast<uint32_t>(keep));
         conv->ids.resize(conv->kv.len);
     }
@@ -2789,9 +2790,11 @@ TEST_F(LlmConvKv, SharedPrefixIsKeptAndAChangedOneRebuilds) {
     EXPECT_EQ(r1.prefilled, first.size() - head.size());
 
     const std::vector<int32_t> p2 = Cat(Cat(first, r1.out), next);
-    const ConvRun r2 = Reused(p2, nullptr, pre);
+    const auto rebuilt = std::make_shared<LlmKvPrefix>(*pre);  // the same prefix, rebuilt after a cache eviction
+    const ConvRun r2 = Reused(p2, nullptr, rebuilt);
     ExpectFresh(r2, p2);
     EXPECT_EQ(r2.prefilled, next.size());
+    EXPECT_EQ(conv.kv.prefix.get(), rebuilt.get());
 
     std::vector<int32_t> changed = p2;
     changed[1] = 265;
