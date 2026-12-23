@@ -1405,6 +1405,17 @@ void PlanetErosion::routeFinal(int threads) {
             out = hfStored;
         };
         const riverfloor::Stats st = riverfloor::Apply(ground, area, recv, outlet, keepPond, nbs, [&](int g) { return flowDir(g); }, R, flood, floor, held, oldLevel, level);
+        if (const char* dump = std::getenv("PERCH_DUMP")) { // tmp (#2516): the river cells, then stop
+            FILE* f = std::fopen(dump, "wb");
+            for (int g = 0; g < G && f; ++g) {
+                if (outlet[g] || area[g] < riverfloor::kRiverArea) continue;
+                const Vector3 d = flowDir(g);
+                const float row[13] = { (float)g, (float)recv[g], area[g], oldLevel[g], level[g], floor[g], old[g], ground[g], (float)held[g], d.x, d.y, d.z, R };
+                std::fwrite(&g, 4, 1, f); std::fwrite(&recv[g], 4, 1, f); std::fwrite(row + 2, 4, 11, f);
+            }
+            if (f) std::fclose(f);
+            printf("perch: dumped\n"); std::fflush(stdout); std::_Exit(0);
+        }
         hfStored = level;
         move.resize(G);
         float maxDown = 0.0f, maxUp = 0.0f;
