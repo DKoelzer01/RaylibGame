@@ -2000,6 +2000,11 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
   speed and image checks.
 
+## Synergy perks, guardian key, night hunters (user, 2026-12-21, 20:36 CST, #3362, #3669)
+- #3362: three data-only synergy perks first, each on when both skills are 30+: Phalanx (polearms + shields),
+  Juggernaut (blunt + armour), Skirmisher (knives + thrown). Riposte would come next. Numbers are GUESS.
+- #3669: the guardian key drops from rare elites and dungeon bosses.
+
 ## Audio #1987: starting choices, to be judged in a listening playtest (user, 2026-12-21)
 - (1) Low oxygen: a two-tone at 25%, every 10 s; critical below 10%.
 - (2) No low-stamina breathing sound until there is a CC0 recording.
@@ -2088,3 +2093,47 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   12:55 CST), two minutes before the message above. The Planner holds that work until step 3 (walls by rock); revertible.
 - Planner's targets, GUESS, revertible: 20-35 falls over 5 m per 100 km, each with a stored cause; no fixed spacing, so
   they may cluster. First a cheap offline test on one mountain and one lowland basin, judged by the user.
+
+## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
+- The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
+  wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
+- No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
+- This replaces the automatic placing of the frame.
+
+## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
+- Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
+  25% cap covers cache boosts and insight from activity. Together that is at most 50% of a core node, 75% of a branch node.
+
+## Splat time limit (Planner, 2026-12-22, #3834)
+- Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
+  tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
+
+## Adapter training on our 2080, no rented GPUs (user, 2026-12-22, 16:46 CST, #164)
+- Training the trader's language model adapter may run as a normal GPU job on our RTX 2080 SUPER. The user is not open to
+  renting GPU compute. If a run does not fit 8 GB it is made smaller, not moved to a rented host.
+- Planner, revertible: no training before the plan-hint prompt tuning (#5216) is scored, because that is the baseline the
+  adapter has to beat. Performance jobs go first in the GPU queue.
+
+## Topic lanes label their own PRs `ready` (user, 2026-12-22, 16:46 and 17:26 CST)
+- Every topic lane (coordinator-5 to 22) may put `ready` on its own PRs, for merging into staging: reviewed at the current
+  head, "CI ok" green, and for a visual change a picture checked first. First given to the Gameplay lane, then to all.
+- Not covered: workflow changes go to the Planner first, hooks and settings to the user. Merges into develop and main still
+  need the user's OK each time.
+
+## Riposte synergy perk (Planner, 2026-12-22, #3362)
+- Not a user ruling, revertible: Riposte needs Blades and Shields at 30 or higher. After a successful parry, the next
+  blade hit within 2 s does 25% more damage, once (both numbers GUESS). The host judges it. The user had ruled only that Riposte
+  comes next (2026-12-21).
+
+## Minimum preset uses all three levers (user, 2026-12-22, 16:22 CST, #4881)
+- Off: ambient occlusion (SSAO), contact shadows and bloom. Lower: near trees to about 100, anisotropic filtering to 1.
+  Shadows on the Minimal level. The user's words: "as many things off as reasonable for performance's sake".
+- Not covered, each a new question: a render scale below 1 (#5170 stands) and anything that changes play.
+
+## S0 water: one cave-free test spot before layered levels (user, 2026-12-22, 17:26 CST, #4176, #5335)
+- S0 may be connected to the game for one prepared spot without caves (river, fall, small lake), behind a switch, single
+  player. This amends the order of 2026-12-21 for that spot only: several water levels per column (#5335) stay required
+  before any wider use.
+
+## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
+- A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
