@@ -1107,13 +1107,14 @@ TEST(Settings, TheNewQualityOptionsDefaultToOn) { // (#5604) without the preset 
 TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     namespace fs = std::filesystem;
     const GameSettings saved = settings;
+    const bool savedFlags = gSunShutFlags; // applying Minimal below asks for the sun flags
     const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_5604";
     fs::create_directories(dir);
     fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
     settings.shadowQuality = -1; settings.ssao = false; settings.contactShadows = true; settings.bloom = false; settings.treeNear = 200; settings.terrainAniso = 4;
     settings.vsync = false; // Settings_Load applies it, and there is no window here
     Settings_ApplyGraphics();
-    EXPECT_EQ(settings.shadowQuality, -1); EXPECT_EQ(settings.treeNear, 200); // applying never writes back (the preset works on a copy)
+    EXPECT_EQ(settings.shadowQuality, -1); EXPECT_EQ(settings.treeNear, 200); // applying never writes back into the settings
     Settings_Save();
     settings = GameSettings{};
     Settings_Load();
@@ -1122,6 +1123,7 @@ TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     fs::current_path(old);
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
+    gSunShutFlags = savedFlags;
 }
 TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
     EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);

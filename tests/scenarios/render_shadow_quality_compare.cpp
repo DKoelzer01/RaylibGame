@@ -10,7 +10,8 @@
 // roof, with the sun 15 degrees up behind the camera, shining in under it. "wallparts-*": blocks and micro blocks touching and 2.5 m out from a plain 5 m
 // wall, no roof, the sun on their side of it. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
 // up (the other views: 25). "preset-*" / "oldmin-*" (#5604): views drawn with the whole minimum preset, and with the preset as
-// it was before (Low shadows, SSAO, contact shadows and bloom on, trees full to 400 m, anisotropy 8). Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
+// it was before (Low shadows, SSAO, contact shadows and bloom on, trees full to 400 m, anisotropy 8). Run without
+// RAYLIBGAME_SETTINGS=min, which would draw the "oldmin" views with the new preset too. Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
 #include "scenario.h"
 #include "animals.h"
 #include "biomevariants.h"
