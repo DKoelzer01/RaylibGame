@@ -3,12 +3,13 @@
 #   cameras.sh probe  <views> <out dir>   falls and centreline round every subject, per variant
 #   cameras.sh check  <views> <out dir>   the check by numbers on the views file, per variant
 #   cameras.sh search <views> <out dir>   every variant's candidates, then the cameras passing in both
+# LABELS=today or LABELS=step2 runs one variant (a fresh bake of each does not fit one sandbox call's 900 s).
 # Each variant's bake is kept in /cache/pics2516 (the first run of a variant bakes it).
 set -u
 mode=$1; views=$2; O=$3
 mkdir -p "$O" /cache/pics2516
 rc=0; files=""
-for label in today step2; do
+for label in ${LABELS:-today step2}; do
     echo "== $mode $label $views"
     rm -rf saves; mkdir -p saves
     cp /cache/pics2516/$label/bench.sav.* saves/ 2>/dev/null || true
