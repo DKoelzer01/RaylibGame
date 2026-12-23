@@ -239,6 +239,7 @@ public:
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    uint32_t damageVersion = 0;         // (#1275) bumped when damage changes (not by place/remove); not saved, the station air watches it
     std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
     struct CellRef { int part; CellShape shape; };
@@ -483,6 +484,7 @@ constexpr int kRegionSections = 4;   // sections per region edge
 Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
 Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
+long Plot_SkyCellReads(); // (#5492) reads of a plot's cell map by section builds' light probes, only growing (main thread)
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

@@ -255,7 +255,9 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
     }
     if (strcmp(tok, "slot_data") == 0) { // (#1446) after its slot line: that one item's own record (no spaces, see itemdata.h)
         int i = 0; char data[512] = {};
-        if (fscanf(f, " %d %511s", &i, data) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
+        const bool read = fscanf(f, " %d %511s", &i, data) == 2;
+        if (read) Packs_Host().seen(Pack_Number(data)); // (#5638) even if the slot is dropped
+        if (read && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
             InvSlot& s = t.inv.grid()[i];
             s.data = data;
             if (s.centi > 100) { // a plain stack loaded into this cell (a save from before): one unit keeps the record, the rest goes elsewhere
@@ -463,6 +465,7 @@ void GameSave_Register() {
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
         Combat_Save(f);     // graves (#165)
+        Packs_Save(Packs_Host(), f); // (#5638) what the pouches and backpacks hold
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
@@ -539,6 +542,7 @@ void GameSave_Register() {
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
         Combat_Reset(); // graves: the save holds them all (#165)
+        Packs_Host() = PackTable{}; // (#5638)
         Blueprint_ResetGhosts(); // (#1018) and the ghosts
         Claims_Reset();
         Teams_Reset();
@@ -573,6 +577,7 @@ void GameSave_Register() {
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
             if (Combat_LoadLine(tok, f)) continue;
+            if (Packs_LoadLine(Packs_Host(), tok, f)) continue; // (#5638)
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
@@ -769,7 +774,7 @@ struct SaveTest : ::testing::Test {
         GameSave_Register();
         Teams_Reset();
     }
-    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); }
+    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); Packs_Host() = PackTable{}; }
     // The extras as the save writes them, read back by the load hook (an "end_extras" line closes them, as in the file).
     std::string WriteExtras() {
         const std::string p = dir + "/extras.txt";
@@ -788,6 +793,35 @@ struct SaveTest : ::testing::Test {
         fclose(f);
     }
 };
+}
+
+TEST_F(SaveTest, PacksGoThroughTheExtrasHooks) {
+    Packs_Host() = PackTable{};
+    const uint32_t n = Packs_Host().create(1);
+    Packs_Host().packs[n].cells[59] = { "stone", 1234, -1 };
+    const std::string text = WriteExtras();
+    EXPECT_EQ(Lines(text, "pack "), 1);
+    EXPECT_EQ(Lines(text, "pack_cell "), 1);
+    EXPECT_EQ(Lines(text, "pack_next "), 1);
+    Packs_Host().create(0); // another world's: the load drops it
+    ReadExtras(text);
+    ASSERT_EQ(Packs_Host().packs.size(), 1u);
+    EXPECT_EQ(Packs_Host().packs[n].cells[59].centi, 1234);
+    EXPECT_EQ(Packs_Host().next, n + 1);
+}
+
+// The host dies between writing a player's record and the world file: the table on disk has never heard of the pack.
+TEST_F(SaveTest, ARecordsPackNumberIsNotHandedOutAgain) {
+    Player p; SurvivalState sv; PlayerRecordMeta m; m.uuid = "u";
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "telescope", 100 };
+    inv.grid()[0].data = ItemData::SetInt("", "pk", 7);
+    const std::string path = dir + "/u.player";
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, m, 0.0, nullptr));
+    Packs_Host() = PackTable{};
+    Player p2; Inventory back; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, back, sv2, m2, nullptr));
+    EXPECT_EQ(Packs_Host().create(0), 8u);
 }
 
 // A server's record of a remote player: position, inventory (with heat), vitals and the lines it doesn't hold (kept text).

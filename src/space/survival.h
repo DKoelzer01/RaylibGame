@@ -130,7 +130,7 @@ struct SuitStats; class Inventory; struct ResearchState;
 // (#1614) Reads one held research note into `team`'s research: the units granted (the note is consumed), 0 when not held,
 // not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
-bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
+bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale = 1.0f); // cookedScale (#3361): that player's food_value perk
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
 int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food
@@ -149,7 +149,9 @@ bool Survival_SetBedFor(SurvivalState& survival, const Planetoid& body, const Pl
 bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vector3& renderFeet);
 // A joined game (#800): right-clicking a bed asks the server (main.cpp sets it); unset, the bed is set locally.
 inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gBedUseRequest;
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills = nullptr);
+// True: a soft landing that earns Athletics XP (at most one every 10 s). The local player's is paid inside; a remote's
+// (#3907) is the caller's to pay, with its own lastSoft time (nullptr: never due).
+bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills = nullptr, double* lastSoft = nullptr);
 void Survival_DrawHUD();
 int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the best of the suit, a heat draught and worn armour
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn); // (#3668) the better of the two, no stacking

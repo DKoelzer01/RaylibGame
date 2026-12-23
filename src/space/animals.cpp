@@ -656,6 +656,15 @@ bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players,
     return true;
 }
 
+// (#3692, ruling 2026-12-21) Night hunters keep the same 80 m. Both ring radii and the hunt range are GUESS; the hunt range
+// (also dusk_stalker's range= and chase= in creatures.txt) must reach past the spawn spot, or the hunter lies down and waits.
+constexpr float kNightSpawnMinM = 85.0f, kNightSpawnMaxM = 95.0f, kNightHuntRangeM = 100.0f;
+
+// True when a hunter may appear at `at` for the player at `prey`: 80 m from every player, and near enough to hunt that one.
+bool NightHunterSpotOk(const DVec3& at, const DVec3& prey, const std::vector<DVec3>& players) {
+    return HerdSpawnClearOfPlayers(at, players, kHerdSpawnMinPlayerDistM) && (at - prey).length() < kNightHuntRangeM;
+}
+
 void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
     if (!pf.foliage || species.empty()) return;
     auto& done = spawnedTiles[body.name];
@@ -2086,8 +2095,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     }
     fires = placedLights;
     if (AnyLightScares()) for (const Tgt& t : targets) if (t.lit) fires.push_back(t.local); // (#560) a carried light moves with its player
-    // Night threats (not on peaceful): every 12 s after dark, a dusk stalker comes out of the dark 45-60 m
-    // away, up to 2 near the player (3 on hard) - not underground, flying, or by a campfire.
+    // Night threats (not on peaceful): every 12 s after dark, a dusk stalker comes out of the dark 85-95 m
+    // away (never within 80 m of any player, #3692), up to 2 near the player (3 on hard) - not underground, flying, or by a campfire.
     if (!targets.empty() && threatsOn && Difficulty_ThreatScale() > 0.0f && SimTime() - lastNightSpawn > 12.0) {
         lastNightSpawn = SimTime();
         int hunter = -1;
@@ -2106,11 +2115,15 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (near < (worldDifficulty == 2 ? 3 : 2)) {
                 Vector3 east, north;
                 TangentFrame(up, east, north);
+                std::vector<DVec3> players; // (#3692) every player on this body
+                for (const Tgt& u : targets) if (u.body == t.body) players.push_back(DVec3(u.local));
                 for (int attempt = 0; attempt < 8; ++attempt) { // a dry spot (not water, not by a fire)
-                const float ang = 2.0f * PI * GameRng_Unit(), r = 45.0f + 15.0f * GameRng_Unit();
+                const float ang = 2.0f * PI * GameRng_Unit(), r = kNightSpawnMinM + (kNightSpawnMaxM - kNightSpawnMinM) * GameRng_Unit();
                 const Vector3 d = Vector3Normalize(Vector3Add(t.local, Vector3Add(Vector3Scale(east, r * cosf(ang)), Vector3Scale(north, r * sinf(ang)))));
                 const Vector3 at = Vector3Scale(d, tf->radius + tf->elevation(d));
-                if (!NearFire(at, 14.0f, fire) && Animals_Spawn(world, *t.body, species[hunter].id, at, 1, false, 0.5f) > 0) break;
+                if (NearFire(at, 14.0f, fire) || Animals_Spawn(world, *t.body, species[hunter].id, at, 1, false, 0.5f) == 0) continue;
+                if (NightHunterSpotOk(animals.back().pos, DVec3(t.local), players)) break; // checked where it stands: the ground sets its height
+                animals.pop_back();
                 }
             }
         }
@@ -2291,7 +2304,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             a.fleeFrom = sameBody ? tgLocal : a.pos.toFloat(); a.fleeFromPlayer = true;
         }
         // Hostile ones (not on peaceful): thornbacks charge within 12 m (or for 20 s after being hit),
-        // dusk stalkers hunt within 70 m after dark. A campfire within 10 m keeps the player safe, and
+        // dusk stalkers hunt within 100 m after dark (kNightHuntRangeM). A campfire within 10 m keeps the player safe, and
         // stalkers will not come within 14 m of one.
         bool hunting = false;
         bool goingTo = false, ranged = false; // (#1225) going for a pile (a thief); throwing from a distance (a thrower)
@@ -2504,7 +2517,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             Vector3 fire;
             const bool playerSafe = NearFire(tgLocal, 10.0f, fire);
             if (s.night && NearFire(a.pos.toFloat(), 14.0f, fire)) { a.fleeTimer = 3.0f; a.fleeFrom = fire; a.fleeFromPlayer = false; }
-            else if (s.night) hunting = dark && pdist < 70.0f && !playerSafe;
+            else if (s.night) hunting = dark && pdist < kNightHuntRangeM && !playerSafe;
             else hunting = (pdist < 12.0f || now < a.angryUntil) && pdist < 30.0f && !playerSafe;
         }
         if (!hunting) {
@@ -3039,7 +3052,7 @@ WeaponClass gMeleeClass = WeaponClass::Tools;
 WeaponSpec gMeleeSpec = Weapon_Spec(WeaponClass::Tools); // (#1219) this swing's spec (the held copy's timing)
 int gMeleeHits = 0;                 // hits landed (tests)
 bool PlayerSwinging() { return gMelee.phase != MeleePhase::Idle; } // (#3092) the player's melee swing is running
-Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; s.shield = Shield_Of(inventory.offHand().id) != nullptr; return s; } // (#3248) what the local player shows
+Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; s.shield = Shield_Of(inventory.offHand().id) != nullptr; s.aiming = Ranged_Aiming(); return s; } // (#3248) what the local player shows
 float SenseReactDelay() { return Difficulty_ReactDelay(worldDifficulty); } // (#3248, #3265) s the creatures see the player's phase late: resources/data/difficulty.txt, 0.25 / 0.18 / 0.12 by difficulty
 
 
@@ -4166,6 +4179,20 @@ TEST(HerdSpawnPlayerDistance, KeepsEveryHerdMember80mFromAnyPlayer) { // (#3692)
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
     EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 79 m";
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 81 m";
+}
+TEST(NightHunterSpawnDistance, Keeps80mFromEveryPlayerWithinHuntRange) { // (#3692) ruling 2026-12-21
+    const DVec3 prey(60000.0, 0.0, 0.0), other(60000.0, 150.0, 0.0);
+    const std::vector<DVec3> players{ prey, other };
+    EXPECT_TRUE(NightHunterSpotOk(DVec3(60000.0, 0.0, 90.0), prey, players));
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 0.0, 79.0), prey, players)) << "79 m from its prey";
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 90.0, 0.0), prey, players)) << "60 m from a second player";
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 0.0, 101.0), prey, players)) << "out of hunt range";
+}
+TEST(NightHunterSpawnDistance, HuntRangeReachesTheSpawnRing) { // (#3692) else it spawns, never notices the player and rests
+    const CreatureSpec* cs = Creature_Spec("dusk_stalker");
+    ASSERT_NE(cs, nullptr) << "creatures.txt not found";
+    EXPECT_GT(cs->aggroRange, kNightSpawnMaxM);
+    EXPECT_GT(cs->chaseRange, kNightSpawnMaxM);
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {

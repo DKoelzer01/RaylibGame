@@ -260,7 +260,8 @@ Rulings 2026-11-23 (user)
 - Plan 11 rendering track (#1703): shadows, particles, creature render/cull/light, wind and network interest move to
   body-local space (one per-body transform at draw time); Lighting does it, Water owns the Plan 11 core.
 - Armour (#166): three-part armour and per-material resistance profiles, **cap ~95% (not 60%)**, later (space-age) tech
-  stacks mitigation further; early armour must matter: **~50-60% for a full hide set or equivalent**. Load classes cost
+  stacks mitigation further; early armour must matter: ~50-60% for a full hide set or equivalent *(superseded: stays at ~42%, user, 2026-12-09,
+  confirmed 2026-12-22, #3687)*. Load classes cost
   stamina only, **no speed penalty** (medium/heavy cost more). Gems as recommended (armour gems give the matching
   resistance; gem weapons split 80/20); weakness discovery after the first hit; order: armour + stats, load classes,
   gems, UI, tech modules.
@@ -1038,6 +1039,8 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - Animal herds never spawn within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays.
   Today herds spawn in 128 m tiles within 300 m including the player's own tile, so #3692's slice 2 changes the spawn
   rule and its no-spawn-in-perception scenario asserts 80 m.
+- Night hunters spawn at least 80 m from any player, like herds; cave creatures and structure guards stay as they are
+  (user, 2026-12-21, board #6339).
 
 ## Phases III-IV: milestones, numbering and voltages (user, 2026-12-11, #3664 (design phases III-IV), #3665 (tier renumbering and voltages); draft `Z:\claude-media\notes\design\2026-12-11-milestones-phase3-4-draft.md`)
 The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is playable today.
@@ -1622,6 +1625,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
   (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
   staging, never force-pushes, and the lane reviews each pass before `ready`.
+  Changed 2026-12-22: several at once, see "S0 as default: more hands, other lanes paused" below.
 - Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
   bench, then the -O3 timing.
 - **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
@@ -1642,6 +1646,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
   interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
   store and neighbour iteration.
+
+## S0 as default: more hands, other lanes paused (user, 2026-12-22, 22:19-22:32 CST, #4176, #5655)
+- **Bare minimum:** only the two blocking pieces hold the default: everything that uses water works with S0, and its look is in.
+  Early January is later than the user wants.
+- **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
+  subagent at a time" of 2026-12-15 for the path to the default.
+- **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
+  the local route then.
+- **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
+  & balance. The Mistral trial keeps running.
+- Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
+  distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
+  water site of the planet-wide version, not a separate stage.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
@@ -2127,6 +2144,14 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
   tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
 
+## Stations: air, damage, docking (user, 2026-12-21, #1275)
+- Station air is a canister-fed reserve first. Holes and airlock use drain it; repairs stop the loss. Its input is a
+  neutral "add air" one.
+- Damage sources: micrometeorites (rare) and collisions.
+- Docking is manual with aids.
+- Destroyed parts stay attached and work again once repaired.
+- The airlock keeps the two-door interlock; no pump.
+
 ## Adapter training on our 2080, no rented GPUs (user, 2026-12-22, 16:46 CST, #164)
 - Training the trader's language model adapter may run as a normal GPU job on our RTX 2080 SUPER. The user is not open to
   renting GPU compute. If a run does not fit 8 GB it is made smaller, not moved to a rented host.
@@ -2166,6 +2191,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
   player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
   from anywhere only while the host has the trader switched on.
+- Traders have a fixed amount of money (user, 2026-12-22, 23:47 CST): it refills slowly every day and is full again after
+  one in-game week. Endless money is then impossible whatever goes wrong with prices; an exploit that takes all of it for
+  free each time stays a problem, but does not break the game.
+- Planner additions (revertible, #5643): one purse per trader, shared by all players and kept by the host; saved with the
+  world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
+  world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
+  it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
 
 ## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
 - The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices
@@ -2190,3 +2222,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
   old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
   still holds the default; the milliseconds are measured and reported but do not hold it.
+
+## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
+
+- Resistance soft cap 75%; perks, affixes and wards raise it to 95%.

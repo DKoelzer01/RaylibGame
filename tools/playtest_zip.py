@@ -6,7 +6,8 @@
 <commit> must be on origin/staging, and its push run of "PR checks" must have passed: static checks, the Windows and
 Linux builds with their unit tests, and all 8 null-GL scenario shards (skipped does not count). game.exe is that run's
 artifact game-exe-windows (kept 7 days): CI's Release (-O3) w64devkit build with GNS. phonon.dll is the Steam Audio
-release pinned in the commit's tools/fetch_steamaudio.sh, resources/ is the commit's. Writes
+release pinned in the commit's tools/fetch_steamaudio.sh, resources/ is the commit's without resources/ai/evals/
+(only unit tests and llmrun read it). Writes
 DIR/<today>/RaylibGame-playtest-<today>[b,c,...].zip; an existing file is never overwritten.
 --checklist adds FILE as CHECKLIST.md. --exe takes a game.exe you supply instead of the artifact (VERSION.txt says so).
 Needs git, gh (GH=path if not on PATH) and network. Runs on Linux; no build happens here.
@@ -32,6 +33,7 @@ GH = os.environ.get("GH") or shutil.which("gh") or os.path.expanduser("~/.local/
 ARTIFACT = "game-exe-windows"
 REQUIRED_JOBS = ["Static checks", "Windows build + unit tests (w64devkit)",
                  "Linux build + unit tests (headless server, GNS)"] + [f"Null-GL scenarios {n}/8" for n in range(1, 9)]
+LEFT_OUT = "resources/ai/evals/"
 
 
 def run(*cmd):
@@ -84,6 +86,16 @@ def phonon_dll(sha):
         return z.read("steamaudio/lib/windows-x64/phonon.dll")
 
 
+def resources(sha):
+    """Returns {path: bytes} of the commit's resources/ files that go into the zip."""
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(run("git", "archive", "--format=tar", sha, "resources"))) as tar:
+        for m in tar:
+            if m.isfile() and not m.name.startswith(LEFT_OUT):
+                files[m.name] = tar.extractfile(m).read()
+    return files
+
+
 def publish(tmp, folder, stem):
     """Links tmp to the first free name; os.link fails on an existing file, so nothing is ever overwritten."""
     for suffix in [""] + list(string.ascii_lowercase[1:]):
@@ -133,10 +145,7 @@ def main():
     if a.checklist:
         with open(a.checklist, "rb") as f:
             files["CHECKLIST.md"] = f.read()
-    with tarfile.open(fileobj=io.BytesIO(run("git", "archive", "--format=tar", sha, "resources"))) as tar:
-        for m in tar:
-            if m.isfile():
-                files[m.name] = tar.extractfile(m).read()
+    files.update(resources(sha))
 
     folder = os.path.join(a.out, date)
     os.makedirs(folder, exist_ok=True)

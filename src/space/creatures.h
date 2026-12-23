@@ -74,6 +74,8 @@ struct CunningTune {
     float knifeBack = 1.8f, knifeLight = 1.4f, knifeEdge = 0.6f; // knife: back-off x closer than knifeEdge * own reach; light x between that and own reach
     float twoHandFeint = 1.8f, twoHandPunish = 1.6f;             // two-handed: feint x while its swing is idle; light and heavy x in its recovery
     float shieldCircle = 1.6f, shieldHeavy = 1.5f;               // a shield: circle x and heavy x
+    // (#3284) The target draws or aims a ranged weapon: approach x (close in), circle x (sidestep the line), back-off x (below 1: do not give it range). GUESS.
+    float aimClose = 2.0f, aimCircle = 1.6f, aimBack = 0.5f;
 };
 // (#3248) What a target shows (visible state, already behind the reaction delay) and what the creature knows of itself.
 struct Senses {
@@ -87,6 +89,7 @@ struct Senses {
     float health01 = 1.0f;     // its own health (Brain_Moves copies BrainInput::health01)
     int alliesNear = 0;
     bool shield = false;       // (#3283) it holds a shield
+    bool aiming = false;       // (#3284) it is drawing or aiming a ranged weapon (bow, sling, throw)
 };
 // A short history of the target's Senses, so a creature sees them `delay` s late (Senses_Delayed, implemented later).
 struct SenseHistory {

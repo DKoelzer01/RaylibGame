@@ -297,7 +297,7 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     }
     // Buckets (Plan 4, F5): RMB with an empty bucket scoops 1 m^3 of water (static or flowing) from
     // the first water along the view within reach; RMB with a full one pours it where you look.
-    const bool bucket = terrainTool.heldTool == "bucket" || terrainTool.heldTool == "water_bucket";
+    const bool bucket = terrainTool.heldTool == "bucket" || Fluid::BucketKind(terrainTool.heldTool) >= 0; // (#5567) lava_bucket too
     if (bucket && in.hit(Act::Secondary)) TerrainTool_Bucket(world);
 
     digging = gPrimaryLatch.allows(in.down(Act::Primary)) && !terrainTool.aimingThrow; // (#895: not after a break, until the button is pressed again; #1221: LMB throws)

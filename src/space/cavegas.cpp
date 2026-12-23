@@ -123,6 +123,24 @@ namespace {
         BlastFx(body, p.centre, p.radius);
         Host_CaveGasBlast(body.netId, p.id, p.centre, p.radius); // (#3907) tell the joined clients (cavegas.cpp already includes hostserver.h)
     }
+
+    // (#3910) A joined session's held torch: the host checks it itself (#1868). Sessions in join order; the same ignition
+    // test at his head. (#5567) Whatever the host's own player is doing: dead, or on a body with no gas.
+    void IgniteJoinedTorches(Scene& world) {
+        for (const HostPlayer& hp : Host_ListPlayers()) {
+            if (!hp.online) continue;
+            HostSpellCaster sc;
+            if (!Host_SpellCaster(hp.session, sc) || !sc.player || sc.body == 0) continue;
+            if (sc.held.empty() || !Hotbar_IsLight(sc.held)) continue;
+            const Planetoid* b = Planetoid::findNet(sc.body);
+            if (!b) continue;
+            const Vector3 sHead = Vector3Add(sc.feet, Vector3Scale(b->dirToLocal(sc.player->up), sc.player->eyeHeight));
+            std::vector<CaveGasPocket> sNear;
+            Near(b, sHead, kNearRange, sNear);
+            for (const CaveGasPocket& p : sNear)
+                if (p.kind == CaveGasKind::Methane && !Burnt(p.id) && CaveGas_InPocket(p, sHead)) SetOff(world, *b, p);
+        }
+    }
 }
 
 // (#3907) A blast the host set off, seen here: the same burn, count and fx; no history entry (the host keeps it).
@@ -199,6 +217,7 @@ float CaveGas_BlastDamage(Vector3 renderPos, uint32_t& lastSeen) {
 void CaveGas_Update(Scene& world) {
     const double now = SimTime();
     blasts.erase(std::remove_if(blasts.begin(), blasts.end(), [&](const Blast& b) { return now - b.at > kBlastWindow; }), blasts.end());
+    if (Net_IsAuthority()) IgniteJoinedTorches(world); // before the early return below (#5567)
     const Planetoid* body = player.nearest;
     stats.warnKind = 0; stats.warnDist = -1.0f; stats.edgeDist = -1.0f; stats.hissing = false;
     if (!body || (!FieldOf(body) && testPockets.empty()) || LocalSession().survival.dead) {
@@ -213,7 +232,7 @@ void CaveGas_Update(Scene& world) {
     stats.pockets = (int)near.size();
 
     // Flames in methane: the authority sets the pocket off (a placed torch or campfire: the same on every peer; the local
-    // player's held torch). a joined session's held torch (#3910): the host checks it itself.
+    // player's held torch). A joined session's held torch: IgniteJoinedTorches, above.
     if (Net_IsAuthority()) {
         const bool torch = LocalTorchHeld();
         for (const CaveGasPocket& p : near) {
@@ -221,21 +240,6 @@ void CaveGas_Update(Scene& world) {
             bool lit = torch && CaveGas_InPocket(p, head);
             for (const Vector3& fl : flames) lit = lit || CaveGas_InPocket(p, fl);
             if (lit) SetOff(world, *body, p);
-        }
-        // (#3910) A joined session's held torch: the host checks it itself (#1868). Sessions in join order;
-        // the same ignition test at his head.
-        for (const HostPlayer& hp : Host_ListPlayers()) {
-            if (!hp.online) continue;
-            HostSpellCaster sc;
-            if (!Host_SpellCaster(hp.session, sc) || !sc.player || sc.body == 0) continue;
-            if (sc.held.empty() || !Hotbar_IsLight(sc.held)) continue;
-            const Planetoid* b = Planetoid::findNet(sc.body);
-            if (!b) continue;
-            const Vector3 sHead = Vector3Add(sc.feet, Vector3Scale(b->dirToLocal(sc.player->up), sc.player->eyeHeight));
-            std::vector<CaveGasPocket> sNear;
-            Near(b, sHead, kNearRange, sNear);
-            for (const CaveGasPocket& p : sNear)
-                if (p.kind == CaveGasKind::Methane && !Burnt(p.id) && CaveGas_InPocket(p, sHead)) SetOff(world, *b, p);
         }
     }
 
