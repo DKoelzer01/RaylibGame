@@ -29,9 +29,10 @@ fluid cells.
 - **Version-gated scan, instrumented (#3564):** `Waterworks_Update` (`src/space/waterworks.cpp`) is called every sim step (`src/space/main.cpp`) and returns until its internal accumulator reaches 0.5 s. Each plot's part scan and pump routes are cached and rebuilt only when its `version` changed; every pass still handles each cached route (tank room, pumping). The networks are built only for a plot with a pump. Each plot's pass is wrapped in a profile zone named "waterworks scan", and `Waterworks_ScanStats().waterworksPartsScanned` (`src/space/waterworks.h`) counts every part a rebuild looks at; it only grows and the reader zeroes it (main thread).
 
 **S0 adapter (#5768).** The intake, the outlets and the water bucket ask `src/engine/factorywater.h:Take` / `Pour` /
-`Scoop` (integer um = 1 ml) first; `kNotS0` means the old water decides and `Fluid::` is called as above. The S0 side is a
+`Scoop` / `Tip` (integer um = 1 ml) first; `kNotS0` means the old water decides and `Fluid::` is called as above. The S0 side is a
 stub that always says so. S0 intake is credited to the network's tank in ml; what an S0 outlet has no room for goes back
-into the tank, and that network takes no new water until it is out.
+into the tank, and that network's next intake is that much smaller. A bucket scoops or pours half a m^3 or more, else
+nothing.
 
 **One tank per network (#3682), partly wired.** The game uses `pipetanknet` for membership (`PipeTankNet_BuildCells`) and
 for each pass's exchange (`PipeTankNet_RunPass`; pumps on one network share the tank; cell capacity does not limit a pass).

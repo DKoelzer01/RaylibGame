@@ -25,6 +25,13 @@ int64_t Scoop(const Planetoid& body, Vector3 local) {
     return 0;
 }
 
+int64_t Tip(const Planetoid& body, Vector3 local) {
+    const int64_t added = Pour(body, local, kUmPerM3);
+    if (added == kNotS0 || added >= kUmPerM3 / 2) return added;
+    if (added > 0) Take(body, local, kBucketReachM, added);
+    return 0;
+}
+
 int64_t UmFromUnits(int64_t units, int64_t& carry) {
     const int64_t total = units * kPipeTankCellUnitMl + carry;
     carry = total % kPipeTankFillUnitsPerCell;
@@ -44,7 +51,14 @@ namespace {
         columnUm -= got;
         return got;
     }
-    int64_t FakePour(const Planetoid&, Vector3, int64_t um) { columnUm += um; pouredBackUm += um; return um; }
+    int64_t roomUm = INT64_MAX;             // what pours can still add
+    int64_t FakePour(const Planetoid&, Vector3, int64_t um) {
+        const int64_t added = um < roomUm ? um : roomUm;
+        roomUm -= added;
+        columnUm += added;
+        pouredBackUm += added;
+        return added;
+    }
     const factorywater::S0Side kFake = { FakeTake, FakePour };
 }
 
@@ -71,6 +85,23 @@ TEST(FactoryWater, ScoopTakesHalfABucketOrMoreElseNothing) { // (#5768)
     EXPECT_EQ(columnUm, 499'999);
     EXPECT_EQ(pouredBackUm, 499'999);
     factorywater::SetS0Side(nullptr);
+}
+
+TEST(FactoryWater, TipPoursHalfABucketOrMoreElseNothing) { // (#5768)
+    Planetoid body("tip", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    factorywater::SetS0Side(&kFake);
+    columnUm = 0;
+    roomUm = 1'700'000;
+    EXPECT_EQ(factorywater::Tip(body, {}), 1'000'000);
+    EXPECT_EQ(factorywater::Tip(body, {}), 700'000); // a part bucket, over half
+    EXPECT_EQ(factorywater::Tip(body, {}), 0);       // no room
+    EXPECT_EQ(columnUm, 1'700'000);
+    roomUm = 499'999;
+    EXPECT_EQ(factorywater::Tip(body, {}), 0); // under half: taken back
+    EXPECT_EQ(columnUm, 1'700'000);
+    roomUm = INT64_MAX;
+    factorywater::SetS0Side(nullptr);
+    EXPECT_EQ(factorywater::Tip(body, {}), factorywater::kNotS0);
 }
 
 TEST(FactoryWater, UnitsToUmKeepsTheRemainder) { // (#5768)

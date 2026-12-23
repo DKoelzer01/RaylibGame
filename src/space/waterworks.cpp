@@ -49,7 +49,7 @@ namespace {
     std::map<std::pair<uint64_t, uint32_t>, PlotScan> plotScans; // key (body id, plot id): neither is reused in a process
     // (#3682) What each network's tank keeps between passes (under a litre per sink tank plus a fill unit; not saved).
     // (#5768) wantCarry, pourCarry: the 1/255 ml rests of the S0 calls (pourCarry is water, not yet poured). refusedUm: what
-    // S0 outlets had no room for on the last pass; it is back in the tank, and no new water is taken until it is out.
+    // S0 outlets had no room for on the last pass; it is back in the tank, and the next intake is that much smaller.
     struct NetTank { PipeTank tank; int64_t residue = 0, wantCarry = 0, pourCarry = 0, refusedUm = 0; };
     std::map<std::tuple<uint64_t, uint32_t, int64_t>, NetTank> netTanks; // body, plot, PumpRoute::tank
 
@@ -214,9 +214,15 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (outParts.empty()) want = std::min(want, PipeTankNet_UnitsForRoom(net.tank, net.residue, roomL)); // no more than they hold
                 if (PlantedFault("factory-pump-no-lift")) want = 0; // (#3715) planted fault: the pump's intake takes nothing
                 int64_t got = 0; // old-water fill units
-                if (net.refusedUm == 0) { // (#5768) else this pass only pushes out what the outlets refused
-                    const double gotUm = Intake(*body, intake, want, net, got);
-                    if (gotUm <= 0.0) { ++stats.dry; continue; }
+                // (#5768) Water the outlets refused is still in the tank: take that much less (tanks alone: counted above).
+                int64_t held = 0;
+                if (net.refusedUm > 0 && !outParts.empty())
+                    held = std::min(want, (net.tank.amount * kPipeTankFillUnitsPerCell + net.residue + net.pourCarry
+                                           + kPipeTankCellUnitMl - 1) / kPipeTankCellUnitMl);
+                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got);
+                if (gotUm <= 0.0 && (held == 0 || held < want)) ++stats.dry; // it asked and got nothing
+                if (gotUm <= 0.0 && held == 0) continue;
+                if (gotUm > 0.0) {
                     const double gotM3 = gotUm / factorywater::kUmPerM3;
                     if (!byHand) Factory::Drain(body->id, pl->id, pump, "water", std::min(units, (int)ceil(gotM3 / kWaterPerUnit - 1e-4)));
                     stats.pumped += gotM3;
@@ -320,6 +326,8 @@ namespace {
         int64_t oldLeft = 0, oldOut = 0;     // old water, in fill units
         int64_t outletRoomUm = INT64_MAX;    // what S0 pours can still add
         bool intakeS0 = true, outletS0 = true; // which side of the window each end is on
+        bool oneFull = false, haveFull = false; // oneFull: the first outlet poured into has no room
+        Vector3 full = { 0, 0, 0 };
     } fake;
     int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want) {
         if (!fake.intakeS0) return factorywater::kNotS0;
@@ -327,8 +335,12 @@ namespace {
         fake.s0LeftUm -= got;
         return got;
     }
-    int64_t FakePour(const Planetoid&, Vector3, int64_t um) {
+    int64_t FakePour(const Planetoid&, Vector3 at, int64_t um) {
         if (!fake.outletS0) return factorywater::kNotS0;
+        if (fake.oneFull) {
+            if (!fake.haveFull) { fake.full = at; fake.haveFull = true; }
+            if (Vector3Equals(at, fake.full)) return 0;
+        }
         const int64_t added = std::min(um, fake.outletRoomUm);
         fake.outletRoomUm -= added;
         fake.s0OutUm += added;
@@ -436,10 +448,25 @@ TEST(Waterworks, S0PumpKeepsItsRateAcrossTheWindowEdge) { // (#5768)
         for (int i = 0; i < 3; ++i) {
             rig.Step();
             ASSERT_EQ(Held(), all);
-            const int64_t out = fake.s0OutUm * 255 + fake.oldOut * kPipeTankCellUnitMl;
-            EXPECT_NEAR((double)(out - outBefore) / kPipeTankCellUnitMl, (double)kStepUnits, 1.0) << w[0] << w[1];
-            outBefore = out;
         }
+        // Summed over the passes: one pass can leave about a unit in the tank for the next one.
+        const int64_t out = fake.s0OutUm * 255 + fake.oldOut * kPipeTankCellUnitMl;
+        EXPECT_NEAR((double)(out - outBefore) / kPipeTankCellUnitMl, 3.0 * kStepUnits, 2.0) << w[0] << w[1];
+        outBefore = out;
+    }
+}
+
+TEST(Waterworks, S0OneFullOutletLeavesTheOtherRunning) { // (#5768)
+    PumpRig rig(1);
+    fake.s0LeftUm = 10'000'000;
+    fake.oneFull = true;
+    const int64_t all = Held();
+    int64_t outBefore = 0;
+    for (int i = 0; i < 20; ++i) {
+        rig.Step();
+        ASSERT_EQ(Held(), all) << "pass " << i;
+        EXPECT_GT(fake.s0OutUm - outBefore, 14'000) << "the open outlet's half, pass " << i;
+        outBefore = fake.s0OutUm;
     }
 }
 

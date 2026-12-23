@@ -29,6 +29,8 @@ int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm)
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 // A bucketful: kNotS0, or what the bucket took (at least half of 1 m^3). Less than that is put back and returns 0.
 int64_t Scoop(const Planetoid& body, Vector3 local);
+// Pouring a bucketful: kNotS0, or what was poured (at least half of 1 m^3). Less than that is taken back and returns 0.
+int64_t Tip(const Planetoid& body, Vector3 local);
 
 // The pipes count in world fill units (15625/255 ml, pipetanknet.h). The um of `units`, rounded down; `carry` (1/255 ml)
 // keeps the rest for the next call, so the sum over calls is exact.

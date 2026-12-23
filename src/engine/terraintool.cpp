@@ -228,7 +228,7 @@ bool TerrainTool_Bucket(Scene& world) {
         const int poured = Fluid::BucketKind(from); // the kind the bucket holds
         const Vector3 at = Vector3Add(hit.local, Vector3Scale(up, 0.6f));
         // (#5768) S0 takes water only; other kinds stay in the old sim.
-        const int64_t um = poured == 0 ? factorywater::Pour(*hit.planetoid, at, factorywater::kUmPerM3) : factorywater::kNotS0;
+        const int64_t um = poured == 0 ? factorywater::Tip(*hit.planetoid, at) : factorywater::kNotS0;
         if (um == 0) { Toast("No room to pour here"); return true; }
         if (um == factorywater::kNotS0) Fluid::Pour(*hit.planetoid, at, 1.0f, poured);
         ParticleBurst splash;
