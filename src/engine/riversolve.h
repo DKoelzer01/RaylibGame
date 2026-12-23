@@ -54,9 +54,10 @@ inline std::vector<float> Graded(const std::vector<int>& topo, const std::vector
 }
 
 // The valley floor: within `limit` m of today's (up or down, never under its mouth), no link steeper than maxSlope where
-// that band allows it, and otherwise as near the target G as the band and "downhill" permit. The slope limit never lifts a
-// node above today's level: where the river above cannot come down far enough, the step stays steep there (a fall), and
-// the reaches below are not perched over their lake. Held nodes and mouths keep today's level. The result never rises
+// that can be done without lifting a node above today's level, and otherwise as near the target G as the band and
+// "downhill" permit. The slope limit never lifts a node above today's level: where the river above cannot come down far
+// enough, the step stays steep there (a fall), and the reaches below are not perched over their lake. Held nodes, shore
+// nodes (the two rings round held water) and mouths keep today's level. The result never rises
 // going downstream. A rock cut comes on top of the limit and is not made here (the working values: floor 100 + cut 20 =
 // 120 m down).
 inline std::vector<float> Fit(const std::vector<int>& topo, const std::vector<Node>& nodes, const std::vector<float>& G,
