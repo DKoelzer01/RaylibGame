@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -1418,7 +1419,8 @@ TEST(TraderPriceReply, SellSideKeepsTheReceivePrice) {
     const std::string pay = "Eggs, one silver sixty-two copper each.", receive = "Eggs, seventy-two copper each.";
     const std::string wrong = "Eggs, ninety copper each.";
     const auto checked = [](const std::string& speech, const char* deal) {
-        const TraderReply got = Trader_ValidateReply("inform warm\n" + speech + "\n" + deal + "\n", MakeRec2(), "eggs");
+        const TraderReply got = Trader_ValidateReply(
+            std::string(std::strcmp(deal, "-") ? "offer" : "inform") + " warm\n" + speech + "\n" + deal + "\n", MakeRec2(), "eggs");
         EXPECT_FALSE(got.usedFallback) << got.reason;
         return Trader_PartialSpeech(got.text);
     };

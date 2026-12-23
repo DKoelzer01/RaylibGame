@@ -54,6 +54,7 @@ const char* NetRejectText(NetReject r) {
         case NetReject::Banned: return "banned from this server";
         case NetReject::NameTaken: return "that name is taken"; // (#346: playing now, or another player's on this server; the detail says which)
         case NetReject::Malformed: return "a garbled join request";
+        case NetReject::Starting: return "server is starting";
     }
     return "?";
 }
@@ -147,7 +148,7 @@ bool NetRead(NetReader& r, MsgWelcome& m) {
 void NetWrite(NetWriter& w, const MsgReject& m) { Id(w, NetMsg::Reject); w.u8((uint8_t)m.reason); w.str(m.detail); }
 bool NetRead(NetReader& r, MsgReject& m) {
     const uint8_t v = r.u8();
-    if (v < (uint8_t)NetReject::Protocol || v > (uint8_t)NetReject::Malformed) r.ok = false;
+    if (v < (uint8_t)NetReject::Protocol || v > (uint8_t)NetReject::Starting) r.ok = false;
     m.reason = (NetReject)v; m.detail = r.str(256);
     return Done(r);
 }

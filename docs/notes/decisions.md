@@ -2188,6 +2188,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
   player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
   from anywhere only while the host has the trader switched on.
+- Traders have a fixed amount of money (user, 2026-12-22, 23:47 CST): it refills slowly every day and is full again after
+  one in-game week. Endless money is then impossible whatever goes wrong with prices; an exploit that takes all of it for
+  free each time stays a problem, but does not break the game.
+- Planner additions (revertible, #5643): one purse per trader, shared by all players and kept by the host; saved with the
+  world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
+  world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
+  it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
 - Planner, revertible (all numbers GUESS): relationship is a small host-owned table of our own, per trader and per player,
   saved with the world, with one read function (a faction offset may be added inside it later). One limits table
   (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst

@@ -636,7 +636,7 @@ static bool WheelMovesItems(const SlotGrid* g) {
     return SlotRules_WheelMovesItems(g, !cursorStack.empty(), ImGui::GetIO().KeyShift);
 }
 static void NoteHover(SlotGrid* g, int i) {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { hoverGrid = g; hoverSlot = i; }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || (g == &playerGrid && i == gTestHoverCell)) { hoverGrid = g; hoverSlot = i; }
     if (WheelMovesItems(g)) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY); // the wheel moves items over a slot, not the page (#862)
 }
 // The drag preview (a split in progress): the share a slot would get, drawn on it.
@@ -872,6 +872,13 @@ static void DrawCell(int i, float cw, float cell) {
 // (#3406) The Deposit key fires only with a chest nearby and the build tool inactive:
 // KEY_Q also toggles the shape picker (Act::ShapePicker); ungated, both fire at once.
 static bool DepositKeyAllowed(int nChests, bool buildActive) { return nChests > 0 && !buildActive; }
+// Q is DropItem too: DrawGrid notes the press, GameUI_Draw deposits once it knows the slot under the mouse didn't take it.
+static bool depositKey = false;
+static void DepositNearby() {
+    const int kinds = Storage_Deposit(*uiWorld);
+    GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
+    if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
+}
 
 // cell: a cell's size (px): 54 beside another screen; the Inventory screen sizes it to fill its area (#887).
 static void DrawGrid(float cell = 54.0f) {
@@ -911,11 +918,8 @@ static void DrawGrid(float cell = 54.0f) {
     // Deposit (button or Q): items a nearby chest already holds go into it.
     const int nChests = uiWorld ? (int)Storage_NearbyChests(*uiWorld).size() : 0;
     ImGui::BeginDisabled(nChests == 0);
-    if ((ImGui::Button("Deposit (Q)") || (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
-        const int kinds = Storage_Deposit(*uiWorld);
-        GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
-        if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
-    }
+    if (ImGui::Button("Deposit (Q)") && uiWorld) DepositNearby();
+    if (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit) && uiWorld) depositKey = true;
     ImGui::EndDisabled();
     // (#1161) Under the buttons, wrapped (beside them it was squeezed to a word a line once the grid took less width); the
     // stack sizes are the Help tab's, not repeated here.
@@ -2157,6 +2161,10 @@ static void ModuleSlot(int i, float cell) {
     ImGui::PopID();
 }
 
+// (#3349 unit tests) Where the armour slots and the You panel's visible area were last drawn.
+namespace { struct { ImVec2 slotMin[kArmourSlots], slotMax[kArmourSlots], panelMin, panelMax, previewMin, previewMax; } youTest; }
+static float gYouNeed = 0.0f; // (#3349) the height the You panel's slot columns took last frame (window padding included)
+
 // An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
 // empty-handed, a click takes it off. Joined games send the op (ArmourOp); the ArmourWorn reply updates the mirror.
 static void ArmourSlotUI(int slot, float cell) {
@@ -2165,6 +2173,7 @@ static void ArmourSlotUI(int slot, float cell) {
     const std::string worn = survival.worn.id[slot];
     const std::string wornData = survival.worn.data[slot];
     const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
+    youTest.slotMin[slot] = p; youTest.slotMax[slot] = q;
     const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn);
     if (click) {
         if (gNetClient) { // (#3345) joined: the server is authoritative; the ArmourWorn reply updates survival.worn
@@ -2223,9 +2232,12 @@ static void PreviewWidget(ImTextureID tex, ImVec2 size, float& turn) {
 
 // The player panel (#822; #887: sized to its area, the top right of the Inventory screen): the suit and the off hand on the
 // left, the turning preview filling the rest, the module slots under it, and what else is carried.
-// (#913 review) The slots down the left (suit and off hand, modules under them; the off hand's help in its tooltip, spare suits
-// and modules behind a button), and the preview, the panel's feature, in all the rest at its full height. Fits 1080 p.
+// (#913 review) The slots down the left (suit, modules under it; spare suits and modules behind a button), the armour in a
+// column beside them (#3349: under the modules the legs and feet were cut off), and the preview, the panel's feature, in all
+// the rest at its full height.
 static void DrawYou() {
+    youTest.panelMin = ImGui::GetWindowPos();
+    youTest.panelMax = ImVec2(youTest.panelMin.x + ImGui::GetWindowSize().x, youTest.panelMin.y + ImGui::GetWindowSize().y);
     ImGui::TextUnformatted("You");
     ImGui::Separator();
     const float avW = ImGui::GetContentRegionAvail().x, avH = ImGui::GetContentRegionAvail().y;
@@ -2236,26 +2248,37 @@ static void DrawYou() {
     // a short panel scrolls rather than shrinking them (a height fit had made them half the grid's).
     const float big = gGridCell > 0.0f ? gGridCell : 54.0f * GameUI_Scale();
     const float cell = big;
+    const float startX = ImGui::GetCursorScreenPos().x;
     ImGui::BeginGroup();
     ImGui::TextDisabled("Suit");
     SuitSlot(big); // (#1161: the off hand moved beside the bin, under the hotbar)
     int fitted = 0; for (const std::string& m : Suit_Modules()) fitted += m.empty() ? 0 : 1;
     ImGui::TextDisabled("Modules %d/%d", fitted, slots);
     for (int i = 0; i < slots; ++i) { if (i % modCols) ImGui::SameLine(0.0f, 4.0f); ModuleSlot(i, cell); }
-    ImGui::TextDisabled("Armour");
-    for (int a = 0; a < kArmourSlots; ++a) { if (a % modCols) ImGui::SameLine(0.0f, 4.0f); ArmourSlotUI(a, cell); }
     if (ImGui::SmallButton("Spare parts")) ImGui::OpenPopup("##spares");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Spare suits and modules you carry: wear or fit them");
     if (ImGui::BeginPopup("##spares")) { Suit_DrawCarried(); ImGui::EndPopup(); }
     ImGui::EndGroup();
+    float bottom = ImGui::GetItemRectMax().y;
+    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::BeginGroup();
+    ImGui::TextDisabled("Armour");
+    for (int a = 0; a < kArmourSlots; ++a) { if (a % 2) ImGui::SameLine(0.0f, 4.0f); ArmourSlotUI(a, cell); }
+    ImGui::EndGroup();
     ImGui::PopFont();
-    const float leftW = ImGui::GetItemRectSize().x;
-    ImGui::SameLine(0.0f, 12.0f);
+    bottom = std::max(bottom, ImGui::GetItemRectMax().y);
+    gYouNeed = bottom - ImGui::GetWindowPos().y + ImGui::GetScrollY() + ImGui::GetStyle().WindowPadding.y;
+    const float leftW = ImGui::GetItemRectMax().x - startX;
     // The player, turning; drag over it to turn it: the rest of the panel, full height (the size is the render target's
-    // next frame: GameUI_PrepareFrame).
-    previewWant = ImVec2(std::max(120.0f, avW - leftW - 16.0f), std::max(160.0f, avH - 4.0f));
+    // next frame: GameUI_PrepareFrame). (#3349) Where the columns leave less than the render target's narrowest (a large
+    // interface size), it goes under them at the panel's width instead of being cut off at the right edge.
+    const float minW = 120.0f * GameUI_Scale();
+    const bool beside = avW - leftW - 16.0f >= minW;
+    if (beside) ImGui::SameLine(0.0f, 12.0f);
+    previewWant = ImVec2(beside ? avW - leftW - 16.0f : std::max(minW, avW), std::max(160.0f, avH - 4.0f));
     if (previewDrawn) PreviewWidget((ImTextureID)(intptr_t)preview.texture.id, ImVec2((float)preview.texture.width, (float)preview.texture.height), previewTurn);
     else ImGui::Dummy(previewWant);
+    youTest.previewMin = ImGui::GetItemRectMin(); youTest.previewMax = ImGui::GetItemRectMax();
 }
 
 // The stats panel (#887, the bottom right of the Inventory screen): what changes the player's numbers. The suit's
@@ -2285,14 +2308,15 @@ static void DrawStats() {
     ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1.0f), "Suit");
     const SuitStats& su = Suit_Stats();
     const std::pair<const char*, std::string> rows[] = {
+        // (#3349) armour first: the last rows fell below the fold
+        { "Armour", TextFormat("%.1f", survival.resist.armour) },
+        { "Load", TextFormat("%s %.0f kg", LoadClass_Name(survival.loadClass), survival.loadKg) },
         { "Oxygen", TextFormat("x%.2f", su.oxygen) }, { "Power", TextFormat("x%.2f", su.power) },
         { "Jet fuel", TextFormat("x%.2f", su.jetFuel) }, { "Thrust", TextFormat("x%.2f", su.jetThrust) },
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
         { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
-        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" },
-        { "Armour", TextFormat("%.1f", survival.resist.armour) },
-        { "Load", TextFormat("%s %.0f kg", LoadClass_Name(survival.loadClass), survival.loadKg) } };
+        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.
     const int nRows = (int)(sizeof(rows) / sizeof(rows[0]));
@@ -2376,7 +2400,8 @@ static void DrawInventoryScreen() {
     ImGui::SameLine();
     ImGui::BeginChild("invright", ImVec2(0.0f, 0.0f), false, ImGuiWindowFlags_NoScrollbar);
     const float h = ImGui::GetContentRegionAvail().y;
-    ImGui::BeginChild("you", ImVec2(0.0f, h * 0.50f), true); // (#891: scrolls when the large text doesn't fit)
+    // (#891: scrolls when the large text doesn't fit; #3349: taller than half when the slots need it, the stats scroll)
+    ImGui::BeginChild("you", ImVec2(0.0f, std::max(h * 0.50f, std::min(gYouNeed, h * 0.70f))), true);
     DrawYou();
     ImGui::EndChild();
     ImGui::BeginChild("stats", ImVec2(0.0f, 0.0f), true);
@@ -2403,6 +2428,7 @@ void GameUI_Draw(Scene& world) {
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
     CheckContainer(world);
     hoverGrid = nullptr; hoverSlot = -1; // (set again as the grids are drawn: #862)
+    depositKey = false;
     if (container.open && screen != GameScreen::Inventory) screen = GameScreen::Inventory; // a chest or machine opens beside your items
     const ImGuiIO& io = ImGui::GetIO();
     const float s = GameUI_Scale();
@@ -2545,8 +2571,11 @@ void GameUI_Draw(Scene& world) {
         if (screen == GameScreen::Catalog) grids.push_back(&catalogGrid);
         SlotRules_SetHeld(&cursorStack);
         SlotRules_SetGrids(grids);
+        // A press that drops from the slot under the mouse is not also a deposit.
+        if (in.dropKey && cursorStack.empty() && hoverGrid && !hoverGrid->infinite() && !hoverGrid->at(hoverSlot).empty()) depositKey = false;
         SlotRules_Frame(in, hoverGrid, hoverSlot);
     }
+    if (depositKey) DepositNearby();
     // A click outside every window drops the held stack (right-click: one unit) at the feet (#564). Only a stack held before
     // this click, and only outside every window even while a cell's button is active (#894: a pickup click dropped it).
     if (heldBefore && !cursorStack.empty() && PointerOutsideWindows()) {
@@ -3123,6 +3152,52 @@ TEST(GameUiCursor, TheStackOnTheCursorKeepsItsFreshness) {
     EXPECT_EQ(inventory.grid()[0].centi, 1000);
     EXPECT_EQ(inventory.grid()[0].freshLeft, 2000) << "not recomputed from shelf days, not -1";
     cursorStack = InvSlot{}; cursorCredited = false;
+}
+
+// ---- Unit tests (#3349): all four armour slots inside the You panel, with the most module slots a suit has ----
+TEST(GameUiYouPanel, AllFourArmourSlotsAreInsideThePanel) {
+    UnitTest::EnsureItemDB();
+    const float uiScale0 = settings.uiScale;
+    const SuitState suit0 = LocalSession().suit;
+    LocalSession().suit.fitted.assign(6, ""); // the explorer suit's 6: the tallest slot column
+    for (const float size : { 1.0f, 1.5f }) // the Interface size setting
+    for (const ImVec2 D : { ImVec2(1920.0f, 1080.0f), ImVec2(1280.0f, 720.0f) }) {
+        SCOPED_TRACE(TextFormat("%.0f x %.0f at %.0f%%", D.x, D.y, size * 100.0f));
+        HeadlessImGui ui;
+        ImGui::GetIO().DisplaySize = D;
+        // GameUI_Scale reads the raylib screen height (none here): the interface size setting makes up the game's scale.
+        settings.uiScale = 1.0f;
+        const float headless = GameUI_Scale(), want = size * 2.0f * std::clamp(D.y / 1080.0f, 0.6f, 2.0f);
+        settings.uiScale = want / headless;
+        ImGuiStyle& st = ImGui::GetStyle();
+        st.ScaleAllSizes(want);
+        st.FontScaleMain = want;
+        gYouNeed = 0.0f;
+        for (int f = 0; f < 4; ++f) { // (the panel's height follows the frame before)
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.15f * D.x, 0.15f * D.y)); // the game window's default 70% of the screen (#1080)
+            ImGui::SetNextWindowSize(ImVec2(0.7f * D.x, 0.7f * D.y));
+            ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+            ImGui::Dummy(ImVec2(0.0f, 34.0f * want)); // the tab row
+            ImGui::Separator();
+            ImGui::BeginChild("screen", ImVec2(0.0f, 0.0f), false);
+            gGridCell = SlotCellFor(ImGui::GetContentRegionAvail());
+            DrawInventoryScreen();
+            ImGui::EndChild();
+            ImGui::End();
+            ImGui::Render();
+        }
+        int inside = 0;
+        for (int a = 0; a < kArmourSlots; ++a)
+            inside += youTest.slotMin[a].x >= youTest.panelMin.x && youTest.slotMin[a].y >= youTest.panelMin.y &&
+                      youTest.slotMax[a].x <= youTest.panelMax.x && youTest.slotMax[a].y <= youTest.panelMax.y;
+        EXPECT_EQ(inside, 4) << "panel bottom " << youTest.panelMax.y << ", feet slot bottom " << youTest.slotMax[3].y;
+        EXPECT_GE(youTest.previewMin.x, youTest.panelMin.x);
+        EXPECT_LE(youTest.previewMax.x, youTest.panelMax.x) << "the preview is cut off at the right";
+    }
+    gGridCell = 0.0f; gYouNeed = 0.0f;
+    settings.uiScale = uiScale0;
+    LocalSession().suit = suit0;
 }
 
 // (#3802) Food picked up with the mouse, split, shifted to the hotbar or put down again is no fresher than it was.
