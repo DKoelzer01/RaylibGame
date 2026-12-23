@@ -11,6 +11,7 @@ namespace s0sites {
 namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
+constexpr int32_t kHeadUm = 1000000; // a channel carved less is a river's head (rivers.cpp: 1 + 0.7 s m, ramped up from a trickle)
 constexpr int64_t kMaxOutletE6 = 200000; // an outlet's rating slope * 1e6
 
 uint32_t TileKey(int i, int j) { return ((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16); }
@@ -107,7 +108,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // The window's rivers have ONE discharge a metre of discharge width, not the inflow edge's own: a natural river is
     // flat pools and steep drops, so its slope and drawn width at any one place say little about its flow, and a window
     // that opens a little further on must bring the same river. The slope is the mean over the river's columns, the depth
-    // the middle section's (a plunge pool is no measure).
+    // the middle section's (a plunge pool is no measure), of the full channel where the window has one: a head's own water
+    // is shallower than its river's.
     int64_t slopeSum = 0, slopeN = 0;
     for (const Column& c : col)
         if (c.flow != Flow::None && c.depthUm > 0) { slopeSum += c.slopeE6; ++slopeN; }
@@ -120,14 +122,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         return sum / r.n;
     };
     std::vector<size_t> mid;
+    const bool full = std::any_of(runs.begin(), runs.end(), [](const Run& r) { return r.carved >= kHeadUm; });
     for (size_t k = 0; k < runs.size(); ++k)
-        if ((runs[k].unit = runMm3s(runs[k], 1000, 1000000)) > 0) mid.push_back(k);
+        if ((!full || runs[k].carved >= kHeadUm) && (runs[k].unit = runMm3s(runs[k], 1000, 1000000)) > 0) mid.push_back(k);
     std::nth_element(mid.begin(), mid.begin() + (long)(mid.size() / 2), mid.end(), [&](size_t x, size_t y) {
         return runs[x].unit != runs[y].unit ? runs[x].unit < runs[y].unit : x < y;
     });
     // Under 1 m a channel is a head, still ramping up from its trickle (rivers.cpp): its flow is as much shallower.
     auto riverMm3s = [&](int32_t width, int32_t carved) {
-        return mid.empty() ? (int64_t)0 : runMm3s(runs[mid[mid.size() / 2]], DischargeWidthMm(width, carved), std::min(carved, 1000000));
+        return mid.empty() ? (int64_t)0 : runMm3s(runs[mid[mid.size() / 2]], DischargeWidthMm(width, carved), std::min(carved, kHeadUm));
     };
     bool leaves[4] = {};
     // A river at a slant can cross a side its columns do not name (their `flow` is the major direction). Where the major

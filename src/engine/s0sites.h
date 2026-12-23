@@ -76,8 +76,8 @@ struct Config {
     int moveAt = 64;                      // the window moves when the player is this far from its centre (either axis)
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
-    int settleMaxTicks = 48000;           // a window with new river columns is run to its steady flow on the build job, at
-                                          // most this many ticks (20 min); not steady by then: not used. 0: no settling
+    int settleMaxTicks = 72000;           // a window with new river columns is run to its steady flow on the build job, at
+                                          // most this many ticks (30 min); not steady by then: not used. 0: no settling
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
