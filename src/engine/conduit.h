@@ -75,7 +75,7 @@ bool Conduit_ValidRun(const ConduitRun& run, std::string* why);
 // [c.y, c.y + 1], a y segment is kBeltWidth x kBeltWidth in x and z at c.y.
 std::vector<CInt3> Conduit_Slots(const ConduitRun& run);
 int64_t Conduit_Length(const ConduitRun& run);                          // the centreline length in slots
-// ceil(length * size * size / unitsPerItem); a belt: ceil(length / unitsPerItem).
+// ceil(length * size * size / unitsPerItem); a belt or a tube: ceil(length / unitsPerItem).
 int Conduit_Cost(const ConduitRun& run, const ConduitMaterial& mat);
 
 class ConduitOccupancy {

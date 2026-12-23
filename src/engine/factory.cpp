@@ -1452,13 +1452,11 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         if (const int src = MachineAtEnd(ports, ps.tubeRuns[li], pts[0], pts[1]); src >= 0) { ps.tubeLoads.push_back({ (int)li, src }); ps.tubeLoaderIdle.push_back(0); }
     }
     // A packet whose destination this layout no longer reaches gets another, backed up or not: it can wait for it, and
-    // without one it could run into a dead end. (None reachable: -1, it takes the first way open.)
+    // without one it could run into a dead end. A filter never strands it (Tube_Redirect).
     for (size_t li = 0; li < ps.tubes.size(); ++li)
         for (TubePacket& p : ps.tubes[li].packets) {
             if (p.dest >= 0 && Tube_Reaches(ps.tubes, (int)li, p.item, p.dest)) continue;
-            int cursor = 0;
-            const int to = Tube_ChooseDest(ps.tubes, (int)li, p.item, cursor, [](int, int) { return true; }, false);
-            p.dest = to >= 0 ? ps.tubes[to].sink : -1;
+            p.dest = Tube_Redirect(ps.tubes, (int)li, p.item, p.dest);
         }
 }
 
@@ -1629,7 +1627,7 @@ void ApplyLayout(const LayoutMsg& L) {
             size_t k = 0;
             auto num = [&]() { return k < s.size() ? atoi(s[k++].c_str()) : 0; };
             m.recipe = num(); m.progress = num(); m.energy = num(); m.fuelEU = num();
-            if (m.recipe < -1 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].machine != m.type) m.recipe = -1; // (#3001) a saved index out of range or another machine's recipe
+            if (m.recipe < 0 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].machine != m.type) m.recipe = -1; // (#3001) a saved index out of range or another machine's recipe
             const int nin = num();
             for (int j = 0; j < nin && k + 1 < s.size(); ++j) {
                 const std::string tok = s[k]; const size_t bar = tok.find('|'); // (#1446 2b) "name|record": one item with its own data
@@ -3344,8 +3342,20 @@ int AnvilPiece(const Machine& m) {
 
 void FillView(const PlotSim& ps, int part, MachineView& v) {
     v = MachineView{};
+    auto rotationLine = [&]() { // (#1269)
+        v.rotation = true;
+        v.rpm = (float)std::abs(ps.rot.SpeedMilli(part)) / 1000.0f;
+        v.rotStatus = Rotation::StatusName(ps.rot.StatusOf(part));
+        if (const Rotation::NetResult* n = ps.rot.NetOf(part)) {
+            v.speedPercent = n->ratio / 10; v.stressPercent = Rotation::StressPercent(*n);
+            v.rotJam = Rotation::JamName(n->jam); v.capacity = (int)n->capacity; v.demand = (int)(n->demandMilli / 1000);
+        }
+    };
     auto it = ps.byPart.find(part);
-    if (it == ps.byPart.end()) return;
+    if (it == ps.byPart.end()) { // (#1311) a shaft, cog, crank or gauge is no machine: its view is the rotation line alone
+        if (ps.rot.Has(part)) { v.valid = true; rotationLine(); }
+        return;
+    }
     const Machine& m = ps.machines[it->second];
     v.valid = true;
     v.status = m.status;
@@ -3387,12 +3397,7 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
     v.output = list(m.out, kSlots);
     for (int i = 0; i < InSlots(m); ++i) { v.inSlots.push_back({ !Empty(m.in[i]) ? tables.name(m.in[i].item) : std::string(), m.in[i].count }); v.inCenti.push_back(m.in[i].centi); v.inData.push_back(m.in[i].data); v.inFresh.push_back(m.in[i].freshLeft); } // (#1102; #1446 data; #3906 fresh)
     if (m.type != PartType::Chest) for (int i = 0; i < kSlots; ++i) { v.outSlots.push_back({ m.out[i].count > 0 ? tables.name(m.out[i].item) : std::string(), m.out[i].count }); v.outData.push_back(m.out[i].count > 0 ? m.out[i].data : std::string()); } // (#1446 2c)
-    if (Def(m.type).power == Power::Rotation) { // (#1269)
-        v.rotation = true;
-        v.rpm = (float)std::abs(ps.rot.SpeedMilli(part)) / 1000.0f;
-        v.rotStatus = Rotation::StatusName(ps.rot.StatusOf(part));
-        if (const Rotation::NetResult* n = ps.rot.NetOf(part)) { v.speedPercent = n->ratio / 10; v.stressPercent = Rotation::StressPercent(*n); }
-    }
+    if (Def(m.type).power == Power::Rotation) rotationLine();
 }
 
 // (#5118) Sim thread, under simMutex: a copy of the production statistics as of this tick. It only reads the plots.
@@ -4038,8 +4043,8 @@ void Factory::Sync(Scene& world) {
     // (#5327) The takes the sim performed, not what a view showed when they were asked: a second take of an emptied slot counts nothing.
     if (gFactoryCircleTaken) for (const std::vector<ItemOut>* out : { &back, &cur }) for (const ItemOut& o : *out) if (o.circle) gFactoryCircleTaken(o.to, tables.name(o.item & ~kHotItem), o.count);
     // kHotItem marks what came out of a heating machine's output (#580): it arrives hot, in the inventory or on the cursor.
-    for (auto& r : back) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; const double amount = r.count + r.centi / 100.0; /* (#1102) */ if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, amount, h, r.data); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, amount, h, true, r.fresh); } // (#332) a server: to that player
-    for (auto& r : cur) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, r.count, h, r.data); else if (cursorSink) cursorSink(id, r.count, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, r.count, h, true, r.fresh); }
+    for (auto& r : back) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; const double amount = r.count + r.centi / 100.0; /* (#1102) */ if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, amount, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, amount, h, true, r.fresh); } // (#332) a server: to that player
+    for (auto& r : cur) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, r.count, h, r.data, r.fresh); else if (cursorSink) cursorSink(id, r.count, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, r.count, h, true, r.fresh); }
 }
 
 void Factory::TakeSlotToCursor(uint64_t body, uint32_t plot, int part, int slot, int which, int count, uint32_t to) {
@@ -4511,6 +4516,17 @@ RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
     }
     return v;
 }
+RotationView Factory::RotationLookAt(uint64_t body, uint32_t plot, int part) { // (#1311)
+    if (!Remote()) return RotationAt(body, plot, part);
+    const MachineView m = View(body, plot, part);
+    RotationView v;
+    if (!m.valid || !m.rotation) return v;
+    v.valid = true;
+    v.rpm = m.rpm; v.status = m.rotStatus; v.jam = m.rotJam;
+    v.stressPercent = m.stressPercent; v.speedPercent = m.speedPercent;
+    v.capacity = m.capacity; v.demand = m.demand;
+    return v;
+}
 void Factory::RotationSpeeds(uint64_t body, uint32_t plot, std::vector<std::pair<int, float>>& out) {
     out.clear();
     std::lock_guard<std::mutex> l(viewMutex);
@@ -4544,6 +4560,7 @@ void Factory::AddWater(uint64_t body, uint32_t plot, int part, int litres) {
     itemQueue.push_back({ 7, body, plot, part, -1, litres });
 }
 bool Factory::TakesWater(PartType type, int material) {
+    if (type >= PartType::Count) return false; // (#5867) a removed part's slot: no row in machineDefs
     LoadRecipes();
     return Def(type).waterPerTick > 0 || (type == PartType::MbHatch && HatchOf(Multiblock_HatchKind(material)) == kHatchFluidIn);
 }
@@ -6857,6 +6874,38 @@ TEST(Factory, ACachesLockChargesAtItsCapAndVoltage) {
     EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 4, 1), 0.0f) << "spent at once (the sim empties it next tick)";
     { std::lock_guard<std::mutex> q(queueMutex); itemQueue.clear(); }
     plots.clear(); plotIndexDirty = true;
+}
+
+// (#1311) A shaft is no machine: a watched one's view carries its rotation line, and a joined client's look-at reads it.
+TEST(Factory, AJoinedClientReadsAShaftsSpeedFromTheHostsView) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    LayoutMsg a = OracleLayout(7, {}, {}, {});
+    const PartType types[2] = { PartType::HandCrank, PartType::Shaft };
+    for (int i = 0; i < 2; ++i) {
+        Part pt{ types[i], { i, 3, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }) };
+        RotationPartMsg rm;
+        ASSERT_TRUE(RotationPlot_Describe(pt, i, rm));
+        a.rotation.push_back(rm);
+    }
+    ApplyLayout(a);
+    PlotSim& ps = *FindPlot(9, 7);
+    long long made = 0; int active = 0;
+    ps.rot.Hold(0);
+    TickPlot(ps, 1, made, active);
+    MachineView v;
+    FillView(ps, 1, v);
+    ASSERT_TRUE(v.valid && v.rotation);
+    plots.clear(); plotIndexDirty = true;
+    Factory::SetRemote(true);
+    EXPECT_FALSE(Factory::RotationLookAt(9, 7, 1).valid) << "no view yet";
+    Factory::SetRemoteView({ 9, 7, 1 }, v);
+    const RotationView rv = Factory::RotationLookAt(9, 7, 1);
+    EXPECT_TRUE(rv.valid);
+    EXPECT_FLOAT_EQ(rv.rpm, v.rpm);
+    EXPECT_GT(rv.rpm, 0.0f);
+    EXPECT_STREQ(rv.status, v.rotStatus);
+    Factory::SetRemote(false);
 }
 
 // (#2181) A joined client simulates none of the host's plots: the cache's view carries its lock (energy of energyMax EU)
@@ -9397,6 +9446,51 @@ TEST(Factory, ASplitTubeRoutesByFilterAndWhatNoneTakesStays) { // (#1695)
     MbReset();
 }
 
+// (#1695) A filter changed with items on their way: none is stranded or lost. Those a destination still takes go there; the
+// rest finish to where they were going. Nothing more of them is sent.
+TEST(Factory, ATubeFilterChangeStrandsNothingInFlight) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    std::vector<ConduitRun> open = SplitTubes();
+    open[1].filter.clear(); open[2].filter.clear();
+    // shut: neither branch takes stone; side: only the side branch does
+    std::vector<ConduitRun> shut = open, side = open;
+    shut[1].filter = shut[2].filter = { "coal" };
+    side[1].filter = { "coal" };
+    for (const std::vector<ConduitRun>& changed : { shut, side }) {
+        std::vector<uint32_t> sums[2];
+        for (std::vector<uint32_t>& sum : sums) {
+            MbReset();
+            ApplyLayout(BeltLayout(kThreeChests, open));
+            AddItems(FindPlot(9, 7)->machines[FindPlot(9, 7)->byPart.at(0)].in.data(), kChestSlots, stone, 40);
+            long long made = 0; int active = 0;
+            for (int t = 0; t < 30; ++t) TickPlot(*FindPlot(9, 7), 1, made, active);
+            const int flying = InTubes(*FindPlot(9, 7));
+            ASSERT_GT(flying, 1);
+            ApplyLayout(BeltLayout(kThreeChests, changed));
+            PlotSim& ps = *FindPlot(9, 7);
+            ASSERT_EQ(InTubes(ps), flying) << "the change takes nothing out";
+            auto in = [&](int part) { return CountItems(ps.machines[ps.byPart.at(part)].in.data(), kChestSlots, stone); };
+            const int b = in(1), c = in(2), onAhead = (int)ps.tubes[1].packets.size(); // already past the split, ahead
+            ASSERT_GT(onAhead, 0);
+            ASSERT_GT((int)ps.tubes[0].packets.size(), 0) << "and some still before it";
+            for (int t = 0; t < 600; ++t) { TickPlot(ps, 1, made, active); sum.push_back(Tube_PlotChecksum(ps.tubes)); }
+            EXPECT_EQ(InTubes(ps), 0) << "no item stranded";
+            EXPECT_EQ(in(0) + in(1) + in(2), 40) << "none lost or doubled";
+            if (changed[2].filter.empty()) {
+                EXPECT_EQ(in(1) - b, onAhead) << "what was on the shut branch finishes there";
+                EXPECT_EQ(in(2) - c, 40 - b - c - onAhead) << "the rest, and all sent since, to the branch that takes it";
+                EXPECT_EQ(in(0), 0);
+            } else {
+                EXPECT_EQ(in(1) - b + in(2) - c, flying) << "what was in flight finishes";
+                EXPECT_EQ(in(0), 40 - b - c - flying) << "nothing more is sent";
+            }
+        }
+        EXPECT_EQ(sums[0], sums[1]) << "deterministic";
+    }
+    MbReset();
+}
+
 TEST(Factory, ATubeTiesRoundRobinBetweenDestinations) { // (#1695) two equal ways: the loader alternates
     LoadRecipes();
     MbReset();
@@ -10121,6 +10215,26 @@ TEST(Factory, LoadedRecipeIndexIsCheckedOnLoad) {
     ApplyLayout(layout); ps = FindPlot(9, 3); ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, mac);
     plots.clear(); plotIndexDirty = true;
+}
+
+// (#5871) -1 is a saved machine with no recipe: it loads as none without reading the recipe table (game_tests_san sees the
+// read before the table).
+TEST(Factory, ASavedMachineWithNoRecipeLoadsAsNone) {
+    LoadRecipes(); plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::Macerator, 0, 0 } }, {}, {});
+    for (const int saved : { -1, -2 }) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+        Factory::LoadSaved(9, { "m 3 0 " + std::to_string(saved) + " 0 0 0 0 0" });
+        ApplyLayout(layout);
+        PlotSim* ps = FindPlot(9, 3); ASSERT_TRUE(ps);
+        EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1) << saved;
+    }
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5867) a removed part keeps its slot with type Count, and the waterworks scan asks about every slot.
+TEST(Factory, ARemovedPartsSlotTakesNoWater) {
+    EXPECT_FALSE(Factory::TakesWater(PartType::Count));
 }
 
 TEST(Factory, FractionalInsertsKeepFreshness) {

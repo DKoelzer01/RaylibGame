@@ -190,7 +190,7 @@ SCENARIO("trader/talk-dev-fixture") {
         c.check("dev backend -> not fallback", !t.reply.usedFallback);
         c.check("dev backend -> no reason", t.reply.reason.empty());
         c.check("dev backend -> trade ok", t.trade.ok, t.trade.reason);
-        c.check("dev backend -> copper 4760", copper == 4760);
+        c.check("dev backend -> copper 4700", copper == 4700); // neutral rule price 150
         c.check("dev backend -> egg 4", items["egg"] == 4);
         c.check("dev backend -> egg stock 30", rec.Find("egg")->stock == 30);
         c.check("dev backend -> history 1", conv.history.size() == 1u);
