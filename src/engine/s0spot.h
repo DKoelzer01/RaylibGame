@@ -44,6 +44,9 @@ struct Sample {
 // More than this many ticks owed in one frame are dropped: a slow S0 gives slow water, never a hang.
 constexpr int kMaxTicksPerFrame = 2;
 
+constexpr int64_t kUmPerM3 = 1'000'000; // take and pour count column um: 1 m columns, so 1 um = 1 mL
+constexpr int64_t kNotS0 = -1;          // the old water decides this point: the caller calls Fluid:: as before
+
 class Spot {
 public:
     explicit Spot(Inputs in, JobSystem* js = nullptr);
@@ -52,12 +55,17 @@ public:
     int Advance(double simS);
     // false: local is not over the box (or under its floor), and the caller's own water answers
     bool At(Vector3 local, Sample& out) const;
+    // the glue's Take and Pour below for this box; kNotS0 where At is false
+    int64_t Take(Vector3 local, float reachM, int64_t wantUm);
+    int64_t Pour(Vector3 local, int64_t um);
     const s0snap::Snapshot& snapshot() const { return snap; }
     const s0snap::Snapshot& previous() const { return prev; } // the tick before, for drawing to blend
     const Inputs& inputs() const { return in; }
     const swe::Hybrid& water() const { return *h; }
 
 private:
+    // local in columns (x, y; the column is their whole part) and metres above the floor; false: not over the box
+    bool Place(Vector3 local, float& x, float& y, float& z) const;
     void Publish();
     Inputs in;
     std::unique_ptr<swe::Hybrid> h;
@@ -73,6 +81,13 @@ void Install(std::unique_ptr<Spot> spot, uint64_t bodyId); // Frame's own; tests
 const Spot* Active();                                      // null: none (drawing reads its snapshots)
 // local is body-local on body. False: not S0's (switch off, other body, outside the box).
 bool Query(const Planetoid& body, Vector3 local, Sample& out);
+// Water only, main thread, applied at once (Query sees it after the next tick), mass exact. Both return the um moved, or kNotS0
+// exactly where Query is false (and when hosting or joined).
+// Take: at most wantUm from the columns with their middle within reachM of local (level distance), nearest first, ties by
+// (j, i); a column gives only water higher than reachM under local, and only if its bed is less than reachM over it.
+// Pour: into the column under local, onto its water or bed; less than um (0: rock) when it is full to its roof or the box's top.
+int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm);
+int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
 } // namespace s0spot

@@ -49,6 +49,18 @@ SCENARIO("world/s0-wiring") {
         c.check("underwater there", IsUnderwater(c.world, render(p)));
         c.near("current speed (m/s)", Vector3Length(RiverCurrent(c.body, render(p))), sqrtf(best), 0.01);
         c.metric("lake surface above the floor (m)", snap.at(62, 64).surfM, "m");
+
+        // a pump at the lake's middle and a bucket emptied back: exact, and the old water's outside the box
+        const Vector3 intake = raised(sp.lakeCentre, 0.5f);
+        const int64_t had = spot.water().totalUm();
+        const int64_t got = s0spot::Take(*c.body, intake, 2.5f, 3 * s0spot::kUmPerM3);
+        c.check("the pump takes 3 m^3", got == 3 * s0spot::kUmPerM3, std::to_string(got));
+        c.check("they are gone from the lake", spot.water().totalUm() == had - got);
+        const int64_t put = s0spot::Pour(*c.body, intake, got);
+        c.check("they go back", put == got && spot.water().totalUm() == had, std::to_string(put));
+        const Vector3 away = Vector3Negate(sp.lakeCentre);
+        c.check("elsewhere the old water decides", s0spot::Take(*c.body, away, 2.5f, 1) == s0spot::kNotS0 &&
+                                                       s0spot::Pour(*c.body, away, 1) == s0spot::kNotS0);
         c.check("exact mass", spot.water().massErrorUm() == 0, std::to_string(spot.water().massErrorUm()));
         return true;
     });

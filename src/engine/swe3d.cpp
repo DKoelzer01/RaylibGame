@@ -157,17 +157,26 @@ void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (vE9 < 0 ? -vE9 : vE9) / 1000);
 }
 
-void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
+int64_t Cells::changeFillUm(int i, int j, int k, int64_t deltaUm) {
     size_t c = idx(i, j, k);
-    if (sol[c] || deltaUm == 0) return;
+    if (sol[c] || deltaUm == 0) return 0;
     int64_t nf = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)f[c] + deltaUm));
     if (nf < f[c])
         for (auto& v : p) v[c] = nf == 0 ? 0 : (int64_t)((__int128)v[c] * nf / f[c]);
-    led.ports += nf - f[c];
+    const int64_t moved = nf - f[c];
     f[c] = (int32_t)nf;
     wakeRow(j);
     int64_t d = nf >= capAt(c) ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
+    return moved;
+}
+
+void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) { led.ports += changeFillUm(i, j, k, deltaUm); }
+
+int64_t Cells::editFillUm(int i, int j, int k, int64_t deltaUm) {
+    const int64_t moved = changeFillUm(i, j, k, deltaUm);
+    led.edits += moved;
+    return moved;
 }
 
 int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9) {
