@@ -90,7 +90,12 @@ SCENARIO("perf/elevation-cost") {
         time("Strata_RockAt", [&](int i) { return (double)Strata_RockAt(cols[i], pts[i].h, kSeed); });
         time("Strata_RockAtDepth", [&](int i) { return (double)Strata_RockAtDepth(cols[i], pts[i].p, pts[i].h, pts[i].depth, 1.0f, kSeed); });
         time("Strata_RockProvince", [&](int i) { return (double)Strata_RockProvince(pts[i].dir, kSeed, pts[i].depth); });
-        c.check("rock lookup timed", std::isfinite(sum), TextFormat("%d points (sum %.0f)", kN, sum));
+        // Each province Strata_Column picks takes its own path through the lookups: a set that lost one times less work.
+        int in[3] = {};
+        for (const StrataColumn& col : cols)
+            if (col.province < 3) ++in[col.province];
+        c.check("rock lookup points in every province", in[0] > 0 && in[1] > 0 && in[2] > 0,
+                TextFormat("%d layered, %d granite, %d basalt (sum %.0f)", in[0], in[1], in[2], sum));
         return true;
     });
 }
