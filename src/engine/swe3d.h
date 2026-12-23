@@ -206,6 +206,8 @@ public:
     // are not copied. setLedger: a box rebuilt from nothing takes the ledger its predecessor left.
     void exchangeTierUm(int i, int j, int k, int64_t deltaUm);
     void adoptState(const Cells& o, int di, int dj);
+    // (#4176, swe_carry.cpp) the velocity and the remainder of every port that o has on the same face of the same cell
+    void adoptPorts(const Cells& o, int di, int dj);
     // One column of the switch (exchangeTierUm per cell). enter: depthUm of water at velocity (u, v) into the open run of
     // layers [k0, k1) from its floor up, each cell to what it holds, what is left over the run into its last cell; returns
     // what went in (0: an empty run). leave: takes all the column's water, returns it with its horizontal momentum. A
@@ -394,6 +396,8 @@ private:
 class Coupled {
 public:
     Coupled(Grid& g2, Cells& c3, int ox, int oy);
+    // (#4176, swe_carry.cpp) o's box with its ports as they are, over another grid: o's column (i, j) is g2's (i - x0, j - y0)
+    Coupled(Grid& g2, Cells& c3, const Coupled& o, int x0, int y0);
     // Lateral ports: every open box cell on a side face of the box, joined to the 2D column outside it (when that
     // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
     void autoPorts(bool lateral, bool down);
