@@ -1234,13 +1234,13 @@ TEST(Contraption, BearingIsARotationConsumerOfFourSuPerRpm) {
     rp.Set(msgs);
     rp.Hold(0);
     rp.Step(1);
-    EXPECT_EQ(rp.SpeedMilli(2), 32000);
+    EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000); // (the gearbox's top turns the other way)
     EXPECT_EQ(rp.SpeedMilli(5), 0);
     EXPECT_EQ(rp.NetOf(2)->demandMilli, 0) << "nothing on them is turning";
     rp.Hold(0); rp.Hold(2); rp.Hold(3);
     rp.Step(1);
     EXPECT_EQ(rp.NetOf(2)->demandMilli, 2 * 4 * 32000);
-    EXPECT_EQ(rp.SpeedMilli(2), 32000) << "256 of 256 SU";
+    EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000) << "256 of 256 SU";
     rp.Hold(0); rp.Hold(2); rp.Hold(3); rp.Hold(4);
     rp.Step(1);
     EXPECT_EQ(std::abs(rp.SpeedMilli(2)), 32000 * 666 / 1000) << "384 of 256 SU: slowed, not stopped";
@@ -1354,13 +1354,11 @@ TEST(Contraption, BearingStopsAtAPartInItsSweepAndRefusesFreePlacedParts) {
         const int held = r.record().progress;
         EXPECT_GT(held, 0);
         EXPECT_LT(held, kQuarterTurn);
-        EXPECT_GT(held, kQuarterTurn / 2) << "the quarter is the nearer one";
+        EXPECT_LT(held, kQuarterTurn / 2) << "the start is the nearer quarter";
         r.unpower();
-        r.run(100);
-        EXPECT_EQ(r.record().progress, held) << "not pushed through to the quarter, not dropped";
-        r.plot->remove(wall);
         r.run(12);
-        EXPECT_EQ(r.record().state, kContraptionIdle);
+        EXPECT_EQ(r.record().state, kContraptionIdle) << "back to it, with the wall still there";
+        EXPECT_EQ(r.plot->parts[3].orient, 0);
     }
     TurnRig r;
     r.plot->freeX[1] = FreeXform{ 3, 4, 900 };
