@@ -65,11 +65,12 @@ private:
     bool good = true;
 };
 
-// What a saved S0 site gives. s0spot implements it over its swe::Hybrid; the core has no accessor for that yet (#5739
+// What a saved S0 site gives. The game's site glue implements it over its swe::Hybrid or water store; the core has no accessor for that yet (#5739
 // step 2), so only the tests' mock implements it today.
 struct Site {
     virtual ~Site() = default;
-    // The place: world seed, body, the box's origin and size, its rock. A file of another place is refused.
+    // What the state belongs to: at least world seed and body; a fixed box also its origin, size and rock (a per-column
+    // store that does not depend on a window leaves the window out). A file with another key is refused.
     virtual uint64_t key() const = 0;
     // Every state field: cells, momenta, film marks and clock, remainders, ledgers, sources, tick and counters. Saving
     // must not change the site. Loading is into a site built from the same terrain; call io.fail() on a bad value.
