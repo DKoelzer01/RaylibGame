@@ -325,11 +325,21 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     // water out to the pool's rim (the fall record's radius).
     std::vector<float> level((size_t)out.nx * out.ny, -1e9f);
     std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
+    out.river.assign(level.size(), RiverColumn{});
+    const RiverNetwork* net = field.rivers();
     Rows(out.ny, js, threads, [&](int j) {
         const RiverNetwork::NaturalScope rows; // per thread
         for (int i = 0; i < out.nx; ++i) {
-            const PlanetField::WaterSource ws = field.waterSourceAt(out.columnDir(i, j, R));
-            if (ws.kind) { level[(size_t)j * out.nx + i] = ws.level; kind[(size_t)j * out.nx + i] = (uint8_t)ws.kind; }
+            const size_t q = (size_t)j * out.nx + i;
+            const Vector3 d = out.columnDir(i, j, R);
+            const PlanetField::WaterSource ws = field.waterSourceAt(d);
+            if (!ws.kind) continue; // no source: not within a river's half width either (a river's reaches 1.05 of it)
+            level[q] = ws.level; kind[q] = (uint8_t)ws.kind;
+            float lake, outside;
+            if (!net || (net->lakeAt(d, lake, outside) && outside < RiverNetwork::kLakeMargin)) continue;
+            const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+            if (!hit.found || hit.dist > hit.halfWidth) continue;
+            out.river[q] = { Vector3DotProduct(hit.down, out.east), Vector3DotProduct(hit.down, out.north), 2.0f * hit.halfWidth, hit.depth, hit.slope };
         }
     });
     Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids, js, threads);
