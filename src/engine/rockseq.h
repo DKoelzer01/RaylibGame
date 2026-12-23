@@ -12,10 +12,10 @@
 
 namespace rockseq {
 constexpr float CYCLE = 80.0f;
-enum Kind : uint8_t { SHALE, SILT, SAND, LIME };
-enum Region { COASTAL, RED, DEEP, CARBONATE, REGIONS };
+enum Kind : uint8_t { SHALE, SILT, SAND, LIMEST };
+enum Region { COASTAL, REDBED, DEEP, CARBONATE, REGIONS };
 constexpr int SLOTS = 5; // bottom to top
-constexpr Kind SLOT[SLOTS] = { SHALE, SILT, SAND, SHALE, LIME };
+constexpr Kind SLOT[SLOTS] = { SHALE, SILT, SAND, SHALE, LIMEST };
 constexpr float TABLE[REGIONS][SLOTS] = { // m (scaled to CYCLE, so deep water's 79 is fine)
     { 27, 16, 16, 9, 12 }, { 9, 15, 40, 8, 8 }, { 40, 13, 9, 9, 8 }, { 7, 4, 4, 5, 60 } };
 constexpr float HARD[4] = { 0.15f, 0.10f, 0.65f, 0.55f };

@@ -160,7 +160,7 @@ RockType Strata_FineRock(const RockColumn& c, float h, RockType r) {
         case RockType::Shale: k = rockseq::SHALE; break;
         case RockType::Soft: k = rockseq::SILT; break;
         case RockType::Sandstone: k = rockseq::SAND; break;
-        case RockType::Limestone: case RockType::Marble: k = rockseq::LIME; break;
+        case RockType::Limestone: case RockType::Marble: k = rockseq::LIMEST; break;
         default: return r; // basement
     }
     const rockseq::Kind f = rockseq::Fine(c.q, h + c.offset, k);
