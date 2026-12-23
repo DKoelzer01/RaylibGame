@@ -2218,7 +2218,7 @@ TEST(Rivers, CoarseChannelRuleIsOffNearAndCapped) {
     }
     EXPECT_GT(RiverCoarseDrop(4.0f, 0.2f), RiverCoarseDrop(4.0f, 0.0f));
     EXPECT_EQ(RiverCoarseReach(512.0f), RiverCoarseReach(8.0f));
-    EXPECT_EQ(RiverCoarseDrop(512.0f, 5.0f), RiverCoarseDrop(8.0f, 0.3f));
+    EXPECT_FLOAT_EQ(RiverCoarseDrop(512.0f, 5.0f), 4.8f); // the deepest, however steep or far
 }
 
 TEST(Rivers, FlowFixedPointQ10) {

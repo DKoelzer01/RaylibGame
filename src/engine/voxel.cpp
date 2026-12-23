@@ -987,13 +987,13 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 }
             }
         }
-        const float uncarved = h;
-        if (cw > 0.0f) { const float c = netAll->carve(dir, h, fp); h += (c - h) * cw; }
+        const float uncarved = h, cfp = RiverCoarseFp(fp); // (#5817)
+        if (cw > 0.0f) { const float c = netAll->carve(dir, h, cfp); h += (c - h) * cw; }
         // #2524: the one place water raises ground with the bake (#359 kept banks out: pedestals and levees under levels
         // metres over the ground; the levels now lie within the ground, #2524's first part, and the bank only closes gaps
         // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
         static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
-        if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved, fp); h += (b - h) * cw; }
+        if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved, cfp); h += (b - h) * cw; }
         // (#2526 5c) One rule for every lake's shore, the pond rule's shape: relief/detail cleared inside the water's
         // cells, the bank closed to kStillFreeboard over the level just outside, faded out by kStillMargin. The level is
         // the network's and is never changed here (rivers.cpp holds it). RAYLIBGAME_STILL_WATER=0: off (A/B).
@@ -1166,7 +1166,7 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
     float lv, lo;
     if (net->lakeAt(dir, lv, lo) &&lo < 2.0f * RiverNetwork::kLakeMargin) return w; // lakes keep their own shore
     // (#5817) on a coarse footprint the ground beside the channel is lowered under the level: it still takes the water
-    const float under = fp > 1.0f ? RiverCoarseDrop(fp, rh.slope) + 0.8f : 0.0f;
+    const float under = RiverCoarseFp(fp) > 1.0f ? RiverCoarseDrop(fp, rh.slope) + 0.8f : 0.0f;
     return elevation(dir, fp) > rh.level - 0.1f - under ? rh.level : w;
 }
 
