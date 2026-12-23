@@ -2778,7 +2778,39 @@ int main(int argc, char** argv)
             const bool sPass = swampSites.empty() || (swampPts > 0 && swampOver == 0 && sBlocks > 0 && sbOver == 0);
             printf("bench: terrain gpu: swamps: %d sites; %d points pulled down, %d over %s m; %d blocks, %lld samples over 1e-4, worst %.3g -> %s\n",
                    (int)swampSites.size(), swampPts, swampOver, ptTolStr, sBlocks, sbOver, sbWorst, sPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass && dPass && fPass && sPass ? 0 : 1;
+            // (#5827) The S0 test spot (its switch on, its planet): the blocks above never meet its 128 m box, so blocks
+            // centred on a 4 x 4 grid of its ground, at 0.25-2 m strides (stones are built at these). Counted as in the
+            // box: samples of a fully prepared column in the stones' depth band, where the CPU and GPU leave them out.
+            bool s0Pass = true;
+            if (s0terrain::Enabled() && pf->terrainSeed() == s0terrain::kFieldSeed) {
+                int xBlocks = 0, xTotal = 0; long long xIn = 0, xNoStones = 0, xOver = 0; double xWorst = 0.0;
+                for (float y : { -48.0f, -16.0f, 16.0f, 48.0f })
+                    for (float x : { -48.0f, -16.0f, 16.0f, 48.0f })
+                        for (float stride : { 0.25f, 0.5f, 1.0f, 2.0f }) {
+                            ++xTotal;
+                            const Vector3 d = s0terrain::DirAt(x, y, pf->radius);
+                            const Vector3 o = Vector3AddValue(Vector3Scale(d, pf->radius + pf->elevation(d)), -0.5f * stride * (E - 1));
+                            const float fp = std::max(stride, 1.0f);
+                            PlanetField::BlockGrid g;
+                            if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                            pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                            if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: S0 box block dispatch failed -> FAIL\n"); return 1; }
+                            ++xBlocks;
+                            for (size_t k = 0; k < cpuB.size(); ++k) {
+                                const Vector3 q = Vector3Add(o, Vector3Scale({ (float)(k % E), (float)(k / E % E), (float)(k / E / E) }, stride));
+                                const Vector3 qd = Vector3Normalize(q);
+                                if (s0terrain::Prepared(qd, pf->radius) < 1.0f) continue;
+                                const double e = fabs((double)gpuB[k] - cpuB[k]);
+                                ++xIn; xWorst = std::max(xWorst, e); xOver += e > 1e-4;
+                                const float depth = pf->radius + pf->elevation(qd) - Vector3Length(q);
+                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 1.001f;
+                            }
+                        }
+                s0Pass = xBlocks > 0 && xNoStones > 0 && xOver == 0;
+                printf("bench: terrain gpu: S0 box: %d of %d blocks, %lld samples inside the box (%lld in the no-stones band), %lld over 1e-4, worst %.3g -> %s\n",
+                       xBlocks, xTotal, xIn, xNoStones, xOver, xWorst, s0Pass ? "PASS" : "FAIL");
+            }
+            return over == 0 && bOver == 0 && gPass && dPass && fPass && sPass && s0Pass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {
