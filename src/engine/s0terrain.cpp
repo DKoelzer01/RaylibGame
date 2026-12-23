@@ -450,6 +450,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
 
     // The river in, spread over the channel's columns near the east edge; out through the west edge.
     const int si = (int)std::floor(kSourceX) + nx / 2;
+    const int64_t topUm = (int64_t)out.nz * 1000000;
     int64_t low = topUm;
     for (int j = ny / 2 - 10; j < ny / 2 + 10; ++j) low = std::min(low, out.bedUm[(size_t)j * nx + si]);
     std::vector<size_t> channel;

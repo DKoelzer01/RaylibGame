@@ -7,6 +7,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
