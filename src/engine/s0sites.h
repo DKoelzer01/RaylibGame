@@ -15,14 +15,18 @@
 // lies under it (SimFloorUm). Where that no longer fits (drained to within kSlackUm, or filled past the cap), the window
 // is built again in place with new floors: every column keeps its level, those whose floor stays keep their flow. Water over
 // the cap is counted at the end of the tick it arrives in, and the floor follows with that build.
-// A player's cut into the side of a deep lake: the generated terrain is all this class knows (no terrain edits reach it
-// yet). Where the ground has an open cut below the floor, the lake drains into it and the counted water comes back up as
-// the floors go down. A roofed column beside a floor raised to its roof or past it (a tunnel's mouth under the simulated
-// water) is REFUSED: not simulated, what it held stays in the store, and the lake and the mass stand. It opens when the
-// floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot rise to meet the surface.)
+//
+// Digging, dams and placed parts (#5863) come in through setColumns and are kept here, ground and parts apart: the
+// ColumnSource stays the generated terrain, or may show the edits too. A floor over a changed column stays while it is over the new ground.
+// A player's cut into the side of a deep lake: where the ground has an open cut below the floor, the lake drains into it
+// and the counted water comes back up as the floors go down. A roofed column beside a floor raised to its roof or past it (a tunnel's
+// mouth under the simulated water) is REFUSED: not simulated, what it held stays in the store, and the lake and the mass
+// stand. It opens when the floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot
+// rise to meet the surface.) A mouth dug at run time stays shut in the window until the next build, which refuses or opens it.
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
 // Saving (SaveSite, below): only each column's water and the ledger. A loaded site starts with all its water at rest in the
 // store: momentum, 3D boxes, falling water, where water stood in a column, film drying clocks and the tick are lost.
+// Changed rock (setColumns) is not saved either: after a load its owner sends it again, before the first update().
 // Nothing in the game calls it yet: there is no terrain adapter and no chunk cache.
 //
 // Columns are region columns (i east, j north), heights micrometres above the region's floor, water volumes column
@@ -121,6 +125,14 @@ public:
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
 
+    // (#5863) These columns' rock is now this, at once, water volume exact (swe::ColumnRock, swe::Hybrid::setColumns). Ground: the
+    // whole ground of each column after a terrain edit. Parts: everything placed that is solid in the column now (an empty
+    // list: none left). Neither call needs to know what the other said. A column the window does not simulate keeps its
+    // stored water, which stands on the new ground when it is loaded. Works before the first window, too. The result counts
+    // simulated columns only. All zero and nothing done unless NetRole::Offline. Not saved yet.
+    swe::ColumnsDone setColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
+    size_t changedColumns() const { return edits.size(); }
+
     // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
     // water here yet, the caller uses the old water everywhere.
     bool covers(int px, int py) const { return h && covers(ox, oy, px, py); }
@@ -160,6 +172,12 @@ private:
         std::vector<int64_t> genUm;   // window * window: the generated water over the true bed
         std::vector<int64_t> trueUm;  // window * window: the true bed, as the solver would snap it
         std::vector<int64_t> topUm;   // window * window: the highest floor the column can have
+        struct Ground {               // the source's column, as spans() gives it to RockEdits
+            int64_t bedUm = 0;
+            int16_t roofK0 = 0, roofK1 = 0;
+            std::vector<swe::SolidSpan> spans() const;
+        };
+        std::vector<Ground> ground;   // window * window
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         // a source: a window column, and the velocity (1e-9 m/s) its water arrives with: the river's. Poured in at rest it
         // stood 0.4 m high at the edge, the head that brings it up to speed
@@ -188,8 +206,13 @@ private:
     // A column the site already knows, for the build's floors: its total water and its floor in the window (-1: none).
     struct Known { int64_t total = -1, floor = -1; };
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
-    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known,
+    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const swe::RockEdits& edits,
                        const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
+    // region column (i, j) as `edits` has it, for a window h where it is column (x, y): on its raised floor while that is over the new
+    // ground. Updates the column's trueUm and topUm
+    swe::ColumnRock rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top) const;
+    // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
+    swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
@@ -216,6 +239,9 @@ private:
     std::vector<int64_t> counted, trueUm, topUm; // window * window, with wall
     int64_t countedSum = 0;
     bool refloor = false;     // a floor no longer fits: build again
+    swe::RockEdits edits;                        // region columns
+    std::vector<Built::Ground> ground;           // window * window, with wall
+    std::vector<std::array<int, 2>> sinceBuild;  // changed while `pend` was building: it does not have them
     int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<Built::Src> srcs; // the window's
     std::vector<uint8_t> tiles; // scratch: the tiles whose water changed

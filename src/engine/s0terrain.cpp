@@ -1,4 +1,5 @@
 #include "s0terrain.h"
+#include "detmath.h"
 #include "envflag.h"
 #include "jobsystem.h"
 #include "rivers.h"
@@ -30,7 +31,8 @@ constexpr double kChannelShare = 0.25;          // m^3/s per m of river width, a
 struct Axes { Vector3 c, e, n; };
 Axes CandAxes() {
     const float la = kCandLat * DEG2RAD, lo = kCandLon * DEG2RAD;
-    const Vector3 c = { cosf(la) * cosf(lo), sinf(la), cosf(la) * sinf(lo) };
+    // (#5827) det and sqrtf, not libm's cosf/sinf/hypot: the switch-on ground must be the same bits on every platform.
+    const Vector3 c = { det::Cosf(la) * det::Cosf(lo), det::Sinf(la), det::Cosf(la) * det::Sinf(lo) };
     const Vector3 e = Vector3Normalize(Vector3CrossProduct(c, { 0, 1, 0 }));
     return { c, e, Vector3CrossProduct(e, c) };
 }
@@ -41,9 +43,11 @@ Axes BoxAxes(float radius) {
     return { c, e, Vector3CrossProduct(e, c) };
 }
 
+float Len(float x, float y) { return std::sqrt(x * x + y * y); }
+
 // The cap the basin puts on the ground at box coordinates (x, y).
 float Cap(float x, float y) {
-    const float r = std::hypot(x - kBasinX, y);
+    const float r = Len(x - kBasinX, y);
     if (r >= kBasinR) return kLakeLevelM + kBankSlope * (r - kBasinR);
     return kLakeLevelM - kLakeDepthM * (1.0f - (r / kBasinR) * (r / kBasinR));
 }
@@ -324,7 +328,7 @@ bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& r
 }
 
 bool Enabled() {
-    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
+    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0_SPOT");
     return on;
 }
 
@@ -360,6 +364,13 @@ float Ground(Vector3 dir, float radius, float h) {
     return cap < h ? h + (cap - h) * w : h;
 }
 
+std::string JoinRefusal(const std::string& worldgen, bool on) {
+    const bool server = ("\n" + worldgen).find(std::string("\n") + kJoinLine) != std::string::npos;
+    if (server == on) return std::string();
+    return server ? "the server has the S0 water test on: start the game with RAYLIBGAME_WATER_S0_SPOT=1"
+                  : "the server has the S0 water test off: start the game without RAYLIBGAME_WATER_S0_SPOT";
+}
+
 Vector3 Table::columnDir(int i, int j, float radius) const {
     return DirOf(*this, (float)(i0 + i) + 0.5f, (float)(j0 + j) + 0.5f, radius);
 }
@@ -389,12 +400,13 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
                                  Vector3Add(Vector3Scale(a.e, 0.5f * (float)nx), Vector3Scale(a.n, 0.5f * (float)ny)));
     out.rock = swe::Terrain3(nx, ny, out.nz);
     out.bedUm.assign((size_t)nx * ny, 0);
+    out.groundUm.assign((size_t)nx * ny, 0);
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
     out.riverUm.assign((size_t)nx * ny, 0);
     const bool edited = deltas && !deltas->empty();
     const int64_t topUm = (int64_t)out.nz * 1000000;
-    // One column. It writes only its own bed and rock bytes, so rows can run in any order on any thread.
+    // One column. It writes only its own bed, ground and rock bytes, so rows can run in any order on any thread.
     auto column = [&](int i, int j) {
         const Vector3 d = out.columnDir(i, j, R);
         const float elev = field.elevation(d, 0.0f);
@@ -413,6 +425,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
         const float bed = lo;
         const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
         const size_t q = (size_t)j * nx + i;
+        out.groundUm[q] = um;
         out.bedUm[q] = swe::SnapBedUm(um, 1000000);
         const int ground = (int)(out.bedUm[q] / 1000000);
         for (int k = 0; k < out.nz; ++k)
@@ -434,7 +447,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
         if (i < 0 || j < 0 || i >= nx || j >= ny) return;
         const size_t q = (size_t)j * nx + i;
         const float x = (float)i + 0.5f - 0.5f * (float)nx, y = (float)j + 0.5f - 0.5f * (float)ny;
-        if (out.lakeUm[q] || out.bedUm[q] >= levelUm || std::hypot(x - kBasinX, y) > kBasinR + 1.0f) return;
+        if (out.lakeUm[q] || out.bedUm[q] >= levelUm || Len(x - kBasinX, y) > kBasinR + 1.0f) return;
         out.lakeUm[q] = (int32_t)(levelUm - out.bedUm[q]);
         open.push_back((int)q);
     };
@@ -490,6 +503,15 @@ TEST(S0Terrain, GroundOnlyLowersAndOnlyAtTheSpot) {
     EXPECT_EQ(s0terrain::Ground(Vector3{ 0.0f, -1.0f, 0.0f }, R, H), H);
 }
 
+
+TEST(S0Terrain, JoinRefusedWhenTheSwitchesDiffer) {
+    const std::string off = "ocean 0\nmountains 1\n", on = off + s0terrain::kJoinLine;
+    EXPECT_TRUE(s0terrain::JoinRefusal(off, false).empty());
+    EXPECT_TRUE(s0terrain::JoinRefusal(on, true).empty());
+    EXPECT_FALSE(s0terrain::JoinRefusal(on, false).empty());
+    EXPECT_FALSE(s0terrain::JoinRefusal(off, true).empty());
+    EXPECT_TRUE(s0terrain::JoinRefusal(s0terrain::kJoinLine, true).empty());
+}
 
 TEST(S0Terrain, PreparedOverTheBoxAndNowhereFarFromIt) {
     const float R = 60000.0f;

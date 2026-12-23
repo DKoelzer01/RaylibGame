@@ -44,6 +44,7 @@
 #include "plots.h"
 #include "strata.h" // (#3678) kRockSeqJoinLine
 #include "rocket.h" // (#5538) AboardAllowed: what counts as a craft
+#include "s0terrain.h" // (#5827) kJoinLine
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
@@ -197,6 +198,7 @@ namespace {
         // #337: its survival, simulated here with each input stepped (oxygen, power, food, temperature, falls, hits, death and
         // respawn), and its suit's numbers (the starting suit until suits are replicated, #331).
         SurvivalState survival;
+        ArmourWorn armourSent;       // (#5914) the worn set the client last got
         SuitStats suitStats = Suit_StatsOf(SuitState{});
         bool deathHandled = false;   // (#804) this death's drops are done (a grave, losses, or none)
         bool inNight = false; int deathsAtDusk = 0; // (#338) a night survived (dark fell and day came back without a death)
@@ -1002,6 +1004,14 @@ namespace {
     }
     bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
     bool RatesOut(std::vector<uint8_t>& sent, const std::vector<uint8_t>& rates) { if (rates == sent) return false; sent = rates; return true; } // (#4211) whether the rates list changed since the last message
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int32_t, int32_t>>> machineSpeedsSent; // (#1311) (session, (body, plot)) -> turning parts last sent
+    // (#1311) What MachineStates carries of a plot's rotation: the turning parts only, in tenths of RPM (so a speed that
+    // barely moves sends nothing).
+    std::vector<std::pair<int32_t, int32_t>> TurningParts(const std::vector<std::pair<int, float>>& speeds) {
+        std::vector<std::pair<int32_t, int32_t>> out;
+        for (const auto& [part, rpm] : speeds) if (const long v = std::lround(rpm * 10.0f); v != 0) out.push_back({ part, (int32_t)v });
+        return out;
+    }
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -1118,11 +1128,17 @@ namespace {
                     std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
                     std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
                     auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }]; auto& sentRates = machineRatesSent[{ p.session, { b->id, pl->id } }];
-                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates); if (!workOut && !stalledOut && !unpoweredOut && !ratesOut) continue;
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates);
+                    std::vector<std::pair<int, float>> rpms; Factory::RotationSpeeds(b->id, pl->id, rpms); // (#1311)
+                    std::vector<std::pair<int32_t, int32_t>> speeds = TurningParts(rpms);
+                    auto& sentSpeeds = machineSpeedsSent[{ p.session, { b->id, pl->id } }];
+                    const bool speedsOut = speeds != sentSpeeds;
+                    if (!workOut && !stalledOut && !unpoweredOut && !ratesOut && !speedsOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
                     s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
                     s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
                     s.rates = rates; // (#4211) the whole list every time: a client replaces its plot's with it
+                    if (speedsOut) { s.hasSpeeds = true; s.speeds = speeds; sentSpeeds = std::move(speeds); } // (#1311) only when changed: a long shaft line is not resent with each machine
                     SendMsg(conn, s);
                 }
             }
@@ -2303,10 +2319,22 @@ namespace {
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
-    static void SendArmourWorn(uint32_t conn, const ArmourWorn& worn) { // (#3345)
+    void SendArmourWorn(uint32_t conn, Remote& r) { // (#3345)
         MsgArmourWorn m;
-        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = worn.id[i]; m.data[i] = worn.data[i]; }
+        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.survival.worn.id[i]; m.data[i] = r.survival.worn.data[i]; }
         SendMsg(conn, m);
+        r.armourSent = r.survival.worn;
+    }
+    // (#5914) Hits wear the server's copy of the worn armour: each player whose set changed gets it again.
+    void SendArmourWear() {
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            if (rit == remotes.end()) continue;
+            const ArmourWorn& now = rit->second.survival.worn;
+            const ArmourWorn& sent = rit->second.armourSent;
+            if (!std::equal(std::begin(now.data), std::end(now.data), std::begin(sent.data)) || !std::equal(std::begin(now.id), std::end(now.id), std::begin(sent.id))) SendArmourWorn(conn, rit->second);
+        }
     }
     std::string BuildCommit() { return Build_CommitOf(kGameVersion); } // (#1906)
 
@@ -2340,6 +2368,8 @@ namespace {
         deltas.erase(conn);    // (#769) its snapshot bases
         animalsSent.erase(conn); // (#334) the animals it was sent
         forgeSent.erase(session); machineWatch.erase(session); // (#1613) a rejoin watches afresh and is sent the anvil's session again
+        for (auto sit = machineSpeedsSent.begin(); sit != machineSpeedsSent.end();) // (#1311) a rejoin (same session id) is told the speeds again
+            if (sit->first.first == session) sit = machineSpeedsSent.erase(sit); else ++sit;
         peers.erase(it);
         Net_Close(conn);
         // (#346) their record written, and the player gone from the world until they come back (unless the session is
@@ -2770,6 +2800,7 @@ namespace {
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
+        if (s0terrain::Enabled()) w.worldgen += s0terrain::kJoinLine; // (#5827)
         if (gStrataSeq) w.worldgen += kRockSeqJoinLine; // (#3678)
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, kDifficultyMax); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
@@ -2788,7 +2819,7 @@ namespace {
             rm.gravesSeen.clear(); rm.caravanSeen.clear(); rm.walletSeen.clear(); // (#3700) the new client has none of them
             rm.lastBarterReq = rm.lastTradeReq = 0; // (#5643) and counts its requests from 1
         }
-        SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
+        SendArmourWorn(conn, remotes[s->id]); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
@@ -3989,7 +4020,7 @@ namespace {
                     return;
                 }
                 ++armourActs;
-                SendArmourWorn(m.conn, worn);
+                SendArmourWorn(m.conn, rit->second);
                 return;
             }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
@@ -4589,6 +4620,7 @@ void Host_Update(Scene& world) {
     }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
+    SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
@@ -4642,6 +4674,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    machineSpeedsSent.clear(); // (#1311) session ids start again
     gInterestCentres.clear(); // the remote players' positions go with their sessions
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
@@ -4742,6 +4775,16 @@ void Host_BroadcastTubeFilter(const Planetoid& body, const Plot& plot, int runId
     if (!listening) return;
     MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = NetPartOp::TubeFilter; out.body = body.netId; out.plot = plot.id;
     out.belt.id = (uint32_t)runId; out.belt.filter = filter;
+    SendToJoined(out);
+}
+void Host_BroadcastBelt(const Planetoid& body, const Plot& plot, const ConduitRun& run, bool removed) { // (#5877) as OnBeltRequest tells them
+    if (!listening) return;
+    MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = removed ? NetPartOp::BeltRemove : NetPartOp::BeltAdd; out.body = body.netId; out.plot = plot.id;
+    out.belt.id = (uint32_t)run.id;
+    if (!removed) {
+        out.belt.material = run.material;
+        for (const CInt3& p : run.points) { out.belt.points.push_back(p.x); out.belt.points.push_back(p.y); out.belt.points.push_back(p.z); }
+    }
     SendToJoined(out);
 }
 bool Host_Give(uint32_t session, const std::string& item, int count) {
@@ -5033,6 +5076,12 @@ TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
     EXPECT_TRUE(ListOut(sent, std::vector<int>{ 3 })) << "a machine stopped stalling"; EXPECT_EQ(sent, (std::vector<int>{ 3 })) << "the list last sent is recorded";
     EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3 })) << "and nothing goes out again";
     EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
+}
+
+// (#1311) Only turning parts go out, signed, in tenths of RPM.
+TEST(HostServer, TurningPartsDropTheStillAndRoundToTenths) {
+    EXPECT_EQ(TurningParts({ { 1, 0.0f }, { 2, 32.0f }, { 3, -16.04f }, { 4, 0.04f } }),
+              (std::vector<std::pair<int32_t, int32_t>>{ { 2, 320 }, { 3, -160 } }));
 }
 
 // (#4325) TreePlantPieces chunks the plant list into pieces of at most kNetTreePlantsMax.

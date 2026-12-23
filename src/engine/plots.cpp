@@ -101,6 +101,7 @@ constexpr const char* kPartSaveNames[] = {
     "LaunchPad", // (#4326) appended
     "StationHabitat", "StationStorage", "StationPower", "DockingPort", // (#1275) appended
     "TreeFarm", // (#4325) appended
+    "Bearing", // (#3839) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -204,6 +205,7 @@ const char* PartName(PartType t) {
         case PartType::TransmutationChamberMv: return "MV transmutation chamber";
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275)
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::Bearing: return "bearing"; // (#3839)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -361,6 +363,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::Bearing: return "bearing"; // (#3839)
         case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
         case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
@@ -524,6 +527,7 @@ static Color PartColor(PartType t) {
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
+        case PartType::Bearing: return { 112, 116, 128, 255 }; // (#3839) GUESS dark iron
         case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
         case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
@@ -624,7 +628,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
@@ -693,6 +697,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::RuinCache: // (#2072) a 0.5 m strongbox (every kind, for now)
         case PartType::Bellows: case PartType::Anvil: // (#1271 L2) one cell each
         case PartType::Piston: // (#3839) one cell (1x1x1)
+        case PartType::Bearing: // (#3839) one cell
         case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat: // (#3775) one cell each
             out.push_back({ { 0, 0, 0 }, full }); break;
         case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: { // (#1269) the whole cell, but not "full":
@@ -2814,23 +2819,8 @@ bool PlotSet::load(FILE* f) {
 // (#3564 B) Main thread, each frame: refresh the per-plot far snapshots, run the tile hysteresis bands, upload the
 // finished tile bakes, then start up to 4 more. The job holds only FarTileCache copies (the snapshot) and the bake,
 // never a Plot, and makes no GL call.
-// PlotSet's `far` cache is private and plots.h is not one of this step's editable files, so the two free far passes
-// (PlotSetFarDraw / PlotSetFarDepth, plotfar.h) read it from here: farUpdate publishes it under the set's address,
-// main thread only, like the cache itself.
-namespace {
-std::unordered_map<const PlotSet*, FarTileCache*>& FarCaches() {
-    static std::unordered_map<const PlotSet*, FarTileCache*> caches;
-    return caches;
-}
-} // namespace
-static const FarTileCache* FarTilesOf(const PlotSet& set) {
-    auto it = FarCaches().find(&set);
-    return it != FarCaches().end() ? it->second : nullptr;
-}
-
 void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
     if (!far) far = std::make_shared<FarTileCache>();
-    FarCaches()[this] = far.get(); // the free far passes (PlotSetFarDraw / PlotSetFarDepth) read it by this set's address
     if (!farJobs) farJobs = std::make_shared<FarJobState>();
     // (#3564 B) Eye in render space, exactly as Plot::draw.
     const Matrix inv = MatrixInvert(rlGetMatrixModelview());
@@ -2931,7 +2921,7 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
 // (#3564 B) Main thread, after the per-plot draw loop of Planetoid::draw: every far tile whose remembered LOD says it is
 // the far one of its plot draws its merged mesh once, in place of the sections Plot::draw skipped this frame.
 void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
-    const FarTileCache* far = FarTilesOf(set); // nullptr until farUpdate has made the cache for this set
+    const FarTileCache* far = set.far.get(); // nullptr until farUpdate has made the cache for this set
     if (!far) return;
     // The material exactly as the top of Plot::draw: the parts shader with the tile atlas on its diffuse map.
     static Material material = LoadMaterialDefault();
@@ -2964,7 +2954,7 @@ void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderConte
 // (#3564 B) Main thread, after the per-plot drawDepth loop of Planetoid::drawDepthOnly: the same tiles cast the same
 // shadows the sections they replaced would have.
 void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
-    const FarTileCache* far = FarTilesOf(set);
+    const FarTileCache* far = set.far.get();
     if (!far || !ctx.depthMaterial) return;
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
     PartDepthDraws draws(*ctx.depthMaterial);
@@ -3611,8 +3601,8 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
-    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#1275)
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 20);
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::Count - 1); // (#3839)
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 21);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
@@ -3856,8 +3846,26 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_TRUE(rec) << "no recipe piston";
 }
 
+TEST(PartBearing, AppendedWithSaveNameItemRecipeAndOneCell) {
+    EXPECT_STREQ(PartSaveName(PartType::Bearing), "Bearing");
+    EXPECT_EQ(PartFromSaveName("Bearing"), PartType::Bearing);
+    EXPECT_STREQ(PartCostItem(PartType::Bearing), "bearing");
+    EXPECT_TRUE(IsContraptionDrive(PartType::Bearing));
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("bearing"), nullptr) << "no item bearing";
+    bool rec = false;
+    for (const Recipe& r : itemDB.recipes()) rec |= (r.output == "bearing");
+    EXPECT_TRUE(rec) << "no recipe bearing";
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::Bearing, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_TRUE(cells[0].second.full);
+}
+
 TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
-    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::Count - 1);
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -3901,7 +3909,9 @@ TEST(StationParts, DockingPortSocketBitSurvivesPlace) {
 
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
-    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -4195,6 +4205,25 @@ TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
     EXPECT_EQ(p->dirtySectionCount(), 1);
     EXPECT_TRUE(p->sectionDirtyAt(chest));
     EXPECT_FALSE(p->sectionDirtyAt(cube));
+}
+
+// (#5870) A PlotSet made where a destroyed one was (a world load) must not draw the dead set's far cache: PlotSetFarDepth
+// runs before the new set's first farUpdate. The memory is reused on purpose; game_tests_san reports a stale read.
+TEST(PlotFarLifetime, ANewSetAtADeadSetsAddressHasNoFarCache) {
+    Planetoid body("far-lifetime-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    Material depth{};
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    ctx.depthMaterial = &depth;
+    alignas(PlotSet) unsigned char mem[sizeof(PlotSet)];
+    PlotSet* first = new (mem) PlotSet;
+    first->farUpdate(body, ctx); // no plots: makes the cache, starts no job that would keep it alive
+    first->~PlotSet();
+    PlotSet* second = new (mem) PlotSet;
+    const long before = Plot_Stats().depthDraws;
+    PlotSetFarDepth(*second, body, ctx);
+    EXPECT_EQ(Plot_Stats().depthDraws, before);
+    second->~PlotSet();
 }
 
 // (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.

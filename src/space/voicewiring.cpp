@@ -1,6 +1,7 @@
 // (#3134) See voicewiring.h.
 #include "voicewiring.h"
 
+#include <map>
 #include <mutex>
 #include <set>
 
@@ -29,6 +30,7 @@ bool g_runtime = false, g_runtimeFailed = false;
 bool g_mic = false, g_micFailed = false, g_ptt = false;
 bool g_incoming = true;
 std::set<uint32_t> g_muted; // sessions; the host gives a rejoining player the same one
+std::map<uint32_t, int> g_volume; // session -> percent; absent: 100
 
 void OnCaptured(const unsigned char* opus, int len) { // capture thread
     std::lock_guard<std::mutex> lock(g_outMutex);
@@ -68,6 +70,7 @@ void Stop() {
     g_runtime = g_runtimeFailed = false;
     for (Speaker& s : g_speakers) s = Speaker{};
     g_muted.clear();
+    g_volume.clear();
     g_client = nullptr;
 }
 
@@ -92,6 +95,16 @@ void VoiceWiring_SetMuted(uint32_t session, bool muted) {
 }
 
 bool VoiceWiring_Muted(uint32_t session) { return g_muted.count(session) != 0; }
+
+int VoiceWiring_Volume(uint32_t session) {
+    const auto it = g_volume.find(session);
+    return it == g_volume.end() ? 100 : it->second;
+}
+
+void VoiceWiring_CycleVolume(uint32_t session) {
+    const int v = VoiceWiring_Volume(session);
+    g_volume[session] = v > 25 ? v - 25 : 100;
+}
 
 bool VoiceWiring_Speaking(uint32_t session) {
     const int slot = VoiceWiring_SlotOf(session);
@@ -133,7 +146,9 @@ void VoiceWiring_Receive(std::deque<MsgVoiceChat>& heard, float dt) {
     for (const MsgVoiceChat& m : heard) {
         if (!g_incoming || VoiceWiring_Muted(m.from)) continue;
         const int slot = TakeSlot(m.from);
-        if (slot >= 0) VoiceRuntime_OnPacket(slot, m.seq, m.opus.data(), (int)m.opus.size());
+        if (slot < 0) continue;
+        VoiceRuntime_OnPacket(slot, m.seq, m.opus.data(), (int)m.opus.size());
+        VoiceRuntime_SetPlayerGain(slot, VoiceWiring_Volume(m.from) / 100.0f); // every packet: slots are reused
     }
     heard.clear();
     g_clock += dt; // after the packets: VoiceRuntime has not had this frame's dt yet, so a hitch frees no slot early
@@ -264,7 +279,8 @@ TEST(VoiceWiring, SessionsGetSlotsAndSilentOnesAreReused) {
 namespace {
 int g_sources = 0, g_destroyed = 0;
 int SrcCreate(const DVec3&) { return g_sources++; }
-int SrcPush(int, const float*, int n) { return n; }
+float g_pushed = 0.0f; // the first sample of the last push
+int SrcPush(int, const float* s, int n) { g_pushed = s[0]; return n; }
 void SrcAim(int, const DVec3&) {}
 void SrcDestroy(int) { ++g_destroyed; }
 int SrcDecode(const unsigned char*, int, float* pcm) {
@@ -310,6 +326,24 @@ TEST(VoiceWiring, MuteStopsPlaybackUntilUnmuted) {
     VoiceWiring_SetMuted(7, false);
     Hear(3);
     EXPECT_EQ(2, g_sources);
+    EndPlayback();
+}
+
+TEST(VoiceWiring, VolumeScalesOnlyThatPlayerAndResetsOnLeave) {
+    InitPlayback();
+    VoiceWiring_CycleVolume(8); // someone else's
+    Hear(1);
+    EXPECT_FLOAT_EQ(0.1f, g_pushed);
+    for (int percent : { 75, 50, 25, 100 }) {
+        VoiceWiring_CycleVolume(7);
+        EXPECT_EQ(percent, VoiceWiring_Volume(7));
+    }
+    VoiceWiring_CycleVolume(7);
+    VoiceWiring_CycleVolume(7); // 50
+    Hear(2);
+    EXPECT_FLOAT_EQ(0.05f, g_pushed);
+    VoiceWiring_Shutdown(); // leaving the server
+    EXPECT_EQ(100, VoiceWiring_Volume(7));
     EndPlayback();
 }
 

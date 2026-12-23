@@ -1,7 +1,7 @@
 // net/remote-crank (#1311): a joined player turns a hand crank (MachineAction 21) and reads the shaft it drives. The game
 // hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes); bob joins and stands by a crank and a
 // shaft on the host. He watches the shaft (6) and gets it stopped; while he keeps cranking, the host's shaft turns and his
-// view says so.
+// view says so, and MachineStates carries the shaft's speed (what turns his models) until it stops, again after a rejoin.
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -28,12 +28,28 @@ void RealTime() {
 constexpr uint16_t kPort = 27986;
 struct State {
     NetClient bob;
+    NetClient carol; // stays by the plot while bob is away, so the host keeps turning it and publishing its speeds
     uint64_t bodyNet = 0;
     uint32_t plotId = 0;
-    int crank = -1, shaft = -1;
+    int crank = -1, shaft = -1, wheel = -1;
     double t0 = 0.0, sent = 0.0;
     bool skip = false;
+    bool heard = false;   // bob got the shaft's speed in MachineStates
 } S;
+// The shaft's signed tenths of RPM in the last MachineStates that carried speeds; false when that message is another's.
+bool ShaftSpeed(int& tenths) {
+    const MsgMachineStates& m = S.bob.lastMachineStates;
+    if (!m.hasSpeeds || m.plot != S.plotId) return false;
+    tenths = 0;
+    for (const auto& [part, v] : m.speeds) if (part == S.shaft) tenths = v;
+    return true;
+}
+bool WheelHeard() { // bob's last speeds for the plot have the wheel turning
+    const MsgMachineStates& m = S.bob.lastMachineStates;
+    if (!m.hasSpeeds || m.plot != S.plotId) return false;
+    for (const auto& [part, v] : m.speeds) if (part == S.wheel) return v != 0;
+    return false;
+}
 void Update() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
 void Send(int part, int action) { NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, part, action, std::string(), 0, 0, 0); }
 }
@@ -80,11 +96,13 @@ SCENARIO("net/remote-crank") {
         Plot* plot = c.body->plots->plotFor(ground, 0.0f, true);
         const uint8_t alongX = (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 });
         const bool placed = BuildTool_Place(*c.body, *plot, { PartType::HandCrank, { 0, 0, 0 }, alongX }, false)
-            && BuildTool_Place(*c.body, *plot, { PartType::Shaft, { 1, 0, 0 }, alongX }, false);
+            && BuildTool_Place(*c.body, *plot, { PartType::Shaft, { 1, 0, 0 }, alongX }, false)
+            && BuildTool_Place(*c.body, *plot, { PartType::WaterWheel, { 0, 0, 4 }, alongX }, false); // a net of its own
         if (!c.check("crank and shaft placed", placed)) return true;
         S.plotId = plot->id;
         S.crank = plot->partAt({ 0, 0, 0 });
         S.shaft = plot->partAt({ 1, 0, 0 });
+        S.wheel = (int)plot->parts.size() - 1; // the last placed
         Factory::Sync(c.world);
         Factory::WaitTicks(3);
         Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
@@ -115,13 +133,65 @@ SCENARIO("net/remote-crank") {
         }
         const float host = Factory::RotationAt(c.body->id, S.plotId, S.shaft).rpm;
         const MsgMachineView& v = S.bob.lastMachineView;
-        c.waitingFor(TextFormat("host shaft %.1f rpm, bob's view %.1f", host, v.view.rpm));
-        if (!(host != 0.0f && v.part == S.shaft && v.view.rpm > 0.0f)) {
+        int tenths = 0;
+        if (ShaftSpeed(tenths) && tenths != 0) S.heard = true;
+        c.waitingFor(TextFormat("host shaft %.1f rpm, bob's view %.1f, speeds %s", host, v.view.rpm, S.heard ? "heard" : "not heard"));
+        if (!(host != 0.0f && v.part == S.shaft && v.view.rpm > 0.0f && S.heard)) {
             if (c.t - S.t0 > 10.0) c.fail(TextFormat("no turning after 10 s (host %.1f, view %.1f)", host, v.view.rpm));
             return false;
         }
         c.check("the view's status", std::string(v.view.rotStatus) == "Running", v.view.rotStatus);
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("he lets go: bob hears the shaft stop", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update();
+        int tenths = 0;
+        c.waitingFor("a stopped shaft in MachineStates");
+        if (!(ShaftSpeed(tenths) && tenths == 0)) {
+            if (c.t - S.t0 > 10.0) c.fail("no stop after 10 s");
+            return false;
+        }
+        S.t0 = c.t;
+        return true;
+    });
+    // A wheel with its speed set from the host turns at exactly that until told otherwise: nothing changes while he is away.
+    s.step("a steadily turning wheel: bob hears it", 40.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update();
+        if (S.carol.state == NetClient::State::Idle) NetClient_Connect(S.carol, TextFormat("127.0.0.1:%d", kPort), "carol");
+        NetClient_Update(S.carol);
+        if (S.carol.state != NetClient::State::Joined) {
+            c.waitingFor(TextFormat("carol %s", NetClient_StateName(S.carol.state)));
+            if (c.t - S.t0 > 30.0) c.fail("carol not joined after 30 s");
+            return false;
+        }
+        if (!WheelHeard()) {
+            Factory::SetSourceRpm(c.body->id, S.plotId, S.wheel, 16);
+            c.waitingFor("the wheel's speed");
+            if (c.t - S.t0 > 30.0) c.fail("no wheel speed after 30 s");
+            return false;
+        }
         NetClient_Disconnect(S.bob);
+        S.bob = NetClient{};
+        S.t0 = c.clock;
+        return true;
+    });
+    s.step("he rejoins: the host tells him its speed again", 40.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        RealTime();
+        NetClient_Update(S.carol);
+        if (c.clock - S.t0 < 1.0) { c.waitingFor("bob away"); return false; }
+        if (S.bob.state == NetClient::State::Idle) NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob");
+        NetClient_Update(S.bob);
+        c.waitingFor(TextFormat("bob %s, the wheel's speed", NetClient_StateName(S.bob.state)));
+        if (!(S.bob.state == NetClient::State::Joined && WheelHeard())) {
+            if (c.clock - S.t0 > 30.0) c.fail(TextFormat("no wheel speed after the rejoin (bob %s)", NetClient_StateName(S.bob.state)));
+            return false;
+        }
+        NetClient_Disconnect(S.bob);
+        NetClient_Disconnect(S.carol);
         return true;
     });
 }

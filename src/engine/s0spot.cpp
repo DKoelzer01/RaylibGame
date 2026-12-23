@@ -340,6 +340,7 @@ void Frame(Scene& world, double simS) {
                 in.east = t.east; in.north = t.north; in.up = t.up;
                 in.rock = std::move(t.rock);
                 in.bedUm = std::move(t.bedUm);
+                in.groundUm = std::move(t.groundUm);
                 in.lakeUm = std::move(t.lakeUm);
                 in.sourceMm3s = std::move(t.sourceMm3s);
                 for (int s = 0; s < 4; ++s) { in.edge[s] = t.edge[s]; in.edgeSlopeE6[s] = t.edgeSlopeE6[s]; }
