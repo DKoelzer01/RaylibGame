@@ -1890,7 +1890,7 @@ TEST(NetClientPlots, TheJoinBlobCarriesTheFoundingNumbers) { // (#5576)
     plot->place(Part{ PartType::Bed, { 0, 0, 0 }, 0, 0 });
     const uint32_t founded = plot->founded;
     ASSERT_NE(founded, 0u);
-    Planetoid& body = *new Planetoid("blob5576", { 0, 0, 0 }, 100.0f, nullptr, WHITE);
+    Planetoid& body = *new Planetoid("blob5576", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
     ASSERT_TRUE(Plots_Install(body, Plots_Blob(set)));
     ASSERT_EQ(body.plots->plots.size(), 1u);
     EXPECT_EQ(body.plots->plots[0]->founded, founded);

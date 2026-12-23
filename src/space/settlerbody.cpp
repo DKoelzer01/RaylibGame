@@ -228,7 +228,7 @@ TEST(SettlerBody, SubmitArtWithNoSettlersAppendsNothing) {
 
 TEST(SettlerBody, AClientMirrorsEasesAndExpiresTheList) { // (#5576)
     Settlers_ResetMirror();
-    Planetoid* body = new Planetoid("mirror5576", { 0, 0, 0 }, 100.0f, nullptr, WHITE);
+    Planetoid* body = new Planetoid("mirror5576", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
     body->netId = 557600;
     const uint64_t a = NetId_Make(NetKind::Settler, 1), b = NetId_Make(NetKind::Settler, 2);
     MsgSettlerState m;
