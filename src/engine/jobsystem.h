@@ -43,6 +43,17 @@ public:
     bool idle() const { return queued() == 0 && running() == 0; }
     bool foregroundIdle() const { return foreground.load() == 0; } // no foreground job queued or running (#296 review)
     static bool inBackgroundJob(); // the calling thread is a worker running a background job (#5872)
+    // Marks this thread as running a background job for one scope: work such a job would do, run inline by another
+    // thread (s0async.h's wait()), keeps its ParallelParts helpers background (#4176).
+    class BackgroundScope {
+    public:
+        BackgroundScope();
+        ~BackgroundScope(); // restores what was there
+        BackgroundScope(const BackgroundScope&) = delete;
+        BackgroundScope& operator=(const BackgroundScope&) = delete;
+    private:
+        bool was;
+    };
     unsigned threadCount() const { return (unsigned)workers.size(); }
     uint64_t done() const { return finished.load(); } // jobs finished so far (a loading bar's work done, #494)
 
