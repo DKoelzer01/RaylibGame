@@ -490,9 +490,14 @@ static void ReadPart(NetReader& r, NetPart& p) {
     if (p.orient >= 24) r.ok = false;
 }
 // (#2054) A belt run: its id; BeltAdd also its material and corners.
-static bool IsBeltOp(NetPartOp op) { return op == NetPartOp::BeltAdd || op == NetPartOp::BeltRemove; }
+static bool IsBeltOp(NetPartOp op) { return op == NetPartOp::BeltAdd || op == NetPartOp::BeltRemove || op == NetPartOp::TubeFilter; }
 static void WriteBelt(NetWriter& w, NetPartOp op, const NetBelt& b) {
     w.varu(b.id);
+    if (op == NetPartOp::TubeFilter) { // (#1695)
+        const size_t n = std::min(b.filter.size(), kNetTubeFilterMax);
+        w.varu(n);
+        for (size_t i = 0; i < n; ++i) w.str(b.filter[i]);
+    }
     if (op != NetPartOp::BeltAdd) return;
     w.str(b.material);
     const size_t n = std::min(b.points.size() / 3, kNetBeltPointsMax);
@@ -503,6 +508,12 @@ static void ReadBelt(NetReader& r, NetPartOp op, NetBelt& b) {
     const uint64_t id = r.varu();
     if (id > 0xFFFFFFFFull) r.ok = false;
     b.id = (uint32_t)id;
+    if (op == NetPartOp::TubeFilter) { // (#1695)
+        const uint64_t n = r.varu();
+        if (n > kNetTubeFilterMax) { r.ok = false; return; }
+        b.filter.resize((size_t)n);
+        for (std::string& s : b.filter) s = r.str(48);
+    }
     if (op != NetPartOp::BeltAdd) return;
     b.material = r.str(32);
     const uint64_t n = r.varu();
@@ -2474,6 +2485,20 @@ TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
     EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
     q.plot = 9; q.op = NetPartOp::NewPlot;
     EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
+TEST(NetProto, ATubeFilterRoundTrips) { // (#1695)
+    MsgPartRequest q, back; q.seq = 3; q.op = NetPartOp::TubeFilter; q.body = 2; q.plot = 9; q.belt.id = 4; q.belt.filter = { "stone", "sand" };
+    ASSERT_TRUE(RoundTrip(q, back));
+    EXPECT_EQ(back.op, NetPartOp::TubeFilter);
+    EXPECT_EQ(back.belt.id, 4u);
+    EXPECT_EQ(back.belt.filter, q.belt.filter);
+    q.belt.filter.clear();
+    ASSERT_TRUE(RoundTrip(q, back)) << "empty: any item";
+    EXPECT_TRUE(back.belt.filter.empty());
+    MsgPlotEdit e, g; e.session = 2; e.op = NetPartOp::TubeFilter; e.body = 2; e.plot = 9; e.belt.id = 4; e.belt.filter.assign(kNetTubeFilterMax, "stone");
+    ASSERT_TRUE(RoundTrip(e, g));
+    EXPECT_EQ(g.belt.filter, e.belt.filter);
 }
 
 TEST(NetProto, ATubeSnapshotRoundTrips) { // (#1695) a tube run crosses the belt snapshot wire

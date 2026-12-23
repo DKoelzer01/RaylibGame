@@ -436,7 +436,7 @@ namespace {
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
-                } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove) { // (#2054) the server's belt layout
+                } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove || e.op == NetPartOp::TubeFilter) { // (#2054, #1695) the server's belt layout
                     NetClient_ApplyBeltEdit(*plot, e);
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
@@ -1337,6 +1337,7 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
 
 bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
     if (e.op == NetPartOp::BeltRemove) return plot.removeBelt((int)e.belt.id);
+    if (e.op == NetPartOp::TubeFilter) return plot.setRunFilter((int)e.belt.id, e.belt.filter); // (#1695)
     if (e.op != NetPartOp::BeltAdd || e.belt.id == 0) return false;
     ConduitRun run;
     run.material = e.belt.material;
@@ -1362,6 +1363,14 @@ uint32_t NetClient_RequestBelt(NetClient& c, const Planetoid& body, const Plot& 
         q.op = NetPartOp::BeltAdd; q.belt.material = run.material;
         for (const CInt3& p : run.points) { q.belt.points.push_back(p.x); q.belt.points.push_back(p.y); q.belt.points.push_back(p.z); }
     }
+    SendMsg(c, q);
+    return q.seq;
+}
+
+uint32_t NetClient_RequestTubeFilter(NetClient& c, const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter) {
+    if (c.state != NetClient::State::Joined || runId <= 0 || filter.size() > kNetTubeFilterMax) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.op = NetPartOp::TubeFilter; q.body = body.netId; q.plot = plot.id; q.belt.id = (uint32_t)runId; q.belt.filter = filter;
     SendMsg(c, q);
     return q.seq;
 }
@@ -2070,6 +2079,28 @@ TEST(NetClientBelt, ATubeMaterialEditMakesATubeRunOnTheClientsPlot) {
     EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, b));
     ASSERT_EQ(pl.belts.size(), 2u);
     EXPECT_EQ(pl.belts[1].kind, ConduitKind::Belt);
+}
+// (#1695) The server's filter edit lands on the client's run; one for a belt or an unknown run changes nothing.
+TEST(NetClientBelt, ATubeFilterEditSetsTheReplicasFilter) {
+    Plot pl;
+    MsgPlotEdit e;
+    e.op = NetPartOp::BeltAdd; e.belt.id = 7; e.belt.material = "tube";
+    e.belt.points = { 0, 0, 56, 40, 0, 56 };
+    ASSERT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    e.belt.id = 8; e.belt.material = "basic"; e.belt.points = { 0, 0, 40, 40, 0, 40 };
+    ASSERT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    MsgPlotEdit f;
+    f.op = NetPartOp::TubeFilter; f.belt.id = 7; f.belt.filter = { "stone", "sand" };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, f));
+    EXPECT_EQ(pl.belts[0].filter, f.belt.filter);
+    f.belt.id = 8;
+    EXPECT_FALSE(NetClient_ApplyBeltEdit(pl, f));
+    EXPECT_TRUE(pl.belts[1].filter.empty());
+    f.belt.id = 99;
+    EXPECT_FALSE(NetClient_ApplyBeltEdit(pl, f));
+    f.belt.id = 7; f.belt.filter.clear();
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, f));
+    EXPECT_TRUE(pl.belts[0].filter.empty());
 }
 
 TEST(NetClientHitFx, TheKnockLandsInPendingPush) {

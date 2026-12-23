@@ -537,7 +537,8 @@ struct NetPart { uint8_t type = 0; int32_t x = 0, y = 0, z = 0; uint8_t orient =
 // ask (formed = 1; the server checks the structure); as a PlotEdit the server's verdict, for everyone.
 // (#2054) BeltAdd: a belt run laid in the plot (the request's id is 0; the PlotEdit carries the id the server gave it);
 // BeltRemove: the belt with that id taken up.
-enum class NetPartOp : uint8_t { Place = 0, Remove = 1, NewPlot = 2, Form = 3, BeltAdd = 4, BeltRemove = 5, Micro = 6, Count };
+// (#1695) TubeFilter: the item filter of the tube run with that id (empty: any item). As a request the player's ask.
+enum class NetPartOp : uint8_t { Place = 0, Remove = 1, NewPlot = 2, Form = 3, BeltAdd = 4, BeltRemove = 5, Micro = 6, TubeFilter = 7, Count };
 // (#3405) Micro: bits of 1/16 cell. mode 0 Add (of `material`, the build material index), 1 Remove (every material in the boxes; `material` is ignored), 2 Stamp
 // (a request only: the host expands `stamp` itself). Boxes are [off, off + size) in plot bits from the origin (x, y, z, plot
 // bits = cell * 16 + bit); a request carries 1..kNetMicroBoxesMax boxes (or a stamp name), a PlotEdit the expanded boxes.
@@ -551,7 +552,8 @@ struct NetMicro {
 };
 // A belt run (conduit.h ConduitRun): its id, material (conduits.txt) and centreline corners in plot slots (1/8 cell),
 // x, y, z per point. BeltRemove carries the id only.
-struct NetBelt { uint32_t id = 0; std::string material; std::vector<int32_t> points; };
+struct NetBelt { uint32_t id = 0; std::string material; std::vector<int32_t> points; std::vector<std::string> filter; }; // filter: TubeFilter only
+constexpr size_t kNetTubeFilterMax = 16; // = kTubeFilterMax (conduit.h)
 constexpr size_t kNetBeltPointsMax = 64; // corners in one run (a run is at most 32 cells each way)
 struct MsgPartRequest {
     uint32_t seq = 0;
@@ -563,7 +565,7 @@ struct MsgPartRequest {
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 1;               // Form (written only for it)
-    NetBelt belt;                     // BeltAdd, BeltRemove (#2054)
+    NetBelt belt;                     // BeltAdd, BeltRemove (#2054), TubeFilter (#1695)
     NetMicro micro;                   // Micro (#3405)
 };
 enum class NetPartRefusal : uint8_t { Reach, Cost, Blocked, NoPlot, NoPart, Body, Kind, Rate, Claim, Count }; // Claim (#343)
@@ -583,7 +585,7 @@ struct MsgPlotEdit {
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 0;               // Form: 1 formed, 0 unformed (written only for it)
-    NetBelt belt;                     // BeltAdd, BeltRemove (#2054)
+    NetBelt belt;                     // BeltAdd, BeltRemove (#2054), TubeFilter (#1695)
     NetMicro micro;                   // Micro (#3405)
 };
 struct MsgChat { uint32_t from = 0; std::string text; }; // #326: from = the sender's session (0 the server; a client's own is ignored)
