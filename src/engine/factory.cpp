@@ -1144,7 +1144,13 @@ long long GeneratorStep(Machine& m, const MachineDef& def, int dt, long long nee
     return eu;
 }
 
+// (#4876) timers only: the last ApplyLayout's time by part, ms. "cells" to "adjacent" are inside BuildNets.
+enum ApplyPhase { kApSame, kApMachines, kApGone, kApCells, kApFlood, kApPorts, kApGraphs, kApAssemble, kApAdjacent, kApBelts, kApTubes, kApRotation, kApKeep, kApPhases };
+constexpr const char* kApplyNames[kApPhases] = { "same", "machines", "gone", "cells", "flood", "ports", "graphs", "assemble", "adjacent", "belts", "tubes", "rotation", "keep" };
+std::array<float, kApPhases> applyMs{};
+
 void BuildNets(PlotSim& ps, const LayoutMsg& L) {
+    Lap lap;
     ps.itemNets.clear();
     ps.powerNets.clear();
     ps.cableNet.clear();
@@ -1154,6 +1160,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
         ps.machines[i].received = 0; // (#3483) off every net a machine draws nothing: a stale received would keep powering its multiblock
         for (const Int3& c : ps.machines[i].cells) machineAt[c] = (int)i;
     }
+    lap(applyMs[kApCells]);
     auto flood = [&](const std::vector<Int3>& cellsIn, std::vector<Net>& nets, bool power) {
         std::unordered_set<Int3> cells(cellsIn.begin(), cellsIn.end()), seen;
         const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
@@ -1185,6 +1192,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     };
     flood(L.conveyors, ps.itemNets, false);
     flood(L.cables, ps.powerNets, true);
+    lap(applyMs[kApFlood]);
     // (#2072) A battery bank against a sealed cache charges it without a cable: the cache joins the battery's network (a
     // battery on no cable gets one of its own).
     const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
@@ -1228,6 +1236,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
                 portMachine[cn->second].push_back(mt->second);
             }
         }
+        lap(applyMs[kApPorts]);
         // A network with the same cells and ports as at the last layout keeps its graph; any other is built from nothing.
         std::map<Int3, CableNetGraph, RegionKeyLess> kept;
         for (size_t k = 0; k < nets.size(); ++k) {
@@ -1242,6 +1251,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
                 net.graph = CableGraph(net.cells, net.ports);
                 ++Factory_LayoutStats().netGraphsBuilt;
             }
+            lap(applyMs[kApGraphs]);
             const int base = (int)ps.powerGraph.nodes.size();
             ps.powerGraph.nodes.insert(ps.powerGraph.nodes.end(), net.graph.nodes.begin(), net.graph.nodes.end());
             for (ConduitEdge e : net.graph.edges) { e.a += base; e.b += base; ps.powerGraph.edges.push_back(e); }
@@ -1252,6 +1262,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
                 if (std::find(pn.begin(), pn.end(), base + n) == pn.end()) pn.push_back(base + n);
             }
             kept.emplace(first, std::move(net));
+            lap(applyMs[kApAssemble]);
         }
         ps.cableGraphs = std::move(kept);
         // A machine touching the cables at several places passes power inside itself.
@@ -1261,6 +1272,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
                 ps.powerGraph.edges.push_back(e);
             }
         Conduit_IndexNetworks(ps.powerGraph); // (#5439) with the inside-machine edges
+        lap(applyMs[kApAssemble]);
     }
     // A network runs at the highest voltage of its generators and batteries (lower machines refuse it).
     for (Net& net : ps.powerNets) {
@@ -1302,6 +1314,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
                 if (it != bellowsAt.end() && (m.bellows < 0 || it->second < m.bellows)) m.bellows = it->second;
             }
     }
+    lap(applyMs[kApAdjacent]);
 }
 
 // The machines' item ports, in machine, cell and face order (N E S W).
@@ -1601,13 +1614,14 @@ float timersApplyMs = 0; // (#4876 step 0) this tick's ApplyLayout time
 struct ApplyTimer { // (#4876 step 0) logs one ApplyLayout as it returns
     const LayoutMsg& L;
     Lap whole;
-    float nets = 0, belts = 0, tubes = 0;
     bool noOp = false;
     ~ApplyTimer();
 };
 
 void ApplyLayout(const LayoutMsg& L) {
     ApplyTimer timer{ L };
+    applyMs = {};
+    Lap lap;
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
     // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
@@ -1615,10 +1629,12 @@ void ApplyLayout(const LayoutMsg& L) {
     if (ps->applied && L.refundTo == 0 && SameLayout(*ps->applied, L) && !HasPendingFor(pendingStates, L.body, L.plot)
         && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot) && !HasPendingFor(pendingTubes, L.body, L.plot)) {
         ps->version = L.version;
+        lap(applyMs[kApSame]);
         ++Factory_LayoutStats().layoutNoOps;
         timer.noOp = true;
         return;
     }
+    lap(applyMs[kApSame]);
     ++Factory_LayoutStats().layoutApplies;
     ps->version = L.version;
     // Keep the state of machines still there (same part index and type).
@@ -1738,6 +1754,7 @@ void ApplyLayout(const LayoutMsg& L) {
         byPart[part] = (int)next.size();
         next.push_back(std::move(m));
     }
+    lap(applyMs[kApMachines]);
     // Machines gone from the layout (the part was removed, or replaced by another kind): what they
     // held goes back to the player instead of vanishing with them.
     for (const Machine& old : ps->machines) {
@@ -1790,15 +1807,17 @@ void ApplyLayout(const LayoutMsg& L) {
     ForgetCacheCharges(L.body, L.plot); // (#2072) published again at its next tick
     if (!ps->nearPlayer) BeginMeasuring(*ps, tickCount.load()); // (#1261) a layout change while far measures again
     ps->byPart = std::move(byPart);
-    Lap built;
+    lap(applyMs[kApGone]);
     BuildNets(*ps, L);
-    built(timer.nets);
+    Lap rest;
     BuildBelts(*ps, L); // (#1735 PR 3)
-    built(timer.belts);
+    rest(applyMs[kApBelts]);
     BuildTubes(*ps, L); // (#1695)
-    built(timer.tubes);
+    rest(applyMs[kApTubes]);
     ps->rot.Set(L.rotation); // (#1269)
+    rest(applyMs[kApRotation]);
     ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
+    rest(applyMs[kApKeep]);
 }
 
 // (#3839, #5485) Sim thread, or under simMutex: carried machines and layouts in the order the main thread queued them. A
@@ -3689,8 +3708,14 @@ ApplyTimer::~ApplyTimer() {
     float ms = 0;
     whole(ms);
     timersApplyMs += ms;
-    LOG_INFO("FactoryTimers", "apply tick #%lld plot %u: %.2f ms%s (nets %.2f, belts %.2f, tubes %.2f), %zu machines\n",
-             tickCount.load(), L.plot, ms, noOp ? " no-op" : "", nets, belts, tubes, L.machines.size());
+    std::string parts;
+    float nets = 0;
+    for (int i = 0; i < kApPhases; ++i) {
+        char buf[32]; snprintf(buf, sizeof buf, " %s %.2f", kApplyNames[i], applyMs[i]); parts += buf;
+        if (i >= kApCells && i <= kApAdjacent) nets += applyMs[i];
+    }
+    LOG_INFO("FactoryTimers", "apply tick #%lld plot %u: %.2f ms%s (nets %.2f, belts %.2f, tubes %.2f;%s), %zu machines\n",
+             tickCount.load(), L.plot, ms, noOp ? " no-op" : "", nets, applyMs[kApBelts], applyMs[kApTubes], parts.c_str(), L.machines.size());
 }
 
 void SimLoop() {
@@ -5649,6 +5674,52 @@ TEST(Factory, ALargePlotSolvesEachCableNetworkOnItsOwnEdges) {
 // (#5439) Cable networks kept from the last layout: after random cable and machine edits (merges and splits among them)
 // the plot equals its twin that rebuilds every network's graph, and each network's part of the graph is what one graph of
 // the whole plot's cables holds.
+// (#4876) By hand with an -O3 build (--gtest_also_run_disabled_tests): the --test-factory 4000 scene (1000 groups of
+// generator, two furnaces, chest, a cable and a conveyor) on one plot, then 40 edits, each one machine removed or put back.
+TEST(Factory, DISABLED_MachineEditCost4000) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<bool> gone(4000, false);
+    auto layout = [&](uint32_t version) {
+        LayoutMsg L{};
+        L.body = 7; L.plot = 1; L.version = version;
+        for (int g = 0; g < 1000; ++g) {
+            const int bx = (g % 32) * 12, bz = (g / 32) * 5;
+            for (int k = 0; k < 4; ++k) {
+                if (gone[g * 4 + k]) continue;
+                std::vector<Int3> cells;
+                for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ bx + k * 3 + dx, dy, bz + dz });
+                L.machines.push_back({ g * 4 + k, k == 0 ? PartType::Generator : k == 3 ? PartType::Chest : PartType::Furnace });
+                L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            }
+            for (int x = 0; x < 8; ++x) L.cables.push_back({ bx + x, 0, bz - 1 });
+            for (int x = 3; x < 11; ++x) L.conveyors.push_back({ bx + x, 0, bz + 2 });
+        }
+        return L;
+    };
+    const bool was = timersOn;
+    timersOn = true;
+    ApplyLayout(layout(1));
+    std::array<float, kApPhases> sum{}, worst{};
+    float total = 0, worstTotal = 0;
+    constexpr int kEdits = 40;
+    for (int e = 0; e < kEdits; ++e) {
+        const int part = ((e / 2) * 197 % 1000) * 4 + (e / 2) % 4;
+        gone[part] = e % 2 == 0;
+        const LayoutMsg L = layout(2 + e);
+        float ms = 0;
+        Lap whole;
+        ApplyLayout(L);
+        whole(ms);
+        total += ms; worstTotal = std::max(worstTotal, ms);
+        for (int i = 0; i < kApPhases; ++i) { sum[i] += applyMs[i]; worst[i] = std::max(worst[i], applyMs[i]); }
+    }
+    timersOn = was;
+    printf("edit cost, 4000 machines, %d edits: ApplyLayout mean %.2f ms, worst %.2f ms\n", kEdits, total / kEdits, worstTotal);
+    for (int i = 0; i < kApPhases; ++i) printf("  %-9s mean %8.2f ms, worst %8.2f ms\n", kApplyNames[i], sum[i] / kEdits, worst[i]);
+    plots.clear(); plotIndexDirty = true; refunds.clear();
+}
+
 TEST(Factory, ReusedCableNetworksEqualAFullRebuild) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
