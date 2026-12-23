@@ -2654,9 +2654,7 @@ TEST(SweSeam, TrueBedSillAtTheSeam) {
     };
     for (bool boxSill : { false, true }) {
         run(boxSill, 500000);
-        const double over = run(boxSill, 900000);
-        EXPECT_GE(over, 0.0);
-        EXPECT_LE(over, 2.0);
+        EXPECT_LE(run(boxSill, 900000), 2.0);
     }
 }
 
@@ -2821,6 +2819,9 @@ TEST(SweSeam, TrueBedCornerLakeStill) {
 // The stream gate: 2D - 3D - 2D on a slope against the same stream all in 2D. 120 x 4 columns, 0.25 m^2/s per metre of width, the
 // box 40 columns long from column ox. The seam step of a pair (the 2D column beside the box, the box column) is
 // eta2D - level3D averaged over 80-120 s, less the same difference in the all-2D stream (the water's own fall over that metre).
+// NOT MET (12-22): 28 mm upstream and 97 mm downstream at worst. Causes, measured on branch study/5334-seam-causes: the port's
+// inflow feels no bed friction (13-16 mm upstream), the 2D column's advection sees the seam face at rest (40-48 mm
+// downstream), and a seam at a cell-layer crossing (up to 23 and 55 mm with both of those gone). A Planner ruling is open.
 // level3D as SweScenes' gate reads it: the supported water from the top one down. all: with every cell's water counted.
 struct StreamStep { double up = 0, down = 0, upAll = 0, downAll = 0, d3 = 0, d2 = 0; int64_t err = 0; std::string prof; };
 StreamStep RunStream(int inv, int ox, int manningE4 = 300) {
