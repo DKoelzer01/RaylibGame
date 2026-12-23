@@ -27,7 +27,7 @@ struct After {
 // caveInRock false: the cave is not in the columns (all rock under the lake floor, as a bed height alone gives it).
 // caveInRock true: the cave's columns have their real rock: bed on the cave's floor, a roof over it, and no water (a 2D
 // column has one amount, from its bed up, so it has no place for the lake above the roof).
-After Run(bool caveInRock, int pitI, int64_t maxCells3, int seconds) {
+After Scene(bool caveInRock, int pitI, int64_t maxCells3, int seconds) {
     const bool dig = pitI >= 0;
     Terrain3 t(kSide, kSide, kLayers);
     auto inCave = [&](int i, int j) { return caveInRock && i >= kCave0 && i < kCave1 && j >= kCave0 && j < kCave1; };
@@ -75,7 +75,7 @@ After Run(bool caveInRock, int pitI, int64_t maxCells3, int seconds) {
 
 // At the default cap the dig gets surface water only; the pit still fills level with the lake, mass exact.
 TEST(SweCapFallback, RefusedDigStillFillsTheHole) {
-    const After a = Run(false, kPit, TierConfig{}.maxCells3, 120);
+    const After a = Scene(false, kPit, TierConfig{}.maxCells3, 120);
     EXPECT_EQ(a.refused, 1);
     EXPECT_FALSE(a.boxAtPit);
     EXPECT_EQ(a.cells, 0);
@@ -85,10 +85,10 @@ TEST(SweCapFallback, RefusedDigStillFillsTheHole) {
 
 // With the cave's rock in the columns, the uncapped 3D box is right: dry under a whole roof, wet through a hole in it.
 TEST(SweCapFallback, UncappedBoxKeepsTheRoof) {
-    const After beside = Run(true, kCave0 - 4, 0, 5);
+    const After beside = Scene(true, kCave0 - 4, 0, 5);
     EXPECT_TRUE(beside.boxAtPit);
     EXPECT_EQ(beside.cave, 0) << "a dig beside the cave: nothing under the roof";
-    const After holed = Run(true, kPit, 0, 5);
+    const After holed = Scene(true, kPit, 0, 5);
     EXPECT_TRUE(holed.boxAtPit);
     EXPECT_GT(holed.cave, 0) << "a dig through the roof";
 }
@@ -96,9 +96,9 @@ TEST(SweCapFallback, UncappedBoxKeepsTheRoof) {
 // KNOWN WRONG, pinned so that a fix shows up here: the 2D grid knows each column's bed and not its roof, so on surface
 // water only, lake water goes under a roof through intact rock, dug or not.
 TEST(SweCapFallback, SurfaceWaterGoesThroughACaveRoof) {
-    const After undug = Run(true, -1, TierConfig{}.maxCells3, 120);
+    const After undug = Scene(true, -1, TierConfig{}.maxCells3, 120);
     EXPECT_GT(undug.cave, 500 * kM);
-    const After beside = Run(true, kCave0 - 4, TierConfig{}.maxCells3, 120);
+    const After beside = Scene(true, kCave0 - 4, TierConfig{}.maxCells3, 120);
     EXPECT_EQ(beside.refused, 1);
     EXPECT_GT(beside.cave, 500 * kM);
 }
