@@ -338,7 +338,7 @@ struct NetClaim { uint32_t id = 0; int32_t team = 0; std::string teamName; uint3
 struct MsgClaims { std::vector<NetClaim> claims; }; // (#343) every claim (the full list: replaces)
 struct MsgSkillState { std::string text; }; // (#920) Skills_SaveText of the player's skills (the whole state: replaces the client's)
 struct MsgMagicState { std::string text; }; // (#2400) MagicSight_SaveText + Potion_SaveText of the player (the whole state: replaces the client's)
-struct MsgSkillSpend { std::string perk; }; // (#920) a perk id (skills.txt)
+struct MsgSkillSpend { std::string perk; }; // (#920) a perk id (skills.txt), or (#5648) "retrain:<skill id>"
 struct MsgSkillSlot { std::string perk; bool slot = true; }; // (#3377) a keystone's id: slot it (true) or take it out (false); the server's SkillState answers
 struct MsgGearBench { uint8_t op = 0; std::string item, data, affix, item2, data2; }; // (#3353) op 1 salvage, 2 add affix, 3 reroll the affixes, 4 raise the rarity by one, 5 transfer the copy's affixes onto the plain same-or-higher-tier copy item2 + data2 (sent only for op 5; #3354); the copy as item class + record (as MsgSetGem); affix is the affix id for op 2 (empty for the others)
 struct MsgTrapFx {

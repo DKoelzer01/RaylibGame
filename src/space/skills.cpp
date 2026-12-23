@@ -1,4 +1,5 @@
 #include "skills.h"
+#include "inventory.h"
 #include "melee.h"
 #include "rangedweapons.h"
 #include <algorithm>
@@ -453,6 +454,12 @@ void Skills_Respec(SkillState& s, const std::string& skill) {
     }
 }
 
+bool Skills_Retrain(SkillState& s, Inventory& inv, const std::string& skill) {
+    if (Skills_PointsSpent(s, skill) <= 0 || !inv.remove("retraining_manual", 1)) return false;
+    Skills_Respec(s, skill);
+    return true;
+}
+
 double Skills_InfiniteBonus(double maxBonus, int rank) {
     return rank <= 0 ? 0.0 : maxBonus * (1.0 - std::pow(0.97, (double)rank));
 }
@@ -652,6 +659,18 @@ TEST_F(SkillsTest, PerksNeedTheTierLevelPrerequisitesAndPoints) {
     Skills_Respec(s, "mining");
     EXPECT_EQ(Skills_PointsFree(s, "mining"), 15);
     EXPECT_TRUE(s.ranks.empty());
+}
+
+TEST_F(SkillsTest, RetrainTakesOneManualAndNeedsSpentPoints) { // (#5648) single player and the host share it
+    SkillState s;
+    Inventory inv;
+    inv.add("retraining_manual", 2);
+    EXPECT_FALSE(Skills_Retrain(s, inv, "mining")); // nothing spent: the manual stays
+    EXPECT_EQ((int)inv.count("retraining_manual"), 2);
+    s.ranks["quick_pick"] = 1;
+    EXPECT_TRUE(Skills_Retrain(s, inv, "mining"));
+    EXPECT_EQ(Skills_PointsSpent(s, "mining"), 0);
+    EXPECT_EQ((int)inv.count("retraining_manual"), 1);
 }
 
 TEST_F(SkillsTest, StatsMultiplyByRanksAndWearNeverDropsBelowATenth) {
