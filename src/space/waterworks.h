@@ -9,6 +9,11 @@
 // from under the pump (a river, a pond, the sea, moving water: fluid.h) and poured out of the outlets,
 // split evenly. A pump with no outlet on its network keeps its water (its outputs fill and it stops);
 // one with nothing under it pumps air (the units are lost).
+// (#3682) The water passes through one integer tank per pipe network: the world is taken from and poured into in whole fill
+// units (1/255 of a 0.25 m cell) and machines get whole litres, so nothing is lost to rounding. The sub-litre rest the
+// tank keeps is not saved.
+
+#include <cstdint>
 
 class Scene;
 
@@ -18,10 +23,9 @@ void Waterworks_Update(Scene& world, float dt);
 // Hand pump (#280): the player works it (hold RMB on it): dt seconds of pumping, 50 litres a second, sent down its
 // pipes at the next pass like a water pump's units (no power; no water under it: nothing).
 constexpr float kHandPumpRate = 0.05f; // m^3 a second
-#include <cstdint>
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt);
 
-struct WaterworksStats { int pumps = 0, networks = 0, outlets = 0; double pumped = 0.0; int dry = 0; };
+struct WaterworksStats { int pumps = 0, networks = 0, outlets = 0; double pumped = 0.0; int dry = 0; int64_t pumpedMl = 0; }; // pumpedMl: ledger cause "pumped" (#3682)
 // (#5253) Whether a pump on that plot moved water lately (the pipes' running sound): a pump delivers only once a cycle, so
 // each delivery holds for a cycle plus a margin. A joined client runs no pumps.
 bool Waterworks_Flowing(uint64_t body, uint32_t plot);

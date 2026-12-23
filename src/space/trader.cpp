@@ -228,6 +228,8 @@ bool Trader_LlmEnabled() {
 static double gTraderTalkDeadlineSec = 4.0;
 void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
 
+std::string Trader_WarmPrefixText() { return Trader_SharedPrefixText() + "\n"; }
+
 namespace {
 // The reply the schema names for a rejected or missing model answer; the literal is what an unwritable
 // resources/ tree gives back, so the trader always has something to say.
@@ -271,19 +273,32 @@ TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const
 // the engine rejects grammar-less requests and the scripted fallback answers.
 // world (#3104): optional Scene threaded to Trader_PromptCtxFor so the [here] time/place come from
 // the world's global state; nullptr keeps the defaults.
+// conv (#3123): its first turn with a world fixes time and place for the rest of the conversation.
 LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine,
                                const std::vector<TraderTurn>& history = {},
                                int round = 0, const std::string& deal = "none",
-                               const Scene* world = nullptr) {
-    const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal, world);
+                               const Scene* world = nullptr, Trader_Conversation* conv = nullptr) {
+    TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal, world);
+    if (conv && world) {
+        if (conv->time.empty()) { conv->time = ctx.time; conv->place = ctx.place; }
+        ctx.time = conv->time;
+        ctx.place = conv->place;
+    }
     LlmRequest request;
+    if (conv) {
+        static unsigned lastId = 0;   // main thread only
+        if (conv->id == 0) conv->id = ++lastId;
+        request.conversationId = conv->id;
+    }
     request.persona = Trader_BuildSystem(ctx);
     // sharedPrefix (#3104): the fixed leading text of the persona - everything before the first
-    // per-trader section marker "\n[you]\n" - i.e. the trader_system.txt text, identical for every
-    // trader and every call. The engine KV prefix cache keys on it (LlmEngineRun in llm.cpp);
-    // empty when the marker is missing, and llm.cpp then falls back to the whole-persona split.
+    // per-trader section marker "[you]\n" - i.e. the trader_system.txt text and its newline,
+    // identical for every trader and every call. The newline belongs to it: real Qwen3 tokenizes
+    // ".\n" as one token, so a cut before it never matches the full prompt's ids. The engine KV
+    // prefix cache keys on it (LlmEngineRun in llm.cpp); empty when the marker is missing, and
+    // llm.cpp then falls back to the whole-persona split.
     const size_t youAt = request.persona.find("\n[you]\n");
-    if (youAt != std::string::npos) request.sharedPrefix = request.persona.substr(0, youAt);
+    if (youAt != std::string::npos) request.sharedPrefix = request.persona.substr(0, youAt + 1);
     for (const TraderTurn& t : history) {
         request.messages.push_back({"user", t.d});
         request.messages.push_back({"assistant", t.reply});
@@ -438,7 +453,7 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
                                   Trader_Conversation& conv, int64_t* playerCopper,
                                   std::map<std::string, int64_t>* playerItems, TraderReply* reply,
                                   std::function<void(const std::string&)> onPartial) {
-    LlmRequest request = Trader_BuildRequest(trader, playerLine, conv.history, conv.round, conv.deal);
+    LlmRequest request = Trader_BuildRequest(trader, playerLine, conv.history, conv.round, conv.deal, nullptr, &conv);
     request.onPartial = onPartial;
     const std::string sentTurn = request.messages.back().content;  // the wire2 turn sent, sanitized
     const TraderReply got = Trader_RunRequest(request, trader, playerLine);
@@ -471,7 +486,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     LlmRequest request = Trader_BuildRequest(trader, line,
         conv ? conv->history : std::vector<TraderTurn>(),
         conv ? conv->round : 0,
-        conv ? conv->deal : std::string("none"), world);
+        conv ? conv->deal : std::string("none"), world, conv);
     t.sentTurn = request.messages.back().content;
     request.onPartial = [&t](const std::string& text) {
         if (t.state == TraderTalkState::Idle) return;
@@ -917,7 +932,8 @@ TEST(TraderRequest, SharedPrefixIsFixedSystemText) {
     const size_t youAt = ra.persona.find("\n[you]\n");
     ASSERT_NE(youAt, std::string::npos);
     EXPECT_FALSE(ra.sharedPrefix.empty());
-    EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt));
+    EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt + 1));
+    EXPECT_EQ(ra.sharedPrefix, Trader_WarmPrefixText());  // the warm-up text in llm.cpp
     EXPECT_EQ(ra.sharedPrefix, rb.sharedPrefix);
     EXPECT_NE(ra.persona, rb.persona);
 }
@@ -957,6 +973,48 @@ TEST(TraderRequest, Wire2HistoryMessages) {
     EXPECT_EQ(r.messages[3].role, "assistant"); EXPECT_EQ(r.messages[3].content, history[1].reply);
     EXPECT_EQ(r.messages[4].role, "user");
     EXPECT_EQ(r.messages[4].content, "round: 2/3\ndeal: none\nthem: \xc2\xabHow much?\xc2\xbb");
+}
+
+// (#3123) Time and weather move between two turns: the system text of one conversation does not.
+TEST(TraderRequest, ConversationFreezesTimeAndWeather) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    // A spinning body gives the scene a day length (an hour), so the time text can change.
+    auto body = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body->spin = { 0.0f, 0.1f, 0.0f };
+    w.objects.push_back(std::move(body));
+    const double start = WorldTime();
+    Weather_Force((int)WeatherKind::Rain);
+    Weather_Update(w, 25.0f);
+    TraderRecord rec = MakeRec2();
+    Trader_Conversation conv;
+    const LlmRequest first = Trader_BuildRequest(rec, "Hello", {}, 0, "none", &w, &conv);
+
+    SetWorldTime(start + 3.0 * BodyDaySeconds(w));
+    Weather_Force((int)WeatherKind::Snow);
+    Weather_Update(w, 25.0f);
+    const LlmRequest second = Trader_BuildRequest(rec, "And now?", {}, 1, "none", &w, &conv);
+    EXPECT_EQ(second.persona, first.persona);
+    Trader_Conversation fresh;
+    const LlmRequest next = Trader_BuildRequest(rec, "Hello", {}, 0, "none", &w, &fresh);
+    EXPECT_NE(next.persona.find("place: in the market, snow\n"), std::string::npos) << next.persona;
+    EXPECT_NE(next.persona.find("time: " + TraderHere_TimeText(WorldTime(), BodyDaySeconds(w)) + "\n"),
+              std::string::npos) << next.persona;
+    EXPECT_NE(fresh.time, conv.time);
+    // One id per conversation (#3123).
+    EXPECT_NE(first.conversationId, 0u);
+    EXPECT_EQ(second.conversationId, first.conversationId);
+    EXPECT_NE(next.conversationId, first.conversationId);
+
+    // Stock is not frozen: the same conversation shows the count as it is now.
+    rec.stock[0].stock += 1;
+    const LlmRequest restocked = Trader_BuildRequest(rec, "Still there?", {}, 2, "none", &w, &conv);
+    EXPECT_NE(restocked.persona, first.persona);
+    EXPECT_NE(restocked.persona.find("time: " + conv.time + "\n"), std::string::npos) << restocked.persona;
+
+    w.objects.pop_back();
+    SetWorldTime(start);
+    Weather_Force(-1);
+    Weather_Update(w, 25.0f);
 }
 
 TEST(TraderRequest, DeadlineFollowsOverride) {

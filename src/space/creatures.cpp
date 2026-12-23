@@ -307,6 +307,11 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "heavydamage") ok = num(c.heavyDamage);
         else if (k == "feintgap") ok = num(c.feintGap);
         else if (k == "knock") ok = num(c.knockback);
+        else if (k == "charge") ok = num(c.charge); // (#3250)
+        else if (k == "chargemin") ok = num(c.chargeMin);
+        else if (k == "chargewind") ok = num(c.chargeWindUp);
+        else if (k == "chargespeed") ok = num(c.chargeSpeed) && c.chargeSpeed > 0.0f;
+        else if (k == "chargecooldown") ok = num(c.chargeCooldown);
         else if (k == "poise") ok = num(c.poise);
         else if (k == "parry_resist") c.parryResist = v == "1" || v == "yes";
         else if (k == "bite") c.bite = v == "1" || v == "yes";
