@@ -13,7 +13,7 @@ namespace {
 constexpr int kHoldFrames = 90; // still frames after the view settles (3 samples at --record-every 30)
 constexpr float kEyeHeight = 2.0f;
 
-struct State { Vector3 dir{}, ahead{}; float score = 0.0f, share[3] = {}; bool mud = false, placed = false; long hold = -1; double idleAt = -1.0; };
+struct State { Vector3 dir{}, ahead{}; float score = 0.0f, share[3] = {}, retone = 0.0f; bool mud = false, placed = false; long hold = -1; double idleAt = -1.0; };
 State st;
 
 Vector3 Tangent(Vector3 up) { return Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })); }
@@ -35,6 +35,11 @@ int Family(ScenarioCtx& c, Vector3 dir, bool* mud) {
         case VoxelMaterial::Basalt: case VoxelMaterial::Sandstone: case VoxelMaterial::Limestone: return 2;
         default: return -1;
     }
+}
+
+bool Retoned(ScenarioCtx& c, Vector3 dir) {
+    const VoxelMaterial m = c.field->materialLod(Vector3Scale(dir, c.field->radius + c.field->elevation(dir) - 0.3f), 1.0f, 0.0f, dir);
+    return m == VoxelMaterial::Mud || m == VoxelMaterial::Gravel || m == VoxelMaterial::Basalt;
 }
 
 // The top solid height over the body's radius along dir (the meshed surface, not the generator's elevation).
@@ -72,21 +77,25 @@ void FindView(ScenarioCtx& c) {
                     const int f = Family(c, Offset(c, d, 7.0f * cosf(1.0471976f * k), 7.0f * sinf(1.0471976f * k)), nullptr);
                     if (f >= 0) seen |= 1 << f;
                 }
-                if ((seen & (seen - 1)) == 0) continue;
+                if ((seen & 6) == 0) continue;
                 bool checked = false;
                 for (int h = 0; h < 12; ++h) {
                     const float head = 0.5235988f * h;
-                    int n[3] = {}, total = 0;
+                    int n[3] = {}, total = 0, retone = 0; // retone: mud, basalt, gravel (what "matched" changes)
                     bool mud = false;
                     for (float dist : { 3.0f, 4.0f, 5.0f, 6.0f, 8.0f, 10.0f, 12.0f })
                         for (int b = -3; b <= 3; ++b) {
                             const float a = head + 0.1745329f * b;
-                            const int f = Family(c, Offset(c, d, dist * cosf(a), dist * sinf(a)), &mud);
+                            const Vector3 cell = Offset(c, d, dist * cosf(a), dist * sinf(a));
+                            const int f = Family(c, cell, &mud);
                             ++total;
                             if (f >= 0) ++n[f];
+                            if (f >= 1 && Retoned(c, cell)) ++retone;
                         }
                     const float least = (float)std::min({ n[0], n[1], n[2] }) / total;
-                    const float score = least + (mud && least > 0.0f ? 0.03f : 0.0f);
+                    const float changed = (float)retone / total;
+                    if (changed < 0.15f) continue;
+                    const float score = std::min(changed, 0.4f) + std::min((float)n[0] / total, 0.3f) + least;
                     if (score <= st.score) continue;
                     if (!checked) {
                         if (!Open(c, d)) break;
@@ -96,8 +105,9 @@ void FindView(ScenarioCtx& c) {
                     st.dir = d;
                     st.ahead = Offset(c, d, 6.0f * cosf(head), 6.0f * sinf(head));
                     st.mud = mud;
+                    st.retone = changed;
                     for (int f = 0; f < 3; ++f) st.share[f] = (float)n[f] / total;
-                    if (least >= 0.18f) return;
+                    if (changed >= 0.25f && n[0] >= total / 5 && least >= 0.1f) return;
                 }
             }
 }
@@ -115,8 +125,8 @@ SCENARIO("visual/srgb-terrain-near") {
     s.step("find the site", 60.0, [](ScenarioCtx& c) {
         st = State{};
         FindView(c);
-        c.check("open ground with grass, mud or sand, and rock in view", st.score >= 0.05f,
-                TextFormat("grass %.2f, mud/sand %.2f (mud %d), rock %.2f", st.share[0], st.share[1], st.mud ? 1 : 0, st.share[2]));
+        c.check("open ground with mud, basalt or gravel in view", st.retone >= 0.15f,
+                TextFormat("mud/basalt/gravel %.2f; grass %.2f, mud/sand %.2f (mud %d), rock %.2f", st.retone, st.share[0], st.share[1], st.mud ? 1 : 0, st.share[2]));
         c.note(TextFormat("site dir %.7f %.7f %.7f, shares grass %.2f mud/sand %.2f (mud %d) rock %.2f", st.dir.x, st.dir.y,
                           st.dir.z, st.share[0], st.share[1], st.mud ? 1 : 0, st.share[2]));
         if (st.score <= 0.0f) c.fail("no such site");
