@@ -389,6 +389,16 @@ if(RAYLIBGAME_UNIT_TESTS)
         target_compile_options(game_tests_san PRIVATE -Wall -Wno-missing-braces -ffp-contract=off -g -fno-omit-frame-pointer -fsanitize=address,undefined)
         target_link_options(game_tests_san PRIVATE -fsanitize=address,undefined)
         set_target_properties(game_tests_san PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
+
+        # (#4176) s0async_tsan: the S0 step runner and the job pool under ThreadSanitizer. Built only on request; two
+        # files are instrumented (the runner is a header), the libraries are linked as they are.
+        add_executable(s0async_tsan EXCLUDE_FROM_ALL src/engine/s0async_test.cpp src/engine/jobsystem.cpp)
+        target_compile_definitions(s0async_tsan PRIVATE RAYLIBGAME_UNIT_TESTS=1)
+        target_include_directories(s0async_tsan PRIVATE src/engine)
+        target_link_libraries(s0async_tsan PRIVATE "$<LINK_GROUP:RESCAN,game_space,engine>" GTest::gtest_main)
+        target_compile_options(s0async_tsan PRIVATE -Wall -g -fno-omit-frame-pointer -fsanitize=thread)
+        target_link_options(s0async_tsan PRIVATE -fsanitize=thread)
+        set_target_properties(s0async_tsan PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
     endif()
 endif()
 
