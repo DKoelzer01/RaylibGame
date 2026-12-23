@@ -299,18 +299,21 @@ bool TubeFilter_Check(const Plot& plot, int runId, const std::vector<std::string
     return reached ? true : refuse(NetPartRefusal::Reach);
 }
 
-bool TubeFilter_InReach(Scene& world, const Planetoid& body, const Plot& plot, const ConduitRun& run) {
+// This player's reach, as the host's (its slack).
+static std::function<bool(Vector3)> PlayerReach(Scene& world, const Planetoid& body) {
     const Vector3 me = body.toLocalOf(player.position, world.renderOrigin);
-    const float reach = buildTool.reach + 2.5f; // as the host's slack
-    return TubeFilter_Check(plot, run.id, {}, [&](Vector3 at) { return Vector3Distance(at, me) * body.scale <= reach; }, nullptr, nullptr);
+    const float reach = buildTool.reach + 2.5f;
+    return [me, reach, scale = body.scale](Vector3 at) { return Vector3Distance(at, me) * scale <= reach; };
+}
+
+bool TubeFilter_InReach(Scene& world, const Planetoid& body, const Plot& plot, const ConduitRun& run) {
+    return TubeFilter_Check(plot, run.id, {}, PlayerReach(world, body), nullptr, nullptr);
 }
 
 bool TubeFilter_Request(Scene& world, Planetoid& body, Plot& plot, int runId, const std::vector<std::string>& filter) {
     if (gTubeFilterNetEdit) { gTubeFilterNetEdit(body, plot, runId, filter); return true; }
-    const Vector3 me = body.toLocalOf(player.position, world.renderOrigin);
-    const float reach = buildTool.reach + 2.5f;
     NetPartRefusal why = NetPartRefusal::NoPart;
-    if (!TubeFilter_Check(plot, runId, filter, [&](Vector3 at) { return Vector3Distance(at, me) * body.scale <= reach; }, nullptr, &why)) {
+    if (!TubeFilter_Check(plot, runId, filter, PlayerReach(world, body), nullptr, &why)) {
         GameUI_Toast(TextFormat("Can't set the filter: %s", NetPartRefusalText(why)));
         return false;
     }
