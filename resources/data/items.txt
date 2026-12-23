@@ -486,9 +486,10 @@ rotary_pump      | Rotary pump      | 20  | 120,110, 96 | Mechanical power: lift
 # (#2071) Drills on a deposit's finite pool (deposits.txt): the shallow ones before the miner
 borehole_rig     | Borehole rig     | 20  | 140,110, 72 | Mechanical power: a derrick that bores into the ore deposit below it (reach 32 m), one ore every 4 s at 32 RPM, until the deposit runs out. Needs 16 RPM.
 lv_borehole_rig  | LV borehole rig  | 20  | 150,150,158 | LV (32 V, 16 EU/t): bores into the ore deposit below it (reach 64 m), one ore every 2 s, until the deposit runs out.
+tree_farm        | Tree farm         |  20  |  90,130, 80 | LV (32 V, 16 EU/t): grows a sapling into 2 oak logs and a new sapling, every 2 minutes.
 # (#1614 PR 3) Assemblies of the steam age: made by hand (Tab) or in the steam assembler, built into the machines
 mechanism        | Mechanism        | 64  | 150,120, 80 | A small gear train: wooden cogwheels on an iron rod, pinned with screws. The heart of the press, the lathe and the steam engine.
-piston           | Piston           | 64  | 190,140, 70 | A bronze piston on iron rods with a return spring. Steam engines need two.
+bronze_piston    | Bronze piston    | 64  | 190,140, 70 | A bronze piston on iron rods with a return spring. Steam engines need two.
 valve            | Valve            | 64  | 185,135, 75 | A bronze valve with a spring: lets steam through and holds it back. Boilers and steam engines need one.
 # (#1614 PR 5) LV assemblies (by hand with Tab, or in the LV assembler), built into the LV machines
 lv_motor         | LV motor         | 64  | 120,125,135 | A small electric motor: steel rods, a copper winding, an iron frame. Anything electric that moves has one.
@@ -541,3 +542,73 @@ blueprint_lv_heating_coil | LV heating coil blueprint | 1 | 90,140,200 | The pla
 # --- (#5043) steel and tungsten steel anvils: their forge quality caps are GUESS values (Forge_AnvilCap) ---
 steel_anvil          | Steel anvil          | 20  | 150,155,165 | A steel anvil: the forge's quality cap is higher than the bronze anvil's (a GUESS value). Works like the anvil: hold RMB to hammer.
 tungsten_steel_anvil | Tungsten steel anvil | 20  | 120,125,140 | A tungsten steel anvil: the highest forge quality cap (a GUESS value). Works like the anvil: hold RMB to hammer.
+# (#3669) The guardian key: an elite's drop (elites.txt elite_drop).
+guardian_key | Guardian key | 20 | 190,160,235 | Opens one sealed ruin cache, and is used up. Elite creatures sometimes drop it.
+# (#1473) Heads of the vein families' metals and the bridging metals, forged at an anvil. Lead and brass have none (worse than a stone / steel head).
+copper_pick_head      | Copper pick head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+copper_shovel_head    | Copper shovel head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a shovel.
+copper_axe_head       | Copper axe head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into an axe.
+copper_hoe_head       | Copper hoe head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a hoe.
+copper_blade          | Copper blade | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+copper_spearhead      | Copper spearhead | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+copper_mace_head      | Copper mace head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a mace.
+copper_hammer_head    | Copper hammer head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a hammer.
+zinc_pick_head        | Zinc pick head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+zinc_shovel_head      | Zinc shovel head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a shovel.
+zinc_axe_head         | Zinc axe head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into an axe.
+zinc_hoe_head         | Zinc hoe head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a hoe.
+zinc_blade            | Zinc blade | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+zinc_spearhead        | Zinc spearhead | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+zinc_mace_head        | Zinc mace head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a mace.
+zinc_hammer_head      | Zinc hammer head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a hammer.
+gold_pick_head        | Gold pick head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+gold_shovel_head      | Gold shovel head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a shovel.
+gold_axe_head         | Gold axe head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into an axe.
+gold_hoe_head         | Gold hoe head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a hoe.
+gold_blade            | Gold blade | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+gold_spearhead        | Gold spearhead | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+gold_mace_head        | Gold mace head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a mace.
+gold_hammer_head      | Gold hammer head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a hammer.
+nickel_pick_head      | Nickel pick head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+nickel_shovel_head    | Nickel shovel head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a shovel.
+nickel_axe_head       | Nickel axe head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into an axe.
+nickel_hoe_head       | Nickel hoe head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a hoe.
+nickel_blade          | Nickel blade | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+nickel_spearhead      | Nickel spearhead | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+nickel_mace_head      | Nickel mace head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a mace.
+nickel_hammer_head    | Nickel hammer head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a hammer.
+silver_pick_head      | Silver pick head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+silver_shovel_head    | Silver shovel head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a shovel.
+silver_axe_head       | Silver axe head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into an axe.
+silver_hoe_head       | Silver hoe head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a hoe.
+silver_blade          | Silver blade | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+silver_spearhead      | Silver spearhead | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+silver_mace_head      | Silver mace head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a mace.
+silver_hammer_head    | Silver hammer head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a hammer.
+chromium_pick_head    | Chromium pick head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+chromium_shovel_head  | Chromium shovel head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a shovel.
+chromium_axe_head     | Chromium axe head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into an axe.
+chromium_hoe_head     | Chromium hoe head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a hoe.
+chromium_blade        | Chromium blade | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+chromium_spearhead    | Chromium spearhead | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+chromium_mace_head    | Chromium mace head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a mace.
+chromium_hammer_head  | Chromium hammer head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a hammer.
+aluminium_pick_head   | Aluminium pick head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+aluminium_shovel_head | Aluminium shovel head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a shovel.
+aluminium_axe_head    | Aluminium axe head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into an axe.
+aluminium_hoe_head    | Aluminium hoe head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a hoe.
+aluminium_blade       | Aluminium blade | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+aluminium_spearhead   | Aluminium spearhead | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+aluminium_mace_head   | Aluminium mace head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a mace.
+aluminium_hammer_head | Aluminium hammer head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a hammer.
+tungsten_pick_head    | Tungsten pick head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+tungsten_shovel_head  | Tungsten shovel head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a shovel.
+tungsten_axe_head     | Tungsten axe head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into an axe.
+tungsten_hoe_head     | Tungsten hoe head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a hoe.
+tungsten_blade        | Tungsten blade | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+tungsten_spearhead    | Tungsten spearhead | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+tungsten_mace_head    | Tungsten mace head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a mace.
+tungsten_hammer_head  | Tungsten hammer head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a hammer.
+# (#1723) Hafting parts for the assembly window: without them nothing can be assembled.
+wood_handle           | Wood handle | 64 | 150,110,70 | A haft cut from planks. Every assembled tool and weapon needs one or more (Tab).
+fibre_binding         | Fibre binding | 64 | 170,190,110 | Twisted plant fibre that lashes a tool head to its handle (Tab).

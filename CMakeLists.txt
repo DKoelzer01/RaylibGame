@@ -174,6 +174,10 @@ target_compile_options(opus PRIVATE -w) # opus's warnings are not ours to fix (a
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
 add_library(engine STATIC ${ENGINE_SOURCES})
 target_include_directories(engine PUBLIC src/engine)
+# (#5619) netproto.h includes the generated kNetProtocol (from the file names in src/engine/protocol/).
+include(cmake/net_protocol.cmake)
+raylibgame_net_protocol("${CMAKE_SOURCE_DIR}/src/engine/protocol" "${CMAKE_BINARY_DIR}/generated/net/net_protocol_gen.h")
+target_include_directories(engine PUBLIC "${CMAKE_BINARY_DIR}/generated/net")
 target_link_libraries(engine PUBLIC raylib imgui opus)
 target_compile_definitions(engine PUBLIC PLATFORM_DESKTOP)
 set(LOG_LEVELS TRACE DEBUG INFO WARN ERROR FATAL)
@@ -351,7 +355,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     message(STATUS "game_tests: ${n_unit} source files carry unit tests")
 
     add_library(game_space STATIC $<TARGET_OBJECTS:game_objs>) # the game's objects as a library (no recompile)
-    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
     add_dependencies(game_tests game_version) # kGameVersion (menus.cpp)
     target_compile_definitions(game_tests PRIVATE RAYLIBGAME_UNIT_TESTS=1)
     target_include_directories(game_tests PRIVATE src/engine src/space tests/unit)
@@ -368,12 +372,16 @@ if(RAYLIBGAME_UNIT_TESTS)
     include(GoogleTest)
     # One CTest entry per test, found at build time; run from the repo root (resources/ and the data files).
     gtest_discover_tests(game_tests WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 30)
+    # (#5175) with the model present this test takes about 100 s: its own limit, set after discovery.
+    file(WRITE "${CMAKE_BINARY_DIR}/long_test_timeouts.cmake"
+         "set_tests_properties(LlmLlamaCppGolden.Qwen3TwinLongPromptLogitsMatch PROPERTIES TIMEOUT 300)\n")
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_BINARY_DIR}/long_test_timeouts.cmake")
 
     # (#3526) game_tests_san: the same test sources with AddressSanitizer and UBSan, for the parser fuzz tests
     # (`--gtest_filter='Fuzz*'`). Built only on request (`cmake --build <dir> --target game_tests_san`): only the files
     # that carry tests are instrumented, the game's libraries are linked as they are.
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MINGW)
-        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
         add_dependencies(game_tests_san game_version)
         target_compile_definitions(game_tests_san PRIVATE RAYLIBGAME_UNIT_TESTS=1)
         target_include_directories(game_tests_san PRIVATE src/engine src/space tests/unit)

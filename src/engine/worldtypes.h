@@ -62,13 +62,20 @@ public:
     uint64_t waterSeq = 0;
     uint64_t builtEditRev = 0; // (#3679) edit-log revision the drawn ground was built from (0: never)
     int waterHandVerts = 0; // (#3453) vertices of the water mesh flagged as a top surface the height surface draws (a second draw pass when > 0)
-    std::shared_ptr<const ChunkWaterCache> waterCache;
     bool waterDirty = false, waterBusy = false;
     double waterBuiltAt = -1e9;
     double waterDrawnAt = 0.0; // last frame it was in the draw list: undrawn nodes drop their water cache (memory)
     int waterMag = 0;          // the largest fill change marked since its last redraw (coarse levels wait for a bigger one)
     double waterDirtySince = 0.0;
     void uploadWater(const ChunkMeshData& data);
+    // The terrain sample cache a water-only rebuild reads (null: none). Set only through setWaterCache: it keeps the list
+    // of chunks holding one, which the eviction sweep walks (#4867). Main thread only, like the chunks themselves.
+    const std::shared_ptr<const ChunkWaterCache>& waterCache() const { return waterCache_; }
+    void setWaterCache(std::shared_ptr<const ChunkWaterCache> cache);
+    static size_t waterCachedCount() { return waterCached().size(); }
+    // Visits `count` listed chunks below `cursor`, downwards, and drops the cache of each one not drawn for 5 s and with no
+    // water job in flight. Returns the next cursor (0: pass done). A pass starts at waterCachedCount().
+    static size_t sweepWaterCaches(double now, size_t cursor, size_t count);
     bool hasMesh() const { return mesh.vaoId > 0 || arena.valid(); }
     Vector3 clipLocal() const { const Vector3 o = key.origin(); return { clipMax.x - o.x, clipMax.y - o.y, clipMax.z - o.z }; } // 1e30 stays "no clip"
 
@@ -84,6 +91,9 @@ public:
 
 private:
     void releaseMesh(bool keepWater = false);
+    static std::vector<Chunk*>& waterCached();
+    std::shared_ptr<const ChunkWaterCache> waterCache_;
+    size_t waterCachedAt = 0; // index in waterCached() while waterCache_ is set
     bool visible(const RenderContext& ctx, const Matrix& model) const;
 };
 
@@ -157,6 +167,7 @@ public:
     // A body with no terrain that carries a build plot (rocket.h): no gravity, never meshed.
     Planetoid(std::string name, DVec3 worldPos, std::shared_ptr<const EmptyField> empty, float radius);
     bool vehicle = false;                                // a flying rocket: saved by the rocket code, not as a body
+    bool contraption = false;                            // (#3839) a vehicle carrying a lifted contraption: the player collides with it
     bool freeFall = false;                               // moved by other code on a free orbit (stations): its frame falls with gravity (Plan 11 F5)
     DVec3 freeFallAcc{};                                 // (freeFall) its acceleration, set by the code that moves it (stations: their Kepler orbit)
     virtual ~Planetoid();

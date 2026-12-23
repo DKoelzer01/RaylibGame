@@ -6,7 +6,7 @@
 #include "sealrecognizer.h" // Stroke, SynthesizeSeal, Vector2 (raylib)
 #include "magicsight.h"     // MagicPlayerState
 
-constexpr int kGlyphDrawKeyDefault = 71; // GUESS (#3793): default draw key = raylib KEY_G
+constexpr int kGlyphDrawKeyDefault = 96; // GUESS (#3793): raylib KEY_GRAVE (`); G is build mode
 constexpr float kGlyphMinPointDistPx = 2.0f; // GUESS (#3793): drop points closer than this to the stroke's last point
 constexpr int kGlyphMaxPointsPerStroke = 500; // GUESS (#3793): point cap per stroke
 constexpr int kGlyphMaxStrokes = 12; // GUESS (#3793): stroke cap
@@ -19,6 +19,7 @@ struct GlyphRecorder {
     void Cancel(); // discard current_, stop drawing
     bool Drawing() const;
     const std::vector<Stroke>& Strokes() const;
+    const Stroke& Current() const { return current_; } // the stroke being drawn (empty when not drawing)
 private:
     std::vector<Stroke> strokes_;
     Stroke current_;

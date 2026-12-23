@@ -1,5 +1,6 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
+#include "audio.h"
 #include "cliptelemetry.h"
 #include "envflag.h"
 #include "factory.h"
@@ -22,7 +23,9 @@
 #include "glcaps.h"
 #include "startphases.h"
 #include "picturemetrics.h"
+#include "plots.h"
 #include "scenetarget.h"
+#include "net.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -49,6 +52,7 @@ int ScenarioProc_Run(const std::string& cmdline, double timeoutSec);
 static double WallFactor() { static const double f = getenv("RAYLIBGAME_SCENARIO_WALL_X") ? std::max(1.0, atof(getenv("RAYLIBGAME_SCENARIO_WALL_X"))) : 4.0; return f; }
 std::string ScenarioProc_Exe();
 int ScenarioProc_Pid();
+double ScenarioProc_HostLoad();
 int ScenarioReport_Main(int argc, char** argv); // scenarioreport.cpp
 int ScenarioAB_Main(int argc, char** argv);     // scenarioab.cpp (#871)
 
@@ -56,6 +60,12 @@ namespace fs = std::filesystem;
 void Scenario_LegacySetup();  // (below: the legacyDrives mode)
 void Scenario_LegacyFinish();
 
+// (#4997) Shots that only became their baseline: they pass, but nothing was compared.
+static int NotCompared(const std::vector<ScenarioCheck>& checks) {
+    int n = 0;
+    for (const auto& k : checks) n += k.recorded ? 1 : 0;
+    return n;
+}
 std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     constexpr int kNamed = 3; // more names would push the timing tail of the verdict line out of the logs' grep width
     int failed = 0;
@@ -68,6 +78,14 @@ std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     if (failed > 0) r += ": " + names;
     if (failed > kNamed) r += " and " + std::to_string(failed - kNamed) + " more";
     return r;
+}
+
+const char* Scenario_NotListeningFailure(bool netAvailable) {
+    return netAvailable ? "the host is not listening on a build with GameNetworkingSockets (network init failed, or its port is taken)" : nullptr;
+}
+void Scenario_NotListening(ScenarioCtx& c) {
+    if (const char* why = Scenario_NotListeningFailure(Net_Available())) c.fail(why);
+    else c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
 }
 
 // (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
@@ -218,7 +236,9 @@ struct Run {
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
     std::string budgets; // (#2437) the main-thread budget scopes (MainBudget_SummaryJson), taken when it finished
     std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
+    std::string spawn; // results.json "spawn": the start's body-local direction and world seed; "" without a planet
     int width = 0, height = 0;
+    double hostLoad = -1.0; // (#2433) busy cores on the machine as the run started; -1: unknown
     int loadTimeouts = 0; // (#2436) loading screens that ended on their timeout, not on readiness
     bool loadTimeoutsJudged = false;
     bool coldBakeJudged = false; // (#2434)
@@ -244,6 +264,7 @@ std::string ResultsJson() {
     j += "  \"seed\": " + std::to_string(R.def.seed) + ",\n";
     j += "  \"world\": \"" + std::string(R.def.world == ScenarioWorld::Sandbox ? "sandbox" : "planet") + "\",\n";
     j += "  \"args\": \"" + JsonEsc(R.args) + "\",\n";
+    if (!R.spawn.empty()) j += "  \"spawn\": " + R.spawn + ",\n";
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
@@ -257,10 +278,11 @@ std::string ResultsJson() {
 #else
         const bool o1 = false;
 #endif
-        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/slot.sh's quiet holder; unset = not known to be quiet
+        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/perf_check.sh under its own quiet slot; unset = not known to be quiet
         j += "  \"stamp\": {\"opt\": \"" + std::string(o1 ? "-O1" : "-O3") + "\", \"timing_valid\": " + (o1 ? "false" : "true") +
              ", \"host\": \"" + JsonEsc(host ? host : "") + "\", \"gpu\": \"" + JsonEsc(R.gpu) + "\", \"resolution\": \"" +
              std::to_string(R.width) + "x" + std::to_string(R.height) + "\", \"quiet_slot\": " + (quiet && quiet[0] == '1' ? "true" : "false") +
+             ", \"host_load\": " + (R.hostLoad < 0.0 ? std::string("null") : Num(R.hostLoad)) +
              ", \"cores\": " + std::to_string(std::thread::hardware_concurrency()) + ", \"commit\": \"" + JsonEsc(kGameVersion) + "\"},\n";
     }
     j += "  \"steps\": [";
@@ -268,11 +290,12 @@ std::string ResultsJson() {
         j += std::string(i ? ",\n    " : "\n    ") + "{\"name\": \"" + JsonEsc(R.stepTimes[i].name) + "\", \"sim_seconds\": " + Num(R.stepTimes[i].sim) +
              ", \"wall_seconds\": " + Num(R.stepTimes[i].wall) + ", \"done\": " + (R.stepTimes[i].done ? "true" : "false") + "}";
     j += R.stepTimes.empty() ? "],\n" : "\n  ],\n";
+    j += "  \"shots_not_compared\": " + std::to_string(NotCompared(R.checks)) + ",\n"; // (#4997)
     j += "  \"checks\": [";
     for (size_t i = 0; i < R.checks.size(); ++i) {
         const ScenarioCheck& c = R.checks[i];
         j += std::string(i ? ",\n    " : "\n    ") + "{\"name\": \"" + JsonEsc(c.name) + "\", \"value\": " + Num(c.value) + ", \"op\": \"" + JsonEsc(c.op) +
-             "\", \"expected\": \"" + JsonEsc(c.expected) + "\", \"pass\": " + (c.pass ? "true" : "false") + ", \"detail\": \"" + JsonEsc(c.detail) + "\"}";
+             "\", \"expected\": \"" + JsonEsc(c.expected) + "\", \"pass\": " + (c.pass ? "true" : "false") + (c.recorded ? ", \"recorded_not_compared\": true" : "") + ", \"detail\": \"" + JsonEsc(c.detail) + "\"}";
     }
     j += R.checks.empty() ? "],\n" : "\n  ],\n";
     j += "  \"metrics\": [";
@@ -343,8 +366,8 @@ void Finish(const std::string& verdict, const std::string& reason) {
     R.finished = true;
     R.verdict = verdict; R.reason = reason;
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
-    printf("scenario: %s -> %s%s%s (%zu checks, %d failed; %.1f s sim, %.1f s wall)\n", R.def.name.c_str(), verdict.c_str(), reason.empty() ? "" : ": ", reason.c_str(),
-           R.checks.size(), failed, SimTime() - R.simStart, Wall() - R.wallStart);
+    printf("scenario: %s -> %s%s%s (%zu checks, %d failed, %d shots recorded, not compared; %.1f s sim, %.1f s wall)\n", R.def.name.c_str(), verdict.c_str(), reason.empty() ? "" : ": ", reason.c_str(),
+           R.checks.size(), failed, NotCompared(R.checks), SimTime() - R.simStart, Wall() - R.wallStart);
     // (#871) The profile covers the scenario, not the bench frames after it.
     R.profile = Profiler_SummaryJson();
     R.budgets = MainBudget_SummaryJson();
@@ -396,11 +419,21 @@ void SetEnv(const std::string& k, const std::string& v) {
 std::vector<std::string> gArgStore;
 std::vector<char*> gArgPtrs;
 
+// (#3186) The record RunMany keeps for a child. No results.json: TIMEOUT or ERROR. A cap-killed child (rc -2) leaves its
+// start-time RUNNING record behind: that one becomes TIMEOUT too. Any other record passes through.
+std::string ChildRecord(const std::string& resultsJson, int rc, double secs, const std::string& name) {
+    const bool running = resultsJson.find("\"verdict\": \"RUNNING\"") != std::string::npos;
+    if (!resultsJson.empty() && !(rc == -2 && running)) return resultsJson;
+    return "{\"schema\": 1, \"scenario\": \"" + JsonEsc(name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
+        (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
+        "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+}
+
 int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, const std::vector<std::string>& pass) {
     const std::string exe = ScenarioProc_Exe();
     std::error_code ec;
     fs::create_directories(outDir, ec);
-    int passed = 0, failed = 0;
+    int passed = 0, failed = 0, notCompared = 0;
     std::string combined = "{\n  \"schema\": 1,\n  \"started\": \"" + NowIso() + "\",\n  \"build\": \"" + JsonEsc(kGameVersion) + "\",\n  \"runs\": [";
     bool first = true;
     for (const ScenarioDef& d : defs) {
@@ -420,22 +453,23 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         if (FILE* f = fopen((dir + "/results.json").c_str(), "rb")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) j.append(b, n); fclose(f); }
         const bool ok = j.find("\"verdict\": \"PASS\"") != std::string::npos;
         const bool skipped = j.find("\"verdict\": \"SKIP\"") != std::string::npos;
-        if (j.empty()) {
-            // No results: the process died or was ended before the scenario finished (a crash, a hang in loading).
-            j = "{\"schema\": 1, \"scenario\": \"" + JsonEsc(d.name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
-                (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
-                "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+        // No results, or still RUNNING after the cap: the process died or was ended before the scenario finished.
+        if (const std::string rec = ChildRecord(j, rc, secs, d.name); rec != j) {
+            j = rec;
+            fs::create_directories(dir, ec);
+            if (FILE* f = fopen((dir + "/results.json").c_str(), "wb")) { fwrite(j.data(), 1, j.size(), f); fclose(f); }
         }
         while (!j.empty() && (j.back() == '\n' || j.back() == ' ')) j.pop_back();
         combined += (first ? "\n" : ",\n") + j;
         first = false;
         if (ok) passed++; else if (!skipped) failed++;
+        if (const size_t at = j.find("\"shots_not_compared\": "); at != std::string::npos) notCompared += atoi(j.c_str() + at + 22);
         printf("scenario: === %s %s in %.0f s\n", d.name.c_str(), ok ? "PASS" : (skipped ? "SKIP" : "FAIL"), secs);
     }
-    combined += "\n  ],\n  \"passed\": " + std::to_string(passed) + ",\n  \"failed\": " + std::to_string(failed) + "\n}\n";
+    combined += "\n  ],\n  \"passed\": " + std::to_string(passed) + ",\n  \"failed\": " + std::to_string(failed) + ",\n  \"shots_not_compared\": " + std::to_string(notCompared) + "\n}\n";
     const std::string path = outDir + "/results.json";
     if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(combined.data(), 1, combined.size(), f); fclose(f); }
-    printf("scenario: %d passed, %d failed; results %s\n", passed, failed, path.c_str());
+    printf("scenario: %d passed, %d failed, %d shots recorded, not compared; results %s\n", passed, failed, notCompared, path.c_str());
     return failed ? 1 : 0;
 }
 
@@ -493,6 +527,8 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     R.def = defs[0];
     if (!R.def.record) R.record = false; // (#871) perf scenarios: no recording
     R.active = true;
+    if (R.def.name.rfind("perf/", 0) != 0) gPlotMeshBudgetMs = kPlotMeshNoBudget; // (#5690) only perf/ measures the budget
+    Audio_SetRayTimeBudget(false); // (#1020) a fixed ray count: a scenario must not depend on the clock
     R.outDir = outDir;
     std::string safe = R.def.name;
     for (char& c : safe) if (c == ':') c = '_';
@@ -547,6 +583,14 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     WriteResults(); // RUNNING: a crash leaves this behind
 }
 
+// (#5165) A scenario that sets a bake parameter in its environment bakes a cache for itself only: giving it back would
+// make the next default scenario bake from cold.
+static bool OwnBakeEnv(const std::vector<std::pair<std::string, std::string>>& vars) {
+    for (const auto& kv : vars)
+        if (kv.first == "RAYLIBGAME_WIND" || kv.first.rfind("RAYLIBGAME_EROSION_", 0) == 0) return true;
+    return false;
+}
+
 // (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
 // as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
 // after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
@@ -570,6 +614,7 @@ static void ClearHostSave(const std::vector<std::string>& args) {
 
 void Scenario_Setup() {
     if (!R.active) return;
+    R.hostLoad = ScenarioProc_HostLoad(); // (#2433) before the world start loads the machine itself
     ClearHostSave(R.def.args);
     // The save in the run's scratch dir (a sandbox or bench save shared between processes made parallel runs flaky). A
     // planet's erosion bake is cached beside its save: the bench save's cache is borrowed when there is one (a stale one
@@ -626,9 +671,16 @@ bool Scenario_Frame(Scene& world) {
     c.T = (double)(SimTick() - R.simStartTick) / (double)kSimHz;
     c.t = (double)(SimTick() - R.stepTick) / (double)kSimHz;
     c.wall = now - R.stepWall;
-    c.clock = c.t - R.stepHeld;
+    // (#5508) stepHeld sums SimTime() differences, so a step held from its start can leave -5e-14 here; scenarios store
+    // c.clock as "sent at" with -1 (tested by < 0) for not yet, and sent their request again each such frame.
+    c.clock = std::max(0.0, c.t - R.stepHeld);
     c.frame = R.frames++;
     c.stepIndex = R.step;
+    if (R.spawn.empty() && c.field) { // a moved start changes what a perf run measures: the report compares it
+        const Vector3 d = c.spawnDirLocal();
+        R.spawn = "{\"world_seed\": " + std::to_string(c.body->seed) + ", \"dir\": [" + Num(d.x) + ", " + Num(d.y) + ", " + Num(d.z) + "]}";
+        printf("scenario: %s: spawn %s\n", R.def.name.c_str(), R.spawn.c_str());
+    }
     if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
     if (R.def.legacyDrives) { // a legacy bench drives: never hold it; its shots are compared when the game ends
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
@@ -729,7 +781,7 @@ int Scenario_Shutdown() {
         uint64_t bk = 0, sk = 0; unsigned bs = 0, ss = 0;
         if (PlanetErosion::PeekKey(bake, bk, bs) && PlanetErosion::PeekKey(shared, sk, ss)) stale = bs == ss;
     }
-    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
+    if (!OwnBakeEnv(R.def.env) && fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
         fs::create_directories("saves", ec);
         const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
         if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
@@ -756,9 +808,9 @@ int Scenario_Shutdown() {
 
 // ---- ScenarioCtx ----
 namespace {
-bool Record(const std::string& name, double v, const std::string& op, const std::string& expected, bool pass, const std::string& detail = "") {
-    R.checks.push_back({ name, op, expected, detail, v, pass });
-    printf("scenario: check %s = %s (want %s %s) %s%s%s\n", name.c_str(), Num(v).c_str(), op.c_str(), expected.c_str(), pass ? "ok" : "FAIL",
+bool Record(const std::string& name, double v, const std::string& op, const std::string& expected, bool pass, const std::string& detail = "", bool recorded = false) {
+    R.checks.push_back({ name, op, expected, detail, v, pass, recorded });
+    printf("scenario: check %s = %s (want %s %s) %s%s%s\n", name.c_str(), Num(v).c_str(), op.c_str(), expected.c_str(), recorded ? "recorded, not compared" : pass ? "ok" : "FAIL",
            detail.empty() ? "" : ": ", detail.c_str());
     return pass;
 }
@@ -936,9 +988,25 @@ void ScenarioCtx::dumpRegionChecksums(const std::string& when) {
 
 // ---- Visual checks against baselines (#870 visual tier) ----
 std::string Scenario_RunDir() { return R.runDir; }
+namespace {
+// (#4997) RAYLIBGAME_BASELINES if set; else the share's folder when the share's media store is there; else baselines/ in
+// the results folder (a Linux box has no //DEWEYSERVER, and every shot failed with "could not write the baseline").
+std::string PickBaselineDir(const char* env, const std::string& share, const std::string& outDir) {
+    if (env && *env) return env;
+    std::error_code ec;
+    if (fs::is_directory(fs::path(share).parent_path(), ec)) return share;
+    return outDir + "/baselines";
+}
+}
 std::string Scenario_BaselineDir() {
-    const char* e = getenv("RAYLIBGAME_BASELINES");
-    return e && *e ? e : "//DEWEYSERVER/files/claude-media/raylib-baselines";
+    static const std::string dir = [] {
+        const std::string share = "//DEWEYSERVER/files/claude-media/raylib-baselines";
+        const char* env = getenv("RAYLIBGAME_BASELINES");
+        const std::string picked = PickBaselineDir(env, share, R.outDir);
+        if (!(env && *env) && picked != share) printf("scenario: %s is unreachable; shot baselines in %s\n", share.c_str(), picked.c_str());
+        return picked;
+    }();
+    return dir;
 }
 namespace {
 // (#2461) Copy `from` over `to`: MinGW's libstdc++ copy_file(overwrite_existing) fails with "File exists" on Windows, so the
@@ -947,6 +1015,18 @@ void ReplaceFile(const std::string& from, const std::string& to, std::error_code
     fs::remove(to, ec); // (no file: not an error)
     ec.clear();
     fs::copy_file(from, to, ec);
+}
+// (#4997) The shot becomes the baseline `base` in `dir`. Nothing was compared, so the check is marked recorded; when the
+// file can't be written the check fails and no note says it was recorded.
+bool RecordBaseline(const std::string& name, const std::string& shotPath, const std::string& dir, const std::string& base, const std::string& why, double tolPct) {
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    ReplaceFile(shotPath, base, ec);
+    const std::string want = Num(tolPct) + " % differing";
+    if (ec) return Record("shot " + name, 0.0, "<=", want, false, "could not write the baseline: " + ec.message());
+    R.notes.push_back("baseline " + name + " " + why + ": " + base);
+    printf("scenario: baseline %s %s: %s\n", name.c_str(), why.c_str(), base.c_str());
+    return Record("shot " + name, 0.0, "<=", want, true, "baseline " + why, true);
 }
 // Compares the image file `shotPath` with the scenario's baseline NAME.png (both shrunk to 320x180): records a check (the %
 // of pixels that differ by more than 24 in a channel, under `tolPct`) and a metric (the mean difference). No baseline (or
@@ -959,12 +1039,8 @@ bool CompareShot(const std::string& name, const std::string& shotPath, double to
     const bool update = getenv("RAYLIBGAME_BASELINE_UPDATE") && atoi(getenv("RAYLIBGAME_BASELINE_UPDATE")) != 0;
     if (!fs::exists(shotPath, ec)) return Record("shot " + name, 0.0, "is", "taken", false, "no image at " + shotPath);
     if (update || !fs::exists(base, ec)) {
-        fs::create_directories(dir, ec);
-        ReplaceFile(shotPath, base, ec);
         const std::string why = update ? "updated (RAYLIBGAME_BASELINE_UPDATE)" : "recorded (there was none)";
-        R.notes.push_back("baseline " + name + " " + why + ": " + base);
-        printf("scenario: baseline %s %s: %s\n", name.c_str(), why.c_str(), base.c_str());
-        return Record("shot " + name, 0.0, "<=", Num(tolPct) + " % differing", !ec, ec ? "could not write the baseline: " + ec.message() : "baseline " + why);
+        return RecordBaseline(name, shotPath, dir, base, why, tolPct);
     }
     Image a = LoadImage(shotPath.c_str()), b = LoadImage(base.c_str());
     if (!a.data || !b.data) { if (a.data) UnloadImage(a); if (b.data) UnloadImage(b); return Record("shot " + name, 100.0, "<=", Num(tolPct) + " % differing", false, "could not read the shot or its baseline"); }
@@ -1112,6 +1188,11 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
 }
+TEST(ScenarioVerdict, AHostNotListeningIsASkipOnlyWithoutGns) {
+    EXPECT_EQ(Scenario_NotListeningFailure(false), nullptr) << "no GameNetworkingSockets: a skip";
+    ASSERT_NE(Scenario_NotListeningFailure(true), nullptr) << "with it: the host failed to start";
+    EXPECT_NE(std::string(Scenario_NotListeningFailure(true)).find("not listening"), std::string::npos);
+}
 // (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
 TEST(Scenario, ReplaceFileOverwrites) {
     std::error_code ec;
@@ -1129,6 +1210,51 @@ TEST(Scenario, ReplaceFileOverwrites) {
     fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
     EXPECT_STREQ(buf, "new");
+    fs::remove_all(dir, ec);
+}
+TEST(ScenarioChild, RecordReplacesRunningAfterCapKill) { // (#3186)
+    const std::string running = "{\n  \"verdict\": \"RUNNING\"\n}\n";
+    const std::string pass = "{\n  \"verdict\": \"PASS\"\n}\n";
+    const std::string cap = ChildRecord(running, -2, 123.0, "magic/burden-shade");
+    EXPECT_NE(cap.find("\"verdict\": \"TIMEOUT\""), std::string::npos);
+    EXPECT_NE(cap.find("ended after 123 s"), std::string::npos);
+    EXPECT_EQ(ChildRecord(pass, -2, 123.0, "caves/sinkhole"), pass);
+    EXPECT_EQ(ChildRecord(running, 3, 5.0, "magic/burden-shade"), running);
+    const std::string err = ChildRecord("", 1, 5.0, "caves/sinkhole");
+    EXPECT_NE(err.find("\"verdict\": \"ERROR\""), std::string::npos);
+    EXPECT_NE(err.find("no results.json (exit code 1)"), std::string::npos);
+}
+// (#4997) An unreachable share falls back to the results folder; the env var and a reachable share are kept.
+TEST(Scenario, BaselineDirFallback) {
+    std::error_code ec;
+    const std::string there = (fs::temp_directory_path(ec) / "raylib-baselines").string(); // its parent exists
+    const std::string gone = (fs::temp_directory_path(ec) / "raylibgame_no_share" / "raylib-baselines").string();
+    EXPECT_EQ(PickBaselineDir("mine", gone, "out"), "mine");
+    EXPECT_EQ(PickBaselineDir(nullptr, there, "out"), there);
+    EXPECT_EQ(PickBaselineDir(nullptr, gone, "out"), "out/baselines");
+    EXPECT_EQ(PickBaselineDir("", gone, "out"), "out/baselines");
+}
+// (#4997) A recorded baseline is marked as not compared; a failed write fails the check and leaves no "recorded" note.
+TEST(Scenario, RecordedBaselineIsNotCompared) {
+    std::error_code ec;
+    const std::string dir = (fs::temp_directory_path(ec) / "raylibgame_record_test").string();
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string shot = dir + "/shot.png";
+    FILE* f = fopen(shot.c_str(), "wb");
+    ASSERT_NE(f, nullptr);
+    fputs("png", f);
+    fclose(f);
+    const size_t checks = R.checks.size(), notes = R.notes.size();
+    EXPECT_TRUE(RecordBaseline("a", shot, dir + "/base", dir + "/base/a.png", "recorded (there was none)", 3.0));
+    EXPECT_EQ(NotCompared(R.checks), 1);
+    EXPECT_EQ(R.notes.size(), notes + 1);
+    // The baseline folder is a file here, so nothing can be written into it.
+    EXPECT_FALSE(RecordBaseline("b", shot, shot, shot + "/b.png", "recorded (there was none)", 3.0));
+    EXPECT_EQ(NotCompared(R.checks), 1);
+    EXPECT_EQ(R.notes.size(), notes + 1);
+    R.checks.resize(checks);
+    R.notes.resize(notes);
     fs::remove_all(dir, ec);
 }
 // (#3408) The PC runner skips scenarios that look at the screen; the server GPU job runs only those.
@@ -1209,5 +1335,12 @@ TEST(Scenario, ClearHostSaveRemovesStalePaths) {
         EXPECT_STRNE(buf, "stale") << save + ".erosion";
     }
     fs::remove_all(dir, ec);
+}
+
+TEST(Scenario, OwnBakeEnvKeepsItsBakeToItself) { // (#5165)
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_ANIMALS", "0" }, { "RAYLIBGAME_WIND", "0" } }));
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_EROSION_K", "2" } }));
+    EXPECT_FALSE(OwnBakeEnv({ { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_EROSION", "1" } }));
+    EXPECT_FALSE(OwnBakeEnv({}));
 }
 #endif

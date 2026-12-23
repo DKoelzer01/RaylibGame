@@ -4,7 +4,7 @@ title: Cave switches
 kind: switch
 area: terrain
 topics: [caves, env, switches]
-sources: [src/engine/voxel.cpp, src/engine/voxel.cpp:PlanetField::prepareBlock, "#1022", "#2070", "#1076", "#2744"]
+sources: [src/engine/voxel.cpp, src/engine/voxel.cpp:PlanetField::prepareBlock, "#1022", "#2070", "#1076", "#2744", src/engine/cavekinds.h:kSminK, src/engine/cavekinds.cpp:CaveKinds_Glsl, "#2025"]
 paths: [src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
@@ -18,6 +18,8 @@ All read in `src/engine/voxel.cpp`, default on, off with `=0`:
 - Features: `RAYLIBGAME_CAVE_CHAMBERS`, `_CAVE_CAVERNS`, `_CAVE_SHEETS`, `_CAVE_SINKHOLES`,
   `_CAVE_FISSURES` (#1076), `RAYLIBGAME_CRYSTAL_CAVES`.
 - `RAYLIBGAME_CAVE_WALLS`: 0 = the walls as first merged.
+- `RAYLIBGAME_CAVE_MINWALL`: the smooth-min merge of bore cuts (`cavekinds.h:kSminK`), removing thin rock between
+  two bores (#2025); 0 = plain min. CPU in `voxel.cpp`; the shader gets the constant from `CaveKinds_Glsl`.
 - `RAYLIBGAME_DEEP_GRID`: 0 = blocks under the surface band take the per-sample CPU path (#2744).
 
 Values: `RAYLIBGAME_CAVE_ABUNDANCE` 0 to 2, default 1; `RAYLIBGAME_CAVE_MOUTH_ODDS` default 0.6 (the user's

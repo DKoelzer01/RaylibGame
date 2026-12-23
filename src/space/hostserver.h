@@ -32,6 +32,7 @@ class Planetoid;
 class Plot;
 struct PartEdit;
 struct TerrainEdit;
+struct Part;
 struct NetMessage;
 
 constexpr uint16_t kDefaultHostPort = 27015;
@@ -57,6 +58,11 @@ std::string Host_HeldItem(uint32_t session);          // (#1868) the item the se
 // Animals_HitNetEvent, and when it falls the kill is credited to that session (its team's count, the drops into its
 // inventory and to its client). True if it fell; dealtOut: the damage done.
 struct DamageEvent;
+// (#3421) A ruin cache's other players: everyone alive within kCacheShareRadius of `at` (body-local) but the opener (0 =
+// the host's own player), with their combat level, for Cache_Open; then their copies delivered (a full bag: at their feet).
+struct CacheGear;
+std::vector<CacheGear> Host_CacheNearby(const Planetoid& body, Vector3 at, uint32_t opener);
+void Host_CacheDeliver(const std::vector<CacheGear>& shares);
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
 // (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
 // the hit, their shot perks and the XP events of the hit.
@@ -196,7 +202,13 @@ double Host_InventoryAmount(uint32_t session, const std::string& item);
 // Building (#330): parts placed or removed for players so far (tests); give a player items (the admin "give", tests):
 // into the server's copy of their inventory, and the delta to them. False: no such player or item.
 int Host_PartsApplied();
-void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own sphere edit (a conjured field's fill or unfill), applied here already: to every client
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own edit (a conjured field, a structure's ground), applied here already: to every client
+// (#5621) World structures built while hosting. The ground goes to the clients as the server's TerrainEdits, so the host
+// first rounds its own edits as the wire carries them (both sides then fold the same numbers). A built part is marked
+// kPlotEditGroundSent (netproto.h).
+void Host_WireTerrainEdits(std::vector<TerrainEdit>& edits); // not hosting: left as they are
+void Host_BroadcastTerrainEdits(const Planetoid& body, const std::vector<TerrainEdit>& edits);
+void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part& part, bool newPlot); // newPlot: its NewPlot first
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);
@@ -207,9 +219,13 @@ int Host_ItemCount(uint32_t session, const std::string& item);
 std::string Host_SessionUuid(uint32_t session); // (#1086) the player's id (from their Hello), for roles by identity; "" unknown
 double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silence before a connection counts as gone
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
+bool Host_TestRespawn(Scene& world, uint32_t session); // (#5538 tests) a remote player respawns, as after a death
 bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
+bool Host_TestKill(uint32_t session);                                           // (tests) a remote player dies, as its survival step marks it; false: no such player or dead
 bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
-bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a pool and a study of "node:storm", sent at once
+float Host_TestLanding(uint32_t session, float impactSpeed);                    // (tests) a remote player's touchdown as the host applies it, from full health: health lost; -1: no such player
+float Host_TestFoodDrain(class Scene& world, uint32_t session, float temperature); // (tests) food a remote player loses in 1 s of the host's survival steps, from 50 food at this felt temperature; -1: no such player
+bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a full pool of that size and a study of "node:storm", sent at once
 std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
 int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent
 bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount); // (#2592 tests) a player's server-side aspects

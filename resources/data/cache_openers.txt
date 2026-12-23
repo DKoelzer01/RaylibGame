@@ -2,7 +2,8 @@
 # battery), a specific part, or a tool; later a key dropped by an enemy or hidden in the ruin.
 #   opener <n> <id> power <EU> <cap EU/t> <min V>   the factory charges the lock up to the cap, at that voltage or more
 #   opener <n> <id> tool <item>                     needed and kept
-#   opener <n> <id> part <item>                     spent
+#   opener <n> <id> part <item> [leaves <item>] [count <small> <vault> <deep>]   spent; a jar leaves its empty one
+#   also <id> [magic]                               every cache opens with this too (magic: only with magic on)
 #   default <small|vault|deep_vault> <id>           a cache whose structure line names no opener
 # n (1-7) is saved in the cache part: never renumber an opener once used, append new ones.
 # Power numbers: Progression's table on #2072 (the user confirmed them, 2026-11-28): a small cache from a battery bank (tier 3),
@@ -11,6 +12,13 @@ opener 1 small_power power 2000 8 8
 opener 2 vault_power power 20000 32 32
 opener 3 deep_power power 100000 128 128
 opener 4 crowbar tool crowbar
+# (#3669; user, 2026-12-11: one opener per route) Magic's: charged Storm jars, more for a deeper cache as grid power
+# costs more (user, 2026-12-21; the counts 1/2/4 are a GUESS), the empty jars back. Explore's: a guardian key from an
+# elite (elites.txt elite_drop). Civ's settler crew with tools is not built yet.
+opener 5 storm_jar part jar_storm leaves mana_jar count 1 2 4
+opener 6 guardian_key part guardian_key
+also storm_jar magic
+also guardian_key
 default small small_power
 default vault vault_power
 default deep_vault deep_power

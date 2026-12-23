@@ -2,6 +2,7 @@
 
 #include "focusbooks.h"
 #include "foci.h"
+#include "gear.h"
 #include "inventory.h"
 #include "mana.h"
 #include "spellcompile.h"
@@ -27,12 +28,6 @@
 
 namespace {
 SpellEditResult Refuse(const char* why) { SpellEditResult r; r.error = why; return r; }
-
-// The first error of a failed compile, as the editor would word it.
-std::string FirstError(const std::vector<SpellIssue>& issues) {
-    for (const SpellIssue& i : issues) if (!i.warning) return i.text.empty() ? SpellError_Name(i.code) : i.text;
-    return "invalid";
-}
 }
 
 bool SpellHost_EnsureTables() {
@@ -56,14 +51,14 @@ SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uin
     if (!program.empty()) {
         SpellGraph graph;
         std::string perr;
-        if (!SpellGraph_Parse(program, graph, &perr)) return Refuse(perr.empty() ? "the spell is malformed" : perr.c_str());
+        if (!SpellGraph_Parse(program, graph, &perr)) return Refuse(Spell_ErrorLine({ Spell_ParseIssue(perr) }).c_str()); // (#3698) named
         std::vector<bool> unlocked(SpellTokens_All().size());
         for (size_t t = 0; t < unlocked.size(); ++t) unlocked[t] = SpellTokens_Unlocked(team, SpellTokens_All()[t].id, allTokens);
         CompileInput in;
         in.graph = &graph; in.focus = &focus; in.unlocked = &unlocked;
         SpellPlan plan;
         std::vector<SpellIssue> issues;
-        if (!Spell_Compile(in, plan, issues)) return Refuse(FirstError(issues).c_str());
+        if (!Spell_Compile(in, plan, issues)) return Refuse(Spell_ErrorLine(issues).c_str()); // (#3698) named
         canonical = SpellGraph_Text(graph);
     }
 
@@ -71,15 +66,17 @@ SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uin
     if (book == 0) {
         if (inv.count(item) < 1) return Refuse("you do not hold that focus");
         const uint32_t fresh = FocusBooks_New();
+        if (fresh == 0) return Refuse("the spell cannot be stored");   // the book table is full
         if (focus.id == "wand") FocusBooks_Set(fresh, 0, SpellGraph_Text(SpellGraph_Starter()));   // what the plain wand cast
-        if (!inv.removeAmount(item, 1)) return Refuse("you do not hold that focus");
-        if (inv.addInstance(item, Focus_Record(fresh)) < 0) {
-            inv.addAmount(item, 1);                        // no free cell for the inscribed copy: the plain one comes back
+        const std::vector<InvSlot> before = inv.grid();
+        if (!inv.removeAmount(item, 1) || inv.addInstance(item, Focus_Record(fresh)) < 0) {
+            inv.grid() = before;       // no free cell for the inscribed copy: the plain one goes back to its own cell (#3586)
+            FocusBooks_Remove(fresh);
             return Refuse("no room in your pack");
         }
         r.book = fresh; r.converted = true;
     } else {
-        if (!FocusBooks_Has(book) || inv.findInstance(item, Focus_Record(book)) < 0) return Refuse("you do not hold that focus");
+        if (!FocusBooks_Has(book) || Focus_FindCell(inv, item, book) < 0) return Refuse("you do not hold that focus");
         r.book = book;
     }
     if (!FocusBooks_Set(r.book, slot, canonical)) return Refuse("the spell cannot be stored");
@@ -118,13 +115,13 @@ bool Resolve(uint64_t id, SpellCaster& c, std::string& item, std::string& data) 
     // (#2597) A remote caster named its copy: the inventory must hold it, else it holds no focus.
     const auto pick = id < kSpellLocalCaster ? h.picked.find(id) : h.picked.end();
     if (pick != h.picked.end() && Foci_Find(item) >= 0) {
-        bool found = false;
+        const InvSlot* found = nullptr;
         if (c.inventory)
             for (const InvSlot& cell : c.inventory->grid()) {
                 if (cell.id != item || cell.empty()) continue;
-                if (pick->second == 0 ? !cell.hasData() : Focus_BookId(cell.data) == pick->second) { found = true; break; }
+                if (pick->second == 0 ? !cell.hasData() : Focus_BookId(cell.data) == pick->second) { found = &cell; break; }
             }
-        if (found) data = pick->second ? Focus_Record(pick->second) : std::string();
+        if (found) data = found->data;   // (#3675) with its gear keys: the cast reads the affixes off it
         else { item.clear(); data.clear(); }
     }
     return true;
@@ -138,6 +135,11 @@ bool View(uint64_t id, SpellCasterView& v) {
     v.item = item;
     v.holdsFocus = Foci_Find(item) >= 0;
     v.book = Focus_BookId(data);
+    if (v.holdsFocus) { // (#3675) this copy's focus affixes shorten its waits
+        const GearMods mods = Gear_ModsOf(item, data);
+        v.delayScale = 1.0f - mods.get("focus_delay");
+        v.rechargeScale = 1.0f - mods.get("focus_recharge");
+    }
     v.staggers = c.survival ? c.survival->staggers : 0;
     v.magic = c.magic;
     return true;
@@ -445,10 +447,11 @@ TEST(SpellHost, EditRefusedWhenLocked) {
     Inventory inv; inv.add("staff", 1);
     const SpellEditResult r = SpellHost_ApplyEdit(inv, "staff", 0, 0, kChill, Spellcraft(), false, false);
     EXPECT_FALSE(r.ok);
-    EXPECT_FALSE(r.error.empty());
+    EXPECT_EQ(r.error.compare(0, 8, "Locked: "), 0) << r.error;
     EXPECT_EQ(inv.count("staff"), 1) << "nothing converted";
     EXPECT_EQ(FocusBooks_Count(), 0) << "no book made";
     EXPECT_TRUE(SpellHost_ApplyEdit(inv, "staff", 0, 0, kChill, Spellcraft(), true, false).ok) << "creative opens every token";
+    EXPECT_EQ(SpellHost_ApplyEdit(inv, "staff", 0, 0, "nonsense", Spellcraft(), false, false).error, "BadFormat: This spell can't be read.");
 }
 
 TEST(SpellHost, EditRefusedWhileWinding) {
@@ -456,6 +459,33 @@ TEST(SpellHost, EditRefusedWhileWinding) {
     Inventory inv; inv.add("wand", 1);
     EXPECT_FALSE(SpellHost_ApplyEdit(inv, "wand", 0, 1, kHeal, Spellcraft(), false, true).ok);
     EXPECT_EQ(inv.count("wand"), 1);
+}
+
+TEST(SpellHost, FailedConversionLeavesNoBookAndKeepsTheCopy) {
+    Fresh();
+    Inventory inv;
+    for (InvSlot& s : inv.grid()) { s.id = "stone"; s.centi = 100; }
+    InvSlot& hand = inv.grid()[Inventory::kOffHand];    // no other cell is free, and nothing is added to the off hand
+    hand.id = "staff";
+    const SpellEditResult r = SpellHost_ApplyEdit(inv, "staff", 0, 0, kBurn, Spellcraft(), false, false);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "no room in your pack");
+    EXPECT_EQ(FocusBooks_Count(), 0) << "the new book is freed";
+    EXPECT_EQ(inv.offHand().id, "staff") << "the plain copy is back";
+    EXPECT_EQ(inv.count("staff"), 1);
+    FocusBooks_Clear();
+}
+
+TEST(SpellHost, FullBookTableRefusesBeforeConverting) {
+    Fresh();
+    while (FocusBooks_New() != 0) {}
+    Inventory inv; inv.add("wand", 1);
+    inv.obtained.clear();
+    const SpellEditResult r = SpellHost_ApplyEdit(inv, "wand", 0, 1, kHeal, Spellcraft(), false, false);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(inv.count("wand"), 1);
+    EXPECT_TRUE(inv.obtained.empty()) << "the wand was never taken out and put back";
+    FocusBooks_Clear();
 }
 
 // ---- The cast host (F1, #2596): a rigged caster 7 and a fake world; every call passes world = nullptr ----
@@ -687,6 +717,47 @@ TEST(SpellHost, DeckAdvancesAndRecharges) {
         EXPECT_EQ(Req(ready1 - 1).reason, DeckReason::Busy);
         EXPECT_EQ(Req(ready1).reason, DeckReason::None);
     }
+}
+
+TEST(SpellHost, FocusAffixesShortenTheWaits) { // (#3675)
+    ASSERT_TRUE(Gear_Load());
+    HostRig rig;
+    Hold(rig, "staff", kTwoStep);
+    rig.data += ";r=1;a=focus_delay:200";
+    std::vector<SpellCastEvent> out;
+    const SpellCastAnswer a0 = Req(100);
+    ASSERT_EQ(a0.reason, DeckReason::None) << "the book is still read off a record with gear keys";
+    const long long fire0 = 100 + Deck_Ticks(a0.windupMs);
+    Clock clock(100);
+    clock.To(fire0, &out);
+    ASSERT_EQ(out.size(), 1u);
+    const int delay = (int)std::lround(Type("staff").delayMs * 0.8f);
+    ASSERT_LT(Deck_Ticks(delay), Deck_Ticks(Type("staff").delayMs));
+    EXPECT_EQ(SpellHost_Deck(7)->readyTick, fire0 + Deck_Ticks(delay));
+    rig.data = Focus_Record(Focus_BookId(rig.data)) + ";r=1;a=focus_recharge:250";
+    const SpellCastAnswer a1 = Req(fire0 + Deck_Ticks(delay));
+    ASSERT_EQ(a1.reason, DeckReason::None);
+    const long long fire1 = fire0 + Deck_Ticks(delay) + Deck_Ticks(a1.windupMs);
+    clock.To(fire1, &out);
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_EQ(SpellHost_Deck(7)->readyTick, fire1 + Deck_Ticks((int)std::lround(Type("staff").rechargeMs * 0.75f)));
+}
+
+TEST(SpellHostNet, ANamedCopyKeepsItsAffixes) { // (#3675)
+    ASSERT_TRUE(Gear_Load());
+    HostRig rig;
+    const uint32_t b = FocusBooks_New();
+    ASSERT_TRUE(FocusBooks_Set(b, 0, kBurn));
+    rig.item = "wand";
+    rig.inv.grid()[0] = InvSlot{ "wand", 100, 0.0f, Focus_Record(b) + ";r=1;a=focus_recharge:250" };
+    const SpellCastAnswer a = SpellHost_RequestBook(nullptr, 100, 7, b, 0, 0);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(fire, &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(SpellHost_Deck(7)->readyTick, fire + Deck_Ticks((int)std::lround(Type("wand").rechargeMs * 0.75f)));
 }
 
 TEST(SpellHost, SlotSwitchResetsPositionNotReadyTick) {

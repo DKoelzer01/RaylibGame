@@ -9,6 +9,11 @@
 #include "claims.h"
 #include "events.h"
 #include "caravan.h"
+#include "settlements.h"
+#include "settlementfood.h" // (#3780) grain pool and served bodies
+#include "settlersched.h" // (#3776) SettlerSched_Reset
+#include "settlerarrival.h" // (#3778) Arrival_Reset
+#include "settlerbody.h" // (#5270) Settlers_Save / Settlers_LoadLine
 #include "gamerng.h"
 #include "headless.h"
 #include "menus.h"
@@ -47,6 +52,7 @@
 #include "potions.h" // (#1254)
 #include "recipebook.h"
 #include "station.h"
+#include "contraption.h"
 #include "saveversion.h"
 #include "savemigrate.h"
 
@@ -245,13 +251,16 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         i = Inventory::SavedCell(i, savedCols); // a 9-wide save: its hotbar and off hand move up (#495)
         if (read && i >= 0 && i < Inventory::kCells && c > 0 && itemDB.find(id)) {
             InvSlot& s = t.inv.grid()[i];
+            c = std::min<long long>(c, Inventory::kMaxSavedCenti); // (#3552)
             if (s.empty()) { s.id = id; s.centi = c; } else { ++t.inv.muted; t.inv.addAmount(id, c / 100.0); --t.inv.muted; } // no pickup feed for a load
         }
         return true;
     }
     if (strcmp(tok, "slot_data") == 0) { // (#1446) after its slot line: that one item's own record (no spaces, see itemdata.h)
         int i = 0; char data[512] = {};
-        if (fscanf(f, " %d %511s", &i, data) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
+        const bool read = fscanf(f, " %d %511s", &i, data) == 2;
+        if (read) Packs_Host().seen(Pack_Number(data)); // (#5638) even if the slot is dropped
+        if (read && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
             InvSlot& s = t.inv.grid()[i];
             s.data = data;
             if (s.centi > 100) { // a plain stack loaded into this cell (a save from before): one unit keeps the record, the rest goes elsewhere
@@ -459,12 +468,17 @@ void GameSave_Register() {
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
         Combat_Save(f);     // graves (#165)
+        Packs_Save(Packs_Host(), f); // (#5638) what the pouches and backpacks hold
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
         Caravan_Save(f);   // #3781 caravan visit
+        Settlements_Save(f); // (#3189) food stock and settler ids
+        SettlementFood_Save(f); // (#3780) served bodies, grain pool, seeds
+        Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
+        Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
         fprintf(f, "difficulty %d\n", worldDifficulty);
         fprintf(f, "xp_rate %g\n", worldXpRate); // (#883)
@@ -509,6 +523,7 @@ void GameSave_Register() {
     loadExtrasHook = [](FILE* f) {
         pendingFrames.clear(); inWorldLoad = true; // (#901) a world load: body frames converted again at its end
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         terrainTool.creative = false;
         Hotbar_Reset();
         Nav_Reset();
@@ -531,6 +546,7 @@ void GameSave_Register() {
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
         Combat_Reset(); // graves: the save holds them all (#165)
+        Packs_Host() = PackTable{}; // (#5638)
         Blueprint_ResetGhosts(); // (#1018) and the ghosts
         Claims_Reset();
         Teams_Reset();
@@ -538,6 +554,10 @@ void GameSave_Register() {
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
+        Settlements_Reset(); // (#3189) settlement lines bring them back
+        SettlementFood_Reset(); // (#3780) settlefood lines bring it back
+        SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
+        Arrival_Reset(); // (#3778)
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
@@ -563,12 +583,17 @@ void GameSave_Register() {
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
             if (Combat_LoadLine(tok, f)) continue;
+            if (Packs_LoadLine(Packs_Host(), tok, f)) continue; // (#5638)
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
             if (Caravan_LoadLine(tok, f)) continue; // #3781
+            if (Settlements_LoadLine(f, tok)) continue; // (#3189)
+            if (SettlementFood_LoadLine(f, tok)) continue; // (#3780)
+            if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
+            if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
@@ -576,6 +601,8 @@ void GameSave_Register() {
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
+        // (#5270) a record whose settler is gone would get hungry and eat the stock
+        Settlements_DropOrphans([](uint64_t id) { return std::any_of(Settlers().begin(), Settlers().end(), [&](const Settler& s) { return s.netId == id; }); });
         Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
@@ -754,7 +781,7 @@ struct SaveTest : ::testing::Test {
         GameSave_Register();
         Teams_Reset();
     }
-    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); }
+    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); Packs_Host() = PackTable{}; }
     // The extras as the save writes them, read back by the load hook (an "end_extras" line closes them, as in the file).
     std::string WriteExtras() {
         const std::string p = dir + "/extras.txt";
@@ -773,6 +800,35 @@ struct SaveTest : ::testing::Test {
         fclose(f);
     }
 };
+}
+
+TEST_F(SaveTest, PacksGoThroughTheExtrasHooks) {
+    Packs_Host() = PackTable{};
+    const uint32_t n = Packs_Host().create(1);
+    Packs_Host().packs[n].cells[59] = { "stone", 1234, -1 };
+    const std::string text = WriteExtras();
+    EXPECT_EQ(Lines(text, "pack "), 1);
+    EXPECT_EQ(Lines(text, "pack_cell "), 1);
+    EXPECT_EQ(Lines(text, "pack_next "), 1);
+    Packs_Host().create(0); // another world's: the load drops it
+    ReadExtras(text);
+    ASSERT_EQ(Packs_Host().packs.size(), 1u);
+    EXPECT_EQ(Packs_Host().packs[n].cells[59].centi, 1234);
+    EXPECT_EQ(Packs_Host().next, n + 1);
+}
+
+// The host dies between writing a player's record and the world file: the table on disk has never heard of the pack.
+TEST_F(SaveTest, ARecordsPackNumberIsNotHandedOutAgain) {
+    Player p; SurvivalState sv; PlayerRecordMeta m; m.uuid = "u";
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "telescope", 100 };
+    inv.grid()[0].data = ItemData::SetInt("", "pk", 7);
+    const std::string path = dir + "/u.player";
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, m, 0.0, nullptr));
+    Packs_Host() = PackTable{};
+    Player p2; Inventory back; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, back, sv2, m2, nullptr));
+    EXPECT_EQ(Packs_Host().create(0), 8u);
 }
 
 // A server's record of a remote player: position, inventory (with heat), vitals and the lines it doesn't hold (kept text).
@@ -896,6 +952,23 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(Teams_OwnerOf(t), a);
     EXPECT_EQ(Teams_Owner(), a);
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
+}
+
+// (#3552) A slot line with a count near 2^63 is clamped, so sums over the slots cannot overflow; a normal count is kept.
+TEST_F(SaveTest, SlotCountAtTheIntLimitIsClamped) {
+    const std::string p = dir + "/bigslot.txt";
+    Spit(p, "slot 0 iron_ingot 9223372036854775807\nslot 1 iron_ingot 9223372036854775807\nslot 2 iron_ingot 819200\n");
+    inventory.clear();
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    fclose(f);
+    EXPECT_EQ(inventory.grid()[0].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[1].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[2].centi, 819200);
+    inventory.clear();
 }
 
 // (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
@@ -1074,6 +1147,7 @@ const char* const kFuzzExtras =
     "ghost terra 1 9 0 0 0 0 0\n"
     "claim 1 1 terra 10 60000 5 24 1795740722 1795740722 3 0\nclaim_ally 1 2\n"
     "events_meteor 0 -1.000 -1.000 0 0\nevents_meteor_next 120.5\n"
+    "settlement 288230376151711745 3 1 504403158265495554\nsettler 504403158265495554 0 1.5 60000.25 -3.5 0.5 terra\nsettler_arrival 1800 1\n"
     "rocket flying 0 70000 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0.5 10 30\nplots7 1\nplot 1 0 0 0 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
     "machines 1\nm 1 0 -1 0 0 0 2 iron_ingot 40 copper_ingot 7 0\nrocket_id 288230376151711745\nrocket_frame 72057594037927936 F 1 2 3 4 5 6\n"
     "station terra 70000 0 0 0 950 0 0 0 0 12\nplots5 1\nplot 1 0 0 0 1 0.0\n9 0 0 0 0 0\nwear 0 0.00\nmachines 0\nstation_id 360287970189639681\n"
@@ -1096,8 +1170,7 @@ const char* const kFuzzRecord =
     "survival 100.000000 0.000000 100.000000 0\nfood 99.999382\nbed terra 4 -2 5 9\nend_record\n";
 }
 
-// DISABLED until #3544 is fixed (a damaged structure_found count never ends: this seed reaches one in its first 2,000 inputs).
-TEST_F(SaveTest, DISABLED_FuzzedExtrasNeverBreakTheLoad_3544) {
+TEST_F(SaveTest, FuzzedExtrasNeverBreakTheLoad_3544) {
     Fuzz::RunFile("loadExtrasHook", dir, 2000, 35261, (size_t)64 << 20,
         [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzExtras, rng); },
         [&](const std::string& path) {
@@ -1192,6 +1265,86 @@ TEST_F(SaveTest, CaravanRoundTrip) {
     EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
     EXPECT_EQ(Caravan_StockOf("stone"), 17);
     Caravan_Reset();
+}
+
+TEST_F(SaveTest, SettlementRoundTrip) { // (#3189) the hooks carry the settlement lines
+    Settlements_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    SettlerSched_Reset();
+    const uint64_t id = Settler_SpawnAt("terra", DVec3{ 0, 1, 0 }, false); // (#5270) a record without its settler is dropped on load
+    Settlements_Register(world, 550010, id);
+    Settlements_AddFood(world, 550010, 6);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("settlement 550010 6 1 " + std::to_string(id)), std::string::npos);
+    Settlements_Reset();
+    SettlerSched_Reset();
+    ReadExtras(text);
+    EXPECT_EQ(Settlements_Food(550010), 6);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 1.0);
+    ReadExtras("end_extras\n"); // a save without the line: the old world's settlements are gone
+    EXPECT_EQ(Settlements_Food(550010), 0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 0.0);
+}
+
+TEST_F(SaveTest, SettlementFoodRoundTrip) { // (#3780)
+    SettlementFood_Reset();
+    FILE* in = UnitTest::ScratchFile();
+    ASSERT_NE(in, nullptr);
+    fputs(" 550013 7 12.5 4\n", in);
+    rewind(in);
+    ASSERT_TRUE(SettlementFood_LoadLine(in, "settlefood"));
+    fclose(in);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("settlefood 550013 7 12.5 4"), std::string::npos);
+    SettlementFood_Reset();
+    ReadExtras(text);
+    EXPECT_EQ(SettlementFood_Grain(550013), 7);
+    EXPECT_EQ(SettlementFood_Seeds(550013), 4);
+    ReadExtras("end_extras\n"); // a save without the line: the old world's pool is gone
+    EXPECT_EQ(SettlementFood_Grain(550013), 0);
+}
+
+TEST_F(SaveTest, SettlerRoundTrip) { // (#5270)
+    SettlerSched_Reset();
+    Settlements_Reset();
+    NetId_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const uint64_t id = Settler_SpawnAt("New Terra", DVec3{ 60000.125, -2.5, 3.0625 }, true);
+    Settlers()[0].heading = 1.25f;
+    Settlements_Register(world, 550012, id);
+    Settlements_Register(world, 550012, NetId_Make(NetKind::Settler, 999)); // no such settler
+    Settlements_AddFood(world, 550012, 3);
+    Settlers_Arrival() = { 1800.5, true };
+    const std::string text = WriteExtras();
+    SettlerSched_Reset();
+    Settlements_Reset();
+    NetId_Reset();
+    EXPECT_FALSE(Settlers_Arrival().survivorPlaced);
+    ReadExtras(text);
+    ASSERT_EQ(Settlers().size(), 1u);
+    const Settler& s = Settlers()[0];
+    EXPECT_EQ(s.netId, id);
+    EXPECT_EQ(s.body, "New Terra");
+    EXPECT_TRUE(s.waiting);
+    EXPECT_DOUBLE_EQ(s.pos.x, 60000.125);
+    EXPECT_DOUBLE_EQ(s.pos.y, -2.5);
+    EXPECT_DOUBLE_EQ(s.pos.z, 3.0625);
+    EXPECT_FLOAT_EQ(s.heading, 1.25f);
+    EXPECT_DOUBLE_EQ(Settlers_Arrival().nextTime, 1800.5);
+    EXPECT_TRUE(Settlers_Arrival().survivorPlaced);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550012, id), 1.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550012, NetId_Make(NetKind::Settler, 999)), 0.0); // the orphan is dropped
+    EXPECT_EQ(Settlements_Food(550012), 3);
+    EXPECT_GT(NetId_Allocate(NetKind::Settler), id);
+    // The settler line alone keeps later ids higher.
+    NetId_Reset();
+    ReadExtras("settler " + std::to_string(id) + " 0 1 2 3 0 terra\nsettler 5 0 1 2 3 0 terra\nsettler broken\nend_extras\n");
+    ASSERT_EQ(Settlers().size(), 1u); // a wrong id kind and a short line add nothing
+    EXPECT_GT(NetId_Allocate(NetKind::Settler), id);
+    ReadExtras("end_extras\n"); // a save without settler lines loads empty
+    EXPECT_TRUE(Settlers().empty());
+    EXPECT_LT(Settlers_Arrival().nextTime, 0.0);
+    Settlements_Reset();
 }
 
 TEST(TreePlants, HooksRoundTrip) { // (#4325) the hooks carry the plant lines

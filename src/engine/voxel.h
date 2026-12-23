@@ -5,11 +5,13 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <random>
 #include <vector>
 #include <map>
 #include <mutex>
 #include <atomic>
+#include <cstdlib>
 #include <unordered_set>
 
 #include "SimplexNoise.h"
@@ -98,6 +100,9 @@ inline bool gGullies = true; // erosion-filter gullies on the baked height (#357
 inline bool gCliffFaces = true; // one face per steep resistant layer (#588, Plan 9 step 5); RAYLIBGAME_CLIFF_FACES=0 for A/B
 inline bool gTerrainAO = true; // per-vertex ambient occlusion in chunk meshing (#132); RAYLIBGAME_AO=0 for A/B
 inline bool gSkyProbes = true; // sky light under overhangs from short rays (#369); RAYLIBGAME_SKY_PROBES=0 for A/B
+// (#4881) Water and part meshing probes Minimal's sun flags only once Minimal has been asked for (RAYLIBGAME_SHADOWS_MINIMAL=1
+// or Scene_SetShadowsMinimal), so the other shadow levels don't pay for them. A mesh built before that has none until remeshed.
+inline std::atomic<bool> gSunShutFlags{ std::getenv("RAYLIBGAME_SHADOWS_MINIMAL") && std::getenv("RAYLIBGAME_SHADOWS_MINIMAL")[0] == '1' };
 class PlanetErosion;
 const char* BiomeName(Biome b);
 const char* VoxelMaterialName(VoxelMaterial m);
@@ -125,6 +130,8 @@ struct TerrainEdit {
     // dirty-chunk, tree and fluid bounds use it.
     bool box = false;
     Vector3 half{ 0, 0, 0 }, ax{ 1, 0, 0 }, ay{ 0, 1, 0 }, az{ 0, 0, 1 };
+    // (#2788) carve: ground needing a higher pickaxe tier than this stays (a spell's dig); 0: no limit.
+    uint8_t maxTier = 0;
 };
 #include "terraindeltas.h"
 
@@ -139,6 +146,8 @@ public:
     virtual VoxelMaterial material(Vector3 p, float base) const = 0;
     // Used when the gradient vanishes (e.g. deep inside a flat region).
     virtual Vector3 fallbackUp(Vector3 p) const = 0;
+    // (#2788) The item an Ore point holds, which sets its pickaxe tier (nullptr: the ore material's own tier). Thread-safe.
+    virtual const char* oreItem(Vector3) const { return nullptr; }
     // False where player edits have no effect (a planet's mantle).
     virtual bool editable(Vector3) const { return true; }
     // Upper bound on the surface's distance from the local origin (LOD root size, spawn raycasts).
@@ -189,6 +198,11 @@ public:
     VoxelMaterial material(Vector3 p, float base) const override;
     Vector3 fallbackUp(Vector3 p) const override;
     float maxRadius() const override { return radius; }
+    // (#2788) What OreKindAtBody needs; set by the Planetoid that owns this field, before any worker reads it.
+    unsigned int oreSeed = 0;
+    std::string bodyName;
+    bool metalRich = false; // a ring rock: none of its ores needs more than the ore material's own tier
+    const char* oreItem(Vector3 p) const override;
 
 private:
     PlanetoidField(std::mt19937 rng, float radius);
@@ -198,6 +212,7 @@ private:
 // floor, ridged mountains, hills, river valleys), 3D caves, ore veins that get richer with depth,
 // and an unmineable mantle 1.5% of the radius below sea level. Same uniform density gradient as
 // asteroids. Moons: no oceans or snow, craters instead of ridges.
+#include "devriver.h"
 #include "rivers.h" // RiverNetwork::Params (#2523)
 class PlanetField : public DensityField {
 public:
@@ -391,9 +406,12 @@ public:
     }
     VoxelMaterial materialSky(Vector3 p, float base, float footprint, Vector3 normal, float& sky) const override { return materialSkyHinted(p, base, footprint, normal, sky, nullptr, nullptr); }
     Vector3 fallbackUp(Vector3 p) const override;
+    const char* oreItem(Vector3 p) const override; // (#2788)
     bool editable(Vector3 p) const override;
     // The river drainage network (rivers.h), built on first use; nullptr on moons.
     const RiverNetwork* rivers() const;
+    // The dev river patch (devriver.h; RAYLIBGAME_RIVER_SOLVE=<file>), loaded with rivers(); null without the switch.
+    const DevRiver* devRiver() const { return riverState ? riverState->dev.get() : nullptr; }
     // (#2523) rivers() loaded the network stored beside the bake (false: built it, or not yet asked); a network built afresh
     // from the same inputs (tests: it must equal the stored one), and the stored network's key for those inputs (0: none).
     bool riversStored() const { return riverState && riverState->stored; }
@@ -482,12 +500,15 @@ public:
     float maxElevationValue() const { return maxElevation; }
     bool isMoon() const { return moon; }
 private:
-    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
+    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; std::unique_ptr<DevRiver> dev; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
     RiverNetwork::Params riverParams() const; // the network's build settings and the ground functions it samples
     // Height-grid nodes (prepareBlock) on the cube faces' global lattices, shared by the blocks that use them (#251):
     // stacked blocks of a column read the same nodes. Sharded; a shard is dropped when full.
     struct GridNodeCache;
     std::shared_ptr<GridNodeCache> gridCache;
+    void latticeNode(Vector3 n, Vector3 t1, Vector3 t2, int face, long long i, long long j, double du, float fp, float& h, Column3D& col) const;
+    // (#5412) The surface radius and columns at p as p's level-0 chunk interpolates them; returns that chunk's footprint.
+    float pointSurface(Vector3 p, float& surface, Column3D& col) const;
     // Erosion bake (#352 prototype): built on first use, around the start (fieldSeed's findSpawnDir).
     struct ErosionState;
     std::shared_ptr<ErosionState> erosionState;
@@ -499,9 +520,11 @@ public:
     void bakeErosion(const std::string& cachePath); // loads the bake from cachePath when it matches, else bakes and saves it
     float profileLandHeight(Vector3 dir, float footprint) const; // land(dir, fp).h, for --profile-density
     float testBroadLand(Vector3 dir, float footprint) const { return broadLand(land(dir, footprint), dir, footprint); } // (#1856 M11 tests) rivers' smooth land
+    bool testPondExists(int cx, int cy, int cz) const { return pondOfCell(cx, cy, cz).exists; } // (#2526 5c) the noise ponds without a bake
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
     static bool StillWater();
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
+    float testRiverRockCut() const { return riverParams().rockCut; } // (#3678 step 1 tests) the built network's setting
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }
