@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 std::unique_ptr<DevRiver> gViews;
@@ -162,6 +164,151 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
     if (out) std::fclose(out);
     if (shared) std::fclose(shared);
 }
+// ---- The camera check by numbers (board 7819): no rendering, against this variant's ground (the height and water
+// functions; the mesh is not looked at). A view that fails, fails the scenario and nothing is shot.
+struct Rule { const char* kind; float minUp, maxUp, minDist, maxDist; bool river; };
+Rule RuleFor(const std::string& n) {
+    if (n.rfind("eye-cliff", 0) == 0) return { "cliff", 2.0f, 1e9f, 0.0f, 1e9f, false };
+    if (n.find("fall") != std::string::npos) return { "fall", 30.0f, 1e9f, 60.0f, 200.0f, true };
+    if (n.rfind("eye", 0) == 0) return { "eye", 2.0f, 3.0f, 30.0f, 120.0f, true };
+    if (n.rfind("valley", 0) == 0) return { "valley", 30.0f, 1e9f, 400.0f, 900.0f, true };
+    return { "overview", 30.0f, 1e9f, 0.0f, 1e9f, true }; // high, plan
+}
+float FloorAt(const PlanetField& f, Vector3 q) {
+    const float h = f.elevation(q, 0.0f), w = f.waterElevation(q, 0.0f);
+    return w != PlanetField::kNoWater ? std::max(h, w) : h;
+}
+// The river's water surface round the subject, body-local.
+std::vector<Vector3> Wet(const PlanetField& f, Vector3 n, float reach) {
+    const Vector3 east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
+    std::vector<Vector3> out;
+    for (int i = -50; i <= 50; ++i)
+        for (int j = -50; j <= 50; ++j) {
+            const Vector3 q = Vector3Normalize(n * f.radius + east * (reach * i / 50.0f) + north * (reach * j / 50.0f));
+            const float w = f.waterElevation(q, 0.0f);
+            if (w != PlanetField::kNoWater && w > f.elevation(q, 0.0f) + 0.05f) out.push_back(q * (f.radius + w + 0.2f));
+        }
+    return out;
+}
+Vector3 UpFor(Vector3 eye, Vector3 look) {
+    Vector3 up = Vector3Normalize(eye);
+    if (std::fabs(Vector3DotProduct(look, up)) > 0.98f) up = Vector3Normalize(Vector3CrossProduct(Vector3CrossProduct(Vector3{ 0, 1, 0 }, up), up) * -1.0f); // plan view: north up
+    return up;
+}
+// The share of the picture's width between the leftmost and rightmost water the camera sees.
+float RiverSpan(const PlanetField& f, Vector3 eye, Vector3 at, const std::vector<Vector3>& wet, float fovy) {
+    const Vector3 fwd = Vector3Normalize(at - eye), right = Vector3Normalize(Vector3CrossProduct(fwd, UpFor(eye, fwd))), up = Vector3CrossProduct(right, fwd);
+    const float ty = std::tan(fovy * DEG2RAD * 0.5f), tx = ty * 16.0f / 9.0f;
+    std::vector<std::pair<float, Vector3>> in;
+    for (const Vector3& p : wet) {
+        const Vector3 d = p - eye;
+        const float z = Vector3DotProduct(d, fwd);
+        if (z < 1.0f) continue;
+        const float x = Vector3DotProduct(d, right) / (z * tx), y = Vector3DotProduct(d, up) / (z * ty);
+        if (std::fabs(x) <= 1.0f && std::fabs(y) <= 1.0f) in.push_back({ x, p });
+    }
+    std::sort(in.begin(), in.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    size_t lo = 0;
+    while (lo < in.size() && !Sees(f, eye, in[lo].second, 1.0f)) ++lo;
+    if (lo == in.size()) return 0.0f;
+    size_t hi = in.size() - 1;
+    while (hi > lo && !Sees(f, eye, in[hi].second, 1.0f)) --hi;
+    return (in[hi].first - in[lo].first) * 0.5f;
+}
+float ReachFor(const Rule& r, float dist) { return std::min(900.0f, std::max(120.0f, r.kind[0] == 'o' ? dist : 1.5f * dist)); }
+// Empty: the view passes. `say` gets the numbers either way.
+std::string Judge(const PlanetField& f, const DevRiver::View& v, float fovy, std::string& say) {
+    const Rule r = RuleFor(v.name);
+    const float R = f.radius;
+    const Vector3 ed = Dir(v.eyeLat, v.eyeLon), eye = ed * (R + v.eyeAlt), n = Dir(v.atLat, v.atLon), at = n * (R + v.atAlt);
+    const float above = v.eyeAlt - FloorAt(f, ed), dist = Vector3Distance(eye, at);
+    const bool seen = Sees(f, eye, at, 1.0f);
+    const float span = r.river ? RiverSpan(f, eye, at, Wet(f, n, ReachFor(r, dist)), fovy) : 1.0f;
+    const float h = f.elevation(n, 0.0f);
+    say = TextFormat("%s: %.1f m above ground/water, %.0f m to target, %s, river %.2f of the width, biome %d, %.1f C", r.kind, above, dist,
+                     seen ? "clear" : "BLOCKED", span, (int)f.biomeAt(n, h), f.climateAt(n, h).temp);
+    std::string why;
+    if (above < 1.0f) why += " BURIED";
+    else if (above < r.minUp - 0.1f) why += " too-low";
+    else if (above > r.maxUp + 0.1f) why += " too-high";
+    if (!seen) why += " BLOCKED";
+    if (dist < r.minDist - 1.0f || dist > r.maxDist + 1.0f) why += " distance";
+    if (r.river && span < 1.0f / 3.0f) why += " river-narrow";
+    return why;
+}
+bool CheckViews(ScenarioCtx& c, const DevRiver& d) {
+    bool all = true;
+    for (const DevRiver::View& v : d.views) {
+        std::string say;
+        const std::string why = Judge(*c.field, v, c.world.camera.fovy, say);
+        printf("devriver: check %s %s%s | %s\n", v.name.c_str(), why.empty() ? "OK" : "FAIL", why.c_str(), say.c_str());
+        c.check(TextFormat("camera %s:%s passes (%s)", v.name.c_str(), why.c_str(), say.c_str()), why.empty());
+        all = all && why.empty();
+    }
+    fflush(stdout);
+    return all;
+}
+// RAYLIBGAME_DEVPATCH_SEARCH=<file>: every candidate camera for every view in this variant, for tools/devpatch/pick_views.py
+// to intersect over the variants. Subjects: the file's, then the patch's links near it (a view moves along the reach).
+void Search(ScenarioCtx& c, const DevRiver& d, const char* path) {
+    const PlanetField& f = *c.field;
+    const float R = f.radius, fovy = c.world.camera.fovy;
+    FILE* out = std::fopen(path, "w");
+    if (!out) { c.check("the search file opens", false); return; }
+    for (size_t vi = 0; vi < d.views.size(); ++vi) {
+        const DevRiver::View& v = d.views[vi];
+        const Rule r = RuleFor(v.name);
+        const Vector3 n0 = Dir(v.atLat, v.atLon);
+        std::vector<Vector3> subjects = { n0 };
+        std::vector<std::pair<float, Vector3>> near;
+        for (const DevRiver::Link& l : d.links) {
+            const Vector3 m = Vector3Normalize(l.a + l.b);
+            const float away = Vector3Distance(m, n0) * R;
+            if (away > 20.0f && away < (r.kind[0] == 'f' ? 40.0f : 600.0f)) near.push_back({ away, m });
+        }
+        std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        float last = 0.0f;
+        for (const auto& s : near)
+            if (subjects.size() < 9 && s.first > last + 40.0f) { subjects.push_back(s.second); last = s.first; }
+        std::vector<float> dists, lifts;
+        if (r.kind[0] == 'e') { dists = { 32, 40, 50, 60, 72, 85, 100, 115 }; lifts = { 2.5f }; }
+        else if (r.kind[0] == 'f') { dists = { 70, 90, 110, 135, 160, 190 }; lifts = { 32, 45, 60, 85 }; }
+        else if (r.kind[0] == 'v') { dists = { 420, 500, 600, 720, 850 }; lifts = { 40, 90, 160, 250 }; }
+        else if (r.kind[0] == 'o') { dists = v.name == "plan" ? std::vector<float>{ 1.0f } : std::vector<float>{ 150, 250, 350 }; lifts = v.name == "plan" ? std::vector<float>{ 260 } : std::vector<float>{ 120, 200 }; }
+        else continue;
+        for (size_t si = 0; si < subjects.size(); ++si) {
+            const Vector3 n = subjects[si], east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
+            const float atAlt = FloorAt(f, n) + 0.2f;
+            const Vector3 at = n * (R + atAlt);
+            const auto wet = Wet(f, n, ReachFor(r, dists.back()));
+            int found = 0;
+            for (size_t di = 0; di < dists.size(); ++di)
+                for (int turn = 0; turn < 36; ++turn) {
+                    const float a = turn * 10.0f * DEG2RAD;
+                    const Vector3 q = Vector3Normalize(n * R + east * (std::cos(a) * dists[di]) + north * (std::sin(a) * dists[di]));
+                    const float h = f.elevation(q, 0.0f), w = f.waterElevation(q, 0.0f);
+                    if (r.kind[0] == 'e' && w != PlanetField::kNoWater && h < w + 0.3f) continue; // stands on dry ground
+                    const float floor = w != PlanetField::kNoWater ? std::max(h, w) : h;
+                    for (size_t li = 0; li < lifts.size(); ++li) {
+                        const Vector3 eye = q * (R + floor + lifts[li]);
+                        const float dist = Vector3Distance(eye, at);
+                        if (dist < r.minDist || dist > r.maxDist || !Sees(f, eye, at, 1.0f)) continue;
+                        const float span = RiverSpan(f, eye, at, wet, fovy);
+                        if (span < 0.36f) continue; // a little to spare over the check's third
+                        const Vector3 u = Vector3Normalize(eye);
+                        const float hs = f.elevation(n, 0.0f);
+                        std::fprintf(out, "C %d %s %d.%d.%d.%d %.7f %.7f %.2f %.7f %.7f %.2f %.3f %.0f %.1f %d\n", (int)vi, v.name.c_str(), (int)si, (int)di, turn, (int)li,
+                                     std::asin(u.y) * RAD2DEG, std::atan2(u.z, u.x) * RAD2DEG, floor, std::asin(n.y) * RAD2DEG, std::atan2(n.z, n.x) * RAD2DEG,
+                                     atAlt, span, dist, lifts[li], (int)f.biomeAt(n, hs));
+                        ++found;
+                    }
+                }
+            printf("devriver: search %s subject %d: %d candidates\n", v.name.c_str(), (int)si, found);
+            fflush(stdout);
+        }
+    }
+    std::fclose(out);
+}
 // The caption (which variant, which census column) written onto the saved picture.
 void Caption(const std::string& name) {
     const char* dir = std::getenv("RAYLIBGAME_SLIDE_SHOTS");
@@ -197,10 +344,15 @@ SCENARIO("world/devriver-views") {
         c.check("it has cameras", gViews && !gViews->views.empty());
         return true;
     });
-    s.step("pick", 200.0, [](ScenarioCtx& c) {
+    s.step("pick", 1200.0, [](ScenarioCtx& c) {
         const char* pick = std::getenv("RAYLIBGAME_DEVPATCH_PICK");
         if (gViews && pick && (pick[0] == '1' || pick[0] == '2')) Pick(c, *gViews);
         if (pick && pick[0] == '2') gViews.reset(); // cameras only, no pictures
+        if (!gViews) return true;
+        const char* search = std::getenv("RAYLIBGAME_DEVPATCH_SEARCH");
+        if (search && search[0]) { Search(c, *gViews, search); gViews.reset(); return true; }
+        const char* only = std::getenv("RAYLIBGAME_DEVPATCH_CHECK");
+        if (!CheckViews(c, *gViews) || (only && only[0] == '1')) gViews.reset(); // a failed camera: nothing is shot
         return true;
     });
     s.step("shoot", 1200.0, [](ScenarioCtx& c) {
