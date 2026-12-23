@@ -195,6 +195,8 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         c.waitingForWall("the ground and S0");
         if (!(c.t > 2.0 && WorldIdle() && Ready(mode))) return false;
         c.check("a path along the river", st->path.size() > (size_t)kWalkM, std::to_string(st->path.size()));
+        for (float m = 0.0f; m <= kWalkM; m += 5.0f) Sample(c, *st, m); // is there S0 water along the path at all?
+        if (mode != "off") c.check("S0 water along the path", st->wet > 0, std::to_string(st->wet) + " of " + std::to_string(st->samples));
         Report(c, *st, mode, "load");
         return true;
     });
