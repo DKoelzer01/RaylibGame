@@ -449,8 +449,11 @@ namespace {
                 c.syncing = false; c.syncDoneAt = GetTime();
                 if (c.resyncing) {
                     c.resyncing = false;
-                    c.chat.push_back(MsgChat{ 0, c.resyncDiffered ? "resync: " + std::to_string(c.resyncDiffered) + " terrain regions differed (saves/desync_dump.txt)"
-                                                                  : std::string("resync: the terrain matches the server's") });
+                    const std::string result = c.resyncDiffered ? "resync: " + std::to_string(c.resyncDiffered) + " terrain regions differed (saves/desync_dump.txt)"
+                                                                : std::string("resync: the terrain matches the server's");
+                    if (!c.resyncQuiet) c.chat.push_back(MsgChat{ 0, result });
+                    else if (c.resyncDiffered) printf("join: automatic %s\n", result.c_str());
+                    c.resyncQuiet = false;
                     // Oil-seep basins are cut on this side only (ambience.cpp): a refetched region lost its basin, so the seeps re-check.
                     if (c.resyncDiffered && !Host_Listening()) Ambience_Reset();
                 }
@@ -912,6 +915,14 @@ void NetClient_Update(NetClient& c) {
         return;
     }
     if (c.state == NetClient::State::Joined && now - c.lastPing >= 1.0) { SendMsg(c, MsgPing{ ++c.pingSeq, now }); c.lastPing = now; }
+    // (#3699) The automatic compare: /resync without the chat lines, every 10 minutes after the last one (tests:
+    // RAYLIBGAME_RESYNC_EVERY seconds; 0 = off). Not with a host in this process: the same world.
+    static const double autoResync = [] { const char* s = getenv("RAYLIBGAME_RESYNC_EVERY"); return s ? atof(s) : 600.0; }();
+    if (autoResync > 0.0 && c.state == NetClient::State::Joined && !Host_Listening() && !c.syncing && c.syncDoneAt >= 0.0 &&
+        now - std::max(c.syncDoneAt, c.resyncAskedAt) >= autoResync) {
+        c.resyncAsked = c.resyncQuiet = true; c.resyncAskedAt = now;
+        SendMsg(c, MsgResync{});
+    }
     if (c.state == NetClient::State::Joined) // (#1735) the belts play on; a drifted replica asks for a snapshot
         for (const BeltClient::Key& k : c.belts.advance(GetFrameTime(), now)) SendMsg(c, MsgBeltResync{ k.first, k.second });
     if (now - c.lastHeard > kClientSilentTimeout || !Net_IsConnected(c.conn)) { c.bye = NetBye::TimedOut; End(c, NetClient::State::Closed); }
@@ -1294,8 +1305,12 @@ bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t tal
 
 void NetClient_Resync(NetClient& c) {
     if (c.state != NetClient::State::Joined) return;
-    if (c.syncing || (c.resyncAsked && GetTime() - c.resyncAskedAt < 10.0)) { c.chat.push_back(MsgChat{ 0, "resync: already running, try again shortly" }); return; }
-    c.resyncAsked = true; c.resyncAskedAt = GetTime();
+    if (c.syncing || (c.resyncAsked && GetTime() - c.resyncAskedAt < 10.0)) {
+        if (c.resyncQuiet) c.resyncQuiet = false; // an automatic one is running: it answers this ask
+        else c.chat.push_back(MsgChat{ 0, "resync: already running, try again shortly" });
+        return;
+    }
+    c.resyncAsked = true; c.resyncQuiet = false; c.resyncAskedAt = GetTime();
     SendMsg(c, MsgResync{});
 }
 void NetClient_SendChat(NetClient& c, const std::string& text) {

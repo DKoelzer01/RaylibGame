@@ -204,6 +204,7 @@ struct NetClient {
     bool syncing = false;
     bool resyncAsked = false, resyncing = false; // (#3699) /resync: asked, then comparing
     double resyncAskedAt = 0.0;                  // an unanswered ask is forgotten after 10 s
+    bool resyncQuiet = false;                    // the running one is automatic: no chat line
     int resyncDiffered = 0;                      // regions the last resync found different (each in saves/desync_dump.txt)
     bool syncAssumeEmpty = false;                // tests: ask for everything, as a client with nothing cached
     // A joining game holds the sync's messages until its world is generated (they arrive with the Welcome, before the
@@ -292,7 +293,8 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
 void NetClient_Disconnect(NetClient& c); // a clean Bye(quit)
 void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat line; "/command" lines go to ops' commands on the server
-// (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync").
+// (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync";
+// NetClient_Update also does it every 10 minutes, without the chat line).
 void NetClient_Resync(NetClient& c);
 // (#3134) One Opus frame, unreliable; talk: kNetVoiceContinue, Start or End. Main thread only (the capture callback runs on
 // the device's thread: queue there). false: not joined, or len outside 1..kNetVoiceOpusMax.
