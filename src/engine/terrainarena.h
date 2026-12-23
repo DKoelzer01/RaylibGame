@@ -29,8 +29,6 @@ struct ArenaAlloc {
     int vFirst = -1, vCount = 0;   // vertices
     int iFirst = -1, iCount = 0;   // indices (16-bit, relative to vFirst: the command's baseVertex)
     int slot = -1;                 // chunk table entry
-    Vector3 clip = { -1.0f, -1.0f, -1.0f }; // the clip last written to the table (chunk-local)
-    float fade = 0.0f;                      // the LOD cross-fade last written with it (#243; clip.w)
     bool valid() const { return slot >= 0 && iCount > 0; }
 };
 
@@ -70,7 +68,9 @@ void TerrainArena_Free(ArenaAlloc& a);
 // the pass's shader already bound (ChunkBatch did that: textures, palette, occluder).
 // fade (#243): the LOD cross-fade, 0 none; (0, 1) fading in (the share of pixels shown); (-1, 0) fading out (the share
 // of pixels already given to its replacement). The terrain shader dithers with it (lighting.fs).
-void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade = 0.0f);
+// By slot (the caller checked valid()), so a pass over a body's flat records never touches the chunk (#4869). clip (chunk-local)
+// and fade (#243, clip.w) are written to the table only when they differ from what it holds.
+void TerrainArena_Queue(int slot, Vector3 clip, float fade = 0.0f);
 // Culls and draws what was queued (one compute dispatch + one MDI), then clears the queue. Returns the
 // number queued (drawn or culled).
 int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBody& body, const ArenaCull& cull);
