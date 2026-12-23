@@ -2561,7 +2561,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (def.power == Power::Dynamo) { // (#1271 L3) EU from its shaft's speed (full at its rated speed), as much as is wanted
                 const long long can = (long long)Rotation::kDynamoEuPerTick * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
                 long long eu = std::min(can, std::max(0LL, capped + batteryRoom - supply));
-                if (m.canSend >= 0) eu = std::min(eu, m.canSend);
+                if (m.canSend >= 0) eu = std::min(eu, m.canSend + batteryRoom);
                 supply += eu;
                 if (eu > 0) ps.stats.euMade[(int)m.type].add(eu);
                 m.status = eu > 0 ? MachineStatus::Working : can > 0 ? MachineStatus::NoLoad : MachineStatus::NoPower;
@@ -2569,7 +2569,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             }
             if (def.power != Power::Generator) continue;
             long long need = std::max(0LL, capped + batteryRoom - supply);
-            if (m.canSend >= 0) need = std::min(need, m.canSend); // (#1620 C2b) it burns only for what its cables carry away
+            if (m.canSend >= 0) need = std::min(need, m.canSend + batteryRoom); // (#1620 C2b) for consumers only what its cables carry away; charging is not capped
             const long long eu = GeneratorStep(m, def, dt, need);
             supply += eu;
             if (eu > 0) ps.stats.euMade[(int)m.type].add(eu); // (#1199)
@@ -6763,6 +6763,24 @@ TEST(Factory, ParallelCablesCarryMore) {
     const CableRun r = RunCableLine(6, cables, kT);
     EXPECT_GT(r.used, 32LL * kT * 3 / 2) << "two lines carry about 64 EU/t: used " << r.used;
     EXPECT_LE(r.used, 64LL * kT + 64) << "but never more than the generators make: used " << r.used;
+}
+
+// (#1620 C2b) A generator on a cable charges a battery: with nothing else wanting power, and beside a working machine.
+TEST(Factory, ACabledGeneratorChargesABattery) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(2, { { PartType::Generator, 0, 0 }, { PartType::Battery, 3, 0 } }, {}, Row(0, 4, -1)));
+    ApplyLayout(OracleLayout(3, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Battery, 6, 0 } }, {}, Row(0, 7, -1)));
+    PlotSim& alone = *FindPlot(9, 2); PlotSim& busy = *FindPlot(9, 3);
+    int b = 0;
+    for (PlotSim* p : { &alone, &busy }) InsertInto(p->machines[p->byPart.at(0)], tables.item("coal"), 64, true, b);
+    InsertInto(busy.machines[busy.byPart.at(1)], tables.item("iron_ore"), 64, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 100; ++t) for (PlotSim* p : { &alone, &busy }) TickPlot(*p, 1, made, active);
+    const int euOut = Def(PartType::Generator).euOut;
+    EXPECT_EQ(alone.machines[alone.byPart.at(1)].energy, 100 * euOut) << "the whole output goes into the battery";
+    EXPECT_GT(busy.machines[busy.byPart.at(2)].energy, 0) << "what the macerator leaves goes into the battery";
+    plots.clear(); plotIndexDirty = true;
 }
 
 // (#1847) A machine whose craft is done but can't get out (outputs full) draws no power: its generator stops burning.
