@@ -415,10 +415,14 @@ private:
     void updateMicro(const PlanetField* field);
 };
 
-// All plots of one body.
-// (#5690) Main-thread section meshing a frame (ms); one section may overrun it.
+// (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
 constexpr double kPlotMeshBudgetMs = 12.0;
+// What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
+// kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
+constexpr double kPlotMeshNoBudget = 1e30;
+inline double gPlotMeshBudgetMs = kPlotMeshBudgetMs;
 
+// All plots of one body.
 class PlotSet {
 public:
     std::vector<std::unique_ptr<Plot>> plots;

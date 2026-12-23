@@ -838,7 +838,7 @@ void Planetoid::draw(const RenderContext& ctx) {
         plots->farUpdate(*this, ctx); // (#3564 B) the far tile frame state, jobs and uploads, before the near draws read farSkipTiles
         { // (#5690) section meshing, a frame's budget of it: a whole factory plot in one frame froze the screen for seconds
             const Matrix inv = MatrixInvert(rlGetMatrixModelview());
-            plots->meshDirty(*this, ctx.renderOrigin, { inv.m12, inv.m13, inv.m14 }, kPlotMeshBudgetMs);
+            plots->meshDirty(*this, ctx.renderOrigin, { inv.m12, inv.m13, inv.m14 }, gPlotMeshBudgetMs);
         }
         for (auto& pl : plots->plots) if (gOcclusionSkipPlots.empty() || !gOcclusionSkipPlots.count(pl->id)) pl->draw(*this, ctx, *ctx.partShader); // (#134 experiment skip)
         PlotSetFarDraw(*plots, *this, ctx); // (#3564 B) the far tiles take the place of the sections Plot::draw skipped
