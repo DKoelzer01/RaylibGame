@@ -1,4 +1,6 @@
 #include "s0world.h"
+#include "fluid.h"
+#include "waterfield.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
@@ -10,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <type_traits>
 #include <utility>
 
@@ -138,6 +141,9 @@ void World::Poll() {
     r->anchor = p->anchor;
     r->floorRadius = p->region.floorRadius;
     r->cfg = c;
+    r->source = p->region.source;
+    static uint64_t serial = 0;
+    r->tag = ++serial;
     r->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
     all.push_back(std::move(r));
     failed = false;
@@ -278,12 +284,78 @@ View World::view() const {
     return v;
 }
 
+bool World::Covering(const Planetoid& body, Cover& out) const {
+    if (gNetRole != NetRole::Offline || !cur || cur->body != body.id || !cur->s0 || !cur->covered || !cur->seen) return false;
+    const Own& r = *cur;
+    out = { r.anchor, r.floorRadius, r.cfg.layers, r.cfg.regionNx, r.cfg.regionNy,
+            std::max(0, r.seenX + 1), std::max(0, r.seenY + 1),
+            std::min(r.cfg.regionNx, r.seenX + r.cfg.window - 1), std::min(r.cfg.regionNy, r.seenY + r.cfg.window - 1) };
+    return true;
+}
+
+std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& tag) {
+    Cover now;
+    if (!Covering(body, now)) { handedTag = 0; return {}; }
+    const Cover was = handedTag == cur->tag ? handed : Cover{};
+    if (handedTag == cur->tag && was.x0 == now.x0 && was.y0 == now.y0 && was.x1 == now.x1 && was.y1 == now.y1) return {};
+    handedTag = tag = cur->tag;
+    handed = now;
+    // the source's chunks are read where the old sim has water, and kept for the next cell
+    auto chunks = std::make_shared<std::map<std::pair<int, int>, std::vector<s0sites::Column>>>();
+    return [now, was, chunks, source = cur->source](Vector3 local) {
+        const float along = Vector3DotProduct(local, now.anchor.up);
+        if (along <= 0) return -1;
+        const float z = Vector3Length(local) - now.floorRadius;
+        const float x = Vector3DotProduct(local, now.anchor.east) / along * now.anchor.radius + 0.5f * (float)now.regionNx;
+        const float y = Vector3DotProduct(local, now.anchor.north) / along * now.anchor.radius + 0.5f * (float)now.regionNy;
+        if (!(z >= 0 && z < (float)now.layers && x >= (float)now.x0 && y >= (float)now.y0 && x < (float)now.x1 && y < (float)now.y1)) return -1;
+        const int i = (int)x, j = (int)y;
+        if (i >= was.x0 && i < was.x1 && j >= was.y0 && j < was.y1) return -1; // covered before: handed over then
+        std::vector<s0sites::Column>& c = (*chunks)[{ i / s0sites::kChunk, j / s0sites::kChunk }];
+        if (c.empty()) {
+            c.resize((size_t)s0sites::kChunk * s0sites::kChunk);
+            source->chunk(i / s0sites::kChunk, j / s0sites::kChunk, c.data());
+        }
+        if (c[(size_t)(j % s0sites::kChunk) * s0sites::kChunk + i % s0sites::kChunk].depthUm > 0) return -1;
+        return j * now.regionNx + i;
+    };
+}
+
+int64_t World::Receive(uint64_t tag, int key, double um) {
+    for (auto& r : all) {
+        if (r->tag != tag || !r->site->window()) continue;
+        const int i = key % r->cfg.regionNx, j = key / r->cfg.regionNx;
+        if (!r->site->loaded(i, j)) return 0;
+        const double exact = um + r->carryUm;
+        const int64_t want = (int64_t)exact;
+        r->carryUm = exact - (double)want;
+        return want > 0 ? SitePour(*r->site, i, j, want) : 0;
+    }
+    return 0;
+}
+
 const s0sites::Site* World::site() const { return cur ? cur->site.get() : nullptr; }
 
 // ---- Game glue ----
 namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
+bool gDrawn = false;
+
+// The old sim's water into the window (s0world.h): asks for the newly covered columns, pours what came back.
+void HandOver(const Planetoid& body) {
+    const double unitM3 = (double)WaterField::CellVolume() / 255.0;
+    for (const Fluid::Handed& h : Fluid::TakeHandedOver()) {
+        const double um = h.units * unitM3 * (double)s0spot::kUmPerM3;
+        const int64_t put = gWorld->Receive(h.tag, h.column, um);
+        // what the column had no room for (or a region gone since) goes back to the old sim, to the whole unit
+        const long long back = std::llround((um - (double)put) / (unitM3 * (double)s0spot::kUmPerM3));
+        if (back > 0)
+            if (Planetoid* p = Planetoid::find(h.body)) Fluid::Pour(*p, h.at, (float)((back + 0.5) * unitM3));
+    }
+    uint64_t tag = 0;
+    if (auto column = gWorld->NewColumns(body, tag)) Fluid::HandOver(body.id, tag, std::move(column));
+}
 } // namespace
 
 void SetMaker(Maker make) {
@@ -295,11 +367,16 @@ void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body || !gMaker || !s0terrain::Enabled() || gNetRole != NetRole::Offline) return;
     if (!gWorld) gWorld = std::make_unique<World>(gMaker, &WorldJobs());
     gWorld->Step(*body, local, simS);
+    if (gDrawn) HandOver(*body);
 }
 
 void Reset() { gWorld.reset(); }
 
 const World* Active() { return gWorld.get(); }
+
+void SetDrawn(bool on) { gDrawn = on; }
+
+bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
@@ -583,6 +660,56 @@ TEST(S0World, ANewWindowsFallRunsFromTheSwap) {
         }
     }
     EXPECT_EQ(site.massErrorUm(), 0);
+}
+
+// The hand-over from the old water: cover only once there is a window with water round the player, the columns it asks
+// the old sim for are the covered and generated dry ones, each once, and what comes back goes in to the um.
+TEST(S0World, TheOldWaterIsCoveredOnlyWhileTheWindowAnswers) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    s0world::Cover c;
+    uint64_t tag = 0;
+    EXPECT_FALSE(w.Covering(a, c)) << "no window yet: the old water stays";
+    EXPECT_FALSE(w.NewColumns(a, tag));
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_TRUE(w.Covering(a, c)) << "covered from the step that brings the window in";
+    EXPECT_EQ(c.x0, w.view().originX + 1);
+    EXPECT_EQ(c.x1, w.view().originX + 63);
+    const auto first = w.NewColumns(a, tag);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first(Over(kMid + 20, kMid, 5.5f)), kMid * kRegion + kMid + 20) << "dry ground: moves";
+    EXPECT_EQ(first(Over(kMid, kMid, 3.0f)), -1) << "a generated lake's column: the old sim keeps it, hidden";
+    EXPECT_EQ(first(Over(kMid + 100, kMid, 5.5f)), -1) << "outside the window";
+    EXPECT_EQ(first(Over(kMid + 20, kMid, -1.0f)), -1) << "under the floor";
+    EXPECT_EQ(first(Over(kMid + 20, kMid, 20.0f)), -1) << "over the top";
+    EXPECT_FALSE(w.NewColumns(a, tag)) << "nothing new";
+
+    const int64_t had = w.site()->totalUm();
+    const int key = first(Over(kMid + 20, kMid, 5.5f));
+    int64_t put = 0;
+    for (int n = 0; n < 4; ++n) put += w.Receive(tag, key, 61.25); // fractions of a um are carried, not dropped
+    EXPECT_EQ(put, 245);
+    EXPECT_EQ(w.site()->totalUm(), had + 245);
+    EXPECT_EQ(w.Receive(tag + 1000, key, 61.0), 0) << "no such region: the caller's to put back";
+    EXPECT_EQ(w.Receive(tag, kMid * kRegion + kMid + 200, 61.0), 0) << "a column not loaded";
+
+    for (int x = kMid; x <= kMid + 24; x += 4) w.Step(a, Player(x), 0.025);
+    ASSERT_GT(w.view().originX, kMid - 32);
+    const auto next = w.NewColumns(a, tag);
+    ASSERT_TRUE(next);
+    EXPECT_EQ(next(Over(kMid + 20, kMid, 5.5f)), -1) << "covered before";
+    EXPECT_GE(next(Over(w.view().originX + 61, kMid, 5.5f)), 0) << "the columns the move brought in";
+
+    w.Step(a, Player(kMid, 20000.0f), 0.0); // dropped: the old water is back
+    EXPECT_FALSE(w.Covering(a, c));
+    EXPECT_FALSE(w.NewColumns(a, tag));
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_TRUE(w.Covering(a, c));
+    const auto again = w.NewColumns(a, tag);
+    ASSERT_TRUE(again) << "covered again: what the old sim got meanwhile moves in";
+    EXPECT_GE(again(Over(kMid + 20, kMid, 5.5f)), 0);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
 TEST(S0World, OfflineOnly) {

@@ -926,6 +926,48 @@ void Planetoid::draw(const RenderContext& ctx) {
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
+namespace {
+// (#4176) While it lives, both water programs leave the old water out where S0's window stands in for it on `body`
+// (water.fs s0Win). Nothing is touched where there is no cover (switch off, nothing drawing S0, another body).
+class S0HidesOldWater {
+public:
+    S0HidesOldWater(const Planetoid& body, const RenderContext& ctx) : ctx(ctx) {
+        s0world::Cover c;
+        if (!s0world::CoverNow(body, c)) return;
+        active = true;
+        const Vector3 centre = (body.toWorldD(DVec3{ 0, 0, 0 }) - ctx.renderOrigin).toFloat();
+        auto axis = [&](Vector3 local) { return Vector3Normalize(Vector3Subtract((body.toWorldD(DVec3(local)) - ctx.renderOrigin).toFloat(), centre)); };
+        const Vector3 up = axis(Vector3Scale(c.anchor.up, c.anchor.radius)), east = axis(Vector3Scale(c.anchor.east, c.anchor.radius)),
+                      north = axis(Vector3Scale(c.anchor.north, c.anchor.radius));
+        const float frame[4] = { c.anchor.radius, c.floorRadius, (float)c.layers, 0.0f };
+        const float mx = 0.5f * (float)c.regionNx, my = 0.5f * (float)c.regionNy;
+        const float rect[4] = { c.x0 - mx, c.y0 - my, c.x1 - mx, c.y1 - my };
+        each([&](Shader& s) {
+            set(s, "s0WinCentre", &centre, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinUp", &up, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinEast", &east, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinNorth", &north, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinFrame", frame, SHADER_UNIFORM_VEC4);
+            set(s, "s0WinRect", rect, SHADER_UNIFORM_VEC4);
+        });
+        on(1);
+    }
+    ~S0HidesOldWater() { if (active) on(0); }
+    S0HidesOldWater(const S0HidesOldWater&) = delete;
+    S0HidesOldWater& operator=(const S0HidesOldWater&) = delete;
+
+private:
+    template <class F> void each(F f) {
+        f(ctx.waterMaterial->shader);
+        if (ctx.waterSurfaceShader) f(*ctx.waterSurfaceShader);
+    }
+    static void set(Shader& s, const char* name, const void* v, int type) { SetShaderValue(s, GetShaderLocation(s, name), v, type); }
+    void on(int v) { each([&](Shader& s) { set(s, "s0Win", &v, SHADER_UNIFORM_INT); }); }
+    const RenderContext& ctx;
+    bool active = false;
+};
+} // namespace
+
 void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Every body with water meshes, not only those with a sea (#670: simulated water on the sandbox plane, or poured on a moon,
     // was simulated but never drawn). Chunks without water add nothing.
@@ -939,6 +981,7 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
     // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
     const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    const S0HidesOldWater s0Hides(*this, ctx); // (#4176) declared first: reset after the batch
     int tiles = 0;
     if (handOver) tiles = WaterHF::Prepare(*this, ctx);
     else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);

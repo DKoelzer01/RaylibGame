@@ -8,7 +8,16 @@
 //
 // The old water answers (queries false, take/pour kNotS0) wherever S0 does not: no source for the planet, the first
 // window of a region not built yet, the player moved past the window (fast travel), a column outside the window or walled,
-// a window with no water, under the region's floor or over its top. Old water is not switched off and not copied over.
+// a window with no water, under the region's floor or over its top.
+//
+// The old water under the window: only once something draws S0's window (SetDrawn; without it the old water stays as it
+// is, or the ground would look dry), and only while S0 answers (CoverNow). Then:
+// - its surface is not drawn over the window's columns (water.fs s0Win), from the frame the window is in until the frame
+//   it is dropped (the player out of it, another body, Reset);
+// - plain water the old sim holds where the window's generated water is dry (poured, sprung, flooded) is moved into the
+//   window, once, as a column is covered (Fluid::HandOver);
+// - generated water (and the old sim's cells over a column that is generated wet) stays in the old sim, hidden: S0 holds its
+//   own copy, and the old one is what shows again when the window is dropped. Water moved in stays in the region's store.
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
 //
@@ -71,6 +80,15 @@ struct View {
     float floorRadius = 0;
 };
 
+// Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
+// be walled), from the floor to layers metres over it. A drawer of the window draws exactly these columns.
+struct Cover {
+    Anchor anchor;
+    float floorRadius = 0;
+    int layers = 0, regionNx = 0, regionNy = 0;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
 // All regions of one world. Every region keeps its site (store and last window); only the player's one is moved and ticked.
 class World {
 public:
@@ -88,6 +106,13 @@ public:
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 
     View view() const;
+    // Where S0 stands in for the old water on `body`; false: nowhere (no window, or one with no water or past the player).
+    bool Covering(const Planetoid& body, Cover& out) const;
+    // The old sim's water to move in: columns covered now and not at the last call, and generated dry. Returns a function
+    // (body-local point -> column key, -1: stays), usable on a worker; empty: nothing new. tag names the region.
+    std::function<int(Vector3)> NewColumns(const Planetoid& body, uint64_t& tag);
+    // um of the old water into column `key` of region `tag`. Returns what went in; the rest is the caller's to put back.
+    int64_t Receive(uint64_t tag, int key, double um);
     const s0sites::Site* site() const; // of the player's region; null: none
     int regions() const { return (int)all.size(); }
     bool making() const { return pend != nullptr; }
@@ -98,11 +123,14 @@ private:
         Anchor anchor;
         float floorRadius = 0;
         s0sites::Config cfg;
+        std::shared_ptr<const s0sites::ColumnSource> source;
         std::unique_ptr<s0sites::Site> site;
         s0snap::Snapshot snap, prev;
         std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
         const swe::Hybrid* seen = nullptr; // the window the snapshot is of
         int seenX = 0, seenY = 0;
+        uint64_t tag = 0;
+        double carryUm = 0; // fraction of a um of the old water not yet poured
         bool s0 = false;     // the window has water
         bool covered = false; // and covers the player
         double owedS = 0;
@@ -123,6 +151,8 @@ private:
     JobSystem* jobs;
     std::vector<std::unique_ptr<Own>> all;
     Own* cur = nullptr;
+    uint64_t handedTag = 0;  // the last NewColumns: its region and cover (0: nothing was covered)
+    Cover handed;
     std::shared_ptr<Pending> pend;
     bool failed = false;
     uint64_t failedBody = 0;
@@ -135,6 +165,8 @@ void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the
 void Frame(const Planetoid* body, Vector3 local, double simS);
 void Reset(); // the world goes (unload, load): every region and its water with it (not saved yet)
 const World* Active(); // null: none
+void SetDrawn(bool on); // something draws the window (off at the start): the old water under it is switched off
+bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the World covers
 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
