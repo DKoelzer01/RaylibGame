@@ -1,6 +1,6 @@
 // civ/arrival (#3778 part 2): the arrival rules on a sandbox world. One survivor per world, ~150 m from the spawn on dry
 // land and at the same point for the same seed; free beds draw no one; a storyteller arrival and a recruit each add one
-// settler, one record and rations; unfed, unhoused settlers leave both lists. Nothing is drawn (part 3).
+// settler, one record and rations; unfed, unhoused settlers leave both lists. The live path is civ/arrival-live.
 #include "scenario.h"
 #include "plots.h"
 #include "settlements.h"

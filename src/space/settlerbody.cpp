@@ -62,6 +62,44 @@ bool Settler_Remove(uint64_t netId) {
     return true;
 }
 
+static_assert(kNetSettlersMax == (size_t)kSettlerCap, "the settler list on the wire holds every settler");
+static uint32_t sMirrorSeq = 0; // (#5576) the newest SettlerState applied
+constexpr double kMirrorSnapM = 5.0; // a jump this long (a recruit moved to the base) is not walked
+
+void Settlers_ResetMirror() { sMirrorSeq = 0; Settlers().clear(); }
+
+bool Settlers_ApplyMirror(const MsgSettlerState& m, double now) {
+    if (m.seq <= sMirrorSeq) return false;
+    sMirrorSeq = m.seq;
+    std::vector<Settler> next;
+    for (const NetSettler& n : m.settlers) {
+        const Planetoid* body = Planetoid::findNet(n.body);
+        if (!body) continue; // not built yet: the host's repeat brings it again
+        Settler s;
+        const auto old = std::find_if(Settlers().begin(), Settlers().end(), [&](const Settler& o) { return o.netId == n.netId; });
+        const bool known = old != Settlers().end() && old->body == body->name && (old->pos - n.pos).length() < kMirrorSnapM;
+        if (known) s = *old;
+        else { s.netId = n.netId; s.body = body->name; s.pos = n.pos; s.heading = n.heading; }
+        s.netPos = n.pos.toFloat(); s.netHeading = n.heading; s.netSeen = now;
+        s.moveSpeed = n.moveSpeed; s.waiting = n.waiting;
+        next.push_back(s);
+    }
+    Settlers().swap(next);
+    return true;
+}
+
+void Settlers_ClientStep(float dt, double now) {
+    std::vector<Settler>& all = Settlers();
+    // (netSeen < 0: not from the host's list, left alone)
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const Settler& s) { return s.netSeen >= 0.0 && now - s.netSeen > kSettlerNetTimeout; }), all.end());
+    const float k = 1.0f - expf(-dt / 0.1f); // lists come 10 a second
+    for (Settler& s : all) {
+        if (s.netSeen < 0.0) continue;
+        s.pos += (DVec3(s.netPos) - s.pos) * (double)k;
+        s.heading += remainderf(s.netHeading - s.heading, 2.0f * PI) * k;
+    }
+}
+
 SettlerArrival& Settlers_Arrival() { static SettlerArrival a; return a; }
 
 // "settler <netId> <waiting> <x> <y> <z> <heading> <body name to end of line>"; the schedule state is not saved.
@@ -188,6 +226,36 @@ TEST(SettlerBody, SubmitArtWithNoSettlersAppendsNothing) {
     out.push_back(AvatarState{}); // a sentinel: SubmitArt appends, it does not clear
     Settler_SubmitArt(UnitTest::FieldOnlyScene(), out);
     EXPECT_EQ(out.size(), 1u);
+}
+
+TEST(SettlerBody, AClientMirrorsEasesAndExpiresTheList) { // (#5576)
+    Settlers_ResetMirror();
+    Planetoid* body = new Planetoid("mirror5576", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->netId = 557600;
+    const uint64_t a = NetId_Make(NetKind::Settler, 1), b = NetId_Make(NetKind::Settler, 2);
+    MsgSettlerState m;
+    m.seq = 2;
+    m.settlers = { { a, body->netId, DVec3{ 0.0, 100.0, 0.0 }, 0.0f, 0.0f, true }, { b, 999999, DVec3{}, 0.0f, 0.0f, false } };
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 10.0));
+    ASSERT_EQ(Settlers().size(), 1u); // a settler on a body this client doesn't have is left out
+    EXPECT_EQ(Settlers()[0].body, "mirror5576");
+    EXPECT_TRUE(Settlers()[0].waiting);
+    m.seq = 1; m.settlers.clear();
+    EXPECT_FALSE(Settlers_ApplyMirror(m, 10.0)); // late
+    EXPECT_EQ(Settlers().size(), 1u);
+    m.seq = 3; m.settlers = { { a, body->netId, DVec3{ 1.0, 100.0, 0.0 }, 1.0f, 1.5f, false } };
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 11.0));
+    EXPECT_DOUBLE_EQ(Settlers()[0].pos.x, 0.0); // walked there, not jumped
+    Settlers_ClientStep(0.05f, 11.0);
+    EXPECT_GT(Settlers()[0].pos.x, 0.0);
+    EXPECT_LT(Settlers()[0].pos.x, 1.0);
+    m.seq = 4; m.settlers[0].pos = DVec3{ 50.0, 100.0, 0.0 };
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 12.0));
+    EXPECT_DOUBLE_EQ(Settlers()[0].pos.x, 50.0); // too far to walk
+    Settlers_ClientStep(0.05f, 12.0 + kSettlerNetTimeout + 1.0);
+    EXPECT_TRUE(Settlers().empty());
+    Settlers_ResetMirror();
+    delete body;
 }
 
 TEST(SettlerBody, SpawnAtAndRemove) {

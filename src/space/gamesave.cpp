@@ -10,7 +10,9 @@
 #include "events.h"
 #include "caravan.h"
 #include "settlements.h"
+#include "settlementfood.h" // (#3780) grain pool and served bodies
 #include "settlersched.h" // (#3776) SettlerSched_Reset
+#include "settlerarrival.h" // (#3778) Arrival_Reset
 #include "settlerbody.h" // (#5270) Settlers_Save / Settlers_LoadLine
 #include "gamerng.h"
 #include "headless.h"
@@ -468,6 +470,7 @@ void GameSave_Register() {
         Events_Save(f);     // #177
         Caravan_Save(f);   // #3781 caravan visit
         Settlements_Save(f); // (#3189) food stock and settler ids
+        SettlementFood_Save(f); // (#3780) served bodies, grain pool, seeds
         Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
@@ -547,7 +550,9 @@ void GameSave_Register() {
         TownQuests_Reset(); // #3818
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
+        SettlementFood_Reset(); // (#3780) settlefood lines bring it back
         SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
+        Arrival_Reset(); // (#3778)
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
@@ -578,6 +583,7 @@ void GameSave_Register() {
             if (Events_LoadLine(tok, f)) continue;
             if (Caravan_LoadLine(tok, f)) continue; // #3781
             if (Settlements_LoadLine(f, tok)) continue; // (#3189)
+            if (SettlementFood_LoadLine(f, tok)) continue; // (#3780)
             if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
@@ -1227,6 +1233,24 @@ TEST_F(SaveTest, SettlementRoundTrip) { // (#3189) the hooks carry the settlemen
     ReadExtras("end_extras\n"); // a save without the line: the old world's settlements are gone
     EXPECT_EQ(Settlements_Food(550010), 0);
     EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 0.0);
+}
+
+TEST_F(SaveTest, SettlementFoodRoundTrip) { // (#3780)
+    SettlementFood_Reset();
+    FILE* in = UnitTest::ScratchFile();
+    ASSERT_NE(in, nullptr);
+    fputs(" 550013 7 12.5 4\n", in);
+    rewind(in);
+    ASSERT_TRUE(SettlementFood_LoadLine(in, "settlefood"));
+    fclose(in);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("settlefood 550013 7 12.5 4"), std::string::npos);
+    SettlementFood_Reset();
+    ReadExtras(text);
+    EXPECT_EQ(SettlementFood_Grain(550013), 7);
+    EXPECT_EQ(SettlementFood_Seeds(550013), 4);
+    ReadExtras("end_extras\n"); // a save without the line: the old world's pool is gone
+    EXPECT_EQ(SettlementFood_Grain(550013), 0);
 }
 
 TEST_F(SaveTest, SettlerRoundTrip) { // (#5270)

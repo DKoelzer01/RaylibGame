@@ -148,6 +148,14 @@ static bool HostileNear(const Planetoid& body, Vector3 at) {
     return false;
 }
 
+bool Settlements_Unfed(uint64_t body, uint64_t settlerId) {
+    const auto b = gSettlements.find(body);
+    if (b == gSettlements.end() || b->second.food > 0) return false;
+    const auto s = b->second.settlers.find(settlerId);
+    const Planetoid* p = Planetoid::findNet(body);
+    return p && s != b->second.settlers.end() && s->second.needs.hunger > BodyDayLengthSeconds(*p);
+}
+
 void Settlements_Tick(Scene& world, double dt) {
     (void)world;
     for (auto& entry : gSettlements) {
@@ -295,6 +303,17 @@ TEST(Settlements, EatDecrementsStockAndResetsHunger) {
     for (int i = 0; i < 1201; ++i) Settlements_Tick(rig.world, 1.0); // hunger passes a day, no stock
     EXPECT_FALSE(Settlements_Env(550002, 1001).mealMet);
     EXPECT_EQ(Settlements_Food(550002), 0);
+}
+
+TEST(Settlements, UnfedOnlyAfterADayWithoutAMealWithAnEmptyStock) { // (#3780)
+    BodyRig rig("unfed", 550012);
+    Settlements_Register(rig.world, 550012, 1001);
+    Settlements_Tick(rig.world, 600.0);
+    EXPECT_FALSE(Settlements_Unfed(550012, 1001)); // the stock is empty, but half a day since a meal
+    Settlements_Tick(rig.world, 700.0);
+    EXPECT_TRUE(Settlements_Unfed(550012, 1001));
+    Settlements_AddFood(rig.world, 550012, 1);
+    EXPECT_FALSE(Settlements_Unfed(550012, 1001)); // food is waiting
 }
 
 TEST(Settlements, SaveLoadRoundTrip) {

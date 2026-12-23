@@ -46,6 +46,10 @@
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
+#include "settlementfood.h" // (#3780) SettlementFood_HandInsert
+#include "settlerarrival.h" // (#5576) Arrival_Ask
+#include "settlerbody.h"    // (#5576) Settlers
+#include "settlers.h"       // (#5576) Settler_BasePlot
 #include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
@@ -218,6 +222,7 @@ namespace {
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
+        std::string settlersSeen; long long settlersAt = 0; // (#5576) the last SettlerState sent (seq zeroed), and when
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
         int64_t barterCopper = 0;   // (#3781) its copper ledger with the caravan (unsaved, like the local one: no persistent copper yet, #3079)
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
@@ -821,6 +826,61 @@ namespace {
         const MsgCaravanState m = Caravan_StateMsg();
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendCaravanTo(conn, it->second, world, m);
     }
+    // (#5576) The settlers to each joined client: those on its body within kSettlerViewM, as one whole list. Sent at 10 Hz
+    // when it changed, and again every 2 s (unreliable: the client drops a settler it hasn't heard of for 6 s).
+    constexpr float kSettlerViewM = 500.0f; // m (GUESS)
+    constexpr float kRecruitSlackM = 1.5f;  // m past kAskReach: the client measures from its eye, and a moment earlier
+    long long lastSettlerSend = 0;
+    uint32_t settlerSeq = 0;
+    int recruits = 0, recruitsRefused = 0;
+    void SendSettlers(const Scene& world) {
+        if (SimTick() - lastSettlerSend < 6) return;
+        lastSettlerSend = SimTick();
+        std::vector<NetSettler> all;
+        for (const Settler& s : Settlers())
+            for (const auto& o : world.objects)
+                if (const auto* p = dynamic_cast<const Planetoid*>(o.get()); p && p->netId && p->name == s.body) {
+                    all.push_back({ s.netId, p->netId, s.pos, s.heading, s.moveSpeed, s.waiting });
+                    break;
+                }
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, scale)) continue;
+            Remote& r = rit->second;
+            MsgSettlerState m;
+            for (const NetSettler& s : all)
+                if (s.body == body && (float)((s.pos - DVec3(at)).length() * scale) <= kSettlerViewM) m.settlers.push_back(s);
+            NetWriter w; NetWrite(w, m);
+            std::string bytes((const char*)w.bytes.data(), w.bytes.size());
+            const bool same = bytes == r.settlersSeen;
+            if (r.settlersSeen.empty() && m.settlers.empty()) continue; // nothing to tell, nothing told
+            if (same && (SimTick() - r.settlersAt < 120 || m.settlers.empty())) continue;
+            r.settlersSeen = std::move(bytes);
+            r.settlersAt = SimTick();
+            m.seq = ++settlerSeq;
+            NetWriter out; NetWrite(out, m);
+            Net_Send(conn, out.bytes.data(), (uint32_t)out.bytes.size(), false);
+        }
+    }
+    // (#5576) A joined player's E at a survivor: only one still waiting, on the player's body and within reach.
+    void OnRecruit(Scene& world, uint32_t conn, uint32_t session, const MsgRecruit& q) {
+        auto rit = remotes.find(session);
+        uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+        if (rit == remotes.end() || rit->second.survival.dead || !RemoteLocal(rit->second, body, at, scale)) { ++recruitsRefused; return; }
+        const Planetoid* b = Planetoid::findNet(body);
+        bool near = false;
+        for (const Settler& s : Settlers())
+            if (s.netId == q.netId) near = s.waiting && b && s.body == b->name && (s.pos - DVec3(at)).length() * scale <= kAskReach + kRecruitSlackM;
+        const Planetoid* home = nullptr;
+        DVec3 askedAt{};
+        const uint8_t code = near ? Arrival_Ask(world, q.netId, home, askedAt) : 0;
+        if (!code) { ++recruitsRefused; return; }
+        ++recruits;
+        SendMsg(conn, MsgRecruitResult{ code, body, askedAt });
+    }
+
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
     // kMachineRange of each player go out (as part lists) twice a second when they change. Results of a player's action
@@ -1200,6 +1260,7 @@ namespace {
         const PartType type = plot->parts[a.part].type;
         const auto before = AllAmounts(inv);
         ++machineActions;
+        const auto handFed = [&] { SettlementFood_HandInsert(b->id, plot->id, a.part); }; // (#3780) once an insert is queued
         if (type == PartType::Campfire) Factory::SetCookSpeed(session, (int)std::lround(StatsOf(rit->second)("cook_speed") * 100.0f)); // (#3361)
         switch (a.action) {
             case 1: case 3: case 8: { // one item into the machine (or its fuel slot; 8: one storage slot of a chest, #862)
@@ -1211,6 +1272,7 @@ namespace {
                     const InvSlot one = inv.takeInstance(cell); // (journalled: the client sees it go)
                     if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, one.id, 1, a.slot, session, 0, one.data);
                     else Factory::Insert(b->id, plot->id, a.part, one.id, 1, session, 0, one.data);
+                    handFed();
                     break;
                 }
                 const int n = std::min<int>(a.count, inv.count(a.item));
@@ -1222,13 +1284,14 @@ namespace {
                 if (a.action == 3) Factory::InsertFuel(b->id, plot->id, a.part, a.item, n, session);
                 else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session);
                 else Factory::Insert(b->id, plot->id, a.part, a.item, n, session);
+                if (a.action != 3) handFed();
                 break;
             }
             case 2: { // everything it takes (I): not tools; a chest not what is on the hotbar (as the local I)
                 const auto all = inv.all();
                 for (const auto& [item, n] : all) {
                     if (n <= 0 || !Factory::Accepts(type, item) || KindOf(item) == ItemKind::Tool) continue;
-                    if (inv.remove(item, n)) Factory::Insert(b->id, plot->id, a.part, item, n, session);
+                    if (inv.remove(item, n)) { Factory::Insert(b->id, plot->id, a.part, item, n, session); handFed(); }
                 }
                 break;
             }
@@ -2617,7 +2680,7 @@ namespace {
             Remote& rm = remotes[s->id];
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
-            rm.gravesSeen.clear(); rm.caravanSeen.clear(); // (#3700) the new client has neither
+            rm.gravesSeen.clear(); rm.caravanSeen.clear(); rm.settlersSeen.clear(); // (#3700) the new client has none of these
         }
         SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
@@ -3610,6 +3673,12 @@ namespace {
                 SendMsg(m.conn, MsgRitualResult{ done, def ? def->id : std::string(), text, true });
                 return;
             }
+            case NetMsg::Recruit: { // (#5576) E at a waiting survivor
+                MsgRecruit q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                OnRecruit(*hostWorld, m.conn, it->second.session, q);
+                return;
+            }
             case NetMsg::Study: { // (#5327) a finished study with the magic sight
                 MsgStudy q;
                 if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
@@ -4343,6 +4412,7 @@ void Host_Update(Scene& world) {
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
+    SendSettlers(world);       // (#5576) and the settlers near each player
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -4402,6 +4472,13 @@ int Host_Joins() { return joins; }
 int Host_Autosaves() { return autosaves; }
 int Host_OnlinePlayers() { return (int)std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return s.online; }); }
 int Host_Connections() { return (int)peers.size(); }
+void Host_SettlementSay(const Planetoid& body, const std::string& text) {
+    if (!Host_Listening()) return;
+    const Plot* plot = Settler_BasePlot(body);
+    const Claim* claim = plot ? Claims_At(body.name, plot->origin.toFloat()) : nullptr;
+    for (const auto& [conn, p] : peers)
+        if (p.joined && (!claim || TeamOfSession(p.session) == claim->team)) SendMsg(conn, MsgChat{ 0, text });
+}
 void Host_SetLocalClient(uint32_t conn) { localClients.insert(conn); }
 std::vector<NetMessage> Host_TakeLocalClientMessages(uint32_t conn) {
     std::vector<NetMessage> out;
