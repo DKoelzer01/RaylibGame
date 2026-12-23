@@ -2012,6 +2012,39 @@ static Matrix PlotSectionModel(const Plot& p, const Planetoid& body, const Rende
     return MatrixMultiply(r, bodyM);
 }
 
+namespace {
+// (#4891) The part meshes' draws into a shadow map, with the depth shader and vertex array state shared: DrawMesh binds
+// and unbinds the shader and the material's textures (resources/depth.fs samples none) around every section. Binds at
+// the first mesh, so a plot with nothing in the cascade touches no GL state.
+class PartDepthDraws {
+public:
+    explicit PartDepthDraws(const Material& m) : material(m) {}
+    PartDepthDraws(const PartDepthDraws&) = delete;
+    PartDepthDraws& operator=(const PartDepthDraws&) = delete;
+    ~PartDepthDraws() {
+        if (!bound) return;
+        rlDisableVertexArray();
+        rlDisableShader();
+    }
+    void draw(const Mesh& mesh, const Matrix& model) {
+        if (!bound) {
+            rlEnableShader(material.shader.id);
+            viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+            stack = rlGetMatrixTransform();
+            bound = true;
+        }
+        rlSetUniformMatrix(material.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(MatrixMultiply(model, stack), viewProj));
+        rlEnableVertexArray(mesh.vaoId); // every caller's mesh is uploaded (GL 4.3: it has a vertex array)
+        if (mesh.indices) rlDrawVertexArrayElements(0, mesh.triangleCount * 3, nullptr);
+        else rlDrawVertexArray(0, mesh.vertexCount);
+    }
+private:
+    const Material& material;
+    Matrix viewProj{}, stack{};
+    bool bound = false;
+};
+}
+
 // (#2672 batch H) The shapes' tile atlas (parts.fs `texture0`): loaded once; missing, the patterns stay procedural. Pixel tiles magnify nearest (#2550), minify through trilinear mips (parts.fs reads each tile's mean at mip 6).
 static Texture2D PartTiles() {
     static Texture2D tex{};
@@ -2197,12 +2230,13 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     const auto casts = [&plotModel, fr](Int3 key) {
         return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM + kFreeReachM);
     };
+    PartDepthDraws draws(depth);
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections
         // cast nothing here: one tile, one depth draw.
         if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue;
         if (kv.second.mesh.vaoId && casts(kv.first)) {
-            DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second.mesh, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2213,7 +2247,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 0 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2223,7 +2257,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 1 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2923,6 +2957,7 @@ void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderCont
     const FarTileCache* far = FarTilesOf(set);
     if (!far || !ctx.depthMaterial) return;
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    PartDepthDraws draws(*ctx.depthMaterial);
     for (const auto& kv : far->tiles) {
         const Int3& tk = kv.first;
         const FarTile& t = kv.second;
@@ -2930,7 +2965,7 @@ void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderCont
         const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
         if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
         const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
-        DrawMesh(t.mesh, *ctx.depthMaterial, model);
+        draws.draw(t.mesh, model);
         ++Plot_Stats().depthDraws;
     }
 }
