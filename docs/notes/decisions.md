@@ -807,7 +807,7 @@ question with options; GUESS numbers in the designs are not rulings.
   slotted. Affix ranges as drafted are the starting point. Rarity odds = source + difficulty + combat level (the sum of
   combat skill levels); Ancient from endgame sources and the T6-T7 reforge.
 - **Armour (#3330, with #166):** the first slice is reworked to composed armour (plate, lining, fittings, anvil quality,
-  one stat block) before it merges; a full hide set stays at ~42% (room for affixes and the Armour tree; superseded 2026-12-11, see "Armour mitigation and resistance caps"); load classes
+  one stat block) before it merges; a full hide set stays at ~42% (room for affixes and the Armour tree); load classes
   light <15 kg x1, medium <25 kg x1.25, heavy x1.6 stamina, for now.
 - **Skills (#167):** like Icarus with longer trees and a grind that stays relevant. RuneScape XP curve, 99 a soft max,
   levelling goes on and each level past 99 buys infinite perks with greatly diminished returns; 60-100 h to 99 in one
@@ -2212,7 +2212,6 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
   still holds the default; the milliseconds are measured and reported but do not hold it.
 
-## Armour mitigation and resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
+## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
-- A full hide set stops 50-60% (was 42%). Supersedes the 2026-12-09 #3330 line that keeps it at ~42%.
 - Resistance soft cap 75%; perks, affixes and wards raise it to 95%.

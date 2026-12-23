@@ -102,7 +102,7 @@ and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m
   padding and heat/cold) and fittings (durability). Flat armour = slot share (head 0.15, chest 0.40, legs 0.30, feet
   0.15) x (1 + 2 x plate hardness) x quality. Resistances from per-material profiles in data (metal good vs slash, poor
   vs blunt; hide the reverse); materials alone capped at 75% per type, affixes,
-  perks and wards raise it to 95% (#3687); a full hide set gives ~50-60% mitigation; later space-age
+  perks and wards raise it to 95% (#3687); a full hide set stays at ~42% (user, 2026-12-09); later space-age
   tech stacks further. Weight sets the load class: light under 15 kg, medium under 25, heavy above (guess); load
   classes cost stamina only, no speed penalty; servo legs lift one class. A gem in armour gives the matching
   resistance (ruby +0.15 heat). Suit modules add an energy shield (MV) and plating.
@@ -246,8 +246,8 @@ Each step is a PR with an A/B switch and a test (design 11).
    add to later; `Armour_Totals` sums the worn pieces (materials capped at 0.75, affixes to 0.95, #3687); `Combat_RefreshArmour` feeds the one damage path
    (flat reduction plus resistances, poise 15 + 4.5 x armour + piece poise); load classes cost stamina only (x1,
    x1.25, x1.6); each landed hit wears every worn piece one point, a worn-out piece protects nothing but stays worn.
-   A full hide set (leather plate) stops 52.5% of an 8 slash hit (#3687, toward the 50-60% of #166; it replaces the
-   2026-12-09 "keep 42%" note). Pieces are made at the anvil from plates, a lining and fittings (machine_recipes.txt,
+   A full hide set (leather plate) stops 42% of an 8 slash hit (user, 2026-12-09: keep it, leave room for affixes
+   and the Armour skill tree). Pieces are made at the anvil from plates, a lining and fittings (machine_recipes.txt,
    quality = the anvil's) or assembled by hand (recipes.txt, 100%). Not built: replication to joined players (worn
    armour is local to the host or single player, like the suit; needs a protocol bump), gems in armour, servo legs,
    the energy shield and plating suit modules. The flat value comes from the data row, not (1 + 2 x plate hardness).

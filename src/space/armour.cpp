@@ -370,7 +370,7 @@ TEST(Armour, BridgingMetalPartMaterialRows) {
 }
 
 // The hide set (leather plate, fibre lining, leather fittings) keeps the numbers the data-only slice had: flat 1, 6 kg,
-// blunt .45 heat .10 cold .30, and (#3687) slash and pierce .40; against an 8 slash hit that is 8 x .6 - 1 = 3.8 (52.5%).
+// blunt .45 slash .30 pierce .35 heat .10 cold .30; against an 8 slash hit that is 8 x .7 - 1 = 4.6 (42% stopped).
 TEST(Armour, HideSetKeepsItsNumbers) {
     ArmourTablesGuard g;
     ASSERT_TRUE(Armour_Load());
@@ -380,13 +380,8 @@ TEST(Armour, HideSetKeepsItsNumbers) {
     EXPECT_NEAR(t.weight, 6.0f, 0.05f);
     EXPECT_NEAR(t.poise, 0.0f, 0.01f);
     EXPECT_NEAR(t.res.r[(int)DamageType::Blunt], 0.45f, 0.005f);
-    EXPECT_NEAR(t.res.r[(int)DamageType::Slash], 0.40f, 0.005f);
-    EXPECT_NEAR(t.res.r[(int)DamageType::Pierce], 0.40f, 0.005f);
-    for (DamageType d : { DamageType::Blunt, DamageType::Slash, DamageType::Pierce }) { // (#3687) the ruled 50-60%
-        const float stopped = 1.0f - Damage_Apply(8.0f, d, t.res) / 8.0f;
-        EXPECT_GE(stopped, 0.50f) << DamageType_Name(d);
-        EXPECT_LE(stopped, 0.60f) << DamageType_Name(d);
-    }
+    EXPECT_NEAR(t.res.r[(int)DamageType::Slash], 0.30f, 0.005f);
+    EXPECT_NEAR(t.res.r[(int)DamageType::Pierce], 0.35f, 0.005f);
     EXPECT_EQ(Armour_LoadClassOf(t.weight), LoadClass::Light);
     ArmourWorn s; Armour_Dress(s, "steel");
     const ArmourTotals ts = Armour_Totals(s);

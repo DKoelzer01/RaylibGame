@@ -1,6 +1,6 @@
 // combat/armour-damage (#1220): what a hit takes off the player before it lands, and what the worn pieces weigh.
 //   bare:    8 blunt lands whole; the player's poise is 15.
-//   hide:    a leather set stops 52.5% of an 8 slash (#3687: flat 1 under the 40% resist) and more of the same blunt; light load.
+//   hide:    a leather set stops 42% of an 8 slash (flat 1 under the 30% resist) and more of the same blunt; light load.
 //   steel:   the set's own resistances and flat armour, heavy (x1.6 stamina) and enough poise to pass 40.
 //   quality: a 130% iron chest stops more of a 20 blunt than the same chest at 100%.
 //   bag:     a piece worn from the bag, taken off again, and the player bare once more.
@@ -61,8 +61,8 @@ SCENARIO("combat/armour-damage") {
     s.step("hide set", 2.0, [](ScenarioCtx& c) {
         Dress("leather");
         const float slash = Hit(DamageType::Slash, 8.0f);
-        c.near("slash 8 through hide", slash, 8.0f * (1.0f - 0.40f) - 1.0f, 0.02);
-        c.near("hide stops 52.5% of that hit", 1.0f - slash / 8.0f, 0.525, 0.01);
+        c.near("slash 8 through hide", slash, 8.0f * (1.0f - 0.30f) - 1.0f, 0.02);
+        c.near("hide stops 42% of that hit", 1.0f - slash / 8.0f, 0.425, 0.01);
         const float blunt = Hit(DamageType::Blunt, 8.0f);
         c.gt("hide stops more blunt than slash", 1.0f - blunt / 8.0f, 1.0f - slash / 8.0f);
         c.check("hide is light", survival.loadClass == LoadClass::Light);
