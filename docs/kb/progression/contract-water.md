@@ -5,8 +5,8 @@ kind: contract
 area: progression
 areas: [progression, water]
 topics: [water, pipes, fluids, factory]
-sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWaterPerUnit, src/engine/factory.h:AddWater, src/engine/factory.h:PumpWater, src/engine/factory.h:TankRoom, src/engine/rotationsources.h:kWheelDipArea, src/space/alchemy.cpp:Alchemy_PlanRun, src/space/alchemy.cpp:Alchemy_Update, docs/kb/water/contract-gameplay-queries.md, "decisions.md recorded 2026-11-27", src/engine/fluid.h:FlowAt, "#3004", "src/space/waterworks.cpp:Waterworks_ScanStats", "#3564"]
-paths: [src/engine/factory.cpp, src/space/waterworks.cpp, src/space/waterworks.h, src/engine/rotationsources.cpp, src/space/alchemy.cpp, src/engine/fluid.h]
+sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWaterPerUnit, src/engine/factorywater.h:Take, src/engine/factory.h:AddWater, src/engine/factory.h:PumpWater, src/engine/factory.h:TankRoom, src/engine/rotationsources.h:kWheelDipArea, src/space/alchemy.cpp:Alchemy_PlanRun, src/space/alchemy.cpp:Alchemy_Update, docs/kb/water/contract-gameplay-queries.md, "decisions.md recorded 2026-11-27", src/engine/fluid.h:FlowAt, "#3004", "src/space/waterworks.cpp:Waterworks_ScanStats", "#3564"]
+paths: [src/engine/factory.cpp, src/engine/factorywater.cpp, src/engine/factorywater.h, src/space/waterworks.cpp, src/space/waterworks.h, src/engine/rotationsources.cpp, src/space/alchemy.cpp, src/engine/fluid.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-22 37dbf6d2 kb-factcheck-progression1-3893
@@ -27,6 +27,12 @@ fluid cells.
   goes through the network's tank (`PipeTankNet_RunPass`): `Factory::AddWater` gets whole litres, each outlet a `Fluid::Pour`
   of whole units, the sub-litre rest stays in the tank (not saved). All world-water calls are `TakeUnits` / `PourUnits`.
 - **Version-gated scan, instrumented (#3564):** `Waterworks_Update` (`src/space/waterworks.cpp`) is called every sim step (`src/space/main.cpp`) and returns until its internal accumulator reaches 0.5 s. Each plot's part scan and pump routes are cached and rebuilt only when its `version` changed; every pass still handles each cached route (tank room, pumping). The networks are built only for a plot with a pump. Each plot's pass is wrapped in a profile zone named "waterworks scan", and `Waterworks_ScanStats().waterworksPartsScanned` (`src/space/waterworks.h`) counts every part a rebuild looks at; it only grows and the reader zeroes it (main thread).
+
+**S0 adapter (#5768).** The intake, the outlets and the water bucket ask `src/engine/factorywater.h:Take` / `Pour` /
+`Scoop` / `Tip` (integer um = 1 ml) first; `kNotS0` means the old water decides and `Fluid::` is called as above. The S0 side is a
+stub that always says so. S0 intake is credited to the network's tank in ml; what an S0 outlet has no room for goes back
+into the tank, and that network's next intake is that much smaller. A bucket scoops or pours half a m^3 or more, else
+nothing.
 
 **One tank per network (#3682), partly wired.** The game uses `pipetanknet` for membership (`PipeTankNet_BuildCells`) and
 for each pass's exchange (`PipeTankNet_RunPass`; pumps on one network share the tank; cell capacity does not limit a pass).
