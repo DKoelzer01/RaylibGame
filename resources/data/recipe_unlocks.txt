@@ -14,6 +14,8 @@ trip_hammer   | tier 2
 mixer         | tier 3
 rotary_sieve  | tier 2
 rotary_pump   | tier 2
+# (#3839) the bearing comes with iron and rotation (tier 2 is a GUESS)
+bearing       | tier 2
 # (#1271 L6c) the LV assembler comes with tier 4: it makes the LV packs tier 4's research needs
 lv_assembler  | tier 4
 # (#1427 L7b) the tiered machines come with their tier

@@ -18,6 +18,7 @@ Rotation::ConsumerSpec RotationPlot_Consumer(PartType t) {
     case PartType::RotarySieve: return Rotation::kSaw; // (#1734: 4 SU/RPM, 16 RPM, rated 32, as the saw)
     case PartType::RotaryPump: return Rotation::kMechPump; // (#1734: 4 SU/RPM, 8 RPM, rated 32)
     case PartType::BoreholeRig: return kPress; // (#2071: heavy work as the press, 8 SU/RPM; 1 unit per 4 s at its rated 32 RPM)
+    case PartType::Bearing: return Rotation::kBearing; // (#3839)
     case PartType::Dynamo: return Rotation::kDynamo; // (#1271 L3)
     case PartType::SteamLab: return Rotation::kSteamLab; // (#1271 L6)
     case PartType::Bellows: return Rotation::kBellows; // (#1271 L2)
@@ -42,7 +43,7 @@ Part RotationPlot_PartAt(PartType t, Int3 cell, int orient) {
 }
 
 bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out) {
-    if (!IsRotationPart(part.type)) return false;
+    if (!IsRotationPart(part.type) && part.type != PartType::Bearing) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(part, fp);
     if (fp.empty()) return false;
@@ -70,6 +71,9 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
         out.geom = MakeSource(cells, axis, { { hub, FaceOf(axis, +1) }, { hub, FaceOf(axis, -1) } }, Rotation::kWaterWheel, 0);
         break;
     }
+    case PartType::Bearing: // (#3839) one shaft port, on the back: the face opposite the one it turns things on
+        out.geom = MakeConsumer({ c0 }, axis, { { c0, FaceOf(axis, -out.axisSign) } }, Rotation::kBearing, true); // always running, as Create's: it loads any turning shaft, body or not
+        break;
     default: { // a machine: every outer face of its cells along its axis
         std::set<std::tuple<int, int, int>> in;
         for (const Cell& c : cells) in.insert({ c.x, c.y, c.z });
