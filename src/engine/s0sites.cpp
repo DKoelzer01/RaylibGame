@@ -1269,7 +1269,7 @@ TEST(S0Sites, InflowAndOutflowAgreeAtOpen) {
 
 double MeanDepthM(const Site& s, int i);
 
-// the largest and mean depth off the wet river columns, window a against window b, in the columns both have
+// the largest and mean difference in the river's depth, window a against window b, margin columns inside both
 std::pair<double, double> OffM(const Site& a, const Site& b, int W, int margin) {
     double worst = 0, sum = 0;
     int n = 0;
@@ -1319,7 +1319,7 @@ TEST(S0Sites, WindowsHalfAWindowApartAgree) {
     Config c = Small();
     c.window = 128;
     c.settleMaxTicks = 48000;
-    const auto src = std::make_shared<FnSource>(FallRiver(256));
+    const auto src = std::make_shared<FnSource>(FallRiver(280));
     Site a(c, src), b(c, src);
     a.update(232, 100);
     b.update(296, 100);
@@ -1327,9 +1327,11 @@ TEST(S0Sites, WindowsHalfAWindowApartAgree) {
     ASSERT_NE(b.window(), nullptr);
     ASSERT_EQ(b.originX() - a.originX(), 64);
     EXPECT_NEAR((double)a.sourceRateMm3s(), (double)b.sourceRateMm3s(), 0.02 * (double)a.sourceRateMm3s());
-    const auto [worst, meanOff] = OffM(a, b, 128, 0);
-    std::printf("s0sites two windows: depth off by at most %.3f m, mean %.3f m in the overlap\n", worst, meanOff);
-    EXPECT_LT(worst, 0.05);
+    const auto all = OffM(a, b, 128, 0), in = OffM(a, b, 128, 16); // 16: the edge's own tile, always 2D, with the source or outlet
+    std::printf("s0sites two windows: depth off by at most %.3f m, mean %.3f m in the overlap; %.3f, %.3f a tile in from the edges\n",
+                all.first, all.second, in.first, in.second);
+    EXPECT_LT(in.first, 0.05);
+    EXPECT_LT(all.second, 0.05);
 }
 
 // A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot.

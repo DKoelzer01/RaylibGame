@@ -1044,17 +1044,18 @@ void Hybrid::evaluate() {
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
     // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
     // back to 2D, a held rectangle is split there, and the region is recomputed
-    // (#4176) so does a tile with an open column on an outflow edge: a box has no way out there (its side on the grid's edge
-    // is a wall, the rating is the grid's), so it would dam the outlet. Cut along the edge: a row for south and north
+    // (#4176) so does a tile with water on an outflow edge: a box has no way out there (its side on the grid's edge is a
+    // wall, the rating is the grid's), so it would dam the outlet. Cut along the edge: a row for south and north
     std::vector<uint8_t> src(TX * TY, 0);
     auto outlet = [&](int side) { return g.config().edge[side] == Edge::ManningOutflow || g.config().edge[side] == Edge::FreeOutflow; };
+    auto wetAt = [&](int i, int j) { return P.at(i, j).depthUm >= mask.config().wetUm; };
     for (int i = 0; i < nx; ++i) {
-        if (outlet(South) && kb2[(size_t)i] < terr.nz) src[mask.tileOf(i, 0)] = 2;
-        if (outlet(North) && kb2[(size_t)(ny - 1) * nx + i] < terr.nz) src[mask.tileOf(i, ny - 1)] = 2;
+        if (outlet(South) && wetAt(i, 0)) src[mask.tileOf(i, 0)] = 2;
+        if (outlet(North) && wetAt(i, ny - 1)) src[mask.tileOf(i, ny - 1)] = 2;
     }
     for (int j = 0; j < ny; ++j) {
-        if (outlet(West) && kb2[(size_t)j * nx] < terr.nz) src[mask.tileOf(0, j)] = 1;
-        if (outlet(East) && kb2[(size_t)j * nx + nx - 1] < terr.nz) src[mask.tileOf(nx - 1, j)] = 1;
+        if (outlet(West) && wetAt(0, j)) src[mask.tileOf(0, j)] = 1;
+        if (outlet(East) && wetAt(nx - 1, j)) src[mask.tileOf(nx - 1, j)] = 1;
     }
     for (const Src& q : srcs)
         if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
