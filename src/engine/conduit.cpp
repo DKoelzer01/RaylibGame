@@ -1394,6 +1394,19 @@ TEST(Conduit, ATubeSplitsIntoTwoBranches) { // (#1695) a trunk, then two tubes f
     EXPECT_TRUE(r.ok) << r.why;
     EXPECT_FALSE(Conduit_CheckPlace(MakeRun(4, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {8, 0, 4} }), plot.occ, plot.runs, kGround, {}).ok)
         << "back along the trunk is still blocked";
+    // a tube spans [c - 1, c]: a branch toward -z overlaps one slot more of the x trunk than one toward +z
+    const ConduitRun low = MakeRun(5, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {32, 0, -36} });
+    const ConduitPlaceResult rz = Conduit_CheckPlace(low, plot.occ, plot.runs, kGround, {});
+    EXPECT_TRUE(rz.ok) << "-z from an x trunk: " << rz.why;
+    EXPECT_FALSE(Conduit_CheckPlace(MakeRun(6, ConduitKind::Tube, "tube", 2, { {32, 0, 5}, {32, 0, -36} }), plot.occ, plot.runs, kGround, {}).ok)
+        << "past the centreline from -z";
+    // and toward -x of a z trunk
+    Plot along;
+    along.put(MakeRun(1, ConduitKind::Tube, "tube", 2, { {4, 0, 0}, {4, 0, 32} }));
+    along.put(MakeRun(2, ConduitKind::Tube, "tube", 2, { {4, 0, 32}, {4, 0, 64} }));
+    const ConduitRun west = MakeRun(3, ConduitKind::Tube, "tube", 2, { {4, 0, 32}, {-36, 0, 32} });
+    const ConduitPlaceResult rx = Conduit_CheckPlace(west, along.occ, along.runs, kGround, {});
+    EXPECT_TRUE(rx.ok) << "-x from a z trunk: " << rx.why;
 }
 
 TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
