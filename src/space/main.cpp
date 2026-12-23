@@ -120,6 +120,7 @@
 #include "researchlabs.h"
 #include "events.h"
 #include "caravan.h"
+#include "trader_rel.h" // (#3212) TradeRel_Reset
 #include "settlements.h"
 #include "machinemodels.h"
 #include "artsubmit.h"
@@ -468,6 +469,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Claims_Reset(); // (#343)
         Events_Reset();
         Caravan_Reset(); // #3781 caravan visits
+        TradeRel_Reset(); // (#3212)
         Settlements_Reset(); // (#3189)
         SettlerSched_Reset(); // (#3776)
         Particles_Clear();

@@ -2188,6 +2188,10 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
   player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
   from anywhere only while the host has the trader switched on.
+- Planner, revertible (all numbers GUESS): relationship is a small host-owned table of our own, per trader and per player,
+  saved with the world, with one read function (a faction offset may be added inside it later). One limits table
+  (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst
+  price. No player names in prompts.
 
 ## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
 - The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices

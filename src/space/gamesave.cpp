@@ -25,6 +25,7 @@
 #include "playerrecord.h"
 #include "teamquests.h"
 #include "townquests.h"
+#include "trader_rel.h"
 #include "world.h"
 #include "ship.h"
 #include "survival.h"
@@ -470,6 +471,7 @@ void GameSave_Register() {
         Settlements_Save(f); // (#3189) food stock and settler ids
         Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
+        TradeRel_Save(f);    // (#3212) trader relationships
         Rocket_Save(f);
         Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
@@ -545,6 +547,7 @@ void GameSave_Register() {
         QuestBook_ClearPins(); // (#825) the record's pins come back with it
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
+        TradeRel_Reset(); // (#3212) a save without traderel lines: everyone neutral
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
         SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
@@ -580,6 +583,7 @@ void GameSave_Register() {
             if (Settlements_LoadLine(f, tok)) continue; // (#3189)
             if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
+            if (TradeRel_LoadLine(tok, f)) continue; // (#3212)
             if (Rocket_LoadLine(tok, f)) continue;
             if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;

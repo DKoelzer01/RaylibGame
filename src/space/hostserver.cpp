@@ -3753,7 +3753,8 @@ namespace {
                 TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
                 std::map<std::string, int64_t> items;
                 for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
-                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr); // the host keeps no copper
+                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr, // the host keeps no copper
+                                               TradeRel_Read(rm.record.uuid, gTradeStock.name));
                 if (!res.ok) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.reason }); return; }
                 auto before = AllAmounts(rm.inventory); // the CraftRequest case's delta pattern
                 if (deal.side == "sell") rm.inventory.add(deal.item, (int)deal.qty);

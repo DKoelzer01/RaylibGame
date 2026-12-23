@@ -71,7 +71,7 @@ SCENARIO("net/trade-host") {
         if (S.sentReq != 1) {
             S.sentReq = 1; S.t0 = c.t;
             const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 1, 0, "egg", 30, 120);
+            NetClient_Trade(S.bob, 1, 0, "egg", 30, 150);
             if (!Await(c, 1, n0)) return true;
             const MsgTradeResult sell = S.bob.trades.back(); // sell
             if (!c.check("selling 30 eggs was applied", sell.applied) || !c.check("and its reason is empty", sell.reason.empty())) return true;
@@ -80,7 +80,7 @@ SCENARIO("net/trade-host") {
         if (S.sentReq != 2) {
             S.sentReq = 2; S.t0 = c.t;
             const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 2, 1, "egg", 2, 120); // (side 1: the trader buys)
+            NetClient_Trade(S.bob, 2, 1, "egg", 2, 84); // (side 1: the trader buys; neutral pays/receives at best 125%/70%)
             if (!Await(c, 2, n0)) return true;
             const MsgTradeResult buy = S.bob.trades.back(); // buy
             if (!c.check("buying 2 eggs was applied", buy.applied) || !c.check("and its reason is empty", buy.reason.empty())) return true;
@@ -94,7 +94,7 @@ SCENARIO("net/trade-host") {
         if (S.sentReq != 1) {
             S.sentReq = 1; S.t0 = c.t;
             const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 1, 0, "egg", 30, 120); // (a reqId the host has already answered: wait for the NEW answer; the older one is not this step's)
+            NetClient_Trade(S.bob, 1, 0, "egg", 30, 150); // (a reqId the host has already answered: wait for the NEW answer; the older one is not this step's)
             if (!Await(c, 1, n0)) return true;
             const MsgTradeResult replay = S.bob.trades.back();
             if (!c.check("the replay was refused", !replay.applied) || !c.check("as a replay", replay.reason == "replay")) return true;
@@ -103,7 +103,7 @@ SCENARIO("net/trade-host") {
         if (S.sentReq != 3) {
             S.sentReq = 3; S.t0 = c.t;
             const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 3, 0, "egg", 5, 120); // (the trader's stock is 4 by now)
+            NetClient_Trade(S.bob, 3, 0, "egg", 5, 150); // (the trader's stock is 4 by now)
             if (!Await(c, 3, n0)) return true;
             const MsgTradeResult dry = S.bob.trades.back();
             if (!c.check("selling 5 eggs was refused", !dry.applied) || !c.check("as gone stock", dry.reason == "not enough stock")) return true;
