@@ -325,6 +325,12 @@ public:
     // eventDelay ticks later (in 2D: onto the column; in 3D: into the highest open cell, falling). Returns the apply
     // tick.
     int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
+    // (#4176) Pumps and buckets: applied at once, between ticks (main thread), in 2D and in a box alike, counted in edits. No
+    // event: the ordinary triggers decide the tier. Both return the um moved; 0 outside the grid or for um <= 0.
+    // take: min(um, columnWaterUm), in a box from the top cell down. pour: onto the column's water (its bed when dry), at
+    // rest; no higher than the lid, or the top layer under open sky, so it never overfills a cell: what does not fit is not added.
+    int64_t takeUm(int i, int j, int64_t um);
+    int64_t pourUm(int i, int j, int64_t um);
     void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
     void tick();       // one 25 ms tick: due edits, the step (substeps checking the ledgers), evaluate
     // reads
@@ -351,6 +357,8 @@ public:
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
+    // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
+    int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
