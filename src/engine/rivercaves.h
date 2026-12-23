@@ -1,13 +1,15 @@
 #ifndef RIVERCAVES_H
 #define RIVERCAVES_H
 
-// Caves meet rivers (#2516 step 5): an OFFLINE prototype of the underground record (contract v0: "sink, spring, discharge
-// share, cave level, mouth") and where the records go. Nothing in the game calls it: no terrain, water, cave or save
-// reads it, and the bake is not touched. Switch RAYLIBGAME_RIVER_CAVES (off by default): off, Build gives an empty set.
+// Caves meet rivers (#2516 step 5, contract v1.1 record 5): an OFFLINE prototype of the underground record and its
+// placement. Nothing in the game calls it: no terrain, water, cave or save reads it, and the bake is not touched. Switch
+// RAYLIBGAME_RIVER_CAVES (off by default): off, Build gives an empty set. Placement runs on a finished network; in S2 it
+// goes between the levels and the discharge.
 //
-// Record contract (kRiverCaveVersion): written by RiverCaves_Build after the river network, from (seed, network, ground,
-// strata); read by nobody yet. Units: directions body-local unit vectors, heights and levels m above sea level, areas m^2
-// of drainage (the discharge measure the network uses), lengths m. RiverCaves_Hash covers every field below.
+// Written by RiverCaves_Build from (seed, network, ground, strata); read by nobody yet. Units: points body-local m,
+// directions unit vectors, levels and heights m above sea level, areas m^2 of drainage, shares Q10 (1024 = all the flow;
+// the sink share, not the play flow share). Reach id = the bake cell of its upstream node. RiverCaves_Hash covers every
+// record field.
 
 #include <raylib.h>
 #include <cstdint>
@@ -17,58 +19,52 @@ class PlanetField;
 
 constexpr uint32_t kRiverCaveVersion = 1;
 
-// Where a small stream on karst goes underground.
+// Where a small stream entering karst goes underground; its bed below is dry down to the spring.
 struct SinkRecord {
-    int32_t node = -1;     // the river link it sinks at (piece id)
-    int32_t spring = -1;   // index into springs: always set
-    Vector3 dir{};
+    int32_t reach = -1;
+    float t = 0.0f;        // along the reach, 0..1
+    Vector3 point{};
     float level = 0.0f;    // the stream's water level there
+    uint16_t share = 1024; // ruled: the sunk bed is fully dry
+    int32_t spring = -1;   // index into springs: always set (no spring site, no sink)
+    float radius = 0.0f;   // of the passage
+    std::vector<Vector3> passage; // floor points, from under the sink to the spring (dry and walkable until #5335)
+    // Not part of the record (counts).
     float area = 0.0f;     // the surface drainage that goes under
-    float share = 0.0f;    // its share of its spring's discharge (0..1)
-    float path = 0.0f;     // m along the valley from the sink to the spring
+    float drop = 0.0f;     // river level at the sink less at the spring
 };
 
-enum class SpringSite : uint8_t {
-    ContactWall = 0, // a valley wall where the karst ends or the stream has joined a river of 4 km^2 or more
-    Wall = 1,        // a valley wall still in karst on a small stream
-    Bank = 2,        // no wall found in reach: at the water's edge
-    Outlet = 3,      // no drop found in reach: at the path's end (sea, lake or the search limit)
-};
-
-// Where the water comes back.
+// Where the water comes back, on a valley wall of a downstream river.
 struct SpringRecord {
-    int32_t node = -1;
-    SpringSite site = SpringSite::Wall;
-    Vector3 dir{};
-    float level = 0.0f;    // the receiving river's level
-    float height = 0.0f;   // the water's height at the mouth (level + 0.5; higher for a fall mouth)
-    float area = 0.0f;     // the sum of its sinks' areas: the discharge it returns
+    int32_t reach = -1;
+    float t = 0.0f;
+    Vector3 point{};       // the passage floor at the wall
+    float level = 0.0f;    // that floor
+    Vector3 outward{};     // out of the wall, toward the river
+    float river = 0.0f;    // the receiving river's level
+    bool contact = false;  // where the karst ends or a river of 4 km^2 or more is
 };
 
-// A level passage system behind a spring: the active one at the spring, dry ones at former river levels above it.
-struct CaveLevelRecord {
-    int32_t spring = -1;
-    float height = 0.0f;
-    bool active = false;
-};
-
-enum class MouthKind : uint8_t { Resurgence = 0, Dry = 1, Fall = 2 };
+enum class CaveLevelClass : uint8_t { Live = 0, Dry15 = 1, Dry40 = 2 };
+enum class MouthKind : uint8_t { Spring = 0, Dry = 1 };
 
 struct RiverMouthRecord {
     int32_t spring = -1;
-    MouthKind kind = MouthKind::Resurgence;
-    Vector3 dir{};
-    float height = 0.0f;   // the ground the mouth opens in
+    MouthKind kind = MouthKind::Spring;
+    CaveLevelClass level = CaveLevelClass::Live;
+    bool fall = false;     // the water leaves the mouth as a fall (cause: spring)
+    Vector3 point{};
+    Vector3 outward{};
 };
 
 struct RiverCaveSet {
     std::vector<SinkRecord> sinks;
     std::vector<SpringRecord> springs;
-    std::vector<CaveLevelRecord> levels;
     std::vector<RiverMouthRecord> mouths;
-    // Counts for the judge, not part of the record.
-    int karstNodes = 0, headSinks = 0; // headSinks: of streams that rise on the karst
-    double karstStreamKm = 0.0; // stream length on karst under 4 km^2, before any sinks
+    // Counts for the judge, not part of the record. An entry: a stream under 4 km^2 that comes onto karst and runs far
+    // enough on it to sink. Rejected entries by the furthest any of its tries got.
+    int entries = 0, noDrop = 0, noWall = 0, noPassage = 0;
+    int headStreams = 0;   // streams that rise on karst and run as far: not "entering", not sunk
 };
 
 bool RiverCaves_Enabled();

@@ -10,15 +10,18 @@
 #include <unordered_map>
 
 namespace {
-// All GUESSES for the prototype; the step 5 page fixes them.
-constexpr float kSinkMaxArea = 4.0e6f;   // ruled default: karst province AND under 4 km^2
+// All GUESSES for the prototype unless the step 5 page fixes them.
+constexpr float kSinkMaxArea = 4.0e6f;   // ruled: karst province AND under 4 km^2
 constexpr float kSinkMinArea = 0.9e6f;   // less than this left on the surface: no stream to sink
 constexpr float kRunMin = 60.0f, kRunSpan = 140.0f; // m of stream on karst before it goes under
-constexpr float kPathMin = 200.0f, kPathMax = 4000.0f;
-constexpr float kDrop = 5.0f;            // m of river fall between sink and spring
+constexpr float kPathMax = 3000.0f;      // m along the river searched
+constexpr float kSpringReach = 1500.0f;  // page: within 1.5 km
+constexpr float kDrop = 5.0f;            // page: the spring's river 5 m+ lower
+constexpr float kSlopeMin = 0.01f, kSlopeMax = 0.05f; // page: the passage falls 1-5%
+constexpr float kRoof = 3.0f;            // page: 3 m+ of roof
+constexpr float kMouthZone = 30.0f;      // m from the spring where the passage runs out through the wall (no roof rule)
 constexpr float kWallRise = 6.0f, kWallRun = 30.0f, kWallReach = 120.0f, kWallStep = 5.0f;
-constexpr float kOldLevels[2] = { 12.0f, 28.0f }; // former river levels over today's
-constexpr uint32_t kFallPercent = 8;     // of wall springs with the height for it
+constexpr uint32_t kFallOneIn = 20;      // page: at most 1 in 20 springs
 
 uint32_t Mix(uint32_t a) { a ^= a >> 16; a *= 0x7feb352du; a ^= a >> 15; a *= 0x846ca68bu; a ^= a >> 16; return a; }
 // By place (1 m), not node number: a site keeps its numbers when other rivers change.
@@ -30,9 +33,7 @@ uint32_t PlaceHash(unsigned seed, Vector3 p, uint32_t salt) {
 // over kWallRun from where the ground first stands over the water.
 struct Wall {
     bool found = false;
-    Vector3 foot{};          // where the ground first stands 0.5 m over the water
-    float footH = 0.0f;
-    float top = 0.0f;        // the highest ground sampled on that bank
+    float top = 0.0f;
     std::vector<std::pair<Vector3, float>> profile; // (dir, ground) from the foot out
 };
 
@@ -47,7 +48,7 @@ Wall FindWall(const PlanetField& f, Vector3 a, Vector3 b, float level, float hal
         for (float off = halfWidth + 2.0f; off <= halfWidth + kWallReach; off += kWallStep) {
             const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(up, f.radius), Vector3Scale(side, bank ? off : -off)));
             const float g = f.elevation(d);
-            if (!foot && g >= level + 0.5f) { foot = true; footOff = off; w.foot = d; w.footH = g; w.top = g; }
+            if (!foot && g >= level + 0.5f) { foot = true; footOff = off; w.top = g; }
             if (!foot) continue;
             w.profile.push_back({ d, g });
             w.top = std::max(w.top, g);
@@ -56,6 +57,53 @@ Wall FindWall(const PlanetField& f, Vector3 a, Vector3 b, float level, float hal
         if (w.found && (!best.found || w.top > best.top)) best = std::move(w);
     }
     return best;
+}
+
+// The first place on the wall whose ground stands an opening's height over floor. False: the wall does not reach.
+bool WallPoint(const PlanetField& f, const Wall& w, float floor, float opening, Vector3& point) {
+    for (const auto& q : w.profile)
+        if (q.second >= floor + opening) { point = Vector3Scale(q.first, f.radius + floor); return true; }
+    return false;
+}
+
+// A passage from under the sink to the spring's floor, falling kSlopeMin..kSlopeMax: straight, else bowed to one side.
+// Every sample but the mouth's has kRoof of ground over it (so no river or lake above drains in); the mouth's stand over
+// any water there.
+bool Passage(const PlanetField& f, Vector3 sink, float sinkLevel, Vector3 spring, float floor, float radius, std::vector<Vector3>& out) {
+    const float R = f.radius, height = 1.8f * radius;
+    const Vector3 d0 = Vector3Normalize(sink), d1 = Vector3Normalize(spring);
+    const float chord = Vector3Distance(d0, d1) * R;
+    if (chord < 20.0f || chord > kSpringReach) return false;
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(d0, Vector3Subtract(d1, d0)));
+    for (float bow : { 0.0f, 60.0f, -60.0f, 150.0f, -150.0f, 300.0f, -300.0f }) {
+        const int steps = std::max(2, (int)ceilf((chord + 2.0f * fabsf(bow)) / 10.0f));
+        std::vector<Vector3> dirs(steps + 1);
+        std::vector<float> at(steps + 1, 0.0f); // m from the sink
+        for (int i = 0; i <= steps; ++i) {
+            const float u = (float)i / steps;
+            dirs[i] = Vector3Normalize(Vector3Add(Vector3Lerp(d0, d1, u), Vector3Scale(side, bow * 4.0f * u * (1.0f - u) / R)));
+            if (i) at[i] = at[i - 1] + Vector3Distance(dirs[i - 1], dirs[i]) * R;
+        }
+        const float len = at[steps];
+        // The steepest allowed fall that still starts under the sink's bed.
+        const float slope = std::min(kSlopeMax, (sinkLevel - kRoof - height - floor) / len);
+        if (slope < kSlopeMin) continue;
+        bool ok = true;
+        for (int i = 0; i <= steps && ok; ++i) {
+            const float h = floor + slope * (len - at[i]);
+            if (len - at[i] > kMouthZone) ok = f.elevation(dirs[i]) >= h + height + kRoof;
+            else {
+                const float w = f.waterElevation(dirs[i]);
+                ok = w == PlanetField::kNoWater || w < h;
+            }
+        }
+        if (!ok) continue;
+        out.clear();
+        for (int i = 0; i <= steps; ++i)
+            if (i % 3 == 0 || i == steps) out.push_back(Vector3Scale(dirs[i], R + floor + slope * (len - at[i])));
+        return true;
+    }
+    return false;
 }
 } // namespace
 
@@ -68,6 +116,7 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
     if (!net) return out;
     const int M = net->nodeCount();
     const unsigned seed = f.terrainSeed();
+    const float scale = f.strataHeightScale();
     std::vector<RiverNetwork::Node> n(M);
     std::vector<uint8_t> karst(M, 0);
     std::vector<int> indeg(M, 0), topo;
@@ -81,106 +130,114 @@ RiverCaveSet RiverCaves_Build(const PlanetField& f) {
     for (size_t i = 0; i < topo.size(); ++i) { const int p = n[topo[i]].parent; if (p >= 0 && --indeg[p] == 0) topo.push_back(p); }
 
     auto len = [&](int k) { return Vector3Distance(n[k].a, n[k].b); };
-    std::vector<float> lost(M, 0.0f);   // drainage gone under and not yet back
-    std::vector<float> run(M, 0.0f);    // m of surface stream on karst down to and with this link
+    std::vector<float> lost(M, 0.0f);    // drainage gone under and not yet back
+    std::vector<float> run(M, 0.0f);     // m of surface stream on karst down to and with this link
     std::vector<float> runArea(M, 0.0f); // of the tributary that run came from
-    std::vector<uint8_t> fromHead(M, 1); // that run began where the stream rises
-    std::vector<int> kids(M, 0);
-    for (int k = 0; k < M; ++k) if (n[k].parent >= 0) ++kids[n[k].parent];
+    std::vector<uint8_t> entered(M, 0);  // that run came onto the karst from other rock
+    std::vector<uint8_t> tried(M, 0);    // 0 no try yet; else the furthest reject: 2 no drop, 3 no wall, 4 no passage
+    std::vector<uint8_t> headSeen(M, 0); // that run's head stream is counted
+    std::vector<uint8_t> otherRock(M, 0); // a stream off other rock runs in here
+    for (int k = 0; k < M; ++k) if (n[k].parent >= 0 && !karst[k]) otherRock[n[k].parent] = 1;
     std::unordered_map<int, int> springAt;
-    std::vector<Wall> springWall;        // per spring
-    std::vector<float> lowestSink;       // per spring: its sinks' lowest level
+    std::vector<float> lowestSink;       // per spring
+    std::vector<Wall> springWall;
     std::unordered_map<int, Wall> walls; // FindWall by node
     auto wallAt = [&](int x) -> const Wall& {
         auto it = walls.find(x);
         if (it == walls.end()) it = walls.emplace(x, FindWall(f, n[x].a, n[x].b, n[x].la, n[x].halfWidth)).first;
         return it->second;
     };
+    auto reject = [&](int state) { if (state == 2) ++out.noDrop; else if (state == 3) ++out.noWall; else if (state == 4) ++out.noPassage; };
 
     for (int k : topo) { // sources first: every sink upstream of k is placed when k is visited
         const RiverNetwork::Node& s = n[k];
         const int p = s.parent;
-        if (karst[k]) {
-            ++out.karstNodes;
-            if (s.area < kSinkMaxArea) out.karstStreamKm += len(k) / 1000.0;
-        }
         const float surface = s.area - lost[k];
-        run[k] = karst[k] && surface >= kSinkMinArea ? run[k] + len(k) : 0.0f;
-        if (!karst[k] && kids[k] > 0) fromHead[k] = 0;
+        const bool on = karst[k] && surface >= kSinkMinArea && surface < kSinkMaxArea;
+        const float before = run[k];
+        if (on && otherRock[k]) entered[k] = 1;
+        run[k] = on ? before + len(k) : 0.0f;
         const float need = kRunMin + kRunSpan * (PlaceHash(seed, s.a, 0x51u) % 1024u) / 1024.0f;
-        const bool sinks = karst[k] && surface >= kSinkMinArea && surface < kSinkMaxArea && run[k] >= need && p >= 0;
-        if (!sinks) {
-            if (p >= 0 && run[k] > 0.0f && surface > runArea[p]) { runArea[p] = surface; run[p] = run[k]; fromHead[p] = fromHead[k]; }
-            continue;
-        }
-        // The spring: down the valley until the river has dropped, preferring a wall where the karst ends or a main river is.
-        int contact = -1, wall = -1, bank = -1, last = k;
-        float contactPath = 0.0f, wallPath = 0.0f, bankPath = 0.0f, lastPath = len(k);
-        float path = len(k);
-        for (int x = p; x >= 0 && path <= kPathMax; path += len(x), x = n[x].parent) {
-            last = x; lastPath = path;
-            if (n[x].inLake) break;
-            if (path < kPathMin || s.la - n[x].la < kDrop) continue;
-            const bool exit = !karst[x] || n[x].area >= kSinkMaxArea;
-            if (bank < 0 && exit) { bank = x; bankPath = path; }
-            if (!exit && wall >= 0) continue; // (only a contact wall can still beat it)
-            if (!wallAt(x).found) continue;
-            if (exit) { contact = x; contactPath = path; break; }
-            wall = x; wallPath = path;
-        }
-        const int node = contact >= 0 ? contact : wall >= 0 ? wall : bank >= 0 ? bank : last;
-        const float along = contact >= 0 ? contactPath : wall >= 0 ? wallPath : bank >= 0 ? bankPath : lastPath;
-        const SpringSite site = contact >= 0 ? SpringSite::ContactWall : wall >= 0 ? SpringSite::Wall : bank >= 0 ? SpringSite::Bank : SpringSite::Outlet;
-
-        const float sunk = surface;
-        for (int x = p; x >= 0 && x != node; x = n[x].parent) lost[x] += sunk;
-        out.headSinks += fromHead[k];
-
-        auto it = springAt.find(node);
-        if (it == springAt.end()) {
-            const RiverNetwork::Node& r = n[node];
-            SpringRecord sp;
-            sp.node = node; sp.site = site; sp.level = r.la; sp.height = r.la + 0.5f;
-            const Wall w = site == SpringSite::ContactWall || site == SpringSite::Wall ? wallAt(node) : Wall{};
-            sp.dir = w.found ? w.foot : Vector3Normalize(r.a);
-            it = springAt.emplace(node, (int)out.springs.size()).first;
-            out.springs.push_back(sp);
-            springWall.push_back(w);
-            lowestSink.push_back(s.la);
-        }
-        out.springs[it->second].area += sunk;
-        lowestSink[it->second] = std::min(lowestSink[it->second], s.la);
-        out.sinks.push_back({ k, it->second, Vector3Normalize(s.a), s.la, sunk, 0.0f, along });
-    }
-    // Mouths and cave levels, once every sink of a spring is known.
-    for (int id = 0; id < (int)out.springs.size(); ++id) {
-        SpringRecord& sp = out.springs[id];
-        const Wall& w = springWall[id];
-        MouthKind kind = MouthKind::Resurgence;
-        Vector3 at = sp.dir;
-        float atH = w.footH;
-        // A fall mouth: the water comes out high on the wall (under every sink that feeds it).
-        const uint32_t h = PlaceHash(seed, n[sp.node].a, 0xfa11u);
-        const float rise = 6.0f + (float)((h >> 8) & 7u);
-        if (w.found && h % 100u < kFallPercent && sp.level + rise < lowestSink[id] - 2.0f)
-            for (const auto& q : w.profile)
-                if (q.second >= sp.level + rise) { kind = MouthKind::Fall; at = q.first; atH = q.second; sp.height = sp.level + rise; sp.dir = at; break; }
-        out.levels.push_back({ id, sp.height, true });
-        if (!w.found) continue;
-        out.mouths.push_back({ id, kind, at, atH });
-        // Dry levels at former river levels, where the wall reaches them and they stay under the sinks.
-        for (float over : kOldLevels) {
-            const float lv = sp.level + over;
-            if (lv >= lowestSink[id] - 3.0f || lv <= sp.height + 4.0f) continue;
-            for (const auto& q : w.profile)
-                if (q.second >= lv) {
-                    out.levels.push_back({ id, lv, false });
-                    out.mouths.push_back({ id, MouthKind::Dry, q.first, q.second });
-                    break;
+        bool sunkHere = false;
+        if (on && run[k] >= need && p >= 0) {
+            if (!entered[k]) {
+                if (!headSeen[k]) { headSeen[k] = 1; ++out.headStreams; }
+            } else {
+                if (!tried[k]) ++out.entries;
+                const float t = std::clamp((need - before) / std::max(1.0f, len(k)), 0.0f, 1.0f);
+                const Vector3 point = Vector3Lerp(s.a, s.b, t);
+                const float level = s.la + (s.lb - s.la) * t;
+                const float radius = 1.8f + 0.8f * (PlaceHash(seed, s.a, 0x7adu) % 1024u) / 1024.0f;
+                const float opening = 1.8f * radius;
+                int state = 2;
+                float path = len(k);
+                for (int x = p; x >= 0 && path <= kPathMax && !sunkHere; path += len(x), x = n[x].parent) {
+                    const RiverNetwork::Node& r = n[x];
+                    if (r.inLake) break;
+                    if (level - r.la < kDrop || Vector3Distance(r.a, point) > kSpringReach) continue;
+                    state = std::max(state, 3);
+                    const Wall& w = wallAt(x);
+                    if (!w.found) continue;
+                    state = 4;
+                    SinkRecord sink;
+                    sink.reach = s.cell; sink.t = t; sink.point = point; sink.level = level; sink.radius = radius; sink.area = surface;
+                    auto it = springAt.find(x);
+                    if (it == springAt.end()) {
+                        SpringRecord sp;
+                        sp.reach = r.cell; sp.river = r.la; sp.level = r.la + 0.5f;
+                        sp.contact = !karst[x] || r.area >= kSinkMaxArea;
+                        Vector3 at;
+                        if (!WallPoint(f, w, sp.level, opening, at) || !Passage(f, point, level, at, sp.level, radius, sink.passage)) continue;
+                        // A fall mouth: 5-15 m over the river on a limestone wall, the passage still fitting.
+                        const uint32_t h = PlaceHash(seed, r.a, 0xfa11u);
+                        const float high = r.la + 5.0f + (float)((h >> 8) % 11u);
+                        Vector3 up;
+                        std::vector<Vector3> fallPassage;
+                        if (h % kFallOneIn == 0u && WallPoint(f, w, high, opening, up) &&
+                            Strata_RockAt(f.strataColumn(Vector3Normalize(up)), high / scale, seed) == RockType::Limestone &&
+                            Passage(f, point, level, up, high, radius, fallPassage)) {
+                            at = up; sp.level = high; sink.passage = std::move(fallPassage);
+                        }
+                        sp.point = at;
+                        const Vector3 n0 = Vector3Normalize(at);
+                        const Vector3 to = Vector3Subtract(r.a, at);
+                        sp.outward = Vector3Normalize(Vector3Subtract(to, Vector3Scale(n0, Vector3DotProduct(to, n0))));
+                        it = springAt.emplace(x, (int)out.springs.size()).first;
+                        out.springs.push_back(sp);
+                        lowestSink.push_back(level);
+                        springWall.push_back(w);
+                    } else if (!Passage(f, point, level, out.springs[it->second].point, out.springs[it->second].level, radius, sink.passage)) {
+                        continue;
+                    }
+                    const int id = it->second;
+                    sink.spring = id;
+                    sink.drop = level - out.springs[id].river;
+                    lowestSink[id] = std::min(lowestSink[id], level);
+                    out.sinks.push_back(std::move(sink));
+                    for (int y = p; y >= 0 && y != x; y = n[y].parent) lost[y] += surface;
+                    sunkHere = true;
                 }
+                if (!sunkHere) tried[k] = (uint8_t)std::max<int>(tried[k], state);
+            }
+        }
+        if (sunkHere) continue; // this stream is under: it carries no run or reject on
+        if (p >= 0 && run[k] > 0.0f && surface > runArea[p]) {
+            runArea[p] = surface; run[p] = run[k]; entered[p] |= entered[k]; headSeen[p] = headSeen[k]; tried[p] = tried[k];
+        } else reject(tried[k]); // the stream ends here (left the karst, grew past 4 km^2 or joined a bigger one)
+    }
+    // Mouths, once every sink of a spring is known: the spring, and dry levels at +15 and +40 m where the wall reaches
+    // them under every sink that feeds it (the roof).
+    for (int id = 0; id < (int)out.springs.size(); ++id) {
+        const SpringRecord& sp = out.springs[id];
+        const bool fall = sp.level - sp.river >= 5.0f;
+        out.mouths.push_back({ id, MouthKind::Spring, CaveLevelClass::Live, fall, sp.point, sp.outward });
+        for (int c = 0; c < 2; ++c) {
+            const float lv = sp.river + (c ? 40.0f : 15.0f);
+            Vector3 at;
+            if (lv + 3.6f + kRoof > lowestSink[id] || lv <= sp.level + 5.0f || !WallPoint(f, springWall[id], lv, 3.6f, at)) continue;
+            out.mouths.push_back({ id, MouthKind::Dry, c ? CaveLevelClass::Dry40 : CaveLevelClass::Dry15, false, at, sp.outward });
         }
     }
-    for (SinkRecord& s : out.sinks) s.share = s.area / out.springs[s.spring].area;
     return out;
 }
 
@@ -192,9 +249,11 @@ uint64_t RiverCaves_Hash(const RiverCaveSet& set) {
         for (unsigned char c : b) { h ^= c; h *= 1099511628211ull; }
     };
     mix(kRiverCaveVersion);
-    for (const SinkRecord& s : set.sinks) { mix(s.node); mix(s.spring); mix(s.dir); mix(s.level); mix(s.area); mix(s.share); mix(s.path); }
-    for (const SpringRecord& s : set.springs) { mix(s.node); mix(s.site); mix(s.dir); mix(s.level); mix(s.height); mix(s.area); }
-    for (const CaveLevelRecord& l : set.levels) { mix(l.spring); mix(l.height); mix(l.active); }
-    for (const RiverMouthRecord& m : set.mouths) { mix(m.spring); mix(m.kind); mix(m.dir); mix(m.height); }
+    for (const SinkRecord& s : set.sinks) {
+        mix(s.reach); mix(s.t); mix(s.point); mix(s.level); mix(s.share); mix(s.spring); mix(s.radius);
+        for (const Vector3& p : s.passage) mix(p);
+    }
+    for (const SpringRecord& s : set.springs) { mix(s.reach); mix(s.t); mix(s.point); mix(s.level); mix(s.outward); mix(s.river); mix(s.contact); }
+    for (const RiverMouthRecord& m : set.mouths) { mix(m.spring); mix(m.kind); mix(m.level); mix(m.fall); mix(m.point); mix(m.outward); }
     return h;
 }

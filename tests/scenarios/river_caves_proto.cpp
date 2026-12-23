@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -42,12 +43,13 @@ void PlanetMap(const PlanetField& f, const RiverCaveSet& set, const std::string&
             ImageDrawPixel(&img, x, y, Ground(f, d, e, 0.75f + e / 900.0f));
         }
     }
-    auto dot = [&](Vector3 d, Color c) {
+    auto dot = [&](Vector3 p, Color c) {
+        const Vector3 d = Vector3Normalize(p);
         const int x = (int)((atan2f(d.z, d.x) + PI) / (2.0f * PI) * W), y = (int)((0.5f - asinf(std::clamp(d.y, -1.0f, 1.0f)) / PI) * H);
         ImageDrawRectangle(&img, x - 1, y - 1, 3, 3, c);
     };
-    for (const SpringRecord& s : set.springs) dot(s.dir, Color{ 0, 110, 255, 255 });
-    for (const SinkRecord& s : set.sinks) dot(s.dir, RED);
+    for (const SpringRecord& s : set.springs) dot(s.point, Color{ 0, 110, 255, 255 });
+    for (const SinkRecord& s : set.sinks) dot(s.point, RED);
     ExportImage(img, path.c_str());
     UnloadImage(img);
 }
@@ -61,10 +63,10 @@ void CloseMap(const PlanetField& f, const RiverNetwork& net, const RiverCaveSet&
     size_t best = 0; int bestN = -1;
     for (size_t i = 0; i < set.sinks.size(); ++i) {
         int c = 0;
-        for (const SinkRecord& s : set.sinks) c += Vector3Distance(s.dir, set.sinks[i].dir) * R < 0.4f * kSpan;
+        for (const SinkRecord& s : set.sinks) c += Vector3Distance(Vector3Normalize(s.point), Vector3Normalize(set.sinks[i].point)) * R < 0.4f * kSpan;
         if (c > bestN) { bestN = c; best = i; }
     }
-    const Vector3 d0 = set.sinks[best].dir;
+    const Vector3 d0 = Vector3Normalize(set.sinks[best].point);
     const Vector3 a1 = Vector3Normalize(Vector3CrossProduct(d0, fabsf(d0.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
     const Vector3 a2 = Vector3CrossProduct(d0, a1);
     printf("RCAVE close map %.0f m round (%.5f %.5f %.5f), %d sinks near\n", kSpan, d0.x, d0.y, d0.z, bestN);
@@ -94,23 +96,26 @@ void CloseMap(const PlanetField& f, const RiverNetwork& net, const RiverCaveSet&
         ImageDrawLineEx(&img, a, b, w, c);
     };
     std::vector<uint8_t> dry(net.nodeCount(), 0);
+    std::unordered_map<int, int> byCell;
+    for (int k = 0; k < net.nodeCount(); ++k) byCell[net.node(k).cell] = k;
     for (const SinkRecord& s : set.sinks)
-        for (int x = s.node; x >= 0 && x != set.springs[s.spring].node; x = net.node(x).parent) dry[x] = 1;
+        for (int x = net.node(byCell[s.reach]).parent; x >= 0 && net.node(x).cell != set.springs[s.spring].reach; x = net.node(x).parent) dry[x] = 1;
     for (int k = 0; k < net.nodeCount(); ++k) {
         const RiverNetwork::Node nd = net.node(k);
         line(pix(nd.a), pix(nd.b), nd.area >= 4.0e6f ? 4 : 2, dry[k] ? Color{ 130, 100, 70, 255 } : Color{ 20, 90, 200, 255 });
     }
-    for (const SinkRecord& s : set.sinks) line(pix(s.dir), pix(set.springs[s.spring].dir), 1, Color{ 120, 0, 160, 255 });
+    for (const SinkRecord& s : set.sinks)
+        for (size_t i = 1; i < s.passage.size(); ++i) line(pix(s.passage[i - 1]), pix(s.passage[i]), 2, Color{ 150, 0, 190, 255 });
     auto dot = [&](Vector3 d, int r, Color c) {
         const Vector2 p = pix(d);
         if (p.x < 0 || p.y < 0 || p.x >= N || p.y >= N) return;
         ImageDrawCircleV(&img, p, r + 2, BLACK);
         ImageDrawCircleV(&img, p, r, c);
     };
-    for (const SpringRecord& s : set.springs) dot(s.dir, 7, Color{ 0, 220, 255, 255 });
     for (const RiverMouthRecord& m : set.mouths)
-        if (m.kind != MouthKind::Resurgence) dot(m.dir, 4, m.kind == MouthKind::Fall ? WHITE : Color{ 40, 40, 40, 255 });
-    for (const SinkRecord& s : set.sinks) dot(s.dir, 7, RED);
+        if (m.kind == MouthKind::Dry) dot(m.point, 3, Color{ 40, 40, 40, 255 });
+    for (const SpringRecord& s : set.springs) dot(s.point, 7, s.level - s.river >= 5.0f ? WHITE : Color{ 0, 220, 255, 255 });
+    for (const SinkRecord& s : set.sinks) dot(s.point, 7, RED);
     ImageDrawRectangle(&img, 30, N - 40, (int)(1000.0f / kPx), 8, BLACK); // 1 km
     ExportImage(img, path.c_str());
     UnloadImage(img);
@@ -137,36 +142,37 @@ SCENARIO("worldgen/river-caves-proto") {
         const float R = f.radius;
         bool all = true;
         for (const SinkRecord& s : set.sinks)
-            all = all && s.spring >= 0 && s.spring < (int)set.springs.size() && set.springs[s.spring].level <= s.level;
-        c.check("every sink has a spring no higher than itself", all);
-        int site[4] = {}, kind[3] = {}, dry = 0;
-        for (const SpringRecord& s : set.springs) ++site[(int)s.site];
-        for (const RiverMouthRecord& m : set.mouths) ++kind[(int)m.kind];
-        for (const CaveLevelRecord& l : set.levels) dry += !l.active;
+            all = all && s.spring >= 0 && s.spring < (int)set.springs.size() && s.passage.size() >= 2 && set.springs[s.spring].level < s.level;
+        c.check("every sink has a passage to a spring below it", all);
+        int contact = 0, falls = 0, dry15 = 0, dry40 = 0;
+        for (const SpringRecord& s : set.springs) contact += s.contact;
+        for (const RiverMouthRecord& m : set.mouths) {
+            falls += m.fall; dry15 += m.level == CaveLevelClass::Dry15; dry40 += m.level == CaveLevelClass::Dry40;
+        }
         printf("RCAVE seed %u version %u hash %016llx\n", f.terrainSeed(), kRiverCaveVersion, (unsigned long long)RiverCaves_Hash(set));
-        printf("RCAVE karst links %d, karst stream under 4 km2 %.0f km; sinks %zu (%d of streams rising on karst), springs %zu\n",
-               set.karstNodes, set.karstStreamKm, set.sinks.size(), set.headSinks, set.springs.size());
-        printf("RCAVE springs by site: contact wall %d, wall %d, bank %d, outlet %d\n", site[0], site[1], site[2], site[3]);
-        printf("RCAVE mouths: resurgence %d, dry %d, fall %d; cave levels %zu (%d dry)\n", kind[0], kind[1], kind[2], set.levels.size(), dry);
-        std::vector<float> nn, path, straight, drop, snn;
+        printf("RCAVE karst entries %d: sinks %zu, rejected %d no 5 m drop, %d no wall, %d no passage; springs %zu (%d at a contact); streams rising on karst (not sunk) %d\n",
+               set.entries, set.sinks.size(), set.noDrop, set.noWall, set.noPassage, set.springs.size(), contact, set.headStreams);
+        printf("RCAVE mouths %zu: spring %zu (%d with a fall), dry +15 m %d, dry +40 m %d\n", set.mouths.size(), set.springs.size(), falls, dry15, dry40);
+        auto dist = [&](Vector3 a, Vector3 b) { return Vector3Distance(Vector3Normalize(a), Vector3Normalize(b)) * R; };
+        std::vector<float> nn, snn, straight, along, drop;
         for (size_t i = 0; i < set.sinks.size(); ++i) {
             const SinkRecord& a = set.sinks[i];
-            float m = 1e30f;
-            for (size_t j = 0; j < set.sinks.size(); ++j) if (i != j) m = std::min(m, Vector3Distance(a.dir, set.sinks[j].dir) * R);
+            float m = 1e30f, L = 0.0f;
+            for (size_t j = 0; j < set.sinks.size(); ++j) if (i != j) m = std::min(m, dist(a.point, set.sinks[j].point));
             if (m < 1e29f) nn.push_back(m);
-            const SpringRecord& sp = set.springs[a.spring];
-            path.push_back(a.path);
-            straight.push_back(Vector3Distance(a.dir, sp.dir) * R);
-            drop.push_back(a.level - sp.level);
+            for (size_t j = 1; j < a.passage.size(); ++j) L += dist(a.passage[j - 1], a.passage[j]);
+            along.push_back(L);
+            straight.push_back(dist(a.point, set.springs[a.spring].point));
+            drop.push_back(a.drop);
         }
         for (size_t i = 0; i < set.springs.size(); ++i) {
             float m = 1e30f;
-            for (size_t j = 0; j < set.springs.size(); ++j) if (i != j) m = std::min(m, Vector3Distance(set.springs[i].dir, set.springs[j].dir) * R);
+            for (size_t j = 0; j < set.springs.size(); ++j) if (i != j) m = std::min(m, dist(set.springs[i].point, set.springs[j].point));
             if (m < 1e29f) snn.push_back(m);
         }
         Quartiles("sink to nearest sink m", nn);
         Quartiles("spring to nearest spring m", snn);
-        Quartiles("sink to spring along valley m", path);
+        Quartiles("passage length m", along);
         Quartiles("sink to spring straight m", straight);
         Quartiles("sink to spring river drop m", drop);
         fflush(stdout);
