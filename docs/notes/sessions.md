@@ -277,6 +277,9 @@ through). Every other rule here applies. A local model knows less and guesses mo
   run yourself. CI red or conflicts on a `ready` PR reach the board inbox once per head SHA; fix and push. It also
   retargets a stacked PR after its base merges. The coordinator keeps staging -> develop -> main (the user's OK after a
   playtest).
+- **A "PR checks" run of yours with jobs queued but never starting (#5754):** not a plain `gh run cancel` ("CI ok" has
+  `if: always()` and queues again). `gh run cancel <run> --force`, then `gh run rerun <run> --failed`; on a superseded
+  head only the force-cancel. Your own runs only.
 - Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat`
   before pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
 - Commit trailers: `Co-Authored-By: Claude <your model, e.g. Opus 5.5 or Sonnet 5.5> <noreply@anthropic.com>` (the model that wrote the
