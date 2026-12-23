@@ -61,8 +61,8 @@ SCENARIO("build/multiblock-ghost") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 90.0;
-    // (#5786) Software rendering (no GPU) can't finish this in the wall limit at the default settings: min preset, half
-    // render scale and minimal shadows. No check here judges the picture's quality.
+    // (#5786) Timed out on llvmpipe, likely rendering cost: min preset, half render scale and minimal shadows.
+    // No check here judges the picture's quality.
     s.env = { { "RAYLIBGAME_SETTINGS", "min" }, { "RAYLIBGAME_RENDER_SCALE", "50" } };
     s.step("a large tank controller alone in a plot", 20.0, [](ScenarioCtx& c) {
         Scene_SetShadowsMinimal(true); // (RAYLIBGAME_SHADOWS_MINIMAL does not take from a scenario)
