@@ -1084,12 +1084,13 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
         if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); !e || e[0] != '0') computeCliffBands(strata, T);
     }
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
-    computeWet(); // #1989
     if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
         std::vector<Pond> kept;
         for (const Pond& q : pondList) if (pondKeep(q)) kept.push_back(q);
         pondList.swap(kept);
     }
+    computeWet();   // #1989
+    computeShore(); // #1980
     computeHash();
     buildSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     {   // #605: where the time went (wall seconds; the faces' parts are summed over the faces = thread seconds)
@@ -1158,6 +1159,58 @@ float PlanetErosion::flowArea(int g) const {
 }
 
 float PlanetErosion::drainOf(int g) const { const float a = flowArea(g); return a > 0.0f ? 0.30103f * det::Log2f(a) : 4.7f; }
+
+bool LandformsOn() {
+    const char* e = getenv("RAYLIBGAME_LANDFORM"); // read each time (once per field, bake and river key): tests flip it
+    return e && e[0] == '1';
+}
+
+float PlanetErosion::shoreAt(Vector3 dv) const {
+    if (shore.empty()) return (float)kShoreRings;
+    const int f = FaceOf(dv);
+    Vector3 nrm, t1, t2; FaceAxes(f, nrm, t1, t2);
+    const float s = Vector3DotProduct(dv, nrm), duf = 2.0f / nf;
+    const float x = (Vector3DotProduct(dv, t1) / s + 1.0f) / duf - 0.5f, y = (Vector3DotProduct(dv, t2) / s + 1.0f) / duf - 0.5f;
+    const int i0 = (int)floorf(x), j0 = (int)floorf(y);
+    float fx = x - i0, fy = y - j0;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    auto one = [&](int i, int j) { // past a face edge: the neighbour face's cell there (flowBilinear's clamp steps at edges)
+        if (i >= 0 && j >= 0 && i < nf && j < nf) return (float)shore[(size_t)(f * nf + j) * nf + i];
+        const float u = -1.0f + (i + 0.5f) * duf, v = -1.0f + (j + 0.5f) * duf;
+        return (float)shore[flowCellOf(Vector3Normalize(Vector3Add(nrm, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v)))))];
+    };
+    auto L = [&](int i, int j) { // past a cube corner there is no fourth cell: the mean of the three, the same from each face
+        const int ci = std::clamp(i, 0, nf - 1), cj = std::clamp(j, 0, nf - 1);
+        if (i != ci && j != cj) return (one(ci, cj) + one(i, cj) + one(ci, j)) / 3.0f;
+        return one(i, j);
+    };
+    return (1 - fy) * ((1 - fx) * L(i0, j0) + fx * L(i0 + 1, j0)) + fy * ((1 - fx) * L(i0, j0 + 1) + fx * L(i0 + 1, j0 + 1));
+}
+
+void PlanetErosion::computeShore() {
+    // (#1980) Rings (8 neighbours) from every stream cell (10^5.75 m^2 drained and up), filled cell and pond, capped at
+    // kShoreRings. Integer, in cell order: deterministic, and the same after a cache load.
+    // Only with the landforms on (their one reader), the same switch as PlanetField::landforms: off costs nothing.
+    shore.clear();
+    if (flow.empty() || !LandformsOn()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    shore.assign(flow.size(), (uint8_t)kShoreRings);
+    std::vector<int> ring, next;
+    auto seed = [&](int g) { if (g >= 0 && g < (int)shore.size() && shore[g]) { shore[g] = 0; ring.push_back(g); } };
+    for (int g = 0; g < (int)flow.size(); ++g) if (flow[g] >> 4 >= 3) seed(g);
+    for (const auto& fc : filled) seed(fc.first);
+    for (const Pond& q : pondList) seed(flowCellOf(q.dir));
+    int nb[8];
+    for (int step = 1; step < kShoreRings && !ring.empty(); ++step) {
+        next.clear();
+        for (int g : ring) {
+            flowNeighbours(g, nb);
+            for (int o : nb) if (o >= 0 && shore[o] > step) { shore[o] = (uint8_t)step; next.push_back(o); }
+        }
+        ring.swap(next);
+    }
+    LOG_INFO("Erosion", "landform shore grid (#1980): %zu bytes in %.0f ms\n", shore.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
 
 float PlanetErosion::drainageAt(Vector3 dv) const {
     // Bilinear over the 4 nearest flow cells of dir's face, in log10 area, so masks built on it are continuous (the
@@ -1889,6 +1942,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     computeHash();
     if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); cliff.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
     computeWet(); // #1989 (derived, not saved)
+    computeShore(); // #1980 (derived too)
     return true;
 }
 
@@ -2179,6 +2233,14 @@ TEST(ErosionCache, ReadPiecesRejectsADamagedStream) {
 
 // #1989: the bake fields the biome reads. A small planet (3 km) bakes in moments: every field in its range, filled cells
 // wet, the bake cut somewhere, and a cache round trip giving the same hash and the same fields bit for bit.
+static void SetLandformEnv(const char* v) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LANDFORM", v ? v : "");
+#else
+    if (v) setenv("RAYLIBGAME_LANDFORM", v, 1); else unsetenv("RAYLIBGAME_LANDFORM");
+#endif
+}
+
 TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
     const float R = 3000.0f;
     const ErosionParams p;
@@ -2192,6 +2254,9 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
         const float sea = 500.0f * std::max(0.0f, -0.2f - d.y); // the south under the sea: the routing's outlets
         return 80.0f + 250.0f * d.y * d.y + 90.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f - crater - sea;
     };
+    const char* env = getenv("RAYLIBGAME_LANDFORM");
+    const std::string was = env ? env : "";
+    SetLandformEnv("1"); // (#1980) the shore grid is built and loaded only with the landforms on
     b.build(height, R, 5u, p, 2);
     ASSERT_TRUE(b.ready());
     ASSERT_TRUE(b.hasFlow());
@@ -2216,13 +2281,65 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
     int wet = 0;
     for (const auto& fc : b.filledCells()) wet += b.fieldsAt(b.flowDir(fc.first)).wetness > 0.6f;
     EXPECT_EQ(wet, (int)b.filledCells().size()) << "a filled cell's wetness fell under 0.6";
+    // (#1980) The landforms' shore rings: 0 at filled cells, reached the cap somewhere, inside 0..cap between cells.
+    int dryShore = 0, farCount = 0;
+    for (const auto& fc : b.filledCells()) dryShore += b.shoreAt(b.flowDir(fc.first)) < 0.5f;
+    EXPECT_EQ(dryShore, (int)b.filledCells().size());
+    for (int i = 0; i < 2000; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 2000, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const float s = b.shoreAt({ cosf(a) * r, y, sinf(a) * r });
+        ASSERT_GE(s, 0.0f); ASSERT_LE(s, (float)PlanetErosion::kShoreRings);
+        farCount += s >= PlanetErosion::kShoreRings;
+    }
+    EXPECT_GT(farCount, 0);
+    // ...and no step: the real shoreAt in 0.25 m steps, out of water cells and across every cube edge and corner.
+    const int nf = (int)lroundf(sqrtf(b.flowCells() / 6.0f));
+    float fromWater = 0.0f, overEdge = 0.0f;
+    int varied = 0;
+    for (const auto& fc : b.filledCells()) {
+        const Vector3 a = b.flowDir(fc.first), side = Vector3Normalize(Vector3CrossProduct(a, { 0.3f, 0.9f, 0.1f }));
+        float prev = b.shoreAt(a);
+        for (int i = 1; i <= 2000; ++i) {
+            const float s = b.shoreAt(Vector3Normalize(Vector3Add(a, Vector3Scale(side, 0.25f * i / R))));
+            fromWater = std::max(fromWater, fabsf(s - prev));
+            prev = s;
+        }
+    }
+    const float ds = 0.25f / R, span = 6.0f / nf; // cube units: 3 cells to each side of the edge
+    for (int axis = 0; axis < 3; ++axis) // the edge runs along this axis
+        for (float sa : { -1.0f, 1.0f }) for (float sb : { -1.0f, 1.0f })
+            for (float t : { -1.0f, -0.999f, -0.99f, -0.9f, -0.6f, -0.2f, 0.1f, 0.5f, 0.8f, 0.95f, 0.995f, 1.0f }) {
+                auto at = [&](float x) { // x < 0: on the sa face, x > 0: on the sb face
+                    float c[3];
+                    c[axis] = t; c[(axis + 1) % 3] = sa * (1.0f - std::max(0.0f, x)); c[(axis + 2) % 3] = sb * (1.0f + std::min(0.0f, x));
+                    return b.shoreAt(Vector3Normalize({ c[0], c[1], c[2] }));
+                };
+                float prev = at(-span), lo = prev, hi = prev;
+                for (float x = -span + ds; x <= span; x += ds) {
+                    const float s = at(x);
+                    overEdge = std::max(overEdge, fabsf(s - prev));
+                    lo = std::min(lo, s); hi = std::max(hi, s);
+                    prev = s;
+                }
+                varied += hi - lo > 0.5f;
+            }
+    printf("shoreAt: max step per 0.25 m: out of water %.4f rings, over cube edges %.4f (%d of 144 crossings vary)\n", fromWater, overEdge, varied);
+    EXPECT_LT(fromWater, 0.05f); // a ring is a 25..50 m cell, smoothstepped
+    EXPECT_LT(overEdge, 0.05f);
+    EXPECT_GT(varied, 0);
 
     const std::string path = ::testing::TempDir() + "test-1989.erosion";
     ASSERT_TRUE(b.save(path));
     PlanetErosion c;
     ASSERT_TRUE(c.load(path, R, 5u, ErosionParamsKey(p)));
-    std::remove(path.c_str());
     EXPECT_EQ(c.hash(), b.hash());
+    for (Vector3 d : dirs) ASSERT_EQ(c.shoreAt(d), b.shoreAt(d));
+    SetLandformEnv(nullptr); // off: no grid, so the cap even in water
+    PlanetErosion off;
+    ASSERT_TRUE(off.load(path, R, 5u, ErosionParamsKey(p)));
+    for (const auto& fc : off.filledCells()) EXPECT_EQ(off.shoreAt(off.flowDir(fc.first)), (float)PlanetErosion::kShoreRings);
+    SetLandformEnv(env ? was.c_str() : nullptr);
+    std::remove(path.c_str());
     for (Vector3 d : dirs) {
         const PlanetErosion::BakeFields f = b.fieldsAt(d), g = c.fieldsAt(d);
         ASSERT_EQ(std::memcmp(&f, &g, sizeof f), 0) << "the fields differ after a cache load";

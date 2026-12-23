@@ -26,6 +26,10 @@
 #                            bakes again (~35 s). RAYLIBGAME_BAKE_BIOME=0: off. Values: GUESS.
 #     ponds   <0..1>         (#1990) the share of the bake's ponds kept here (dry land: few; default 1, or its base's).
 #                            Which ones: a hash of the pond's place. GUESS.
+#     landform downs <height> <wavelength>   (#1980) the variant's own ground, added to the baked height (never to the
+#                            bake's input): relief in m (added above the bake's ground, never below), one hill's size in m. Fades out at the variant's and the type's
+#                            borders, near the coast, lakes, ponds and streams. Meadow, desert, badlands and savanna
+#                            only. Off unless RAYLIBGAME_LANDFORM=1. Values: GUESS.
 # Variants cross-fade over ~200 m at their borders (the flora reads its variant ~100 m off per plant).
 # Weights and gates are GUESSes for the first playtests (the user approved the set, 2026-11-27).
 
@@ -75,6 +79,7 @@ variant meadow.chalk_downs
   weight  25
   sizes   -0.3 0.3 -1.2  # grazed turf: short grass, low scrub
   flora   0.4 0.6 1.6 0.9
+  landform downs 22 320  # rounded chalk hills and dry valleys (#1980): GUESS
 
 variant swamp.reed_marsh
   bake    1.0 1.0 1.3 1
