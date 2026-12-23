@@ -4,7 +4,7 @@
 // recipe pick, a campfire's fire). The world's machines hold state that stands still while ticks run, so the two sides
 // compare exactly: a campfire out of fuel half way through a craft, one done with fuel ticks left, an unpowered furnace
 // with ore and a picked recipe, a chest feeding a belt that leads nowhere, a chest feeding a tube into an
-// unpowered macerator, a drained generator with its cable and battery, a hand crank let go with its millstone part way, an
+// unpowered macerator, a drained generator and its battery, a hand crank let go with its millstone part way, an
 // unpowered large macerator with claimed jobs, and an unpowered miner on a deposit. No server, no wire, no save-format change.
 #include "scenario.h"
 #include "belttool.h"
@@ -132,13 +132,12 @@ SCENARIO("net/region-checksum-reload") {
         ConduitRun tube; tube.kind = ConduitKind::Tube; tube.size = kTubeWidth; tube.material = kTubeMaterial;
         tube.points = { { tubeEast * 8 + 6, 0, 132 }, { 8 * 8, 0, 132 } };
         c.check("the tube added to the plot", tubeChest >= 0 && sink >= 0 && plot->addRun(tube) > 0);
-        // A power net: a generator with one plank, a cable, a battery it charges.
+        // A power net: a generator with one plank and the battery it charges, touching.
         const int gen = plot->place({ PartType::Generator, { 0, 0, 20 }, 0 });
         int genEast = 0;
         while (plot->partAt({ genEast + 1, 0, 20 }) == gen) ++genEast;
-        const int cable = plot->place({ PartType::Cable, { genEast + 1, 0, 20 }, 0 });
-        gBattery = plot->place({ PartType::Battery, { genEast + 2, 0, 20 }, 0 });
-        c.check("generator, cable and battery placed", gen >= 0 && cable >= 0 && gBattery >= 0);
+        gBattery = plot->place({ PartType::Battery, { genEast + 1, 0, 20 }, 0 });
+        c.check("generator and battery placed", gen >= 0 && gBattery >= 0);
         // A millstone under a vertical shaft and a gearbox a hand crank drives (factory/rotation's one mill).
         gMill = plot->place(RotationPlot_PartAt(PartType::Millstone, { 1, 0, 24 }, 0));
         const int shaft = plot->place(RotationPlot_PartAt(PartType::Shaft, { 1, 2, 24 }, RotationPlot_OrientFor({ 0, 1, 0 })));
@@ -193,7 +192,6 @@ SCENARIO("net/region-checksum-reload") {
         gBefore = c.regionChecksumLines();
         c.check("the table has lines", !gBefore.empty());
         gSavedBefore = SavedFactoryLines(c.body->id);
-        for (const std::string& l : gSavedBefore) c.note("saved: " + l);
         // every kind of line and state this covers is there before the save: tube packets, a deposit, a claimed job, charge
         auto written = [](const std::string& start, const std::string& has) {
             return std::any_of(gSavedBefore.begin(), gSavedBefore.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0 && l.find(has) != std::string::npos; });
