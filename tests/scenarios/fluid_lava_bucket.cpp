@@ -98,16 +98,18 @@ SCENARIO("fluid/lava-bucket") {
         c.camera(At(S.spot, 0.0f, 3.0f, -2.0f), S.spot, S.up);
         c.waitingFor("the key taken by the frame");
         auto& g = LocalSession().inventory.grid();
-        static bool pressed = false;
-        if (c.t < 0.5) { pressed = false; return false; }
-        if (!pressed) {
+        static bool filled = false;
+        if (c.t < 0.5) { filled = false; return false; }
+        if (!filled) {
             g[Inventory::kOffHand] = InvSlot{ "lava_bucket", 100 };
             terrainTool.heldTool.clear();
-            gFakePressed |= 1ull << (int)Act::OffHandUse; // (#2369) read by this frame's key handling
-            pressed = true;
-            return false;
+            gScenarioInput = true; // (#1216) a bench run takes gameplay keys only while set
+            filled = true;
         }
+        // (#2369) pressed until the frame's key handling has used it, never again after (a second press would scoop)
+        if (g[Inventory::kOffHand].id == "lava_bucket") gFakePressed |= 1ull << (int)Act::OffHandUse;
         if (c.t < 1.5) return false;
+        gScenarioInput = false;
         c.check("the off hand holds the empty bucket after the key", g[Inventory::kOffHand].id == "bucket");
         return true;
     });
