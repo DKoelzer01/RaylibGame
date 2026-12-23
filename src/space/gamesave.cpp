@@ -618,7 +618,7 @@ void GameSave_Register() {
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
         std::string from = PlayerRecord_Path(me);
-        const std::string& own = Teams_Owner();
+        const std::string own = Teams_Owner(); // a copy: Teams_ReplaceMember changes the owner
         if (!FileExists(from.c_str()) && !own.empty() && own != me && FileExists(PlayerRecord_Path(own).c_str())) {
             from = PlayerRecord_Path(own);
             Teams_ReplaceMember(own, me);
@@ -679,7 +679,6 @@ bool GameSave_TestSplit(Scene& world) {
     scramble();
     bool ok3 = LoadWorldSave(world) && GameSave_PlayerLoaded() && same("another PC's world") && Teams_Of(me) != 0 && Teams_Owner() == me &&
                TradeRel_Read(me, "Otto").points == 1;
-    if (!ok3) printf("bench: save split: FAIL another PC's world: team %d, owner is me %d, trader points %d\n", (int)Teams_Of(me), (int)(Teams_Owner() == me), TradeRel_Read(me, "Otto").points);
     // 4: no record anywhere: a new player with the kit at the start; the world's quests stay.
     ok3 = ok3 && SaveWorld(world);
     fs::remove_all(PlayerRecord_Dir(), ec);
