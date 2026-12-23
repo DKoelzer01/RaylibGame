@@ -186,6 +186,36 @@ SCENARIO("net/belt-edit") {
         c.near("nothing charged", Host_InventoryAmount(S.cl.welcome.session, S.item), S.stockBefore, 0.005);
         return true;
     });
+    s.step("the client sets a tube's filter: the server checks it and everyone hears it (#1695)", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (!ClientFrame(c)) return true;
+        Look(c);
+        static int tube = 0, refusedBefore = 0;
+        if (tube == 0) {
+            ConduitRun run; run.kind = ConduitKind::Tube; run.size = kTubeWidth; run.material = kTubeMaterial; run.points = { { 8, 0, 20 }, { 40, 0, 20 } };
+            tube = S.plot->addRun(run); // (the server lays it: this checks the filter request alone)
+            if (!c.check("the server has a tube", tube > 0)) return true;
+            S.seq = NetClient_RequestTubeFilter(S.cl, *c.body, *S.plot, tube, { "stone" });
+            return false;
+        }
+        const ConduitRun* r = nullptr;
+        for (const ConduitRun& x : S.plot->belts) if (x.id == tube) r = &x;
+        if (refusedBefore == 0) {
+            c.waitingFor(TextFormat("the TubeFilter edit (%d refused)", S.cl.partsRefused));
+            const MsgPlotEdit* e = OwnEdit(NetPartOp::TubeFilter);
+            if (!e) { if (S.cl.partsRefused > 1) { c.fail("refused (" + RefusedWhy() + ")"); return true; } return false; }
+            c.check("the server's run carries the filter", r && r->filter == std::vector<std::string>{ "stone" });
+            c.check("the edit names the run and the filter", (int)e->belt.id == tube && e->belt.filter == std::vector<std::string>{ "stone" });
+            refusedBefore = S.cl.partsRefused + 1;
+            S.seq = NetClient_RequestTubeFilter(S.cl, *c.body, *S.plot, tube, { "no_such_item" });
+            return false;
+        }
+        c.waitingFor("the refusal of an unknown item");
+        if (S.cl.partsRefused < refusedBefore) return false;
+        c.check("the filter is unchanged", r && r->filter == std::vector<std::string>{ "stone" });
+        S.plot->removeBelt(tube);
+        return true;
+    });
     s.step("the client takes the belt up: gone, refunded", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         if (!ClientFrame(c)) return true;

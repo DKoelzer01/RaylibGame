@@ -37,6 +37,7 @@ namespace {
         float sunView[3] = { 0.0f, 1.0f, 0.0f };  // toward the sun, view space
         float contactStrength = 0.0f;             // 0: none this frame (night, overcast, no shadows)
         bool ssao = true;                         // #933 layer 3: RAYLIBGAME_SSAO=0 off
+        bool wantSsao = true, wantContact = true, wantBloom = true; // (#5604) the settings; the env switches win
         float ssaoStrength = 1.0f, ssaoRadius = 1.0f; // RAYLIBGAME_SSAO_STRENGTH, RAYLIBGAME_SSAO_RADIUS (m)
         float groundStrength = 0.75f; // #137: the SSAO pass's grounding term, RAYLIBGAME_GROUNDING_STRENGTH (0: off)
         // Hi-Z (#134): a min-depth pyramid (reverse-Z: min = farthest) of the resolved depth, built at the end of each frame
@@ -102,7 +103,7 @@ namespace {
         float taaDepthJitter[2] = { 0.0f, 0.0f }; // the jitter it was drawn with
     } S;
     HotShader taaShader{ "resources/post/taa.vs", "resources/post/taa.fs" }; // hot-reloaded like the world shaders
-    constexpr GLuint kExposureBinding = 5;
+    constexpr GLuint kExposureBinding = 5; // SSBO binding, left bound after the frame (#3043; no other user today)
 
     // A fullscreen triangle sampling the resolved scene. Drawing (not blitting) to the window works whatever
     // its format and sample count: a multisampled blit needs identical formats and sample counts on both
@@ -741,7 +742,23 @@ void main() {
     unsigned LinkRaster(const char* vsSrc, const char* fsSrc) {
         const StartPhases::Timed timed("shaders-raster-cold", "raster compiles");
         const unsigned v = rlCompileShader(vsSrc, RL_VERTEX_SHADER), f = rlCompileShader(fsSrc, RL_FRAGMENT_SHADER);
-        return (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        glDeleteShader(v); glDeleteShader(f); // (#3043) raylib leaves them; each goes with its program
+        return p;
+    }
+
+    unsigned LinkCompute(const char* src) {
+        const unsigned cs = rlCompileShader(src, RL_COMPUTE_SHADER);
+        const unsigned p = cs ? rlLoadComputeShaderProgram(cs) : 0;
+        glDeleteShader(cs); // (#3043)
+        return p;
+    }
+
+    void LinkBloom() {
+        if (!S.bloom || S.downProg) return;
+        S.downProg = LinkRaster(kVs, kFsDown);
+        S.upProg = LinkRaster(kVs, kFsUp);
+        if (!S.downProg || !S.upProg) { LOG_WARN("SceneTarget", "bloom shaders failed: no bloom\n"); S.bloom = false; }
     }
 
     bool Init() {
@@ -758,8 +775,8 @@ void main() {
         auto envF = [](const char* n, float d) { const char* v = getenv(n); return v && v[0] ? (float)atof(v) : d; };
         S.hdr = EnvFlagOr("RAYLIBGAME_HDR", true); // #3042: "0", "false" or "off" also turn it off
         S.hiz = EnvFlagOr("RAYLIBGAME_HIZ", true); // #134; #3042: "0", "false" or "off" also turn it off
-        S.contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", true); // #137; #3042: "0", "false" or "off" also turn it off
-        S.ssao = EnvFlagOr("RAYLIBGAME_SSAO", true); // #933; #3042: "0", "false" or "off" also turn it off
+        S.contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", S.wantContact); // #137; #3042: "0", "false" or "off" also turn it off
+        S.ssao = EnvFlagOr("RAYLIBGAME_SSAO", S.wantSsao); // #933; #3042: "0", "false" or "off" also turn it off
         S.ssaoStrength = envF("RAYLIBGAME_SSAO_STRENGTH", S.ssaoStrength); S.ssaoRadius = envF("RAYLIBGAME_SSAO_RADIUS", S.ssaoRadius);
         S.groundStrength = std::clamp(envF("RAYLIBGAME_GROUNDING_STRENGTH", S.groundStrength), 0.0f, 1.0f); // #137
         if (const char* t = getenv("RAYLIBGAME_TONEMAP")) S.tonemap = TonemapModeFromName(t);
@@ -770,13 +787,11 @@ void main() {
         S.knee = std::clamp(envF("RAYLIBGAME_TONEMAP_KNEE", S.knee), 0.1f, 0.99f);
         if (S.hdr) {
             S.prog = LinkRaster(kVs, kFsHdr);
-            const unsigned cs = rlCompileShader(kCsExposure, RL_COMPUTE_SHADER);
-            S.expProg = cs ? rlLoadComputeShaderProgram(cs) : 0;
+            S.expProg = LinkCompute(kCsExposure);
             if (!S.prog || !S.expProg) {
                 LOG_WARN("SceneTarget", "HDR shaders failed: RGBA8 target\n");
                 if (S.prog) rlUnloadShaderProgram(S.prog);
                 if (S.expProg) rlUnloadShaderProgram(S.expProg);
-                if (S.hizProg) rlUnloadShaderProgram(S.hizProg);
                 S.prog = S.expProg = 0;
                 S.hdr = false;
             } else {
@@ -789,13 +804,9 @@ void main() {
                 S.locEMax = glGetUniformLocation(S.expProg, "eMax");
                 S.locTau = glGetUniformLocation(S.expProg, "tau");
                 // Bloom (#140): RAYLIBGAME_BLOOM=0 off, RAYLIBGAME_BLOOM_STRENGTH (0.04).
-                S.bloom = EnvFlagOr("RAYLIBGAME_BLOOM", true); // #3042: "0", "false" or "off" also turn it off
+                S.bloom = EnvFlagOr("RAYLIBGAME_BLOOM", S.wantBloom); // #3042: "0", "false" or "off" also turn it off
                 S.bloomStrength = std::clamp(envF("RAYLIBGAME_BLOOM_STRENGTH", S.bloomStrength), 0.0f, 1.0f);
-                if (S.bloom) {
-                    S.downProg = LinkRaster(kVs, kFsDown);
-                    S.upProg = LinkRaster(kVs, kFsUp);
-                    if (!S.downProg || !S.upProg) { LOG_WARN("SceneTarget", "bloom shaders failed: no bloom\n"); S.bloom = false; }
-                }
+                LinkBloom();
                 const float init[3] = { S.autoExposure ? 0.0f : 1.0f, 0.0f, 0.0f }; // 0: the first frame takes its target at once
                 glGenBuffers(1, &S.expBuf);
                 glBindBuffer(GL_SHADER_STORAGE_BUFFER, S.expBuf);
@@ -821,8 +832,7 @@ void main() {
         { GLint maxS = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxS); S.samples = std::clamp(S.samples, 0, std::max(1, (int)maxS)); }
     if (S.taaMode) S.samples = 0; // (#3430) TAA: one sample per pixel
         if (S.hiz) { // #134
-            const unsigned hcs = rlCompileShader(kCsHiZ, RL_COMPUTE_SHADER);
-            S.hizProg = hcs ? rlLoadComputeShaderProgram(hcs) : 0;
+            S.hizProg = LinkCompute(kCsHiZ);
             if (!S.hizProg) { LOG_WARN("SceneTarget", "Hi-Z shader failed: no occlusion culling\n"); S.hiz = false; }
         }
         S.outW = GetRenderWidth(); S.outH = GetRenderHeight();
@@ -1232,6 +1242,22 @@ void SceneTarget_SetTonemap(int curve) {
 int SceneTarget_Tonemap() { return S.tonemap; }
 // (#1166) Settings > Brightness: an exposure offset in stops, after auto-exposure and before the tonemap (-1..+1).
 void SceneTarget_SetBrightness(float ev) { if (getenv("RAYLIBGAME_BRIGHTNESS")) return; S.brightnessEV = std::clamp(ev, -1.0f, 1.0f); } // the env wins (captures)
+
+// (#5604) Settings > SSAO, contact shadows, bloom. A change re-creates the target (the depth copy, the bloom chain).
+void SceneTarget_SetPostEffects(bool ssao, bool contact, bool bloom) {
+    S.wantSsao = ssao; S.wantContact = contact; S.wantBloom = bloom;
+    ssao = EnvFlagOr("RAYLIBGAME_SSAO", S.wantSsao);
+    contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", S.wantContact);
+    bloom = EnvFlagOr("RAYLIBGAME_BLOOM", S.wantBloom);
+    if (ssao == S.ssao && contact == S.contact && bloom == S.bloom) return;
+    S.ssao = ssao; S.contact = contact; S.bloom = bloom;
+    if (S.tried && S.hdr) { LinkBloom(); S.samplesDirty = true; }
+}
+void SceneTarget_PostEffects(bool& ssao, bool& contact, bool& bloom) {
+    ssao = S.tried ? S.ssao : EnvFlagOr("RAYLIBGAME_SSAO", S.wantSsao);
+    contact = S.tried ? S.contact : EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", S.wantContact);
+    bloom = S.tried ? S.bloom : EnvFlagOr("RAYLIBGAME_BLOOM", S.wantBloom);
+}
 
 // (#1610) Settings > Anti-aliasing: the scene's MSAA samples (0/1: none) and FXAA after the tonemap. A changed sample
 // count re-creates the target at the next frame. RAYLIBGAME_MSAA_SAMPLES and --aa (SceneTarget_ForceAntiAliasing) win.
