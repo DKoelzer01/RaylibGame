@@ -8,7 +8,7 @@ sources: [src/space/manafield.h, src/space/manafield.cpp, "#1248"]
 paths: [src/space/manafield.h, src/space/manafield.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-15 81c9f940 kb-progression-cards-3893zzi
+verified: 2026-12-22 591525d98 kb-factcheck-3893
 status: draft
 ---
 
