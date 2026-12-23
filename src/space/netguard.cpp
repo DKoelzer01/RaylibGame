@@ -27,6 +27,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
+        case NetMsg::AssembleRequest: return { 4, 10 }; // (#5589: an Assemble click)
         case NetMsg::MachineAction: return { 8, 20 };  // (#332: clicks in a machine screen, I / O, watch on open and close)
         case NetMsg::PlantAction: return { 10, 20 };   // (#335: a fell (bushes and stones fall in one swing), I / O on farmland; the fell rate is checked behind this)
         case NetMsg::DropItems: return { 6, 12 };     // (#865: Q drops one per press, a click outside the window a stack)
