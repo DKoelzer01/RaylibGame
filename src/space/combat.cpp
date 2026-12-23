@@ -872,7 +872,8 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
         if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); // #1090
         if (!itemDB.find(id) || c <= 0) continue;
         if ((int)i == savedOff) g.offHand = (int)g.items.size();
-        { InvSlot s{ id, (int64_t)c }; s.data = data; for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
+        { InvSlot s{ id, std::min<int64_t>(c, Inventory::kMaxSavedCenti) }; s.data = data; // (#3552)
+          for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
     }
     if (!dropped) { // a pile has no name
         char name[64] = {};
@@ -1234,6 +1235,17 @@ TEST(Combat, DroppedPilesKeepIdsAndOwnersOverASave) {
     ASSERT_EQ(old.size(), 2u);
     EXPECT_NE(old[0].id, 0u);
     EXPECT_NE(old[0].id, old[1].id);
+    Combat_Reset();
+}
+
+// (#3552) A grave's count near 2^63 is clamped like a slot's: the off hand takes it as it is.
+TEST(Combat, GraveCountAtTheIntLimitIsClamped) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    SaveAndLoad("grave terra 0 60000 0 0 1 wooden_shield 9223372036854775807 Grave 1\n");
+    Inventory inv;
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_EQ(inv.offHand().centi, Inventory::kMaxSavedCenti);
     Combat_Reset();
 }
 

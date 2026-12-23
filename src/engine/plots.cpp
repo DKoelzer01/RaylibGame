@@ -1483,6 +1483,39 @@ void Plot::remeshAll() {
     microAllDirty = true; // (#3405) the micro meshes cull against part shapes too, so they are rebuilt as well
 }
 
+void Plot::remeshWhere(const std::function<bool(const Part&)>& changed) {
+    std::unordered_set<Int3> keys;
+    for (const auto& c : cells) if (changed(parts[c.second.part])) keys.insert(SectionOf(c.first));
+    for (const Int3& key : keys) touchSection(key);
+}
+
+void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
+    struct Job { float d2; Plot* plot; Int3 key; };
+    std::vector<Job> jobs;
+    for (auto& p : plots) {
+        if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
+        const Matrix model = p->cellModel(body, renderOrigin);
+        for (const Int3& k : p->dirtyKeys)
+            jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
+    }
+    if (jobs.empty()) return;
+    PROFILE_SCOPE("plot remesh");
+    std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
+    const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unordered_set<Plot*> built;
+    for (const Job& j : jobs) {
+        Plot::Section& s = j.plot->sections[j.key];
+        j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+        built.insert(j.plot);
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
+    }
+    for (Plot* p : built) {
+        std::vector<Int3>& d = p->dirtyKeys;
+        d.erase(std::remove_if(d.begin(), d.end(), [p](const Int3& k) { return !p->sections[k].dirty; }), d.end());
+    }
+}
+
 // (#3405) One finished section: its near mesh and its far LOD mesh (the same section downsampled).
 struct MicroDone {
     Int3 key;
@@ -1979,6 +2012,39 @@ static Matrix PlotSectionModel(const Plot& p, const Planetoid& body, const Rende
     return MatrixMultiply(r, bodyM);
 }
 
+namespace {
+// (#4891) The part meshes' draws into a shadow map, with the depth shader and vertex array state shared: DrawMesh binds
+// and unbinds the shader and the material's textures (resources/depth.fs samples none) around every section. Binds at
+// the first mesh, so a plot with nothing in the cascade touches no GL state.
+class PartDepthDraws {
+public:
+    explicit PartDepthDraws(const Material& m) : material(m) {}
+    PartDepthDraws(const PartDepthDraws&) = delete;
+    PartDepthDraws& operator=(const PartDepthDraws&) = delete;
+    ~PartDepthDraws() {
+        if (!bound) return;
+        rlDisableVertexArray();
+        rlDisableShader();
+    }
+    void draw(const Mesh& mesh, const Matrix& model) {
+        if (!bound) {
+            rlEnableShader(material.shader.id);
+            viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+            stack = rlGetMatrixTransform();
+            bound = true;
+        }
+        rlSetUniformMatrix(material.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(MatrixMultiply(model, stack), viewProj));
+        rlEnableVertexArray(mesh.vaoId); // every caller's mesh is uploaded (GL 4.3: it has a vertex array)
+        if (mesh.indices) rlDrawVertexArrayElements(0, mesh.triangleCount * 3, nullptr);
+        else rlDrawVertexArray(0, mesh.vertexCount);
+    }
+private:
+    const Material& material;
+    Matrix viewProj{}, stack{};
+    bool bound = false;
+};
+}
+
 // (#2672 batch H) The shapes' tile atlas (parts.fs `texture0`): loaded once; missing, the patterns stay procedural. Pixel tiles magnify nearest (#2550), minify through trilinear mips (parts.fs reads each tile's mean at mip 6).
 static Texture2D PartTiles() {
     static Texture2D tex{};
@@ -2054,7 +2120,6 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
     const double probeMicro0 = probeOn ? GetTime() : 0.0; // (#3564)
-    rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
     if (probeOn) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
@@ -2152,7 +2217,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
-    // (#3564) No rebuild here: Plot::draw runs rebuildDirty / updateMicro once a frame for every plot on the body, and
+    // (#3564) No rebuild here: PlotSet::meshDirty and Plot::draw (updateMicro) run once a frame before this, and
     // the shadow pass runs before the main pass, so a part placed this frame casts its shadow from the next one. What
     // is left is the cull. ctx.frustum is the cascade's frustum (scene.cpp renderCascade puts
     // Frustum::fromViewProj of the cascade's view-projection into the shadow context), so a plot or a section outside
@@ -2165,12 +2230,13 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     const auto casts = [&plotModel, fr](Int3 key) {
         return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM + kFreeReachM);
     };
+    PartDepthDraws draws(depth);
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections
         // cast nothing here: one tile, one depth draw.
         if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue;
         if (kv.second.mesh.vaoId && casts(kv.first)) {
-            DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second.mesh, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2181,7 +2247,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 0 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2191,7 +2257,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 1 && casts(kv.first)) {
-            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            draws.draw(kv.second, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
@@ -2891,6 +2957,7 @@ void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderCont
     const FarTileCache* far = FarTilesOf(set);
     if (!far || !ctx.depthMaterial) return;
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    PartDepthDraws draws(*ctx.depthMaterial);
     for (const auto& kv : far->tiles) {
         const Int3& tk = kv.first;
         const FarTile& t = kv.second;
@@ -2898,7 +2965,7 @@ void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderCont
         const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
         if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
         const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
-        DrawMesh(t.mesh, *ctx.depthMaterial, model);
+        draws.draw(t.mesh, model);
         ++Plot_Stats().depthDraws;
     }
 }
@@ -4076,6 +4143,48 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
     const long before = Plot_Stats().byIdCalls;
     plots.farUpdate(body, ctx);
     EXPECT_EQ(Plot_Stats().byIdCalls, before);
+}
+
+// (#5690) A spent budget still builds one section a call, the nearest to the eye first; the rest stay dirty. The
+// sections are emptied first, so no mesh is uploaded (no GL here).
+TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 near = { 5, 5, 5 }, far = { 5 + 10 * kSectionCells, 5, 5 };
+    const int a = p->place({ PartType::Cube, far, 0, 0 }), b = p->place({ PartType::Cube, near, 0, 0 });
+    ASSERT_TRUE(p->remove(a));
+    ASSERT_TRUE(p->remove(b));
+    ASSERT_EQ(p->dirtySectionCount(), 2);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf(near)), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_FALSE(p->sectionDirtyAt(near));
+    EXPECT_TRUE(p->sectionDirtyAt(far));
+    plots.meshDirty(body, origin, eye, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+}
+
+// (#5690) An art swap dirties only the sections holding a part whose answer changed.
+TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
+    Planetoid body("remesh-where-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    const Int3 cube = { 5, 5, 5 }, chest = { 5 + 10 * kSectionCells, 5, 5 };
+    ASSERT_GE(p->place({ PartType::Cube, cube, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Chest, chest, 0, 0 }), 0);
+    auto* const hook = gPartArtModelOf;
+    gPartArtModelOf = [](const Part&) { return true; }; // every part drawn by a model: empty meshes, no GL upload
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+    gPartArtModelOf = hook;
+    ASSERT_EQ(p->dirtySectionCount(), 0);
+    p->remeshWhere([](const Part& q) { return q.type == PartType::Chest; });
+    EXPECT_EQ(p->dirtySectionCount(), 1);
+    EXPECT_TRUE(p->sectionDirtyAt(chest));
+    EXPECT_FALSE(p->sectionDirtyAt(cube));
 }
 
 // (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.

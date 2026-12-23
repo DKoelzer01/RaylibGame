@@ -22,6 +22,7 @@
 #include "savemigrate.h"
 #include "net.h"
 #include "rivers.h"
+#include "s0spot.h"
 #include "terraingpu.h"
 #include "gputimer.h"
 #include "scenetarget.h"
@@ -848,6 +849,10 @@ void Planetoid::draw(const RenderContext& ctx) {
             ctx.bindSunLighting(*ctx.partShader);
         }
         plots->farUpdate(*this, ctx); // (#3564 B) the far tile frame state, jobs and uploads, before the near draws read farSkipTiles
+        { // (#5690) section meshing, a frame's budget of it: a whole factory plot in one frame froze the screen for seconds
+            const Matrix inv = MatrixInvert(rlGetMatrixModelview());
+            plots->meshDirty(*this, ctx.renderOrigin, { inv.m12, inv.m13, inv.m14 }, gPlotMeshBudgetMs);
+        }
         for (auto& pl : plots->plots) if (gOcclusionSkipPlots.empty() || !gOcclusionSkipPlots.count(pl->id)) pl->draw(*this, ctx, *ctx.partShader); // (#134 experiment skip)
         PlotSetFarDraw(*plots, *this, ctx); // (#3564 B) the far tiles take the place of the sections Plot::draw skipped
         GpuTimer_Mark("parts"); // #134: parts timed apart from the terrain after them
@@ -878,18 +883,24 @@ void Planetoid::draw(const RenderContext& ctx) {
     // #243: nodes done fading out leave the list here, each frame, cheaply (re-running the LOD selection every frame while
     // a fade lasted cost walking ~2 ms of CPU); the next LOD pass frees them as undesired.
     { PROFILE_SCOPE("drawList:fade erase");
-    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; }))
+    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; })) {
         drawList.erase(std::remove_if(drawList.begin(), drawList.end(), [&](Chunk* c) {
             if (!c->fadeOut || now - c->fadeT0 < Chunk::kLodFadeSeconds) return false;
             c->fadeOut = false; c->fadeT0 = -1.0;
             return true;
         }), drawList.end());
+        syncDrawRecs(); // only when something left: an unconditional rebuild walks every chunk each frame
     }
+    }
+    if (drawRecs.size() != drawList.size()) syncDrawRecs(); // a list set by hand (tests)
     { PROFILE_SCOPE("drawList:queue");
-    for (Chunk* c : *list) {
+    const bool own = list == &drawList; // else a scenario's chosen list: read the chunks
+    for (size_t i = 0; i < list->size(); ++i) {
+        Chunk* c = (*list)[i];
         if (!gOcclusionSkip.empty() && gOcclusionSkip.count(c)) continue; // #134 experiment
-        if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal(), c->lodFade(now)); continue; }
-        if (c->fadeOut) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
+        const DrawRec r = own ? drawRecs[i] : c->drawRec();
+        if (r.slot >= 0) { if (r.active) TerrainArena_Queue(r.slot, r.clip, Chunk::LodFade(r.fadeT0, r.fadeOut, now)); continue; }
+        if (r.fadeOut || !r.ownMesh) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
         c->drawChunk(c2, placer.model(c->key));
     }
     }
@@ -997,21 +1008,22 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     const bool column = ctx.cullAxisRadius > 0.0f;
     const Vector3 pL = column ? toLocal(ctx.cullAxisPoint) : Vector3{}, dL = column ? dirToLocal(ctx.cullAxisDir) : Vector3{};
     const float rL = column ? ctx.cullAxisRadius / std::max(scale, 1e-6f) : 0.0f;
+    if (drawRecs.size() != drawList.size()) syncDrawRecs();
     { PROFILE_SCOPE("drawList:depth"); // once per body and cascade
-    for (Chunk* c : drawList) {
+    for (size_t i = 0; i < drawRecs.size(); ++i) {
+        const DrawRec& r = drawRecs[i];
         // (#2340) A node fading out (#243) casts no shadow: the main pass splits the pixels between it and its replacement
         // by screen noise, but the shadow map would hold both surfaces, and where the old one lies in front of the new one
         // it shadows the new one's pixels: dithered dark patches on cliffs for the fade's 0.35 s.
-        if (c->fadeOut) continue;
+        if (r.fadeOut) continue;
         if (column) {
             // Cheap and drops most of the list: done here, so the GPU pass gets no zero-instance commands for them.
-            const float h = c->key.size() * 0.5f;
-            const Vector3 v = Vector3Subtract(Vector3AddValue(c->key.origin(), h), pL);
-            const float along = Vector3DotProduct(v, dL), reach = rL + h * 1.75f;
+            const Vector3 v = Vector3Subtract(r.mid, pL);
+            const float along = Vector3DotProduct(v, dL), reach = rL + r.half * 1.75f;
             if (Vector3LengthSqr(v) - along * along > reach * reach) continue;
         }
-        if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal()); continue; } // frustum-culled on the GPU (depth ignores the clip)
-        c->drawChunkDepth(c2, placer.model(c->key));
+        if (r.slot >= 0) { if (r.active) TerrainArena_Queue(r.slot, r.clip); continue; } // frustum-culled on the GPU (depth ignores the clip)
+        if (r.ownMesh) drawList[i]->drawChunkDepth(c2, placer.model(drawList[i]->key));
     }
     }
     ArenaCull cull;
@@ -1682,6 +1694,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         c->clipMax.y = drawn.count({ k.level, k.x, k.y + 1, k.z }) ? o.y + s : 1e30f;
         c->clipMax.z = drawn.count({ k.level, k.x, k.y, k.z + 1 }) ? o.z + s : 1e30f;
     }
+    p.syncDrawRecs(); // (#4869) the list, its fades and clips are final
 
     // Free nodes that are neither desired, on screen, kept for the telescope nor in the preload ring (late results for
     // them are dropped). A node still building is freed at once, which cancels its queued work. Built ones go to the
@@ -3000,6 +3013,7 @@ void unloadWorld(Scene& world) {
     Factory::Reset();      // machines belong to the old bodies
     Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
+    s0spot::Reset();       // (#5655) and the S0 spot's
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
     world.objects.clear(); // releases chunk meshes (and their arena ranges)
@@ -3161,6 +3175,13 @@ static bool RegionSizesFit(int32_t densityBytes, int32_t materialBytes, long lon
     return densityBytes > 0 && materialBytes >= 0 && (long long)densityBytes + (long long)materialBytes <= remaining;
 }
 
+// (#3552) A chunk coordinate from a file or the wire. Chunks are 8 m; the largest body (the star) has a radius of
+// 1,000,000 m = 125,000 chunks. This limit is over four times that and inside KeyOf's 21 bits (+-1,048,576).
+static bool SaneLoadedChunk(int x, int y, int z) {
+    constexpr int kMax = 1 << 19;
+    return x >= -kMax && x <= kMax && y >= -kMax && y <= kMax && z >= -kMax && z <= kMax;
+}
+
 static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -3174,7 +3195,7 @@ static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     std::vector<unsigned char> comp;
     for (int32_t i = 0; ok && i < n; ++i) {
         int32_t hdr[5] = {};
-        if (fread(hdr, 4, 5, f) != 5 || hdr[3] <= 0 || hdr[4] < 0) { ok = false; break; }
+        if (fread(hdr, 4, 5, f) != 5 || hdr[3] <= 0 || hdr[4] < 0 || !SaneLoadedChunk(hdr[0], hdr[1], hdr[2])) { ok = false; break; }
         if (!RegionSizesFit(hdr[3], hdr[4], fileSize - (long long)ftell(f))) { ok = false; break; } // (#3532)
         comp.resize((size_t)hdr[3]);
         if (fread(comp.data(), 1, comp.size(), f) != comp.size()) { ok = false; break; }
@@ -3286,7 +3307,7 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
         if (!take(magic, 4) || memcmp(magic, "RGN5", 4) != 0 || !take(&n, 4) || n < 0 || n > kRegionChunks * kRegionChunks * kRegionChunks) return false;
         for (int32_t i = 0; i < n; ++i) {
             int32_t hdr[5];
-            if (!take(hdr, sizeof hdr) || hdr[3] <= 0 || hdr[4] < 0 || at + (size_t)hdr[3] + (size_t)hdr[4] > size || (hdr[3] & 1) || (hdr[4] & 1)) return false;
+            if (!take(hdr, sizeof hdr) || hdr[3] <= 0 || hdr[4] < 0 || at + (size_t)hdr[3] + (size_t)hdr[4] > size || (hdr[3] & 1) || (hdr[4] & 1) || !SaneLoadedChunk(hdr[0], hdr[1], hdr[2])) return false;
             auto chunk = std::make_shared<DeltaChunk>();
             std::vector<uint16_t> words((size_t)hdr[3] / 2), mats((size_t)hdr[4] / 2);
             take(words.data(), (size_t)hdr[3]);
@@ -3488,6 +3509,7 @@ bool LoadWorldSave(Scene& world) {
     }
     Save_SetLoadingVersion(version);
     Fluid::Reset(); // the save carries its own water
+    s0spot::Reset(); // (#5655) not saved: the spot refills
     unsigned int seed = 0;
     SystemDef sys;
     double c[6];
@@ -3721,10 +3743,14 @@ void loadWorld(Scene& world) {
 
 Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!p || !p->field) return { 0, 0, 0 };
+    const Vector3 local = p->toLocal(renderPoint);
+    if (s0spot::Sample s; s0spot::Query(*p, local, s)) { // (#5655) over the S0 spot its water answers, m/s
+        const float v = Vector3Length(s.velocity);
+        return v > 0.0f ? Vector3Scale(p->dirToWorld(Vector3Scale(s.velocity, 1.0f / v)), v) : Vector3{ 0, 0, 0 };
+    }
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     const RiverNetwork* net = pf ? pf->rivers() : nullptr;
     if (!net) return { 0, 0, 0 };
-    const Vector3 local = p->toLocal(renderPoint);
     const float d = Vector3Length(local);
     if (d < 1.0f || Fluid::Simulated(*p, local)) return { 0, 0, 0 };
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
@@ -3744,6 +3770,7 @@ bool IsUnderwater(Scene& world, Vector3 renderPoint) {
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     if (!pf) return false;
     const Vector3 local = p->toLocal(renderPoint);
+    if (s0spot::Sample s; s0spot::Query(*p, local, s)) return s.underwater; // (#5655) one water level over the S0 spot
     const float d = Vector3Length(local);
     const float sea = pf->seaLevelRadius();
     if (sea <= 0.0f || d < 1.0f) return false;
@@ -4235,6 +4262,40 @@ TEST(RegionFile, AChunkHeaderLargerThanTheFileIsRefused) {
     }
     TerrainDeltasBuilder builderBad2(TerrainDeltas{});
     EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad2));
+}
+
+// (#3552) A chunk header with coordinates past any body is refused, from a file and from the wire.
+TEST(RegionFile, AChunkFarOutOfRangeIsRefused) {
+    const std::string path = UnitTest::ScratchDir() + "/far.rgn";
+    DeltaChunk c;
+    c.set(5, 100);
+    const int32_t bad[] = { 2147483647, -2147483647 - 1, (1 << 19) + 1, -(1 << 19) - 1 };
+    for (int axis = 0; axis < 3; ++axis)
+        for (const int32_t v : bad) {
+            ASSERT_TRUE(WriteRegion(path, { { TerrainDeltas::KeyOf(1, 2, 3), &c } }));
+            FILE* f = fopen(path.c_str(), "rb+");
+            ASSERT_TRUE(f);
+            fseek(f, 8 + 4 * axis, SEEK_SET); // past "RGN5" and the chunk count
+            fwrite(&v, 4, 1, f);
+            fclose(f);
+            TerrainDeltasBuilder b(TerrainDeltas{});
+            EXPECT_FALSE(ReadRegion(path, b)) << "axis " << axis << " value " << v;
+            EXPECT_TRUE(b.state().chunks.empty()) << "axis " << axis << " value " << v;
+        }
+    // The limit itself still loads.
+    ASSERT_TRUE(WriteRegion(path, { { TerrainDeltas::KeyOf(1 << 19, -(1 << 19), 0), &c } }));
+    TerrainDeltasBuilder b(TerrainDeltas{});
+    EXPECT_TRUE(ReadRegion(path, b));
+    EXPECT_EQ(b.state().chunks.count(TerrainDeltas::KeyOf(1 << 19, -(1 << 19), 0)), 1u);
+
+    const TerrainDeltas::Key farKey = TerrainDeltas::KeyOf((1 << 19) + 16, 0, 0);
+    TerrainDeltas d;
+    d.chunks[farKey] = std::make_shared<DeltaChunk>(c);
+    const TerrainDeltas::Key region = TerrainDeltas::RegionOf(farKey);
+    const std::vector<uint8_t> bytes = Region_Encode(d, region);
+    auto body = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    EXPECT_FALSE(Region_Install(*body, region, bytes.data(), bytes.size()));
+    EXPECT_TRUE(body->edits->chunks.empty());
 }
 
 // (#3564) The grass-blocker counters: the getter exists and the reader's zeroing leaves them at zero.

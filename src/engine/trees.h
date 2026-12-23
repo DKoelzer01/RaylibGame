@@ -228,6 +228,8 @@ public:
     void setRemovals(const PlantRemovals& r);  // from a save: rebuilds every tile
     // Keep an area free of plants (the start: where the player stands and the ship parks).
     void addClearing(Vector3 localCentre, float radius);
+    void removeClearing(Vector3 localCentre, float radius); // (#5697) exactly one added before; else nothing
+    const std::vector<Vector4>& clearingList() const { return *clearings; } // tests
 
     int loadedTiles() const { return (int)tiles.size(); }
     int instanceCount() const { return drawnInstances; }
