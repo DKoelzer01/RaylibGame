@@ -1376,6 +1376,21 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   tethered drones on the Belt); vehicles can travel by rocket or gate; a planet's export can be a vehicle part.
 - **Rails are Create-style:** track, stations, schedules, trains assembled as contraptions, station loaders into the item
   and fluid networks; colonists take work orders to lay track.
+- **Contraptions work as in Create and its addons (user, 2026-12-22, #5420 (contraption bearing)):** they are driven by the
+  rotation network. A higher RPM turns the bearing faster; no fixed speeds. "Basically exactly how Create and its addons
+  (Create Aeronautics and others) work" is the model for every contraption part, so a deliberate difference from Create
+  needs a stated reason. The bearing's cost is approved: 4 iron plate, 2 iron rod, 1 cogwheel.
+- **Planner reading of that ruling (revertible):** a bearing turns at its shaft's RPM (RPM x 6 degrees a second), in the
+  shaft's direction, and loads the network with stress; pistons and gantries follow RPM too; vehicles (#3841) take Create
+  Aeronautics as their reference. The bearing's quest row stays hidden before T2.
+- **Overload keeps slowing the network (user, 2026-12-22);** it does not stop it as Create does. Shaft speed limits may
+  depend on the shaft's material, with uses for thousands or tens of thousands of RPM in the mid to late game (#5636).
+- **A physics library is fine for vehicles (user, 2026-12-22)** if it is robust and fits our needs: trial first (#5635).
+- **Inventory and cargo (user, 2026-12-22, #5634):** items have weight, tools only a little, with no free allowance per
+  material; fewer starting slots, with suit mods and upgrades adding slots; upgradable backpacks and pouches (like the
+  Sophisticated Backpacks mod) for a few each of many types, with less weight inside. Stack sizes stay. Agreed safeguards:
+  small cells in pouches, starting slots set after measuring, a free pickup filter, packs inside the normal inventory
+  screen. Full design: docs/project/design/contraptions-vehicles-cargo.md.
 
 ## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
 
