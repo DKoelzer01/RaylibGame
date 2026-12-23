@@ -571,6 +571,10 @@ static ConduitGraph CableGraph(const std::vector<Int3>& cells, const std::vector
     return Conduit_BuildGraph(runs, Conduit_Materials(), hits);
 }
 
+// (#4876) What BuildNets learned of one machine, by part, for PatchNets: its cells then, the lowest item and cable network
+// touching it, and its ports on that cable network (cable cell, side). Never saved, sent or hashed.
+struct NetLinks { std::vector<Int3> cells; int item = -1, power = -1; std::vector<std::pair<Int3, uint8_t>> ports; };
+
 struct PlotSim {
     uint64_t body = 0;
     uint32_t plot = 0, version = 0;
@@ -584,6 +588,13 @@ struct PlotSim {
     std::unordered_map<Int3, int> cableNet; // cable cell -> its power network (#570)
     ConduitGraph powerGraph;                // (#1620 C2b) the cables as 1x1 copper runs (capacity per cable path), empty without the copper material
     std::map<Int3, CableNetGraph, RegionKeyLess> cableGraphs; // (#5439) by each cable network's first cell; powerGraph is these in net order
+    // (#4876) kept for PatchNets: valid while netsPatchable
+    bool netsPatchable = false;
+    std::unordered_map<int, NetLinks> netLinks;
+    std::unordered_map<Int3, int> machineCells; // every cell a machine stands on (the value is not used)
+    std::unordered_map<Int3, int> convNet;      // conveyor cell -> its item network
+    std::vector<Int3> cableNetFirst;            // per cable network, its cableGraphs key
+    int itemNetCount = 0, cableNetCount = 0;
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
@@ -1149,131 +1160,51 @@ enum ApplyPhase { kApSame, kApMachines, kApGone, kApCells, kApFlood, kApPorts, k
 constexpr const char* kApplyNames[kApPhases] = { "same", "machines", "gone", "cells", "flood", "ports", "graphs", "assemble", "adjacent", "belts", "tubes", "rotation", "keep" };
 std::array<float, kApPhases> applyMs{};
 
-void BuildNets(PlotSim& ps, const LayoutMsg& L) {
+// Each cable network's cells and ports (in net order) to its graph, and those into the plot's graph.
+static void AssembleCableGraphs(PlotSim& ps, std::vector<CableNetGraph>& nets, const std::vector<std::vector<int>>& portMachine) {
     Lap lap;
-    ps.itemNets.clear();
-    ps.powerNets.clear();
-    ps.cableNet.clear();
-    std::unordered_map<Int3, int> machineAt;
-    for (size_t i = 0; i < ps.machines.size(); ++i) {
-        ps.machines[i].itemNet = ps.machines[i].powerNet = -1;
-        ps.machines[i].received = 0; // (#3483) off every net a machine draws nothing: a stale received would keep powering its multiblock
-        for (const Int3& c : ps.machines[i].cells) machineAt[c] = (int)i;
-    }
-    lap(applyMs[kApCells]);
-    auto flood = [&](const std::vector<Int3>& cellsIn, std::vector<Net>& nets, bool power) {
-        std::unordered_set<Int3> cells(cellsIn.begin(), cellsIn.end()), seen;
-        const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-        for (const Int3& start : cellsIn) {
-            if (seen.count(start)) continue;
-            Net net;
-            std::vector<Int3> stack{ start };
-            std::unordered_set<int> members;
-            seen.insert(start);
-            while (!stack.empty()) {
-                const Int3 c = stack.back(); stack.pop_back();
-                if (power) ps.cableNet[c] = (int)nets.size(); // this network's id (pushed below)
-                for (const Int3& d : dirs) {
-                    const Int3 n = { c.x + d.x, c.y + d.y, c.z + d.z };
-                    if (cells.count(n) && !seen.count(n)) { seen.insert(n); stack.push_back(n); }
-                    auto m = machineAt.find(n);
-                    if (m != machineAt.end()) members.insert(m->second);
-                }
-            }
-            std::vector<int> sorted(members.begin(), members.end());
-            std::sort(sorted.begin(), sorted.end()); // fixed order: determinism
-            const int id = (int)nets.size();
-            for (int m : sorted) {
-                int& slot = power ? ps.machines[m].powerNet : ps.machines[m].itemNet;
-                if (slot < 0) { slot = id; net.machines.push_back(m); } // a machine joins one network of each kind
-            }
-            nets.push_back(std::move(net));
+    // A network with the same cells and ports as at the last layout keeps its graph; any other is built from nothing.
+    std::map<Int3, CableNetGraph, RegionKeyLess> kept;
+    for (size_t k = 0; k < nets.size(); ++k) {
+        CableNetGraph& net = nets[k];
+        if (net.cells.empty()) continue; // (a battery and its cache, no cable)
+        const Int3 first = net.cells.front();
+        const auto old = ps.cableGraphs.find(first);
+        if (old != ps.cableGraphs.end() && old->second.cells == net.cells && old->second.ports == net.ports) {
+            net.graph = std::move(old->second.graph);
+            ++Factory_LayoutStats().netGraphsReused;
+        } else {
+            net.graph = CableGraph(net.cells, net.ports);
+            ++Factory_LayoutStats().netGraphsBuilt;
         }
-    };
-    flood(L.conveyors, ps.itemNets, false);
-    flood(L.cables, ps.powerNets, true);
-    lap(applyMs[kApFlood]);
-    // (#2072) A battery bank against a sealed cache charges it without a cable: the cache joins the battery's network (a
-    // battery on no cable gets one of its own).
-    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-    for (size_t i = 0; i < ps.machines.size(); ++i) {
-        Machine& cache = ps.machines[i];
-        if (cache.type != PartType::RuinCache || cache.powerNet >= 0) continue;
-        for (const Int3& c : cache.cells) {
-            for (const Int3& d : dirs) {
-                auto at = machineAt.find({ c.x + d.x, c.y + d.y, c.z + d.z });
-                if (at == machineAt.end() || Def(ps.machines[at->second].type).power != Power::Battery) continue;
-                Machine& bat = ps.machines[at->second];
-                if (bat.powerNet < 0) { bat.powerNet = (int)ps.powerNets.size(); ps.powerNets.push_back({}); ps.powerNets.back().machines.push_back(at->second); }
-                cache.powerNet = bat.powerNet;
-                ps.powerNets[bat.powerNet].machines.push_back((int)i);
-                break;
-            }
-            if (cache.powerNet >= 0) break;
+        lap(applyMs[kApGraphs]);
+        const int base = (int)ps.powerGraph.nodes.size();
+        ps.powerGraph.nodes.insert(ps.powerGraph.nodes.end(), net.graph.nodes.begin(), net.graph.nodes.end());
+        for (ConduitEdge e : net.graph.edges) { e.a += base; e.b += base; ps.powerGraph.edges.push_back(e); }
+        for (size_t i = 0; i < net.ports.size(); ++i) {
+            const int n = net.graph.portNode[i];
+            if (n < 0) continue;
+            std::vector<int>& pn = ps.machines[portMachine[k][i]].powerNodes;
+            if (std::find(pn.begin(), pn.end(), base + n) == pn.end()) pn.push_back(base + n);
         }
-    }
-    // (#1620 C2b) The cables as a conduit graph: each cable cell is a centred 1x1 copper run (the design's conversion), so a
-    // network's cables carry at most 32 EU/t a path. Runs join neighbouring cells; a machine's port is the face slot of a
-    // cable cell touching it (only for the network the machine joined). Without the copper material: no graph, no capping.
-    ps.powerGraph = ConduitGraph();
-    for (Machine& m : ps.machines) m.powerNodes.clear();
-    if (Conduit_Materials().find("copper")) {
-        std::vector<Int3> cs = L.cables;
-        std::sort(cs.begin(), cs.end(), RegionKeyLess{});
-        cs.erase(std::unique(cs.begin(), cs.end()), cs.end());
-        // (#5439) Each network's cells, port slots (both in sorted cell order) and the machine at each port.
-        std::vector<CableNetGraph> nets(ps.powerNets.size());
-        std::vector<std::vector<int>> portMachine(nets.size());
-        for (const Int3& c : cs) {
-            const auto cn = ps.cableNet.find(c);
-            if (cn == ps.cableNet.end()) continue;
-            nets[cn->second].cells.push_back(c);
-            for (const Int3& d : dirs) {
-                const auto mt = machineAt.find({ c.x + d.x, c.y + d.y, c.z + d.z });
-                if (mt == machineAt.end() || ps.machines[mt->second].powerNet != cn->second) continue;
-                const CInt3 cc = { c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 };
-                nets[cn->second].ports.push_back({ cc, { cc.x + d.x * 4, cc.y + d.y * 4, cc.z + d.z * 4 } });
-                portMachine[cn->second].push_back(mt->second);
-            }
-        }
-        lap(applyMs[kApPorts]);
-        // A network with the same cells and ports as at the last layout keeps its graph; any other is built from nothing.
-        std::map<Int3, CableNetGraph, RegionKeyLess> kept;
-        for (size_t k = 0; k < nets.size(); ++k) {
-            CableNetGraph& net = nets[k];
-            if (net.cells.empty()) continue; // (a battery and its cache, no cable)
-            const Int3 first = net.cells.front();
-            const auto old = ps.cableGraphs.find(first);
-            if (old != ps.cableGraphs.end() && old->second.cells == net.cells && old->second.ports == net.ports) {
-                net.graph = std::move(old->second.graph);
-                ++Factory_LayoutStats().netGraphsReused;
-            } else {
-                net.graph = CableGraph(net.cells, net.ports);
-                ++Factory_LayoutStats().netGraphsBuilt;
-            }
-            lap(applyMs[kApGraphs]);
-            const int base = (int)ps.powerGraph.nodes.size();
-            ps.powerGraph.nodes.insert(ps.powerGraph.nodes.end(), net.graph.nodes.begin(), net.graph.nodes.end());
-            for (ConduitEdge e : net.graph.edges) { e.a += base; e.b += base; ps.powerGraph.edges.push_back(e); }
-            for (size_t i = 0; i < net.ports.size(); ++i) {
-                const int n = net.graph.portNode[i];
-                if (n < 0) continue;
-                std::vector<int>& pn = ps.machines[portMachine[k][i]].powerNodes;
-                if (std::find(pn.begin(), pn.end(), base + n) == pn.end()) pn.push_back(base + n);
-            }
-            kept.emplace(first, std::move(net));
-            lap(applyMs[kApAssemble]);
-        }
-        ps.cableGraphs = std::move(kept);
-        // A machine touching the cables at several places passes power inside itself.
-        for (const Machine& m : ps.machines)
-            for (size_t k = 1; k < m.powerNodes.size(); ++k) {
-                ConduitEdge e; e.a = m.powerNodes[0]; e.b = m.powerNodes[k]; e.runId = 0; e.capacity = 1LL << 40; e.length = 0;
-                ps.powerGraph.edges.push_back(e);
-            }
-        Conduit_IndexNetworks(ps.powerGraph); // (#5439) with the inside-machine edges
+        kept.emplace(first, std::move(net));
         lap(applyMs[kApAssemble]);
     }
+    ps.cableGraphs = std::move(kept);
+    // A machine touching the cables at several places passes power inside itself.
+    for (const Machine& m : ps.machines)
+        for (size_t k = 1; k < m.powerNodes.size(); ++k) {
+            ConduitEdge e; e.a = m.powerNodes[0]; e.b = m.powerNodes[k]; e.runId = 0; e.capacity = 1LL << 40; e.length = 0;
+            ps.powerGraph.edges.push_back(e);
+        }
+    Conduit_IndexNetworks(ps.powerGraph); // (#5439) with the inside-machine edges
+    lap(applyMs[kApAssemble]);
+}
+
+// What BuildNets and PatchNets share after membership: network voltages, and the machines that feed each other by touching.
+static void FinishNets(PlotSim& ps) {
+    Lap lap;
+    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     // A network runs at the highest voltage of its generators and batteries (lower machines refuse it).
     for (Net& net : ps.powerNets) {
         net.voltage = 0;
@@ -1315,6 +1246,195 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
             }
     }
     lap(applyMs[kApAdjacent]);
+}
+
+void BuildNets(PlotSim& ps, const LayoutMsg& L) {
+    Lap lap;
+    ps.itemNets.clear();
+    ps.powerNets.clear();
+    ps.cableNet.clear();
+    ps.netsPatchable = false;
+    ps.netLinks.clear();
+    ps.convNet.clear();
+    ps.cableNetFirst.clear();
+    size_t cellCount = 0;
+    bool ruinCache = false;
+    std::unordered_map<Int3, int> machineAt;
+    for (size_t i = 0; i < ps.machines.size(); ++i) {
+        ps.machines[i].itemNet = ps.machines[i].powerNet = -1;
+        ps.machines[i].received = 0; // (#3483) off every net a machine draws nothing: a stale received would keep powering its multiblock
+        for (const Int3& c : ps.machines[i].cells) machineAt[c] = (int)i;
+        cellCount += ps.machines[i].cells.size();
+        ruinCache |= ps.machines[i].type == PartType::RuinCache;
+    }
+    lap(applyMs[kApCells]);
+    auto flood = [&](const std::vector<Int3>& cellsIn, std::vector<Net>& nets, bool power) {
+        std::unordered_set<Int3> cells(cellsIn.begin(), cellsIn.end()), seen;
+        const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (const Int3& start : cellsIn) {
+            if (seen.count(start)) continue;
+            Net net;
+            std::vector<Int3> stack{ start };
+            std::unordered_set<int> members;
+            seen.insert(start);
+            while (!stack.empty()) {
+                const Int3 c = stack.back(); stack.pop_back();
+                (power ? ps.cableNet : ps.convNet)[c] = (int)nets.size(); // this network's id (pushed below)
+                for (const Int3& d : dirs) {
+                    const Int3 n = { c.x + d.x, c.y + d.y, c.z + d.z };
+                    if (cells.count(n) && !seen.count(n)) { seen.insert(n); stack.push_back(n); }
+                    auto m = machineAt.find(n);
+                    if (m != machineAt.end()) members.insert(m->second);
+                }
+            }
+            std::vector<int> sorted(members.begin(), members.end());
+            std::sort(sorted.begin(), sorted.end()); // fixed order: determinism
+            const int id = (int)nets.size();
+            for (int m : sorted) {
+                int& slot = power ? ps.machines[m].powerNet : ps.machines[m].itemNet;
+                if (slot < 0) { slot = id; net.machines.push_back(m); } // a machine joins one network of each kind
+            }
+            nets.push_back(std::move(net));
+        }
+    };
+    flood(L.conveyors, ps.itemNets, false);
+    flood(L.cables, ps.powerNets, true);
+    ps.itemNetCount = (int)ps.itemNets.size();
+    ps.cableNetCount = (int)ps.powerNets.size();
+    for (const Machine& m : ps.machines) ps.netLinks[m.part] = { m.cells, m.itemNet, m.powerNet, {} };
+    lap(applyMs[kApFlood]);
+    // (#2072) A battery bank against a sealed cache charges it without a cable: the cache joins the battery's network (a
+    // battery on no cable gets one of its own).
+    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (size_t i = 0; i < ps.machines.size(); ++i) {
+        Machine& cache = ps.machines[i];
+        if (cache.type != PartType::RuinCache || cache.powerNet >= 0) continue;
+        for (const Int3& c : cache.cells) {
+            for (const Int3& d : dirs) {
+                auto at = machineAt.find({ c.x + d.x, c.y + d.y, c.z + d.z });
+                if (at == machineAt.end() || Def(ps.machines[at->second].type).power != Power::Battery) continue;
+                Machine& bat = ps.machines[at->second];
+                if (bat.powerNet < 0) { bat.powerNet = (int)ps.powerNets.size(); ps.powerNets.push_back({}); ps.powerNets.back().machines.push_back(at->second); }
+                cache.powerNet = bat.powerNet;
+                ps.powerNets[bat.powerNet].machines.push_back((int)i);
+                break;
+            }
+            if (cache.powerNet >= 0) break;
+        }
+    }
+    // (#1620 C2b) The cables as a conduit graph: each cable cell is a centred 1x1 copper run (the design's conversion), so a
+    // network's cables carry at most 32 EU/t a path. Runs join neighbouring cells; a machine's port is the face slot of a
+    // cable cell touching it (only for the network the machine joined). Without the copper material: no graph, no capping.
+    ps.powerGraph = ConduitGraph();
+    for (Machine& m : ps.machines) m.powerNodes.clear();
+    if (Conduit_Materials().find("copper")) {
+        std::vector<Int3> cs = L.cables;
+        std::sort(cs.begin(), cs.end(), RegionKeyLess{});
+        cs.erase(std::unique(cs.begin(), cs.end()), cs.end());
+        // (#5439) Each network's cells, port slots (both in sorted cell order) and the machine at each port.
+        std::vector<CableNetGraph> nets(ps.powerNets.size());
+        std::vector<std::vector<int>> portMachine(nets.size());
+        for (const Int3& c : cs) {
+            const auto cn = ps.cableNet.find(c);
+            if (cn == ps.cableNet.end()) continue;
+            nets[cn->second].cells.push_back(c);
+            for (int di = 0; di < 6; ++di) {
+                const Int3& d = dirs[di];
+                const auto mt = machineAt.find({ c.x + d.x, c.y + d.y, c.z + d.z });
+                if (mt == machineAt.end() || ps.machines[mt->second].powerNet != cn->second) continue;
+                const CInt3 cc = { c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 };
+                nets[cn->second].ports.push_back({ cc, { cc.x + d.x * 4, cc.y + d.y * 4, cc.z + d.z * 4 } });
+                portMachine[cn->second].push_back(mt->second);
+                ps.netLinks[ps.machines[mt->second].part].ports.push_back({ c, (uint8_t)di });
+            }
+        }
+        for (const CableNetGraph& net : nets) if (!net.cells.empty()) ps.cableNetFirst.push_back(net.cells.front()); // (empty: a battery and its cache, never patched)
+        lap(applyMs[kApPorts]);
+        AssembleCableGraphs(ps, nets, portMachine);
+    }
+    FinishNets(ps);
+    // A cell under two machines goes to one of them, and a cache's network depends on its neighbours: PatchNets leaves both alone.
+    ps.netsPatchable = !ruinCache && machineAt.size() == cellCount && ps.netLinks.size() == ps.machines.size();
+    ps.machineCells = std::move(machineAt);
+}
+
+bool netsAlwaysFull = false; // (#4876) tests: BuildNets every time, the reference PatchNets is compared against
+
+// (#4876) BuildNets for a layout with the conveyors and cables of the last one: the cable and conveyor networks stand, so
+// only the machines that came or went are looked up in them. False (ps as BuildNets may find it): that is not enough.
+static bool PatchNets(PlotSim& ps, const LayoutMsg& L) {
+    if (netsAlwaysFull || !ps.netsPatchable || !ps.applied || ps.applied->conveyors != L.conveyors || ps.applied->cables != L.cables) return false;
+    for (const Machine& m : ps.machines) if (m.type == PartType::RuinCache) return false;
+    Lap lap;
+    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    const bool copper = Conduit_Materials().find("copper") != nullptr;
+    if (copper) for (const Int3& first : ps.cableNetFirst) if (!ps.cableGraphs.count(first)) return false; // (their cells are read from there)
+    for (auto it = ps.netLinks.begin(); it != ps.netLinks.end();) { // gone or moved: their cells are free
+        const auto at = ps.byPart.find(it->first);
+        if (at != ps.byPart.end() && ps.machines[at->second].cells == it->second.cells) { ++it; continue; }
+        for (const Int3& c : it->second.cells) ps.machineCells.erase(c);
+        it = ps.netLinks.erase(it);
+    }
+    for (const Machine& m : ps.machines) {
+        const auto [it, fresh] = ps.netLinks.try_emplace(m.part);
+        if (!fresh) continue;
+        NetLinks& links = it->second;
+        links.cells = m.cells;
+        for (const Int3& c : m.cells) {
+            if (!ps.machineCells.emplace(c, 0).second) return false;
+            for (const Int3& d : dirs) {
+                const Int3 n = { c.x + d.x, c.y + d.y, c.z + d.z };
+                if (const auto i = ps.convNet.find(n); i != ps.convNet.end() && (links.item < 0 || i->second < links.item)) links.item = i->second;
+                if (const auto p = ps.cableNet.find(n); p != ps.cableNet.end() && (links.power < 0 || p->second < links.power)) links.power = p->second;
+            }
+        }
+        if (!copper || links.power < 0) continue;
+        for (const Int3& c : m.cells)
+            for (int di = 0; di < 6; ++di) {
+                const Int3 cable = { c.x - dirs[di].x, c.y - dirs[di].y, c.z - dirs[di].z };
+                const auto p = ps.cableNet.find(cable);
+                if (p != ps.cableNet.end() && p->second == links.power) links.ports.push_back({ cable, (uint8_t)di });
+            }
+    }
+    if (ps.netLinks.size() != ps.machines.size()) return false; // a part listed twice
+    lap(applyMs[kApCells]);
+    ps.itemNets.clear(); ps.itemNets.resize(ps.itemNetCount);
+    ps.powerNets.clear(); ps.powerNets.resize(ps.cableNetCount);
+    struct Port { Int3 cable; uint8_t side; int machine; };
+    std::vector<std::vector<Port>> ports(copper ? ps.cableNetCount : 0);
+    for (int i = 0; i < (int)ps.machines.size(); ++i) { // ascending: each network's members in BuildNets' order
+        Machine& m = ps.machines[i];
+        const NetLinks& links = ps.netLinks.find(m.part)->second;
+        m.itemNet = links.item; m.powerNet = links.power; m.received = 0;
+        if (links.item >= 0) ps.itemNets[links.item].machines.push_back(i);
+        if (links.power < 0) continue;
+        ps.powerNets[links.power].machines.push_back(i);
+        if (copper) for (const auto& [cable, side] : links.ports) ports[links.power].push_back({ cable, side, i });
+    }
+    lap(applyMs[kApFlood]);
+    ps.powerGraph = ConduitGraph();
+    for (Machine& m : ps.machines) m.powerNodes.clear();
+    if (copper) {
+        std::vector<CableNetGraph> nets(ps.cableNetCount);
+        std::vector<std::vector<int>> portMachine(nets.size());
+        for (size_t k = 0; k < nets.size(); ++k) {
+            nets[k].cells = ps.cableGraphs.find(ps.cableNetFirst[k])->second.cells;
+            std::sort(ports[k].begin(), ports[k].end(), [](const Port& a, const Port& b) { // cable cells in order, then sides
+                return RegionKeyLess{}(a.cable, b.cable) || (!RegionKeyLess{}(b.cable, a.cable) && a.side < b.side);
+            });
+            for (const Port& q : ports[k]) {
+                const Int3& d = dirs[q.side];
+                const CInt3 cc = { q.cable.x * 8 + 4, q.cable.y * 8 + 4, q.cable.z * 8 + 4 };
+                nets[k].ports.push_back({ cc, { cc.x + d.x * 4, cc.y + d.y * 4, cc.z + d.z * 4 } });
+                portMachine[k].push_back(q.machine);
+            }
+        }
+        lap(applyMs[kApPorts]);
+        AssembleCableGraphs(ps, nets, portMachine);
+    }
+    FinishNets(ps);
+    ++Factory_LayoutStats().netsPatched;
+    return true;
 }
 
 // The machines' item ports, in machine, cell and face order (N E S W).
@@ -1378,7 +1498,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
         ps.beltRuns.push_back(*r);
     }
     for (const auto& [id, gone] : old) refund(gone.second);
-    const MachinePorts ports = ItemPortsOf(ps);
+    const MachinePorts ports = ps.belts.empty() ? MachinePorts{} : ItemPortsOf(ps); // (#4876) every machine's: only for a plot with lines
     auto machineAt = [&](const ConduitRun& run, CInt3 end, CInt3 next) { return MachineAtEnd(ports, run, end, next); };
     ps.beltsInto.assign(ps.machines.size(), {});
     for (size_t li = 0; li < ps.belts.size(); ++li) {
@@ -1462,7 +1582,7 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
     for (auto p = pendingTubes.lower_bound({ L.body, L.plot, INT_MIN }); p != pendingTubes.end() && std::get<0>(p->first) == L.body && std::get<1>(p->first) == L.plot; p = pendingTubes.erase(p))
         for (size_t k = 2; k + 3 <= p->second.size(); k += 3)
             if (const int item = tables.item(p->second[k]); item >= 0) { ItemOut r; r.item = item; r.count = 1; r.to = L.refundTo; refunds.push_back(r); }
-    const MachinePorts ports = ItemPortsOf(ps);
+    const MachinePorts ports = ps.tubes.empty() ? MachinePorts{} : ItemPortsOf(ps); // (#4876)
     ps.tubesInto.assign(ps.machines.size(), {});
     for (size_t li = 0; li < ps.tubes.size(); ++li) {
         const std::vector<CInt3>& pts = ps.tubeRuns[li].points;
@@ -1808,7 +1928,7 @@ void ApplyLayout(const LayoutMsg& L) {
     if (!ps->nearPlayer) BeginMeasuring(*ps, tickCount.load()); // (#1261) a layout change while far measures again
     ps->byPart = std::move(byPart);
     lap(applyMs[kApGone]);
-    BuildNets(*ps, L);
+    if (!PatchNets(*ps, L)) BuildNets(*ps, L); // (#4876)
     Lap rest;
     BuildBelts(*ps, L); // (#1735 PR 3)
     rest(applyMs[kApBelts]);
@@ -5699,24 +5819,153 @@ TEST(Factory, DISABLED_MachineEditCost4000) {
     };
     const bool was = timersOn;
     timersOn = true;
-    ApplyLayout(layout(1));
-    std::array<float, kApPhases> sum{}, worst{};
-    float total = 0, worstTotal = 0;
     constexpr int kEdits = 40;
-    for (int e = 0; e < kEdits; ++e) {
-        const int part = ((e / 2) * 197 % 1000) * 4 + (e / 2) % 4;
-        gone[part] = e % 2 == 0;
-        const LayoutMsg L = layout(2 + e);
-        float ms = 0;
-        Lap whole;
-        ApplyLayout(L);
-        whole(ms);
-        total += ms; worstTotal = std::max(worstTotal, ms);
-        for (int i = 0; i < kApPhases; ++i) { sum[i] += applyMs[i]; worst[i] = std::max(worst[i], applyMs[i]); }
+    // "before": the networks flooded from nothing, plus the two port lists BuildBelts and BuildTubes made on a plot with no lines.
+    for (const bool before : { true, false }) {
+        plots.clear(); plotIndexDirty = true; refunds.clear();
+        gone.assign(gone.size(), false);
+        netsAlwaysFull = before;
+        ApplyLayout(layout(1));
+        std::array<float, kApPhases> sum{}, worst{};
+        float total = 0, worstTotal = 0, portsMs = 0;
+        const long patched = Factory_LayoutStats().netsPatched;
+        for (int e = 0; e < kEdits; ++e) {
+            const int part = ((e / 2) * 197 % 1000) * 4 + (e / 2) % 4;
+            gone[part] = e % 2 == 0;
+            const LayoutMsg L = layout(2 + e);
+            float ms = 0, two = 0;
+            Lap whole;
+            ApplyLayout(L);
+            if (before) for (int k = 0; k < 2; ++k) EXPECT_FALSE(ItemPortsOf(*FindPlot(7, 1)).empty());
+            whole(ms);
+            total += ms; worstTotal = std::max(worstTotal, ms);
+            for (int i = 0; i < kApPhases; ++i) { sum[i] += applyMs[i]; worst[i] = std::max(worst[i], applyMs[i]); two += applyMs[i]; }
+            portsMs += before ? ms - two : 0;
+        }
+        EXPECT_EQ(Factory_LayoutStats().netsPatched - patched, before ? 0 : kEdits);
+        printf("edit cost %s, 4000 machines, %d edits: ApplyLayout mean %.2f ms, worst %.2f ms\n", before ? "BEFORE" : "AFTER", kEdits, total / kEdits, worstTotal);
+        for (int i = 0; i < kApPhases; ++i) printf("  %-9s mean %8.2f ms, worst %8.2f ms\n", kApplyNames[i], sum[i] / kEdits, worst[i]);
+        if (before) printf("  %-9s mean %8.2f ms\n", "noports", portsMs / kEdits);
     }
+    netsAlwaysFull = false;
     timersOn = was;
-    printf("edit cost, 4000 machines, %d edits: ApplyLayout mean %.2f ms, worst %.2f ms\n", kEdits, total / kEdits, worstTotal);
-    for (int i = 0; i < kApPhases; ++i) printf("  %-9s mean %8.2f ms, worst %8.2f ms\n", kApplyNames[i], sum[i] / kEdits, worst[i]);
+    plots.clear(); plotIndexDirty = true; refunds.clear();
+}
+
+// (#4876) PatchNets against BuildNets: two plots get the same random edits, one of them always rebuilt in full. Machines of
+// every kind that BuildNets looks at come, go and turn; a shaft goes from the middle of a line; conveyor and cable cells
+// split and join networks; now and then a sealed cache (which PatchNets leaves to BuildNets).
+TEST(Factory, PatchedNetworksEqualAFullRebuild) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    uint32_t rng = 4876;
+    auto next = [&](int n) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (int)(rng % (uint32_t)n); };
+    constexpr int kSlotsX = 8, kSlots4 = kSlotsX * 3, kW = 20, kD = 13;
+    const PartType kinds[] = { PartType::Generator, PartType::Macerator, PartType::Chest, PartType::Boiler, PartType::SteamEngine,
+                               PartType::Bellows, PartType::Bloomery, PartType::Battery, PartType::RuinCache };
+    struct Slot { bool present = false; int part = 0, turn = 0; PartType type = PartType::Chest; };
+    std::array<Slot, kSlots4> slots{};
+    int nextPart = 10;
+    // slots pair up side by side (a boiler by its engine), with a free column between pairs and two free rows between rows
+    auto slotX = [](int s) { return (s % kSlotsX) * 2 + (s % kSlotsX) / 2; };
+    auto slotZ = [](int s) { return (s / kSlotsX) * 4 + 1; };
+    auto place = [&](int s) {
+        Slot& sl = slots[s];
+        sl.present = true; sl.part = next(3) == 0 && sl.part ? sl.part : nextPart++; sl.turn = next(3);
+        sl.type = kinds[next(next(12) == 0 ? 9 : 8)];
+    };
+    for (int s = 0; s < kSlots4; ++s) if (next(4) != 0) place(s);
+    std::set<std::pair<int, int>> cable, conveyor;
+    for (int i = 0; i < 60; ++i) { cable.insert({ next(kW), next(3) * 4 }); conveyor.insert({ next(kW), next(3) * 4 + 3 }); }
+    bool shaft = true;
+    const int up = RotationPlot_OrientFor({ 0, 1, 0 });
+    auto layout = [&](uint32_t plot, uint32_t version) {
+        LayoutMsg L{};
+        L.body = 7; L.plot = plot; L.version = version;
+        for (int s = 0; s < kSlots4; ++s) {
+            const Slot& sl = slots[s];
+            if (!sl.present) continue;
+            std::vector<Int3> cells; // turn 0: 2x2x2; 1 and 2: one cell thin along x or z
+            for (int dz = 0; dz < (sl.turn == 2 ? 1 : 2); ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < (sl.turn == 1 ? 1 : 2); ++dx)
+                cells.push_back({ slotX(s) + dx, dy, slotZ(s) + dz });
+            L.machines.push_back({ sl.part, sl.type }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        auto add = [&](int part, PartType t, Int3 at, int orient) { // the crank, a shaft and a millstone under it (#1269)
+            RotationPartMsg rm;
+            const Part pt = RotationPlot_PartAt(t, at, orient);
+            RotationPlot_Describe(pt, part, rm);
+            L.rotation.push_back(rm);
+            if (!IsMachine(t)) return;
+            std::vector<Int3> cells;
+            for (const Rotation::Cell& c : rm.geom.cells) cells.push_back({ c.x, c.y, c.z });
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        };
+        add(1, PartType::Millstone, { 40, 0, 0 }, 0);
+        if (shaft) add(2, PartType::Shaft, { 40, 2, 0 }, up);
+        add(3, PartType::HandCrank, { 40, 3, 0 }, up);
+        for (const auto& [x, z] : cable) L.cables.push_back({ x, 0, z });
+        for (const auto& [x, z] : conveyor) L.conveyors.push_back({ x, 0, z });
+        return L;
+    };
+    auto machinesOf = [](const std::vector<Net>& nets) { std::vector<std::vector<int>> out; for (const Net& n : nets) out.push_back(n.machines); return out; };
+    ApplyLayout(layout(1, 1));
+    netsAlwaysFull = true; ApplyLayout(layout(2, 1)); netsAlwaysFull = false;
+    const long patched0 = Factory_LayoutStats().netsPatched;
+    long long items = 0, powered = 0, fed = 0;
+    for (int step = 0; step < 600; ++step) {
+        const int what = next(20);
+        if (what < 2) { auto& line = what ? cable : conveyor; const std::pair<int, int> c{ next(kW), next(3) * 4 + (what ? 0 : 3) }; if (!line.erase(c)) line.insert(c); }
+        else if (what == 2) { auto& line = next(2) ? cable : conveyor; const std::pair<int, int> c{ slotX(next(kSlotsX)) + next(2), next(kD) }; if (!line.erase(c)) line.insert(c); } // across the rows
+        else if (what == 3) shaft = !shaft;
+        else {
+            const int s = next(kSlots4);
+            if (!slots[s].present) place(s);
+            else if (next(3) == 0) slots[s].turn = (slots[s].turn + 1) % 3;
+            else slots[s].present = false;
+        }
+        ApplyLayout(layout(1, 2 + step));
+        netsAlwaysFull = true; ApplyLayout(layout(2, 2 + step)); netsAlwaysFull = false;
+        PlotSim& a = *FindPlot(7, 1);
+        PlotSim& b = *FindPlot(7, 2);
+        ASSERT_EQ(machinesOf(a.itemNets), machinesOf(b.itemNets)) << step;
+        ASSERT_EQ(machinesOf(a.powerNets), machinesOf(b.powerNets)) << step;
+        ASSERT_TRUE(a.cableNet == b.cableNet) << step;
+        ASSERT_EQ(a.powerGraph.component, b.powerGraph.component) << step;
+        ASSERT_EQ(a.powerGraph.netNodes, b.powerGraph.netNodes) << step;
+        ASSERT_EQ(a.powerGraph.netEdges, b.powerGraph.netEdges) << step;
+        for (size_t i = 0; i < a.powerGraph.nodes.size(); ++i) ASSERT_TRUE(a.powerGraph.nodes[i].at == b.powerGraph.nodes[i].at) << step;
+        ASSERT_EQ(a.powerGraph.edges.size(), b.powerGraph.edges.size()) << step;
+        for (size_t i = 0; i < a.powerGraph.edges.size(); ++i) {
+            const ConduitEdge &x = a.powerGraph.edges[i], &y = b.powerGraph.edges[i];
+            ASSERT_TRUE(x.a == y.a && x.b == y.b && x.capacity == y.capacity && x.length == y.length) << step;
+        }
+        ASSERT_EQ(a.machines.size(), b.machines.size()) << step;
+        int buckets = 0;
+        for (size_t i = 0; i < a.machines.size(); ++i) {
+            const Machine &x = a.machines[i], &y = b.machines[i];
+            ASSERT_EQ(x.itemNet, y.itemNet) << step;
+            ASSERT_EQ(x.powerNet, y.powerNet) << step;
+            ASSERT_EQ(x.powerNodes, y.powerNodes) << step;
+            ASSERT_EQ(x.boiler, y.boiler) << step;
+            ASSERT_EQ(x.bellows, y.bellows) << step;
+            items += x.itemNet >= 0; powered += x.powerNet >= 0; fed += x.boiler >= 0 || x.bellows >= 0;
+        }
+        for (PlotSim* ps : { &a, &b })
+            for (Machine& m : ps->machines)
+                InsertInto(m, tables.item(m.type == PartType::Generator || m.type == PartType::Boiler ? "coal" : "stone"), 2, false, buckets);
+        long long madeA = 0, madeB = 0; int activeA = 0, activeB = 0;
+        for (int t = 0; t < 5; ++t) { TickPlot(a, 1, madeA, activeA); TickPlot(b, 1, madeB, activeB); }
+        ASSERT_EQ(StateHash(a), StateHash(b)) << step;
+        ASSERT_EQ(madeA, madeB) << step;
+        for (size_t n = 0; n < a.powerNets.size(); ++n) {
+            ASSERT_EQ(a.powerNets[n].voltage, b.powerNets[n].voltage) << step;
+            ASSERT_EQ(a.powerNets[n].supply, b.powerNets[n].supply) << step;
+            ASSERT_EQ(a.powerNets[n].carried, b.powerNets[n].carried) << step;
+        }
+        if (HasFailure()) break;
+    }
+    EXPECT_GT(Factory_LayoutStats().netsPatched - patched0, 300) << "most edits keep the cables and conveyors";
+    EXPECT_GT(items, 1000); EXPECT_GT(powered, 1000); EXPECT_GT(fed, 50);
     plots.clear(); plotIndexDirty = true; refunds.clear();
 }
 
