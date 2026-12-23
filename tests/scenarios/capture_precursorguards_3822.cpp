@@ -2,11 +2,14 @@
 // count forced on). The player is set down 60 m off so the world placement builds it, then six close views of the
 // sentinels (in turn), one recorded frame each, each checked for a clear line of sight: a view without one fails the run.
 // Run with --record NAME --record-on-cue --record-continue --record-every 30 --frames 6 (without --record-continue the
-// recorder ends the game at its sixth frame, before the last step is done).
+// recorder ends the game at its sixth frame, before the last step is done). --record-hud 0 is needed too (the capture job
+// passes it): the step asks Recorder_WantsFrame(false) which frames are recorded. After the cue the recorder waits for an
+// idle world, so the views only advance with the frames it really takes (job 1375 moved them on a frame count: 0 frames).
 #include "scenario.h"
 #include "animals.h"
 #include "player.h"
 #include "plots.h"
+#include "recorder.h"
 #include "structures.h"
 #include "voxel.h"
 #include "world.h"
@@ -16,13 +19,12 @@
 #include <string>
 
 namespace {
-constexpr long kHold = 30; // sim frames per view (= --record-every)
 constexpr int kViews = 6;
 Vector3 site{};
 std::string siteSet;
 double setAt = -1.0, readyAt = -1.0;
-long cueFrame = -1;
-int view = -1, checked = -1;
+int view = -1, shot = 0; // shot: recorded frames so far
+bool cued = false;
 Vector3 eye{}, target{};
 
 // The sentinels (body-local feet), nearest the site first.
@@ -77,7 +79,7 @@ SCENARIO("capture/precursorguards") {
     s.tags = { "capture" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.timeout = 600.0;
+    s.timeout = 900.0;
     s.record = false; // (the capture job's own --record)
     s.needsRender = true;
     s.step("pick the nearest precursor site", 60.0, [](ScenarioCtx& c) {
@@ -109,34 +111,34 @@ SCENARIO("capture/precursorguards") {
         }
         return true;
     });
-    s.step("six close views of the sentinels, one recorded frame each", 200.0, [](ScenarioCtx& c) {
-        const long n = cueFrame < 0 ? 0 : c.frame - cueFrame;
-        const int i = (int)((n + kHold / 2) / kHold); // view i around recorded frame i (rendered i * kHold)
-        if (i >= kViews) {
-            if (n < kViews * kHold) return false;
+    s.step("six close views of the sentinels, one recorded frame each", 400.0, [](ScenarioCtx& c) {
+        if (shot >= kViews) {
             c.check("six views taken", true);
             return true;
         }
-        if (i != view) {
-            view = i;
-            if (!PickView(c, i, eye, target)) { c.fail(TextFormat("view %d: no sentinel in clear sight", i)); return true; }
+        if (view != shot) { // moved the frame after a recorded one: the other 29 frames of --record-every to stream in
+            view = shot;
+            if (!PickView(c, view, eye, target)) { c.fail(TextFormat("view %d: no sentinel in clear sight", view)); return true; }
         }
         c.camera(eye, target, Vector3Normalize(target));
-        if (cueFrame < 0) {
+        float off = 1e9f;
+        for (const Vector3 p : SentinelPos()) off = fminf(off, Vector3Distance(Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.9f)), target));
+        if (!cued) {
             if (readyAt < 0.0 || !WorldIdle()) { readyAt = c.T; c.waitingFor("the view to settle"); return false; }
             if (c.T - readyAt < 3.0) return false;
-            if (!PickView(c, 0, eye, target)) { c.fail("view 0: no sentinel in clear sight"); return true; } // (they settle after spawning)
-            c.camera(eye, target, Vector3Normalize(target));
-            cueFrame = c.frame;
+            // (they settle after spawning: aim again, and let the world settle at the new view before the cue)
+            if (off >= 0.5f) { view = -1; readyAt = -1.0; return false; }
+            cued = true;
             c.cue();
+            return false;
         }
-        if (checked < i && n >= i * kHold) { // the recorded frame
-            checked = i;
-            float off = 1e9f;
-            for (const Vector3 p : SentinelPos()) off = fminf(off, Vector3Distance(Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.9f)), target));
-            c.check(TextFormat("view %d has a sentinel in sight", i), off < 0.5f && Sees(*c.body, eye, target),
-                    TextFormat("%.1f m away, %.1f m off the aim", Vector3Distance(eye, target), off));
+        if (!Recorder_WantsFrame(false)) { // true on exactly the frames the recorder takes
+            c.waitingFor(TextFormat("recorded frame %d (the recorder starts on an idle world)", shot));
+            return false;
         }
+        c.check(TextFormat("view %d has a sentinel in sight", view), off < 0.5f && Sees(*c.body, eye, target),
+                TextFormat("%.1f m away, %.1f m off the aim", Vector3Distance(eye, target), off));
+        ++shot;
         return false;
     });
 }
