@@ -55,10 +55,11 @@ void main() {
         col = foam;
         alpha = (1.0 - smoothstep(0.35, 1.0, r)) * (0.45 + 0.5 * churn) * 0.85;
     }
-    col *= ambient + vec3(light);
-    col = clamp(col, 0.0, 1.2);
+    // (#4859) Light and fog mix in linear (ambient, fogColor). light is a display factor: decoded like the constants.
+    col = pow(col, vec3(2.2)) * (ambient + vec3(pow(light, 2.2)));
+    col = min(col, vec3(1.5)); // 1.2 on screen
     float dist = length(viewPos - fragPosition);
     float fogF = 1.0 - exp(-dist * fogDensity);
     col = mix(col, fogColor, clamp(fogF, 0.0, 1.0));
-    finalColor = vec4(col, alpha * fragColor.g); // g: fades in from the far range (#612)
+    finalColor = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), alpha * fragColor.g); // g: fades in from the far range (#612)
 }
