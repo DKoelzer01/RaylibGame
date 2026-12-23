@@ -449,7 +449,7 @@ std::vector<Part> SiteFloorParts(const std::vector<SiteRect>& inside, uint8_t ma
 // are cut too (their own parts clear their cells): the grid also marks trim at a wall's foot. Columns are
 // cells (0.5 m) in the wall grid's frame (x and z may be negative or past w, h: the margin). ground(x, z): the natural
 // ground's height over the floor at that column, metres.
-struct SiteCut { int x0 = 0, x1 = 0, z = 0; float yTo = 0.0f, yTop = 0.0f; }; // columns x0..x1 of row z: cut from yTo up to yTop (metres over the floor)
+struct SiteCut { int x0 = 0, x1 = 0, z = 0; float yTo = 0.0f, yTop = 0.0f; bool wall = false; }; // columns x0..x1 of row z (all wall columns or none): cut from yTo up to yTop (metres over the floor)
 std::vector<SiteCut> SiteBatterCuts(const std::vector<uint8_t>& wall, int w, int h, const std::vector<SiteRect>& inside, int margin, const std::function<float(int, int)>& ground) {
     std::vector<SiteCut> cuts;
     std::vector<Int3> wallCols;
@@ -476,11 +476,12 @@ std::vector<SiteCut> SiteBatterCuts(const std::vector<uint8_t>& wall, int w, int
             t = floorf(t * 4.0f) / 4.0f;
             if (g <= t + 0.125f) continue;
             const float yTop = g + 0.5f;
-            if (last != nullptr && last->z == z && x == last->x1 + 1 && last->yTo == t) {
+            const bool isWall = x >= 0 && x < w && z >= 0 && z < h && wall[x + z * w] != 0;
+            if (last != nullptr && last->z == z && x == last->x1 + 1 && last->yTo == t && last->wall == isWall) {
                 last->x1 = x;
                 last->yTop = std::max(last->yTop, yTop);
             } else {
-                cuts.push_back({ x, x, z, t, yTop });
+                cuts.push_back({ x, x, z, t, yTop, isWall });
                 last = &cuts.back();
             }
         }
@@ -1437,9 +1438,10 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             const bool turf = biome == Biome::Forest || biome == Biome::Meadow; // GUESS: the biomes whose ground is grass
             for (const SiteCut& c : SiteBatterCuts(wallGrid, gridW, gridH, insideRects, margin, groundAt)) {
                 const float bx0 = (mn.x + c.x0 + shift.x) * cs, bx1 = (mn.x + c.x1 + 1 + shift.x) * cs, bz0 = (mn.z + c.z + shift.z) * cs, bz1 = bz0 + cs;
-                const float sod = turf ? 0.5f : 0.0f; // (manual visual tuning: 0.25 m, one lattice step, left bare arcs where no lattice point fell in the sod)
+                // (#3979) no sod under a wall: its cut reached 0.25 m below the floor and left the wall standing over a gap
+                const float sod = turf && !c.wall ? 0.5f : 0.0f; // (manual visual tuning: 0.25 m, one lattice step, left bare arcs where no lattice point fell in the sod)
                 box(bx0, bx1, floorY + c.yTo - sod, floorY + c.yTop, bz0, bz1);
-                if (!turf) continue;
+                if (sod <= 0.0f) continue;
                 TerrainEdit t{}; // the sod relaid on the cut: placed grass
                 t.fill = true; t.box = true; t.paint = (int)VoxelMaterial::Grass;
                 t.center = plot->toBody({ 0.5f * (bx0 + bx1), floorY + c.yTo - 0.5f * sod, 0.5f * (bz0 + bz1) });
@@ -1514,6 +1516,8 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             for (const auto& c : fp)
                 if (c.first.y == dy) foot[{ c.first.x, c.first.z }] = IsShape(p.type) ? p.material : (uint8_t)std::max(0, BuildMaterialForItem("stone_brick"));
         }
+        for (const auto& [p, table] : job.parts) // what stands on the ground floor's slabs is carried by the floor
+            if (table == "floor") { Footprint(p, fp); for (const auto& c : fp) foot.erase({ c.first.x, c.first.z }); }
         const int item = rule.material == "same" ? -1 : BuildMaterialForItem(rule.material.c_str());
         int deepest = 0;
         for (const auto& col : FootingColumns(foot, rule.style == "piers" ? rule.pierEvery : 0)) {
@@ -3071,6 +3075,8 @@ int UnsupportedColumns(Planetoid& body, const Plot& plot, int reach, int& column
         for (const auto& c : fp)
             if (c.first.y == lastSiteFloorY && !IsSiteFloorPart(p)) foot.insert({ c.first.x, c.first.z });
     }
+    for (const Part& p : plot.parts) // what stands on the ground floor's slabs is carried by the floor
+        if (IsSiteFloorPart(p)) { Plot::Footprint(p, fp); for (const auto& c : fp) foot.erase({ c.first.x, c.first.z }); }
     for (const auto& col : foot) {
         int y = lastSiteFloorY;
         while (plot.partAt({ col.first, y - 1, col.second }) >= 0 && !IsSiteFloorPart(plot.parts[plot.partAt({ col.first, y - 1, col.second })])) --y;
