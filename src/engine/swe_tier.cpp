@@ -2765,7 +2765,9 @@ TEST(SweHybrid, EvaluateCostRestingBox) {
             }
         Config c2;
         c2.tileSize = 16;
-        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        TierConfig tc;
+        tc.maxCells3 = 0;                                        // the roof's box is 96 x 96 columns, over the default cap
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
         h->setJobs(js);
         h->setEvalCache(cache);
         for (int j = 0; j < n; ++j)
@@ -2914,7 +2916,9 @@ TEST(SweHybrid, BoxRowChangeReprobed) {
             }
         Config c2;
         c2.tileSize = 16;
-        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        TierConfig tc;
+        tc.maxCells3 = 0;                                        // the roof's box is 96 x 96 columns, over the default cap
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
         h->setJobs(js);
         h->setEvalCache(cache);
         for (int j = 0; j < n; ++j)

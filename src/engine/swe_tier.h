@@ -141,10 +141,10 @@ struct TierConfig {
     int steadyUm = 20000;
     // (#4176, Hybrid) the most cells (Cells::activeCells) all boxes together may hold; 0: no limit. At the limit a box that
     // has been steady for capCloseTicks may close early for a new one, the longest-steady first
-    // 50,000: 5 ms (the 8 ms of all water less about 3 ms of 2D) at 100 ns a cell and tick, SweHybrid.BoxCostStudy at -O3
-    // on 4 threads for thin streams (91-117 ns; empty cells cost about as much as wet ones). On a busy machine: to be confirmed on
-    // a quiet one. Deep moving water costs up to 4 times that (more substeps too)
-    int64_t maxCells3 = 50000;
+    // 20,000: about 5 ms (the 8 ms of all water less about 3 ms of 2D) at 230 ns a cell and tick on 4 threads for a thin
+    // stream (SweHybrid.BoxCostStudy at -O3: 507 ns on 1 thread, 2.2 times faster on 4, both on a busy machine: to be
+    // confirmed on a quiet one). Deep moving water costs about 3 times as much a cell (two substeps, more of them full)
+    int64_t maxCells3 = 20000;
     int capCloseTicks = 120;
 };
 
