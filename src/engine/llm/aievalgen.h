@@ -1,5 +1,6 @@
 #pragma once
-// Zero-shot eval (#3216). Trader cases: prompt = case.player encoded raw; grammar = trade_reply schema over case.ctx.
+// Zero-shot eval (#3216). Trader cases: prompt = the game's trader prompt (llm/trader_prompt.h) built from case.ctx and
+// case.player, one turn without history; grammar = trade_reply schema over case.ctx.
 // Plan-hints cases (schema layout_hints_building) pose the game's request (#5216): see AiEval_PromptIds.
 #include <cstdint>
 #include <cstddef>
@@ -14,7 +15,7 @@
 #include "llm/llm_model.h"
 #include "llm/llm_tokenizer.h"
 
-const uint32_t kAiEvalMaxNew = 128;  // Trader_RequestTrade's maxTokens
+const uint32_t kAiEvalMaxNew = 128;  // Trader_BuildRequest in the game asks for 44 (#3104)
 
 // RbmFile's buf is not owned (llm_format.h:35): keep the engine alive while in use.
 struct AiEvalEngine {
@@ -30,7 +31,8 @@ struct AiEvalEngine {
 };
 
 bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err);
-// The prompt ids of one case. A layout_hints_building case is one ChatML user turn with the assistant generation prompt,
+// The prompt ids of one case. A trader case (schema "" or trade_reply) is the trader's ChatML system and user turn.
+// A layout_hints_building case is one ChatML user turn with the assistant generation prompt,
 // as the game's engine backend sends it; TEST(PlanRequest, EvalPromptIdsEqualGame) holds the two equal.
 bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err);
 bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* reply, size_t* tokens, std::string* genErr);

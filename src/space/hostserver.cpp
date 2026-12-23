@@ -73,6 +73,9 @@
 #include "potions.h"
 #include "shrine.h"    // (#5327) a joined player's night cure
 #include "transmute.h" // (#5327) and hand-take strain
+#include "ritual.h"    // (#5443) a joined player's ritual
+#include "glyphritual.h" // (#5443) and glyph
+#include "glyphui.h"     // (#5443) kGlyphCircleTier
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -202,11 +205,13 @@ namespace {
         bool magicSynced = false;    // (#2400) false: none sent yet (send at the join)
         double magicSentAt = -1e9;
         double studiedAt = -1e9;     // (#5327) wall time of the last study counted
+        bool badGlyphLogged = false; // (#5443) its first unreadable glyph cast is logged, the rest only refused
         ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
+        std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
         int64_t barterCopper = 0;   // (#3781) its copper ledger with the caravan (unsaved, like the local one: no persistent copper yet, #3079)
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
@@ -313,6 +318,11 @@ namespace {
         }
         Potion_Tick(r.potions, dt); Potion_Tick(r.potionsSeen, dt); // (#5327) the client runs its own timers down too
     }
+    // The host's survival step and touchdown for a remote player (also run by the tests' hooks below).
+    void RemoteLanding(Remote& r, float impactSpeed) { Survival_OnLandingFor(r.survival, r.suitStats, impactSpeed, false, &r.skills); }
+    void RemoteSurvivalStep(Scene& world, Remote& r, const PlayerInput& in, float dt) {
+        Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
@@ -364,10 +374,10 @@ namespace {
                     r.player.flyMode = false; r.player.flyAllowed = false;
                     r.player.update(world, in, SimDt());
                     r.player.flyAllowed = flyAllowed;
-                    if (r.player.landingSpeed > 0.0f) Survival_OnLandingFor(r.survival, r.suitStats, r.player.landingSpeed, false);
+                    if (r.player.landingSpeed > 0.0f) RemoteLanding(r, r.player.landingSpeed);
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
-                Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false); // (#337)
+                RemoteSurvivalStep(world, r, in, SimDt());
             }
             Host_StepRemoteStatus(r, (float)SimDt());
         }
@@ -554,17 +564,12 @@ namespace {
         std::string myBody; DVec3 at{}; Player::NetState ns;
         if (r.player.netState(world, ns)) { if (const Planetoid* b = Planetoid::findNet(ns.body)) myBody = b->name; at = ns.local; }
         MsgGraves m;
-        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (as SendGraves')
+        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); }
         NetWriter w; NetWrite(w, m);
         outBytes.assign((const char*)w.bytes.data(), w.bytes.size());
         return outBytes != r.gravesSeen;
     }
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session); // (below, with Send)
-    void SendGraves(uint32_t conn) {
-        MsgGraves m;
-        for (const GraveInfo& g : Combat_GraveList()) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (#865: dropped piles too)
-        SendMsg(conn, m);
-    }
     void StepGraves(Scene& world) {
         const bool pickupTick = SimTick() - lastGravePickup >= 6; // ten times a second
         if (pickupTick) lastGravePickup = SimTick();
@@ -738,14 +743,28 @@ namespace {
         for (const auto& [body, p] : gTreePlants.All()) all.push_back({ body, p.id, p.variant, p.plantedAt, true });
         SendTreePlantPieces(all, true, conns);
     }
-    // (#3781) The visiting caravan: its state to a joining client, then to every joined client when Caravan_StateRev() moves
-    // (a visit starts, a deal changes the stock; the end of a visit is each client's own clock on visitEnd).
-    uint32_t caravanSentRev = 0;
-    void SendCaravanChanges() {
-        if (Caravan_StateRev() == caravanSentRev) return;
-        caravanSentRev = Caravan_StateRev();
+    // (#3781, #3700) The visiting caravan: the visit and its stand to every joined client, the stock only to those within
+    // kCaravanStockM of it. Each gets a message when what it should hold differs from what it was last sent: looked at when
+    // Caravan_StateRev() moves (a visit starts, a deal changes the stock) and at 2 Hz (a player walking up or away).
+    constexpr double kCaravanStockM = 150.0; // m, body-local
+    uint32_t caravanSentRev = 0, caravanSeq = 0; // the rev last looked at; the seq of the last message (a client drops an older one)
+    long long lastCaravanSend = 0;
+    void SendCaravanTo(uint32_t conn, Remote& r, const Scene& world, MsgCaravanState m) {
+        Player::NetState feet; const Planetoid* b = r.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+        if (!b || b->id != m.body || (feet.local - m.stand).length() > kCaravanStockM) m.goods.clear();
+        m.seq = 0;
+        NetWriter w; NetWrite(w, m);
+        std::string bytes((const char*)w.bytes.data(), w.bytes.size());
+        if (bytes == r.caravanSeen) return;
+        r.caravanSeen = std::move(bytes);
+        m.seq = ++caravanSeq;
+        SendMsg(conn, m);
+    }
+    void SendCaravanChanges(const Scene& world) {
+        if (Caravan_StateRev() == caravanSentRev && SimTick() - lastCaravanSend < 30) return;
+        caravanSentRev = Caravan_StateRev(); lastCaravanSend = SimTick();
         const MsgCaravanState m = Caravan_StateMsg();
-        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
+        for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendCaravanTo(conn, it->second, world, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -1244,7 +1263,8 @@ namespace {
         std::string claimOut;
         const char* why = ForgeRefusal(isAnvil, dist, claimWhy, rit->second.creative, job, held, heldData, &claimOut);
         if (why) { ++forgeRefused; SendMsg(conn, MsgChat{ 0, claimOut.empty() ? std::string(why) : claimOut }); return; }
-        const int cap = Skills_SmithingCap(Skills_Level(rit->second.skills, "smithing")); // the player's own, as the server counts it
+        const Factory::Smith cap{ Skills_SmithingCapOf(rit->second.skills), Skills_ForgePercent(rit->second.skills, "forge_repair"),
+                                  Skills_ForgePercent(rit->second.skills, "forge_save") }; // the player's own, as the server counts them
         ++forgeActions;
         switch (a.op) {
             case 1: { // one stroke: the queue, the session's stroke count and a finished session refuse it (silently: a held key)
@@ -1586,10 +1606,65 @@ namespace {
         if (type.empty()) return false;
         const float v = MagicSight_Study(r.magic, type);
         Tome_GrantStudy(r.magic, type, v);
+        if (team) Research_AddInsight(Research_Team(team), v * kInsightPerStudy); // (#3666)
         r.studiedAt = GetTime(); r.magicSentAt = -1e9;
         TeamEvent(session, "count", "arcane_study");
         if (team) TeamQuests_AtLeast(team, "arcane_kinds", MagicDiscovery_NodeKindsStudied(r.magic));
         return true;
+    }
+    // (#5443) A joined player's ritual, judged and run as the host's own: the client names it, and the site, the reagents,
+    // the gates and the day are read from the server's copy of the player. Weather is this process's (the caller's client
+    // applies it from the answer). why: the refusal.
+    // The circle or shrine a joined player stands at ("" none), its body and their spot on it.
+    std::string RemoteSite(const Remote& r, const Planetoid*& b, Vector3& local) {
+        uint64_t body = 0; double scale = 1.0;
+        b = RemoteLocal(r, body, local, scale) ? Planetoid::findNet(body) : nullptr;
+        return b && b->plots ? Ritual_NearSite(*b->plots, DVec3(local)) : std::string();
+    }
+    // asSite (#5443): a glyph starts its rite as that rite's first site, as the host's own glyph does.
+    bool Host_Ritual(uint32_t session, Remote& r, const std::string& id, std::string& why, float precision = kRitualPrecision, const std::string& asSite = "") {
+        if (r.survival.dead) { why = "you are dead"; return false; }
+        if (Magic_Enabled() && Tome_Pages().empty()) Tome_Load(); // (no pages would read as every ritual being free)
+        const Planetoid* b = nullptr; Vector3 local{};
+        const std::string site = RemoteSite(r, b, local);
+        if (site.empty()) { why = "stand at a transmutation circle or a shrine"; return false; }
+        const RitualCaster by{ r.magic, r.survival.health, r.inventory, TeamOfSession(session), Potion_DayOn(b) };
+        const bool done = Ritual_Perform(by, id, asSite.empty() ? site : asSite, precision, why);
+        if (done || why == "backlash") r.magicSentAt = -1e9;
+        if (done) TeamEvent(session, "count", "arcane_ritual");
+        return done;
+    }
+    // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
+    // host's rules on the server's copy of the player. def: the rite it named, if any (before: its reagents as they
+    // were). text: the line to show the caster.
+    bool Host_Glyph(Scene& world, uint32_t session, Remote& r, const MsgGlyphCast& m, const RitualDef*& def,
+                    std::map<std::string, double>& before, std::string& text) {
+        const Planetoid* b = nullptr; Vector3 local{};
+        std::string why;
+        bool done = false;
+        GlyphReading g;
+        if (r.survival.dead) why = "you are dead";
+        else if (!Magic_Enabled()) why = "magic is off";
+        else if (RemoteSite(r, b, local).empty()) why = "stand at a transmutation circle or a shrine";
+        else {
+            g = Glyph_ReadCast(m, r.magic, kGlyphCircleTier);
+            const GlyphStart start = [&](const RitualDef& d, float precision, std::string& inner) {
+                def = &d;
+                for (const auto& kv : d.reagents) before[kv.first] = r.inventory.amount(kv.first);
+                return Host_Ritual(session, r, d.id, inner, precision, d.sites.front());
+            };
+            done = Glyph_Perform(r.magic, r.survival.health, g, kGlyphCircleTier, start, why);
+        }
+        if (done || why == "backlash") r.magicSentAt = -1e9;
+        text = done ? def->name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you")
+                                                                 : (def ? def->name : std::string("Glyph")) + ": " + why;
+        // Forbidden magic is this caster's (#3799), never the host's.
+        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
+                                                (g.verb.empty() ? 0 : 1) + (int)g.modifiers.size(), false)) {
+            TeamEvent(session, "count", "forbidden_cast");
+            text += ". The glyph bites into living flesh";
+        }
+        return done;
     }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
     // next SkillState (a level-up at once).
@@ -1730,6 +1805,9 @@ namespace {
             SendMsg(conn, m);
         };
         if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
+        if (!gAnimalKillInsight) gAnimalKillInsight = [](uint32_t session, int tier) { // (#3666)
+            if (const int team = TeamOfSession(session)) Research_AddInsight(Research_Team(team), tier * kInsightPerKillTier);
+        };
         if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
         if (!gAnimalSessionName) gAnimalSessionName = [](uint32_t session) { for (const Session& s : sessions) if (s.id == session) return s.name; return std::string(); };
@@ -1761,10 +1839,22 @@ namespace {
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
         std::string got;
-        for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
+        std::vector<InvSlot> spill; // (#5294) what did not fit, a thief's returned goods among it
+        for (const auto& [item, n] : drops) {
+            if (const double left = rm.inventory.addAmount(item, n); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
+            got += TextFormat(" +%d %s", n, item.c_str());
+        }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
+        const auto setDown = [&](const InvSlot& s) {
+            std::string who; for (const Session& x : sessions) if (x.id == session) who = x.name;
+            Player::NetState at; // (#3474) the anchored feet, as OnFire and DropItems use (a remote's world position lags the turning planet, #856)
+            const Planetoid* b = hostWorld && rm.player.netState(*hostWorld, at) ? Planetoid::findNet(at.body) : nullptr;
+            if (!b || !DropOverflowGear(b->name, at.local, who, s))
+                if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
+        };
         for (const InvSlot& s : gear) GiveGear(session, s);
+        for (const InvSlot& s : spill) setDown(s);
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
     }
@@ -1988,7 +2078,7 @@ namespace {
         std::string myBody; DVec3 at{}; Player::NetState ns;
         if (r.player.netState(world, ns)) { if (const Planetoid* b = Planetoid::findNet(ns.body)) myBody = b->name; at = ns.local; }
         MsgGraves m;
-        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (as SendGraves')
+        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); }
         NetWrite(w, m);
         Send(conn, w);
     }
@@ -2469,13 +2559,14 @@ namespace {
             Remote& rm = remotes[s->id];
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
+            rm.gravesSeen.clear(); rm.caravanSeen.clear(); // (#3700) the new client has neither
         }
         SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
         StartSync(world, conn, s->id); // the world's edits so far (#776); later ones follow as live edits
-        SendGraves(conn); // (#804) the graves so far
+        SendGravesFor(conn, world, s->id); // (#804, #3700) the graves it may see so far
         SendAllPlants(world, conn); // (#335) the plants felled so far
         claimsSent.erase(conn); // (#343) the claims list goes with the next claims step
         ++joins;
@@ -2515,7 +2606,7 @@ namespace {
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
-        SendMsg(conn, Caravan_StateMsg()); // (#3781) and the visiting caravan, if any
+        SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
     }
 
     // ---- Terrain edits (#329) ----
@@ -2970,6 +3061,7 @@ namespace {
         } else {
             Part part = ToPart(q.part);
             if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type)); // (#1427 L7a) a machine's variant step
+            if (part.type == PartType::DockingPort) part.material = 1; // (#1275) as BuildTool_Place: placed as an open socket
             if (q.part.type >= (uint8_t)PartType::Count || part.type == PartType::Meteorite || part.type == PartType::PressurePlate || part.type == PartType::GasVent || part.type == PartType::Lever || part.type == PartType::RuinCache || !PartMaterialInRange(part)
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
@@ -3320,7 +3412,9 @@ namespace {
         if (NetPeek(m.data) == NetMsg::Input) it->second.inGame = true; // (#1033)
         { // (#349) size, kind, form and rate first: a bad message is dropped; a client that keeps sending them is kicked
             std::string why;
-            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), NetWellFormed(m.data), arrived, why);
+            // (#5443) A glyph cast past its own bounds is answered below, not counted towards a kick.
+            const bool wellFormed = NetPeek(m.data) == NetMsg::GlyphCast || NetWellFormed(m.data);
+            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), wellFormed, arrived, why);
             if (v != GuardVerdict::Accept) {
                 // (#1107) the first drops are logged: a player's request lost here was silent ("can't interact")
                 if (guardDropped < 20) printf("host: dropped a %s from session %u (%zu bytes): %s\n", NetMsgName(NetPeek(m.data)), it->second.session, m.data.size(), why.c_str());
@@ -3421,6 +3515,40 @@ namespace {
                 }
                 else SendMsg(m.conn, MsgChat{ 0, "Can't use " + u.item + " now" });
                 ++itemsUsed;
+                return;
+            }
+            case NetMsg::RitualRequest: { // (#5443) start a ritual at the circle or shrine the player stands at
+                MsgRitualRequest q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                const RitualDef* def = Ritual_Find(q.id);
+                std::map<std::string, double> before;
+                if (def) for (const auto& kv : def->reagents) before[kv.first] = rit->second.inventory.amount(kv.first);
+                std::string why;
+                const bool done = Host_Ritual(it->second.session, rit->second, q.id, why);
+                if (done) SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                const std::string name = def ? def->name : q.id;
+                SendMsg(m.conn, MsgRitualResult{ done, q.id, done ? name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you") : name + ": " + why });
+                return;
+            }
+            case NetMsg::GlyphCast: { // (#5443) a drawn or picked glyph; handled at once, so one at a time
+                if (!it->second.joined || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                MsgGlyphCast q;
+                if (!NetRead(r, q)) {
+                    if (!rit->second.badGlyphLogged) printf("host: refused a bad glyph cast from session %u (%zu bytes)\n", it->second.session, m.data.size());
+                    rit->second.badGlyphLogged = true;
+                    SendMsg(m.conn, MsgRitualResult{ false, "", "Glyph: that drawing cannot be read", true });
+                    return;
+                }
+                const RitualDef* def = nullptr;
+                std::map<std::string, double> before;
+                std::string text;
+                const bool done = Host_Glyph(*hostWorld, it->second.session, rit->second, q, def, before, text);
+                if (done) SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                SendMsg(m.conn, MsgRitualResult{ done, def ? def->id : std::string(), text, true });
                 return;
             }
             case NetMsg::Study: { // (#5327) a finished study with the magic sight
@@ -4147,7 +4275,7 @@ void Host_Update(Scene& world) {
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
-    SendCaravanChanges(); // (#3781) and the caravan's visit or stock, if it changed
+    SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -4344,6 +4472,34 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     return true;
 }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
+float Host_TestLanding(uint32_t session, float impactSpeed) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return -1.0f;
+    SurvivalState& s = it->second.survival;
+    const SurvivalState saved = s;
+    s.health = 100.0f; s.dead = false; s.invulnerable = false;
+    RemoteLanding(it->second, impactSpeed);
+    const float lost = 100.0f - s.health;
+    s = saved;
+    return lost;
+}
+float Host_TestFoodDrain(Scene& world, uint32_t session, float temperature) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return -1.0f;
+    Remote& r = it->second;
+    const SurvivalState saved = r.survival;
+    RenderOriginScope frame(world, r.player.position);
+    r.survival.dead = false; r.survival.food = 50.0f; r.survival.health = 100.0f; r.survival.sickUntil = 0.0;
+    float drained = 0.0f;
+    for (int k = 0; k < 100; ++k) { // short steps, the felt temperature held: it eases toward the air's each step
+        r.survival.temperature = temperature;
+        const float before = r.survival.food;
+        RemoteSurvivalStep(world, r, PlayerInput::None(), 0.01f);
+        drained += before - r.survival.food;
+    }
+    r.survival = saved;
+    return drained;
+}
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank) {
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
@@ -4775,8 +4931,13 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     EXPECT_FALSE(Host_Study(world, id, r, { 0, 12345, {} })) << "no such creature";
     EXPECT_FALSE(Host_Study(world, id, r, { 1, 12345, { 0.0f, 1.0f, 0.0f } })) << "no such node";
     EXPECT_TRUE(r.magic.studied.empty());
+    Session s; s.id = id; s.uuid = PlayerId_FromName("unit-study"); sessions.push_back(s);
+    const int team = Teams_CreateSolo(s.uuid, "unit-study");
+    Research_Team(team) = ResearchState{};
     EXPECT_TRUE(Host_Study(world, id, r, rock));
     EXPECT_EQ(r.magic.studied[type], 1);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, kInsightPerStudy) << "(#3666) a joined player's study gives their team insight";
+    sessions.pop_back(); Research_Team(team) = ResearchState{};
     EXPECT_FALSE(Host_Study(world, id, r, rock)) << "within the same hold's time";
     EXPECT_EQ(r.magic.studied[type], 1);
     r.potions.left[(int)PotionEffect::NightVision] = 30.0f;
@@ -4951,6 +5112,28 @@ TEST(HostLoot, NoSpotMeansNoPileNoCrash) {
     InvSlot g; g.id = "sword"; g.centi = 100; g.data = "x=1";
     CreditKill(id, 1, {}, { g });
     EXPECT_TRUE(Combat_GraveList().empty());
+    remotes.erase(id); sessions.pop_back();
+    Combat_Reset();
+}
+
+// (#5294) A plain drop that does not fit (a thief's returned goods) lies in the player's own pile, not lost.
+TEST(HostLoot, AFullBagSetsPlainDropsDown) {
+    Combat_Reset();
+    const uint32_t id = 0xF5294;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Planetoid body("unit5294", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    body.netId = 0xF5294;
+    Scene* const prevWorld = hostWorld;
+    hostWorld = &UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id]; r.player.nearest = &body; r.player.position = DVec3{ 0, 21, 0 };
+    for (auto& c : r.inventory.grid()) { c = InvSlot{ "stone", 100 }; c.data = "unit-filler"; } // nothing merges, nothing is free
+    EXPECT_TRUE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+    std::vector<InvSlot> pile;
+    EXPECT_TRUE(Combat_TakePileNear("unit5294", body.toLocalD(r.player.position).toFloat(), 1.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "stone");
+    EXPECT_EQ(pile[0].centi, 300);
+    hostWorld = prevWorld;
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
 }

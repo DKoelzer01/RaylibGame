@@ -31,6 +31,13 @@ void SettlerSched_Reset() {
     Settlers().clear();
     SettlerSched_All().clear();
     Settler_GoalsReset();
+    Settlers_Arrival() = {};
+}
+
+void SettlerSched_Forget(uint64_t netId) {
+    ReleasePlanner(); // whoever owns it: owners are indices into Settlers(), which the erase shifts
+    std::vector<SettlerSched>& all = SettlerSched_All();
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const SettlerSched& s) { return s.netId == netId; }), all.end());
 }
 
 SettlerSched& SettlerSched_For(uint64_t netId) {
@@ -93,7 +100,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 
     for (size_t i = 0; i < Settlers().size(); ++i) {
         Settler& s = Settlers()[i];
-        if (s.body != body.name) continue;
+        if (s.body != body.name || s.waiting) continue; // (#5270) a waiting survivor stands still
         SettlerSched& sc = SettlerSched_For(s.netId);
         const Vector3 from = s.pos.toFloat();
         if (sc.walkRadius == 0.0f) sc.walkRadius = Vector3Length(from);
@@ -361,7 +368,7 @@ TEST(SettlerSched, HostTickChangesDutyWithTheClockAndWalksToThePlotsBed) {
     Planetoid* body = new Planetoid("schedhost", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 60.0f);
     body->field = field;
     body->plots = std::make_unique<PlotSet>();
-    Plot* plot = body->plots->createAt(9u, { 0.0f, 110.0f, 0.0f });
+    Plot* plot = body->plots->found({ 0.0f, 110.0f, 0.0f });
     ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
     world.objects.push_back(std::unique_ptr<Object>(body));
     Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 7; s.body = "schedhost"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
@@ -434,7 +441,7 @@ TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {
 TEST(SettlerSched, ResetDropsTheCachedGoals) {
     Planetoid body("schedcache", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 15u, 60.0f);
     body.plots = std::make_unique<PlotSet>();
-    Plot* plot = body.plots->createAt(15u, { 0.0f, 110.0f, 0.0f });
+    Plot* plot = body.plots->found({ 0.0f, 110.0f, 0.0f });
     ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
     SettlerSched_Reset();
     ASSERT_EQ(Settler_GoalsFor(body).bed.size(), 1u);
@@ -470,6 +477,34 @@ TEST(SettlerSched, WaitsWhileACreatureSearchIsInFlight) {
     Animals_PathCancel(0);
     SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 3);
     EXPECT_EQ(Animals_PathPlanCount(), plans + 1);
+    SettlerSched_Reset();
+}
+
+TEST(SettlerSched, RemovingThePlannersOwnerLeavesTheOthersAbleToPlan) { // (#5270)
+    SettlerGoals goals;
+    auto body = PlannerBody("schedremove", 16u, goals);
+    Settler other = Settlers()[0]; other.netId = 6; Settlers().push_back(other);
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 1);
+    ASSERT_TRUE(SettlerSched_For(5).planning);
+    ASSERT_TRUE(Settler_Remove(5));
+    EXPECT_FALSE(Animals_PathBusy(1));
+    EXPECT_EQ(SettlerSched_All().size(), 1u);
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 2);
+    EXPECT_EQ(Animals_PathPlanCount(), plans + 1);
+    EXPECT_TRUE(SettlerSched_For(6).planning);
+    SettlerSched_Reset();
+}
+
+TEST(SettlerSched, AWaitingSettlerRunsNoSchedule) { // (#5270)
+    SettlerGoals goals;
+    auto body = PlannerBody("schedwaiting", 17u, goals);
+    Settlers()[0].waiting = true;
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 1);
+    EXPECT_EQ(Animals_PathPlanCount(), plans);
+    EXPECT_TRUE(SettlerSched_All().empty());
+    EXPECT_DOUBLE_EQ(Settlers()[0].pos.y, 110.0);
     SettlerSched_Reset();
 }
 

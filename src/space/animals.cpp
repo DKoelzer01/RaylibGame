@@ -38,6 +38,9 @@
 #include "gearloot.h" // (#3352) creature gear drops
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
+#include "research.h"     // (#3666) kInsightPerKillTier
+#include "researchlabs.h" // (#3666) a kill gives research insight
+#include "researchtab.h"  // (#3666) its test: the local team
 #include "plantedfault.h"
 #include "headless.h"
 #include "net.h"
@@ -616,10 +619,12 @@ Vector3 StartDir(const Planetoid& body, const PlanetField& pf) {
 }
 
 constexpr double kHerdSpawnMinPlayerDistM = 80.0; // GUESS (#3692): no herd within 80 m of a player
+constexpr double kHerdSpreadM = 18.0;             // (#3692) Animals_Spawn scatters a herd up to this far from its centre
 
-// (#3692) True when `at` (body-local m) is >= kHerdSpawnMinPlayerDistM from every player in `players`; double math (#1698).
-bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players) {
-    for (const DVec3& p : players) if ((at - p).length() < kHerdSpawnMinPlayerDistM) return false;
+// (#3692) True when `at` (body-local m) is >= minDist (3D) from every player in `players`. The default is for a herd
+// centre (the herd's spread on top of the distance); each member is checked too, as slopes change its 3D distance. Double math (#1698).
+bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players, double minDist = kHerdSpawnMinPlayerDistM + kHerdSpreadM) {
+    for (const DVec3& p : players) if ((at - p).length() < minDist) return false;
     return true;
 }
 
@@ -653,8 +658,11 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             Vector3 at; float e;
             if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
-            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd within 80 m of any player
+            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd centred near a player
+            const size_t first = animals.size();
             Animals_Spawn(world, body, s.id, at, n);
+            animals.erase(std::remove_if(animals.begin() + first, animals.end(), [&](const Animal& a) { // (#3692) nor any member
+                return !HerdSpawnClearOfPlayers(a.pos, players, kHerdSpawnMinPlayerDistM); }), animals.end());
         }
 }
 
@@ -743,17 +751,38 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs) FxEvent(a, *cs, CreatureEvent::Death, BodyIdOf(a.body), a.pos.toFloat());
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
+    if (!toGround && !a.noDrops) { // (#3666) a player's kill: research insight by the creature's tier
+        const int tier = Creature_Tier(s.id, s.health);
+        if (!dropsTo && a.hitLocal) ResearchInsight_Local(tier * kInsightPerKillTier);
+        else if (dropsTo && player != 0 && gAnimalKillInsight) gAnimalKillInsight(player, tier);
+    }
     std::vector<std::pair<std::string, int>> all = s.drops;
     if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
     if (cs && !a.noDrops) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
     if (cs && !a.noDrops) { uint32_t r = a.rng ^ 0x9e3779b9u; for (const CreatureSpec::Rare& rr : cs->rare) { const float roll = Rand01(r); if (roll < rr.chance && (!rr.magicOnly || Magic_Enabled())) all.push_back({ rr.item, rr.n }); } } // (#1227) sometimes
     if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
+    // (#5294) plain loot into the local bag; what does not fit lies where the animal fell
+    const auto takeOrDrop = [&a](InvSlot st, int n) {
+        if (const double left = inventory.addAmount(st.id, n, st.heat, true, st.freshLeft); left > 0.0) { // (#3802) stolen food keeps its age
+            st.centi = (int64_t)llround(left * 100.0);
+            Combat_DropFor(a.body, a.pos, st, "");
+        }
+    };
     for (const auto& d : all) {
         const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age) * (a.elite ? 1.5f : 1.0f))); // (#3355) an elite drops its normal loot x1.5 (GUESS)
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
-        inventory.add(d.first, n);
+        takeOrDrop(InvSlot{ d.first, 0 }, n);
+    }
+    if (a.elite && !a.noDrops) { // (#3669) an elite's own drop (elites.txt elite_drop): one, not scaled by age
+        uint32_t r = a.rng ^ 0x3669a5c3u;
+        for (const auto& [item, pct] : Elites_Drops()) {
+            if (Rand01(r) * 100.0f >= pct) continue;
+            if (toGround) { InvSlot st; st.id = item; st.centi = 100; Combat_DropFor(a.body, a.pos, st, ""); }
+            else if (dropsTo) dropsTo->push_back({ item, 1 });
+            else inventory.add(item, 1);
+        }
     }
     // (#3352) gear drop roll
     std::string gsrc;
@@ -799,7 +828,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             continue;
         }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
-        inventory.add(st.id, n);
+        takeOrDrop(st, n);
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
     // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
@@ -1770,6 +1799,7 @@ int Animals_SquadBusy(uint64_t group) { // (#3252 tests) the members of this gro
 }
 void Animals_TestProvokeAll(int part, int parts) { for (size_t i = 0; i < animals.size(); ++i) if (parts <= 1 || (int)(i % (size_t)parts) == part) { Animal& a = animals[i]; a.hurtPending = true; a.hurtBy = kPlayerPercept; a.angryUntil = simClock + 30.0; } } // (#1649; #1650: one part of them a call)
 float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].heading : 0.0f; } // (#1717)
+float Animals_StuckTime(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].stuckTime : 0.0f; } // (#3692)
 void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
 double Animals_Clock() { return simClock; }
 int Animals_CaveSites() { return caveSites; }
@@ -3669,7 +3699,7 @@ void Animals_Draw3D(Scene& world) {
         const Species& s = species[a.species];
         const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
         const float k = v.k;
-        ++drawnLast;
+        ++drawnLast; ++world.opaqueDrawn; // (#4839) the scene's per-frame count, read where the water begins
         if (a.elite) { // (#3355 PR C) the visible tell: a name tag over the head near the view's centre, and a rising puff close by
             const Vector3 head = body->toWorld(Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 1.25f + 0.5f)));
             const Vector3 toA = Vector3Subtract(head, world.camera.position);
@@ -3997,12 +4027,15 @@ TEST(AnimalAim, StaysOnTheSameAnimalWhenAnEarlierOneGoes) {
     aimed = saved;
 }
 
-TEST(HerdSpawnPlayerDistance, RejectsCandidatesWithin80mOfAnyPlayer) { // (#3692) ruling 2026-12-11
+TEST(HerdSpawnPlayerDistance, KeepsEveryHerdMember80mFromAnyPlayer) { // (#3692) ruling 2026-12-11
     const std::vector<DVec3> players{ DVec3(60000.0, 0.0, 0.0) }; // ~planet-scale body-local m
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players)) << "79 m rejected";
-    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "81 m accepted";
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 79.0, 0.0), players)) << "79 m other axis rejected";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "centre 81 m: a member 18 m nearer would be at 63 m";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60097.0, 0.0, 0.0), players)) << "97 m rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60099.0, 0.0, 0.0), players)) << "99 m accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 97.0, 0.0), players)) << "97 m other axis rejected";
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 79 m";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 81 m";
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
@@ -4241,6 +4274,36 @@ TEST(AnimalElite, SplittingLeavesPieces) {
     Kill(0, &drops3, false, 0, 0, &gear3);
     EXPECT_EQ((int)animals.size(), 0);
     animals.clear();
+}
+
+// (#3669) An elite's own drop goes into a joined hitter's list; a plain creature gives none.
+TEST(AnimalElite, GuardianKeyDrop) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    std::string error;
+    ASSERT_TRUE(Elites_LoadText("elite frenzied | Frenzied | 1 2 3\nelite_drop guardian_key | pct 100\n", error)) << error;
+    for (int elite : { 1, 0 }) {
+        animals.clear();
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.netId = 8100 + elite;
+        animals.push_back(a);
+        Animals_TestMakeElite(0, elite);
+        std::vector<std::pair<std::string, int>> drops;
+        std::vector<InvSlot> gear;
+        Kill(0, &drops, false, 7, 0, &gear);
+        int keys = 0;
+        for (const auto& [item, n] : drops) if (item == "guardian_key") keys += n;
+        EXPECT_EQ(keys, elite) << "elite " << elite;
+    }
+    EXPECT_FALSE(Elites_LoadText("elite_drop guardian_key | pct 101\n", error));
+    animals.clear();
+    ASSERT_TRUE(Elites_Load());
+    ASSERT_EQ(Elites_Drops().size(), 1u);
+    EXPECT_EQ(Elites_Drops()[0].first, "guardian_key");
 }
 
 // (#3474) The last hitter is remembered, and a death by effect or blast credits their drops.
@@ -4833,6 +4896,66 @@ TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     Combat_Reset();
 }
 
+// (#3802) A thief killed locally gives stolen food back with the freshness it had, not a full shelf life.
+TEST(AnimalThief, LocalKillKeepsStolenFoodsFreshness) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9304;
+        a.rng = 12345;
+        InvSlot st{ "berries", 300 };
+        st.freshLeft = 4000;
+        a.carried.push_back(st);
+        animals.push_back(a);
+    }
+    Kill(0);
+    double amount = 0.0;
+    for (const InvSlot& s : inventory.grid())
+        if (s.id == "berries") { amount += s.amount(); EXPECT_EQ(s.freshLeft, 4000); }
+    EXPECT_DOUBLE_EQ(amount, 3.0);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#3666) A player's kill gives research insight: the local player's to their team, a joined player's through the host's hook.
+TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    auto put = [&](bool mine) {
+        Animal a;
+        a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9400; a.hitLocal = mine;
+        animals.push_back(a);
+    };
+    const double want = Creature_Tier(species[thorn].id, species[thorn].health) * kInsightPerKillTier;
+    const int team = ResearchTab_Team();
+    put(false); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, 0.0) << "nobody hit it: no insight";
+    put(true); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "nothing queued: it waits in the pool";
+    uint32_t got = 0;
+    gAnimalKillInsight = [&](uint32_t session, int) { got = session; };
+    std::vector<std::pair<std::string, int>> drops;
+    put(false); Kill(0, &drops, false, 7);
+    EXPECT_EQ(got, 7u);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
+    gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
 // (#3555) A thief killed locally with a full inventory: the record never merges into a plain stack (as the gear above,
 // it would lie on the ground; with no player body here it is simply not added, and the grid keeps what it had).
 TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
@@ -4861,6 +4984,65 @@ TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
     for (const InvSlot& s : inventory.grid()) if (s.centi != 50) ++changed;
     EXPECT_EQ(changed, 0) << "the stolen unit merged into a plain stack";
     EXPECT_EQ(inventory.findInstance("stone", "unit-record-2"), -1);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A thief killed locally with a full inventory: its plain stolen stack stays in the world as a pile.
+TEST(AnimalThief, FullInventoryLeavesPlainLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.health = 45.0f;
+    a.netId = 9305;
+    a.rng = 12345;
+    a.carried.push_back(InvSlot{ "stone", 300 });
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    int64_t stone = 0;
+    for (const InvSlot& s : pile) if (s.id == "stone") stone += s.centi;
+    EXPECT_EQ(stone, 300);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A local kill with a full inventory: the species' own loot stays in the world as a pile too.
+TEST(AnimalKill, FullInventoryLeavesSpeciesLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.netId = 9306;
+    a.rng = 12345;
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    bool meat = false, hide = false;
+    for (const InvSlot& s : pile) { meat |= s.id == "raw_meat"; hide |= s.id == "hide"; }
+    EXPECT_TRUE(meat);
+    EXPECT_TRUE(hide);
     animals.clear();
     inventory.clear();
     Combat_Reset();
