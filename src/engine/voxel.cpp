@@ -341,10 +341,8 @@ bool PlanetField::StillWater() {
 
 // (#5828) =1: in a lake's margin a river keeps its channel: its level where higher than the lake's, and no shore raise
 // within its half width. Changes generated ground, so off by default; runtime only, in no cache key.
-static bool LakeRiver() {
-    static const bool on = getenv("RAYLIBGAME_LAKE_RIVER") && getenv("RAYLIBGAME_LAKE_RIVER")[0] == '1';
-    return on;
-}
+// tmp (#5828 measure): bit 1 = level, bit 2 = raise skip, bit 4 = skip only for a river not under the lake
+int gTmpLakeRiver = 0;
 
 // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape pulls the ground down by).
 float PlanetField::swampWeight(float temp, float moist, float h) {
@@ -1017,8 +1015,8 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                     const float lo = lv + kStillFreeboard;
                     if (h < lo) {
                         // (#5828) the raise would fill a river's carved channel
-                        const RiverNetwork::Hit rh = LakeRiver() ? netAll->nearest(dir, 60.0f) : RiverNetwork::Hit{};
-                        if (!(rh.found && rh.dist < rh.halfWidth))
+                        const RiverNetwork::Hit rh = (gTmpLakeRiver & 2) ? netAll->nearest(dir, 60.0f) : RiverNetwork::Hit{};
+                        if (!(rh.found && rh.dist < rh.halfWidth && (!(gTmpLakeRiver & 4) || rh.level >= lv - kStillFreeboard)))
                             h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
                     }
                     else h += (lo - h) * (1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
@@ -1155,7 +1153,7 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
             // (0.7 m on seed 42's longest river, 58 m out from a lake).
             const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
             // (#5828) A higher river keeps its level too (bake only: there the margin's ground is carved for it).
-            if (rh.found && rh.dist < rh.halfWidth * 1.05f && (!inLake || rh.level < w || (LakeRiver() && net->bakeNative()))) w = rh.level;
+            if (rh.found && rh.dist < rh.halfWidth * 1.05f && (!inLake || rh.level < w || ((gTmpLakeRiver & 1) && net->bakeNative()))) w = rh.level;
         }
     }
     if (fp >= 96.0f) return w; // ponds are not resolved (their bowls fade out by here)
