@@ -910,6 +910,9 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 
 static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
 
+// tmp (#2516 measurement): the last elevation() call's ground after each step.
+thread_local float gElevTrace[6];
+
 float PlanetField::elevation(Vector3 dir, float fp) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const Land l = land(dir, fp);
@@ -987,12 +990,15 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             }
         }
         const float uncarved = h;
+        float tr[5] = { uncarved, uncarved, 0, 0, 0 };
         if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }
+        tr[2] = h;
         // #2524: the one place water raises ground with the bake (#359 kept banks out: pedestals and levees under levels
         // metres over the ground; the levels now lie within the ground, #2524's first part, and the bank only closes gaps
         // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
         static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
         if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved); h += (b - h) * cw; }
+        tr[3] = h;
         // (#2526 5c) One rule for every lake's shore, the pond rule's shape: relief/detail cleared inside the water's
         // cells, the bank closed to kStillFreeboard over the level just outside, faded out by kStillMargin. The level is
         // the network's and is never changed here (rivers.cpp holds it). RAYLIBGAME_STILL_WATER=0: off (A/B).
@@ -1012,6 +1018,9 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 }
             }
         }
+        tr[4] = h;
+        for (int q = 0; q < 5; ++q) gElevTrace[q] = tr[q];
+        gElevTrace[5] = h;
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the
