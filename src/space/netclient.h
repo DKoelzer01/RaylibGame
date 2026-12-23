@@ -234,12 +234,12 @@ uint32_t NetClient_RequestMicro(NetClient& c, const class Planetoid& body, const
 uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct ConduitRun& run, int removeId);
 // A BeltAdd or BeltRemove PlotEdit applied to a plot as a client applies it (the server's belt id kept). False: nothing changed.
 bool NetClient_ApplyBeltEdit(class Plot& plot, const MsgPlotEdit& e);
-// Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server
-// sends the first, a client installs with the second.
 TerrainEdit NetClient_ToEdit(const MsgTerrainEdit& t); // the edit a TerrainEdit message stands for
 // (#5621) A plot made, or a structure's part whose ground comes as TerrainEdits (kPlotEditGroundSent): placed as sent.
 // False: another kind of plot edit, left to the caller.
 bool NetClient_ApplyBuilt(class Planetoid& body, const MsgPlotEdit& e);
+// Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server
+// sends the first, a client installs with the second.
 std::vector<uint8_t> Plots_Blob(const class PlotSet& plots);
 bool Plots_Install(class Planetoid& body, const std::vector<uint8_t>& blob);
 // The terrain's fingerprint (every body's region hashes, combined): equal on a server and a synced client.

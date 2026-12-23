@@ -204,9 +204,8 @@ double Host_InventoryAmount(uint32_t session, const std::string& item);
 int Host_PartsApplied();
 void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own edit (a conjured field, a structure's ground), applied here already: to every client
 // (#5621) World structures built while hosting. The ground goes to the clients as the server's TerrainEdits, so the host
-// first rounds its own edits as the wire carries them (both sides then fold the same numbers). A built part is a PlotEdit
-// with session 0 and seq kPlotEditGroundSent: the client only places it, laying no foundation of its own.
-constexpr uint32_t kPlotEditGroundSent = 1;
+// first rounds its own edits as the wire carries them (both sides then fold the same numbers). A built part is marked
+// kPlotEditGroundSent (netproto.h).
 void Host_WireTerrainEdits(std::vector<TerrainEdit>& edits); // not hosting: left as they are
 void Host_BroadcastTerrainEdits(const Planetoid& body, const std::vector<TerrainEdit>& edits);
 void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part& part, bool newPlot); // newPlot: its NewPlot first
