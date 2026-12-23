@@ -2,6 +2,8 @@
 #include "imgui.h"
 #include "inventory.h"
 #include "recipebook.h"
+#include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -189,6 +191,10 @@ bool AssemblyWin_SubCraft(const std::string& partId) {
 }
 
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
+    // (#5530) The slots outlive a change of class (another cell, "same again"), and a class without a binding slot
+    // shows no row to clear one with: drop it here.
+    const WinSlotDef* def = SlotDefOf(w.cls);
+    if (def && def->bindingCount <= 0) w.slots.binding.clear();
     if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
     w.last = w.slots;
     w.hasLast = true;
@@ -215,7 +221,8 @@ std::string AssemblyWin_WhyText(AssemblyWhy why) {
 static std::string note;
 
 void AssemblyWin_Draw(AssemblyWin& w) {
-    if (!ImGui::Begin("Assemble", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::Begin("Assemble", nullptr, flags)) {
         ImGui::End();
         return;
     }
@@ -232,6 +239,14 @@ void AssemblyWin_Draw(AssemblyWin& w) {
     const char* name[3] = { "Head", "Handle", "Binding" };
     int counts[3] = { headCount, handleCount, bindingCount };
 
+    // (#5530) The part rows scroll in their own child, as tall as they are up to what the screen leaves beside the title
+    // bar and the footer (Same again, Assemble, the note), so Assemble is on screen at any interface size.
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float footer = 2.0f * ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
+    const float chrome = ImGui::GetFrameHeight() + 2.0f * st.WindowPadding.y + st.ItemSpacing.y;
+    const float room = std::max(3.0f * ImGui::GetFrameHeightWithSpacing(), ImGui::GetIO().DisplaySize.y - 16.0f - chrome - footer);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, room));
+    ImGui::BeginChild("parts", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY);
     for (int s = 0; s < 3; ++s) {
         if (kind[s] == AssemblyPartSlot::Binding && bindingCount <= 0) continue;
 
@@ -262,6 +277,8 @@ void AssemblyWin_Draw(AssemblyWin& w) {
             }
         }
     }
+
+    ImGui::EndChild();
 
     if (!w.hasLast) ImGui::BeginDisabled();
     if (ImGui::Button("Same again")) AssemblyWin_SameAgain(w);
@@ -359,6 +376,34 @@ TEST(AssemblyWin, ForgedHeadQualityAndSameAgain) { // a forged head's q carries 
     EXPECT_EQ(w.slots.binding, "");
     AssemblyWin fresh;
     EXPECT_FALSE(AssemblyWin_SameAgain(fresh));
+}
+
+TEST(AssemblyWin, SwordAfterPickaxeDropsTheHiddenBinding) { // (#5530) one window: the pickaxe's binding must not block a class without one
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.add("stone_pick_head", 2); inv.add("steel_blade", 4); inv.add("wood_handle", 6); inv.add("fibre_binding", 6);
+    AssemblyWin w;
+    InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+    auto fill = [&](AssemblyPartSlot s, const char* id) { return AssemblyWin_FillFromPart(w, s, id, inv); };
+    auto pickaxe = [&] {
+        w.cls = "tool_pickaxe";
+        ASSERT_TRUE(fill(AssemblyPartSlot::Head, "stone_pick_head"));
+        ASSERT_TRUE(fill(AssemblyPartSlot::Handle, "wood_handle"));
+        ASSERT_TRUE(fill(AssemblyPartSlot::Binding, "fibre_binding"));
+        ASSERT_TRUE(AssemblyWin_Assemble(w, inv, out, &why));
+    };
+    pickaxe();
+    w.cls = "weapon_sword"; // directly: another cell changes only the class
+    ASSERT_TRUE(fill(AssemblyPartSlot::Head, "steel_blade"));
+    ASSERT_TRUE(fill(AssemblyPartSlot::Handle, "wood_handle"));
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)) << AssemblyWin_WhyText(why);
+    EXPECT_EQ(inv.count("fibre_binding"), 4) << "the sword takes no binding";
+    pickaxe();
+    w.cls = "weapon_sword"; // through Same again: it brings the pickaxe's binding back
+    ASSERT_TRUE(AssemblyWin_SameAgain(w));
+    ASSERT_TRUE(fill(AssemblyPartSlot::Head, "steel_blade"));
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)) << AssemblyWin_WhyText(why);
+    EXPECT_EQ(inv.count("fibre_binding"), 2);
 }
 
 #endif

@@ -8,12 +8,12 @@ sources: [src/engine/factory.cpp:StepOf, src/engine/factory.cpp:UpdateMode, src/
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 59939ba6 delegate-p2-3893
+verified: 2026-12-22 591525d9 kbp2-g4
 status: reviewed
 ---
 Each plot is in one of three modes:
-- **Near** (a player or camera within 1000 m; `Factory::Sync` checks every 0.5 s of sim time and sends near points,
-  `Factory::SetNearPoints`/`SetCameraNear`): stepped every tick with step 1.
+- **Near** (a player or camera within 1000 m; `Factory::Sync` checks every 0.5 s of sim time and queues each plot's near flag, from
+  the camera (`Factory::SetCameraNear`) and the points set with `Factory::SetNearPoints`): stepped every tick with step 1.
 - **Measuring** (just left near): stepped once a second with a 20-tick step, staggered by plot index, for
   `kMeasureTicks` (60 s). The sim records each recipe's crafts as caps (`CapOf`).
 - **Summary:** not stepped. `AdvanceSummary` runs every `kAdvanceEvery` (10 s) and makes items from the measured rates,
@@ -28,8 +28,8 @@ Each plot is in one of three modes:
 - A plot with a formed structure DOES enter summary once measured (#1763 merged): `UpdateMode` has no `hasStructures` early return, and a structure's summary nodes take power through its energy hatches (`Factory.APlotWithAFormedStructureEntersSummaryAfterMeasuring`, `...AFormedStructureSummaryNodeTakesEuThroughItsEnergyHatch`).
 - A formed controller's caps come only from the measuring window: `MbStep` counts crafts but never the near buckets (`nearCur` is filled only by `TickPlot`'s single-machine step), and its saved `cap` tokens are rejected on load - a token is kept only if the recipe still belongs to the saved machine type with that first output, and a structure's recipes belong to its `machine`, not to `MbController`; `SetNear` likewise rejects loaded caps for a `hasStructures` plot (#1763).
 - The summary sim skips a generator whose `euCap` is 0 (`SumGen`'s guard in `AdvanceSummary`). `euCap` is filled only by measuring: `UpdateMode` sets it to the larger of `nearEuCap` and the measuring window's `euWindow`, and a plot loaded in the summary copies `nearEuCap`. A summary unit test that wants power to scale its recipe sets `euCap` by hand, as the summary-generator test does. The saved `ecap` token loads into `nearEuCap` with no machine check.
-- The mode, caps and summary flag are saved (`sum`, `cap`, `ecap` tokens); a plot saved in summary continues in it when
-  loaded far (`Factory.APlotSavedInTheSummaryGoesOnInItWhenLoadedFar`).
+- The summary flag and caps are saved (`sum`, `cap`, `ecap` tokens); a plot saved in summary, with no formed structure,
+  continues in it when loaded far (`Factory.APlotSavedInTheSummaryGoesOnInItWhenLoadedFar`).
 
 **Why.** Thousands of far machines cost almost nothing, and the player can never gain by walking away.
 

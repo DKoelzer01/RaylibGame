@@ -15,7 +15,9 @@ status: reviewed
 
 **Draw calls:** `GameUI_PrepareFrame(world)` before ImGui (renders the inventory's player preview), `GameUI_ApplyStyleScale()` before each ImGui frame, `GameUI_Draw(world)` inside `rlImGuiBegin()/rlImGuiEnd()`, and `GameUI_DrawHUD(world)` which is plain raylib 2D (status, toasts), not ImGui.
 
-**Early return:** `GameUI_Draw` runs `RecipeBook_Update()` and `RunCraftQueue()`, then returns at once when the window is closed (`if (!inventoryOpen)`). A panel that must draw without the window is called before that line and guards itself.
+**Early return:** `GameUI_Draw` runs `RecipeBook_Update()`, `RunCraftQueue()` and `BarterUI_Draw()`, then returns at once when the window is closed (`if (!inventoryOpen)`). A panel that must draw without the window is called before that line and guards itself.
+
+**Free-cursor HUD interaction** (dragging widgets, a panel with a mouse) cannot be built in gameui.cpp alone: in `main.cpp` its open predicate must join both `wantLock` (frees the cursor) and `uiOpen` (stops game input and mouse look), and Esc needs a branch that leaves it. `Hud_ArrangeOn()` (#575) is the model.
 
 **Scale:** `GameUI_Scale()` is the interface size (setting `uiScale`, auto by screen height, #891); `GameUI_HudScale()` is half of it for the HUD outside the window (#925). Use these, never fixed pixel sizes.
 

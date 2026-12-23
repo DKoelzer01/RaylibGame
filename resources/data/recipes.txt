@@ -359,3 +359,18 @@ lv_heating_coil 1 blueprint_lv_heating_coil = copper_wire 6, steel_screw 1
 # --- (#5043) steel and tungsten steel anvils (costs are GUESS, scaled from the bronze anvil's 6 ingots) ---
 steel_anvil 1          = steel_ingot 8
 tungsten_steel_anvil 1 = tungstensteel_ingot 8
+# (#1723) Hafting parts, two at a time so one click in the assembly window covers a tool's two slots.
+wood_handle 2          = any_planks 2
+fibre_binding 2        = fibre 2
+# (#1723) The stone tool and weapon recipes: each puts its shape's cell on the Crafting screen, and that cell opens the
+# assembly window, where any head material is hafted. Without them no new player can open the window.
+tool_pickaxe 1         = stone_pick_head 1, any_planks 2, fibre 2
+tool_shovel 1          = stone_shovel_head 1, any_planks 2, fibre 2
+tool_axe 1             = stone_axe_head 1, any_planks 2, fibre 2
+tool_hoe 1             = stone_hoe_head 1, any_planks 2, fibre 1
+tool_hammer 1          = stone_hammer_head 1, any_planks 1, fibre 2
+weapon_knife 1         = stone_blade 1, any_planks 1
+weapon_sword 1         = stone_blade 2, any_planks 1
+weapon_greatsword 1    = stone_blade 3, any_planks 2
+weapon_spear 1         = stone_spearhead 1, any_planks 3
+weapon_mace 1          = stone_mace_head 1, any_planks 2
