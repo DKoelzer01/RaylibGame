@@ -339,6 +339,13 @@ bool PlanetField::StillWater() {
     return on;
 }
 
+// (#5828) =1: in a lake's margin a river keeps its channel: its level where higher than the lake's, and no shore raise
+// within its half width. Changes generated ground, so off by default; runtime only, in no cache key.
+static bool LakeRiver() {
+    static const bool on = getenv("RAYLIBGAME_LAKE_RIVER") && getenv("RAYLIBGAME_LAKE_RIVER")[0] == '1';
+    return on;
+}
+
 // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape pulls the ground down by).
 float PlanetField::swampWeight(float temp, float moist, float h) {
     auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
@@ -1008,7 +1015,12 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 if (lout <= 0.0f) { const float fl = lv - kStillFreeboard; if (h > fl) h += (fl - h) * lw; }
                 else if (lout < kStillMargin) {
                     const float lo = lv + kStillFreeboard;
-                    if (h < lo) h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                    if (h < lo) {
+                        // (#5828) the raise would fill a river's carved channel
+                        const RiverNetwork::Hit rh = LakeRiver() ? netAll->nearest(dir, 60.0f) : RiverNetwork::Hit{};
+                        if (!(rh.found && rh.dist < rh.halfWidth))
+                            h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                    }
                     else h += (lo - h) * (1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
                 }
             }
@@ -1142,7 +1154,8 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
             // cut can take the ground there under the lake's level, and the lake's water then stood over the river as a step
             // (0.7 m on seed 42's longest river, 58 m out from a lake).
             const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
-            if (rh.found && rh.dist < rh.halfWidth * 1.05f && (!inLake || rh.level < w)) w = rh.level;
+            // (#5828) A higher river keeps its level too (bake only: there the margin's ground is carved for it).
+            if (rh.found && rh.dist < rh.halfWidth * 1.05f && (!inLake || rh.level < w || (LakeRiver() && net->bakeNative()))) w = rh.level;
         }
     }
     if (fp >= 96.0f) return w; // ponds are not resolved (their bowls fade out by here)
