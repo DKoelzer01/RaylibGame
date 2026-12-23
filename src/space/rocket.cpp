@@ -1341,6 +1341,11 @@ void Rocket_Reset() {
     temperature = maxTemperature = 20.0f;
     overheat = 0.0;
     mapView = false;
+    plannedDvPrograde = 0.0; // (#5516) the planner's burn and target, and the on-foot aim, are the old world's
+    plannedTarget = 0;
+    aimBody = 0;
+    aimPlot = 0;
+    aimCockpit = false;
     flightTime = 0.0;
     peakAltitude = 0.0;
     soundingMarked = false;
@@ -1680,6 +1685,20 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
+    plannedDvPrograde = 30.0;
+    plannedTarget = 7;
+    aimBody = 3;
+    aimPlot = 4;
+    aimCockpit = true;
+    Rocket_Reset();
+    EXPECT_EQ(plannedDvPrograde, 0.0);
+    EXPECT_EQ(plannedTarget, 0u);
+    EXPECT_EQ(aimBody, 0u);
+    EXPECT_EQ(aimPlot, 0u);
+    EXPECT_FALSE(aimCockpit);
 }
 
 TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
