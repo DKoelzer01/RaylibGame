@@ -53,6 +53,12 @@
 //   shrank regardless and the box grew back within seconds (scene G: 23 box changes in 240-400 s, 13 now; the
 //   flip-flop gate passes). The probe's depth is the column's volume from the bed (an underfilled cell no longer ends
 //   the run), as the 2D depth a demoted column gets (its cells' total water).
+// - Steady close (#4176): a box's columns may never stand within that 1 cm (a stream falling 2 cm a metre). So a box in which
+//   nothing needs 3D (no trigger, roof, hidden or airborne water, edit, take or pour) and no column's depth has moved by
+//   steadyUm for steadyCloseTicks (60 s) closes whatever the step, all its columns to 2D as in a shrink (mass exact).
+// - Cap (#4176): the boxes together hold at most maxCells3 cells (columns x layers: a solver pass walks them all while the
+//   box moves). Tiles whose box would pass it stay 2D: first the longest-steady boxes close to make room, and if that is
+//   not enough the tiles are refused. An edit there still lands, on the 2D water, and is counted (capRefusedEdits, a log line).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
@@ -130,6 +136,14 @@ struct TierConfig {
     // that stays in a box, or another leaving column's), both wet, neither a source or at its lid. Over it the box
     // keeps its rectangle this tick (shrinkRefusals counts them). 0: off
     int shrinkStepUm = 10000;
+    // (#4176, Hybrid) the steady close: a box whose columns' depths all stayed within steadyUm of what they were
+    // steadyCloseTicks ago, with nothing in it that needs 3D, goes back to 2D over any step. steadyCloseTicks 0: never
+    int steadyCloseTicks = 2400;
+    int steadyUm = 20000;
+    // (#4176, Hybrid) the most cells (columns x layers) all boxes together may hold; 0: no limit. At the limit a box that
+    // has been steady for capCloseTicks may close early for a new one, the longest-steady first
+    int64_t maxCells3 = 0;
+    int capCloseTicks = 120;
 };
 
 // What the triggers found in one tile this tick (decide's scratch; reads for tests and the debug view).
@@ -241,6 +255,10 @@ public:
     int64_t lastChange(int t) const { return lastChangeV[t]; }
     int steadyTicks(int t) const { return steadyV[t]; }
     int pending() const;                               // queued G/K tiles
+    // (#4176) a wet column of the tile has its lid within demoteFreeboardUm, or water a 2D column cannot hold (last decide)
+    bool needs3D(int t) const { return cNeed[t] != 0; }
+    struct Edit { int i0, j0, i1, j1; };               // columns, inclusive
+    const std::vector<Edit>& lastEdits() const { return edits; }   // the events the last decide() took
     int64_t promotions() const { return nProm; }
     int64_t demotions() const { return nDem; }
 
@@ -260,7 +278,8 @@ private:
     int64_t nProm = 0, nDem = 0;
     // (#4901) per tile, from the last scan of its columns and faces: trigger bits, demote-calm, a K1 face, largest speed
     void scanTile(int t, const ProbeStore& P);
-    std::vector<uint8_t> cWhy, cCalm, cK1;
+    std::vector<uint8_t> cWhy, cCalm, cK1, cNeed;
+    std::vector<Edit> edits;
     std::vector<int32_t> cSpd;
     bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
     int64_t nScanned = 0;
@@ -363,6 +382,11 @@ public:
     // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
     int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
+    int64_t cells3() const { return cellsOf(boxes); }          // cells of every box (columns x layers), at most maxCells3
+    int64_t steadyCloses() const { return nSteadyClosed; }     // boxes closed by steadyCloseTicks
+    int64_t capCloses() const { return nCapClosed; }           // boxes closed early to make room under maxCells3
+    int64_t capRefusedEdits() const { return nCapRefused; }    // edits left on 2D water by maxCells3
+    int64_t steadyTicks(int b) const { return boxes[(size_t)b].ref.empty() ? 0 : tickN - boxes[(size_t)b].stillAt; }
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
     // changed (Grid::takeChangedBlocks), the columns of a box whose row of cells changed (Cells::takeChangedRows), tiles
@@ -426,7 +450,21 @@ private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
                   bool in(int i, int j) const { return i >= x0 && i < x1 && j >= y0 && j < y1; }
                   bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
-    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
+    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; // grownAt: last active tick
+                 // (#4176) the steady clock: each column's depth (row by row) at tick stillAt, since when none moved by
+                 // steadyUm and nothing needed 3D. Empty: not steady. Follows from the hashed state's history, not hashed (as grownAt)
+                 std::vector<int32_t> ref; int64_t stillAt = 0; };
+    int64_t cellsOf(const std::vector<Box>& v) const {
+        int64_t n = 0;
+        for (const Box& b : v) n += (int64_t)(b.r.x1 - b.r.x0) * (b.r.y1 - b.r.y0) * terr.nz;
+        return n;
+    }
+    void watchSteady(Box& b);     // the steady clock, from this evaluate's probes and triggers
+    // evaluate's region (tiles, inclusive) for these D3 tiles: closing boxes give everything back, the others keep their
+    // rectangle while held or while a shrink would leave a step. held: the rectangles kept; refused: how many for the step
+    std::vector<Rect> settle(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& closing, std::vector<Rect>& held, int& refused) const;
+    int64_t regionCells(const std::vector<Rect>& tr) const;
+    void capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& refusedT) const;
     void rebuild(const std::vector<Rect>& n);
     std::unique_ptr<Cells> boxCells(const Rect& r) const;   // a fresh box's cells over r: the terrain's rock, no water
     void addBox(Box&& nb);                                  // ports (Coupled) for nb's cells, then nb joins the boxes
@@ -471,6 +509,8 @@ private:
     int64_t tickN = 0, worstLedger = 0;
     int nRebuild = 0;
     int64_t nShrinkRefused = 0;
+    int64_t nSteadyClosed = 0, nCapClosed = 0, nCapRefused = 0;
+    int64_t nCapLogged = 0, capLogAt = INT64_MIN / 2;   // the refused edits' log line, at most one in 10 s
 };
 
 // (#4903; user ruling 12-21: the region unit is B, one solver per water site) Sites: the world's water as a list of
