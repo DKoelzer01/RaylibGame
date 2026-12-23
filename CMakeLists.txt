@@ -174,6 +174,10 @@ target_compile_options(opus PRIVATE -w) # opus's warnings are not ours to fix (a
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
 add_library(engine STATIC ${ENGINE_SOURCES})
 target_include_directories(engine PUBLIC src/engine)
+# (#5619) netproto.h includes the generated kNetProtocol (from the file names in src/engine/protocol/).
+include(cmake/net_protocol.cmake)
+raylibgame_net_protocol("${CMAKE_SOURCE_DIR}/src/engine/protocol" "${CMAKE_BINARY_DIR}/generated/net/net_protocol_gen.h")
+target_include_directories(engine PUBLIC "${CMAKE_BINARY_DIR}/generated/net")
 target_link_libraries(engine PUBLIC raylib imgui opus)
 target_compile_definitions(engine PUBLIC PLATFORM_DESKTOP)
 set(LOG_LEVELS TRACE DEBUG INFO WARN ERROR FATAL)
