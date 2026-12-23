@@ -16,12 +16,27 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <algorithm>
+#include <cstdlib>
 #include <cstdint>
 #include <raylib.h>
 #include "erosion.h"
 
 class PlanetErosion;
 class DevRiver;
+
+// (#5817) Coarse terrain meshes: a channel narrower than the mesh's cells let the ground through its water. From a sample
+// footprint over 1 m the ground is lowered under the water level out to RiverCoarseReach past the channel's edge, and by
+// RiverCoarseDrop under it (more on a steep link: a lattice point upstream stands on a higher level). Nothing at fp <= 1;
+// capped at fp 8 so far meshes don't get trenches. Drawn ground and drawn water only.
+inline float RiverCoarseEnv(const char* n, float d) { const char* v = getenv(n); return v ? (float)atof(v) : d; } // TMP
+inline bool RiverCoarseOff() { static const bool v = getenv("RC_OFF") != nullptr; return v; } // TMP
+inline float RiverCoarseReach(float fp) { if (RiverCoarseOff()) return 0.0f; static const float k = RiverCoarseEnv("RC_K", 1.0f); return k * std::clamp(fp - 1.0f, 0.0f, 7.0f); }
+inline float RiverCoarseDrop(float fp, float slope) {
+    static const float base = RiverCoarseEnv("RC_BASE", 0.4f), sk = RiverCoarseEnv("RC_SLOPE", 1.0f);
+    const float f = std::min(fp, 8.0f);
+    return fp <= 1.0f ? 0.0f : base * std::min(1.0f, (f - 1.0f) / 3.0f) + sk * slope * (f - 1.0f);
+}
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by
 // default. On: the long profile cuts soft rock up to kRiverReachRockCut m and the network has its own cache key. Nothing
@@ -97,12 +112,12 @@ public:
     void devReplace(const DevRiver& patch);
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
-    float carve(Vector3 dir, float h) const;
+    float carve(Vector3 dir, float h, float fp) const; // fp: the sample footprint (#5817)
     // #2524 (the freeboard rule): the ground h (after carve) raised to a low bank where it lies under a river's level just
     // past the water's edge: the water ended in the air there (277 of 4,940 river sides near seed 42's start). Only gaps of
     // up to 5 m in the ground before the carve (uncarved) are closed. Nothing is raised inside any link's water or plunge
     // pool, in lakes, or past a link's lower end.
-    float freeboard(Vector3 dir, float h, float uncarved) const;
+    float freeboard(Vector3 dir, float h, float uncarved, float fp) const;
     // #1988: fn for each river piece indexed near dir within reach m (lake pieces skipped): the distance from its line, its
     // water level and half width there, wet (how far from the line its water reaches along the point's line out: the half
     // width, or a plunge pool's rim) and its valley's shape there (#2524: the stored one, between its two nodes).

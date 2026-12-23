@@ -1558,15 +1558,16 @@ void RiverNetwork::devReplace(const DevRiver& patch) {
     initFlow();
 }
 
-float RiverNetwork::carve(Vector3 dir, float h) const {
+float RiverNetwork::carve(Vector3 dir, float h, float fp) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
     const Vector3 p = Vector3Scale(dir, R);
     constexpr float kBank = 0.6f, kBankReach = 15.0f; // the bank's slope just beyond the channel, and how far it reaches
+    const float wide = RiverCoarseReach(fp); // (#5817)
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake) continue;
-        if (Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kBankReach) continue;
+        if (Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kBankReach + wide) continue;
         // (#641) The plunge pool: a bowl poolD under the lower water inside 0.7 x its radius, a gravel bar 0.3 m under it
         // out to 0.85, then up to the water at the rim and the bank beyond (the river's water reaches the rim: nearest()).
         if (pc.site >= 0 && sites[pc.site].poolR > 0.0f) {
@@ -1583,7 +1584,7 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         float d, t;
         const float level = valleyLevel(pc, p, d, t); // (#631) behind its start, the water there: no notch under a lip upstream
         const float half = pc.wa + (pc.wb - pc.wa) * t;
-        if (d >= half + kBankReach) continue;
+        if (d >= half + kBankReach + wide) continue;
         const float depth = pc.da + (pc.db - pc.da) * t;
         // light: deeper water only where the worn ground is lower (#609). At least 0.8 m (#637, the user's choice for river
         // heads): a head's 0.5 m left 7 cm over most of its narrow bed, under one fluid cell, so nothing showed; 0.8 m holds
@@ -1591,11 +1592,13 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         const float dep = std::clamp(depth, 0.8f, 1.0f);
         const float bed = d < half ? level + 0.3f - (dep + 0.3f) * (1.0f - (d / half) * (d / half)) : level + 0.3f + (d - half) * kBank;
         h = std::min(h, bed);
+        if (fp > 1.0f && !RiverCoarseOff()) // (#5817) under the water out to half + wide, then the bank from there
+            h = std::min(h, level - RiverCoarseDrop(fp, pc.reachSlope) + std::max(0.0f, d - half - wide) * kBank);
     }
     return h;
 }
 
-float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
+float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved, float fp) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
     const Vector3 p = Vector3Scale(dir, R);
@@ -1615,7 +1618,7 @@ float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
         }
         float t;
         const float d = SegDist(p, pc.a, pc.b, t);
-        const float edge = 1.05f * (pc.wa + (pc.wb - pc.wa) * t);
+        const float edge = 1.05f * (pc.wa + (pc.wb - pc.wa) * t) + RiverCoarseReach(fp); // (#5817: no bank in the lowered strip)
         if (d < edge) return h; // in a link's water: its bed is the carve's
         if (d >= edge + kReach) continue;
         // Round a link's upper end the water is the link's own there (not valleyLevel's rise behind the start: the links
