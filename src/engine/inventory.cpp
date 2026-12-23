@@ -272,6 +272,22 @@ void Inventory::addFractional(const std::string& id, float amount) {
     if (hundredths >= 1.0) { p -= (float)(hundredths / 100.0); addAmount(id, hundredths / 100.0); }
 }
 
+double PickupFilter::allowed(const std::string& id, double held, double amount) const {
+    const auto it = keepUpTo.find(id);
+    if (it == keepUpTo.end()) return amount;
+    return std::clamp((double)it->second - held, 0.0, std::max(0.0, amount));
+}
+
+double Inventory::pickUpFractional(const std::string& id, float amount) {
+    if (amount <= 0.0f) return 0.0;
+    if (!pickup.keepUpTo.count(id)) { addFractional(id, amount); return amount; }
+    const auto it = partial.find(id); // the remainder still waiting counts toward N
+    const double room = pickup.allowed(id, this->amount(id) + countInstances(id) + (it == partial.end() ? 0.0f : it->second), amount);
+    if (room <= 0.0) return 0.0;
+    addFractional(id, room < amount ? (float)(room + 1e-6) : amount); // (the nudge: N is reached despite float remainders)
+    return room;
+}
+
 ItemGlow Item_GlowOf(const std::string& id, float heat) {
     // Constant glows (radioactive materials, #580): resources/data/item_glow.txt "id | r,g,b | strength", read once.
     static std::unordered_map<std::string, ItemGlow> table;
@@ -673,6 +689,43 @@ TEST_F(InventoryTest, ToolsGoToTheHotbarAndNeverStack) {
     EXPECT_EQ(inv.grid()[Inventory::kGrid].centi, 100);
     inv.add("stone", 5); // resources fill the main grid first
     EXPECT_EQ(inv.grid()[0].id, "stone");
+}
+
+TEST_F(InventoryTest, PickupFilterCollectsByDefaultLeavesAndKeepsUpToN) { // (#5637)
+    PickupFilter f;
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 500.0, 3.0), 3.0);
+    f.leave("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 0.0, 3.0), 0.0);
+    f.keep("stone", 10);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 8.0, 3.0), 2.0);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 0.0);
+    EXPECT_DOUBLE_EQ(f.allowed("iron_ore", 12.0, 3.0), 3.0);
+    f.collect("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 3.0);
+}
+
+TEST_F(InventoryTest, PickupFilterLeftMaterialIsNotCreatedAndOresStillArrive) { // (#5637) 100 m3 at 2 items a m3
+    Inventory inv;
+    inv.pickup.leave("stone");
+    for (int i = 0; i < 400; ++i) { inv.pickUpFractional("stone", 0.5f); inv.pickUpFractional("iron_ore", 0.25f); }
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0);
+    EXPECT_EQ(inv.obtainedTotal("stone"), 0.0);
+    EXPECT_NEAR(inv.amount("iron_ore"), 100.0, 0.02);
+    inv.pickup.collect("stone");
+    inv.pickUpFractional("stone", 0.004f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0); // nothing that was left is still waiting in the remainder
+}
+
+TEST_F(InventoryTest, PickupFilterKeepsUpToNThroughFractionalStrokes) { // (#5637)
+    Inventory inv;
+    inv.pickup.keep("stone", 200);
+    for (int i = 0; i < 700; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    inv.pickUp("stone", 5);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    ASSERT_TRUE(inv.remove("stone", 3)); // used some: digging tops it up again
+    for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
 }
 
 TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {

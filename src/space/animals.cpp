@@ -773,7 +773,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
-        takeOrDrop(InvSlot{ d.first, 0 }, n);
+        takeOrDrop(InvSlot{ d.first, 0 }, (int)inventory.wanted(d.first, n)); // (#5637) left loot is not created
     }
     if (a.elite && !a.noDrops) { // (#3669) an elite's own drop (elites.txt elite_drop): one, not scaled by age
         uint32_t r = a.rng ^ 0x3669a5c3u;
@@ -781,7 +781,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             if (Rand01(r) * 100.0f >= pct) continue;
             if (toGround) { InvSlot st; st.id = item; st.centi = 100; Combat_DropFor(a.body, a.pos, st, ""); }
             else if (dropsTo) dropsTo->push_back({ item, 1 });
-            else inventory.add(item, 1);
+            else inventory.pickUp(item, 1);
         }
     }
     // (#3352) gear drop roll

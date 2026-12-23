@@ -516,6 +516,7 @@ void GameSave_Register() {
     loadExtrasHook = [](FILE* f) {
         pendingFrames.clear(); inWorldLoad = true; // (#901) a world load: body frames converted again at its end
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         terrainTool.creative = false;
         Hotbar_Reset();
         Nav_Reset();
