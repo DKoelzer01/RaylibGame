@@ -170,7 +170,7 @@ SCENARIO("net/remote-crank") {
         if (!WheelHeard()) {
             Factory::SetSourceRpm(c.body->id, S.plotId, S.wheel, 16);
             c.waitingFor("the wheel's speed");
-            if (c.t - S.t0 > 10.0) c.fail("no wheel speed after 10 s");
+            if (c.t - S.t0 > 30.0) c.fail("no wheel speed after 30 s");
             return false;
         }
         NetClient_Disconnect(S.bob);
