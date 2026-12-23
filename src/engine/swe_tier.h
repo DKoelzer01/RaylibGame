@@ -57,8 +57,10 @@
 //   nothing needs 3D (no trigger, roof, water over a gap, edit, take or pour) and no column's depth has moved by
 //   steadyUm for steadyCloseTicks (60 s) closes whatever the step, all its columns to 2D as in a shrink (mass exact).
 // - Cap (#4176): the boxes together hold at most maxCells3 cells, counting the layers the solver computes
-//   (Cells::activeCells: up to two over the water, not the empty ones above). Tiles whose box would pass it stay 2D: first the longest-steady boxes close to make room, and if that is
-//   not enough the tiles are refused (they may fill 9/10 of it; water rising in open boxes has the rest, then boxes close). An edit there still lands, on the 2D water, and is counted (capRefusedEdits, a log line).
+//   (Cells::activeCells: up to two over the water, not the empty ones above). Joining tiles may fill 9/10 of it, the rest
+//   is for water that rises in open boxes. Tiles that would pass that stay 2D: first the longest-steady boxes close to
+//   make room, and if that is not enough the tiles are refused. An edit there still lands, on the 2D water, and is counted
+//   (capRefusedEdits, a log line). Boxes that pass the cap by themselves close, busy or not (not water 2D cannot hold).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and

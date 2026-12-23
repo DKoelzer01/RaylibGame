@@ -2157,7 +2157,7 @@ TEST(SweHybrid, LakeOver100mStaysAtRest) {
         for (int i = 0; i < 4; ++i)
             for (int k = 0; k < shelfK; ++k) t.set(i, j, k, true);
     Config c2; c2.tileSize = 4;
-    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0;   // the box never demotes
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000; tc.steadyCloseTicks = 0; tc.maxCells3 = 0;   // the box never demotes
     Hybrid h(c2, Config3{}, t, tc);
     EXPECT_EQ(h.g.bedUm(0, 0), shelfK * 1000000) << "a real bed over 100 m keeps its height";
     for (int j = 0; j < n; ++j)
