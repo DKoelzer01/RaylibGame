@@ -1629,6 +1629,7 @@ float PlanetField::riverChannel(Vector3 dir) const {
     // (#5655) The S0 test spot's ground is prepared: no crags or boulders in its box.
     const float spot = s0terrain::Enabled() && fieldSeed == s0terrain::kFieldSeed ? s0terrain::Prepared(dir, radius) : 0.0f;
     const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
+    if (spot >= 1.0f) return 2.0f; // (#5827) over 1: densityNear leaves the stones out too
     if (!rh.found) return spot;
     return std::max(spot, 1.0f - Smoothstep(rh.halfWidth + 3.0f, rh.halfWidth + 15.0f, rh.dist));
 }
@@ -3767,7 +3768,10 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     const float depth = surface - d;
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
     // (#1438) faded out in river channels: the detail and the rock features refilled the 1 m channel over its water
-    const float river = std::fabs(depth) < 14.0f ? (col ? col->river : riverChannel(Vector3Scale(p, 1.0f / d))) : 0.0f;
+    float river = std::fabs(depth) < 14.0f ? (col ? col->river : riverChannel(Vector3Scale(p, 1.0f / d))) : 0.0f;
+    // (#5827) The part over 1 is the S0 spot's box (riverChannel); the margin ignores a lerp's rounding of 1.
+    const float noStones = river > 1.001f ? river - 1.0f : 0.0f;
+    if (noStones > 0.0f) river = 1.0f;
     if (fabsf(depth) < 6.0f) v += DENSITY_GRADIENT * 1.5f * (1.0f - river) * detail.fractalLimited(2, fp, p.x, p.y * 1.3f, p.z); // crags, overhangs
     if (depth < 3.0f && depth > -14.0f) {
         const float m = rockFeature(p, d, surface, fp) - 16.0f * river; // (#1438) none in a channel
@@ -3775,7 +3779,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     }
     // (#4835) Stone size classes merge like the boulders; stoneField gates and fades.
     if (depth < 3.0f && depth > -14.0f) {
-        const float m = stoneField(p, d, surface, fp);
+        const float m = stoneField(p, d, surface, fp) - 16.0f * noStones;
         if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     // Caves (#615 step 1: one shared caveDistance, bit-exact with terrain.glsl's): carved where under the meshing reach.

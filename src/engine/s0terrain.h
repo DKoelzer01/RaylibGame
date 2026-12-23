@@ -33,13 +33,20 @@ constexpr float kPrepFadeM = 12.0f;    // m outside the box over which the crags
 
 bool Enabled(); // RAYLIBGAME_WATER_S0, read once
 
+// (#5827) The switch changes the ground, so host and client must match: a host with it on adds this line to the Welcome's
+// worldgen text (WorldGenParams_FromText skips it).
+constexpr const char* kJoinLine = "waterS0 1\n";
+// What a joining player reads when the host's text and this game's switch differ; "" when they agree.
+std::string JoinRefusal(const std::string& worldgen, bool on);
+
 // The ground (m above sea level) at dir with the basin cut into h: never higher than h, h itself away from the spot.
 // PlanetField::elevation calls it when Enabled(). Pure: needs no switch.
 float Ground(Vector3 dir, float radius, float h);
 
 // How prepared the ground at dir is: 1 over the box, fading to 0 by kPrepFadeM outside it. When Enabled(),
 // PlanetField::riverChannel is at least this, so the density's crags and boulders are left out there as in a river's
-// channel (CPU and GPU read that one column weight). Pure: needs no switch.
+// channel (CPU and GPU read that one column weight). Where it is 1 the column weight is 2, which leaves out the stones
+// too (#5827). Only outside the box does a river channel keep its stones. Pure: needs no switch.
 float Prepared(Vector3 dir, float radius);
 
 // A river's channel where it crosses a rectangle's edge, and the rule that gives its flow (coordinator-5's: the one

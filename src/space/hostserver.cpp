@@ -44,6 +44,7 @@
 #include "plots.h"
 #include "strata.h" // (#3678) kRockSeqJoinLine
 #include "rocket.h" // (#5538) AboardAllowed: what counts as a craft
+#include "s0terrain.h" // (#5827) kJoinLine
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
@@ -197,6 +198,7 @@ namespace {
         // #337: its survival, simulated here with each input stepped (oxygen, power, food, temperature, falls, hits, death and
         // respawn), and its suit's numbers (the starting suit until suits are replicated, #331).
         SurvivalState survival;
+        ArmourWorn armourSent;       // (#5914) the worn set the client last got
         SuitStats suitStats = Suit_StatsOf(SuitState{});
         bool deathHandled = false;   // (#804) this death's drops are done (a grave, losses, or none)
         bool inNight = false; int deathsAtDusk = 0; // (#338) a night survived (dark fell and day came back without a death)
@@ -2317,10 +2319,22 @@ namespace {
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
-    static void SendArmourWorn(uint32_t conn, const ArmourWorn& worn) { // (#3345)
+    void SendArmourWorn(uint32_t conn, Remote& r) { // (#3345)
         MsgArmourWorn m;
-        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = worn.id[i]; m.data[i] = worn.data[i]; }
+        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.survival.worn.id[i]; m.data[i] = r.survival.worn.data[i]; }
         SendMsg(conn, m);
+        r.armourSent = r.survival.worn;
+    }
+    // (#5914) Hits wear the server's copy of the worn armour: each player whose set changed gets it again.
+    void SendArmourWear() {
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            if (rit == remotes.end()) continue;
+            const ArmourWorn& now = rit->second.survival.worn;
+            const ArmourWorn& sent = rit->second.armourSent;
+            if (!std::equal(std::begin(now.data), std::end(now.data), std::begin(sent.data)) || !std::equal(std::begin(now.id), std::end(now.id), std::begin(sent.id))) SendArmourWorn(conn, rit->second);
+        }
     }
     std::string BuildCommit() { return Build_CommitOf(kGameVersion); } // (#1906)
 
@@ -2786,6 +2800,7 @@ namespace {
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
+        if (s0terrain::Enabled()) w.worldgen += s0terrain::kJoinLine; // (#5827)
         if (gStrataSeq) w.worldgen += kRockSeqJoinLine; // (#3678)
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, kDifficultyMax); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
@@ -2804,7 +2819,7 @@ namespace {
             rm.gravesSeen.clear(); rm.caravanSeen.clear(); rm.walletSeen.clear(); // (#3700) the new client has none of them
             rm.lastBarterReq = rm.lastTradeReq = 0; // (#5643) and counts its requests from 1
         }
-        SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
+        SendArmourWorn(conn, remotes[s->id]); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
@@ -4005,7 +4020,7 @@ namespace {
                     return;
                 }
                 ++armourActs;
-                SendArmourWorn(m.conn, worn);
+                SendArmourWorn(m.conn, rit->second);
                 return;
             }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
@@ -4605,6 +4620,7 @@ void Host_Update(Scene& world) {
     }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
+    SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
