@@ -786,6 +786,12 @@ namespace {
 Scene* gWorld = nullptr;
 void Rocket_Init(Scene* world) { gWorld = world; Load(); }
 bool Rocket_Boarded() { return Flight().state != RocketState::None; }
+float Rocket_EngineLevel() {
+    FlightState& fs = Flight();
+    if (fs.state != RocketState::Flying || fs.throttle <= 0.0f) return 0.0f;
+    const Plot* p = VehiclePlot(fs);
+    return p && p->fuel > 0.0f && Rocket_Stats(*p, nullptr).thrust > 0.0f ? fs.throttle : 0.0f; // dry or broken: silent
+}
 float Rocket_Warp() { return Flight().state == RocketState::Flying ? kWarps[Flight().warpLevel] : 1.0f; }
 bool Rocket_MapView() { return Flight().state != RocketState::None && Flight().mapView; }
 void Rocket_SetMapView(bool on) { Flight().mapView = on; }
