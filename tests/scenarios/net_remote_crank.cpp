@@ -1,7 +1,7 @@
 // net/remote-crank (#1311): a joined player turns a hand crank (MachineAction 21) and reads the shaft it drives. The game
 // hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes); bob joins and stands by a crank and a
 // shaft on the host. He watches the shaft (6) and gets it stopped; while he keeps cranking, the host's shaft turns and his
-// view says so, and MachineStates carries the shaft's speed (what turns his models) until it stops.
+// view says so, and MachineStates carries the shaft's speed (what turns his models) until it stops, again after a rejoin.
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -132,6 +132,28 @@ SCENARIO("net/remote-crank") {
             return false;
         }
         c.check("the view's status", std::string(v.view.rotStatus) == "Running", v.view.rotStatus);
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("he leaves and rejoins while the shaft turns steadily: the host tells him its speed again", 40.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Factory::Crank(c.body->id, S.plotId, S.crank); // held on the host, so the speed never changes while he is away
+        if (S.sent >= 0.0) { // once: leave
+            NetClient_Disconnect(S.bob);
+            S.bob = NetClient{};
+            S.sent = -1.0;
+            S.t0 = c.clock;
+        }
+        RealTime();
+        if (c.clock - S.t0 < 1.0) { c.waitingFor("bob away"); return false; }
+        if (S.bob.state == NetClient::State::Idle) NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob");
+        NetClient_Update(S.bob);
+        int tenths = 0;
+        c.waitingFor(TextFormat("bob %s, the shaft's speed", NetClient_StateName(S.bob.state)));
+        if (!(S.bob.state == NetClient::State::Joined && ShaftSpeed(tenths) && tenths != 0)) {
+            if (c.clock - S.t0 > 30.0) c.fail(TextFormat("no speed after the rejoin (bob %s)", NetClient_StateName(S.bob.state)));
+            return false;
+        }
         S.t0 = c.t;
         return true;
     });
