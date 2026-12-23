@@ -1,7 +1,6 @@
 #include "assemblywin.h"
 #include "imgui.h"
 #include "inventory.h"
-#include "net.h"
 #include "recipebook.h"
 #include <algorithm>
 #include <cfloat>
@@ -191,15 +190,16 @@ bool AssemblyWin_SubCraft(const std::string& partId) {
     return i >= 0 && Crafting_Request(i, 1);
 }
 
-bool AssemblyWin_AssembleBlocked() { return gNetRole == NetRole::Client; }
-
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
-    if (AssemblyWin_AssembleBlocked()) return false;
     // (#5530) The slots outlive a change of class (another cell, "same again"), and a class without a binding slot
     // shows no row to clear one with: drop it here.
     const WinSlotDef* def = SlotDefOf(w.cls);
     if (def && def->bindingCount <= 0) w.slots.binding.clear();
-    if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
+    if (gAssembleRequest) { // (#5589) a trial on a copy says why not at once; the server decides
+        Inventory trial = inv; trial.journal = false; trial.onAdded = nullptr;
+        if (!Composed_Assemble(w.cls, w.slots, trial, out, why)) return false;
+        gAssembleRequest(w.cls, w.slots);
+    } else if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
     w.last = w.slots;
     w.hasLast = true;
     return true;
@@ -246,8 +246,7 @@ void AssemblyWin_Draw(AssemblyWin& w) {
     // (#5530) The part rows scroll in their own child, as tall as they are up to what the screen leaves beside the title
     // bar and the footer (Same again, Assemble, the note), so Assemble is on screen at any interface size.
     const ImGuiStyle& st = ImGui::GetStyle();
-    const bool blocked = AssemblyWin_AssembleBlocked();
-    const float footer = 2.0f * ImGui::GetFrameHeightWithSpacing() + (blocked ? 2.0f : 1.0f) * ImGui::GetTextLineHeightWithSpacing();
+    const float footer = 2.0f * ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
     const float chrome = ImGui::GetFrameHeight() + 2.0f * st.WindowPadding.y + st.ItemSpacing.y;
     const float room = std::max(3.0f * ImGui::GetFrameHeightWithSpacing(), ImGui::GetIO().DisplaySize.y - 16.0f - chrome - footer);
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, room));
@@ -289,17 +288,14 @@ void AssemblyWin_Draw(AssemblyWin& w) {
     if (ImGui::Button("Same again")) AssemblyWin_SameAgain(w);
     if (!w.hasLast) ImGui::EndDisabled();
 
-    if (blocked) ImGui::BeginDisabled();
     if (ImGui::Button("Assemble")) {
         InvSlot out;
         AssemblyWhy why = AssemblyWhy::Ok;
         if (AssemblyWin_Assemble(w, inventory, out, &why)) note.clear();
         else note = AssemblyWin_WhyText(why);
     }
-    if (blocked) ImGui::EndDisabled();
 
-    if (blocked) ImGui::TextUnformatted("Not in a joined game yet.\nStone tools: a stone head's \"Used by\" button.");
-    else if (!note.empty()) ImGui::TextUnformatted(note.c_str());
+    if (!note.empty()) ImGui::TextUnformatted(note.c_str());
     ImGui::End();
 }
 
@@ -365,23 +361,31 @@ TEST(AssemblyWin, AssembleThroughTheWindow) { // the window assembles through Co
     EXPECT_EQ(why, AssemblyWhy::NotEnough);
 }
 
-TEST(AssemblyWin, AJoinedClientAssemblesNothing) { // (#3907) the server has no request for it; host and single player do
+TEST(AssemblyWin, JoinedAssembleAsksTheServer) { // (#5589) the local inventory is untouched; a missing part asks nothing
     UnitTest::EnsureItemDB(); Composed_Load();
     Inventory inv;
     inv.add("bronze_pick_head", 1); inv.add("wood_handle", 2); inv.add("leather_binding", 2);
     AssemblyWin w; w.cls = "tool_pickaxe";
     w.slots = AssemblySlots{ "bronze_pick_head", "wood_handle", "leather_binding" };
-    const NetRole role0 = gNetRole;
+    int asked = 0;
+    auto saved = gAssembleRequest;
+    gAssembleRequest = [&](const std::string& cls, const AssemblySlots& s) { ++asked; EXPECT_EQ(cls, "tool_pickaxe"); EXPECT_EQ(s.head, "bronze_pick_head"); };
     InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
-    gNetRole = NetRole::Client;
-    EXPECT_FALSE(AssemblyWin_Assemble(w, inv, out, &why));
-    EXPECT_EQ(inv.count("bronze_pick_head"), 1);
-    EXPECT_EQ(inv.count("wood_handle"), 2);
-    EXPECT_EQ(inv.count("tool_pickaxe"), 0);
-    EXPECT_FALSE(w.hasLast);
-    gNetRole = NetRole::Host;
     EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why));
-    gNetRole = role0;
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(inv.count("bronze_pick_head"), 1);
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 0);
+    inv.remove("wood_handle", 2);
+    EXPECT_FALSE(AssemblyWin_Assemble(w, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
+    EXPECT_EQ(asked, 1);
+    inv.add("steel_blade", 2); inv.add("wood_handle", 2);
+    w.cls = "weapon_sword"; // (#5530) the request carries no binding left over from another class
+    w.slots = AssemblySlots{ "steel_blade", "wood_handle", "leather_binding" };
+    gAssembleRequest = [&](const std::string&, const AssemblySlots& s) { ++asked; EXPECT_EQ(s.binding, ""); };
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)) << AssemblyWin_WhyText(why);
+    EXPECT_EQ(asked, 2);
+    gAssembleRequest = saved;
 }
 
 TEST(AssemblyWin, ForgedHeadQualityAndSameAgain) { // a forged head's q carries through; same again restores the slots

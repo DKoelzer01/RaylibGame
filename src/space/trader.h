@@ -135,6 +135,8 @@ struct TraderTalk {
 void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
                       Trader_Conversation* conv, int64_t* copper,
                       std::map<std::string, int64_t>* items, const Scene* world = nullptr);
+// #3123: reads what is known of conv's next request ahead, in the background (Llm_Prepare). world as for TalkBegin.
+void Trader_TalkPrepare(const TraderRecord& trader, Trader_Conversation& conv, const Scene* world);
 void Trader_TalkPump(TraderTalk& t);
 void Trader_TalkCancel(TraderTalk& t);
 bool Trader_TalkBusy(const TraderTalk& t);
