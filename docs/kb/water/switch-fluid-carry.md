@@ -8,7 +8,7 @@ sources: [src/engine/fluidkernel.h, "src/engine/fluidkernel.cpp:Pass::colPair", 
 paths: [src/engine/fluidkernel.cpp, src/engine/fluidkernel.h, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-10 92d03199 kb-review
+verified: 2026-12-22 dd25b264 kb-factcheck-w2
 status: draft
 ---
 `FLUID_CARRY` (EnvFlagOr, no RAYLIBGAME_ prefix): **on by default since 2026-12-10 (user ruling)**; `FLUID_CARRY=0` is the old behaviour

@@ -7,6 +7,7 @@
 #include "microtext.h"
 #include "jobsystem.h" // (#3405) JobTag::ChunkMesh, the micro mesh jobs
 #include "multiblock.h"
+#include "netproto.h" // (#5128) the NewPlot heading test
 #include "decor.h"
 #include "contraption.h"
 #include "translucent.h"
@@ -1088,6 +1089,25 @@ int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
     return ni;
 }
 
+Vector3 FreeDir(const FreeXform& x, Vector3 v) {
+    const float a = x.yaw10 * 0.1f * DEG2RAD, sn = sinf(a), cs = cosf(a);
+    return { v.x * cs + v.z * sn, v.y, v.z * cs - v.x * sn };
+}
+
+Vector3 FreePoint(const FreeXform& x, Int3 cell, Vector3 p) {
+    const float cx = cell.x + 0.5f, cz = cell.z + 0.5f;
+    const Vector3 r = FreeDir(x, { p.x - cx, 0.0f, p.z - cz });
+    return { cx + r.x + x.ox / 16.0f, p.y, cz + r.z + x.oz / 16.0f };
+}
+
+const FreeXform* Plot::freeMovedAt(Int3 cell) const {
+    if (freeX.empty()) return nullptr;
+    const auto c = cells.find(cell);
+    if (c == cells.end()) return nullptr;
+    const auto it = freeX.find(c->second.part);
+    return it != freeX.end() && FreeMoves(it->second) ? &it->second : nullptr;
+}
+
 bool Plot::freeXform(int partIndex, FreeXform& out) const {
     auto it = freeX.find(partIndex);
     if (it == freeX.end()) return false;
@@ -1179,6 +1199,20 @@ int Plot::partAt(Int3 c) const {
     return it == cells.end() ? -1 : it->second.part;
 }
 
+// (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
+// block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
+// the sun's texcoord as +2 (parts.vs takes it out).
+static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+    if (!gSunShutFlags) return 0.0f;
+    bool shut = terrainSky < 0.45f;
+    for (int dy = 0; dy < 16 && !shut; ++dy) {
+        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
+        if (it == plot.cells.end()) continue;
+        shut = PartBlocksSky(plot.parts[it->second.part]);
+    }
+    return shut ? 2.0f : 0.0f;
+}
+
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
@@ -1227,7 +1261,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
                 any = micro.count({ x, y, z }) > 0;
     if (!any) return false; // nothing of this section holds bits: the caller leaves the input alone
     out.key = key;
-    out.cells.clear(); out.masks.clear(); out.sky.clear();
+    out.cells.clear(); out.masks.clear(); out.sky.clear(); out.sunShut.clear();
     // The section's cells plus the ring around them: a face on the section's edge is culled against a neighbour's cell.
     for (int x = lo - 1; x <= hi; ++x)
         for (int y = key.y * kSectionCells - 1; y <= (key.y + 1) * kSectionCells; ++y)
@@ -1260,6 +1294,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
+        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1307,6 +1342,14 @@ float Plot::microCellSky(Int3 cell) const {
     const float share = total > 0.0f ? open / total : 1.0f;
     microSkyCache[colKey][cell.y] = share;
     return share;
+}
+
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal) {
+    float open = 1.0f;
+    for (const auto& plot : set.plots)
+        if (!plot->cells.empty() && Vector3Distance(plot->toBody({ 0, 0, 0 }), bodyLocal) < 60.0f)
+            open = std::min(open, plot->microCellSky(plot->cellAt(plot->toPlot(bodyLocal))));
+    return open;
 }
 
 // The shape of the part cell at c (full cube if none / for full parts).
@@ -1628,7 +1671,18 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return std::min(cellSky, total > 0.0f ? open / total : 1.0f);
         };
         size_t emitted = pos.size() / 3;
-        auto pushSky = [&](float fs) { for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); } emitted = pos.size() / 3; };
+        const FreeXform* turn = nullptr; // (#3289) set below when this cell's cube is drawn off the grid
+        // (#4881) The cell a face looks into (its own cell counts as open: the march starts above it).
+        auto sunPack = [&](Vector3 faceMid, Vector3 n) {
+            const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
+            Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
+            if (from == c) ++from.y;
+            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+        };
+        auto pushSky = [&](float fs) { // vertices without a face of their own
+            for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
+            emitted = pos.size() / 3;
+        };
         // (#922) Per vertex (a little in from the corner, toward the face's middle), so the light grades smoothly across the
         // 0.5 m faces instead of stepping; corners shared by faces with the same normal are probed once.
         // (#926) A corner's value = the mean of the probes from the middles of the (up to 4) cell faces in its plane around
@@ -1666,9 +1720,10 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return std::clamp(1.0f - strength * (1.0f - kLevel[a && b ? 0 : 3 - (int)a - (int)b - (int)c]), 0.0f, 1.0f);
         };
         auto pushSkyVerts = [&](Vector3 faceMid, Vector3 n) {
-            const bool axis = fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face
+            const bool axis = !turn && fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face on the grid
             const Vector3 t1 = fabsf(n.x) > 0.5f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 t2 = Vector3CrossProduct(n, t1);
+            const float sunY = sunPack(faceMid, n); // (#4881)
             for (size_t v = emitted; v < pos.size() / 3; ++v) {
                 const Vector3 vp = { lo.x + pos[3 * v] / kCellSize, lo.y + pos[3 * v + 1] / kCellSize, lo.z + pos[3 * v + 2] / kCellSize }; // (pos is in metres; the probes work in cells)
                 float fs = 0.0f;
@@ -1684,8 +1739,8 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                         }
                 }
                 fs = k > 0 ? fs / k : probeAt(faceMid, n);
-                fs *= cornerAo(vp, faceMid, n); // (#933)
-                sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky);
+                if (!turn) fs *= cornerAo(vp, faceMid, n); // (#933)
+                sky.push_back(1.0f - fs); sky.push_back(sunY);
             }
             emitted = pos.size() / 3;
         };
@@ -1700,6 +1755,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         Color color = PlotCellColor(pp);
         const Vector3 base = { (float)(c.x - lo.x), (float)(c.y - lo.y), (float)(c.z - lo.z) };
         const bool glassCell = splitGlass && isGlassCell(c);
+        turn = freeMovedAt(c);
         // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
         // opaque face behind a glass neighbour, which is seen through it.
         for (int f = 0; f < 6; ++f) {
@@ -1709,23 +1765,25 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 if (clips == 1) for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
                 else Clip(poly, shape.n[cl], shape.d[cl]);
                 if (poly.size() < 3) continue;
-                if (PolyArea(poly) > 0.999f) {
+                if (!turn && PolyArea(poly) > 0.999f) {
                     CellShape ns;
                     const Int3 nc = { c.x + kFaceD[f].x, c.y + kFaceD[f].y, c.z + kFaceD[f].z };
-                    if (CellShapeAt(*this, nc, ns) && ns.full && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
+                    if (CellShapeAt(*this, nc, ns) && ns.full && !freeMovedAt(nc) && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
                 }
                 const float shade = f == 3 ? 1.0f : f == 2 ? 0.7f : 0.85f + 0.05f * (f & 1);
                 Color fc = { (unsigned char)(color.r * shade), (unsigned char)(color.g * shade), (unsigned char)(color.b * shade), color.a };
+                const Vector3 fn = turn ? FreeDir(*turn, kFaceN[f]) : kFaceN[f];
+                if (turn) for (Vector3& v : poly) v = FreePoint(*turn, Int3{ 0, 0, 0 }, v); // (#3289) cell-local corners
                 const Vector3 faceMid = Vector3Add(cellLo, polyCentre(poly));
-                if (partAo && poly.size() == 4) {
+                if (!turn && partAo && poly.size() == 4) {
                     // (#933) A quad's fan runs along the 0-2 diagonal; when the other pair of corners is the less occluded one,
                     // start the fan one corner on so the diagonal joins those (else the AO spreads into a wedge over the quad).
                     float ao[4];
                     for (int k = 0; k < 4; ++k) ao[k] = cornerAo(Vector3Add(cellLo, poly[k]), faceMid, kFaceN[f]);
                     if (ao[1] + ao[3] > ao[0] + ao[2]) std::rotate(poly.begin(), poly.begin() + 1, poly.end());
                 }
-                EmitPoly(poly, kFaceN[f], base, fc, pos, nrm, col);
-                pushSkyVerts(faceMid, kFaceN[f]);
+                EmitPoly(poly, fn, base, fc, pos, nrm, col);
+                pushSkyVerts(faceMid, fn);
             }
         }
         // Caps on the cutting planes.
@@ -1932,7 +1990,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     Vector3 boundsCentre{}; float boundsRadius = 0.0f;
     const bool hasBounds = bounds(boundsCentre, boundsRadius);
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
-    const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
+    const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius + kFreeReachM);
     const double probeSubmit0 = probeOn ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw sections");
@@ -1940,7 +1998,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
             // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
             const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
-            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM + kFreeReachM)) continue;
             // (#3564 B) The section's tile already drawn by its far mesh: the opaque sections of that tile are skipped this
             // frame. The glass submission below stays: glass keeps its translucent path at any distance.
             const bool tileFar = !farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0;
@@ -2026,9 +2084,9 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     Vector3 boundsCentre{}; float boundsRadius = 0.0f;
     const bool hasBounds = bounds(boundsCentre, boundsRadius);
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
-    if (hasBounds && !PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius)) return;
+    if (hasBounds && !PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius + kFreeReachM)) return;
     const auto casts = [&plotModel, fr](Int3 key) {
-        return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM);
+        return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM + kFreeReachM);
     };
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections
@@ -2243,7 +2301,7 @@ bool Plot::raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& f
 // PlotSet
 // ---------------------------------------------------------------------------------------------
 
-Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
+Plot* PlotSet::plotFor(Vector3 b, float reach, bool create, Vector3 facing) {
     Plot* best = nullptr;
     float bestD = reach;
     for (auto& pl : plots) {
@@ -2268,20 +2326,50 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
         if (d < bestD) { bestD = d; best = pl.get(); }
     }
     if (best || !create) return best;
-    return createAt(nextId, b);
+    return createAt(nextId, b, facing);
 }
 
-Plot* PlotSet::createAt(uint32_t id, Vector3 b) {
+namespace {
+uint32_t gLastFounded = 0; // (#5422) the highest founding number made or loaded: the next one is above every plot's
+}
+
+void PlotSet::MarkFounded(Plot& plot) {
+    if (plot.founded == 0) plot.founded = ++gLastFounded;
+}
+
+Plot* PlotSet::found(Vector3 b, Vector3 facing) {
+    Plot* pl = createAt(nextId, b, facing);
+    MarkFounded(*pl);
+    return pl;
+}
+
+std::vector<const Plot*> PlotSet::playerPlots() const {
+    std::vector<const Plot*> out;
+    for (const auto& p : plots)
+        if (p->founded != 0 && (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty())) out.push_back(p.get());
+    // Equal numbers (a lifted contraption load carries its plot's) go by id.
+    std::sort(out.begin(), out.end(), [](const Plot* a, const Plot* b) { return a->founded != b->founded ? a->founded < b->founded : a->id < b->id; });
+    return out;
+}
+
+Plot* PlotSet::createAt(uint32_t id, Vector3 b, Vector3 facing) {
     if (byId(id)) return nullptr;
     auto pl = std::make_unique<Plot>();
     pl->id = id;
     nextId = std::max(nextId, id + 1);
     pl->origin = DVec3(b);
     pl->up = Vector3Normalize(b);
-    pl->east = Vector3CrossProduct({ 0, 1, 0 }, pl->up);
-    if (Vector3Length(pl->east) < 0.1f) pl->east = { 1, 0, 0 };
-    pl->east = Vector3Normalize(pl->east);
-    pl->north = Vector3CrossProduct(pl->up, pl->east);
+    Vector3 fwd = Vector3Subtract(facing, Vector3Scale(pl->up, Vector3DotProduct(facing, pl->up)));
+    if (Vector3Length(fwd) >= 0.1f) {
+        fwd = Vector3Normalize(fwd);
+        pl->east = Vector3Normalize(Vector3CrossProduct(fwd, pl->up));
+        pl->north = Vector3CrossProduct(pl->up, pl->east);
+    } else {
+        pl->east = Vector3CrossProduct({ 0, 1, 0 }, pl->up);
+        if (Vector3Length(pl->east) < 0.1f) pl->east = { 1, 0, 0 };
+        pl->east = Vector3Normalize(pl->east);
+        pl->north = Vector3CrossProduct(pl->up, pl->east);
+    }
     plots.push_back(std::move(pl));
     return plots.back().get();
 }
@@ -2330,17 +2418,39 @@ bool PlotSet::hasContent() const {
     return false;
 }
 
-void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
+// (#1771) The cardinal frame PlotSet::load recomputes from a plot's origin when no "frame" line is stored.
+static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
+    east = Vector3CrossProduct({ 0, 1, 0 }, up);
+    if (Vector3Length(east) < 0.1f) east = { 1, 0, 0 };
+    east = Vector3Normalize(east);
+    north = Vector3CrossProduct(up, east);
+}
+
+// (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
+// %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
+static bool FrameIsCardinal(const Plot& p) {
+    const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
+    Vector3 east, north;
+    CardinalFrame(up, east, north);
+    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
+    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
+        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
+}
+
+void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
     bool anyTint = false; // (#3726)
     for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
-    bool anyFree = false; // (#3289) furniture with a free transform: the tag is plots13 only when some plot holds one
+    bool anyFrame = false; // (#1771) a written plot whose frame is not the cardinal one its origin gives: plots12 stores per-plot "frame" lines
+    for (const auto& p : plots)
+        if ((p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) && !FrameIsCardinal(*p)) anyFrame = true;
+    bool anyFree = false; // (#3289) furniture with a free transform: plots13 stores per-plot "free" sections
     for (const auto& p : plots) if (!p->freeX.empty()) anyFree = true;
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
     const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
-    if (nc > 0 || anyTint || anyFree) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
+    if (nc > 0 || anyTint || anyFrame || anyFree) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -2350,15 +2460,19 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     // save format ("run <id> belt <material> <size> <points> x y z ...").
     // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
     // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
-    // plots13 (#3289): plots11 plus a per-plot "free <n>" section after the belts lines (plots12 is PR #4359's frames),
-    // n lines "<part index> <ox> <oz> <yaw10>", indices sorted.
-    fprintf(f, "%s %d\n", anyFree ? "plots13" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
+    // plots12 (#1771): a "frame ex ey ez nx ny nz" line after the plot header of every written plot whose frame is not cardinal; part lines carry the tint column whenever anyTint, anyFrame or anyFree.
+    // plots13 (#3289): plots11 plus a per-plot "free <n>" section after the belts lines, n lines "<part index> <ox> <oz> <yaw10>", indices sorted.
+    // plots14: both of the above (frame lines and free sections) in one save.
+    fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
+        fprintf(f, "\n");
+        if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
-            else if (anyTint || anyFree) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
+            else if (anyTint || anyFrame || anyFree) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
             else fprintf(f, "%d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material);
         }
         int worn = 0;
@@ -2386,7 +2500,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
             for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
         }
     }
-    if (nc > 0 || anyTint || anyFree) { // plots10 (#3839 C1e)
+    if (nc > 0 || anyTint || anyFrame || anyFree) { // plots10 (#3839 C1e)
         fprintf(f, "contraptions %d\n", nc);
         Contraption_SaveFor(*this, f, bodyNetId);
     }
@@ -2396,10 +2510,12 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots13") != 0)) return false;
-    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0 || strcmp(tag, "plots13") == 0; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
-    const bool hasTint = strcmp(tag, "plots11") == 0 || strcmp(tag, "plots13") == 0; // (#3726) (#3289)
-    const bool hasFree = strcmp(tag, "plots13") == 0; // (#3289)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0 && strcmp(tag, "plots13") != 0 && strcmp(tag, "plots14") != 0)) return false;
+    const bool isFrameTag = strcmp(tag, "plots12") == 0 || strcmp(tag, "plots14") == 0, isFreeTag = strcmp(tag, "plots13") == 0 || strcmp(tag, "plots14") == 0;
+    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0 || isFrameTag || isFreeTag; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
+    const bool hasTint = strcmp(tag, "plots11") == 0 || isFrameTag || isFreeTag; // (#3726) (#1771) (#3289) plots12-14 force the tint column for every part, as plots11 does
+    const bool hasFrame = isFrameTag; // (#1771)
+    const bool hasFree = isFreeTag; // (#3289)
     const bool hasMicro = strcmp(tag, "plots9") == 0 || hasContraptions; // (#3405) plots10 = plots9 + contraptions
     const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
@@ -2418,12 +2534,31 @@ bool PlotSet::load(FILE* f) {
         p->id = id;
         p->origin = DVec3(ox, oy, oz);
         p->fuel = fuel;
+        char rest[32] = {}; // (#5422) the rest of the header line: a player's plot has its founding number (v16: from its migration)
+        if (fgets(rest, sizeof rest, f)) { // out of range is no number: it would wrap the counter
+            const long long v = strtoll(rest, nullptr, 10);
+            p->founded = v > 0 && v < 0x80000000LL ? (uint32_t)v : 0;
+        }
+        gLastFounded = std::max(gLastFounded, p->founded);
         const Vector3 ob = { (float)ox, (float)oy, (float)oz };
         p->up = Vector3Normalize(ob);
         p->east = Vector3CrossProduct({ 0, 1, 0 }, p->up);
         if (Vector3Length(p->east) < 0.1f) p->east = { 1, 0, 0 };
         p->east = Vector3Normalize(p->east);
         p->north = Vector3CrossProduct(p->up, p->east);
+        if (hasFrame) { // (#1771) plots12: a plot whose frame was not cardinal stored it; a cardinal plot's line is absent, so peek
+            const long pos = ftell(f);
+            char tok[16] = {};
+            if (fscanf(f, " %15s", tok) == 1 && strcmp(tok, "frame") == 0) {
+                float ex, ey, ez, nx, ny, nz;
+                if (fscanf(f, " %f %f %f %f %f %f", &ex, &ey, &ez, &nx, &ny, &nz) != 6) return false;
+                const Vector3 e = { ex, ey, ez }, nn = { nx, ny, nz }; // a corrupt frame (NaN, not unit length) keeps the cardinal one
+                const float le = Vector3Length(e), ln = Vector3Length(nn);
+                if (std::isfinite(le) && std::isfinite(ln) && le > 0.5f && le < 1.5f && ln > 0.5f && ln < 1.5f) { p->east = e; p->north = nn; }
+            } else {
+                fseek(f, pos, SEEK_SET);
+            }
+        }
         std::vector<Part> extraCubes;
         for (int k = 0; k < count; ++k) {
             int t, x, y, z, o, m = 0;
@@ -2704,6 +2839,66 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 #include "unit_helpers.h"
 #include "inventory.h"
 
+// (#5422) The founding number: found() gives it, createAt (generators, clients) doesn't; it survives a save and a move to
+// another set (launch / land / dock); the join blob's form leaves it out; playerPlots is in founding order, empty plots left out.
+TEST(PlotFounded, FoundingOrderSurvivesSavesAndMoves) {
+    PlotSet set;
+    Plot* first = set.found(Vector3{ 100.0f, 0.0f, 0.0f });
+    Plot* second = set.found(Vector3{ 0.0f, 0.0f, 100.0f });
+    Plot* ruin = set.createAt(9, Vector3{ 0.0f, 100.0f, 0.0f }); // as a generator does (plotFor with create)
+    set.found(Vector3{ 0.0f, -100.0f, 0.0f });                   // founded, nothing placed: save() drops it
+    for (Plot* p : { first, second, ruin }) ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t n1 = first->founded, n2 = second->founded;
+    ASSERT_GT(n1, 0u);
+    ASSERT_GT(n2, n1);
+    PlotSet::MarkFounded(*first); // a banner on a player's plot: the number stays
+    EXPECT_EQ(first->founded, n1);
+    EXPECT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, second }));
+
+    PlotSet vehicle; // launch and land: the first plot comes back with a higher id than the second's
+    vehicle.adopt(set.release(first));
+    first = set.adopt(vehicle.release(vehicle.plots[0].get()));
+    ASSERT_GT(first->id, second->id);
+    EXPECT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, second }));
+
+    for (const bool founded : { true, false }) {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        set.save(f, 0, founded);
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 3u);
+        EXPECT_EQ(back.byId(9)->founded, 0u);
+        EXPECT_EQ(back.byId(9)->partCount(), 1);
+        EXPECT_EQ(back.byId(first->id)->founded, founded ? n1 : 0u);
+        EXPECT_EQ(back.byId(second->id)->founded, founded ? n2 : 0u);
+        EXPECT_EQ(back.byId(first->id)->partCount(), 1);
+        if (founded) {
+            EXPECT_EQ(back.playerPlots(), (std::vector<const Plot*>{ back.byId(first->id), back.byId(second->id) }));
+            EXPECT_GT(back.found(Vector3{ -100.0f, 0.0f, 0.0f })->founded, n2);
+        }
+    }
+}
+
+// (#5422) A founding number a save can't have (negative, 0x80000000 up) loads as 0 and leaves the counter alone.
+TEST(PlotFounded, OutOfRangeNumberLoadsAsNotAPlayers) {
+    for (const char* bad : { "-1", "2147483648", "4294967295", "99999999999999999999" }) {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        fprintf(f, "plots7 1\nplot 9 100.0000 0.0000 0.0000 1 0.0 %s\n%d 0 0 0 0 0\nwear 0 0.00\nformed 0\nbelts 0\n", bad, (int)PartType::Cube);
+        rewind(f);
+        PlotSet set;
+        ASSERT_TRUE(set.load(f)) << bad;
+        fclose(f);
+        ASSERT_NE(set.byId(9), nullptr) << bad;
+        EXPECT_EQ(set.byId(9)->founded, 0u) << bad;
+        EXPECT_EQ(set.byId(9)->partCount(), 1) << bad;
+        EXPECT_GT(set.found(Vector3{ 0.0f, 0.0f, 100.0f })->founded, 0u) << bad;
+    }
+}
+
 // (#3405) The micro LOD bands: the near mesh up to 48 m, the far one to 128 m, nothing past it.
 TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
     EXPECT_EQ(Plot::MicroLodFor(10.0f), 0);
@@ -2761,6 +2956,173 @@ TEST(PlotMicroSave, BitsOnlyPlotSetHasContentAndSurvivesSave) {
     EXPECT_TRUE(back.hasContent());
     ASSERT_EQ(back.plots.size(), 1u);
     EXPECT_EQ(back.plots[0]->micro.at(Int3{ 0, 0, 0 }).bitCount(2), 64);
+}
+
+TEST(PlotSetFrame, CreateAtTakesAFacing) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 }); // up=(0,1,0); cardinal there: east (1,0,0), north (0,0,-1)
+    ASSERT_NE(p, nullptr);
+    EXPECT_NEAR(p->north.x, 0.7071f, 1e-3f); EXPECT_NEAR(p->north.y, 0.0f, 1e-3f); EXPECT_NEAR(p->north.z, -0.7071f, 1e-3f);
+    EXPECT_NEAR(p->east.x, 0.7071f, 1e-3f); EXPECT_NEAR(p->east.z, 0.7071f, 1e-3f);
+    Plot* q = set.createAt(2, Vector3{ 0, 100, 0 }); // empty facing: today's cardinal frame
+    EXPECT_NEAR(q->east.x, 1.0f, 1e-3f); EXPECT_NEAR(q->north.z, -1.0f, 1e-3f);
+    PlotSet set2;
+    Plot* r = set2.plotFor(Vector3{ 0, 100, 0 }, 0.0f, true, Vector3{ 1, 0, -1 }); // plotFor passes the facing on
+    ASSERT_NE(r, nullptr);
+    EXPECT_NEAR(Vector3DotProduct(r->north, Vector3Normalize(Vector3{ 1, 0, -1 })), 1.0f, 1e-3f);
+}
+
+// (#5128) Joined play: the heading crosses the wire (request, then NewPlot), so the server and the client make the same
+// rotated frame, the one a single-player game makes from that facing. A heading with a component that is not finite or is outside -1.01..1.01 is refused.
+TEST(PlotSetFrame, JoinedNewPlotFacesThePlayerOnServerAndClient) {
+    const Vector3 anchor{ 30, 100, 40 };
+    const Vector3 facing = Vector3Normalize(Vector3{ 1, 0, -1 });
+    const auto send = [](const auto& m, auto& out) {
+        NetWriter w;
+        NetWrite(w, m);
+        NetReader r(w.bytes.data() + 1, w.bytes.size() - 1);
+        return NetRead(r, out);
+    };
+    MsgPartRequest q, asked;
+    q.body = 1;
+    q.anchor[0] = anchor.x; q.anchor[1] = anchor.y; q.anchor[2] = anchor.z;
+    q.facing[0] = facing.x; q.facing[1] = facing.y; q.facing[2] = facing.z;
+    ASSERT_TRUE(send(q, asked));
+    PlotSet server, client, solo;
+    const Vector3 got{ asked.facing[0], asked.facing[1], asked.facing[2] };
+    Plot* s = server.found(anchor, got); // hostserver.cpp's new-plot path
+    ASSERT_NE(s, nullptr);
+    MsgPlotEdit made, heard;
+    made.op = NetPartOp::NewPlot; made.body = 1; made.plot = s->id;
+    made.anchor[0] = anchor.x; made.anchor[1] = anchor.y; made.anchor[2] = anchor.z;
+    made.facing[0] = got.x; made.facing[1] = got.y; made.facing[2] = got.z;
+    ASSERT_TRUE(send(made, heard));
+    Plot* c = client.createAt(heard.plot, anchor, Vector3{ heard.facing[0], heard.facing[1], heard.facing[2] }); // netclient.cpp's NewPlot handler
+    ASSERT_NE(c, nullptr);
+    Plot* f = solo.createAt(1, anchor, facing);
+    EXPECT_NEAR(Vector3Distance(s->east, f->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(s->north, f->north), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(c->east, f->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(c->north, f->north), 0.0f, 1e-5f);
+
+    for (float bad : { NAN, INFINITY, 2.0f, -1e30f }) {
+        MsgPartRequest bq = q;
+        bq.facing[1] = bad;
+        EXPECT_FALSE(send(bq, asked)) << bad;
+        MsgPlotEdit bm = made;
+        bm.facing[2] = bad;
+        EXPECT_FALSE(send(bm, heard)) << bad;
+    }
+}
+
+// (#1771) a plot placed facing the player reloads with the same frame and re-saves byte-identical; an old-format save (no frame line) loads cardinal.
+TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
+    // a) non-cardinal facing round-trips through plots12
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        const Vector3 east0 = p->east, north0 = p->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        fflush(f);
+        rewind(f);
+        std::string a;
+        { char buf[4096]; size_t got; while ((got = fread(buf, 1, sizeof buf, f)) > 0) a.append(buf, got); }
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, east0.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, east0.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, east0.z);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, north0.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, north0.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, north0.z);
+
+        // b) re-saving the loaded set gives the same bytes
+        FILE* g = UnitTest::ScratchFile();
+        ASSERT_NE(g, nullptr);
+        back.save(g);
+        fflush(g);
+        rewind(g);
+        std::string b;
+        { char buf[4096]; size_t got; while ((got = fread(buf, 1, sizeof buf, g)) > 0) b.append(buf, got); }
+        fclose(g);
+        EXPECT_EQ(a, b) << "re-saving the loaded set gives the same bytes";
+    }
+    // c) a plain (no-facing) plot saves as plots7 and loads its cardinal frame
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots7");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, 1.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, -1.0f);
+    }
+    // d) mixed: a non-cardinal plot keeps its frame, a cardinal one loads cardinal
+    {
+        PlotSet set;
+        Plot* m1 = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        Plot* m2 = set.createAt(2, Vector3{ 0, 100, 0 });
+        ASSERT_NE(m1, nullptr);
+        ASSERT_NE(m2, nullptr);
+        ASSERT_GE(m1->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        ASSERT_GE(m2->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        const Vector3 east1 = m1->east, north1 = m1->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 2u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, east1.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, east1.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, east1.z);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, north1.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, north1.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, north1.z);
+        Vector3 ce, cn;
+        CardinalFrame(Vector3Normalize({ 0.f, 100.f, 0.f }), ce, cn);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.x, ce.x);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.y, ce.y);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.z, ce.z);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.x, cn.x);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.y, cn.y);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.z, cn.z);
+    }
 }
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
@@ -3099,8 +3461,9 @@ TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Brace));
     EXPECT_TRUE(IsShape(PartType::Board));
     EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
-    EXPECT_EQ(kShapeCount, 18);
-    EXPECT_EQ(kShapes[kShapeCount - 1], PartType::Board);
+    EXPECT_EQ(kShapeCount, 19);
+    EXPECT_EQ(kShapes[kShapeCount - 1], PartType::ValleyRoof); // (#3727)
+    EXPECT_TRUE(IsShape(PartType::ValleyRoof));
     EXPECT_TRUE(IsShape(kShapes[kShapeCount - 1]));
 }
 
@@ -4015,6 +4378,34 @@ TEST(PlotDecor, TurnMarksCellsAndMoveKeepsDamage) {
     EXPECT_FLOAT_EQ(p->damage.at(n), 0.5f);
 }
 
+// (#3289) The free pose the mesher draws: yaw about the cell's middle (900 turns +z to +x), then the 1/16 shift.
+TEST(PlotDecor, FreePoseTurnsAboutTheCellMiddleThenShifts) {
+    const Vector3 d = FreeDir(FreeXform{ 0, 0, 900 }, { 0, 0, 1 });
+    EXPECT_NEAR(d.x, 1.0f, 1e-5f); EXPECT_NEAR(d.z, 0.0f, 1e-5f);
+    const Vector3 a = FreePoint(FreeXform{ 8, 4, 0 }, Int3{ 2, 1, 3 }, { 2.0f, 1.5f, 3.0f });
+    EXPECT_NEAR(a.x, 2.5f, 1e-5f); EXPECT_NEAR(a.y, 1.5f, 1e-5f); EXPECT_NEAR(a.z, 3.25f, 1e-5f);
+    const Vector3 b = FreePoint(FreeXform{ 8, 4, 900 }, Int3{ 2, 1, 3 }, { 3.0f, 2.0f, 4.0f }); // the +x +z corner goes to +x -z
+    EXPECT_NEAR(b.x, 3.5f, 1e-5f); EXPECT_NEAR(b.y, 2.0f, 1e-5f); EXPECT_NEAR(b.z, 3.25f, 1e-5f);
+    const Vector3 m = FreePoint(FreeXform{ 0, 0, 450 }, Int3{ 0, 0, 0 }, { 1.0f, 0.0f, 1.0f }); // an eighth turn: the corner lands on +x
+    EXPECT_NEAR(m.x, 0.5f + 0.70710678f, 1e-5f); EXPECT_NEAR(m.z, 0.5f, 1e-5f);
+}
+
+// (#3289) Only a cube that leaves its grid cube stops the neighbours' face culling.
+TEST(PlotDecor, FreeMovedCellsAreTheOnesOffTheGridCube) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->placeDecor(PartType::Table, { 1, 1, 1 }, 0, 0, 1800), 0);
+    ASSERT_GE(p->placeDecor(PartType::Table, { 2, 1, 1 }, 0, 0, 150), 0);
+    ASSERT_GE(p->placeDecor(PartType::Seat, { 3, 1, 1 }, 1, 0, 0), 0);
+    ASSERT_GE(p->place(Part{ PartType::Seat, { 4, 1, 1 }, 0, 0 }), 0);
+    EXPECT_EQ(p->freeMovedAt({ 1, 1, 1 }), nullptr) << "a half turn without an offset looks the same";
+    EXPECT_NE(p->freeMovedAt({ 2, 1, 1 }), nullptr);
+    EXPECT_NE(p->freeMovedAt({ 3, 1, 1 }), nullptr);
+    EXPECT_EQ(p->freeMovedAt({ 4, 1, 1 }), nullptr);
+    EXPECT_EQ(p->freeMovedAt({ 9, 9, 9 }), nullptr);
+}
+
 // (#3289) A microblock bit in the target cell refuses placeDecor and moveDecor, and a refused move leaves the plot as it was.
 TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
     PlotSet set;
@@ -4033,6 +4424,74 @@ TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
     EXPECT_EQ((int)x.ox, 4);
     EXPECT_EQ((int)x.oz, 4);
     EXPECT_EQ((int)x.yaw10, 900);
+}
+
+// (#1771) (#3289) One save that carries both a non-cardinal frame and a free decor section takes the plots14 tag;
+// each on its own still keeps its older tag.
+TEST(PlotFreeDecor, FramesAndFreeDecorTogetherSaveAsPlots14AndLoad) {
+    // a) both sections together -> plots14, frame and free transform both round-trip
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 }); // non-cardinal frame (plots12 side)
+        ASSERT_NE(p, nullptr);
+        const int i0 = p->placeFree(Part{ PartType::Table, { 3, 3, 3 }, 0, 0 }, FreeXform{ 5, 9, 1355 });
+        ASSERT_GE(i0, 0); // free decor (plots13 side)
+        const Vector3 east0 = p->east, north0 = p->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots14") << "frame lines and free sections in one save";
+        EXPECT_EQ(n, 1);
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        Plot* q = back.plots[0].get();
+        EXPECT_FLOAT_EQ(q->east.x, east0.x); EXPECT_FLOAT_EQ(q->east.y, east0.y); EXPECT_FLOAT_EQ(q->east.z, east0.z);
+        EXPECT_FLOAT_EQ(q->north.x, north0.x); EXPECT_FLOAT_EQ(q->north.y, north0.y); EXPECT_FLOAT_EQ(q->north.z, north0.z);
+        FreeXform got = FreeXform{};
+        ASSERT_TRUE(q->freeXform(i0, got));
+        EXPECT_EQ((int)got.ox, 5);
+        EXPECT_EQ((int)got.oz, 9);
+        EXPECT_EQ((int)got.yaw10, 1355);
+    }
+    // b) frames only -> plots12
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12") << "a frame line alone keeps the plots12 tag";
+        fclose(f);
+    }
+    // c) free decor only -> plots13
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }); // cardinal frame: no frame line
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->placeFree(Part{ PartType::Table, { 3, 3, 3 }, 0, 0 }, FreeXform{ 5, 9, 1355 }), 0);
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots13") << "a free section alone keeps the plots13 tag";
+        fclose(f);
+    }
 }
 #endif
 

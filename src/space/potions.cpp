@@ -1,4 +1,5 @@
 #include "potions.h"
+#include "spellsounds.h"
 
 #include "alchemy.h"
 #include "burden.h"
@@ -41,6 +42,8 @@ SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit) {
     SuitStats s = suit;
     if (Potion_Left(ps, (int)PotionEffect::WaterBreathing) > 0.0f) s.underwater = 0.0f;
     if (Potion_Left(ps, (int)PotionEffect::ColdResist) > 0.0f) s.cold = 0.0f;
+    if (Potion_Left(ps, (int)PotionEffect::HeatResist) > 0.0f) // (#3668) a heat rating: the better of the draught and the suit, no stacking
+        for (const PotionDef& p : Alchemy_Potions()) if (p.effect == PotionEffect::HeatResist) s.heat = std::max(s.heat, (int)p.amount);
     return s;
 }
 
@@ -60,7 +63,7 @@ std::string Potion_SaveText(const PotionState& ps) {
 bool Potion_LoadLine(PotionState& ps, const char* line) {
     int e = 0; float t = 0.0f; long long d = 0;
     if (sscanf(line, "magic_potion_cleansed %lld", &d) == 1) { ps.cleansedDay = d; return true; }
-    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::CleanseBurden && t > 0.0f) ps.left[e] = t; return true; }
+    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::HeatResist && t > 0.0f) ps.left[e] = t; return true; }
     return false;
 }
 
@@ -80,22 +83,31 @@ namespace { PotionState local; }
 PotionState& Potion_Local() { return local; }
 bool Potion_IsPotion(const std::string& item) { return Magic_Enabled() && Alchemy_PotionOfItem(item) != nullptr; }
 
-long long Potion_Day() {
-    const Planetoid* b = player.nearest;
+long long Potion_DayOn(const Planetoid* b) {
     const float spin = b ? std::max({ fabsf(b->spin.x), fabsf(b->spin.y), fabsf(b->spin.z) }) : 0.0f;
     const double dayLength = spin > 1e-6f ? 360.0 / spin : 1200.0;
     return (long long)std::floor(WorldTime() / dayLength);
 }
+long long Potion_Day() { return Potion_DayOn(player.nearest); }
+
+bool Potion_DrinkFrom(const std::string& item, Inventory& inv, PotionState& ps, MagicPlayerState& magic, SurvivalState& survival, long long day, std::string& msg) {
+    const PotionDef* p = Alchemy_PotionOfItem(item);
+    if (!p || inv.count(item) <= 0) { msg = "You have none"; return false; }
+    if (!Potion_Drink(*p, ps, magic, survival, day, &msg)) return false;
+    inv.remove(item, 1);
+    inv.add("phial", 1); // the empty phial comes back
+    msg = p->name + ": " + p->text;
+    return true;
+}
 
 bool Potion_UseLocal(const std::string& item) {
-    const PotionDef* p = Alchemy_PotionOfItem(item);
-    if (!p || inventory.count(item) <= 0) return false;
-    std::string why;
-    if (!Potion_Drink(*p, local, LocalSession().magic, survival, Potion_Day(), &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.4f); return false; }
-    inventory.remove(item, 1);
-    inventory.add("phial", 1); // the empty phial comes back
-    GameUI_Toast(TextFormat("%s: %s", p->name.c_str(), p->text.c_str()));
-    Audio_Play(Sfx::Pickup, 0.5f, 0.7f);
+    std::string msg;
+    if (!Potion_DrinkFrom(item, inventory, local, LocalSession().magic, survival, Potion_Day(), msg)) {
+        if (inventory.count(item) > 0) { GameUI_Toast(msg.c_str()); Audio_Play(Sfx::Error, 0.4f); }
+        return false;
+    }
+    GameUI_Toast(msg.c_str());
+    SpellSounds_Cue("potion_drink", Sfx::Pickup, 0.5f, 0.7f); // (#5254)
     return true;
 }
 
@@ -121,6 +133,23 @@ const PotionDef& Shipped(const char* id) {
     if (!p) { static PotionDef none; ADD_FAILURE() << "no potion " << id; return none; }
     return *p;
 }
+}
+
+TEST(Potions, DrinkingConsumesAnOwnedPotionOnly) {
+    Shipped("healing");
+    Inventory inv; PotionState ps; MagicPlayerState m; SurvivalState s; std::string msg;
+    s.health = 10.0f;
+    EXPECT_FALSE(Potion_DrinkFrom("potion_healing", inv, ps, m, s, 0, msg)) << "none held";
+    EXPECT_FLOAT_EQ(s.health, 10.0f);
+    inv.add("potion_healing", 1);
+    EXPECT_TRUE(Potion_DrinkFrom("potion_healing", inv, ps, m, s, 0, msg));
+    EXPECT_GT(s.health, 10.0f);
+    EXPECT_EQ(inv.count("potion_healing"), 0);
+    EXPECT_EQ(inv.count("phial"), 1);
+    s.health = 100.0f;
+    inv.add("potion_healing", 1);
+    EXPECT_FALSE(Potion_DrinkFrom("potion_healing", inv, ps, m, s, 0, msg)) << "not hurt";
+    EXPECT_EQ(inv.count("potion_healing"), 1) << "a refused drink consumes nothing";
 }
 
 TEST(Potions, TheCleansingDraughtWorksOnceADay) {
@@ -166,6 +195,35 @@ TEST(Potions, HealingAndTimedEffects) {
     EXPECT_FLOAT_EQ(Potion_Suit(ps, suit).underwater, 2.0f);
     EXPECT_FLOAT_EQ(Potion_StrokeScale(ps), 1.0f) << "mining haste (120 s) gone too";
     EXPECT_GT(Potion_Left(ps, (int)PotionEffect::ColdResist), 0.0f) << "cold resistance lasts 300 s";
+}
+
+// (#3668) The magic answer to depth heat: the shipped draught stands the middle band (250-500 m) as a cooling vest does.
+TEST(Potions, TheHeatDraughtGivesAHeatRating) {
+    const PotionDef& d = Shipped("heat_resist");
+    PotionState ps; MagicPlayerState m; SurvivalState s;
+    SuitStats bare; SuitStats regulator; regulator.heat = 2;
+    EXPECT_EQ(Potion_Suit(ps, bare).heat, 0);
+    EXPECT_TRUE(Potion_Drink(d, ps, m, s, 0));
+    EXPECT_EQ(Potion_Suit(ps, bare).heat, 1);
+    EXPECT_EQ(Potion_Suit(ps, regulator).heat, 2) << "a better suit is not lowered";
+    EXPECT_FLOAT_EQ(Survival_HeatStep(0.0f, 1, Potion_Suit(ps, bare).heat, 30.0f), 0.0f) << "the middle band does no harm";
+    EXPECT_GT(Survival_HeatStep(0.0f, 2, Potion_Suit(ps, bare).heat, 30.0f), 0.0f) << "the deep band still heats";
+    PotionState back;
+    const std::string text = Potion_SaveText(ps);
+    EXPECT_TRUE(Potion_LoadLine(back, text.substr(0, text.find('\n')).c_str()));
+    EXPECT_EQ(Potion_Suit(back, bare).heat, 1) << "it survives a save";
+    Potion_Tick(ps, d.seconds + 1.0f);
+    EXPECT_EQ(Potion_Suit(ps, bare).heat, 0) << "worn off";
+}
+
+TEST(Potions, TheHudReadsTheHeatDraughtsRating) {
+    const PotionState before = Potion_Local();
+    Potion_Local() = PotionState{};
+    const int bare = Survival_HudHeatRating();
+    EXPECT_EQ(bare, Suit_Stats().heat);
+    Potion_Local().left[(int)PotionEffect::HeatResist] = 10.0f;
+    EXPECT_EQ(Survival_HudHeatRating(), std::max(bare, 1));
+    Potion_Local() = before;
 }
 
 TEST(Potions, StateSavesAndLoads) {

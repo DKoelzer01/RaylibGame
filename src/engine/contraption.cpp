@@ -235,6 +235,7 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
 
     auto moving = std::make_unique<Plot>();
     SetMovingAxes(*moving);
+    moving->founded = own.founded; // (#5422) the same base
     for (int i : parts) { // indices kept: machine contents, wear and furniture follow by index
         moving->putAt(i, own.parts[i]);
         if (auto it = own.damage.find(i); it != own.damage.end()) moving->damage[i] = it->second;
@@ -263,12 +264,18 @@ bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planeto
         if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(shifted(i))) return false;
     }
     if (!putBack && Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir)) return false;
+    const bool append = gContraptionWatched && gContraptionWatched(); // (#5426) new indices: the clients' copies append
+    std::vector<int> at;
     for (int i : c.parts) {
-        own.restore(i, shifted(i));
-        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[i] = it->second;
-        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[i] = it->second;
+        int to = i;
+        if (append) to = own.place(shifted(i));
+        else own.restore(i, shifted(i));
+        at.push_back(to);
+        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[to] = it->second;
+        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[to] = it->second;
     }
-    Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts);
+    Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts, at);
+    if (append) gContraptionRestored(parent, own, at);
     Factory::DropPlot(v.id, moving.id);
     world.objects.erase(std::remove_if(world.objects.begin(), world.objects.end(), [&](const auto& o) { return o.get() == &v; }), world.objects.end());
     c.parts.clear();
@@ -408,8 +415,14 @@ void Contraption_UpdateWorld(Scene& world) {
         if (c.state == kContraptionIdle) {
             if (!alive) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); continue; }
             const bool powered = PistonPowered(*own, c.anchor);
-            if (powered && c.progress == 0) TryLift(world, c, *parent, *own, kContraptionExtending);
-            else if (!powered && c.progress == kPistonStroke) TryLift(world, c, *parent, *own, kContraptionRetracting);
+            // A lift walks the whole load, so a refused or blocked one is not tried again every tick.
+            const int go = powered && c.progress == 0 ? kContraptionExtending : (!powered && c.progress == kPistonStroke ? kContraptionRetracting : kContraptionIdle);
+            if (go == kContraptionIdle) c.wait = 0;
+            else if (c.wait > 0) --c.wait;
+            else {
+                TryLift(world, c, *parent, *own, go);
+                if (c.state == kContraptionIdle) c.wait = kPistonRetryTicks - 1;
+            }
         }
         if (c.state != kContraptionIdle && gNetRole == NetRole::Offline) {
             Planetoid* v = BodyOf(world, c.vehicleNetId);
@@ -537,6 +550,7 @@ void Contraption_LoadDone(Scene& world) {
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <chrono>
 #include <string>
 #include "rotationplot.h"
 #include "unit_helpers.h"
@@ -687,6 +701,19 @@ TEST(Contraption, StopsAtAPartAndGoesOnWhenItIsGone) {
     EXPECT_TRUE(r.cubeAt(3));
 }
 
+TEST(Contraption, ABlockedLiftIsTriedAgainOnlyEveryRetryTicks) {
+    Rig r;
+    r.plot->place({ PartType::Shaft, { 2, 0, 0 }, 0, 0 }); // 3: in the way of the first step
+    ASSERT_TRUE(r.assemble());
+    r.run(1);
+    ASSERT_EQ(r.record().state, kContraptionIdle);
+    r.plot->remove(3);
+    r.run(kPistonRetryTicks - 1);
+    EXPECT_EQ(r.record().state, kContraptionIdle) << "still waiting";
+    r.run(1);
+    EXPECT_EQ(r.record().state, kContraptionExtending);
+}
+
 TEST(Contraption, StopsAtTerrain) {
     Rig r(1.6f, true);
     ASSERT_TRUE(r.assemble());
@@ -763,6 +790,25 @@ TEST(Contraption, HostingPutsALiftedBodyBackWithoutMovingIt) {
         r.run(100);
         EXPECT_EQ(r.record().state, kContraptionIdle) << "and it is not lifted again";
         gNetRole = was;
+    }
+}
+
+TEST(Contraption, DISABLED_BlockedLiftCost) { // 512 parts; run by hand with an -O3 build
+    for (const int bz : { 0, 7 }) {
+        Rig r;
+        r.plot->remove(1);
+        for (int x = 1; x <= 8; ++x) for (int y = 0; y < 8; ++y) for (int z = 0; z < 8; ++z) ASSERT_GE(r.plot->place({ PartType::Cube, { x, y, z }, 0, 0 }), 0);
+        ASSERT_GE(r.plot->place({ PartType::Shaft, { 9, bz, bz }, 0, 0 }), 0);
+        ASSERT_TRUE(r.assemble());
+        const int n = 600;
+        double best = 1e9;
+        for (int rep = 0; rep < 3; ++rep) {
+            const double t0 = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            r.run(n);
+            best = std::min(best, (std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() - t0) * 1000.0 / n);
+        }
+        ASSERT_EQ(r.record().state, kContraptionIdle);
+        printf("TIMING blocker %d: %.4f ms per tick, %.4f ms per attempt\n", bz, best, best * kPistonRetryTicks);
     }
 }
 

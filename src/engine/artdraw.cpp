@@ -5,6 +5,7 @@
 #include "glcaps.h"
 #include "gpumem.h"
 #include "instancebatch.h"
+#include "profiler.h"
 #include "scene.h"
 
 #include "external/glad.h"
@@ -31,6 +32,7 @@ struct Inst {
     std::shared_ptr<const art::ArtModel> model;
     Matrix toRender;
     ArtTint tint;
+    float sunShut = 0.0f;          // (#4881) Scene_SunShutAt, lit pass
     int globalBase = -1;           // posed: its node globals in globalPool; -1: the rest pose's (GpuModel::restGlobals)
     std::vector<int> skinBase;     // per skin, its first joint matrix in jointPool
 };
@@ -160,6 +162,7 @@ void BindTexture(int unit, unsigned id) {
 int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, float flatLight = -1.0f) {
     const Frustum f = Frustum::fromViewProj(viewProj);
     const int locModel = GetShaderLocation(sh, "matModel");
+    const int locSunShut = GetShaderLocation(sh, "sunShut"); // (#4881) lit only
     rlSetUniformMatrix(GetShaderLocation(sh, "matViewProj"), viewProj);
     const int locBase = GetShaderLocation(sh, "baseColor"), locEmissive = GetShaderLocation(sh, "emissive");
     const int locMR = GetShaderLocation(sh, "metalRough"), locMaps = GetShaderLocation(sh, "maps");
@@ -179,11 +182,12 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
         for (int k = 0; k < 4; ++k) { const int loc = GetShaderLocation(sh, names[k]); if (loc >= 0) glUniform1i(loc, units[k]); }
     }
     const art::Material plain;
-    int drawn = 0;
+    int drawn = 0, primDraws = 0;
     for (const Inst& in : b.insts) {
         GpuModel& g = *Gpu(in.model);
         if (!Visible(f, g, in.toRender)) continue;
         ++drawn;
+        if (locSunShut >= 0) glUniform1f(locSunShut, in.sunShut);
         const art::ArtModel& m = *in.model;
         for (size_t ni = 0; ni < m.nodes.size(); ++ni) {
             const art::Node& node = m.nodes[ni];
@@ -224,6 +228,7 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
                 else { glEnable(GL_CULL_FACE); glFrontFace(mirrored ? GL_CW : GL_CCW); }
                 glBindVertexArray(p.vao);
                 glDrawElements(GL_TRIANGLES, p.indexCount, GL_UNSIGNED_INT, nullptr);
+                ++primDraws;
             }
         }
     }
@@ -231,11 +236,15 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
     glFrontFace(GL_CCW);
     glEnable(GL_CULL_FACE);
     glActiveTexture(GL_TEXTURE0);
+    // (#4846) per call: the lit flush, each depth cascade, or the viewmodel
+    Profiler_Counter(withMaterial ? "art lit instances" : "art depth instances", drawn);
+    Profiler_Counter(withMaterial ? "art lit prim draws" : "art depth prim draws", primDraws);
     return drawn;
 }
 
 void Add(Batch& b, const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint, const art::Pose* pose) {
     Inst in{ model, toRender, tint };
+    in.sunShut = Scene_SunShutAt({ toRender.m12, toRender.m13, toRender.m14 }); // (#4881)
     const art::ArtModel& m = *model;
     if (pose && pose->local.size() != m.nodes.size()) pose = nullptr; // a pose from before a reload: the rest pose
     if (pose || !m.skins.empty()) {
@@ -263,6 +272,7 @@ void ArtDraw_DrawDepth(const Matrix& viewProj) {
     if (queued.insts.empty()) return;
     LoadShaders();
     if (depth.shader.id == 0) return;
+    PROFILE_SCOPE("artdraw:depth"); // (#4846)
     rlDrawRenderBatchActive();
     rlEnableShader(depth.shader.id);
     DrawAll(queued, depth.shader, viewProj, false);
@@ -277,6 +287,7 @@ void ArtDraw_Flush(Scene& world) {
     if (queued.insts.empty()) return;
     LoadShaders();
     if (lit.shader.id == 0) { queued.insts.clear(); return; }
+    PROFILE_SCOPE("artdraw:lit"); // (#4846)
     rlDrawRenderBatchActive();
     const Matrix viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     InstanceBatch_BindLighting(world, lit.shader);

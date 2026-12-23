@@ -8,14 +8,14 @@ sources: [src/engine/starmath.h, src/engine/bodies.h, src/engine/world.cpp:advan
 paths: [src/engine/starmath.h, src/engine/bodies.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 1b75574b fact-check
 status: reviewed
 ---
 **Trap:** two file-top comments are out of date and contradict the code under them.
 
 - `src/engine/starmath.h` says "Nothing calls these yet" and that the star sits at the system origin. In fact
   `advanceBodies` sets `world.sunDirection` from `Star_SunDirection`, scene.cpp computes `sunEclipse` from
-  `Star_VisibilityMany`, and in stage 1 the star circles Terra, which stays at the origin (`space.star`).
+  `Star_VisibilityMany` (both only when `Star_Active()`: `RAYLIBGAME_STAR=1` and a configured star), and in stage 1 the star circles Terra, which stays at the origin (`space.star`).
 - `src/engine/bodies.h` lists the kinds as asteroid, planet, moon and ring, and says orbital motion arrives in a later
   step. In fact `ParseBodyDef` reads `star`, and orbits move (`PlaceBodyOnOrbit`).
 

@@ -315,6 +315,7 @@ int Net_Receive(std::vector<NetMessage>& out, int max) {
     for (int i = 0; i < n; ++i) {
         NetMessage m;
         m.conn = msgs[i]->m_conn;
+        m.age = std::max(0.0, (double)(SteamNetworkingUtils()->GetLocalTimestamp() - msgs[i]->m_usecTimeReceived) * 1e-6); // (#5403)
         { NetTraffic& t = traffic[m.conn]; t.recvBytes += (uint64_t)msgs[i]->m_cbSize; ++t.recvMsgs; } // (#348)
         m.data.assign((const uint8_t*)msgs[i]->m_pData, (const uint8_t*)msgs[i]->m_pData + msgs[i]->m_cbSize);
         out.push_back(std::move(m));
@@ -490,6 +491,28 @@ TEST(Net, EachLaneStaysOrderedUnderLoss) {
     for (int i = 0; i <= kData; ++i) sent[i] = i;
     EXPECT_EQ(bulkSeen, sent);
     EXPECT_EQ(playSeen, sent);
+}
+// (#5403) A message the receiver is late to take says how long ago it arrived (the guard's clock).
+TEST(Net, ALateReceiveReportsTheMessagesAge) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    ASSERT_TRUE(Net_Host(27988));
+    const uint32_t client = Net_Connect("127.0.0.1:27988");
+    ASSERT_NE(client, 0u);
+    std::vector<uint32_t> incoming;
+    const double until = NowMs() + 30000.0;
+    while ((incoming.empty() || !Net_IsConnected(client)) && NowMs() < until) { Net_Poll(); Net_TakeNewIncoming(incoming); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    ASSERT_FALSE(incoming.empty());
+    const uint8_t data[2] = { (uint8_t)NetMsg::Chat, 1 };
+    ASSERT_TRUE(Net_Send(client, data, sizeof data, true, 0));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // (the stall: GNS's own thread receives meanwhile)
+    std::vector<NetMessage> in;
+    while (in.empty() && NowMs() < until) { Net_Poll(); Net_Receive(in, 16); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    Net_Close(client); Net_Close(incoming.front());
+    Net_Shutdown();
+    ASSERT_EQ(in.size(), 1u);
+    EXPECT_GE(in[0].age, 0.3);
+    EXPECT_LE(in[0].age, 30.0);
 }
 #endif
 #endif

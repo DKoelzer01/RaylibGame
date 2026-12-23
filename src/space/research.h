@@ -43,7 +43,8 @@ struct ResearchState {
     std::set<std::string> done;
     std::vector<std::string> queue;          // in order; labs take the first they have the packs for
     std::map<std::string, int> progress;     // units finished of a node not yet done (kept when it leaves the queue)
-    double insight = 0.0;                    // activity XP waiting to be drawn on (up to ~25% of a node, decided)
+    double insight = 0.0;                    // (#3666) activity insight in units, waiting for a queued node (at most kInsightPoolMax)
+    std::map<std::string, int> boosted;      // (#3666) units boosts have given a node not yet done; all boosts share one cap
     std::set<std::pair<int, int>> milestoneDone; // (#1271) tier milestone lines met: (tier, line index in tiers.txt order)
     bool ladderMigrated = false;             // (#1272) an old save's tiers and research were mapped to the new ladder (once)
     std::string Text() const;                // as save lines
@@ -56,13 +57,26 @@ bool Research_CanStart(const ResearchState& s, const ResearchNode& n); // not do
 enum class ResearchSight { Hidden, NameOnly, Full };
 ResearchSight Research_Sight(const ResearchState& s, const ResearchNode& n, int teamTier);
 // A player joining a team: the team gets what the joiner had (decided: the team's research, and leaving keeps yours):
-// done is the union, progress the larger, insight the larger; the team's queue stays.
+// done is the union, progress and boosted the larger, insight the larger; the team's queue stays.
 void Research_Merge(const ResearchState& from, ResearchState& into);
 // (#1193) Labs: the first queued node a lab of `maxTier` can run (startable, its tier at most the lab's; nullptr none), and
 // `units` research units of `tier` added to the first such queued node of that tier. A node with all its units is done
 // and leaves the queue; the names of the nodes done are returned.
 const ResearchNode* Research_HeadFor(const ResearchState& s, int maxTier);
 std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units);
+
+// (#3666, decisions.md Cross-route rules 3) Research boosts (activity insight, cache boosts): together they give a node at
+// most kResearchBoostShare of its units (floor of the preset-scaled cost), so they never research a node by themselves.
+// Labs are exempt. Research_Boost: `units` onto the named node (need not be queued) under that cap, the node done when its
+// progress reaches its cost; returns the units applied (the rest is dropped).
+constexpr double kResearchBoostShare = 0.25;  // GUESS
+constexpr double kInsightPoolMax = 10.0;      // units stored while nothing queued can take them (GUESS)
+constexpr double kInsightPerKillTier = 0.25;  // a kill: this many units a creature tier (GUESS)
+constexpr double kInsightPerStudy = 1.0;      // a magic study, times what the study was worth: 1 first, then less (GUESS)
+int Research_Boost(ResearchState& s, const std::string& node, int units);
+// Activity insight: added to the pool, whose whole units then go to the queued nodes that can start, in queue order, under
+// the boost cap. Returns the names of the nodes this finished.
+std::vector<std::string> Research_AddInsight(ResearchState& s, double units);
 
 // (#1614) A research note: `units` toward the named node's progress (need not be queued). Notes contribute
 // at most 25% of a core node's units, 50% of a branch node's (floor of the preset-scaled cost, #4284), so

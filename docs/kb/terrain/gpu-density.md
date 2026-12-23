@@ -4,7 +4,7 @@ title: The GPU density path
 kind: subsystem
 area: terrain
 topics: [gpu, density, compute, determinism]
-sources: [src/engine/terraingpu.cpp, src/engine/terraingpu.h:GpuBlockJob, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:RequestNode, "#238"]
+sources: [src/engine/terraingpu.cpp, src/engine/terraingpu.h:GpuBlockJob, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:RequestNode, "PR #179", src/engine/terrainarena.cpp, "#3040"]
 paths: [src/engine/terraingpu.cpp, src/engine/terraingpu.h, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: [terrain.switch-gpu-terrain]
@@ -25,17 +25,21 @@ is generated from `src/engine/cavekinds.h` at shader load (`terrain.cave-kinds`)
 Batching (`src/engine/terraingpu.cpp`): `TerrainGpu_Submit` queues jobs; `TerrainGpu_Pump` (main thread, each frame)
 launches batches of up to 32 blocks (`kMaxBlocks`), 2 batches in flight (`kSlots`), background blocks 8 a batch while
 throttled, and reads results back through a ring of persistent mapped buffers. Uniforms are set on every dispatch (a
-cache keyed on the field's pointer went stale when an address was reused, #238).
+cache keyed on the field's pointer went stale when an address was reused, PR #179 review).
 
 Self-check: the first block of each field's first batch is compared with CPU `sampleBlock` by `memcmp` (the same
 bits, no tolerance). On any difference the log says "GPU density differs from the CPU on this driver: density blocks
 back on the CPU" and the GPU path is disabled for every field (one flag for all).
 
+**Dead fences** (#3040): a failed `glFenceSync` (null) or `GL_WAIT_FAILED` is not "pending". `FinishOnCpu` redoes the
+slot on the CPU and disables the GPU path; `terrainarena.cpp:FenceRetired` retires such a staging span. The headless
+null driver always signals, so only the state function is unit-testable.
+
 **Switches** (read in `terraingpu.cpp` unless said):
 - `RAYLIBGAME_GPU_TERRAIN=0`: density blocks on the CPU. An A/B and debugging switch, not a supported fallback
   (OpenGL 4.3 is required; decisions.md 2026-11-13).
 - `RAYLIBGAME_GPU_VERIFY_ALL=1`: every GPU block is compared with the CPU (`memcmp`); at exit it prints "bench: terrain gpu
-  verify: N blocks checked, M differ from the CPU". Slow (about 20 FPS, unverified). Use it on a short flight after
+  verify: N blocks checked, M differ from the CPU". Slow. Use it on a short flight after
   a density change: it covers the blocks the game really builds.
 - `RAYLIBGAME_GPU_READBACK_COPY`: the older readback by copy.
 - `RAYLIBGAME_GPU_DENSITY_MS` (read in `world.cpp`): per-frame budget for density batches, default 2.0 ms (GUESS).
