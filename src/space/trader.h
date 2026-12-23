@@ -7,6 +7,7 @@
 #include <vector>
 #include "trader_purse.h"
 #include "trader_rel.h"
+#include "llm/trader_prompt.h"
 class Scene;
 class Inventory;
 // Stand-in trader (#3212): data record and pure trade logic. No GL. Money is int64 copper.
@@ -145,7 +146,9 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
 std::string Trader_PartialSpeech(const std::string& partial);
 
 // Async talk seam (#3104): Begin submits, Pump drives (calls Llm_Pump itself), Cancel drops.
-// A trade applies only through validation.
+// (#3087) With the trader switched on, Begin decides the deal from the player's line (trader_talk.h) and asks the model
+// for the words only: the talk ends Done with code's deal and lines even when the model gives nothing (reply.reason
+// says why). Only "accept" is applied at once, to `copper` / `items`, through validation.
 enum class TraderTalkState { Idle, Waiting, Streaming, Done, Failed };
 struct TraderTalk {
     TraderTalkState state = TraderTalkState::Idle;
@@ -160,6 +163,9 @@ struct TraderTalk {
     Trader_Conversation* conv = nullptr;
     std::string sentTurn;
     std::string playerLine;         // sanitized; names the item for the price check
+    // (#3087) Code decided the deal before the request; the model only words it. Such a talk always ends Done.
+    bool decided = false;
+    TraderTalkResult result;       // that decision, as the prompt takes it
 };
 void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
                       Trader_Conversation* conv, int64_t* copper,

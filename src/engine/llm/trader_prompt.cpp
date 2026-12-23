@@ -1,6 +1,7 @@
 #include "llm/trader_prompt.h"
 #include "llm/llm_tokenizer.h"
 #include "textsafe.h"
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -197,15 +198,45 @@ TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& 
     p.user = "tier: " + r.tier + "\ntone: " + r.tone + "\ndecided: " + TraderPrompt_ResultText(r);
     if (r.action == "talk" && TraderPrompt_AsksGoods(playerLine))
         p.user += "\nyou sell: " + TraderPrompt_List(r.sells) + "\nyou buy: " + TraderPrompt_List(r.buys);
-    p.user += "\nthem: \xc2\xab" + Trader_SanitizePlayerLine(playerLine) + "\xc2\xbb";
+    // As Llm_Submit neutralises control-token spellings in every message: done here so the eval builds the same bytes.
+    std::string said = Trader_SanitizePlayerLine(playerLine);
+    for (size_t at; (at = said.find("<|")) != std::string::npos;) said.replace(at, 1, "\xe2\x80\xb9");
+    for (size_t at; (at = said.find("|>")) != std::string::npos;) said.replace(at + 1, 1, "\xe2\x80\xba");
+    p.user += "\nthem: \xc2\xab" + said + "\xc2\xbb";
     return p;
 }
 
-bool Trader_TalkCopiesPrompt(const TraderTalkPrompt& prompt, const std::string& speech) {
+std::string Trader_TalkSharedPrefix() { return std::string(kTraderTalkSystem) + "\n"; }
+
+bool Trader_AppendEmptyThink(const LlmTokenizer& tok, std::vector<int32_t>* ids, std::string* err) {
+    const auto open = tok.idOf.find("<think>"), close = tok.idOf.find("</think>");
+    if (open == tok.idOf.end() || close == tok.idOf.end()) {
+        if (err) *err = "no think tokens";
+        return false;
+    }
+    ids->push_back(open->second);
+    Tok_Encode(tok, "\n\n", false, ids);
+    ids->push_back(close->second);
+    Tok_Encode(tok, "\n\n", false, ids);
+    return true;
+}
+
+bool Trader_TalkCopiesPrompt(const TraderTalkPrompt& prompt, const std::string& speech,
+                             const std::vector<std::string>& goods) {
     constexpr size_t kRun = 4;
+    std::vector<std::string> names;
+    for (const std::string& g : goods)
+        for (const std::string& w : TraderPrompt_Words(g))
+            for (const char* plural : {"", "s", "es"}) names.push_back(w + plural);
+    const auto wordsOf = [&names](const std::string& text) {
+        std::vector<std::string> out;
+        for (std::string& w : TraderPrompt_Words(text))
+            if (std::find(names.begin(), names.end(), w) == names.end()) out.push_back(std::move(w));
+        return out;
+    };
     std::string seen = " ";
-    for (const std::string& w : TraderPrompt_Words(prompt.system + "\n" + prompt.user)) seen += w + " ";
-    const std::vector<std::string> words = TraderPrompt_Words(speech);
+    for (const std::string& w : wordsOf(prompt.system + "\n" + prompt.user)) seen += w + " ";
+    const std::vector<std::string> words = wordsOf(speech);
     for (size_t i = 0; i + kRun <= words.size(); ++i) {
         std::string run = " ";
         for (size_t k = i; k < i + kRun; ++k) run += words[k] + " ";
@@ -219,17 +250,7 @@ bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, co
     ids->clear();
     const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine);
     if (!Tok_ChatML(tok, {{"system", p.system}, {"user", p.user}}, true, ids, err)) return false;
-    if (!thinkBlock) return true;
-    const auto open = tok.idOf.find("<think>"), close = tok.idOf.find("</think>");
-    if (open == tok.idOf.end() || close == tok.idOf.end()) {
-        if (err) *err = "no think tokens";
-        return false;
-    }
-    ids->push_back(open->second);
-    Tok_Encode(tok, "\n\n", false, ids);
-    ids->push_back(close->second);
-    Tok_Encode(tok, "\n\n", false, ids);
-    return true;
+    return !thinkBlock || Trader_AppendEmptyThink(tok, ids, err);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -383,6 +404,16 @@ TEST(TraderPrompt, TalkReplyThatCopiesThePromptFails) {
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "Eggs and rope, friend."));
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "stand by the door"));                 // three words in a row
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, ""));
+}
+
+// A correct goods list is no copy when the goods are exempt; other copies still are.
+TEST(TraderPrompt, TalkGoodsListIsNoCopy) {
+    TraderTalkResult r;
+    r.sells = {"egg", "shears", "bread", "rope", "cooked_meat"};
+    const TraderTalkPrompt p = Trader_BuildTalk(r, "what do you sell");
+    EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "Eggs, shears, bread, rope and cooked meat.", r.sells));
+    EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "egg, shears, bread, rope", r.sells));
+    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Stand by the fire.", r.sells));
 }
 
 TEST(TraderPrompt, CrLfResourceIsNormalised) {

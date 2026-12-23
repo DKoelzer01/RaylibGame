@@ -100,6 +100,9 @@ TraderTalkResult AiEval_TalkResult(const AiJson& j) {
     r.traderBuys = Str(j, "side") == "buy";
     r.place = Str(j, "place");
     r.time = Str(j, "time");
+    for (const auto& [key, field] : {std::pair<const char*, std::string*>{"tier", &r.tier}, {"tone", &r.tone},
+             {"name", &r.name}, {"trade", &r.trade}, {"temper", &r.temper}, {"speech", &r.speech}})
+        if (j.Get(key)) *field = Str(j, key);  // absent: the builder's default
     for (const char* key : {"sells", "buys"})
         if (const AiJson* a = j.Get(key))
             for (const AiJson& e : a->arr) (key[0] == 's' ? r.sells : r.buys).push_back(e.s);
@@ -183,9 +186,9 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
         return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
     }
-    if (c.schema == "trader_talk") {  // ctx "think": false leaves the empty think block off (#3087)
+    if (c.schema == "trader_talk") {  // ctx "think" overrides kTraderTalkThinkBlock for one case (#3087)
         const AiJson* think = c.ctx.Get("think");
-        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, !think || think->b, ids, err);
+        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err);
     }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);

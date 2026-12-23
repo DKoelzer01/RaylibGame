@@ -470,16 +470,20 @@ TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& t
     d.deal.item = e->item;
     d.deal.qty = reading.count;
     d.deal.price = reading.price;
+    // Every deal is quoted and settled at the rule price, the tier's best (#5643); the price the player named only
+    // decides whether there is a deal.
+    const int64_t rulePrice = e->wanted ? std::max<int64_t>(1, TradeRel_ReceiveCopper(e->priceCopper, rel.receiveBestPct))
+                                        : TradeRel_PayCopper(e->priceCopper, rel.payBestPct);
     if (reading.cls != TraderLineClass::Question && !reading.doubt && reading.count > 0 && reading.price > 0 &&
         reading.price <= 100000000 && reading.count <= 1000000 &&
         Trader_ValidateDeal(trader, d.deal, &held, nullptr, rel).ok) {
         d.step = TraderStep::Move;
+        d.deal.price = rulePrice;
         return d;
     }
     d.step = TraderStep::OfferWait;
     d.deal.qty = std::min<int64_t>(reading.count > 0 ? reading.count : 1, std::max<int64_t>(1, e->stock));
-    d.deal.price = e->wanted ? std::max<int64_t>(1, TradeRel_ReceiveCopper(e->priceCopper, rel.receiveOpenPct))
-                             : TradeRel_PayCopper(e->priceCopper, rel.payOpenPct);
+    d.deal.price = rulePrice;
     return d;
 }
 

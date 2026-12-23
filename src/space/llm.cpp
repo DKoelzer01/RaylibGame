@@ -562,7 +562,8 @@ std::shared_ptr<std::atomic<bool>> g_prepareCancel;
 } // namespace
 
 bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<int32_t>* ids, std::string* err) {
-    return Tok_ChatML(tok, EngineChatMessages(req.persona, req.messages), true, ids, err);
+    return Tok_ChatML(tok, EngineChatMessages(req.persona, req.messages), true, ids, err) &&
+           (!req.emptyThink || Trader_AppendEmptyThink(tok, ids, err));
 }
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
@@ -918,7 +919,7 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
 void Llm_WarmUp() {
     if (!EngineBackendEnabled() || !Llm_WeightsPresent()) return;
     // #3598: after a successful load the same thread pre-builds the trader's shared-prefix KV entry
-    // (Trader_SharedPrefixText) so the first trade call does not replay it.
+    // (Trader_WarmPrefixText) so the first trade call does not replay it.
     std::thread([] {
         std::string status;
         Llm_WeightsStatus(&status); // #3213: log the weights status line once at warm-up

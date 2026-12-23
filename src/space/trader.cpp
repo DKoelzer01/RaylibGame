@@ -1,5 +1,6 @@
 #include "trader.h"
 #include "trader_price.h"
+#include "trader_talk.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -323,7 +324,7 @@ bool Trader_LlmEnabled() {
 static double gTraderTalkDeadlineSec = 4.0;
 void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
 
-std::string Trader_WarmPrefixText() { return Trader_SharedPrefixText() + "\n"; }
+std::string Trader_WarmPrefixText() { return Trader_TalkSharedPrefix(); }  // the game sends talk prompts only (#3087)
 
 namespace {
 // The reply the schema names for a rejected or missing model answer; the literal is what an unwritable
@@ -339,6 +340,11 @@ std::string Trader_FallbackText() {
     std::string jsonErr;
     if (AiJson_Parse(schema.fallback, &parsed, &jsonErr) && parsed.kind == AiJson::Str) return parsed.s;
     return kTraderReplyFallback;
+}
+
+unsigned Trader_NextConversationId() {
+    static unsigned lastId = 0;   // main thread only
+    return ++lastId;
 }
 
 // Placeholder prompt ctx (#3104): the record has no persona or place data yet; the defaults below now come from the world's global state. Stock bands reuse Trader_StockBand, the ctx JSON arithmetic.
@@ -381,8 +387,7 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     }
     LlmRequest request;
     if (conv) {
-        static unsigned lastId = 0;   // main thread only
-        if (conv->id == 0) conv->id = ++lastId;
+        if (conv->id == 0) conv->id = Trader_NextConversationId();
         request.conversationId = conv->id;
     }
     request.persona = Trader_BuildSystem(ctx);
@@ -603,9 +608,45 @@ static void Trader_TalkFallback(TraderTalk& t) {
     t.trade = { false, "trader refused", 0, 0 };
 }
 
+// (#3087) The decided talk's request: the plan's result plus what only the game knows (name, [here]). conv and world
+// as for Trader_BuildRequest.
+static LlmRequest Trader_TalkRequest(const TraderRecord& trader, TraderTalkResult& result, const std::string& playerLine,
+                                     const Scene* world, Trader_Conversation* conv) {
+    const TraderPromptCtx here = Trader_PromptCtxFor(trader, 0, "none", world);
+    result.name = here.name;
+    result.place = here.place;
+    result.time = here.time;
+    if (conv && world) {
+        if (conv->time.empty()) { conv->time = here.time; conv->place = here.place; }
+        result.time = conv->time;
+        result.place = conv->place;
+    }
+    LlmRequest request = Trader_BuildTalkRequest(result, playerLine);
+    if (conv) {
+        if (conv->id == 0) conv->id = Trader_NextConversationId();
+        request.conversationId = conv->id;
+    }
+    return request;
+}
+
+// The model is done, or gave nothing: code's lines and deal stand either way, `why` says what was wrong with the speech.
+static void Trader_TalkSettle(TraderTalk& t, const std::string& modelText, std::string why) {
+    t.reply = { Trader_TalkReply(*t.trader, t.result, t.playerLine, modelText, &why), false, why };
+    if (!why.empty()) {
+        const char* eng = Llm_LastEngineError();
+        if (eng && *eng) t.reply.reason += std::string(" (engine: ") + eng + ")";
+        TraceLog(LOG_INFO, "TRADER: speech not used: %s", t.reply.reason.c_str());
+    } else if (t.conv) Trader_Conversation_AddTurn(*t.conv, t.sentTurn, t.reply.text);
+    // Only an accepted deal moves; an offer or counter waits for the player (#5643).
+    t.trade = t.result.action == "accept" ? Trader_ApplyLocal(*t.trader, t.copper, t.items, t.reply.text)
+                                               : TraderTradeResult{ false, "no deal", 0, 0 };
+    t.state = TraderTalkState::Done;
+}
+
 void Trader_TalkPrepare(const TraderRecord& trader, Trader_Conversation& conv, const Scene* world) {
     if (!Trader_LlmEnabled() || !Llm_PrepareWanted()) return;  // off: conv is left alone
-    LlmRequest request = Trader_BuildRequest(trader, "", conv.history, conv.round, conv.deal, world, &conv);
+    TraderTalkResult result;
+    LlmRequest request = Trader_TalkRequest(trader, result, "", world, &conv);
     request.messages.pop_back();  // the player's turn is not known yet
     Llm_Prepare(request);
 }
@@ -624,10 +665,10 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
         t.state = TraderTalkState::Done;
         return;
     }
-    LlmRequest request = Trader_BuildRequest(trader, line,
-        conv ? conv->history : std::vector<TraderTurn>(),
-        conv ? conv->round : 0,
-        conv ? conv->deal : std::string("none"), world, conv);
+    t.decided = true;
+    t.result = Trader_PlanTalk(trader, t.playerLine, Trader_LocalRel(trader));
+    LlmRequest request = Trader_TalkRequest(trader, t.result, t.playerLine, world, conv);
+    request.deadlineSec = deadlineSec;
     t.sentTurn = request.messages.back().content;
     request.onPartial = [&t](const std::string& text) {
         if (t.state == TraderTalkState::Idle) return;
@@ -638,29 +679,8 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     t.state = TraderTalkState::Waiting;
     t.id = Llm_Submit(request, [&t](const LlmResult& result) {
         if (t.state == TraderTalkState::Idle) return;
-        if (result.status != LlmStatus::Ok) {
-            Trader_TalkFallback(t);
-            // The engine's own error stays visible next to the refusal reason; "" when none.
-            const char* eng = Llm_LastEngineError();
-            if (eng && *eng) t.reply.reason += std::string(" (engine: ") + eng + ")";
-            t.state = TraderTalkState::Failed;
-            return;
-        }
-        t.reply = Trader_ValidateReply(result.text, *t.trader, t.playerLine);
-        if (t.reply.usedFallback) {
-            // Same refusal as Trader_Converse: nothing may move, but the validator's reason stays.
-            // A rejected reply whose reason came back empty gets one, so the caller can log why.
-            if (t.reply.reason.empty()) t.reply.reason = "invalid reply";
-            // The engine's own error stays visible next to the refusal reason; "" when none.
-            const char* eng = Llm_LastEngineError();
-            if (eng && *eng) t.reply.reason += std::string(" (engine: ") + eng + ")";
-            t.trade = { false, "trader refused", 0, 0 };
-            t.state = TraderTalkState::Failed;
-            return;
-        }
-        if (t.conv) Trader_Conversation_AddTurn(*t.conv, t.sentTurn, t.reply.text);
-        t.trade = Trader_ApplyLocal(*t.trader, t.copper, t.items, t.reply.text);
-        t.state = TraderTalkState::Done;
+        const bool ok = result.status == LlmStatus::Ok;
+        Trader_TalkSettle(t, ok ? result.text : std::string(), ok ? "" : "no reply");
     });
 }
 
@@ -670,8 +690,7 @@ void Trader_TalkPump(TraderTalk& t) {
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (Trader_TalkBusy(t) && now > t.deadlineSec) {
         Llm_Cancel(t.id);
-        Trader_TalkFallback(t);
-        t.state = TraderTalkState::Failed;
+        Trader_TalkSettle(t, "", "no reply in time");
     }
 }
 
@@ -686,6 +705,7 @@ bool Trader_TalkBusy(const TraderTalk& t) {
 
 std::string Trader_TalkSpeech(const TraderTalk& t) {
     // (#3105) Partials are shown before validation: stop showing one that echoes the rules.
+    if (t.decided && t.trader) return Trader_TalkPartial(*t.trader, t.result, t.playerLine, t.partial);
     const std::string speech = Trader_PartialSpeech(t.partial);
     if (!t.trader || Trader_EchoesRules(speech)) return "";
     // Only whole clauses that agree with the rule price; line 3 starting closes the last one.
@@ -1082,7 +1102,7 @@ TEST(TraderRequest, SharedPrefixIsFixedSystemText) {
     ASSERT_NE(youAt, std::string::npos);
     EXPECT_FALSE(ra.sharedPrefix.empty());
     EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt + 1));
-    EXPECT_EQ(ra.sharedPrefix, Trader_WarmPrefixText());  // the warm-up text in llm.cpp
+    EXPECT_EQ(ra.sharedPrefix, Trader_SharedPrefixText() + "\n");
     EXPECT_EQ(ra.sharedPrefix, rb.sharedPrefix);
     EXPECT_NE(ra.persona, rb.persona);
 }
@@ -1727,7 +1747,7 @@ TEST(TraderTalk, FlagOffDoneFallbackAtBegin) {
     EXPECT_EQ(trader.Find("egg")->stock, 32);
 }
 
-TEST(TraderTalk, ScriptedInvalidFailsNoTrade) {
+TEST(TraderTalk, ScriptedInvalidGetsTheNeutralLine) {
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
@@ -1744,17 +1764,14 @@ TEST(TraderTalk, ScriptedInvalidFailsNoTrade) {
     EXPECT_TRUE(Trader_TalkBusy(t));
     EXPECT_GT(t.deadlineSec, 0.0);
     EXPECT_FALSE(t.sentTurn.empty());
-    // The scripted line "hello there" cannot validate as a 3-line trade reply.
+    // The scripted line "hello there" is no talk reply: code's neutral line answers.
     for (int i = 0; i < 1000 && Trader_TalkBusy(t); ++i) Trader_TalkPump(t);
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
-    EXPECT_EQ((int)t.state, (int)TraderTalkState::Failed);
-    EXPECT_FALSE(Trader_TalkBusy(t));
-    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
     EXPECT_FALSE(t.reply.reason.empty());
-    EXPECT_EQ(t.reply.text, F);
+    EXPECT_EQ(t.reply.text, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
     EXPECT_FALSE(t.trade.ok);
-    EXPECT_EQ(t.trade.reason, "trader refused");
     EXPECT_EQ(copper, 100);
     EXPECT_EQ(items.at("egg"), 1);
     ASSERT_NE(trader.Find("egg"), nullptr);
@@ -1801,10 +1818,10 @@ TEST(TraderTalk, DeadlineOverrideFailsPendingTalk) {
     for (int i = 0; i < 100 && Trader_TalkBusy(t); ++i) Trader_TalkPump(t);
     Trader_TalkSetDeadlineForTests(4.0);  // restore default
     ClearDevBackend();
-    EXPECT_EQ((int)t.state, (int)TraderTalkState::Failed);
-    EXPECT_TRUE(t.reply.usedFallback);
-    EXPECT_EQ(t.reply.text, F);
-    EXPECT_EQ(t.trade.reason, "trader refused");
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    EXPECT_EQ(t.reply.reason.rfind("no reply", 0), 0u) << t.reply.reason;
+    EXPECT_EQ(t.reply.text, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
+    EXPECT_FALSE(t.trade.ok);
 }
 
 TEST(TraderTalk, EngineFailureReasonSurfaced) {
@@ -1851,7 +1868,7 @@ TEST(TraderTalk, EngineFailureReasonSurfaced) {
         Trader_TalkPump(t);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    EXPECT_EQ((int)t.state, (int)TraderTalkState::Failed);
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
     EXPECT_NE(t.reply.reason.find("engine:"), std::string::npos) << t.reply.reason;
 }
 

@@ -132,4 +132,5 @@ adversarial 12, edge (weight caps, a full goal list, a short kind list, a single
 # trader-talk-3087 measurement cases (#3087)
 
 `trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
-`expect` (replies are read by a person). `ctx.think: false` leaves Qwen3's empty think block off the prompt.
+`expect` (replies are read by a person). `ctx.think` overrides the game's default for Qwen3's empty think block at the
+prompt's end (`kTraderTalkThinkBlock`).

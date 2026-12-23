@@ -28,7 +28,7 @@ SCENARIO("trader/panel-screen") {
         // would settle as the fallback, "the trader is busy"). So the dev-backend command replays a fixture instead.
         const bool ok = PtLlm_WriteFile("trader_panel_fixture.json",
             "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
-            "\"offer warm\\nTwo eggs for two silver.\\nsell egg 2 130\\n\"},\"finish_reason\":\"stop\"}]}");
+            "\"warm\\nTwo eggs for two silver.|Fresh this morning.\\n\"},\"finish_reason\":\"stop\"}]}");
         c.check("fixture written", ok);
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
@@ -69,8 +69,8 @@ SCENARIO("trader/panel-screen") {
     s.step("deal checks", 30.0, [&](ScenarioCtx& c) {
         c.check("trader line landed", TraderPanel_TestLineCount() == 2);
         c.check("no partials", TraderPanel_TestStreaming() == "");
-        // egg 120 copper, stock 32 (resources/data/trader_stock.txt): a neutral player pays 150 a piece. The fixture's model
-        // price (130) disagrees with the rule price, so the shown line is the template and the deal settles at 150.
+        // egg 120 copper, stock 32 (resources/data/trader_stock.txt): a neutral player pays 150 a piece. (#3087) Code read
+        // the offer from the player's line; the model's money clause is dropped and code writes the price.
         // (#5643) an offer moves nothing until the player agrees
         c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 300 copper?", TraderPanel_TestStatus());
         c.check("nothing moved yet", inventory.count("egg") == 0 && survival.copper == 1000, std::to_string(survival.copper));
@@ -78,6 +78,29 @@ SCENARIO("trader/panel-screen") {
         c.check("sold at the rule price", TraderPanel_TestStatus() == "sold 2 egg for 300 copper (150 each)", TraderPanel_TestStatus());
         c.check("the eggs arrived", inventory.count("egg") == 2, std::to_string(inventory.count("egg")));
         c.check("the copper left the wallet", survival.copper == 700, std::to_string(survival.copper));
+        return true;
+    });
+
+    s.step("a line with its price settles", 60.0, [&](ScenarioCtx& c) {
+        if (TraderPanel_TestLineCount() == 2) TraderPanel_TestSend("I'll take one egg at 1 silver 50 copper each");
+        c.waitingForWall("llm pump");
+        TraderPanel_TestUpdate();
+        if (++guard > 40000) c.fail("talk never settled");
+        if (TraderPanel_TestLineCount() < 4) return false;
+        c.check("accepted and settled", TraderPanel_TestStatus() == "sold 1 egg for 150 copper (150 each)", TraderPanel_TestStatus());
+        c.check("the egg arrived", inventory.count("egg") == 3, std::to_string(inventory.count("egg")));
+        c.check("the copper left", survival.copper == 550, std::to_string(survival.copper));
+        return true;
+    });
+
+    s.step("chat moves nothing", 60.0, [&](ScenarioCtx& c) {
+        if (TraderPanel_TestLineCount() == 4) TraderPanel_TestSend("cold dawn, eh");
+        c.waitingForWall("llm pump");
+        TraderPanel_TestUpdate();
+        if (++guard > 60000) c.fail("talk never settled");
+        if (TraderPanel_TestLineCount() < 6) return false;
+        c.check("no status for talk", TraderPanel_TestStatus().empty(), TraderPanel_TestStatus());
+        c.check("nothing moved", inventory.count("egg") == 3 && survival.copper == 550);
         return true;
     });
 

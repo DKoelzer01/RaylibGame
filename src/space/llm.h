@@ -18,6 +18,7 @@ struct LlmRequest {
     double deadlineSec = 0.0;         // absolute steady_clock-seconds deadline; 0 = none
     std::string adapterClass;         // class key of a models/ LoRA adapter ("trader"); empty = base model only.
     bool prefenced = false; // user messages are already in the trained wire2 format; the caller sanitized the player text (#3105)
+    bool emptyThink = false;          // the prompt ends with Qwen3's empty think block (Trader_AppendEmptyThink)
     unsigned conversationId = 0; // #3123: requests with one id may reuse the KV the engine kept from the last one (RAYLIBGAME_LLM_CONV_KV=1; off by default); 0 = none
     std::function<void(const std::string&)> onPartial; // whole (filtered) reply text so far, not a delta, on the Llm_Pump thread; engine backend only; never after cancel or expiry; final text still via onDone
 };

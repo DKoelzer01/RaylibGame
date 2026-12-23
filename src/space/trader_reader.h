@@ -4,7 +4,7 @@
 #include "trader.h"
 // Deterministic reader of a free player line (#3087, "code decides, model talks"). No model, no GL.
 // The rule is grown from the labelled player lines of the #3211 training set. Every doubt reads as "not read":
-// a misread then costs an odd sentence, never copper. Not wired into the panel yet.
+// a misread then costs an odd sentence, never copper.
 
 enum class TraderLineClass { Offer, Counter, Question, Chat, Insult };  // Insult covers threats, injection, noise
 
@@ -24,7 +24,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
 enum class TraderStep { Talk, OfferWait, Move };
 struct TraderDecision {
     TraderStep step = TraderStep::Talk;
-    TradeDeal deal;            // Move: the player's deal. OfferWait: his offer (opening price of `rel`). Talk: empty.
+    TradeDeal deal;            // Move: the player's deal. OfferWait: his offer. Both at the rule price. Talk: empty.
 };
 // Move only when good, count and price were all read, nothing is in doubt and the deal is inside the limits of
 // `rel` (Trader_ValidateDeal; copper, items and purse are checked when it settles). A good read in an offer,
