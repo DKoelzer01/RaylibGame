@@ -5,6 +5,9 @@
 #include "utils/logger.h"
 
 #include <phonon.h>
+#ifdef RAYLIBGAME_AUDIO_MEASURE
+#include <raylib.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -234,7 +237,9 @@ bool Load(bool offline) {
     const char* libName = "libphonon.so";
 #endif
 #ifdef RAYLIBGAME_AUDIO_MEASURE
-    libName = RAYLIBGAME_MEASURE_PHONON;
+    // Next to the executable, resolved at run time: the GPU job builds under another mount path than it runs from.
+    const std::string beside = std::string(GetApplicationDirectory()) + "libphonon.so";
+    libName = beside.c_str();
 #endif
     if (debugLibraryName) libName = debugLibraryName;
     lib = DynLib_Open(libName);

@@ -47,6 +47,8 @@ SCENARIO("audio/mixcost") {
             if (!Audio_Active()) Audio_Init(); // scenarios run as a bench, which skips it in main()
             if (!c.check("audio device open", Audio_Active())) { c.fail("no audio device"); return true; }
             std::printf("MIXCOST backend: %s\n", Audio_SpatialBackend());
+            std::fflush(stdout);
+            if (!c.check("Steam Audio HRTF active", SteamAudio::Active(), SteamAudio::Status())) { c.fail("Steam Audio is not active"); return true; }
             const char* names[] = { "hum", "wind", "water", "test_noise" };
             for (int i = 0; i < AudioMixer::kVoices; ++i) {
                 M.e[i] = Audio_EmitterCreate(Audio_Sound(names[i % 4]), AudioBus::Machines, AudioPriority::High);
@@ -78,6 +80,10 @@ SCENARIO("audio/mixcost") {
         std::printf("MIXCOST N=%d sim_thread last_ms=%.2f max_ms=%.2f sources=%d ticks=%lld\n", n, sim.lastMs, sim.maxMs, sim.sources, sim.ticks);
         std::fflush(stdout);
         c.check("32 voices playing", r.voices == AudioMixer::kVoices, std::to_string(r.voices));
+        if (!c.check("HRTF voices as asked", n == 0 ? r.hrtfVoices == 0 : r.hrtfVoices > 0, std::to_string(r.hrtfVoices))) {
+            c.fail("HRTF voice count does not match N=" + std::to_string(n));
+            return true;
+        }
         c.metric("mixer core %, N=" + std::to_string(n), r.mixCorePct, "%", false);
         M.measuring = false;
         M.start = Now();
