@@ -2109,6 +2109,17 @@ TEST(Rivers, SolvedFloorDoesNotPerchARiverOverItsLake) {
     EXPECT_LE(riversolve::Fit(topo, nodes, G, 100.0f)[3], today[3]);
 }
 
+TEST(Rivers, SolvedFloorRaisesNoMoreThanTheHeightOverItsMouth) {
+    // 0 mouth (20 m) <- 1 <- 2 <- 3: the target asks for 1 and 2 to be raised and 3 to be cut.
+    const std::vector<float> today = { 20, 25, 60, 320 };
+    const int down[4] = { -1, 0, 1, 2 };
+    const std::vector<int> topo = { 3, 2, 1, 0 };
+    std::vector<riversolve::Node> nodes(4);
+    for (int k = 0; k < 4; ++k) nodes[k] = { down[k], today[k], 1000.0f, 1.0f };
+    const std::vector<float> G = { 20, 100, 150, 240 };
+    EXPECT_EQ(riversolve::Fit(topo, nodes, G, 100.0f), (std::vector<float>{ 20, 30, 100, 240 }));
+}
+
 // #2526 step 5c: the lake stands at the spill height (the lowest ground on its rim), not the max fill.
 TEST(Rivers, LakeLevelIsTheSpillHeight) {
     const float R = 3000.0f;
