@@ -13,6 +13,7 @@ struct Probe {
     std::atomic<bool> hold{ false };    // the next tick blocks until cleared
     std::atomic<bool> entered{ false }; // a held tick is inside
     std::atomic<int> destroyed{ 0 };
+    std::atomic<int> foregroundSeen{ 0 }; // parts that ran while foregroundIdle() was false
 };
 
 // Integer cells mixed by a pooled two-buffer pass; a command changes one cell.
@@ -33,7 +34,8 @@ struct FakeSim {
             probe->entered = true;
             while (probe->hold.load()) std::this_thread::yield();
         }
-        ParallelParts(js, kParts, [this](int p) {
+        ParallelParts(js, kParts, [this, &js](int p) {
+            if (!js.foregroundIdle()) probe->foregroundSeen++;
             for (int i = p * kCells / kParts; i < (p + 1) * kCells / kParts; ++i)
                 b[(size_t)i] = a[(size_t)i] * 5u + a[(size_t)((i + 1) % kCells)] + (uint32_t)i;
         }, 0.0f, JobTag::Fluid);
@@ -106,6 +108,12 @@ uint64_t Stepped(const std::vector<LogEntry>& log, int ticks, unsigned workers, 
     return r.latest()->hash;
 }
 
+uint64_t IdleTicks(Runner& r) {
+    uint64_t ticks = ~0ull;
+    EXPECT_TRUE(r.withIdleSim([&](FakeSim& s) { ticks = s.ticks; }));
+    return ticks;
+}
+
 } // namespace
 
 TEST(S0StepRunner, SameHashForAnyPoolSizeAndStepSplit) {
@@ -145,8 +153,11 @@ TEST(S0StepRunner, BusyUntilCollectedAndTheReaderKeepsItsBuffers) {
     std::vector<Runner::Stamped> refused{ { 9, { 0, 1 } } };
     EXPECT_FALSE(r.submit(1, std::move(refused)));
     EXPECT_EQ(refused.size(), 1u);
+    EXPECT_EQ(r.behind(), 1u);
+    EXPECT_FALSE(r.submit(1));
+    EXPECT_EQ(r.behind(), 2u);
     EXPECT_FALSE(r.poll());
-    EXPECT_EQ(r.idleSim(), nullptr);
+    EXPECT_FALSE(r.withIdleSim([](FakeSim&) { ADD_FAILURE() << "lent while a step is in flight"; }));
     EXPECT_EQ(r.latest(), latest);
     EXPECT_EQ(r.previous(), previous);
     EXPECT_EQ(latest->tick, 2u);
@@ -155,8 +166,8 @@ TEST(S0StepRunner, BusyUntilCollectedAndTheReaderKeepsItsBuffers) {
     r.wait();
     EXPECT_EQ(r.latest()->tick, 3u);
     EXPECT_EQ(r.previous(), latest);
-    ASSERT_NE(r.idleSim(), nullptr);
-    EXPECT_EQ(r.idleSim()->ticks, 3u);
+    EXPECT_EQ(IdleTicks(r), 3u);
+    EXPECT_EQ(r.behind(), 2u);
 }
 
 TEST(S0StepRunner, ReaderNeverSeesAPartialBuffer) {
@@ -185,7 +196,51 @@ TEST(S0StepRunner, WaitEndsWithNoFreeWorker) {
     EXPECT_EQ(r.latestTick(), 2u);
     release = true;
     while (!js.idle()) std::this_thread::yield();
-    EXPECT_EQ(r.idleSim()->ticks, 2u);
+    EXPECT_EQ(IdleTicks(r), 2u);
+}
+
+// wait() takes the step over each time: the job it leaves behind serves the next submit(), so the queue does not grow.
+TEST(S0StepRunner, TheQueueDoesNotGrowWithBusyWorkers) {
+    std::atomic<bool> release{ false }, started{ false };
+    JobSystem js(1);
+    js.submit(0.0f, [&] { started = true; while (!release.load()) std::this_thread::yield(); }, true);
+    while (!started.load()) std::this_thread::yield();
+    Runner r(js, std::make_unique<FakeSim>());
+    for (int i = 0; i < 200; ++i) {
+        ASSERT_TRUE(r.submit(1));
+        r.poll();
+        ASSERT_LE(js.queued(), 1u);
+        r.wait();
+        ASSERT_LE(js.queued(), 1u);
+    }
+    ASSERT_TRUE(r.submit(1)); // the job left in the queue runs this one
+    release = true;
+    while (!r.poll()) std::this_thread::yield();
+    EXPECT_EQ(r.latestTick(), 201u);
+}
+
+// The step wait() runs on the calling thread is background work there too: its queued helpers hold no loading screen.
+TEST(S0StepRunner, TheStepWaitRunsInlineIsBackground) {
+    std::atomic<bool> release{ false }, started{ false };
+    JobSystem js(1);
+    js.submit(0.0f, [&] { started = true; while (!release.load()) std::this_thread::yield(); }, true);
+    while (!started.load()) std::this_thread::yield();
+    auto probe = std::make_shared<Probe>();
+    Runner r(js, std::make_unique<FakeSim>(probe));
+    ASSERT_TRUE(r.submit(2));
+    r.wait();
+    EXPECT_EQ(r.latestTick(), 2u);
+    EXPECT_EQ(probe->foregroundSeen.load(), 0);
+    EXPECT_FALSE(JobSystem::inBackgroundJob()); // the mark ended with the step
+    release = true;
+}
+
+TEST(S0StepRunnerDeathTest, SubmitWhileTheSimIsLentAndUseFromAnotherThreadAssert) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    JobSystem js(1);
+    Runner r(js, std::make_unique<FakeSim>());
+    EXPECT_DEBUG_DEATH(r.withIdleSim([&](FakeSim&) { r.submit(1); }), "withIdleSim");
+    EXPECT_DEBUG_DEATH(std::thread([&] { (void)r.busy(); }).join(), "one thread");
 }
 
 TEST(S0StepRunner, AStepDroppedByClearQueuedRunsOnce) {
