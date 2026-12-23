@@ -230,6 +230,12 @@ jobs:
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
+      # (#5746) The exe in the playtest zip's layout, software GL: new world, save, clean exit. A failure here fails the
+      # job, so no game.exe is uploaded and tools/playtest_zip.py refuses the commit.
+      - name: Start the game as the playtest zip lays it out
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/staging') || github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 12
+        run: bash tools/ci/zip_smoke.sh build/ci/bin/game.exe
       # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes only, after every step passed; no extra build.
       - name: Upload game.exe for a playtest zip
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
