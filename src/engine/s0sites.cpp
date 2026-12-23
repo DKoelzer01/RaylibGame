@@ -236,7 +236,7 @@ void Site::update(int px, int py) {
     bool move = !h || std::max(std::abs(px - (ox + W / 2)), std::abs(py - (oy + W / 2))) >= cfg.moveAt;
     if (h && nx == ox && ny == oy) move = false; // at the region's edge
     if (!move) {
-        if (!refloor || !covers(ox, oy, px, py)) return;
+        if (!refloor || h->tickNo() - builtAt < kRefloorTicks || !covers(ox, oy, px, py)) return;
         nx = ox;
         ny = oy;
     }
@@ -375,6 +375,7 @@ void Site::swapIn(Built b) {
     }
     h->setJobs(jobs);
     if (keep.empty()) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
+    builtAt = h->tickNo();
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
@@ -1135,38 +1136,57 @@ TEST(S0Sites, TheFloorRule) {
     EXPECT_EQ(s0sites::SimFloorUm(kM, 2 * kM, 100 * kM, 2 * kM, cap), 2 * kM); // under a roof: stays
 }
 
+// A deep lake with a drop on it, 30 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals
+// less the mean: lowest and highest, um.
+std::pair<int64_t, int64_t> DropOnADeepLake(int deepM, int64_t dropUm, int64_t capUm) {
+    Config c = Tall(deepM);
+    c.capUm = capUm;
+    c.tier.maxCells3 = 200000; // 48 x 48 columns, 27 layers: over the default 20000, which leaves these drops in 2D
+    Site s(c, std::make_shared<FnSource>(DeepLake(deepM)));
+    s.update(32, 32);
+    EXPECT_EQ(s.originX(), 0);
+    const int64_t lake = (int64_t)kLakeCols * deepM * kM;
+    EXPECT_EQ(s.totalUm(), lake);
+    EXPECT_EQ(s.waterUm(30, 30), deepM * kM);
+    const int64_t sim = std::min<int64_t>(deepM * kM, capUm - s0sites::kRoomUm);
+    EXPECT_EQ(s.window()->columnWaterUm(30, 30), sim);
+    EXPECT_EQ(s.countedUm(30, 30), deepM * kM - sim);
+    RunCapped(s, c, 32, 32, 40);
+    EXPECT_GE(s.receiveDrop(30, 30, 33, 33, (int32_t)dropUm), 0);
+    bool boxed = false;
+    for (int t = 0; t < 1200 && !::testing::Test::HasFailure(); ++t) {
+        RunCapped(s, c, 32, 32, 1);
+        boxed |= s.window()->hasBox();
+    }
+    EXPECT_TRUE(boxed);
+    const int64_t all = lake + 16 * dropUm;
+    EXPECT_EQ(s.totalUm(), all);
+    EXPECT_LE(s.rebuilds(), 1240 / s0sites::kRefloorTicks);
+    const auto [lo, hi] = LakeSpan(s);
+    const std::pair<int64_t, int64_t> off{ lo - all / kLakeCols, hi - all / kLakeCols };
+    std::printf("s0sites cap, %d m lake, %.1f m drop, cap %.0f m: columns %+.2f..%+.2f m off the mean after 30 s, %d rebuilds\n",
+                deepM, dropUm * 1e-6, capUm * 1e-6, off.first * 1e-6, off.second * 1e-6, s.rebuilds());
+    return off;
+}
+
+// #5804's drop (0.8 m on 4 x 4), which blows up without the cap at 300 and 791 m
 TEST(S0Sites, DeepLakesWithADropStayUnderTheCap) {
     for (const int deepM : { 100, 300, 791 }) {
         SCOPED_TRACE(deepM);
-        Config c = Tall(deepM);
-        c.tier.maxCells3 = 200000; // 48 x 48 columns, 27 layers: over the default 20000, which leaves these drops in 2D
-        Site s(c, std::make_shared<FnSource>(DeepLake(deepM)));
-        s.update(32, 32);
-        ASSERT_EQ(s.originX(), 0);
-        const int64_t lake = (int64_t)kLakeCols * deepM * kM;
-        EXPECT_EQ(s.totalUm(), lake);
-        EXPECT_EQ(s.waterUm(30, 30), deepM * kM);
-        EXPECT_EQ(s.window()->columnWaterUm(30, 30), 26 * kM);
-        EXPECT_EQ(s.countedUm(30, 30), (deepM - 26) * kM);
-        ASSERT_NO_FATAL_FAILURE(ExpectCapped(s, c));
-        ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 40));
-        ASSERT_GE(s.receiveDrop(30, 30, 33, 33, 800000), 0); // #5804's drop
-        ASSERT_GE(s.receiveDrop(22, 22, 25, 25, 10 * kM), 0); // one over the cap: 36 m in the column
-        bool boxed = false;
-        for (int t = 0; t < 1200; ++t) {
-            ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 1));
-            boxed |= s.window()->hasBox();
-        }
-        EXPECT_TRUE(boxed);
-        EXPECT_GT(s.rebuilds(), 0);
-        const int64_t all = lake + 16 * 800000 + 16 * 10 * kM;
-        EXPECT_EQ(s.totalUm(), all);
-        const auto [lo, hi] = LakeSpan(s);
-        std::printf("s0sites cap, %d m: lake columns %.2f..%.2f m after 30 s, mean %.2f, %d rebuilds\n", deepM, lo * 1e-6,
-                    hi * 1e-6, (double)all / kLakeCols * 1e-6, s.rebuilds());
-        EXPECT_GT(lo, (deepM - 2) * kM);
-        EXPECT_LT(hi, (deepM + 3) * kM);
+        const auto [lo, hi] = DropOnADeepLake(deepM, 800000, 30 * kM);
+        EXPECT_GT(lo, -2 * kM);
+        EXPECT_LT(hi, 2 * kM);
     }
+}
+
+// A drop over the cap (10 m on 26 m of water): the excess is counted. The level is printed, not asserted: the last run, a 26 m
+// lake with the cap out of the way, is what such a splash does by itself.
+TEST(S0Sites, ADropOverTheCapIsCounted) {
+    for (const int deepM : { 100, 300, 791 }) {
+        SCOPED_TRACE(deepM);
+        DropOnADeepLake(deepM, 10 * kM, 30 * kM);
+    }
+    DropOnADeepLake(26, 10 * kM, 1000 * kM);
 }
 
 // A pump takes 60 m off a 100 m lake, a metre a column at a time: the counted water comes back up.
