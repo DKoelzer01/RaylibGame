@@ -112,7 +112,7 @@ SCENARIO("world/rift-puzzle-view") {
     s.step("hover names the material", 20.0, [](ScenarioCtx& c) {
         if (!S.any) return true;
         const Part* post = HighPost();
-        if (!c.check("a post is missing", post != nullptr)) return true;
+        if (!post) { c.check("a post is missing", false); return true; }
         LookAt(c, CellMiddle(*ArchPlot(c), *post));
         if (c.t < 3.0) return false;
         const std::string hover = BuildTool_TestRiftOutlines().hover;
@@ -124,7 +124,7 @@ SCENARIO("world/rift-puzzle-view") {
         Plot* plot = ArchPlot(c);
         const Part* post = HighPost();
         if (S.wrongPart < 0) {
-            if (!c.check("a post is missing", post != nullptr)) return true;
+            if (!post) { c.check("a post is missing", false); return true; }
             Part wrong{ PartType::Cube, post->origin, 0, (uint8_t)BuildMaterialForItem("stone_brick") };
             S.wrongPart = plot->place(wrong);
             if (!c.check("the wrong block is placed", S.wrongPart >= 0)) return true;

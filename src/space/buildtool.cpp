@@ -579,6 +579,7 @@ void UpdateRiftOutlines(Scene& world) {
                 const std::string item = rp.part.material < BuildMaterialCount() ? GetBuildMaterial(rp.part.material).item : "";
                 const ItemDef* def = itemDB.find(item);
                 riftHover = TextFormat("%s: %s", PartName(rp.part.type), def ? def->name.c_str() : item.c_str());
+                if (!riftHover.empty()) riftHover[0] = (char)toupper((unsigned char)riftHover[0]); // part names are lower case
             }
         }
     }
