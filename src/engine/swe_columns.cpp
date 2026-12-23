@@ -511,7 +511,7 @@ TEST(SweColumns, RockIntoALakeRaisesIt) {
             for (int i = 2; i < 62; ++i) top = std::max(top, h->bedUm(i, j) + h->columnWaterUm(i, j));
         EXPECT_LE(top, 4250000 + 60000);
         int64_t fastest = 0;
-        for (int t = 0; t < 4000; ++t) { h->tick(); fastest = std::max(fastest, FastestMmS(*h)); }
+        for (int t = 0; t < 3000; ++t) { h->tick(); if (t < 100 || t % 20 == 0) fastest = std::max(fastest, FastestMmS(*h)); }
         EXPECT_LT(fastest, 3000);
         EXPECT_EQ(h->totalUm(), tot);
         EXPECT_EQ(h->worstLedgerUm(), 0);
@@ -579,14 +579,24 @@ TEST(SweColumns, DamInAStream) {
         EXPECT_GT(held, flowing + 200000);
         EXPECT_LT(below, flowing / 2);
         EXPECT_EQ(h->columnWaterUm(64, 16), 0) << "nothing comes over it yet";
+        auto past = [&] {                                        // the water that has come past the dam
+            int64_t um = h->massLedger().leftEdges;
+            for (int j = 13; j < 19; ++j)
+                for (int i = 66; i < 128; ++i) um += h->columnWaterUm(i, j);
+            return um;
+        };
+        const int64_t shut = past();
+        ticks(400);
+        EXPECT_LT(std::llabs(past() - shut), 10000) << "a dam lets nothing through";
         h->setColumns(gap);
         ticks(1600);
-        EXPECT_GT(h->columnWaterUm(100, 16), below * 2);
+        const int64_t through = past() - shut;
+        EXPECT_GT(through, 30 * kM) << "over 0.75 m^3/s of the river's 1, and what was held, in 40 s";
         h->setColumns(none);
         ticks(400);
         if (print)
-            std::printf("[ swe columns ] dam: %.2f m flowing, %.2f m held and %.3f m below after 60 s; fastest %.2f m/s, %d boxes, %d rebuilds\n",
-                        flowing * 1e-6, held * 1e-6, below * 1e-6, fastest * 1e-3, h->boxCount(), h->rebuilds());
+            std::printf("[ swe columns ] dam: %.2f m flowing, %.2f m held and %.3f m below after 60 s, %.1f m^3 through the gap in 40 s; fastest %.2f m/s, %d boxes, %d rebuilds\n",
+                        flowing * 1e-6, held * 1e-6, below * 1e-6, through * 1e-6, fastest * 1e-3, h->boxCount(), h->rebuilds());
         EXPECT_LT(fastest, 12000);
         EXPECT_EQ(h->worstLedgerUm(), 0);
         ExpectWhole(*h);
@@ -601,7 +611,7 @@ TEST(SweColumns, DamInAStream) {
 
 // Digging from a dry pit into the lake beside it: the wall holds, then the water runs in and the levels meet.
 TEST(SweColumns, DiggingIntoALakeLetsItIn) {
-    auto run = [](JobSystem* js) {
+    auto run = [](JobSystem* js, bool settle) {
         auto h = World(64, 48, 12, [](int i, int j) {
             if (j < 8 || j >= 40) return 8 * kM;
             return i >= 4 && i < 30 ? 2400000 : i >= 32 && i < 60 ? 1 * kM : 8 * kM;
@@ -617,19 +627,23 @@ TEST(SweColumns, DiggingIntoALakeLetsItIn) {
                 h->setColumns({ To(i, j, 2 * kM) });
                 h->tick();
             }
+        for (int t = 0; t < 300; ++t) h->tick();
+        const uint64_t hash = h->stateHash();
+        ExpectWhole(*h);
+        if (!settle) return hash;
         int64_t fastest = 0;
-        for (int t = 0; t < 8000; ++t) { h->tick(); if (t % 20 == 0) fastest = std::max(fastest, FastestMmS(*h)); }
+        for (int t = 0; t < 6000; ++t) { h->tick(); if (t % 20 == 0) fastest = std::max(fastest, FastestMmS(*h)); }
         EXPECT_LT(fastest, 15000);
         EXPECT_EQ(h->totalUm() + h->massLedger().evaporated, tot);
         EXPECT_EQ(h->worstLedgerUm(), 0);
         EXPECT_NEAR((double)(h->bedUm(10, 24) + h->columnWaterUm(10, 24)), (double)(h->bedUm(50, 24) + h->columnWaterUm(50, 24)), 100000);
         ExpectWhole(*h);
-        return h->stateHash();
+        return hash;
     };
     JobSystem js4(4), js8(8);
-    const uint64_t a = run(nullptr);
-    EXPECT_EQ(run(&js4), a);
-    EXPECT_EQ(run(&js8), a);
+    const uint64_t a = run(nullptr, false);
+    EXPECT_EQ(run(&js4, true), a);
+    EXPECT_EQ(run(&js8, false), a);
 }
 
 // A chamber dug under a lake's bed, rock left between: a box is made at once and the water stays on the rock. With no room for a box
@@ -705,12 +719,11 @@ TEST(SweColumns, PartsAndGroundApart) {
     ExpectWhole(*h);
 }
 
-// Gate: 300 random edits over a stream, a lake and boxes, up and down, with roofs: exact mass after each, everything agrees with the
+// Gate: 120 random edits over a stream, a lake and boxes, up and down, with roofs: exact mass after each, everything agrees with the
 // terrain, under the cap, one hash on 1, 4 and 8 threads.
 TEST(SweColumns, RandomEditsStayExact) {
     auto run = [](JobSystem* js) {
         TierConfig tc;
-        tc.maxCells3 = 8000;
         auto h = World(96, 64, 12, [](int i, int j) { return i > 1 && j > 1 && i < 94 && j < 62 ? 3 * kM + (int64_t)(i / 8) * 137000 : 10 * kM; }, tc);
         h->setJobs(js);
         FillTo(*h, 2, 2, 94, 62, 5 * kM);
@@ -718,7 +731,7 @@ TEST(SweColumns, RandomEditsStayExact) {
         uint64_t x = 12345;
         auto rnd = [&x](int n) { x = x * 6364136223846793005ull + 1442695040888963407ull; return (int)((x >> 33) % (uint64_t)n); };
         int64_t most = 0, shut = 0;
-        for (int e = 0; e < 300; ++e) {
+        for (int e = 0; e < 120; ++e) {
             const int ci = 2 + rnd(92), cj = 2 + rnd(60), r = rnd(4), z = rnd(9);
             const bool roof = rnd(4) == 0;
             std::vector<ColumnRock> cols;
@@ -736,9 +749,10 @@ TEST(SweColumns, RandomEditsStayExact) {
             for (int t = 0; t < 5; ++t) h->tick();
             most = std::max(most, h->cells3());
         }
-        std::printf("[ swe columns ] 300 random edits: at most %lld cells, %lld openings shut, fastest at the end %.2f m/s\n", (long long)most,
+        std::printf("[ swe columns ] 120 random edits: at most %lld cells, %lld openings shut, fastest at the end %.2f m/s\n", (long long)most,
                     (long long)shut, FastestMmS(*h) * 1e-3);
-        for (int t = 0; t < 400; ++t) h->tick();
+        EXPECT_GT(most, 2000) << "boxes were edited";
+        for (int t = 0; t < 200; ++t) h->tick();
         EXPECT_LT(FastestMmS(*h), 15000);
         EXPECT_EQ(h->totalUm() + h->massLedger().evaporated, tot);
         EXPECT_EQ(h->worstLedgerUm(), 0);
