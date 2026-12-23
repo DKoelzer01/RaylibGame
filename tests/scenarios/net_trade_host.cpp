@@ -77,11 +77,12 @@ SCENARIO("net/trade-host") {
         S.t0 = 0.0;
         return true;
     });
-    // (args: reqId, side 0 = the trader sells / 1 = the trader buys, qty, price; the stock is 32 eggs at 120)
+    // (args: reqId, side 0 = the trader sells / 1 = the trader buys, qty, price; the stock is 32 eggs at 120;
+    // a neutral player pays at least 150 and receives at most 84, so these prices pass the band check)
     s.step("the host refuses a sell: no copper", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        const MsgTradeResult* r = Answer(c, 1, 0, 30, 120);
+        const MsgTradeResult* r = Answer(c, 1, 0, 30, 150);
         if (!r) return false;
         Refused(c, "selling 30 eggs", "player copper unknown", *r);
         return true;
@@ -89,7 +90,7 @@ SCENARIO("net/trade-host") {
     s.step("the host refuses a buy: no copper", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        const MsgTradeResult* r = Answer(c, 2, 1, 2, 120);
+        const MsgTradeResult* r = Answer(c, 2, 1, 2, 84);
         if (!r) return false;
         Refused(c, "buying 2 eggs", "player copper unknown", *r);
         return true;
@@ -97,7 +98,7 @@ SCENARIO("net/trade-host") {
     s.step("the host refuses a replay", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        const MsgTradeResult* r = Answer(c, 1, 0, 30, 120);
+        const MsgTradeResult* r = Answer(c, 1, 0, 30, 150);
         if (!r) return false;
         Refused(c, "the replay", "replay", *r);
         return true;
@@ -105,7 +106,7 @@ SCENARIO("net/trade-host") {
     s.step("the refused sell left the trader's stock", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        const MsgTradeResult* r = Answer(c, 3, 0, 32, 120);
+        const MsgTradeResult* r = Answer(c, 3, 0, 32, 150);
         if (!r) return false;
         Refused(c, "selling the whole stock", "player copper unknown", *r);
         return true;
