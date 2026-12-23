@@ -4400,8 +4400,8 @@ TEST(SweHybrid, SteadyCloseNotUnderAPumpOrADeck) {
 }
 
 // Gate (board 7970, 3 and 4): 200 blocks dug down a stream in one minute. The boxes never hold more than maxCells3 cells,
-// steady boxes close to make room, digs that find none are counted and stay on 2D water, the mass is exact, and the state
-// is one on 1, 4 and 8 threads.
+// digs that find no room are counted and stay on 2D water, the mass is exact, and the state is one on 1, 4 and 8 threads.
+// (The digs run ahead of the water that refills the pits, so no box is steady here; CapClosesTheLongestSteadyFirst has that.)
 TEST(SweHybrid, TwoHundredDigsStayUnderTheCap) {
     auto run = [](JobSystem* js, bool print) {
         std::vector<std::array<int, 2>> pits;
@@ -4431,7 +4431,6 @@ TEST(SweHybrid, TwoHundredDigsStayUnderTheCap) {
                         (long long)most, (long long)tc.maxCells3, (long long)h.capCloses(), (long long)h.steadyCloses(),
                         (long long)h.capRefusedEdits(), s.taken * 1e-6, before, h.boxCount(), h.rebuilds(), worst, sum / 2800);
         EXPECT_GT(most, tc.maxCells3 / 3) << "digs do open boxes";
-        EXPECT_GT(h.capCloses(), 0);
         EXPECT_GT(h.capRefusedEdits(), 0);
         EXPECT_LT(h.capRefusedEdits(), 200);
         const Ledger l = h.massLedger();
@@ -4448,6 +4447,40 @@ TEST(SweHybrid, TwoHundredDigsStayUnderTheCap) {
     const uint64_t a = run(&js4, true);
     EXPECT_EQ(run(nullptr, false), a) << "1 thread against 4";
     EXPECT_EQ(run(&js8, false), a) << "8 threads against 4";
+}
+
+// Gate (board 7970, 3): room for two boxes and a third dig: the box that has been steady longest closes, the other stays.
+TEST(SweHybrid, CapClosesTheLongestSteadyFirst) {
+    TierConfig tc;
+    tc.maxCells3 = 64000;
+    JobSystem js4(4);
+    DigStream s(480, 32, 0.25, { { 56, 16 }, { 232, 16 }, { 424, 16 } }, tc, &js4);
+    Hybrid& h = *s.h;
+    for (int k = 0; k < 1600; ++k) h.tick();
+    ASSERT_FALSE(h.hasBox());
+    s.dig(56, 16);
+    for (int k = 0; k < 200; ++k) s.tick();
+    s.dig(232, 16);
+    for (int k = 0; k < 1800; ++k) s.tick();
+    ASSERT_EQ(h.boxCount(), 2);
+    const int64_t a = h.steadyTicks(h.boxAt(56, 16)), b = h.steadyTicks(h.boxAt(232, 16));
+    std::printf("[ swe hybrid ] cap: two boxes, %lld cells, steady for %lld and %lld ticks\n", (long long)h.cells3(), (long long)a, (long long)b);
+    ASSERT_GT(std::min(a, b), 0);
+    ASSERT_NE(a, b);
+    const int first = a > b ? 56 : 232, second = a > b ? 232 : 56;
+    s.dig(424, 16);
+    s.tick();
+    EXPECT_LT(h.boxAt(first, 16), 0) << "the longest steady went";
+    EXPECT_GE(h.boxAt(second, 16), 0);
+    EXPECT_GE(h.boxAt(424, 16), 0) << "for the new dig";
+    EXPECT_EQ(h.capCloses(), 1);
+    EXPECT_EQ(h.capRefusedEdits(), 0);
+    EXPECT_LE(h.cells3(), tc.maxCells3);
+    for (int k = 0; k < 40; ++k) s.tick();
+    EXPECT_LT(h.boxAt(first, 16), 0) << "and stays away";
+    EXPECT_EQ(h.worstLedgerUm(), 0);
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(h.seamErrorUm(), 0);
 }
 
 // Gate: an edit whose box alone is over the cap (a blast across a lake) opens none, and its water all lands on the 2D water.
