@@ -1719,7 +1719,7 @@ namespace {
         text = done ? def->name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you")
                                                                  : (def ? def->name : std::string("Glyph")) + ": " + why;
         // Forbidden magic is this caster's (#3799), never the host's.
-        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
+        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, r.survival.health, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
                                                 (g.verb.empty() ? 0 : 1) + (int)g.modifiers.size(), false)) {
             TeamEvent(session, "count", "forbidden_cast");
             text += ". The glyph bites into living flesh";
