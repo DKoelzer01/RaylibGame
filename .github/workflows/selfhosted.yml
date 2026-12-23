@@ -319,6 +319,7 @@ jobs:
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
           RAYLIBGAME_SCENARIO_PICTURES: only
           RAYLIBGAME_BAKE_MUST_HIT: "0" # a copied warm bake can be stale (bake-version change): a cold bake here is slow, not a failure (#3519)
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-gpudraw # (#5453)
         run: |
           # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
           # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
@@ -343,6 +344,10 @@ jobs:
           grep -E "^scenario: " scenarios-gpudraw.log | grep -vE "heartbeat|waiting" | tail -60 || true
           echo "drawing scenarios ($(echo "$sel" | tr ',' '\n' | wc -l)): exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      # (#5453) after each step that runs the game: what its timeout left running ends here (here and in linux-cpu)
+      - name: End leftover processes (drawing scenarios)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-gpudraw"; fi
       - name: Extra scenarios with pictures (#4368)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.extra_scenarios != '' }}
         timeout-minutes: 20 # backstop only: the harness's per-scenario timeouts end hangs; the job cap is the budget (#3408)
@@ -353,6 +358,7 @@ jobs:
           RAYLIBGAME_SCENARIO_PICTURES: "" # `only` would drop named entries that need no pictures
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_BAKE_MUST_HIT: "0" # no bake warm-up in this job; a cold bake is slow, not a failure (as the drawing step)
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-extra # (#5453)
         run: |
           echo "scenarios-extra.log started" > rc-extra.txt
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
@@ -386,6 +392,9 @@ jobs:
             echo "::warning::claude-media share unreachable; sheets stay in $RUN/scenarios/extra"
           fi
           exit $miss
+      - name: End leftover processes (extra scenarios)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-extra"; fi
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -540,6 +549,7 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure || '0' }}
           RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios are not run on the runner (#3987)
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-affected # (#5453)
         run: |
           if [ -z "$AFFECTED" ]; then echo "scenarios: none for these changes (tools/ci/scenario_map.txt)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           # (#2706) Hosted CI's null-GL shards (pr-checks.yml, tools/ci/nogl_scenarios.sh) run the sandbox scenarios on every
@@ -558,6 +568,9 @@ jobs:
           grep -E "^scenario: " scenarios-affected.log | grep -vE "heartbeat|waiting" | tail -60 || true
           echo "scenarios (affected: $AFFECTED): exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: End leftover processes (affected scenarios)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-affected"; fi
       - name: Headless scenarios in parts at the same time (#1768; RAYLIBGAME_CI_SCENARIO_PARTS, #3432)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AFFECTED == 'ALL' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
@@ -659,6 +672,7 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-pose # (#5453)
         run: |
           echo "scenarios-pose.log started" > rc-pose.txt # (#2120) still "started" if the step's timeout kills it
           set +e
@@ -671,6 +685,9 @@ jobs:
           grep -E "^scenario: " scenarios-pose.log | grep -vE "heartbeat|waiting" | tail -40 || true
           echo "scenarios pose twins: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: End leftover processes (pose twins)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-pose"; fi
       # (#1882, #1871) World generation metrics: 8 seeds, each an in-process erosion bake of ~160 s (~23 min unloaded). Only in the
       # full tier, not in a batch or a bot-dispatched run (~24 min off the train, #2353); the 8-seed run weekly (#2694, below), the
       # 1-seed one in every full-tier run. A PR that touches
@@ -682,6 +699,7 @@ jobs:
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-worldgen # (#5453)
         run: |
           echo "scenarios-worldgen.log started" > rc-worldgen.txt # (#2120) still "started" if the step's timeout kills it
           set +e
@@ -702,6 +720,9 @@ jobs:
           grep -E "^scenario: " scenarios-worldgen.log | grep -vE "heartbeat|waiting" | tail -40 || true
           echo "scenarios worldgen: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: End leftover processes (world generation)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-worldgen"; fi
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
         timeout-minutes: 30 # (#2720) waiting for a quieter machine (the wait_load cap) before test_join
@@ -709,6 +730,7 @@ jobs:
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
           EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion # (#2294) test_join's host starts from the scenarios' warm seed-42 bake
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-join # (#5453)
         run: |
           # (#2293) their FAIL lines also into join-logs/join.log: save_summary.sh (ci_summary) and mark_failures.sh read the
           # folder; the step's stdout alone never reached them. pipefail: the test's exit code, not tee's, fails the step.
@@ -729,6 +751,9 @@ jobs:
           [ "$rc" = 0 ] && rc=$rcj
           echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
           exit $rc
+      - name: End leftover processes (server and multiplayer)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-join"; fi
       - name: Server soak over sim hours (test_server_soak.sh, nightly only)
         # (#2735) a --server stepping uncapped for up to 4 sim hours must not get slower or grow. Reports only: its log is
         # not in join-logs (mark_failures), so a FAIL doesn't turn the job red until it has passed on staging a while.
@@ -737,17 +762,26 @@ jobs:
         continue-on-error: true
         env:
           EROSION_CACHE: ${{ env.RUN }}/saves/bench.sav.erosion
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-soak # (#5453)
         run: |
           set -o pipefail
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 900 -- bash tools/test_server_soak.sh 2>&1 | tee "$RUN/soak.log"
+      - name: End leftover processes (server soak)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-soak"; fi
       - name: Planted-failure check (the Thursday weekly run or planted=1, #3715)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' && (github.event.schedule == '0 5 * * 4' || inputs.planted == '1') }}
         timeout-minutes: 20 # backstop only
+        env:
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-planted # (#5453)
         run: |
           set -o pipefail
           bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- \
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- \
           bash "$GITHUB_WORKSPACE/tools/ci/planted_failures.sh" "$OUT/bin/game" "$RUN/planted" 2>&1 | tee "$RUN/planted.log"
+      - name: End leftover processes (planted failures)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-planted"; fi
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
