@@ -53,7 +53,7 @@ void FarMergeCells(const std::vector<FarCell>& cells, const FarFrame& frame, std
         std::map<std::pair<int, unsigned int>, std::vector<const FarCell*>> groups;
         for (const FarCell& c : cells) {
             const Int3 nc = { c.key.x + kFaceD[f].x, c.key.y + kFaceD[f].y, c.key.z + kFaceD[f].z };
-            if (occupied.count(nc)) continue; // the face is hidden
+            if ((c.hidden >> f & 1) || occupied.count(nc)) continue; // the face is hidden
             const unsigned int packed = ((unsigned)c.color.r << 24) | ((unsigned)c.color.g << 16) | ((unsigned)c.color.b << 8) | c.color.a;
             groups[{ Int3Get(c.key, a), packed }].push_back(&c);
         }
@@ -158,49 +158,57 @@ void FarTileCache::updateFrame(const Vector3& eyeRender, const std::vector<std::
 }
 
 void FarTileCache::invalidatePlot(uint32_t plotId, uint64_t version, const FarFrame& frame, const std::vector<FarCell>& cells, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut) {
+    updateSections(plotId, version, 0, frame, tiles, true, { { Int3{ 0, 0, 0 }, cells } }, {}, dirtyOut);
+}
+
+void FarTileCache::updateSections(uint32_t plotId, uint64_t version, uint64_t serial, const FarFrame& frame, const std::unordered_set<Int3>& tiles, bool full,
+                                  FarSectionCells&& changed, const std::unordered_set<Int3>& changedTiles, std::unordered_set<Int3>& dirtyOut) {
     std::lock_guard<std::mutex> lock(m);
-    auto it = plots.find(plotId);
-    if (it != plots.end()) {
-        for (const Int3& t : it->second.tiles) dirtyOut.insert(t);
+    FarPlotState& st = plots[plotId];
+    if (full) {
+        for (const Int3& t : st.tiles) dirtyOut.insert(t);
+        for (const Int3& t : tiles) dirtyOut.insert(t);
+        st.sections.clear();
+    } else
+        for (const Int3& t : changedTiles) dirtyOut.insert(t);
+    st.version = version;
+    st.serial = serial;
+    st.frame = frame;
+    st.tiles = tiles;
+    for (auto& [key, cells] : changed) {
+        if (cells.empty()) { st.sections.erase(key); continue; }
+        auto sec = std::make_shared<FarSection>();
+        sec->cells = std::move(cells);
+        st.sections[key] = std::move(sec);
     }
-    plots[plotId] = { version, tiles, frame, cells };
-    merged.erase(plotId);
-    for (const Int3& t : tiles) dirtyOut.insert(t);
 }
 
 void FarTileCache::dropPlot(uint32_t plotId) {
     std::lock_guard<std::mutex> lock(m);
     plots.erase(plotId);
-    merged.erase(plotId);
 }
 
-std::vector<FarQuad> FarTileCache::quadsFor(uint32_t plotId) {
-    std::lock_guard<std::mutex> lock(m);
-    auto pit = plots.find(plotId);
-    if (pit == plots.end()) return {};
-    auto mit = merged.find(plotId);
-    if (mit != merged.end() && mit->second.first == pit->second.version) return mit->second.second;
-    std::vector<FarQuad> quads;
-    FarMergeCells(pit->second.cells, pit->second.frame, quads);
-    merged[plotId] = { pit->second.version, quads };
-    return quads;
-}
-
+// (#5492) The lock only covers the copy of the section pointers: the main thread's update never waits on a merge or a bake.
 void FarTileCache::bakeTile(Int3 tile, FarMeshData& out) {
-    std::lock_guard<std::mutex> lock(m);
-    for (const auto& kv : plots) {
-        uint32_t id = kv.first;
-        // Inline quadsFor logic (already holding the lock).
-        auto mit = merged.find(id);
-        std::vector<FarQuad> quads;
-        if (mit != merged.end() && mit->second.first == kv.second.version) {
-            quads = mit->second.second;
-        } else {
-            FarMergeCells(kv.second.cells, kv.second.frame, quads);
-            merged[id] = { kv.second.version, quads };
+    std::vector<std::pair<FarFrame, std::vector<std::shared_ptr<FarSection>>>> work;
+    {
+        std::lock_guard<std::mutex> lock(m);
+        work.reserve(plots.size());
+        for (const auto& kv : plots) {
+            std::vector<std::shared_ptr<FarSection>> secs;
+            secs.reserve(kv.second.sections.size());
+            for (const auto& s : kv.second.sections) secs.push_back(s.second);
+            work.push_back({ kv.second.frame, std::move(secs) });
         }
-        FarBakeTile(quads, kv.second.frame, tile, out);
     }
+    for (const auto& [frame, secs] : work)
+        for (const auto& sec : secs) {
+            std::call_once(sec->once, [&] {
+                FarMergeCells(sec->cells, frame, sec->quads);
+                cellsMerged += (long)sec->cells.size();
+            });
+            FarBakeTile(sec->quads, frame, tile, out);
+        }
 }
 
 // --- FarBakeTile ---
