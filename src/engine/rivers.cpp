@@ -1311,6 +1311,22 @@ void RiverNetwork::forEachLink(const std::function<void(const Link&)>& fn) const
     for (const Piece& pc : pieces) fn({ pc.a, pc.b, pc.la, pc.lb, 2.0f * pc.wa, 2.0f * pc.wb, pc.da, pc.db, pc.inLake }); // wa/wb are half widths
 }
 
+void RiverNetwork::forEachLakeCell(const std::function<void(int, Vector3)>& fn) const {
+    for (const auto& [g, id] : fineLake) fn(id, bake->flowDir(g));
+}
+
+void RiverNetwork::forEachLakeShore(const std::function<void(int, Vector3, Vector3)>& fn) const {
+    int nb[8];
+    for (const auto& [g, id] : fineLake) {
+        bake->flowNeighbours(g, nb);
+        for (int k = 0; k < 8; ++k) {
+            if (nb[k] < 0) continue;
+            const auto it = fineLake.find(nb[k]);
+            if (it == fineLake.end() || it->second != id) fn(id, bake->flowDir(g), bake->flowDir(nb[k]));
+        }
+    }
+}
+
 bool RiverNetwork::fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const {
     const int g = bake->flowCellOf(dir);
     id = -1;

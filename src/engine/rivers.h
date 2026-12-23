@@ -110,6 +110,10 @@ public:
     struct LakeInfo { Vector3 dir{ 0, 1, 0 }; float r = 0.0f, level = 0.0f, depth = 0.0f; int cells = 0; };
     const LakeInfo& lakeInfo(int id) const { return lakes[id]; }
     float cellSize() const { return cell; }
+    // Measuring only (#2516 step 6 census, bake-native networks): every lake cell, and every lake cell's neighbour that is in no
+    // lake or another one (a shore edge).
+    void forEachLakeCell(const std::function<void(int id, Vector3 dir)>& fn) const;
+    void forEachLakeShore(const std::function<void(int id, Vector3 dir, Vector3 outDir)>& fn) const;
     bool lakeAt(Vector3 dir, float& level) const { float o; return lakeAt(dir, level, o) && o < kLakeMargin; } // lake water here
     bool lakeNear(Vector3 dir, float extent) const;  // cheap: a lake's water region within `extent` m may be here
     bool riverNear(Vector3 dir, float extent) const; // cheap: a river within `extent` m may be here
