@@ -621,6 +621,7 @@ namespace {
                     Factory::SetRemoteAnvils(b->id, s.plot, anvils);
                     Factory::SetRemoteStalled(b->id, s.plot, std::vector<int>(s.stalled.begin(), s.stalled.end()), std::vector<int>(s.unpowered.begin(), s.unpowered.end())); // (#3914)
                     Factory::SetRemoteWorkRates(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()), s.rates); // (#4211)
+                    if (s.hasSpeeds) Factory::SetRemoteSpeeds(b->id, s.plot, s.speeds); // (#1311) shafts and gears turn as the host's
                 }
                 return;
             }

@@ -166,6 +166,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "questtree.h"
 #include "ring_test.h"
 #include "rocket.h"
+#include "s0terrain.h" // (#5827) JoinRefusal
 #include "jobsystem.h"
 #include "rocket_test.h"
 #include "blueprint.h"
@@ -203,11 +204,11 @@ static std::vector<AvatarState> gAvatars, gBenchAvatars;
 static NetClient gJoin;
 static std::string gHostedServer; // (#341) the game we host from the menu ("on port N"; "" none): shown in the player list
 // The player list (#341: hold J in game; on the pause screen too): everyone on the server from its roster, with their
-// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): a voice mute button
-// on each other player (#3134).
+// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): voice mute and volume
+// buttons on each other player (#3134).
 static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
-    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)(380 * s);
+    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 480 : 380) * s);
     const int n = (int)c.roster.size();
     const int h = pad * 2 + rowH * (n + 1);
     const int x = GetScreenWidth() - w - (int)(24 * s), y = (int)(90 * s);
@@ -233,7 +234,13 @@ static void DrawPlayerList(const NetClient& c, bool canMute = false) {
             const char* label = muted ? "Unmute" : "Mute";
             DrawText(label, (int)(b.x + (b.width - MeasureText(label, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
             if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_SetMuted(session, !muted);
-            rx = (int)(b.x - 10 * s);
+            const Rectangle v = { b.x - 74 * s, b.y, 68 * s, b.height }; // their volume, click to cycle
+            const bool over = CheckCollisionPointRec(GetMousePosition(), v);
+            DrawRectangleRounded(v, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(over ? 255 : 160) });
+            const char* percent = TextFormat("%d%%", VoiceWiring_Volume(session));
+            DrawText(percent, (int)(v.x + (v.width - MeasureText(percent, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_CycleVolume(session);
+            rx = (int)(v.x - 10 * s);
         }
         DrawText(right, rx - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, talking ? GREEN : Fade(RAYWHITE, 0.65f));
     }
@@ -1070,7 +1077,7 @@ int main(int argc, char** argv)
     float benchTurn = 0.0f; // --bench-turn DEG_PER_S (#134): the camera yaws on the spot through the timed run (Hi-Z pop checks)
     bool benchCamGiven = false;   // --cam given: use the offset (otherwise a planet bench looks along the surface from 40 m up, #291)
     if (const char* e = getenv("RAYLIBGAME_EROSION"); e && e[0]) gErosionPrototype = e[0] != '0'; // on by default (#362, user 2026-11-15); 0: the noise terrain (A/B)
-    if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else if (gErosionPrototype) gTerrain3D = false; // no 3D band in erosion tests (RAYLIBGAME_3D=0 for baselines)
+    if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else gTerrain3D = !gErosionPrototype; // no 3D band with erosion (the default); RAYLIBGAME_EROSION=0 keeps it
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
@@ -1968,6 +1975,13 @@ int main(int argc, char** argv)
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
+        // (#5827) the S0 spot's switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = s0terrain::JoinRefusal(gJoin.welcome.worldgen, s0terrain::Enabled()); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
         // (#3678) the rock sequences' switch changes the ground: leave before generating a world that differs from the host's
         if (const std::string why = Strata_JoinRefusal(gJoin.welcome.worldgen, gStrataSeq); !why.empty()) {
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
@@ -2532,6 +2546,7 @@ int main(int argc, char** argv)
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--test-terrain-gpu") {
+            const PlanetField::RawRocks raw; // (#5829) the shader knows no building footprints
             // Plan 6 step 3 (#146): the GPU port of the height map (resources/compute/terrain.glsl) against
             // PlanetField::elevationBase over 1M points: random directions (half near the start, half anywhere)
             // and footprints 0-1024 m. Gate: every height within 1e-4 m (1e-3 m off NVIDIA for now: #4790).

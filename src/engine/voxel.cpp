@@ -229,10 +229,14 @@ struct PlanetField::GridNodeCache {
 
 static PlanetField::OreHook& DefaultOreHook() { static PlanetField::OreHook h; return h; }
 void PlanetField::SetDefaultOreHook(OreHook h) { DefaultOreHook() = std::move(h); }
+static PlanetField::ClearHook& DefaultClearHook() { static PlanetField::ClearHook h; return h; }
+void PlanetField::SetDefaultClearHook(ClearHook h) { DefaultClearHook() = std::move(h); }
+float PlanetField::rockClearance(Vector3 dir, float reach) const { return clearHook && tRawRocks == 0 ? clearHook(*this, dir, reach) : 1e9f; }
 
 PlanetField::PlanetField(unsigned int seed, float radius_, bool moon_)
     : radius(radius_), mantleRadius(radius_ * (1.0f - 0.015f)), moon(moon_) {
     if (!moon_) oreHook = DefaultOreHook();
+    if (!moon_) clearHook = DefaultClearHook();
     oreSeed = seed ^ 0x0e5e0e5u;
     riverSeed = seed;
     riverState = std::make_shared<RiverState>();
@@ -1475,7 +1479,9 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
         const float f = std::clamp(h / std::max(top, 0.5f), 0.0f, 1.0f);
         const float thr = 0.3f - 0.06f * f * f + 0.04f * WaveSin(h * 2.1f + n * 9.0f) * (1.0f - Smoothstep(0.35f, 0.7f, f));  // flared top; strata on the walls only (on the crown they made ridges)
         const float side = (n - thr) * 14.0f;                   // ~metres in from the wall
-        best = std::max(best, std::min(side, top - h) * w);
+        float m = std::min(side, top - h);
+        if (m > -4.0f) m = std::min(m, rockClearance(dir)); // (#5829) a tor stops at a footprint's edge
+        best = std::max(best, m * w);
     }
     // Boulders.
     const float reach = kBoulderMax * 1.3f;
@@ -1511,11 +1517,24 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
                 if (!b.exists) continue;
                 const float horiz = Vector3Distance(dir, b.dir) * radius;
                 if (horiz > b.r * 1.3f) continue;
+                if (rockClearance(b.dir) < b.r * 1.3f) continue; // (#5829) a boulder that reaches a footprint is left out whole
                 const float vert = (h - b.lift) / 0.75f;      // a little squat
                 const float lump = 0.25f * b.r * rocks.fractal(2, p.x * 1.7f, p.y * 1.7f, p.z * 1.7f);
                 best = std::max(best, (b.r + lump - sqrtf(horiz * horiz + vert * vert)) * w);
             }
     return best;
+}
+
+bool PlanetField::blockRocksCleared(Vector3 origin, float stride, int S, float fp, const std::vector<float>& heights) const {
+    if (!clearHook || moon || fp >= 8.0f || heights.empty()) return false; // no rock at footprint 8 m and up
+    const float half = 0.5f * stride * (float)(S - 1), span = half * 1.7321f;
+    const Vector3 c = Vector3AddValue(origin, half);
+    const float d = Vector3Length(c);
+    if (d < 1.0f) return false;
+    const auto [lo, hi] = std::minmax_element(heights.begin(), heights.end());
+    if (d + span < radius + *lo - 3.0f || d - span > radius + *hi + 14.0f) return false; // rockFeature's height band
+    const float reach = span + 2.0f * kBoulderMax * 1.3f; // a left-out boulder reaches this far past a footprint
+    return rockClearance(Vector3Scale(c, 1.0f / d), reach) < reach;
 }
 
 // (#4835) Four stone size classes; cell ownership as the boulders; superellipsoid from multiplications only; no Newton drop.
@@ -1549,6 +1568,7 @@ float PlanetField::stoneField(Vector3 p, float d, float surface, float fp) const
                     const float lift = r * (0.1f + 0.3f * PondUnit(hh));   // h-space anchor as 1422; no Newton drop
                     const float horiz = Vector3Distance(dir, bdir) * radius;
                     if (horiz > r * 1.3f) continue;
+                    if (rockClearance(bdir) < r * 1.3f) continue; // (#5829)
                     const float a = horiz / r, b = (h - lift) / (0.8f * r);
                     const float a2 = a * a, b2 = b * b;
                     best = std::max(best, (1.0f - a2 * a2 - b2 * b2) * r * w);   // a^4 + b^4; never powf/expf
@@ -1609,6 +1629,7 @@ float PlanetField::riverChannel(Vector3 dir) const {
     // (#5655) The S0 test spot's ground is prepared: no crags or boulders in its box.
     const float spot = s0terrain::Enabled() && fieldSeed == s0terrain::kFieldSeed ? s0terrain::Prepared(dir, radius) : 0.0f;
     const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
+    if (spot >= 1.0f) return 2.0f; // (#5827) over 1: densityNear leaves the stones out too
     if (!rh.found) return spot;
     return std::max(spot, 1.0f - Smoothstep(rh.halfWidth + 3.0f, rh.halfWidth + 15.0f, rh.dist));
 }
@@ -2453,6 +2474,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const float rMouth = 1.6f * r;
             { // (#1022) no tors or boulders (rock over the height map) in or before the opening: they hid it from the front
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(dir, uphill));
+                const PlanetField::RawRocks raw; // (#5829) clearings don't move cave mouths
                 bool blocked = false;
                 for (int sx = -1; sx <= 1 && !blocked; ++sx)
                     for (float out = -1.0f; out <= 8.0f && !blocked; out += 3.0f) {
@@ -3746,7 +3768,10 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     const float depth = surface - d;
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
     // (#1438) faded out in river channels: the detail and the rock features refilled the 1 m channel over its water
-    const float river = std::fabs(depth) < 14.0f ? (col ? col->river : riverChannel(Vector3Scale(p, 1.0f / d))) : 0.0f;
+    float river = std::fabs(depth) < 14.0f ? (col ? col->river : riverChannel(Vector3Scale(p, 1.0f / d))) : 0.0f;
+    // (#5827) The part over 1 is the S0 spot's box (riverChannel); the margin ignores a lerp's rounding of 1.
+    const float noStones = river > 1.001f ? river - 1.0f : 0.0f;
+    if (noStones > 0.0f) river = 1.0f;
     if (fabsf(depth) < 6.0f) v += DENSITY_GRADIENT * 1.5f * (1.0f - river) * detail.fractalLimited(2, fp, p.x, p.y * 1.3f, p.z); // crags, overhangs
     if (depth < 3.0f && depth > -14.0f) {
         const float m = rockFeature(p, d, surface, fp) - 16.0f * river; // (#1438) none in a channel
@@ -3754,7 +3779,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     }
     // (#4835) Stone size classes merge like the boulders; stoneField gates and fades.
     if (depth < 3.0f && depth > -14.0f) {
-        const float m = stoneField(p, d, surface, fp);
+        const float m = stoneField(p, d, surface, fp) - 16.0f * noStones;
         if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     // Caves (#615 step 1: one shared caveDistance, bit-exact with terrain.glsl's): carved where under the meshing reach.
@@ -4072,6 +4097,7 @@ static void SpawnRingDirs(Vector3 t1, Vector3 t2, Vector3* out) {
 }
 
 Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
+    const RawRocks raw; // (#5829) the clearings are placed from the start: it can't depend on them
     const char* se = getenv("RAYLIBGAME_SPAWN_SCORE");
     const bool scoreOn = !se || strcmp(se, "0") != 0;
     std::mt19937 rng(seed ^ 0x5eedu);
@@ -6385,7 +6411,7 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
                bits(expf(-x * 3.0f)), bits(powf(x * 7.0f, 0.45f)), bits(logf(x * 1000.0f)), bits(asinf(x - 0.5f)));
     }
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
-    constexpr uint64_t kGolden = 13703065494217841619ull; // be2b11770cc45bd3, Linux GCC (sandbox) (#5412: single samples read the mesh's lattice)
+    constexpr uint64_t kGolden = 0xa4bb0b89a43475e8ull; // Linux GCC (hosted CI); without the 3D band, as the game runs (#2516), single samples on the mesh's lattice (#5412)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
@@ -6561,6 +6587,59 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
     constexpr uint64_t kGolden = 0x273659eee8d9496aull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
+}
+
+// (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
+// switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
+// cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
+// elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
+// its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
+// Measured in a fresh process (a threadsafe death test): the ground and the rivers read differently after other planets
+// have lived in the same process (per-thread caches keyed by the field's address, among others), so in-process values
+// depend on which tests ran before. The constants are what a fresh process gets, as a game does at start.
+static void CheckBakedGroundGolden() {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    ASSERT_TRUE(net->bakeNative());
+    std::vector<Vector3> dirs;
+    for (int i = 0; i < 256; ++i) { // a Fibonacci sphere (det:: trig)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        dirs.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
+    }
+    std::vector<Vector3> wet;
+    net->forEachCentrePoint(50.0f, [&wet](Vector3 d, float, float) { wet.push_back(d); });
+    ASSERT_GE(wet.size(), 64u) << "the planet needs rivers to pin the ground beside them";
+    for (size_t i = 0, step = std::max<size_t>(1, wet.size() / 256); i < wet.size() && dirs.size() < 512; i += step) dirs.push_back(wet[i]);
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](float v) { uint32_t u; memcpy(&u, &v, sizeof u); for (int b = 0; b < 4; ++b) h = (h ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
+    for (size_t k = 0; k < dirs.size(); ++k) {
+        const float e = f.elevation(dirs[k]);
+        const float r = f.radius + e;
+        mix(e);
+        for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
+        if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
+    }
+    // The params key as the cache file holds it (bakeErosion fills the params from the biome table and env).
+    const std::string path = ::testing::TempDir() + "test-2516.erosion";
+    uint64_t key = 0; unsigned seed = 0;
+    ASSERT_TRUE(f.testErosion()->save(path) && PlanetErosion::PeekKey(path, key, seed));
+    std::remove(path.c_str());
+    const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
+    printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
+           (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0xcf7969fe111aefc3ull; // Linux GCC
+    EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
+    EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
+    EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
+    EXPECT_EQ(h, kGround) << std::hex << "the ground a player gets changed. got 0x" << h;
+}
+TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
+    EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
+                ::testing::ExitedWithCode(0), "");
 }
 
 // (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is

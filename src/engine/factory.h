@@ -237,6 +237,7 @@ namespace Factory {
     // (as View does) and reads the host's view of it (rpm unsigned; invalid until the first view arrives).
     RotationView RotationLookAt(uint64_t bodyId, uint32_t plotId, int part);
     // (#1269) Every rotation part of a near plot: (part, signed RPM about its plot axis). Empty if none or far.
+    // (#1311) A joined client gets the host's turning parts only (SetRemoteSpeeds).
     void RotationSpeeds(uint64_t bodyId, uint32_t plotId, std::vector<std::pair<int, float>>& out);
     // (#2053) A near plot's belts as of the factory's last tick, for drawing: per line (in run id order) its run id, speed
     // and items, front first. Positions are 1/64 cell from the run's first point (beltsim.h), strictly decreasing.
@@ -345,6 +346,7 @@ namespace Factory {
     void SetRemoteAnvils(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int, std::string>>& anvils); // (#3913) that plot's anvil workpieces
     void SetRemoteStalled(uint64_t bodyId, uint32_t plotId, const std::vector<int>& stalled, const std::vector<int>& unpowered); // (#3914) that plot's stalled and unpowered parts as the host sent them
     void SetRemoteWorkRates(uint64_t bodyId, uint32_t plotId, const std::vector<int>& working, const std::vector<uint8_t>& rates); // (#4211) parallel to SetRemoteWorking's list
+    void SetRemoteSpeeds(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int32_t, int32_t>>& speeds); // (#1311) that plot's turning parts: (part, signed tenths of RPM)
     // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
     // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
     // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)

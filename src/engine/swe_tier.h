@@ -383,6 +383,8 @@ struct RockColumns {
 class RockEdits {
 public:
     void set(RockOf what, const ColumnRock& c);
+    // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
+    void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
     // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
     ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
     // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
@@ -392,7 +394,7 @@ public:
     }
     size_t size() const { return cols.size(); }
 private:
-    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; };
+    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; int64_t shutUm = 0; };
     std::map<std::pair<int, int>, Both> cols;               // by (j, i)
 };
 

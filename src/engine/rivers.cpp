@@ -2285,6 +2285,20 @@ TEST(Rivers, CoarseChannelRuleLowersTheNetworksGroundOnlyWhenCoarse) {
     EXPECT_GT(banked, 0);
 }
 
+// RAYLIBGAME_LAKE_SPILL=1 for one test's scope. It must not outlive the test: later tests (and their death-test child
+// processes) would build other rivers, and the full suite would disagree with a test run alone (#2516).
+namespace {
+struct LakeSpillOn {
+#ifdef _WIN32
+    LakeSpillOn() { _putenv_s("RAYLIBGAME_LAKE_SPILL", "1"); }
+    ~LakeSpillOn() { _putenv_s("RAYLIBGAME_LAKE_SPILL", ""); }
+#else
+    LakeSpillOn() { setenv("RAYLIBGAME_LAKE_SPILL", "1", 1); }
+    ~LakeSpillOn() { unsetenv("RAYLIBGAME_LAKE_SPILL"); }
+#endif
+};
+}
+
 // #4178: the flow state is int32 Q10 (1024 = 1 share); a released reach quantises to the nearest share and the
 // network eases back to it, repeatably. The network is built as in LakeLevelIsTheSpillHeight, on the plain-slope
 // height (no crater).
@@ -2322,11 +2336,7 @@ TEST(Rivers, FlowFixedPointQ10) {
     }
     ASSERT_LT(spill, 1e29f) << "no rim";
     ASSERT_LT(spill, maxFill) << "no jitter climb";
-#ifdef _WIN32
-    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
-#else
-    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
-#endif
+    const LakeSpillOn spill_on;
     RiverNetwork net(b, R, RiverNetwork::Params{});
     net.setReachFlow(0, 0.5004f);
     std::vector<std::pair<int, float>> cur, set;
@@ -2362,11 +2372,7 @@ TEST(Rivers, FlowShareConvergesQ10) {
     b.build(height, R, 7u, p, 2);
     ASSERT_TRUE(b.ready());
     ASSERT_TRUE(b.hasFlow()) << "no drainage";
-#ifdef _WIN32
-    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
-#else
-    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
-#endif
+    const LakeSpillOn spill_on;
     RiverNetwork net(b, R, RiverNetwork::Params{});
     net.setReachFlow(0, 0.5f); // flowSet[0] = 512 in Q10
     std::vector<int> changed;

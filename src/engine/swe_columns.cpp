@@ -88,6 +88,7 @@ void RockEdits::set(RockOf what, const ColumnRock& c) {
     Both& b = cols[{ c.j, c.i }];
     if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; }
     else b.parts = c.solid;
+    b.shutUm = 0;
     if (!b.dug && b.parts.empty()) cols.erase({ c.j, c.i });
 }
 
@@ -96,6 +97,7 @@ ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const 
     ColumnRock c{ i, j, {} };
     c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
     if (it != cols.end()) c.solid.insert(c.solid.end(), it->second.parts.begin(), it->second.parts.end());
+    if (it != cols.end() && it->second.shutUm > 0) c.solid.push_back({ 0, it->second.shutUm });
     return c;
 }
 

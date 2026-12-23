@@ -240,6 +240,22 @@ std::vector<uint8_t> disassemblable;              // (#1427 L7c) by item id: the
 // (#1214) sleeping machines and networks: on unless RAYLIBGAME_FACTORY_SLEEP=0 (A/B; the unit test runs both)
 bool sleepOn = [] { const char* e = getenv("RAYLIBGAME_FACTORY_SLEEP"); return !(e && e[0] == '0'); }();
 
+// (#4876 step 0) RAYLIBGAME_FACTORY_TIMERS=1: where a factory tick's time goes, to the log. Wall clock only: the sim never
+// reads it, and it is not hashed or saved. Off (the default): one bool test per site, no clock reads.
+bool timersOn = EnvFlag("RAYLIBGAME_FACTORY_TIMERS");
+enum TickPhase { kPhLock, kPhApply, kPhCmd, kPhSummary, kPhMb, kPhRotation, kPhPower, kPhMachines, kPhWake, kPhItems, kPhBelts, kPhTubes, kPhViews, kPhases };
+using PhaseMs = std::array<float, kPhases>;
+struct Lap { // adds the time since the last lap (or since it was made) to `into`
+    std::chrono::steady_clock::time_point last;
+    Lap() { if (timersOn) last = std::chrono::steady_clock::now(); }
+    void operator()(float& into) {
+        if (!timersOn) return;
+        const auto now = std::chrono::steady_clock::now();
+        into += std::chrono::duration<float, std::milli>(now - last).count();
+        last = now;
+    }
+};
+
 static void BuildDisassemblyIndex() {
     // (#1427 L7c) The disassembly index, from the forward recipes: hand recipes, then the assembler's (one output each)
     std::vector<DisassemblyRecipe> forward;
@@ -607,6 +623,7 @@ struct PlotSim {
     std::vector<std::pair<int, int>> tubeLoads;  // (line, machine), line order
     std::vector<char> tubeLoaderIdle;            // runtime only, as beltLoaderIdle
     std::vector<std::vector<int>> tubesInto;     // per machine the lines that end in it
+    PhaseMs phaseMs{};                           // (#4876 step 0) timers only: its last TickPlot's phases
 };
 
 // (#1261) The summary sim's plot states. RAYLIBGAME_FACTORY_SUMMARY=0: far plots keep today's 20-tick step (A/B).
@@ -843,6 +860,7 @@ std::unordered_set<uint64_t> remoteWorking;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteWorkingByPlot;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>> remoteAnvilsByPlot; // (#3913) a plot's anvil workpieces as the host sent them (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteStalledByPlot, remoteUnpoweredByPlot; // (#3914) a plot's stalled and unpowered parts as the host sent them (viewMutex)
+std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, float>>> remoteSpeedsByPlot; // (#1311) the host's turning parts (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<uint8_t>> remoteWorkRatesByPlot; // (#4211) working parts' rate percents, parallel to remoteWorkingByPlot (viewMutex)
 FactoryStats stats;
 // (#5118) What StatsView reads: copied by the sim thread at each 1 s RollStats (and a reset), then only swapped and shared
@@ -1580,7 +1598,17 @@ void RebuildRegions(PlotSim& ps) {
     }
 }
 
+float timersApplyMs = 0; // (#4876 step 0) this tick's ApplyLayout time
+struct ApplyTimer { // (#4876 step 0) logs one ApplyLayout as it returns
+    const LayoutMsg& L;
+    Lap whole;
+    float nets = 0, belts = 0, tubes = 0;
+    bool noOp = false;
+    ~ApplyTimer();
+};
+
 void ApplyLayout(const LayoutMsg& L) {
+    ApplyTimer timer{ L };
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
     // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
@@ -1589,6 +1617,7 @@ void ApplyLayout(const LayoutMsg& L) {
         && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot) && !HasPendingFor(pendingTubes, L.body, L.plot)) {
         ps->version = L.version;
         ++Factory_LayoutStats().layoutNoOps;
+        timer.noOp = true;
         return;
     }
     ++Factory_LayoutStats().layoutApplies;
@@ -1762,9 +1791,13 @@ void ApplyLayout(const LayoutMsg& L) {
     ForgetCacheCharges(L.body, L.plot); // (#2072) published again at its next tick
     if (!ps->nearPlayer) BeginMeasuring(*ps, tickCount.load()); // (#1261) a layout change while far measures again
     ps->byPart = std::move(byPart);
+    Lap built;
     BuildNets(*ps, L);
+    built(timer.nets);
     BuildBelts(*ps, L); // (#1735 PR 3)
+    built(timer.belts);
     BuildTubes(*ps, L); // (#1695)
+    built(timer.tubes);
     ps->rot.Set(L.rotation); // (#1269)
     ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
 }
@@ -2422,8 +2455,12 @@ static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines
 
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     gCount = &ps.stats; // (#1199) BurnFuel counts into this plot
+    Lap lap; // (#4876 step 0)
+    if (timersOn) ps.phaseMs = {};
     MbDemand(ps); // (#1429 PR 4) what the energy hatches ask
+    lap(ps.phaseMs[kPhMb]);
     RotationStep(ps, dt); // (#1269)
+    lap(ps.phaseMs[kPhRotation]);
     // Power: generators burn fuel into EU at their voltage; batteries buffer; consumers on a network
     // above their voltage refuse it.
     for (Net& net : ps.powerNets) {
@@ -2573,9 +2610,11 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             m.status = m.energy > 0 ? MachineStatus::Working : MachineStatus::Idle;
         }
     }
+    lap(ps.phaseMs[kPhPower]);
     MbTakePower(ps); // (#1429 PR 4) the structures' share of their energy hatches'
     MbStep(ps, dt, made, active);
     if (ps.hasCaches) PublishCacheCharges(ps); // (#2072)
+    lap(ps.phaseMs[kPhMb]);
     // Machines: start recipes, progress (EU received, fuel burnt, or by themselves), finish into
     // the outputs.
     for (Machine& m : ps.machines) {
@@ -2777,6 +2816,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             m.dirty = true; // (#1214) outputs to move, inputs taken
         }
     }
+    lap(ps.phaseMs[kPhMachines]);
     // (#1199) Time per status by machine kind: every machine, every tick of this step. Counted in the same pass (#4875):
     // the wake-up below writes only nets, belts and the dirty flag, never a status.
     StatusCounter status{ ps.stats };
@@ -2799,6 +2839,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (ps.tubeLoads[k].second == (int)mi) ps.tubeLoaderIdle[k] = 0;
         m.dirty = false;
     }
+    lap(ps.phaseMs[kPhWake]);
     // Items: each conveyor network moves items from outputs (and chests) to machines that take them.
     for (Net& net : ps.itemNets) {
         net.credit = std::min(net.credit + kConveyorItemsPerSecond * dt, kConveyorItemsPerSecond * kTicksPerSecond * 2);
@@ -2817,8 +2858,11 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             net.credit -= kTicksPerSecond;
         }
     }
+    lap(ps.phaseMs[kPhItems]);
     if (!ps.belts.empty()) StepBelts(ps, dt);
+    lap(ps.phaseMs[kPhBelts]);
     if (!ps.tubes.empty()) StepTubes(ps, dt); // (#1695)
+    lap(ps.phaseMs[kPhTubes]);
 }
 
 // (#997, user decision 2026-11-21) Parallel plots: plots share no conveyors, cables or machines, so the plots due this tick
@@ -3599,10 +3643,62 @@ void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
     }
 }
 
+// (#4876 step 0) The timers' log: every slow tick with its phases, a summary every 100 ticks, and the worst tick since the
+// factory was last reset (its number and biggest phase). Sim thread only.
+constexpr float kSlowTickMs = 10.0f; // a fifth of a 20 Hz tick
+constexpr int kSlowLines = 20;       // per 100-tick window; after this many, only a new worst is logged
+struct TickTimers {
+    PhaseMs sum{}, worstPhases{};
+    float total = 0, max = 0, worst = 0;
+    long long maxTick = 0, worstTick = 0;
+    int ticks = 0, slow = 0, slowLogged = 0;
+};
+
+const char* const kPhaseNames[kPhases] = { "lock", "apply", "cmd", "summary", "mb", "rotation", "power", "machines", "wake", "items", "belts", "tubes", "views" };
+int BiggestPhase(const PhaseMs& p) { return (int)(std::max_element(p.begin(), p.end()) - p.begin()); }
+// `total` less the phases is `other`; with workers the plot phases are summed thread time, so `other` can be negative
+std::string PhaseText(const PhaseMs& p, float total, float scale) {
+    std::string out;
+    float other = total;
+    for (int i = 0; i < kPhases; ++i) { char b[40]; snprintf(b, sizeof b, " %s %.2f", kPhaseNames[i], p[i] * scale); out += b; other -= p[i]; }
+    char b[40]; snprintf(b, sizeof b, " other %.2f", other * scale); out += b;
+    if (workerCount > 1) out += " (plot phases are summed thread time)";
+    return out;
+}
+
+void TimersTick(TickTimers& tt, long long tick, float total, const PhaseMs& p) {
+    const bool newWorst = total > tt.worst;
+    if (newWorst) { tt.worst = total; tt.worstTick = tick; tt.worstPhases = p; }
+    if (total > tt.max) { tt.max = total; tt.maxTick = tick; }
+    if (total >= kSlowTickMs) {
+        ++tt.slow;
+        if (tt.slowLogged < kSlowLines || newWorst) {
+            ++tt.slowLogged;
+            LOG_INFO("FactoryTimers", "slow tick #%lld: %.2f ms (biggest %s); ms:%s\n", tick, total, kPhaseNames[BiggestPhase(p)], PhaseText(p, total, 1.0f).c_str());
+        }
+    }
+    tt.total += total;
+    for (int i = 0; i < kPhases; ++i) tt.sum[i] += p[i];
+    if (++tt.ticks < 100) return;
+    LOG_INFO("FactoryTimers", "100 ticks to #%lld: mean %.3f ms, max %.2f ms at #%lld, %d ticks >= %.0f ms; mean ms:%s; worst since reset #%lld %.2f ms (biggest %s)\n",
+             tick, tt.total / tt.ticks, tt.max, tt.maxTick, tt.slow, kSlowTickMs, PhaseText(tt.sum, tt.total, 1.0f / tt.ticks).c_str(), tt.worstTick, tt.worst, kPhaseNames[BiggestPhase(tt.worstPhases)]);
+    tt.sum = {}; tt.total = tt.max = 0; tt.ticks = tt.slow = tt.slowLogged = 0;
+}
+
+ApplyTimer::~ApplyTimer() {
+    if (!timersOn) return;
+    float ms = 0;
+    whole(ms);
+    timersApplyMs += ms;
+    LOG_INFO("FactoryTimers", "apply tick #%lld plot %u: %.2f ms%s (nets %.2f, belts %.2f, tubes %.2f), %zu machines\n",
+             tickCount.load(), L.plot, ms, noOp ? " no-op" : "", nets, belts, tubes, L.machines.size());
+}
+
 void SimLoop() {
     Log_SetThreadName("factory");
     using clk = std::chrono::steady_clock;
     double emaMs = 0.0, maxMs = 0.0;
+    TickTimers timers; // (#4876 step 0)
     while (running) {
         {   // One tick per credit from the sim clock (#315).
             std::unique_lock<std::mutex> lk(creditMutex);
@@ -3615,6 +3711,8 @@ void SimLoop() {
         const auto t0 = clk::now();
         {
             std::lock_guard<std::mutex> lock(simMutex);
+            float lockMs = 0, summaryMs = 0; // (#4876 step 0)
+            if (timersOn) { lockMs = std::chrono::duration<float, std::milli>(clk::now() - t0).count(); timersApplyMs = 0; }
             // Commands.
             std::vector<LayoutMsg> layouts;
             std::vector<ItemMsg> items;
@@ -3629,7 +3727,7 @@ void SimLoop() {
                 reset = resetRequested; resetRequested = false;
                 if (lockedQueued) { lockedSim = std::unordered_set<int>(lockedQueue.begin(), lockedQueue.end()); lockedQueued = false; } // (#1271 L6b)
             }
-            if (reset) { plots.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; }
+            if (reset) { plots.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; timers = {}; }
             // Moved plots first, so the new plot's first layout finds its machines (same part indices).
             for (const MoveMsg& mv : moves)
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }
@@ -3773,7 +3871,7 @@ void SimLoop() {
                 machines += (int)ps.machines.size(); inets += (int)ps.itemNets.size(); pnets += (int)ps.powerNets.size();
                 if (ps.mode == PlotSim::Mode::Near) RotateNearBuckets(ps, t); // (#1261) the near minute
                 UpdateMode(ps, t); // (#1261) measuring done: Summary
-                if (summaryOn && ps.mode == PlotSim::Mode::Summary && !ps.nearPlayer && (t + (long long)i) % kAdvanceEvery == 0) { AdvanceSummary(ps, ps.lastAdvance, t); ps.lastAdvance = t; } // (#1261) every 10 s, staggered
+                if (summaryOn && ps.mode == PlotSim::Mode::Summary && !ps.nearPlayer && (t + (long long)i) % kAdvanceEvery == 0) { Lap lap; AdvanceSummary(ps, ps.lastAdvance, t); lap(summaryMs); ps.lastAdvance = t; } // (#1261) every 10 s, staggered
                 if (const int step = StepOf(ps, i, t)) jobs.push_back({ &ps, step });
             }
             GrantDeposits(); // (#2071) serial: the shared pools
@@ -3826,6 +3924,13 @@ void SimLoop() {
             const float viewMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
             if (tickRingClear.exchange(false)) tickRingAt = 0;
             tickRing[tickRingAt++ % kTickRing] = { cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs };
+            if (timersOn) { // (#4876 step 0) the plots' phases are summed over plots (with more than one worker: CPU time, not wall)
+                PhaseMs p{};
+                for (const PlotJob& j : jobs) for (int i = 0; i < kPhases; ++i) p[i] += j.ps->phaseMs[i];
+                p[kPhLock] = lockMs; p[kPhApply] = timersApplyMs; p[kPhCmd] = std::max(0.0f, cmdMs - lockMs - timersApplyMs);
+                p[kPhSummary] = summaryMs; p[kPhViews] = viewMs;
+                TimersTick(timers, t, cmdMs + tickMs + viewMs, p);
+            }
             if ((t + 1) % kTicksPerSecond == 0) {
                 const size_t n = std::min<size_t>(tickRingAt, kTickRing);
                 std::vector<float> all(n);
@@ -3917,6 +4022,7 @@ void Factory::Sync(Scene& world) {
                 const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
                 const double probeLayout0 = probeOn ? GetTime() : 0.0; // (#3564)
                 PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
+                Lap syncLap; // (#4876 step 0)
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
                 L.refundTo = pl->refundTo; pl->refundTo = 0; // (#854)
                 std::vector<std::pair<Int3, CellShape>> fp;
@@ -4002,6 +4108,11 @@ void Factory::Sync(Scene& world) {
                     if (RotationPartMsg rm; RotationPlot_Describe(part, (int)i, rm)) L.rotation.push_back(std::move(rm)); // (#1269)
                 }
                 L.belts = pl->belts; // (#1735 PR 3)
+                if (timersOn) {
+                    float ms = 0;
+                    syncLap(ms);
+                    LOG_INFO("FactoryTimers", "sync tick #%lld plot %u: %.2f ms (%zu parts, %zu machines)\n", tickCount.load(), pl->id, ms, pl->parts.size(), L.machines.size());
+                }
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
                 sentLedger.Record(body->id, pl->id, pl->version, formedHash);
@@ -4530,6 +4641,11 @@ RotationView Factory::RotationLookAt(uint64_t body, uint32_t plot, int part) { /
 void Factory::RotationSpeeds(uint64_t body, uint32_t plot, std::vector<std::pair<int, float>>& out) {
     out.clear();
     std::lock_guard<std::mutex> l(viewMutex);
+    if (remoteMode) { // (#1311) the host's list
+        auto rit = remoteSpeedsByPlot.find({ body, plot });
+        if (rit != remoteSpeedsByPlot.end()) out = rit->second;
+        return;
+    }
     auto it = rotView.find({ body, plot });
     if (it == rotView.end()) return;
     for (const RotPub& p : it->second) out.push_back({ p.part, (float)p.milli / 1000.0f });
@@ -5095,6 +5211,7 @@ void Factory::SetRemote(bool remote) {
     { std::lock_guard<std::mutex> fl(remoteForgeMutex); remoteForge.clear(); }
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
     remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
+    remoteSpeedsByPlot.clear();
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -5122,6 +5239,12 @@ void Factory::SetRemoteWorkRates(uint64_t body, uint32_t plot, const std::vector
     std::vector<uint8_t> keep;
     for (size_t i = 0; i < rates.size() && i < working.size(); ++i) keep.push_back(rates[i] > 100 ? 100 : rates[i]); // (#4211) a percent 0..100, parallel to working
     remoteWorkRatesByPlot[{ body, plot }] = std::move(keep);
+}
+void Factory::SetRemoteSpeeds(uint64_t body, uint32_t plot, const std::vector<std::pair<int32_t, int32_t>>& speeds) { // (#1311)
+    std::lock_guard<std::mutex> v(viewMutex);
+    auto& out = remoteSpeedsByPlot[{ body, plot }]; // the host's whole list replaces the plot's
+    out.clear();
+    for (const auto& [part, tenths] : speeds) out.push_back({ part, (float)tenths / 10.0f });
 }
 void (*Factory::CursorSink())(const std::string&, int, float, const std::string&, int64_t) { return cursorSink; }
 
@@ -6877,6 +7000,27 @@ TEST(Factory, ACachesLockChargesAtItsCapAndVoltage) {
 }
 
 // (#1311) A shaft is no machine: a watched one's view carries its rotation line, and a joined client's look-at reads it.
+TEST(Factory, AJoinedClientTurnsItsShaftsAtTheHostsSpeeds) { // (#1311)
+    Factory::SetRemote(true);
+    std::vector<std::pair<int, float>> out{ { 99, 1.0f } };
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "nothing heard yet";
+    Factory::SetRemoteSpeeds(7, 2, { { 4, 325 }, { 5, -160 } });
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_EQ(out, (std::vector<std::pair<int, float>>{ { 4, 32.5f }, { 5, -16.0f } }));
+    Factory::RotationSpeeds(7, 3, out);
+    EXPECT_TRUE(out.empty()) << "another plot's speeds do not leak in";
+    Factory::SetRemoteSpeeds(7, 2, {});
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "stopped";
+    Factory::SetRemoteSpeeds(7, 2, { { 4, 325 } });
+    Factory::SetRemote(false);
+    Factory::SetRemote(true);
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "a new session starts empty";
+    Factory::SetRemote(false);
+}
+
 TEST(Factory, AJoinedClientReadsAShaftsSpeedFromTheHostsView) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
