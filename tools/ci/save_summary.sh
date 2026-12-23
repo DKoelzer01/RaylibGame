@@ -102,7 +102,7 @@ if [ -n "$run" ] && [ -d "$run" ]; then
             [ -z "$total" ] || note=" This scheduled run takes fifth $fifth of 5 ($hplanned scenarios): the other $((total - hplanned)) were not part of it."
         fi
         if [ -n "$total" ]; then
-            say "**headless scenario list: $hpassed of $total passed$(pct "$hpassed" "$total"), $hran of $total ran$(pct "$hran" "$total").**$note"
+            say "**headless scenarios: $hpassed of the $total selected passed$(pct "$hpassed" "$total"), $hran ran$(pct "$hran" "$total").** Skip-listed and filtered scenarios are not counted.$note"
         else
             say "**headless scenarios: $hpassed passed, $hran ran.** A scheduled run takes a fifth of the list; its size was not recorded."
         fi

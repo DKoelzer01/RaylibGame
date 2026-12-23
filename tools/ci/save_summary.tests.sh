@@ -131,7 +131,7 @@ result limit gpudraw f PASS
 printf '{\n  "runs": [\n  "verdict": "PASS"\n  ]\n}\n' > "$tmp/limit/run/scenarios/part2/results.json"
 event=schedule run_summary limit && {
     says limit 'headless scenarios: stopped at the limit, 3 of 6 ran** (2 passed'
-    says limit 'headless scenario list: 2 of 20 passed (10%), 3 of 20 ran (15%).** This scheduled run takes fifth 3 of 5 (6 scenarios): the other 14 were not part of it.'
+    says limit 'headless scenarios: 2 of the 20 selected passed (10%), 3 ran (15%).** Skip-listed and filtered scenarios are not counted. This scheduled run takes fifth 3 of 5 (6 scenarios): the other 14 were not part of it.'
     says limit 'gpudraw scenarios: stopped at the limit, 1 of 4 ran** (1 passed'
 }
 
@@ -140,7 +140,7 @@ printf 'scenarios-1.log 0 2\n' > "$tmp/whole/run/rc-part1.txt"
 result whole part1 a PASS
 result whole part1 b PASS
 event=workflow_dispatch run_summary whole && {
-    says whole 'headless scenario list: 2 of 2 passed (100%), 2 of 2 ran (100%).**'
+    says whole 'headless scenarios: 2 of the 2 selected passed (100%), 2 ran (100%).** Skip-listed and filtered scenarios are not counted.'
     if grep -q 'stopped at the limit' "$tmp/whole/summary.md"; then echo "case whole: says stopped"; fail=1; fi
 }
 
