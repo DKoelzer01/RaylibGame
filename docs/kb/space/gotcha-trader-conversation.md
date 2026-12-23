@@ -13,6 +13,8 @@ status: draft
 ---
 `Trader_Conversation.deal` starts "none" and nothing writes it, so in game every turn is built with "deal: none".
 `Trader_Conversation_AddTurn` keeps the last 3 turns and caps `round` at 3. A fallback reply records no turn.
+Planner, revertible (board 7560): the panel clears the history before each send, so the game's prompt has none until
+conversation KV reuse exists (re-reading one pair misses the 4 s deadline). `round` still counts.
 
 Player line: `TextSafe_Sanitize` with `TextKind::Prompt` (drops invalid UTF-8 and control/format marks, TAB/LF/CR become
 spaces, 512 bytes), then `Trader_SanitizePlayerLine` removes every « and » and collapses spaces, so the only guillemet pair
@@ -23,5 +25,10 @@ reply with `SetDevBackend(cmd)` / `ClearDevBackend()`; a failing command takes t
 
 A settled trade has no item: `TraderTradeResult` holds ok, reason, price and qty, so code that needs the item name
 re-parses the reply with `Ai_ParseTradeText` (`traderpanel.cpp:DealStatusText`). `RAYLIBGAME_LLM_SCRIPTED_FILE` answers one
-line per call, never a valid 3-line trade reply: a test that needs an accepted deal uses the dev backend
-(`tests/scenarios/ui_trader_panel_screen.cpp`).
+line per call, never a valid 3-line trade reply: a test that needs a valid deal reply uses the dev backend
+(`tests/scenarios/ui_trader_panel_screen.cpp`; the panel has no wallet, so its sell is refused, #5503).
+
+Prices (`src/space/trader_price.cpp`, user ruling 12-22): an accepted reply's deal line is rewritten to the stock
+record's unit price, so the model's price never settles or shows. Speech clauses whose amounts disagree become a
+template line, and streaming shows only finished agreeing clauses, so test partials need a closing `|` or second newline.
+A test reply with a price in its speech must state the rule price (`two silver forty` for two eggs).

@@ -457,7 +457,8 @@ std::vector<CastRow> SpellEditor_CastTree(const SpellPlan& p, int step) {
     return rows;
 }
 
-std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus) {
+std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus, float delayScale, float rechargeScale) {
+    const int delayMs = (int)std::lround(focus.delayMs * delayScale), rechargeMs = (int)std::lround(focus.rechargeMs * rechargeScale);
     std::string casts = "-", depth = "-";
     if (plan) {
         int c = 0, d = 0;
@@ -466,8 +467,8 @@ std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, c
         casts = std::to_string(c); depth = std::to_string(d);
     }
     return "Parts " + std::to_string(std::max(0, (int)g.nodes.size() - 1)) + "/" + std::to_string(focus.maxNodes) + ", casts " + casts + "/" +
-           std::to_string(focus.maxExpanded) + ", depth " + depth + "/" + std::to_string(focus.maxDepth) + ", delay " + F("%g", focus.delayMs / 1000.0) +
-           " s, wait " + F("%g", std::max(focus.delayMs, focus.rechargeMs) / 1000.0) + " s";
+           std::to_string(focus.maxExpanded) + ", depth " + depth + "/" + std::to_string(focus.maxDepth) + ", delay " + F("%g", delayMs / 1000.0) +
+           " s, wait " + F("%g", std::max(delayMs, rechargeMs) / 1000.0) + " s";
 }
 
 SpellHudLine SpellEditor_HudLine(int slot, const SpellPlan* plan, int deckPos) {
@@ -763,6 +764,8 @@ TEST(SpellEditor, BudgetLineShowsTheRealWait) {
     SpellGraph g = RootOnly();
     EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 0/6, casts -/4, depth -/1, delay 0.25 s, wait 0.8 s");
     EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("staff")), "Parts 0/10, casts -/12, depth -/2, delay 0.35 s, wait 1.2 s");
+    // (#3675) the copy's affixes shorten both
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand"), 0.92f, 0.75f), "Parts 0/6, casts -/4, depth -/1, delay 0.23 s, wait 0.6 s");
 }
 
 TEST(SpellEditor, CastTreeListsNodesTriggersAndChildren) {

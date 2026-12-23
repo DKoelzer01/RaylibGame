@@ -172,6 +172,14 @@ class TestMiniAgent(unittest.TestCase):
         self.assertEqual(mini_agent.quant_of("Qwen3.5-9B-Q4_K_M"), "q4_k_m")
         self.assertIsNone(mini_agent.quant_of("local"))
 
+    def test_sampling_params(self):
+        """(#2972) temperature 0.2 unless LLM_SAMPLING holds a JSON object."""
+        for raw in ("", "   ", "not json", "[1, 2]", '"temperature": 0.6'):
+            self.assertEqual(mini_agent.sampling_params({"LLM_SAMPLING": raw}), {"temperature": 0.2})
+        self.assertEqual(mini_agent.sampling_params({}), {"temperature": 0.2})
+        self.assertEqual(mini_agent.sampling_params({"LLM_SAMPLING": '{"temperature": 0.7, "top_k": 20}'}),
+                         {"temperature": 0.7, "top_k": 20})
+
 
 if __name__ == "__main__":
     unittest.main()
