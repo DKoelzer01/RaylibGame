@@ -9482,6 +9482,49 @@ TEST(Factory, StatusTicksCountEveryMachineEveryTickByKindAndStatus) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#4875) Full ticks on item nets that sleep and wake (chest -> macerator -> chest groups, some short of coal or stone,
+// refilled midway): every tick's StateHash and status counters, folded into one number pinned before the end-of-tick
+// passes were merged.
+TEST(Factory, StateAndStatusTicksOverSleepingAndWakingNetsArePinned) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    constexpr int kGroups = 6;
+    std::vector<OraclePart> parts;
+    std::vector<Int3> conveyors, cables;
+    for (int g = 0; g < kGroups; ++g) {
+        const int z = g * 6;
+        parts.push_back({ PartType::Generator, 0, z }); parts.push_back({ PartType::Chest, 3, z });
+        parts.push_back({ PartType::Macerator, 6, z }); parts.push_back({ PartType::Chest, 9, z });
+        for (const Int3& c : Row(3, 10, z + 2)) conveyors.push_back(c);
+        for (const Int3& c : Row(0, 7, z - 1)) cables.push_back(c);
+    }
+    ApplyLayout(OracleLayout(43, parts, conveyors, cables));
+    PlotSim& ps = *FindPlot(9, 43);
+    int b = 0;
+    auto M = [&](int g, int k) -> Machine& { return ps.machines[ps.byPart.at(g * 4 + k)]; };
+    for (int g = 0; g < kGroups; ++g) {
+        InsertInto(M(g, 0), tables.item("coal"), g % 3 == 1 ? 1 : 16, true, b);
+        InsertInto(M(g, 1), tables.item("stone"), g % 2 == 0 ? 5 : 40, false, b);
+    }
+    long long made = 0; int active = 0;
+    uint64_t fold = 0;
+    auto step = [&](int dt) {
+        TickPlot(ps, dt, made, active);
+        fold = fold * 1000003u + StateHash(ps);
+        for (const auto& [kind, row] : ps.stats.statusTicks) {
+            fold = fold * 1000003u + (uint64_t)kind;
+            for (long long v : row) fold = fold * 1000003u + (uint64_t)v;
+        }
+    };
+    for (int t = 0; t < 1500; ++t) step(1);
+    for (int g = 0; g < kGroups; ++g) { InsertInto(M(g, 0), tables.item("coal"), 4, true, b); InsertInto(M(g, 1), tables.item("stone"), 10, false, b); }
+    for (int t = 0; t < 600; ++t) step(1);
+    for (int t = 0; t < 40; ++t) step(20);
+    EXPECT_GT(made, 0);
+    EXPECT_EQ(fold, 0ull) << "made=" << made;
+    plots.clear(); plotIndexDirty = true;
+}
+
 TEST(Factory, ReadSavedJoinsLinesOver4095Chars) { // (#3469)
     const std::string big = "m 1 2 " + std::string(6000, 'x'); // over one 4095-char fgets piece
     FILE* f = tmpfile();
