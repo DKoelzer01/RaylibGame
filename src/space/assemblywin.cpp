@@ -453,6 +453,17 @@ TEST(AssemblyWin, AShapeIsShownOnceOneOfItsHeadsIsHad) { // (#5530) the cell has
     inventory = saved; terrainTool.creative = creative;
 }
 
+TEST(AssemblyWin, ASpearNeedsPlanksForTwoHandleCrafts) { // (#5530) 3 handles, a craft makes 2
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.add("stone_spearhead", 1); inv.add("oak_planks", 2);
+    EXPECT_FALSE(AssemblyWin_CanMake("weapon_spear", inv)) << "one craft is 2 of the 3 handles";
+    inv.add("oak_planks", 2);
+    EXPECT_TRUE(AssemblyWin_CanMake("weapon_spear", inv));
+    inv.removeAmount("oak_planks", 2); inv.add("wood_handle", 1);
+    EXPECT_TRUE(AssemblyWin_CanMake("weapon_spear", inv)) << "1 held, one craft covers the other 2";
+}
+
 TEST(AssemblyWin, SwordAfterPickaxeDropsTheHiddenBinding) { // (#5530) one window: the pickaxe's binding must not block a class without one
     UnitTest::EnsureItemDB(); Composed_Load();
     Inventory inv;

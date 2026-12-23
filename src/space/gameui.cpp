@@ -966,7 +966,7 @@ namespace {
     bool assemblyWinOpen = false; // (#1723 s3) the assembly window is open (a composed recipe was clicked)
     AssemblyWin assemblyWin;
     ImVec2 assemblyAnchorMin{}, assemblyAnchorMax{}; // (#1723 s3) the cell it is anchored to
-    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; std::string composedCls; ImVec2 assembleBtn{}, usedByShape{}; } recipeTest; // (unit tests: where things were drawn)
+    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; std::string composedCls; ImVec2 assembleBtn{}, usedByShape{}; std::map<std::string, std::pair<int, bool>> cells{}; } recipeTest; // (unit tests: where things were drawn)
 }
 
 // The queue runs whether the window is open or not (GameUI_Draw calls it every frame).
@@ -1099,6 +1099,7 @@ static void DrawCrafting() {
     // is how it is made).
     const std::vector<std::string>& shapes = AssemblyWin_Classes();
     std::set<std::string> shownOutputs;
+    recipeTest.cells.clear();
     for (size_t i = 0; i < recipes.size() + shapes.size(); ++i) {
         const bool isShape = i >= recipes.size();
         Recipe shape;
@@ -1122,6 +1123,7 @@ static void DrawCrafting() {
         if (cat != CraftCat::All && cat != CraftCat::CanMake && CategoryOf(r.output) != cat) continue;
         if (shown % cols != 0) ImGui::SameLine(0.0f, gap);
         ++shown;
+        { auto& drawn = recipeTest.cells[r.output]; ++drawn.first; drawn.second = drawn.second || can; }
         const ItemDef* out = itemDB.find(r.output);
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
@@ -3641,6 +3643,38 @@ TEST(GameUiAssembly, AHeadsUsedByButtonOpensTheWindow) { // (#5530) no recipe li
     EXPECT_TRUE(assemblyWinOpen);
     EXPECT_EQ(assemblyWin.cls, "tool_pickaxe");
     assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipePageOpen = false; selectedRecipe = -1;
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+}
+TEST(GameUiAssembly, ATitaniumLineDoesNotHideTheShapesCell) { // (#5530) one cell a tool: the stone route and the titanium line
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    craftQueue.clear(); recipePageOpen = false; assemblyWinOpen = false; selectedRecipe = -1;
+    GameUI_ShowScreen(GameScreen::Crafting);
+    auto draw = [&] {
+        for (int k = 0; k < 3; ++k) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+            ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+            DrawCrafting();
+            ImGui::End();
+            ImGui::Render();
+        }
+    };
+    inventory = Inventory{}; // the titanium line known, its head not carried; a stone pickaxe's parts carried
+    for (const char* id : { "titanium_pick_head", "steel_rod" }) inventory.noteObtained(id, 1.0);
+    inventory.add("stone_pick_head", 1); inventory.add("wood_handle", 2);
+    draw();
+    EXPECT_EQ(recipeTest.cells["tool_pickaxe"].first, 1);
+    EXPECT_TRUE(recipeTest.cells["tool_pickaxe"].second) << "the stone parts make it";
+    inventory = Inventory{}; // only the titanium line can make it
+    inventory.add("titanium_pick_head", 1); inventory.add("steel_rod", 1);
+    draw();
+    EXPECT_EQ(recipeTest.cells["tool_pickaxe"].first, 1);
+    EXPECT_TRUE(recipeTest.cells["tool_pickaxe"].second) << "the titanium line makes it";
     GameUI_ToggleInventory();
     inventory = inv0; terrainTool.creative = creative0;
 }

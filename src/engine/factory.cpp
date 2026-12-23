@@ -7700,6 +7700,13 @@ TEST(Factory, TheMotorBlueprintVariantDoesNotCutTheDisassemblyYield) {
     EXPECT_EQ(wire, 4) << "the base recipe's wire (the variant makes 2)";
 }
 
+TEST(Factory, ADisassemblerTakesEveryAssembledToolAndWeapon) { // (#5530) no recipe line puts most of them out
+    LoadRecipes();
+    for (const char* cls : { "tool_pickaxe", "tool_shovel", "tool_axe", "tool_hoe", "tool_hammer",
+                             "weapon_knife", "weapon_sword", "weapon_greatsword", "weapon_spear", "weapon_mace" })
+        EXPECT_TRUE(Disassembles(tables.item(cls))) << cls;
+}
+
 TEST(Factory, AnLvAssemblerMakesCircuitsAndWaitsWhenSetToDisassemble) {
     LoadRecipes();
     Disassembly_Build({}, nullptr); // (#1427 L7c) nothing to take apart here (other tests leave their own index)
