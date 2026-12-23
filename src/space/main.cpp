@@ -12745,8 +12745,8 @@ int main(int argc, char** argv)
                 TakeScreenshot("bench_structures.png");
                 int items = 0;
                 const int full = Structures_TestCheck(*p, items);
-                const bool ok = built && full == Structures_SetCount() && items > 0;
-                printf("bench: structures: %d of %d chests hold loot (%d items): %s\n", full, Structures_SetCount(), items, ok ? "PASS" : "FAIL");
+                const bool ok = built && full == Structures_ChestSetCount() && items > 0;
+                printf("bench: structures: %d of %d chests hold loot (%d items): %s\n", full, Structures_ChestSetCount(), items, ok ? "PASS" : "FAIL");
                 // Then the world's own placement: walk up to the nearest natural site (100 m short of it) and let it build.
                 const Vector3 me = p->toLocalOf(player.position, world.renderOrigin);
                 static Vector3 siteAt{};
