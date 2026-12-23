@@ -53,25 +53,27 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
                     const float gx = (f.elevation(Vector3Normalize(q + e * (6.0f / R)), 0.0f) - f.elevation(Vector3Normalize(q - e * (6.0f / R)), 0.0f)) / 12.0f;
                     const float gy = (f.elevation(Vector3Normalize(q + no * (6.0f / R)), 0.0f) - f.elevation(Vector3Normalize(q - no * (6.0f / R)), 0.0f)) / 12.0f;
                     const float g = std::sqrt(gx * gx + gy * gy);
-                    if (g <= best || f.strataColumn(q).province == 1) continue;
+                    const int prov = f.strataColumn(q).province;
+                    if (std::min(g, 4.0f - g) <= best || prov == 1 || prov == 2) continue; // bedded rock; ~2 m/m, not a freak
                     if (f.rockTypeAt(q * (R + f.elevation(q, 0.0f) - 1.0f)) == RockType::Soft) continue;
-                    best = g;
+                    best = std::min(g, 4.0f - g);
                     bd = q;
                     down = Vector3Normalize(e * -gx + no * -gy);
                 }
-            const Vector3 eyeDir = Vector3Normalize(bd + down * (70.0f / R));
+            const Vector3 eyeDir = Vector3Normalize(bd + down * (140.0f / R));
             v.atLat = std::asin(bd.y) * RAD2DEG;
             v.atLon = std::atan2(bd.z, bd.x) * RAD2DEG;
             v.atAlt = f.elevation(bd, 0.0f);
             v.eyeLat = std::asin(eyeDir.y) * RAD2DEG;
             v.eyeLon = std::atan2(eyeDir.z, eyeDir.x) * RAD2DEG;
+            v.eyeAlt = std::max(v.atAlt + 10.0f, f.elevation(eyeDir, 0.0f) + 3.0f); // out from the face, level with it
             printf("devriver: cliff at %.5f %.5f, slope %.2f\n", v.atLat, v.atLon, best);
         }
         const Vector3 n = Dir(v.atLat, v.atLon), east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
         const Vector3 at = n * (R + v.atAlt), off = Vector3Subtract(Dir(v.eyeLat, v.eyeLon), n) * R;
         const float e0 = Vector3DotProduct(off, east), n0 = Vector3DotProduct(off, north);
         const float dist = std::sqrt(e0 * e0 + n0 * n0), bearing = std::atan2(n0, e0);
-        const bool eyeLevel = v.name.rfind("eye", 0) == 0;
+        const bool eyeLevel = v.name.rfind("eye", 0) == 0 && v.name.rfind("eye-cliff", 0) != 0;
         bool clear = false;
         Vector3 eye = Dir(v.eyeLat, v.eyeLon) * (R + v.eyeAlt);
         auto floorAt = [&](Vector3 q) {
