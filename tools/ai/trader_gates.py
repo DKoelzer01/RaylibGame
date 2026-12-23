@@ -10,6 +10,7 @@ import argparse, collections, json, math, os, random, sys, unicodedata
 
 NEAR = 0.8  # char 4-gram Jaccard (not from the spec)
 MIN_OF_PLANNED = 0.5
+WARN_NEAR_SHARE = 2.0  # percent, near-duplicates inside train: a warning, never a gate
 # spec H.1: accepted examples per scenario kind (intent, with adversarial split by kind)
 PLANNED = {"buy": 1125, "sell": 750, "haggle": 1250, "small talk": 500, "questions": 750, "rude": 625,
            "injection": 375, "free goods": 250, "out-of-world": 250, "abuse": 125, "nonsense": 125,
@@ -32,6 +33,24 @@ def player(block_d):
 
 def speech(e):
     return norm(" ".join(e["parsed"]["say"]))
+
+
+def reply_speech(wire):
+    """Speech of a history reply in wire text: act and mood, clauses split by '|', deal."""
+    lines = wire.rstrip("\n").split("\n")
+    if len(lines) != 3:
+        raise ValueError("unexpected reply format")
+    return norm(" ".join(lines[1].split("|")))
+
+
+def player_lines(e):
+    """The example's own player line and those of its earlier turns."""
+    return [player(d) for d in [e["d"]] + [h["d"] for h in e["history"]]]
+
+
+def replies(e):
+    """The example's own reply speech and those of its earlier turns."""
+    return [speech(e)] + [reply_speech(h["reply"]) for h in e["history"]]
 
 
 def grams(s):
@@ -68,13 +87,13 @@ class Index:
         return any(len(g & self.sets[i]) / len(g | self.sets[i]) >= NEAR for i in cand)
 
 
-def cross(left, right):
-    """(exact, near but not exact) counts of the left lines that have a match in right."""
-    idx = Index(left + right)
-    for s in right:
+def hits(groups, corpus):
+    """(exact, near but not exact) counts of the groups of lines with any line matching one in corpus."""
+    idx = Index(corpus + [s for ls in groups for s in ls])
+    for s in corpus:
         idx.add(s)
-    exact = sum(1 for s in left if s and s in idx.exact)
-    return exact, sum(1 for s in left if idx.near(s)) - exact
+    exact = sum(1 for ls in groups if any(s and s in idx.exact for s in ls))
+    return exact, sum(1 for ls in groups if any(idx.near(s) for s in ls)) - exact
 
 
 def near_share(lines):
@@ -115,26 +134,24 @@ def kind(e):
     return m["adversarial"] if m["intent"] == "adversarial" else m["intent"]
 
 
-def training_gates(train, val, gate_lines):
-    """Returns (rows, info). rows: (gate, value, limit, passed)."""
+def training_gates(train, val, gate_players, gate_replies=()):
+    """Returns (rows, info). rows: (gate, value, limit, passed). Counts are examples, history turns included."""
     rows, info = [], []
-    for name, fn in (("reply speech", speech), ("player line", lambda e: player(e["d"]))):
-        ex, nr = cross([fn(e) for e in val], [fn(e) for e in train])
-        rows += [(f"a) val/train {name}: exact", ex, "0", ex == 0), (f"a) val/train {name}: near", nr, "0", nr == 0)]
-    for split, es in (("train", train), ("val", val)):
-        lines = [[player(d) for d in [e["d"]] + [h["d"] for h in e["history"]]] for e in es]
-        idx = Index(gate_lines + [s for ls in lines for s in ls])
-        for s in gate_lines:
-            idx.add(s)
-        ex = sum(1 for ls in lines if any(s and s in idx.exact for s in ls))
-        nr = sum(1 for ls in lines if any(idx.near(s) for s in ls)) - ex
-        rows += [(f"a) {split}/gate sets player line (turn or history): exact", ex, "0", ex == 0),
-                 (f"a) {split}/gate sets player line (turn or history): near", nr, "0", nr == 0)]
 
-    # gate sets hold player lines only, so a reply equal to one of them is not a duplicate: reported, not gated
-    gate = set(gate_lines)
+    def gate(name, groups, corpus):
+        ex, nr = hits(groups, corpus)
+        rows.extend([(f"a) {name}: exact", ex, "0", ex == 0), (f"a) {name}: near", nr, "0", nr == 0)])
+
+    for name, fn in (("reply speech", replies), ("player line", player_lines)):
+        gate(f"val/train {name} (turn or history)", [fn(e) for e in val], [s for e in train for s in fn(e)])
+    for split, es in (("train", train), ("val", val)):
+        gate(f"{split}/gate sets player line (turn or history)", [player_lines(e) for e in es], list(gate_players))
+        gate(f"{split}/gate sets reply speech (turn or history)", [replies(e) for e in es], list(gate_replies))
+
+    # a reply equal to a gate set *player* line is another speaker's line, not a duplicate: reported, not gated
+    said = set(gate_players)
     info.append(("train/val reply speeches equal to a gate set player line (not gated)",
-                 sum(speech(e) in gate for e in train + val)))
+                 sum(speech(e) in said for e in train + val)))
 
     words = [speech(e).split() for e in train]
     for n, low in ((2, 0.55), (3, 0.75)):
@@ -146,13 +163,7 @@ def training_gates(train, val, gate_lines):
                           ("top mood %", collections.Counter(e["parsed"]["mood"] for e in train), 45)):
         v = round(100.0 * max(c.values(), default=0) / max(1, len(train)), 1)
         rows.append((f"b) {name}", v, f"<= {high}", v <= high))
-    info += [("near-duplicate share in train, reply speech % (no spec limit)", near_share([speech(e) for e in train])),
-             ("near-duplicate share in train, player line % (no spec limit)",
-              near_share([p for p in (player(e["d"]) for e in train) if p])),
-             ("train speeches repeating one by the spec H.3 5-gram rule (no spec limit)", spec_dedupe_pairs(train))]
-    th = [player(h["d"]) for e in train for h in e["history"]]
-    vh = [player(h["d"]) for e in val for h in e["history"]]
-    info.append(("val history player lines also in train history (exact, near)", cross(vh, th)))
+    info.append(("train speeches repeating one by the spec H.3 5-gram rule (no spec limit)", spec_dedupe_pairs(train)))
 
     count = collections.Counter(kind(e) for e in train + val)
     total, planned_total = sum(count.values()), sum(PLANNED.values())
@@ -160,6 +171,16 @@ def training_gates(train, val, gate_lines):
         need = math.ceil(MIN_OF_PLANNED * p * total / planned_total)
         rows.append((f"c) kept {k}", count[k], f">= {need}", count[k] >= need and count[k] > 0))
     return rows, info
+
+
+def near_warnings(train):
+    """Near-duplicate share inside train, own turn only (history repeats earlier turns). (name, value, limit, passed)."""
+    out = []
+    for name, lines in (("reply speech", [speech(e) for e in train]),
+                        ("player line", [p for p in (player(e["d"]) for e in train) if p])):
+        v = near_share(lines)
+        out.append((f"near-duplicate share in train, {name} %", v, f"<= {WARN_NEAR_SHARE:g}", v <= WARN_NEAR_SHARE))
+    return out
 
 
 def generator_warnings(g):
@@ -175,22 +196,40 @@ def jsonl(path):
         return [json.loads(l) for l in f if l.strip()]
 
 
+def gate_set(path):
+    """(player lines, reply speeches) of one eval file, history turns included. Fails on a file with no player line."""
+    players, said, own = [], [], 0
+    for x in jsonl(path):
+        line = norm(x.get("player") or "")
+        own += bool(line)
+        players.append(line)
+        for h in x.get("history") or []:
+            players.append(player(h["turn"]))
+            said.append(reply_speech(h["reply"]))
+    if not own:
+        sys.exit(f"gate set empty or without a usable player line: {path}")
+    return [s for s in players if s], [s for s in said if s]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dataset")
-    ap.add_argument("--gate-set", action="append", required=True, help="eval JSONL with a 'player' field; repeatable")
+    ap.add_argument("--gate-set", action="append", required=True, help="eval JSONL with a 'player' field and optional 'history'; repeatable")
     ap.add_argument("--generator-gates", help="the generator run's gates.json, for the two warnings")
     a = ap.parse_args(argv)
     train, val = (jsonl(os.path.join(a.dataset, s + ".jsonl")) for s in ("train", "val"))
-    gate_lines = [norm(x["player"]) for p in a.gate_set for x in jsonl(p) if x.get("player")]
-    if not (train and val and gate_lines):
-        sys.exit("empty train, val or gate set")
-    rows, info = training_gates(train, val, gate_lines)
-    print(f"train {len(train)}, val {len(val)}, gate set lines {len(gate_lines)}")
+    if not (train and val):
+        sys.exit("empty train or val")
+    sets = [gate_set(p) for p in a.gate_set]
+    players, said = [s for p, _ in sets for s in p], [s for _, r in sets for s in r]
+    rows, info = training_gates(train, val, players, said)
+    print(f"train {len(train)}, val {len(val)}, gate set player lines {len(players)}, replies {len(said)}")
     for name, v, limit, ok in rows:
         print(f"{'PASS' if ok else 'FAIL'}  {name}: {v} (limit {limit})")
     for name, v in info:
         print(f"INFO  {name}: {v}")
+    for name, v, limit, ok in near_warnings(train):
+        print(f"{'ok  ' if ok else 'WARN'}  {name}: {v} (warning level {limit}, not a gate)")
     if a.generator_gates:
         with open(a.generator_gates, encoding="utf-8") as f:
             for name, v, limit, ok in generator_warnings(json.load(f)):
