@@ -1200,6 +1200,7 @@ namespace {
         const PartType type = plot->parts[a.part].type;
         const auto before = AllAmounts(inv);
         ++machineActions;
+        if (type == PartType::Campfire) Factory::SetCookSpeed(session, (int)std::lround(StatsOf(rit->second)("cook_speed") * 100.0f)); // (#3361)
         switch (a.action) {
             case 1: case 3: case 8: { // one item into the machine (or its fuel slot; 8: one storage slot of a chest, #862)
                 if (!a.data.empty()) { // (#1446 2b) exactly that item with its record: a chest slot, or a machine (the factory refuses all
@@ -1242,7 +1243,7 @@ namespace {
                 break;
             case 10: // (#1103) light (count 1) or put out a campfire
                 if (type != PartType::Campfire) { refuse("Only a campfire lights that way"); return; }
-                Factory::SetFire(b->id, plot->id, a.part, a.count != 0);
+                Factory::SetFire(b->id, plot->id, a.part, a.count != 0, session);
                 break;
             case kMachineActChooseAlt: // (#2072) an alternate recipe the requester's team has from a ruin cache ("" none)
                 if (!a.item.empty() && !Caches_TeamHasAlt(TeamOfSession(session), a.item)) { refuse("Your team hasn't found that recipe"); return; }
@@ -3567,7 +3568,7 @@ namespace {
                     }
                     else SendMsg(m.conn, MsgChat{ 0, team && held ? "This note teaches no more: your team has all it can from it" : "Can't use " + u.item + " now" });
                 }
-                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
+                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false, StatsOf(rit->second)("food_value"))) {
                     SendInventoryDeltas(m.conn, rit->second.inventory, before);
                     if (Survival_FoodValue(u.item) > 0.0f) { TeamEvent(it->second.session, "count", "eat"); RemoteXp(it->second.session, "eat"); } // (#338) "do eat" tasks
                 }
@@ -4095,6 +4096,14 @@ bool Host_Start(uint16_t port, std::string& status) {
                 if (c && c->team) TeamQuests_Made(c->team, item, count);
                 return;
             }
+        };
+    }
+    // (#3361) Cooking XP for a joined player's cook (to 0 is the local player's: the hook SkillPlay_Init set)
+    {
+        static const auto local = gFactoryCooked;
+        gFactoryCooked = [](uint32_t to, int count) {
+            if (to) RemoteXp(to, "cook", count);
+            else if (local) local(to, count);
         };
     }
     // (#343) graves: the owner's team by name (#604's teams), and their team's claims keep a grave closed to others
@@ -4659,6 +4668,7 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
+#include "cavegas.h" // (#3668) a test pocket
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
@@ -4970,6 +4980,41 @@ TEST(HostMagic, RemotePoolRefillsOnTheServer) {
     EXPECT_FALSE(MagicDue(r).empty());
     remotes.erase(id);
     world.objects.clear();
+}
+
+// (#3668) The server's survival step for a joined player in a CO2 pocket: 3x the oxygen drain, 1x with the draught or the affix.
+TEST(HostMagic, GasProtectionReachesAJoinedPlayer) {
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Armour_Load());
+    CaveGas_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("gas", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    CaveGasPocket p; p.centre = { 0, 101.0f, 0 }; p.up = { 0, 1, 0 }; p.radius = 10.0f; p.kind = CaveGasKind::CO2;
+    CaveGas_TestAdd(*body, p);
+    const uint32_t id = 0xF3668u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 100.0, 0.0);
+    auto used = [&] {
+        r.survival.oxygen = 100.0f;
+        RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+        EXPECT_TRUE(r.survival.inGas);
+        EXPECT_FALSE(r.survival.breathable);
+        return 100.0f - r.survival.oxygen;
+    };
+    const float normal = r.survival.oxygenDrainPerSec / Potion_Suit(r.potions, r.suitStats).oxygen;
+    EXPECT_NEAR(used(), 3.0f * normal, 1e-3f);
+    r.potions.left[(int)PotionEffect::GasFilter] = 30.0f;
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the draught";
+    r.potions.left.clear();
+    Armour_Dress(r.survival.worn, "leather");
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", "gas_filter:1000");
+    EXPECT_NEAR(used(), normal, 1e-3f) << "the affix on the server's copy of the worn armour";
+    remotes.erase(id);
+    world.objects.clear();
+    CaveGas_Reset();
 }
 
 // (#5327) The server counts a study only for a sighted player, on a target it finds itself, and not twice in one hold.

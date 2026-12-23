@@ -704,7 +704,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     // perk that does nothing. (#3433) the last group is the keystone hooks.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
-        "break_speed", "walk_speed", "fall_safe", "hunger", "cold", "breed_speed", "animal_yield",
+        "break_speed", "walk_speed", "fall_safe", "hunger", "cold", "cook_speed", "food_value", "breed_speed", "animal_yield",
         "blades_damage", "blades_stamina", "blades_speed", "blades_arc", "blades_poise",
         "blunt_damage", "blunt_poise", "blunt_stamina", "blunt_speed",
         "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
@@ -841,7 +841,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 18u); // (#3361) husbandry is the 18th skill
+    EXPECT_EQ(Skills_All().size(), 19u); // (#1613) smithing, (#3361) husbandry and cooking
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
