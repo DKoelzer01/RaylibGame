@@ -923,6 +923,10 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
     // With the bake, water only cuts (#359): no lake bank, river bank or raised bed (they made pedestals and levees).
     const bool carveOnly = erosion() != nullptr;
     const RiverNetwork* netAll = rivers();
+    const DevRiver* dev = netAll ? devRiver() : nullptr; // dev river patch: null without its switch; its ground at every
+    // footprint (far chunks on the unlowered ground left walls, holes and trees in the air beside the lowered near ones)
+    float devNatural = 0.0f, devCutOff = 0.0f;
+    if (dev) { dev->ground(dir, h, devCutOff); devNatural = h; }
     if (netAll && netAll->bakeNative()) {
         // Bake-native rivers (#547, #608): the bake already wore the valleys and channels; only the channel itself is
         // shaped under the water (the lowest of every piece's bed and bank near, faded out where samples are too far
@@ -977,6 +981,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 if (valleys) {
                     float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
                     for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
+                    if (dev) cut *= 1.0f - devCutOff;
                     h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
                 }
             }
@@ -1042,6 +1047,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             }
         }
     }
+    if (dev && fp < 32.0f) h = dev->shape(dir, h, devNatural);
     // Ponds: a bowl to the pond's level inside its radius, an embankment just outside it where the
     // ground falls away. Faded out where samples are too far apart to resolve them.
     const float pw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
@@ -1121,6 +1127,7 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
     if (moon || sandbox) return kNoWater;
     float w = kNoWater;
     if (const RiverNetwork* net = rivers()) {
+        if (const DevRiver* dev = fp < 32.0f ? devRiver() : nullptr) { float lv = 0.0f; if (dev->water(dir, lv)) return lv; }
         // A lake's water is its level over its whole region (the terrain decides the shore); rivers
         // in it take its level. Lakes are big: kept out to coarse levels of detail.
         float lake;
@@ -1230,6 +1237,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
     for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -1256,6 +1264,7 @@ RiverNetwork::Params PlanetField::riverParams() const {
         rp.cell = 200.0f; rp.riverArea = 2.0e6f; rp.meander = 0.05f; rp.maxReach = 180.0f; rp.lakeDepth = 2.5f;
         rp.fineHeight = [this](Vector3 d) { return elevationBase(d, 8.0f); };
     }
+    rp.rockCut = RiverRockCut(); // (#3678 step 1)
     const PlanetErosion* ero = erosion();
     if (ero && ero->hasFlow()) {
         // Bake-native rivers (#547): the bake's own final drainage on its 50 m grid; streams from 1 km^2.
@@ -1343,6 +1352,11 @@ const RiverNetwork* PlanetField::rivers() const {
         // (#2523) On stdout too, for tools/test_join.sh (log.txt is shared by the clients): host and clients must hold the same network.
         printf("rivers: network %s, content %016llx\n", how, (unsigned long long)content);
         StartPhases::Add("river-network", 1000.0 * totalS, std::to_string(st.cells) + " cells" + (riverState->stored ? " (stored)" : "")); // (#2433)
+        // Dev river patch (devriver.h), off by default; applied after the store so the cache never holds it.
+        if (const char* patch = getenv("RAYLIBGAME_RIVER_SOLVE"); patch && patch[0] && riverState->net->bakeNative()) {
+            riverState->dev = DevRiver::Load(patch, radius);
+            if (riverState->dev) riverState->net->devReplace(*riverState->dev);
+        }
     });
     return riverState->net.get();
 }
@@ -3093,6 +3107,26 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                             out.insert(out.end(), s, s + 24);
                     }
                 });
+                // Dev river patch: under an undercut fall the recess follows the lip, one record per stretch of it that has
+                // water passing (the pool is below), its roof 1 m under the lip.
+                if (const DevRiver* dev = f.devRiver())
+                    for (const DevRiver::Fall& df : dev->falls) {
+                        if (df.face != DevRiver::Face::Undercut || df.top - df.foot < 5.0f || df.poolDepth <= 0.0f) continue;
+                        if (Vector3Distance(mid, Vector3Scale(df.centre, ml)) >= pad + df.uMax - df.uMin) continue;
+                        for (size_t k = 1; k < df.lip.size(); ++k) {
+                            const Vector3 a = df.lip[k - 1].dir, b = df.lip[k].dir;
+                            RiverNetwork::Fall fl;
+                            fl.lip = Vector3Normalize(Vector3Add(a, b));
+                            const Vector3 along = Vector3Scale(Vector3Subtract(b, a), f.radius);
+                            if (df.lip[k - 1].crest > 0.2f && df.lip[k].crest > 0.2f) continue; // dry rock: it stands out
+                            fl.down = Vector3Normalize(Vector3CrossProduct(fl.lip, along));
+                            fl.top = df.top - 1.8f;
+                            fl.drop = fl.top - df.foot;
+                            fl.halfWidth = 0.4f * Vector3Length(along);
+                            float s[24];
+                            if (AlcoveSegRecord(fl, df.top - 1.0f, df.foot - 2.0f, f.radius, s)) out.insert(out.end(), s, s + 24);
+                        }
+                    }
             }
         }
     }
@@ -6411,6 +6445,43 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
     constexpr uint64_t kGolden = 0x273659eee8d9496aull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
+}
+
+// (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is
+// not in its input); only the river network's cache key differs, and with the switch off again it is the old one.
+TEST(Voxel, RiverReachesLeavesTheBakeAlone) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 3000.0f, false);
+    const ErosionParams p;
+    auto bake = [&](PlanetErosion& b) {
+        b.build([&](Vector3 d, float fp) { return f.testBakeInputHeight(d, fp); }, f.radius, 42u, p, 2,
+                [&](Vector3 d, float h0) { return f.bakeStrataColumn(d, h0); });
+    };
+    auto set = [](bool on) {
+#ifdef _WIN32
+        _putenv(on ? "RAYLIBGAME_RIVER_REACHES=1" : "RAYLIBGAME_RIVER_REACHES=");
+#else
+        if (on) setenv("RAYLIBGAME_RIVER_REACHES", "1", 1); else unsetenv("RAYLIBGAME_RIVER_REACHES");
+#endif
+    };
+    set(false);
+    PlanetErosion off, on;
+    bake(off);
+    const uint64_t paramsOff = ErosionParamsKey(p), riverOff = RiverCacheKey(RiverNetwork::Params{}, off, f.radius);
+    EXPECT_EQ(f.testRiverRockCut(), kRiverRockCut);
+    set(true);
+    EXPECT_TRUE(RiverReachesOn());
+    EXPECT_EQ(RiverRockCut(), kRiverReachRockCut);
+    EXPECT_EQ(f.testRiverRockCut(), kRiverReachRockCut);
+    bake(on);
+    const uint64_t paramsOn = ErosionParamsKey(p), riverOn = RiverCacheKey(RiverNetwork::Params{}, off, f.radius);
+    set(false);
+    PlanetField::tIgnoreBake = false;
+    ASSERT_TRUE(off.ready() && on.ready());
+    EXPECT_EQ(off.hash(), on.hash());
+    EXPECT_EQ(paramsOff, paramsOn);
+    EXPECT_NE(riverOff, riverOn);
+    EXPECT_EQ(riverOff, RiverCacheKey(RiverNetwork::Params{}, off, f.radius));
 }
 
 // (#1977) Biome variants over a whole 60 km planet, at a fixed 100 m elevation (no bake needed): the variant axis is

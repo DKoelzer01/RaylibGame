@@ -1,4 +1,5 @@
-#include "trader_prompt.h"
+#include "llm/trader_prompt.h"
+#include "textsafe.h"
 #include <cstdio>
 #include <string>
 
@@ -98,6 +99,32 @@ std::string Trader_SharedPrefixText() {
     std::string fixed = TraderPrompt_LoadSystemText();
     if (fixed.empty()) fixed = kTraderSystemFixed;
     return fixed;
+}
+
+// The player line alone is sanitized (#3105): TextSafe_Sanitize first (valid UTF-8 out, 512-byte Prompt cap),
+// then whole « (C2 AB) and » (C2 BB) code points are removed in one pass - the wire2 turn supplies its own -
+// then the spaces the removal leaves collapse to one and both ends trim.
+std::string Trader_SanitizePlayerLine(const std::string& line) {
+    const std::string san = TextSafe_Sanitize(line, TextKind::Prompt);
+    std::string stripped;
+    stripped.reserve(san.size());
+    for (size_t i = 0; i < san.size();) {
+        const unsigned char b = (unsigned char)san[i];
+        if (b == 0xC2 && i + 1 < san.size()
+            && ((unsigned char)san[i + 1] == 0xAB || (unsigned char)san[i + 1] == 0xBB)) { i += 2; continue; }
+        stripped.push_back(san[i]);
+        ++i;
+    }
+    std::string out;
+    out.reserve(stripped.size());
+    bool pendingSpace = false;
+    for (const char c : stripped) {
+        if (c == ' ') { pendingSpace = true; continue; }
+        if (pendingSpace && !out.empty()) out.push_back(' ');
+        pendingSpace = false;
+        out.push_back(c);
+    }
+    return out;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

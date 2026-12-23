@@ -4,8 +4,8 @@ title: Provisional (GUESS) values in terrain
 kind: switch
 area: terrain
 topics: [guess, tuning]
-sources: [src/engine/voxel.cpp, src/engine/world.cpp, src/engine/voxel.cpp:PlanetField::elevation, "decisions.md 2026-11-27", "#641", "#1964", "#2431", "#2479"]
-paths: [src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.h]
+sources: [src/engine/voxel.cpp, src/engine/world.cpp, src/engine/voxel.cpp:PlanetField::elevation, "decisions.md 2026-11-27", "#641", "#1964", "#2431", "#2479", tests/scenarios/caves_islands.cpp:kPerChamber]
+paths: [src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.h, tests/scenarios/caves_islands.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe Terrain
@@ -20,7 +20,7 @@ reports it on the decisions issue #2479.
   (decisions.md 2026-11-27, #1964).
 - `kMergeSlack` 1.2 (LOD merge hysteresis), `kMaxLodZoom` 16 (telescope), the 2.0 ms GPU density budget
   (`src/engine/world.cpp`).
-- Scenario budgets: floating rock per chamber 13 m^3, per cavern 500 m^3, per sheet cave 13.8 m^3 (`caves/islands`);
+- Scenario budgets: floating rock per chamber 17 m^3, per cavern 590 m^3, per sheet cave 13.8 m^3 (`caves/islands`);
   `perf/teleport-refine` worst 2.0 s; the river-side and plunge-pool shares in `world/surface-consistency`.
 
 Not GUESSes (rulings): hillslope 15; depth bands 25-250 / 250-500 / 500+ m; terrain detail factors 2 / 2.5 / 3 / 4.

@@ -16,6 +16,8 @@
 #include "mana.h"
 
 #include <raylib.h>
+#include <raymath.h>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -60,6 +62,10 @@ struct ManaSample {
 };
 
 struct ManaSegment { Vector3 a, b; float strength; int base; }; // a ley line piece: unit directions (body-local)
+
+// The angle (radians) between two unit directions, times the radius the ground distance. By atan2: a float acos of a dot
+// near 1 reads 0 or at least 21 m on a 60 km body (#5573).
+inline float Mana_Angle(Vector3 a, Vector3 b) { return atan2f(Vector3Length(Vector3CrossProduct(a, b)), Vector3DotProduct(a, b)); }
 
 class ManaField {
 public:

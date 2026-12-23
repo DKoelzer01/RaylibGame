@@ -182,7 +182,10 @@ namespace Factory {
     bool SetAlt(uint64_t bodyId, uint32_t plotId, int part, const std::string& id);
     std::vector<std::string> AltsOf(PartType type);
     // (#1103) Light a campfire (lit = true) or put it out; other machines ignore it.
-    void SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit);
+    void SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit, uint32_t to = 0); // to: who (Cooking: a relit fire is their cook)
+    // (#3361) Cooking: how fast (percent, 100 = as the recipe) the campfire cooks that player starts from now on run.
+    // to 0: the local player. A cook already going keeps the speed it started with.
+    void SetCookSpeed(uint32_t to, int percent);
     // (#2072) A sealed ruin cache with a power opener (cache_openers.txt) is a consumer on its plot: a cable or a battery bank
     // against it charges its lock, at most its cap a tick and only from a network at its voltage or more. CacheCharged: how
     // full (0..1; 0 until the sim has it), from the last tick, without waiting for the sim. CacheSpend empties it (opened).
@@ -213,6 +216,10 @@ namespace Factory {
     constexpr int kForgeMaxMoves = 4096;
     void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
     constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
+    // (#5373) The item an anvil's strikes work on, for the hammer gate: the recipe in progress, else the one picked, else the
+    // first input; "" with no inputs (no job: no wear). A composed copy on it (repair, re-forge) is its own job. A joined
+    // client has no recipe in progress: it reads the one the watched anvil's inputs and pick allow.
+    std::string AnvilJobItem(uint64_t bodyId, uint32_t plotId, int part);
     bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
@@ -369,6 +376,9 @@ inline std::function<void(uint32_t to, const std::string& item, int count)> gFac
 // (#1728) A machine finished a recipe (called from Factory::Sync on the main thread, once per finished output stack, in plot order;
 // never for the far summary sim's production): quests count it for the plot's owner without anyone taking the item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, const std::string& item, int count)> gFactoryMade;
+// (#3361) A campfire finished food that a player put on it (to: who started the cook, 0 the local player; count: the food
+// made). Called from Factory::Sync on the main thread.
+inline std::function<void(uint32_t to, int count)> gFactoryCooked;
 // Client (#332): the machine the screen or look-at panel views changed (Factory::View with SetRemote): ask the server for it.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part)> gFactoryRemoteWatch;
 

@@ -91,7 +91,7 @@ static bool RmbUsedByHand(const PlayerSession& s) {
 void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
     const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(skills, "armour_load") * Skills_Stat(skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(skills, "armour_" + cls + "_flat");
     const float ar = (float)(Skills_Stat(skills, "all_resist") - 1.0); // (#3433) Sentinel: all resistances up by (stat - 1)
-    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(0.8f, x + ar)); // never lowers one already above the cap
+    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(ArmourTune::kResistCap, x + ar)); // (#3687) a perk raises past the soft cap; never lowers one already above the hard cap
 }
 
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
@@ -340,6 +340,7 @@ static uint32_t dropCounter = 0; // (#1852) dropped piles' ids (0x80000000 | n);
 // Loading (#1852, #1856 M19): what the last grave or pile line kept (its grave_mp / dropped_mp line follows; none: left out)
 enum class LoadedLast : uint8_t { None, Grave, Pile };
 static LoadedLast lastLoaded = LoadedLast::None;
+static std::vector<std::pair<size_t, int64_t>> loadedFresh; // (#3802) a grave_fresh line, for the grave or pile line after it
 static uint32_t graveVersion = 1;          // bumps on every change of the grave set (the server resends its list)
 static constexpr double kGraveReach = 2.5; // m: walking up to it takes everything back
 static constexpr double kDropMerge = 1.0;  // m: a drop this close to an unarmed pile joins it
@@ -438,6 +439,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         if (!g.dropped && !Combat_CanLoot(g.owner, g.diedAt, who, now, gInOwnerTeamClaim && gInOwnerTeamClaim(g.owner, g.body, g.local))) { ++gi; continue; }
         auto& cells = inv.grid();
         std::vector<InvSlot> left;
+        bool full = false; // something stays for want of room (not by the pickup filter)
         for (size_t i = 0; i < g.items.size(); ++i) {
             const InvSlot& it = g.items[i];
             if ((int)i == g.offHand && cells[Inventory::kOffHand].empty()) {
@@ -450,15 +452,19 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
                 const int cell = inv.addInstance(it.id, it.data, it.heat);
                 if (!g.dropped) --inv.muted;
                 inv.overflowed = false;
-                if (cell >= 0) moved = true; else left.push_back(it);
+                if (cell >= 0) moved = true; else { left.push_back(it); full = true; }
                 continue;
             }
             if (!g.dropped) ++inv.muted; // a grave: no pickup feed line per stack (a dropped pile shows them)
-            const double rest = inv.addAmount(it.id, it.amount());
+            // (#5637) a dropped pile keeps what the pickup filter leaves; a grave gives everything back
+            const double take = g.dropped ? inv.wanted(it.id, it.amount()) : it.amount();
+            const double unfit = inv.addAmount(it.id, take, 0.0f, true, it.freshLeft); // (#3802) no fresher than it went in
+            const double rest = it.amount() - take + unfit;
+            if (unfit > 0.0) full = true;
             if (!g.dropped) --inv.muted;
             inv.overflowed = false;
             if (rest < it.amount()) moved = true;
-            if (rest > 0.0) left.push_back(InvSlot{ it.id, (int64_t)llround(rest * 100.0) });
+            if (llround(rest * 100.0) > 0) { left.push_back(it); left.back().centi = (int64_t)llround(rest * 100.0); } // (#3802) with its freshness
         }
         if (!g.dropped && (left.empty() || g.items.size() != left.size())) fromGrave = true;
         if (left.empty()) {
@@ -472,7 +478,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         }
         if (g.items.size() != left.size()) ++graveVersion;
         g.items = std::move(left); g.offHand = -1;
-        if (local) {
+        if (local && full) {
             if (g.dropped) GameUI_Toast("No room: the rest stays on the ground");
             else GameUI_Toast(TextFormat("No room for the rest: %d stacks stay in %s", (int)g.items.size(), g.name.c_str()));
         }
@@ -489,7 +495,10 @@ int Combat_UpdateGraveOwners(const std::vector<std::string>& online, int64_t now
         Grave& g = graves[gi];
         if (g.dropped || g.owner.empty()) { ++gi; continue; }
         for (const std::string& n : online) if (Combat_SameTeam(g.owner, n)) { g.ownerSeen = now; break; }
-        if (now - g.ownerSeen > kGraveDecaySeconds) { graves.erase(graves.begin() + gi); ++removed; ++graveVersion; continue; }
+        if (now - g.ownerSeen > kGraveDecaySeconds) {
+            for (const InvSlot& it : g.items) if (const uint32_t pk = Pack_Number(it.data)) Packs_Host().lose(pk, "grave decayed"); // (#5638)
+            graves.erase(graves.begin() + gi); ++removed; ++graveVersion; continue;
+        }
         ++gi;
     }
     return removed;
@@ -569,11 +578,16 @@ bool Combat_GraveMark(const std::string& body, const std::string& name, std::str
 
 
 // (#1225) Thieves: the nearest dropped pile (not a grave) within `radius` of `at` on `body`; and taking one (its items into `out`).
+// (#5638) Never a pile with a pack: what a thief carries is not saved, so a reload would lose the pack.
+static bool ThiefMayTake(const Grave& g) {
+    return g.dropped && std::none_of(g.items.begin(), g.items.end(), [](const InvSlot& it) { return Pack_Number(it.data) != 0; });
+}
+
 bool Combat_PileNear(const std::string& body, Vector3 at, float radius, Vector3& pileAt) {
     double best = radius;
     bool found = false;
     for (const Grave& g : graves) {
-        if (!g.dropped || g.body != body) continue;
+        if (!ThiefMayTake(g) || g.body != body) continue;
         const double d = (g.local - DVec3(at)).length();
         if (d < best) { best = d; pileAt = g.local.toFloat(); found = true; }
     }
@@ -584,7 +598,7 @@ bool Combat_TakePileNear(const std::string& body, Vector3 at, float radius, std:
     int bestI = -1; double best = radius;
     for (size_t i = 0; i < graves.size(); ++i) {
         const Grave& g = graves[i];
-        if (!g.dropped || g.body != body) continue;
+        if (!ThiefMayTake(g) || g.body != body) continue;
         const double d = (g.local - DVec3(at)).length();
         if (d < best) { best = d; bestI = (int)i; }
     }
@@ -601,7 +615,8 @@ bool Combat_DropFor(const std::string& body, const DVec3& at, const InvSlot& sta
     for (Grave& g : graves) // onto a pile this player just dropped here
         if (g.dropped && !g.armed && g.owner == who && g.body == body && (g.local - at).length() < kDropMerge) {
             auto it = std::find_if(g.items.begin(), g.items.end(), [&](const InvSlot& c) { return c.id == stack.id && !c.hasData() && !stack.hasData(); }); // (#1730) a record never merges
-            if (it != g.items.end()) it->centi += stack.centi; else g.items.push_back(stack);
+            if (it != g.items.end()) { it->freshLeft = MixFresh(it->centi, it->freshLeft, stack.centi, stack.freshLeft); it->centi += stack.centi; } // (#3802)
+            else g.items.push_back(stack);
             g.diedAt = WallNow();
             return true;
         }
@@ -762,15 +777,27 @@ void Combat_DrawGraves(Scene& world) {
     }
 }
 
-void Combat_Reset() { graves.clear(); graveCounter = 0; dropCounter = 0; gTrauma = TraumaShake{}; gTraumaAt = -1e9; gTraumaHitAt = -1e9; } // (#3684) a new world: no trauma
+void Combat_Reset() { graves.clear(); loadedFresh.clear(); graveCounter = 0; dropCounter = 0; gTrauma = TraumaShake{}; gTraumaAt = -1e9; gTraumaHitAt = -1e9; } // (#3684) a new world: no trauma
 
 // (#1730) A pile's or grave's item as one save token: "id", or "id|record" for an item with its own data (ItemData
 // records hold no spaces or '|'; older saves have only the id, so they still load).
 static std::string SavedItemToken(const InvSlot& it) { return it.hasData() ? it.id + "|" + it.data : it.id; }
 
+// (#3802) The food freshness of a grave's or pile's items: a line of its own before it, "grave_fresh n (index ticks)*n"
+// (index: the item's place on the line that follows, so an item left out on load shifts nothing).
+static void SaveFresh(FILE* f, const std::vector<InvSlot>& items) {
+    size_t n = 0;
+    for (const InvSlot& it : items) n += it.freshLeft >= 0;
+    if (n == 0) return;
+    fprintf(f, "grave_fresh %zu", n);
+    for (size_t i = 0; i < items.size(); ++i) if (items[i].freshLeft >= 0) fprintf(f, " %zu %lld", i, (long long)items[i].freshLeft);
+    fprintf(f, "\n");
+}
+
 void Combat_Save(FILE* f) {
     fprintf(f, "grave_counter %d\n", graveCounter);
     for (const Grave& g : graves) {
+        SaveFresh(f, g.items); // (#3802)
         if (g.dropped) { // #564
             fprintf(f, "dropped %s %.6f %.6f %.6f %d %zu", g.body.c_str(), g.local.x, g.local.y, g.local.z, g.armed ? 1 : 0, g.items.size());
             for (const InvSlot& it : g.items) fprintf(f, " %s %lld", SavedItemToken(it).c_str(), (long long)it.centi);
@@ -814,8 +841,16 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
         ++graveVersion;
         return true;
     }
+    if (strcmp(tok, "grave_fresh") == 0) { // (#3802) for the grave or pile that follows
+        loadedFresh.clear();
+        size_t n = 0, i = 0; long long ticks = 0;
+        if (fscanf(f, " %zu", &n) == 1) for (size_t k = 0; k < n && fscanf(f, " %zu %lld", &i, &ticks) == 2; ++k) loadedFresh.push_back({ i, ticks });
+        return true;
+    }
     const bool dropped = strcmp(tok, "dropped") == 0;
     if (strcmp(tok, "grave") != 0 && !dropped) return false;
+    std::vector<std::pair<size_t, int64_t>> fresh;
+    fresh.swap(loadedFresh);
     lastLoaded = LoadedLast::None;
     Grave g;
     char body[64] = {};
@@ -837,7 +872,7 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
         if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); // #1090
         if (!itemDB.find(id) || c <= 0) continue;
         if ((int)i == savedOff) g.offHand = (int)g.items.size();
-        { InvSlot s{ id, (int64_t)c }; s.data = data; g.items.push_back(s); }
+        { InvSlot s{ id, (int64_t)c }; s.data = data; for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
     }
     if (!dropped) { // a pile has no name
         char name[64] = {};
@@ -1129,6 +1164,47 @@ std::vector<GraveInfo> SaveAndLoad(const std::string& extra = "") { // the save'
     fclose(f);
     return Piles();
 }
+}
+
+// (#3802) Dropping food and picking it up again does not refresh it, a save in between included.
+TEST(Combat, DroppedFoodKeepsItsFreshness) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    InvSlot berries{ "berries", 300 };
+    berries.freshLeft = 4000;
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "stone", 100 }, "alice-uuid"));
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, berries, "alice-uuid"));
+    berries.centi = 100; berries.freshLeft = 8000;
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, berries, "alice-uuid")); // merged by amount: 5000
+    SaveAndLoad();
+    Inventory inv;
+    Combat_PickUpGravesFor("terra", { 0, 60000, 100 }, inv, "alice-uuid", false, false); // walked away: the pile arms
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    int64_t got = -1;
+    for (const InvSlot& s : inv.grid()) if (s.id == "berries") got = s.freshLeft;
+    EXPECT_EQ(got, 5000);
+    Combat_Reset();
+}
+
+// (#5637) A dropped pile keeps what the pickup filter leaves; the rest of it comes along.
+TEST(Combat, APileKeepsWhatThePickupFilterLeaves) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "stone", 1000 }, "alice-uuid"));
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "iron_ore", 300 }, "alice-uuid"));
+    Inventory inv;
+    inv.pickup.keep("stone", 4);
+    Combat_PickUpGravesFor("terra", { 0, 60000, 100 }, inv, "alice-uuid", false, false); // walked away: the pile arms
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 4.0);
+    EXPECT_DOUBLE_EQ(inv.amount("iron_ore"), 3.0);
+    ASSERT_EQ(Piles().size(), 1u);
+    inv.pickup.collect("stone");
+    Combat_PickUpGravesFor("terra", { 0, 60000, 100 }, inv, "alice-uuid", false, false);
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0);
+    EXPECT_TRUE(Piles().empty());
+    Combat_Reset();
 }
 
 // (#1852) Dropped piles keep their ids, owners and times over a save; an older save's piles (no dropped_mp line) get ids of
@@ -1658,12 +1734,12 @@ effect sentinel all_resist 0.2
     const int bl = (int)DamageType::Blunt;
     SurvivalState sv; for (float& x : sv.resist.r) x = 0.5f; Combat_ApplyArmourPerks(sv, sk);
     for (float x : sv.resist.r) EXPECT_NEAR(x, 0.7f, 1e-5f); // all +0.2
-    SurvivalState sv2; sv2.resist.r[bl] = 0.75f; Combat_ApplyArmourPerks(sv2, sk);
-    EXPECT_FLOAT_EQ(sv2.resist.r[bl], 0.8f); // capped at 0.8
+    SurvivalState sv2; sv2.resist.r[bl] = ArmourTune::kResistSoftCap; Combat_ApplyArmourPerks(sv2, sk);
+    EXPECT_FLOAT_EQ(sv2.resist.r[bl], ArmourTune::kResistCap); // (#3687) 0.75 + 0.2: the perk passes the soft cap
     SurvivalState sv3; for (float& x : sv3.resist.r) x = 1.0f; Combat_ApplyArmourPerks(sv3, sk);
     for (float x : sv3.resist.r) EXPECT_FLOAT_EQ(x, 1.0f); // immune (1.0) stays 1.0
     SurvivalState sv4; sv4.resist.r[bl] = 0.9f; Combat_ApplyArmourPerks(sv4, sk);
-    EXPECT_FLOAT_EQ(sv4.resist.r[bl], 0.9f); // 0.9 stays 0.9
+    EXPECT_FLOAT_EQ(sv4.resist.r[bl], ArmourTune::kResistCap); // 0.9 + 0.2: held at the hard cap
 }
 
 TEST(Combat, MobilityStats) { // (#3433) jump_speed, sprint_speed, dodge_distance, dodge_stamina
@@ -1813,5 +1889,27 @@ TEST(TraumaShake, ResetClearsTraumaState) { // (#3684) a new world starts with n
     EXPECT_FLOAT_EQ(gTrauma.scale, 1.0f);
     EXPECT_DOUBLE_EQ(gTraumaAt, -1e9);
     EXPECT_DOUBLE_EQ(gTraumaHitAt, -1e9);
+}
+
+// (#5638) A thief leaves a pile with a pack alone; a decayed grave takes its pack's contents with it.
+TEST(Combat, PacksAreNotStolenAndGoWithADecayedGrave) {
+    Combat_Reset();
+    Packs_Host() = PackTable{};
+    const uint32_t pk = Packs_Host().create(0);
+    InvSlot pouch{ "stone", 100 }; // any known item: the record makes it a pack (the pouch item is slice 2)
+    pouch.data = ItemData::SetInt("", "pk", (int)pk);
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, pouch, "alice-uuid"));
+    Vector3 at{};
+    std::vector<InvSlot> taken;
+    EXPECT_FALSE(Combat_PileNear("terra", { 0, 60000, 0 }, 5.0f, at));
+    EXPECT_FALSE(Combat_TakePileNear("terra", { 0, 60000, 0 }, 5.0f, taken));
+    Combat_Reset();
+    SaveAndLoad("grave terra 0 60000 0 -1 1 stone|pk=" + std::to_string(pk) + " 100 Grave 1\ngrave_mp 1 100 100 0 alice-uuid\n");
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, 101), 0);
+    EXPECT_EQ(Packs_Host().packs.count(pk), 1u);
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, 100 + kGraveDecaySeconds + 1), 1);
+    EXPECT_EQ(Packs_Host().packs.count(pk), 0u);
+    Packs_Host() = PackTable{};
+    Combat_Reset();
 }
 #endif

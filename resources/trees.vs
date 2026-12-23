@@ -45,7 +45,7 @@ void main()
     float s = instPosScale.w;
     // #1979: no two trees alike. Sub-hashes of the instance hash give each tree its height stretch (0.85-1.2x), crown
     // width (0.92-1.08x) and a lean of up to 4 degrees, a shear that keeps the base on the ground (GUESS ranges, tuned in
-    // playtests). The cull bound pads for the stretch (trees.cpp kVariationPad).
+    // playtests). The cull bound pads for the stretch (trees.cpp CullReach).
     float sy = 1.0, sxz = 1.0;
     vec3 leanDir = vec3(0.0);
     if (treeVariationOff < 0.5) {
