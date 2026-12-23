@@ -1155,7 +1155,7 @@ long long GeneratorStep(Machine& m, const MachineDef& def, int dt, long long nee
     return eu;
 }
 
-// (#4876) timers only: the last ApplyLayout's time by part, ms. "cells" to "adjacent" are inside BuildNets.
+// (#4876) timers only: the last ApplyLayout's time by part, ms. "cells" to "adjacent" are inside BuildNets or PatchNets.
 enum ApplyPhase { kApSame, kApMachines, kApGone, kApCells, kApFlood, kApPorts, kApGraphs, kApAssemble, kApAdjacent, kApBelts, kApTubes, kApRotation, kApKeep, kApPhases };
 constexpr const char* kApplyNames[kApPhases] = { "same", "machines", "gone", "cells", "flood", "ports", "graphs", "assemble", "adjacent", "belts", "tubes", "rotation", "keep" };
 std::array<float, kApPhases> applyMs{};
@@ -5854,7 +5854,8 @@ TEST(Factory, DISABLED_MachineEditCost4000) {
 
 // (#4876) PatchNets against BuildNets: two plots get the same random edits, one of them always rebuilt in full. Machines of
 // every kind that BuildNets looks at come, go and turn; a shaft goes from the middle of a line; conveyor and cable cells
-// split and join networks; now and then a sealed cache (which PatchNets leaves to BuildNets).
+// split and join networks; now and then a sealed cache (which PatchNets leaves to BuildNets). Every 40 steps a machine is put
+// on another's cell (PatchNets gives up part way), moved off it, and removed (patched again).
 TEST(Factory, PatchedNetworksEqualAFullRebuild) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
@@ -5878,6 +5879,7 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
     std::set<std::pair<int, int>> cable, conveyor;
     for (int i = 0; i < 60; ++i) { cable.insert({ next(kW), next(3) * 4 }); conveyor.insert({ next(kW), next(3) * 4 + 3 }); }
     bool shaft = true;
+    std::vector<Int3> extra; // (empty: none) a chest that is put on another machine's cell
     const int up = RotationPlot_OrientFor({ 0, 1, 0 });
     auto layout = [&](uint32_t plot, uint32_t version) {
         LayoutMsg L{};
@@ -5890,6 +5892,7 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
                 cells.push_back({ slotX(s) + dx, dy, slotZ(s) + dz });
             L.machines.push_back({ sl.part, sl.type }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
         }
+        if (!extra.empty()) { L.machines.push_back({ 100000, PartType::Chest }); L.machineCells.push_back(extra); L.machineVariant.push_back(""); }
         auto add = [&](int part, PartType t, Int3 at, int orient) { // the crank, a shaft and a millstone under it (#1269)
             RotationPartMsg rm;
             const Part pt = RotationPlot_PartAt(t, at, orient);
@@ -5911,10 +5914,23 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
     ApplyLayout(layout(1, 1));
     netsAlwaysFull = true; ApplyLayout(layout(2, 1)); netsAlwaysFull = false;
     const long patched0 = Factory_LayoutStats().netsPatched;
-    long long items = 0, powered = 0, fed = 0;
+    long long items = 0, powered = 0, fed = 0, nodes = 0;
+    int gaveUp = 0, resumed = 0;
+    bool overlapGaveUp = false;
     for (int step = 0; step < 600; ++step) {
-        const int what = next(20);
-        if (what < 2) { auto& line = what ? cable : conveyor; const std::pair<int, int> c{ next(kW), next(3) * 4 + (what ? 0 : 3) }; if (!line.erase(c)) line.insert(c); }
+        const int overlap = step % 40 - 20; // 0: onto a cell, 1: off it, 2: gone; no other line or shaft edit then
+        const int what = overlap >= 0 && overlap <= 2 ? -1 : next(20);
+        if (overlap == 0) {
+            int s = next(kSlots4);
+            while (!slots[s].present) s = (s + 1) % kSlots4;
+            int other = (s + 1) % kSlots4;
+            while (!slots[other].present) other = (other + 1) % kSlots4;
+            if (other != s) slots[other].present = false; // one gone in the same edit
+            extra = { { slotX(s), 2, slotZ(s) }, { slotX(s), 0, slotZ(s) } }; // a free cell first, then the shared one
+        }
+        else if (overlap == 1) extra = { { 4, 0, extra[1].z } }; // the free column between pairs
+        else if (overlap == 2) extra.clear();
+        else if (what < 2) { auto& line = what ? cable : conveyor; const std::pair<int, int> c{ next(kW), next(3) * 4 + (what ? 0 : 3) }; if (!line.erase(c)) line.insert(c); }
         else if (what == 2) { auto& line = next(2) ? cable : conveyor; const std::pair<int, int> c{ slotX(next(kSlotsX)) + next(2), next(kD) }; if (!line.erase(c)) line.insert(c); } // across the rows
         else if (what == 3) shaft = !shaft;
         else {
@@ -5923,7 +5939,17 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
             else if (next(3) == 0) slots[s].turn = (slots[s].turn + 1) % 3;
             else slots[s].present = false;
         }
+        const bool patchable = FindPlot(7, 1)->netsPatchable;
+        const long before = Factory_LayoutStats().netsPatched;
         ApplyLayout(layout(1, 2 + step));
+        const bool patched = Factory_LayoutStats().netsPatched != before;
+        if (overlap == 0) {
+            ASSERT_FALSE(patched) << step;
+            ASSERT_FALSE(FindPlot(7, 1)->netsPatchable) << step;
+            overlapGaveUp = patchable; // it was patchable, so PatchNets got as far as the shared cell
+            gaveUp += overlapGaveUp;
+        }
+        if (overlap == 2) resumed += overlapGaveUp && patched;
         netsAlwaysFull = true; ApplyLayout(layout(2, 2 + step)); netsAlwaysFull = false;
         PlotSim& a = *FindPlot(7, 1);
         PlotSim& b = *FindPlot(7, 2);
@@ -5940,6 +5966,7 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
             ASSERT_TRUE(x.a == y.a && x.b == y.b && x.capacity == y.capacity && x.length == y.length) << step;
         }
         ASSERT_EQ(a.machines.size(), b.machines.size()) << step;
+        nodes += (long long)a.powerGraph.nodes.size();
         int buckets = 0;
         for (size_t i = 0; i < a.machines.size(); ++i) {
             const Machine &x = a.machines[i], &y = b.machines[i];
@@ -5965,7 +5992,8 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
         if (HasFailure()) break;
     }
     EXPECT_GT(Factory_LayoutStats().netsPatched - patched0, 300) << "most edits keep the cables and conveyors";
-    EXPECT_GT(items, 1000); EXPECT_GT(powered, 1000); EXPECT_GT(fed, 50);
+    EXPECT_GT(items, 1000); EXPECT_GT(powered, 1000); EXPECT_GT(fed, 50); EXPECT_GT(nodes, 1000);
+    EXPECT_GT(gaveUp, 5); EXPECT_GT(resumed, 5);
     plots.clear(); plotIndexDirty = true; refunds.clear();
 }
 
