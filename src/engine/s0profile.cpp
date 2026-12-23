@@ -13,6 +13,14 @@ constexpr int kStep = 10;         // a section's length, in 1/5 m of way (a step
 constexpr double kLen = 2.0;      // the same, m
 constexpr double kG = 9.81, kManning = 0.03;
 constexpr double kFallM = 1.0;    // GUESS: a drop between two sections that ends fast flow (the plunge takes its energy)
+// The grid's own resistance: a narrow channel at a slant turns a corner in every column. Velocity heads lost a metre, at 45
+// degrees and up to kNarrowM wide, falling as the width squared; measured on settled windows of three rivers (2 to 10 m wide:
+// 0.10 to 0.16, over 10 m 0.03, along the grid 0.00 to 0.01).
+constexpr double kTurnLoss = 0.13, kNarrowM = 5.0;
+// GUESS: the ground beside the river that its water fills: this many columns out, and no deeper (past a bank it runs off down
+// a slope: a thin sheet, not a pool)
+constexpr int kSideReach = 32;
+constexpr int64_t kSideDeepUm = 1000000;
 constexpr double kHighM = 12.0;   // no level is looked for further over a section's bed
 
 struct Section {
@@ -20,6 +28,7 @@ struct Section {
     std::vector<double> bed;      // and their beds, the river's fall along the section taken out
     double way = 0, low = 0, fall = 0; // the columns' mean distance, lowest bed, the bed's fall a metre
     double rate = 0;              // m^3/s
+    double slant = 0;             // of its flow to the grid: 0 along it, 1 at 45 degrees
     double given = -1;            // the level, where most of its columns have one
     int below = -1;               // the section it flows into
     int above = -1;               // of those that flow into it, the one with the most water
@@ -53,8 +62,9 @@ double Head(const Section& s, double level) { // the energy level
 }
 double Slope(const Section& s, double level) { // friction, m per m
     const Flow1 f = Look(s, level);
-    if (f.carry < 1e-6) return 1e6;
-    return s.rate / f.carry * (s.rate / f.carry);
+    if (f.carry < 1e-6 || f.area < 1e-6) return 1e6;
+    const double narrow = std::min(1.0, kNarrowM / f.top), u = s.rate / f.area;
+    return s.rate / f.carry * (s.rate / f.carry) + kTurnLoss * s.slant * narrow * narrow * u * u / (2 * kG);
 }
 double Momentum(const Section& s, double level) {
     const Flow1 f = Look(s, level);
@@ -158,15 +168,38 @@ Profile SteadyProfile(const ProfileIn& in) {
         }
         sec.push_back(std::move(s));
     }
+    auto ahead = [&](const Section& s, auto&& middle, double& dx, double& dy) { // from the middle of the section two up to that two down
+        const Section *a = &s, *b = &s;
+        for (int k = 0; k < 2; ++k) {
+            if (a->above >= 0) a = &sec[(size_t)a->above];
+            if (b->below >= 0) b = &sec[(size_t)b->below];
+        }
+        double ax, ay, bx, by;
+        middle(*a, ax, ay);
+        middle(*b, bx, by);
+        dx = bx - ax;
+        dy = by - ay;
+        return dx * dx + dy * dy;
+    };
     for (Section& s : sec) { // the bed's fall over the section and its neighbours, out of the columns' beds
         const Section& a = s.above >= 0 ? sec[(size_t)s.above] : s, &b = s.below >= 0 ? sec[(size_t)s.below] : s;
-        if (a.way > b.way + 0.5) s.fall = std::clamp((a.low - b.low) / (a.way - b.way), 0.0, 0.3);
-        s.low = 1e12;
+        const double up = &a == &s ? 1e9 : (a.low - s.low) / std::max(0.5, a.way - s.way), down = &b == &s ? 1e9 : (s.low - b.low) / std::max(0.5, s.way - b.way);
+        if (up < 1e8 || down < 1e8) s.fall = std::clamp(std::min(up, down), 0.0, 0.3); // the lesser: a step beside it is not its own
         for (const int q : s.at) {
             s.bed.push_back(1e-6 * (double)in.bedUm[(size_t)q] - s.fall * (0.2 * way[(size_t)q] - s.way));
-            s.low = std::min(s.low, s.bed.back());
         }
+    }
+    for (Section& s : sec) {
+        s.low = *std::min_element(s.bed.begin(), s.bed.end());
         s.crit = Critical(s);
+        double dx, dy;
+        const double len2 = ahead(s, [W](const Section& o, double& x, double& y) {
+            x = y = 0;
+            for (const int q : o.at) { x += q % W; y += q / W; }
+            x /= (double)o.at.size();
+            y /= (double)o.at.size();
+        }, dx, dy);
+        if (len2 > 0.25) s.slant = 2 * std::abs(dx * dy) / len2;
     }
     auto cut = [&](const Section& s) { // the window's edge takes part of it: no measure of the channel
         return s.below >= 0 && s.above < 0 && 10 * s.at.size() < 6 * sec[(size_t)s.below].at.size();
@@ -218,16 +251,8 @@ Profile SteadyProfile(const ProfileIn& in) {
         out.critical += s.control && s.fast < 0;
         out.fast += s.fast >= 0;
         for (const int q : s.at) out.levelUm[(size_t)q] = (int64_t)std::floor(levelAt(s, q) * 1e6);
-        // toward the water two sections down, from two up
-        const Section *a = &s, *b = &s;
-        for (int k = 0; k < 2; ++k) {
-            if (a->above >= 0) a = &sec[(size_t)a->above];
-            if (b->below >= 0) b = &sec[(size_t)b->below];
-        }
-        double ax, ay, bx, by;
-        middle(*a, ax, ay);
-        middle(*b, bx, by);
-        const double len = std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+        double dx, dy;
+        const double len = std::sqrt(ahead(s, middle, dx, dy));
         const Flow1 f = Look(s, s.fast >= 0 ? s.fast : s.level);
         if (len < 0.5 || f.carry < 1e-6) continue;
         for (size_t k = 0; k < s.at.size(); ++k) {
@@ -235,9 +260,23 @@ Profile SteadyProfile(const ProfileIn& in) {
             if (h <= 0) continue;
             const double c = 1e-4 * swe::CbrtE4((int64_t)(h * 1e6));
             const double v = std::min(s.rate / (f.carry * kManning) * c * c, 15.0); // Manning's share of the discharge
-            out.velX[(size_t)s.at[k]] = (int64_t)(v * (bx - ax) / len * 1e9);
-            out.velY[(size_t)s.at[k]] = (int64_t)(v * (by - ay) / len * 1e9);
+            out.velX[(size_t)s.at[k]] = (int64_t)(v * dx / len * 1e9);
+            out.velY[(size_t)s.at[k]] = (int64_t)(v * dy / len * 1e9);
         }
+    }
+    // the low ground beside the river, as far as its water reaches over it
+    std::vector<int> front, next;
+    for (int q = 0; q < N; ++q)
+        if (out.levelUm[(size_t)q] > in.bedUm[(size_t)q]) front.push_back(q);
+    for (int k = 0; k < kSideReach && !front.empty() && !in.side.empty(); ++k, front.swap(next)) {
+        next.clear();
+        for (const int q : front)
+            each(q, [&](int n, int step) {
+                const int64_t level = out.levelUm[(size_t)q], bed = in.bedUm[(size_t)n];
+                if (step != 5 || !in.side[(size_t)n] || out.levelUm[(size_t)n] >= 0 || bed >= level || level - bed > kSideDeepUm) return;
+                out.levelUm[(size_t)n] = level;
+                next.push_back(n);
+            });
     }
     return out;
 }
@@ -282,6 +321,26 @@ TEST(S0Profile, AnEvenChannelRunsAtItsNormalDepth) {
     EXPECT_NEAR((double)p.velX[22 * 64 + 30] * 1e-9, -1.0 / 0.787, 0.05); // west
     EXPECT_NEAR((double)p.velY[22 * 64 + 30] * 1e-9, 0.0, 0.01);
     EXPECT_EQ(p.levelUm[10 * 64 + 30], -1);
+}
+
+// Low ground beside the channel stands at the river's level; a hole deeper than a metre, and ground over the level, do not.
+TEST(S0Profile, LowGroundBesideTheRiverFills) {
+    ProfileIn in;
+    in.W = 32;
+    in.bedUm.assign(32 * 32, 5000000);
+    in.rateMm3s.assign(32 * 32, 0);
+    in.levelUm.assign(32 * 32, -1);
+    in.side.assign(32 * 32, 1);
+    for (int i = 0; i < 32; ++i)
+        for (int j = 10; j < 14; ++j) { in.bedUm[(size_t)j * 32 + i] = 3000000; in.rateMm3s[(size_t)j * 32 + i] = 2000000000; }
+    for (int j = 10; j < 14; ++j) { in.levelUm[(size_t)j * 32] = 3800000; in.outlets.push_back(j * 32); }
+    for (int j = 14; j < 20; ++j) in.bedUm[(size_t)j * 32 + 16] = 3300000;
+    in.bedUm[9 * 32 + 16] = 1000000;
+    const Profile p = s0sites::SteadyProfile(in);
+    EXPECT_EQ(p.levelUm[19 * 32 + 16], p.levelUm[13 * 32 + 16]);
+    EXPECT_GT(p.levelUm[19 * 32 + 16], 3700000);
+    EXPECT_EQ(p.levelUm[20 * 32 + 16], -1);
+    EXPECT_EQ(p.levelUm[9 * 32 + 16], -1);
 }
 
 // A step of 0.8 m: critical depth (q^2 / g)^(1/3) = 0.467 m at its edge, slow flow above it, and a pool below at the outlet's level.

@@ -11,7 +11,7 @@
 // pass found (a hydraulic jump). A drop of over a metre between two sections is a fall: the water under it starts anew.
 //
 // What it leaves out, the settling still finds: the level's tilt across a bend, eddies, the grid's own resistance on a
-// slanting narrow channel, water beside the river's columns, 3D falls.
+// slanting narrow channel beyond a mean loss, 3D falls.
 // Doubles, with + - * / and square roots only: the same result on every machine (no fused operations, no fast-math).
 
 #include <cstdint>
@@ -24,11 +24,12 @@ struct ProfileIn {
     std::vector<int64_t> bedUm;     // the solver's bed
     std::vector<int64_t> rateMm3s;  // the river's discharge there; 0: not a river's column, or not simulated
     std::vector<int64_t> levelUm;   // the level where it is given (the outlets', water that stands already); -1: to find
+    std::vector<uint8_t> side;      // 1: ground the river may stand over where it is lower than its level; empty: none
     std::vector<int> outlets;       // the columns the river leaves by; without a level there, the critical depth
 };
 
 struct Profile {
-    std::vector<int64_t> levelUm;   // of the water surface; -1: none found (no way down to an outlet)
+    std::vector<int64_t> levelUm;   // of the water surface, the ground beside the river included; -1: none found (no way down to an outlet)
     std::vector<int64_t> velX, velY; // of the column's water, 1e-9 m/s
     int sections = 0, critical = 0, fast = 0; // how many; at critical depth; in supercritical flow
 };

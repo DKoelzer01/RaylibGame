@@ -500,8 +500,10 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
     in.rateMm3s.assign(col.size(), 0);
     in.levelUm.assign(col.size(), -1);
     in.outlets = outlets;
+    in.side.assign(col.size(), 0);
     bool any = false;
     for (size_t q = 0; q < col.size(); ++q) {
+        in.side[q] = !b.wall[q] && col[q].flow == Flow::None && col[q].depthUm == 0 && known[q].total < 0;
         if (b.wall[q] || col[q].flow == Flow::None) continue;
         in.rateMm3s[q] = col[q].riverMm3s;
         if (known[q].total >= 0) in.levelUm[q] = b.trueUm[q] + known[q].total;
