@@ -76,6 +76,8 @@ public:
     bool bandRange(Scene& world, double& dmin, double& dmax) const;
 
     DVec3 rockPosition(int index) const; // world space, now
+    // (#1279) The voxel body of a rock, promoting it now if needed (a client mirroring a captured rock); null if no such rock.
+    Planetoid* ensurePromoted(Scene& world, int rock);
     // The parent body while it is loaded (else null): frames read it for a demoted rock's pose (Plan 11 F6, #1698).
     const Planetoid* parentBody() const;
     int promotedCount() const { return (int)promoted.size(); }
@@ -113,6 +115,9 @@ private:
     std::vector<unsigned int> vao, vbo;              // per mesh variant and detail level
     std::vector<int> instCount;
 };
+
+// (#1279) Promoted rocks (rock -> body id) that count toward the promotion cap: all but the captured ones.
+int RingSlotsUsed(const std::unordered_map<int, uint64_t>& promoted);
 
 // Gravity of ring rocks (and hand-placed huge ones): low, growing slowly with size (the asteroid
 // rule would give a 1 km rock nearly Earth gravity).

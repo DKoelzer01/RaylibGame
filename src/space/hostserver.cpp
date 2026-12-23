@@ -5,6 +5,7 @@
 #include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
+#include "rocktug.h"
 #include "netguard.h"
 #include "textsafe.h"
 #include "tome.h"
@@ -765,6 +766,19 @@ namespace {
         caravanSentRev = Caravan_StateRev(); lastCaravanSend = SimTick();
         const MsgCaravanState m = Caravan_StateMsg();
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendCaravanTo(conn, it->second, world, m);
+    }
+    // (#1279) The rocks the tugs hold: the whole set when it changes and once a second (which also covers a ring rock a
+    // client had not built yet); a joining client gets it at once.
+    std::vector<std::pair<uint64_t, bool>> rockTugSent;
+    long long rockTugSentAt = 0;
+    bool rockTugForce = false; // a player joined: send even if unchanged
+    void SendRockTugs(Scene& world) {
+        const MsgRockTugState m = RockTug::State(world.objects);
+        std::vector<std::pair<uint64_t, bool>> now;
+        for (const NetTugRock& k : m.rocks) now.push_back({ k.id, k.tethered });
+        if (!rockTugForce && now == rockTugSent && (now.empty() || SimTick() - rockTugSentAt < 60)) return;
+        rockTugSent = now; rockTugSentAt = SimTick(); rockTugForce = false;
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -2607,6 +2621,7 @@ namespace {
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
         SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
+        rockTugForce = true; // (#1279) the next tick sends the held rocks to everyone, the new player too
     }
 
     // ---- Terrain edits (#329) ----
@@ -4276,6 +4291,7 @@ void Host_Update(Scene& world) {
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
+    SendRockTugs(world);  // (#1279)
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -4327,6 +4343,7 @@ void Host_Stop() {
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
     treePlantChanges.clear();
     caravanSentRev = 0;
+    rockTugSent.clear(); rockTugForce = false;
     gNetRole = NetRole::Offline;
 }
 

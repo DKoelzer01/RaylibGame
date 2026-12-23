@@ -124,6 +124,7 @@ public:
     // (CaptureStep, world.cpp). Not saved: a reload returns it to its analytic orbit.
     bool captured = false;
     double capturedAccum = 0.0;  // (captured) seconds not yet integrated, kept under one kCaptureStep
+    double tetheredAt = -1.0;    // (#1279 part 4) world time a rock tug tethered it; -1: not tethered (free, or anchored)
     std::shared_ptr<const DensityField> field;           // immutable, shared with workers
     // Flat (open-world) bodies: +Y up, constant gravity, LOD tiled around the camera within the
     // height band [minHeight, maxHeight] instead of a sphere of `radius`.

@@ -130,6 +130,7 @@ struct NetClient {
     MsgBarterResult lastBarter;
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgCaravanState lastCaravan; // (#3700) the last one, as sent
+    int rockTugMsgs = 0; MsgRockTugState lastRockTug;  // (#1279) the host's held rocks
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer

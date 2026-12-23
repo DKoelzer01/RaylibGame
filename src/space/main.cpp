@@ -157,6 +157,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "questtree.h"
 #include "ring_test.h"
 #include "rocket.h"
+#include "rocktug.h"  // (#1279)
 #include "jobsystem.h"
 #include "rocket_test.h"
 #include "blueprint.h"
@@ -11494,6 +11495,7 @@ int main(int argc, char** argv)
             {
             MAIN_BUDGET("factory", 1.0); // the factory's main-thread side: sync, research, magic, blueprints
             Factory::Sync(world);                                // machine layouts in, items out
+            RockTug::Update(world);                               // (#1279) rock tugs tether and anchor Belt rocks
             ResearchLabs_Update(world, SimTime());                // (#1193) labs: steered to their team's queue, their units counted
             ResearchGate_Update();                                // (#1271 L6b) machine recipes the research has not unlocked
             MagicMachines_Update(world, SimTime());               // (#1252) magic: siphons on their nodes, the research table's reach

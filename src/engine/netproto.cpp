@@ -39,6 +39,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::BarterResult: return "barter result";
         case NetMsg::CaravanState: return "caravan state"; // (#3781)
         case NetMsg::ForgeAction: return "forge action"; case NetMsg::ForgeState: return "forge state"; // (#1613)
+        case NetMsg::RockTugState: return "rock tug state"; // (#1279)
         case NetMsg::Study: return "study"; // (#5327)
         case NetMsg::RitualRequest: return "ritual request"; case NetMsg::RitualResult: return "ritual result"; // (#5443)
         case NetMsg::GlyphCast: return "glyph cast"; // (#5443)
@@ -734,6 +735,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::CaravanState: { MsgCaravanState m; return NetRead(r, m); } // (#3781)
         case NetMsg::ForgeAction: { MsgForgeAction m; return NetRead(r, m); } // (#1613)
         case NetMsg::ForgeState: { MsgForgeState m; return NetRead(r, m); } // (#1613)
+        case NetMsg::RockTugState: { MsgRockTugState m; return NetRead(r, m); } // (#1279)
         default: return false;
     }
 }
@@ -1346,6 +1348,28 @@ bool NetRead(NetReader& r, MsgForgeState& m) {
     }
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgRockTugState& m) { // (#1279)
+    Id(w, NetMsg::RockTugState); w.f64(m.worldTime);
+    const size_t n = std::min(m.rocks.size(), kNetRockTugMax);
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) {
+        const NetTugRock& k = m.rocks[i];
+        w.varu(k.id); w.f64(k.pos.x); w.f64(k.pos.y); w.f64(k.pos.z); w.f32(k.vel.x); w.f32(k.vel.y); w.f32(k.vel.z); w.boolean(k.tethered);
+    }
+}
+bool NetRead(NetReader& r, MsgRockTugState& m) {
+    m.worldTime = r.f64();
+    const uint64_t n = r.varu();
+    if (!r.ok || n > kNetRockTugMax || !std::isfinite(m.worldTime)) return r.ok = false;
+    m.rocks.assign((size_t)n, {});
+    for (NetTugRock& k : m.rocks) {
+        k.id = r.varu(); k.pos.x = r.f64(); k.pos.y = r.f64(); k.pos.z = r.f64();
+        k.vel.x = r.f32(); k.vel.y = r.f32(); k.vel.z = r.f32(); k.tethered = r.u8() != 0;
+        if (!k.id || !std::isfinite(k.pos.x + k.pos.y + k.pos.z) || !std::isfinite(k.vel.x + k.vel.y + k.vel.z)) r.ok = false;
+    }
+    return Done(r);
+}
+
 void NetWrite(NetWriter& w, const MsgFlareThrow& m) {
     Id(w, NetMsg::FlareThrow); w.u32(m.id); w.varu(m.body); w.pos(m.from); w.f32(m.vel.x); w.f32(m.vel.y); w.f32(m.vel.z);
 }
@@ -2709,6 +2733,7 @@ TEST(FuzzNet, MutatedRealMessagesStayBounded) {
     { MsgSyncData m; m.snapshot = 1; m.entry = 2; m.offset = 0; m.size = 300; m.bytes.assign(300, 7); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
     { MsgGraves m; m.graves.push_back({ 1, "terra", DVec3{ 1, 2, 3 }, "a", "b", 1, 5 }); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
     { MsgTeamState m; m.team = 1; m.name = "t"; m.members = { { "x", true, false, true, 50.0f } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgRockTugState m; m.worldTime = 12.5; m.rocks = { { 9000000000ull, DVec3{ 4.0e6, 1.0, -2.0 }, { 1.0f, 0.0f, 2.0f }, true } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); } // (#1279)
     { MsgCaravanState m; m.seq = 2; m.active = true; m.visitId = 1; m.visitEnd = 500.0; m.body = 42; m.stand = DVec3{ 1, 2, 3 }; m.goods = { { "stone", 17 }, { "egg", 5 } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); } // (#3781)
     const int iters = Fuzz::Iterations(20000);
     const uint32_t seed = Fuzz::Seed(3527);

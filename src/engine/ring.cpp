@@ -204,6 +204,13 @@ Planetoid* RingSystem::promotedBody(int rock) const {
     return it == promoted.end() ? nullptr : Planetoid::find(it->second);
 }
 
+Planetoid* RingSystem::ensurePromoted(Scene& world, int rock) {
+    if (Planetoid::find(parentId) != parent || rock < 0 || rock >= (int)rocks.size() || rocks[rock].radius <= 0.0f) return nullptr;
+    if (Planetoid* body = promotedBody(rock)) return body;
+    promote(world, rock);
+    return promotedBody(rock);
+}
+
 int RingSystem::nearestRock(DVec3 w, double* distance) const {
     if (bins.empty()) return -1;
     const DVec3 rel = w - parent->worldPos;
@@ -218,27 +225,39 @@ int RingSystem::nearestRock(DVec3 w, double* distance) const {
     return best;
 }
 
+int RingSlotsUsed(const std::unordered_map<int, uint64_t>& promoted) {
+    int n = 0;
+    for (const auto& kv : promoted) {
+        const Planetoid* body = Planetoid::find(kv.second);
+        if (!body || !body->captured) ++n;
+    }
+    return n;
+}
+
 static double PromoteReach(const RingRock& r) { return std::max(250.0, 14.0 * r.radius) + r.radius; }
 
 void RingSystem::update(Scene& world, const std::vector<DVec3>& foci) {
     if (Planetoid::find(parentId) != parent) return;
     if (foci.empty()) return;
     if (bins.empty() || fabs(WorldTime() - binnedAt) > kRebinSeconds) rebin();
-    // Demote rocks left behind by every focus (not those with a build plot: its machines need the body).
+    // Demote rocks left behind by every focus (not those with a build plot: its machines need the body; nor a captured
+    // rock (#1279): it has left the orbit its instance would draw on).
     for (auto it = promoted.begin(); it != promoted.end();) {
         Planetoid* body = Planetoid::find(it->second);
         const int rock = it->first;
         if (!body) { it = promoted.erase(it); continue; }
         double d = 1e300;
         for (const DVec3& f : foci) d = std::min(d, (body->worldPos - f).length());
-        if (d > 1.6 * PromoteReach(rocks[rock]) && !(body->plots && body->plots->hasContent())) {
+        if (d > 1.6 * PromoteReach(rocks[rock]) && !(body->plots && body->plots->hasContent()) && !body->captured) {
             it = promoted.erase(it);
             demote(world, rock, body);
         } else ++it;
     }
     // Promote rocks near each focus, nearest first, up to kMaxPromoted per focus (#318: every player gets the rocks
-    // around them, however many are already up around the others).
+    // around them, however many are already up around the others). A captured rock
+    // is never demoted, so it takes no slot (#1279).
     const int cap = kMaxPromoted * (int)foci.size();
+    int used = RingSlotsUsed(promoted);
     for (const DVec3& focus : foci) {
         const DVec3 rel = focus - parent->worldPos;
         const double ang = atan2(rel.z, rel.x);
@@ -252,9 +271,11 @@ void RingSystem::update(Scene& world, const std::vector<DVec3>& foci) {
         std::sort(want.begin(), want.end());
         int mine = 0; // this focus's rocks, counting those already up
         for (const auto& w : want) {
-            if (mine >= kMaxPromoted || (int)promoted.size() >= cap) break;
+            const Planetoid* body = promotedBody(w.second);
+            if (body && body->captured) continue;
+            if (mine >= kMaxPromoted || used >= cap) break;
             ++mine;
-            if (!promoted.count(w.second)) promote(world, w.second);
+            if (!promoted.count(w.second)) { promote(world, w.second); ++used; }
         }
     }
 }
@@ -515,3 +536,18 @@ int RingSystem::clearLane(double orbitR, double h, double bodyRadius) {
     bins.clear(); // rebuilt without them
     return n;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(RingSystem, CapturedRocksTakeNoPromotionSlot) {
+    std::vector<std::unique_ptr<Planetoid>> bodies;
+    std::unordered_map<int, uint64_t> promoted;
+    for (int i = 0; i < 17; ++i) {
+        bodies.push_back(std::make_unique<Planetoid>("unit", DVec3(i * 100.0, 0.0, 0.0), Vector3{ 0, 0, 0 }, 1.0f, 42u, 10.0f));
+        bodies.back()->captured = i < 16;
+        promoted[i] = bodies.back()->id;
+    }
+    EXPECT_EQ(RingSlotsUsed(promoted), 1);
+}
+#endif
