@@ -122,6 +122,9 @@ enum class NetMsg : uint8_t {
     RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
     Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
+    ChargeFx = 93,      // server -> joined players within 150 m (#4235): an explosion (later a lit fuse) to show and hear
+    AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
+    Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102-105 are other branches')
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -302,11 +305,12 @@ struct MsgMapPin { // #1886: the team's pins come back in the store's "pins" sec
     float dir[3] = { 0, 1, 0 };            // body-local unit direction (f32: a unit vector's int16 is ~2 m on a 60 km planet)
 };
 struct MsgResearchQueue { uint8_t op = 1; std::string node; }; // #1886: op as ResearchQueueOp (1 add, 2 remove, 3 up); the store answers
+struct MsgAssembleRequest { std::string cls, head, handle, binding; }; // (#5589) binding "" = the class default
 struct MsgCraftRequest { uint32_t recipe = 0; std::string output; uint8_t count = 1; bool useChests = false; bool recursive = false; }; // recursive (#946): the server plans and crafts the missing intermediates first (#928) // useChests (#854): what the inventory lacks, from the chests near the player // #338 (output: a check that both sides mean the same recipe)
 // #332. action: 1 insert item (count), 2 insert all it takes, 3 insert fuel (item, count), 4 extract the outputs,
 // 5 take one slot (slot, which: 0 inputs, 1 outputs, 2 fuel), 6 watch (its screen opened), 7 unwatch.
 // The highest action the reader takes (8-16: machineact.h, which asserts its codes fit; 14 is staging's alternate recipe, #2169; #2326: 11/12 were both the assembler's and the dungeon's; 19: a milestone hand-in at a lab, #3770).
-constexpr int kNetMachineActionMax = 19;
+constexpr int kNetMachineActionMax = 21;
 struct MsgMachineAction { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; uint8_t action = 0; std::string item; uint16_t count = 0; uint8_t slot = 0, which = 0; std::string data; }; // data (#1446 2b): insert that one item (actions 1, 8)
 struct MsgMachineView { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; MachineView view; };
 struct MsgMachineStates { uint64_t body = 0; uint32_t plot = 0; std::vector<int32_t> working; std::vector<std::pair<int32_t, std::string>> anvils; std::vector<int32_t> stalled, unpowered; std::vector<uint8_t> rates; }; // (#3913) anvils: (part, the item name of the piece the anvil shows); (#3914) stalled: parts stopped for a reason (not idle, not working, not no-load), unpowered: those of them stopped for no power; (#4211) rates: working parts' percents (0..100), parallel to working
@@ -336,7 +340,7 @@ struct NetClaim { uint32_t id = 0; int32_t team = 0; std::string teamName; uint3
 struct MsgClaims { std::vector<NetClaim> claims; }; // (#343) every claim (the full list: replaces)
 struct MsgSkillState { std::string text; }; // (#920) Skills_SaveText of the player's skills (the whole state: replaces the client's)
 struct MsgMagicState { std::string text; }; // (#2400) MagicSight_SaveText + Potion_SaveText of the player (the whole state: replaces the client's)
-struct MsgSkillSpend { std::string perk; }; // (#920) a perk id (skills.txt)
+struct MsgSkillSpend { std::string perk; }; // (#920) a perk id (skills.txt), or (#5648) "retrain:<skill id>"
 struct MsgSkillSlot { std::string perk; bool slot = true; }; // (#3377) a keystone's id: slot it (true) or take it out (false); the server's SkillState answers
 struct MsgGearBench { uint8_t op = 0; std::string item, data, affix, item2, data2; }; // (#3353) op 1 salvage, 2 add affix, 3 reroll the affixes, 4 raise the rarity by one, 5 transfer the copy's affixes onto the plain same-or-higher-tier copy item2 + data2 (sent only for op 5; #3354); the copy as item class + record (as MsgSetGem); affix is the affix id for op 2 (empty for the others)
 struct MsgTrapFx {
@@ -385,10 +389,18 @@ struct MsgSpellFx {
 // (#3907) a methane pocket set off on the host, to the clients near it: there it burns off and its blast shows.
 // id: the pocket's id; body: the planetoid's NetId; local: the centre, body-local (m); radius (m).
 struct MsgCaveGasBlast { uint32_t id = 0; uint64_t body = 0; DVec3 local{}; float radius = 0.0f; };
+// (#4235) an explosive charge's event on the host, to the clients near it. kind: kChargeFxFuse (a fuse was lit; no
+// sender yet) or kChargeFxBlast; a client ignores a kind it doesn't know. body: the planetoid's NetId; local: the
+// centre, body-local (m); radius: the blast radius (m); fuseTenths: the fuse left, in tenths of a second (0 for a blast).
+constexpr uint8_t kChargeFxFuse = 0, kChargeFxBlast = 1;
+struct MsgChargeFx { uint8_t kind = kChargeFxBlast; uint64_t body = 0; DVec3 local{}; float radius = 0.0f; uint16_t fuseTenths = 0; };
 // (#4032) Trade: a joined client's accepted trade goes to the host as a command; the host re-validates
 // it against the trader's stock and answers.
 struct MsgTradeRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item; int64_t qty = 0; int64_t price = 0; };
-struct MsgTradeResult { uint32_t reqId = 0; bool applied = false; std::string reason; }; // reason empty when applied
+struct MsgTradeResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t filled = 0, purse = 0; }; // reason empty when applied; (#5643) filled: units moved (a short trader takes part of a sale), purse: the trader's copper after
+// (#5643) The player's copper, what the two traders can still pay, and the relationship's best prices with the stand-in
+// trader in % of list (0: unknown).
+struct MsgWallet { int64_t copper = 0, caravanPurse = 0, traderPurse = 0; uint16_t payPct = 0, receivePct = 0; };
 // (#333) the fluid lockstep wire (docs/notes/water-lockstep-netcode-plan.md): the host owns the fluid clock and its state
 // hash; clients step to the stamped tick and compare hashes, and a diverged or lagging client asks for a resync.
 // An unknown FluidAction kind is ignored by the receiver, like SpellFx, so new kinds need no protocol number.
@@ -411,7 +423,7 @@ struct MsgBarterRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item
 constexpr size_t kNetCaravanGoodsMax = 32;
 struct NetCaravanGood { std::string item; int64_t stock = 0; };
 struct MsgCaravanState { uint32_t seq = 0; bool active = false; uint32_t visitId = 0; double visitEnd = 0.0; uint64_t body = 0; DVec3 stand{}; std::vector<NetCaravanGood> goods; };
-struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t copper = 0; }; // (#3781) copper: the player's ledger after
+struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string reason; int64_t copper = 0, filled = 0, purse = 0; }; // (#3781) copper: the player's wallet after; (#5643) filled, purse as MsgTradeResult
 // (#1613 slice 4) A joined smith at an anvil. op 1: one stroke (stroke 0..4 = ForgeStroke, x 0..11, y 0..7, dx and dy -1..1);
 // 2: the piece is done; 3: Quick forge on, 4: off; 5: one strike of a Quick forge. Never a skill cap or a hammer: the host reads
 // the player's own Smithing level and held hammer. ForgeState: active 0 = no session on that anvil (the grid fields are then 0).
@@ -512,7 +524,7 @@ const char* NetEditRefusalText(NetEditRefusal r);
 struct MsgEditRefused { uint32_t seq = 0; NetEditRefusal why = NetEditRefusal::Reach; };
 // > 0 added, < 0 taken (fractional, as the inventory). (#1446) With data: one item with its own record (itemdata.h): +1 added,
 // -1 taken (the cell holding that record), 0 its record changed to newData (wear, sockets).
-struct MsgInventoryDelta { std::string item; double amount = 0.0; std::string data, newData; int64_t fresh = -1; /* (#3906) ticks the added stack stays fresh (Inventory::spoil); -1: untracked, the client computes it from shelf days */ };
+struct MsgInventoryDelta { std::string item; double amount = 0.0; std::string data, newData; int64_t fresh = -1; /* (#3906) ticks the server's stacks of a plain item stay fresh, by amount (Inventory::freshOf); -1: untracked or none held */ };
 // Building (#330): as terrain edits. The client asks to place a part (into a plot, or a new plot anchored at a body-local
 // point) or to break one; the server checks reach, the part, its room and its cost on that player's inventory, applies
 // it, refunds or charges (InventoryDelta), and sends PlotEdits to everyone in its order. A new plot comes first as its
@@ -554,8 +566,12 @@ struct MsgPartRequest {
 enum class NetPartRefusal : uint8_t { Reach, Cost, Blocked, NoPlot, NoPart, Body, Kind, Rate, Claim, Count }; // Claim (#343)
 const char* NetPartRefusalText(NetPartRefusal r);
 struct MsgPartRefused { uint32_t seq = 0; NetPartRefusal why = NetPartRefusal::Reach; };
+// (#5621) A Place with session 0 and seq kPlotEditGroundSent is a part of a world structure the server built: its ground,
+// foundation included, comes as TerrainEdits, so the client places the part as sent and lays no foundation. A build that
+// does not know the marker lays its own and its ground differs from the server's.
+constexpr uint32_t kPlotEditGroundSent = 1;
 struct MsgPlotEdit {
-    uint32_t session = 0, seq = 0;    // whose request (0: the server's own)
+    uint32_t session = 0, seq = 0;    // whose request (0: the server's own; then seq 0, or kPlotEditGroundSent)
     NetPartOp op = NetPartOp::Place;
     uint64_t body = 0;
     uint32_t plot = 0;
@@ -683,6 +699,8 @@ void NetWrite(NetWriter& w, const MsgMapPin& m);
 bool NetRead(NetReader& r, MsgMapPin& m);
 void NetWrite(NetWriter& w, const MsgResearchQueue& m);
 bool NetRead(NetReader& r, MsgResearchQueue& m);
+void NetWrite(NetWriter& w, const MsgAssembleRequest& m);
+bool NetRead(NetReader& r, MsgAssembleRequest& m);
 void NetWrite(NetWriter& w, const MsgCraftRequest& m);
 bool NetRead(NetReader& r, MsgCraftRequest& m);
 void NetWrite(NetWriter& w, const MsgMachineAction& m);
@@ -743,10 +761,14 @@ void NetWrite(NetWriter& w, const MsgSpellFx& m);
 bool NetRead(NetReader& r, MsgSpellFx& m);
 void NetWrite(NetWriter& w, const MsgCaveGasBlast& m);
 bool NetRead(NetReader& r, MsgCaveGasBlast& m);
+void NetWrite(NetWriter& w, const MsgChargeFx& m);
+bool NetRead(NetReader& r, MsgChargeFx& m);
 void NetWrite(NetWriter& w, const MsgTradeRequest& m);
 bool NetRead(NetReader& r, MsgTradeRequest& m);
 void NetWrite(NetWriter& w, const MsgTradeResult& m);
 bool NetRead(NetReader& r, MsgTradeResult& m);
+void NetWrite(NetWriter& w, const MsgWallet& m); // (#5643)
+bool NetRead(NetReader& r, MsgWallet& m);
 void NetWrite(NetWriter& w, const MsgFluidStamp& m); // (#333)
 bool NetRead(NetReader& r, MsgFluidStamp& m);
 void NetWrite(NetWriter& w, const MsgFluidMismatch& m);

@@ -60,6 +60,7 @@ int Structures_SitesBuilt();          // tests: sites built by the world placeme
 int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)
 double Structures_LastUpdateMs();     // tests (#1791): main-thread ms of the last Structures_Update
 int Structures_FoundationFoldDispatches(); // tests (#3319)
+bool Structures_TestRiftEnd(const Planetoid& body, int k, Vector3& at, Vector3& start); // tests (#3859): rift end k and the body's start
 // (#1641 slice 2c) A breakable prop of a dungeon room (a template part with "loot <table>") was just broken: the items its table
 // gives, rolled now (false: it was no prop). The authority calls it; the caller hands the items to the breaker.
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out);
@@ -71,7 +72,7 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
 // (#1692) the same within 3000 m of player.nearest; for survival.cpp.
 bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
-// Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
+// Cost: gate_relics.txt pieces + one build material block for each arch part not standing yet; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
 // HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
 enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed, HostOnly };

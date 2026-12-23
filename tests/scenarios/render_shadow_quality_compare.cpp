@@ -1,6 +1,6 @@
 // render/shadow-quality-compare (#4881): fixed cameras and suns, each view grabbed at two Shadow quality levels in the same
 // run (run with RAYLIBGAME_SLIDE_SHOTS=DIR, --no-hud --native-window: DIR gets render_shadow-quality-compare-<name>.png).
-// "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal, not in the menu yet, has no sun
+// "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal has no sun
 // shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "cavewater-high" /
 // "cavewater-minimal": close over the water that came to rest in that cave, by two torches. "room-high" / "room-minimal":
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
@@ -9,11 +9,14 @@
 // under an open-sided roof out into the open. "roofedge-low-*": the same, tipped up to show the
 // roof, with the sun 15 degrees up behind the camera, shining in under it. "wallparts-*": blocks and micro blocks touching and 2.5 m out from a plain 5 m
 // wall, no roof, the sun on their side of it. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
-// up (the other views: 25). Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
+// up (the other views: 25). "preset-*" / "oldmin-*" (#5604): views drawn with the whole minimum preset, and with the preset as
+// it was before (Low shadows, SSAO, contact shadows and bloom on, trees full to 400 m, anisotropy 8). Run without
+// RAYLIBGAME_SETTINGS=min, which would draw the "oldmin" views with the new preset too. Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
 #include "scenario.h"
 #include "animals.h"
 #include "biomevariants.h"
 #include "fluid.h"
+#include "menus.h"
 #include "plots.h"
 #include "scene.h"
 #include "trees.h"
@@ -36,6 +39,15 @@ void PinCreatures() {
 }
 
 void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
+
+// (#5604) Draws with the minimum preset, or with the preset as it was before; `settings` is left as it was.
+void Preset(bool old) {
+    const GameSettings saved = settings;
+    Settings_FillMin(settings);
+    if (old) { settings.shadowQuality = 0; settings.ssao = settings.contactShadows = settings.bloom = true; settings.treeNear = 400; settings.terrainAniso = 8; }
+    Settings_ApplyGraphics();
+    settings = saved;
+}
 
 // The water that came to rest in the cave: the wet point under the passage nearest the pour, seen from towards the passage's
 // middle, with a torch on either side (the cave is black without a light).
@@ -193,7 +205,7 @@ SCENARIO("render/shadow-quality-compare") {
     s.tags = { "world" };
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
-    s.timeout = 1700.0;
+    s.timeout = 3000.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("locate", 30.0, [](ScenarioCtx& c) {
@@ -311,5 +323,40 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("forest-dusk-high", &S.forest, 2, false, 4.0f, true);
     AddView("forest-dusk-minimal", &S.forest, 0, true, 4.0f, true);
 
-    s.step("restore", 1.0, [](ScenarioCtx&) { Level(2, false); return true; });
+    // (#5604) The same view with the minimum preset and with the old one.
+    auto AddPreset = [&s](const char* label, const View* view, float elev = 25.0f, bool sideways = false) {
+        for (bool old : { false, true }) {
+            const std::string name = std::string(old ? "oldmin-" : "preset-") + label;
+            auto idleAt = std::make_shared<double>(-1.0);
+            s.step(name + ": settle", 150.0, [view, old, elev, sideways, idleAt](ScenarioCtx& c) {
+                Preset(old);
+                Sun(c, *view, elev, sideways);
+                PinCreatures();
+                c.camera(view->eye, view->target, view->up);
+                c.waitingFor("the view's terrain built (an idle world), then 2 s");
+                if (*idleAt < 0 && c.t > 1.0 && (WorldIdle() || c.t > 90.0)) *idleAt = c.t;
+                return *idleAt >= 0 && c.t > *idleAt + 2.0;
+            });
+            s.step(name + ": grab", 30.0, [view, old, elev, sideways, name](ScenarioCtx& c) {
+                Preset(old);
+                Sun(c, *view, elev, sideways);
+                PinCreatures();
+                c.camera(view->eye, view->target, view->up);
+                c.check(name + ": the shadow level is set", Scene_ShadowsMinimal() == !old);
+                c.grab(name);
+                c.keepCapture("the minimum preset beside the old one, a look for a person to judge");
+                return true;
+            });
+        }
+    };
+    AddPreset("far", &S.far);
+    AddPreset("room", &S.room);
+    AddPreset("wallparts", &S.wallParts, 135.0f);
+    AddPreset("cave", &S.cave);
+    AddPreset("cavewater", &S.caveWet);
+    AddPreset("shaft", &S.shaft);
+    AddPreset("forest-noon", &S.forest, 70.0f, true);
+    AddPreset("forest-dusk", &S.forest, 4.0f, true);
+
+    s.step("restore", 1.0, [](ScenarioCtx&) { Settings_ApplyGraphics(); Level(2, false); return true; });
 }

@@ -814,6 +814,13 @@ void Combat_Save(FILE* f) {
     }
 }
 
+void Combat_LoadDone(int64_t savedAt) {
+    const int64_t now = WallNow();
+    if (savedAt <= 0 || savedAt >= now) return;
+    for (Grave& g : graves)
+        if (!g.dropped && !g.owner.empty()) g.ownerSeen = std::min(g.ownerSeen, savedAt) + (now - savedAt);
+}
+
 bool Combat_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "grave_counter") == 0) { if (fscanf(f, " %d", &graveCounter) != 1) graveCounter = 0; return true; }
     if (strcmp(tok, "grave_mp") == 0) { // (#804) for the grave just read
@@ -1922,6 +1929,18 @@ TEST(Combat, PacksAreNotStolenAndGoWithADecayedGrave) {
     EXPECT_EQ(Combat_UpdateGraveOwners({}, 100 + kGraveDecaySeconds + 1), 1);
     EXPECT_EQ(Packs_Host().packs.count(pk), 0u);
     Packs_Host() = PackTable{};
+    Combat_Reset();
+}
+
+// (#3553) The time since the save does not count against a grave's owner.
+TEST(Combat, GraveDecaySkipsTheTimeSinceTheSave3553) {
+    Combat_Reset();
+    const int64_t now = WallNow(), day = 24 * 3600;
+    const std::string seen = std::to_string(now - 20 * day);
+    SaveAndLoad("grave terra 0 60000 0 -1 1 stone 100 Grave 1\ngrave_mp 1 " + seen + " " + seen + " 0 alice-uuid\n");
+    Combat_LoadDone(now - 15 * day); // 5 days away when saved
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, now + 8 * day), 0);
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, now + 10 * day), 1);
     Combat_Reset();
 }
 #endif

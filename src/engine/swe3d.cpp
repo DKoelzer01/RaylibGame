@@ -71,6 +71,43 @@ Cells::Cells(const Config3& c) : cfg(c) {
     dirtyRows.resize(ny);
     for (int j = 0; j < ny; ++j) dirtyRows[j] = j;
     rowChg.assign(ny, 1);                            // (#4901) nothing read yet
+    rowTop.assign(ny, 0); rowTopN.assign(ny, 0); rowHi.assign(ny, nz); rowLo.assign(ny, 0); rowAll.assign(ny, 1);
+    bandHi.assign(ny, nz); bandLo.assign(ny, 0);
+    rowExts.assign(ny, {});
+}
+
+// (#5813) The layers of row j a substep computes: from its lowest open layer to two above the highest water in it and its two
+// neighbour rows, or in a 2D column beside or under one of its ports, and no less than the layers of its last computation
+// (what water left is computed once more, to its empty value). rowAll: every layer, once, after the rock or everything changed.
+void Cells::setBand(int j) {
+    if (rowAll[j] || !cfg.skipDryLayers) { bandLo[j] = 0; bandHi[j] = cfg.nz; return; }
+    bandLo[j] = rowLo[j];
+    bandHi[j] = std::max(wetHi(j), rowHi[j]);
+}
+
+int Cells::wetHi(int j) const {
+    int top = rowTop[j];
+    if (j > 0) top = std::max(top, rowTop[j - 1]);
+    if (j + 1 < cfg.ny) top = std::max(top, rowTop[j + 1]);
+    for (int e : rowExts[j]) {
+        const External& x = exts[e];
+        if (x.head > cfg.originZUm && (x.head > x.bed || x.down))
+            top = (int)std::max<int64_t>(top, std::min<int64_t>(cfg.nz, (x.head - cfg.originZUm + cap - 1) / cap));
+    }
+    return top == 0 ? 0 : std::min(cfg.nz, top + 2);
+}
+
+int Cells::lowestOpen(int j) const {
+    for (int k = 0; k < cfg.nz; ++k)
+        for (int i = 0; i < cfg.nx; ++i)
+            if (!sol[idx(i, j, k)]) return k;
+    return cfg.nz;
+}
+
+int64_t Cells::activeCells() const {
+    int64_t n = 0;
+    for (int j = 0; j < cfg.ny; ++j) n += std::max(0, wetHi(j) - (rowAll[j] ? lowestOpen(j) : rowLo[j]));
+    return n * cfg.nx;
 }
 
 void Cells::takeChangedRows(std::vector<uint8_t>& out) {
@@ -114,6 +151,7 @@ void Cells::setSolid(int i, int j, int k, bool s) {
         if (!s && k + 1 < cfg.nz && share[up] != 0) { share[up] = 0; --nShares; }
     }
     terrOk = false;
+    for (int q = std::max(0, j - 1); q <= std::min(cfg.ny - 1, j + 1); ++q) rowAll[q] = 1;
     wakeRow(j);
 }
 
@@ -132,6 +170,7 @@ bool Cells::setShareUm(int i, int j, int k, int32_t shareUm) {
     for (int pi : rowPorts[j])
         if (ports[pi].i == i && ports[pi].k == k) ports[pi].u = 0;       // its water is gone, its side ports' speed with it
     terrOk = false;
+    for (int q = std::max(0, j - 1); q <= std::min(cfg.ny - 1, j + 1); ++q) rowAll[q] = 1;
     wakeRow(j);
     return true;
 }
@@ -143,6 +182,7 @@ void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
     led.edits += (int64_t)fillUm - f[c];
     wakeRow(j);
     f[c] = fillUm;
+    if (fillUm > 0) rowTop[j] = std::max(rowTop[j], k + 1);
     for (auto& v : p) v[c] = 0;
     // keep the row's CFL cache at or above what this fill can need (the next substep recomputes it exactly)
     int64_t d = fillUm >= capAt(c) ? (int64_t)cfg.slotK * cap + fillUm : fillUm;
@@ -157,17 +197,27 @@ void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (vE9 < 0 ? -vE9 : vE9) / 1000);
 }
 
-void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
+int64_t Cells::changeFillUm(int i, int j, int k, int64_t deltaUm) {
     size_t c = idx(i, j, k);
-    if (sol[c] || deltaUm == 0) return;
+    if (sol[c] || deltaUm == 0) return 0;
     int64_t nf = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)f[c] + deltaUm));
     if (nf < f[c])
         for (auto& v : p) v[c] = nf == 0 ? 0 : (int64_t)((__int128)v[c] * nf / f[c]);
-    led.ports += nf - f[c];
+    const int64_t moved = nf - f[c];
     f[c] = (int32_t)nf;
+    if (nf > 0) rowTop[j] = std::max(rowTop[j], k + 1);
     wakeRow(j);
     int64_t d = nf >= capAt(c) ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
+    return moved;
+}
+
+void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) { led.ports += changeFillUm(i, j, k, deltaUm); }
+
+int64_t Cells::editFillUm(int i, int j, int k, int64_t deltaUm) {
+    const int64_t moved = changeFillUm(i, j, k, deltaUm);
+    led.edits += moved;
+    return moved;
 }
 
 int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9) {
@@ -206,6 +256,8 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
                 if (!open(ni, nj, k) || o.sol[o.idx(i, j, k)]) continue;
                 const size_t a = o.idx(i, j, k), c = idx(ni, nj, k);
                 f[c] = o.f[a];
+                if (f[c] > 0) rowTop[nj] = std::max(rowTop[nj], k + 1);
+                rowAll[nj] = 1;
                 for (int ax = 0; ax < 3; ++ax) p[ax][c] = o.p[ax][a];
                 wakeRow(nj);
                 int64_t d = f[c] >= capAt(c) ? (int64_t)cfg.slotK * cap + f[c] : f[c];
@@ -292,7 +344,9 @@ int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
     *slot = (int32_t)ports.size() - 1;
     rowPorts[j].push_back(*slot);
     std::vector<int>& rows = exts[ext].rows;
-    if (std::find(rows.begin(), rows.end(), j) == rows.end()) rows.push_back(j);
+    if (std::find(rows.begin(), rows.end(), j) == rows.end()) { rows.push_back(j); rowExts[j].push_back(ext); }
+    if (dir == PortDir::Down) exts[ext].down = true;
+    rowAll[j] = 1;
     wakeRow(j);
     return *slot;
 }
@@ -451,6 +505,11 @@ void Cells::substep(int64_t dtUs) {
     forRows([this](int j) { passImpulse(j); });
     forRows([this](int j) { passLimit(j); });
     forRows([this](int j) { passCells(j); });
+    for (int j : proc) {
+        if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
+        rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep
+    }
+    for (int j : proc) rowTop[j] = rowTopN[j];
     serialPortTotals();
     applySources();
     ++nSub;
@@ -459,20 +518,21 @@ void Cells::substep(int64_t dtUs) {
 
 // Pass 1 (row j): support bottom-up, then heads top-down, per column of cells.
 void Cells::passHeads(int j) {
-    const int nx = cfg.nx, nz = cfg.nz;
+    setBand(j);
+    const int nx = cfg.nx, k0 = bandLo[j], k1 = bandHi[j];
     const int64_t K = cfg.slotK;
     for (int i = 0; i < nx; ++i) {
         // (#4176 S0 deep water) the suction limit: tension, or deeper under water D / (K - 1) (D = the water above the
         // cell's top in its column, up to the first dry or solid cell; at most half a cell), so the underfilled head's
         // slope 1 + D / limit stays at most K: suction is never stiffer than overfill (95 at D = 4.7 m with a fixed 5 cm)
         int64_t w = 0;
-        for (int k = nz - 1; k >= 0; --k) {
+        for (int k = k1 - 1; k >= k0; --k) {
             size_t c = idx(i, j, k);
             if (sol[c] || f[c] == 0) { w = 0; ten[c] = tension; continue; }
             ten[c] = K > 1 ? (int32_t)std::min<int64_t>(capAt(c) / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
             w += f[c];
         }
-        for (int k = 0; k < nz; ++k) {
+        for (int k = k0; k < k1; ++k) {
             size_t c = idx(i, j, k);
             if (sol[c]) { sup[c] = 0; continue; }
             bool s;
@@ -491,7 +551,7 @@ void Cells::passHeads(int j) {
         // connected column, the overfill does not: a compressed cell pushes the cell above up and the cell below down.
         bool aboveConn = false;
         int64_t hsAbove = 0;
-        for (int k = nz - 1; k >= 0; --k) {
+        for (int k = k1 - 1; k >= k0; --k) {
             size_t c = idx(i, j, k);
             const int64_t z = floorUm(k) + shareAt(c), cc = capAt(c); // (#5334) the cell's own floor and capacity
             if (sol[c]) { H[c] = z; Hs[c] = z; aboveConn = false; continue; }
@@ -516,7 +576,7 @@ void Cells::passHeads(int j) {
 
 // Pass 2 (row j's faces): the force on each face (velocity change this substep) and its raw transfer.
 void Cells::passFaces(int j) {
-    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz, k0 = bandLo[j], k1 = bandHi[j];
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     const int64_t tDen = kE9 * cap, remUnit = tDen >> kRemBits;
 
@@ -659,7 +719,7 @@ void Cells::passFaces(int j) {
             if (fcell > 0) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
-                for (int kk = 0; kk < nz; ++kk) {
+                for (int kk = k0; kk < k1; ++kk) {
                     const size_t q = c0 + (size_t)kk * lay;
                     if (sol[q] || f[q] <= 0) continue;
                     sp += p[a][q]; sf += f[q];
@@ -683,7 +743,7 @@ void Cells::passFaces(int j) {
         }
     };
 
-    for (int k = 0; k < nz; ++k) {
+    for (int k = k0; k < k1; ++k) {
         // x faces of row j
         for (int i = 0; i <= nx; ++i) {
             size_t fi = fxi(i, j, k);
@@ -727,7 +787,7 @@ void Cells::passFaces(int j) {
             }
     }
     // z faces of row j (k = 0 is the box floor or a Down port; k = nz the box ceiling, a wall)
-    for (int k = 0; k <= nz; ++k)
+    for (int k = k0; k <= k1; ++k)
         for (int i = 0; i < nx; ++i) {
             size_t fi = fzi(i, j, k);
             int32_t& T = tz[fi];
@@ -794,7 +854,7 @@ void Cells::passImpulse(int j) {
         const int pi = portAt(a, i + (a == 0 ? up : 0), jj + (a == 1 ? up : 0), k);
         return pi < 0 ? 0 : Clamp64(exts[ports[pi].ext].bed - floorUm(k), 0, cap);
     };
-    for (int k = 0; k < nz; ++k)
+    for (int k = bandLo[j]; k < bandHi[j]; ++k)
         for (int i = 0; i < nx; ++i) {
             size_t c = idx(i, j, k);
             if (sol[c] || f[c] == 0) {
@@ -972,7 +1032,7 @@ void Cells::passLimit(int j) {
         }
     };
     int64_t m[3];
-    for (int k = 0; k < nz; ++k) {
+    for (int k = bandLo[j]; k < bandHi[j]; ++k) {
         for (int i = 0; i <= nx; ++i) {
             size_t fi = fxi(i, j, k);
             size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
@@ -989,7 +1049,7 @@ void Cells::passLimit(int j) {
                 for (int q = 0; q < 3; ++q) my[q][fi] = m[q];
             }
     }
-    for (int k = 0; k <= nz; ++k)
+    for (int k = bandLo[j]; k <= bandHi[j]; ++k)
         for (int i = 0; i < nx; ++i) {
             size_t fi = fzi(i, j, k);
             size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
@@ -1001,12 +1061,13 @@ void Cells::passLimit(int j) {
 
 // Pass 5 (row j's cells): continuity and momentum from the six faces; the row's CFL speed.
 void Cells::passCells(int j) {
-    const int nx = cfg.nx, nz = cfg.nz;
+    const int nx = cfg.nx;
+    int top = 0;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     int64_t smax = 0, cmax = 0;                     // max |v| + c; max c (its own CFL number: cflSpeed)
     bool moved = rowRem[j] != 0;                     // anything in this row changed or crossed a face (sleep); a remainder
                                                      // that changed counts: it will be a transfer
-    for (int k = 0; k < nz; ++k)
+    for (int k = bandLo[j]; k < bandHi[j]; ++k)
         for (int i = 0; i < nx; ++i) {
             size_t c = idx(i, j, k);
             if (sol[c]) continue;
@@ -1029,6 +1090,7 @@ void Cells::passCells(int j) {
                 if (fc > 0) vabs = std::max<int64_t>(vabs, (v < 0 ? -v : v) / fc);
             }
             if (fc > 0) {
+                top = k + 1;
                 const int64_t cc = capAt(c);
                 int64_t d = !sup[c] ? 0 : fc >= cc - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
                 // (#5334) a thin cell's suction limit stops at half of what it holds: its slope 1 + D / limit can pass K
@@ -1042,6 +1104,7 @@ void Cells::passCells(int j) {
     rowSpeed[j] = std::max(smax, cflSpeed(cmax, 0));
     rowAwake[j] = moved ? 1 : 0;
     if (!moved) rowIdleDtUs[j] = curDtUs;
+    rowTopN[j] = top;
 }
 
 // Serial: each port's final transfer, the externals' nets and the ledger.
@@ -1087,6 +1150,8 @@ void Cells::applySources() {
         if (dh >= 0) {
             d = (int32_t)std::min<int64_t>(INT32_MAX, d + dh);
             led.sourced += dh;
+            const int sj = (int)((c / cfg.nx) % cfg.ny);
+            rowTop[sj] = std::max(rowTop[sj], (int)(c / ((size_t)cfg.nx * cfg.ny)) + 1);
         } else {
             int64_t take = std::min<int64_t>(d, -dh), before = d;
             d = (int32_t)(d - take);
@@ -1601,6 +1666,44 @@ TEST(Swe3Sleep, ExactAndSkipsQuietRows) {
                 "%d)\n", procBefore, minProc, a.processedRows(), a.awakeRows());
     EXPECT_EQ(procBefore, 0);
     EXPECT_LT(minProc, 48);
+}
+
+// (#5813) Skipping the layers without water changes nothing: a cave world with a source, a drop from the top layer, water taken
+// and rock changed on the way gives the same hash every 10 substeps with every layer computed, and a stream in a tall box
+// computes a small part of it.
+TEST(Swe3Sleep, DryLayersSkippedExactly) {
+    auto make = [](bool skip) {
+        Config3 k = C3(24, 20, 40);
+        k.skipDryLayers = skip;
+        auto c = std::make_unique<Cells>(k);
+        CaveTerrain(*c, 77u, 3, 9, 14, 6);
+        for (int j = 0; j < 20; ++j)
+            for (int i = 0; i < 24; ++i) {
+                if (i < 8 && !c->solid(i, j, 14)) c->setFillUm(i, j, 14, 700000);
+            }
+        c->setSourceMm3s(12, 10, 39, 300000000);
+        return c;
+    };
+    auto a = make(true), b = make(false);
+    int64_t least = INT64_MAX;
+    for (int s = 0; s < 1600; ++s) {
+        for (Cells* c : { a.get(), b.get() }) {
+            if (s == 300) for (int i = 4; i < 8; ++i) c->setFillUm(i, 5, 38, 900000);
+            if (s == 500) c->setSourceMm3s(12, 10, 39, 0);
+            if (s == 700) for (int k = 10; k < 14; ++k) c->setSolid(9, 9, k, false);
+            if (s == 800) c->setSolid(15, 12, 15, true);
+            if (s == 900) for (int k = 0; k < 40; ++k) c->editFillUm(3, 3, k, -1000000);
+            c->substep(s % 3 == 0 ? 6000 : 12500);
+        }
+        if (s % 10 == 0) { ASSERT_EQ(a->stateHash(), b->stateHash()) << "substep " << s; }
+        ASSERT_EQ(a->maxWaveSpeedUmS(), b->maxWaveSpeedUmS()) << "substep " << s;
+        ASSERT_EQ(a->awakeRows(), b->awakeRows()) << "substep " << s;
+        least = std::min(least, a->activeCells());
+    }
+    EXPECT_EQ(a->massErrorUm(), 0);
+    EXPECT_EQ(a->stateHash(), a->stateHashFull());
+    std::printf("[ swe3 ] dry layers: %lld of %d cells computed at the least\n", (long long)least, 24 * 20 * 40);
+    EXPECT_LT(least, 24 * 20 * 40 * 6 / 10);
 }
 
 // (#4908) Cells keeps a hash per row and recomputes only the rows something changed. The cave lake of the sleep gate:

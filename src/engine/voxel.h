@@ -81,7 +81,11 @@ namespace std {
 // Ids 0-7 are the legacy weights (per-chunk draws); later ones ride the arena's per-chunk palette (#480: up to 256).
 enum class VoxelMaterial : uint8_t { Rock = 0, Regolith = 1, Ice = 2, Ore = 3, Sand = 4, Gravel = 5, Grass = 6, Snow = 7, Clay = 8,
                                     Granite = 9, Basalt = 10, Sandstone = 11, Limestone = 12, Marble = 13,
-                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Mycelium = 21, SulfurCrust = 22, SaltCrust = 23, NitreCrust = 24, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent); 21: the glowing fungal mat of fungal caves (#1471); 22: the sulfur crust of geothermal vent fields in volcanic caves (#1471)
+                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Mycelium = 21, SulfurCrust = 22, SaltCrust = 23, NitreCrust = 24, Shale = 25, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent); 21: the glowing fungal mat of fungal caves (#1471); 22: the sulfur crust of geothermal vent fields in volcanic caves (#1471)
+// Solid bedrock as dug and drawn: plain rock or a stratum's (#587, shale #3678).
+inline bool VoxelMaterialBedrock(VoxelMaterial m) {
+    return m == VoxelMaterial::Rock || (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble) || m == VoxelMaterial::Shale;
+}
 // (#2581) Translucent ground: only ever placed through the delta channel (the generators never return it). The chunk
 // mesher leaves it out of the opaque mesh (the ground behind it is meshed) and meshes its shell with air separately.
 bool VoxelMaterialTranslucent(int m); // terrain_materials.txt `translucent` (terrainmaterial.cpp, #2785)
@@ -101,8 +105,11 @@ inline bool gCliffFaces = true; // one face per steep resistant layer (#588, Pla
 inline bool gTerrainAO = true; // per-vertex ambient occlusion in chunk meshing (#132); RAYLIBGAME_AO=0 for A/B
 inline bool gSkyProbes = true; // sky light under overhangs from short rays (#369); RAYLIBGAME_SKY_PROBES=0 for A/B
 // (#4881) Water and part meshing probes Minimal's sun flags only once Minimal has been asked for (RAYLIBGAME_SHADOWS_MINIMAL=1
-// or Scene_SetShadowsMinimal), so the other shadow levels don't pay for them. A mesh built before that has none until remeshed.
+// or Scene_SetShadowsMinimal), so the other shadow levels don't pay for them. A mesh built before that has none until remeshed:
+// worldUpdate rebuilds them when gSunShutRefresh changes (#5604).
 inline std::atomic<bool> gSunShutFlags{ std::getenv("RAYLIBGAME_SHADOWS_MINIMAL") && std::getenv("RAYLIBGAME_SHADOWS_MINIMAL")[0] == '1' };
+inline std::atomic<uint32_t> gSunShutRefresh{ 0 };
+inline void SunShutFlags_Require() { if (!gSunShutFlags.exchange(true)) ++gSunShutRefresh; }
 class PlanetErosion;
 const char* BiomeName(Biome b);
 const char* VoxelMaterialName(VoxelMaterial m);
@@ -244,7 +251,7 @@ public:
     PlanetField(unsigned int seed, float radius, bool moon);
     // Surface height above sea level along a unit direction; footprint > 0 leaves out detail finer
     // than samples that far apart (see SimplexNoise::fractalLimited).
-    float elevation(Vector3 dir, float footprint = 0.0f) const;
+    float elevation(Vector3 dir, float footprint = 0.0f, bool coarseRivers = true) const; // false: without #5817's rule
     std::string debugColumn(Vector3 dir) const; // tests: the height terms at dir (land, base, rivers, lakes, ponds)
     float elevationBase(Vector3 dir, float footprint = 0.0f) const; // land + detail + biome landforms: no rivers, lakes, ponds (Plan 6: GPU port check)
     // The terrain noise fields in a fixed order for the GPU port (terrain.glsl): frequency + seed per field.
@@ -311,13 +318,17 @@ public:
     // Rock strata (#587): the column here (from region-scale fields, as the erosion bake sees it) and the rock at a
     // body-local point (its layer at the point's height, in the bake's simulation heights).
     StrataColumn strataColumn(Vector3 dir) const;
+    // (#3678) strataColumn plus the rock sequence, for runtime readers; the same as strataColumn with the switch off.
+    RockColumn rockColumn(Vector3 dir) const;
+    // The erosion bake's own height at dir (no detail, no cliff faces, so the rock switches don't move it); false without a bake.
+    bool bakeHeight(Vector3 dir, float& h) const;
     // #1990: the erosion bake's column: strataColumn + the biome's bake multipliers (biomes.txt `bake`), from a bake-free
     // estimate at the input land height h0 (m): biomeOf/variantAt on climateAt(dir, h0), never elevation() or the bake.
     StrataColumn bakeStrataColumn(Vector3 dir, float h0) const;
     // The rock at body-local point p: its stratum's at the surface and, `depth` m under the ground, the 3D rock field
     // (#2517, Strata_RockAtDepth). Without a depth it is measured from elevation() (digging, probes; not per vertex).
     RockType rockTypeAt(Vector3 p) const;
-    RockType rockTypeAt(Vector3 p, float depth) const;
+    RockType rockTypeAt(Vector3 p, float depth, bool fine = true) const;
     // Tests (#561): true on this thread = the bake is ignored (erosion() answers nullptr), so land() / elevationBase()
     // give the noise terrain the GPU point kernel ports (it has no bake).
     static inline thread_local bool tIgnoreBake = false;
@@ -523,17 +534,22 @@ public:
     bool testPondExists(int cx, int cy, int cz) const { return pondOfCell(cx, cy, cz).exists; } // (#2526 5c) the noise ponds without a bake
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
     static bool StillWater();
+    // #5828: RAYLIBGAME_LAKE_RIVER=1, rivers keep their channel in lake margins (off by default); Set: tests
+    static bool LakeRiver();
+    static void SetLakeRiver(bool on);
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
     float testRiverRockCut() const { return riverParams().rockCut; } // (#3678 step 1 tests) the built network's setting
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }
+    // (#5655) The same without the caves, rubble and floating islands: the ground S0 sees (s0terrain::Sample).
+    float densityNoCaves(Vector3 p, float d, float elev, const Column3D* col) const { return densityNear(p, d, radius + elev, 0.0f, col, false); }
 private:
     std::shared_ptr<RiverState> riverState;
     unsigned int riverSeed = 0;
     std::vector<std::string> bodyResources; // (#1276) the body's world-file resources items; a moon places only ores whose item is listed
     std::vector<int> moonOreKinds; // (#1276) bodyResources resolved to ores.txt kinds; rebuilt by setBodyResources
-    float densityNear(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr) const; // after the height map
+    float densityNear(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr, bool caves = true) const; // after the height map
     struct Land { float h, c, mountain, valley, valleyWeight, detail, stream, ridge; float relief = 0.0f; }; // relief: what the gullies and cliff faces added to the bake (#547: rivers keep to the bake's own floor)
     Land land(Vector3 dir, float footprint) const;     // the height map before rivers and ponds
     struct Pond { bool exists; Vector3 dir; float r, level, depth; float shore[16]; float reach; }; // shore: radii (m) at 16 diamond-angle directions (#2526); reach: the largest

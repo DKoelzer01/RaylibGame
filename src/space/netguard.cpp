@@ -27,6 +27,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
+        case NetMsg::AssembleRequest: return { 4, 10 }; // (#5589: an Assemble click)
         case NetMsg::MachineAction: return { 8, 20 };  // (#332: clicks in a machine screen, I / O, watch on open and close)
         case NetMsg::PlantAction: return { 10, 20 };   // (#335: a fell (bushes and stones fall in one swing), I / O on farmland; the fell rate is checked behind this)
         case NetMsg::DropItems: return { 6, 12 };     // (#865: Q drops one per press, a click outside the window a stack)
@@ -136,6 +137,7 @@ bool NetGuard_Test() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2597): the cast request's bucket, and the table's head-room ----
 #include <gtest/gtest.h>
+#include "machineact.h" // kCrankSendEvery
 
 TEST(NetGuardCast, ThirtyRequestsInASecondAdmitAtMostTwelveAndNeverKick) {
     NetGuard g; std::string why;
@@ -192,6 +194,14 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::GearBench, 66);
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
+    EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
+}
+
+TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
+    NetGuard g; std::string why;
+    for (int i = 0; i * kCrankSendEvery < 120.0; ++i)
+        ASSERT_EQ(NetGuard_Admit(g, NetMsg::MachineAction, 24, true, i * kCrankSendEvery, why), GuardVerdict::Accept) << i << ": " << why;
+    EXPECT_EQ(g.dropped, 0u);
 }
 
 TEST(NetGuardVoice, FiftyFramesASecondPassAndAFloodIsCutThenKicked) {

@@ -10,6 +10,7 @@
 // client's to it (Host_TakeLocalClientMessages); otherwise the client polls the transport itself.
 
 #include "netproto.h"
+#include "voxel.h" // TerrainEdit
 #include "net.h"
 #include "playerinput.h"
 #include "skills.h"
@@ -28,6 +29,7 @@ class Scene;
 #include "player.h"
 #include "avatar.h"
 #include <vector>
+struct AssemblySlots; // composed.h
 
 // Movement (#327): the client predicts its own player from its inputs (the same Player physics as the server) and
 // keeps them; each authoritative state of its own player says which input the server applied last. Where the
@@ -155,10 +157,12 @@ struct NetClient {
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgCaravanState lastCaravan; // (#3700) the last one, as sent
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
+    MsgWallet wallet; int wallets = 0; // (#5643) our copper and the traders' purses as the host has them; messages heard
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
+    int chargeFxMsgs = 0; MsgChargeFx lastChargeFx; // (#4235) ChargeFx heard (counted), and the latest
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
     std::set<uint32_t> focusBooksHeard; // (#3050 tests) every book id a FocusSlot has named
     int focusSlotMsgs = 0; // (#2595) FocusSlot heard: a focus book's slot as the server keeps it (mirrored into FocusBooks)
@@ -193,6 +197,8 @@ struct NetClient {
     uint32_t partRefusedWhy = 0;                 // a bit per NetPartRefusal seen
     uint32_t lastNewPlot = 0;                    // the id of the last plot the server made for us
     bool keepPlotLog = false; std::vector<MsgPlotEdit> plotLog; // tests: every plot edit received, to replay elsewhere
+    std::vector<MsgTerrainEdit> terrainLog;                     // tests (#5621): with keepPlotLog, every terrain edit received
+    uint64_t groundBody = 0; std::vector<TerrainEdit> ground;   // (#5621) TerrainEdits received in a row, not yet applied (one fold)
     uint64_t plotOrder = 14695981039346656037ull; // a hash of every plot edit in the order applied
     // Join sync (#776): from the Welcome until SyncDone the world's edits stream in; live edits wait (applied after, in
     // order). Entries whose hash matches what we hold (a cached client save) are not fetched.
@@ -258,6 +264,10 @@ uint32_t NetClient_RequestMicro(NetClient& c, const class Planetoid& body, const
 uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct ConduitRun& run, int removeId);
 // A BeltAdd or BeltRemove PlotEdit applied to a plot as a client applies it (the server's belt id kept). False: nothing changed.
 bool NetClient_ApplyBeltEdit(class Plot& plot, const MsgPlotEdit& e);
+TerrainEdit NetClient_ToEdit(const MsgTerrainEdit& t); // the edit a TerrainEdit message stands for
+// (#5621) A plot made, or a structure's part whose ground comes as TerrainEdits (kPlotEditGroundSent): placed as sent.
+// False: another kind of plot edit, left to the caller.
+bool NetClient_ApplyBuilt(class Planetoid& body, const MsgPlotEdit& e);
 // Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server
 // sends the first, a client installs with the second.
 std::vector<uint8_t> Plots_Blob(const class PlotSet& plots);
@@ -311,6 +321,7 @@ bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m);
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]); // (#800) make that bed my spawn
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
+void NetClient_Assemble(NetClient& c, const std::string& cls, const AssemblySlots& slots); // (#5589) assemble on the server
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
 void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty); // (#3781) a joined player's caravan barter click, to the host (side 0 buys, 1 sells)
 void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price); // (#4032) a joined player's accepted trade, to the host
