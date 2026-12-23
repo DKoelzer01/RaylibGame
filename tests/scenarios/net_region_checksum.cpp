@@ -132,7 +132,7 @@ SCENARIO("net/region-checksum-reload") {
         ConduitRun tube; tube.kind = ConduitKind::Tube; tube.size = kTubeWidth; tube.material = kTubeMaterial;
         tube.points = { { tubeEast * 8 + 6, 0, 132 }, { 8 * 8, 0, 132 } };
         c.check("the tube added to the plot", tubeChest >= 0 && sink >= 0 && plot->addRun(tube) > 0);
-        // A power net: a generator with one plank and a cable to a macerator with one ore; the fire it banks then stands.
+        // A power net: a generator with one plank and a cable to a macerator with one craft's ore; the fire it banks then stands.
         const int gen = plot->place({ PartType::Generator, { 0, 0, 20 }, 0 });
         int genEast = 0;
         while (plot->partAt({ genEast + 1, 0, 20 }) == gen) ++genEast;
@@ -157,7 +157,7 @@ SCENARIO("net/region-checksum-reload") {
         Factory::WaitTicks(3);
         Factory::Insert(c.body->id, gPlotId, tubeChest, "iron_ore", 200); // more than the macerator's buffer of 64
         Factory::InsertFuel(c.body->id, gPlotId, gen, "oak_planks", 1);
-        Factory::Insert(c.body->id, gPlotId, powered, "iron_ore", 1);
+        Factory::Insert(c.body->id, gPlotId, powered, "iron_ore", 2);
         Factory::Insert(c.body->id, gPlotId, gMill, "stone", 8);
         Factory::Insert(c.body->id, gPlotId, inHatch, "iron_ore", 8);
         Factory::WaitTicks(2);
@@ -196,7 +196,6 @@ SCENARIO("net/region-checksum-reload") {
         c.check("the table has lines", !gBefore.empty());
         gSavedBefore = SavedFactoryLines(c.body->id);
         // every kind of line and state this covers is there before the save: tube packets, a deposit, a claimed job, charge
-        for (const std::string& l : gSavedBefore) c.note("saved: " + l.substr(0, 90));
         auto written = [](const std::string& start, const std::string& has) {
             return std::any_of(gSavedBefore.begin(), gSavedBefore.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0 && l.find(has) != std::string::npos; });
         };
