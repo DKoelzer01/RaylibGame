@@ -49,6 +49,9 @@ bool FocusBooks_LoadLine(const char* tok, FILE* f);
 // The item record of an inscribed focus ("b=<base 36>", at most 9 characters) and back; book 0: a plain copy, no record.
 uint32_t Focus_BookId(const std::string& record);             // 0 when the record is not a book
 std::string Focus_Record(uint32_t book);
+class Inventory;
+// (#3675) The cell holding the copy of `item` inscribed with `book`, whatever gear keys its record carries; -1 when none.
+int Focus_FindCell(const Inventory& inv, const std::string& item, uint32_t book);
 // The program a focus casts from `slot`: the book's, or for a plain wand (book 0) the starter in slot 0. "" is an empty slot.
 std::string Focus_Program(const FocusType& f, uint32_t book, int slot);
 

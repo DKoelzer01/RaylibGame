@@ -9,6 +9,18 @@
 #include <limits>
 #include <random>
 
+std::string NetProtocolText(uint32_t v) {
+    char buf[32];
+    if (v >> 20) std::snprintf(buf, sizeof buf, "%u (%05x)", (unsigned)(v >> 20), (unsigned)(v & 0xFFFFFu));
+    else std::snprintf(buf, sizeof buf, "%u", (unsigned)v); // a hand-numbered build from before #5619
+    return buf;
+}
+std::string NetProtocolRefusalText(uint32_t server, uint32_t client) {
+    const auto count = [](uint32_t v) { return (v >> 20) ? v >> 20 : v; };
+    const char* why = count(server) == count(client) ? "different build" : count(server) < count(client) ? "the server is older" : "the client is older";
+    return "server " + NetProtocolText(server) + ", client " + NetProtocolText(client) + ": " + why;
+}
+
 const char* NetMsgName(NetMsg m) {
     switch (m) {
         case NetMsg::Hello: return "hello"; case NetMsg::Welcome: return "welcome"; case NetMsg::Reject: return "reject";
@@ -19,6 +31,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue"; case NetMsg::BeltSnapshot: return "belt snapshot"; case NetMsg::BeltSteps: return "belt steps"; case NetMsg::BeltResync: return "belt resync"; // (#1735)
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
+        case NetMsg::Resync: return "resync"; // (#3699)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
@@ -54,6 +67,7 @@ const char* NetRejectText(NetReject r) {
         case NetReject::Banned: return "banned from this server";
         case NetReject::NameTaken: return "that name is taken"; // (#346: playing now, or another player's on this server; the detail says which)
         case NetReject::Malformed: return "a garbled join request";
+        case NetReject::Starting: return "server is starting";
     }
     return "?";
 }
@@ -147,7 +161,7 @@ bool NetRead(NetReader& r, MsgWelcome& m) {
 void NetWrite(NetWriter& w, const MsgReject& m) { Id(w, NetMsg::Reject); w.u8((uint8_t)m.reason); w.str(m.detail); }
 bool NetRead(NetReader& r, MsgReject& m) {
     const uint8_t v = r.u8();
-    if (v < (uint8_t)NetReject::Protocol || v > (uint8_t)NetReject::Malformed) r.ok = false;
+    if (v < (uint8_t)NetReject::Protocol || v > (uint8_t)NetReject::Starting) r.ok = false;
     m.reason = (NetReject)v; m.detail = r.str(256);
     return Done(r);
 }
@@ -419,6 +433,8 @@ bool NetRead(NetReader& r, MsgSyncData& m) {
     if ((uint64_t)m.offset + m.bytes.size() > m.size) r.ok = false;
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgResync&) { Id(w, NetMsg::Resync); }
+bool NetRead(NetReader& r, MsgResync&) { return Done(r); }
 void NetWrite(NetWriter& w, const MsgSyncDone& m) { Id(w, NetMsg::SyncDone); w.u32(m.snapshot); w.varu(m.entries); w.varu(m.bytes); }
 bool NetRead(NetReader& r, MsgSyncDone& m) {
     m.snapshot = r.u32();
@@ -671,6 +687,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncWant: { MsgSyncWant m; return NetRead(r, m); }
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
+        case NetMsg::Resync: { MsgResync m; return NetRead(r, m); }
         case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
         case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
@@ -884,6 +901,7 @@ bool NetProto_Test() {
         MsgSyncData a, b; a.snapshot = 7; a.entry = 3; a.offset = 16384; a.size = 40000; a.bytes.assign(1000, 0xAB); std::vector<uint8_t> s;
         check(RoundTrip(a, b, &s) && b.entry == 3 && b.offset == 16384 && b.size == 40000 && b.bytes == a.bytes, "sync data"); samples.push_back(s);
     }
+    { MsgResync a, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s), "resync"); samples.push_back(s); } // (#3699)
     { MsgSyncDone a{ 7, 12, 123456789 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.entries == 12 && b.bytes == 123456789, "sync done"); samples.push_back(s); }
     { MsgBakeWant a{ 0x0123456789abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.hash == a.hash, "bake want"); samples.push_back(s); }
     { // (#998) a piece of the bake; a piece past the file's end is malformed
@@ -2017,6 +2035,18 @@ TEST(NetProto, SelfTestEveryMessageRoundTrips) {
     const bool ok = NetProto_Test();
     const std::string out = testing::internal::GetCapturedStdout();
     EXPECT_TRUE(ok) << out;
+}
+
+TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)
+    const uint32_t a = (162u << 20) | 0x1a2b3u, b = (161u << 20) | 0x9f0e1u, c = (162u << 20) | 0x00007u;
+    EXPECT_EQ(NetProtocolText(a), "162 (1a2b3)");
+    EXPECT_EQ(NetProtocolText(c), "162 (00007)");
+    EXPECT_EQ(NetProtocolText(157u), "157");
+    EXPECT_EQ(NetProtocolRefusalText(a, b), "server 162 (1a2b3), client 161 (9f0e1): the client is older");
+    EXPECT_EQ(NetProtocolRefusalText(b, a), "server 161 (9f0e1), client 162 (1a2b3): the server is older");
+    EXPECT_EQ(NetProtocolRefusalText(a, c), "server 162 (1a2b3), client 162 (00007): different build");
+    EXPECT_EQ(NetProtocolRefusalText(a, 157u), "server 162 (1a2b3), client 157: the client is older");
+    EXPECT_GT(kNetProtocol >> 20, 164u); // the generated value continues the hand-numbered count
 }
 
 TEST(NetProto, SpellCarrierFxRange) {
