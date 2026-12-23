@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "arcangle.h"
 #include "structplan.h" // (#3159) plan pools
 #include "ruincache.h" // (#2072) cache lines
 #include "cacheopeners.h"
@@ -473,7 +474,7 @@ uint64_t TileOf(Vector3 dir, float radius, Vector3* centre) {
 struct Site { bool any = false; int set = -1; int plan = -1; Vector3 dir{}; int quarters = 0; uint32_t seed = 0; }; // plan (#3159): pool set's plan index, -2 = none (RuleWrite), -1 = not a pool
 
 // Metres along the ground between two directions on a body of this radius.
-float GroundDistance(Vector3 a, Vector3 b, float radius) { return acosf(std::clamp(Vector3DotProduct(a, b), -1.0f, 1.0f)) * radius; }
+float GroundDistance(Vector3 a, Vector3 b, float radius) { return (float)(ArcAngle(a, b) * radius); }
 // Tangent axes at a direction (the same everywhere this file needs them).
 void TangentAxes(Vector3 dir, Vector3& t1, Vector3& t2) {
     t1 = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -2078,8 +2079,7 @@ SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
     Structures_SitesNear(body, local, 80.0f, near); // from the seed: a joined client has no built-site list
     for (const SiteInfo& s : near) {
         const Vector3 dir = Vector3Normalize(s.at);
-        // Not GroundDistance: its float acos of a dot near 1 reads about 21 m for one direction on a 60 km body.
-        const float ground = atan2f(Vector3Length(Vector3CrossProduct(dir, up)), Vector3DotProduct(dir, up)) * pf->radius;
+        const float ground = GroundDistance(dir, up, pf->radius);
         const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, ground, depth);
         if (e != SiteEntry::None) return e;
     }
