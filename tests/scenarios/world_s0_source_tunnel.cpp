@@ -79,7 +79,7 @@ std::string Runs(const std::vector<uint8_t>& rock) {
     return s.empty() ? " none" : s;
 }
 
-struct Site { const char* name; std::vector<std::pair<int, int>> cols; };
+struct Site { const char* name; std::vector<std::pair<int, int>> cols; bool wantStacked = false; };
 
 // Every edited column of the site, source against scan.
 void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* deltas, const std::vector<Site>& sites,
@@ -126,6 +126,7 @@ void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* d
                + std::to_string(bed) + " beds and " + std::to_string(rock) + " rock columns differ, largest bed difference " + std::to_string(worstBed)
                + " m." + first);
         c.check((what + ": edited columns read").c_str(), edited > 0, std::to_string(edited));
+        if (site.wantStacked) c.check((what + ": some columns have stacked roofs").c_str(), stacked > 0, std::to_string(stacked));
         c.check((what + ": the source's columns are the scan's").c_str(), bed == 0 && rock == 0,
                 std::to_string(bed) + " beds, " + std::to_string(rock) + " rock" + first);
     }
@@ -199,7 +200,7 @@ SCENARIO("world/s0-source-tunnel") {
         // two sites on the bank, 16 m apart along the river
         const int ax = sy, ay = sx;
         std::vector<TerrainEdit> edits;
-        std::vector<Site> sites{ { "tunnel", {} }, { "stacked roofs", {} } };
+        std::vector<Site> sites{ { "tunnel", {} }, { "stacked roofs", {}, true } };
         for (int n = 0; n < 2; ++n) {
             const int ci = bi + 16 * n * ax, cj = bj + 16 * n * ay;
             const float ground = reg.floorM + (float)((double)column(ci, cj).bedUm * 1e-6);
