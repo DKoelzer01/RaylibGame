@@ -102,6 +102,7 @@ bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem);
 struct MsgSpellFx;
 void Host_SpellFx(uint64_t caster, const MsgSpellFx& m);
 void Host_CaveGasBlast(uint64_t body, uint32_t pocketId, const Vector3& centre, float radius); // (#3907) a methane blast to the joined players on that body within 150 m
+void Host_ChargeFx(uint64_t body, uint8_t kind, const Vector3& centre, float radius, uint16_t fuseTenths); // (#4235) a charge's event to the joined players on that body within 150 m
 int Host_CastRequests();     // (#2597 tests) CastRequests that reached the spell host (past NetGuard)
 int Host_CastsRefused();     // (#2597 tests) of those, refused at the request (Busy, an empty slot...)
 int Host_CastResultsSent();  // (#2597 tests) CastResult messages sent
@@ -221,6 +222,7 @@ double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silenc
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
 bool Host_TestRespawn(Scene& world, uint32_t session); // (#5538 tests) a remote player respawns, as after a death
 bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
+bool Host_TestKill(uint32_t session);                                           // (tests) a remote player dies, as its survival step marks it; false: no such player or dead
 bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
 float Host_TestLanding(uint32_t session, float impactSpeed);                    // (tests) a remote player's touchdown as the host applies it, from full health: health lost; -1: no such player
 float Host_TestFoodDrain(class Scene& world, uint32_t session, float temperature); // (tests) food a remote player loses in 1 s of the host's survival steps, from 50 food at this felt temperature; -1: no such player

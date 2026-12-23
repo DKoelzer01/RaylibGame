@@ -3,6 +3,7 @@
 // Capture: --scenario world/rift-gate-view --scenario-no-record with the recorder's own flags; the recording starts on cue.
 #include "scenario.h"
 #include "inventory.h"
+#include "player.h"
 #include "plots.h"
 #include "structures.h"
 #include "world.h"
@@ -33,6 +34,12 @@ void Frame(const Plot& plot) {
     S.look = plot.toBody({ x, 1.2f, z });
     S.up = plot.up;
 }
+// The scenario's camera without c.camera: that flies the player along, and the world builds sites only round a player on foot.
+void Cam(ScenarioCtx& c) {
+    c.world.camera.position = c.body->toWorld(S.eye);
+    c.world.camera.target = c.body->toWorld(S.look);
+    c.world.camera.up = c.body->dirToWorld(S.up);
+}
 }
 
 SCENARIO("world/rift-gate-view") {
@@ -52,6 +59,8 @@ SCENARIO("world/rift-gate-view") {
             if (!c.check("Terra has a rift end", S.any)) { c.fail("no rift end"); return true; }
             gScenarioCamera = true;
         }
+        // Flown there until the ground is up, then set down 20 m beside the end (as world/rift-repair): that builds the arch.
+        static bool put = false;
         const Plot* plot = Arch(c);
         if (plot) Frame(*plot);
         else {
@@ -61,11 +70,23 @@ SCENARIO("world/rift-gate-view") {
             S.look = S.at;
             S.up = up;
         }
-        c.camera(S.eye, S.look, S.up);
+        if (!put) {
+            c.camera(S.eye, S.look, S.up);
+            if (c.t > 3.0 && WorldIdle()) {
+                put = true;
+                const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(S.at), { 0, 1, 0 }));
+                const Vector3 d = Vector3Normalize(Vector3Add(S.at, Vector3Scale(side, 20.0f)));
+                c.note(TextFormat("rift end %.0f m over the planet radius", Vector3Length(S.at) - c.field->radius));
+                player.flyMode = false;
+                player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(d, c.field->radius + c.field->elevation(d) + 1.0f)));
+            }
+            return false;
+        }
+        Cam(c);
         return plot && c.t > 3.0 && Structures_JobsPending() == 0 && WorldIdle();
     });
     s.step("the end as the world built it", 20.0, [](ScenarioCtx& c) {
-        c.camera(S.eye, S.look, S.up);
+        Cam(c);
         static bool cued = false;
         if (!cued) {
             cued = true;
@@ -77,7 +98,7 @@ SCENARIO("world/rift-gate-view") {
         return c.t >= 5.0;
     });
     s.step("repaired, if it was fallen", 60.0, [](ScenarioCtx& c) {
-        c.camera(S.eye, S.look, S.up);
+        Cam(c);
         static bool asked = false;
         if (!asked) {
             asked = true;

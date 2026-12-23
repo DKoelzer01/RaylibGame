@@ -1,6 +1,6 @@
 """Tests for the merge bot's train and ancestor evidence (#2297). Run: python3 -m unittest tools/mergebot/test_mergebot.py
 (from the repo root; no network: `req` and `gql` are replaced)."""
-import os, sys, unittest
+import os, sys, tempfile, unittest
 
 os.environ.setdefault("GITHUB_MERGE_TOKEN", "test")
 sys.path.insert(0, os.path.dirname(os.path.abspath(globals().get("__file__", "."))))
@@ -187,6 +187,68 @@ class Train(unittest.TestCase):
         mb.train(st)
         self.assertEqual(st["train"]["staging"]["judged"], [])
         self.assertEqual(self.posted, [])
+
+
+class StepTimeout(unittest.TestCase):
+    """(#5452) a step ended by its time limit is reported with what never ran, not as a likely flake."""
+    LIMIT = " -> FAIL: did not finish, its step's timeout ended it"
+    KILLED = ["step: scenarios-1.log" + LIMIT + " (ran 87 of 108 planned; 2 left RUNNING - killed mid-run by the step timeout; the rest never ran)",
+              "step: scenarios-2.log" + LIMIT + " (ran 40 of 197 planned; the rest never ran)"]
+
+    def setUp(self):
+        mb.DRY, mb.TRAIN_REVERT = False, False
+        self.posted = []
+        self.saved = mb.board_post, mb.glob.glob, mb.ci_known_ok, mb.pr_touches_code
+        mb.board_post = lambda s, b, to="dewey": self.posted.append(b)
+        mb.ci_known_ok = lambda rid, base=None, pr=None: (False, [])
+        mb.pr_touches_code = lambda n: False
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        mb.board_post, mb.glob.glob, mb.ci_known_ok, mb.pr_touches_code = self.saved
+        self.dir.cleanup()
+
+    def judge(self, lines, green="green"):
+        """The notice for a red batch of two PRs without src/ changes whose saved fail_lines.txt holds `lines`."""
+        path = os.path.join(self.dir.name, "fail_lines.txt")
+        with open(path, "wb") as f:
+            f.write(b"".join(x if isinstance(x, bytes) else x.encode() + b"\n" for x in lines))
+        mb.glob.glob = lambda pattern: [path if pattern.endswith("fail_lines.txt") else self.dir.name]
+        commits = [{"sha": "m1", "parents": [{"sha": "green"}], "commit": {"message": "Merge pull request #11 from a/b"}},
+                   {"sha": "tip", "parents": [{"sha": "m1"}], "commit": {"message": "Merge pull request #12 from a/c"}}]
+        install(Fake([(("GET", "/compare/"), {"commits": commits})]))
+        mb.judge_batch("staging", run(2, "tip", conclusion="failure"), {"green": green} if green else {}, {"posted": []})
+        return self.posted[0]
+
+    def test_a_killed_step_reports_what_never_ran(self):
+        body = self.judge(self.KILLED)
+        self.assertIn("Timed out: scenarios-1.log: ran 87 of 108, 21 never ran; scenarios-2.log: ran 40 of 197, 157 never ran.", body)
+        self.assertNotIn("flake", body)
+
+    def test_a_killed_step_without_a_plan_says_the_count_is_unknown(self):
+        body = self.judge(["step: scenarios-pose.log" + self.LIMIT])
+        self.assertIn("Timed out: scenarios-pose.log: count of scenarios that never ran unknown.", body)
+        self.assertNotIn("flake", body)
+
+    def test_a_flake_is_still_called_a_flake(self):
+        body = self.judge(["scenario: audio/directions -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)"])
+        self.assertIn("a flake is likelier", body)
+        self.assertNotIn("Timed out", body)
+
+    def test_a_normal_failure_with_a_split_character_has_no_timeout_note(self):
+        body = self.judge(["scenario: a/b -> FAIL: expected 1", b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
+        self.assertNotIn("Timed out", body)
+
+    def test_a_split_character_does_not_stop_the_real_ci_known_ok(self):
+        mb.ci_known_ok = self.saved[2]
+        for name, data in (("meta.json", b"{}"), ("known_failures.txt", b"# cut \xe2\x80\n")):
+            with open(os.path.join(self.dir.name, name), "wb") as f:
+                f.write(data)
+        body = self.judge([b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
+        self.assertIn("is red with a new failure", body)
+
+    def test_no_green_baseline_still_reports_the_timeout(self):
+        self.assertIn("157 never ran", self.judge(self.KILLED, green=None))
 
 
 class EvidenceGuard(unittest.TestCase):

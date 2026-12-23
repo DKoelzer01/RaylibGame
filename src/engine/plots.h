@@ -16,6 +16,7 @@
 #include <raylib.h>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -356,7 +357,9 @@ public:
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     int microTriangles() const; // (#3405) triangles in the built micro meshes
     int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
-    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw
+    // (#5690) The sections holding a cell of a part `changed` says yes to (an art model came or went). Asks every cell's part.
+    void remeshWhere(const std::function<bool(const Part&)>& changed);
     void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
     ~Plot();
 
@@ -425,6 +428,13 @@ private:
     void updateMicro(const PlanetField* field);
 };
 
+// (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
+constexpr double kPlotMeshBudgetMs = 12.0;
+// What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
+// kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
+constexpr double kPlotMeshNoBudget = 1e30;
+inline double gPlotMeshBudgetMs = kPlotMeshBudgetMs;
+
 // All plots of one body.
 class PlotSet {
 public:
@@ -451,6 +461,9 @@ public:
     // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
     void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
     bool load(FILE* f);
+    // (#5690) Main thread, once a frame before the plots draw: rebuild dirty sections, nearest to eye (render space)
+    // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.
+    void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
     uint32_t nextId = 1;
@@ -484,6 +497,7 @@ constexpr int kRegionSections = 4;   // sections per region edge
 Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
 Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
+long Plot_SkyCellReads(); // (#5492) reads of a plot's cell map by section builds' light probes, only growing (main thread)
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

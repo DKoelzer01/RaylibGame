@@ -1,43 +1,8 @@
-# kNetProtocol reservations (#1480). Reserve the next number here, in your PR, BEFORE bumping kNetProtocol;
-# a static check fails a branch whose kNetProtocol isn't listed. One line per number:
-#   <number> | <branch or base> | <issue> | <what>
-37 | m84-integration | #1252 | magic machines in NetPart
-38 | m84-integration | #1307 | combat Act bits LockOn, Dodge
-39 | m84-integration | #1343 | creature fx and events to clients
-40 | m84-integration | #828  | Team tab: members' session and last seen
-41 | (unused)        | #1105 | was the Ladder part's before alchemy merged first
-42 | m84-integration | #1254 | alchemy part types
-43 | m84-integration | #1105 | the Ladder part type
-44 | ladder          | #1271 | the ladder rework (assembler mode, recipe pick in MachineView)
-45 | ladder          | #1446 | item instance data in inventory deltas, drops, graves
-46 | ladder          | #1446 | item instance data in chest and machine slots
-47 | ladder          | #1446 | item instance data in machine output slots (anvil quality, T2)
-48 | ladder          | #1219 | SetGem: a gem from the inventory set in a weapon's socket
-49 | ladder          | #1509 | AnimalHit flags: a client's heavy and from-behind hits
-50 | ladder          | #1614 | the lathe and wiremill part types in NetPart
-51 | ladder          | #1429 | the multiblock part types (controller, casing, hatch) in NetPart
-52 | ladder          | #1429 | multiblock forming: NetPartOp Form and the formed flag
-53 | staging         | #1922 | a creative flyer's pose (body, feet, velocity) in each input step
-54 | ladder          | #1734 | the trip hammer and mixer part types in NetPart
-55 | ladder          | #1734 | the rotary sieve part type in NetPart
-56 | ladder          | #1734 | the rotary pump part type in NetPart
-57 | staging         | #1886 | TeamStore: the team's progression store (research, map, blueprints) to its members
-59 | ladder          | #1735 | belt sync: BeltSnapshot, BeltSteps, BeltResync (belts replayed on clients; 57, 58 are #1886's)
-62 | ladder          | #2071 | a drill's statuses in MachineView (no deposit, depleted, too close)
-63 | ladder          | #2071 | the borehole rig part types in NetPart; a drill's deposit units left in MachineView
-61 | ladder          | #2097 | staging and ladder merged (57 staging, 58 and 60 open PRs #2047/#2101, 59 ladder #1735)
-60 | staging         | #2072 | the ruin cache part type in NetPart; MachineAction 13 opens a cache
-65 | staging         | #1886 | MapPin and ResearchQueue: a client's map pins and research queue changes, for its team (58 before staging passed it; 61-64 are open PRs')
-67 | ladder          | #2103 | staging and ladder merged again (66 staging #2169 via #2160, 65 staging #1886, 63 ladder #2071, 60 staging #2072)
-68 | ladder          | #2054 | belt runs laid and taken up from a client: NetPartOp BeltAdd, BeltRemove (66 is staging #2169, 67 the #2103 sync)
-69 | ladder          | #2103 | ladder with #2054 merged into the sync (68 ladder #2054, 67 the sync before it, 66 staging #2169)
-71 | ladder          | #2326 | MachineAction 15 an assembler's mode, 16 a recipe pick (11, 12 were the dungeon's vault and lever codes)
-72 | staging+ladder | #2381 | the ladder merged into staging: ladder 71 plus staging's erosion bake download (BakeWant 54, BakeData 55; 70)
-70 | staging         | #998  | the erosion bake's hash and size in Welcome; BakeWant and BakeData ship the server's bake to a joining client (66 is #2169's; 67-69 the ladder's)
-75 | staging         | #2169 | a machine's alternate recipe in MachineView, MachineAction 14 chooses it (was 66, then 73: #2160, the ladder merge and #2400 took those)
-79 | staging         | #2592 | TomeUnlock and TomePages: the team's tome pages owned by the server (NetMsg 58, 59 after Fire took 57; spell grammar phase 1, PR T)
+# Version reservations. The network protocol is NOT reserved here any more (#5619): a wire change adds a file
+# src/engine/protocol/<issue>-<slug>.txt and kNetProtocol is generated from the file names. A static check fails a
+# number line for it here.
 
-# kSaveVersion reservations (#1881), the same way: reserve the next save version here, in your PR, BEFORE bumping
+# kSaveVersion reservations (#1881): reserve the next save version here, in your PR, BEFORE bumping
 # kSaveVersion (src/engine/saveversion.h) and adding its migration step; a static check fails a branch whose kSaveVersion
 # isn't listed. One line per version:
 #   save <number> | <branch or base> | <issue> | <what>
@@ -46,6 +11,7 @@ save 14 | staging         | #1881 | a part_palette line: part types saved by nam
 save 15 | staging         | #164  | a periodic water source's schedule on its spring line (14 -> 15 rewrites nothing)
 save 16 | staging         | #3839 | moving contraptions: move fields on the contraption line, contraption_body extras (15 -> 16 rewrites nothing)
 save 17 | staging         | #5422  | a founding number on a player plot's line (16 -> 17)
+save 18 | staging         | #5638  | the pouch and backpack table: pack, pack_cell, pack_next extras (17 -> 18 rewrites nothing)
 
 # kErosionBakeVersion reservations (#2009), the same way: reserve the next bake version here, in your PR, BEFORE bumping
 # kErosionBakeVersion (src/engine/erosion.h). Two branches bumping to one number would let a cache baked by one load in
@@ -61,54 +27,3 @@ erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input
 erosion 38 | staging         | #3850 | the B faces' filled levels flood the stored surface h0, not the worn h
 erosion 39 | staging         | #2526 | the pond biome share is applied inside the bake, before the hash
 erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the cropping bed's index and a 0..255 strength per 50 m flow cell
-74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
-83 | staging         | #2402 | the shrine part type in NetPart (a new PartType appended after the infusion coil)
-80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx
-82 | staging         | #1400 | MachineAction 17: a phial or full jar used on an alchemy vessel (the host pours, deltas back)
-81 | staging         | #2393 | the mana mixer and infusion coil part types in NetPart
-85 | staging         | #1401 | MachineView.runLine: the host sends an alchemy vessel's run line for the watched machine
-84 | staging         | #2595 | FocusEdit and FocusSlot: inscribing a focus's spell program, and the server's answer (NetMsg 60, 61; spell grammar phase 1, PR E)
-86 | staging         | #2581 | VoxelMaterial ManaField (20): a translucent material in the terrain delta materials (older peers clamp it)
-87 | staging         | #2597 | CastRequest, CastResult and SpellFx: a joined player's spell cast on the server (NetMsg 62-64; spell grammar phase 1, PR F2)
-88 | space-hatch-airlock-1275 | #1275 | Hatch and Airlock part types in NetPart (open/shut bit in the part material)
-89 | ai-3278-easy-difficulty | #3278 | Welcome settings.difficulty may be 3 (Easy, appended after hard; range check only, layout unchanged)
-96 | skills-slot-net-3377 | #3377 | SkillSlot: a joined player's keystone slot or unslot (NetMsg 65; 90-93 and 95 are other open PRs', 94 is #3397's)
-94 | net-launcher-cell-3397 | #3397 | MsgFire.cell: the held inventory cell, so the host picks the right copy of two same-id launchers (Fire layout gains a varint)
-101 | pilot2-3405-micro | #3405 | NetPartOp Micro: microblock edits (boxes of 1/16-cell bits) in MsgPartRequest and MsgPlotEdit (was reserved as 93, then 98; 99 and 100 landed first)
-99 | gear-slice3-3353 | #3353 | GearBench: a joined player's salvage or bench affix (NetMsg 66); the server checks the anvil, shards and copy
-100 | fix-3472-held-copy | #3472 | MsgFire and MsgAnimalHit carry the held copy as its record (item + data); MsgFire.cell is gone (Fire and AnimalHit layouts change)
-102 | gear-3354a-reforge | #3354 | MsgGearBench ops 3 (reroll) and 4 (raise rarity), no affix needed; the range check is the only change
-103 | gear-3354b-transfer | #3354 | MsgGearBench op 5 (affix transfer): a second record (item2 + data2, the target copy) follows the affix field for op 5 only
-104 | gear-3354c-socket | #3354 | MsgGearBench op 6 (socket): no affix, no second record
-105 | staging         | #3913 | MsgMachineStates carries each near plot's anvil workpieces (part, item name)
-107 | staging         | #3914 | MsgMachineStates carries a plot's stalled and unpowered parts (stall and unpowered reasons to joined clients)
-108 | rider-pose-3701 | #3701 | MsgInput.aboard: a rider's seat pose in each input step (the fly pose fields carry it; was 106, 107 is #3914's)
-109 | staging         | #3727 | the valley roof part type in NetPart (a new PartType appended after Seat; the layout is unchanged)
-110 | fix/wire-batch-3907 | #3907 | InventoryDelta.fresh and MachineView.inFresh (#3906), TrapFx NetMsg 67 (#3945): one PR, one bump
-112 | wire-parity-3907 | #3907 | ArmourOp and ArmourWorn (NetMsg 68, 69), CaveGasBlast (NetMsg 70); MsgDamage gains dealt, type, extraType, extraAmount, outcome and knockX, knockY, knockZ, hitFx: one PR, one bump
-113 | wire-status-fx-4021 | #4021 | MsgDamage gains a trailing status byte (the StatusKind a creature hit brings to a joined player; #3907)
-116 | p3770-handin-host-authority | #3770 | MachineAction 19: a milestone hand-in at a lab, the host runs it on the requester's inventory and team (#3907)
-117 | p3971-tube-sim-build-2 | #1695 | BeltSnapshot decoder bound rises from Belt to Tube: a tube run crosses the wire (the encoder and the wire layout are unchanged)
-120 | mp-stall-cues-1355 | #1355 | MsgMachineStates carries each working part's work-rate percent (0..100), parallel to working (#4211 hum on clients)
-121 | mp-trade-cmd-4032 | #4032 | TradeRequest and TradeResult: a joined player's trade command to the host and its answer (NetMsg 71, 72)
-123 | fluid-stamp-wire-redo-139c | #333 | the fluid lockstep wire: FluidStamp, FluidMismatch, FluidResyncWant, FluidState, FluidAction (NetMsg 73-77; renumbered after #4233's trade messages took 71, 72) and MsgTerrainEdit.fluidTick (122 is #3340's)
-125 | rocket-launchpad-s1-redo-4326 | #4326 | LaunchPad part type in NetPart (appended before Count)
-126 | fix/4883-fluid-statehash-stall | #4883 | Fluid::StateHash value changes (per-brick cached hashes folded in key order); FluidStamp layout unchanged, host and client must run the same hash
-127 | fix/4325-treeplants-net | #4325 | TreePlants (NetMsg 78): the planted trees, a snapshot to a joining client and the changes after
-129 | pilot2-3244-buildgen | #3244 | building generator part types Slab2..Board in NetPart
-130 | flares-net-build-2079-r2 | #2079 | FlareThrow: a host's thrown flare to clients on its body (NetMsg 79; 129 is #3244's; was 128)
-132 | feat/trader-barter-part4-3781 | #3781 | BarterRequest and BarterResult: a joined player's trade with the visiting caravan, checked by the host (NetMsg 80, 81)
-134 | feat/trader-barter-part5-3781 | #3781 | CaravanState (NetMsg 82): the visiting caravan's visit, stand and stock to joined clients (133 is taken by #5133 and #5115)
-135 | feat/forge-net-1613 | #1613 | ForgeAction and ForgeState (NetMsg 83, 84): a joined player's anvil strokes replayed by the host, the forge session sent back to the player watching the anvil
-136 | building-station-parts-1275 | #1275 | station module part types in NetPart
-139 | ui/rpm-line-3949 | #3949 | MsgMachineView carries the rotation line: rotation, rpm, rotStatus, speedPercent, stressPercent (137 is #1279's, 138 #3391's)
-141 | feat/voice-transport-3134 | #3134 | VoiceChat (NetMsg 87): one Opus voice frame, unreliable, relayed by the host to players within 50 m (137, 138, 140 are other open PRs')
-144 | feat/tree-farm-4325 | #4325 | the TreeFarm part type in NetPart (was 140 before staging passed it; 137, 138, 142, 143 are other open branches')
-147 | feat/creature-hit-wire-3907 | #3907 | MsgDamage gains a trailing shot byte (which creature shot hit) and hitFx 4 (a strike that missed): a joined player's captions (was 143; 145 and 146 are other branches')
-148 | fix/remote-plant-5305 | #5305 | PlantAction action 4: a joined player plants a sapling (was 145 before staging passed it)
-149 | magic/client-magic-rest-5327 | #5327 | Study (NetMsg 88): a joined player's magic-sight study, checked and counted by the server (was 142, then 146, before staging passed it)
-151 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (149 #5327's, 150 feat/contraption-bearing-3839's)
-153 | magic/ritual-join-request-5443 | #5443 | RitualRequest and RitualResult (NetMsg 89, 90): a joined player's ritual judged and run by the server (150 is #5420's, 151 #2788's, 152 #5449's)
-157 | magic/glyph-join-cast-5443 | #5443 | GlyphCast (NetMsg 92) and MsgRitualResult.glyph: a joined player's drawn or picked glyph, judged by the server (154 is fix/cave-block-point-5450's, 155 merge/hit-result-3391's, 156 and NetMsg 91 feat/resync-3699's)
-158 | feat/newplot-facing-5128 | #5128 | a new plot's heading in MsgPartRequest and MsgPlotEdit NewPlot (152-157 are other open branches')
-172 | worldgen/rift-net-3859 | #3859 | RiftRequest, RiftResult, RiftState (NetMsg 94-96): a joined player's rift repair and travel; PROVISIONAL (protocol queue: coordinator-16)
