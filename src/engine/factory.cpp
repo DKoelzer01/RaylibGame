@@ -1692,6 +1692,7 @@ void ApplyLayout(const LayoutMsg& L) {
                     if (m.recipe < 0 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].out.empty() || tables.recipes[m.recipe].out[0].item != want) { m.recipe = -1; m.progress = 0; }
                 }
                 else if (tag == "dis") { m.disSlot = std::clamp(num(), -1, kSlots - 1); m.progress = std::max(0, num()); m.recipe = -1; } // (#1427 L7c)
+                else if (tag == "gc") m.gradeCarry = std::clamp(num(), 0, 99); // (#2071)
                 else if (tag == "drng" && k < s.size()) m.disRng = (uint32_t)strtoul(s[k++].c_str(), nullptr, 10);
                 else if (tag == "dc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.disCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, 99); k += 2; }
                 else if (tag == "cc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.chanceCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, kChanceUnit - 1); k += 2; } // (#2211)
@@ -2560,7 +2561,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (def.power == Power::Dynamo) { // (#1271 L3) EU from its shaft's speed (full at its rated speed), as much as is wanted
                 const long long can = (long long)Rotation::kDynamoEuPerTick * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
                 long long eu = std::min(can, std::max(0LL, capped + batteryRoom - supply));
-                if (m.canSend >= 0) eu = std::min(eu, m.canSend);
+                if (m.canSend >= 0) eu = std::min(eu, m.canSend + batteryRoom);
                 supply += eu;
                 if (eu > 0) ps.stats.euMade[(int)m.type].add(eu);
                 m.status = eu > 0 ? MachineStatus::Working : can > 0 ? MachineStatus::NoLoad : MachineStatus::NoPower;
@@ -2568,7 +2569,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             }
             if (def.power != Power::Generator) continue;
             long long need = std::max(0LL, capped + batteryRoom - supply);
-            if (m.canSend >= 0) need = std::min(need, m.canSend); // (#1620 C2b) it burns only for what its cables carry away
+            if (m.canSend >= 0) need = std::min(need, m.canSend + batteryRoom); // (#1620 C2b) for consumers only what its cables carry away; charging is not capped
             const long long eu = GeneratorStep(m, def, dt, need);
             supply += eu;
             if (eu > 0) ps.stats.euMade[(int)m.type].add(eu); // (#1199)
@@ -4770,6 +4771,7 @@ struct SavedMachine {
     uint32_t plot = 0;
     int part = 0, recipe = 0, progress = 0, energy = 0, fuelEU = 0, water = 0, heat = 0, fire = 0, mode = 0, disSlot = -1;
     uint32_t disRng = 0;
+    int gradeCarry = 0;
     int fuelItem = -1, fuelCount = 0, pick = -1;
     const std::string* alt = nullptr;
     const std::string* rn = nullptr; // the recipe's first output name
@@ -4794,6 +4796,7 @@ static void SnapshotMachine(uint32_t plot, const Machine& m, bool summary, std::
     SavedMachine& s = machines.emplace_back();
     s.plot = plot; s.part = m.part; s.recipe = m.recipe; s.progress = m.progress; s.energy = m.energy; s.fuelEU = m.fuelEU;
     s.water = m.water; s.heat = m.heat; s.fire = m.fire; s.mode = m.mode; s.disSlot = m.disSlot; s.disRng = m.disRng;
+    s.gradeCarry = m.gradeCarry;
     s.fuelItem = m.fuel.item; s.fuelCount = m.fuel.count; s.pick = m.pick;
     if (m.alt >= 0 && m.alt < (int)altIds.size()) s.alt = &altIds[m.alt];
     s.rn = RecipeOutName(m.recipe);
@@ -4831,6 +4834,7 @@ static void WriteSavedMachine(FILE* f, const SavedMachine& m, const std::vector<
     // (#1427 L7c) a disassembly: its job (slot, progress), the chance rolls' state, the fractions carried
     if (m.disSlot >= 0) fprintf(f, " dis %d %d", m.disSlot, m.progress);
     if (m.disRng != 0) fprintf(f, " drng %u", m.disRng);
+    if (m.gradeCarry > 0) fprintf(f, " gc %d", m.gradeCarry); // (#2071) a drill's fraction of an ore
     for (const auto& [id, c] : m.disCarry) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
     for (const auto& [id, c] : m.chanceCarry) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
     for (int i = 0; i < m.nin; ++i) if (in[i].stack.freshLeft != -1) fprintf(f, " fr %d %lld", in[i].slot, (long long)in[i].stack.freshLeft); // (#3802)
@@ -6761,6 +6765,24 @@ TEST(Factory, ParallelCablesCarryMore) {
     EXPECT_LE(r.used, 64LL * kT + 64) << "but never more than the generators make: used " << r.used;
 }
 
+// (#1620 C2b) A generator on a cable charges a battery: with nothing else wanting power, and beside a working machine.
+TEST(Factory, ACabledGeneratorChargesABattery) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(2, { { PartType::Generator, 0, 0 }, { PartType::Battery, 3, 0 } }, {}, Row(0, 4, -1)));
+    ApplyLayout(OracleLayout(3, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Battery, 6, 0 } }, {}, Row(0, 7, -1)));
+    PlotSim& alone = *FindPlot(9, 2); PlotSim& busy = *FindPlot(9, 3);
+    int b = 0;
+    for (PlotSim* p : { &alone, &busy }) InsertInto(p->machines[p->byPart.at(0)], tables.item("coal"), 64, true, b);
+    InsertInto(busy.machines[busy.byPart.at(1)], tables.item("iron_ore"), 64, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 100; ++t) for (PlotSim* p : { &alone, &busy }) TickPlot(*p, 1, made, active);
+    const int euOut = Def(PartType::Generator).euOut;
+    EXPECT_EQ(alone.machines[alone.byPart.at(1)].energy, 100 * euOut) << "the whole output goes into the battery";
+    EXPECT_GT(busy.machines[busy.byPart.at(2)].energy, 0) << "what the macerator leaves goes into the battery";
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1847) A machine whose craft is done but can't get out (outputs full) draws no power: its generator stops burning.
 TEST(Factory, AMachineWithFullOutputsDrawsNoPower) {
     LoadRecipes();
@@ -7222,6 +7244,7 @@ TEST(Factory, DrillsShareAFiniteDepositPayItsGradeAndStopDepleted) {
     // Saved mid-way: the unmined grants go back into the pool
     depositLeft[{ 9, dep }] = 100;
     ps.machines[ps.byPart.at(1)].depBudget = 5;
+    ps.machines[ps.byPart.at(1)].gradeCarry = 50;
     const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_deposit_save_test.txt").string();
     FILE* f = fopen(path.c_str(), "w+");
     ASSERT_TRUE(f);
@@ -7235,6 +7258,7 @@ TEST(Factory, DrillsShareAFiniteDepositPayItsGradeAndStopDepleted) {
     EXPECT_EQ(depositLeft.at({ 9, dep }), 105) << "the pool and the first drill's unmined grant";
     ApplyLayout(none);
     PlotSim& ps2 = *FindPlot(9, 3);
+    EXPECT_EQ(ps2.machines[ps2.byPart.at(1)].gradeCarry, 50) << "the fraction of an ore carried survives the load";
     for (int t = 0; t < 40; ++t) { GrantDeposits(); TickPlot(ps2, 1, made, active); }
     EXPECT_EQ(ps2.machines[ps2.byPart.at(3)].status, MachineStatus::NoDeposit);
     plots.clear(); plotIndexDirty = true; depositLeft.clear();
