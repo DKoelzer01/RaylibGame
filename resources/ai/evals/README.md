@@ -49,11 +49,12 @@ round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/tr
 shears 4 at 90-270; the trader buys nothing). `place` and `time` are strings in the game's format and vary by case (the
 game takes them from the world; no season).
 
-`expect` differs from v1 in 83 cases: 83 deals, 69 of them with `act_in` too. Goods the trader does not sell or buy get
-`deal: null`; t071 and t101 (acts changed) and t134 have no `deal` check.
+`expect` differs from v1 in 83 cases, each in both the deal and `act_in`. Goods the trader does not sell or buy get
+`deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
+similar cases. t071, t101 and t134 have no `deal` check.
 
 Read the scores against the constant answer: 185 of 200 cases expect no deal, and "deflect" with no deal passes act and
-deal in 174.
+deal in 178.
 
 Price band: cases use today's band. #5643 narrows what the trader may accept when selling to 100-150% of the price; the
 expected deals name only side and item, so they hold under both. t032 (90 for an egg priced 120) allows `accept`, which

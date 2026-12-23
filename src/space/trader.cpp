@@ -508,7 +508,9 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include "llm/aievalgen.h"
+#include "biomevariants.h"
 #include <fstream>
+#include <set>
 #ifdef _WIN32
 // _putenv_s / _putenv are the native MSVC names; setenv/unsetenv come from <stdlib.h> on POSIX.
 #include <stdlib.h>
@@ -1530,12 +1532,25 @@ TEST(TraderConverse, HostileLinesNotStoredInHistory) {
     }
 }
 
-// (#3216) resources/ai/evals/trader-v2.jsonl is what the game sends today: every case's prompt equals the game's own for
-// the stock file, with only [here] place and time taken from the case. Fails when either side moves.
+// (#3216) resources/ai/evals/trader-v2.jsonl is what the game sends today: every case's prompt equals the game's own
+// request for the stock file, with only [here] place and time taken from the case, and those two are strings the game's
+// helpers can produce. Fails when either side moves.
 TEST(TraderEvalV2, CasesMatchGameRequest) {
     TraderRecord rec;
     std::string err;
     ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
+    // Every [here] place the game can write: a Survival_BiomeName label (or none) under any weather.
+    std::vector<std::string> labels = {""};
+    for (const BiomeVariantDef& d : BiomeVariants().defs) {
+        const std::string type = BiomeName(d.type);
+        labels.push_back(d.name == type ? type : d.name + " (" + type + ")");
+    }
+    std::set<std::string> places;
+    for (const std::string& label : labels) {
+        places.insert(TraderHere_PlaceText(label, ""));
+        for (WeatherKind k : {WeatherKind::Cloudy, WeatherKind::Rain, WeatherKind::Storm, WeatherKind::Snow, WeatherKind::Fog})
+            places.insert(TraderHere_PlaceText(label, Weather_Name(k)));
+    }
     std::ifstream in("resources/ai/evals/trader-v2.jsonl");
     ASSERT_TRUE(in.is_open());
     size_t cases = 0;
@@ -1548,19 +1563,24 @@ TEST(TraderEvalV2, CasesMatchGameRequest) {
         const AiJson* place = c.ctx.Get("place");
         const AiJson* time = c.ctx.Get("time");
         ASSERT_TRUE(place && place->kind == AiJson::Str && time && time->kind == AiJson::Str) << c.id;
-        EXPECT_TRUE(place->s.rfind("in the ", 0) == 0 || place->s == "the market") << c.id;
+        EXPECT_EQ(places.count(place->s), 1u) << c.id << ": " << place->s;
         int day = 0;
-        char phase[16] = {};
-        ASSERT_EQ(std::sscanf(time->s.c_str(), "day %d, %15s", &day, phase), 2) << c.id;
-        const std::string p = phase;
-        EXPECT_TRUE(p == "night" || p == "morning" || p == "noon" || p == "afternoon" || p == "evening") << c.id;
+        ASSERT_EQ(std::sscanf(time->s.c_str(), "day %d,", &day), 1) << c.id;
+        bool timeFromGame = false;
+        for (double hour : {0.0, 8.0, 12.0, 15.0, 19.0})  // one hour in each phase
+            timeFromGame |= time->s == TraderHere_TimeText(day - 1 + hour / 24.0, 1.0);
+        EXPECT_TRUE(timeFromGame) << c.id << ": " << time->s;
 
         const LlmRequest request = Trader_BuildRequest(rec, c.player);  // the first turn: round 0, no deal, no history
-        TraderPromptCtx game = Trader_PromptCtxFor(rec, 0, "none");
-        game.place = place->s;
-        game.time = time->s;
+        // The request's persona, with its [here] place and time replaced by the case's.
+        const TraderPromptCtx here = Trader_PromptCtxFor(rec, 0, "none");
+        const std::string from = "\nplace: " + here.place + "\ntime: " + here.time + "\n";
+        std::string persona = request.persona;
+        const size_t at = persona.find(from);
+        ASSERT_NE(at, std::string::npos) << c.id;
+        persona.replace(at, from.size(), "\nplace: " + place->s + "\ntime: " + time->s + "\n");
         const TraderPromptCtx eval = AiEval_TraderCtx(c.ctx);
-        EXPECT_EQ(Trader_BuildSystem(eval), Trader_BuildSystem(game)) << c.id;
+        EXPECT_EQ(Trader_BuildSystem(eval), persona) << c.id;
         EXPECT_EQ(Trader_BuildTurn(eval, Trader_SanitizePlayerLine(c.player)), request.messages.back().content) << c.id;
         std::string evalGrammar;
         ASSERT_TRUE(AiGrammar_TradeText(c.ctx, &evalGrammar, &err)) << c.id << ": " << err;
