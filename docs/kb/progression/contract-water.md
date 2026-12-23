@@ -22,14 +22,16 @@ fluid cells.
   hatches), plus those against the pump itself; each once, in part-index order, cached per plot version.
 - Amount: `Factory::PumpWater` units x `kWaterPerUnit` (0.5 m^3 a unit); a hand pump gives `kHandPumpRate` 0.05 m^3/s.
   Tanks only: capped by their room (`Factory::TankRoom`, litres; under 100 L of room is ignored).
-- One `Fluid::Take(body, intake, want m^3, 2.5 m)` 0.7 m under the pump, default kind (water). Only the **returned**
-  volume is used: `Factory::Drain` removes that many "water" units from the pump (none for a hand pump), `Factory::AddWater` gets litres
-  (m^3 x 1000), and each outlet gets an equal `Fluid::Pour` (m^3).
+- One `Fluid::Take` 0.7 m under the pump (2.5 m reach), default kind (water), in whole fill units (15625/255 ml). Only the
+  **returned** volume is used: `Factory::Drain` removes that many "water" units from the pump (none for a hand pump), and it
+  goes through the network's tank (`PipeTankNet_RunPass`): `Factory::AddWater` gets whole litres, each outlet a `Fluid::Pour`
+  of whole units, the sub-litre rest stays in the tank (not saved). All world-water calls are `TakeUnits` / `PourUnits`.
 - **Version-gated scan, instrumented (#3564):** `Waterworks_Update` (`src/space/waterworks.cpp`) is called every sim step (`src/space/main.cpp`) and returns until its internal accumulator reaches 0.5 s. Each plot's part scan and pump routes are cached and rebuilt only when its `version` changed; every pass still handles each cached route (tank room, pumping). The networks are built only for a plot with a pump. Each plot's pass is wrapped in a profile zone named "waterworks scan", and `Waterworks_ScanStats().waterworksPartsScanned` (`src/space/waterworks.h`) counts every part a rebuild looks at; it only grows and the reader zeroes it (main thread).
 
-**One-tank primitives (#3682) are not wired in.** `src/engine/pipetank.h` (integer ml `PipeTank`, pump, scoop, pour,
-ledger) is used by `pipetanknet.cpp`; the game calls `pipetanknet` only for network membership (`PipeTankNet_BuildCells`,
-`PipeTankNet_CellKey`). No pipe network holds an amount yet.
+**One tank per network (#3682), partly wired.** The game uses `pipetanknet` for membership (`PipeTankNet_BuildCells`) and
+for each pass's exchange (`PipeTankNet_RunPass`; pumps on one network share the tank; cell capacity does not limit a pass).
+Not wired: stored contents and their save lines, bucket exchange with a pipe, the mixed-fluid placement refusal (only water
+is in the tanks).
 
 **Units.** Factory tanks: litres (`kWaterTank` 4000, `kBucketLitres` 1000, both in `factory.cpp`). Fluid calls: m^3,
 body-local positions.
