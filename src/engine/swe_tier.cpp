@@ -2453,9 +2453,10 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
-    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder), so
-    // it guards against later changes of the state; the first pin was the state before the caches (staging adc690696).
-    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (#5365: faces keep a remainder); got 0x" << a;
+    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder) and
+    // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes), so it guards
+    // against later changes of the state; the first pin was the state before the caches (staging adc690696).
+    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (#5478: the ports' 2D surface); got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
@@ -2891,7 +2892,7 @@ TEST(SweSites, SingleSiteKeepsPinnedHash) {
     const uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
     std::printf("[ swe sites ] one site = the world: hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)a,
                 (unsigned long long)b, (unsigned long long)c);
-    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
+    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
 }
@@ -3125,7 +3126,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
     EXPECT_EQ(a.maxSites, 3);
-    EXPECT_EQ(a.end, 0xd1e16b782fd388c0ull) << std::hex << "pinned (#5365); got 0x" << a.end;
+    EXPECT_EQ(a.end, 0x0ec27ca9d2bfc3a4ull) << std::hex << "pinned (#5478); got 0x" << a.end;
     EXPECT_GE(a.maxBoxes, 1) << "the drop made a box: the 3D passes nest in a site's part";
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->early, a.early) << "three-site hash";
@@ -3628,7 +3629,7 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         const Sites::Change want[] = { { 12, { 0, 0, 624, 144 }, 1 },                               // grows on y0
                                        { 400, { 752, 32, 864, 144 }, 0, Sites::What::Dropped },     // the dry site
                                        { 411, { 144, 0, 416, 144 }, 1, Sites::What::Shrunk },       // both x sides
-                                       { 1250, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
+                                       { 1254, { 144, 0, 416, 160 }, 1 } };                         // grows on y1 (1250 before #5478)
         std::vector<Sites::Change> later;
         for (const auto& c : log)
             if (c.tick) later.push_back(c);
@@ -3652,8 +3653,8 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
-    EXPECT_EQ(a.mid, 0x6377d1b74668a3d4ull) << std::hex << "pinned (#5365); got 0x" << a.mid;
-    EXPECT_EQ(a.end, 0x8f401685f02efc78ull) << std::hex << "pinned (#5365); got 0x" << a.end;
+    EXPECT_EQ(a.mid, 0xf8910bf7a19f024aull) << std::hex << "pinned (#5478); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x332dc597769d10a8ull) << std::hex << "pinned (#5478); got 0x" << a.end;
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
