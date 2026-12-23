@@ -328,7 +328,7 @@ bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& r
 }
 
 bool Enabled() {
-    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
+    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0_SPOT");
     return on;
 }
 
@@ -367,8 +367,8 @@ float Ground(Vector3 dir, float radius, float h) {
 std::string JoinRefusal(const std::string& worldgen, bool on) {
     const bool server = ("\n" + worldgen).find(std::string("\n") + kJoinLine) != std::string::npos;
     if (server == on) return std::string();
-    return server ? "the server has the S0 water test on: start the game with RAYLIBGAME_WATER_S0=1"
-                  : "the server has the S0 water test off: start the game without RAYLIBGAME_WATER_S0";
+    return server ? "the server has the S0 water test on: start the game with RAYLIBGAME_WATER_S0_SPOT=1"
+                  : "the server has the S0 water test off: start the game without RAYLIBGAME_WATER_S0_SPOT";
 }
 
 Vector3 Table::columnDir(int i, int j, float radius) const {

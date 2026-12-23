@@ -1012,10 +1012,19 @@ namespace {
         for (const auto& [part, rpm] : speeds) if (const long v = std::lround(rpm * 10.0f); v != 0) out.push_back({ part, (int32_t)v });
         return out;
     }
+    template <class Map> void ForgetSession(Map& sent, uint32_t session) {
+        for (auto it = sent.begin(); it != sent.end();)
+            if (it->first.first == session) it = sent.erase(it); else ++it;
+    }
+    void ForgetMachinesSent(uint32_t session) { // what MachineStates remembers of having told a session
+        ForgetSession(machineStatesSent, session); ForgetSession(machineAnvilsSent, session); ForgetSession(machineStalledSent, session);
+        ForgetSession(machineUnpoweredSent, session); ForgetSession(machineRatesSent, session); ForgetSession(machineSpeedsSent, session);
+    }
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
     std::map<std::pair<uint32_t, Factory::MachineKey>, uint64_t> chestViewSent; // (session, chest) -> hash of what it was sent
+    std::unordered_map<uint32_t, uint32_t> claimInside; // by session: the claim it stood in at the last step (enter/leave lines)
     bool ClaimBlocks(uint32_t session, const Planetoid* b, Vector3 local, bool count = true); // (#343, below)
     struct ForgeSent { std::vector<uint8_t> bytes; };   // (#1613) the forge state last sent to a session (the first send always goes)
     std::map<uint32_t, ForgeSent> forgeSent;
@@ -2368,8 +2377,8 @@ namespace {
         deltas.erase(conn);    // (#769) its snapshot bases
         animalsSent.erase(conn); // (#334) the animals it was sent
         forgeSent.erase(session); machineWatch.erase(session); // (#1613) a rejoin watches afresh and is sent the anvil's session again
-        for (auto sit = machineSpeedsSent.begin(); sit != machineSpeedsSent.end();) // (#1311) a rejoin (same session id) is told the speeds again
-            if (sit->first.first == session) sit = machineSpeedsSent.erase(sit); else ++sit;
+        ForgetMachinesSent(session); // (#1311) a rejoin (same session id) has lost its machine states: told them again
+        ForgetSession(chestViewSent, session); claimInside.erase(session); // (#854, #343) and its chest views and the claim it stands in
         peers.erase(it);
         Net_Close(conn);
         // (#346) their record written, and the player gone from the world until they come back (unless the session is
@@ -2607,7 +2616,6 @@ namespace {
     // ---- Land claims (#343): a team's claims protect what's inside from other teams (ops may); /claim, /unclaim ----
     int claimsRefused = 0, claimsMade = 0;
     double nextClaimStep = 0.0;
-    std::unordered_map<uint32_t, uint32_t> claimInside; // by session: the claim it stood in at the last step (enter/leave lines)
     int TeamOfName(const std::string& name) { // (#343) a player online or on record
         for (const Session& s : sessions) if (SameName(s.name, name)) return Teams_Of(s.uuid);
         for (const PlayerRecordMeta& m : PlayerRecord_List()) if (SameName(m.name, name)) return Teams_Of(m.uuid);
@@ -4674,7 +4682,9 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
-    machineSpeedsSent.clear(); // (#1311) session ids start again
+    machineStatesSent.clear(); machineAnvilsSent.clear(); machineStalledSent.clear(); // (#1311) session ids start again
+    machineUnpoweredSent.clear(); machineRatesSent.clear(); machineSpeedsSent.clear();
+    chestViewSent.clear(); claimInside.clear();
     gInterestCentres.clear(); // the remote players' positions go with their sessions
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
@@ -4775,6 +4785,16 @@ void Host_BroadcastTubeFilter(const Planetoid& body, const Plot& plot, int runId
     if (!listening) return;
     MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = NetPartOp::TubeFilter; out.body = body.netId; out.plot = plot.id;
     out.belt.id = (uint32_t)runId; out.belt.filter = filter;
+    SendToJoined(out);
+}
+void Host_BroadcastBelt(const Planetoid& body, const Plot& plot, const ConduitRun& run, bool removed) { // (#5877) as OnBeltRequest tells them
+    if (!listening) return;
+    MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = removed ? NetPartOp::BeltRemove : NetPartOp::BeltAdd; out.body = body.netId; out.plot = plot.id;
+    out.belt.id = (uint32_t)run.id;
+    if (!removed) {
+        out.belt.material = run.material;
+        for (const CInt3& p : run.points) { out.belt.points.push_back(p.x); out.belt.points.push_back(p.y); out.belt.points.push_back(p.z); }
+    }
     SendToJoined(out);
 }
 bool Host_Give(uint32_t session, const std::string& item, int count) {
