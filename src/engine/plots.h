@@ -240,6 +240,7 @@ public:
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    uint32_t damageVersion = 0;         // (#1275) bumped when damage changes (not by place/remove); not saved, the station air watches it
     std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
     struct CellRef { int part; CellShape shape; };
@@ -321,6 +322,7 @@ public:
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
     void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
+    std::unordered_set<Int3> farStale; // (#5492) sections touched since PlotFarSync last read them
 
     // (#3652) The occupied cells of the section under this key (kept by place / remove), or nullptr when the plot
     // has no section under the key. Main-thread readers.
@@ -404,6 +406,7 @@ private:
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
     std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
     uint64_t ringCount = 0;                 // (#3652) entries appended in total; entry n lives in slot n % kSectionRingCapacity
+    friend void PlotFarSync(FarTileCache&, Plot&, const std::unordered_set<Int3>&, std::unordered_set<Int3>&); // (#5492)
     friend class PlotSet; // (#3652) adopt sets ringFloor with the version bump
     uint32_t ringFloor = 0;                 // (#3652) versions <= this are no longer held: writers that name no section bump it, cursors below read lost
     void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
@@ -461,8 +464,12 @@ private:
 float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
-struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0, farCellsRead = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
 PlotStats& Plot_Stats();
+
+// (#5492) Main thread: bring `cache`'s copy of one plot up to the plot, the tiles that need a new bake added to
+// `dirtyOut`. PlotSet::farUpdate's per-plot step, on its own so a test can count what an edit reads without GL.
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut);
 
 // (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
 // passes run per section. A null frustum culls nothing.
@@ -478,6 +485,7 @@ constexpr int kRegionSections = 4;   // sections per region edge
 Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
 Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
+long Plot_SkyCellReads(); // (#5492) reads of a plot's cell map by section builds' light probes, only growing (main thread)
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

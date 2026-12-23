@@ -430,9 +430,26 @@ int Terrain3::lidK(int i, int j) const {
     return k;
 }
 
+int64_t Terrain3::setBedUm(int i, int j, int64_t bedUm) {
+    const int64_t bed = std::min(SnapBedUm(std::max<int64_t>(0, bedUm), cellUm), nz * cellUm);
+    const int kb = (int)(bed / cellUm), old = groundK(i, j);
+    for (int k = 0; k < kb; ++k) set(i, j, k, true);
+    for (int k = kb; k < old; ++k) set(i, j, k, false);
+    if (bedTop.empty() && bed % cellUm != 0) bedTop.assign((size_t)nx * ny, 0);
+    if (!bedTop.empty()) bedTop[(size_t)j * nx + i] = bed;
+    return this->bedUm(i, j);
+}
+
+int32_t Terrain3::shareUm(int i, int j) const {
+    if (bedTop.empty()) return 0;
+    const int k = groundK(i, j);
+    const int64_t s = bedTop[(size_t)j * nx + i] - k * cellUm;   // outside the ground's layer: set() moved the ground since
+    return k < nz && s > 0 && s < cellUm ? (int32_t)s : 0;
+}
+
 // ---------------- RockColumns ----------------
 
-RockColumns::RockColumns(const Terrain3& t) : nx(t.nx), ny(t.ny), nz(t.nz) {
+RockColumns::RockColumns(const Terrain3& t) : nx(t.nx), ny(t.ny), nz(t.nz), cellUm(t.cellUm) {
     off.assign((size_t)nx * ny + 1, 0);
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
@@ -448,6 +465,12 @@ RockColumns::RockColumns(const Terrain3& t) : nx(t.nx), ny(t.ny), nz(t.nz) {
         }
     off[(size_t)nx * ny] = (uint32_t)(runs.size() / 2);
     runs.shrink_to_fit();
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            if (const int32_t s = t.shareUm(i, j)) {
+                if (share.empty()) share.assign((size_t)nx * ny, 0);
+                share[(size_t)j * nx + i] = s;
+            }
 }
 
 bool RockColumns::solid(int i, int j, int k) const {
@@ -481,6 +504,10 @@ Config GridCfg(Config c, const Terrain3& t) { c.nx = t.nx; c.ny = t.ny; return c
 Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, const TierConfig& tc)
     : g(GridCfg(c2, terr_)), mask(terr_.nx, terr_.ny, tc), c3(c3_), terr(terr_) {
     c3.cellMm = c2.cellMm;
+    if (!terr.share.empty() && terr.cellUm != (int64_t)c3.cellMm * 1000) {   // shares of another cell size: a caller's bug
+        std::fprintf(stderr, "swe Hybrid: the terrain's cells are %lld um, the grid's %d mm\n", (long long)terr.cellUm, c3.cellMm);
+        std::abort();
+    }
     const size_t n = (size_t)terr.nx * terr.ny;
     kb2.assign(n, 0); kl2.assign(n, terr.nz); src2.assign(n, 0);
     reprobeT.assign((size_t)mask.tileCount(), 0);
@@ -492,6 +519,10 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
             kl2[q] = terr.lidK(i, j);
             g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
         }
+    if (!terr.share.empty()) {
+        bedHash = 0xcbf29ce484222325ull;
+        for (size_t q = 0; q < n; ++q) bedHash = Mix(bedHash, (uint64_t)bedOf(q));
+    }
 }
 
 Hybrid::~Hybrid() { boxes.clear(); }
@@ -577,7 +608,7 @@ ColumnProbe Hybrid::probe(int i, int j) const {
     const Cells& cc = *boxes[b].c;
     const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0, nz = cc.nz();
     const int64_t wet = mask.config().wetUm;
-    const int64_t full = cap - cap * std::max(0, std::min(999, cc.config().tensionPermille)) / 1000;
+    const int64_t tens = cap * std::max(0, std::min(999, cc.config().tensionPermille)) / 1000;
     int64_t depth = 0, sumF = 0, px = 0, py = 0, vz = 0;
     bool runOpen = true, hidden = false, air = false;
     for (int k = 0; k < nz; ++k) {
@@ -597,7 +628,9 @@ ColumnProbe Hybrid::probe(int i, int j) const {
         // column gets on demote. Pass n stopped at the first cell under `full` (cap less the suction limit): one cell
         // a few mm underfilled hid the water above it from K1 and the demote tests (unit test
         // SweHybrid.ProbeAndDemoteUseTheColumnVolume).
-        if (runOpen) depth += std::min<int64_t>(f, cap);
+        // (#5334) a cell with a solid share holds less, and its suction limit is at most half of that (swe3d.h)
+        const int64_t holds = cc.openUm(ci, cj, k), full = holds - (holds < cap ? std::min(tens, holds / 2) : tens);
+        if (runOpen) depth += std::min<int64_t>(f, holds);
         else if (f >= wet) hidden = true;            // water above a gap or a rock: not one run from the bed
         if (f < full && (k + 1 >= nz || cc.solid(ci, cj, k + 1) || cc.fillUm(ci, cj, k + 1) <= 0)) runOpen = false;
     }
@@ -865,7 +898,6 @@ void Hybrid::evaluate() {
 
 void Hybrid::rebuild(const std::vector<Rect>& n) {
     const int nx = g.nx(), ny = g.ny();
-    const int64_t cap = (int64_t)c3.cellMm * 1000;
     // boxes whose rectangle stays are kept as they are (cells, ports, port velocities); the others are torn down
     std::fill(waterT.begin(), waterT.end(), 1);   // (#4903) water moved between the grid and boxes: every tile
     std::vector<uint8_t> newKept(n.size(), 0);
@@ -902,20 +934,14 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
             for (int i = o.x0; i < o.x1; ++i) {
                 if (inNew(i, j)) continue;
                 const int ci = i - o.x0, cj = j - o.y0;
-                int64_t sum = 0, px = 0, py = 0;
-                for (int k = 0; k < old->nz(); ++k) {
-                    if (old->solid(ci, cj, k)) continue;
-                    const int64_t f = old->fillUm(ci, cj, k);
-                    if (f <= 0) continue;
-                    sum += f; px += old->momentum(ci, cj, k, 0); py += old->momentum(ci, cj, k, 1);
-                    old->exchangeTierUm(ci, cj, k, -f);
-                }
+                int64_t mom[2];
+                const int64_t sum = old->leaveColumnUm(ci, cj, mom);
                 g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf((size_t)j * nx + i), kBlockedBedUm));
                 g.exchangeSeamUm(i, j, sum);
                 const size_t q = (size_t)cj * (o.x1 - o.x0) + ci;
                 L.on[q] = 1;
-                L.u[q] = sum > 0 ? px / sum : 0;
-                L.v[q] = sum > 0 ? py / sum : 0;
+                L.u[q] = sum > 0 ? mom[0] / sum : 0;
+                L.v[q] = sum > 0 ? mom[1] / sum : 0;
             }
     }
     auto colU = [&](int i, int j, int axis) -> int64_t {   // E9 velocity of a column that is 2D after the rebuild
@@ -955,19 +981,8 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 const int ci = i - r.x0, cj = j - r.y0;
                 const int64_t h = g.depthUm(i, j);
                 const int64_t u = (int64_t)g.velXMmS(i, j) * 1000000, v = (int64_t)g.velYMmS(i, j) * 1000000;
-                int64_t rem = h;
-                int last = -1;
-                const int kb = kb2[(size_t)j * nx + i], kl = kl2[(size_t)j * nx + i];
-                for (int k = kb; k < kl && rem > 0; ++k) {        // the open run from the bed: up to the lid (or nz)
-                    const int64_t put = std::min(rem, cap);
-                    nc->exchangeTierUm(ci, cj, k, put);
-                    rem -= put;
-                    last = k;
-                }
-                if (rem > 0 && last >= 0) { nc->exchangeTierUm(ci, cj, last, rem); rem = 0; } // above a lid: overfill
-                if (last >= 0)
-                    for (int k = kb; k <= last; ++k) { nc->setVelE9(ci, cj, k, 0, u); nc->setVelE9(ci, cj, k, 1, v); }
-                g.exchangeSeamUm(i, j, -(h - rem));
+                // the open run from the bed: up to the lid (or nz); above a lid: overfill
+                g.exchangeSeamUm(i, j, -nc->enterColumnUm(ci, cj, kb2[(size_t)j * nx + i], kl2[(size_t)j * nx + i], h, u, v));
                 g.setBedUm(i, j, kBlockedBedUm);
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
@@ -1004,6 +1019,8 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
             const uint32_t r0 = terr.first(r.x0 + i, r.y0 + j), r1 = r0 + terr.count(r.x0 + i, r.y0 + j);
             for (uint32_t s = r0; s < r1; ++s)
                 for (int k = terr.runs[2 * s]; k < terr.runs[2 * s + 1]; ++k) nc->setSolid(i, j, k, true);
+            const int32_t part = terr.shareUm(r.x0 + i, r.y0 + j);           // (#5334) the bed's own height: the 2D bed
+            if (part > 0) nc->setShareUm(i, j, terr.groundK(r.x0 + i, r.y0 + j), part);
         }
     return nc;
 }
@@ -1035,7 +1052,7 @@ bool Hybrid::crop(const Hybrid& o, int x0, int y0) {
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
             const size_t q = (size_t)j * nx + i, a = (size_t)(j + y0) * o.g.nx() + i + x0;
-            if (kb2[q] != o.kb2[a] || kl2[q] != o.kl2[a]) return false;
+            if (bedOf(q) != o.bedOf(a) || kl2[q] != o.kl2[a]) return false;
         }
     if (!g.crop(o.g, x0, y0) || !mask.crop(o.mask, x0 / S, y0 / S)) return false;
     adopt(o, -x0, -y0);
@@ -1129,6 +1146,7 @@ void Hybrid::tick() {
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
+            for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
             for (Box& b : boxes) b.s->substepBox(dt);
             rem -= dt;
@@ -1184,7 +1202,7 @@ uint64_t Hybrid::hashOf(bool full) const {
     x = Mix(x, mask.hash());
     x = rect(x, boxes.empty() ? Rect{} : boxes[0].r);
     for (size_t b = 1; b < boxes.size(); ++b) x = rect(Mix(x, ch(*boxes[b].c)), boxes[b].r);
-    return x;
+    return bedHash ? Mix(x, bedHash) : x;     // (#5334) true beds: a differing terrain shows at once
 }
 
 // ---------------- Sites (#4903) ----------------
@@ -1241,11 +1259,13 @@ int Sites::siteAt(int i, int j) const {
 std::unique_ptr<Hybrid> Sites::make(const Rect& r) const {
     // the site's own terrain: the world's rock over its columns (a temporary of its columns x layers)
     Terrain3 t(r.x1 - r.x0, r.y1 - r.y0, world.nz);
+    t.cellUm = world.cellUm;
     for (int j = r.y0; j < r.y1; ++j)
         for (int i = r.x0; i < r.x1; ++i) {
             const uint32_t a = world.first(i, j), e = a + world.count(i, j);
             for (uint32_t s = a; s < e; ++s)
                 for (int k = world.runs[2 * s]; k < world.runs[2 * s + 1]; ++k) t.set(i - r.x0, j - r.y0, k, true);
+            if (const int32_t part = world.shareUm(i, j)) t.setBedUm(i - r.x0, j - r.y0, world.groundK(i, j) * world.cellUm + part);
         }
     auto h = std::make_unique<Hybrid>(c2, c3, t, tc);
     h->startAt(tickN);
@@ -2275,6 +2295,68 @@ TEST(SweHybrid, SeamCornerLakeStill) {
     EXPECT_EQ(CornerLake(20, &js8).hash, h1) << "8 threads";
 }
 
+// (#5478) A 24 x 24 m lake, 40.2 m deep, 0.8 m of water dropped on 4 x 4 m of it, which makes a 16 x 16 m box with 2D water
+// on every side. Kinetic energy over the box (as CornerLake's), its largest value over [5, 10) s, after the splash, and
+// over the last 5 s.
+struct DeepDropResult {
+    double keEarly = 0, keLate = 0, vLate = 0;
+    bool held = true;
+    int64_t mass = 0;
+    uint64_t hash = 0;
+};
+DeepDropResult DeepDrop(int seconds, JobSystem* js) {
+    constexpr int n = 24, deep = 40;
+    Terrain3 t(n, n, deep + 4);
+    Config c2; c2.tileSize = 4;
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
+    Hybrid h(c2, Config3{}, t, tc);
+    h.setJobs(js);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) h.setDepthUm(i, j, deep * 1000000 + 200000);
+    h.evaluate();
+    h.receiveDrop(10, 10, 13, 13, 800000);
+    DeepDropResult r;
+    for (int s = 1; s <= seconds * 40; ++s) {
+        h.tick();
+        r.held = r.held && h.boxCount() == 1 && h.cells()->nx() == 16 && h.cells()->ny() == 16;
+        if (!r.held) break;
+        const bool early = s >= 5 * 40 && s < 10 * 40, late = s > (seconds - 5) * 40;
+        if (s % 10 || !(early || late)) continue;
+        const Cells& c = *h.cells();
+        double ke = 0, vmax = 0;
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    ke += 0.5 * v2 * c.fillUm(i, j, k) * 1e-6;
+                    if (c.fillUm(i, j, k) >= 10000) vmax = std::max(vmax, std::sqrt(v2));
+                }
+        if (early) r.keEarly = std::max(r.keEarly, ke);
+        if (late) { r.keLate = std::max(r.keLate, ke); r.vLate = std::max(r.vLate, vmax); }
+    }
+    r.mass = h.worstLedgerUm();
+    r.hash = h.stateHash();
+    return r;
+}
+
+// Gate (#5478): the waves of that drop die away. While the box's ports pushed against the 2D surface after the grid's
+// substep (Coupled::readHeads) the seam fed them: the box's kinetic energy fell to 1.2 at 10 s, then grew to 86 at 20 s and
+// 615 at 25 s, and the lake blew up at 32 s (54 m/s at 35 s). Mass exact; the same hash on 1, 4 and 8 threads.
+TEST(SweHybrid, DeepLakeSettlesAfterADrop) {
+    const DeepDropResult r = DeepDrop(25, nullptr);
+    std::printf("[ tier ] 40 m lake, 0.8 m drop, 25 s: box KE %.4f at most over 5-10 s, %.4f over the last 5 s, max |v| %.4f m/s "
+                "over the last 5 s\n", r.keEarly, r.keLate, r.vLate);
+    EXPECT_TRUE(r.held) << "one box of 16 x 16 columns all along: no wave made it grow";
+    EXPECT_GT(r.keEarly, 0);
+    EXPECT_LT(r.keLate, r.keEarly) << "the waves die away";
+    EXPECT_EQ(r.mass, 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = DeepDrop(4, nullptr).hash;
+    EXPECT_EQ(DeepDrop(4, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(DeepDrop(4, &js8).hash, h1) << "8 threads";
+}
+
 TEST(SweHybrid, HashesOneFourEight) {
     JobSystem js4(4), js8(8);
     auto run = [](JobSystem* js) {
@@ -2390,9 +2472,10 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
-    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder), so
-    // it guards against later changes of the state; the first pin was the state before the caches (staging adc690696).
-    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (#5365: faces keep a remainder); got 0x" << a;
+    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder) and
+    // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes), so it guards
+    // against later changes of the state; the first pin was the state before the caches (staging adc690696).
+    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (#5478: the ports' 2D surface); got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
@@ -2720,6 +2803,55 @@ TEST(SweHybrid, RockColumnsMatchTerrainAndScaleWithColumns) {
 }
 
 
+// (#5334) Terrain3::setBedUm: the height kept is SnapBedUm's (within 12.5 cm of the one given), layers follow it, a roof
+// stays, a later set() that moves the ground drops the part of a layer; RockColumns and Hybrid (2D bed, probe, cells of a box)
+// give the same integer. Whole-metre beds take no memory and leave the state hash alone.
+TEST(SweHybrid, BedUmSetter) {
+    const int n = 32, nz = 6;
+    Terrain3 t(n, n, nz);
+    uint32_t s = 7u;
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            if (i == 20) t.set(i, j, 5, true);                                            // a roof
+            for (int k = 0; k < (i + j) % 4; ++k) t.set(i, j, k, true);                   // old ground, above or below the new
+            s = s * 1664525u + 1013904223u;
+            const int64_t z = (s >> 8) % 3500000, got = t.setBedUm(i, j, z);
+            EXPECT_EQ(got, SnapBedUm(z, 1000000));
+            EXPECT_LE(std::llabs(got - z), 125000);
+            EXPECT_EQ(t.bedUm(i, j), got);
+            EXPECT_EQ(t.lidK(i, j), i == 20 ? 5 : nz);
+        }
+    const RockColumns rc(t);
+    Hybrid h(Config{}, Config3{}, t, TierConfig{});
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            EXPECT_EQ(rc.shareUm(i, j), t.shareUm(i, j));
+            EXPECT_EQ(h.bedUm(i, j), t.bedUm(i, j));
+            EXPECT_EQ(h.g.bedUm(i, j), t.bedUm(i, j));
+            EXPECT_EQ(h.probe(i, j).bedUm, t.bedUm(i, j));
+        }
+    h.setDepthUm(4, 4, 500000);
+    h.receiveDrop(0, 0, n - 1, n - 1, 1000);
+    h.evaluate();
+    ASSERT_TRUE(h.hasBox());
+    const Cells& c = *h.cells();
+    for (int j = 0; j < c.ny(); ++j)
+        for (int i = 0; i < c.nx(); ++i)
+            EXPECT_EQ(c.cellFloorUm(i, j, t.groundK(h.boxX() + i, h.boxY() + j)), t.bedUm(h.boxX() + i, h.boxY() + j));
+
+    Terrain3 a(4, 1, 4), b(4, 1, 4);
+    EXPECT_EQ(a.setBedUm(0, 0, -5), 0);
+    EXPECT_EQ(a.setBedUm(1, 0, 9000000), 4000000);
+    EXPECT_EQ(a.setBedUm(2, 0, 2000000), 2000000);
+    for (int k = 0; k < 4; ++k) { b.set(1, 0, k, true); if (k < 2) b.set(2, 0, k, true); }
+    EXPECT_EQ(RockColumns(a).bytes(), RockColumns(b).bytes());
+    EXPECT_EQ(Hybrid(Config{}, Config3{}, a, TierConfig{}).stateHash(), Hybrid(Config{}, Config3{}, b, TierConfig{}).stateHash());
+    a.setBedUm(3, 0, 1400000);
+    EXPECT_NE(Hybrid(Config{}, Config3{}, a, TierConfig{}).stateHash(), Hybrid(Config{}, Config3{}, b, TierConfig{}).stateHash());
+    a.set(3, 0, 1, true);
+    EXPECT_EQ(a.bedUm(3, 0), 2000000);
+}
+
 // (#4903) The kept probes take a block only for tiles with a probe that is not dry: a 512 x 512 domain with a 24 x 24
 // lake (4 tiles of 16) keeps 4 blocks, not a probe per column. Every kept probe is what probe() gives. A source set on a
 // dry tile changes that column's dry probe: the probe the last evaluate decided on is kept until the next evaluate
@@ -2828,7 +2960,7 @@ TEST(SweSites, SingleSiteKeepsPinnedHash) {
     const uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
     std::printf("[ swe sites ] one site = the world: hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)a,
                 (unsigned long long)b, (unsigned long long)c);
-    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
+    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
 }
@@ -3062,7 +3194,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
     EXPECT_EQ(a.maxSites, 3);
-    EXPECT_EQ(a.end, 0xd1e16b782fd388c0ull) << std::hex << "pinned (#5365); got 0x" << a.end;
+    EXPECT_EQ(a.end, 0x0ec27ca9d2bfc3a4ull) << std::hex << "pinned (#5478); got 0x" << a.end;
     EXPECT_GE(a.maxBoxes, 1) << "the drop made a box: the 3D passes nest in a site's part";
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->early, a.early) << "three-site hash";
@@ -3565,7 +3697,7 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         const Sites::Change want[] = { { 12, { 0, 0, 624, 144 }, 1 },                               // grows on y0
                                        { 400, { 752, 32, 864, 144 }, 0, Sites::What::Dropped },     // the dry site
                                        { 411, { 144, 0, 416, 144 }, 1, Sites::What::Shrunk },       // both x sides
-                                       { 1250, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
+                                       { 1254, { 144, 0, 416, 160 }, 1 } };                         // grows on y1 (1250 before #5478)
         std::vector<Sites::Change> later;
         for (const auto& c : log)
             if (c.tick) later.push_back(c);
@@ -3589,8 +3721,8 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
-    EXPECT_EQ(a.mid, 0x6377d1b74668a3d4ull) << std::hex << "pinned (#5365); got 0x" << a.mid;
-    EXPECT_EQ(a.end, 0x8f401685f02efc78ull) << std::hex << "pinned (#5365); got 0x" << a.end;
+    EXPECT_EQ(a.mid, 0xf8910bf7a19f024aull) << std::hex << "pinned (#5478); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x332dc597769d10a8ull) << std::hex << "pinned (#5478); got 0x" << a.end;
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
@@ -3599,8 +3731,192 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     }
 }
 
+// ---- True beds in Hybrid and Sites (#5334, slice 3) ----
+
+// Beds rising sx along x and sy along y (m per m) with up to noiseUm of noise: most lie inside a layer.
+Terrain3 TrueBedTerrain(int nx, int ny, int nz, double sx, double sy, int noiseUm) {
+    Terrain3 t(nx, ny, nz);
+    uint32_t s = 11u;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            s = s * 1664525u + 1013904223u;
+            t.setBedUm(i, j, (int64_t)std::llround((sx * i + sy * j) * 1e6) + (s >> 8) % (uint32_t)noiseUm);
+        }
+    return t;
+}
+std::unique_ptr<Hybrid> TrueBedLake(int64_t levelUm) {
+    Config c2;
+    c2.tileSize = 16;
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, TrueBedTerrain(64, 64, 8, 0.0625, 0.02, 400000), TierConfig{});
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, levelUm - h->bedUm(i, j)));
+    h->evaluate();
+    return h;
+}
+
+// Gate: LakeRoundTripBitExact on a true bed with a shore: 2D -> 3D -> 2D gives every depth and the grid's hash back.
+TEST(SweHybrid, TrueBedLakeRoundTripBitExact) {
+    const int64_t level = 3456789;
+    auto h = TrueBedLake(level);
+    for (int t = 0; t < 4; ++t) h->tick();
+    ASSERT_FALSE(h->hasBox()) << "a lake at rest triggers nothing";
+    const uint64_t h2 = h->g.stateHash();
+    const int64_t tot = h->totalUm();
+    std::vector<int32_t> depth;
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) depth.push_back(h->g.depthUm(i, j));
+    h->receiveDrop(20, 20, 21, 21, 0);
+    h->tick();
+    ASSERT_TRUE(h->hasBox());
+    int thin = 0;
+    for (int t = 0; t < 40; ++t) h->tick();
+    ASSERT_TRUE(h->hasBox());
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) {
+            ASSERT_EQ(h->columnWaterUm(i, j), depth[(size_t)j * 64 + i]) << i << ", " << j;
+            const ColumnProbe p = h->probe(i, j);
+            if (p.depthUm > 0) { ASSERT_EQ(p.surfUm(), level) << i << ", " << j; }
+            thin += h->boxAt(i, j) >= 0 && p.depthUm > 0 && p.bedUm % 1000000 != 0;
+        }
+    EXPECT_GT(thin, 500) << "wet 3D columns with a part-metre bed";
+    int ticks3 = 0;
+    while (h->hasBox() && ticks3 < 2000) { h->tick(); ++ticks3; }
+    EXPECT_FALSE(h->hasBox()) << "the lake demotes after the window";
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    EXPECT_EQ(h->g.ledger().seam, 0);
+    EXPECT_EQ(h->totalUm(), tot);
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) ASSERT_EQ(h->g.depthUm(i, j), depth[(size_t)j * 64 + i]) << i << ", " << j;
+    EXPECT_EQ(h->g.stateHash(), h2);
+}
+
+// Gate: a drop into that lake, with a source, water crossing box edges over part-metre beds: exact mass and seam ledger
+// every substep; one hash on 1, 4 and 8 threads, with the evaluate caches off, and from the full walks.
+TEST(SweHybrid, TrueBedDropMassAndThreads) {
+    auto run = [](JobSystem* js, bool cache) {
+        auto h = TrueBedLake(3456789);
+        h->setJobs(js);
+        h->setEvalCache(cache);
+        h->setSourceMm3s(5, 60, 200000000);
+        const int64_t tot = h->totalUm();
+        h->receiveDrop(24, 24, 25, 25, 800000);
+        int64_t across = 0;
+        for (int t = 0; t < 400; ++t) {
+            h->tick();
+            for (int b = 0; b < h->boxCount(); ++b) {
+                const Cells& c = *h->cells(b);
+                for (int q = 0; q < c.portCount(); ++q) {
+                    int i, j, k; PortDir d;
+                    c.portFace(q, &i, &j, &k, &d);
+                    if (c.shareUm(i, j, k) > 0) across += std::llabs(c.portTransferUm(q));
+                }
+            }
+        }
+        EXPECT_GT(across, 0) << "water crossed the box's edge through cells with a share";
+        EXPECT_GT(h->totalUm(), tot);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_EQ(h->stateHash(), h->stateHashFull());
+        return h->stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr, true);
+    EXPECT_EQ(run(&js4, true), a) << "4 threads";
+    EXPECT_EQ(run(&js8, true), a) << "8 threads";
+    EXPECT_EQ(run(nullptr, false), a) << "every column probed every tick";
+}
+
+// Gate (#5334's defect): 2 m^3/s down a valley (128 x 24 m, side slope 0.5) of 1:5, 1:10 and 1:40. On whole-metre beds
+// 92 / 94 / 73% of its wet columns stood in 3D boxes after 80 s; on the true bed the triggers alone gave 0%. Under 5% here,
+// counted over the last 10 s, with exact mass.
+TEST(SweHybrid, TrueBedHillsideStreamStays2D) {
+    for (int inv : { 5, 10, 40 }) {
+        const int nx = 128, ny = 24;
+        const double slope = 1.0 / inv;
+        Terrain3 t(nx, ny, (int)(1 + nx * slope + 0.5 * ny / 2) + 6);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i)
+                t.setBedUm(i, j, (int64_t)std::llround(1e6 * (1 + (nx - 1 - i) * slope + 0.5 * std::abs(j - ny / 2 + 0.5))));
+        Config c2;
+        c2.tileSize = 8;
+        c2.edge[East] = Edge::ManningOutflow;
+        c2.edgeSlopeE6[East] = (int)(1e6 * slope);
+        TierConfig tc;
+        tc.tileSize = 8;
+        Hybrid h(c2, Config3{}, t, tc);
+        for (int j = ny / 2 - 2; j < ny / 2 + 2; ++j) h.setSourceMm3s(1, j, 500000000);
+        h.evaluate();
+        int64_t wet = 0, in3 = 0;
+        for (int k = 0; k < 3200; ++k) {
+            h.tick();
+            if (k < 2800 || k % 20) continue;
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i)
+                    if (h.columnWaterUm(i, j) > 20000) { ++wet; in3 += h.boxAt(i, j) >= 0; }
+        }
+        std::printf("[ swe hybrid ] 2 m3/s down 1:%d on the true bed: %.1f%% of %lld wet columns in 3D, %d rebuilds\n", inv,
+                    wet ? 100.0 * in3 / wet : 0.0, (long long)wet, h.rebuilds());
+        EXPECT_GT(wet, 20 * 100) << "the stream runs the valley";
+        EXPECT_LT(in3 * 20, wet) << "1:" << inv;
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+    }
+}
+
+// Gate: Sites carry the true beds: one site over the world is its Hybrid (same hash), and a flood down a slope, with a box in
+// it, grows its site with every bed the world's, exact mass and one hash on 1 and 4 threads.
+TEST(SweSites, TrueBedsSurviveGrowth) {
+    {
+        const Terrain3 t = TrueBedTerrain(64, 64, 8, 0.0625, 0.02, 400000);
+        auto h = TrueBedLake(3456789);
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.cover(0, 0, 63, 63);
+        ASSERT_EQ(w.count(), 1);
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) w.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3456789 - t.bedUm(i, j)));
+        w.evaluate();
+        h->receiveDrop(24, 24, 25, 25, 800000);
+        w.receiveDrop(24, 24, 25, 25, 800000);
+        for (int k = 0; k < 40; ++k) { h->tick(); w.tick(); }
+        EXPECT_TRUE(h->hasBox());
+        EXPECT_EQ(w.stateHash(), h->stateHash());
+    }
+    auto run = [](JobSystem* js) {
+        const int nx = 256, ny = 32;
+        const Terrain3 up = TrueBedTerrain(nx, ny, 8, 0.02, 0.0, 200000);
+        Terrain3 t(nx, ny, 8);                                     // the same, falling to the east
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) t.setBedUm(i, j, up.bedUm(nx - 1 - i, j));
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCheck(true);
+        Dams(w, { { 0, 0, 32, 32 } }, 1000000);
+        w.receiveDrop(20, 14, 23, 17, 500000);
+        const int grows0 = w.grows();
+        int boxTicks = 0, lost = 0;
+        for (int k = 0; k < 600; ++k) {
+            w.tick();
+            for (int q = 0; q < w.count(); ++q) boxTicks += w.site(q).hasBox();
+            lost += w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0;
+        }
+        EXPECT_EQ(lost, 0) << "mass, seam, and no water on an inner edge";
+        EXPECT_GT(boxTicks, 0);
+        EXPECT_GT(w.grows(), grows0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        EXPECT_EQ(w.worstLedgerUm(), 0);
+        for (int q = 0; q < w.count(); ++q) {
+            const Sites::Rect r = w.rect(q);
+            for (int j = r.y0; j < r.y1; ++j)
+                for (int i = r.x0; i < r.x1; ++i) EXPECT_EQ(w.site(q).bedUm(i - r.x0, j - r.y0), t.bedUm(i, j));
+        }
+        std::printf("[ swe sites ] flood on a true bed: %d growths, a box in %d of 600 ticks\n", w.grows() - grows0, boxTicks);
+        return w.stateHash();
+    };
+    JobSystem js4(4);
+    const uint64_t a = run(nullptr);
+    EXPECT_EQ(run(&js4), a) << "4 threads";
+}
+
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
-// of its bed round the deepest sample in the Hybrid (whole-metre beds: the Hybrid has no shares yet; the window's edges are
+// of its bed round the deepest sample in the Hybrid (whole-metre beds, the study sets none; the window's edges are
 // walls), a 4 x 4 m block of water 0.8 m deep dropped in to make a 3D box. Run once with the tier rules as they are and
 // once with the box kept, to read its speed at 60 s. Asserts the ledger and mass only.
 TEST(SweHybrid, Seed42DeepLakeStudy) {
@@ -3620,8 +3936,8 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     std::vector<int> deep;
     for (int id : ids) if (net->lakeInfo(id).depth > 8.0f && net->lakeInfo(id).depth <= 30.0f) deep.push_back(id);
-    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (far deeper lakes pass the
-    // 2D grid's 100 m "blocked" bed under a box, kBlockedBedUm)
+    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (deeper ones cost more
+    // time than a study needs)
     std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
                                                                   net->lakeInfo(a).cells > net->lakeInfo(b).cells : a < b; });
     std::printf("SEED42 lakes found: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());

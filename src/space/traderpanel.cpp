@@ -1,7 +1,9 @@
 #include "traderpanel.h"
 #include "trader.h"
+#include "llm.h"
 #include "llm/aischema.h"
 #include "gameui.h"
+#include "uicues.h"
 #include <vector>
 
 #include "imgui.h"
@@ -20,6 +22,7 @@ static std::string gStatus;             // the last deal or refusal, drawn under
 static bool gOpen = false;
 static bool gStockLoaded = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
+static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
@@ -37,9 +40,12 @@ void TraderPanel_Open(const std::string& traderName) {
     gStatus.clear();
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
+    gPrepare = true;  // on the first step, when gWorld is known
 }
 
 void TraderPanel_Close() {
+    Llm_CancelPrepare();
+    gPrepare = false;
     if (Trader_TalkBusy(gTalk)) Trader_TalkCancel(gTalk);
     gOpen = gFocus = false;
     gWorld = nullptr;
@@ -57,6 +63,7 @@ static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
     gLines.push_back(line);
     gInput[0] = '\0';
+    gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
     Trader_TalkBegin(gTalk, gRecord, line, &gConv, nullptr, nullptr, gWorld);
 }
 
@@ -82,10 +89,17 @@ static void Step() {
     if (Trader_TalkBusy(gTalk)) return;
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
         gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
+        if (!gTalk.reply.usedFallback && gTalk.trade.ok) UiCue_Play(UiCue::Trade); // (#5256) an accepted deal only
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
                   : gTalk.trade.ok ? DealStatusText(gTalk.reply.text, gTalk.trade)
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
         Trader_TalkCancel(gTalk);
+        gPrepare = true;
+    }
+    if (gPrepare && gOpen) {
+        gPrepare = false;
+        gConv.history.clear();  // as Send: the panel's prompts carry no history
+        Trader_TalkPrepare(gRecord, gConv, gWorld);
     }
 }
 
@@ -159,6 +173,10 @@ void TraderPanel_Draw() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <thread>
 #ifdef _WIN32
 // _putenv is the native MSVC name for clearing a variable; unsetenv comes from <stdlib.h> on POSIX.
 #include <stdlib.h>
@@ -252,6 +270,58 @@ TEST(TraderPanel, EscapeClosesPanel) {
 
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
+}
+
+// The panel sends no earlier exchange: the second request has the round but not the first reply.
+TEST(TraderPanel, SendsNoHistory) {
+    { std::ofstream f("panel_dump.txt"); }  // truncate: the command appends the request bodies to it
+    auto setEnv = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        _putenv((std::string(name) + "=" + value).c_str());
+#else
+        if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+    };
+    // Restores the env, the panel and the dump file, also when an assert returns early.
+    struct Restore {
+        decltype(setEnv)& set;
+        std::vector<std::pair<const char*, std::string>> saved;
+        ~Restore() {
+            TraderPanel_Close();
+            for (const auto& v : saved) set(v.first, v.second);
+            std::remove("panel_dump.txt");
+        }
+    } restore{setEnv, {}};
+    for (const char* name : {"RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_SCRIPTED_FILE",
+                             "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_PLAYTEST_LLM_CMD"}) {
+        const char* v = std::getenv(name);
+        restore.saved.emplace_back(name, v ? v : "");
+    }
+    const std::string content = "offer warm\\na quokka crossed my mind\\nsell egg 1 120\\n";
+#ifdef _WIN32
+    const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
+#else
+    const std::string cmd = "cat llm_body_*.json >> panel_dump.txt; printf '%s' '{\"content\":\"" + content + "\"}'";
+#endif
+    TraderPanelUnsetLlmEnv();
+    setEnv("RAYLIBGAME_TRADER_LLM", "1");
+    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", cmd);
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    for (int lines = 2; lines <= 4; lines += 2) {  // two sends, each settled into two display lines
+        TraderPanel_TestSend("Hello");
+        for (int i = 0; i < 1000 && TraderPanel_TestLineCount() < lines; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            TraderPanel_TestUpdate();
+        }
+        ASSERT_EQ(TraderPanel_TestLineCount(), lines);
+    }
+    std::ifstream dump("panel_dump.txt");
+    const std::string bodies((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
+    EXPECT_NE(bodies.find("round: 1/3"), std::string::npos) << bodies;  // the first reply was accepted
+    EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {
