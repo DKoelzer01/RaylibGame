@@ -633,6 +633,10 @@ namespace {
         return outBytes != r.gravesSeen;
     }
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session); // (below, with Send)
+    // (#3553) A listen host's own team keeps its members' graves too (by the name on the host's record).
+    void AddHostName(std::vector<std::string>& online) {
+        if (!Headless() && gNetRole != NetRole::Client) online.push_back(settings.mpName.empty() ? "player" : settings.mpName);
+    }
     void StepGraves(Scene& world) {
         const bool pickupTick = SimTick() - lastGravePickup >= 6; // ten times a second
         if (pickupTick) lastGravePickup = SimTick();
@@ -2530,10 +2534,6 @@ namespace {
         }
         SendMsg(s.conn, m);
         ++claimListsSent;
-    }
-    // (#3553) A listen host's own team keeps its members' graves too (by the name on the host's record).
-    void AddHostName(std::vector<std::string>& online) {
-        if (!Headless() && gNetRole != NetRole::Client) online.push_back(settings.mpName.empty() ? "player" : settings.mpName);
     }
     // (#3553) Teams online for claim decay: each online session's team, plus a listen host's own team.
     std::vector<int> DecayOnlineTeams(const std::vector<Session>& sessions) {
