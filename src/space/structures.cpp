@@ -2028,6 +2028,9 @@ RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 
     int k = -1; float best = range;
     for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
     if (k < 0) return RiftRepairResult::NotNear;
+    // (#3859) There is no server request for a repair yet: a joined client would build the arch and take the relics
+    // from its own copy only.
+    if (!Net_IsAuthority()) return RiftRepairResult::HostOnly;
     const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
     if (r == RiftRepairResult::MissingPieces) {
         int riftSet = -1;
@@ -3479,6 +3482,38 @@ TEST(Structures, RiftInteractFindsTheNearEnd) {
     EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
     EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
     repairedEnds.clear();
+}
+
+// (#3859) A joined client's press at a rift end changes nothing on its side: no parts, no pieces or blocks taken.
+TEST(Structures, RiftInteractOnAJoinedClientChangesNothing) {
+    Ensure();
+    Planetoid body("riftclient", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    const Vector3 at = Vector3Scale(end.dir, pf->radius + pf->elevation(end.dir));
+    Inventory inv;
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", 99);
+    inv.add("amethyst_block", 99);
+    std::string missing;
+    struct Joined { const NetRole was = gNetRole; Joined() { gNetRole = NetRole::Client; } ~Joined() { gNetRole = was; } };
+    {
+        Joined joined;
+        EXPECT_EQ(Structures_InteractRift(world, body, start, at, 30.0f, inv, missing), RiftRepairResult::HostOnly);
+    }
+    for (const auto& rp : relicPieces) EXPECT_EQ(inv.count(rp.first), rp.second);
+    EXPECT_EQ(inv.count("quartz_block"), 99);
+    EXPECT_EQ(inv.count("amethyst_block"), 99);
+    EXPECT_TRUE(jobs.empty());
+    EXPECT_TRUE(!body.plots || body.plots->plots.empty());
+    EXPECT_TRUE(repairedEnds.empty());
+    Structures_Reset();
 }
 
 // (#3860) Travel: unrepaired refuses; repaired without charge refuses; with charge it moves to the

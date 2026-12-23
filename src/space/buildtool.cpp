@@ -452,10 +452,13 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part) {
 // (#1684) The part at `i` again with a new material; the edit is recorded (a remove, then the place at the index it lands on).
 static void RematerialPart(Plot& plot, int i, uint8_t material, std::vector<PartEdit>* edits) {
     Part q = plot.parts[i];
+    const auto d = plot.damage.find(i);
+    const float damage = d == plot.damage.end() ? 0.0f : d->second; // remove() erases it: carried over (#1275)
     plot.remove(i);
     if (edits) edits->push_back({ true, i, {} });
     q.material = material;
     const int at = plot.place(q);
+    if (at >= 0 && damage > 0.0f) plot.damage[at] = damage;
     if (edits) edits->push_back({ false, at, q });
 }
 
@@ -693,7 +696,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (breakHeld < BreakHold()) return;
     const Part removed = hitPlot->parts[part];
     if (gBuildToolNetEdit) { // joined (#330): the server removes it, refunds, and tells everyone
-        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part);
+        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{});
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
         breakPart = -1;
         breakHeld = -0.15f;
@@ -904,7 +907,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // origin back along its east and north axes (as PlotSet::plotFor will set them) by half the footprint, so
             // the middle of the part's bottom face sits on the aim point.
             frame.up = Vector3Normalize(ground);
-            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            aim.facing = ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V
             PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
@@ -961,7 +964,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
-        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1);
+        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
     }
@@ -1292,6 +1295,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             break;
         }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::HostOnly: Audio_Play(Sfx::Error, 0.5f); break; // (#4024) heard, no pop-up
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
     }
@@ -1915,6 +1919,18 @@ TEST(DungeonEdits, HatchTogglesOpenAndShutAndTheClientFollows) { // (#1275)
     EXPECT_TRUE(HatchShut(host.parts[edits.back().index]));
     ReplayPartEdits(client, edits);
     ExpectSameParts(host, client);
+}
+
+TEST(DungeonEdits, ToggledDamagedHatchKeepsItsDamage) { // (#1275)
+    Plot p;
+    p.place(Part{ PartType::Hatch, { 0, 0, 0 }, 0, 0 });
+    p.damage[0] = 1.0f;
+    for (int want : { 1, 0 }) {
+        ASSERT_EQ(Station_ToggleHatch(p, p.partAt({ 0, 0, 0 })), want);
+        const int at = p.partAt({ 0, 0, 0 });
+        ASSERT_EQ(p.damage.count(at), 1u);
+        EXPECT_FLOAT_EQ(p.damage.at(at), 1.0f);
+    }
 }
 
 TEST(DungeonEdits, AirlockDoorsAreInterlocked) { // (#1275)
