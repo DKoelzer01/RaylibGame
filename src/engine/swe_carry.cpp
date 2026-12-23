@@ -350,11 +350,13 @@ TEST(SweCarry, SteadyClockGoesOn) {
         ASSERT_GT(steady, 50);
         ASSERT_EQ(a.cutBoxes(x0, 0, 160, 160).empty(), x0 == 16);
         const auto keep = n.carryColumns(a, x0, 0);
+        for (int j = 0; j < 160; ++j)
+            for (int i = 160 - x0; i < 160; ++i) n.setDepthUm(i, j, 2000000); // the lake goes on where the window comes in
         n.carry(a, x0, 0, keep);
         ASSERT_EQ(n.boxCount(), 1);
         EXPECT_EQ(n.steadyTicks(0), steady);
         EXPECT_EQ(n.massErrorUm(), 0);
-        if (x0 == 16) { // nothing near the box came in: it stays steady
+        if (x0 == 16) { // the cut box's new edge is a wall where a port was: only the whole one is sure to stay as it is
             for (int k = 0; k < 20; ++k) n.tick();
             EXPECT_EQ(n.steadyTicks(0), steady + 20);
         }
