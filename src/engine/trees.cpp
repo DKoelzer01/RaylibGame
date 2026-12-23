@@ -2119,8 +2119,19 @@ bool TreeClearingReaches(const TreeTileKey& key, const TreeTile& tile, float pla
 }
 
 void TreeSystem::addClearing(Vector3 c, float r) {
+    for (const Vector4& h : *clearings) if (h.x == c.x && h.y == c.y && h.z == c.z && h.w == r) return; // (#5697) asked again
     auto next = std::make_shared<std::vector<Vector4>>(*clearings);
     next->push_back({ c.x, c.y, c.z, r });
+    clearings = next;
+    for (auto& kv : tiles)
+        if (TreeClearingReaches(kv.first, kv.second, radius, c, r)) request(kv.first, kv.second, 0.0f);
+}
+
+void TreeSystem::removeClearing(Vector3 c, float r) {
+    auto next = std::make_shared<std::vector<Vector4>>(*clearings);
+    const auto end = std::remove_if(next->begin(), next->end(), [&](const Vector4& h) { return h.x == c.x && h.y == c.y && h.z == c.z && h.w == r; });
+    if (end == next->end()) return;
+    next->erase(end, next->end());
     clearings = next;
     for (auto& kv : tiles)
         if (TreeClearingReaches(kv.first, kv.second, radius, c, r)) request(kv.first, kv.second, 0.0f);

@@ -883,18 +883,24 @@ void Planetoid::draw(const RenderContext& ctx) {
     // #243: nodes done fading out leave the list here, each frame, cheaply (re-running the LOD selection every frame while
     // a fade lasted cost walking ~2 ms of CPU); the next LOD pass frees them as undesired.
     { PROFILE_SCOPE("drawList:fade erase");
-    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; }))
+    if (std::any_of(drawList.begin(), drawList.end(), [&](const Chunk* c) { return c->fadeOut && now - c->fadeT0 >= Chunk::kLodFadeSeconds; })) {
         drawList.erase(std::remove_if(drawList.begin(), drawList.end(), [&](Chunk* c) {
             if (!c->fadeOut || now - c->fadeT0 < Chunk::kLodFadeSeconds) return false;
             c->fadeOut = false; c->fadeT0 = -1.0;
             return true;
         }), drawList.end());
+        syncDrawRecs(); // only when something left: an unconditional rebuild walks every chunk each frame
     }
+    }
+    if (drawRecs.size() != drawList.size()) syncDrawRecs(); // a list set by hand (tests)
     { PROFILE_SCOPE("drawList:queue");
-    for (Chunk* c : *list) {
+    const bool own = list == &drawList; // else a scenario's chosen list: read the chunks
+    for (size_t i = 0; i < list->size(); ++i) {
+        Chunk* c = (*list)[i];
         if (!gOcclusionSkip.empty() && gOcclusionSkip.count(c)) continue; // #134 experiment
-        if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal(), c->lodFade(now)); continue; }
-        if (c->fadeOut) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
+        const DrawRec r = own ? drawRecs[i] : c->drawRec();
+        if (r.slot >= 0) { if (r.active) TerrainArena_Queue(r.slot, r.clip, Chunk::LodFade(r.fadeT0, r.fadeOut, now)); continue; }
+        if (r.fadeOut || !r.ownMesh) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
         c->drawChunk(c2, placer.model(c->key));
     }
     }
@@ -1002,21 +1008,22 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     const bool column = ctx.cullAxisRadius > 0.0f;
     const Vector3 pL = column ? toLocal(ctx.cullAxisPoint) : Vector3{}, dL = column ? dirToLocal(ctx.cullAxisDir) : Vector3{};
     const float rL = column ? ctx.cullAxisRadius / std::max(scale, 1e-6f) : 0.0f;
+    if (drawRecs.size() != drawList.size()) syncDrawRecs();
     { PROFILE_SCOPE("drawList:depth"); // once per body and cascade
-    for (Chunk* c : drawList) {
+    for (size_t i = 0; i < drawRecs.size(); ++i) {
+        const DrawRec& r = drawRecs[i];
         // (#2340) A node fading out (#243) casts no shadow: the main pass splits the pixels between it and its replacement
         // by screen noise, but the shadow map would hold both surfaces, and where the old one lies in front of the new one
         // it shadows the new one's pixels: dithered dark patches on cliffs for the fade's 0.35 s.
-        if (c->fadeOut) continue;
+        if (r.fadeOut) continue;
         if (column) {
             // Cheap and drops most of the list: done here, so the GPU pass gets no zero-instance commands for them.
-            const float h = c->key.size() * 0.5f;
-            const Vector3 v = Vector3Subtract(Vector3AddValue(c->key.origin(), h), pL);
-            const float along = Vector3DotProduct(v, dL), reach = rL + h * 1.75f;
+            const Vector3 v = Vector3Subtract(r.mid, pL);
+            const float along = Vector3DotProduct(v, dL), reach = rL + r.half * 1.75f;
             if (Vector3LengthSqr(v) - along * along > reach * reach) continue;
         }
-        if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal()); continue; } // frustum-culled on the GPU (depth ignores the clip)
-        c->drawChunkDepth(c2, placer.model(c->key));
+        if (r.slot >= 0) { if (r.active) TerrainArena_Queue(r.slot, r.clip); continue; } // frustum-culled on the GPU (depth ignores the clip)
+        if (r.ownMesh) drawList[i]->drawChunkDepth(c2, placer.model(drawList[i]->key));
     }
     }
     ArenaCull cull;
@@ -1687,6 +1694,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         c->clipMax.y = drawn.count({ k.level, k.x, k.y + 1, k.z }) ? o.y + s : 1e30f;
         c->clipMax.z = drawn.count({ k.level, k.x, k.y, k.z + 1 }) ? o.z + s : 1e30f;
     }
+    p.syncDrawRecs(); // (#4869) the list, its fades and clips are final
 
     // Free nodes that are neither desired, on screen, kept for the telescope nor in the preload ring (late results for
     // them are dropped). A node still building is freed at once, which cancels its queued work. Built ones go to the
