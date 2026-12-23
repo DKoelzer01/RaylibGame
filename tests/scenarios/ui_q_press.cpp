@@ -38,7 +38,8 @@ SCENARIO("ui/q-press") {
 
     s.step("a chest holding stone, stone and dirt carried", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of play and an idle world");
-        if (c.T < 2.0 || !WorldIdle()) return false;
+        // clock, not T: the loading hold counts in T, and bench mode moves the player on the first update after it.
+        if (c.clock < 2.0 || !WorldIdle()) return false;
         terrainTool.creative = false;
         buildTool.active = false;
         LocalSession().player.flyMode = true; // hold still: the chest stays in reach
