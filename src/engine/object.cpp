@@ -207,6 +207,15 @@ void Chunk::setMesh(const ChunkMeshData& data) {
         transFadeT0 = SimTime(); // (#2840) game time: a headless run steps faster than the wall clock
         transMesh = Mesh{};
     }
+    // (#4869) The arena slot (or own mesh) changes below, on several return paths: the body's flat record follows.
+    struct SyncRec {
+        Chunk& c;
+        ~SyncRec() {
+            Planetoid* p = static_cast<Planetoid*>(c.parent);
+            const size_t i = (size_t)c.drawIndex;
+            if (p && i < p->drawRecs.size() && i < p->drawList.size() && p->drawList[i] == &c) p->drawRecs[i] = c.drawRec();
+        }
+    } syncRec{ *this };
     releaseMesh(keepWater);
     waterCache = data.waterCache;
     // A change it must show (the kept water is cut by the old terrain): not held back by the coarse nodes' gate (#381 review).
@@ -326,7 +335,25 @@ void Chunk::drawChunk(const RenderContext& ctx, const Matrix& m) {
     if (ctx.drawCalls) (*ctx.drawCalls)++;
 }
 
-float Chunk::lodFade(double now) const {
+DrawRec Chunk::drawRec() const {
+    DrawRec r;
+    r.half = key.size() * 0.5f;
+    r.mid = Vector3AddValue(key.origin(), r.half);
+    r.clip = clipLocal();
+    r.slot = arena.valid() ? arena.slot : -1;
+    r.fadeT0 = fadeT0;
+    r.fadeOut = fadeOut;
+    r.active = isActive;
+    r.ownMesh = mesh.vaoId > 0;
+    return r;
+}
+
+void Planetoid::syncDrawRecs() {
+    drawRecs.resize(drawList.size());
+    for (size_t i = 0; i < drawList.size(); ++i) { drawList[i]->drawIndex = (int)i; drawRecs[i] = drawList[i]->drawRec(); }
+}
+
+float Chunk::LodFade(double fadeT0, bool fadeOut, double now) {
     if (fadeT0 < 0.0) return 0.0f;
     const float t = (float)((now - fadeT0) / kLodFadeSeconds);
     if (t >= 1.0f) return fadeOut ? -0.9999f : 0.0f; // done: an outgoing node is gone (until the list drops it), a new one whole
@@ -385,6 +412,37 @@ void Chunk::drawGrass(const RenderContext& ctx, const Matrix& m) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include <memory>
+// (#4869) The flat records follow drawList's order and each chunk's state.
+TEST(DrawRecs, MirrorTheDrawListInOrder) {
+    auto body = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 44u, 60000.0f);
+    Chunk a, b;
+    a.key = { 0, 1, -2, 3 };
+    b.key = { 2, -1, 0, 1 };
+    a.arena.slot = 7; a.arena.iCount = 3;
+    b.clipMax = { b.key.origin().x + 5.0f, 1e30f, 1e30f };
+    b.fadeT0 = 10.0; b.fadeOut = true;
+    body->drawList = { &b, &a };
+    body->syncDrawRecs();
+    ASSERT_EQ(body->drawRecs.size(), 2u);
+    const DrawRec &rb = body->drawRecs[0], &ra = body->drawRecs[1];
+    EXPECT_EQ(b.drawIndex, 0);
+    EXPECT_EQ(a.drawIndex, 1);
+    EXPECT_EQ(ra.slot, 7);
+    EXPECT_EQ(rb.slot, -1);
+    EXPECT_EQ(rb.half, b.key.size() * 0.5f);
+    EXPECT_EQ(rb.mid.x, b.key.origin().x + rb.half);
+    EXPECT_EQ(rb.mid.z, b.key.origin().z + rb.half);
+    EXPECT_EQ(rb.clip.x, b.clipLocal().x);
+    EXPECT_EQ(rb.clip.y, b.clipLocal().y);
+    EXPECT_TRUE(rb.fadeOut);
+    EXPECT_EQ(Chunk::LodFade(rb.fadeT0, rb.fadeOut, 10.1), b.lodFade(10.1));
+    EXPECT_LT(b.lodFade(10.1), 0.0f);
+    body->drawList.clear();
+    body->syncDrawRecs();
+    EXPECT_TRUE(body->drawRecs.empty());
+    a.arena = {}; // never allocated: nothing to free
+}
+
 static Color TestShellTint(int kind) { return { (unsigned char)(100 + kind), 7, 9, 255 }; }
 TEST(TranslucentShell, EachVertexTakesTheTintOfTheFieldItLiesOn) {
     ConjuredField_Clear();

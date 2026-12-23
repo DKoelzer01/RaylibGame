@@ -19,6 +19,20 @@
 #include "terrainarena.h"
 #include "terrainjournal.h"
 
+// (#4869) What the per-frame passes over Planetoid::drawList read of a chunk, in one flat array parallel to it: the chunks
+// themselves are scattered on the heap, and walking them once per shadow cascade and again for the main pass was mostly
+// cache misses. Rebuilt by syncDrawRecs after the list or its fade / clip state changes (the LOD pass, the fade erase);
+// Chunk::setMesh updates its own record (the arena slot changes there).
+struct DrawRec {
+    Vector3 mid{};        // body-local centre of the node
+    float half = 0.0f;    // half its size
+    Vector3 clip{};       // Chunk::clipLocal
+    int slot = -1;        // arena table slot (-1: nothing in the arena)
+    double fadeT0 = -1.0; // Chunk::fadeT0 / fadeOut
+    bool fadeOut = false, active = true;
+    bool ownMesh = false; // a per-chunk raylib mesh (arena off)
+};
+
 // One octree LOD node of a planetoid's surface. Its mesh is built from the planetoid's density
 // field on a worker thread and only uploaded here.
 class Chunk : public Object {
@@ -50,7 +64,10 @@ public:
     // into each other (lighting.fs). fadeT0 < 0: not fading; fadeOut: this is the one going away.
     double fadeT0 = -1.0;
     bool fadeOut = false;
-    float lodFade(double now) const;   // the arena record's clip.w (0 when not fading)
+    float lodFade(double now) const { return LodFade(fadeT0, fadeOut, now); } // the arena record's clip.w (0 when not fading)
+    static float LodFade(double fadeT0, bool fadeOut, double now);
+    int drawIndex = -1; // its place in the body's drawList / drawRecs as of the last syncDrawRecs (may be stale: checked)
+    DrawRec drawRec() const;
 
     Chunk() : Object("chunk", "chunk", {0, 0, 0}, {0, 0, 0}, WHITE, 1.0f) {}
     virtual ~Chunk();
@@ -139,6 +156,8 @@ public:
     std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes;   // built or being built
     std::unordered_map<NodeKey, uint32_t> requestedVersion;      // latest request per node
     std::vector<Chunk*> drawList;                                // what is rendered this frame
+    std::vector<DrawRec> drawRecs;                               // (#4869) drawList's hot fields, same order
+    void syncDrawRecs();
     std::vector<Chunk*> prevDrawList; // #4834: the outgoing drawList, previous LOD selection (LOD pop meter)
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
