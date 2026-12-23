@@ -767,11 +767,11 @@ TEST(SkillsCombatData, NineTreesLoad) { // (#3358)
 TEST(SkillsCombatData, CombatLevelSumsThem) { // (#3358)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     SkillState s;
-    EXPECT_EQ(Skills_CombatLevel(s), 9) << "unstarted counts 1 per skill";
+    EXPECT_EQ(Skills_CombatLevel(s), 10) << "unstarted counts 1 per skill";
     s.xp["blades"] = Skills_XpForLevel(2);
-    EXPECT_EQ(Skills_CombatLevel(s), 10);
+    EXPECT_EQ(Skills_CombatLevel(s), 11);
     s.xp["shields"] = Skills_XpForLevel(2) + Skills_XpForLevel(3);
-    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour", "bows", "firearms", "thrown" };
+    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour", "bows", "firearms", "thrown", "arcane" };
     int expected = 0;
     for (const char* id : ids) expected += Skills_Level(s, id);
     EXPECT_EQ(Skills_CombatLevel(s), expected);
@@ -841,7 +841,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 19u); // (#1613) smithing, (#3361) husbandry and cooking
+    EXPECT_EQ(Skills_All().size(), 20u); // (#1613) smithing, (#3361) husbandry and cooking, (#3675) arcane
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
