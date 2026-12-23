@@ -469,6 +469,13 @@ static void Trader_TalkFallback(TraderTalk& t) {
     t.trade = { false, "trader refused", 0, 0 };
 }
 
+void Trader_TalkPrepare(const TraderRecord& trader, Trader_Conversation& conv, const Scene* world) {
+    if (!Trader_LlmEnabled() || !Llm_PrepareWanted()) return;  // off: conv is left alone
+    LlmRequest request = Trader_BuildRequest(trader, "", conv.history, conv.round, conv.deal, world, &conv);
+    request.messages.pop_back();  // the player's turn is not known yet
+    Llm_Prepare(request);
+}
+
 void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
                       Trader_Conversation* conv, int64_t* copper,
                       std::map<std::string, int64_t>* items, const Scene* world) {
