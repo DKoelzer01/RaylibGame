@@ -20,6 +20,10 @@ All of it is behind `RAYLIBGAME_MAGIC` (`progression.switch-magic`).
   hand moves them (`Factory::IsFluidItem`), and they are not refunded when a machine is removed.
 - Phials: items `phial_<aspect>` (one measure each); `phial` is empty. Jars: `jar_<kind>`.
 
+**Refused at build time** (#3682). `Alchemy_PlaceRefusal` (`BuildTool_Place`, the joined client's placement and the
+host's `PlotEdit`) refuses a part that would newly give a run a water pump and a vessel, or two tank aspects (a joined
+client checks only the pump rule; the host checks both). A run already mixed may still be built on.
+
 **Pipe runs.** Essence moves through ordinary Pipe and Outlet parts. `Alchemy_Update` (main thread, every 0.5 s of sim time, not
 on a joined client) plans each run with the pure `Alchemy_PlanRun` and moves stacks with `Factory::ReadFluids` /
 `MoveFluids`. A run's aspect is worked out each pass, so nothing is saved for it. A run is **refused** when it has a

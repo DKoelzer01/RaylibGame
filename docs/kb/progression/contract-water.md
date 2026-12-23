@@ -36,8 +36,8 @@ nothing.
 
 **One tank per network (#3682), partly wired.** The game uses `pipetanknet` for membership (`PipeTankNet_BuildCells`) and
 for each pass's exchange (`PipeTankNet_RunPass`; pumps on one network share the tank; cell capacity does not limit a pass).
-Not wired: stored contents and their save lines, bucket exchange with a pipe, the mixed-fluid placement refusal (only water
-is in the tanks).
+Not wired: stored contents and their save lines, bucket exchange with a pipe. The tanks hold only water; essence shares the
+pipe parts, so mixing is refused at placement (`Alchemy_PlaceRefusal`, `alchemy.cpp`).
 
 **Units.** Factory tanks: litres (`kWaterTank` 4000, `kBucketLitres` 1000, both in `factory.cpp`). Fluid calls: m^3,
 body-local positions.
