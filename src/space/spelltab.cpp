@@ -5,6 +5,7 @@
 #include "foci.h"
 #include "focusbooks.h"
 #include "gameui.h"
+#include "gear.h"
 #include "hotbar.h"
 #include "inventory.h"
 #include "magic.h"
@@ -628,7 +629,10 @@ void SpellTab_Draw() {
     }
     if (pending.on) ImGui::TextDisabled("Inscribing...");
     ImGui::Separator();
-    ImGui::TextWrapped("%s", SpellEditor_BudgetLine(draft->graph, chk.ok ? &chk.plan : nullptr, ft).c_str());
+    const Inventory& inv = LocalSession().inventory;
+    const int copyCell = Focus_FindCell(inv, selItem, selBook);   // (#3675) a plain copy has no record, so no affixes
+    const GearMods mods = Gear_ModsOf(selItem, copyCell < 0 ? std::string() : inv.grid()[copyCell].data);
+    ImGui::TextWrapped("%s", SpellEditor_BudgetLine(draft->graph, chk.ok ? &chk.plan : nullptr, ft, 1.0f - mods.get("focus_delay"), 1.0f - mods.get("focus_recharge")).c_str());
     ImGui::EndChild();
     if (!SelFocus() || draft != CurrentDraft()) return;   // (the first inscription moved the copy to its new book)
 
