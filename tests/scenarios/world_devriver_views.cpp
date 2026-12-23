@@ -265,7 +265,7 @@ void Search(ScenarioCtx& c, const DevRiver& d, const char* path) {
         for (std::string line; std::getline(in, line);) {
             std::istringstream s(line);
             std::string tag, vi, name, id;
-            if (s >> tag >> vi >> name >> id && tag == "C") only.insert(vi + " " + id);
+            if (s >> tag >> vi >> name >> id && tag == "C") only.insert(name + " " + id);
         }
         if (only.empty()) { c.check("the candidate list to search is not empty", false); std::fclose(out); return; }
     }
@@ -293,8 +293,9 @@ void Search(ScenarioCtx& c, const DevRiver& d, const char* path) {
         for (size_t si = 0; si < subjects.size(); ++si) {
             const Vector3 n = subjects[si], east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
             if (!only.empty()) {
-                const auto it = only.lower_bound(std::to_string(vi) + " " + std::to_string(si) + ".");
-                if (it == only.end() || it->rfind(std::to_string(vi) + " " + std::to_string(si) + ".", 0) != 0) continue;
+                const std::string head = v.name + " " + std::to_string(si) + ".";
+                const auto it = only.lower_bound(head);
+                if (it == only.end() || it->rfind(head, 0) != 0) continue;
             }
             const float atAlt = FloorAt(f, n) + 0.2f;
             const Vector3 at = n * (R + atAlt);
@@ -308,7 +309,7 @@ void Search(ScenarioCtx& c, const DevRiver& d, const char* path) {
                     if (r.kind[0] == 'e' && w != PlanetField::kNoWater && h < w + 0.3f) continue; // stands on dry ground
                     const float floor = w != PlanetField::kNoWater ? std::max(h, w) : h;
                     for (size_t li = 0; li < lifts.size(); ++li) {
-                        if (!only.empty() && !only.count(TextFormat("%d %d.%d.%d.%d", (int)vi, (int)si, (int)di, turn, (int)li))) continue;
+                        if (!only.empty() && !only.count(TextFormat("%s %d.%d.%d.%d", v.name.c_str(), (int)si, (int)di, turn, (int)li))) continue;
                         const Vector3 eye = q * (R + floor + lifts[li]);
                         const float dist = Vector3Distance(eye, at);
                         if (dist < r.minDist || dist > r.maxDist || !Sees(f, eye, at, 1.0f)) continue;
