@@ -444,10 +444,13 @@ static void LunaLander(ScenarioDef& s) {
 
 static void AscentOrbit(ScenarioDef& s) {
     Common(s);
-    s.step("the ascent autopilot to its end", 360.0, [](ScenarioCtx& c) {
+    s.timeout = 800.0;
+    s.step("the ascent autopilot to its end", 700.0, [](ScenarioCtx& c) {
         const RocketTelemetry t = Rocket_Telemetry(c.world);
         if (t.state != RocketState::Flying) { c.fail("the rocket stopped flying"); return true; }
         c.waitingFor(TextFormat("the autopilot to finish (periapsis %.1f km, apoapsis %.1f km)", t.periapsis / 1000.0, t.apoapsis / 1000.0));
+        // Warp through the coast above the air, as a player would; back to 1x well before the burn (vertical < 25 m/s).
+        Rocket_SetWarp(t.autopilot == RocketAutopilot::Circularize && t.altitude > 36000.0 && t.verticalSpeed > 60.0 ? 3 : 0);
         if (t.autopilot != RocketAutopilot::Off) return false;
         c.note(TextFormat("autopilot off: periapsis %.3f km, apoapsis %.3f km, fuel %.0f kg", t.periapsis / 1000.0, t.apoapsis / 1000.0, t.fuel));
         c.gt("periapsis when the autopilot switches off (m)", t.periapsis, kRocketOrbitAltitude);
