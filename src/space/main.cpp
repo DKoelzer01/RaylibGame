@@ -1550,6 +1550,7 @@ int main(int argc, char** argv)
         return 0;
     }
     const bool bench = benchSeconds > 0.0;
+    const bool warmsFingerprint = serverMode || (!hostSave.empty() && !bench); // (#2735, #2824)
     benchMode = bench;
     if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
     Scenario_Setup(); // (#870) a scenario saves to its run's scratch dir
@@ -1879,22 +1880,37 @@ int main(int argc, char** argv)
         const double t0 = GetTime();
         bool cancelled = false; // (#2249) the Cancel button or Esc, confirmed
         LoadCancel_Reset();
+        double startingSince = -1.0; // (#2824) the server's first "starting" answer: then every 3 s for up to 2 min
+        auto waitFrame = [&]() { // one frame of the wait; Cancel sets `cancelled`
+            BeginDrawing(); ClearBackground(BLACK);
+            Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
+            DrawText(startingSince >= 0.0 ? "Server is starting, trying again..." : waiting.c_str(), 40, 40, 30, RAYWHITE);
+            if (retrySeconds > 0.0 || startingSince >= 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
+            ShaderProgress_Draw(); // (#2240)
+            if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
+            EndDrawing(); FramePacer_Wait();
+        };
         for (;;) {
             gJoin = NetClient{};
             gJoin.syncHold = true; // (#776) the world's edits wait until we have generated the world they go into
             gJoin.suitColor = suit;
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
+            if (const char* v = getenv("RAYLIBGAME_TEST_PROTOCOL")) gJoin.protocol = (uint32_t)atoi(v); // tests (#2824): a client of another version
             NetClient_Connect(gJoin, addr.c_str(), name, password);
             const double a0 = GetTime();
             while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose() && !cancelled) {
                 NetClient_Update(gJoin);
-                BeginDrawing(); ClearBackground(BLACK);
-                Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
-                DrawText(waiting.c_str(), 40, 40, 30, RAYWHITE);
-                if (retrySeconds > 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
-                ShaderProgress_Draw(); // (#2240)
-                if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
-                EndDrawing(); FramePacer_Wait();
+                waitFrame();
+            }
+            const bool starting = gJoin.state == NetClient::State::Rejected && gJoin.reject.reason == NetReject::Starting;
+            // after a "starting" answer an unanswered attempt is retried too (a loaded server); other refusals are not
+            const bool unanswered = startingSince >= 0.0 && gJoin.state != NetClient::State::Joined && gJoin.state != NetClient::State::Rejected;
+            if (starting || unanswered) {
+                if (startingSince < 0.0) { startingSince = GetTime(); printf("join: server is starting, trying again every 3 s\n"); }
+                const double again = GetTime() + 3.0;
+                while (GetTime() < again && !WindowShouldClose() && !cancelled) waitFrame();
+                if (WindowShouldClose() || cancelled || GetTime() > std::max(startingSince + 120.0, t0 + retrySeconds)) break;
+                continue;
             }
             if (gJoin.state == NetClient::State::Joined || gJoin.state == NetClient::State::Rejected || GetTime() - t0 > retrySeconds || WindowShouldClose() || cancelled) break;
             WaitTime(0.5); // (the server isn't up yet)
@@ -1902,6 +1918,7 @@ int main(int argc, char** argv)
         if (cancelled && gJoin.state == NetClient::State::Joined) cancelled = false; // (the Welcome came in the same frame: joined after all)
         if (gJoin.state != NetClient::State::Joined) {
             const std::string why = cancelled ? std::string(kJoinCancelled)
+                                  : startingSince >= 0.0 && (gJoin.state != NetClient::State::Rejected || gJoin.reject.reason == NetReject::Starting) ? std::string("the server is still starting: try again in a few minutes")
                                   : gJoin.state == NetClient::State::Rejected ? std::string(NetRejectText(gJoin.reject.reason)) + (gJoin.reject.detail.empty() ? "" : " (" + gJoin.reject.detail + ")")
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
@@ -2958,6 +2975,7 @@ int main(int argc, char** argv)
                 if (!reply.empty()) Host_Say(reply, 0, session);
             });
         }
+        if (warmsFingerprint) WorldFingerprint_ExpectWarm(); // (#2824) joins before the samples are in are told to retry
         if (serverMode) { ServerConsole_Start(); ServerShutdown_Install(); printf("server: ready. Console commands: help, status, list, save, say <text>, kick <name> [reason], stop\n"); }
     }
     if (bench) {
@@ -11215,8 +11233,9 @@ int main(int argc, char** argv)
         // the keeper's bot never joined). It starts at the first connection, so every window has the same players (an empty
         // server's steps are cheaper, and its showers have nobody to land by).
         // (#2735) A server takes the world fingerprint's samples on a worker once the world is built, not in the first join.
+        // (#2824) --host too (inline: 56 s of main thread, -O1 under load); not a bench, whose in-process clients join at once.
         static bool fingerprintWarm = false;
-        if (serverMode && !fingerprintWarm && gameState == 1 && !loading) { fingerprintWarm = true; WorldFingerprint_Warm(world); }
+        if (warmsFingerprint && !fingerprintWarm && gameState == 1 && !loading) { fingerprintWarm = true; WorldFingerprint_Warm(world); }
         static bool soakStarted = false;
         soakStarted = soakStarted || (soakSteps && serverMode && gameState == 1 && !loading && Host_Connections() > 0);
         const bool soaking = soakStarted && gameState == 1 && !loading;
