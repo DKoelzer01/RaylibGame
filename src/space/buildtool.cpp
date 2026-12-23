@@ -1153,11 +1153,39 @@ bool BuildTool_GhostShown(uint64_t body, uint32_t plot, Int3 controllerCell) {
     const StructureGhost g{ body, plot, controllerCell };
     return (wrenchGhostOn && wrenchGhost == g) || std::find(ghostsOn.begin(), ghostsOn.end(), g) != ghostsOn.end();
 }
+// (#5558) The alternates E picks for the aimed part: its own, or a formed controller's structure machine's.
+static std::vector<std::string> TeamAltsForAim() {
+    if (machineAim.type != PartType::MbController) return TeamAltsFor(machineAim.type);
+    const Planetoid* b = Planetoid::find(machineAim.body);
+    const Plot* p = b && b->plots ? b->plots->byId(machineAim.plot) : nullptr;
+    if (!p || machineAim.part >= (int)p->parts.size() || !std::binary_search(p->formed.begin(), p->formed.end(), machineAim.part)) return {};
+    const MbDef* d = Multiblock_DefForController(p->parts[machineAim.part]);
+    for (int t = 0; d && t < (int)PartType::Count; ++t) {
+        const char* name = PartMachineName((PartType)t);
+        if (name && d->machine == name) return TeamAltsFor((PartType)t);
+    }
+    return {};
+}
+// (#2072) E: the next alternate recipe, then the base recipes.
+static void PickNextAlt(const std::vector<std::string>& alts) {
+    const MachineView v = Factory::View(machineAim.body, machineAim.plot, machineAim.part);
+    const auto at = std::find(alts.begin(), alts.end(), v.alt);
+    const std::string next = at == alts.end() ? alts[0] : at + 1 == alts.end() ? std::string() : *(at + 1);
+    MachineAct_SetAlt(machineAim.body, machineAim.plot, machineAim.part, next);
+    const CacheAlt* a = next.empty() ? nullptr : Caches_FindAlt(next);
+    GameUI_Toast(a ? TextFormat("Alternate recipe: %s", a->name.c_str()) : "Base recipes");
+}
+// The look-at panel's recipe line.
+static std::string AltLine(const std::string& alt) {
+    const CacheAlt* a = alt.empty() ? nullptr : Caches_FindAlt(alt);
+    const std::string name = a ? a->name.substr(0, a->name.find(" (")) : alt.empty() ? "base" : alt; // (the short name: the panel's width; the toast says the rest)
+    return TextFormat("recipe: %s  (E: next alternate)", name.c_str());
+}
 bool BuildTool_AimingUsable() {
     if (machineAim.part < 0) return false;
     const PartType t = machineAim.type;
     if (t == PartType::Campfire || t == PartType::RuinCache || t == PartType::Lever || IsHatchType(t)) return true;
-    if (!TeamAltsFor(t).empty()) return true; // (#2072) E picks its next alternate recipe
+    if (!TeamAltsForAim().empty()) return true; // (#2072) E picks its next alternate recipe
     if (t != PartType::Gate) return false; // E acts on a gate only while it is a locked vault door (a fence gate: the inventory)
     Planetoid* gb = Planetoid::find(machineAim.body);
     Plot* gp = gb && gb->plots ? gb->plots->byId(machineAim.plot) : nullptr;
@@ -1305,6 +1333,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Plot* mp = mb && mb->plots ? mb->plots->byId(machineAim.plot) : nullptr;
         if (!mp || machineAim.part >= (int)mp->parts.size() || mp->parts[machineAim.part].type != PartType::MbController) return;
         if (in.hit(Act::Use)) { // (#1429 PR 5) E, in build mode too: its ghost on or off
+            // (#5558) a formed structure with alternates: E picks one instead (its ghost has nothing left to show)
+            if (const auto alts = TeamAltsForAim(); !alts.empty()) { PickNextAlt(alts); return; }
             const StructureGhost g{ machineAim.body, machineAim.plot, mp->parts[machineAim.part].origin };
             const auto it = std::find(ghostsOn.begin(), ghostsOn.end(), g);
             const bool show = it == ghostsOn.end();
@@ -1480,16 +1510,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     if (in.hit(Act::Use)) { // (#2072) E on a machine with alternate recipes the team has: the next one (then the base recipes)
-        const std::vector<std::string> alts = TeamAltsFor(machineAim.type);
-        if (!alts.empty()) {
-            const MachineView v = Factory::View(machineAim.body, machineAim.plot, machineAim.part);
-            const auto at = std::find(alts.begin(), alts.end(), v.alt);
-            const std::string next = at == alts.end() ? alts[0] : at + 1 == alts.end() ? std::string() : *(at + 1);
-            MachineAct_SetAlt(machineAim.body, machineAim.plot, machineAim.part, next);
-            const CacheAlt* a = next.empty() ? nullptr : Caches_FindAlt(next);
-            GameUI_Toast(a ? TextFormat("Alternate recipe: %s", a->name.c_str()) : "Base recipes");
-            return;
-        }
+        const std::vector<std::string> alts = TeamAltsForAim();
+        if (!alts.empty()) { PickNextAlt(alts); return; }
     }
     if (machineAim.type == PartType::Bed) {
         // A bed (#800): RMB (outside build mode) makes it your spawn; in a joined game the server sets it.
@@ -1583,7 +1605,10 @@ void Machine_DrawHUD() {
         const bool on = cp && std::binary_search(cp->formed.begin(), cp->formed.end(), machineAim.part);
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         if (on || !cd) {
-            DrawRectangle(x - 8, y - 6, 480, 52, Fade(BLACK, 0.55f));
+            const std::string altLine = TeamAltsForAim().empty() ? std::string() // (#5558)
+                : AltLine(Factory::View(machineAim.body, machineAim.plot, machineAim.part).alt);
+            DrawRectangle(x - 8, y - 6, 480, altLine.empty() ? 52 : 72, Fade(BLACK, 0.55f));
+            if (!altLine.empty()) DrawText(altLine.c_str(), x, y + 44, 16, Color{ 150, 230, 170, 255 });
             // (#2224) A stretchable one says how far it is stretched: "3 of 6 layers".
             std::string layers;
             if (on && cd && cd->stretchLayer >= 0)
@@ -1716,11 +1741,7 @@ void Machine_DrawHUD() {
     const std::string runLine = !Alchemy_IsRunPart(machineAim.type) ? std::string() : !v.runLine.empty() ? v.runLine : Alchemy_PanelLine(machineAim.body, machineAim.plot, machineAim.part); // (#1254; a client has the host's, #1401)
     // (#2072) its alternate recipe, when the team has any for it (E cycles them)
     std::string altLine;
-    if (!v.alt.empty() || !TeamAltsFor(machineAim.type).empty()) {
-        const CacheAlt* a = v.alt.empty() ? nullptr : Caches_FindAlt(v.alt);
-        const std::string name = a ? a->name.substr(0, a->name.find(" (")) : v.alt.empty() ? "base" : v.alt; // (the short name: the panel's width; the toast says the rest)
-        altLine = TextFormat("recipe: %s  (E: next alternate)", name.c_str());
-    }
+    if (!v.alt.empty() || !TeamAltsFor(machineAim.type).empty()) altLine = AltLine(v.alt);
     // (#2071) a drill: what is left of the deposit it works
     const std::string depLine = v.depositLeft >= 0 ? TextFormat("deposit: %lld units left", v.depositLeft) : "";
     // The anvil's key hint is wider than the panel: wrapped, so the forge panel can keep off the whole readout.
