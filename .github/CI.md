@@ -30,6 +30,7 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.
 - **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
   backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
+  The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (the `nogl-bin` artifact, kept 3 days; a

@@ -247,7 +247,7 @@ jobs:
     needs: static
     if: ${{ !cancelled() && needs.static.outputs.code == 'true' && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60 # at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729)
     env:
       CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
