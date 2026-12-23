@@ -1,6 +1,7 @@
 #include "fallstrands.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <utility>
 
@@ -27,8 +28,6 @@ FaceEdge EdgeOf(const s0snap::Drop& d) {
 
 bool Wet(const s0snap::Drop& d) { return d.q > 0 && d.lipDepthM > 0; }
 
-float LipTop(const s0snap::Drop& d) { return d.lipBedM + d.lipDepthM; }
-
 struct Corner {
     float sum = 0, lo = 0, hi = 0;
     int n = 0;
@@ -36,7 +35,12 @@ struct Corner {
 
 } // namespace
 
-std::vector<Strand> Build(const s0snap::Snapshot& s) {
+std::vector<Strand> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
+    // water is drawn as drawn ground plus depth: what that adds to a height over the solver's bed of column (i, j)
+    const auto lift = [&](int i, int j) {
+        return groundUm.empty() ? 0.0f : (float)groundUm[(size_t)j * s.nx + i] * 1e-6f - s.at(i, j).bedM;
+    };
+    const auto LipTop = [&](const s0snap::Drop& d) { return d.lipBedM + d.lipDepthM + lift(d.i, d.j); };
     std::map<std::pair<int, int>, Corner> corners;
     for (const s0snap::Drop& d : s.drop) {
         if (!Wet(d)) continue;
@@ -60,9 +64,9 @@ std::vector<Strand> Build(const s0snap::Snapshot& s) {
             return c.hi - c.lo <= kJoinM ? c.sum / c.n : LipTop(d);
         };
         const float za = cornerZ(e.a), zb = cornerZ(e.b);
+        const float landM = d.landM + lift(d.li, d.lj);
         const float ax = e.a.first * s.cellM, ay = e.a.second * s.cellM;
         const float dx = e.b.first * s.cellM - ax, dy = e.b.second * s.cellM - ay;
-        const float width = std::clamp(d.q / kFullQ, kMinWidth, 1.0f);
 
         Strand st;
         st.i = d.i;
@@ -70,13 +74,15 @@ std::vector<Strand> Build(const s0snap::Snapshot& s) {
         st.face = d.face;
         for (int r = 0; r <= kRows; ++r) {
             const float f = (float)r / kRows;
-            const float inset = r ? 0.5f * (1 - width) : 0.0f;
             for (int side = 0; side < 2; ++side) {
-                const float along = side ? 1 - inset : inset;
+                const float along = (float)side;
                 const float lipZ = side ? zb : za;
-                const float fall = f * std::max(0.0f, lipZ - d.landM);
+                const float fall = f * std::max(0.0f, lipZ - landM);
                 const float lean = std::min(kMaxLeanM, std::max(0.0f, d.lipSpeed) * std::sqrt(2 * fall / kGravity));
-                st.v[2 * r + side] = { ax + along * dx + e.outX * lean, ay + along * dy + e.outY * lean, lipZ - fall };
+                const Vertex at = { ax + along * dx + e.outX * lean, ay + along * dy + e.outY * lean, lipZ - fall };
+                const float past = (side ? kFringeM : -kFringeM) / s.cellM; // in faces
+                st.v[2 * r + side] = at;
+                st.fringe[2 * r + side] = { at.x + past * dx, at.y + past * dy, at.z };
             }
         }
         out.push_back(st);
@@ -134,18 +140,17 @@ TEST(FallStrands, TheOldSheetGivesWayOnlyToStrandsOfThatFall) {
     EXPECT_FALSE(fallstrands::ShowsFall(s, fallstrands::Build(s), 80.0f, 64.5f, 8.0f, 16.0f));
 }
 
-TEST(FallStrands, LipHasNoGapAndAFullRunHasNoHoles) {
+TEST(FallStrands, LipHasNoGapAndTheRunHasNoHoles) {
     s0snap::Snapshot s = s0snap::BuildMockSnapshot();
-    const auto thin = fallstrands::Build(s);
-    for (size_t k = 1; k < thin.size(); ++k) EXPECT_EQ(SharedLipVertices(thin[k - 1], thin[k]), 1) << k;
-    for (s0snap::Drop& d : s.drop) d.q = fallstrands::kFullQ;
-    const auto full = fallstrands::Build(s);
-    for (size_t k = 1; k < full.size(); ++k)
+    const auto strands = fallstrands::Build(s);
+    for (size_t k = 1; k < strands.size(); ++k) {
+        EXPECT_EQ(SharedLipVertices(strands[k - 1], strands[k]), 1) << k;
         for (int r = 0; r <= fallstrands::kRows; ++r) {
-            EXPECT_FLOAT_EQ(full[k - 1].v[2 * r + 1].y, full[k].v[2 * r].y) << k << " row " << r;
-            EXPECT_FLOAT_EQ(full[k - 1].v[2 * r + 1].x, full[k].v[2 * r].x) << k << " row " << r;
-            EXPECT_FLOAT_EQ(full[k - 1].v[2 * r + 1].z, full[k].v[2 * r].z) << k << " row " << r;
+            EXPECT_FLOAT_EQ(strands[k - 1].v[2 * r + 1].y, strands[k].v[2 * r].y) << k << " row " << r;
+            EXPECT_FLOAT_EQ(strands[k - 1].v[2 * r + 1].x, strands[k].v[2 * r].x) << k << " row " << r;
+            EXPECT_FLOAT_EQ(strands[k - 1].v[2 * r + 1].z, strands[k].v[2 * r].z) << k << " row " << r;
         }
+    }
 }
 
 TEST(FallStrands, NearHeightsJoinAndAHigherFaceSplits) {
@@ -159,12 +164,30 @@ TEST(FallStrands, NearHeightsJoinAndAHigherFaceSplits) {
     EXPECT_EQ(SharedLipVertices(strands[5], strands[6]), 0);
 }
 
-TEST(FallStrands, WidthFollowsQ) {
+TEST(FallStrands, WidthIsTheLipCellWhateverTheFlow) {
     s0snap::Snapshot s = s0snap::BuildMockSnapshot();
-    const float q[] = { 0.001f, 0.15f, 0.3f, 2.0f }, width[] = { 0.25f, 0.5f, 1.0f, 1.0f };
+    const float q[] = { 0.001f, 0.15f, 0.3f, 2.0f };
     for (int k = 0; k < 4; ++k) s.drop[k].q = q[k];
     const auto strands = fallstrands::Build(s);
-    for (int k = 0; k < 4; ++k) EXPECT_NEAR(strands[k].v[3].y - strands[k].v[2].y, width[k], 1e-5f) << k;
+    for (int k = 0; k < 4; ++k)
+        for (int r = 0; r <= fallstrands::kRows; ++r)
+            EXPECT_NEAR(strands[k].v[2 * r + 1].y - strands[k].v[2 * r].y, s.cellM, 1e-5f) << k << " row " << r;
+}
+
+TEST(FallStrands, SoftEdgesReachOverTheNeighbours) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const auto strands = fallstrands::Build(s);
+    for (const fallstrands::Strand& st : strands)
+        for (int r = 0; r <= fallstrands::kRows; ++r) {
+            EXPECT_NEAR(st.v[2 * r].y - st.fringe[2 * r].y, fallstrands::kFringeM, 1e-5f);
+            EXPECT_NEAR(st.fringe[2 * r + 1].y - st.v[2 * r + 1].y, fallstrands::kFringeM, 1e-5f);
+            for (int side = 0; side < 2; ++side) {
+                EXPECT_EQ(st.fringe[2 * r + side].x, st.v[2 * r + side].x);
+                EXPECT_EQ(st.fringe[2 * r + side].z, st.v[2 * r + side].z);
+            }
+        }
+    for (size_t k = 1; k < strands.size(); ++k)
+        EXPECT_GT(strands[k - 1].fringe[3].y, strands[k].v[2].y) << k;
 }
 
 TEST(FallStrands, FallsToTheLandingWithCappedLeanOnEveryFace) {
@@ -188,6 +211,18 @@ TEST(FallStrands, FallsToTheLandingWithCappedLeanOnEveryFace) {
         EXPECT_FLOAT_EQ(v[2 * fallstrands::kRows].z, s.drop[k].landM);
         EXPECT_FLOAT_EQ(v[2 * fallstrands::kRows + 1].z, s.drop[k].landM);
     }
+}
+
+TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const s0snap::Drop& d = s.drop[0];
+    std::vector<int64_t> groundUm(s.col.size());
+    for (size_t q = 0; q < s.col.size(); ++q) groundUm[q] = std::llround((double)s.col[q].bedM * 1e6);
+    groundUm[(size_t)d.j * s.nx + d.i] += 125000; // drawn over the solver's bed at the lip,
+    groundUm[(size_t)d.lj * s.nx + d.li] -= 100000; // under it at the foot
+    const auto was = fallstrands::Build(s), now = fallstrands::Build(s, groundUm);
+    EXPECT_NEAR(now[0].v[0].z - was[0].v[0].z, 0.125f, 1e-5f);
+    EXPECT_NEAR(now[0].v[2 * fallstrands::kRows].z - was[0].v[2 * fallstrands::kRows].z, -0.1f, 1e-5f);
 }
 
 TEST(FallStrands, Deterministic) {
