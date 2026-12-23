@@ -163,7 +163,14 @@ SCENARIO("world/s0-old-water") {
             c.check("covered again with a drawer", s0world::CoverNow(*c.body, cover));
             S.beforeDropM3 = Fluid::WaterAt(*c.body, S.lake, 8.0f);
             S.beforeDrop = Fluid::GetLedger();
-            s0world::SetMaker(nullptr); // the window goes; the drawer stays
+            if (!getenv("S0OW_NODROP")) s0world::SetMaker(nullptr); // the window goes; the drawer stays
+        }
+        static double next = 0;
+        if (next > c.t + 1.0) next = 0;
+        if (c.t >= next) {
+            next = c.t + 0.5;
+            c.note(TextFormat("series t %.2f: lake r8 %.4f, r24 %.4f, fluid held %.4f, dried %.4f, window %d", c.t, Fluid::WaterAt(*c.body, S.lake, 8.0f),
+                              Fluid::WaterAt(*c.body, S.lake, 24.0f), Fluid::GetStats().volume, Fluid::GetLedger().dried, s0world::Active() ? 1 : 0));
         }
         if (c.t < 3.0) return false; // a few frames without it
         c.check("nothing is covered", !s0world::CoverNow(*c.body, cover));
