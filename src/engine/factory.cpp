@@ -4089,7 +4089,7 @@ std::string Factory::AnvilJobItem(uint64_t body, uint32_t plot, int part) {
         return n >= want.count;
     };
     for (const auto& s : v.inSlots) // as the sim picks: the leftmost stack some recipe can use, then file order
-        for (const Recipe& r : tables.recipes) {
+        for (const auto& r : tables.recipes) {
             if (r.machine != PartType::Anvil || r.out.empty() || (!v.pick.empty() && tables.name(r.out[0].item) != v.pick)) continue;
             if (std::any_of(r.in.begin(), r.in.end(), [&](const Stack& w) { return tables.name(w.item) == s.first; }) && std::all_of(r.in.begin(), r.in.end(), here))
                 return tables.name(r.out[0].item);
