@@ -1,0 +1,4 @@
+Tube contents on joined clients (#3814). BeltSnapshot gains, after the belt lines and before the names, the plot's tube lines
+(run, ends, outputs, filter, round-robin cursor, wait and sleep flags, packets as item, gap, destination). Each BeltSteps step
+gains the tube wakes, the tube loads (line, item, destination) and the ordinals of Tube_Step's sink and canAccept calls that
+the server answered yes. The checksum mixes Tube_PlotChecksum in when the plot has tubes.

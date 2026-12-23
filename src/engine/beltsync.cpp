@@ -11,6 +11,44 @@ uint32_t Belt_PlotChecksum(const std::vector<BeltLine>& lines) {
     return h;
 }
 
+uint32_t BeltSync_Checksum(uint32_t belts, const std::vector<TubeLine>& tubes) {
+    return tubes.empty() ? belts : (belts ^ Tube_PlotChecksum(tubes)) * 16777619u;
+}
+
+void TubeSync_Step(std::vector<TubeLine>& tubes, const TubeSinkFn& sink, const TubeSinkFn& canAccept, BeltSyncStep* rec) {
+    if (!rec) { Tube_Step(tubes, sink, canAccept); return; }
+    int sinks = 0, cans = 0;
+    Tube_Step(tubes, [&](int part, int item) {
+        const bool yes = sink(part, item);
+        if (yes) rec->tubeSinks.push_back(sinks);
+        ++sinks;
+        return yes;
+    }, [&](int part, int item) {
+        const bool yes = canAccept(part, item);
+        if (yes) rec->tubeCans.push_back(cans);
+        ++cans;
+        return yes;
+    });
+}
+
+bool TubeSync_Replay(std::vector<TubeLine>& tubes, const BeltSyncStep& s) {
+    const int n = (int)tubes.size();
+    for (int w : s.tubeWakes) { if (w < 0 || w >= n) return false; Tube_Wake(tubes[w]); }
+    for (const TubeSyncLoad& l : s.tubeLoads)
+        if (l.line < 0 || l.line >= n || !Tube_TryInsert(tubes[l.line], { l.item, 0, l.dest }, 0)) return false;
+    int sinks = 0, cans = 0;
+    size_t nextSink = 0, nextCan = 0;
+    auto answer = [](const std::vector<int>& yes, size_t& next, int& call) {
+        const bool y = next < yes.size() && yes[next] == call;
+        if (y) ++next;
+        ++call;
+        return y;
+    };
+    Tube_Step(tubes, [&](int, int) { return answer(s.tubeSinks, nextSink, sinks); },
+              [&](int, int) { return answer(s.tubeCans, nextCan, cans); });
+    return nextSink == s.tubeSinks.size() && nextCan == s.tubeCans.size(); // every yes found its call
+}
+
 void BeltReplica::reset(const BeltSyncSnapshot& s) {
     valid_ = true; resync_ = false;
     epoch_ = s.epoch; step_ = s.step; acc_ = 0.0f;
@@ -21,6 +59,12 @@ void BeltReplica::reset(const BeltSyncSnapshot& s) {
         l.packed = 0; // a cache: 0 is always right (beltsim recomputes it)
         int64_t pos = l.length;
         for (const BeltItem& it : l.items) pos -= it.gap;
+        l.tailPos = pos;
+    }
+    tubeRuns_ = s.tubeRuns; tubes_ = s.tubes;
+    for (TubeLine& l : tubes_) {
+        int64_t pos = l.length;
+        for (const TubePacket& p : l.packets) pos -= p.gap;
         l.tailPos = pos;
     }
     queue_.clear(); sums_.clear();
@@ -54,10 +98,10 @@ bool BeltReplica::play(int n) {
             return false;
         }, &taken);
         ++step_;
-        if (!order || taken != s.takes) { resync_ = true; break; }
+        if (!order || taken != s.takes || !TubeSync_Replay(tubes_, s)) { resync_ = true; break; }
         const auto sum = sums_.find(step_);
         if (sum != sums_.end()) {
-            if (sum->second != Belt_PlotChecksum(lines_)) resync_ = true;
+            if (sum->second != BeltSync_Checksum(Belt_PlotChecksum(lines_), tubes_)) resync_ = true;
             sums_.erase(sums_.begin(), std::next(sum));
         }
     }
@@ -295,5 +339,87 @@ TEST(BeltSync, TheRingGivesTheStepsSinceAClientsLast) {
     ASSERT_TRUE(ring.since(3, 250, 100, out, first, sum));
     EXPECT_TRUE(out.empty()) << "up to date";
     EXPECT_FALSE(ring.since(4, 240, 100, out, first, sum)) << "another epoch";
+}
+
+namespace {
+// (#3814) A server plot of tubes: a trunk loaded at its start, junctions with random ways and filters, sinks that accept or
+// refuse per machine and change their minds (so fronts wait, reroute and back up), and random wakes.
+struct TubeServer {
+    std::vector<ConduitRun> runs;
+    std::vector<TubeLine> tubes;
+    std::mt19937 rng;
+    int64_t step = 0;
+    bool open[8] = {};
+    explicit TubeServer(unsigned seed) : rng(seed) {
+        const int n = 5 + (int)(rng() % 5);
+        for (int i = 0; i < n; ++i) {
+            ConduitRun r; r.id = i + 1; r.kind = ConduitKind::Tube; r.material = "tube"; r.size = 2;
+            const int len = 2 * (3 + (int)(rng() % 12));
+            r.points = { { 0, 0, 2 * i }, { len, 0, 2 * i } };
+            TubeLine l = Tube_MakeLine(r, 2 + (int)(rng() % 8));
+            if (i < n / 2) { // a junction: two ways further on
+                l.end = TubeEnd::Out;
+                for (int k = 0; k < 2; ++k) l.outs.push_back({ i + 1 + (int)(rng() % (unsigned)(n - i - 1)), -1, 0 });
+            } else { l.end = TubeEnd::Sink; l.sink = i % 8; }
+            if (i > 0 && rng() % 4 == 0) l.filter = { 1, 2 };
+            runs.push_back(r);
+            tubes.push_back(l);
+        }
+    }
+    BeltSyncSnapshot snapshot() const { BeltSyncSnapshot s; s.epoch = 1; s.step = step; s.tubeRuns = runs; s.tubes = tubes; return s; }
+    BeltSyncStep tick() {
+        BeltSyncStep s;
+        for (bool& o : open) if (rng() % 40 == 0) o = !o;
+        for (size_t i = 0; i < tubes.size(); ++i) if (rng() % 16 == 0) { Tube_Wake(tubes[i]); s.tubeWakes.push_back((int)i); }
+        if (rng() % 2 == 0) {
+            const int item = 1 + (int)(rng() % 3), dest = (int)(rng() % 8);
+            if (Tube_TryInsert(tubes[0], { item, 0, dest }, 0)) s.tubeLoads.push_back({ 0, item, dest });
+        }
+        TubeSync_Step(tubes, [&](int sink, int) { return open[sink]; }, [&](int sink, int) { return open[sink]; }, &s);
+        ++step;
+        return s;
+    }
+    uint32_t sum() const { return BeltSync_Checksum(Belt_PlotChecksum({}), tubes); }
+};
+} // namespace
+
+// (#3814) The tube replica, fed only the snapshot and the events, matches the server every step: packets, cursors, waits and
+// sleep flags.
+TEST(BeltSync, ATubeReplicaReplaysTheServerExactly) {
+    int rerouted = 0, taken = 0, waited = 0;
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+        TubeServer srv(seed);
+        for (int t = 0; t < 70; ++t) srv.tick();
+        BeltReplica rep;
+        rep.reset(srv.snapshot());
+        for (int t = 0; t < 1500; ++t) {
+            const BeltSyncStep e = srv.tick();
+            rerouted += (int)e.tubeCans.size(); taken += (int)e.tubeSinks.size();
+            for (const TubeLine& l : srv.tubes) waited += l.wait > 0;
+            rep.push(1, srv.step, { e }, srv.sum());
+            ASSERT_TRUE(rep.playAll()) << "seed " << seed << " step " << srv.step;
+            ASSERT_EQ(Tube_PlotChecksum(rep.tubes()), Tube_PlotChecksum(srv.tubes)) << "seed " << seed << " step " << srv.step;
+            for (size_t i = 0; i < srv.tubes.size(); ++i) ASSERT_EQ(rep.tubes()[i].asleep, srv.tubes[i].asleep) << "seed " << seed << " line " << i;
+        }
+    }
+    EXPECT_GT(taken, 0);
+    EXPECT_GT(waited, 0) << "junctions held their fronts";
+    EXPECT_GT(rerouted, 0) << "and some chose again (canAccept said yes)";
+}
+
+TEST(BeltSync, ATubeEventThatDoesNotFitAsksForASnapshot) {
+    TubeServer srv(5);
+    for (int kind = 0; kind < 4; ++kind) {
+        BeltReplica rep;
+        rep.reset(srv.snapshot());
+        BeltSyncStep e;
+        if (kind == 0) e.tubeWakes = { 99 };
+        if (kind == 1) e.tubeLoads = { { -1, 1, 0 } };
+        if (kind == 2) e.tubeSinks = { 1000 };
+        if (kind == 3) e.tubeCans = { 1000 };
+        rep.push(1, srv.step + 1, { e }, 0);
+        EXPECT_FALSE(rep.playAll()) << kind;
+        EXPECT_TRUE(rep.needResync()) << kind;
+    }
 }
 #endif

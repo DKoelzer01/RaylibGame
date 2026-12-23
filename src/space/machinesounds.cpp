@@ -203,8 +203,10 @@ namespace {
             auto moving = [&](int run) { const auto it = nearRuns.find(run); if (it != nearRuns.end()) offer(MachineLine::Belt, it->second); };
             if (gNetRole == NetRole::Client) { // a joined client runs no factory: its replica of the host's belts
                 const BeltReplica* rep = gNetClient ? gNetClient->belts.find({ p.netId, plot.id }) : nullptr;
-                if (rep && rep->valid())
+                if (rep && rep->valid()) {
                     for (const BeltLine& bl : rep->lines()) if (!bl.asleep && !bl.items.empty()) moving(bl.id);
+                    for (const TubeLine& tl : rep->tubes()) if (!tl.asleep && !tl.packets.empty()) moving(tl.id); // (#3814)
+                }
             } else {
                 static Factory::BeltPlotView view;
                 if (Factory::BeltItems(p.id, plot.id, view))

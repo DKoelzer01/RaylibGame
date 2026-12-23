@@ -1146,19 +1146,21 @@ namespace {
         StepBeltSync();
     }
     // ---- (#1735 PR 4) Belts replayed on clients: each player's near plots get a snapshot, then every belt step's events ----
-    // (beltsync.h). 10 times a second (two belt steps a message); a snapshot when the plot is new to the player, its layout
+    // (beltsync.h; #3814: the item tubes too). 10 times a second (two belt steps a message); a snapshot when the plot is new to the player, its layout
     // changed (a new epoch), the player fell out of the ring, or its client asked (BeltResync: its replica drifted).
     struct BeltSent { uint64_t netId = 0; uint32_t epoch = 0; int64_t step = -1; size_t lines = 0; bool snap = true; };
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, BeltSent> beltSent; // (session, (body, plot))
     std::map<uint32_t, std::set<int>> beltNamesSent;                                  // session -> item ids it was named
     long long lastBeltSync = 0;
     int beltSnapshots = 0, beltResyncs = 0;
-    std::vector<std::pair<int32_t, std::string>> BeltNames(uint32_t session, const std::vector<BeltLine>* lines, const std::vector<BeltSyncStep>* steps) {
+    std::vector<std::pair<int32_t, std::string>> BeltNames(uint32_t session, const BeltSyncSnapshot* snap, const std::vector<BeltSyncStep>* steps) {
         std::set<int>& known = beltNamesSent[session];
         std::vector<std::pair<int32_t, std::string>> out;
         auto name = [&](int id) { if (known.insert(id).second) out.push_back({ id, Factory::ItemName(id) }); };
-        if (lines) for (const BeltLine& l : *lines) for (const BeltItem& it : l.items) name(it.item);
+        if (snap) for (const BeltLine& l : snap->lines) for (const BeltItem& it : l.items) name(it.item);
+        if (snap) for (const TubeLine& l : snap->tubes) for (const TubePacket& p : l.packets) name(p.item); // (#3814)
         if (steps) for (const BeltSyncStep& s : *steps) for (const auto& ld : s.loads) name(ld.second);
+        if (steps) for (const BeltSyncStep& s : *steps) for (const TubeSyncLoad& ld : s.tubeLoads) name(ld.item);
         return out;
     }
     void StepBeltSync() {
@@ -1186,15 +1188,15 @@ namespace {
                     if (Factory::BeltSteps(b->id, pl->id, st.epoch, st.step, 256, m.steps, m.first, m.checksum)) {
                         if (!m.steps.empty()) {
                             st.step = m.first + (int64_t)m.steps.size() - 1;
-                            if (st.lines > 0) { m.names = BeltNames(p.session, nullptr, &m.steps); SendMsg(conn, m); } // (no belts: nothing to replay)
+                            if (st.lines > 0) { m.names = BeltNames(p.session, nullptr, &m.steps); SendMsg(conn, m); } // (no belts or tubes: nothing to replay)
                         }
                     } else st.snap = true; // a new layout, or the player fell out of the ring
                 }
                 if (st.snap) {
                     MsgBeltSnapshot m; m.body = b->netId; m.plot = pl->id;
                     if (Factory::BeltSnapshot(b->id, pl->id, m.snap)) { // (else asked for: ready next cycle)
-                        st.snap = false; st.epoch = m.snap.epoch; st.step = m.snap.step; st.lines = m.snap.lines.size();
-                        m.names = BeltNames(p.session, &m.snap.lines, nullptr);
+                        st.snap = false; st.epoch = m.snap.epoch; st.step = m.snap.step; st.lines = m.snap.lines.size() + m.snap.tubes.size();
+                        m.names = BeltNames(p.session, &m.snap, nullptr);
                         SendMsg(conn, m);
                         ++beltSnapshots;
                     }

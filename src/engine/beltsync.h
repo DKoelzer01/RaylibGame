@@ -7,10 +7,14 @@
 // and side merges follow from the state (beltsim is deterministic). A checksum after the steps catches a drift; the client
 // then asks for a new snapshot. The layout's epoch changes whenever the lines are rebuilt (the client needs a snapshot).
 //
+// (#3814) The plot's item tubes (tubesim.h) ride the same snapshot, steps, epoch and resync. A client has no machines, so a
+// step also carries the loads with their destinations and which of Tube_Step's sink / canAccept calls the server answered yes.
+//
 // Pure logic: the factory records, the net layer carries (item ids are the factory's; the wire uses names), the client's
 // replica replays.
 
 #include "beltsim.h"
+#include "tubesim.h"
 
 #include <cstdint>
 #include <deque>
@@ -19,11 +23,24 @@
 #include <utility>
 #include <vector>
 
+struct TubeSyncLoad {
+    int line = 0, item = 0, dest = -1;
+    bool operator==(const TubeSyncLoad& o) const { return line == o.line && item == o.item && dest == o.dest; }
+};
+
 struct BeltSyncStep {
     std::vector<int> wakes;                   // lines a machine woke since the step before (Belt_Wake), before the loads
     std::vector<std::pair<int, int>> loads;   // (line, item) put on at 0, in loader order, before the step
     std::vector<int> takes;                   // lines whose front went into its machine this step, in line order
-    bool operator==(const BeltSyncStep& o) const { return wakes == o.wakes && loads == o.loads && takes == o.takes; }
+    // (#3814) Tubes, applied after the belts' events in the same order: wakes, loads, then Tube_Step with the answers.
+    std::vector<int> tubeWakes;               // tube lines woken (Tube_Wake)
+    std::vector<TubeSyncLoad> tubeLoads;      // packets put on at 0, in loader order
+    std::vector<int> tubeSinks;               // Tube_Step's sink calls answered yes: their ordinals in the step, rising
+    std::vector<int> tubeCans;                // the same for its canAccept calls
+    bool operator==(const BeltSyncStep& o) const {
+        return wakes == o.wakes && loads == o.loads && takes == o.takes && tubeWakes == o.tubeWakes && tubeLoads == o.tubeLoads
+            && tubeSinks == o.tubeSinks && tubeCans == o.tubeCans;
+    }
 };
 
 struct BeltSyncSnapshot {
@@ -31,10 +48,18 @@ struct BeltSyncSnapshot {
     int64_t step = 0;                         // the steps done so far: the next one is step + 1
     std::vector<ConduitRun> runs;             // parallel to lines
     std::vector<BeltLine> lines;
+    std::vector<ConduitRun> tubeRuns;         // (#3814) parallel to tubes
+    std::vector<TubeLine> tubes;
 };
 
 // FNV-1a over every line's checksum, in line order.
 uint32_t Belt_PlotChecksum(const std::vector<BeltLine>& lines);
+// (#3814) A step's checksum: the belts' (Belt_PlotChecksum), with the tubes' (Tube_PlotChecksum) mixed in when there are any.
+uint32_t BeltSync_Checksum(uint32_t belts, const std::vector<TubeLine>& tubes);
+// (#3814) Server: Tube_Step, noting in rec (when not null) which calls were answered yes.
+void TubeSync_Step(std::vector<TubeLine>& tubes, const TubeSinkFn& sink, const TubeSinkFn& canAccept, BeltSyncStep* rec);
+// (#3814) Client: one recorded step's tube events and movement; false when they don't fit these lines.
+bool TubeSync_Replay(std::vector<TubeLine>& tubes, const BeltSyncStep& s);
 
 // A client's copy of one plot's belts.
 class BeltReplica {
@@ -60,6 +85,8 @@ public:
     float fraction() const { return acc_; }      // 0..1 of the way to the next step (drawing interpolates)
     const std::vector<ConduitRun>& runs() const { return runs_; }
     const std::vector<BeltLine>& lines() const { return lines_; }
+    const std::vector<ConduitRun>& tubeRuns() const { return tubeRuns_; }
+    const std::vector<TubeLine>& tubes() const { return tubes_; }
 
 private:
     bool play(int n);
@@ -69,6 +96,8 @@ private:
     float acc_ = 0.0f;
     std::vector<ConduitRun> runs_;
     std::vector<BeltLine> lines_;
+    std::vector<ConduitRun> tubeRuns_;
+    std::vector<TubeLine> tubes_;
     std::deque<BeltSyncStep> queue_;
     std::map<int64_t, uint32_t> sums_;           // step -> the server's checksum after it
 };

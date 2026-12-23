@@ -614,6 +614,7 @@ struct PlotSim {
     uint32_t beltEpoch = 0;
     bool beltRecord = false;
     std::vector<int> beltWakes;
+    std::vector<int> tubeWakes; // (#3814) the same record carries the tubes' events
     std::vector<std::tuple<int64_t, BeltSyncStep, uint32_t>> beltRec; // (step, events, checksum after it)
     // (#1695) Item tubes (tubesim.h): one line per tube run, tubeRuns and tubeSrcRR (the loader's destination cursor)
     // parallel to it; a line's sink and a packet's dest are PART indices (stable across layouts, unlike machine indices).
@@ -1336,7 +1337,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
         for (const BeltItem& it : line.items) { ItemOut r; r.item = it.item; r.count = 1; r.to = L.refundTo; refunds.push_back(r); }
     };
     ps.belts.clear(); ps.beltRuns.clear(); ps.beltLoads.clear(); ps.beltLoaderIdle.clear();
-    ps.beltEpoch = beltEpochNext++; ps.beltWakes.clear(); ps.beltRec.clear(); // (#1735 PR 4) new lines: clients need a snapshot
+    ps.beltEpoch = beltEpochNext++; ps.beltWakes.clear(); ps.tubeWakes.clear(); ps.beltRec.clear(); // (#1735 PR 4) new lines: clients need a snapshot (#3814: tubes too, BuildTubes follows)
     std::vector<const ConduitRun*> runs;
     for (const ConduitRun& r : L.belts) if (r.kind == ConduitKind::Belt && r.points.size() >= 2) runs.push_back(&r);
     std::stable_sort(runs.begin(), runs.end(), [](const ConduitRun* a, const ConduitRun* b) { return a->id < b->id; });
@@ -1489,7 +1490,7 @@ void PublishBelts() {
         ps.beltRec.clear();
         if (!watched) {
             if (ps.beltRecord) beltRings.erase(key);
-            ps.beltRecord = false; ps.beltWakes.clear();
+            ps.beltRecord = false; ps.beltWakes.clear(); ps.tubeWakes.clear();
             continue;
         }
         ps.beltRecord = true;
@@ -1497,6 +1498,7 @@ void PublishBelts() {
         if (snap != beltSnaps.end() && !snap->second) {
             BeltSyncSnapshot s;
             s.epoch = ps.beltEpoch; s.step = ps.beltStep; s.runs = ps.beltRuns; s.lines = ps.belts;
+            s.tubeRuns = ps.tubeRuns; s.tubes = ps.tubes; // (#3814)
             snap->second = std::move(s);
         }
     }
@@ -2351,9 +2353,10 @@ bool ItemNetPassLegacy(PlotSim& ps, Net& net);
 // (#1735 PR 3) Belts, dt ticks: each tick every loader (in line order) puts one item from its machine's outputs (a chest: its
 // contents) onto its line's start when there is room, then the lines move (Belt_Step, line order) and the front items go
 // into their sink machines. Deterministic: integer positions, fixed orders, no time.
-void StepBelts(PlotSim& ps, int dt) {
+void StepBelts(PlotSim& ps, int dt, std::vector<BeltSyncStep>& recs, std::vector<uint32_t>& sums) {
     for (int t = 0; t < dt; ++t) {
-        BeltSyncStep rec; // (#1735 PR 4) what a client replays: wakes, loads, takes
+        BeltSyncStep unused;
+        BeltSyncStep& rec = ps.beltRecord ? recs[t] : unused; // (#1735 PR 4) what a client replays: wakes, loads, takes
         if (ps.beltRecord) { rec.wakes = std::move(ps.beltWakes); ps.beltWakes.clear(); }
         for (size_t k = 0; k < ps.beltLoads.size(); ++k) {
             const auto [li, mi] = ps.beltLoads[k];
@@ -2381,8 +2384,7 @@ void StepBelts(PlotSim& ps, int dt) {
         }
         Belt_Step(ps.belts, [&ps](int sink, int item) { return sink >= 0 && sink < (int)ps.machines.size() && FeedOne(ps.machines[sink], item); },
                   ps.beltRecord ? &rec.takes : nullptr);
-        ++ps.beltStep;
-        if (ps.beltRecord) ps.beltRec.push_back({ ps.beltStep, std::move(rec), Belt_PlotChecksum(ps.belts) });
+        if (ps.beltRecord) sums[t] = Belt_PlotChecksum(ps.belts);
     }
 }
 
@@ -2397,12 +2399,14 @@ static bool CanFeed(const Machine& m, int item) {
 // (#1695) Tubes, dt ticks, as StepBelts: each loader (line order) sends one item with a destination that takes it now (the
 // nearest; round-robin among ties; never back into its source), else the item waits in the source. Then the lines move.
 // What is already on its way is not counted: a destination that fills up leaves those waiting in the tube.
-void StepTubes(PlotSim& ps, int dt) {
+void StepTubes(PlotSim& ps, int dt, std::vector<BeltSyncStep>& recs, std::vector<uint32_t>& sums) {
     auto machineOf = [&ps](int part) -> Machine* {
         const auto it = ps.byPart.find(part);
         return it == ps.byPart.end() ? nullptr : &ps.machines[it->second];
     };
     for (int t = 0; t < dt; ++t) {
+        BeltSyncStep* rec = ps.beltRecord ? &recs[t] : nullptr; // (#3814)
+        if (rec) { rec->tubeWakes = std::move(ps.tubeWakes); ps.tubeWakes.clear(); }
         bool awake = false; // an idle loader looks again only while something in the tubes moves (or a machine changed)
         for (const TubeLine& l : ps.tubes) if (!l.asleep && !l.packets.empty() && l.wait == 0) { awake = true; break; } // (#5789) a held junction moves nothing
         for (size_t k = 0; k < ps.tubeLoads.size(); ++k) {
@@ -2428,12 +2432,14 @@ void StepTubes(PlotSim& ps, int dt) {
                 });
                 if (to < 0 || !Tube_TryInsert(line, { item, 0, ps.tubes[to].sink }, 0)) continue;
                 ps.tubeSrcRR[li] = cursor;
+                if (rec) rec->tubeLoads.push_back({ li, item, ps.tubes[to].sink });
                 TakeItems(from, fromN, item, 1); src.dirty = true; loaded = true;
             }
             if (!loaded) ps.tubeLoaderIdle[k] = 1;
         }
-        Tube_Step(ps.tubes, [&](int part, int item) { Machine* m = machineOf(part); return m && FeedOne(*m, item); },
-                  [&](int part, int item) { const Machine* m = machineOf(part); return m && CanFeed(*m, item); });
+        TubeSync_Step(ps.tubes, [&](int part, int item) { Machine* m = machineOf(part); return m && FeedOne(*m, item); },
+                      [&](int part, int item) { const Machine* m = machineOf(part); return m && CanFeed(*m, item); }, rec);
+        if (rec) sums[t] = BeltSync_Checksum(sums[t], ps.tubes);
     }
 }
 
@@ -2832,7 +2838,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         for (size_t k = 0; k < ps.beltLoads.size(); ++k) // (#4877) the source changed; dirty is spent here (StepBelts runs after)
             if (ps.beltLoads[k].second == (int)mi) ps.beltLoaderIdle[k] = 0;
         if (mi < ps.tubesInto.size() && !ps.tubesInto[mi].empty()) { // (#1695) a destination changed: its lines and every loader look again
-            for (int li : ps.tubesInto[mi]) Tube_Wake(ps.tubes[li]);
+            for (int li : ps.tubesInto[mi]) { Tube_Wake(ps.tubes[li]); if (ps.beltRecord) ps.tubeWakes.push_back(li); } // (#3814) a client replays it
             std::fill(ps.tubeLoaderIdle.begin(), ps.tubeLoaderIdle.end(), (char)0);
         }
         for (size_t k = 0; k < ps.tubeLoads.size(); ++k)
@@ -2859,9 +2865,17 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         }
     }
     lap(ps.phaseMs[kPhItems]);
-    if (!ps.belts.empty()) StepBelts(ps, dt);
+    // (#3814) One record a tick for belts and tubes together (MP): none unless a client watches the plot.
+    const bool anyLines = !ps.belts.empty() || !ps.tubes.empty();
+    std::vector<BeltSyncStep> recs(ps.beltRecord && anyLines ? dt : 0);
+    std::vector<uint32_t> sums(recs.size(), Belt_PlotChecksum({}));
+    if (!ps.belts.empty()) StepBelts(ps, dt, recs, sums);
     lap(ps.phaseMs[kPhBelts]);
-    if (!ps.tubes.empty()) StepTubes(ps, dt); // (#1695)
+    if (!ps.tubes.empty()) StepTubes(ps, dt, recs, sums); // (#1695)
+    for (int t = 0; anyLines && t < dt; ++t) {
+        ++ps.beltStep;
+        if (!recs.empty()) ps.beltRec.push_back({ ps.beltStep, std::move(recs[t]), sums[t] });
+    }
     lap(ps.phaseMs[kPhTubes]);
 }
 
@@ -3477,6 +3491,23 @@ void PublishRotation(bool reset) {
     }
 }
 
+// A belt's and (#1695) a tube's line for drawing.
+void BeltView(const BeltLine& b, Factory::BeltLineView& l) {
+    l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
+    l.pos = Belt_Positions(b);
+    l.items.clear();
+    for (const BeltItem& it : b.items) l.items.push_back(it.item);
+}
+void TubeView(const TubeLine& b, Factory::BeltLineView& l) {
+    l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
+    l.pos.clear(); l.items.clear();
+    int64_t pos = b.length;
+    for (const TubePacket& it : b.packets) {
+        pos -= it.gap;
+        l.pos.push_back(pos); l.items.push_back(it.item);
+    }
+}
+
 // (#2053) Each near plot's belt items as of this tick (viewMutex held), for drawing; far plots and plots without belts
 // publish none. A few thousand items at most near the player: copied whole every tick.
 void PublishBelts(bool reset, long long tick) {
@@ -3493,27 +3524,14 @@ void PublishBelts(bool reset, long long tick) {
             v.names.push_back({ item, tables.name(item) });
         };
         for (size_t i = 0; i < ps.belts.size(); ++i) {
-            const BeltLine& b = ps.belts[i];
             Factory::BeltLineView& l = v.lines[i];
-            l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
-            l.pos = Belt_Positions(b);
-            l.items.clear();
-            for (const BeltItem& it : b.items) {
-                l.items.push_back(it.item);
-                name(it.item);
-            }
+            BeltView(ps.belts[i], l);
+            for (int item : l.items) name(item);
         }
         for (size_t i = 0; i < ps.tubes.size(); ++i) { // (#1695) tube items draw as belt items do
-            const TubeLine& b = ps.tubes[i];
             Factory::BeltLineView& l = v.lines[ps.belts.size() + i];
-            l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
-            l.pos.clear(); l.items.clear();
-            int64_t pos = b.length;
-            for (const TubePacket& it : b.packets) {
-                pos -= it.gap;
-                l.pos.push_back(pos); l.items.push_back(it.item);
-                name(it.item);
-            }
+            TubeView(ps.tubes[i], l);
+            for (int item : l.items) name(item);
         }
     }
 }
@@ -4656,6 +4674,17 @@ bool Factory::BeltItems(uint64_t body, uint32_t plot, BeltPlotView& out) {
     if (it == beltView.end()) { out = BeltPlotView{}; return false; }
     out = it->second;
     return true;
+}
+void Factory::ReplicaItems(const BeltReplica& rep, const BeltClient& names, BeltPlotView& out) {
+    out = BeltPlotView{};
+    out.tick = rep.step();
+    out.lines.resize(rep.lines().size() + rep.tubes().size());
+    for (size_t i = 0; i < rep.lines().size(); ++i) BeltView(rep.lines()[i], out.lines[i]);
+    for (size_t i = 0; i < rep.tubes().size(); ++i) TubeView(rep.tubes()[i], out.lines[rep.lines().size() + i]);
+    for (const BeltLineView& l : out.lines)
+        for (int item : l.items)
+            if (std::none_of(out.names.begin(), out.names.end(), [item](const auto& n) { return n.first == item; }))
+                out.names.push_back({ item, names.itemName(item) });
 }
 double Factory::TickClock() {
     const long long done = tickCount.load(), started = ticksTaken.load();
@@ -10173,6 +10202,61 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     PublishBelts();
     std::vector<BeltSyncStep> steps; int64_t first = 0; uint32_t sum = 0;
     EXPECT_FALSE(Factory::BeltSteps(9, 7, snap.epoch, sent, 64, steps, first, sum)) << "a new layout: a new snapshot";
+    clearSync();
+    MbReset();
+}
+
+// (#3814) The same for tubes, in a plot with no belt: a split by filter, a destination that fills up (fronts wait and choose
+// again) and is emptied now and then. What the replica would draw is what the server draws.
+TEST(Factory, AClientsTubeReplicaMatchesThePlotEveryStep) {
+    LoadRecipes();
+    MbReset();
+    auto clearSync = [] { beltWatch.clear(); beltRings.clear(); beltSnaps.clear(); };
+    clearSync();
+    ApplyLayout(BeltLayout(kThreeChests, SplitTubes()));
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps->belts.empty());
+    AddItems(ps->machines[ps->byPart.at(0)].in.data(), kChestSlots, tables.item("stone"), 300);
+    AddItems(ps->machines[ps->byPart.at(0)].in.data(), kChestSlots, tables.item("dirt"), 300);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
+
+    Factory::WatchBelts({ { 9, 7 } });
+    BeltSyncSnapshot snap;
+    EXPECT_FALSE(Factory::BeltSnapshot(9, 7, snap));
+    PublishBelts();
+    ASSERT_TRUE(Factory::BeltSnapshot(9, 7, snap));
+    EXPECT_EQ(snap.step, 30) << "a plot with only tubes counts its steps";
+    ASSERT_EQ(snap.tubes.size(), 3u);
+    BeltReplica rep;
+    rep.reset(snap);
+    BeltClient names;
+    int64_t sent = snap.step;
+    int wakes = 0, loads = 0, sinks = 0, packets = 0;
+    for (int t = 0; t < 900; ++t) {
+        Machine& side = ps->machines[ps->byPart.at(2)];
+        if (t == 100) { for (Stack& s : side.in) s = Stack{ tables.item("coal"), 64 }; side.dirty = true; } // full: dirt backs up
+        if (t % 200 == 199) { for (Stack& s : side.in) s = Stack{}; side.dirty = true; }
+        TickPlot(*ps, t % 90 < 3 ? 2 : 1, made, active); // (a tick of two steps records two)
+        PublishBelts();
+        if (t % 3 != 2) continue;
+        std::vector<BeltSyncStep> steps; int64_t first = 0; uint32_t sum = 0;
+        ASSERT_TRUE(Factory::BeltSteps(9, 7, snap.epoch, sent, 64, steps, first, sum)) << "tick " << t;
+        ASSERT_GE((int)steps.size(), 3);
+        for (const BeltSyncStep& s : steps) { wakes += (int)s.tubeWakes.size(); loads += (int)s.tubeLoads.size(); sinks += (int)s.tubeSinks.size(); }
+        rep.push(snap.epoch, first, steps, sum);
+        sent = first + (int64_t)steps.size() - 1;
+        ASSERT_TRUE(rep.playAll()) << "tick " << t;
+        ASSERT_EQ(Tube_PlotChecksum(rep.tubes()), Tube_PlotChecksum(ps->tubes)) << "tick " << t;
+        Factory::BeltPlotView view;
+        Factory::ReplicaItems(rep, names, view);
+        ASSERT_EQ(view.lines.size(), ps->tubes.size());
+        for (const Factory::BeltLineView& l : view.lines) packets += (int)l.pos.size();
+    }
+    EXPECT_GT(wakes, 0);
+    EXPECT_GT(loads, 0);
+    EXPECT_GT(sinks, 0);
+    EXPECT_GT(packets, 0) << "the replica has packets to draw";
     clearSync();
     MbReset();
 }
