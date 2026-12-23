@@ -1,0 +1,208 @@
+// world/s0-source (#4176, #5655): s0source::Source (the S0 window's ground from the planet) on the seed 42 home planet's
+// river at census link 331417: chunks match the sampler, the cache, a job thread and an edit; then s0sites::Site runs a
+// 256 m window on it and walks downstream: exact mass, no blow-up. Field queries and the sim only: no chunks needed.
+#include "scenario.h"
+#include "jobsystem.h"
+#include "rivers.h"
+#include "s0source.h"
+#include "terraindeltas.h"
+#include "voxel.h"
+#include "bodies.h"
+#include <raymath.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using s0sites::Column;
+using s0sites::kChunk;
+
+std::vector<Column> Chunk(const s0source::Source& s, int cx, int cy) {
+    std::vector<Column> c((size_t)kChunk * kChunk);
+    s.chunk(cx, cy, c.data());
+    return c;
+}
+
+int Differ(const std::vector<Column>& a, const std::vector<Column>& b) {
+    int n = 0;
+    for (size_t q = 0; q < a.size(); ++q) {
+        const Column &x = a[q], &y = b[q];
+        n += x.bedUm != y.bedUm || x.depthUm != y.depthUm || x.roofK0 != y.roofK0 || x.roofK1 != y.roofK1 || x.flow != y.flow
+             || x.widthMm != y.widthMm || x.carvedUm != y.carvedUm || x.slopeE6 != y.slopeE6;
+    }
+    return n;
+}
+
+// The fastest column and the deepest water in the window.
+void Extremes(const swe::Hybrid& h, int window, int& speedMmS, int64_t& depthUm) {
+    speedMmS = 0;
+    depthUm = 0;
+    for (int j = 0; j < window; ++j)
+        for (int i = 0; i < window; ++i) {
+            const swe::ColumnProbe p = h.probe(i, j);
+            if (p.depthUm > 10000) speedMmS = std::max({ speedMmS, std::abs(p.uMmS), std::abs(p.vMmS), std::abs(p.vzMaxMmS) });
+            depthUm = std::max(depthUm, h.columnWaterUm(i, j));
+        }
+}
+
+} // namespace
+
+SCENARIO("world/s0-source") {
+    s.tags = { "world", "water", "terrain" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 1500.0;
+    s.record = false;
+    s.step("river", 1400.0, [](ScenarioCtx& c) {
+        // the field lives as long as the scenario: an alias with no owner
+        const std::shared_ptr<const PlanetField> field(std::shared_ptr<const PlanetField>(), c.field);
+        const PlanetField& f = *field;
+        const float R = f.radius;
+        const RiverNetwork* net = f.rivers();
+        if (!c.check("a river network", net != nullptr)) return true;
+        const Vector3 spot = s0terrain::DirAt(0.0f, 0.0f, R);
+        const double t0 = GetTime(); // wall-clock: a metric
+        const s0source::Region reg = s0source::FitRegion(f, spot, 1024, 1024);
+        c.metric("fit a 1024 m region (ms)", (float)(1000.0 * (GetTime() - t0)), "ms"); // wall-clock: a metric
+        c.note("region floor " + std::to_string(reg.floorM) + " layers " + std::to_string(reg.layers));
+        c.check("the relief fits in the layers", !reg.clipped);
+        std::string why;
+        const auto src = s0source::Make(field, nullptr, reg, &why);
+        if (!c.check("a source", src != nullptr, why)) return true;
+
+        int px = 0, py = 0;
+        if (!c.check("the spot is in the region", s0source::ColumnOf(reg, spot, R, px, py))) return true;
+        const int cx = px / kChunk, cy = py / kChunk;
+
+        // A chunk is the sampler's own rectangle, on a job too, and from the cache.
+        const std::vector<Column> mid = Chunk(*src, cx, cy);
+        {
+            s0terrain::Rect r;
+            r.frame = reg.frame;
+            r.i0 = cx * kChunk - reg.nx / 2 - 16; // across the chunk's own edges
+            r.j0 = cy * kChunk - reg.ny / 2 - 16;
+            r.nx = r.ny = kChunk + 32;
+            r.floorM = reg.floorM;
+            r.nz = reg.layers;
+            s0terrain::Table t;
+            s0terrain::SampleGround(f, nullptr, r, t, &why);
+            int beds = 0, water = 0;
+            for (int j = 0; j < kChunk; ++j)
+                for (int i = 0; i < kChunk; ++i) {
+                    const size_t q = (size_t)j * kChunk + i, w = (size_t)(j + 16) * t.nx + (i + 16);
+                    beds += mid[q].bedUm != t.bedUm[w];
+                    water += mid[q].depthUm < t.riverUm[w] + t.lakeUm[w]; // the pools only add
+                }
+            c.check("the chunk is the sampler's ground", beds == 0 && water == 0, std::to_string(beds) + " beds, " + std::to_string(water) + " depths");
+            const int hits = src->stats().hits;
+            c.check("a second read comes from the cache", Differ(mid, Chunk(*src, cx, cy)) == 0 && src->stats().hits == hits + 1);
+            const auto other = s0source::Make(field, nullptr, reg, &why);
+            std::vector<Column> onJob;
+            std::thread job([&] { onJob = Chunk(*other, cx, cy); });
+            const std::vector<Column> beside = Chunk(*other, cx + 1, cy);
+            job.join();
+            c.check("a job thread samples the same chunk", Differ(mid, onJob) == 0, std::to_string(Differ(mid, onJob)));
+        }
+
+        // The 256 m window's chunks: build time and the river facts.
+        int river = 0, rateOff = 0;
+        double natural = 0.0;
+        for (int y = cy - 2; y <= cy + 1; ++y)
+            for (int x = cx - 2; x <= cx + 1; ++x) {
+                const std::vector<Column> ch = Chunk(*src, x, y);
+                for (int j = 0; j < kChunk; j += 4)
+                    for (int i = 0; i < kChunk; i += 4) {
+                        const Column& col = ch[(size_t)j * kChunk + i];
+                        if (col.flow == s0sites::Flow::None) continue;
+                        ++river;
+                        const double q = s0source::NaturalDischargeM3s(f, s0source::ColumnDir(reg, x * kChunk + i, y * kChunk + j, R));
+                        const double mine = 1e-9 * (double)s0sites::InflowMm3s(col.widthMm, col.carvedUm, col.slopeE6);
+                        rateOff += std::fabs(q - mine) > 1e-6;
+                        natural = std::max(natural, q);
+                    }
+            }
+        const s0source::Stats st = src->stats();
+        c.metric("chunks sampled", (float)st.built);
+        c.metric("chunk sample, mean (ms, -O1)", (float)(st.buildMs / std::max(1, st.built)), "ms"); // wall-clock: a metric
+        c.metric("chunk sample, worst (ms, -O1)", (float)st.maxMs, "ms");                             // wall-clock: a metric
+        c.metric("plunge-pool columns filled from the fall record", (float)st.poolColumns);
+        c.metric("columns held to the floor or top", (float)st.clippedColumns);
+        c.metric("natural discharge, largest (m^3/s)", (float)natural);
+        c.check("river columns carry facts", river > 0 && natural > 0.0, std::to_string(river));
+        c.check("the column facts give the natural discharge", rateOff == 0, std::to_string(rateOff));
+
+        // The window on it: 60 s of ticks, then four moves downstream.
+        JobSystem js;
+        s0sites::Site site(reg.config(), src, &js);
+        auto move = [&](int x, int y) {
+            const double start = GetTime(); // wall-clock: a metric and a hang guard
+            do {
+                site.update(x, y);
+                if (!site.building()) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            } while (GetTime() - start < 300.0); // wall-clock: a hang guard
+            return false;
+        };
+        auto run = [&](const std::string& what, int ticks) {
+            for (int k = 0; k < ticks; ++k) site.tick();
+            int speed = 0;
+            int64_t deep = 0;
+            Extremes(*site.window(), reg.config().window, speed, deep);
+            const s0sites::Ledger l = site.ledger();
+            c.note(what + ": generated " + std::to_string(l.generated * 1e-6) + " m^3, sourced " + std::to_string(l.sourced * 1e-6) + ", left "
+                   + std::to_string(l.leftEdges * 1e-6) + ", evaporated " + std::to_string(l.evaporated * 1e-6) + ", total "
+                   + std::to_string(site.totalUm() * 1e-6) + "; inflow " + std::to_string(site.sourceRateMm3s() * 1e-9) + " m^3/s; fastest "
+                   + std::to_string(speed * 1e-3) + " m/s, deepest " + std::to_string(deep * 1e-6) + " m, boxes " + std::to_string(site.window()->boxCount()));
+            c.check((what + ": exact mass").c_str(), site.massErrorUm() == 0 && site.worstMoveErrorUm() == 0, std::to_string(site.massErrorUm()));
+            c.check((what + ": no blow-up").c_str(), speed < 20000 && deep < 40000000,
+                    std::to_string(speed) + " mm/s, " + std::to_string(deep) + " um");
+        };
+        if (!c.check("the window builds", move(px, py) && site.window() != nullptr)) return true;
+        c.metric("first window build (ms, -O1)", (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
+        c.check("the river flows into the window", site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
+        run("at the fall", 2400);
+        // downstream: follow the network from the spot, 80 m a step
+        Vector3 at = spot;
+        for (int step = 1; step <= 4; ++step) {
+            for (int m = 0; m < 80; m += 4) {
+                const RiverNetwork::Hit hit = net->nearest(at, 60.0f);
+                if (!hit.found) break;
+                at = Vector3Normalize(Vector3Add(at, Vector3Scale(hit.down, 4.0f / R)));
+            }
+            int x = 0, y = 0;
+            if (!s0source::ColumnOf(reg, at, R, x, y)) break;
+            const int before = site.moves();
+            if (!c.check("the window follows", move(x, y) && site.covers(x, y))) break;
+            c.metric(("window build after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
+            c.metric(("window swap after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastSwapMs(), "ms");   // wall-clock: a metric
+            run("step " + std::to_string(step) + (site.moves() > before ? " moved" : " stayed"), 800);
+        }
+        c.check("the window moved", site.moves() >= 2, std::to_string(site.moves()));
+
+        // An edit: only the chunks it reaches are sampled again.
+        {
+            const std::vector<Column> near = Chunk(*src, cx, cy), far = Chunk(*src, cx - 2, cy - 2);
+            const int i = 32, j = 32;
+            const Column& col = near[(size_t)j * kChunk + i];
+            const Vector3 d = s0source::ColumnDir(reg, cx * kChunk + i, cy * kChunk + j, R);
+            TerrainDeltasBuilder b{ TerrainDeltas{} };
+            const TerrainEdit pit{ Vector3Scale(d, R + reg.floorM + (float)((double)col.bedUm * 1e-6)), 3.0f, -1.0f, true };
+            b.apply(pit, f);
+            src->setDeltas(b.finish());
+            const int built = src->stats().built;
+            const std::vector<Column> dug = Chunk(*src, cx, cy);
+            const Column& now = dug[(size_t)j * kChunk + i];
+            c.check("a dig lowers the bed", col.bedUm - now.bedUm >= 1000000, std::to_string(col.bedUm - now.bedUm));
+            c.check("a dig leaves the river facts", now.widthMm == col.widthMm && now.carvedUm == col.carvedUm && now.slopeE6 == col.slopeE6);
+            c.check("a far chunk stays cached", Differ(far, Chunk(*src, cx - 2, cy - 2)) == 0 && src->stats().built == built + 1,
+                    std::to_string(src->stats().built - built));
+            src->setDeltas(nullptr);
+            c.check("the edit taken back gives the old chunk", Differ(near, Chunk(*src, cx, cy)) == 0);
+        }
+        return true;
+    });
+}
