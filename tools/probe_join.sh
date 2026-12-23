@@ -5,7 +5,7 @@ tmp="$(mktemp -d)"
 now() { date +%s.%N; }
 echo "PROBE N=$n load $(cut -d' ' -f1-3 /proc/loadavg)"
 PROBE_N=$n PROBE_PER_PLOT=$n PROBE_SAVEPATH="$tmp/gen.sav" timeout 300 "$GAME" --scenario probe/layout --scenario-no-record > "$tmp/gen.log" 2>&1
-grep -a "^PROBE CASE" "$tmp/gen.log"
+grep -a "^PROBE CASE" "$tmp/gen.log"; echo "--- first appearance (gaps in the generating run)"; grep -a "^PROBE gap" "$tmp/gen.log" | cut -c1-600
 ls "$tmp"
 [ -f "$tmp/gen.sav" ] || { tail -30 "$tmp/gen.log"; exit 1; }
 for s in $(seq ${PROBE_SAMPLES:-3}); do
@@ -18,7 +18,7 @@ for s in $(seq ${PROBE_SAMPLES:-3}); do
     sleep 20
     echo "PROBE sample $s client start t=$(now) load $(cut -d' ' -f1-3 /proc/loadavg)"
     rm -f saves/mp_cache/client_probe.sav*
-    RAYLIBGAME_JOIN_LINGER=25 RAYLIBGAME_JOIN_OTHERS=0 timeout 240 "$GAME" --join "127.0.0.1:$port" --name probe --bench 3 --test-join > "$d/client.log" 2>&1
+    RAYLIBGAME_JOIN_LINGER=25 RAYLIBGAME_JOIN_OTHERS=0 timeout 420 "$GAME" --join "127.0.0.1:$port" --name probe --bench 3 --test-join > "$d/client.log" 2>&1
     echo "PROBE sample $s client end rc=$? t=$(now) load $(cut -d' ' -f1-3 /proc/loadavg)"
     sleep 2
     kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
