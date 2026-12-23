@@ -1,5 +1,5 @@
 // trader/panel-screen: the trader talk panel (#3212) end to end on the dev-backend LLM (a fixture reply): /trade opens it, one sent line
-// settles into the display lines and the deal status ("sold 2 egg for 240 copper (120 each)"). Modelled on trader/talk-seam.
+// settles into the display lines and the deal status (the sell is refused: the panel has no wallet, #5503). Modelled on trader/talk-seam.
 #include "scenario.h"
 #include "traderpanel.h"
 #include "commandline.h"
@@ -62,11 +62,11 @@ SCENARIO("trader/panel-screen") {
     s.step("deal checks", 30.0, [&](ScenarioCtx& c) {
         c.check("trader line landed", TraderPanel_TestLineCount() == 2);
         c.check("no partials", TraderPanel_TestStreaming() == "");
-        // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt). The fixture's model price (100) is
-        // replaced by the rule price, in the deal and in the speech. The
-        // panel passes copper/items as nullptr, so the status is the deal's own numbers. The status names the item
-        // and shows the total (price * qty) and the unit price (#3212).
-        c.check("deal updated the status line", TraderPanel_TestStatus().find("sold 2 egg for 240 copper (120 each)") != std::string::npos, TraderPanel_TestStatus());
+        // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt): "sell egg 2 120" is a valid deal,
+        // but the panel passes copper/items as nullptr, so it is refused and nothing moves (#5503).
+        // The fixture's model price (100) disagrees with the rule price, so the shown trader line is the template
+        // "For egg, one silver twenty each." (trader_price.h; the capture shows it).
+        c.check("sell refused without a wallet", TraderPanel_TestStatus() == "player copper unknown", TraderPanel_TestStatus());
         return true;
     });
 

@@ -117,6 +117,12 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
     if (!valid.ok) {
         return valid;
     }
+    // (#5503) A sell takes the player's copper: with no wallet nothing may move. Checked here, not in
+    // Trader_ValidateDeal, because the host validates a TradeRequest with no copper.
+    if (side == "sell" && !playerCopper) {
+        result.reason = "player copper unknown";
+        return result;
+    }
 
     TraderStockEntry* entry = nullptr;
     for (TraderStockEntry& e : trader.stock) {
@@ -1129,6 +1135,17 @@ TEST(TraderDeal, NullCopperSkipsTheCopperCheck) {
         EXPECT_EQ(res.reason, "");
         EXPECT_EQ(copper, 100);
     }
+}
+
+TEST(TraderDeal, SellWithoutCopperIsRefused) {
+    TraderRecord trader = MakeRecord();
+    std::map<std::string, int64_t> items;
+    const TraderTradeResult res = Trader_ApplyTrade(trader, nullptr, &items, "offer warm\nTwo eggs for you.\nsell egg 2 120\n");
+    EXPECT_FALSE(res.ok);
+    EXPECT_EQ(res.reason, "player copper unknown");
+    EXPECT_TRUE(items.empty());
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
 }
 
 TEST(TraderConverse, UsesConversationHistory) {

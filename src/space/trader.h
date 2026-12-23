@@ -60,7 +60,8 @@ TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDea
 // copper += price*qty, stock += qty. Reject, no state change, reason: parse fails or no deal
 // ("no deal"); item not in stock ("item not in stock"); sell qty > stock ("not enough stock");
 // buy qty over player items ("item not in stock"); price outside lo..hi on either side
-// ("price outside band"); sell total > copper ("not enough copper").
+// ("price outside band"); sell total > copper ("not enough copper"); sell with null playerCopper
+// ("player copper unknown").
 // AiJson numbers are doubles: check IsInt(), cast static_cast<int64_t>.
 TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
                                     std::map<std::string, int64_t>* playerItems,
