@@ -13,6 +13,7 @@ struct Probe {
     std::atomic<bool> hold{ false };    // the next tick blocks until cleared
     std::atomic<bool> entered{ false }; // a held tick is inside
     std::atomic<int> destroyed{ 0 };
+    std::atomic<bool> serial{ false };    // tick() submits no helper jobs
     std::atomic<int> foregroundSeen{ 0 }; // parts that ran while foregroundIdle() was false
 };
 
@@ -34,11 +35,14 @@ struct FakeSim {
             probe->entered = true;
             while (probe->hold.load()) std::this_thread::yield();
         }
-        ParallelParts(js, kParts, [this, &js](int p) {
+        const auto part = [this, &js](int p) {
             if (!js.foregroundIdle()) probe->foregroundSeen++;
             for (int i = p * kCells / kParts; i < (p + 1) * kCells / kParts; ++i)
                 b[(size_t)i] = a[(size_t)i] * 5u + a[(size_t)((i + 1) % kCells)] + (uint32_t)i;
-        }, 0.0f, JobTag::Fluid);
+        };
+        if (probe->serial.load())
+            for (int p = 0; p < kParts; ++p) part(p);
+        else ParallelParts(js, kParts, part, 0.0f, JobTag::Fluid);
         a.swap(b);
         ++ticks;
     }
@@ -205,15 +209,17 @@ TEST(S0StepRunner, TheQueueDoesNotGrowWithBusyWorkers) {
     JobSystem js(1);
     js.submit(0.0f, [&] { started = true; while (!release.load()) std::this_thread::yield(); }, true);
     while (!started.load()) std::this_thread::yield();
-    Runner r(js, std::make_unique<FakeSim>());
-    for (int i = 0; i < 200; ++i) {
-        ASSERT_TRUE(r.submit(1));
+    auto probe = std::make_shared<Probe>();
+    probe->serial = true; // so that queued() counts the runner's jobs only
+    Runner r(js, std::make_unique<FakeSim>(probe));
+    for (int i = 0; i < 200; ++i) { // EXPECT, not ASSERT: leaving early would leave the worker held
+        EXPECT_TRUE(r.submit(1));
         r.poll();
-        ASSERT_LE(js.queued(), 1u);
+        EXPECT_LE(js.queued(), 1u);
         r.wait();
-        ASSERT_LE(js.queued(), 1u);
+        EXPECT_LE(js.queued(), 1u);
     }
-    ASSERT_TRUE(r.submit(1)); // the job left in the queue runs this one
+    EXPECT_TRUE(r.submit(1)); // the job left in the queue runs this one
     release = true;
     while (!r.poll()) std::this_thread::yield();
     EXPECT_EQ(r.latestTick(), 201u);
