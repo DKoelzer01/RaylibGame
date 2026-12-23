@@ -1384,6 +1384,8 @@ void PlanetErosion::routeFinal(int threads) {
                  st.nodes ? 100.0 * kept / st.nodes : 0.0, st.nodes ? 100.0 * off5 / st.nodes : 0.0, lakeMoved, ponds - pondList.size());
         floorProfile = buf;
         LOG_INFO("Erosion", "river floor written back (#2516): %s\n", buf);
+        printf("river-floor: %s\n", buf); // stdout too: a GPU job's log keeps it (log.txt it does not)
+        fflush(stdout);
     }
     // Diagonal channel links (#547): the line between two diagonal cells crosses the corner of the two cells beside them,
     // where the bilinear ground stands at the four cells' mean - up to half a V valley's side over the channel, which the
