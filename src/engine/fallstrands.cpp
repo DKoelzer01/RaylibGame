@@ -84,6 +84,15 @@ std::vector<Strand> Build(const s0snap::Snapshot& s) {
     return out;
 }
 
+bool ShowsFall(const s0snap::Snapshot& s, const std::vector<Strand>& strands, float x, float y, float reach, float midZ) {
+    if (!(x >= 0 && y >= 0 && x < s.nx * s.cellM && y < s.ny * s.cellM)) return false;
+    for (const Strand& st : strands) {
+        const float dx = 0.5f * (st.v[0].x + st.v[1].x) - x, dy = 0.5f * (st.v[0].y + st.v[1].y) - y;
+        if (dx * dx + dy * dy <= reach * reach && st.v[2 * kRows].z < midZ) return true;
+    }
+    return false;
+}
+
 } // namespace fallstrands
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -112,6 +121,17 @@ TEST(FallStrands, OneStrandPerWetFaceAndNoneOnADryOne) {
         EXPECT_NE(st.j, s.drop[3].j);
         EXPECT_NE(st.j, s.drop[7].j);
     }
+}
+
+TEST(FallStrands, TheOldSheetGivesWayOnlyToStrandsOfThatFall) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // lip at x = 80, y 58..71, from 19.2 m to 12.8 m
+    const auto strands = fallstrands::Build(s);
+    EXPECT_TRUE(fallstrands::ShowsFall(s, strands, 80.0f, 64.5f, 8.0f, 16.0f));
+    EXPECT_FALSE(fallstrands::ShowsFall(s, strands, 40.0f, 64.5f, 8.0f, 16.0f));   // another fall in the box
+    EXPECT_FALSE(fallstrands::ShowsFall(s, strands, 80.0f, 64.5f, 8.0f, 12.0f));   // only a step above this fall
+    EXPECT_FALSE(fallstrands::ShowsFall(s, strands, 130.0f, 64.5f, 80.0f, 16.0f)); // its lip outside the box
+    for (s0snap::Drop& d : s.drop) d.q = 0;                                        // no water at the lip yet
+    EXPECT_FALSE(fallstrands::ShowsFall(s, fallstrands::Build(s), 80.0f, 64.5f, 8.0f, 16.0f));
 }
 
 TEST(FallStrands, LipHasNoGapAndAFullRunHasNoHoles) {

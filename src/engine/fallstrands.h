@@ -33,6 +33,10 @@ struct Strand {
 // In the order of the snapshot's drops.
 std::vector<Strand> Build(const s0snap::Snapshot& s);
 
+// (#5756) Whether the strands show the river record's fall with its lip at box (x, y), so its old sheet is not drawn too:
+// the lip is over the box, and a strand starts within reach m of it and lands below midZ, the fall's mid height.
+bool ShowsFall(const s0snap::Snapshot& s, const std::vector<Strand>& strands, float x, float y, float reach, float midZ);
+
 } // namespace fallstrands
 
 #endif

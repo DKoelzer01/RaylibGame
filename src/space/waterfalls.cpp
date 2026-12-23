@@ -111,11 +111,38 @@ namespace {
     const s0spot::Spot* s0Spot = nullptr; // whose tick s0Verts holds
     int64_t s0Tick = -1;
     int s0Logged[3] = { -1, -1, -1 };     // drops, strands, triangles last logged
+    std::vector<fallstrands::Strand> s0Strands;
+    std::vector<int> s0Shown;             // falls (indices into `falls`) the strands have taken over from the old sheet
+
+    void ForgetS0Falls() {
+        s0Spot = nullptr; s0Tick = -1; s0Verts.clear(); s0Strands.clear(); s0Shown.clear();
+    }
+
+    // True: S0 draws this fall, so the old sheet and foam disc are not drawn. Once its strands have shown it stays so
+    // while the spot lives: a lip that runs dry does not bring the sheet back.
+    bool S0ShowsFall(int i, const PlanetField& pf) {
+        if (std::find(s0Shown.begin(), s0Shown.end(), i) != s0Shown.end()) return true;
+        if (!s0Spot || s0Strands.empty()) return false;
+        const s0snap::Snapshot& snap = s0Spot->snapshot();
+        const s0spot::Inputs& in = s0Spot->inputs();
+        const RiverNetwork::Fall& f = falls[i];
+        const float along = Vector3DotProduct(f.lip, in.up);
+        if (along <= 0) return false;
+        // Box metres, as s0spot::Spot::At; the record's lip lies within 8 m of the ground's (s0terrain::Build).
+        const float x = Vector3DotProduct(f.lip, in.east) / along * in.radius + 0.5f * (float)snap.nx * snap.cellM;
+        const float y = Vector3DotProduct(f.lip, in.north) / along * in.radius + 0.5f * (float)snap.ny * snap.cellM;
+        const float midZ = pf.radius + f.top - 0.5f * f.drop - in.floorRadius;
+        if (!fallstrands::ShowsFall(snap, s0Strands, x, y, f.halfWidth + 8.0f, midZ)) return false;
+        s0Shown.push_back(i);
+        printf("s0falls: old sheet off for fall %d (drop %.1f m)\n", i, f.drop);
+        return true;
+    }
 
     void RebuildS0Falls(const s0spot::Spot& spot) {
         const s0snap::Snapshot& snap = spot.snapshot();
         const s0spot::Inputs& in = spot.inputs();
-        const std::vector<fallstrands::Strand> strands = fallstrands::Build(snap);
+        s0Strands = fallstrands::Build(snap);
+        const std::vector<fallstrands::Strand>& strands = s0Strands;
         // Box metres to body-local (s0spot::Spot::At's inverse).
         auto local = [&](const fallstrands::Vertex& v) {
             const double x = ((double)v.x - 0.5 * snap.nx * snap.cellM) / in.radius;
@@ -152,8 +179,9 @@ namespace {
         const s0spot::Spot* spot = s0spot::Active();
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
-        if (!spot || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) return;
+        if (!spot || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { ForgetS0Falls(); return; }
         if (spot != s0Spot || spot->snapshot().tick != s0Tick) {
+            if (spot != s0Spot) s0Shown.clear();
             s0Spot = spot;
             s0Tick = spot->snapshot().tick;
             RebuildS0Falls(*spot);
@@ -178,7 +206,7 @@ namespace {
 }
 
 void Waterfalls_Reset() {
-    s0Spot = nullptr; s0Tick = -1; s0Verts.clear(); std::fill(s0Logged, s0Logged + 3, -1);
+    ForgetS0Falls(); std::fill(s0Logged, s0Logged + 3, -1);
     cachedNet = nullptr; falls.clear(); near.clear(); nearDist.clear(); drawnLast = 0;
     for (int& e : soundEm) { Audio_EmitterDestroy(e); e = -1; }
 }
@@ -192,7 +220,7 @@ void Waterfalls_Update(Scene& world, float dt) {
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
     const RiverNetwork* net = pf ? pf->rivers() : nullptr;
     if (!net) { near.clear(); return; }
-    if (net != cachedNet) { cachedNet = net; falls = net->waterfalls(); nextPick = 0.0; }
+    if (net != cachedNet) { cachedNet = net; falls = net->waterfalls(); s0Shown.clear(); nextPick = 0.0; }
     const Vector3 cam = p->toLocal(world.camera.position);
     const float camR = Vector3Length(cam);
     if (camR < 1.0f) return;
@@ -292,7 +320,7 @@ void Waterfalls_Draw3D(Scene& world) {
         const Frame fr = FrameOf(*pf, f);
         const DVec3 mid = SheetPoint(fr, 0.5f, 0.0f);
         const float dist = Vector3Distance({ (float)mid.x, (float)mid.y, (float)mid.z }, camL);
-        if (dist >= kFarRange) continue;
+        if (dist >= kFarRange || S0ShowsFall(i, *pf)) continue;
         // (#2140) Out of view: the sheet (it spreads to 1.25 x its width and arcs out as it falls) and the foam disc at its foot.
         if (!world.inView(toRender(mid), (0.75f * fr.drop + 1.25f * fr.width + 2.0f) * p->scale)) continue;
         // Colour g: the sheet's opacity (fading in from kFarRange, #612); b: how animated it is (none beyond kStaticRange).
