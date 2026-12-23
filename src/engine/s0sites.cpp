@@ -354,7 +354,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     bool any = false;
     for (size_t q = 0; q < col.size() && !any; ++q) any = !b.wall[q] && col[q].flow != Flow::None && known[q].total < 0 && b.genUm[q] > 0;
     if (!any) return;
-    swe::Hybrid w(c2, swe::Config3{}, rock, cfg.tier);
+    auto run = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);
+    swe::Hybrid& w = *run;
     std::vector<int64_t> deep(col.size(), 0); // under the floor, or over the cap: counted, as swapIn does
     for (size_t q = 0; q < col.size(); ++q) {
         const int64_t um = b.wall[q] ? 0 : known[q].total >= 0 ? known[q].total : b.genUm[q];
@@ -386,6 +387,15 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         last = sum;
         b.steady = calm >= 2;
     }
+    if (std::all_of(known.begin(), known.end(), [](const Known& k) { return k.total < 0; })) { // it goes live as it is
+        for (size_t q = 0; q < col.size(); ++q)
+            if (!b.wall[q]) b.genUm[q] = w.columnWaterUm((int)(q % W), (int)(q / W)) + deep[q];
+        b.h = std::move(run);
+        b.whole = true;
+        return;
+    }
+    for (int t = 0; t < w.mask.tileCount(); ++t)
+        if (w.mask.tier(t) == swe::Tier::D3) b.in3D.push_back(t);
     b.velX.assign(col.size(), 0);
     b.velY.assign(col.size(), 0);
     for (int j = 0; j < W; ++j)
@@ -510,6 +520,11 @@ void Site::swapIn(Built b) {
                     const bool seen = t && t->seen[c];
                     const int64_t um = seen ? t->um[c] : b.genUm[q];
                     if (!seen) past.generated += um;
+                    if (b.whole) {
+                        counted[q] = um - h->columnWaterUm(i, j);
+                        countedSum += counted[q];
+                        continue;
+                    }
                     // under the floor is counted; the total may have changed since the build chose it
                     int64_t deep = std::clamp<int64_t>(h->bedUm(i, j) - trueUm[q], 0, um);
                     deep = std::max(deep, um - cfg.capUm);
@@ -521,7 +536,14 @@ void Site::swapIn(Built b) {
                 }
         }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
-    if (b.velX.empty()) StartFlow(*h, W, b.sections, keep);
+    if (b.whole) { // what the settling run was given and what flowed through it is not this window's
+        const swe::Ledger l = h->massLedger();
+        loadedUm = l.edits;
+        past.sourced -= l.sourced;
+        past.sunk -= l.sunk;
+        past.leftEdges -= l.leftEdges;
+        past.evaporated -= l.evaporated;
+    } else if (b.velX.empty()) StartFlow(*h, W, b.sections, keep);
     else // settled: the steady flow's own velocities, on every face not between two carried columns
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i) {
@@ -538,9 +560,17 @@ void Site::swapIn(Built b) {
         h->setSourceMm3s(q.i, q.j, q.rate);
         srcRate += q.rate;
     }
+    const int S = h->mask.config().tileSize;
+    for (const int t : b.in3D) { // a tile with a column that was not carried
+        const int x0 = t % h->mask.tilesX() * S, y0 = t / h->mask.tilesX() * S;
+        bool in = false;
+        for (int j = y0; j < std::min(W, y0 + S) && !in; ++j)
+            for (int i = x0; i < std::min(W, x0 + S) && !in; ++i) in = keep.empty() || !keep[(size_t)j * W + i];
+        if (in) h->mask.forceTier(t, swe::Tier::D3);
+    }
     srcs = std::move(b.srcs);
     h->setJobs(jobs);
-    if (keep.empty()) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
+    if (keep.empty() && !b.whole) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
     builtAt = h->tickNo();
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;

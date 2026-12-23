@@ -169,6 +169,8 @@ private:
         std::vector<Section> sections; // only while the window has an inflow
         // settled: the steady flow's velocity on every column's west face and south face; empty: not settled
         std::vector<int64_t> velX, velY;
+        std::vector<int> in3D;        // the tiles its 3D boxes stand on: how deep a river settles depends on them
+        bool whole = false;           // h is the settled run itself (no column of the window was visited before)
         int settleTicks = 0;          // ticks run; steady: it stopped changing in time (true where nothing had to settle)
         bool steady = true, stopped = false; // stopped: given up, the player had gone
         double ms = 0;                // the build's wall time (not sim state)
