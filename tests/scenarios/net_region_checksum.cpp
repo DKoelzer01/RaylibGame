@@ -196,6 +196,7 @@ SCENARIO("net/region-checksum-reload") {
         c.check("the table has lines", !gBefore.empty());
         gSavedBefore = SavedFactoryLines(c.body->id);
         // every kind of line and state this covers is there before the save: tube packets, a deposit, a claimed job, charge
+        for (const std::string& l : gSavedBefore) c.note("saved: " + l.substr(0, 90));
         auto written = [](const std::string& start, const std::string& has) {
             return std::any_of(gSavedBefore.begin(), gSavedBefore.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0 && l.find(has) != std::string::npos; });
         };
