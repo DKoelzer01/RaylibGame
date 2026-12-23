@@ -387,7 +387,7 @@ def views(net, outlet, info, step1=()):
     if big:
         spots.append(("eye-fall", big))
     for f in step1:  # a step 1 fall elsewhere than the largest one gets its own camera
-        if f["k"] != big["k"]:
+        if not big or f["k"] != big["k"]:
             spots.append(("eye-fall-step1", f))
     out = []
     for name, f in spots:
