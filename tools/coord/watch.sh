@@ -62,7 +62,7 @@ free=$(df -Pk /c 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
 if [ -n "$free" ] && [ "$free" -lt 10 ]; then note disk low "C: has $free GB free"; else echo "disk ok" >> "$new"; fi
 
 # (4) stuck runs; when gh fails, keep what was already reported
-if stuck=$(bash "$root/tools/coord/stuck_runs.sh"); then
+if stuck=$(bash "$root/tools/coord/stuck_runs.sh" 2>/dev/null); then
     while read -r line; do
         [ -n "$line" ] && note "stuck_run$(awk '{ print $4 }' <<< "$line")" yes "$line"
     done <<< "$stuck"

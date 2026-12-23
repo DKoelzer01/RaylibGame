@@ -1,6 +1,6 @@
 #!/bin/bash
-# (#5776) One line per stuck "PR checks" run: a job queued STUCK_MINUTES (30) or more while a newer run's job has started
-# since, or fewer than STUCK_RUNNING (30) PR-checks jobs are running (#5754: old runs never got a runner). Read-only
+# (#5776) One line per stuck "PR checks" run: a job queued STUCK_MINUTES (30) or more while a job of a run created after
+# it was queued has started, or fewer than STUCK_RUNNING (30) PR-checks jobs are running (#5754: no runner). Read-only
 # (gh run list / gh run view): no cancel, no rerun. No output = nothing stuck; exit non-zero = gh failed, so unknown.
 #   tools/coord/stuck_runs.sh        also run by tools/coord/watch.sh; needs gh, bash and perl
 exec perl - <<'EOF'
@@ -20,7 +20,7 @@ my $now = ts($ENV{STUCK_NOW}) // time;
 my %run; # by id: a run can move from one list to the other between the two calls
 for my $st (qw(queued in_progress)) {
     $run{ $_->{databaseId} } = $_ for @{ gh("run", "list", @repo, "--workflow", "pr-checks.yml", "--status", $st,
-                                             "--limit", "100", "--json", "databaseId,headBranch,startedAt") };
+                                             "--limit", "100", "--json", "databaseId,headBranch,createdAt,startedAt") };
 }
 exit 0 unless grep { $now - ts($_->{startedAt}) >= $age } values %run; # nothing old enough: no `run view` calls
 my (@starts, %queued);
@@ -33,14 +33,13 @@ for my $id (sort keys %run) {
             push @{ $queued{$id} }, [ $since, $j->{name} ] if $now - $since >= $age;
         } else {
             $running++ if $j->{status} eq "in_progress";
-            my $t = ts($j->{startedAt});
-            push @starts, [ $begun, $t ] if defined $t;
+            push @starts, ts($run{$id}{createdAt}) if defined ts($j->{startedAt}); # creation time of each started job's run
         }
     }
 }
 for my $id (sort keys %queued) {
     my ($first, @more) = sort { $a->[0] <=> $b->[0] } @{ $queued{$id} };
-    my $newer = grep { $_->[0] > ts($run{$id}{startedAt}) && $_->[1] > $first->[0] } @starts;
+    my $newer = grep { $_ > $first->[0] } @starts; # created before it was queued: may be ahead of it (FIFO)
     next unless $newer || $running < $cap; # all runners busy and nothing overtook it: just waiting its turn
     printf "PR checks run %s (%s) is stuck: \"%s\" queued %d min%s; %s\n", $id, $run{$id}{headBranch}, $first->[1],
         ($now - $first->[0]) / 60, (@more ? " (+" . @more . " more jobs)" : ""),
