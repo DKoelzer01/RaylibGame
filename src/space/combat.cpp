@@ -501,6 +501,17 @@ int Combat_UpdateGraveOwners(const std::vector<std::string>& online, int64_t now
     return removed;
 }
 
+void Combat_SpoilPiles(int64_t dtTicks) { // (#3802)
+    for (Grave& g : graves) {
+        if (!g.dropped) continue; // a grave holds its food as it was
+        for (InvSlot& s : g.items) {
+            // Untracked food (an older save's pile, a drop without an age) starts at its full shelf life, as in a chest.
+            if (s.freshLeft < 0 && gFoodShelfDays) if (const int days = gFoodShelfDays(s.id); days > 0) s.freshLeft = days * Inventory::kTicksPerDay;
+            if (SpoilStack(s, dtTicks)) ++graveVersion; // (clients colour the bundle by what it holds)
+        }
+    }
+}
+
 int Combat_TestGraveOffHand(size_t index) { return index < graves.size() ? graves[index].offHand : -1; }
 
 std::vector<GraveInfo> Combat_GraveList() {
@@ -1175,6 +1186,35 @@ TEST(Combat, DroppedFoodKeepsItsFreshness) {
     int64_t got = -1;
     for (const InvSlot& s : inv.grid()) if (s.id == "berries") got = s.freshLeft;
     EXPECT_EQ(got, 5000);
+    Combat_Reset();
+}
+
+// (#3802) Food in a dropped pile ages and rots; food in a grave does not.
+TEST(Combat, DroppedPilesAgeAndGravesDoNot) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    SaveAndLoad("grave_fresh 1 0 100\n"
+                "grave terra 0 60000 0 -1 1 berries 100 Grave 1\n");
+    InvSlot berries{ "berries", 100 };
+    berries.freshLeft = 100;
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 20 }, berries, "alice-uuid"));
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 40 }, InvSlot{ "berries", 100 }, "alice-uuid")); // untracked
+    const uint32_t before = Combat_GraveVersion();
+    Combat_SpoilPiles(40);
+    EXPECT_EQ(Combat_GraveVersion(), before) << "nothing rotted yet";
+    Combat_SpoilPiles(60);
+    EXPECT_NE(Combat_GraveVersion(), before) << "a rotted pile is resent";
+    auto take = [](double z) {
+        Inventory inv;
+        Combat_PickUpGravesFor("terra", { 0, 60000, z + 100 }, inv, "alice-uuid", false, false); // walked away: a pile arms
+        Combat_PickUpGravesFor("terra", { 0, 60000, z }, inv, "alice-uuid", false, false);
+        for (const InvSlot& s : inv.grid()) if (!s.empty()) return std::make_pair(s.id, s.freshLeft);
+        return std::make_pair(std::string(), int64_t(-1));
+    };
+    EXPECT_EQ(take(20).first, "rot");
+    const int64_t shelf = gFoodShelfDays("berries") * Inventory::kTicksPerDay;
+    EXPECT_EQ(take(40), std::make_pair(std::string("berries"), shelf - 100));
+    EXPECT_EQ(take(0), std::make_pair(std::string("berries"), int64_t(100))) << "a grave stays frozen";
     Combat_Reset();
 }
 

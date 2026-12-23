@@ -11483,7 +11483,11 @@ int main(int argc, char** argv)
             if (!loading) inventory.cool(simDt); // hot items cool (#580)
             // A joined client's inventory mirrors the host's deltas and its slots carry no freshness (freshLeft = -1),
             // so only the authority (offline or host) may spoil it. (#3802) food ages in sim ticks (60 Hz)
-            if (Net_IsAuthority() && !loading) inventory.spoil((int64_t)(simDt * 60.0 + 0.5));
+            if (Net_IsAuthority() && !loading) {
+                const int64_t spoilTicks = (int64_t)(simDt * 60.0 + 0.5);
+                inventory.spoil(spoilTicks);
+                Combat_SpoilPiles(spoilTicks); // (#3802) food on the ground ages too
+            }
             GpuTimer_CpuMark("step: player, survival"); // (#348: the server tick's breakdown; benches and --perf-log)
             // (#2437) MAIN_BUDGET: each system's main-thread budget (mainbudget.h): twice its worst p99 over seven
             // scenarios (planet, idle, flyby, factory, water, creatures, structure site; RTX PC, -O3, 2026-11-29), at least 1 ms.
