@@ -42,13 +42,15 @@ float logScale(double v) {
 
 bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, std::string* err) {
     out.clear();
-    if (bytes == nullptr || byteCount < 4 || std::memcmp(bytes, "ply\n", 4) != 0) {
+    const uint8_t* data = static_cast<const uint8_t*>(bytes);
+    size_t offset = 0;  // past the magic line, which may end in LF or CRLF
+    if (data != nullptr && byteCount >= 4 && std::memcmp(data, "ply\n", 4) == 0) offset = 4;
+    if (data != nullptr && byteCount >= 5 && std::memcmp(data, "ply\r\n", 5) == 0) offset = 5;
+    if (offset == 0) {
         if (err != nullptr) *err = "not a PLY file";
         return false;
     }
 
-    const uint8_t* data = static_cast<const uint8_t*>(bytes);
-    size_t offset = 4;
     long vertexCount = -1;
     int recordSize = 0;  // bytes per vertex record
     bool headerDone = false;
@@ -68,15 +70,20 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
         std::string line(reinterpret_cast<const char*>(data + offset), textEnd - offset);
         offset = lineEnd + 1;
 
-        if (line.rfind("comment ", 0) == 0) continue;
+        const std::string keyword = line.substr(0, line.find_first_of(" \t"));
+        if (keyword == "comment" || keyword == "obj_info") continue;
         if (line.rfind("element ", 0) == 0) {
-            if (line.rfind("element vertex ", 0) != 0) {
+            // A second "element vertex" would silently override the first count.
+            if (line.rfind("element vertex ", 0) != 0 || vertexCount >= 0) {
                 if (err != nullptr) *err = "unsupported PLY element";
                 return false;
             }
             char* end = nullptr;
             long count = std::strtol(line.c_str() + 15, &end, 10);
-            if (end == line.c_str() + 15) {
+            const bool noDigits = end == line.c_str() + 15;
+            while (*end == ' ' || *end == '\t') ++end;
+            // Compared with the line's end, not '\0': the line may hold a NUL byte.
+            if (noDigits || end != line.c_str() + line.size() || count < 0) {
                 if (err != nullptr) *err = "unsupported PLY element";
                 return false;
             }
@@ -84,6 +91,10 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
             continue;
         }
         if (line.rfind("property ", 0) == 0) {
+            if (vertexCount < 0) {  // a property belongs to the element above it
+                if (err != nullptr) *err = "unsupported PLY element";
+                return false;
+            }
             // "property <type> <name>" — type is a named scalar (float, uchar, …).
             const char* text = line.c_str() + 9;
             size_t space = 0;
@@ -101,10 +112,10 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
             }
             int size = 0;
             bool isFloat = false;
-            if (type == "float") { size = 4; isFloat = true; }
-            else if (type == "double") { size = 8; isFloat = true; }
-            else if (type == "uchar" || type == "uint8" || type == "int8") size = 1;
-            else if (type == "short" || type == "ushort") size = 2;
+            if (type == "float" || type == "float32") { size = 4; isFloat = true; }
+            else if (type == "double" || type == "float64") { size = 8; isFloat = true; }
+            else if (type == "char" || type == "uchar" || type == "int8" || type == "uint8") size = 1;
+            else if (type == "short" || type == "ushort" || type == "int16" || type == "uint16") size = 2;
             else if (type == "int" || type == "int32" || type == "uint" || type == "uint32") size = 4;
             else {
                 if (err != nullptr) *err = "unknown PLY property type";
@@ -123,6 +134,9 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
             headerDone = true;
             continue;
         }
+        // Skipping it could add a later element's properties to the vertex stride.
+        if (err != nullptr) *err = "unsupported PLY format";
+        return false;
     }
 
     if (!formatSeen) {
@@ -494,5 +508,138 @@ TEST(SplatPLY, NonFiniteInputs) {
         EXPECT_EQ(out[0].g, 128);
         EXPECT_EQ(out[0].b, 128);
     }
+}
+
+static const std::vector<float> kPlainRow = {1, 2, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+
+static std::string ReplaceOnce(std::string text, const std::string& from, const std::string& to) {
+    size_t pos = text.find(from);
+    EXPECT_NE(pos, std::string::npos) << from;
+    if (pos != std::string::npos) text.replace(pos, from.size(), to);
+    return text;
+}
+
+// Expects a failed load with an empty output and the given reason.
+static void ExpectPlyError(const std::string& blob, const std::string& reason) {
+    std::vector<Splat> out(1);
+    std::string err;
+    EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
+    EXPECT_TRUE(out.empty());
+    EXPECT_EQ(err, reason);
+}
+
+TEST(SplatPLY, AcceptsCrlfHeader) {
+    std::string blob = MakeSplatPly(kSplatProps, {kPlainRow});
+    const size_t headerEnd = blob.find("end_header\n") + 11;
+    std::string crlf;
+    for (size_t i = 0; i < headerEnd; ++i) {
+        if (blob[i] == '\n') crlf += '\r';
+        crlf += blob[i];
+    }
+    crlf += blob.substr(headerEnd);
+
+    std::vector<Splat> out;
+    std::string err;
+    ASSERT_TRUE(SplatPLYLoad(crlf.data(), crlf.size(), out, &err)) << err;
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_FLOAT_EQ(out[0].px, 1.0f);
+    EXPECT_FLOAT_EQ(out[0].pz, 3.0f);
+}
+
+TEST(SplatPLY, MissingEndHeaderFails) {
+    std::string blob = MakeSplatPly(kSplatProps, {kPlainRow});
+    ExpectPlyError(ReplaceOnce(blob, "end_header\n", ""), "unsupported PLY format");
+    ExpectPlyError(blob.substr(0, blob.find("end_header")), "unsupported PLY format");
+}
+
+TEST(SplatPLY, PropertyTypes) {
+    std::string base = MakeSplatPly(kSplatProps, {kPlainRow});
+    ExpectPlyError(ReplaceOnce(base, "float opacity", "half opacity"), "unknown PLY property type");
+    ExpectPlyError(ReplaceOnce(base, "float opacity", "list uchar int opacity"),
+                   "unknown PLY property type");
+    ExpectPlyError(ReplaceOnce(base, "float opacity", "uchar opacity"),
+                   "PLY property opacity must be float or double");
+
+    // Every standard scalar name is skipped by its size; the sized float aliases load.
+    std::string extra;
+    size_t extraBytes = 0;
+    const std::pair<const char*, size_t> types[] = {
+        {"char", 1},  {"uchar", 1},  {"int8", 1},  {"uint8", 1},  {"short", 2}, {"ushort", 2},
+        {"int16", 2}, {"uint16", 2}, {"int", 4},   {"uint", 4},   {"int32", 4}, {"uint32", 4},
+        {"float64", 8}};
+    for (const auto& t : types) {
+        extra += std::string("property ") + t.first + " skip_" + t.first + "\n";
+        extraBytes += t.second;
+    }
+    std::string blob = ReplaceOnce(base, "property float x\n", extra + "property float32 x\n");
+    blob.insert(blob.find("end_header\n") + 11, std::string(extraBytes, '\x7f'));
+    std::vector<Splat> out;
+    std::string err;
+    ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_FLOAT_EQ(out[0].px, 1.0f);
+    EXPECT_FLOAT_EQ(out[0].pz, 3.0f);
+}
+
+TEST(SplatPLY, ElementOrderAndCounts) {
+    std::string base = MakeSplatPly(kSplatProps, {kPlainRow});
+    const std::string element = "element vertex 1\n";
+    const char* reason = "unsupported PLY element";
+
+    ExpectPlyError(ReplaceOnce(base, element, ""), reason);
+    ExpectPlyError(ReplaceOnce(ReplaceOnce(base, element, ""), "end_header\n",
+                               element + "end_header\n"), reason);
+    ExpectPlyError(ReplaceOnce(base, element, element + element), reason);
+    ExpectPlyError(ReplaceOnce(base, element, "element face 1\n" + element), reason);
+    // A later valid count must not override a negative one.
+    ExpectPlyError(ReplaceOnce(base, element, "element vertex -1\n" + element), reason);
+    ExpectPlyError(ReplaceOnce(base, element, std::string("element vertex 1") + '\0' + "\n"), reason);
+    ExpectPlyError(ReplaceOnce(base, "end_header\n", "element face 0\nend_header\n"), reason);
+    for (const char* count : {"", "x", "1x", "1.5", "-1"}) {
+        SCOPED_TRACE(count);
+        ExpectPlyError(ReplaceOnce(base, element, std::string("element vertex ") + count + "\n"), reason);
+    }
+    ExpectPlyError(ReplaceOnce(base, element, "element vertex 2\n"), "truncated PLY vertex data");
+
+    std::vector<Splat> out(1);
+    std::string err;
+    std::string none = ReplaceOnce(base, element, "element vertex 0 \n");
+    EXPECT_TRUE(SplatPLYLoad(none.data(), none.size(), out, &err)) << err;
+    EXPECT_TRUE(out.empty());
+}
+
+TEST(SplatPLY, UnrecognisedHeaderLines) {
+    const std::string base = MakeSplatPly(kSplatProps, {kPlainRow});
+    for (const char* line : {"element\tface 1", "  element face 1", " property float extra",
+                             "commentary", "bogus", ""}) {
+        SCOPED_TRACE(line);
+        ExpectPlyError(ReplaceOnce(base, "end_header\n", std::string(line) + "\nend_header\n"),
+                       "unsupported PLY format");
+    }
+
+    const std::string blob = ReplaceOnce(
+        base, "end_header\n", "comment\ncomment\ta b\r\nobj_info made by a test\nend_header\n");
+    std::vector<Splat> out;
+    std::string err;
+    ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_FLOAT_EQ(out[0].px, 1.0f);
+}
+
+TEST(SplatPLY, NonFiniteDoubleProperty) {
+    std::vector<float> row = kPlainRow;
+    row.erase(row.begin());  // x is written separately, as a double
+    std::string blob = ReplaceOnce(MakeSplatPly(kSplatProps, {row}), "float x\n", "double x\n");
+    // A finite double too large for float, then the 13 floats.
+    const double huge = 1e300;
+    blob.insert(blob.find("end_header\n") + 11,
+                std::string(reinterpret_cast<const char*>(&huge), sizeof(huge)));
+
+    std::vector<Splat> out;
+    std::string err;
+    ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_FLOAT_EQ(out[0].px, 0.0f);
+    EXPECT_FLOAT_EQ(out[0].py, 2.0f);
 }
 #endif

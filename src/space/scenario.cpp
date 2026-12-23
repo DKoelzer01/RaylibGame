@@ -1,5 +1,6 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
+#include "audio.h"
 #include "cliptelemetry.h"
 #include "envflag.h"
 #include "factory.h"
@@ -22,6 +23,7 @@
 #include "glcaps.h"
 #include "startphases.h"
 #include "picturemetrics.h"
+#include "plots.h"
 #include "scenetarget.h"
 #include "net.h"
 
@@ -417,6 +419,16 @@ void SetEnv(const std::string& k, const std::string& v) {
 std::vector<std::string> gArgStore;
 std::vector<char*> gArgPtrs;
 
+// (#3186) The record RunMany keeps for a child. No results.json: TIMEOUT or ERROR. A cap-killed child (rc -2) leaves its
+// start-time RUNNING record behind: that one becomes TIMEOUT too. Any other record passes through.
+std::string ChildRecord(const std::string& resultsJson, int rc, double secs, const std::string& name) {
+    const bool running = resultsJson.find("\"verdict\": \"RUNNING\"") != std::string::npos;
+    if (!resultsJson.empty() && !(rc == -2 && running)) return resultsJson;
+    return "{\"schema\": 1, \"scenario\": \"" + JsonEsc(name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
+        (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
+        "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+}
+
 int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, const std::vector<std::string>& pass) {
     const std::string exe = ScenarioProc_Exe();
     std::error_code ec;
@@ -441,11 +453,11 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         if (FILE* f = fopen((dir + "/results.json").c_str(), "rb")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) j.append(b, n); fclose(f); }
         const bool ok = j.find("\"verdict\": \"PASS\"") != std::string::npos;
         const bool skipped = j.find("\"verdict\": \"SKIP\"") != std::string::npos;
-        if (j.empty()) {
-            // No results: the process died or was ended before the scenario finished (a crash, a hang in loading).
-            j = "{\"schema\": 1, \"scenario\": \"" + JsonEsc(d.name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
-                (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
-                "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+        // No results, or still RUNNING after the cap: the process died or was ended before the scenario finished.
+        if (const std::string rec = ChildRecord(j, rc, secs, d.name); rec != j) {
+            j = rec;
+            fs::create_directories(dir, ec);
+            if (FILE* f = fopen((dir + "/results.json").c_str(), "wb")) { fwrite(j.data(), 1, j.size(), f); fclose(f); }
         }
         while (!j.empty() && (j.back() == '\n' || j.back() == ' ')) j.pop_back();
         combined += (first ? "\n" : ",\n") + j;
@@ -515,6 +527,8 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     R.def = defs[0];
     if (!R.def.record) R.record = false; // (#871) perf scenarios: no recording
     R.active = true;
+    if (R.def.name.rfind("perf/", 0) != 0) gPlotMeshBudgetMs = kPlotMeshNoBudget; // (#5690) only perf/ measures the budget
+    Audio_SetRayTimeBudget(false); // (#1020) a fixed ray count: a scenario must not depend on the clock
     R.outDir = outDir;
     std::string safe = R.def.name;
     for (char& c : safe) if (c == ':') c = '_';
@@ -1197,6 +1211,18 @@ TEST(Scenario, ReplaceFileOverwrites) {
     fclose(f);
     EXPECT_STREQ(buf, "new");
     fs::remove_all(dir, ec);
+}
+TEST(ScenarioChild, RecordReplacesRunningAfterCapKill) { // (#3186)
+    const std::string running = "{\n  \"verdict\": \"RUNNING\"\n}\n";
+    const std::string pass = "{\n  \"verdict\": \"PASS\"\n}\n";
+    const std::string cap = ChildRecord(running, -2, 123.0, "magic/burden-shade");
+    EXPECT_NE(cap.find("\"verdict\": \"TIMEOUT\""), std::string::npos);
+    EXPECT_NE(cap.find("ended after 123 s"), std::string::npos);
+    EXPECT_EQ(ChildRecord(pass, -2, 123.0, "caves/sinkhole"), pass);
+    EXPECT_EQ(ChildRecord(running, 3, 5.0, "magic/burden-shade"), running);
+    const std::string err = ChildRecord("", 1, 5.0, "caves/sinkhole");
+    EXPECT_NE(err.find("\"verdict\": \"ERROR\""), std::string::npos);
+    EXPECT_NE(err.find("no results.json (exit code 1)"), std::string::npos);
 }
 // (#4997) An unreachable share falls back to the results folder; the env var and a reachable share are kept.
 TEST(Scenario, BaselineDirFallback) {

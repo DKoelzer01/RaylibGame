@@ -1,6 +1,7 @@
 #include "conduitnet.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <map>
 #include <numeric>
@@ -163,18 +164,26 @@ ConduitGraph Conduit_BuildGraph(const std::vector<ConduitRun>& runsIn, const Con
         if (g.nodes[n].owner < 0) { g.nodes[n].owner = ports[q].owner; g.nodes[n].port = ports[q].port; }
     }
 
+    Conduit_IndexNetworks(g);
+    return g;
+}
+
+void Conduit_IndexNetworks(ConduitGraph& g) {
     // components, numbered by the lowest node index
     DSU dsu((int)g.nodes.size());
     for (const ConduitEdge& e : g.edges) dsu.join(e.a, e.b);
     g.component.assign(g.nodes.size(), -1);
-    std::map<int, int> idOfRoot;
+    g.networks = 0;
+    std::vector<int> idOfRoot(g.nodes.size(), -1);
+    g.netNodes.clear(); g.netEdges.clear();
     for (size_t n = 0; n < g.nodes.size(); n++) {
         const int r = dsu.find((int)n);
-        auto it = idOfRoot.find(r);
-        if (it == idOfRoot.end()) it = idOfRoot.emplace(r, g.networks++).first;
-        g.component[n] = it->second;
+        if (idOfRoot[r] < 0) { idOfRoot[r] = g.networks++; g.netNodes.emplace_back(); g.netEdges.emplace_back(); }
+        g.component[n] = idOfRoot[r];
+        g.netNodes[idOfRoot[r]].push_back((int)n);
     }
-    return g;
+    for (size_t i = 0; i < g.edges.size(); i++) g.netEdges[g.component[g.edges[i].a]].push_back((int)i);
+    g.netEdgesIndexed = g.edges.size();
 }
 
 namespace {
@@ -217,7 +226,10 @@ struct Dinic {
         }
     }
 };
+std::atomic<int64_t> flowWork{ 0 };
 } // namespace
+
+int64_t Conduit_FlowWork() { return flowWork.load(); }
 
 std::vector<int64_t> Conduit_MaxFlow(const ConduitGraph& g, const std::vector<ConduitFlowNode>& sources,
                                      const std::vector<ConduitFlowNode>& sinks, int ticks, std::vector<int64_t>* sourceFlow) {
@@ -225,16 +237,43 @@ std::vector<int64_t> Conduit_MaxFlow(const ConduitGraph& g, const std::vector<Co
     if (sourceFlow) sourceFlow->assign(sources.size(), 0);
     const int N = (int)g.nodes.size();
     if (N == 0 || ticks <= 0) return out;
-    const int S = N, T = N + 1;
-    Dinic d(N + 2);
-    for (const ConduitEdge& e : g.edges) d.add(e.a, e.b, e.capacity * ticks, e.capacity * ticks); // undirected: both directions
+    // (#5439) Only the networks that hold a source or a sink, their nodes renumbered in the same order: the arcs come in the
+    // same order as on the whole graph, so the flows are the same, and a plot of many networks isn't walked once per network.
+    const bool indexed = g.component.size() == g.nodes.size() && g.netEdgesIndexed == g.edges.size() && !g.netNodes.empty();
+    std::vector<int> nets, mergedNodes, mergedEdges;
+    const std::vector<int>* partNodes = &mergedNodes;
+    const std::vector<int>* partEdges = &mergedEdges;
+    if (indexed) {
+        for (const std::vector<ConduitFlowNode>* list : { &sources, &sinks })
+            for (const ConduitFlowNode& s : *list) if (s.node >= 0 && s.node < N && s.amount > 0) nets.push_back(g.component[s.node]);
+        std::sort(nets.begin(), nets.end());
+        nets.erase(std::unique(nets.begin(), nets.end()), nets.end());
+        if (nets.empty()) return out;
+        if (nets.size() == 1) { partNodes = &g.netNodes[nets[0]]; partEdges = &g.netEdges[nets[0]]; }
+        else {
+            for (int c : nets) {
+                mergedNodes.insert(mergedNodes.end(), g.netNodes[c].begin(), g.netNodes[c].end());
+                mergedEdges.insert(mergedEdges.end(), g.netEdges[c].begin(), g.netEdges[c].end());
+            }
+            std::sort(mergedNodes.begin(), mergedNodes.end());
+            std::sort(mergedEdges.begin(), mergedEdges.end());
+        }
+    }
+    const int M = indexed ? (int)partNodes->size() : N;
+    auto local = [&](int n) { return indexed ? (int)(std::lower_bound(partNodes->begin(), partNodes->end(), n) - partNodes->begin()) : n; };
+    const int S = M, T = M + 1;
+    Dinic d(M + 2);
+    auto addEdge = [&](const ConduitEdge& e) { d.add(local(e.a), local(e.b), e.capacity * ticks, e.capacity * ticks); }; // undirected: both directions
+    if (indexed) for (int i : *partEdges) addEdge(g.edges[i]);
+    else for (const ConduitEdge& e : g.edges) addEdge(e);
+    flowWork += (int64_t)(indexed ? partEdges->size() : g.edges.size());
     std::map<int, int64_t> supply, demand;
     for (const ConduitFlowNode& s : sources) if (s.node >= 0 && s.node < N && s.amount > 0) supply[s.node] += s.amount;
     for (const ConduitFlowNode& s : sinks) if (s.node >= 0 && s.node < N && s.amount > 0) demand[s.node] += s.amount;
     std::map<int, int> supplyArc;
-    for (const auto& kv : supply) supplyArc[kv.first] = d.add(S, kv.first, kv.second);
+    for (const auto& kv : supply) supplyArc[kv.first] = d.add(S, local(kv.first), kv.second);
     std::map<int, int> sinkArc;
-    for (const auto& kv : demand) sinkArc[kv.first] = d.add(kv.first, T, kv.second);
+    for (const auto& kv : demand) sinkArc[kv.first] = d.add(local(kv.first), T, kv.second);
     d.run(S, T);
     std::map<int, int64_t> delivered; // per node: what reached T through it
     for (const auto& kv : sinkArc) delivered[kv.first] = d.arcs[kv.second ^ 1].cap;
@@ -421,6 +460,49 @@ TEST(ConduitNet, MaxFlowAcrossNetworksIsZero) {
     ASSERT_GE(g.portNode[0], 0);
     ASSERT_GE(g.portNode[1], 0);
     EXPECT_EQ(Conduit_MaxFlow(g, { { g.portNode[0], 100 } }, { { g.portNode[1], 100 } }, 4)[0], 0);
+}
+
+// (#5439) The per-network solve answers exactly what the whole-graph solve did: many networks of branching and ringed
+// cables, several sources and sinks (some short, some on other networks, some nowhere), several tick counts.
+TEST(ConduitNet, MaxFlowPerNetworkMatchesTheWholeGraph) {
+    uint32_t seed = 12345;
+    auto rnd = [&](int n) { seed = seed * 1103515245u + 12345u; return (int)((seed >> 16) % (uint32_t)n); };
+    for (int round = 0; round < 40; ++round) {
+        std::vector<ConduitRun> runs;
+        std::vector<ConduitPortHit> ports;
+        for (int net = 0; net < 6; ++net) { // a ladder per network: two rails and some rungs, mixed sizes (rings, many paths)
+            const int z = net * 200;
+            auto add = [&](CInt3 a, CInt3 b) { runs.push_back(NCable((int)runs.size() + 1, 1 + rnd(2), { a, b })); };
+            add({ 0, 0, z }, { 80, 0, z });
+            add({ 0, 0, z + 40 }, { 80, 0, z + 40 });
+            for (int x = 0; x <= 80; x += 20) if (x == 0 || rnd(2)) add({ x, 0, z }, { x, 0, z + 40 });
+            for (const CInt3& p : { CInt3{ 0, 0, z }, CInt3{ 80, 0, z }, CInt3{ 0, 0, z + 40 }, CInt3{ 80, 0, z + 40 } }) ports.push_back({ p, (int)ports.size(), 0 });
+        }
+        for (size_t i = runs.size() - 1; i > 0; --i) std::swap(runs[i].id, runs[rnd((int)i + 1)].id); // networks' nodes interleave
+        const ConduitGraph g = Conduit_BuildGraph(runs, NetCat(), ports);
+        ConduitGraph whole = g;
+        whole.netNodes.clear(); whole.netEdges.clear();
+        const bool oneNet = round % 2 == 0;
+        const int net = rnd(6);
+        auto pick = [&](int count) {
+            std::vector<ConduitFlowNode> v;
+            for (int i = 0; i < count; ++i) {
+                const int p = oneNet ? net * 4 + rnd(4) : rnd((int)ports.size());
+                v.push_back({ rnd(12) == 0 ? -1 : g.portNode[p], rnd(8) == 0 ? 0 : 1 + rnd(400) });
+            }
+            return v;
+        };
+        const std::vector<ConduitFlowNode> src = pick(1 + rnd(5)), snk = pick(1 + rnd(5));
+        const int ticks = 1 + rnd(20);
+        std::vector<int64_t> sentA, sentB;
+        const int64_t w0 = Conduit_FlowWork();
+        const std::vector<int64_t> a = Conduit_MaxFlow(g, src, snk, ticks, &sentA);
+        const int64_t w1 = Conduit_FlowWork();
+        const std::vector<int64_t> b = Conduit_MaxFlow(whole, src, snk, ticks, &sentB);
+        EXPECT_EQ(a, b) << "round " << round;
+        EXPECT_EQ(sentA, sentB) << "round " << round;
+        if (oneNet) { EXPECT_LT((w1 - w0) * 3, (int64_t)g.edges.size()) << "one network's edges, not the graph's"; }
+    }
 }
 
 TEST(ConduitNet, UnreachedPortHasNoNode) {

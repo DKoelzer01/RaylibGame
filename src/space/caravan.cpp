@@ -1,5 +1,6 @@
 #include "caravan.h"
 #include "gamerng.h"
+#include "inventory.h"
 #include "net.h"
 #include "netproto.h"
 #include "player.h"
@@ -93,7 +94,7 @@ bool Caravan_LoadLine(const char* tok, FILE* f) {
         char line[128] = {};
         if (fgets(line, sizeof line, f)) {
             char item[64] = {}; long long st = 0;
-            if (sscanf(line, " %63s %lld", item, &st) == 2) if (TradeGoodsEntry* ge = const_cast<TradeGoodsEntry*>(goods.Find(item))) ge->stock = st;
+            if (sscanf(line, " %63s %lld", item, &st) == 2) if (TradeGoodsEntry* ge = const_cast<TradeGoodsEntry*>(goods.Find(item))) ge->stock = std::min<long long>(st, Inventory::kMaxSavedCenti / 100); // (#3552) in units
         }
         return true;
     }
@@ -202,6 +203,19 @@ TEST(Caravan, DealChangesStockAndCounter) {
     EXPECT_EQ(Caravan_TradesCompleted(), 1);
     EXPECT_FALSE(Caravan_Deal(&copper, &items, "sell", "stone", 100).ok); // more than it carries
     EXPECT_EQ(Caravan_TradesCompleted(), 1);
+}
+
+// (#3552) A saved stock near 2^63 is clamped, so a later buy cannot overflow it.
+TEST(Caravan, SavedStockAtTheIntLimitIsClamped) {
+    Caravan_Reset();
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    fputs(" stone 9223372036854775807\n", f);
+    rewind(f);
+    EXPECT_TRUE(Caravan_LoadLine("caravan_good", f));
+    fclose(f);
+    EXPECT_EQ(Caravan_StockOf("stone"), Inventory::kMaxSavedCenti / 100);
+    Caravan_Reset();
 }
 
 TEST(Caravan, DealRefusedWithoutVisit) {
