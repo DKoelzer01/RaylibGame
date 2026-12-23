@@ -56,7 +56,12 @@ struct GameSettings {
     bool showHands = true;          // the hands and held tool (a fixed reference in view: motion sickness)
     int handBob = 0;                // 0 full, 1 reduced, 2 off
     int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
-    int shadowQuality = 2;          // (#4881) 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
+    int shadowQuality = 2;          // (#4881) -1 Minimal (no sun shadow maps, #5604), 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
+    bool ssao = true;               // (#5604) ambient occlusion in the post pass
+    bool contactShadows = true;     // (#5604)
+    bool bloom = true;              // (#5604)
+    int treeNear = 400;             // (#5604) m: full tree meshes inside, simple ones beyond (100, 200 or 400)
+    int terrainAniso = 8;           // (#5604) anisotropic filtering of the terrain textures: 1, 2, 4 or 8
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)

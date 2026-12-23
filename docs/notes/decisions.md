@@ -2205,6 +2205,19 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst
   price. No player names in prompts.
 
+## Rift repair costs and the ancient relic drop (Planner, revertible, 2026-12-22, #3859, PR #5486)
+- Not a user ruling. Target: the first jump takes about 3-4 dungeons plus 10-15 other chests, at T8. All values GUESS,
+  data files, tuned in playtest.
+- Both rift ends together cost 1 ancient_relic, 2 relic_shard and 4 relic_dust, plus the blocks and the charge. The
+  ancient relic goes into the end repaired first; the far end takes shards and dust only (split: 1 shard, 2 dust each).
+- ancient_relic in the dungeon loot table: 0.15 to 0.29 (one dungeon chest per dungeon). Drop chances doubled
+  (Planner, revertible): relic_shard in the rare ruin chests 0.08 to 0.16, relic_dust in the mine chests 0.1 to 0.2
+  (GUESS, tuned in playtest).
+- Simulated (1,000 players, loot tables only, not play): dungeons to the ancient relic, median 3, 90th percentile 8
+  (the formula gives 7), so no bad-luck guard. Other chests with the doubled drops (GUESS, playtest; Planner,
+  revertible): rare ruin chests for 2 shards median 6, p90 18; mine chests for 4 dust median 8, p90 19; the two added
+  per player median 16, p90 32. The median of 16 slightly misses the 10-15 other chests target.
+
 ## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
 - The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices
   for the one terrain model, revertible. Planner's reading: a step still becomes the default only after the user has seen
