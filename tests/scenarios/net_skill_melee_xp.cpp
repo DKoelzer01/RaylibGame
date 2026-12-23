@@ -1,7 +1,8 @@
 // net/skill-melee-xp (#3433 PR 2): a joined player's melee hit raises that player's skill XP on their client. The game
 // hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) and bob joins in this process. The host
 // gives bob's remote player a sword and pins a hornhide side-on 2 m from where the server has him: bob swings once at it and
-// the host's Blades hit XP reaches him.
+// the host's Blades hit XP reaches him. Then (#3362) Blades and Shields at 30 and a parry just judged: his next sword hit does
+// 25% more, the one after does not.
 #include "scenario.h"
 #include "animals.h"
 #include "creatures.h"
@@ -10,10 +11,13 @@
 #include "netclient.h"
 #include "netproto.h"
 #include "net.h"
+#include "simclock.h"
 #include "skills.h"
+#include "survival.h"
 #include "world.h"
 #include <raymath.h>
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <thread>
 
@@ -33,7 +37,15 @@ struct State {
     uint64_t net = 0;
     Vector3 at{}, face{};
     double xp0 = 0.0;
+    double raw0 = 0.0, raw1 = 0.0; // (#3362) the damage events of bob's hits, before the hide's resistances
 } S;
+// The next hit on the dummy is the only one traced.
+void Swing() { Animals_HitTrace(true); NetClient_HitAnimal(S.bob, S.net, 0, "weapon_sword", std::string()); }
+// The raw amount of the traced hit; 0 before it landed.
+double TracedRaw() {
+    const size_t at = Animals_HitTraceLog().find("raw=");
+    return at == std::string::npos ? 0.0 : atof(Animals_HitTraceLog().c_str() + at + 4);
+}
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void Update() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
 uint32_t Bob() { return S.bob.welcome.session; }
@@ -99,7 +111,7 @@ SCENARIO("net/skill-melee-xp") {
         if (Host_HeldItem(Bob()) != "weapon_sword" || c.clock - S.t0 < 1.0) return false;
         S.xp0 = S.bob.skills.xp.count("blades") ? S.bob.skills.xp["blades"] : 0.0;
         c.near("the host's blades damage stat for bob (5 ranks x 2%)", Host_TestSkillStat(Bob(), "blades_damage"), 1.10, 1e-6);
-        NetClient_HitAnimal(S.bob, S.net, 0, "weapon_sword", std::string());
+        Swing();
         S.t0 = c.clock;
         return true;
     });
@@ -109,6 +121,46 @@ SCENARIO("net/skill-melee-xp") {
         c.waitingFor("bob's blades XP");
         if (S.bob.skills.xp["blades"] <= S.xp0) return false;
         c.gt("bob's blades XP rose after one melee hit", S.bob.skills.xp["blades"] - S.xp0, 0.0);
+        S.raw0 = TracedRaw();
+        c.gt("the first hit was traced", S.raw0, 0.0);
+        S.t0 = c.clock;
+        return true;
+    });
+    s.step("(#3362) after a parry bob's next sword hit does 25% more", 8.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update(); Pin();
+        static bool sent = false;
+        if (!sent) {
+            if (c.clock - S.t0 < 1.0) return false; // past the hit cooldown
+            double xp = 0.0;
+            for (int k = 1; k <= 30; ++k) xp += Skills_XpForLevel(k);
+            c.check("bob's blades to 30", Host_TestSkillXp(Bob(), "blades", xp));
+            c.check("bob's shields to 30", Host_TestSkillXp(Bob(), "shields", xp));
+            HostSpellCaster h;
+            if (!c.check("the host sees bob", Host_SpellCaster(Bob(), h) && h.survival)) { c.fail("no bob"); return true; }
+            h.survival->riposteParryAt = SimTime(); // as Combat_DamageFor stores it on a parry
+            Swing();
+            sent = true;
+        }
+        c.waitingFor("the riposte hit");
+        if (TracedRaw() <= 0.0) return false;
+        S.raw1 = TracedRaw();
+        c.near("the hit after the parry, x1.25", S.raw1 / S.raw0, 1.25, 0.01);
+        S.t0 = c.clock;
+        return true;
+    });
+    s.step("(#3362) the hit after that does not", 8.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update(); Pin();
+        static bool sent = false;
+        if (!sent) {
+            if (c.clock - S.t0 < 1.0) return false;
+            Swing();
+            sent = true;
+        }
+        c.waitingFor("the second hit");
+        if (TracedRaw() <= 0.0) return false;
+        c.near("one hit uses it up", TracedRaw() / S.raw0, 1.0, 0.01);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob);
         return true;

@@ -259,6 +259,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         const double t = SimTime(), ps = sv.parryStartedAt;
         if (ps <= t + 1e-6 && ps + sv.shieldParryWindow + std::max(0.0, parryWiden) >= t - e.hitWindow - 1e-6) { // (#3685) a laggy defender's window is widened
             r.parried = true; ++sv.parries;
+            sv.riposteParryAt = t; // (#3362) Riposte: its window starts when the parry is judged
             if (skills && Skills_Flag(*skills, "parry_refund")) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + kParryRefundStamina); // (#3433) Duellist
             sv.parryLanded = true; sv.parrying = false;
             if (&sv == &LocalSession().survival) StatusBar_Remove("parry"); // the local player's bar
@@ -1316,6 +1317,7 @@ TEST(Combat, ParryWindowWidensByDefenderLatencyCapped) {
     EXPECT_FALSE(Combat_DamageFor(sv, p, e).parried) << "plain window misses";
     sv.parryLanded = false;
     EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, 0.1).parried) << "widened window parries";
+    EXPECT_DOUBLE_EQ(sv.riposteParryAt, t) << "(#3362) the parry starts the Riposte window";
 }
 
 // (#3475) A block against a two-part hit stops and costs stamina on the whole damage, added part included.

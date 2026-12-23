@@ -2295,7 +2295,8 @@ static const char* PerkStatName(const std::string& stat) {
         { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
         { "cook_speed", "Campfire cooking speed" }, { "food_value", "Food from cooked meals" },
         { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" },
-        { "breed_speed", "Breeding speed" }, { "animal_yield", "Animal product yield" } };
+        { "breed_speed", "Breeding speed" }, { "animal_yield", "Animal product yield" },
+        { "riposte_window", "Riposte window" }, { "riposte_bonus", "Riposte hit damage" } };
     for (const auto& n : kNames) if (stat == n.id) return n.name;
     return stat.c_str();
 }
@@ -2356,7 +2357,8 @@ static void DrawStats() {
                 for (const auto& [s2, per] : p->effects) if (s2 == stat) from += (from.empty() ? "" : ", ") + p->name + (p->ranks > 1 ? TextFormat(" %d", r) : "");
         for (const SynergyDef& y : Skills_Synergies()) // (#3362)
             for (const auto& [s2, v] : y.effects) if (s2 == stat && Skills_SynergyActive(st, y)) from += (from.empty() ? "" : ", ") + y.name;
-        ImGui::Text("%s x%.2f", PerkStatName(stat), m);
+        if (stat == "riposte_window") ImGui::Text("%s %.1f s", PerkStatName(stat), m - 1.0); // (#3362) seconds, not a multiplier
+        else ImGui::Text("%s x%.2f", PerkStatName(stat), m);
         ImGui::SameLine(); ImGui::TextDisabled("(%s)", from.c_str());
         ++shown;
     }
