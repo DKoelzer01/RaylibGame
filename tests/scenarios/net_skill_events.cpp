@@ -1,15 +1,20 @@
 // net/skill-events (#3907): skill events of a joined player that only the local player used to get. The game hosts (--host;
-// needs a GameNetworkingSockets build, else one SKIP check passes) and bob joins over real sockets. He dies and loses some
+// needs a GameNetworkingSockets build, else one SKIP check passes) and bob joins over real sockets. He walks and the host
+// pays Athletics XP for it (#5648). He dies and loses some
 // XP toward the next level (never a level), and hears it. A hard landing pays no Athletics XP, a soft one does, and a
 // second one within 10 s does not.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
 #include "net.h"
+#include "player.h"
 #include "skills.h"
 #include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -27,6 +32,10 @@ struct State {
     double t0 = 0.0;     // when this step's wait began
     double wanted = 0.0; // the excavation XP the death must leave
     bool skip = false;
+    std::unique_ptr<Player> self; // bob's predicted player, while he walks
+    long long stepped = 0;
+    DVec3 start{};       // body-local: the host's bob as the walk began
+    double walkXp0 = 0.0;
 } S;
 void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
 }
@@ -56,6 +65,39 @@ SCENARIO("net/skill-events") {
         }
         const uint32_t sid = S.bob.welcome.session;
         c.check("the host gives him excavation XP", Host_TestSkillXp(sid, "excavation", 500.0));
+        S.t0 = c.clock;
+        return true;
+    });
+    s.step("bob walks and the host pays Athletics XP for it", 40.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        const uint32_t sid = S.bob.welcome.session;
+        uint64_t body = 0; DVec3 local{};
+        if (!S.self) {
+            c.waitingFor("bob's own state");
+            Planetoid* b = S.bob.haveOwn ? Planetoid::findNet(S.bob.own.body) : nullptr;
+            if (!b || !Host_PlayerLocal(c.world, sid, body, local)) return false;
+            S.self = std::make_unique<Player>();
+            S.self->spawnOn(c.world, *b, b->dirToWorld(Vector3Normalize(S.bob.own.local.toFloat())));
+            S.self->applyNetState(c.world, NetClient_FromMsg(S.bob.own));
+            S.start = local;
+            S.walkXp0 = Host_TestXpOf(sid, "athletics");
+            S.stepped = SimTick();
+            S.t0 = c.clock;
+        }
+        for (; S.stepped < SimTick(); ++S.stepped) {
+            PlayerInput in; in.hold(Act::Forward);
+            NetClient_Step(S.bob, c.world, *S.self, in);
+        }
+        const bool have = Host_PlayerLocal(c.world, sid, body, local);
+        const Planetoid* b = have ? Planetoid::findNet(body) : nullptr;
+        const double moved = b ? (local - S.start).length() * b->scale : 0.0;
+        const double paid = Host_TestXpOf(sid, "athletics") - S.walkXp0;
+        c.waitingFor(TextFormat("bob walked %.1f m, %.1f Athletics XP", moved, paid));
+        if (c.clock - S.t0 < 20.0 && (moved < 25.0 || paid <= 0.0)) return false;
+        c.gt("bob walked (m)", moved, 10.0);
+        c.gt("walking pays Athletics XP", paid, 0.0);
+        S.self.reset();
         S.t0 = c.clock;
         return true;
     });
