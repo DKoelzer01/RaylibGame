@@ -3,6 +3,7 @@
 #include "survival.h"
 #include "world.h"
 #include "research.h"
+#include "spelllibrary.h"
 #include "teamstore.h" // (#1886)
 #include "teamquests.h" // (#1886)
 #include "tome.h" // (#1251)
@@ -69,7 +70,7 @@ bool Save_WriteAtomic(const std::string& path, const std::function<bool(FILE*)>&
     return true;
 }
 
-void Teams_Reset() { teams.clear(); owner.clear(); Research_Reset(); Tome_Reset(); Blueprint_ResetTeams(); FocusBooks_Clear(); } // (#1030: research lives with the teams; #1251 the tome too; #1886 the blueprint libraries; #2595 the focus books)
+void Teams_Reset() { teams.clear(); owner.clear(); Research_Reset(); Tome_Reset(); Blueprint_ResetTeams(); FocusBooks_Clear(); SpellLibrary_Reset(); } // (#1030: research lives with the teams; #1251 the tome too; #1886 the blueprint libraries; #2595 the focus books)
 const std::vector<TeamRecord>& Teams_All() { return teams; }
 const std::string& Teams_Owner() { return owner; }
 void Teams_SetOwner(const std::string& uuid) { owner = uuid; }
@@ -141,6 +142,7 @@ bool Teams_LoadLine(const char* tok, FILE* f, const std::string& localId) {
         return true;
     }
     if (FocusBooks_LoadLine(tok, f)) return true; // (#2595) the spell programs of inscribed foci, one block for the world
+    if (SpellLibrary_LoadLine(tok, f)) return true; // (#2920) a player's personal spell library
     if (TeamStore_LoadLine(tok, f)) return true; // (#1886) the team's progression sections: team_research (#1030), ...
     if (TeamQuests_LoadPlayerLine(tok, f)) return true; // (#1886) a player's own explored tiles
     if (strcmp(tok, "team_tome") == 0) { // (#1251) the team's tome pages, its own lines up to team_tome_end
@@ -176,6 +178,7 @@ void Teams_Save(FILE* f, const std::string& localId, const std::function<void(FI
     }
     TeamQuests_SavePlayers(f); // (#1886) each player's own explored tiles (a server's), carried on a team change
     FocusBooks_Save(f);        // (#2595) the spell programs of inscribed foci; a save without the block has no books
+    SpellLibrary_Save(f);      // (#2920) each player's personal spell library
 }
 
 std::string PlayerId_FromName(const std::string& name) {

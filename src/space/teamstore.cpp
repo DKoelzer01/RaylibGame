@@ -4,6 +4,7 @@
 #include "caches.h"
 #include "navigation.h"
 #include "research.h"
+#include "spelllibrary.h"
 #include "teamquests.h"
 #include "tome.h"
 
@@ -26,6 +27,7 @@ const Section kSections[] = {
     {"blueprints", Blueprint_TeamText, Blueprint_SetTeamText, Blueprint_ApplyTeamText}, // the team library: .bp texts
     {"pins", TeamQuests_PinsText, TeamQuests_SetPinsText, ApplyPins}, // (#1886) the team's shared map pins (MsgMapPin): Nav_PinsText lines
     {"alt_recipes", Caches_TeamAltsText, Caches_SetTeamAltsText, Caches_SetTeamAltsText}, // (#2072) alternate recipes from caches: one id a line
+    {"spells", SpellLibrary_TeamText, SpellLibrary_SetTeamText, SpellLibrary_SetTeamText}, // (#2920) the team spellbook
 };
 
 int localTeam = 0; // a client's team, in the host's ids
