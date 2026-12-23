@@ -1354,7 +1354,7 @@ void PlanetErosion::routeFinal(int threads) {
     std::vector<float> move, floor;
     if (RiverFloorOn() && !PlanetErosion_Aborted()) {
         const std::vector<float> before = h, filledBefore = hf, areaBefore = area;
-        const riverfloor::Stats st = riverfloor::WriteBack(h, hf, area, recv, order, outlet, nbs, [&](int g) { return flowDir(g); }, R, floor);
+        const riverfloor::Stats st = riverfloor::WriteBack(h, hf, area, recv, outlet, nbs, [&](int g) { return flowDir(g); }, R, floor);
         move.resize(G);
         for (int g = 0; g < G; ++g) move[g] = h[g] - before[g];
         const auto tr = std::chrono::steady_clock::now();
@@ -1379,8 +1379,8 @@ void PlanetErosion::routeFinal(int threads) {
         for (const Pond& q : pondList) if (std::fabs(move[flowCellOf(q.dir)]) <= 0.5f) still.push_back(q);
         pondList.swap(still);
         char buf[512];
-        snprintf(buf, sizeof buf, "floor solve %.2f s, write-back %.2f s, second routing %.2f s; %ld river cells, %ld lake cells held; %ld cells lowered, %ld raised, at most %.1f m down %.1f m up; %d uphill links; %.1f%% of the old river cells keep a river, %.1f%% stand over 5 m off the floor, %ld river lake cells moved; %zu ponds dropped",
-                 st.solveS, st.writeS, rerouteS, st.nodes, st.lakeCells, st.lowered, st.raised, st.maxDown, st.maxUp, st.uphill,
+        snprintf(buf, sizeof buf, "floor solve %.2f s, write-back %.2f s, second routing %.2f s; %ld river cells, %ld lake cells held; %ld cells lowered, %ld raised, at most %.1f m down %.1f m up; %d uphill links, %ld links cut to break loops; %.1f%% of the old river cells keep a river, %.1f%% stand over 5 m off the floor, %ld river lake cells moved; %zu ponds dropped",
+                 st.solveS, st.writeS, rerouteS, st.nodes, st.lakeCells, st.lowered, st.raised, st.maxDown, st.maxUp, st.uphill, st.cut,
                  st.nodes ? 100.0 * kept / st.nodes : 0.0, st.nodes ? 100.0 * off5 / st.nodes : 0.0, lakeMoved, ponds - pondList.size());
         floorProfile = buf;
         LOG_INFO("Erosion", "river floor written back (#2516): %s\n", buf);
@@ -2643,13 +2643,12 @@ TEST(RiverFloor, WriteBackStaysInsideItsLimitAndItsCorridor) {
     constexpr int W = 41;
     constexpr float R = 60000.0f;
     std::vector<float> h(W * W), area(W * W, 0.0f);
-    std::vector<int> recv(W * W, -1), order(W * W);
+    std::vector<int> recv(W * W, -1);
     std::vector<uint8_t> outlet(W * W, 0);
     for (int y = 0; y < W; ++y)
         for (int x = 0; x < W; ++x) {
             const int g = y * W + x;
             h[g] = 10.0f + 0.5f * y + (y >= 20 ? 150.0f : 0.0f) + 1.0f * std::abs(x - 20);
-            order[g] = g;
             if (y == 0) outlet[g] = 1; else recv[g] = g - W;
             if (y > 0 && x == 20) area[g] = 2.0e6f;
         }
@@ -2663,7 +2662,7 @@ TEST(RiverFloor, WriteBackStaysInsideItsLimitAndItsCorridor) {
     };
     auto dir = [](int g) { return Vector3Normalize(Vector3{ (g % W) * 50.0f / R, 1.0f, (g / W) * 50.0f / R }); };
     std::vector<float> floor;
-    const riverfloor::Stats st = riverfloor::WriteBack(h, hf, area, recv, order, outlet, nbs, dir, R, floor);
+    const riverfloor::Stats st = riverfloor::WriteBack(h, hf, area, recv, outlet, nbs, dir, R, floor);
     EXPECT_EQ(st.nodes, W - 1);
     EXPECT_EQ(st.uphill, 0);
     EXPECT_GT(st.maxDown + st.maxUp, 20.0f) << "the step must move";

@@ -30,16 +30,17 @@ constexpr float kShore = 0.3f;       // m over a lake's level: the ground round 
 struct Stats {
     long nodes = 0, lakeCells = 0, lowered = 0, raised = 0; // river cells; lake cells held; cells moved down / up over 0.5 m
     int uphill = 0;                                         // solved links that run uphill (0 by construction)
+    long cut = 0;                                           // links dropped to break a loop in the receivers
     float maxDown = 0.0f, maxUp = 0.0f;
     double solveS = 0.0, writeS = 0.0;
 };
 
 // The first routing's state: h the ground (changed here), hf the filled surface, area the drainage, recv each cell's
-// receiver, order the flood's order (outlets first). neighbours(g, int out[8]) with -1 for none; dir(g) a unit vector,
+// receiver. neighbours(g, int out[8]) with -1 for none; dir(g) a unit vector,
 // R the planet's radius. floor (out): per river cell (area >= kRiverArea, not an outlet) its solved level, else NaN.
 template <class Neighbours, class Dir>
 Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::vector<float>& area, const std::vector<int>& recv,
-                const std::vector<int>& order, const std::vector<uint8_t>& outlet, const Neighbours& neighbours, const Dir& dir,
+                const std::vector<uint8_t>& outlet, const Neighbours& neighbours, const Dir& dir,
                 float R, std::vector<float>& floor) {
     Stats st;
     const int G = (int)h.size();
@@ -75,7 +76,7 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
             ring.swap(next);
         }
     }
-    // The solver's river graph, sources first (the flood's order reversed).
+    // The solver's river graph.
     std::vector<int> nodeOf(G, -1), cellOfNode, topo;
     for (int g = 0; g < G; ++g)
         if (!outlet[g] && area[g] >= kRiverArea) { nodeOf[g] = (int)cellOfNode.size(); cellOfNode.push_back(g); }
@@ -86,8 +87,20 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
         const int g = cellOfNode[k], r = recv[g], down = r >= 0 ? nodeOf[r] : -1;
         nodes[k] = { down, hf[g], down >= 0 ? Vector3Distance(dir(g), dir(r)) * R : 0.0f, std::sqrt(area[g] / 7.06e6f), lake[g] != 0, filled(g) };
     }
-    topo.reserve(M);
-    for (size_t i = order.size(); i-- > 0;) if (const int k = nodeOf[order[i]]; k >= 0) topo.push_back(k);
+    // Sources first, by the links themselves: a breach lowers cells the flood had already passed, so the flood's order
+    // reversed is not one (the solver read past its arrays on it). A node in a loop, or below one, becomes a mouth.
+    auto sort = [&] {
+        std::vector<int> in(M, 0);
+        topo.clear();
+        for (int k = 0; k < M; ++k) if (nodes[k].down >= 0) ++in[nodes[k].down];
+        for (int k = 0; k < M; ++k) if (!in[k]) topo.push_back(k);
+        for (size_t i = 0; i < topo.size(); ++i) if (const int p = nodes[topo[i]].down; p >= 0 && --in[p] == 0) topo.push_back(p);
+        return in;
+    };
+    if (const std::vector<int> in = sort(); (int)topo.size() < M) {
+        for (int k = 0; k < M; ++k) if (in[k] > 0 && nodes[k].down >= 0) { nodes[k].down = -1; ++st.cut; }
+        sort();
+    }
     const std::vector<float> L = riversolve::Floor(topo, nodes, kLimit);
     floor.assign(G, NAN);
     std::vector<float> move(M, 0.0f);
