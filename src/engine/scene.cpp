@@ -29,6 +29,7 @@
 #include "translucent.h"
 #include "trees.h"
 #include "uniformcache.h"
+#include "external/glad.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <cmath>
@@ -366,7 +367,10 @@ Scene::Scene(std::string name, bool isActive)
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     farSpread = EnvFlag("RAYLIBGAME_FAR_SHADOW_SPREAD");
-    if (farSpread) farBack = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    if (farSpread) {
+        farBack = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+        farKept = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    }
     wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
     if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
@@ -781,7 +785,7 @@ void Scene::drawScene(int gamestate) {
     // slice >= 0 (#4881): one part of a spread redraw (farshadow.h); slice 0 clears the map.
     auto renderCascade = [&](RenderTexture2D& target, float halfExtent, Vector3 boxCentre, Matrix& outMatrix, bool probe, float distance, bool wide = false, int slice = -1) {
         const bool terrainPass = slice < kFarShadowTerrainSlices;              // -1: everything
-        const bool foliagePass = slice < 0 || slice == kFarShadowTerrainSlices; // trees and art models
+        const bool foliagePass = slice < 0 || slice == kFarShadowTerrainSlices; // trees
         Camera3D lightCam = { 0 };
         lightCam.position = Vector3Add(boxCentre, Vector3Scale(shadowSun, distance));
         lightCam.target = boxCentre;
@@ -860,7 +864,8 @@ void Scene::drawScene(int gamestate) {
                     rlDisableShader();
                 }
                 if (!wide) GpuTimer_CpuMark(probe ? "shadow:far:trees" : "shadow:near:trees"); // (#4881)
-                if (!wide && foliagePass) ArtDraw_DrawDepth(outMatrix); // (#2454) art models, as the trees: the near cascades only
+                // (#2454) art models, as the trees: the near cascades only. (#4881) Not into a kept map: they move.
+                if (!wide && slice < 0) ArtDraw_DrawDepth(outMatrix);
             EndMode3D();
         EndTextureMode();
     };
@@ -906,11 +911,33 @@ void Scene::drawScene(int gamestate) {
             farProj = drawnProj; // the same box every time
             if (act.swap) {
                 ++farShadowRedraws;
-                std::swap(shadowMap, farBack);
-                terrainMaterial.maps[MATERIAL_MAP_BRDF].texture = shadowMap.depth;
+                std::swap(farKept, farBack);
             }
         }
         keptMatrix(farSched.valid ? farSched.front : want, farClip.distance, farProj, lightSpaceMatrix);
+        const bool movers = ArtDraw_QueuedCount() > 0;
+        if (FarShadow_Compose(farSched, act.swap, movers)) {
+            rlDrawRenderBatchActive();
+            static bool glChecked = false; // the first copy and draw only: a GL error there shows in every frame's
+            if (!glChecked) while (glGetError() != GL_NO_ERROR) {}
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, farKept.id);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, shadowMap.id);
+            glBlitFramebuffer(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (movers) {
+                ++farShadowMovers;
+                BeginTextureMode(shadowMap);
+                    rlEnableDepthTest();
+                    ArtDraw_DrawDepth(lightSpaceMatrix);
+                    rlDisableDepthTest();
+                EndTextureMode();
+                GpuTimer_CpuMark("shadow:far:movers");
+                if (!glChecked) {
+                    glChecked = true;
+                    printf("far shadow (#4881): movers drawn over a copy of the kept map, GL error 0x%x\n", (unsigned)glGetError());
+                }
+            }
+        }
     } else {
         farSched = FarShadowSched{};
         renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true, farClip.distance);
@@ -1711,6 +1738,7 @@ Scene::~Scene() {
     UnloadShadowmapRenderTexture(shadowNear);
     if (shadowWide.id > 0) UnloadShadowmapRenderTexture(shadowWide);
     if (farBack.id > 0) UnloadShadowmapRenderTexture(farBack);
+    if (farKept.id > 0) UnloadShadowmapRenderTexture(farKept);
 }
 
 // ---------------------------------------------------------------------------------------------

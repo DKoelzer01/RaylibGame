@@ -58,6 +58,7 @@ void ArtDraw_Flush(Scene& world);
 // view-space face term): no sun, shadows or fog. Returns 1 when drawn (0: culled, no shader, no model).
 int ArtDraw_DrawNow(const std::shared_ptr<const art::ArtModel>& model, const Matrix& toView, float light, const ArtTint& tint = {},
                     const art::Pose* pose = nullptr);
+int ArtDraw_QueuedCount();   // instances submitted and not yet flushed
 int ArtDraw_LastCount();     // instances drawn by the last flush (frustum-culled ones not counted)
 int ArtDraw_CachedModels();   // models with a GPU copy
 void ArtDraw_Unload();

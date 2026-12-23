@@ -138,18 +138,19 @@ class Scene {
         FarShadowPose widePose;     // where it was drawn, in the ground's frame (a reused map follows the spin and the origin)
         Matrix wideProj{};
         // (#4881) RAYLIBGAME_FAR_SHADOW_SPREAD=1, shadow quality below High: the far map is kept and redrawn over several
-        // frames into farBack, then swapped with shadowMap (farshadow.h).
+        // frames into farBack, then swapped with farKept; shadowMap is farKept copied, plus the art models (farshadow.h).
         bool farSpread = false;
-        RenderTexture2D farBack{};
+        RenderTexture2D farBack{}, farKept{};
         FarShadowSched farSched;
         Matrix farProj{};
-        // (#4881) The bench log's proof that the switch ran: shadow-pass frames and complete far maps drawn since the reset.
-        long farShadowFrames = 0, farShadowRedraws = 0;
-        void resetFarShadowCount() { farShadowFrames = farShadowRedraws = 0; }
+        // (#4881) The bench log's proof that the switch ran: shadow-pass frames, complete far maps drawn and frames with
+        // art models drawn over the kept map since the reset.
+        long farShadowFrames = 0, farShadowRedraws = 0, farShadowMovers = 0;
+        void resetFarShadowCount() { farShadowFrames = farShadowRedraws = farShadowMovers = 0; }
         std::string farShadowLine() const {
             const bool on = farSpread && farBack.id > 0 && Scene_ShadowQuality() < 2 && !Scene_ShadowsMinimal();
-            return TextFormat("far shadow (#4881): shadow_quality=%d switch=%s frames=%ld redraws=%ld",
-                              Scene_ShadowQuality(), on ? "on" : "off", farShadowFrames, farShadowRedraws);
+            return TextFormat("far shadow (#4881): shadow_quality=%d switch=%s frames=%ld redraws=%ld movers=%ld",
+                              Scene_ShadowQuality(), on ? "on" : "off", farShadowFrames, farShadowRedraws, farShadowMovers);
         }
         Matrix lightSpaceNear = MatrixIdentity();
         float shadowNearHalfExtent = 32.0f; // half-width of the near cascade's box (2048 texels: ~3 cm)

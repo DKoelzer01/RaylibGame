@@ -315,6 +315,7 @@ int ArtDraw_DrawNow(const std::shared_ptr<const art::ArtModel>& model, const Mat
 
 void ArtDraw_BeginFrame() { queued.clear(); }
 
+int ArtDraw_QueuedCount() { return (int)queued.insts.size(); }
 int ArtDraw_LastCount() { return lastCount; }
 int ArtDraw_CachedModels() { return (int)cache.size(); }
 

@@ -37,8 +37,32 @@ FarShadowAction FarShadow_Step(FarShadowSched& s, const FarShadowPose& want, uin
     return a;
 }
 
+bool FarShadow_Compose(FarShadowSched& s, bool swapped, bool movers) {
+    if (!s.valid) return false;
+    const bool copy = swapped || movers || s.moversInCopy;
+    s.moversInCopy = movers;
+    return copy;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+
+TEST(FarShadow, MovingCastersAreRecomposedEveryFrame) {
+    FarShadowSched s;
+    FarShadowPose want;
+    for (int i = 0; i < kFarShadowSlices; ++i) {
+        const FarShadowAction a = FarShadow_Step(s, want, 0, 200.0f);
+        EXPECT_EQ(FarShadow_Compose(s, a.swap, true), a.swap); // nothing to copy before the first map
+    }
+    for (int i = 0; i < 10; ++i) {
+        const FarShadowAction a = FarShadow_Step(s, want, 0, 200.0f);
+        EXPECT_EQ(a.render, -1); // the static map is kept
+        EXPECT_TRUE(FarShadow_Compose(s, a.swap, true));
+    }
+    EXPECT_TRUE(FarShadow_Compose(s, false, false));  // the last movers are wiped once
+    EXPECT_FALSE(FarShadow_Compose(s, false, false));
+    EXPECT_TRUE(FarShadow_Compose(s, true, false));   // a new static map
+}
 
 TEST(FarShadow, RedrawIsSlicedThenKept) {
     FarShadowSched s;
