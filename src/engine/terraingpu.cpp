@@ -29,11 +29,36 @@ namespace {
 
     // (#5605, diag only) Where a slow TerrainGpu_Pump spends its time: wall and thread CPU per part, the time the thread was
     // runnable but not running (Linux schedstat; the rest of wall - CPU is blocked on a lock or in the driver), the queue walk.
+    // (#5605, diag only) The backlog over the last second, printed whether or not any pump was slow.
+    struct RetireDiag { double since = 0.0, freeMs = 0.0, freeMax = 0.0, pumpMax = 0.0; size_t queuedMax = 0, swept = 0, erased = 0, deadMax = 0; };
+    RetireDiag gRetire;
+    const double gDiagStart = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+
     struct PumpDiag {
         enum Part { Fence, Readback, Handout, LockWait, Walk, Dispatch_, Sweep, Free, Parts };
         double wall[Parts] = {}, cpu[Parts] = {};
         double w0 = 0.0, c0 = 0.0, w = 0.0, c = 0.0, d0 = 0.0;
         size_t queued = 0, erased = 0, taken = 0;
+        size_t swept = 0, deadBefore = 0, deadAfter = 0;
+        void second(double pumpMs) { // a line a second while anything was dead; its last one shows "dead 0"
+            RetireDiag& r = gRetire;
+            r.freeMs += wall[Free];
+            r.freeMax = std::max(r.freeMax, wall[Free]);
+            r.pumpMax = std::max(r.pumpMax, pumpMs);
+            r.queuedMax = std::max(r.queuedMax, queued);
+            r.swept += swept;
+            r.erased += erased;
+            r.deadMax = std::max(r.deadMax, deadBefore);
+            const double now = Wall();
+            if (now - r.since < 1000.0) return;
+            if (r.deadMax > 0) {
+                printf("terraingpu: retire at %.1f s: queued %zu, swept %zu, dead %zu (peak %zu), erased %zu, free-ms %.1f (max %.1f), max pump %.1f ms\n",
+                       (now - gDiagStart) / 1e3, r.queuedMax, r.swept, deadAfter, r.deadMax, r.erased, r.freeMs, r.freeMax, r.pumpMax);
+                fflush(stdout);
+            }
+            r = RetireDiag{};
+            r.since = now;
+        }
         static double Wall() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
         static double Cpu() {
 #ifndef _WIN32
@@ -60,6 +85,7 @@ namespace {
         }
         ~PumpDiag() {
             const double total = Wall() - w0;
+            second(total);
             if (total < 30.0) return;
             static const char* const kNames[Parts] = { "fence", "readback", "handout", "lock-wait", "walk", "dispatch", "sweep", "free" };
             printf("terraingpu: slow pump %.1f ms (cpu %.1f, run-queue wait %.1f): queued %zu, erased %zu, taken %zu; wall/cpu",
@@ -522,7 +548,10 @@ void TerrainGpu_Pump() {
         diag.lap(-1);
         std::lock_guard<std::mutex> lock(S.m);
         diag.lap(PumpDiag::LockWait);
+        diag.queued = S.queue.size();
+        const size_t deadWas = S.dead.size();
         if (S.queue.size() > kSweepAbove) SweepStale(S.queue, S.sweepFrom, kSweepPerPump, S.dead);
+        diag.swept = S.dead.size() - deadWas;
         diag.lap(PumpDiag::Sweep);
     }
     for (Slot& sl : S.slots) {
@@ -570,6 +599,8 @@ void TerrainGpu_Pump() {
     const size_t deadBefore = S.dead.size();
     FreeDead(S.dead, kStaleFreePerPump); // (#5605) outside the lock: submitting workers don't wait for the frees
     diag.lap(PumpDiag::Free);
+    diag.deadBefore = deadBefore;
+    diag.deadAfter = S.dead.size();
     if (PumpDiag::Wall() - diag.w0 >= 30.0) printf("terraingpu: dead %zu before the free, %zu after\n", deadBefore, S.dead.size());
 }
 
