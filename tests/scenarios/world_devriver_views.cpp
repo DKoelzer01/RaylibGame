@@ -43,31 +43,44 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
     FILE* out = std::fopen((dir + "/views.txt").c_str(), "w");
     for (DevRiver::View& v : d.views) {
         // "eye-cliff": the subject is the steepest rock other than soft and granite within 1.5 km of the named point.
+        // "eye-cliff": the bedded rock face (not soft, not granite) falling furthest over 40 m within 1.5 km of the named
+        // point, seen from out over its foot: level with its middle and well above the ground there (no grass in front).
         if (v.name.rfind("eye-cliff", 0) == 0 && std::fabs(v.eyeLat - v.atLat) < 1e-4f) {
             const Vector3 c0 = Dir(v.atLat, v.atLon), e = Vector3Normalize(Vector3CrossProduct(c0, Vector3{ 0, 1, 0 })), no = Vector3CrossProduct(e, c0);
             float best = 0.0f;
-            Vector3 bd = c0, down = e;
+            Vector3 top = c0, down = e;
             for (int i = -37; i <= 37; ++i)
                 for (int j = -37; j <= 37; ++j) {
                     const Vector3 q = Vector3Normalize(c0 + e * (40.0f * i / R) + no * (40.0f * j / R));
-                    const float gx = (f.elevation(Vector3Normalize(q + e * (6.0f / R)), 0.0f) - f.elevation(Vector3Normalize(q - e * (6.0f / R)), 0.0f)) / 12.0f;
-                    const float gy = (f.elevation(Vector3Normalize(q + no * (6.0f / R)), 0.0f) - f.elevation(Vector3Normalize(q - no * (6.0f / R)), 0.0f)) / 12.0f;
-                    const float g = std::sqrt(gx * gx + gy * gy);
+                    const float h = f.elevation(q, 0.0f);
                     const int prov = f.strataColumn(q).province;
-                    if (std::min(g, 4.0f - g) <= best || prov == 1 || prov == 2) continue; // bedded rock; ~2 m/m, not a freak
-                    if (f.rockTypeAt(q * (R + f.elevation(q, 0.0f) - 1.0f)) == RockType::Soft) continue;
-                    best = std::min(g, 4.0f - g);
-                    bd = q;
-                    down = Vector3Normalize(e * -gx + no * -gy);
+                    if (prov == 1) continue;
+                    for (int k = 0; k < 8; ++k) {
+                        const Vector3 d = e * std::cos(k * PI / 4) + no * std::sin(k * PI / 4);
+                        const float drop = h - f.elevation(Vector3Normalize(q + d * (40.0f / R)), 0.0f);
+                        if (drop <= best || f.rockTypeAt(q * (R + h - 1.0f)) == RockType::Soft) continue;
+                        best = drop;
+                        top = q;
+                        down = d;
+                    }
                 }
-            const Vector3 eyeDir = Vector3Normalize(bd + down * (140.0f / R));
-            v.atLat = std::asin(bd.y) * RAD2DEG;
-            v.atLon = std::atan2(bd.z, bd.x) * RAD2DEG;
-            v.atAlt = f.elevation(bd, 0.0f);
-            v.eyeLat = std::asin(eyeDir.y) * RAD2DEG;
-            v.eyeLon = std::atan2(eyeDir.z, eyeDir.x) * RAD2DEG;
-            v.eyeAlt = std::max(v.atAlt + 10.0f, f.elevation(eyeDir, 0.0f) + 3.0f); // out from the face, level with it
-            printf("devriver: cliff at %.5f %.5f, slope %.2f\n", v.atLat, v.atLon, best);
+            const Vector3 mid = Vector3Normalize(top + down * (20.0f / R));
+            v.atLat = std::asin(mid.y) * RAD2DEG;
+            v.atLon = std::atan2(mid.z, mid.x) * RAD2DEG;
+            v.atAlt = f.elevation(mid, 0.0f);
+            const Vector3 at = mid * (R + v.atAlt), side = Vector3CrossProduct(mid, down);
+            bool seen = false;
+            for (float dist : { 90.0f, 130.0f, 65.0f, 180.0f })
+                for (float turn : { 0.0f, 20.0f, -20.0f, 40.0f, -40.0f }) {
+                    if (seen) break;
+                    const Vector3 q = Vector3Normalize(mid + (down * std::cos(turn * DEG2RAD) + side * std::sin(turn * DEG2RAD)) * (dist / R));
+                    const Vector3 eye = q * (R + std::max(v.atAlt, f.elevation(q, 0.0f) + 12.0f));
+                    seen = Sees(f, eye, at);
+                    v.eyeLat = std::asin(q.y) * RAD2DEG;
+                    v.eyeLon = std::atan2(q.z, q.x) * RAD2DEG;
+                    v.eyeAlt = Vector3Length(eye) - R;
+                }
+            printf("devriver: cliff at %.5f %.5f falls %.0f m over 40 m, seen %d\n", v.atLat, v.atLon, best, (int)seen);
         }
         const Vector3 n = Dir(v.atLat, v.atLon), east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
         const Vector3 at = n * (R + v.atAlt), off = Vector3Subtract(Dir(v.eyeLat, v.eyeLon), n) * R;
@@ -156,7 +169,12 @@ SCENARIO("world/devriver-views") {
         c.camera(eye, at, up);
         // A fixed sun 50 degrees up, the same in every variant (the planet turns under a fixed world direction).
         const Vector3 n = Dir(v.atLat, v.atLon), east = Vector3Normalize(Vector3CrossProduct(Vector3{ 0, 1, 0 }, n));
-        c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(n * 0.77f + east * 0.45f + Vector3CrossProduct(n, east) * 0.45f));
+        Vector3 sun = Vector3Normalize(n * 0.77f + east * 0.45f + Vector3CrossProduct(n, east) * 0.45f);
+        if (v.name.rfind("eye-cliff", 0) == 0) { // the face lit: the sun behind the camera, 40 degrees up, a little to one side
+            const Vector3 back = Vector3Normalize(Dir(v.eyeLat, v.eyeLon) - n * Vector3DotProduct(Dir(v.eyeLat, v.eyeLon), n));
+            sun = Vector3Normalize(n * 0.64f + back * 0.72f + Vector3CrossProduct(n, back) * 0.27f);
+        }
+        c.world.sunDirection = c.body->dirToWorld(sun);
         if (gStart < 0.0) { gStart = c.wall; gIdleSince = -1.0; }
         const double t = c.wall - gStart;
         if (!WorldIdle()) gIdleSince = -1.0;
