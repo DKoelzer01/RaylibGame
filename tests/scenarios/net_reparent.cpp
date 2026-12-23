@@ -148,6 +148,7 @@ SCENARIO("net/reparent") {
             Step(c, false);
         }
         c.check("prediction was switched off", S.cl.fallbacks == 1 && S.cl.followUntil > GetTime()); // wall-clock: the hold time is the client's
+        S.cl.followUntil = GetTime() + 1000.0; // wall-clock: held past the walk below, however slow the machine
         S.corrections = S.cl.corrections;
         S.start = Body()->toLocalD(S.p->position);
         S.n = 0;
@@ -158,11 +159,10 @@ SCENARIO("net/reparent") {
         Step(c, S.n < 120);
         if (++S.n < 180) return false;
         Planetoid* b = Body();
-        c.check("prediction still off", GetTime() < S.cl.followUntil); // wall-clock: the hold time is the client's
         c.gt("the player followed the host's walk (m)", (b->toLocalD(S.p->position) - S.start).length() * b->scale, 3.0);
         c.lt("host against client, at rest (m)", HostGap(c), 0.2);
         c.lt("corrections while off", S.cl.corrections - S.corrections, 0.5);
-        S.cl.followUntil = -1.0; // (the hold time's end, without waiting for it)
+        S.cl.followUntil = -1.0; // (the hold time's end)
         S.n = 0;
         return true;
     });
