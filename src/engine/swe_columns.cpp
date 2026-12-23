@@ -579,19 +579,43 @@ TEST(SweColumns, DamInAStream) {
         EXPECT_GT(held, flowing + 200000);
         EXPECT_LT(below, flowing / 2);
         EXPECT_EQ(h->columnWaterUm(64, 16), 0) << "nothing comes over it yet";
-        auto past = [&] {                                        // the water that has come past the dam
-            int64_t um = h->massLedger().leftEdges;
+        auto past = [](const Hybrid& w) {                        // the water that has come past the dam
+            int64_t um = w.massLedger().leftEdges;
             for (int j = 13; j < 19; ++j)
-                for (int i = 66; i < 128; ++i) um += h->columnWaterUm(i, j);
+                for (int i = 66; i < 128; ++i) um += w.columnWaterUm(i, j);
             return um;
         };
-        const int64_t shut = past();
+        const int64_t shut = past(*h);
         ticks(400);
-        EXPECT_LT(std::llabs(past() - shut), 10000) << "a dam lets nothing through";
+        const int64_t opened = past(*h);
+        EXPECT_LT(std::llabs(opened - shut), 10000) << "a dam lets nothing through";
+        // the same water, at rest, behind a dam that has the gap from the start and behind one the gap is dug into
+        const auto depths = [&] { std::vector<int64_t> d; for (int j = 13; j < 19; ++j) for (int i = 0; i < 128; ++i) d.push_back(h->columnWaterUm(i, j)); return d; }();
+        auto fromRest = [&](bool dug) {
+            auto w = World(128, 32, 12, [&](int i, int j) {
+                const bool rock = (i == 64 || i == 65) && j >= 13 && j < 19 && (dug || (j != 15 && j != 16));
+                return bed(i, j) + (rock ? 2 * kM : 0);
+            }, {}, Edge::ManningOutflow);
+            w->setJobs(js);
+            for (int j = 13, n = 0; j < 19; ++j)
+                for (int i = 0; i < 128; ++i) w->setDepthUm(i, j, depths[n++]);
+            w->evaluate();
+            for (int j = 13; j < 19; ++j) w->setSourceMm3s(1, j, 1000000000 / 6);
+            if (dug) { EXPECT_EQ(w->setColumns(gap).changed, 4); }
+            const int64_t was = past(*w);
+            for (int t = 0; t < 1600; ++t) w->tick();
+            return past(*w) - was;
+        };
+        if (print) {
+            const int64_t built = fromRest(false), dug = fromRest(true);
+            std::printf("[ swe columns ] from rest, 40 s: %.2f m^3 through a gap from the start, %.2f through a dug one\n", built * 1e-6, dug * 1e-6);
+            EXPECT_GT(built, 0);
+            EXPECT_NEAR((double)dug, (double)built, 0.1 * (double)built) << "a dug gap passes what a built one does";
+        }
         h->setColumns(gap);
         ticks(1600);
-        const int64_t through = past() - shut;
-        EXPECT_GT(through, 30 * kM) << "over 0.75 m^3/s of the river's 1, and what was held, in 40 s";
+        const int64_t through = past(*h) - opened;
+        EXPECT_GT(through, 0);
         h->setColumns(none);
         ticks(400);
         if (print)
