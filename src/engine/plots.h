@@ -16,6 +16,7 @@
 #include <raylib.h>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -100,13 +101,14 @@ enum class PartType : uint8_t {
     LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
     StationHabitat, StationStorage, StationPower,                      // (#1275) sealed 1 m station module cubes (data only so far, like Cabin)
     DockingPort,                                                       // (#1275) one cell; Part::material bit 0: 1 = open dock socket, 0 = sealed cap (marker only, no logic yet)
+    TreeFarm,                                                          // (#4325) LV tree farm: an ordinary recipe machine, a sapling into logs and a sapling
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv); }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm; }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
 inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
 // (#3839 C1) a part that drives a contraption body: the piston assembles and releases it (MachineInteract's E/RMB branch in buildtool.cpp)
@@ -124,11 +126,11 @@ struct Part;
 extern bool (*gPartArtModelOf)(const Part& p);
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
 inline bool IsBeam(PartType t) { return t == PartType::Beam2 || t == PartType::Beam4 || t == PartType::Beam8; } // a placement mode now: a line of cubes (#200)
-inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post) || (t >= PartType::Slab2 && t <= PartType::Stair) || t == PartType::SlopeLow || t == PartType::Brace || t == PartType::Board; } // structure: built from a material
+inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post) || (t >= PartType::Slab2 && t <= PartType::Stair) || t == PartType::SlopeLow || t == PartType::Brace || t == PartType::Board || t == PartType::ValleyRoof; } // structure: built from a material
 // The shapes in the build wheel's order (the detail shapes of M21 after the beams).
 constexpr PartType kShapes[] = { PartType::Cube, PartType::Block, PartType::Slope, PartType::Corner, PartType::Beam2, PartType::Beam4, PartType::Beam8,
                                  PartType::Slab, PartType::Panel, PartType::Pane, PartType::Post,
-                                 PartType::Slab2, PartType::Slope2, PartType::Corner2, PartType::Pane2, PartType::Panel2, PartType::Stair, PartType::Board };
+                                 PartType::Slab2, PartType::Slope2, PartType::Corner2, PartType::Pane2, PartType::Panel2, PartType::Stair, PartType::Board, PartType::ValleyRoof };
 constexpr int kShapeCount = (int)(sizeof(kShapes) / sizeof(kShapes[0]));
 const char* PartName(PartType t);
 // (#1881) The name a part type is saved by (its enum name, "LandingLeg"): saves and blueprints go by names through a palette,
@@ -169,6 +171,12 @@ static_assert(sizeof(Part) == 20, "Part stays 20 bytes");
 float PartTintFactor(uint8_t tint);
 inline bool IsFreePlaceable(PartType t) { return t >= PartType::Table && t <= PartType::Seat; } // (#3289) furniture: placed at a free sub-cell transform instead of a cell
 struct FreeXform { uint8_t ox = 0; uint8_t oz = 0; uint16_t yaw10 = 0; }; // (#3289) ox/oz: 1/16-cell steps inside the origin cell, 0..15; yaw10: 0.1 degrees, 0..3599
+// (#3289) The free pose, in cell units: turned by yaw10 about the vertical axis through the cell's middle (yaw 0 looks along
+// +z, 900 along +x), then shifted by ox/oz. FreeDir turns a direction; FreePoint also shifts a point of the part in `cell`.
+Vector3 FreeDir(const FreeXform& x, Vector3 v);
+Vector3 FreePoint(const FreeXform& x, Int3 cell, Vector3 p);
+// Whether the pose takes a one-cell cube off its grid cube: a quarter turn without an offset looks the same.
+inline bool FreeMoves(const FreeXform& x) { return x.ox != 0 || x.oz != 0 || x.yaw10 % 900 != 0; }
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
@@ -223,6 +231,7 @@ class Plot {
 public:
     PlotSerial serial; // (#4863) which instance this is
     uint32_t id = 0;
+    uint32_t founded = 0;               // (#5422) founding order among players' plots (PlotSet::MarkFounded); 0 = not a player's (generated). Saved
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
@@ -231,6 +240,7 @@ public:
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    uint32_t damageVersion = 0;         // (#1275) bumped when damage changes (not by place/remove); not saved, the station air watches it
     std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
     struct CellRef { int part; CellShape shape; };
@@ -263,6 +273,7 @@ public:
     int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
+    bool setRunFilter(int id, const std::vector<std::string>& filter); // (#1695) a tube run's filter; false: no tube with that id
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
@@ -286,7 +297,14 @@ public:
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
+    // (#3839) Put a part back into its own slot: idx must be a dead slot (type Count). False, plot untouched, when the slot
+    // is live or out of range or the part is blocked. place() only ever appends; a lifted body keeps its indices with this.
+    bool restore(int idx, const Part& p);
+    bool putAt(int idx, const Part& p); // (#3839) restore, padding the plot with dead slots up to idx first
     int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    // (#3289) The pose of the part at `cell` when its drawn cube leaves the grid cube, else null. The mesher culls no face
+    // against such a cell. Collision and picking stay on the grid cell.
+    const FreeXform* freeMovedAt(Int3 cell) const;
     bool freeXform(int partIndex, FreeXform& out) const; // (#3289) the part's free transform; false when it has none
     // (#3289) Place one decor / small storage / light item in `cell` at sub-cell offset (ox, oz) and yaw10 (any int, wrapped into
     // 0..3599, negative too). Same refusals as placeFree: not free-placeable, or the footprint hits a part or a microblock bit.
@@ -305,6 +323,7 @@ public:
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
     void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
+    std::unordered_set<Int3> farStale; // (#5492) sections touched since PlotFarSync last read them
 
     // (#3652) The occupied cells of the section under this key (kept by place / remove), or nullptr when the plot
     // has no section under the key. Main-thread readers.
@@ -339,7 +358,9 @@ public:
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     int microTriangles() const; // (#3405) triangles in the built micro meshes
     int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
-    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw
+    // (#5690) The sections holding a cell of a part `changed` says yes to (an art model came or went). Asks every cell's part.
+    void remeshWhere(const std::function<bool(const Part&)>& changed);
     void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
     ~Plot();
 
@@ -388,6 +409,7 @@ private:
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
     std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
     uint64_t ringCount = 0;                 // (#3652) entries appended in total; entry n lives in slot n % kSectionRingCapacity
+    friend void PlotFarSync(FarTileCache&, Plot&, const std::unordered_set<Int3>&, std::unordered_set<Int3>&); // (#5492)
     friend class PlotSet; // (#3652) adopt sets ringFloor with the version bump
     uint32_t ringFloor = 0;                 // (#3652) versions <= this are no longer held: writers that name no section bump it, cursors below read lost
     void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
@@ -407,23 +429,42 @@ private:
     void updateMicro(const PlanetField* field);
 };
 
+// (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
+constexpr double kPlotMeshBudgetMs = 12.0;
+// What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
+// kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
+constexpr double kPlotMeshNoBudget = 1e30;
+inline double gPlotMeshBudgetMs = kPlotMeshBudgetMs;
+
 // All plots of one body.
 class PlotSet {
 public:
     std::vector<std::unique_ptr<Plot>> plots;
     // The plot whose grid should take a part at a body-local point: an existing plot within
     // `reach` of it, or a new one anchored there (up = radial).
-    Plot* plotFor(Vector3 bodyLocal, float reach, bool create);
+    Plot* plotFor(Vector3 bodyLocal, float reach, bool create, Vector3 facing = {});
     Plot* byId(uint32_t id);
     // A new plot anchored at a body-local point (up = radial), with this id (multiplayer, #330: a client makes the plot
     // the server made, the same frame from the same float origin). nullptr if the id is taken.
-    Plot* createAt(uint32_t id, Vector3 bodyLocal);
+    Plot* createAt(uint32_t id, Vector3 bodyLocal, Vector3 facing = {});
+    // (#5422) A new plot a player founds at a body-local point: createAt with the next id, then MarkFounded.
+    Plot* found(Vector3 bodyLocal, Vector3 facing = {});
+    // (#5422) Give a plot the next founding number (one that has a number keeps it). The number stays with the plot through
+    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: clients don't get them.
+    static void MarkFounded(Plot& plot);
+    // (#5422) The players' plots of this body, first founded first. Empty plots are left out (save drops them).
+    std::vector<const Plot*> playerPlots() const;
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
-    void save(FILE* f, uint64_t bodyNetId = 0) const; // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan
+    // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
+    // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
+    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
     bool load(FILE* f);
+    // (#5690) Main thread, once a frame before the plots draw: rebuild dirty sections, nearest to eye (render space)
+    // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.
+    void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
     uint32_t nextId = 1;
@@ -432,14 +473,23 @@ private:
     std::shared_ptr<FarJobState> farJobs; // (#3564 B) like Plot::microJobs
 };
 
+// (#4881) The open share (0..1) of the sky over a body-local point under the plots' own blocks (Plot::microCellSky).
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
+
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
-struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0, farCellsRead = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
 PlotStats& Plot_Stats();
+
+// (#5492) Main thread: bring `cache`'s copy of one plot up to the plot, the tiles that need a new bake added to
+// `dirtyOut`. PlotSet::farUpdate's per-plot step, on its own so a test can count what an edit reads without GL.
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut);
 
 // (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
 // passes run per section. A null frustum culls nothing.
 Vector3 PlotSectionCentre(Int3 key);
 constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
+// (#3289) A free-moved cube is shifted by up to 15/16 cell in x and in z, so the draw culls pad their spheres by this.
+constexpr float kFreeReachM = 1.4143f * 15.0f / 16.0f * kCellSize; // m
 bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
 
 // (#4876 step 1) Sub-plot regions: a region is a kRegionSections^3 group of sections (4x4x4 = 64 cells = 32 m).
@@ -448,6 +498,7 @@ constexpr int kRegionSections = 4;   // sections per region edge
 Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
 Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
+long Plot_SkyCellReads(); // (#5492) reads of a plot's cell map by section builds' light probes, only growing (main thread)
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

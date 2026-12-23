@@ -86,6 +86,7 @@ public:
     uint64_t hash() const { return hashValue; }
     float buildSeconds = 0.0f, coarseSeconds = 0.0f, refineSeconds = 0.0f, maxCut = 0.0f, maxRaise = 0.0f;
     std::string profile;      // #605: seconds per pass of the last build()
+    std::string floorProfile; // #2516 (RAYLIBGAME_RIVER_FLOOR): the last build's write-back, seconds and counts ("": off)
     float heightScale = 1.0f; // #587: the bake's result = its simulation heights x this (strata are laid in simulation heights)
     int cells() const { return 6 * n * n; }
     int bFace = -1;           // #1988: the option B face (ErosionParams::bFace; set by build and after a load)

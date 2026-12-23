@@ -260,7 +260,8 @@ Rulings 2026-11-23 (user)
 - Plan 11 rendering track (#1703): shadows, particles, creature render/cull/light, wind and network interest move to
   body-local space (one per-body transform at draw time); Lighting does it, Water owns the Plan 11 core.
 - Armour (#166): three-part armour and per-material resistance profiles, **cap ~95% (not 60%)**, later (space-age) tech
-  stacks mitigation further; early armour must matter: **~50-60% for a full hide set or equivalent**. Load classes cost
+  stacks mitigation further; early armour must matter: ~50-60% for a full hide set or equivalent *(superseded: stays at ~42%, user, 2026-12-09,
+  confirmed 2026-12-22, #3687)*. Load classes cost
   stamina only, **no speed penalty** (medium/heavy cost more). Gems as recommended (armour gems give the matching
   resistance; gem weapons split 80/20); weakness discovery after the first hit; order: armour + stats, load classes,
   gems, UI, tech modules.
@@ -1037,6 +1038,8 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - Animal herds never spawn within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays.
   Today herds spawn in 128 m tiles within 300 m including the player's own tile, so #3692's slice 2 changes the spawn
   rule and its no-spawn-in-perception scenario asserts 80 m.
+- Night hunters spawn at least 80 m from any player, like herds; cave creatures and structure guards stay as they are
+  (user, 2026-12-21, board #6339).
 
 ## Phases III-IV: milestones, numbering and voltages (user, 2026-12-11, #3664 (design phases III-IV), #3665 (tier renumbering and voltages); draft `Z:\claude-media\notes\design\2026-12-11-milestones-phase3-4-draft.md`)
 The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is playable today.
@@ -1376,10 +1379,26 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   tethered drones on the Belt); vehicles can travel by rocket or gate; a planet's export can be a vehicle part.
 - **Rails are Create-style:** track, stations, schedules, trains assembled as contraptions, station loaders into the item
   and fluid networks; colonists take work orders to lay track.
+- **Contraptions work as in Create and its addons (user, 2026-12-22, #5420 (contraption bearing)):** they are driven by the
+  rotation network. A higher RPM turns the bearing faster; no fixed speeds. "Basically exactly how Create and its addons
+  (Create Aeronautics and others) work" is the model for every contraption part, so a deliberate difference from Create
+  needs a stated reason. The bearing's cost is approved: 4 iron plate, 2 iron rod, 1 cogwheel.
+- **Planner reading of that ruling (revertible):** a bearing turns at its shaft's RPM (RPM x 6 degrees a second), in the
+  shaft's direction, and loads the network with stress; pistons and gantries follow RPM too; vehicles (#3841) take Create
+  Aeronautics as their reference. The bearing's quest row stays hidden before T2.
+- **Overload keeps slowing the network (user, 2026-12-22);** it does not stop it as Create does. Shaft speed limits may
+  depend on the shaft's material, with uses for thousands or tens of thousands of RPM in the mid to late game (#5636).
+- **A physics library is fine for vehicles (user, 2026-12-22)** if it is robust and fits our needs: trial first (#5635).
+- **Inventory and cargo (user, 2026-12-22, #5634):** items have weight, tools only a little, with no free allowance per
+  material; fewer starting slots, with suit mods and upgrades adding slots; upgradable backpacks and pouches (like the
+  Sophisticated Backpacks mod) for a few each of many types, with less weight inside. Stack sizes stay. Agreed safeguards:
+  small cells in pouches, starting slots set after measuring, a free pickup filter, packs inside the normal inventory
+  screen. Full design: docs/project/design/contraptions-vehicles-cargo.md.
 
 ## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
 
-- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths.
+- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths. *(superseded by the user,
+  2026-12-22: one plan, see "One terrain model")*
 - **Restart by audit:** an investigate delegate checks the 2026-11-29 plan against staging (stuck steps #2522, #2524,
   the cave blocker #2025) and returns build envelopes; terrain then becomes coordinator-1's main line after its open
   fluid, lake-test and gates tasks.
@@ -1585,12 +1604,16 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **#1695 (tubes):** a tube's item filter lives on the tube run (`ConduitRun` filter list, additive trailing save field,
   UI on the belt tool's tube panel). Not per machine port, not per source. Routing part 2 may take tubes out of the belt
   snapshot: joined clients stop simulating tube items until the tube protocol step that follows part 3.
+- **#1695 (tube cost, Planner):** a tube costs 1 tube item a cell, like belts (was 4 for the 2-slot tube). Removal
+  refunds the same number, so a run saved at the old price refunds less than was paid, never more. Cables and pipes
+  are unchanged.
 - **#3406 (shape picker):** a hotbar slot's shape is saved as an additive line `hotbarshape <slot> <partname>`; old saves
   load with no shape. Favourites follow the same additive pattern.
 - **#1020 (Steam Audio):** without phonon.dll there is no occlusion or muffling, only plain panning (no own-ray
   fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
   user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
   playtest.
+  Superseded 2026-12-22 for the fallback only: the own ray stays, see "Sound occlusion keeps its own fallback ray" below.
 - **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
   become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
 - **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
@@ -1604,6 +1627,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
   (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
   staging, never force-pushes, and the lane reviews each pass before `ready`.
+  Changed 2026-12-22: several at once, see "S0 as default: more hands, other lanes paused" below.
 - Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
   bench, then the -O3 timing.
 - **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
@@ -1624,6 +1648,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
   interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
   store and neighbour iteration.
+
+## S0 as default: more hands, other lanes paused (user, 2026-12-22, 22:19-22:32 CST, #4176, #5655)
+- **Bare minimum:** only the two blocking pieces hold the default: everything that uses water works with S0, and its look is in.
+  Early January is later than the user wants.
+- **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
+  subagent at a time" of 2026-12-15 for the path to the default.
+- **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
+  the local route then.
+- **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
+  & balance. The Mistral trial keeps running.
+- Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
+  distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
+  water site of the planet-wide version, not a separate stage.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
@@ -1731,6 +1768,14 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   "unsimulated" water. A test asserts that water never touches a site edge.
 - **Hashes (Planner):** single-site scenes keep today's pinned hashes. A multi-site state hash is a new definition:
   sites fold in a deterministic order and the result is independent of the thread count.
+- **Films under 5 mm evaporate (Planner, 12-21, within the 12-12 evaporation ruling; GUESS):** `kFilmDryUm` went from 1 to
+  5 mm because a sheet spread on flat ground stalls up to 4.5 mm deep. 5 mm is the cap: a deeper stall is reported, not
+  covered by raising it. Still, unfed columns only, at 10 um/s; the cause of the stall is #5320.
+  - **"Fed" means water moved (Planner, GUESS, 12-22):** 1 um or more through one of the column's faces in the window. A
+    velocity alone does not count, because a stalled sheet keeps one for ever.
+  - **A film beside a fed wet neighbour stays (Planner, GUESS, 12-22):** otherwise the rim of a small running source dries.
+  - **Accepted for now (Planner, 12-22):** a lake on a bank flatter than about 5 mm/m slowly loses water, at most about 1 mm
+    of level an hour, because only one shore column is protected. #5347; measured again after #5334 (true ground height).
 
 ## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
 - Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
@@ -1990,6 +2035,24 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
   speed and image checks.
 
+## Synergy perks, guardian key, night hunters (user, 2026-12-21, 20:36 CST, #3362, #3669)
+- #3362: three data-only synergy perks first, each on when both skills are 30+: Phalanx (polearms + shields),
+  Juggernaut (blunt + armour), Skirmisher (knives + thrown). Riposte would come next. Numbers are GUESS.
+- #3669: the guardian key drops from rare elites and dungeon bosses.
+
+## Audio #1987: starting choices, to be judged in a listening playtest (user, 2026-12-21)
+- (1) Low oxygen: a two-tone at 25%, every 10 s; critical below 10%.
+- (2) No low-stamina breathing sound until there is a CC0 recording.
+- (3) Magic and alchemy machines: fire hum for the cauldron, one new shimmer loop for the rest.
+- (4) Spells: three recipes (wind-up, release, impact), varied by mana kind.
+- (5) Passive wildlife: two new voices (grazer, fowl), rare idle calls.
+- (6) Settlers: no idle call; a neutral hurt/death voice until #3085.
+- (7) Footfalls: large creatures only.
+- (8) Discovery sting: first landing on a body, first ruin or dungeon, new magic discovery.
+- (9) Rocket engine: rumble plus hiss loop, volume by throttle; the vacuum muffle applies.
+- (10) Ship: the same loop family, quieter and higher.
+- A recording is added only after its licence is checked, with its source named in the PR.
+
 ## Water: S0 order, GPU particles, caves (user, 2026-12-21, 22:33-23:18 CST, #4176, #4210)
 Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **S0 first gets its data right:** true ground height under 2D water (#5334), then several water levels per column
@@ -2009,3 +2072,198 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Station air comes from a canister-fed reserve first (user, 2026-12-21, 23:02 CST, #1275)
 - A station has an air reserve filled with oxygen canisters; holes and airlock use drain it, repairs stop the loss.
   Powered oxygen and greenhouses may feed the same reserve later.
+
+## Contraption core: start now, saw arm first (user, 2026-12-21, board 6386, #3839)
+- Start C1, the contraption core, now. First use: a T2 rotating saw arm; then a T3 travelling harvester.
+- Default, not a user ruling and revertible: a blocked machine, including one blocked by a player, stops rather than
+  pushes (nothing is pushed, nothing rides).
+
+## Sound occlusion keeps its own fallback ray (user, 2026-12-22, 10:10 CST, #1020, #5209)
+- Without the Steam Audio library, walls still muffle sounds through the mixer's own ray (#5209). This replaces "no
+  own-ray fallback" in the 2026-12-14 cards.
+- Steam Audio itself was never ruled out (the user's words: "I did not rule against steam audio"). With the library
+  present it is used as before.
+
+## Windows CI after Thursday 12-24 (user, 2026-12-22, 10:10 CST)
+- The hosted Windows job stays off pull requests into staging. It runs on every push to staging and develop; a PR that
+  touches platform code gets a manual Windows run before `ready`.
+- Every push to staging or develop builds; only pull requests may skip the build for docs-only changes.
+- Lanes may check CI scripts locally (`bash -n`, dry runs, stub runs, `static_checks.sh`).
+
+## GPU water particles: 16,000 is enough (user, 2026-12-22, 10:19 CST, #5064)
+- The prototype's gate becomes 16,000 particles at 2 ms worst case on the mid tier (it was 32,000). The user accepts that
+  a dam breach looks thinner. Work on #5064 stays parked until the S0 seam step is done.
+
+## Joined clients cast drawn glyphs: the server judges (Planner, 2026-12-22, #5443)
+- Not a user ruling, revertible: the client sends the stroke points, the server runs the recogniser and computes the
+  precision.
+
+## Skill trees: Masterwork, Cooking, Engineering, Alchemy, Piloting (user, 2026-12-22, 11:20 CST, #3361)
+- The Smithing keystone Masterwork raises the quality cap above the normal 130%, for double the strikes. This replaces
+  "quality to 120%" in the 2026-12-09 design. 140% is a GUESS and needs a balance pass; without the keystone the cap
+  stays 105 + Smithing level, up to 130 at level 25.
+- Campfire Cooking XP goes to the player who started the cook.
+- Engineering XP comes from placing and repairing machines. A machine uses the perks of the player who placed it, so the
+  save stores the placer. Engineering still never gates a machine.
+- The Alchemy and Piloting trees are confirmed. Alchemy is built together with magic crafting. Planner's reading of the
+  user's "Yes", revertible: nothing of Piloting is built before Plan 13.
+
+## One terrain model: surface, rivers and caves (user, 2026-12-22, 12:57-13:13 CST, #2516, #641, #2527)
+- Reason, the user's words: the waterfall plans "seem to have been taken literally and applied to every single fall
+  instead of being a more natural looking river system with natural falls". The user also asked for "a unified
+  underground/aboveground terrain model and improvements to the terrain bake to have it properly integrate the rivers, not
+  just slap them on top". The five answers below were given as "1a 2b 3a 4b 5a" to the Planner's review.
+- **One plan** for surface, rivers and caves. Caves keep their own code but share rock and water with the surface. This
+  replaces "Two plans" (2026-12-11).
+- **Falls over 5 m are regular:** about one every few kilometres of river, not rare landmarks and not today's one per 1.8
+  km in staircases. Small ledges are common. This changes #2516 decision 5 (tall falls as landmarks) for how often falls
+  over 5 m occur; fall kinds still follow the rock.
+- **Boulders may stand in the water** in cascades and below falls only. This amends "fade detail and rock features inside
+  channels" (2026-11-22, #1438); other channels stay clear.
+- **Coastal land is reshaped in the bake** as part of step 2, so that long, slow lowland rivers can exist. It changes the
+  look of the whole planet.
+- **Order:** step 1 (reach types and falls with a cause) first, shown to the user as pictures behind a switch. It does not
+  become the default until step 2 (rivers solved in the bake) is judged.
+- **Gorge walls (#2527):** the user chose rock shape and shading first and solid blocks later ("Yes to A now C later",
+  12:55 CST), two minutes before the message above. The Planner holds that work until step 3 (walls by rock); revertible.
+- Planner's targets, GUESS, revertible: 20-35 falls over 5 m per 100 km, each with a stored cause; no fixed spacing, so
+  they may cluster. First a cheap offline test on one mountain and one lowland basin, judged by the user.
+- **Spacing of falls over 5 m after step 2 (user, 2026-12-22, 20:03 CST):** option A, a hard-over-soft share of 0.3. That
+  is calculated as about one fall per 5.1 km of larger river (draining at least 4 km2) on seed 42 and one per 3.4 km on
+  seed 2554, as an average; falls may still cluster. Not chosen: B, share 0.1 (one per 8.9 and 5.6 km).
+
+## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
+- The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
+  wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
+- No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
+- This replaces the automatic placing of the frame.
+
+## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
+- Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
+  25% cap covers cache boosts and insight from activity. Together that is at most 50% of a core node, 75% of a branch node.
+
+## Splat time limit (Planner, 2026-12-22, #3834)
+- Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
+  tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
+
+## Stations: air, damage, docking (user, 2026-12-21, #1275)
+- Station air is a canister-fed reserve first. Holes and airlock use drain it; repairs stop the loss. Its input is a
+  neutral "add air" one.
+- Damage sources: micrometeorites (rare) and collisions.
+- Docking is manual with aids.
+- Destroyed parts stay attached and work again once repaired.
+- The airlock keeps the two-door interlock; no pump.
+
+## Adapter training on our 2080, no rented GPUs (user, 2026-12-22, 16:46 CST, #164)
+- Training the trader's language model adapter may run as a normal GPU job on our RTX 2080 SUPER. The user is not open to
+  renting GPU compute. If a run does not fit 8 GB it is made smaller, not moved to a rented host.
+- Planner, revertible: no training before the plan-hint prompt tuning (#5216) is scored, because that is the baseline the
+  adapter has to beat. Performance jobs go first in the GPU queue.
+
+## Topic lanes label their own PRs `ready` (user, 2026-12-22, 16:46 and 17:26 CST)
+- Every topic lane (coordinator-5 to 22) may put `ready` on its own PRs, for merging into staging: reviewed at the current
+  head, "CI ok" green, and for a visual change a picture checked first. First given to the Gameplay lane, then to all.
+- Not covered: workflow changes go to the Planner first, hooks and settings to the user. Merges into develop and main still
+  need the user's OK each time.
+
+## Riposte synergy perk (Planner, 2026-12-22, #3362)
+- Not a user ruling, revertible: Riposte needs Blades and Shields at 30 or higher. After a successful parry, the next
+  blade hit within 2 s does 25% more damage, once (both numbers GUESS). The host judges it. The user had ruled only that Riposte
+  comes next (2026-12-21).
+
+## Minimum preset uses all three levers (user, 2026-12-22, 16:22 CST, #4881)
+- Off: ambient occlusion (SSAO), contact shadows and bloom. Lower: near trees to about 100, anisotropic filtering to 1.
+  Shadows on the Minimal level. The user's words: "as many things off as reasonable for performance's sake".
+- Not covered, each a new question: a render scale below 1 (#5170 stands) and anything that changes play.
+
+## S0 water: one cave-free test spot before layered levels (user, 2026-12-22, 17:26 CST, #4176, #5335)
+- S0 may be connected to the game for one prepared spot without caves (river, fall, small lake), behind a switch, single
+  player. This amends the order of 2026-12-21 for that spot only: several water levels per column (#5335) stay required
+  before any wider use.
+
+## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
+- A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
+
+## Trader AI: the model does the dialog, rules do the economy (user, 2026-12-22, 19:49 CST, #164, #3212)
+- The user: "the main appeal is for the actual dialog and interaction, not so much the trade system itself - it should
+  always have the rule-based economy behind it with strict minimums and maximums that the player could barter down to based
+  on their relationship."
+- So the model never sets a price, a limit or a deal; rules on the host do. How far a player can barter depends on their
+  relationship with that trader. Training and its scores are judged on dialog first.
+- Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
+  player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
+  from anywhere only while the host has the trader switched on.
+- Traders have a fixed amount of money (user, 2026-12-22, 23:47 CST): it refills slowly every day and is full again after
+  one in-game week. Endless money is then impossible whatever goes wrong with prices; an exploit that takes all of it for
+  free each time stays a problem, but does not break the game.
+- Planner additions (revertible, #5643): one purse per trader, shared by all players and kept by the host; saved with the
+  world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
+  world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
+  it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
+- Planner, revertible (all numbers GUESS): relationship is a small host-owned table of our own, per trader and per player,
+  saved with the world, with one read function (a faction offset may be added inside it later). One limits table
+  (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst
+  price. No player names in prompts.
+
+## Rift repair costs and the ancient relic drop (Planner, revertible, 2026-12-22, #3859, PR #5486)
+- Not a user ruling. Target: the first jump takes about 3-4 dungeons plus 10-15 other chests, at T8. All values GUESS,
+  data files, tuned in playtest.
+- Both rift ends together cost 1 ancient_relic, 2 relic_shard and 4 relic_dust, plus the blocks and the charge. The
+  ancient relic goes into the end repaired first; the far end takes shards and dust only (split: 1 shard, 2 dust each).
+- ancient_relic in the dungeon loot table: 0.15 to 0.29 (one dungeon chest per dungeon). Drop chances doubled
+  (Planner, revertible): relic_shard in the rare ruin chests 0.08 to 0.16, relic_dust in the mine chests 0.1 to 0.2
+  (GUESS, tuned in playtest).
+- Simulated (1,000 players, loot tables only, not play): dungeons to the ancient relic, median 3, 90th percentile 8
+  (the formula gives 7), so no bad-luck guard. Other chests with the doubled drops (GUESS, playtest; Planner,
+  revertible): rare ruin chests for 2 shards median 6, p90 18; mine chests for 4 dust median 8, p90 19; the two added
+  per player median 16, p90 32. The median of 16 slightly misses the 10-15 other chests target.
+
+## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
+- The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices
+  for the one terrain model, revertible. Planner's reading: a step still becomes the default only after the user has seen
+  pictures of it.
+- **Saves:** "There are no long-term saves, so breaking saves is fine." No migration or fallback code for old ground.
+- **Step 2 may move river ground by at most 120 m** (graded valley floor 100 m up or down, plus a rock cut of up to 20 m), and
+  the interbed probability may rise from 0.3 to 0.4. Planner's condition: a corrected and reviewed recount supports it. The
+  solver behind the falls spacing numbers had rivers running uphill, so those numbers are unverified until then.
+- Planner, revertible: the 20 m rock cut (the game has 6 m) is tried in step 1 on today's ground, and step 2 has to show a
+  clear gain over that. Step 2 may add up to 60 s of bake time on the budget machine.
+- **Waterfalls:** "The waterfalls can still be the old system waterfalls for now - once we switch on S0 water, it should be
+  replaced with the simulated falls and particles instead." No new drawn look for falls outside S0.
+
+## S0 water becomes the default early (user, 2026-12-22, 21:37 CST, #4176, #5335, #5655)
+- S0 becomes the default once (a) everything in the game that uses water works with it (digging, pumps, wheels, buckets, lava,
+  saving, all rivers and lakes) and (b) its look is in (simulated falls and particles). Caves and upper floors (#5335),
+  speed, stability and multiplayer continue after that. This replaces "#5335 before any wider use" (same day, 17:26 CST) and
+  the order of 2026-12-21.
+- The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
+  planning ahead of time". Terrain and water plan the merge now.
+- Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
+  old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
+  still holds the default; the milliseconds are measured and reported but do not hold it.
+
+## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
+
+- Resistance soft cap 75%; perks, affixes and wards raise it to 95%.
+
+## Saved wallet and trader purses (#5643; user, 2026-12-22, 23:47 CST for the purses)
+
+- User: a trader has a fixed amount of money, refilled slowly every day and full again after one in-game week.
+- Planner, revertible (board 7471): one saved wallet per player, a number, for every trader; kept on death. The player
+  pays 100-150% of list and receives 50-90%, enforced by the host. `/trade` works from anywhere for the stand-in trader,
+  only while the host has the trader switched on.
+- Planner, revertible (board 7801): until haggling below the opening price exists, a trader quotes the tier's best price.
+- Planner, revertible (board 7504 and 8362, #5757): the trader's "list" price is the stock file's price, flat, with no
+  scarcity for now (this replaces 7504's "scarcity-adjusted" wording; the purse and the price ranges bound the economy).
+  The model's table offers 100-150% of it for what he sells and 50-90% for what he wants (6 sells + 3 wants in
+  `trader_stock.txt`, GUESS goods).
+- Planner, revertible (board 7808): one purse per trader, shared by all players, saved with the world; a short trader
+  buys only what it can pay for. Sizes in `resources/data/trader_purse.txt` are guesses.
+- Guess, revertible (#5643): the caravan's egg costs 120, as Otto's (was 12: buy from the caravan and sell to Otto made
+  copper), and its purse is 1300.
+
+## River step 2: a floor is lifted no more than its height above the river's mouth (Planner, revertible, 2026-12-23, #2516)
+- Not a user ruling. The solved floor is raised by at most 100 m and by no more than today's level stands above its
+  river's mouth ("coast" rule, board 8340); cutting keeps 100 m. Within the user's "at most 120 m" ground change.
+- Counts at seed 42: land raised over 50 m 1.27% to 0.55%; falls over 5 m 4267 to 4249 (today 6734).
+- Step 2 stays off until the user has seen pictures.

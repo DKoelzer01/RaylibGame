@@ -304,15 +304,17 @@ SCENARIO("world/retreat-query") {
         while (fscanf(in, "%f %f %f %f %f %f %f %f %f", &l[0], &l[1], &l[2], &l[3], &l[4], &l[5], &l[6], &l[7], &l[8]) == 9) {
             const Vector3 lip{ l[0], l[1], l[2] }, down{ l[3], l[4], l[5] }, side = Vector3Normalize(Vector3CrossProduct(lip, down));
             std::vector<float> w, hh, aa;
+            int nl = 0, nr = 0;
             for (int i = 1; i <= 6; ++i) {
                 const Vector3 d = Vector3Normalize(lip + down * (8.0f * i / R));
                 const Wall a = FindWall(*c.field, d, side, -1.0f), b = FindWall(*c.field, d, side, 1.0f);
                 for (const Wall& q : { a, b }) { ++sections; if (q.found) { ++walled; hh.push_back(q.height); aa.push_back(q.angle); height.push_back(q.height); angle.push_back(q.angle); } }
+                nl += a.found; nr += b.found;
                 if (a.found && b.found) w.push_back(a.x + b.x);
             }
             const float mw = Med(w);
-            printf("retreat: site %d lat %.5f lon %.5f river %.1f drop %.1f: width %.0f (%zu of 6) face %.1f m %.0f deg\n", site++,
-                   asinf(lip.y) * RAD2DEG, atan2f(lip.z, lip.x) * RAD2DEG, 2 * l[8], l[7], mw, w.size(), Med(hh), Med(aa));
+            printf("retreat: site %d lat %.5f lon %.5f river %.1f drop %.1f: width %.0f (%zu of 6) face %.1f m %.0f deg sides L%d R%d\n", site++,
+                   asinf(lip.y) * RAD2DEG, atan2f(lip.z, lip.x) * RAD2DEG, 2 * l[8], l[7], mw, w.size(), Med(hh), Med(aa), nl, nr);
             if (!w.empty()) { width.push_back(mw); ratio.push_back(mw / (2 * l[8])); }
         }
         fclose(in);

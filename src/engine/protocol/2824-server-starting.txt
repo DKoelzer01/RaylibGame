@@ -1,0 +1,2 @@
+NetReject::Starting (#2824, hand-numbered 164 before this folder): a Hello that arrives before the dedicated server's
+world fingerprint samples are ready is refused with it, and the client retries.

@@ -19,6 +19,20 @@
 #include "terrainarena.h"
 #include "terrainjournal.h"
 
+// (#4869) What the per-frame passes over Planetoid::drawList read of a chunk, in one flat array parallel to it: the chunks
+// themselves are scattered on the heap, and walking them once per shadow cascade and again for the main pass was mostly
+// cache misses. Rebuilt by syncDrawRecs after the list or its fade / clip state changes (the LOD pass, the fade erase);
+// Chunk::setMesh updates its own record (the arena slot changes there).
+struct DrawRec {
+    Vector3 mid{};        // body-local centre of the node
+    float half = 0.0f;    // half its size
+    Vector3 clip{};       // Chunk::clipLocal
+    int slot = -1;        // arena table slot (-1: nothing in the arena)
+    double fadeT0 = -1.0; // Chunk::fadeT0 / fadeOut
+    bool fadeOut = false, active = true;
+    bool ownMesh = false; // a per-chunk raylib mesh (arena off)
+};
+
 // One octree LOD node of a planetoid's surface. Its mesh is built from the planetoid's density
 // field on a worker thread and only uploaded here.
 class Chunk : public Object {
@@ -50,7 +64,10 @@ public:
     // into each other (lighting.fs). fadeT0 < 0: not fading; fadeOut: this is the one going away.
     double fadeT0 = -1.0;
     bool fadeOut = false;
-    float lodFade(double now) const;   // the arena record's clip.w (0 when not fading)
+    float lodFade(double now) const { return LodFade(fadeT0, fadeOut, now); } // the arena record's clip.w (0 when not fading)
+    static float LodFade(double fadeT0, bool fadeOut, double now);
+    int drawIndex = -1; // its place in the body's drawList / drawRecs as of the last syncDrawRecs (may be stale: checked)
+    DrawRec drawRec() const;
 
     Chunk() : Object("chunk", "chunk", {0, 0, 0}, {0, 0, 0}, WHITE, 1.0f) {}
     virtual ~Chunk();
@@ -62,13 +79,20 @@ public:
     uint64_t waterSeq = 0;
     uint64_t builtEditRev = 0; // (#3679) edit-log revision the drawn ground was built from (0: never)
     int waterHandVerts = 0; // (#3453) vertices of the water mesh flagged as a top surface the height surface draws (a second draw pass when > 0)
-    std::shared_ptr<const ChunkWaterCache> waterCache;
     bool waterDirty = false, waterBusy = false;
     double waterBuiltAt = -1e9;
     double waterDrawnAt = 0.0; // last frame it was in the draw list: undrawn nodes drop their water cache (memory)
     int waterMag = 0;          // the largest fill change marked since its last redraw (coarse levels wait for a bigger one)
     double waterDirtySince = 0.0;
     void uploadWater(const ChunkMeshData& data);
+    // The terrain sample cache a water-only rebuild reads (null: none). Set only through setWaterCache: it keeps the list
+    // of chunks holding one, which the eviction sweep walks (#4867). Main thread only, like the chunks themselves.
+    const std::shared_ptr<const ChunkWaterCache>& waterCache() const { return waterCache_; }
+    void setWaterCache(std::shared_ptr<const ChunkWaterCache> cache);
+    static size_t waterCachedCount() { return waterCached().size(); }
+    // Visits `count` listed chunks below `cursor`, downwards, and drops the cache of each one not drawn for 5 s and with no
+    // water job in flight. Returns the next cursor (0: pass done). A pass starts at waterCachedCount().
+    static size_t sweepWaterCaches(double now, size_t cursor, size_t count);
     bool hasMesh() const { return mesh.vaoId > 0 || arena.valid(); }
     Vector3 clipLocal() const { const Vector3 o = key.origin(); return { clipMax.x - o.x, clipMax.y - o.y, clipMax.z - o.z }; } // 1e30 stays "no clip"
 
@@ -84,6 +108,9 @@ public:
 
 private:
     void releaseMesh(bool keepWater = false);
+    static std::vector<Chunk*>& waterCached();
+    std::shared_ptr<const ChunkWaterCache> waterCache_;
+    size_t waterCachedAt = 0; // index in waterCached() while waterCache_ is set
     bool visible(const RenderContext& ctx, const Matrix& model) const;
 };
 
@@ -139,6 +166,8 @@ public:
     std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes;   // built or being built
     std::unordered_map<NodeKey, uint32_t> requestedVersion;      // latest request per node
     std::vector<Chunk*> drawList;                                // what is rendered this frame
+    std::vector<DrawRec> drawRecs;                               // (#4869) drawList's hot fields, same order
+    void syncDrawRecs();
     std::vector<Chunk*> prevDrawList; // #4834: the outgoing drawList, previous LOD selection (LOD pop meter)
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
@@ -157,6 +186,7 @@ public:
     // A body with no terrain that carries a build plot (rocket.h): no gravity, never meshed.
     Planetoid(std::string name, DVec3 worldPos, std::shared_ptr<const EmptyField> empty, float radius);
     bool vehicle = false;                                // a flying rocket: saved by the rocket code, not as a body
+    bool contraption = false;                            // (#3839) a vehicle carrying a lifted contraption: the player collides with it
     bool freeFall = false;                               // moved by other code on a free orbit (stations): its frame falls with gravity (Plan 11 F5)
     DVec3 freeFallAcc{};                                 // (freeFall) its acceleration, set by the code that moves it (stations: their Kepler orbit)
     virtual ~Planetoid();

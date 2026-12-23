@@ -41,7 +41,7 @@ namespace {
 
     // Positions in their own stream (the shadow passes read only them); everything else interleaved.
     // The packed vertex (#302, #480: 28 B with the position, was 64): an octahedral normal (2 x snorm16); the material code
-    // (bits 0-11: the triangle's three palette slots, 12-13: which corner this is; the chunk's palette, in its table entry,
+    // (bits 0-11: the triangle's three palette slots, 12-13: which corner this is, 14: under ground (#4881); the chunk's palette, in its table entry,
     // names each slot's material: up to 16 of 256 per chunk); canopy, the climate (bit fields), ore kind and sky as unorm16;
     // ambient occlusion (#132) as unorm16.
     struct Attr { int16_t nrm[2]; uint16_t code, occ; uint16_t tan[4]; };
@@ -478,7 +478,9 @@ void TerrainArena_Pack(const ChunkMeshData& d, ArenaPacked& out) {
             o.tan[0] = (uint16_t)(variant * 1024 + canopy); o.tan[1] = packed;
             o.tan[2] = un16(d.tangents[i * 4 + 2]); o.tan[3] = un16(d.tangents[i * 4 + 3]);
         } else { o.tan[0] = o.tan[1] = o.tan[2] = 0; o.tan[3] = 65535; }
-        o.occ = d.occlusion.size() >= (size_t)nv0 ? un16(d.occlusion[i]) : 0;
+        float occ = d.occlusion.size() >= (size_t)nv0 ? d.occlusion[i] : 0.0f;
+        if (occ >= 2.0f) { occ -= 2.0f; o.code |= 0x4000; } // (#4881) under ground (voxel.cpp): bit 14
+        o.occ = un16(occ);
     };
     for (int i = 0; i < nv0; ++i) fill(v[i], i);
     if (split) {
@@ -492,7 +494,7 @@ void TerrainArena_Pack(const ChunkMeshData& d, ArenaPacked& out) {
             const uint16_t tri = (uint16_t)(slot[c[0]] | slot[c[1]] << 4 | slot[c[2]] << 8);
             for (int k = 0; k < 3; ++k) {
                 fill(v[next], c[k]);
-                v[next].code = (uint16_t)(tri | k << 12);
+                v[next].code = (uint16_t)(tri | k << 12 | (v[next].code & 0x4000));
                 memcpy(&out.positions[(size_t)next * 3], &d.positions[(size_t)c[k] * 3], 3 * sizeof(float));
                 out.indices[t + k] = (unsigned short)next;
                 ++next;
@@ -571,7 +573,6 @@ ArenaAlloc TerrainArena_Upload(const ChunkMeshData& d) {
     e.iCount = (GLuint)ni; e.iFirst = (GLuint)a.iFirst; e.vFirst = (GLuint)a.vFirst;
     memcpy(e.palette, pk->palette, kPaletteSlots); // #480: the chunk's materials (chunk_cull.comp copies them into its records)
     WriteTable(a.slot, &e, sizeof(e));
-    a.clip = { 1e30f, 1e30f, 1e30f }; a.fade = 0.0f;
     return a;
 }
 
@@ -599,15 +600,17 @@ static void ReportFadeTableWrites() {
     if (gFadeTableWrites) { Profiler_Counter("arena fade table writes", (double)gFadeTableWrites); gFadeTableWrites = 0; }
 }
 
-void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade) {
-    if (!a.valid()) return;
-    if (clip.x != a.clip.x || clip.y != a.clip.y || clip.z != a.clip.z || fade != a.fade) {
-        const float c[4] = { clip.x, clip.y, clip.z, fade };
-        WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip));
-        if (fade != a.fade) NoteFadeTableWrite();
-        a.clip = clip; a.fade = fade;
+void TerrainArena_Queue(int slot, Vector3 clip, float fade) {
+    if (slot < 0) return;
+    if (slot < (int)S.shadow.size()) { // (else: arena shut down, a stale handle)
+        const float* was = S.shadow[slot].clip;
+        if (clip.x != was[0] || clip.y != was[1] || clip.z != was[2] || fade != was[3]) {
+            if (fade != was[3]) NoteFadeTableWrite();
+            const float c[4] = { clip.x, clip.y, clip.z, fade };
+            WriteTable(slot, c, sizeof(c), offsetof(TableEntry, clip));
+        }
     }
-    S.queued.push_back((GLuint)a.slot);
+    S.queued.push_back((GLuint)slot);
 }
 
 int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBody& body, const ArenaCull& cull) {
@@ -873,5 +876,27 @@ TEST(ArenaTableShadow, WriteTableMarksCoalescedRange) {
     EXPECT_EQ(S.shadow[2].iCount, 7u);
     S.shadow.clear();
     S.tableDirty = DirtyRange{};
+}
+
+// (#4869) Queue by slot: the table is written only when clip or fade changed; slots are listed in call order.
+TEST(ArenaQueue, SlotQueueWritesOnlyChangesAndKeepsOrder) {
+    S.shadow.assign(8, TableEntry{});
+    S.tableDirty = DirtyRange{};
+    S.queued.clear();
+    long long lo, hi;
+    TerrainArena_Queue(3, { 1.0f, 2.0f, 3.0f }, 0.5f);
+    S.tableDirty.Take(lo, hi);
+    EXPECT_EQ(lo, 3 * (long long)sizeof(TableEntry) + (long long)offsetof(TableEntry, clip));
+    EXPECT_FLOAT_EQ(S.shadow[3].clip[0], 1.0f);
+    EXPECT_FLOAT_EQ(S.shadow[3].clip[3], 0.5f);
+    TerrainArena_Queue(1, { 0.0f, 0.0f, 0.0f }); // equal to the entry: no write
+    TerrainArena_Queue(3, { 1.0f, 2.0f, 3.0f }, 0.5f);
+    TerrainArena_Queue(-1, { 9.0f, 9.0f, 9.0f }); // no slot: not listed
+    S.tableDirty.Take(lo, hi);
+    EXPECT_EQ(lo, -1);
+    EXPECT_EQ(S.queued, (std::vector<GLuint>{ 3, 1, 3 }));
+    S.queued.clear();
+    S.shadow.clear();
+    gFadeTableWrites = 0;
 }
 #endif

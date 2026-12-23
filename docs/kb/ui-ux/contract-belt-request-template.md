@@ -20,4 +20,4 @@ A new client-requested plot operation (the proposal's example: free objects, #32
    NoPlot, NoPart, Reach (`InBuildReach`), Claim (`ClaimBlocks`), Blocked, Cost. Inventory changes are captured
    in a `before` map; the tail broadcasts the edit, spends a part token and sends `SendInventoryDeltas`.
 3. **Client apply:** `NetClient_ApplyBeltEdit` (src/space/netclient.cpp), which refuses an edit with belt id 0.
-4. **Protocol:** a new op changes the wire format: bump `kNetProtocol` (`core.recipe-new-part-type` step 5).
+4. **Protocol:** a new op changes the wire format: add a protocol file (`core.recipe-new-part-type` step 5).

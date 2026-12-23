@@ -8,7 +8,7 @@ sources: ["src/engine/plots.cpp:Plot::collideCells", "src/engine/plots.cpp:Close
 paths: [src/engine/plots.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 2b63374d Space cards p2-3893-batch6
+verified: 2026-12-22 1b75574b kbs1-g2
 status: draft
 ---
 **Symptom.** A spec or test expects `Plot::collideCells`'s contact normal (src/engine/plots.cpp) to be the cell's face normal and gets a different direction.

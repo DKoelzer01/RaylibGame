@@ -15,8 +15,8 @@ This area is shell, PowerShell, YAML and one Python bot; none of it is in `game.
 the header comment: read the header before you describe or change one.
 
 **Where checks run (`.github/CI.md`).**
-- **Hosted CI** (`.github/workflows/pr-checks.yml`, GitHub's runners, every PR): static checks, Windows and Linux
-  builds, `game_tests`, 8 null-GL scenario shards; the one required check is `CI ok`. See `tools-and-ci.hosted-ci`,
+- **Hosted CI** (`.github/workflows/pr-checks.yml`, GitHub's runners, every PR): static checks, Linux and Windows
+  builds (PRs into `staging` skip Windows), `game_tests`, 8 null-GL scenario shards; the one required check is `CI ok`. See `tools-and-ci.hosted-ci`,
   `tools-and-ci.static-checks`, `tools-and-ci.nogl-shards`.
 - **The runner** (`.github/workflows/selfhosted.yml`, GPU containers on deweyserver; never a `pull_request` trigger):
   the GPU bit-exact check, headless scenarios, server and join tests, the headless regression. A `plan` job picks a
@@ -38,7 +38,7 @@ auto-merge and, as the merge train, tests each batch of merges with one runner r
   See `tools-and-ci.hooks-map`.
 - `tools/slot.sh`: one session runs the game at a time. See `tools-and-ci.machine-slot`.
 - `tools/quiet.sh`, `tools/testrun.sh`, `tools/summarize_log.sh`: output kept out of context
-  (`tools-and-ci.quiet-and-testrun`). `tools/sandbox.sh`: build and run on deweyserver (`tools-and-ci.sandbox`).
+  (`tools-and-ci.quiet-and-testrun`). `tools/sandbox.sh`: build and run in the local or devbox sandbox (`tools-and-ci.sandbox`).
   `tools/ci/prereview.sh`: the check before `ready` (`tools-and-ci.prereview`).
 - `tools/coord/`: the coordinator's scripts (restarts, disk sweep, PR sweep, alerts). See `tools-and-ci.coord-map`.
 

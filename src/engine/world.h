@@ -143,6 +143,10 @@ uint64_t WorldFingerprint(const Scene& world);
 // Takes the fingerprint's density samples on a worker and keeps them per field, so a join's WorldFingerprint is a hash of
 // kept numbers (#2735: the planet's 294 samples took 28-46 s on a server and held the main thread through the join).
 void WorldFingerprint_Warm(const Scene& world);
+// (#2824) A server that will warm up says so before it listens; until those samples are in, a join is told to retry
+// (WorldFingerprint would hold the main thread for them).
+void WorldFingerprint_ExpectWarm();
+bool WorldFingerprint_Ready();
 // Drops the whole world (jobs, machines, water, rings, bodies and their GPU meshes): quitting to the main menu (#270).
 void unloadWorld(Scene& world);
 void BeginWorldStreaming();            // for games that add bodies themselves: WorldIdle() waits for them
@@ -255,6 +259,10 @@ int BackupsKept();
 std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;
+// A WorldJobs() job at this priority or above is background: WorldIdle() does not wait for it, and it starts after every
+// view build. Preload-ring builds (#296) queue at this plus their distance rank.
+constexpr float kBackgroundPriority = 1e7f;
+
 JobSystem& WorldJobs(); // the shared worker pool (chunk builds, foliage tiles)
 bool WorldJobs_Closed();   // the pool was shut down and is gone (#4978)
 void WorldJobs_ReopenForTests(); // unit tests only: lets WorldJobs() build a pool again after a shutdown

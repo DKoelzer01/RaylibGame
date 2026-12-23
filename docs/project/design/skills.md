@@ -34,7 +34,9 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
   Level 99 opens the skill's signature capstone and a cosmetic mark.
 - Past 99: each level gives a point for infinite perks with greatly diminished returns: bonus = max x (1 - 0.97^n)
   (GUESS), several per skill; the XP cost also doubles every 7 levels.
-- Synergy perks need two skills at 30+ (e.g. spear and shield).
+- Synergy perks need two skills at 30+ (e.g. spear and shield). Built (#3362): Phalanx (Polearms + Shields), Juggernaut
+  (Blunt + Armour), Skirmisher (Knives and Unarmed + Thrown), `synergy` rows in skills.txt, no point cost, numbers GUESS.
+  Riposte would come next.
 - Abilities cost stamina (or power) and have a cooldown; one per held weapon, bound from the family's learned abilities.
 - Respec: the craftable item (2026-11-18), refunding points inside one skill.
 
@@ -55,7 +57,7 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 - Movement and survival: Athletics, Survival, Piloting (new; coordinate with space).
 - Example keystones (all in the drafts): Blades Duellist (parries refund all stamina; plain blocks give no protection) or
   Reaver (heavies bleed and heal; no parry); Excavation Vein Miner (breaks a whole vein; wear x3, stamina x2) or Surgeon;
-  Smithing Masterwork (quality to 120%; double the strikes) or Mass Forge.
+  Smithing Masterwork (quality above the 130% cap, 140% GUESS; double the strikes) or Mass Forge.
 
 ### Endgame scaling (with design/endgame.md)
 - Enemies scale by place (planet < moon < ring, depth, POI tier, elites), plus endless challenge tiers inside trials.
@@ -73,6 +75,12 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 6. Gathering and crafting trees, new skills (Fishing, Husbandry, Smithing, Cooking, Alchemy, Engineering, Piloting).
 7. Synergy perks; Magic schools with #1001.
 
+## Built: the Smithing tree, tiers 1-3 (#3361 slice 2)
+Quality cap (Steady Hand, Fine Work: up to +15, never past 130; no effect from level 25), anvil repair (Careful Mending,
+Master Mender: up to +25% of durability on top of half) and metal saved (Bar Saver, Thrifty Smith: up to 25% chance a
+forged head keeps one unit). All numbers GUESS. The host computes them for a joined smith; no save or protocol change. The
+keystones (Masterwork, Mass Forge) are not built.
+
 ## Built: slice 1, the framework (#167)
 What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where it settles the design:
 - Curve: the RuneScape table above, cached to level 500 and summed beyond (no cap). Level 1 is 0 XP, so a skill with no XP is
@@ -87,6 +95,8 @@ What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where i
   client runs `Skills_ValidateSlots` on it); a click on Slot or Unslot sends `SkillSlot` (NetMsg 65, kNetProtocol 96) and the
   host decides with `Skills_ApplySlot` (swap range at the remote player's feet, then the slot rules) and answers with a
   SkillState. A refusal is a chat line. Test: scenario `net/skill-slot`.
+- Retraining joined (#5648): the client sends `SkillSpend` with `retrain:<skill id>`; the host runs `Skills_Retrain` (one manual
+  from the inventory it keeps, nothing with no points spent) and answers with SkillState and InventoryDelta. Same test.
 - Swap rule: `Skills_SwapBlocked()` reads the hook `gSkillNearestStation` (m to the nearest crafting station, bed or camp;
   within `kSkillSwapRange` = 4 m allows a swap). `SkillPlay_Init` sets the hook (#3376): `SkillPlay_Step` scans the plots of
   every body 4 times a second for the nearest Campfire, Bed, ResearchTable, Furnace, Kiln or Anvil (`SkillPlay_IsStationPart`,
@@ -144,6 +154,27 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   (Polearms, thrown-spear damage), every tier 4+ node. (Projectile speed, crit chance and damage, and arrow and thrown recovery
   are built: "Cheap stat nodes" below.)
 - Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
+
+## Built: Cooking (#3361)
+- XP (GUESS): 5 per food a campfire finishes, to the player who started the cook (user, 2026-12-22): who put the food on
+  a fire that had nobody's, or who set a stopped one going. Relighting pays only the hand-loaded food; food taken back
+  stops counting. Belt-fed food and charcoal pay nothing. Host-counted.
+- Tiers 1-3 (GUESS): campfire cook speed +10% x3 and +25% (same fuel); cooked food you eat fills +10% x3 and +25%.
+- The cook is not saved: food still on the fire at a load pays no XP. A plot in the far summary sim pays none either.
+- Not built: upper tiers, keystones.
+
+## Built: Husbandry (#3361 slice 3)
+- XP (GUESS): 3 for a feed that turns an unfed animal fed, 5 for collecting wool, milk or eggs. Host and joined players.
+- Tiers 1-3 (GUESS): breeding speed +10% x3 and +25%; product yield +10% x3 and +25%. The breeding perk takes its share off
+  the feeder's animal's remaining 5-minute wait at the feed (kept in the saved breed time: no save or net change).
+- Not built: taming and a companion (no design), XP for a birth (no owner is recorded), upper tiers and keystones.
+
+## Built: upper tiers for the gathering, movement and building trees (#3361 slice 1)
+Excavation, Woodcutting, Foraging, Farming, Building, Athletics and Survival have tier 4 and tier 5 passives (15 ranks of 1%;
+wear, hunger and cold 10 ranks of 2%) and infinite perks (max 10-20%), only on stats the game already reads. All numbers
+GUESS. No keystones, abilities or capstones; no save or protocol change.
+- Joined players: hunger, cold and fall_safe perks do not act for them (survival.cpp reads them for the local player only).
+- Test: unit `SkillsData.TheOldTreesReachTheUpperTiers`.
 
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).

@@ -3,7 +3,7 @@
 
 #include <string>
 #include <vector>
-#include "plots.h" // Part, held by value in PartEdit (#1684)
+#include "plots.h" // Part, held by value in PartEdit (#1684); FreeXform (#3289)
 #include "composed.h" // AnvilStrike (#1613)
 #include "forge.h" // ForgeMove (#1613 slice 3)
 
@@ -33,6 +33,22 @@ struct Vector3;
 // the ground: snapping to a nearby plot's grid or starting a new plot), LMB removes a part and
 // refunds it. Parts cost their material (bricks, planks, iron plate...). A part placed against the ground clears the
 // terrain inside its cells and fills the ground under them, so it neither floats nor sinks.
+// (#3289) Free placement of decor (IsFreePlaceable): the build keys' nudge and turn. Single player only: no net message
+// carries a free transform. dx/dz: 1/16-cell steps along the plot's x and z; dyaw: 0.1 degrees.
+struct DecorDelta { int dx = 0, dz = 0, dyaw = 0; };
+struct DecorPose { Int3 cell; FreeXform x; };
+struct PlayerInput;
+// Writes x to the part just placed: found by its footprint cell, as a turned part's origin is another cell. False: none there.
+bool BuildTool_SetPlacedFree(Plot& plot, const Part& placed, const FreeXform& x);
+// A free item nudged into another cell leaves the crosshair: the build keys stay on it while the view stays put.
+struct DecorHold { const Plot* plot = nullptr; int part = -1; Vector3 eye{}, look{}; }; // eye/look: body-local
+// The held item's plot, or null once the view turned or stepped away or the item is gone.
+Plot* BuildTool_DecorHeld(const DecorHold& hold, const PlotSet& set, Vector3 eye, Vector3 look);
+// This frame's keys: the nudge keys relative to `forward` (the plot axis away from the viewer), R/V turn; Shift: fine steps.
+DecorDelta BuildTool_DecorKeys(const PlayerInput& in, Int3 forward);
+// The pose moved by d: an offset past a cell's edge carries into the next cell, the yaw wraps into 0..3599.
+DecorPose BuildTool_DecorNudge(Int3 cell, FreeXform x, DecorDelta d);
+
 struct BuildToolState {
     bool active = false;
     int part = 0;           // PartType
@@ -41,6 +57,7 @@ struct BuildToolState {
     int autoPart = -1;          // the part the automatic facing was last reset for (another part: automatic again)
     int material = 0;       // BuildMaterial index for shapes
     int variant = 0;        // (#1427 L7a) a machine item's variant step (its Part::material)
+    DecorDelta decor;       // (#3289) what the keys added to the next decor item (another part or G: none)
     float reach = 8.0f;
 };
 extern BuildToolState& buildTool; // the local PlayerSession's (#313)
@@ -65,6 +82,7 @@ bool BuildTool_AimingUsable();
 PartType BuildTool_AimedType();    // tests: the part type aimed at (Count: none)
 void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type); // (#1796 tests) pin the on-foot aim on a placed part until BuildTool_TestAimClear(); scenarios only
 void BuildTool_TestAimClear(); // (#1796 tests) release the pinned aim
+int BuildTool_TestPartsHudDraws(int& kinds); // (#1796 tests) frames a controller's parts list has drawn; kinds: its part rows in the last
 int BuildTool_AutoOrient(int partType, Int3 target); // (#196, #1578) the automatic facing: the part's front toward target
 int BuildTool_AimOrient();        // the aimed placement's orientation (0..23), -1 without an aim (#196 test)
 // The aimed placement for tests (#550/#551): the plot it goes into (null: a new plot at newOrigin, body-local) and its
@@ -78,7 +96,7 @@ void BuildTool_NotePlacedByPlayer(Planetoid& body, const Plot& plot, const Part&
 void BuildTool_LayFoundation(Planetoid& body, Plot& plot, const Part& part);
 // (#1167) Many parts at once (a blueprint): between Begin and End the foundations' terrain edits are gathered and applied in
 // one batch at End (each part's own batch re-dirtied the same chunks again and again: a freeze on a big blueprint).
-void BuildTool_BeginFoundationBatch();
+void BuildTool_BeginFoundationBatch(bool always = false); // always: whatever RAYLIBGAME_BLUEPRINT_BATCH says (#5621)
 void BuildTool_EndFoundationBatch(Planetoid& body);
 void BuildTool_TakeFoundationBatch(std::vector<TerrainEdit>& out); // (#1791) ends the batch, its edits appended to out (the caller folds them)
 // (#1183) Foundations queued by a placement land over the next frames: each frame applies them within budgetMs (0: all
@@ -91,7 +109,7 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part);
 // Set while joined to a server (#330): a place or break is sent as a request instead of applied and paid here. place:
 // `plot` (null: a new plot at newOrigin, body-local) and the part; break: `plot` and partIndex.
 #include <functional>
-using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex)>;
+using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex, Vector3 facing)>; // facing: a new plot's heading (#5128)
 extern BuildToolNetEdit gBuildToolNetEdit;
 // (#1429 PR 3) The wrench on a multiblock controller. Set while joined: asks the server to form it (its verdict comes back as
 // a PlotEdit, which calls BuildTool_NoteFormed). Unset (solo, or a host's own player): the player's own game forms it, and a host tells its clients.

@@ -1,0 +1,2 @@
+MachineAction 21 (turn a hand crank, repeated while held); MachineAction 6/7 (watch, unwatch) accepted on a shaft, cog,
+crank or gauge; MsgMachineView gains jam, capacity and demand after the stress percent (#1311).

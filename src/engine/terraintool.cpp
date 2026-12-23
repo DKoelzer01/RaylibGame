@@ -7,12 +7,14 @@
 #include "playerinput.h"
 #include "inventory.h"
 #include "audio.h"
+#include "playercues.h"
 #include "particles.h"
 #include "player.h"
 #include "worldtypes.h"
 #include "tools.h"
 #include "plots.h"
 #include "fluid.h"
+#include "factorywater.h"
 #include "ores.h"
 #include "plantedfault.h"
 
@@ -117,7 +119,7 @@ namespace {
     }
 
     void GiveDrops(const PlantDrops& d) {
-        for (const auto& [item, n] : d.items) inventory.add(item, n);
+        for (const auto& [item, n] : d.items) inventory.pickUp(item, n); // (#5637)
         ShowDrops(d);
     }
     void ShowDrops(const PlantDrops& d) {
@@ -207,10 +209,13 @@ bool TerrainTool_Bucket(Scene& world) {
             const Vector3 q = Vector3Add(world.camera.position, Vector3Scale(dir, s));
             if (!IsUnderwater(world, q)) continue;
             found = true;
-            if (Fluid::Take(body, body.toLocal(q), 1.0f, 1.5f) >= 0.5f && inventory.remove("bucket", 1)) {
+            const Vector3 at = body.toLocal(q);
+            const int64_t um = factorywater::Scoop(body, at); // (#5768) S0's water first
+            const bool got = um == factorywater::kNotS0 ? Fluid::Take(body, at, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0;
+            if (got && inventory.remove("bucket", 1)) {
                 inventory.add("water_bucket", 1);
                 terrainTool.heldTool = "water_bucket";
-                Audio_Play(Sfx::Pickup, 0.6f, 0.6f);
+                PlayerCue_Play(PlayerCue::WaterScoop);
                 Toast("Bucket filled (1 m^3): RMB pours it");
                 if (terrainTool.swapHeld) terrainTool.swapHeld(from, "water_bucket", "scoop");
             } else Toast("Not enough water here");
@@ -221,14 +226,19 @@ bool TerrainTool_Bucket(Scene& world) {
     } else {
         const Vector3 up = Vector3Normalize(hit.local);
         const int poured = Fluid::BucketKind(from); // the kind the bucket holds
-        Fluid::Pour(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.6f)), 1.0f, poured);
+        const Vector3 at = Vector3Add(hit.local, Vector3Scale(up, 0.6f));
+        // (#5768) S0 takes water only; other kinds stay in the old sim.
+        const int64_t um = poured == 0 ? factorywater::Tip(*hit.planetoid, at) : factorywater::kNotS0;
+        if (um == 0) { Toast("No room to pour here"); return true; }
+        if (um == factorywater::kNotS0) Fluid::Pour(*hit.planetoid, at, 1.0f, poured);
         ParticleBurst splash;
         splash.kind = ParticleKind::Splash; splash.color = poured > 0 ? Color{ 255, 140, 40, 230 } : Color{ 150, 190, 235, 220 };
         splash.count = 18; splash.size = 0.08f; splash.life = 0.9f; splash.speed = 2.5f; splash.spread = 0.7f;
         Particles_Emit(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.3f)), splash);
         if (inventory.remove(from, 1)) inventory.add("bucket", 1);
         terrainTool.heldTool = "bucket";
-        Audio_Play(Sfx::Dig, 0.5f, 1.6f);
+        if (poured > 0) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#5252: the splash is water's)
+        else PlayerCue_Play(PlayerCue::WaterPour);
         if (terrainTool.swapHeld) terrainTool.swapHeld(from, "bucket", "pour");
     }
     }
@@ -295,7 +305,7 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     }
     // Buckets (Plan 4, F5): RMB with an empty bucket scoops 1 m^3 of water (static or flowing) from
     // the first water along the view within reach; RMB with a full one pours it where you look.
-    const bool bucket = terrainTool.heldTool == "bucket" || terrainTool.heldTool == "water_bucket";
+    const bool bucket = terrainTool.heldTool == "bucket" || Fluid::BucketKind(terrainTool.heldTool) >= 0; // (#5567) lava_bucket too
     if (bucket && in.hit(Act::Secondary)) TerrainTool_Bucket(world);
 
     digging = gPrimaryLatch.allows(in.down(Act::Primary)) && !terrainTool.aimingThrow; // (#895: not after a break, until the button is pressed again; #1221: LMB throws)
@@ -427,8 +437,8 @@ static void CheckOreVein(Planetoid& p, Vector3 local) {
     const char* item = PlanetField::OreKindName(kind);
     const float amount = (float)left.size() * kStep * kStep * kStep * 2.0f * p.scale * p.scale * p.scale; // 2 items a m^3, as digging
     if (item) {
-        inventory.addFractional(item, amount);
-        Toast(TextFormat("The rest of the vein comes loose: %.0f %s", amount, item));
+        if (const double got = inventory.pickUpFractional(item, amount); got > 0.0)
+            Toast(TextFormat("The rest of the vein comes loose: %.0f %s", got, item));
     }
     Audio_Play(Sfx::Dig, 0.7f, 0.7f);
 }
@@ -478,7 +488,7 @@ static bool BrushStroke(bool digging) {
     Planetoid& p = *hit.planetoid;
     const float r3 = terrainTool.brushRadius * terrainTool.brushRadius * terrainTool.brushRadius;
     if (digging) {
-        inventory.addFractional(hitItem, terrainTool.digStrength * r3 * 0.15f);
+        inventory.pickUpFractional(hitItem, terrainTool.digStrength * r3 * 0.15f);
         Audio_Play(Sfx::Dig, 0.5f, 0.85f + 0.3f * (float)GetRandomValue(0, 100) / 100.0f);
         ++terrainTool.swings;
     } else {
@@ -498,7 +508,7 @@ static bool BrushStroke(bool digging) {
 
 // The mining sphere for the current hit: centred on the surface point, the tool's radius.
 // Rock and ore under the crosshair (skills: Mining's perks act on a pickaxe there, #883).
-static bool HitRock() { return hasHit && (hit.material == VoxelMaterial::Rock || (hit.material >= VoxelMaterial::Granite && hit.material <= VoxelMaterial::Marble)); }
+static bool HitRock() { return hasHit && VoxelMaterialBedrock(hit.material); }
 static bool HitOre() { return hasHit && hit.material == VoxelMaterial::Ore; }
 int SkillScaled(int n, const char* stat, const std::function<float(const char*)>& by) {
     const double v = n * (double)(by ? by(stat) : SkillStat(stat));
@@ -511,7 +521,7 @@ int SkillScaled(int n, const char* stat, const std::function<float(const char*)>
 DigPerkScale TerrainTool_DigPerkScale(bool pickaxe, int material, const std::function<float(const char*)>& stat) {
     const VoxelMaterial m = (VoxelMaterial)material;
     const bool ore = m == VoxelMaterial::Ore;
-    const bool rock = m == VoxelMaterial::Rock || (m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble);
+    const bool rock = VoxelMaterialBedrock(m);
     const auto s = [&](const char* name) { return stat ? stat(name) : 1.0f; };
     DigPerkScale k;
     if (pickaxe && (rock || ore)) { k.rate = s("rock_speed") * (ore ? s("ore_speed") : 1.0f); k.radius = s("rock_radius"); }
@@ -756,13 +766,13 @@ bool TerrainTool_Stroke(bool dig) {
     DigYield got = TerrainTool_DigYield(p, centre, r, hit.local, softOnly);
     // (#883) Mining's perks: more ore, more stone of the rock's own kind
     TerrainTool_ScaleYield(got, SkillStat("ore_yield"), SkillStat("stone_yield"));
-    for (auto& kv : got.items) inventory.addFractional(kv.first, kv.second);
+    for (auto& kv : got.items) inventory.pickUpFractional(kv.first, kv.second); // (#5637)
     if (gSkillEvent) { // (#883) XP: the stroke's kind, and a gem
         gSkillEvent(got.ore ? "ore_stroke" : rockHit && !softOnly ? "rock_stroke" : "soil_stroke", 1.0, hit.local);
         if (got.gem) gSkillEvent("gem", 1.0, hit.local);
     }
-    if (got.gem) { inventory.add(got.gem, 1); Toast(TextFormat("+1 %s!", got.gem)); }
-    if (got.seed) { inventory.add(got.seed, 1); Toast(TextFormat("+1 %s from the grass", got.seed)); }
+    if (got.gem && inventory.wanted(got.gem, 1) > 0.0) { inventory.pickUp(got.gem, 1); Toast(TextFormat("+1 %s!", got.gem)); }
+    if (got.seed && inventory.wanted(got.seed, 1) > 0.0) { inventory.pickUp(got.seed, 1); Toast(TextFormat("+1 %s from the grass", got.seed)); }
     TerrainEdit e{};
     e.center = centre;
     e.radius = r;
@@ -1045,13 +1055,13 @@ bool TerrainTool_DigAt(Planetoid& p, Vector3 local) {
     const VoxelMaterial m = p.field->material(local, base);
     const char* item = ItemAt(p, local, m);
     if (!terrainTool.terraform && !DigRuleFor(HeldTool(), m, item).can) return false;
-    if (const float y = m == VoxelMaterial::Ore ? Ores_YieldOfItem(item) : 1.0f; y < 1.0f) inventory.addFractional(item, y); // (#1474) gems
-    else inventory.add(item, 1);
-    if (strcmp(item, "dirt") == 0) inventory.addFractional("gravel", 0.2f); // stones in the soil
+    if (const float y = m == VoxelMaterial::Ore ? Ores_YieldOfItem(item) : 1.0f; y < 1.0f) inventory.pickUpFractional(item, y); // (#1474) gems
+    else inventory.pickUp(item, 1);
+    if (strcmp(item, "dirt") == 0) inventory.pickUpFractional("gravel", 0.2f); // stones in the soil
     const bool stratum = m >= VoxelMaterial::Granite && m <= VoxelMaterial::Marble; // #587: the item is its rock already
     if (strcmp(item, "stone") == 0 && !stratum) if (const auto* pfk = dynamic_cast<const PlanetField*>(p.field.get())) { // its kind of stone
         const char* k = pfk->stoneKind(local);
-        if (strcmp(k, "stone") != 0) inventory.addFractional(k, 0.4f);
+        if (strcmp(k, "stone") != 0) inventory.pickUpFractional(k, 0.4f);
     }
     ApplyTerrainEdit(p, TerrainEdit{ local, 1.2f, -0.6f }, EditCause::Test);
     return true;

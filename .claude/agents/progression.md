@@ -22,7 +22,7 @@ Hard rules (each has its card; read the card before relying on the rule):
 4. The summary sim never makes more than the full sim would; a new machine behaviour gets an oracle test against the
    full sim before it runs far. (`progression.invariant-summary-never-more`, `progression.plot-modes-summary`)
 5. New part types append at the end of `PartType`; saves name parts through a palette, but `NetPart::type` and the
-   range predicates still need the order, and each new part takes a `kNetProtocol` reservation. The same append-only
+   range predicates still need the order, and each new part adds a `src/engine/protocol/<issue>-<slug>.txt` file. The same append-only
    rule holds for casing, hatch and controller lines in `multiblocks.txt` and opener numbers in `cache_openers.txt`.
    (`progression.invariant-part-types-append`, `progression.recipe-add-machine`, `progression.multiblocks`)
 6. A saved machine's recipe is a bare table index (#3001 (saved recipe index loaded unchecked)): a new recipe row

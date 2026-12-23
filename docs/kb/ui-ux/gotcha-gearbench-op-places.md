@@ -17,4 +17,4 @@ Adding an op to `NetMsg::GearBench` (fields op/item/data/affix) means widening a
 3. `GearBenchPlay_Apply` in gearbenchplay.cpp: refuses with "unknown bench action" (the string a test can assert), then dispatches per op.
 4. The MsgGearBench lines in `NetProto_Test()` (see ui-ux.gotcha-netproto-selftest-filter).
 
-The host (`case NetMsg::GearBench` in hostserver.cpp) passes op straight to `GearBenchPlay_Apply`: no change there. On staging the ranges were 1..6 (op 5 affix transfer #3604, op 6 socket #3354) at 2026-12-10; the NetClient and Apply ranges are literal numbers, so grep for them. A new layout also needs the kNetProtocol reservation (ui-ux.invariant-protocol-bump-reservation).
+The host (`case NetMsg::GearBench` in hostserver.cpp) passes op straight to `GearBenchPlay_Apply`: no change there. On staging the ranges were 1..6 (op 5 affix transfer #3604, op 6 socket #3354) at 2026-12-10; the NetClient and Apply ranges are literal numbers, so grep for them. A new layout also needs you to add a protocol file (ui-ux.invariant-protocol-bump-reservation).
