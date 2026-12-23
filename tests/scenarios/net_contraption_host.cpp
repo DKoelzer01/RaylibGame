@@ -1,6 +1,7 @@
 // net/contraption-host (#3839): a game is opened to others while a piston holds a kiln and a chest in the air. The lifted
 // load goes back where it was lifted before anyone is sent the world; a client joins, leaves and joins again; once hosting
 // stops the drive lifts it again and finishes. Same part indices and items throughout, one drive, no body left over.
+// The drive's shaft speed is given to it directly (contraption/piston covers the rotation network).
 // (--host; needs a GameNetworkingSockets build, else one SKIP check passes. Hosting is stopped first so the drive can lift.)
 #include "scenario.h"
 #include "buildtool.h"
@@ -24,7 +25,7 @@ void RealTime() { // a frame at most every 1/60 s of wall time (see net/late-joi
     next = std::max(now, next) + 1.0 / 60.0;
 }
 constexpr uint16_t kPort = 27958;
-struct State { NetClient bob, bob2; uint32_t plotId = 0; Int3 base{}; int kiln = -1, chest = -1, shaft = -1, parts = 0; bool skip = false; double t0 = 0.0; } S;
+struct State { NetClient bob, bob2; uint32_t plotId = 0; Int3 base{}; int kiln = -1, chest = -1, parts = 0; bool skip = false; double t0 = 0.0; } S;
 
 Plot* PlotOf(ScenarioCtx& c) { return c.body->plots ? c.body->plots->byId(S.plotId) : nullptr; }
 int Count(const std::vector<std::pair<std::string, int>>& slots, const std::string& item) {
@@ -67,6 +68,18 @@ bool Synced(ScenarioCtx& c, NetClient& n) {
     if (c.clock - S.t0 > 50.0) c.fail(TextFormat("bob not in the game after 50 s (%s)", NetClient_StateName(n.state)));
     return false;
 }
+// (#5665) The shaft turns the piston out, whether or not the drive is engaged.
+void Turn(ScenarioCtx& c) {
+    gContraptionSpeed = [world = &c.world](uint64_t netId, uint32_t plotId, int drive, int& milli) {
+        for (const auto& o : world->objects) {
+            auto* b = dynamic_cast<Planetoid*>(o.get());
+            const Plot* p = b && b->netId == netId && b->plots ? b->plots->byId(plotId) : nullptr;
+            RotationPartMsg m;
+            if (p && drive < (int)p->parts.size() && RotationPlot_Describe(p->parts[drive], drive, m)) { milli = 12750 * m.axisSign; return true; }
+        }
+        return false;
+    };
+}
 // Offline: build the drive with its load and wait until it is in the air.
 bool LiftStep(ScenarioCtx& c) {
     c.waitingFor("an idle world");
@@ -93,7 +106,7 @@ bool LiftStep(ScenarioCtx& c) {
         Factory::WaitTicks(40);
         Contraption r;
         if (!c.check("the drive registers", Contraption_Assemble(*p, c.body->netId, piston, r))) return true;
-        S.shaft = p->place({ PartType::Shaft, { b.x, b.y, b.z - 1 }, 0, 0 });
+        Turn(c);
         S.parts = p->partCount();
         return false;
     }
@@ -138,6 +151,7 @@ SCENARIO("net/contraption-host") {
         c.waitingFor("the piston out");
         if (Contraption_All().empty() || Contraption_All()[0].state != kContraptionIdle || Contraption_All()[0].progress != kPistonStroke) return false;
         OnPlot(c, "landed", 2);
+        gContraptionSpeed = nullptr;
         return true;
     });
 }
@@ -206,6 +220,7 @@ SCENARIO("net/contraption-host-filled") {
         c.between("clay plus bricks/2 in the kiln", Count(v.inSlots, "clay") + Count(v.outSlots, "brick") / 2, 39, 40);
         NetClient_Disconnect(S.bob);
         Host_Stop();
+        gContraptionSpeed = nullptr;
         return true;
     });
 }
