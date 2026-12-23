@@ -20,6 +20,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "worldtypes.h"
 #include "ring.h"
 #include "factory.h"
+#include "settlementfood.h" // (#3780) hand marks move with a plot
 #include "frames.h"
 #include "researchgate.h"
 #include "deltav.h"
@@ -296,6 +297,7 @@ namespace {
         const uint32_t fromPlot = plot->id;
         Plot* placed = body.plots->adopt(std::move(plot));
         Factory::MovePlot(veh->id, fromPlot, body.id, placed->id); // its machines (a cargo chest) come along
+        SettlementFood_MovePlot(veh->netId, fromPlot, body.netId, placed->id); // (#3780)
         for (const Part& p : placed->parts)
             if (p.type != PartType::Count && !placed->cells.count({ p.origin.x, p.origin.y - 1, p.origin.z })) BuildTool_LayFoundation(body, *placed, p);
         padBody = body.id;
@@ -369,7 +371,9 @@ namespace {
         plot->up = { 0, 1, 0 };
         plot->north = { 0, 0, -1 };
         const uint32_t fromPlot = plot->id;
-        Factory::MovePlot(body->id, fromPlot, veh->id, veh->plots->adopt(std::move(plot))->id); // its machines fly along
+        const uint32_t toPlot = veh->plots->adopt(std::move(plot))->id;
+        Factory::MovePlot(body->id, fromPlot, veh->id, toPlot); // its machines fly along
+        SettlementFood_MovePlot(body->netId, fromPlot, veh->netId, toPlot); // (#3780)
         vehicleId = veh->id;
         com = originW + DVec3(Vector3RotateByQuaternion(comLocal, rot));
         vel = body->surfaceVelocity((com - world.renderOrigin).toFloat());
@@ -758,6 +762,11 @@ namespace {
 Scene* gWorld = nullptr;
 void Rocket_Init(Scene* world) { gWorld = world; Load(); }
 bool Rocket_Boarded() { return state != RocketState::None; }
+float Rocket_EngineLevel() {
+    if (state != RocketState::Flying || throttle <= 0.0f) return 0.0f;
+    const Plot* p = VehiclePlot();
+    return p && p->fuel > 0.0f && Rocket_Stats(*p, nullptr).thrust > 0.0f ? throttle : 0.0f; // dry or broken: silent
+}
 float Rocket_Warp() { return state == RocketState::Flying ? kWarps[warpLevel] : 1.0f; }
 bool Rocket_MapView() { return state != RocketState::None && mapView; }
 void Rocket_SetMapView(bool on) { mapView = on; }
@@ -1336,6 +1345,11 @@ void Rocket_Reset() {
     temperature = maxTemperature = 20.0f;
     overheat = 0.0;
     mapView = false;
+    plannedDvPrograde = 0.0; // (#5516) the planner's burn and target, and the on-foot aim, are the old world's
+    plannedTarget = 0;
+    aimBody = 0;
+    aimPlot = 0;
+    aimCockpit = false;
     flightTime = 0.0;
     peakAltitude = 0.0;
     soundingMarked = false;
@@ -1414,7 +1428,9 @@ bool Rocket_LoadLine(const char* tok, FILE* f) {
 void Rocket_DamagePart(Plot& plot, int part, float amount) {
     if (part < 0 || part >= (int)plot.parts.size() || plot.parts[part].type == PartType::Count) return;
     float& d = plot.damage[part];
+    const float before = d;
     d = std::clamp(d + amount, 0.0f, 1.0f);
+    if (d != before) ++plot.damageVersion;
 }
 
 bool Rocket_UseRepairKit() {
@@ -1437,7 +1453,7 @@ bool Rocket_UseRepairKit() {
             }
         }
     }
-    if (!best || best->damage.empty()) { GameUI_Toast("No damaged rocket within reach"); return false; }
+    if (!best || best->damage.empty()) { GameUI_Toast("No damaged part within reach"); return false; }
     auto worst = best->damage.begin();
     for (auto it = best->damage.begin(); it != best->damage.end(); ++it) if (it->second > worst->second) worst = it;
     if (worst->second <= 0.0f) { GameUI_Toast("Nothing here needs repair"); return false; }
@@ -1445,6 +1461,7 @@ bool Rocket_UseRepairKit() {
     worst->second = std::max(0.0f, worst->second - 0.5f);
     GameUI_Toast(TextFormat("Repaired the %s: %.0f%% damaged", PartName(best->parts[part].type), worst->second * 100.0f));
     if (worst->second <= 0.0f) best->damage.erase(worst);
+    ++best->damageVersion;
     Audio_Play(Sfx::Craft, 0.6f, 0.9f);
     return true;
 }
@@ -1548,6 +1565,7 @@ bool Rocket_Dock() {
     const uint32_t fromPlot = plot->id;
     Plot* placed = st->plots->adopt(std::move(plot));
     Factory::MovePlot(veh->id, fromPlot, st->id, placed->id);
+    SettlementFood_MovePlot(veh->netId, fromPlot, st->netId, placed->id); // (#3780)
     padBody = st->id;
     padPlot = placed->id;
     for (auto it = world.objects.begin(); it != world.objects.end(); ++it)
@@ -1675,6 +1693,20 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
+    plannedDvPrograde = 30.0;
+    plannedTarget = 7;
+    aimBody = 3;
+    aimPlot = 4;
+    aimCockpit = true;
+    Rocket_Reset();
+    EXPECT_EQ(plannedDvPrograde, 0.0);
+    EXPECT_EQ(plannedTarget, 0u);
+    EXPECT_EQ(aimBody, 0u);
+    EXPECT_EQ(aimPlot, 0u);
+    EXPECT_FALSE(aimCockpit);
 }
 
 TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {

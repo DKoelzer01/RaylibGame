@@ -55,10 +55,11 @@ done
 for c in "${cpids[@]}"; do wait "$c"; done
 # (#2261) A later join under a new name loads the world's bake (the playtest's rejoin baked 284 s): carol has no
 # client_carol.sav.erosion, so "loaded" can only be the world_* file alice and bob share.
-fail_cache=""
-if [ -f "$tmp/host.sav.erosion" ]; then
-    RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 RAYLIBGAME_JOIN_LINGER=0 RAYLIBGAME_JOIN_TEAM=0 RAYLIBGAME_JOIN_CREATURE=0 \
+fail_cache=""; fail_clock=""
+# (#797) carol's clock also snaps 3 s as she takes the server's state (a late pong): no big correction may follow.
+RAYLIBGAME_JOIN_CLOCK_JUMP=3 RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=0 RAYLIBGAME_JOIN_LINGER=0 RAYLIBGAME_JOIN_TEAM=0 RAYLIBGAME_JOIN_CREATURE=0 \
         timeout 300 "$exe" --join "127.0.0.1:$port" --name carol --bench 3 --test-join > "$tmp/carol.log" 2>&1
+if [ -f "$tmp/host.sav.erosion" ]; then
     # The client's own verdict line ("join: erosion bake (carol): loaded the cache"; the [Erosion] lines go to log.txt).
     caches=$(grep -h "^join: erosion cache" "$tmp/alice.log" "$tmp/bob.log" "$tmp/carol.log" | sort -u | wc -l)
     bake=$(grep -ho "^join: erosion bake (carol): .*" "$tmp/carol.log" | head -1)
@@ -67,6 +68,13 @@ if [ -f "$tmp/host.sav.erosion" ]; then
         echo "test_join: rejoin cache (#2261): carol '${bake:-no verdict}', $ready, $caches distinct cache paths -> FAIL"; fail_cache=1
     else
         echo "test_join: rejoin cache (#2261): carol loaded $(grep -ho 'saves/mp_cache/world_[^ ]*' "$tmp/carol.log" | head -1), $ready -> PASS"
+    fi
+fi
+if [ -f "$tmp/carol.log" ]; then
+    if grep -q "^join: test hook: world clock moved" "$tmp/carol.log" && grep -q "^bench: join" "$tmp/carol.log" && ! grep -q "^join: big correction" "$tmp/carol.log"; then
+        echo "test_join: clock snap at join (#797): carol -> PASS"
+    else
+        echo "test_join: clock snap at join (#797): carol -> FAIL"; grep -h "^join: test hook\|^join: big correction\|^bench: join" "$tmp/carol.log"; fail_clock=1
     fi
 fi
 # (#998) alice and bob each downloaded the host's bake and baked nothing themselves.
@@ -99,4 +107,4 @@ grep -h "^join: creature" "$tmp/alice.log" "$tmp/bob.log"
 if [ "${CREATURE:-1}" = "1" ] && ! grep -q "^host: creature: fell (bites on players [1-9]" "$tmp/host.log"; then echo "test_join: the creature bit nobody (the host counts its bites) -> FAIL"; fail_bite=1; fi
 pass=$(cat "$tmp/alice.log" "$tmp/bob.log" | grep "^bench: join" | grep -c "PASS"); fail=$((2 - pass))
 echo "=== test_join: $pass PASS, $fail FAIL (logs in $tmp)"
-[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ] && [ -z "$fail_cache" ] && [ -z "$fail_ship" ] && [ -z "$fail_rivers" ]
+[ "$fail" -eq 0 ] && [ -z "${fail_bite:-}" ] && [ -z "$fail_cache" ] && [ -z "$fail_ship" ] && [ -z "$fail_rivers" ] && [ -z "$fail_clock" ]

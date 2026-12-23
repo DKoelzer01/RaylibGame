@@ -1,7 +1,7 @@
 // civ/mill-feeds (#3780): a field and a windmill-driven millstone feed three settlers for three in-game days. Twelve grain
 // crops are sown on tilled ground beside a millstone on a shaft to a windmill (set wind), with a bedroom on the same plot.
 // Time is stepped in 60 s slices (growth, needs, the food chain, the factory ticks the mill needs), the sun held overhead.
-// Mood is not checked: settlerneeds counts every tick without a meal as unmet until #3780 part 1 lands.
+// The rules are called one by one; the path through the game's own tick is civ/fed-live.
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -66,6 +66,8 @@ SCENARIO("civ/mill-feeds") {
         if (!c.check("millstone, shafts and windmill placed", ok)) return true;
         millstone = plot->partAt({ 0, 0, 0 });
         Bedroom(*plot, 16, 0);
+        PlotSet::MarkFounded(*plot); // the base plot
+        for (const int z : { -3, 4 }) plot->place(Part{ PartType::Cube, { -14, 0, z }, 0, 0 }); // corner posts: the field is inside the plot
         RotationSources_SetWindOverride(true, 0.0f); // calm: the unturned mill first
 
         const Vector3 up = Vector3Normalize(ground);

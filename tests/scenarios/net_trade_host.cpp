@@ -1,5 +1,6 @@
 // net/trade-host: a joined player's trade commands reach the host, which re-validates each one against the stand-in
-// trader stock, applies it to his inventory and answers with a trade result (no toast, no chat line).
+// trader stock and answers with a trade result (no toast, no chat line). The host keeps no copper for him, so it
+// refuses every deal, sell and buy, and nothing moves (#5632).
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
@@ -22,18 +23,29 @@ struct State {
     NetClient bob;
     double t0 = 0.0;
     bool skip = false;
-    uint32_t sentReq = 0; // (the reqId sent last: each command goes out once; a per-frame resend flood trips the TradeRequest guard {burst 2, 6/s} and gets bob kicked)
+    bool pending = false; // a command is out: it goes out once (a per-frame resend flood trips the TradeRequest guard {burst 2, 6/s} and gets bob kicked)
+    size_t n0 = 0; // the answers held when it went out
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
 int Have(const char* item) { return Host_ItemCount(S.bob.welcome.session, item); }
-// Waits for the NEW answer (the deque grew past n0, its size when the command went out, and its newest entry is that
-// reqId); on the timeout it returns false after c.fail, so the caller must return before touching trades.
-bool Await(ScenarioCtx& c, uint32_t reqId, size_t n0) {
-    c.waitingFor(TextFormat("trade answer %u", reqId));
-    if (S.bob.trades.size() > n0 && S.bob.trades.back().reqId == reqId) return true;
-    if (c.t - S.t0 > 5.0) c.fail(TextFormat("no trade answer to reqId %u within 5 s", reqId));
-    return false;
+// Sends the command once, then returns its NEW answer (the deque grew since and its newest entry is that reqId), or
+// null while waiting: the step must then return false. 5 s without one fails the scenario.
+const MsgTradeResult* Answer(ScenarioCtx& c, uint32_t reqId, uint8_t side, int64_t qty, int64_t price) {
+    if (!S.pending) {
+        S.pending = true; S.t0 = c.clock; S.n0 = S.bob.trades.size();
+        NetClient_Trade(S.bob, reqId, side, "egg", qty, price);
+    }
+    c.waitingForWall(TextFormat("trade answer %u", reqId));
+    if (S.bob.trades.size() > S.n0 && S.bob.trades.back().reqId == reqId) { S.pending = false; return &S.bob.trades.back(); }
+    if (c.clock - S.t0 > 5.0) c.fail(TextFormat("no trade answer to reqId %u within 5 s", reqId));
+    return nullptr;
+}
+// One command, its refusal reason, and bob's 5 eggs untouched.
+void Refused(ScenarioCtx& c, const char* what, const std::string& reason, const MsgTradeResult& r) {
+    c.check(TextFormat("%s was refused", what), !r.applied);
+    c.check(TextFormat("%s: reason '%s'", what, reason.c_str()), r.reason == reason, r.reason);
+    c.eq(TextFormat("%s: bob still has 5 eggs", what), Have("egg"), 5);
 }
 }
 
@@ -65,58 +77,45 @@ SCENARIO("net/trade-host") {
         S.t0 = 0.0;
         return true;
     });
-    s.step("the host accepts his trades, on both sides", 20.0, [](ScenarioCtx& c) {
+    // (args: reqId, side 0 = the trader sells / 1 = the trader buys, qty, price; the stock is 32 eggs at 120)
+    s.step("the host refuses a sell: no copper", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        if (S.sentReq != 1) {
-            S.sentReq = 1; S.t0 = c.t;
-            const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 1, 0, "egg", 30, 120);
-            if (!Await(c, 1, n0)) return true;
-            const MsgTradeResult sell = S.bob.trades.back(); // sell
-            if (!c.check("selling 30 eggs was applied", sell.applied) || !c.check("and its reason is empty", sell.reason.empty())) return true;
-            c.eq("bob has 35 eggs", Have("egg"), 35);
-        }
-        if (S.sentReq != 2) {
-            S.sentReq = 2; S.t0 = c.t;
-            const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 2, 1, "egg", 2, 120); // (side 1: the trader buys)
-            if (!Await(c, 2, n0)) return true;
-            const MsgTradeResult buy = S.bob.trades.back(); // buy
-            if (!c.check("buying 2 eggs was applied", buy.applied) || !c.check("and its reason is empty", buy.reason.empty())) return true;
-            c.eq("bob has 33 eggs", Have("egg"), 33);
-        }
+        const MsgTradeResult* r = Answer(c, 1, 0, 30, 120);
+        if (!r) return false;
+        Refused(c, "selling 30 eggs", "player copper unknown", *r);
         return true;
     });
-    s.step("the host refuses a replay, gone stock, and a price outside the band", 20.0, [](ScenarioCtx& c) {
+    s.step("the host refuses a buy: no copper", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        if (S.sentReq != 1) {
-            S.sentReq = 1; S.t0 = c.t;
-            const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 1, 0, "egg", 30, 120); // (a reqId the host has already answered: wait for the NEW answer; the older one is not this step's)
-            if (!Await(c, 1, n0)) return true;
-            const MsgTradeResult replay = S.bob.trades.back();
-            if (!c.check("the replay was refused", !replay.applied) || !c.check("as a replay", replay.reason == "replay")) return true;
-            c.eq("the replay changed nothing", Have("egg"), 33);
-        }
-        if (S.sentReq != 3) {
-            S.sentReq = 3; S.t0 = c.t;
-            const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 3, 0, "egg", 5, 120); // (the trader's stock is 4 by now)
-            if (!Await(c, 3, n0)) return true;
-            const MsgTradeResult dry = S.bob.trades.back();
-            if (!c.check("selling 5 eggs was refused", !dry.applied) || !c.check("as gone stock", dry.reason == "not enough stock")) return true;
-        }
-        if (S.sentReq != 4) {
-            S.sentReq = 4; S.t0 = c.t;
-            const size_t n0 = S.bob.trades.size();
-            NetClient_Trade(S.bob, 4, 0, "egg", 1, 300); // (300 is over the band's hi: 180)
-            if (!Await(c, 4, n0)) return true;
-            const MsgTradeResult wide = S.bob.trades.back();
-            if (!c.check("selling at 300 was refused", !wide.applied) || !c.check("as out of the band", wide.reason == "price outside band")) return true;
-            c.eq("nothing but the accepted trades changed his eggs", Have("egg"), 33);
-        }
+        const MsgTradeResult* r = Answer(c, 2, 1, 2, 120);
+        if (!r) return false;
+        Refused(c, "buying 2 eggs", "player copper unknown", *r);
+        return true;
+    });
+    s.step("the host refuses a replay", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        const MsgTradeResult* r = Answer(c, 1, 0, 30, 120);
+        if (!r) return false;
+        Refused(c, "the replay", "replay", *r);
+        return true;
+    });
+    s.step("the refused sell left the trader's stock", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        const MsgTradeResult* r = Answer(c, 3, 0, 32, 120);
+        if (!r) return false;
+        Refused(c, "selling the whole stock", "player copper unknown", *r);
+        return true;
+    });
+    s.step("the host refuses a price outside the band", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        const MsgTradeResult* r = Answer(c, 4, 0, 1, 300);
+        if (!r) return false;
+        Refused(c, "selling at 300", "price outside band", *r);
         return true;
     });
     s.step("no send failures", 10.0, [](ScenarioCtx& c) {
