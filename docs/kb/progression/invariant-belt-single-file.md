@@ -17,4 +17,5 @@ least `kBeltGap` behind the one ahead (`src/engine/beltsim.h`), and each moves a
 throughput comes from the material speed only: `BuildBelts` (`src/engine/factory.cpp`) passes the catalog material's
 speed and density is fixed by `kBeltGap`. A belt's size is pinned to `kBeltWidth` by
 `Conduit_ValidRun`, and its placed blocks and cost do not read `run.size` either (`AddRunBlock` uses `AddBeltBlock`;
-`Conduit_Cost` charges a belt by length). A tube run is also a belt line, and its blocks and cost do use `size`. See progression.subsystem-beltsim-axis and progression.item-nets-and-belts.
+`Conduit_Cost` charges a belt by length). A tube run is also in `Plot::belts` and its blocks use `size`, but it
+costs 1 tube item a cell of length like a belt (#1695). See progression.subsystem-beltsim-axis and progression.item-nets-and-belts.
