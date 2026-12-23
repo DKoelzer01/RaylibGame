@@ -24,7 +24,7 @@ RecipeReach RecipeReach_Compute(const ItemDB& db) {
     };
     auto ids = [&](const std::string& list) { std::vector<std::string> out; for (const std::string& e : split(list, ',')) { char id[64] = {}; if (e != "-" && sscanf(e.c_str(), "%63s", id) == 1) out.push_back(id); } return out; };
     std::set<std::string>& have = out.have;
-    have = { "anorthite", "nickel_iron_ore", "platinum_ore", "iridium_ore", "maple_log", "spruce_log", "fibre", "berries", "bitterroot", "grain_seeds", "root_seeds", "flax_seeds", "dirt", "gravel", "stone", "sand", "clay",
+    have = { "anorthite", "nickel_iron_ore", "platinum_ore", "iridium_ore", "cobalt_ore", "maple_log", "spruce_log", "fibre", "berries", "bitterroot", "grain_seeds", "root_seeds", "flax_seeds", "dirt", "gravel", "stone", "sand", "clay",
                                    "ice", "regolith", "telescope", "map", "basic_suit",
                                    "oak_log", "birch_log", "pine_log", "granite", "basalt", "sandstone", "limestone", "marble" };
     // (#1474) The gems: every member of a gem formation (gem_formations.txt)

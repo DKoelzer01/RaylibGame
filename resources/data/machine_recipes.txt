@@ -461,5 +461,6 @@ mixer            | electrum_dust 2    | gold_dust 1, silver_dust 1      | 200 | 
 kiln             | electrum_ingot 1   | electrum_dust 1                 | 100 | 0
 furnace          | electrum_ingot 1   | electrum_dust 1                 | 100 | 8
 
-# GUESS (#1279): the rock tug, from the Belt's own cobalt.
+# GUESS (#1279): the rock tug, from the Belt's own cobalt, smelted like platinum.
+arc_furnace         | cobalt_ingot 1 | cobalt_ore 2 | 300 | 160
 precision_assembler | rock_tug 1 | titanium_alloy_plate 4, advanced_circuit 2, cobalt_ingot 4 | 400 | 128
