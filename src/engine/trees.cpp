@@ -2115,6 +2115,7 @@ bool TreeClearingReaches(const TreeTileKey& key, const TreeTile& tile, float pla
 }
 
 void TreeSystem::addClearing(Vector3 c, float r) {
+    for (const Vector4& h : *clearings) if (h.x == c.x && h.y == c.y && h.z == c.z && h.w == r) return; // (#5697) asked again
     auto next = std::make_shared<std::vector<Vector4>>(*clearings);
     next->push_back({ c.x, c.y, c.z, r });
     clearings = next;

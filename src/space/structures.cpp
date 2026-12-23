@@ -1210,21 +1210,13 @@ void PlanDungeon(BuildJob& job, Planetoid& body, const PlanetField& pf, const Pl
     job.parts.insert(job.parts.end(), parts.begin(), parts.end());
 }
 
-// Build one site (its tile id for the discovery record; world for its guards, null: none): -1 if the spot doesn't
-// suit (water, too steep, someone's plot nearby), else the parts placed.
-int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t tile, const Site& site, bool force) {
+// The set a site builds from: its own, or for a pool set its plan built into `poolSet` (else the first literal set of the
+// same kind; null: none). Pure in the field, the site and the set files.
+const Set* SiteBuiltSet(const PlanetField& pf, const Site& site, float e, Set& poolSet) {
     const Set& S0 = sets[site.set];
-    const float e = pf.elevation(site.dir);
-    if (e < 1.0f) { lastSkip = "the sea"; return -1; }
-    if (pf.inlandWaterNear(site.dir, 0.0f)) {
-        const float w = pf.waterElevation(site.dir);
-        if (w != PlanetField::kNoWater && w > e - 0.5f) { lastSkip = "a river or lake"; return -1; }
-    }
     // (#3159) A pool set builds one plan: its .sp text, or the rule-written text when the site has no plan or the
     // folder is empty. The built set feeds the rest of this function unchanged; a plan that fails to build falls back
     // to the first literal set of the same kind.
-    Set poolSet;
-    const Set* Sp = &S0;
     if (!S0.pool.empty()) {
         const int biome = (int)pf.biomeAt(site.dir, e);
         const int k = S0.pool == "ruin" ? 0 : 1;
@@ -1255,17 +1247,31 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             poolSet.mounds = out.mounds;
             poolSet.floorMat = out.floorMat;
             for (const auto& g : out.guards) poolSet.guards.push_back({ g.first, g.second });
-            Sp = &poolSet;
-        } else {
-            for (int i = 0; i < (int)sets.size(); ++i)
-                if (sets[i].kind == S0.kind && sets[i].pool.empty()) {
-                    Site s2 = site; s2.set = i; s2.plan = -1;
-                    return BuildSite(world, body, pf, tile, s2, force);
-                }
-            lastSkip = "the plan did not build";
-            return -1;
+            return &poolSet;
         }
+        for (const Set& L : sets)
+            if (L.kind == S0.kind && L.pool.empty()) return &L;
+        return nullptr;
     }
+    return &S0;
+}
+
+// The radius of a site's tree clearing.
+float SiteClearRadius(const Set& S) { return 0.5f * kCellSize * std::max(S.size.x, S.size.z) * 1.42f + 2.0f; }
+
+// Build one site (its tile id for the discovery record; world for its guards, null: none): -1 if the spot doesn't
+// suit (water, too steep, someone's plot nearby), else the parts placed.
+int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t tile, const Site& site, bool force) {
+    const Set& S0 = sets[site.set];
+    const float e = pf.elevation(site.dir);
+    if (e < 1.0f) { lastSkip = "the sea"; return -1; }
+    if (pf.inlandWaterNear(site.dir, 0.0f)) {
+        const float w = pf.waterElevation(site.dir);
+        if (w != PlanetField::kNoWater && w > e - 0.5f) { lastSkip = "a river or lake"; return -1; }
+    }
+    Set poolSet;
+    const Set* Sp = SiteBuiltSet(pf, site, e, poolSet);
+    if (!Sp) { lastSkip = "the plan did not build"; return -1; }
     const Set& S = *Sp;
     const Vector3 ground = Vector3Scale(site.dir, pf.radius + e);
     // Steepness over the footprint's corners; the structure stands on the lowest of them.
@@ -1451,7 +1457,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     const int planned = (int)job.parts.size();
     jobs.push_back(std::move(job));
     if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); } // tests (forced sites): all at once
-    if (body.trees) body.trees->addClearing(ground, half * 1.42f + 2.0f);
+    if (body.trees) body.trees->addClearing(ground, SiteClearRadius(S));
     // Guards (#164: "guard <species> <n> [radius]"): ordinary animals set down round the site, saved like any other.
     if (world) for (const Set::Guard& g : S.guards) Animals_Spawn(*world, body, g.species, ground, g.count, false, g.radius);
     builtSites.push_back({ body.name, tile, site.dir, S.name, S.kind, false });
@@ -1495,6 +1501,54 @@ void FillNear(Planetoid& body, const Vector3& at) {
         if (Vector3Distance(pl->toBody({ (o.x + 1) * kCellSize, (o.y + 1) * kCellSize, (o.z + 1) * kCellSize }), at) > kLootRange) { ++i; continue; }
         FillLoot(body, L);
         pending.erase(pending.begin() + i);
+    }
+}
+
+// (#5697) Clearings are neither saved nor sent: every machine (a joined client, a loaded game) derives a built site's from
+// the plot that stands on the site's spot. 0: the plot at `origin` (body-local) is no site's.
+float SiteClearingAt(const Planetoid& body, const PlanetField& pf, Vector3 origin) {
+    const float r = Vector3Length(origin);
+    if (r < 1.0f) return 0.0f;
+    const Vector3 up = Vector3Scale(origin, 1.0f / r);
+    const Vector3 start = StartOf(pf, body.seed);
+    Vector3 t1, t2; TangentAxes(up, t1, t2);
+    std::vector<std::pair<uint64_t, Vector3>> tiles; // (a site's spot may lie nearer a neighbour's centre than its own)
+    for (int k = 0; k < 9; ++k) {
+        const float a = (k % 3 - 1) * 0.5f * kBuildRange / pf.radius, b = (k / 3 - 1) * 0.5f * kBuildRange / pf.radius;
+        Vector3 centre;
+        const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a), Vector3Scale(t2, b)))), pf.radius, &centre);
+        if (std::none_of(tiles.begin(), tiles.end(), [&](const auto& t) { return t.first == tile; })) tiles.push_back({ tile, centre });
+    }
+    for (int k = 0; k < 2; ++k) { tiles.push_back({ kRingTile + (uint64_t)k, start }); tiles.push_back({ kRiftTile + (uint64_t)k, start }); }
+    for (int k = 0; k < PrecursorCount(body.name); ++k) tiles.push_back({ kPrecursorTile + (uint64_t)k, start });
+    for (const auto& [tile, centre] : tiles) {
+        const Site site = SiteOf(pf, tile, centre, pf.radius, start, body.name);
+        if (!site.any) continue;
+        const float e = pf.elevation(site.dir);
+        if (Vector3Distance(Vector3Scale(site.dir, pf.radius + e), origin) > 1.0f) continue;
+        Set poolSet;
+        const Set* S = SiteBuiltSet(pf, site, e, poolSet);
+        return S ? SiteClearRadius(*S) : 0.0f;
+    }
+    return 0.0f;
+}
+
+struct PlotClearing { Vector3 origin{}; float radius = 0.0f; };
+std::map<std::pair<std::string, uint32_t>, PlotClearing> plotClearings; // (body, plot id): derived once
+void ClearSitePlots(Planetoid& body) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || !body.trees || !body.plots) return;
+    int fresh = 0;
+    for (const auto& p : body.plots->plots) {
+        const Vector3 origin = p->origin.toFloat();
+        const std::pair<std::string, uint32_t> key{ body.name, p->id };
+        auto it = plotClearings.find(key);
+        if (it == plotClearings.end() || Vector3Distance(it->second.origin, origin) > 1.0f) {
+            if (fresh >= 4) continue; // the rest next second
+            ++fresh;
+            it = plotClearings.insert_or_assign(key, PlotClearing{ origin, SiteClearingAt(body, *pf, origin) }).first;
+        }
+        if (it->second.radius > 0.0f) body.trees->addClearing(origin, it->second.radius); // (one it has: nothing)
     }
 }
 
@@ -1580,7 +1634,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); plotClearings.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1783,6 +1837,7 @@ void Structures_Update(Scene& world) {
     Planetoid* body = player.nearest;
     const bool onFoot = body && !player.flyMode;
     const Vector3 me = body ? body->toLocalOf(player.position, world.renderOrigin) : Vector3{};
+    if (body) { PROFILE_SCOPE("st: ClearSitePlots"); ClearSitePlots(*body); } // (#5697) a client's and a loaded game's too
     // Only the authority generates (#164 design, MP): a client gets the structures as plot and terrain edits. It builds
     // round the local player and every interest centre (#318: a server's players).
     if (Net_IsAuthority()) {
@@ -2851,6 +2906,27 @@ TEST(Structures, EmptyPoolBuildFallsBackToTheLiteralSet) { // (#3244)
     EXPECT_EQ(placed, 1) << lastSkip;
     Structures_Reset();
     sets.resize(realSets);
+}
+
+// (#5697) A built site's clearing follows from its plot alone, as a joined client holds it; a plot elsewhere has none.
+TEST(Structures, SiteClearingFollowsFromItsPlot) {
+    Ensure();
+    Planetoid body("clearfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Structures_Reset();
+    const Vector3 start = StartOf(*pf, body.seed);
+    const Site site = SiteOf(*pf, kRingTile, start, pf->radius, start, body.name);
+    ASSERT_TRUE(site.any);
+    ASSERT_GE(BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile, site, true), 1) << lastSkip;
+    ASSERT_TRUE(body.plots != nullptr);
+    ASSERT_EQ(body.plots->plots.size(), 1u);
+    const Vector3 origin = body.plots->plots[0]->origin.toFloat();
+    EXPECT_FLOAT_EQ(SiteClearingAt(body, *pf, origin), SiteClearRadius(sets[site.set]));
+    const Vector3 elsewhere = Vector3Add(origin, Vector3Scale(Vector3Normalize(Vector3CrossProduct(origin, { 0, 1, 0 })), 30.0f));
+    EXPECT_EQ(SiteClearingAt(body, *pf, elsewhere), 0.0f);
+    Structures_Reset();
 }
 
 TEST(StructuresSite, InteriorRects) {
