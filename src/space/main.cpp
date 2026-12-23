@@ -624,6 +624,92 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
 
 int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
 
+#include "erosion.h"
+#include "biomevariants.h"
+#include <algorithm>
+#include <cstdio>
+static void DownsSite(const PlanetField& f, float fovy) { // temporary: a picture site for PR 5295, never merged
+    const PlanetErosion* e = f.testErosion();
+    if (!LandformsOn() || !e) { printf("site: switch off or no bake\n"); return; }
+    const int downs = BiomeVariants().find("meadow.chalk_downs");
+    const float R = f.radius;
+    auto elev = [&](Vector3 d) { return f.profileLandHeight(d, 1.0f); };
+    auto added = [&](Vector3 d, float h1) { // on - off: the term depends on the off height; two fixed-point steps
+        const float fade = PlanetField::LandformShoreFade(e->shoreAt(d));
+        float a = f.landformHeight(d, h1, 1.0f) * fade;
+        for (int i = 0; i < 2; ++i) a = f.landformHeight(d, h1 - a, 1.0f) * fade;
+        return a;
+    };
+    auto step = [&](Vector3 d, Vector3 t, float m) { return Vector3Normalize(Vector3Add(Vector3Scale(d, cosf(m / R)), Vector3Scale(t, sinf(m / R)))); };
+    auto dry = [&](Vector3 d) { return e->shoreAt(d) >= PlanetErosion::kShoreRings && f.waterSourceAt(d).kind == 0; };
+    auto frame = [&](Vector3 d, Vector3& a, Vector3& b) { a = Vector3Normalize(Vector3CrossProduct(d, { 0.3f, 0.9f, 0.1f })); b = Vector3CrossProduct(a, d); };
+    Vector3 best{}, bestT{}; float bestScore = 0; int found = 0;
+    constexpr int N = 1500000;
+    for (int k = 0; k < N && found < 200; ++k) {
+        const int i = (int)(((long long)k * 7919) % N);
+        const float y = 1.0f - 2.0f * (i + 0.5f) / N, r = sqrtf(std::max(0.0f, 1.0f - y * y)), an = 2.39996323f * i;
+        const Vector3 d = { cosf(an) * r, y, sinf(an) * r };
+        if (f.variantWeight(downs, d, 100.0f) < 0.98f) continue;
+        const float h = elev(d);
+        if (h < 45.0f || f.variantWeight(downs, d, h) < 0.98f || added(d, h) > 0.6f || !dry(d)) continue;
+        Vector3 a, b; frame(d, a, b);
+        bool ok = true;
+        for (float m = 100.0f; ok && m <= 700.0f; m += 100.0f)
+            for (int j = 0; ok && j < 12; ++j) {
+                const Vector3 q = step(d, Vector3Add(Vector3Scale(a, cosf(j * PI / 6)), Vector3Scale(b, sinf(j * PI / 6))), m);
+                const float hq = elev(q);
+                ok = hq > 20.0f && f.variantWeight(downs, q, hq) > 0.85f && dry(q);
+            }
+        if (!ok) continue;
+        ++found;
+        for (int j = 0; j < 16; ++j) {
+            const Vector3 t = Vector3Add(Vector3Scale(a, cosf(j * PI / 8)), Vector3Scale(b, sinf(j * PI / 8)));
+            std::vector<float> v;
+            for (int c = -3; c <= 3; ++c) {
+                const Vector3 tc = Vector3RotateByAxisAngle(t, d, c * 10.0f * DEG2RAD);
+                for (float m = 40.0f; m <= 600.0f; m += 20.0f) { const Vector3 q = step(d, tc, m); v.push_back(added(q, elev(q))); }
+            }
+            std::sort(v.begin(), v.end());
+            const float sc = v[v.size() * 9 / 10] - v[v.size() / 10];
+            if (sc > bestScore) { bestScore = sc; best = d; bestT = t; }
+        }
+    }
+    if (bestScore <= 0) { printf("site: none (%d candidates)\n", found); return; }
+    const float h0 = elev(best), camAdd = added(best, h0);
+    const Vector3 toward = step(best, bestT, 600.0f);
+    printf("site: %d candidates; --spawn-dir %.6f %.6f %.6f --bench-toward %.6f %.6f %.6f\n", found, best.x, best.y, best.z, toward.x, toward.y, toward.z);
+    printf("site: ground %.1f m, added under the camera %.2f m, weight %.3f, p90-p10 of added in the wedge %.1f m, fovy %.0f\n", h0, camAdd, f.variantWeight(downs, best, h0), bestScore, fovy);
+    const float pxPerRad = 360.0f / tanf(0.5f * fovy * DEG2RAD), halfH = atanf(tanf(0.5f * fovy * DEG2RAD) * 16.0f / 9.0f);
+    for (float H : { 6.0f, 150.0f }) for (float scale : { 1.0f, 40.0f / 22.0f }) {
+        const float pitch = H < 50 ? -4.0f : -22.0f;
+        std::vector<float> add, shift, sky, slopeOff, slopeOn;
+        const float camOff = h0 - camAdd + 1.0f + H, camOn = camOff + camAdd * (scale - 1.0f) + camAdd;
+        for (int c = 0; c < 65; ++c) {
+            const Vector3 tc = Vector3RotateByAxisAngle(bestT, best, (c / 64.0f * 2.0f - 1.0f) * halfH);
+            float maxOn = -10, maxOff = -10, prevOff = h0 - camAdd, prevOn = h0;
+            for (float m = 4.0f; m <= 2000.0f; m += 4.0f) {
+                const Vector3 q = step(best, tc, m);
+                const float h = elev(q), a = added(q, h), off = h - a, on = off + a * scale;
+                auto ang = [&](float z, float cam) { const float rr = R + z; return atan2f(rr * cosf(m / R) - (R + cam), rr * sinf(m / R)); };
+                const float aOff = ang(off, camOff), aOn = ang(on, camOn);
+                const float top = (pitch + 0.5f * fovy) * DEG2RAD, bot = (pitch - 0.5f * fovy) * DEG2RAD;
+                if (aOn > maxOn && aOn > bot && aOn < top) {
+                    add.push_back(on - off);
+                    shift.push_back(fabsf(aOn - ang(off, camOff)) * pxPerRad);
+                    slopeOff.push_back(atanf(fabsf(off - prevOff) / 4.0f) * RAD2DEG);
+                    slopeOn.push_back(atanf(fabsf(on - prevOn) / 4.0f) * RAD2DEG);
+                }
+                maxOn = std::max(maxOn, aOn); maxOff = std::max(maxOff, aOff); prevOff = off; prevOn = on;
+            }
+            sky.push_back(fabsf(maxOn - maxOff) * pxPerRad);
+        }
+        auto pc = [](std::vector<float>& v, float p) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[(size_t)((v.size() - 1) * p)]; };
+        printf("site: view %s (H %.0f, pitch %.0f), relief %.0f m: visible ground added m p10 %.1f p50 %.1f p90 %.1f max %.1f; pixel shift at 720p p50 %.0f p90 %.0f; skyline shift px p50 %.0f max %.0f; slope along view deg p50 off %.1f on %.1f, p90 off %.1f on %.1f (%zu samples)\n",
+               H < 50 ? "low" : "high", H, pitch, 22.0f * scale, pc(add, .1f), pc(add, .5f), pc(add, .9f), pc(add, 1), pc(shift, .5f), pc(shift, .9f), pc(sky, .5f), pc(sky, 1),
+               pc(slopeOff, .5f), pc(slopeOn, .5f), pc(slopeOff, .9f), pc(slopeOn, .9f), add.size());
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
@@ -3002,6 +3088,7 @@ int main(int argc, char** argv)
             // A planet (#291): 40 m above the start, looking ahead along the surface and a little down (the asteroid
             // offset below put the camera under the terrain). It rides the planet from here (#127).
             const auto* pfs = dynamic_cast<const PlanetField*>(benchPlanet->field.get());
+            if (getenv("DOWNS_SITE")) { DownsSite(*pfs, world.camera.fovy); fflush(stdout); _Exit(0); }
             if (hasSpawnDir && !spawnDirLocal) { // --spawn-dir (body-local here, as --shot-hillshade): the player and the view there (#1988 A/B poses)
                 const DVec3 at = benchPlanet->toWorldD(DVec3(spawnDir) * (double)(pfs->radius + std::max(0.0f, pfs->elevation(spawnDir, 1.0f)) + 1.0f));
                 player.position = at;
