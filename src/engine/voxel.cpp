@@ -3707,7 +3707,7 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
 }
 
 // Everything after the height map, shared by single samples and blocks so both agree exactly.
-float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, const Column3D* col) const {
+float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, const Column3D* col, bool caves) const {
     float v = ISO_LEVEL + DENSITY_GRADIENT * (surface - d);
     const float depth = surface - d;
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
@@ -3724,7 +3724,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
         if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     // Caves (#615 step 1: one shared caveDistance, bit-exact with terrain.glsl's): carved where under the meshing reach.
-    {
+    if (caves) {
         float solid = -1e9f;
         const float m = caveDistance(p, d, depth, surface, fp, col, nullptr, &solid);
         const float near = 2.0f * std::max(fp, 1.0f) + 2.0f; // farther than this from a cave = plain rock for meshing
@@ -3732,7 +3732,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
         if (solid > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * solid); // (#615 step 3) rubble aprons, after the carve
     }
     // Floating islands (Plan 5 C, rare): only for samples well above the ground.
-    if (depth < -15.0f && !moon) { const float m = floatingIsland(p, d); if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m); }
+    if (caves && depth < -15.0f && !moon) { const float m = floatingIsland(p, d); if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m); }
     return v;
 }
 
