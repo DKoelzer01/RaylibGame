@@ -194,6 +194,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         Stand(c, *st, 0.0f);
         c.waitingForWall("the ground and S0");
         if (!(c.t > 2.0 && WorldIdle() && Ready(mode))) return false;
+        c.check("a path along the river", st->path.size() > (size_t)kWalkM, std::to_string(st->path.size()));
         Report(c, *st, mode, "load");
         return true;
     });
