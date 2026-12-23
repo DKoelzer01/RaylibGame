@@ -8,8 +8,8 @@
 struct InvSlot;
 
 void PickupUI_Open(const std::string& item); // "" = the list alone; shown by the next PickupUI_Draw
-// Ctrl+right-click on inventory cell `cell` (-1: not over one of your cells) with `held` on the cursor: opens the pop-up
-// for the cell's item (an empty cell: the held one). False when there is no item there: the click stays an ordinary one.
+// Ctrl+right-click on inventory cell `cell` (-1: not over one of your cells) with `held` on the cursor: an empty hand on an
+// item opens the pop-up for it. False otherwise (a stack held, or no item there): the click is a plain right-click.
 bool PickupUI_CtrlRightClick(int cell, const InvSlot& held);
 void PickupUI_Draw(); // inside the game window, every frame it is open
 bool PickupUI_IsOpen();

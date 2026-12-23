@@ -44,11 +44,8 @@ namespace {
 void PickupUI_Open(const std::string& item) { target = item; wantOpen = true; wantClose = false; }
 
 bool PickupUI_CtrlRightClick(int cell, const InvSlot& held) {
-    if (cell < 0 || cell >= (int)inventory.grid().size()) return false;
-    const InvSlot& s = inventory.grid()[cell];
-    const std::string id = !s.empty() ? s.id : !held.empty() ? held.id : std::string();
-    if (id.empty()) return false;
-    PickupUI_Open(id);
+    if (!held.empty() || cell < 0 || cell >= (int)inventory.grid().size() || inventory.grid()[cell].empty()) return false;
+    PickupUI_Open(inventory.grid()[cell].id);
     return true;
 }
 
@@ -82,12 +79,16 @@ void PickupUI_Draw() {
 TEST(PickupUI, CtrlRightClickOpensOnlyOnAnItem) { // (#5637)
     UnitTest::EnsureItemDB();
     inventory.clear();
-    EXPECT_FALSE(PickupUI_CtrlRightClick(-1, InvSlot{ "stone", 100 })) << "not over one of your cells";
-    EXPECT_FALSE(PickupUI_CtrlRightClick(0, InvSlot{})) << "an empty cell, an empty hand";
+    inventory.grid()[0] = InvSlot{ "stone", 100 };
+    EXPECT_FALSE(PickupUI_CtrlRightClick(-1, InvSlot{})) << "not over one of your cells";
+    EXPECT_FALSE(PickupUI_CtrlRightClick(1, InvSlot{})) << "an empty cell";
+    EXPECT_FALSE(PickupUI_CtrlRightClick(0, InvSlot{ "dirt", 100 })) << "a held stack over another item: a plain right-click";
+    EXPECT_FALSE(PickupUI_CtrlRightClick(1, InvSlot{ "stone", 100 })) << "a held stack over an empty cell: a plain right-click";
     EXPECT_FALSE(PickupUI_IsOpen());
-    EXPECT_TRUE(PickupUI_CtrlRightClick(0, InvSlot{ "stone", 100 }));
+    EXPECT_TRUE(PickupUI_CtrlRightClick(0, InvSlot{}));
     EXPECT_TRUE(PickupUI_IsOpen());
     PickupUI_Close();
     EXPECT_FALSE(PickupUI_IsOpen());
+    inventory.clear();
 }
 #endif
