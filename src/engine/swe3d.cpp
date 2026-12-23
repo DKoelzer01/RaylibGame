@@ -2819,7 +2819,8 @@ TEST(SweSeam, TrueBedCornerLakeStill) {
 // The stream gate: 2D - 3D - 2D on a slope against the same stream all in 2D. 120 x 4 columns, 0.25 m^2/s per metre of width, the
 // box 40 columns long from column ox. The seam step of a pair (the 2D column beside the box, the box column) is
 // eta2D - level3D averaged over 80-120 s, less the same difference in the all-2D stream (the water's own fall over that metre).
-// NOT MET (12-22): 28 mm upstream and 97 mm downstream at worst. Causes, measured on branch study/5334-seam-causes: the port's
+// The gate counts all water, falling water included (board 7669). NOT MET: study branch only, lands with the fix.
+// NOT MET (12-22): 28 mm upstream and 97 mm downstream at worst by the older supported-water level. Causes, measured on branch study/5334-seam-causes: the port's
 // inflow feels no bed friction (13-16 mm upstream), the 2D column's advection sees the seam face at rest (40-48 mm
 // downstream), and a seam at a cell-layer crossing (up to 23 and 55 mm with both of those gone). A Planner ruling is open.
 // level3D as SweScenes' gate reads it: the supported water from the top one down. all: with every cell's water counted.
@@ -2881,7 +2882,7 @@ StreamStep RunStream(int inv, int ox, int manningE4 = 300) {
 }
 TEST(SweSeam, TrueBedStreamStep) {
     const bool verbose = std::getenv("SWE_SCENE_DEBUG") != nullptr;
-    for (int inv : { 20, 10 }) {                      // the box's start at 10 places over one layer of fall
+    for (int inv : { 40, 20, 10 }) {                  // the box's start at 10 places over one layer of fall
         std::vector<std::future<StreamStep>> runs;
         for (int q = 0; q < 10; ++q) runs.push_back(std::async(std::launch::async, RunStream, inv, 35 + q * inv / 10, 300));
         for (int q = 0; q < 10; ++q) {
@@ -2889,8 +2890,8 @@ TEST(SweSeam, TrueBedStreamStep) {
             std::printf("[ swe3 ] stream 1:%d, box from column %d: seam step %+.1f mm upstream, %+.1f mm downstream (all water %+.1f, %+.1f); depth in the "
                         "box %.4f m, all 2D %.4f m\n", inv, 35 + q * inv / 10, r.up * 1e3, r.down * 1e3, r.upAll * 1e3, r.downAll * 1e3, r.d3, r.d2);
             if (verbose && (q == 0 || q == 6)) std::printf("%s", r.prof.c_str());
-            EXPECT_LT(std::fabs(r.up), 0.01) << "gate: under 1 cm";
-            EXPECT_LT(std::fabs(r.down), 0.01) << "gate: under 1 cm";
+            EXPECT_LT(std::fabs(r.upAll), 0.01) << "gate: under 1 cm, all water (#5334, board 7669)";
+            EXPECT_LT(std::fabs(r.downAll), 0.01) << "gate: under 1 cm, all water (#5334, board 7669)";
             EXPECT_EQ(r.err, 0);
         }
     }
