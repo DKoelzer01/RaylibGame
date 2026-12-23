@@ -5,7 +5,9 @@
 #include "profiler.h"
 #include "steamaudio.h"
 #include "audioscene.h"
+#include "audiosynth_lines.h"
 #include "audiosynth.h"
+#include "audiosynth_spells.h"
 #include "audiopcmsource.h"
 #include "playercues.h"
 #include "subtitles.h"
@@ -418,6 +420,7 @@ namespace {
             });
             return true;
         }
+        if (AudioSynth_MachineLine(name, (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu), out)) return true; // (#5253)
         if (name.rfind("step_", 0) == 0) return MakeProceduralStep(name.substr(5), out); // (#1240)
         // (#1241) ambience beds (12 s loops of layered wind, birds, crickets, frogs, insects, surf, rain) and thunder
         const unsigned seed = (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu);
@@ -432,6 +435,7 @@ namespace {
             const size_t us = name.find('_', 9);
             if (us != std::string::npos && AudioSynth_Creature(name.substr(9, us - 9), name.substr(us + 1), seed, out)) return true;
         }
+        if (AudioSynth_SpellCue(name, seed, out)) return true;             // (#5254) spells, potions, rituals
         return false;
     }
 
