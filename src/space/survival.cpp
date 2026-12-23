@@ -380,7 +380,11 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     // while sick; the cockpit's life support feeds you. Heat does slow damage.
     float air = AirTemperature(world, player, survival, local);
     if (!std::isnan(air)) { // rain and snow chill the air
-        const WeatherState w = local ? Weather_Here() : (player.nearest ? Weather_At(world, Vector3Normalize(player.nearest->toLocalOf(player.position, world.renderOrigin)), WorldTime()) : WeatherState{});
+        WeatherState w = local ? Weather_Here() : WeatherState{};
+        if (!local && player.nearest) {
+            w = Weather_At(world, Vector3Normalize(player.nearest->toLocalOf(player.position, world.renderOrigin)), WorldTime());
+            Weather_ApplyRitual(w); // (#5561) the called weather, as Weather_Update's here sees it
+        }
         if (w.kind == WeatherKind::Rain || w.kind == WeatherKind::Storm) air -= 4.0f * w.precipitation;
         else if (w.kind == WeatherKind::Snow) air -= 3.0f * w.precipitation;
     }

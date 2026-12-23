@@ -7,6 +7,7 @@
 #include "microtext.h"
 #include "jobsystem.h" // (#3405) JobTag::ChunkMesh, the micro mesh jobs
 #include "multiblock.h"
+#include "netproto.h" // (#5128) the NewPlot heading test
 #include "decor.h"
 #include "contraption.h"
 #include "translucent.h"
@@ -2991,20 +2992,47 @@ TEST(PlotSetFrame, CreateAtTakesAFacing) {
     EXPECT_NEAR(Vector3DotProduct(r->north, Vector3Normalize(Vector3{ 1, 0, -1 })), 1.0f, 1e-3f);
 }
 
-// (#1771) Joined (multiplayer) play: NewPlot carries only the anchor, so the server (plotFor(anchor, 0, true)) and the client
-// (createAt(id, anchor)) must both make the cardinal frame, the same one, whatever the player was facing.
-TEST(PlotSetFrame, JoinedNewPlotIsCardinalOnServerAndClient) {
+// (#5128) Joined play: the heading crosses the wire (request, then NewPlot), so the server and the client make the same
+// rotated frame, the one a single-player game makes from that facing. A heading with a component that is not finite or is outside -1.01..1.01 is refused.
+TEST(PlotSetFrame, JoinedNewPlotFacesThePlayerOnServerAndClient) {
     const Vector3 anchor{ 30, 100, 40 };
-    PlotSet server, client;
-    Plot* s = server.plotFor(anchor, 0.0f, true); // hostserver.cpp's new-plot path
+    const Vector3 facing = Vector3Normalize(Vector3{ 1, 0, -1 });
+    const auto send = [](const auto& m, auto& out) {
+        NetWriter w;
+        NetWrite(w, m);
+        NetReader r(w.bytes.data() + 1, w.bytes.size() - 1);
+        return NetRead(r, out);
+    };
+    MsgPartRequest q, asked;
+    q.body = 1;
+    q.anchor[0] = anchor.x; q.anchor[1] = anchor.y; q.anchor[2] = anchor.z;
+    q.facing[0] = facing.x; q.facing[1] = facing.y; q.facing[2] = facing.z;
+    ASSERT_TRUE(send(q, asked));
+    PlotSet server, client, solo;
+    const Vector3 got{ asked.facing[0], asked.facing[1], asked.facing[2] };
+    Plot* s = server.found(anchor, got); // hostserver.cpp's new-plot path
     ASSERT_NE(s, nullptr);
-    Plot* c = client.createAt(s->id, anchor); // main.cpp's NewPlot handler
+    MsgPlotEdit made, heard;
+    made.op = NetPartOp::NewPlot; made.body = 1; made.plot = s->id;
+    made.anchor[0] = anchor.x; made.anchor[1] = anchor.y; made.anchor[2] = anchor.z;
+    made.facing[0] = got.x; made.facing[1] = got.y; made.facing[2] = got.z;
+    ASSERT_TRUE(send(made, heard));
+    Plot* c = client.createAt(heard.plot, anchor, Vector3{ heard.facing[0], heard.facing[1], heard.facing[2] }); // netclient.cpp's NewPlot handler
     ASSERT_NE(c, nullptr);
-    EXPECT_NEAR(Vector3Distance(s->east, c->east), 0.0f, 1e-5f);
-    EXPECT_NEAR(Vector3Distance(s->north, c->north), 0.0f, 1e-5f);
-    PlotSet facing;
-    Plot* f = facing.createAt(1, anchor, Vector3{ 1, 0, -1 }); // a single-player rotated frame is not what joined play makes
-    EXPECT_GT(Vector3Distance(s->east, f->east), 0.1f);
+    Plot* f = solo.createAt(1, anchor, facing);
+    EXPECT_NEAR(Vector3Distance(s->east, f->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(s->north, f->north), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(c->east, f->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(c->north, f->north), 0.0f, 1e-5f);
+
+    for (float bad : { NAN, INFINITY, 2.0f, -1e30f }) {
+        MsgPartRequest bq = q;
+        bq.facing[1] = bad;
+        EXPECT_FALSE(send(bq, asked)) << bad;
+        MsgPlotEdit bm = made;
+        bm.facing[2] = bad;
+        EXPECT_FALSE(send(bm, heard)) << bad;
+    }
 }
 
 // (#1771) a plot placed facing the player reloads with the same frame and re-saves byte-identical; an old-format save (no frame line) loads cardinal.
