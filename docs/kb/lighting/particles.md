@@ -1,6 +1,6 @@
 ---
 id: lighting.particles
-title: Particles: body-local, pooled, lit, drawn late
+title: "Particles: body-local, pooled, lit, drawn late"
 kind: subsystem
 area: lighting
 topics: [particles, fx, rendering]
