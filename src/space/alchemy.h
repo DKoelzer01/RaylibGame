@@ -93,7 +93,7 @@ bool Alchemy_IsRunPart(PartType t);                 // a vessel, the mana mixer 
 void Alchemy_Install();                             // with RAYLIBGAME_MAGIC, after Tome_Load and before the factory starts
 void Alchemy_Update(Scene& world, double now);      // pipe runs and spills, twice a second (not on a joined client)
 // (#3682) Mixed fluids are refused at build time: why `part` can't go on `plot` ("" it can). It is refused when it would put
-// a water pump and an essence vessel, or two tank aspects, on one pipe run that was not already refused.
+// a water pump and an essence vessel, or two tank aspects, on one pipe run, unless every run it joins was already refused.
 std::string Alchemy_PlaceRefusal(uint64_t body, const Plot& plot, const Part& part);
 // RMB on a vessel with phials or jars in hand: empty ones fill from it, full ones pour in. False: not phials or jars (open its screen).
 bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, const std::string& held);

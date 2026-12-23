@@ -481,11 +481,16 @@ std::string Alchemy_PlaceRefusal(uint64_t body, const Plot& plot, const Part& pa
         if (!has(run.parts, added) && !has(run.pipes, added)) continue;
         std::string why = refusal(run);
         if (why.empty()) continue;
-        // A run that is mixed already (an older save, essence poured in later) may still be built on.
-        const bool already = std::any_of(before.begin(), before.end(), [&](const PipeRun& b) {
-            return std::any_of(b.pipes.begin(), b.pipes.end(), [&](int p) { return has(run.pipes, p); }) && !refusal(b).empty();
-        });
-        if (!already) return "Can't place that: " + why;
+        // A run that is mixed already (an older save, essence poured in later) may still be built on, but not joined to a
+        // clean one. A joined client can't see what tanks hold: with two on a run it leaves the answer to the host.
+        bool joins = false, clean = false, unseen = false;
+        for (const PipeRun& b : before) {
+            if (std::none_of(b.pipes.begin(), b.pipes.end(), [&](int p) { return has(run.pipes, p); })) continue;
+            joins = true;
+            clean = clean || refusal(b).empty();
+            unseen = unseen || (gNetRole == NetRole::Client && std::count(b.roles.begin(), b.roles.end(), RunRole::Tank) > 1);
+        }
+        if (!unseen && (!joins || clean)) return "Can't place that: " + why;
     }
     return std::string();
 }
@@ -919,7 +924,6 @@ TEST(Alchemy, MixingIsRefused) {
     EXPECT_EQ(p.moves[0].count, 3);
 }
 
-// (#3004) the run-ends test must treat every pump type as a water pump: a RotaryPump joins the run as RunRole::WaterPump.
 TEST(Alchemy, APlacementThatWouldMixFluidsIsRefused) { // (#3682)
     PlotSet set;
     Plot* pl = set.createAt(1, { 0, 40, 0 });
@@ -937,8 +941,29 @@ TEST(Alchemy, APlacementThatWouldMixFluidsIsRefused) { // (#3682)
     // Once mixed (an older save), the run can still be built on.
     ASSERT_GE(pl->place(gap), 0);
     EXPECT_EQ(Alchemy_PlaceRefusal(1, *pl, { PartType::Pipe, { 3, 0, 1 }, 0 }), "");
+    // But not joined to a clean run.
+    ASSERT_GE(pl->place({ PartType::Distillery, { 0, 0, 4 }, 0 }), 0);
+    for (int x = 2; x <= 3; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 4 }, 0 }), 0);
+    for (int z = 1; z <= 2; ++z) ASSERT_GE(pl->place({ PartType::Pipe, { 3, 0, z }, 0 }), 0);
+    EXPECT_NE(Alchemy_PlaceRefusal(1, *pl, { PartType::Pipe, { 3, 0, 3 }, 0 }), "");
 }
 
+TEST(Alchemy, AJoinedClientLeavesUnseenTanksToTheHost) { // (#3682)
+    PlotSet set;
+    Plot* pl = set.createAt(1, { 0, 40, 0 });
+    ASSERT_NE(pl, nullptr);
+    for (int x = 0; x <= 6; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 0 }, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::EssenceTank, { 0, 0, 1 }, 0 }), 0);
+    const Part pump{ PartType::WaterPump, { 7, 0, 0 }, 0 };
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Client;
+    EXPECT_NE(Alchemy_PlaceRefusal(1, *pl, pump), "") << "one tank can't be mixed";
+    EXPECT_GE(pl->place({ PartType::EssenceTank, { 4, 0, 1 }, 0 }), 0);
+    EXPECT_EQ(Alchemy_PlaceRefusal(1, *pl, pump), "") << "two tanks may be mixed already";
+    gNetRole = was;
+}
+
+// (#3004) the run-ends test must treat every pump type as a water pump: a RotaryPump joins the run as RunRole::WaterPump.
 TEST(Alchemy, EveryPumpTypeIsAWaterPump) {
     EXPECT_TRUE(IsWaterPump(PartType::WaterPump));
     EXPECT_TRUE(IsWaterPump(PartType::HandPump));
