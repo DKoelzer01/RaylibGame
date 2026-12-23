@@ -6436,9 +6436,11 @@ TEST(Voxel, RiverReachesLeavesTheBakeAlone) {
     PlanetErosion off, on;
     bake(off);
     const uint64_t paramsOff = ErosionParamsKey(p), riverOff = RiverCacheKey(RiverNetwork::Params{}, off, f.radius);
+    EXPECT_EQ(f.testRiverRockCut(), kRiverRockCut);
     set(true);
     EXPECT_TRUE(RiverReachesOn());
     EXPECT_EQ(RiverRockCut(), kRiverReachRockCut);
+    EXPECT_EQ(f.testRiverRockCut(), kRiverReachRockCut);
     bake(on);
     const uint64_t paramsOn = ErosionParamsKey(p), riverOn = RiverCacheKey(RiverNetwork::Params{}, off, f.radius);
     set(false);
