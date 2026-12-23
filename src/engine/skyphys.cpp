@@ -2,6 +2,7 @@
 #include "gpumem.h"
 #include "startphases.h"
 #include "utils/logger.h"
+#include "scenery.h"
 #include "envflag.h"
 
 #include "external/glad.h"
@@ -270,14 +271,15 @@ float SkyPhys_ExposureAdapt(float s)
 
 bool SkyPhys_On()
 {
+    if (!Scenery_PhysicalSky()) return false; // (#5712) the setting or the preset; the LUTs stay built for a switch back
     if (!S.tried) S.ok = Init();
     return S.ok;
 }
 float SkyPhys_Tint() { return S.tint; }
 float SkyPhys_Exposure() { return S.exposure; }
-unsigned SkyPhys_SkyViewTexture() { return S.ok && S.skyH > 0.0f ? S.sky.tex : 0; }
-unsigned SkyPhys_HazeTexture() { return S.ok && S.skyH > 0.0f ? S.haze.tex : 0; }
-unsigned SkyPhys_TransmittanceTexture() { return S.ok && S.builtR > 0.0f ? S.trans.tex : 0; }
+unsigned SkyPhys_SkyViewTexture() { return Scenery_PhysicalSky() && S.ok && S.skyH > 0.0f ? S.sky.tex : 0; }
+unsigned SkyPhys_HazeTexture() { return Scenery_PhysicalSky() && S.ok && S.skyH > 0.0f ? S.haze.tex : 0; }
+unsigned SkyPhys_TransmittanceTexture() { return Scenery_PhysicalSky() && S.ok && S.builtR > 0.0f ? S.trans.tex : 0; }
 
 float SkyPhys_LutR() { return kLutR; }
 float SkyPhys_LutRt() { return kLutRt; }

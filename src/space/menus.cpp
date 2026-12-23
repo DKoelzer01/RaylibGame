@@ -1,6 +1,7 @@
 #include "menus.h"
 #include "framepacer.h"
 #include "utils/logger.h"
+#include "scenery.h"
 #include "playerinput.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
 #include "playerrecord.h"
@@ -251,18 +252,21 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         return picked;
     }
 
-    // (#5604) The post effects, one row: each button is its own switch.
-    bool EffectsRow(Rectangle r, GameSettings& s) {
+    // (#5604) Several on/off options in one row: each button is its own switch. `wide` is a button's width in row heights.
+    bool SwitchRow(Rectangle r, const char* label, const char* const* names, bool* const* on, int n, float wide) {
         const int fs = (int)(r.height * 0.5f);
-        DrawText("Effects", (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
-        bool* const on[] = { &s.ssao, &s.contactShadows, &s.bloom };
-        const char* const names[] = { "SSAO", "Contact", "Bloom" };
+        DrawText(label, (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
         bool picked = false;
-        for (int k = 0; k < 3; ++k) {
-            const Rectangle b = { r.x + r.width * 0.38f + k * (r.height * 3.9f), r.y + r.height * 0.1f, r.height * 3.7f, r.height * 0.8f };
+        for (int k = 0; k < n; ++k) {
+            const Rectangle b = { r.x + r.width * 0.38f + k * (r.height * (wide + 0.2f)), r.y + r.height * 0.1f, r.height * wide, r.height * 0.8f };
             if (Button(b, TextFormat("%s: %s", names[k], *on[k] ? "on" : "off"))) { *on[k] = !*on[k]; picked = true; }
         }
         return picked;
+    }
+    bool EffectsRow(Rectangle r, GameSettings& s) {
+        bool* const on[] = { &s.ssao, &s.contactShadows, &s.bloom };
+        const char* const names[] = { "SSAO", "Contact", "Bloom" };
+        return SwitchRow(r, "Effects", names, on, 3, 3.7f);
     }
 
     // (#575) HUD widget positions: hudpos_<name>_x|_y keys in settings.txt (screen fractions, clamped away from the edges).
@@ -319,6 +323,14 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             if (Choice({ x, y, w, h }, "Shadow quality", shadowQ, 4, sq)) { settings.shadowQuality = sq - 1; changed = true; }
             next();
             changed |= EffectsRow({ x, y, w, h }, settings); next(); // (#5604)
+            {   // (#5712)
+                bool* const trees[] = { &settings.treeWind, &settings.treeDetail };
+                static const char* const treeNames[] = { "Wind", "Detail" };
+                changed |= SwitchRow({ x, y, w, h }, "Tree effects", treeNames, trees, 2, 5.6f); next();
+                bool* const far[] = { &settings.physicalSky, &settings.waterReflections };
+                static const char* const farNames[] = { "Real sky", "Reflections" };
+                changed |= SwitchRow({ x, y, w, h }, "Sky and water", farNames, far, 2, 5.6f); next();
+            }
             static const int nears[] = { 100, 200, 400 };
             static const char* nearNames[] = { "100 m", "200 m", "400 m" };
             int tn = 2;
@@ -536,6 +548,10 @@ void Settings_Load() {
             else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
             else if (!strcmp(key, "treenear")) settings.treeNear = std::clamp((int)v, 100, 400);
             else if (!strcmp(key, "terrainaniso")) settings.terrainAniso = std::clamp((int)v, 1, 8);
+            else if (!strcmp(key, "treewind")) settings.treeWind = v != 0.0f; // (#5712) these four: a missing line keeps the default
+            else if (!strcmp(key, "treedetail")) settings.treeDetail = v != 0.0f;
+            else if (!strcmp(key, "waterreflections")) settings.waterReflections = v != 0.0f;
+            else if (!strcmp(key, "physicalsky")) settings.physicalSky = v != 0.0f;
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
             else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
@@ -575,6 +591,8 @@ void Settings_Save() {
     fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
     fprintf(f, "ssao %d\ncontactshadows %d\nbloom %d\ntreenear %d\nterrainaniso %d\n", settings.ssao ? 1 : 0, settings.contactShadows ? 1 : 0,
             settings.bloom ? 1 : 0, settings.treeNear, settings.terrainAniso); // (#5604)
+    fprintf(f, "treewind %d\ntreedetail %d\nwaterreflections %d\nphysicalsky %d\n", settings.treeWind ? 1 : 0, settings.treeDetail ? 1 : 0,
+            settings.waterReflections ? 1 : 0, settings.physicalSky ? 1 : 0); // (#5712)
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
     fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
     fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
@@ -635,6 +653,7 @@ void Settings_FillMin(GameSettings& s) {
     s.bloom = false;
     s.treeNear = 100;
     s.terrainAniso = 1;
+    s.treeWind = s.treeDetail = s.waterReflections = s.physicalSky = false; // (#5712) looks only
     s.antiAliasing = 0;      // Off: no MSAA, FXAA or TAA
     s.renderScale = 100;     // full resolution (ruling, #5170)
     s.grass = false;         // decorative only; trees, bushes and stones are harvestable and always drawn (#5170)
@@ -671,6 +690,7 @@ void Settings_ApplyGraphics() {
     SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom); // (#5604) their env switches win
     gTreeNearDistance = (float)s.treeNear;                         // (#5604) RAYLIBGAME_TREE_NEAR wins
     TerrainLayers_SetAniso(s.terrainAniso);                        // (#5604) RAYLIBGAME_TERRAIN_ANISO wins
+    gScenery = { s.treeWind, s.treeDetail, s.waterReflections, s.physicalSky };  // (#5712) their env switches win
     { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(s.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
     lodSettings.preloadRadius = s.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
     // (#1924) Low and Medium shade terrain past 150 m the cheap way (#1610 item 4; detail maps are gone by 120 m). GUESS:
@@ -689,11 +709,12 @@ void Settings_PrintInEffect() {
     SceneTarget_InEffect(samples, fxaa, taa, scale, tonemap);
     bool ssao = false, contact = false, bloom = false;
     SceneTarget_PostEffects(ssao, contact, bloom);
-    printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d ssao=%d contact_shadows=%d bloom=%d tree_near=%g terrain_aniso=%d\n",
+    printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d ssao=%d contact_shadows=%d bloom=%d tree_near=%g terrain_aniso=%d tree_wind=%d tree_detail=%d water_reflections=%d physical_sky=%d\n",
            Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
            foliageEnabled ? 1 : 0, grassEnabled ? 1 : 0, samples, fxaa ? 1 : 0, taa ? 1 : 0, (int)lroundf(scale * 100.0f),
            player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap,
-           ssao ? 1 : 0, contact ? 1 : 0, bloom ? 1 : 0, Trees_NearDistance(), TerrainLayers_Aniso());
+           ssao ? 1 : 0, contact ? 1 : 0, bloom ? 1 : 0, Trees_NearDistance(), TerrainLayers_Aniso(),
+           Scenery_TreeWind() ? 1 : 0, Scenery_FarForest() ? 1 : 0, Scenery_WaterReflections() ? 1 : 0, Scenery_PhysicalSky() ? 1 : 0);
     fflush(stdout);
 }
 
@@ -1083,6 +1104,7 @@ TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     EXPECT_EQ(s.terrainDetail, 0); EXPECT_EQ(s.shadowQuality, -1); EXPECT_EQ(s.antiAliasing, 0);
     EXPECT_FALSE(s.ssao); EXPECT_FALSE(s.contactShadows); EXPECT_FALSE(s.bloom); // (#5604)
     EXPECT_EQ(s.treeNear, 100); EXPECT_EQ(s.terrainAniso, 1);
+    EXPECT_FALSE(s.treeWind); EXPECT_FALSE(s.treeDetail); EXPECT_FALSE(s.waterReflections); EXPECT_FALSE(s.physicalSky); // (#5712)
     EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
     EXPECT_TRUE(s.foliage); // the player's option is left alone
     EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
@@ -1103,6 +1125,7 @@ TEST(Settings, TheNewQualityOptionsDefaultToOn) { // (#5604) without the preset 
     const GameSettings s;
     EXPECT_TRUE(s.ssao); EXPECT_TRUE(s.contactShadows); EXPECT_TRUE(s.bloom);
     EXPECT_EQ(s.treeNear, 400); EXPECT_EQ(s.terrainAniso, 8); EXPECT_EQ(s.shadowQuality, 2);
+    EXPECT_TRUE(s.treeWind); EXPECT_TRUE(s.treeDetail); EXPECT_TRUE(s.waterReflections); EXPECT_TRUE(s.physicalSky); // (#5712)
 }
 TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     namespace fs = std::filesystem;
@@ -1112,6 +1135,7 @@ TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     fs::create_directories(dir);
     fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
     settings.shadowQuality = -1; settings.ssao = false; settings.contactShadows = true; settings.bloom = false; settings.treeNear = 200; settings.terrainAniso = 4;
+    settings.treeWind = false; settings.treeDetail = true; settings.waterReflections = false; settings.physicalSky = true; // (#5712)
     settings.vsync = false; // Settings_Load applies it, and there is no window here
     Settings_ApplyGraphics();
     EXPECT_EQ(settings.shadowQuality, -1); EXPECT_EQ(settings.treeNear, 200); // applying never writes back into the settings
@@ -1120,6 +1144,8 @@ TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     Settings_Load();
     EXPECT_EQ(settings.shadowQuality, -1); EXPECT_FALSE(settings.ssao); EXPECT_TRUE(settings.contactShadows); EXPECT_FALSE(settings.bloom);
     EXPECT_EQ(settings.treeNear, 200); EXPECT_EQ(settings.terrainAniso, 4);
+    EXPECT_FALSE(settings.treeWind); EXPECT_TRUE(settings.treeDetail); EXPECT_FALSE(settings.waterReflections); EXPECT_TRUE(settings.physicalSky);
+    EXPECT_FALSE(gScenery.treeWind); EXPECT_TRUE(gScenery.physicalSky); // (#5712) applied
     fs::current_path(old);
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();

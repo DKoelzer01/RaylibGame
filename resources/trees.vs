@@ -15,6 +15,8 @@ uniform float time;
 uniform vec3 viewPos;     // the main camera (also in the depth passes, so shadows match)
 uniform float farForest;  // #745: 1 = far trees grow and darken a little so distant forests read (RAYLIBGAME_FAR_FOREST)
 uniform float treeVariationOff; // #1979: 1 = every tree of a variant alike (RAYLIBGAME_TREE_VARIATION=0, A/B)
+uniform float treeStill;   // (#5712) 1: no sway or storm lean (RAYLIBGAME_TREE_WIND=0, the minimum preset)
+uniform float treeAoOff;   // (#5712) 1: no baked foliage ambient occlusion
 #include "wind.glsl"
 
 out vec3 fragPosition;
@@ -45,7 +47,7 @@ void main()
     float s = instPosScale.w;
     // #1979: no two trees alike. Sub-hashes of the instance hash give each tree its height stretch (0.85-1.2x), crown
     // width (0.92-1.08x) and a lean of up to 4 degrees, a shear that keeps the base on the ground (GUESS ranges, tuned in
-    // playtests). The cull bound pads for the stretch (trees.cpp kVariationPad).
+    // playtests). The cull bound pads for the stretch (trees.cpp CullReach).
     float sy = 1.0, sxz = 1.0;
     vec3 leanDir = vec3(0.0);
     if (treeVariationOff < 0.5) {
@@ -63,7 +65,9 @@ void main()
     // wind (storms, bursts) leans the whole tree downwind, more toward the top, swaying with the gusts. No damage.
     float leaf = vertexColor.r;
     vec3 sway;
-    if (windOn > 0.5) {
+    if (treeStill > 0.5) {
+        sway = vec3(0.0);
+    } else if (windOn > 0.5) {
         vec4 w = windAt(root);
         vec3 wl = transpose(mat3(matModel)) * w.xyz; // render -> body-local directions
         wl -= up * dot(wl, up);
@@ -85,7 +89,7 @@ void main()
     fragNormal = normalize(mat3(matModel) * n);
     fragLeaf = leaf;
     fragShade = vertexColor.g;
-    fragAo = vertexColor.a;
+    fragAo = treeAoOff > 0.5 ? 1.0 : vertexColor.a;
     fragStone = vertexColor.b;  // loose stones: grey rock
     fragHash = h;
     fragLatitude = abs(up.y);

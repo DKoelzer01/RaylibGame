@@ -62,6 +62,10 @@ struct GameSettings {
     bool bloom = true;              // (#5604)
     int treeNear = 400;             // (#5604) m: full tree meshes inside, simple ones beyond (100, 200 or 400)
     int terrainAniso = 8;           // (#5604) anisotropic filtering of the terrain textures: 1, 2, 4 or 8
+    bool treeWind = true;           // (#5712) these four only change looks (engine/scenery.h): trees sway
+    bool treeDetail = true;         // (#5712) far-forest boost, leaf textures, per-tree variation, foliage occlusion
+    bool waterReflections = true;   // (#5712) screen-space reflections on water
+    bool physicalSky = true;        // (#5712) the physical sky and haze
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)
