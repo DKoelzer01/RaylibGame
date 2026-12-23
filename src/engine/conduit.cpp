@@ -330,7 +330,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
 
     // The two ends: the point, the axis of its segment, its cap (the size x size block at the end; a belt's reaches
     // kBeltWidth / 2 slots back along the run so an end on another belt's centreline covers that belt's near half).
-    struct End { CInt3 pt; std::set<CInt3> cap; int owner = 0; bool portOk = false; CInt3 portCell; };
+    struct End { CInt3 pt; std::set<CInt3> cap, reach; int owner = 0; bool portOk = false; CInt3 portCell; };
     End ends[2];
     for (int e = 0; e < 2; ++e) {
         const size_t n = run.points.size();
@@ -358,6 +358,13 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
             ends[e].portOk = true;
             ends[e].portCell = Conduit_CellOf(p.slot);
             res.portIdx.push_back((int)i);
+            // (#1695) a tube leaving an E or S face starts 2 slots inside the machine's cell (the end is even), one more
+            // than its cap: the next slot along the run is exempt from the solid test too, within the port's cell.
+            if (tube) {
+                std::vector<CInt3> next;
+                AddBlock(Add(pt, axis, Get(other, axis) > Get(pt, axis) ? 1 : -1), axis, run.size, next);
+                ends[e].reach.insert(next.begin(), next.end());
+            }
             break;
         }
     }
@@ -379,7 +386,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
         const CInt3 cell = Conduit_CellOf(s);
         if (solidCell && solidCell(cell)) {
             bool exempt = false;
-            for (const End& e : ends) if (e.portOk && e.cap.count(s)) exempt = true;
+            for (const End& e : ends) if (e.portOk && (e.cap.count(s) || (e.reach.count(s) && cell == e.portCell))) exempt = true;
             // (#1695) a tube centred on a cell floor reaches one slot into the solid cell under
             // it (slots y -1,0 at y=0): its bottom slot grazes that cell's top layer.
             if (!exempt && tube && s.y == cell.y * 8 + 7) exempt = true;
@@ -1358,6 +1365,22 @@ TEST(Conduit, TubeFloorPlaceOnSolidGround) {
     const ConduitPlaceResult rPipe = Conduit_CheckPlace(pipe, plot.occ, plot.runs, kGround, {});
     EXPECT_FALSE(rPipe.ok) << "the floor exemption is tube-only";
     EXPECT_TRUE(Has(rPipe.blocked, { 5, -1, 3 }));
+}
+
+TEST(Conduit, ATubeLeavesAndEntersAMachinesFaces) { // (#1695) the machine cell (0, 0, 0) is solid, over solid ground
+    Plot plot;
+    const auto solid = [](CInt3 c) { return c.y < 0 || c == CInt3{ 0, 0, 0 } || c == CInt3{ 5, 0, 0 }; };
+    ConduitPortDef east; east.face = 1; east.kind = ConduitPortKind::ItemOut;
+    ConduitPortDef west; west.face = 3; west.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt a; a.slot = Conduit_PortSlot({ 0, 0, 0 }, 0, east); a.face = 1; a.kind = east.kind;
+    ConduitPortAt b; b.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, west); b.face = 3; b.kind = west.kind;
+    const ConduitRun out = MakeRun(1, ConduitKind::Tube, "tube", 2, { {6, 0, 4}, {40, 0, 4} });
+    ConduitPlaceResult r = Conduit_CheckPlace(out, plot.occ, plot.runs, solid, { a, b });
+    EXPECT_TRUE(r.ok) << r.why;
+    r = Conduit_CheckPlace(MakeRun(2, ConduitKind::Tube, "tube", 2, { {40, 0, 4}, {6, 0, 4} }), plot.occ, plot.runs, solid, { a, b });
+    EXPECT_TRUE(r.ok) << r.why;
+    r = Conduit_CheckPlace(MakeRun(3, ConduitKind::Tube, "tube", 2, { {4, 0, 4}, {40, 0, 4} }), plot.occ, plot.runs, solid, { a, b });
+    EXPECT_FALSE(r.ok) << "deeper in the machine is not its port";
 }
 
 TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
