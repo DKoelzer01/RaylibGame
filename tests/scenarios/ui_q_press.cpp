@@ -41,12 +41,11 @@ SCENARIO("ui/q-press") {
         if (c.T < 2.0 || !WorldIdle()) return false;
         terrainTool.creative = false;
         buildTool.active = false;
-        LocalSession().player.flyMode = false;
-        // At the player's feet, not the spawn direction: the chest has to be within reach for Q to deposit.
-        const Vector3 dir = Vector3Normalize(c.body->toLocalOf(player.position, c.world.renderOrigin));
-        const float ground = c.field->radius + c.field->elevation(dir);
+        LocalSession().player.flyMode = true; // hold still: the chest stays in reach
+        // Where the player is, not on the terrain under the spawn: Q only deposits into a chest within reach.
+        const Vector3 me = c.body->toLocalOf(player.position, c.world.renderOrigin);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
-        Plot* plot = c.body->plots->plotFor(Vector3Scale(dir, ground + 0.05f), 0.0f, true);
+        Plot* plot = c.body->plots->plotFor(me, 0.0f, true);
         if (!c.check("chest placed", BuildTool_Place(*c.body, *plot, { PartType::Chest, { 0, 0, 0 }, 0 }, false))) return true;
         const int chest = plot->partAt({ 0, 0, 0 });
         Factory::Sync(c.world);
