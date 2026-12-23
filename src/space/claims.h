@@ -58,7 +58,7 @@ uint32_t Claims_Version();                       // bumps on every change (claim
 
 void Claims_Save(FILE* f);
 bool Claims_LoadLine(const char* tok, FILE* f);
-void Claims_LoadDone(); // (#3553) shift saved lastSeen by the offline gap, once
+void Claims_LoadDone(int64_t savedAt = 0); // (#3553) shift saved lastSeen by the time since savedAt (0: the newest lastSeen)
 
 // A client's mirror (NetMsg 41): what the map draws and the border near another team's claim.
 struct ClaimView { uint32_t id = 0; int team = 0; std::string teamName; uint32_t colour = 0; std::string body; Vector3 centre{}; float radius = 0.0f; bool ours = false, allowed = false; };
