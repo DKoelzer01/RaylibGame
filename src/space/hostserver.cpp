@@ -383,12 +383,25 @@ namespace {
     void RemoteSurvivalStep(Scene& world, Remote& r, const PlayerInput& in, float dt) {
         Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
     }
+    uint32_t ConnOf(uint32_t session); // (below)
+    std::map<std::string, double> AllAmounts(Inventory& inv); // (below)
+    void SendChangedItems(uint32_t conn, Inventory& inv, std::map<std::string, double> before); // (below)
+    // (#3906) An online joined player's food ages on the server's copy, at the rate of the local player's (main.cpp).
+    void SpoilRemote(uint32_t conn, Remote& r, int64_t ticks) {
+        bool due = false; // (the amounts are taken only when something can turn to rot)
+        for (const InvSlot& s : r.inventory.grid()) due = due || (!s.empty() && s.freshLeft >= 0 && s.freshLeft <= ticks);
+        if (!due) { r.inventory.spoil(ticks); return; }
+        const auto before = AllAmounts(r.inventory);
+        r.inventory.spoil(ticks);
+        SendChangedItems(conn, r.inventory, before);
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false);
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
             Host_RemoteMagicEvents(world, session, r, (float)(SimTick() - r.tick) * SimDt()); // (#5327)
+            if (const uint32_t conn = ConnOf(session); conn && SimTick() > r.tick) SpoilRemote(conn, r, SimTick() - r.tick); // (#3906)
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
             while (r.inputs.size() > kMaxQueuedInputs) { r.carried |= r.inputs.front().pressed; r.inputs.pop_front(); }
@@ -1232,10 +1245,11 @@ namespace {
                 // (#1427 L7c) an assembler may be set to disassemble: the factory checks its mode and gives back what it refuses
                 const bool takes = a.action == 3 ? std::find(fuels.begin(), fuels.end(), a.item) != fuels.end() : Factory::Accepts(type, a.item) || Factory::Accepts(type, a.item, 1);
                 if (n <= 0 || !takes) { refuse("It doesn't take that"); return; }
+                const int64_t fresh = inv.freshOf(a.item); // (#3906) a chest keeps it
                 inv.remove(a.item, n);
                 if (a.action == 3) Factory::InsertFuel(b->id, plot->id, a.part, a.item, n, session);
-                else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session);
-                else Factory::Insert(b->id, plot->id, a.part, a.item, n, session);
+                else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session, 0, {}, fresh);
+                else Factory::Insert(b->id, plot->id, a.part, a.item, n, session, 0, {}, fresh);
                 if (a.action != 3) handFed();
                 break;
             }
@@ -1243,7 +1257,8 @@ namespace {
                 const auto all = inv.all();
                 for (const auto& [item, n] : all) {
                     if (n <= 0 || !Factory::Accepts(type, item) || KindOf(item) == ItemKind::Tool) continue;
-                    if (inv.remove(item, n)) { Factory::Insert(b->id, plot->id, a.part, item, n, session); handFed(); }
+                    const int64_t fresh = inv.freshOf(item); // (#3906)
+                    if (inv.remove(item, n)) { Factory::Insert(b->id, plot->id, a.part, item, n, session, 0, {}, fresh); handFed(); }
                 }
                 break;
             }
@@ -2815,10 +2830,13 @@ namespace {
             r.inventory.instanceLog.clear();
         }
     }
+    MsgInventoryDelta ItemDelta(const Inventory& inv, const std::string& item, double d) { // (#3906) with what stays held's freshness
+        return MsgInventoryDelta{ item, std::round(d * 100.0) / 100.0, {}, {}, inv.freshOf(item) };
+    }
     void SendInventoryDeltas(uint32_t conn, const Inventory& inv, const std::map<std::string, double>& before) {
         for (const auto& [item, was] : before) {
             const double d = inv.amount(item) - was;
-            if (std::fabs(d) >= 0.005) SendMsg(conn, MsgInventoryDelta{ item, std::round(d * 100.0) / 100.0 });
+            if (std::fabs(d) >= 0.005) SendMsg(conn, ItemDelta(inv, item, d));
         }
     }
     void RefuseEdit(uint32_t conn, uint32_t seq, NetEditRefusal why) {
@@ -3681,13 +3699,15 @@ namespace {
                 const int64_t centi = std::min(q.centi, have);
                 if (centi <= 0) return; // (it has none: the client's view was stale; nothing to send)
                 const auto before = AllAmounts(inv);
+                InvSlot drop{ q.item, centi };
+                drop.freshLeft = inv.freshOf(q.item); // (#3906) a dropped stack keeps its age
                 if (!inv.removeAmount(q.item, centi / 100.0)) return;
                 std::string name;
                 for (const Session& s : sessions) if (s.id == it->second.session) name = s.name;
                 Player::NetState feet; // (its body and body-local feet as the last step left them: right even before a first step, #856)
                 const Planetoid* body = rit->second.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
-                if (body && Combat_DropFor(body->name, feet.local, InvSlot{ q.item, centi }, name)) ++dropsMade;
-                else inv.addAmount(q.item, centi / 100.0); // (not on a body: it stays)
+                if (body && Combat_DropFor(body->name, feet.local, drop, name)) ++dropsMade;
+                else inv.addAmount(q.item, centi / 100.0, 0.0f, true, drop.freshLeft); // (not on a body: it stays)
                 SendChangedItems(m.conn, inv, before);
                 return;
             }
@@ -4111,12 +4131,12 @@ bool Host_Start(uint16_t port, std::string& status) {
     gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
     gTreePlants.cleared = [] { treePlantsResync = true; }; // (#4325)
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
-    gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
+    gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data, int64_t fresh) { // (#1102: an amount)
         auto rit = remotes.find(to);
         if (rit == remotes.end() || count <= 0) return;
         if (!data.empty()) { rit->second.inventory.addInstance(item, data, heat); return; } // (#1446) one item with its record: the journal tells its client
         const std::map<std::string, double> before{ { item, rit->second.inventory.amount(item) } };
-        rit->second.inventory.addAmount(item, count, heat);
+        rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
     };
     gFactoryCircleTaken = [](uint32_t to, const std::string& item, int count) { // (#5327) the circle's strain, on the take itself
@@ -5065,6 +5085,37 @@ TEST(HostMagic, GasProtectionReachesAJoinedPlayer) {
     remotes.erase(id);
     world.objects.clear();
     CaveGas_Reset();
+}
+
+// (#3906) A joined player's food ages on the server; the rot and the freshness reach the client's copy by the deltas.
+TEST(HostServer, AJoinedPlayersFoodSpoilsAndItsClientFollows) {
+    Remote r;
+    r.inventory.addAmount("berries", 3.0, 0.0f, true, 100);
+    Inventory client;
+    ApplyInventoryDelta(client, MsgInventoryDelta{ "berries", 3.0 }); // (a full shelf life until the server says)
+    NetWriter w; NetWrite(w, ItemDelta(r.inventory, "berries", 1.0));
+    NetReader rd(w.bytes.data() + 1, w.bytes.size() - 1);
+    MsgInventoryDelta d;
+    ASSERT_TRUE(NetRead(rd, d));
+    EXPECT_EQ(d.fresh, 100);
+    d.amount = 0.0;
+    ApplyInventoryDelta(client, d);
+    EXPECT_EQ(client.freshOf("berries"), 100);
+
+    SpoilRemote(0, r, 40);
+    client.ageMirror(40);
+    EXPECT_EQ(r.inventory.freshOf("berries"), 60);
+    EXPECT_EQ(client.freshOf("berries"), 60) << "in step between deltas";
+
+    client.ageMirror(1000);
+    EXPECT_EQ(client.amount("berries"), 3.0) << "a client never rots its own copy";
+    SpoilRemote(0, r, 60);
+    EXPECT_EQ(r.inventory.amount("berries"), 0.0);
+    EXPECT_EQ(r.inventory.amount("rot"), 3.0);
+    ApplyInventoryDelta(client, ItemDelta(r.inventory, "berries", -3.0));
+    ApplyInventoryDelta(client, ItemDelta(r.inventory, "rot", 3.0));
+    EXPECT_EQ(client.amount("berries"), 0.0);
+    EXPECT_EQ(client.amount("rot"), 3.0);
 }
 
 // (#5327) The server counts a study only for a sighted player, on a target it finds itself, and not twice in one hold.

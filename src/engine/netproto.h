@@ -514,7 +514,7 @@ const char* NetEditRefusalText(NetEditRefusal r);
 struct MsgEditRefused { uint32_t seq = 0; NetEditRefusal why = NetEditRefusal::Reach; };
 // > 0 added, < 0 taken (fractional, as the inventory). (#1446) With data: one item with its own record (itemdata.h): +1 added,
 // -1 taken (the cell holding that record), 0 its record changed to newData (wear, sockets).
-struct MsgInventoryDelta { std::string item; double amount = 0.0; std::string data, newData; int64_t fresh = -1; /* (#3906) ticks the added stack stays fresh (Inventory::spoil); -1: untracked, the client computes it from shelf days */ };
+struct MsgInventoryDelta { std::string item; double amount = 0.0; std::string data, newData; int64_t fresh = -1; /* (#3906) ticks the server's stacks of a plain item stay fresh, by amount (Inventory::freshOf); -1: untracked or none held */ };
 // Building (#330): as terrain edits. The client asks to place a part (into a plot, or a new plot anchored at a body-local
 // point) or to break one; the server checks reach, the part, its room and its cost on that player's inventory, applies
 // it, refunds or charges (InventoryDelta), and sends PlotEdits to everyone in its order. A new plot comes first as its
