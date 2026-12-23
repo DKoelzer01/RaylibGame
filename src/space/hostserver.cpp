@@ -1012,6 +1012,14 @@ namespace {
         for (const auto& [part, rpm] : speeds) if (const long v = std::lround(rpm * 10.0f); v != 0) out.push_back({ part, (int32_t)v });
         return out;
     }
+    template <class Map> void ForgetSession(Map& sent, uint32_t session) {
+        for (auto it = sent.begin(); it != sent.end();)
+            if (it->first.first == session) it = sent.erase(it); else ++it;
+    }
+    void ForgetMachinesSent(uint32_t session) { // what MachineStates remembers of having told a session
+        ForgetSession(machineStatesSent, session); ForgetSession(machineAnvilsSent, session); ForgetSession(machineStalledSent, session);
+        ForgetSession(machineUnpoweredSent, session); ForgetSession(machineRatesSent, session); ForgetSession(machineSpeedsSent, session);
+    }
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -2368,8 +2376,7 @@ namespace {
         deltas.erase(conn);    // (#769) its snapshot bases
         animalsSent.erase(conn); // (#334) the animals it was sent
         forgeSent.erase(session); machineWatch.erase(session); // (#1613) a rejoin watches afresh and is sent the anvil's session again
-        for (auto sit = machineSpeedsSent.begin(); sit != machineSpeedsSent.end();) // (#1311) a rejoin (same session id) is told the speeds again
-            if (sit->first.first == session) sit = machineSpeedsSent.erase(sit); else ++sit;
+        ForgetMachinesSent(session); // (#1311) a rejoin (same session id) has lost its machine states: told them again
         peers.erase(it);
         Net_Close(conn);
         // (#346) their record written, and the player gone from the world until they come back (unless the session is
@@ -4674,7 +4681,8 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
-    machineSpeedsSent.clear(); // (#1311) session ids start again
+    machineStatesSent.clear(); machineAnvilsSent.clear(); machineStalledSent.clear(); // (#1311) session ids start again
+    machineUnpoweredSent.clear(); machineRatesSent.clear(); machineSpeedsSent.clear();
     gInterestCentres.clear(); // the remote players' positions go with their sessions
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
