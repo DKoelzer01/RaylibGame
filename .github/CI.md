@@ -4,7 +4,7 @@ Three places run checks, each for what it can do safely.
 
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
-| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, nightly 04:17 UTC (static + Windows only), manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
+| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, nightly 04:17 UTC (static + Windows only), manual | static checks, Windows build (w64devkit; skipped on PRs into `staging`) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
 | Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only self-hosted schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
 | gpu-jobs on devbox (RTX 2080 SUPER, mid tier) and deweyserver (Intel UHD 630, budget tier) | none (the `gpu_job_add` queue) | by hand | rendering, visual baselines and captures, perf timing. Replaces the retired home PC (2026-12-19); the local half of the regression (`tools/regression.sh planet --only local`) has no scheduled run there yet |
 
@@ -21,8 +21,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   an error; a `kNetProtocol` not reserved in `tools/ci/protocol_reservations.txt` (or one marked "(unused)") is an error
   (#1480), and so is a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
   #2009). Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
-  `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a change touching only Markdown, `docs/`, root images or `.claude/`
-  skips them.
+  `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a PR touching only Markdown, `docs/`, root images or `.claude/`
+  skips them. Every push builds: the run of a docs-only push may have replaced queued runs for code merges.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
   MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.
 - **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
@@ -36,13 +36,12 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
   shard fails only on a failure that no such line matches, and its summary
   marks each one "known (#N)" or NEW.
-- **Windows off pull requests into `staging` until Thu 2026-12-24 11:00 CST** (epoch 1798131600): such a PR run
-  started before then skips the Windows job; PRs into `develop` / `main` keep it. It still runs on pushes to `staging` /
-  `develop` (a running push run finishes: only a newer PR run cancels an older one) and nightly at
-  04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). After that time new PR runs include it again
-  with no edit; the nightly keeps running until someone removes its `schedule`. A red push or nightly run shows as a
-  failed run in Actions and on the commit; it blocks no PR.
-- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only; Windows on a PR into `staging` before 2026-12-24; Linux and the shards on the nightly). **Make this the required check** (branch protection on
+- **Windows is off pull requests into `staging`**: such a PR run skips the Windows job; PRs into `develop` / `main`
+  keep it. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
+  older one) and nightly at 04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). A PR that touches
+  platform code gets a manual Windows run before `ready`: `gh workflow run pr-checks.yml -r <branch>`. A red push or nightly run shows
+  as a failed run in Actions and on the commit; it blocks no PR.
+- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only PR; Windows on a PR into `staging`; Linux and the shards on the nightly). **Make this the required check** (branch protection on
   `staging` and `develop`: "Require status checks to pass", check name `CI ok`). It is reported on every PR,
   also when the builds are skipped, so docs-only PRs are not left waiting.
 
@@ -106,7 +105,7 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
 tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
-whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; nightly or on
+whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; weekly on Thursday or on
 request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check; GPU fluid is not run, #3987) and the `perf` job (a dispatch with `perf=true` only, #3568) run on label `gpu`.
 **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
 the GPU bit-exact check (`--test-terrain-gpu`) runs only when a shader, the terrain
@@ -127,7 +126,7 @@ tier first; its summary line says which and why.
 |---|---|---|
 | **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to (a slow one only when a line names it, #2121); the server and join tests only when mapped (`SERVER`) |
 | **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests (the fluid parity step is dropped, #3987; #2353: the world generation metrics run in the full tier only) |
-| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`) and the headless regression (nightly, or `regression=headless`) |
+| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`) and the headless regression (weekly on Thursday, or `regression=headless`) |
 
 **On demand only (#3568, owner 2026-12-19):** the perf budgets (the `perf` job) run only on a dispatch with `perf=true`,
 at any tier; no schedule or push runs them. They stay report-only. The GPU state sampler (`nvidia-smi` every 5 s,
@@ -181,9 +180,11 @@ than on the PC because the runner is slower, and are L until they have sim-time 
 `--test-leak` (the flag-mode fluid job runs at the machine's speed; scenarios use `RAYLIBGAME_FLUID_LOCKSTEP=1`).
 
 - `tools/regression.sh planet --only headless`: the runner's half (the `regression` job of `selfhosted.yml`, after the
-  checks; 71 tests, historical timings: ~85 min on the PC, ~2.5 h on the runner, which ran at about half the PC's frame rate). It runs
-  as 4 jobs (`--shard 1/4` .. `4/4`, every 4th test; ~35-40 min each, 90 min timeout), so queued runs get a GPU
-  runner in between; never on pushes.
+  checks; 71 tests, historical timings: ~85 min on the PC, ~2.5 h on the runner, which ran at about half the PC's frame rate). The job
+  runs it with the multiplayer set as 8 jobs (`--shard 1/8` .. `8/8`, spread by `tools/regression_costs.txt`; step
+  cap 100 min, job cap 120 min), four at a time in the weekly run and one at a time on a dispatch; never on pushes.
+  Each shard runs multiplayer first. A shard that its time limit cuts is red and its summary names the tests that did
+  not run to the end.
 - `tools/regression.sh planet --only local`: the local half (30 tests; historical: ~30 min instead of ~2 h on the PC, which is retired).
 - No `--only`: every test, as before the split.
 
@@ -195,11 +196,12 @@ issue): the summary shows new failures first, then the known ones with their iss
 `tools/regression.sh planet --only local | tee r.log; tools/ci/regression_summary.sh r.log tools/regression_known.txt`.
 Start it by hand on a branch:
 `gh workflow run selfhosted.yml -r <branch> -f regression=headless` (`-f ref=<branch>` builds another branch with this
-branch's workflow; `-f regression_sets="planet multiplayer"` adds the multiplayer set).
+branch's workflow; `-f regression_sets="multiplayer planet"` is the default, in that order).
 
 **The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
 `staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
-silent (keep exactly one nightly run). If the schedule ever stops, the nightly can be started from outside:
+silent (keep exactly one nightly run). On Thursdays (UTC) the nightly's plan job skips the run, the sanitizer
+included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.

@@ -8,6 +8,9 @@ machine_click      all         Stalled machine clicking
 machine_done       all         Machine finished a batch
 hum_*              all         Machine humming
 factory_bed        all         Factory working
+loop_belt          all         Conveyor running
+loop_pipe          all         Water running in a pipe
+loop_cable         all         Cable buzzing
 thunder_near       all         Thunder cracks
 thunder_far        all         Distant thunder
 step_*             all         Footsteps
@@ -15,6 +18,8 @@ water              all         Water flowing
 bed_waterfall      all         Waterfall roaring
 bed_rumble         all         Deep rumbling
 drip               all         Water dripping
+spell_impact_*     all         Spell strikes
+essence_fizzle     all         Essence fizzles
 creature_telegraph* important  Creature about to attack
 creature_alert*    all         Creature alerted
 creature_hurt*     all         Creature hurt
@@ -23,3 +28,17 @@ creature_*         all         Creature calling
 alarm_*            important   Alarm
 mech_*             all         Machinery turning
 test_noise all Test noise
+# Rockets and stations (#5257)
+space_air_low      important   Cabin air low
+space_air_out      important   Cabin air gone
+space_overheat     important   Hull overheating
+space_impact       important   Hull impact
+space_vent         important   Air rushing out
+space_pressurise   all         Room repressurising
+space_hatch_open   all         Hatch opens
+space_hatch_shut   all         Hatch seals
+space_launch       all         Engines ignite
+space_land         all         Touchdown
+space_dock         all         Docking latches
+space_deploy       all         Station deploying
+space_engine       all         Engines burning

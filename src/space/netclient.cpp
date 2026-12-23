@@ -20,6 +20,9 @@
 #include "claims.h"
 #include "trees.h"
 #include "flares.h"
+#include "ritual.h"  // (#5443) a done weather call is applied here too
+#include "spellsounds.h"
+#include "weather.h" // (#5443)
 #ifdef _WIN32
 #include <process.h> // _getpid
 #else
@@ -44,6 +47,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "audio.h"
+#include "playercues.h"
 #include "subtitles.h"
 #include "creatures.h"
 #include "worldtypes.h"
@@ -164,7 +168,7 @@ namespace {
     static std::string NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return "";
         if (dm.hitFx != 4) { // (#3907) a miss is a caption only
-            Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
+            PlayerCue_PlayHit((dm.outcome & 1) != 0, (dm.outcome & 2) != 0, (dm.outcome & 4) != 0); // as the host's (animals.cpp)
             if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
                 if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
         }
@@ -601,12 +605,26 @@ namespace {
             case NetMsg::CaravanState: { // (#3781) the host's visiting caravan: a client mirrors it (a host in this process has the real one)
                 MsgCaravanState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 ++c.caravanMsgs;
+                c.lastCaravan = t;
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;
+            }
+            case NetMsg::RitualResult: { // (#5443) the server's answer to our ritual
+                MsgRitualResult m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.ritualResults; c.lastRitual = m;
+                if (m.glyph) { c.glyphPending = false; c.lastGlyph = m; }
+                c.chat.push_back(MsgChat{ 0, m.text }); if (c.chat.size() > 64) c.chat.pop_front();
+                // The weather override is per process: the caller's sky follows the call as the host's does.
+                const RitualDef* d = m.done && gNetRole == NetRole::Client ? Ritual_Find(m.id) : nullptr;
+                if (d && d->effect == RitualEffect::Weather) Weather_CallRitual(d->amount, d->duration);
+                if (gNetRole == NetRole::Client) // (#5254) the caller's own start or refusal cue
+                    SpellSounds_Cue(m.done ? "ritual_start" : "ritual_refuse", m.done ? Sfx::Craft : Sfx::Error, m.done ? 0.7f : 0.5f);
+                return;
             }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
                 MsgSpellFx f;
@@ -716,6 +734,7 @@ namespace {
                 std::vector<GraveInfo> list;
                 for (const auto& e : g.graves) { GraveInfo gi{ e.id, e.body, e.local, e.owner, e.name, e.style, e.diedAt }; gi.dropped = e.dropped; gi.items = e.items; list.push_back(std::move(gi)); }
                 c.lastGraves = (int)list.size();
+                c.graveEntries += c.lastGraves;
                 if (gNetRole == NetRole::Client) Combat_SetGraveMirror(list, c.name); // (a host in this process has the real list)
                 return;
             }
@@ -1254,7 +1273,7 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f);
+    plots.save(f, 0, false); // (#5422) without the founded mark: only the host reads it, and the blob's format stays
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
@@ -1375,6 +1394,15 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
 }
 void NetClient_Study(NetClient& c, const MsgStudy& m) {
     if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
+void NetClient_Ritual(NetClient& c, const std::string& id) {
+    if (c.state == NetClient::State::Joined && !id.empty()) SendMsg(c, MsgRitualRequest{ id });
+}
+bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m) {
+    if (c.state != NetClient::State::Joined || (c.glyphPending && GetTime() - c.glyphSentAt < 10.0)) return false;
+    c.glyphPending = true; c.glyphSentAt = GetTime();
+    SendMsg(c, m);
+    return true;
 }
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;

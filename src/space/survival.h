@@ -137,8 +137,9 @@ void Survival_OnLanding(float impactSpeed);   // fall damage
 void Survival_Respawn(Scene& world);
 // #337: the same for a given player (a server's remote players: local false - no UI, sounds, quests, rocket or ship; the weather
 // and temperature where that player is). Survival_Update / _Respawn / _OnLanding are these for the local player.
-struct Player; class Inventory; struct SuitStats;
-void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local);
+// `skills`: a remote player's, for his perks (hunger, cold, fall_safe; #5539). The local player's own are used when local.
+struct Player; class Inventory; struct SuitStats; struct SkillState;
+void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalState& survival, Player& player, Inventory& inventory, const SuitStats& stats, bool local, const SkillState* skills = nullptr);
 void Survival_RespawnFor(Scene& world, SurvivalState& survival, Player& player, bool local);
 // Beds (#800). SetBedFor: the part at (body, plot, part) is a bed: make it this player's spawn (false: not a bed). BedSpawnFor: where
 // the player would wake on their bed (render-space feet on top of it), false when it is gone or something stands on it.
@@ -147,9 +148,11 @@ bool Survival_SetBedFor(SurvivalState& survival, const Planetoid& body, const Pl
 bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vector3& renderFeet);
 // A joined game (#800): right-clicking a bed asks the server (main.cpp sets it); unset, the bed is set locally.
 inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gBedUseRequest;
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local);
+void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills = nullptr);
 void Survival_DrawHUD();
+int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the suit's, or a heat draught's if better
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
+SuitStats Survival_HudSuit(); // (#5294) the suit with potion effects, as the HUD shows it
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)
 // (#1987) The caption's biome line in parts: the variant's display name where the player stands ("Birch grove";
 // "" off-planet, or when the variant has no name of its own), and the type's name ("Forest"; "" off-planet).

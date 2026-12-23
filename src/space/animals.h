@@ -83,6 +83,7 @@ void Animals_TestSetGroup(int index, uint64_t group, bool thrower); // (#1225 te
 int Animals_SquadBusy(uint64_t group); // (#3252 tests) the members of this group in an attack now (a thrower: throw wind-up; else wind-up through cooldown)
 void Animals_TestProvokeAll(int part = 0, int parts = 1); // (#1649 tests) creatures hurt by the local player (every parts-th from part; default all): they turn on it and chase
 float Animals_Heading(int index); // (#1717 tests) radians from east toward north in its local tangent frame
+float Animals_StuckTime(int index); // (#3692 tests) s it has tried to move without progress (0 out of range; reset past 4 s)
 void Animals_TestSetHeading(int index, float heading); // (#1717 tests) also its previous heading (no turn from the old one)
 int Animals_CaveSpawned();
 int Animals_CaveSites();
@@ -104,6 +105,10 @@ void Animals_PathStats(int& plans, int& found, double& avgMs, double& worstMs); 
 void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame);
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame);
 int Animals_PathPlanCount(); // searches started so far (tests)
+int Animals_Frame();         // Animals_Update's counter: the `frame` of a search that shares the planner
+bool Animals_PathBusy(long long frame); // a search is in flight and was stepped in the last 30 frames
+bool Animals_PathHeldBy(const Planetoid& body, int owner); // the search in flight is still this owner's, on this body
+void Animals_PathCancel(int owner);     // drop the search in flight if it is this owner's
 uint64_t Animals_NetId(int index);                              // its stable id (netid.h, #317)
 int Animals_SimulatedCount();                                   // simulated in the last update: near an interest centre (#318)
 int Animals_SimulatedNear(const Planetoid& body, Vector3 local, float range); // of those, within range of a body-local point
@@ -186,6 +191,7 @@ inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<st
 // (#3421) A host: a joined player's own gear roll as a contributor to a kill (no drops, no quest count); false: they left.
 inline std::function<bool(uint32_t session, const InvSlot& gear)> gAnimalGearCredit;
 inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player's combat level (the gear roll's odds)
+inline std::function<void(uint32_t session, int tier)> gAnimalKillInsight; // (#3666) a joined player's kill: research insight for their team
 inline std::function<std::string(uint32_t session)> gAnimalSessionName; // (#3515) a joined player's name, "" if unknown (a pile's owner)
 // Feed (its food from `inv`) or take its product (into `inv`; the tool must be in `inv`) for a remote player; false with why.
 bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before); // before: the items it may change, as they were
