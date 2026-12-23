@@ -523,6 +523,9 @@ public:
     bool testPondExists(int cx, int cy, int cz) const { return pondOfCell(cx, cy, cz).exists; } // (#2526 5c) the noise ponds without a bake
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
     static bool StillWater();
+    // #5828: RAYLIBGAME_LAKE_RIVER=1, rivers keep their channel in lake margins (off by default); Set: tests
+    static bool LakeRiver();
+    static void SetLakeRiver(bool on);
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
     float testRiverRockCut() const { return riverParams().rockCut; } // (#3678 step 1 tests) the built network's setting
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):

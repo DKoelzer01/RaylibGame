@@ -44,6 +44,7 @@ static int BakeThreads() {
 #include <cstring>
 #include <raymath.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <random>
@@ -338,6 +339,18 @@ bool PlanetField::StillWater() {
     static const bool on = !(getenv("RAYLIBGAME_STILL_WATER") && getenv("RAYLIBGAME_STILL_WATER")[0] == '0');
     return on;
 }
+
+// (#5828) =1: in a lake's margin a river keeps its channel: its level where higher than the lake's, and no shore raise
+// in it, both only up to kLakeRiverStep from the lake's level. Changes generated ground, so off by default; runtime only,
+// in no cache key.
+static std::atomic<bool>& LakeRiverFlag() {
+    static std::atomic<bool> on{ getenv("RAYLIBGAME_LAKE_RIVER") && getenv("RAYLIBGAME_LAKE_RIVER")[0] == '1' };
+    return on;
+}
+bool PlanetField::LakeRiver() { return LakeRiverFlag().load(std::memory_order_relaxed); }
+void PlanetField::SetLakeRiver(bool on) { LakeRiverFlag().store(on, std::memory_order_relaxed); }
+constexpr float kLakeRiverStep = 1.0f; // GUESS (#5828) m: the highest water step the switch may add, up or down
+constexpr float kLakeRiverFade = 4.0f; // GUESS (#5828) m past the half width over which the shore raise comes back
 
 // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape pulls the ground down by).
 float PlanetField::swampWeight(float temp, float moist, float h) {
@@ -1008,7 +1021,16 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 if (lout <= 0.0f) { const float fl = lv - kStillFreeboard; if (h > fl) h += (fl - h) * lw; }
                 else if (lout < kStillMargin) {
                     const float lo = lv + kStillFreeboard;
-                    if (h < lo) h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                    if (h < lo) {
+                        float share = 1.0f; // (#5828) of the raise: none in a river's carved channel, which it would fill
+                        if (LakeRiver()) {
+                            const RiverNetwork::NaturalScope natural; // a dammed river keeps its bed (#656)
+                            const RiverNetwork::Hit rh = netAll->nearest(dir, 60.0f);
+                            if (rh.found) share = 1.0f - (1.0f - Smoothstep(rh.halfWidth, rh.halfWidth + kLakeRiverFade, rh.dist))
+                                * Smoothstep(lv - kLakeRiverStep - 0.5f, lv - kLakeRiverStep, rh.level); // (lower rivers stay dammed)
+                        }
+                        h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw * share;
+                    }
                     else h += (lo - h) * (1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
                 }
             }
@@ -1142,7 +1164,11 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
             // cut can take the ground there under the lake's level, and the lake's water then stood over the river as a step
             // (0.7 m on seed 42's longest river, 58 m out from a lake).
             const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
-            if (rh.found && rh.dist < rh.halfWidth * 1.05f && (!inLake || rh.level < w)) w = rh.level;
+            if (rh.found && rh.dist < rh.halfWidth * 1.05f) {
+                if (!inLake || rh.level < w) w = rh.level;
+                // (#5828) A higher river too, up to kLakeRiverStep over the lake (bake only: its margin ground is carved).
+                else if (LakeRiver() && net->bakeNative()) w = std::min(rh.level, w + kLakeRiverStep);
+            }
         }
     }
     if (fp >= 96.0f) return w; // ponds are not resolved (their bowls fade out by here)
