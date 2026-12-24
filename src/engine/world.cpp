@@ -3232,7 +3232,7 @@ static bool WriteRegion(const std::string& path, const std::vector<std::pair<Ter
         const int32_t hdr[5] = { cx, cy, cz, (int32_t)(enc.size() * 2), (int32_t)(encM.size() * 2) };
         fwrite(hdr, 4, 5, f);
         fwrite(enc.data(), 2, enc.size(), f);
-        fwrite(encM.data(), 2, encM.size(), f);
+        if (!encM.empty()) fwrite(encM.data(), 2, encM.size(), f); // (#3560) no materials: data() may be null, UB for fwrite
     }
     fclose(f);
     return true;
