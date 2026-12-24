@@ -41,17 +41,19 @@ double Upstream(const s0spot::Spot& spot) {
 // Sends what the last strokes noted, a call a tick as Frame does, at the game's 25 ms a tick, and times each call.
 void Send(ScenarioCtx& c, const char* what) {
     s0spot::Spot& spot = const_cast<s0spot::Spot&>(*s0spot::Active());
-    const int64_t had = spot.water().totalUm(), from = spot.water().tickNo();
+    const int64_t from = spot.water().tickNo();
     int changed = 0, columns = 0;
-    int64_t lost = 0, ticks = -1;
+    int64_t lost = 0, kept = 0, ticks = -1; // kept: the calls' change of the total, the ticks' flows left out
     double worstMs = 0, waitMs = 0, setMs = 0;
     for (;;) {
+        const int64_t had = spot.water().totalUm();
         const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
         const swe::ColumnsDone done = s0spot::SendEditedColumns(*c.body);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); // wall-clock: timing metric
         worstMs = std::max(worstMs, ms);
         changed += done.changed;
         lost += done.lostUm;
+        kept += spot.water().totalUm() - had;
         if (s0spot::WaitingColumns() == 0) {
             const s0spot::SendStats st = s0spot::LastSend();
             columns = st.columns;
@@ -71,8 +73,7 @@ void Send(ScenarioCtx& c, const char* what) {
     c.metric((std::string(what) + ": send's SetColumns").c_str(), setMs, "ms");
     c.check((std::string(what) + " reaches the water within 10 ticks").c_str(), ticks >= 0 && ticks <= 10, std::to_string(ticks));
     c.check((std::string(what) + " changes columns").c_str(), changed > 0);
-    c.check((std::string(what) + " keeps the water").c_str(), spot.water().totalUm() == had - lost,
-            std::to_string(spot.water().totalUm() - had));
+    c.check((std::string(what) + " keeps the water").c_str(), kept == -lost, std::to_string(kept));
 }
 
 } // namespace
