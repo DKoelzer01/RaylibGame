@@ -63,7 +63,9 @@
 //   is for water that rises in open boxes. Tiles that would pass that stay 2D: first the longest-steady boxes close to
 //   make room, and if that is not enough the tiles are refused. An edit there still lands, on the 2D water, and is counted
 //   The last 1/10 also serves the boxes an edit must open (a new opening under water, setColumns): they may fill the whole
-//   cap, and if that is not enough, other boxes close for them, a fall's too, the longest without a trigger first
+//   cap, and if that is not enough, other boxes close for them, a fall's too, the longest without a trigger first;
+//   never a box with a roofed column (2D has no roof) and none whose room is not needed. With the cap used up the
+//   opening under the water stays shut (ColumnsDone::shut)
 //   (capRefusedEdits, a log line). Boxes that pass the cap by themselves close, busy or not (not water 2D cannot hold).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
@@ -573,7 +575,7 @@ private:
     void adopt(const Hybrid& o, int di, int dj);   // absorb and crop: what o keeps beside its grid and mask
     // (swe_columns.cpp) setColumns' parts
     // these tiles 3D now, where sources and the cap allow. An edit may fill the whole cap (other tiles: 9/10 of it), and closes
-    // other boxes for room, but none holding a tile of keep or water 2D cannot hold
+    // other boxes for room, but none holding a tile of keep, a roofed column or water 2D cannot hold
     void openBoxes(const std::vector<int>& tiles, const std::vector<int>& keep);
     int64_t setBoxColumn(Box& b, int i, int j, const RockRuns& r, bool& edge);     // returns the water pushed out
     int64_t spreadUm(const std::vector<size_t>& from, int64_t um, const std::vector<uint8_t>& edited,

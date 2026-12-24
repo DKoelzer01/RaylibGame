@@ -138,10 +138,10 @@ void Hybrid::openBoxes(const std::vector<int>& tiles, const std::vector<int>& ke
         const Rect& r = boxes[b].r;
         bool ok = true;
         for (int t : keep) ok = ok && !r.in((t % TX) * S, (t / TX) * S);
-        for (int j = r.y0; j < r.y1 && ok; ++j)
+        for (int j = r.y0; j < r.y1 && ok; ++j)       // nor one over a roof, dry or not: 2D would fill it over the roof
             for (int i = r.x0; i < r.x1 && ok; ++i) {
                 const ColumnProbe p = probe(i, j);
-                ok = !p.hidden && !(p.depthUm > 0 && p.lidUm != INT64_MAX && p.lidUm - p.surfUm() <= mask.config().demoteFreeboardUm);
+                ok = !p.hidden && p.lidUm == INT64_MAX;
             }
         if (ok) may.push_back(b);
     }
@@ -149,28 +149,44 @@ void Hybrid::openBoxes(const std::vector<int>& tiles, const std::vector<int>& ke
     std::vector<uint8_t> closed(boxes.size(), 0);
     std::vector<Rect> tr;
     const int64_t cap = mask.config().maxCells3;
+    // the region with the tiles of `with` and the boxes not `shut`: true when it has no source and is under the cap
+    auto fits = [&](const std::vector<uint8_t>& with, const std::vector<uint8_t>& shut, std::vector<uint8_t>& all, std::vector<Rect>& n) {
+        std::vector<Rect> stay;
+        for (size_t b = 0; b < boxes.size(); ++b)
+            if (!shut[b]) stay.push_back(tilesOf(boxes[b].r));
+        n = regionRects(with, stay);
+        all = with;
+        for (const Rect& q : n) mark(all, q, 1);
+        for (size_t u = 0; u < all.size(); ++u)
+            if (all[u] && src[u]) return false;
+        return cap <= 0 || regionCells(n) <= cap;
+    };
     for (int t : tiles) {
         if (is3[(size_t)t]) continue;
-        std::vector<uint8_t> with = is3, shut = closed;
+        std::vector<uint8_t> with = is3, shut = closed, all;
+        std::vector<Rect> n;
+        std::vector<size_t> took;
         with[(size_t)t] = 1;
         for (size_t next = 0;; ++next) {
-            std::vector<Rect> stay;
-            for (size_t b = 0; b < boxes.size(); ++b)
-                if (!shut[b]) stay.push_back(tilesOf(boxes[b].r));
-            const std::vector<Rect> n = regionRects(with, stay);
-            std::vector<uint8_t> all = with;
-            for (const Rect& q : n) mark(all, q, 1);
-            bool sources = false;
-            for (size_t u = 0; u < all.size(); ++u) sources = sources || (all[u] && src[u]);
-            if (!sources && (cap <= 0 || regionCells(n) <= cap)) {
+            if (fits(with, shut, all, n)) {
+                // a box that went and whose room is not needed stays
+                for (size_t b : took) {
+                    std::vector<uint8_t> w = with, s = shut, a;
+                    std::vector<Rect> m;
+                    s[b] = 0;
+                    mark(w, tilesOf(boxes[b].r), 1);
+                    if (!fits(w, s, a, m)) continue;
+                    with = std::move(w); shut = std::move(s); all = std::move(a); n = std::move(m);
+                }
                 is3 = std::move(all);
-                closed = shut;
-                tr = n;
+                closed = std::move(shut);
+                tr = std::move(n);
                 break;
             }
             while (next < may.size() && shut[may[next]]) ++next;
             if (next >= may.size()) break;
             shut[may[next]] = 1;
+            took.push_back(may[next]);
             mark(with, tilesOf(boxes[may[next]].r), 0);
         }
     }
@@ -742,6 +758,32 @@ TEST(SweColumns, AChamberUnderALake) {
         EXPECT_NEAR((double)h->columnWaterUm(21, 21), 7e6 - 80e6 / 1936, 100000);
         EXPECT_EQ(h->totalUm(), tot);
         EXPECT_EQ(h->worstLedgerUm(), 0);
+        ExpectWhole(*h);
+    }
+}
+
+// (#6066) The box of an earlier dig, roofed and still dry, stays: with no room for both, the later dig's opening stays shut.
+TEST(SweColumns, ARoofedBoxDoesNotCloseForRoom) {
+    int64_t one = 0;                     // cells with the first dig's box, from the first run
+    for (const int pass : { 0, 1 }) {
+        SCOPED_TRACE(pass);
+        TierConfig tc;
+        tc.maxCells3 = pass == 0 ? 0 : one + 16;
+        auto h = World(128, 48, 12, [](int i, int j) { return i > 1 && j > 1 && i < 126 && j < 46 ? 7 * kM : 11 * kM; }, tc);
+        FillTo(*h, 2, 2, 126, 46, 9 * kM);
+        auto chamber = [](int x) {
+            std::vector<ColumnRock> dig;
+            for (int j = 20; j < 24; ++j)
+                for (int i = x; i < x + 4; ++i) dig.push_back({ i, j, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } });
+            return dig;
+        };
+        EXPECT_EQ(h->setColumns(chamber(20)).shut, 0);
+        ASSERT_GE(h->boxAt(21, 21), 0);
+        if (pass == 0) { one = h->cells3(); continue; }
+        EXPECT_EQ(h->setColumns(chamber(100)).shut, 16);
+        EXPECT_GE(h->boxAt(21, 21), 0) << "the first dig's box";
+        EXPECT_LT(h->boxAt(101, 21), 0);
+        EXPECT_LE(h->cells3(), tc.maxCells3);
         ExpectWhole(*h);
     }
 }
