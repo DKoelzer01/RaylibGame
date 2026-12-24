@@ -38,6 +38,7 @@ namespace {
     };
     std::unordered_map<GLuint, Obj> buffers, textures, renderbuffers;
     size_t bufferCalls = 0, textureCalls = 0, renderbufferCalls = 0; // (#3336) storage-specifying calls since install, per kind
+    std::map<std::string, size_t> callCounts; // (#6112) the same calls, per current GpuMemTag
 
     PFNGLBUFFERDATAPROC oBufferData; PFNGLBUFFERSTORAGEPROC oBufferStorage; PFNGLNAMEDBUFFERSTORAGEPROC oNamedBufferStorage;
     PFNGLDELETEBUFFERSPROC oDeleteBuffers;
@@ -91,6 +92,7 @@ namespace {
     }
     void Set(std::unordered_map<GLuint, Obj>& m, GLuint id, int part, size_t bytes, const char* desc = nullptr) {
         if (&m == &buffers) ++bufferCalls; else if (&m == &textures) ++textureCalls; else ++renderbufferCalls; // (#3336) every wrapper allocation goes through Set
+        ++callCounts[currentTag]; // (#6112) current tag, not the object's stored tag: a re-specify under another scope counts for that scope
         if (!id) id = 0xFFFFFFFFu; // unknown binding: still counted
         Obj& o = m[id];
         if (o.parts.empty()) { o.tag = currentTag; if (std::strcmp(currentTag, "other") == 0) CaptureStack(o.stack); if (desc) snprintf(o.desc, sizeof(o.desc), "%s", desc); }
@@ -207,6 +209,10 @@ std::map<std::string, size_t> GpuMem_BytesByTag() { // (#3336) the same per-tag 
     return all;
 }
 
+std::map<std::string, size_t> GpuMem_CallsByTag() { // (#6112) allocation calls since install, per current GpuMemTag
+    return callCounts;
+}
+
 std::vector<std::string> GpuMem_ListTag(const char* tag) {
     std::vector<std::pair<size_t, std::string>> rows;
     for (auto* m : { &buffers, &textures, &renderbuffers })
@@ -310,6 +316,20 @@ TEST(GpuMem, CountersCountCallsLiveObjectsAndBytesPerTag) {
     EXPECT_EQ(s2.allocCalls - s0.allocCalls, 3u); // freeing is not an allocation
     const GLuint t = 0xA0000002u;
     Erase(textures, 1, &t); // leave no object behind for the next test
+}
+
+TEST(GpuMem, CallsByTagCountsEveryCall) {
+    const auto c0 = GpuMem_CallsByTag();
+    GpuMemTag tag("unit-test");
+    Set(buffers, 0xA0000010u, 0, 10);
+    Set(buffers, 0xA0000010u, 0, 10);
+    Set(textures, 0xA0000011u, 0, 5);
+    const auto it = c0.find("unit-test"); // a const map has no operator[]: a missing tag counts as 0
+    EXPECT_EQ(GpuMem_CallsByTag()["unit-test"] - (it == c0.end() ? 0u : it->second), 3u);
+    const GLuint b = 0xA0000010u;
+    Erase(buffers, 1, &b);
+    const GLuint t = 0xA0000011u;
+    Erase(textures, 1, &t);
 }
 
 TEST(GpuMem, DiffTagsNamesTheTagsThatDiffer) {
