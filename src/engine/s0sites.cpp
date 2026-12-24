@@ -998,7 +998,8 @@ void Site::swapIn(Built b) {
         past.leftEdges -= l.leftEdges;
         past.evaporated -= l.evaporated;
     } else if (b.velX.empty()) StartFlow(*h, W, b.sections, keep);
-    else // settled: the steady flow's own velocities, on every face not between two carried columns
+    else // settled: the steady flow's own velocities, on every face not between two carried columns, and on the old
+         // window's last face toward the strip: a dead column behind the source, whose still face would hold the river up
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i) {
                 const size_t q = (size_t)j * W + i;
@@ -1006,7 +1007,9 @@ void Site::swapIn(Built b) {
                 for (int axis = 0; axis < 2; ++axis) {
                     if (axis == 0 ? i == 0 : j == 0) continue; // an edge face has its rating
                     const size_t o = axis == 0 ? q - 1 : q - W;
-                    if ((!keep.empty() && keep[q] && keep[o]) || h->boxAt((int)(o % W), (int)(o / W)) >= 0) continue;
+                    const int at = axis == 0 ? i + dx : j + dy, d = axis == 0 ? dx : dy; // at: in the old window
+                    const bool edge = (d > 0 && at == W - 1) || (d < 0 && at == 1);
+                    if ((!keep.empty() && keep[q] && keep[o] && !edge) || h->boxAt((int)(o % W), (int)(o / W)) >= 0) continue;
                     h->g.setFaceVelE9(axis, i, j, axis == 0 ? b.velX[q] : b.velY[q]);
                 }
             }
