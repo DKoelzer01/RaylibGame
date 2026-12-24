@@ -165,11 +165,11 @@ std::vector<swe::ColumnRock> Opening(const Shape& s, int origin) {
         if (s(kGate, j)) cols.push_back({ kGate + origin, j + origin, { { 0, 2 * kM } } });
     return cols;
 }
-struct Run { Trace t; int boxAt = -1, ticksInBox = 0; int64_t massErr = 0; };
-Run Watch(const std::function<const swe::Hybrid&()>& water, const std::function<void()>& open, const std::function<void()>& tick) {
+struct Break { Trace t; int boxAt = -1, ticksInBox = 0; int64_t massErr = 0; };
+Break Watch(const std::function<const swe::Hybrid&()>& water, const std::function<void()>& open, const std::function<void()>& tick) {
     for (int n = 0; n < 40; ++n) tick(); // 1 s behind the plug
     open();
-    Run r;
+    Break r;
     auto row = [&] {
         std::vector<double> h;
         for (int c = kGate + 1; c < kX1; ++c) h.push_back((double)water().columnWaterUm(c, kMidJ) * 1e-6);
@@ -184,7 +184,7 @@ Run Watch(const std::function<const swe::Hybrid&()>& water, const std::function<
     r.massErr = water().massErrorUm();
     return r;
 }
-Run RunHybrid(const Shape& s, const swe::TierConfig& tier, bool seamKeepsHead) {
+Break RunHybrid(const Shape& s, const swe::TierConfig& tier, bool seamKeepsHead) {
     swe::Config c2;
     c2.nx = c2.ny = kN;
     c2.tileSize = 16;
@@ -216,7 +216,7 @@ s0spot::Inputs SpotInputs(const Shape& s) {
         }
     return in;
 }
-Run RunSpot(const Shape& s) {
+Break RunSpot(const Shape& s) {
     s0spot::Spot spot(SpotInputs(s));
     return Watch([&]() -> const swe::Hybrid& { return spot.water(); },
                  [&] { spot.SetColumns(swe::RockOf::Ground, Opening(s, 0)); }, [&] { spot.Tick(); });
@@ -235,7 +235,7 @@ struct FnSource : s0sites::ColumnSource {
             }
     }
 };
-Run RunWindow(const Shape& s) { // the walking window
+Break RunWindow(const Shape& s) { // the walking window
     s0sites::Config c;
     c.regionNx = c.regionNy = 512;
     c.layers = 16;
@@ -249,7 +249,7 @@ Run RunWindow(const Shape& s) { // the walking window
                  [&] { site.setColumns(swe::RockOf::Ground, Opening(s, kOrigin)); }, [&] { site.tick(); });
 }
 
-struct Row { const char* name; Run r; bool gate; };
+struct Row { const char* name; Break r; bool gate; };
 
 void Compare(const char* scene, const Shape& s, bool oneRow) {
     const Trace ref = RunRef(s, oneRow ? 20 : 4, oneRow), coarse = RunRef(s, oneRow ? 10 : 2, oneRow);
@@ -305,10 +305,10 @@ TEST(S0Front, LagStudy) {
         const Trace ref = RunRef(s, oneRow ? 20 : 4, oneRow);
         swe::TierConfig flat = s0sites::Config().tier, window = flat;
         flat.maxCells3 = 1;
-        const Run two = RunHybrid(s, flat, true), box = RunHybrid(s, window, true);
+        const Break two = RunHybrid(s, flat, true), box = RunHybrid(s, window, true);
         std::printf("[ s0front ] study %s, %.0f m deep, n %.2f, 10 cm at 5, 10, 20 m: reference", what, gSet.depth, gSet.nE4 * 1e-4);
         for (int d : { 5, 10, 20 }) std::printf(" %.3f", Arrival(ref, d, 0.1));
-        for (const Run* r : { &two, &box }) {
+        for (const Break* r : { &two, &box }) {
             std::printf(r == &two ? " | 2D" : " | box");
             for (int d : { 5, 10, 20 }) std::printf(" %.3f (%+.3f)", Arrival(r->t, d, 0.1), Arrival(r->t, d, 0.1) - Arrival(ref, d, 0.1));
         }
