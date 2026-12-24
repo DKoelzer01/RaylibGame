@@ -160,6 +160,9 @@ struct Cut {
 struct RiverBed {
     std::vector<uint16_t> nE4;
     std::vector<int32_t> levelUm; // same datum as the beds
+    // Manning's n * 1e4 for what stands over it, never more than nE4 counts; empty: the grid's own everywhere
+    std::vector<uint16_t> overE4;
+    int64_t over(size_t q, int64_t ownE4) const { return overE4.empty() ? ownE4 : std::max<int64_t>(ownE4, std::min(overE4[q], nE4[q])); }
     // the one n that gives that flow at hUm deep, the river's own depth fullUm
     static int64_t MixE4(int64_t riverE4, int64_t ownE4, int64_t fullUm, int64_t hUm);
 };

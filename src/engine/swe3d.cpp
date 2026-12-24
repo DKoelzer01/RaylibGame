@@ -874,7 +874,7 @@ void Cells::passImpulse(int j) {
         if (!cfg.river || own <= 0 || cfg.river->nE4[q] <= own) return own;
         int64_t h = 0;
         for (int z = k; z < nz && !sol[idx(i, j, z)] && f[idx(i, j, z)] > 0 && sup[idx(i, j, z)]; ++z) h += f[idx(i, j, z)];
-        return RiverBed::MixE4(cfg.river->nE4[q], own, cfg.river->levelUm[q] - floorUm(k) - shareAt(idx(i, j, k)), h);
+        return RiverBed::MixE4(cfg.river->nE4[q], cfg.river->over(q, own), cfg.river->levelUm[q] - floorUm(k) - shareAt(idx(i, j, k)), h);
     };
     // Is the face of cell (i, jj, k) on side dir (-1 behind, +1 ahead) along axis a a wall: a solid neighbour, or the
     // box boundary without a port?

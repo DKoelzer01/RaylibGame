@@ -819,7 +819,7 @@ void Grid::passMomentum(int t) {
         if (!river) return kFric;
         const size_t r = river->nE4[a] >= river->nE4[c] ? a : c;
         if (river->nE4[r] <= n) return kFric;
-        const int64_t m = RiverBed::MixE4(river->nE4[r], n, (int64_t)river->levelUm[r] - bm, h);
+        const int64_t m = RiverBed::MixE4(river->nE4[r], river->over(r, n), (int64_t)river->levelUm[r] - bm, h);
         return 981ll * curDtUs * m * m;
     };
     auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv, size_t ca, size_t cc) -> int64_t {
