@@ -8,7 +8,7 @@ decided results, asks the teacher for player lines and replies, and assembles wh
   lines RUN                            the teacher writes the player lines -> RUN/cases.jsonl
   game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl
   replies RUN                          the teacher writes mood and speech -> RUN/check.jsonl
-  game RUN check --branch B            the game's reply checks -> RUN/checked.jsonl (then `replies` again for rejects)
+  game RUN check --branch B --model M  the game's reply checks -> RUN/checked.jsonl (then `replies` again for rejects)
   judge RUN                            the teacher judges the replies that passed -> RUN/judge.jsonl
   assemble RUN                         RUN/train.jsonl, RUN/val.jsonl
   game RUN verify --branch B           the prompts once more, for the byte check -> RUN/verify.jsonl
@@ -247,7 +247,7 @@ REPLY_SCHEMA = obj(mood={"type": "string", "enum": list(tg.MOODS)},
 
 
 def game_ok(row):
-    return bool(row) and row.get("grammar_ok") is True and row.get("why") == "" and row.get("tokens", 0) <= MAX_TOKENS
+    return bool(row) and row.get("grammar_ok") is True and row.get("why") == "" and row.get("tokens", MAX_TOKENS + 1) <= MAX_TOKENS
 
 
 def latest(run):
@@ -430,7 +430,7 @@ def main(argv=None):
             p.add_argument("--examples", type=int, default=7000)
             p.add_argument("--seed", type=int, default=3087)
         if name in ("lines", "assemble"):
-            p.add_argument("--heldout", action="append", help="eval cases whose player lines training must not come near")
+            p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
         if name in ("lines", "replies", "judge"):
             p.add_argument("--stand-in")
             p.add_argument("--capacity", default="~/deweyserver/datagen")
@@ -443,7 +443,7 @@ def main(argv=None):
             how = p.add_mutually_exclusive_group(required=True)
             how.add_argument("--branch", help="pushed branch the sandbox builds")
             how.add_argument("--tests", help="a built game_tests")
-            p.add_argument("--model", help="a .rbm (path as the test sees it) for reply token counts")
+            p.add_argument("--model", help="a .rbm (path as the test sees it) for reply token counts; check needs it")
     p = sub.add_parser("heldout")
     p.add_argument("lines")
     p.add_argument("out")
@@ -454,7 +454,9 @@ def main(argv=None):
     if a.cmd == "heldout":
         return cmd_heldout(a)
     if a.cmd in ("lines", "assemble"):
-        a.heldout = a.heldout or [HELDOUT]
+        a.heldout = [HELDOUT] + (a.heldout or [])
+    if a.cmd == "game" and a.phase == "check" and not a.model:
+        ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
     if a.cmd == "plan":
         rows = plan_rows(a.examples, a.seed, *stock())

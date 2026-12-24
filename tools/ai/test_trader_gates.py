@@ -112,6 +112,11 @@ class Gates(unittest.TestCase):
                           ("warm", ["Cheap, each one."]), ("warm", ["Five of them."]), ("warm", ["Eggs for 4 of us."]),
                           ("warm", ["Could I get two, you say?"])):
             self.assertNotEqual(tg.reply_faults(turn, mood, say), [], (mood, say))
+        hello = "tier: neutral\ntone: plain\ndecided: talk\nthem: «good morning»"
+        self.assertEqual(tg.reply_faults(hello, "warm", ["Good morning.", "Fine day."]), ["copies the player line"])
+        many = turn.replace("egg/2", "salt/30")
+        self.assertEqual(tg.reply_faults(many, "warm", ["Thirty it is."]), [])
+        self.assertNotEqual(tg.reply_faults(turn.replace("egg/2", "salt/21"), "warm", ["Thirty it is."]), [])
         good = {"d": turn, "parsed": {"mood": "warm", "say": ["Fresh today."]}, "target": "warm\nFresh today.\n"}
         self.assertEqual(tg.rule_breaks([good]), 0)
         self.assertEqual(tg.rule_breaks([dict(good, target="warm\nFresh today.")]), 1)

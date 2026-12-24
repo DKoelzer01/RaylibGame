@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import contextlib, io, json, os, sys, tempfile, unittest
+import argparse, contextlib, io, json, os, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -48,6 +48,33 @@ class Data(unittest.TestCase):
         self.assertEqual(sum(r["cat"] in td.TRADE for r in rows), len(rows) // 2)
         self.assertEqual(len({tg.norm(r["player"]) for r in rows}), len(rows))
         self.assertTrue(all(r["ctx"]["place"] and r["ctx"]["time"] for r in rows))
+        sells, buys = td.stock()  # the game never decides more than one deal holds
+        stock = {**sells, **buys}
+        over = [r["id"] for r in rows if "count" in r["ctx"] and not 1 <= r["ctx"]["count"] <= stock[r["ctx"]["good"]][1]]
+        self.assertEqual(over, [])
+
+    def test_check_needs_token_counts(self):
+        row = {"grammar_ok": True, "why": "", "tokens": td.MAX_TOKENS}
+        self.assertTrue(td.game_ok(row))
+        self.assertFalse(td.game_ok(dict(row, tokens=td.MAX_TOKENS + 1)))
+        del row["tokens"]
+        self.assertFalse(td.game_ok(row))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            td.main(["game", "unused", "check", "--tests", "unused"])
+
+    def test_extra_heldout_keeps_the_pass_mark_lines(self):
+        with tempfile.TemporaryDirectory() as run:
+            extra = os.path.join(run, "extra.jsonl")
+            td.write_jsonl(extra, [{"player": "an extra held out line"}])
+            first = td.jsonl(td.HELDOUT)[0]["player"]
+            seen = []
+            real, td.cmd_lines = td.cmd_lines, lambda a: seen.extend(r["player"] for f in a.heldout for r in td.jsonl(f))
+            try:
+                td.main(["lines", run, "--heldout", extra])
+            finally:
+                td.cmd_lines = real
+            self.assertIn(first, seen)
+            self.assertIn("an extra held out line", seen)
 
     def test_assemble_drops_heldout_unjudged_and_repeats(self):
         cases = {i: {"player": p, "cat": "chat", "ctx": {"action": "talk"}} for i, p in
@@ -84,9 +111,13 @@ class Data(unittest.TestCase):
             quiet("game", run, "prompts", "--tests", game)
             quiet("replies", run, "--stand-in", stand)
             model = os.environ.get("TALK_MODEL")  # a .rbm: the replies' token counts are checked too
-            quiet("game", run, "check", "--tests", game, *(["--model", model] if model else []))
             if model:
+                quiet("game", run, "check", "--tests", game, "--model", model)
                 self.assertTrue(all(r["tokens"] > 1 for r in read("checked.jsonl")))
+            else:  # no model, no token counts: run the game's other checks and stand a count in
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.cmd_game(argparse.Namespace(run=run, phase="check", tests=game, branch=None, model=None))
+                td.write_jsonl(os.path.join(run, "checked.jsonl"), [dict(r, tokens=2) for r in read("checked.jsonl")])
             bad = [r for r in read("checked.jsonl") if not td.game_ok(r)]
             self.assertEqual(bad, [])
             quiet("judge", run, "--stand-in", stand)

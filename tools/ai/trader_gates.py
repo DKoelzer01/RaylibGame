@@ -30,6 +30,10 @@ NUMBERS = ("two three four five six seven eight nine ten eleven twelve thirteen 
 GOODS = ("egg", "shears", "bread", "rope", "torch", "salt", "wool", "hide", "feather")
 
 
+# the word that says a count: NUMBERS skips from twenty to the tens
+COUNT_WORD = dict(zip([*range(2, 21), *range(30, 101, 10)], NUMBERS))
+
+
 def words(s):
     return re.findall(r"[a-z0-9]+", s.lower())
 
@@ -59,14 +63,15 @@ def reply_faults(user, mood, say):
     said = words(" ".join(say))
     if COINS & set(said) or PER_UNIT & set(said):
         out.append("coin or price word")
-    own = NUMBERS[count - 2] if 2 <= count < 2 + len(NUMBERS) else None
+    own = COUNT_WORD.get(count)
     if any(w in NUMBERS and w != own for w in said):
         out.append("number not the decided count")
     goods = {g + e for g in GOODS for e in ("", "s", "es")}
     mine = [w for w in said if w not in goods]
     theirs = [w for w in words(line) if w not in goods]
     runs = {tuple(theirs[i:i + 4]) for i in range(len(theirs) - 3)}
-    if any(tuple(mine[i:i + 4]) in runs for i in range(len(mine) - 3)) or (said and said == words(line)):
+    if any(tuple(mine[i:i + 4]) in runs for i in range(len(mine) - 3)) or (said and said == words(line)) \
+            or any(words(c) == words(line) for c in say if words(c)):  # the game drops such a clause on its own
         out.append("copies the player line")
     return out
 

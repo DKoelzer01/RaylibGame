@@ -140,5 +140,7 @@ prompt's end (`kTraderTalkThinkBlock`).
 `trader-talk-heldout-3087.jsonl`: 320 cases, schema `trader_talk`, for the dialog pass mark of the trained adapter: 160
 trading (offer 55, accept 35, counter 40, refuse 30) and 160 talk (question 70, chat 40, offworld 25, insult 25). The player
 lines were written by a Claude subagent that had seen no training data or generator, before any example existed; results are
-hand-fixed from the line, place and time are the game's own strings. Never a training target, and training lines may not come
+hand-fixed from the line, place and time are the game's own strings. A decided count is at most the good's per-deal
+quantity in the stock file, as the game caps it; a line naming more is decided with that quantity, and `accept` lines
+among them are decided `offer` (their `cat` stays `accept`). Never a training target, and training lines may not come
 near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.
