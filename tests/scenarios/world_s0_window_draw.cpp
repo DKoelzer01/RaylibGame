@@ -3,6 +3,7 @@
 // channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
 // s0world::SetMaker yet). Also the main thread's cost per frame, the worker's build and the size of the uploads.
 #include "scenario.h"
+#include "fallstrands.h"
 #include "fluid.h"
 #include "s0surface.h"
 #include "s0world.h"
