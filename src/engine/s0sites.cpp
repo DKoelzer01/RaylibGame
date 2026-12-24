@@ -247,8 +247,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 p = q - 1;
             }
     }
-    // An outlet opens only with an inflow (an outflow-only edge would drain a lake). On an open side every column the
-    // river does not leave by is a wall.
+    // An outlet opens only with an inflow (an outflow-only edge would drain a lake). On an open side every column with water
+    // the river does not leave by is a wall.
     const bool open = !b.srcs.empty();
     b.wall.assign((size_t)W * W, 0);
     swe::Config c2;
@@ -317,6 +317,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (!leaves[s]) continue;
         for (int p = 0; p < W; ++p) {
             const Column& c = col[at(s, p, 0)];
+            // Dry ground stays open: what the river spills over it runs off. Held at a wall it filled a side valley 2.5 m deep,
+            // and broke out when the window had moved on.
+            if (p > 0 && p < W - 1 && c.flow == Flow::None && c.depthUm == 0) continue;
             if (p == 0 || p == W - 1 || !crosses(c, out[s])) { b.wall[at(s, p, 0)] = 1; continue; }
             const __int128 r = swe::CbrtE4(c.depthUm);
             passes += r * r * c.depthUm;
@@ -374,6 +377,18 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
         StartProfile(b, col, known, floor, outlets);
+    }
+    // In rapids the river comes in faster than its waves: at the speed it has there, in the live window or by its profile. (Held to
+    // the waves' speed it piled up behind every new edge that a move put into fast water, and sent a wave down the river.)
+    for (Built::Src& s : b.srcs) {
+        if (s.velX == 0 && s.velY == 0) continue;
+        const size_t q = (size_t)s.j * W + s.i;
+        int64_t& v = s.velX ? s.velX : s.velY;
+        const size_t f = q + (v > 0 ? (s.velX ? 1 : W) : 0); // the face it flows on by
+        const bool live = known[q].floor >= 0 && known[f].floor >= 0;
+        const int64_t is = live ? (s.velX ? known[f].velX : known[f].velY) : b.velX.empty() ? 0 : (s.velX ? b.velX[f] : b.velY[f]);
+        if (v > 0) v = std::max(v, is);
+        else v = std::min(v, is);
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -1470,7 +1485,7 @@ TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {
     Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
     s.update(100, 100);
     EXPECT_EQ(s.sourceRateMm3s(), s0sites::InflowMm3s(6000, 500000, 5000));
-    EXPECT_FALSE(s.loaded(s.originX(), 110)); // the open side is a wall beside the river
+    EXPECT_TRUE(s.loaded(s.originX(), 110)); // dry ground beside the river is open: spilled water runs off
     EXPECT_TRUE(s.loaded(s.originX(), 100));
     for (int t = 0; t < 1200; ++t) s.tick();
     EXPECT_GT(s.ledger().sourced, 0);
@@ -1692,6 +1707,44 @@ double FlowWest(const Site& s, int i) {
         for (int k = 0; k < w.cells(b)->nz(); ++k) q -= (double)w.cells(b)->momentum(x - w.boxX(b), y - w.boxY(b), k, 0) * 1e-15;
     }
     return q;
+}
+
+// (#4176) A move that puts the window's inflow edge into rapids (8%, Froude over 2) sends no wave down them: the river comes in as
+// fast as it runs there, and its discharge stays within 5% all the way.
+TEST(S0Sites, AMoveInRapidsSendsNoWave) {
+    Config c = Small();
+    c.layers = 48;
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        const int64_t bed = 1000000 + i * 80000;
+        if (j < 98 || j >= 104) return Ground(bed + 2000000);
+        Column k = Ground(bed, 300000);
+        k.flow = Flow::West;
+        k.widthMm = 6000;
+        k.carvedUm = 2000000;
+        k.riverMm3s = 6000000000;
+        return k;
+    }));
+    s.update(300, 100);
+    ASSERT_NE(s.window(), nullptr);
+    for (int t = 0; t < 1200; ++t) s.tick();
+    const int moves = s.moves();
+    s.update(260, 100); // down the river: the new inflow edge lies in water the window already had
+    ASSERT_EQ(s.moves(), moves + 1);
+    double lo = 1e9, hi = 0;
+    const int W = c.window;
+    for (int t = 0; t < 1200; ++t) {
+        s.tick();
+        for (int n = W - 14; n < W - 3; n += 2) { // water it had before: fast water sends nothing up from the new part
+            const double q = FlowWest(s, s.originX() + n);
+            lo = std::min(lo, q);
+            hi = std::max(hi, q);
+        }
+    }
+    std::printf("s0sites move in rapids: %.2f to %.2f m^3/s of 6\n", lo, hi);
+    EXPECT_GT(lo, 5.7);
+    EXPECT_LT(hi, 6.3);
+    EXPECT_FALSE(s.window()->hasBox());
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // FallRiver with x and y swapped: it flows south along columns 98..103
