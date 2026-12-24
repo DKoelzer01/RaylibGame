@@ -382,11 +382,11 @@ TEST(FallStrands, AHeldFallMovesWithTheBox) {
     fallstrands::Landed moved = landed;
     fallstrands::Move(moved, 3, 1, s.cellM, s.nx, s.ny, 101);
     ASSERT_EQ(moved.size(), 2u); // row 0 left the box
-    const fallstrands::Fall &a = landed.at(fallstrands::LipKey(8, 1, s0snap::kWest)), &b = moved.at(fallstrands::LipKey(5, 0, s0snap::kWest));
+    const fallstrands::Fall &a = landed.at(fallstrands::LipKey(10, 1, s0snap::kWest)), &b = moved.at(fallstrands::LipKey(7, 0, s0snap::kWest));
     EXPECT_FLOAT_EQ(b.path[1].flow, a.path[1].flow - 3.0f * s.cellM);
     EXPECT_FLOAT_EQ(b.path[1].z, a.path[1].z);
     ASSERT_EQ(b.lips.size(), a.lips.size());
-    EXPECT_EQ(b.lips.front(), fallstrands::LipKey(5, 0, s0snap::kWest));
+    EXPECT_EQ(b.lips.front(), fallstrands::LipKey(7, 0, s0snap::kWest));
     fallstrands::Move(moved, 0, 0, s.cellM, s.nx, s.ny, 99); // ticks restarted
     EXPECT_TRUE(moved.empty());
 }
