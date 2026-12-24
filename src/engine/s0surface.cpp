@@ -132,7 +132,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             else if (surf[ahead] < surf[q]) open = 1.0f - fill[ahead];
             const float back = (1.0f - fillOf(q, onSlope(q, behind))) * open;
             cover = std::min(cover, 1.0f - back);
-            pull[q][f] = back * (2.0f - fill[behind]); // and what the column behind has not yet covered
+            // And what the column behind has not yet covered, but never more than kFrontMostBackM.
+            pull[q][f] = std::min(back * (2.0f - fill[behind]), kFrontMostBackM / s.cellM);
         }
         part[q] = std::max(cover, 1e-3f);
     }
@@ -396,14 +397,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             a.*f = 0.5f * (a.*f + b.*f);
         return a;
     };
-    // The middle of a soft column (always a wet one): its own water, in the middle of its corners.
+    // The middle of a soft column (always a wet one): its own water, at the column's middle, not the middle of its corners:
+    // far corners drawn back by the columns behind would take a thin front's 2 cm line past half a column (#6025).
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
-        for (int k = 0; k < 4; ++k) {
-            v.x += 0.25f * corner[q * 4 + k].x;
-            v.y += 0.25f * corner[q * 4 + k].y;
-        }
+        v.x = ((float)(q % nx) + 0.5f) * s.cellM;
+        v.y = ((float)(q / nx) + 0.5f) * s.cellM;
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
@@ -1310,19 +1310,106 @@ static float Edge(const s0surface::Mesh& m) {
     return x;
 }
 
-// The edge is as far into the front column as that column is full, and goes on without a jump as columns turn wet.
+// Where water that shows (2 cm or more, at or over the level bed at 1 m) starts on the line y, from the side the front runs
+// to: the smallest x (dir 1) or the largest (dir -1). +-1e9: none.
+static float Shown(const s0surface::Mesh& m, float y, int dir = 1) {
+    float best = 1e9f;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            float x[3], d[3], z[3];
+            int n = 0;
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
+                if ((a.y - y) * (b.y - y) > 0 || a.y == b.y) continue;
+                const float f = (y - a.y) / (b.y - a.y);
+                x[n] = (float)dir * (a.x + f * (b.x - a.x));
+                d[n] = a.depth + f * (b.depth - a.depth) - s0surface::kMinDepthM;
+                z[n++] = a.z + f * (b.z - a.z) - (1.0f - 1e-5f);
+            }
+            for (int u = 0; u < n; ++u)
+                for (int w = 0; w < n; ++w) {
+                    float lo = 0, hi = 1; // the part of u to w where both hold
+                    for (const float* v : { d, z }) {
+                        if (v[u] < 0 && v[w] < 0) lo = 2;
+                        else if (v[u] < 0) lo = std::max(lo, v[u] / (v[u] - v[w]));
+                        else if (v[w] < 0) hi = std::min(hi, v[u] / (v[u] - v[w]));
+                    }
+                    if (lo <= hi) best = std::min({ best, x[u] + lo * (x[w] - x[u]), x[u] + hi * (x[w] - x[u]) });
+                }
+        }
+    return (float)dir * best;
+}
+
+// No vertex with water on it is outside the wet columns.
+static void ExpectOnWetColumns(const s0snap::Snapshot& s, const s0surface::Mesh& m) {
+    for (const s0surface::Vertex& v : m.verts) {
+        if (!(v.depth > 1e-4f)) continue;
+        bool wet = false;
+        for (int j = (int)std::floor(v.y - 1e-3f); j <= (int)std::floor(v.y + 1e-3f); ++j)
+            for (int i = (int)std::floor(v.x - 1e-3f); i <= (int)std::floor(v.x + 1e-3f); ++i)
+                wet = wet || (i >= 0 && j >= 0 && i < s.nx && j < s.ny && s.at(i, j).depthM >= s0surface::kMinDepthM);
+        EXPECT_TRUE(wet) << v.x << " " << v.y << " depth " << v.depth;
+    }
+}
+
+// A wave running to smaller x on a dry level bed: the foremost wet column is i = 5 (its near edge x = 5). Its water shows
+// no more than half a column behind that edge, and never ahead of it. Straight fronts, and ragged ones with one row or
+// every other row thinner.
+TEST(S0Surface, AMovingFrontIsDrawnWithinHalfAColumnOfTheSolvers) {
+    for (const float behind : { 0.1f, 0.4f, 1.5f })
+        for (const float first : { 0.021f, 0.03f, 0.05f, 0.1f, 0.2f })
+            for (const int ragged : { 0, 1, 2 }) {
+                s0snap::Snapshot s = Flat(12);
+                for (int j = 0; j < 12; ++j) {
+                    const float h = (ragged == 1 && j != 6) || (ragged == 2 && j % 2) ? 0.021f : first;
+                    Fill(s, 5, j, 1, h);
+                    Fill(s, 6, j, 1, 0.5f * (h + behind));
+                    for (int i = 7; i < 12; ++i) Fill(s, i, j, 1, behind);
+                }
+                const s0surface::Mesh m = s0surface::Build(s, {});
+                const float front = Shown(m, 6.5f);
+                EXPECT_LE(front, 5.5f + 1e-3f) << "first " << first << " behind " << behind << " ragged " << ragged;
+                EXPECT_GE(front, 5.0f - 1e-3f) << "first " << first << " behind " << behind << " ragged " << ragged;
+                ExpectOnWetColumns(s, m);
+            }
+}
+
+// The same with a diagonal front, a staircase of columns wet at i + j >= 10, along each row.
+TEST(S0Surface, ADiagonalFrontIsDrawnWithinHalfAColumnOfTheSolvers) {
+    for (const float behind : { 0.1f, 0.4f, 1.5f })
+        for (const float first : { 0.021f, 0.03f, 0.05f, 0.1f, 0.2f }) {
+            s0snap::Snapshot s = Flat(14);
+            for (int j = 0; j < 14; ++j)
+                for (int i = std::max(0, 10 - j); i < 14; ++i)
+                    Fill(s, i, j, 1, i + j == 10 ? first : i + j == 11 ? 0.5f * (first + behind) : behind);
+            const s0surface::Mesh m = s0surface::Build(s, {});
+            for (int j = 3; j <= 7; ++j) {
+                const float gap = Shown(m, j + 0.5f) - (float)(10 - j);
+                EXPECT_LE(gap, 0.5f + 1e-3f) << "first " << first << " behind " << behind << " row " << j;
+                EXPECT_GE(gap, -1e-3f) << "first " << first << " behind " << behind << " row " << j;
+            }
+            ExpectOnWetColumns(s, m);
+        }
+}
+
+// The edge is as far into the front column as that column is full, but at least 1 - kFrontMostBackM into it: it jumps
+// that far as a column turns wet, and otherwise moves without a jump.
 TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
     EXPECT_NEAR(Edge(Front(0, 0)), 6.0f, 1e-4f);
-    EXPECT_NEAR(Edge(Front(0.05f, 0)), 6.05f, 1e-4f);
+    EXPECT_NEAR(Edge(Front(0.05f, 0)), 6.55f, 1e-4f);
     EXPECT_NEAR(Edge(Front(0.15f, 0)), 6.575f, 1e-4f);
     EXPECT_NEAR(Edge(Front(0.25f, 0)), 7.0f, 1e-4f);
     for (const float held : { 1.0f, 0.2f }) { // column 6 full, or not yet, when column 7 gets wet
         float last = 6;
         int steps = 0;
+        bool wet7 = false, wet6 = false;
         const auto step = [&](float h6, float h7) {
             const float x = Edge(Front(h6, h7));
+            const bool turned = (h6 >= s0surface::kMinDepthM && !wet6) || (h7 >= s0surface::kMinDepthM && !wet7);
+            wet6 = h6 >= s0surface::kMinDepthM;
+            wet7 = h7 >= s0surface::kMinDepthM;
             EXPECT_GE(x, last - 1e-4f) << held << " " << h6 << " " << h7;
-            EXPECT_LE(x - last, 0.125f) << held << " " << h6 << " " << h7;
+            EXPECT_LE(x - last, turned ? 1.0f - s0surface::kFrontMostBackM + 1e-4f : 0.125f) << held << " " << h6 << " " << h7;
             last = x;
             ++steps;
         };
@@ -1437,10 +1524,10 @@ TEST(S0Surface, AFrontRowsSharedCornerDoesNotJump) {
         }
         float x = 0, off = 1e9f; // of the drawn edge's point nearest (6.25, 6), the corner while `beside` is dry
         for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts)
-            if (std::hypot(v.x - 6.05f, v.y - 6) < off) { off = std::hypot(v.x - 6.05f, v.y - 6); x = v.x; }
+            if (std::hypot(v.x - 6.55f, v.y - 6) < off) { off = std::hypot(v.x - 6.55f, v.y - 6); x = v.x; }
         return x;
     };
-    EXPECT_NEAR(corner(0), 6.05f, 1e-4f);
+    EXPECT_NEAR(corner(0), 6.55f, 1e-4f);
     EXPECT_NEAR(corner(0.021f), corner(0), 0.02f);
 }
 
