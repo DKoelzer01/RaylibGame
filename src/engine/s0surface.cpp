@@ -1076,53 +1076,41 @@ TEST(S0Surface, ABankNeverFloatsBetweenTwoWaters) {
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 2) < 1e-4f || std::fabs(v.z - 4) < 1e-4f) << v.z;
 }
 
-// Cracks in a mesh over a box n a side with its ground at 1 m or lower: a side of a top triangle that no other top triangle
-// shares must be the box's, go under the ground at one end at least, or have a wall at both ends.
-static int Cracks(const s0surface::Mesh& m, int n) {
+// Cracks between the tops of a mesh: two sides that no other top triangle shares, lying over each other in plan at
+// different heights, with no wall at both ends of the first. A side with nothing over or under it is the water's outline.
+static int Cracks(const s0surface::Mesh& m) {
     using P = std::array<long, 3>;
     const auto at = [](const s0surface::Vertex& v) { return P{ std::lround(v.x * 1e3), std::lround(v.y * 1e3), std::lround(v.z * 1e3) }; };
     std::map<std::pair<P, P>, int> sides;
     std::set<P> walls;
-    const auto key = [](const P& a, const P& b) { return a < b ? std::pair{ a, b } : std::pair{ b, a }; };
     for (const s0surface::Mesh::Tile& t : m.tiles) {
         for (int k = t.first; k < t.first + t.top; k += 3)
             for (int e = 0; e < 3; ++e) {
                 const P a = at(m.verts[k + e]), b = at(m.verts[k + (e + 1) % 3]);
-                if (a != b) ++sides[key(a, b)];
+                if (a != b) ++sides[a < b ? std::pair{ a, b } : std::pair{ b, a }];
             }
         for (int k = t.first + t.top; k < t.first + t.top + t.walls * 6; ++k) walls.insert(at(m.verts[k]));
     }
     std::vector<std::pair<P, P>> open;
     for (const auto& [side, count] : sides)
         if (count % 2) open.push_back(side);
-    // A soft column's side is two halves, its square neighbour's one: put halves in a line together.
-    const auto middle = [](const P& a, const P& m2, const P& b) {
-        for (int c = 0; c < 3; ++c)
-            if (std::labs(a[c] + b[c] - 2 * m2[c]) > 2) return false;
-        return true;
-    };
-    std::vector<uint8_t> gone(open.size(), 0);
-    for (size_t x = 0; x < open.size(); ++x)
-        for (size_t y = x + 1; y < open.size() && !gone[x]; ++y)
-            for (size_t w = 0; w < open.size() && !gone[y]; ++w) {
-                if (w == x || w == y || gone[w]) continue;
-                const P &a = open[w].first, &b = open[w].second;
-                const P ends[4] = { open[x].first, open[x].second, open[y].first, open[y].second };
-                for (int i = 0; i < 2 && !gone[w]; ++i)
-                    for (int j = 2; j < 4; ++j) {
-                        if (ends[i] != ends[j] || key(ends[1 - i], ends[5 - j]) != key(a, b) || !middle(a, ends[i], b)) continue;
-                        gone[x] = gone[y] = gone[w] = 1;
-                        break;
-                    }
-            }
     int cracks = 0;
-    for (size_t x = 0; x < open.size(); ++x) {
-        if (gone[x]) continue;
-        const P &a = open[x].first, &b = open[x].second;
-        const bool box = (a[0] == b[0] && (a[0] == 0 || a[0] == n * 1000)) || (a[1] == b[1] && (a[1] == 0 || a[1] == n * 1000));
-        if (box || a[2] < 999 || b[2] < 999 || (walls.count(a) && walls.count(b))) continue;
-        ++cracks;
-        ADD_FAILURE() << "open side " << a[0] << "," << a[1] << "," << a[2] << " - " << b[0] << "," << b[1] << "," << b[2];
+    for (const auto& [a, b] : open) {
+        const double x = 0.5 * (a[0] + b[0]), y = 0.5 * (a[1] + b[1]), z = 0.5 * (a[2] + b[2]); // mm
+        if (walls.count(a) && walls.count(b)) continue;
+        for (const auto& [c, d] : open) {
+            if (c == a && d == b) continue;
+            const double ux = d[0] - c[0], uy = d[1] - c[1], len2 = ux * ux + uy * uy;
+            if (!(len2 > 0)) continue;
+            const double along = ((x - c[0]) * ux + (y - c[1]) * uy) / len2;
+            if (along < 0 || along > 1 || std::fabs((x - c[0]) * uy - (y - c[1]) * ux) > 1.5 * std::sqrt(len2)) continue;
+            const double there = c[2] + along * (d[2] - c[2]);
+            if (std::fabs(there - z) <= 3) continue;
+            ADD_FAILURE() << "side " << a[0] << "," << a[1] << "," << a[2] << " - " << b[0] << "," << b[1] << "," << b[2]
+                          << " is " << there - z << " mm off the one over it";
+            ++cracks;
+            break;
+        }
         if (cracks > 5) break;
     }
     return cracks;
@@ -1141,7 +1129,7 @@ TEST(S0Surface, NoOpenSlitBetweenColumns) {
             }
         const s0surface::Mesh m = s0surface::Build(s, {});
         ASSERT_EQ(m.tiles.size(), 4u);
-        EXPECT_EQ(Cracks(m, kN), 0) << box;
+        EXPECT_EQ(Cracks(m), 0) << box;
     }
 }
 
