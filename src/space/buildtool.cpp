@@ -47,6 +47,7 @@
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
 #include "forgehud.h"
+#include "rotation.h" // (#5966) SlowHint, kAlternator
 #include "forgeplay.h" // (#1613 slice 3)
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
@@ -1970,6 +1971,8 @@ void Machine_DrawHUD() {
         DrawRectangle(x, y + 26, 300 * v.progress / v.duration, 8, ORANGE);
     }
     int ty = y + 40;
+    // (#5966) why an alternator gives nothing on a slow line (from the view's speed and limit, so a joined player has it)
+    const std::string slowHint = v.rotation && machineAim.type == PartType::Alternator && !v.rotJam[0] ? Rotation::SlowHint(Rotation::kAlternator.minRpm, (int)v.rpm, v.rotLimit) : std::string();
     if (v.rotation) { // (#1269) the shaft it runs on
         DrawRectangle(x - 8, y + 66 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
         bottom += 22;
@@ -1980,12 +1983,18 @@ void Machine_DrawHUD() {
             bottom += 22;
             DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
         }
+        if (!slowHint.empty()) {
+            const int hy = y + 88 + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
+            DrawRectangle(x - 8, hy, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
+            DrawText(slowHint.c_str(), x, hy + 2, 16, Color{ 255, 190, 70, 255 });
+        }
     }
     { // (#1271 L6b) recipes of this machine the research has not unlocked, and what unlocks them
         static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
         if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
         if (!note.empty()) {
-            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0);
+            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });

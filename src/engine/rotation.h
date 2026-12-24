@@ -21,6 +21,7 @@
 //   and listing the nodes in another order gives the same speeds.
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace Rotation {
@@ -66,6 +67,9 @@ enum class NodeKind : uint8_t { Transmission, Source, Consumer };
 // (#5636) A part with a speed limit, as the gauge names it (LimitedName). Sent over the network: append only, before Count.
 enum class Limited : uint8_t { None, WoodShaft, WoodCog, WoodLargeCog, WoodGearbox, StressGauge, IronShaft, IronCog, IronLargeCog, IronGearbox, SteelShaft, SteelCog, SteelLargeCog, SteelGearbox, Count };
 const char* LimitedName(Limited l); // "", "wooden shaft", ...
+// (#5966) What a consumer's aim panel says while its line is under `minRpm`, naming the material that holds the line there:
+// "Needs 512 RPM; iron shafts stop at 256". `rpm` is whole RPM, truncated, either sign. `limit` is a LimitedName ("" none). Empty at or over `minRpm`.
+std::string SlowHint(int minRpm, int rpm, const char* limit);
 struct Node {
     NodeKind kind = NodeKind::Transmission;
     // Source: its speed now, signed (the sign is its turning direction on the reference axis; 0: not turning: a crank no one

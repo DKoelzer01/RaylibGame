@@ -1,6 +1,7 @@
 #include "rotation.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <numeric>
 
 // Rotation networks (#159, #1268). See rotation.h.
@@ -66,6 +67,18 @@ const char* LimitedName(Limited l) {
     case Limited::SteelGearbox: return "steel gearbox";
     default: return "";
     }
+}
+
+std::string SlowHint(int minRpm, int rpm, const char* limit) { // (#5966)
+    if (rpm >= minRpm || rpm <= -minRpm) return "";
+    std::string text = "Needs " + std::to_string(minRpm) + " RPM";
+    for (int i = (int)Limited::WoodShaft; i < (int)Limited::Count; ++i) {
+        const Limited l = (Limited)i;
+        if (std::strcmp(limit, LimitedName(l)) != 0) continue;
+        const int stop = l <= Limited::WoodGearbox ? kWoodLimitRpm : l >= Limited::IronShaft && l <= Limited::IronGearbox ? kIronLimitRpm : kSteelLimitRpm;
+        if (stop < minRpm) text += std::string("; ") + limit + (std::strstr(limit, "box") ? "es" : "s") + " stop at " + std::to_string(stop);
+    }
+    return text;
 }
 
 Layout Build(const Graph& g) {
@@ -500,6 +513,17 @@ TEST(Rotation, TheFastestSourceSetsTheSpeedAndAllAddCapacity) {
     EXPECT_EQ(r.nets[0].capacity, 256 + 1024);
     EXPECT_EQ(r.speedMilli[mill], 64000);
     EXPECT_EQ(r.speedMilli[crank], 64000);
+}
+
+TEST(Rotation, ASlowLinesHintNamesTheMaterialThatHoldsIt) { // (#5966) the alternator's aim panel
+    const int min = kAlternator.minRpm;
+    EXPECT_EQ(SlowHint(min, 256, LimitedName(Limited::IronShaft)), "Needs 512 RPM; iron shafts stop at 256");
+    EXPECT_EQ(SlowHint(min, -128, LimitedName(Limited::WoodGearbox)), "Needs 512 RPM; wooden gearboxes stop at 128");
+    EXPECT_EQ(SlowHint(min, 256, LimitedName(Limited::IronLargeCog)), "Needs 512 RPM; iron large cogwheels stop at 256");
+    EXPECT_EQ(SlowHint(min, 0, ""), "Needs 512 RPM");
+    EXPECT_EQ(SlowHint(min, 300, LimitedName(Limited::SteelShaft)), "Needs 512 RPM") << "steel is not what holds it under 512";
+    EXPECT_EQ(SlowHint(min, -512, ""), "") << "either way round";
+    EXPECT_EQ(SlowHint(min, 1024, LimitedName(Limited::SteelCog)), "");
 }
 
 TEST(Rotation, TheStressRatioFormula) {
