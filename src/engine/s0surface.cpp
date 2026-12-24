@@ -463,7 +463,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     };
     // The middle of a soft column (always a wet one): its own water, in the middle of its corners; running, at the column's
     // middle, as corners drawn off their places would move a thin front's 2 cm line with them (#6025). Never past its
-    // corners on a side, else the outline folds back where the water runs away from that side or along it.
+    // sides' middles, else the outline folds back where the water runs away from that side or along it.
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
@@ -474,8 +474,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         const float running = movingAt(std::hypot(c.velX, c.velY));
         const Vertex* k4 = &corner[q * 4]; // south-west, south-east, north-west, north-east
         const auto within = [](float at, float lo, float hi, float now) { return std::clamp(at, std::min(lo, now), std::max(hi, now)); };
-        v.x += running * (within(((float)(q % nx) + 0.5f) * s.cellM, std::max(k4[0].x, k4[2].x), std::min(k4[1].x, k4[3].x), v.x) - v.x);
-        v.y += running * (within(((float)(q / nx) + 0.5f) * s.cellM, std::max(k4[0].y, k4[1].y), std::min(k4[2].y, k4[3].y), v.y) - v.y);
+        v.x += running * (within(((float)(q % nx) + 0.5f) * s.cellM, 0.5f * (k4[0].x + k4[2].x), 0.5f * (k4[1].x + k4[3].x), v.x) - v.x);
+        v.y += running * (within(((float)(q / nx) + 0.5f) * s.cellM, 0.5f * (k4[0].y + k4[1].y), 0.5f * (k4[2].y + k4[3].y), v.y) - v.y);
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
