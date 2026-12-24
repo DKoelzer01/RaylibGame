@@ -6594,7 +6594,9 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
 
 constexpr uint64_t kBakedGroundGolden = 0xcf7969fe111aefc3ull; // Linux GCC (seed 42, 6 km)
 // The golden's ground hash of a baked planet: elevation and density over the planet and along its rivers.
+static std::vector<float> gDbg5842;
 static void HashBakedGround(const PlanetField& f, uint64_t& h, size_t& places) {
+    gDbg5842.clear();
     const RiverNetwork* net = f.rivers();
     ASSERT_NE(net, nullptr);
     std::vector<Vector3> dirs;
@@ -6612,7 +6614,8 @@ static void HashBakedGround(const PlanetField& f, uint64_t& h, size_t& places) {
         const float e = f.elevation(dirs[k]);
         const float r = f.radius + e;
         mix(e);
-        for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
+        gDbg5842.insert(gDbg5842.end(), { dirs[k].x, dirs[k].y, dirs[k].z, e });
+        for (float off : { 2.0f, -3.0f, -40.0f }) { const float v = f.baseDensity(Vector3Scale(dirs[k], r + off)); mix(v); gDbg5842.push_back(v); }
         if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
     }
     places = dirs.size();
@@ -6677,7 +6680,15 @@ TEST(Voxel, BakedGroundDoesNotDependOnAnEarlierPlanetAtTheSameAddress) {
     PlanetField::tIgnoreBake = false;
     uint64_t first = 0, again = 0;
     ASSERT_NO_FATAL_FAILURE(ground(first));
+    const std::vector<float> a = gDbg5842;
+    const uint64_t bakeA = slot->testErosion()->hash();
     ASSERT_NO_FATAL_FAILURE(ground(again));
+    printf("dbg: bake %016llx %016llx\n", (unsigned long long)bakeA, (unsigned long long)slot->testErosion()->hash());
+    for (size_t k = 0, n = 0; k * 7 < a.size() && k * 7 < gDbg5842.size() && n < 12; ++k) {
+        const float* x = &a[k * 7]; const float* y = &gDbg5842[k * 7];
+        if (memcmp(x, y, 7 * sizeof(float))) { ++n;
+            printf("dbg: place %zu dir %.6f %.6f %.6f | %.6f %.6f %.6f | e %.6f %.6f | +2 %.6f %.6f | -3 %.6f %.6f | -40 %.6f %.6f\n", k, x[0], x[1], x[2], y[0], y[1], y[2], x[3], y[3], x[4], y[4], x[5], y[5], x[6], y[6]); }
+    }
     printf("ground in one process: first %016llx, again %016llx\n", (unsigned long long)first, (unsigned long long)again);
     EXPECT_EQ(first, kBakedGroundGolden) << std::hex << "after another planet at this address: got 0x" << first;
     EXPECT_EQ(again, kBakedGroundGolden) << std::hex << "after the same planet at this address: got 0x" << again;
