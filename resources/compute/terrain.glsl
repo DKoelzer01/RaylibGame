@@ -754,8 +754,6 @@ float densityNear(vec3 p, float d, float surface, float fp, float cmask, float c
     precise float depth = surface - d;
     if (depth < K_BAND_BELOW && depth > -K_BAND_ABOVE) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, cmask, cf);
     precise float river = abs(depth) < 14.0 ? criver : 0.0; // (#1438) faded out in river channels, as the CPU
-    precise float noStones = river > 1.001 ? river - 1.0 : 0.0; // (#5827) over 1: the S0 spot's box, as the CPU
-    if (noStones > 0.0) river = 1.0;
     if (abs(depth) < 6.0) v += DENSITY_GRADIENT * 1.5 * (1.0 - river) * fractalLimited(N_DETAIL, 2, fp, p.x, p.y * 1.3, p.z);
     if (depth < 3.0 && depth > -14.0) {
         precise float m = rockFeature(p, d, surface, fp) - 16.0 * river; // (#1438)
@@ -763,7 +761,7 @@ float densityNear(vec3 p, float d, float surface, float fp, float cmask, float c
     }
     // (#4835) Stone size classes merge like the boulders; stoneField gates and fades.
     if (depth < 3.0 && depth > -14.0) {
-        precise float m = stoneField(p, d, surface, fp) - 16.0 * noStones;
+        precise float m = stoneField(p, d, surface, fp) - 16.0 * river; // (#6097)
         if (m > -4.0) v = max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     { // caves (#615 step 1: caveDistance, bit-exact with the CPU's)

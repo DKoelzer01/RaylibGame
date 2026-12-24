@@ -1662,7 +1662,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
   subagent at a time" of 2026-12-15 for the path to the default.
 - **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
-  the local route then.
+  the local route then. (Added 2026-12-24: the second terrain session is Claude only too, see "Faster pace for S0 and
+  terrain".)
 - **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
   & balance. The Mistral trial keeps running.
 - Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
@@ -2275,7 +2276,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   trickle never draws a full sheet), because S0 has to look finished without particles (2026-12-21).
 - Planner's reading, revertible: S0 decides the amount; light points without mass carry it over the rock; the splats have
   thickness and a normal and are shaded as the river is. A prototype has to prove look and cost first. If dense water does
-  not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 is a condition for S0 as the default.
+  not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 was a condition for S0 as the default until
+  the user moved it after the default (2026-12-24, 14:14 CST).
 
 ## Terrain and foliage become more realistic too (user, 2026-12-24, 01:32 CST, #6049)
 - Asked whether to keep the stylized shapes, or make terrain and foliage more realistic to match the water: "Terrain and
@@ -2293,6 +2295,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   the order of 2026-12-21.
 - **Amended (user, 2026-12-24, 00:27 CST, #5064, #5065):** the separate particle work for splashes and shores may follow
   after S0 is the default. The simulated falls, drawn as splats with their mist and spray (#6033), still come before it.
+- **Amended again (user, 2026-12-24, 14:14 CST, #6033, #6082):** S0 may become the default with the improved waterfall sheet.
+  The splat waterfalls come after it. This replaces "still come before it" in the line above.
 - The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
   planning ahead of time". Terrain and water plan the merge now.
 - Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
@@ -2308,6 +2312,18 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - New S0 scenarios, captures and timings use this mode once its switch is in staging. What is missing without the old water
   shows as missing, with no fallback. Work on the border between S0 and the old water stops (the old-sim half of #6101).
 - Unchanged: multiplayer, bodies without an S0 source and other fluids such as lava use the old water, so its code stays.
+
+## Faster pace for S0 and terrain, other new work paused (user, 2026-12-24, 12:45-13:34 CST, #4176, #2516, #6049)
+- User, 13:32: "I am fine increasing the pace for S0 and terrain work we have planned over the last couple of days. I want
+  to get the world looking good before I playtest next."
+- User, 13:34: new work that is neither S0 nor terrain pauses until S0 is the default, except the trader and tools ("Keep
+  trader and tools going for now, pause the others").
+- User, 12:45 and 12:51: a temporary second terrain session carries on the terrain model beside S0, with Claude only (no
+  delegates, no code_worker). It borrows the Magic lane, which gets its own work back when S0 is the default.
+- User, 12:51: Rendering is priority 1 until S0 is the default. User, 13:01: the second terrain session has normal priority.
+- Planner's reading, revertible: S0 goes first, planned terrain second. Trees, the rift arch look and the land's new look
+  (#6049) count as planned terrain. Fixes for a red staging or for a bug that blocks S0 are always allowed. New ground
+  shapes stay behind switches until S0 is the default.
 
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
@@ -2348,7 +2364,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   column work; (B) a small hole is a link between the water on its two sides, with flow by hole size and depth.
 - Finer columns near the player are not built for now. They stay an option if small ditches look too coarse in the
   half-metre ditch test, which is still owed to the user.
-- Open: whether A, or A and B, must be in before S0 becomes the default.
+- Order (user, 2026-12-24, 14:14 CST): A before S0 becomes the default; B (holes inside blocks, pinholes, jets) right after.
 
 ## Rift arch: 14 m, look approved (user, 2026-12-24, 10:19 CST, #3859, #3804)
 

@@ -401,6 +401,10 @@ xp firearms hit_firearms 4
 xp firearms kill_firearms 6
 xp thrown hit_thrown 4
 xp thrown kill_thrown 6
+# (#3675) Arcane: spell damage on creatures (SkillPlay_SpellHitEvents); one skill for every element, its tree comes with #2407.
+skill arcane "Arcane" combat
+xp arcane hit_arcane 4
+xp arcane kill_arcane 6
 perk steady_aim bows 1 1 10 "Steady Aim" "Bow damage +2% a rank"
 effect steady_aim bows_damage 0.02
 perk quick_draw bows 1 1 5 "Quick Draw" "Bows draw 3% faster a rank"

@@ -48,7 +48,7 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 
 ### The skills (23)
 - Combat, by weapon family: Blades, Blunt, Polearms, Knives and Unarmed, Shields, Armour (light, medium, heavy
-  branches), Bows, Firearms, Thrown. Magic schools later (#1001). **Combat level** = the sum of the combat skill
+  branches), Bows, Firearms, Thrown, and Arcane (spell damage, #3675; one skill for now, its tree with #2407). **Combat level** = the sum of the combat skill
   levels; it raises loot rarity odds (#3329).
 - Gathering: Excavation (Mining and Digging merged; existing XP and perks map into it), Woodcutting, Foraging, Farming,
   Fishing (new), Husbandry (new: taming, breeding, a companion).
