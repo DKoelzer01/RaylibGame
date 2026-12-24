@@ -325,21 +325,43 @@ bool AiGrammar_PlanHintsText(const AiJson& ctx, std::string* text, std::string* 
         slotAlts += GoalLiteralText("@" + s);
     }
     std::vector<std::string> purposes = words("purposes"), sizes = words("sizes"), buildings = words("buildings");
+    // v2 vocabularies: only words the parser's allowed list accepts become literals.
+    auto v2 = [](const AiJson& ctx, const char* key, const char* field) {
+        const std::vector<std::string>& allowed = Ai_PlanV2Allowed(field);
+        std::vector<std::string> v;
+        for (const std::string& w : UniqueStringArray(ctx, key)) {
+            if (std::find(allowed.begin(), allowed.end(), w) != allowed.end()) v.push_back(w);
+        }
+        return v;
+    };
+    std::vector<std::string> roofs = v2(ctx, "roofs", "roof"), windows = v2(ctx, "windows", "windows"),
+                             decor = v2(ctx, "decor", "decor");
     std::string g = "root ::= \"plan v1 building surface\\n\" \"intent \" purpose \"\\n\" tail0";
     g += "\nftext ::= [ -~]{1,60}\nword ::= [A-Za-z] [A-Za-z0-9_]{0,31}";
     g += "\npurpose ::= " + (purposes.empty() ? std::string("word") : lits(purposes));
     g += "\nsize ::= " + (sizes.empty() ? std::string("word") : lits(sizes));
     g += "\nera ::= \"A\" | \"B\" | \"C\"";
     g += "\nbuilding ::= " + (buildings.empty() ? std::string("word") : lits(buildings));
+    if (!roofs.empty()) g += "\nroof ::= " + lits(roofs);
+    if (!windows.empty()) g += "\nwindows ::= " + lits(windows);
+    if (!decor.empty()) g += "\ndecor ::= " + lits(decor);
     g += "\nslot ::= " + (slotAlts.empty() ? std::string("\"@\" [a-z] [a-z0-9_]{0,30}") : slotAlts);
-    const std::string kind[7] = {
-        "\"size \" size \"\\n\" tail1", "\"storeys \" <0-99> \"\\n\" tail2",
-        "\"era \" era \"\\n\" tail3", "\"wear \" <0-9> \"\\n\" tail4",
-        "\"budget \" <0-99999> \"\\n\" tail5", "\"building \" building \"\\n\" tail6",
-        "\"fact \" slot \" \" ftext \"\\n\" fact0"};
-    for (int n = 0; n < 7; ++n) {
+    // Kinds in fixed order; the tail number after each kind is its index + 1 (fact is last, via fact0).
+    std::vector<std::string> kinds;
+    kinds.push_back("\"size \" size \"\\n\" tail1");
+    kinds.push_back("\"storeys \" <0-99> \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    kinds.push_back("\"era \" era \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    kinds.push_back("\"wear \" <0-9> \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    kinds.push_back("\"budget \" <0-99999> \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    kinds.push_back("\"building \" building \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    if (!roofs.empty()) kinds.push_back("\"roof \" roof \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    if (!windows.empty()) kinds.push_back("\"windows \" windows \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    if (!decor.empty()) kinds.push_back("\"decor \" decor \"\\n\" tail" + std::to_string(kinds.size() + 1));
+    kinds.push_back("\"fact \" slot \" \" ftext \"\\n\" fact0");
+    const int nkinds = static_cast<int>(kinds.size());
+    for (int n = 0; n < nkinds; ++n) {
         g += "\ntail" + std::to_string(n) + " ::= \"\"";
-        for (int k = n; k < 7; ++k) g += " | " + kind[k];
+        for (int k = n; k < nkinds; ++k) g += " | " + kinds[k];
     }
     const std::string f = "\"fact \" slot \" \" ftext \"\\n\" ";
     for (int n = 0; n < 3; ++n) g += "\nfact" + std::to_string(n) + " ::= \"\" | " + f + "fact" + std::to_string(n + 1);
@@ -704,6 +726,95 @@ TEST(AiGrammarFuzz, PlanValid) {
         // The samples must reach the optional lines, not only the header and intent.
         EXPECT_GT(withFact, 0) << ctxText;
     }
+}
+
+TEST(AiGrammarFuzz, PlanV2Valid) {
+    Rig rig;
+    ASSERT_TRUE(Make("layout_hints_building",
+                     R"({"purposes":["farm","mine"],"sizes":["small","big"],"buildings":["mill","well"],"slots":["pit","store"],"roofs":["gable","hip"],"windows":["low","high"],"decor":["low","med"]})",
+                     &rig));
+    int withRoof = 0, withWindows = 0, withDecor = 0;
+    for (uint64_t seed = 1; seed <= 200; ++seed) {
+        std::string text;
+        ASSERT_TRUE(Gen(rig, seed, 1.0f, &text)) << "seed " << seed;
+        AiJson out;
+        out.kind = AiJson::Str;
+        out.s = text;
+        std::string reason;
+        ASSERT_TRUE(AiSchema_Validate("layout_hints_building_v1", out, rig.ctx, &reason))
+            << "seed " << seed << ": " << reason << " text: " << text;
+        if (text.find("\nroof ") != std::string::npos) ++withRoof;
+        if (text.find("\nwindows ") != std::string::npos) ++withWindows;
+        if (text.find("\ndecor ") != std::string::npos) ++withDecor;
+    }
+    // The samples must reach the v2 optional lines, not only the earlier lines.
+    EXPECT_GT(withRoof, 0);
+    EXPECT_GT(withWindows, 0);
+    EXPECT_GT(withDecor, 0);
+    PlanHints hints;
+    std::string reason;
+    ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent farm\n", &hints, &reason)) << reason;
+    ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent farm\nbuilding mill\nroof gable\n", &hints, &reason)) << reason;
+}
+
+TEST(AiGrammarPlanHints, V2FieldsOfferedAndParse) {
+    AiJson ctx;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse(R"({"roofs":["gable","round"],"windows":["low","high"],"decor":["med"]})", &ctx, &err)) << err;
+    std::string text;
+    ASSERT_TRUE(AiGrammar_PlanHintsText(ctx, &text, &err)) << err;
+    EXPECT_NE(text.find("\"roof \" roof"), std::string::npos);
+    EXPECT_NE(text.find("\"windows \" windows"), std::string::npos);
+    EXPECT_NE(text.find("\"decor \" decor"), std::string::npos);
+    EXPECT_NE(text.find("gable"), std::string::npos);
+    EXPECT_NE(text.find("low"), std::string::npos);
+    EXPECT_NE(text.find("med"), std::string::npos);
+    EXPECT_EQ(text.find("round"), std::string::npos);  // not in Ai_PlanV2Allowed("roof")
+    PlanHints hints;
+    std::string reason;
+    ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent farm\nbuilding mill\nroof gable\nwindows high\ndecor med\n", &hints, &reason)) << reason;
+    EXPECT_EQ(hints.roof, "gable");
+    EXPECT_EQ(hints.windows, "high");
+    EXPECT_EQ(hints.decor, "med");
+}
+
+TEST(AiGrammarPlanHints, AbsentListsByteIdentical) {
+    AiJson emptyCtx, emptyLists;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse("{}", &emptyCtx, &err)) << err;
+    ASSERT_TRUE(AiJson_Parse(R"({"roofs":[],"windows":[],"decor":[]})", &emptyLists, &err)) << err;
+    std::string a, b;
+    ASSERT_TRUE(AiGrammar_PlanHintsText(emptyCtx, &a, &err)) << err;
+    ASSERT_TRUE(AiGrammar_PlanHintsText(emptyLists, &b, &err)) << err;
+    EXPECT_EQ(a, b);
+    EXPECT_EQ(a.find("roof "), std::string::npos);
+}
+
+TEST(AiGrammarPlanHints, AbsentListsPinnedLiteral) {
+    AiJson ctx;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse(R"({"purposes":["farm","mine"],"sizes":["small","big"],"buildings":["mill","well"],"slots":["pit","store"]})", &ctx, &err)) << err;
+    std::string text;
+    ASSERT_TRUE(AiGrammar_PlanHintsText(ctx, &text, &err)) << err;
+    EXPECT_EQ(text, R"grammar(root ::= "plan v1 building surface\n" "intent " purpose "\n" tail0
+ftext ::= [ -~]{1,60}
+word ::= [A-Za-z] [A-Za-z0-9_]{0,31}
+purpose ::= "farm" | "mine"
+size ::= "small" | "big"
+era ::= "A" | "B" | "C"
+building ::= "mill" | "well"
+slot ::= "@pit" | "@store"
+tail0 ::= "" | "size " size "\n" tail1 | "storeys " <0-99> "\n" tail2 | "era " era "\n" tail3 | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail1 ::= "" | "storeys " <0-99> "\n" tail2 | "era " era "\n" tail3 | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail2 ::= "" | "era " era "\n" tail3 | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail3 ::= "" | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail4 ::= "" | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail5 ::= "" | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail6 ::= "" | "fact " slot " " ftext "\n" fact0
+fact0 ::= "" | "fact " slot " " ftext "\n" fact1
+fact1 ::= "" | "fact " slot " " ftext "\n" fact2
+fact2 ::= "" | "fact " slot " " ftext "\n" fact3
+fact3 ::= "")grammar");
 }
 
 TEST(AiGrammarFuzz, Determinism) {
