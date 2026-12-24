@@ -153,16 +153,18 @@ TEST(SweCapFallback, RoofedTunnelHoldsBedToRoof) {
     EXPECT_GT(t.held(), TunnelRun::kRoomUm * 99 / 100) << "and the tunnel fills";
     EXPECT_EQ(t.h->totalUm(), start) << "what does not fit stays in the lake";
     EXPECT_EQ(t.h->massErrorUm(), 0);
-    // the roof over one column at the lake dug away: that one rises to the lake, the others stay under theirs
+    // the roof over one column at the lake dug away: that one rises to the lake, the others stay under theirs. Means over 40 s: the
+    // lake still sloshes by 0.2 m
     t.h->setColumns({ { TunnelRun::kLakeEnd, 7, { { 0, kM } } } });
-    for (int n = 0; n < 40 * 60; ++n) {
+    double dug = 0, lake = 0;
+    for (int n = 0; n < 2400; ++n) {
         t.h->tick();
-        if (n % 200 == 199 || n < 3)
-            std::printf("[ roof dug ] %.2f s: dug column %.3f m, lake beside it %.3f m, far %.3f m (surfaces), tunnel beside it %.3f m, bed %.3f, box %d\n", (n + 1) * 0.025,
-                        (t.h->columnWaterUm(16, 7) + t.h->bedUm(16, 7)) * 1e-6, t.h->columnWaterUm(15, 7) * 1e-6 + 3, t.h->columnWaterUm(2, 2) * 1e-6 + 3,
-                        t.h->columnWaterUm(17, 7) * 1e-6 + 1, t.h->bedUm(16, 7) * 1e-6, t.h->boxAt(16, 7));
+        if (n < 800) continue;
+        dug += (double)(t.h->bedUm(TunnelRun::kLakeEnd, 7) + t.h->columnWaterUm(TunnelRun::kLakeEnd, 7)) / 1600;
+        lake += (double)(t.h->bedUm(TunnelRun::kLakeEnd - 1, 7) + t.h->columnWaterUm(TunnelRun::kLakeEnd - 1, 7)) / 1600;
     }
-    EXPECT_NEAR((double)t.h->columnWaterUm(TunnelRun::kLakeEnd, 7), (double)(t.h->columnWaterUm(2, 2) + 2 * kM), 0.05 * kM);
+    std::printf("[ roof limit ] roof dug away: %.3f m, the lake beside it %.3f m (mean surfaces)\n", dug * 1e-6, lake * 1e-6);
+    EXPECT_NEAR(dug, lake, 0.05 * kM);
     EXPECT_EQ(t.h->columnWaterAboveUm(TunnelRun::kLakeEnd + 1, 7, 4 * kM), 0);
     EXPECT_EQ(t.h->totalUm(), start);
 }

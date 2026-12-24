@@ -1594,6 +1594,29 @@ TEST(SweRoof, FullTunnelPassesWaterOrSleeps) {
     }
 }
 
+// A sloshing lake beside a full tunnel moves bit for bit as beside a rock wall: the limit gives it no push and takes none.
+TEST(SweRoof, FullTunnelIsAWallToTheLake) {
+    auto scene = [](bool tunnel) {
+        auto g = std::make_unique<Grid>(Cfg(32, 16, 1000));
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 32; ++i) {
+                const bool tun = tunnel && i >= 16 && j >= 6 && j < 9;
+                g->setBedUm(i, j, i < 16 || tun ? 0 : 20000000);
+                if (tun) g->setLidUm(i, j, 1000000);
+                g->setDepthUm(i, j, i < 16 ? (i < 5 && j < 7 ? 6500000 : 5000000) : tun ? 1000000 : 0);
+            }
+        return g;
+    };
+    const auto a = scene(true), b = scene(false);
+    for (int n = 0; n < 40 * 300; ++n) {
+        a->step(25000);
+        b->step(25000);
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 16; ++i) ASSERT_EQ(a->depthUm(i, j), b->depthUm(i, j)) << "step " << n << " column " << i << ", " << j;
+    }
+    std::printf("[ roof ] lake corner %.3f m, middle %.3f m after 300 s\n", HOf(*a, 0, 0), HOf(*a, 8, 8));
+}
+
 // Sleep: a local disturbance in a big lake at rest wakes only the tiles the wave has reached.
 TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
     Grid g(Cfg(128, 128, 1000));
