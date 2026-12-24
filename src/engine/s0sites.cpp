@@ -1175,6 +1175,9 @@ Site::Outside Site::outside(int k) const {
         // ground that rose under stored water: the load that brings the column in moves that water first
         if (o.um > 0 && o.bed > it->second.bed[c]) return o;
     }
+    // a basin's column stands at its level, written or not yet
+    if (const int id = owner[(size_t)k]; id >= 0 && !basins[(size_t)id]->river && !basins[(size_t)id]->sea)
+        o.um = std::max<int64_t>(0, basins[(size_t)id]->level - o.bed);
     o.blocked = false;
     o.river = l.river;
     o.sea = cfg.seaUm != INT64_MIN && o.generated > 0 && std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) <= 10000;
@@ -1226,6 +1229,7 @@ void Site::join(int id, int k) {
     owner[(size_t)k] = id;
     b.cells.push_back(k);
     b.um.push_back(nullptr);
+    b.at.push_back(b.level);
     ++joins;
     around(id, k);
 }
@@ -1244,12 +1248,25 @@ Site::Basin& Site::basinAt(int k) {
     return b;
 }
 
+void Site::flush(int id) {
+    Basin& b = *basins[(size_t)id];
+    if (!b.raised) return;
+    b.raised = false;
+    for (size_t n = 0; n < b.cells.size(); ++n)
+        if (b.level > b.at[n]) {
+            write(id, n, b.level - b.at[n]);
+            b.at[n] = b.level;
+        }
+}
+
 void Site::merge(int into, int from) {
+    flush(from);
     Basin &a = *basins[(size_t)into], &b = *basins[(size_t)from];
     for (size_t n = 0; n < b.cells.size(); ++n) {
         owner[(size_t)b.cells[n]] = into;
         a.cells.push_back(b.cells[n]);
         a.um.push_back(b.um[n]);
+        a.at.push_back(a.level);
     }
     for (; !b.next.empty(); b.next.pop()) a.next.push(b.next.top());
     a.in += b.in;
@@ -1335,8 +1352,9 @@ void Site::pour(int id, int64_t um) {
         int64_t room = um;
         if (grows && b.next.top().first > b.level) room = std::min(um, (b.next.top().first - b.level) * n);
         const int64_t each = room / n, rest = room % n;
-        for (int64_t c = 0; c < (each > 0 ? n : rest); ++c) write(id, (size_t)c, each + (c < rest ? 1 : 0));
+        for (int64_t c = 0; c < rest; ++c) write(id, (size_t)c, 1);
         b.level += each;
+        b.raised |= each > 0;
         um -= room;
     }
     if (um > 0) { // a river or the sea: gone
@@ -1350,6 +1368,7 @@ int64_t Site::drain(int id, int64_t um) {
     Basin& b = *basins[(size_t)id];
     if (b.sea) return um;
     if (b.river) return 0;
+    flush(id);
     // water standing level with it is the same water
     while ((int)b.cells.size() < kBasinCols && joins < kJoinsPerTick && !b.next.empty() && b.next.top().first == b.level) {
         const auto [s, k] = b.next.top();
@@ -1376,6 +1395,7 @@ int64_t Site::drain(int id, int64_t um) {
         dried |= take == w;
     }
     b.level -= got / (int64_t)wet.size();
+    b.at.assign(b.at.size(), b.level);
     if (dried || wet.size() < b.cells.size()) { // no longer one level water: found again
         for (const int32_t k : b.cells) owner[(size_t)k] = -1;
         basins[(size_t)id].reset();
@@ -1431,6 +1451,8 @@ void Site::evenEdge() {
             more = true;
         }
     }
+    for (size_t id = 0; id < basins.size(); ++id)
+        if (basins[id]) flush((int)id);
     for (size_t id = 0; id < basins.size(); ++id) {
         if (!basins[id] || basins[id]->want.empty()) continue;
         const std::vector<std::pair<std::array<int, 2>, int64_t>> want = std::move(basins[id]->want);

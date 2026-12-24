@@ -2315,7 +2315,7 @@ TEST(S0World, AFloodAtTheWindowsEdgeSurvivesASaveAndALoad) {
     s0world::World w(MakerOf(pile));
     Lockstep(w, a, Player(kMid));
     ASSERT_NE(w.site(), nullptr);
-    ASSERT_EQ(w.site()->originX() + 64, kMid + 32 - 8) << "the edge this test floods over";
+    ASSERT_EQ(w.site()->originX() + 64, kMid + 32) << "the edge this test floods over";
     const int edge = w.site()->originX() + 64; // the column just outside
     for (int t = 0; t < 100; ++t) Lockstep(w, a, Player(kMid));
     const s0sites::Site& site = *w.site();

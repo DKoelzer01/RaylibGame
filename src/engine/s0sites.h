@@ -299,6 +299,8 @@ private:
         bool river = false, sea = false; // a sink: no columns of its own
         std::vector<int32_t> cells;
         std::vector<int64_t*> um;        // each cell's water in the store; null until it first changes
+        std::vector<int64_t> at;         // the level each cell's water is written up to (flush)
+        bool raised = false;             // level has gone up since the last flush
         std::priority_queue<std::pair<int64_t, int32_t>, std::vector<std::pair<int64_t, int32_t>>, std::greater<>> next; // round it, by surface
         int64_t in = 0;                  // this tick's water from the ring
         std::vector<std::pair<std::array<int, 2>, int64_t>> want; // ring columns it gives water back to
@@ -312,6 +314,7 @@ private:
     void around(int id, int k);
     void merge(int into, int from);
     void write(int id, size_t n, int64_t um);
+    void flush(int id); // a raised level into the store, once however many steps it rose in
     void pour(int id, int64_t um);
     int64_t drain(int id, int64_t um);
     void dropBasins();
