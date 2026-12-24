@@ -36,6 +36,8 @@ struct State {
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
+}
+
 SCENARIO("net/chest-fraction") {
     s.tags = { "multiplayer", "net" };
     s.world = ScenarioWorld::Sandbox;
