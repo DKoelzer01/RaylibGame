@@ -1,0 +1,31 @@
+#version 430
+// --test-terrain-gpu (#5913): the float primitives terrain.glsl rests on, one result set per input pair. The CPU side
+// (main.cpp) compares them bit for bit with IEEE results: fma() rounding once, xdiv / xsqrt correctly rounded, the
+// exact remainder written without fma (Dekker / Veltkamp: precise mul / add only), mul + add left unfused, subnormals.
+layout(local_size_x = 64) in;
+#include "terrain.glsl"
+layout(std430, binding = 0) readonly buffer In { vec4 pts[]; };     // a, b, c, -
+layout(std430, binding = 1) writeonly buffer Out { float res[]; };  // PROBE_N per input
+uniform uint count;
+vec4 islandData(int i, int k) { return vec4(0.0); }
+vec4 caveSegData(int i, int k) { return vec4(0.0); }
+#define PROBE_N 8
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= count) return;
+    vec4 v = pts[i];
+    float a = v.x, b = v.y, c = v.z;
+    precise float q = a / b;
+    precise float viaFma = fma(-q, b, a);
+    precise float sum = a * b + c;       // must stay two roundings
+    precise float prod = a * b;          // (a subnormal product: flushed or kept)
+    uint o = i * PROBE_N;
+    res[o] = q;
+    res[o + 1u] = viaFma;
+    res[o + 2u] = xrem(a, q, b);
+    res[o + 3u] = xdiv(a, b);
+    res[o + 4u] = xsqrt(abs(a));
+    res[o + 5u] = sum;
+    res[o + 6u] = prod;
+    res[o + 7u] = sqrt(abs(a));
+}

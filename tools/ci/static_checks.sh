@@ -566,7 +566,14 @@ if [ "$fw_rc" -ne 0 ]; then
     printf '%s\n' "$fw_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_weights.sh::fetch test /'
     errors=$((errors + 1))
 fi
-sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" | grep -c '^FAIL') failed"
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then fo_out="ok (skipped)"; fo_rc=0; else
+fo_out=$("$BASH" tools/ci/test_fetch_opus.sh 2>&1); fo_rc=$?
+fi
+if [ "$fo_rc" -ne 0 ]; then
+    printf '%s\n' "$fo_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_opus.sh::opus fetch test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, opus $(printf '%s\n' "$fo_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" "$fo_out" | grep -c '^FAIL') failed"
 
 # ---- 21. (#5092) known gtest failures: "Suite.Test | #<issue> | [<owner>, until <date>] <why>", a parseable date ----
 # A past date is a warning (fix the test, drop the line or renew it), a malformed line an error. KNOWN_TODAY=<YYYY-MM-DD> overrides today.

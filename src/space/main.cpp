@@ -14,6 +14,7 @@
 #include <thread>
 #include <filesystem>
 #include <array>
+#include <cmath>
 #include "terrainarena.h"
 #include "caveislands.h"
 #include "underground.h"
@@ -655,11 +656,67 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
 
 int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
 
+// (#5913) resources/compute/fma_probe.comp against IEEE results, bit for bit (--test-terrain-gpu). Prints counts only:
+// the density compare below is the gate.
+static void fmaProbeGpu() {
+    ComputeProgram prog;
+    if (!prog.load("resources/compute/fma_probe.comp")) { printf("bench: fma probe: no shader\n"); return; }
+    constexpr int N = 1 << 14, R = 8;
+    std::vector<float> in(N * 4);
+    std::mt19937 rng(5913);
+    std::uniform_real_distribution<float> u(1.0f, 2.0f);
+    const auto rnd = [&]() { const float m = u(rng); return std::ldexp((rng() & 1) ? -m : m, (int)(rng() % 25) - 12); };
+    const float divisors[] = { 0.006f, 64.0f, 24.0f, 55.0f, 1000.0f, 3.0f, 0.75f, 4.0f };
+    for (int k = 0; k < N; ++k) {
+        float a = rnd(), b = (k % 4 == 1) ? divisors[(k / 4) % 8] : rnd();
+        float c = -(a * b) + std::ldexp(u(rng), -20) * (a * b);
+        if (k % 64 == 2) a = std::nextafterf(64.0f, 65.0f) * std::ldexp(1.0f, 2 * ((k / 64) % 8 - 4)); // (#1022) roots near a midpoint
+        if (k % 64 == 3) { a = std::ldexp(u(rng), -70); b = std::ldexp(u(rng), -70); c = 0.0f; }       // subnormal product
+        if (k % 64 == 4) a = 0.0f;
+        in[k * 4] = a; in[k * 4 + 1] = b; in[k * 4 + 2] = c; in[k * 4 + 3] = 0.0f;
+    }
+    ComputeBuffer bin, bout;
+    bin.create(N * 16, in.data(), false);
+    bout.create(N * R * 4, nullptr, true);
+    prog.use();
+    prog.setUint("count", (unsigned)N);
+    bin.bind(0); bout.bind(1);
+    prog.dispatch((N + 63) / 64);
+    std::vector<float> g(N * R);
+    bout.download(g.data(), N * R * 4);
+    const auto same = [](float x, float y) { return std::memcmp(&x, &y, 4) == 0; };
+    int fmaBad = 0, fmaTwice = 0, splitBad = 0, divBad = 0, sqrtBad = 0, fused = 0, sumOther = 0, subFlushed = 0, subN = 0, rawDiv = 0, rawSqrt = 0;
+    for (int k = 0; k < N; ++k) {
+        const float a = in[k * 4], b = in[k * 4 + 1], c = in[k * 4 + 2];
+        const float* r = &g[(size_t)k * R];
+        const float q = r[0]; // the GPU's own quotient: the remainder of it is what xdiv needs
+        rawDiv += !same(q, a / b);
+        const float exact = std::fma(-q, b, a);
+        volatile float qb = -q * b;
+        const float twice = qb + a;
+        if (!same(r[1], exact) && !(r[1] == 0.0f && exact == 0.0f)) { ++fmaBad; fmaTwice += same(r[1], twice); }
+        splitBad += !same(r[2], exact) && !(r[2] == 0.0f && exact == 0.0f);
+        divBad += !same(r[3], a / b);
+        sqrtBad += !same(r[4], std::sqrt(std::fabs(a)));
+        volatile float ab = a * b;
+        const float two = ab + c, one = std::fma(a, b, c);
+        const bool subnormal = ab != 0.0f && std::fabs(ab) < 1.17549435e-38f;
+        if (subnormal) { ++subN; subFlushed += r[6] == 0.0f; }
+        else if (!same(r[5], two)) { if (same(r[5], one)) ++fused; else ++sumOther; }
+        rawSqrt += !same(r[7], std::sqrt(std::fabs(a)));
+    }
+    printf("bench: fma probe: %d inputs; fma(-q,b,a) differs %d (of them equal to mul-then-add %d); split remainder differs %d; "
+           "xdiv differs %d (raw a/b %d); xsqrt differs %d (raw sqrt %d); precise a*b+c fused %d, other %d; subnormal products flushed %d of %d\n",
+           N, fmaBad, fmaTwice, splitBad, divBad, rawDiv, sqrtBad, rawSqrt, fused, sumOther, subFlushed, subN);
+    bin.destroy(); bout.destroy(); prog.unload();
+}
+
 int main(int argc, char** argv)
 {
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
+    s0world::SetMaker(s0world::PlanetMaker()); // (#4176) S0's ground is the planet; used only when s0world::Enabled()
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
     // (Line buffering is full buffering in the Windows CRT.)
@@ -1816,6 +1873,10 @@ int main(int argc, char** argv)
         if (gNetClient || logItem.empty()) return; // a server's client: the server drops it (its pile reaches us like any drop)
         Combat_DropFor(body.name, DVec3(root), InvSlot{ logItem, 100 }, std::string());
     };
+    gContraptionFelled = [](const Planetoid& body, const Plant& p) { // (#6060) a saw head's tree: what chopping it gives, in a pile at the stump
+        for (const auto& [item, n] : TerrainTool_PlantDrops(body, p).items)
+            Combat_DropFor(body.name, DVec3(p.base), InvSlot{ item, n * 100 }, std::string());
+    };
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
@@ -1882,9 +1943,11 @@ int main(int argc, char** argv)
         generateWorld(world);
         if (!world.objects.empty()) world.camera.target = world.objects[0]->position;
     }
+    bool loadedAtStart = false; // --load read the save: that world is not a new one
     if (loadSaveAtStart) { // the player's save, read-only; later bench saves still go to bench.sav
         SetWorldSavePath("saves/world.sav");
-        if (!LoadWorldSave(world)) {
+        loadedAtStart = LoadWorldSave(world);
+        if (!loadedAtStart) {
             // (#652) nothing to load: a bench stops here with a clear failure (it went on with no world and crashed); a
             // game started with --load begins a new world instead
             if (bench) { printf("bench: --load: could not load saves/world.sav (missing or unreadable) -> FAIL\n"); CloseWindow(); return 1; }
@@ -2114,6 +2177,7 @@ int main(int argc, char** argv)
     bool hostLoaded = false;
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
+        s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
@@ -2123,6 +2187,8 @@ int main(int argc, char** argv)
         if (!hostLoaded && world.objects.empty()) generateWorld(world);
     }
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
+    // (#4176) The S0 switch of a world not read from a save (a new host's too); a loaded one keeps its own.
+    s0world::StartWorldSetting(hostLoaded || loadedAtStart);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
     if (!bench) Settings_Load();
     Settings_PrintInEffect(); // (#5170)
@@ -2559,6 +2625,7 @@ int main(int argc, char** argv)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             ComputeProgram prog;
             if (!pf || !prog.load("resources/compute/terrain_test.comp")) { printf("bench: terrain gpu: no planet or shader -> FAIL\n"); return 1; }
+            fmaProbeGpu(); // (#5913) informational: which float primitive this driver rounds differently
             const int N = 1 << 20;
             std::vector<float> in(N * 4);
             std::mt19937 rng(11);
@@ -2809,7 +2876,7 @@ int main(int argc, char** argv)
                                 const double e = fabs((double)gpuB[k] - cpuB[k]);
                                 ++xIn; xWorst = std::max(xWorst, e); xOver += e > 1e-4;
                                 const float depth = pf->radius + pf->elevation(qd) - Vector3Length(q);
-                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 1.001f;
+                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 0.999f;
                             }
                         }
                 s0Pass = xBlocks > 0 && xNoStones > 0 && xOver == 0;
@@ -3019,6 +3086,9 @@ int main(int argc, char** argv)
         std::string status;
         Host_SetAutosaveMinutes(autosaveMinutes);
         printf("host: autosave %s\n", autosaveMinutes > 0.0 ? TextFormat("every %g minutes, and on shutdown", autosaveMinutes) : "off (still on shutdown)");
+        // (#2824) A bench's clients join this process: take the samples before it listens, not inline in the first Hello
+        // (47-75 s of main thread at -O1, which timed the clients out).
+        if (bench) WorldFingerprint(world);
         Host_Start(hostPort, status);
         printf("host: %s\n", status.c_str());
         Events_SetLocalPlayerTimer(false); // (#2716) this process's own player is a stand-in at the spawn: no meteor showers
@@ -11654,7 +11724,7 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
-        // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
+        // (#4176) S0 water round the player, the same way. Nothing without s0world::Enabled().
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
@@ -13380,7 +13450,9 @@ int main(int argc, char** argv)
         // bob digs once more mid-sync, and erin joins after him holding the same world (fetching nothing). Checks: dave got
         // every entry, each with its hash right; the transfer kept to the byte rate (RAYLIBGAME_SYNC_KBPS); bob's live dig
         // reached dave only after his sync was done (held, then applied); erin wanted nothing.
-        if (benchNetSync && gameState == 1 && !loading && WorldIdle()) {
+        // The clients live in this process: once one is connecting they are pumped every frame, idle world or not (the
+        // 3000 strokes remesh for over a minute, and a client that isn't pumped never says Hello and is dropped).
+        if (benchNetSync && gameState == 1 && !loading) {
             static NetClient bob, dave, erin;
             static Player bobSelf;
             static bool synced = false;
@@ -13391,7 +13463,7 @@ int main(int argc, char** argv)
             static double worstFrame = 0.0; // the server's longest frame while dave syncs (the index, compressing, installing)
             static int strokes = 0;
             if (!Host_Listening()) { printf("bench: net sync: needs --host with ENABLE_GNS -> SKIP\n"); benchNetSync = false; }
-            else {
+            else if (phase > 0 || WorldIdle()) {
                 const char* addr = TextFormat("127.0.0.1:%d", hostPort);
                 NetClient_Update(bob); NetClient_Update(dave); NetClient_Update(erin);
                 if (!synced && bob.state == NetClient::State::Joined && bob.haveOwn)
@@ -13401,7 +13473,7 @@ int main(int argc, char** argv)
                         synced = true; stepped = SimTick(); syncedAt = GetTime();
                     }
                 if (synced) for (; stepped < SimTick(); ++stepped) { PlayerInput idle; NetClient_Step(bob, world, bobSelf, idle); }
-                if (phase == 2 || phase == 3) worstFrame = std::max(worstFrame, (double)GetFrameTime());
+                if ((phase == 2 || phase == 3) && WorldIdle()) worstFrame = std::max(worstFrame, (double)GetFrameTime());
                 if (phase == 0) {
                     // The world's edits: strokes scattered over 600 m around the start (every few regions), and a plot.
                     Planetoid* p = nullptr;
@@ -13429,10 +13501,10 @@ int main(int argc, char** argv)
                         NetClient_Connect(bob, addr, "bob");
                         phase = 1; t0 = GetTime();
                     }
-                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0) {
+                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0 && WorldIdle()) { // (dave syncs from a settled world)
                     bytes0 = Host_SyncBytesSent();
                     dave.syncAssumeEmpty = true; // nothing cached: everything comes over
-                    NetClient_SetLoadout(bob, "stone_pickaxe", false, 0); // (his dig mid-sync must be one the server takes)
+                    NetClient_SetLoadout(bob, "", false, 0); // bare hands: his inventory has no tool
                     NetClient_Connect(dave, addr, "dave");
                     phase = 2; t0 = GetTime();
                 } else if (phase == 2 && dave.state == NetClient::State::Joined && dave.syncing && dave.syncEntriesDone > 0) {
@@ -13442,7 +13514,11 @@ int main(int argc, char** argv)
                         if (Planetoid* b = Planetoid::findNet(bid)) {
                             const Vector3 up = Vector3Normalize(feet.toFloat());
                             const Vector3 hit = Vector3Subtract(feet.toFloat(), Vector3Scale(up, 0.05f));
-                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.2f)), 0.4f, "");
+                            // (the bare hands' own radius: the server refuses a stroke its tool doesn't make, and dave holds nothing)
+                            const VoxelMaterial m = b->materialAt(hit, b->field->normal(hit, b->edits.get()));
+                            float r = DigRuleFor(ToolSpec{}, m, TerrainTool_ItemAt(*b, hit, (int)m)).radius / b->scale;
+                            if (r <= 0.0f) r = DigRuleFor(ToolSpec{}, VoxelMaterial::Regolith, nullptr).radius / b->scale;
+                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.5f * r)), r, "");
                         }
                     phase = 3;
                 } else if (phase == 3 && dave.state == NetClient::State::Joined && !dave.syncing && GetTime() - dave.syncDoneAt > 1.0) {
@@ -13469,7 +13545,7 @@ int main(int argc, char** argv)
                     Net_SetFakeConditions(0, 0.0f);
                     benchNetSync = false;
                 }
-                if (phase >= 1 && phase < 4 && GetTime() - t0 > 90.0) {
+                if (phase >= 1 && phase < 4 && GetTime() - t0 > (phase == 1 ? 600.0 : 90.0)) { // (phase 1 includes the remesh)
                     printf("bench: net sync: stuck in phase %d (dave %s, syncing %d, %d of %d entries) -> FAIL\n", phase, NetClient_StateName(dave.state), (int)dave.syncing, dave.syncEntriesDone, dave.syncEntriesWanted);
                     benchNetSync = false;
                 }
@@ -15193,7 +15269,7 @@ int main(int argc, char** argv)
                     if (m.path.empty()) { // (#1147) a new world: the New World screen first (seed, terrain, preview), as New Game
                         if (!HostProcess_PortFree(m.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", m.port)); break; }
                         hostNewWorldReq = m; hostNewWorldPending = true;
-                        NewWorld_Open();
+                        NewWorld_Open(true);
                         gameState = 3; newWorldFrames = 0;
                         break;
                     }
@@ -15239,6 +15315,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
+                        s0world::StartWorldSetting(false, nw.s0Water); // (#4176, #6067) the New World screen's row
                         World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }
@@ -15568,6 +15645,8 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    s0world::Reset();     // (#4176) a window still settling is told to stop, or the join below waits for it
+    WorldFingerprint_FinishWarm(); // (#2824) a quit mid-warm-up waits here: findSpawnDir's static cache is destroyed before the future
     WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();

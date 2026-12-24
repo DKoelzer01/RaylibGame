@@ -120,6 +120,7 @@ float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx); // 
 bool Menu_VoiceKeyAllowed(int code); // what push-to-talk may be bound to: not the left mouse button (every click would transmit)
 bool Menu_SettingsOpen();        // the settings page is up (nothing drawn beside it takes clicks)
 void Menu_ResetPause();          // back to the pause menu's first page when it opens
+void Menu_TestLoadPage(const std::string& askOldWater); // (#6067) tests: the Load page, with that save (its name, or "") asked to switch
 bool Menu_TestSaves();           // --test-saves (#279): copy, rename and delete a scratch save with regions and bake
 void Menu_TestSettings(int tab, bool pause); // --shot-settings (#512): open the settings page on a tab (0 Graphics .. 3 Gameplay)
 void Menu_SettingsLayout(float& contentBottom, Rectangle& back); // the last drawn page: its rows' bottom and the Back button
