@@ -316,6 +316,18 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         auto next = [&] { y += h + gap; ++rowsDrawn; };
         switch (settingsTab) {
         case SettingsTab::Graphics: {
+            { // Quality preset: Low/High fill the covered fields; anything else is Custom (derived, never picked).
+                const Rectangle r = { x, y, w, h };
+                const int preset = Settings_QualityPresetOf(settings);
+                const int fs = (int)(r.height * 0.5f);
+                DrawText(preset == 2 ? "Quality preset (Custom)" : "Quality preset", (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
+                static const char* const presetNames[] = { "Low", "High" };
+                for (int k = 0; k < 2; ++k) {
+                    const Rectangle b = { r.x + r.width * 0.38f + k * (r.height * 2.4f), r.y + r.height * 0.1f, r.height * 2.2f, r.height * 0.8f };
+                    if (Button(b, preset == k ? TextFormat("[%s]", presetNames[k]) : presetNames[k])) { Settings_FillQualityPreset(settings, k); changed = true; }
+                }
+            }
+            next();
             changed |= Slider({ x, y, w, h }, "Field of view", settings.fov, 30.0f, 100.0f, "%.0f deg"); next();
             // Terrain detail (#297): how far out the terrain keeps its finer levels (the LOD factor). Flying drops to Low.
             // (#1610) "Balanced": LOD factor 2.75, ~5% faster than High (name: user 2026-11-23).
@@ -1262,6 +1274,23 @@ TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
     gSunShutFlags = savedFlags;
+}
+TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_quality_preset";
+    fs::create_directories(dir);
+    fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
+    settings.bloom = false; settings.treeDist = 800; settings.grassDist = 60;
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_FALSE(settings.bloom); EXPECT_EQ(settings.treeDist, 800); EXPECT_EQ(settings.grassDist, 60);
+    EXPECT_EQ(Settings_QualityPresetOf(settings), 0);
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved;
 }
 TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
     EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);
