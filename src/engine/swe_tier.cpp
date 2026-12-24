@@ -1,4 +1,6 @@
 // (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask, its triggers and the automatic voxel box (swe_tier.h).
+#include <chrono>
+#include <cstdio>
 #include "swe_tier.h"
 
 #include "jobsystem.h"
@@ -1275,11 +1277,17 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
 }
 
 void Hybrid::addBox(Box&& nb) {
+    auto T0 = std::chrono::steady_clock::now();
+    auto lap = [&] { auto n = std::chrono::steady_clock::now(); double d = std::chrono::duration<double, std::milli>(n - T0).count(); T0 = n; return d; };
     nb.c->setJobs(jobs);
     nb.s = std::make_unique<Coupled>(g, *nb.c, nb.r.x0, nb.r.y0);
+    const double t1 = lap();
     nb.s->autoPorts(true, false);
+    const double t2 = lap();
     nb.s->setJobs(jobs);
-    nb.c->refreshSupport();                  // a snapshot of this tick must not take a lake for falling water
+    nb.c->refreshSupport();
+    const double t3 = lap();
+    printf("SCADD coupled=%.2f ports=%.2f support=%.2f\n", t1, t2, t3);                  // a snapshot of this tick must not take a lake for falling water
     boxes.push_back(std::move(nb));
 }
 
