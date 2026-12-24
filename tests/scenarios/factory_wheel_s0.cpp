@@ -103,7 +103,7 @@ SCENARIO("factory/wheel-s0") {
         c.waitingFor(TextFormat("wheel %.0f RPM", w.rpm));
         if (box->snapshot().tick < 60 || c.t < 1.5 || w.rpm * oldRpm >= 0) return false;
         NoteS0(c);
-        c.check("the old water is still there, hidden", Fluid::Wet(*c.body, Dip()));
+        c.check("the old sim still has its cell there, hidden", Fluid::Simulated(*c.body, Dip()));
         c.gt("it turns against the old stream (RPM)", -w.rpm * (oldRpm > 0 ? 1.0f : -1.0f), 0.5);
         InstallBox(1.0f); // the surface 1 m under the dip point
         return true;
