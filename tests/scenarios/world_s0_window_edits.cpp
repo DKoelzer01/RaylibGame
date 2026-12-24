@@ -217,6 +217,8 @@ void Common(ScenarioDef& s) {
     s.needsRender = true;
 }
 
+void SettleSteps(ScenarioDef& s, const std::shared_ptr<State>& st);
+
 // The site, the camera there, and the window round it with the river in it.
 void ArriveSteps(ScenarioDef& s, const std::shared_ptr<State>& st, float eyeS, float eyeT, float eyeUp, float lookS, float lookT) {
     s.step("a river site", 200.0, [st, eyeS, eyeT, eyeUp, lookS, lookT](ScenarioCtx& c) {
@@ -229,6 +231,11 @@ void ArriveSteps(ScenarioDef& s, const std::shared_ptr<State>& st, float eyeS, f
         Hold(c, *st);
         return true;
     });
+    SettleSteps(s, st);
+}
+
+// The window round the camera with the river in it.
+void SettleSteps(ScenarioDef& s, const std::shared_ptr<State>& st) {
     s.step("the window round it", 600.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         const s0world::World* w = s0world::Active();
@@ -659,7 +666,7 @@ struct Walk {
     std::vector<Col> in, out, down;
     Reading natural, held, flood, after;
     double mark = 0;
-    int64_t tick0 = 0;
+    int64_t tick0 = 0, tick0After = 0;
 };
 
 // Point s metres down the path.
@@ -783,24 +790,17 @@ Reading Read(ScenarioCtx& c, const Walk& w, const std::string& when) {
     return r;
 }
 
-// The camera by the old edge, `from` metres down the path from it (negative: upstream), looking across it. The player, and
-// so the window, stays where `stay` is: not flying, so that it is not put back at the camera.
-void EdgeView(ScenarioCtx& c, const Walk& w, float from, const Vector3* stay) {
-    const PlanetField& f = *c.field;
-    State view; // not the scenario's: its eye is where the other steps hold the player
-    view.eye = OnPath(f, w, w.edgeS + from, 14.0f);
-    view.look = OnPath(f, w, w.edgeS - 0.25f * from, 0.0f);
-    Hold(c, view);
-    if (!stay) return;
-    player.flyMode = false;
-    player.position = c.world.renderOrigin + c.body->toWorld(*stay);
-}
-
-// Two pictures of the old edge: from upstream of it looking down, then from past it looking back.
-void EdgeShots(ScenarioDef& s, const std::shared_ptr<State>& st, const std::shared_ptr<Walk>& w, const std::string& when, bool stayAtWall) {
+// Two pictures where the river leaves the window of the start: from upstream of that line looking down it, then from past it
+// looking back. The player, and so the window, goes with the camera.
+void EdgeShots(ScenarioDef& s, const std::shared_ptr<State>& st, const std::shared_ptr<Walk>& w, const std::string& when) {
     for (const bool back : { false, true })
-        s.step(when + (back ? ": the old edge from downstream" : ": the old edge from upstream"), 200.0, [st, w, when, back, stayAtWall](ScenarioCtx& c) {
-            EdgeView(c, *w, back ? 22.0f : -22.0f, stayAtWall ? &st->eye : nullptr);
+        s.step(when + (back ? ": the old edge from downstream" : ": the old edge from upstream"), 200.0, [st, w, when, back](ScenarioCtx& c) {
+            const PlanetField& f = *c.field;
+            const float from = back ? 22.0f : -22.0f; // m along the river from the line
+            State view; // not the scenario's: its eye is where the other steps are
+            view.eye = OnPath(f, *w, w->edgeS + from, 14.0f);
+            view.look = OnPath(f, *w, w->edgeS - 0.25f * from, 0.0f);
+            Hold(c, view);
             c.waitingFor("an idle world");
             if (c.t < 2.0 || !WorldIdle()) return false;
             c.grab(when + (back ? "_from_downstream" : "_from_upstream"));
@@ -811,7 +811,8 @@ void EdgeShots(ScenarioDef& s, const std::shared_ptr<State>& st, const std::shar
 } // namespace
 
 // (#6047) The dam breaks inside the window, the water goes past its edge into the store, the player walks after it and the
-// river past the old edge is S0's and carries it. Moved by the scenario's camera, not by walking physics.
+// river past the old edge is S0's and carries it. Moved by the scenario's camera, not by walking physics; the window goes
+// with the camera, so the pictures of the old edge are of where it was (before the wall, and after the walk).
 SCENARIO("world/s0-dam-walk") {
     Common(s);
     auto st = std::make_shared<State>();
@@ -821,6 +822,22 @@ SCENARIO("world/s0-dam-walk") {
         Hold(c, *st);
         *w = Walk{};
         if (!c.check("the river leaves the window and can be followed", Trace(c, st->at, *w))) { c.fail("no path"); return true; }
+        return true;
+    });
+    EdgeShots(s, st, w, "before");
+    s.step("back at the dam's site, the water as generated", 30.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        s0world::Reset(); // the pictures moved the window: a new one, as at the start
+        st->tick0 = 0;
+        return true;
+    });
+    SettleSteps(s, st);
+    s.step("the river at the old edge", 60.0, [st, w](ScenarioCtx& c) {
+        Hold(c, *st);
+        const float edge = w->edgeS;
+        *w = Walk{};
+        if (!c.check("the river can be followed again", Trace(c, st->at, *w))) { c.fail("no path"); return true; }
+        c.check("it leaves the window where it did", std::fabs(w->edgeS - edge) < 4.0f, TextFormat("%.0f m, was %.0f", w->edgeS, edge));
         w->natural = Read(c, *w, "natural");
         c.check("there is a river at the old edge", w->natural.inside > 0.05 && w->natural.outside > 0.05,
                 TextFormat("%.3f in, %.3f out", w->natural.inside, w->natural.outside));
@@ -846,7 +863,6 @@ SCENARIO("world/s0-dam-walk") {
         c.check("a pool stands behind the wall", pool > 100.0 && depth > st->atWall0 + 1.0, TextFormat("%.1f m3, %.2f m", pool, depth));
         return true;
     });
-    EdgeShots(s, st, w, "held", true);
     s.step("the dam breaks", 30.0, [st, w](ScenarioCtx& c) {
         Hold(c, *st);
         w->held = Read(c, *w, "held");
@@ -874,11 +890,12 @@ SCENARIO("world/s0-dam-walk") {
         c.metric("flood: the river's inflow in that time", own, "m3");
         c.metric("flood: of it left for good (ledger)", b.left - a.left, "m3");
         c.metric("flood: of it held in the store outside", b.store - a.store, "m3");
-        c.check("flood water passed the old edge", passed > own + 50.0, TextFormat("%.1f m3 against %.1f of inflow", passed, own));
+        // the reach below the dam, dry by now, takes the first of it: the pool's water over the inflow need not have got out yet
+        c.check("flood water passed the old edge", passed > 500.0 && b.store > a.store + 50.0,
+                TextFormat("%.1f m3 out, %.1f of it into the store", passed, b.store - a.store));
         c.check("the river down from the old edge holds more", b.down > a.down + 20.0, TextFormat("%.1f m3 from %.1f", b.down, a.down));
         return true;
     });
-    EdgeShots(s, st, w, "flood", true);
     s.step("walk downstream past the old edge", 600.0, [st, w](ScenarioCtx& c) {
         const float at = std::min(kWalkMs * (float)c.t, w->edgeS + kPastM);
         st->eye = OnPath(*c.field, *w, at, 5.0f);
@@ -895,15 +912,18 @@ SCENARIO("world/s0-dam-walk") {
     });
     s.step("the river past the old edge", 100.0, [st, w](ScenarioCtx& c) {
         Hold(c, *st);
-        if (c.t < 2.0) return false;
+        Hurry(c, 10);
+        if (!w->tick0After) w->tick0After = Ticks();
+        if (Ticks() - w->tick0After < 1200) return false; // 30 s of water: the new window's inflow reaches the old edge
         w->after = Read(c, *w, "after the walk");
         const s0world::World* world = s0world::Active();
         c.check("the window moved with the walk", w->after.moved);
         const Reading& r = w->after;
         c.check("the window simulates both sides of the old edge", r.loaded == (int)(w->in.size() + w->out.size()),
                 TextFormat("%d of %zu", r.loaded, w->in.size() + w->out.size()));
-        c.check("the river past the old edge has its water", r.outside > 0.5 * w->natural.outside,
-                TextFormat("%.3f m, natural %.3f", r.outside, w->natural.outside));
+        // simulated now, so against the simulated river of the start (inside the edge), not the generated depth outside
+        c.check("the river past the old edge has its water", r.outside > 0.5 * w->natural.inside,
+                TextFormat("%.3f m, simulated at the start %.3f", r.outside, w->natural.inside));
         // the current down the river past the old edge, at the columns' middle just over their bed
         double speed = 0;
         int wet = 0;
@@ -921,6 +941,6 @@ SCENARIO("world/s0-dam-walk") {
         c.check("the river there carries the water", wet >= 5 && speed / wet > 0.1, TextFormat("%d wet points, %.2f m/s", wet, wet ? speed / wet : 0.0));
         return true;
     });
-    EdgeShots(s, st, w, "after", false);
+    EdgeShots(s, st, w, "after");
     EndStep(s, st);
 }
