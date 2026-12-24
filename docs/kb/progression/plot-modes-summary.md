@@ -22,6 +22,7 @@ Each plot is in one of three modes:
 **Rules.**
 - The summary rounds down: it never makes more than the full sim would (unit tests
   `Factory.TheSummaryNeverMakesMoreThanTheFullSimAndNotMuchLess` and `...WithLongCrafts`).
+- Far shaft machines run only from water wheels and windmills (`RotationPlot::FreeSourcePermille`, #5975 (far plots: boilers and shafts)): engines, motors and cranks give nothing, because no boiler burns and no motor draws EU in the summary. Dynamos give the summary no supply either.
 - A player insert or take on a far plot, or a layout change, restarts measuring (pipe flows into tanks and out of
   pumps do not).
 - Leaving near after 30 s or more keeps the caps of the last 30-60 s near; measuring may only raise them (`SetNear`).

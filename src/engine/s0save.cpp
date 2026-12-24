@@ -22,6 +22,7 @@ struct Header {
     uint64_t sum = 0;
 };
 static_assert(sizeof(Header) == 48);
+bool gNewWorld = true; // not loaded from the save: a sidecar beside it is another world's, even with the same seed
 constexpr size_t kSummed = offsetof(Header, sum);
 
 uint64_t Fnv(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
@@ -95,13 +96,25 @@ Result Load(const std::string& path, Site& fresh) {
 }
 
 void AfterWorldSave(const std::string& worldSave) {
+    if (gNewWorld) { // the save just written replaced whatever world the sidecar belonged to
+        std::error_code ec;
+        std::filesystem::remove(PathFor(worldSave), ec);
+        if (ec) LOG_ERROR("World", "%s: could not remove the old S0 water\n", PathFor(worldSave).c_str());
+        gNewWorld = false;
+    }
     if (gNetRole != NetRole::Offline || !gHost.current) return;
     Site* site = gHost.current();
     if (site && !Save(PathFor(worldSave), *site)) LOG_ERROR("World", "%s: could not save the S0 water\n", PathFor(worldSave).c_str());
 }
 
 void AfterWorldLoad() {
+    gNewWorld = false;
     if (gHost.worldLoaded) gHost.worldLoaded();
+}
+
+void OnWorldUnload() {
+    gNewWorld = true;
+    if (gHost.worldUnloaded) gHost.worldUnloaded();
 }
 
 } // namespace s0save
@@ -285,6 +298,30 @@ TEST(S0Save, WorldSaveWritesBesideOnlyWithASiteOffline) {
     EXPECT_EQ(Slurp(path), first);
     AfterWorldLoad();
     EXPECT_TRUE(dropped);
+
+    static bool unloaded;
+    unloaded = false;
+    gHost.worldUnloaded = [] { unloaded = true; };
+    OnWorldUnload();
+    EXPECT_TRUE(unloaded);
+
+    // a loaded world keeps the file with no site; a new world's first save removes the old world's, hosted or not
+    AfterWorldLoad();
+    AfterWorldSave(world);
+    EXPECT_EQ(Slurp(path), first);
+    for (const NetRole r : { NetRole::Offline, NetRole::Host }) {
+        gNetRole = r;
+        Spit(path, first.data(), first.size());
+        OnWorldUnload();
+        AfterWorldSave(world);
+        EXPECT_FALSE(std::filesystem::exists(path));
+    }
+    // and with a site, the new world's own water is written
+    gNetRole = NetRole::Offline;
+    gHost.current = [] { return static_cast<Site*>(&site); };
+    OnWorldUnload();
+    AfterWorldSave(world);
+    EXPECT_EQ(Slurp(path), first);
 
     gHost = before;
     gNetRole = role;

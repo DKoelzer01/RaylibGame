@@ -229,10 +229,14 @@ struct PlanetField::GridNodeCache {
 
 static PlanetField::OreHook& DefaultOreHook() { static PlanetField::OreHook h; return h; }
 void PlanetField::SetDefaultOreHook(OreHook h) { DefaultOreHook() = std::move(h); }
+static PlanetField::ClearHook& DefaultClearHook() { static PlanetField::ClearHook h; return h; }
+void PlanetField::SetDefaultClearHook(ClearHook h) { DefaultClearHook() = std::move(h); }
+float PlanetField::rockClearance(Vector3 dir, float reach) const { return clearHook && tRawRocks == 0 ? clearHook(*this, dir, reach) : 1e9f; }
 
 PlanetField::PlanetField(unsigned int seed, float radius_, bool moon_)
     : radius(radius_), mantleRadius(radius_ * (1.0f - 0.015f)), moon(moon_) {
     if (!moon_) oreHook = DefaultOreHook();
+    if (!moon_) clearHook = DefaultClearHook();
     oreSeed = seed ^ 0x0e5e0e5u;
     riverSeed = seed;
     riverState = std::make_shared<RiverState>();
@@ -822,11 +826,12 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
 }
 
 PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
-    struct Entry { int x, y, z; const PlanetField* f; Pond p; };
+    struct Entry { int x, y, z; uint64_t ver; Pond p; };
     thread_local Entry cache[512];
     const uint32_t slot = PondHash(cx, cy, cz, 77u) & 511u;
     Entry& e = cache[slot];
-    if (e.f == this && e.x == cx && e.y == cy && e.z == cz) return e.p;
+    const uint64_t ver = cacheVer();
+    if (e.ver == ver && e.x == cx && e.y == cy && e.z == cz) return e.p;
     Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
     uint32_t h = PondHash(cx, cy, cz, (uint32_t)(radius * 7.0f) ^ 0x9e37u);
     if (const PlanetErosion* ero = moon ? nullptr : erosion()) {
@@ -845,7 +850,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         });
         const auto it = erosionState->pondByCell.find(PondId(cx, cy, cz));
         if (it != erosionState->pondByCell.end()) { int reason = 0; p = bakePond(it->second, reason); }
-        e = { cx, cy, cz, this, p };
+        e = { cx, cy, cz, ver, p };
         return p;
     }
     if (!moon && !StillWater() && PondUnit(h) < 0.4f) { // (#2526 5c): noise ponds retired under the still-water rule; =0 (A/B) keeps them
@@ -877,7 +882,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
             }
         }
     }
-    e = { cx, cy, cz, this, p };
+    e = { cx, cy, cz, ver, p };
     return p;
 }
 
@@ -1475,7 +1480,9 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
         const float f = std::clamp(h / std::max(top, 0.5f), 0.0f, 1.0f);
         const float thr = 0.3f - 0.06f * f * f + 0.04f * WaveSin(h * 2.1f + n * 9.0f) * (1.0f - Smoothstep(0.35f, 0.7f, f));  // flared top; strata on the walls only (on the crown they made ridges)
         const float side = (n - thr) * 14.0f;                   // ~metres in from the wall
-        best = std::max(best, std::min(side, top - h) * w);
+        float m = std::min(side, top - h);
+        if (m > -4.0f) m = std::min(m, rockClearance(dir)); // (#5829) a tor stops at a footprint's edge
+        best = std::max(best, m * w);
     }
     // Boulders.
     const float reach = kBoulderMax * 1.3f;
@@ -1485,10 +1492,11 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
     for (int cz = z0; cz <= z1; ++cz)
         for (int cy = y0; cy <= y1; ++cy)
             for (int cx = x0; cx <= x1; ++cx) {
-                struct Entry { int x, y, z; const PlanetField* f; Boulder b; };
+                struct Entry { int x, y, z; uint64_t ver; Boulder b; };
                 thread_local Entry cache[1024];
                 Entry& e = cache[PondHash(cx, cy, cz, 91u) & 1023u];
-                if (!(e.f == this && e.x == cx && e.y == cy && e.z == cz)) {
+                const uint64_t ver = cacheVer();
+                if (!(e.ver == ver && e.x == cx && e.y == cy && e.z == cz)) {
                     Boulder b{ false, { 0, 0, 0 }, 0, 0 };
                     uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(radius * 3.0f) ^ 0xb01du);
                     if (PondUnit(hh) < 0.16f) {
@@ -1505,17 +1513,30 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
                             }
                         }
                     }
-                    e = { cx, cy, cz, this, b };
+                    e = { cx, cy, cz, ver, b };
                 }
                 const Boulder& b = e.b;
                 if (!b.exists) continue;
                 const float horiz = Vector3Distance(dir, b.dir) * radius;
                 if (horiz > b.r * 1.3f) continue;
+                if (rockClearance(b.dir) < b.r * 1.3f) continue; // (#5829) a boulder that reaches a footprint is left out whole
                 const float vert = (h - b.lift) / 0.75f;      // a little squat
                 const float lump = 0.25f * b.r * rocks.fractal(2, p.x * 1.7f, p.y * 1.7f, p.z * 1.7f);
                 best = std::max(best, (b.r + lump - sqrtf(horiz * horiz + vert * vert)) * w);
             }
     return best;
+}
+
+bool PlanetField::blockRocksCleared(Vector3 origin, float stride, int S, float fp, const std::vector<float>& heights) const {
+    if (!clearHook || moon || fp >= 8.0f || heights.empty()) return false; // no rock at footprint 8 m and up
+    const float half = 0.5f * stride * (float)(S - 1), span = half * 1.7321f;
+    const Vector3 c = Vector3AddValue(origin, half);
+    const float d = Vector3Length(c);
+    if (d < 1.0f) return false;
+    const auto [lo, hi] = std::minmax_element(heights.begin(), heights.end());
+    if (d + span < radius + *lo - 3.0f || d - span > radius + *hi + 14.0f) return false; // rockFeature's height band
+    const float reach = span + 2.0f * kBoulderMax * 1.3f; // a left-out boulder reaches this far past a footprint
+    return rockClearance(Vector3Scale(c, 1.0f / d), reach) < reach;
 }
 
 // (#4835) Four stone size classes; cell ownership as the boulders; superellipsoid from multiplications only; no Newton drop.
@@ -1549,6 +1570,7 @@ float PlanetField::stoneField(Vector3 p, float d, float surface, float fp) const
                     const float lift = r * (0.1f + 0.3f * PondUnit(hh));   // h-space anchor as 1422; no Newton drop
                     const float horiz = Vector3Distance(dir, bdir) * radius;
                     if (horiz > r * 1.3f) continue;
+                    if (rockClearance(bdir) < r * 1.3f) continue; // (#5829)
                     const float a = horiz / r, b = (h - lift) / (0.8f * r);
                     const float a2 = a * a, b2 = b * b;
                     best = std::max(best, (1.0f - a2 * a2 - b2 * b2) * r * w);   // a^4 + b^4; never powf/expf
@@ -1609,6 +1631,7 @@ float PlanetField::riverChannel(Vector3 dir) const {
     // (#5655) The S0 test spot's ground is prepared: no crags or boulders in its box.
     const float spot = s0terrain::Enabled() && fieldSeed == s0terrain::kFieldSeed ? s0terrain::Prepared(dir, radius) : 0.0f;
     const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
+    if (spot >= 1.0f) return 2.0f; // (#5827) over 1: densityNear leaves the stones out too
     if (!rh.found) return spot;
     return std::max(spot, 1.0f - Smoothstep(rh.halfWidth + 3.0f, rh.halfWidth + 15.0f, rh.dist));
 }
@@ -1668,8 +1691,8 @@ static bool IslandInCell(const PlanetField& pf, int cx, int cy, int cz, IslandIn
     struct Slot { int64_t key; IslandInfo info; };
     constexpr int kSlots = 4096;
     thread_local Slot cache[kSlots];
-    thread_local const PlanetField* cacheOwner = nullptr;
-    if (cacheOwner != &pf) { for (Slot& s : cache) s.key = -1; cacheOwner = &pf; } // one field's cells (#180: the seed was XORed into the cell bits)
+    thread_local uint64_t cacheOwner = 0;
+    if (const uint64_t ver = pf.cacheVer(); cacheOwner != ver) { for (Slot& s : cache) s.key = -1; cacheOwner = ver; } // one field's cells (#180: the seed was XORed into the cell bits; #5842)
     const int64_t key = ((int64_t)(cx + 32768) << 32) | ((int64_t)(uint16_t)(cy + 32768) << 16) | (int64_t)(uint16_t)(cz + 32768);
     Slot& slot = cache[(uint32_t)((uint64_t)key * 0x9e3779b97f4a7c15ull >> 52) & (kSlots - 1)];
     if (slot.key != key) {
@@ -2453,6 +2476,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
             const float rMouth = 1.6f * r;
             { // (#1022) no tors or boulders (rock over the height map) in or before the opening: they hid it from the front
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(dir, uphill));
+                const PlanetField::RawRocks raw; // (#5829) clearings don't move cave mouths
                 bool blocked = false;
                 for (int sx = -1; sx <= 1 && !blocked; ++sx)
                     for (float out = -1.0f; out <= 8.0f && !blocked; out += 3.0f) {
@@ -3746,7 +3770,10 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     const float depth = surface - d;
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
     // (#1438) faded out in river channels: the detail and the rock features refilled the 1 m channel over its water
-    const float river = std::fabs(depth) < 14.0f ? (col ? col->river : riverChannel(Vector3Scale(p, 1.0f / d))) : 0.0f;
+    float river = std::fabs(depth) < 14.0f ? (col ? col->river : riverChannel(Vector3Scale(p, 1.0f / d))) : 0.0f;
+    // (#5827) The part over 1 is the S0 spot's box (riverChannel); the margin ignores a lerp's rounding of 1.
+    const float noStones = river > 1.001f ? river - 1.0f : 0.0f;
+    if (noStones > 0.0f) river = 1.0f;
     if (fabsf(depth) < 6.0f) v += DENSITY_GRADIENT * 1.5f * (1.0f - river) * detail.fractalLimited(2, fp, p.x, p.y * 1.3f, p.z); // crags, overhangs
     if (depth < 3.0f && depth > -14.0f) {
         const float m = rockFeature(p, d, surface, fp) - 16.0f * river; // (#1438) none in a channel
@@ -3754,7 +3781,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     }
     // (#4835) Stone size classes merge like the boulders; stoneField gates and fades.
     if (depth < 3.0f && depth > -14.0f) {
-        const float m = stoneField(p, d, surface, fp);
+        const float m = stoneField(p, d, surface, fp) - 16.0f * noStones;
         if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     // Caves (#615 step 1: one shared caveDistance, bit-exact with terrain.glsl's): carved where under the meshing reach.
@@ -4072,6 +4099,7 @@ static void SpawnRingDirs(Vector3 t1, Vector3 t2, Vector3* out) {
 }
 
 Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
+    const RawRocks raw; // (#5829) the clearings are placed from the start: it can't depend on them
     const char* se = getenv("RAYLIBGAME_SPAWN_SCORE");
     const bool scoreOn = !se || strcmp(se, "0") != 0;
     std::mt19937 rng(seed ^ 0x5eedu);
@@ -4113,9 +4141,9 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         if (!scoreOn && slope < 0.01f && temperate) break;
     }
     if (scoreOn && !spots.empty()) {
-        static std::mutex m; static std::map<std::pair<const PlanetField*, unsigned int>, Vector3> cache;
+        static std::mutex m; static std::map<std::pair<uint64_t, unsigned int>, Vector3> cache;
         std::lock_guard<std::mutex> lock(m);
-        const auto key = std::make_pair(this, seed);
+        const auto key = std::make_pair(cacheVer(), seed);
         auto it = cache.find(key);
         if (it == cache.end()) {
             Vector3 pick = spots.front();
@@ -4129,9 +4157,9 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         best = it->second;
     }
     if (gSpawnPond && !moon) { // bench override: the rim of the nearest pond within 6 km (cached per field)
-        static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
+        static std::mutex m; static std::unordered_map<uint64_t, Vector3> cache; // (by cacheVer)
         std::lock_guard<std::mutex> lock(m);
-        auto it = cache.find(this);
+        auto it = cache.find(cacheVer());
         if (it == cache.end()) {
             const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(best, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, best);
             float bestDist = 1e30f; Vector3 rim = best;
@@ -4147,23 +4175,23 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
                     const Vector3 out = Vector3Normalize(Vector3CrossProduct(ws.pondDir, { 0, 1, 0 }));
                     rim = getenv("RAYLIBGAME_POND_CENTRE") ? ws.pondDir : Vector3Normalize(Vector3Add(ws.pondDir, Vector3Scale(out, ws.pondR / radius))); // (centre: #367 checks)
                 }
-            it = cache.emplace(this, rim).first;
+            it = cache.emplace(cacheVer(), rim).first;
         }
         return it->second;
     }
     if (gSpawnBiome >= 0 && gSpawnBiome < (int)Biome::Count) { // bench override: start in that biome (cached per field)
-        static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
+        static std::mutex m; static std::unordered_map<uint64_t, Vector3> cache; // (by cacheVer)
         std::lock_guard<std::mutex> lock(m);
-        auto it = cache.find(this);
-        if (it == cache.end()) it = cache.emplace(this, nearestBiomeDir(best, (Biome)gSpawnBiome)).first;
+        auto it = cache.find(cacheVer());
+        if (it == cache.end()) it = cache.emplace(cacheVer(), nearestBiomeDir(best, (Biome)gSpawnBiome)).first;
         return it->second;
     }
     if (gSpawnVariant >= 0) { // ...or that biome variant (#1977)
-        static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
+        static std::mutex m; static std::unordered_map<uint64_t, Vector3> cache; // (by cacheVer)
         std::lock_guard<std::mutex> lock(m);
-        auto it = cache.find(this);
+        auto it = cache.find(cacheVer());
         if (it == cache.end()) {
-            it = cache.emplace(this, nearestVariantDir(best, gSpawnVariant)).first;
+            it = cache.emplace(cacheVer(), nearestVariantDir(best, gSpawnVariant)).first;
             const Vector3 d = it->second;
             printf("bench: --bench-biome: start in %s, %.1f km from the default start%s\n", BiomeVariantName(variantAt(d, elevation(d))),
                    acosf(std::clamp(Vector3DotProduct(d, best), -1.0f, 1.0f)) * radius / 1000.0f, variantAt(d, elevation(d)) == gSpawnVariant ? "" : " (none found: the default start)");
@@ -5915,15 +5943,15 @@ constexpr float kGemFormationChance = 0.12f;
 
 VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
     // (the seed tells the layers apart in one cache: the gem layer's is the ore seed with kGemSeedSalt)
-    struct Key { const PlanetField* f; uint32_t seed; int x, y, z; bool operator==(const Key& o) const { return f == o.f && seed == o.seed && x == o.x && y == o.y && z == o.z; } };
-    struct KeyHash { size_t operator()(const Key& k) const { return (size_t)OreVeins_Hash(k.x, k.y, k.z, k.seed ^ (uint32_t)(uintptr_t)k.f); } };
+    struct Key { uint64_t ver; uint32_t seed; int x, y, z; bool operator==(const Key& o) const { return ver == o.ver && seed == o.seed && x == o.x && y == o.y && z == o.z; } };
+    struct KeyHash { size_t operator()(const Key& k) const { return (size_t)OreVeins_Hash(k.x, k.y, k.z, k.seed ^ (uint32_t)k.ver); } };
     // (#1802) Never destroyed: a thread_local with a destructor crashed at thread exit under MinGW (#485), and its
     // __cxa_thread_atexit pulls a second __imp__assert into the link (w64devkit: logger.cpp's override then collides).
     thread_local std::unordered_map<Key, VeinDeposit, KeyHash>* cacheP = nullptr;
     if (!cacheP) cacheP = new std::unordered_map<Key, VeinDeposit, KeyHash>();
     auto& cache = *cacheP;
     const uint32_t seed = gem ? oreSeed ^ kGemSeedSalt : oreSeed;
-    const Key key{ this, seed, cx, cy, cz };
+    const Key key{ cacheVer(), seed, cx, cy, cz };
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     if (cache.size() > 65536) cache.clear();
     VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
@@ -6170,12 +6198,12 @@ float PlanetField::canyonFault(float sx, float sy, float sz) const {
 // The strata column at a body-local point: it varies over kilometres, so it is cached per thread on a 16 m grid (the
 // mesher asks for every rock vertex, land() for every fine sample on steep rock).
 static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d) {
-    struct Entry { const PlanetField* f = nullptr; int32_t x = 0, y = 0, z = 0; RockColumn c; };
+    struct Entry { uint64_t ver = 0; int32_t x = 0, y = 0, z = 0; RockColumn c; };
     thread_local Entry cache[1024];
     const int32_t qx = (int32_t)floorf(p.x / 16.0f), qy = (int32_t)floorf(p.y / 16.0f), qz = (int32_t)floorf(p.z / 16.0f);
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u) & 1023u];
-    if (e.f != &pf || e.x != qx || e.y != qy || e.z != qz) {
-        e.f = &pf; e.x = qx; e.y = qy; e.z = qz;
+    if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz) {
+        e.ver = ver; e.x = qx; e.y = qy; e.z = qz;
         // (#3678) Sequence columns are read at the cell's centre: the same answer whichever point filled the cell first.
         const Vector3 at = gStrataSeq ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
         e.c = pf.rockColumn(at);
@@ -6385,7 +6413,7 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
                bits(expf(-x * 3.0f)), bits(powf(x * 7.0f, 0.45f)), bits(logf(x * 1000.0f)), bits(asinf(x - 0.5f)));
     }
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
-    constexpr uint64_t kGolden = 13703065494217841619ull; // be2b11770cc45bd3, Linux GCC (sandbox) (#5412: single samples read the mesh's lattice)
+    constexpr uint64_t kGolden = 0xa4bb0b89a43475e8ull; // Linux GCC (hosted CI); without the 3D band, as the game runs (#2516), single samples on the mesh's lattice (#5412)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
@@ -6561,6 +6589,95 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
     constexpr uint64_t kGolden = 0x273659eee8d9496aull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
+}
+
+// (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
+// switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
+// cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
+// elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
+// its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
+// Measured in a fresh process (a threadsafe death test): in-process values can still differ (#5842: the strata column
+// cache keeps whichever point filled a 16 m cell first, and threads share what they built from it). The constants are
+// what a fresh process gets, as a game does at start.
+static void CheckBakedGroundGolden() {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    ASSERT_TRUE(net->bakeNative());
+    std::vector<Vector3> dirs;
+    for (int i = 0; i < 256; ++i) { // a Fibonacci sphere (det:: trig)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        dirs.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
+    }
+    std::vector<Vector3> wet;
+    net->forEachCentrePoint(50.0f, [&wet](Vector3 d, float, float) { wet.push_back(d); });
+    ASSERT_GE(wet.size(), 64u) << "the planet needs rivers to pin the ground beside them";
+    for (size_t i = 0, step = std::max<size_t>(1, wet.size() / 256); i < wet.size() && dirs.size() < 512; i += step) dirs.push_back(wet[i]);
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](float v) { uint32_t u; memcpy(&u, &v, sizeof u); for (int b = 0; b < 4; ++b) h = (h ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
+    for (size_t k = 0; k < dirs.size(); ++k) {
+        const float e = f.elevation(dirs[k]);
+        const float r = f.radius + e;
+        mix(e);
+        for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
+        if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
+    }
+    // The params key as the cache file holds it (bakeErosion fills the params from the biome table and env).
+    const std::string path = ::testing::TempDir() + "test-2516.erosion";
+    uint64_t key = 0; unsigned seed = 0;
+    ASSERT_TRUE(f.testErosion()->save(path) && PlanetErosion::PeekKey(path, key, seed));
+    std::remove(path.c_str());
+    const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
+    printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
+           (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0xcf7969fe111aefc3ull; // Linux GCC
+    EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
+    EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
+    EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
+    EXPECT_EQ(h, kGround) << std::hex << "the ground a player gets changed. got 0x" << h;
+}
+TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
+    EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
+                ::testing::ExitedWithCode(0), "");
+}
+
+// (#5842) What is kept per thread for a field is that field's alone: a later planet in the same storage (one address, as a
+// reloaded world can get from the allocator) reads its strata columns and floating islands as a planet elsewhere does.
+TEST(Voxel, ALaterPlanetAtTheSameAddressReadsNothingOfTheEarlierOne) {
+    PlanetField::tIgnoreBake = true;
+    std::vector<Vector3> dirs;
+    for (int i = 0; i < 256; ++i) { // a Fibonacci sphere (det:: trig)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        dirs.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
+    }
+    auto read = [&dirs](const PlanetField& f, std::vector<int>& rocks, std::vector<float>& islands) {
+        for (const Vector3& d : dirs) rocks.push_back((int)f.rockTypeAt(Vector3Scale(d, f.radius - 30.0f), 30.0f, false));
+        std::vector<Vector3> found;
+        for (size_t i = 0; i < dirs.size(); i += 16) {
+            f.floatingIslandsNear(dirs[i], 12000.0f, found);
+            islands.push_back((float)found.size());
+            for (const Vector3& v : found) islands.insert(islands.end(), { v.x, v.y, v.z });
+        }
+    };
+    std::vector<int> wantRocks, rocks, scratchRocks;
+    std::vector<float> wantIslands, islands, scratchIslands;
+    { // the reference: a planet of its own, on its own thread (nothing kept yet)
+        const PlanetField ref(7u, 32000.0f, false);
+        std::thread([&] { PlanetField::tIgnoreBake = true; read(ref, wantRocks, wantIslands); }).join();
+    }
+    std::optional<PlanetField> slot;
+    slot.emplace(42u, 32000.0f, false);
+    read(*slot, scratchRocks, scratchIslands);
+    slot.emplace(7u, 32000.0f, false);
+    read(*slot, rocks, islands);
+    PlanetField::tIgnoreBake = false;
+    ASSERT_NE(scratchRocks, wantRocks) << "the two planets must differ here for the test to mean anything";
+    ASSERT_NE(scratchIslands, wantIslands);
+    EXPECT_EQ(rocks, wantRocks);
+    EXPECT_EQ(islands, wantIslands);
 }
 
 // (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is

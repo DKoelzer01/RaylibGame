@@ -104,6 +104,7 @@ class Scene {
         HotShader farSphere{ "resources/farsphere.vs", "resources/farsphere.fs" };
         HotShader parts{ "resources/parts.vs", "resources/parts.fs" };
         HotShader atmosphereShader{ "resources/skybox.vs", "resources/atmosphere.fs" };
+        HotShader skyHalfShader{ "resources/skybox.vs", "resources/skyhalf.fs" }; // (#4884) loaded only with RAYLIBGAME_SKY_HALF
         Material waterMaterial{};
         Model atmosphereDome{};       // a cube like the skybox, drawn over it with the atmosphere shader
 
@@ -209,6 +210,10 @@ class Scene {
         Object rootObject;
 
         Scene(std::string name, bool isActive = false);
+        // (#3560) For unit tests: the members' own initializers only, no shaders, meshes or GL. Never destroy such a
+        // Scene: ~Scene unloads GPU objects.
+        struct NoGpu {};
+        explicit Scene(NoGpu) : isActive(false), rootObject("root", "root", {}, {}, WHITE, 1.0f) {}
         virtual ~Scene();
         // Loads the planetoid textures (only the world scene needs them).
         void loadTerrainTextures();

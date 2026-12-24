@@ -1,4 +1,5 @@
 #include "s0spot.h"
+#include "s0parts.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
@@ -50,18 +51,23 @@ void DropColumns() { gDirty.clear(); gQueued.clear(); gShut.clear(); gTries.clea
 void Queue(int q) {
     if (!gQueued[(size_t)q]) { gQueued[(size_t)q] = 1; gDirty.push_back(q); }
 }
+s0parts::Tracker gParts; // (#5863) placed blocks and parts on their way to the water; empty without a spot
 
 double MsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
-// One column of a 3D box: its supported water (the snapshot's Column) and its falling stretches.
+// One column of a 3D box: its supported water (the snapshot's Column) and, with cells, its cells and falling stretches.
 void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s0snap::Column& col,
                s0snap::Cell* cells, int stride, std::vector<s0snap::Air>& air) {
     float depth = 0, mx = 0, my = 0, surf = NAN;
     bool open = false; // the stretch of falling water being built is the last of air
-    for (int k = 0; k < c.nz(); ++k) {
-        s0snap::Cell& e = cells[(size_t)k * stride];
+    // the columns alone need no layer over the water (topK: no cell of the row at or over it holds any)
+    const int top = cells ? c.nz() : std::min(c.nz(), c.topK(cj));
+    for (int k = 0; k < top; ++k) {
+        s0snap::Cell none;
+        s0snap::Cell& e = cells ? cells[(size_t)k * stride] : none;
+        e = s0snap::Cell{}; // the buffer holds an earlier tick's
         if (c.solid(ci, cj, k)) { e.flags = s0snap::kCellSolid; open = false; continue; }
         e.shareM = c.shareUm(ci, cj, k) * 1e-6f;
         e.fillM = std::max(0, std::min(c.fillUm(ci, cj, k), c.openUm(ci, cj, k))) * 1e-6f;
@@ -78,6 +84,8 @@ void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s
             mx += e.fillM * e.velX;
             my += e.fillM * e.velY;
             surf = floor + e.fillM;
+        } else if (!cells) {
+            continue;
         } else if (open) {
             air.back().topM = floor + e.fillM;
             air.back().waterM += e.fillM;
@@ -163,32 +171,33 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     ms.publish = lap();
 }
 
-void Spot::Publish() {
-    std::swap(prev, snap);
-    s0snap::Snapshot& s = snap;
-    const swe::Grid& g = h->g;
-    s.tick = h->tickNo();
+void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail) {
+    const swe::Grid& g = w.g;
+    s.tick = w.tickNo();
     s.nx = g.nx();
     s.ny = g.ny();
-    s.nz = in.rock.nz;
+    s.nz = nz;
     s.cellM = g.config().cellMm * 1e-3f;
-    s.col.assign((size_t)s.nx * s.ny, s0snap::Column{});
-    s.box.clear();
+    s.col.resize((size_t)s.nx * s.ny);
+    for (s0snap::Column& col : s.col) col = s0snap::Column{};
     s.air.clear();
     s.drop.clear();
-    for (int b = 0; b < h->boxCount(); ++b) {
-        const swe::Cells& c = *h->cells(b);
-        s0snap::Box3 box;
-        box.x0 = h->boxX(b); box.y0 = h->boxY(b);
+    s.box.resize((size_t)w.boxCount());
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
+        s0snap::Box3& box = s.box[(size_t)b];
+        box.x0 = w.boxX(b); box.y0 = w.boxY(b);
         box.nx = c.nx(); box.ny = c.ny(); box.nz = c.nz();
-        box.cells.resize((size_t)box.nx * box.ny * box.nz);
-        s.box.push_back(std::move(box));
+        if (detail) box.cells.resize((size_t)box.nx * box.ny * box.nz); // every cell is written below
+        else box.cells.clear();
+        for (int j = box.y0; j < box.y0 + box.ny; ++j)
+            for (int i = box.x0; i < box.x0 + box.nx; ++i) s.col[(size_t)j * s.nx + i].box = (int16_t)b;
     }
     for (int j = 0; j < s.ny; ++j)
         for (int i = 0; i < s.nx; ++i) {
             s0snap::Column& col = s.col[(size_t)j * s.nx + i];
-            col.bedM = h->bedUm(i, j) * 1e-6f;
-            const int b = h->boxAt(i, j);
+            col.bedM = w.bedUm(i, j) * 1e-6f;
+            const int b = col.box;
             if (b < 0) {
                 col.depthM = g.depthUm(i, j) * 1e-6f;
                 if (col.depthM > 0) {
@@ -200,10 +209,15 @@ void Spot::Publish() {
             }
             s0snap::Box3& box = s.box[(size_t)b];
             const int ci = i - box.x0, cj = j - box.y0;
-            col.box = (int16_t)b;
-            BoxColumn(*h->cells(b), ci, cj, i, j, s.cellM, col, &box.cells[(size_t)cj * box.nx + ci], box.nx * box.ny, s.air);
+            BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col,
+                      detail ? &box.cells[(size_t)cj * box.nx + ci] : nullptr, box.nx * box.ny, s.air);
         }
-    Drops(g, s);
+    if (detail) Drops(g, s);
+}
+
+void Spot::Publish() {
+    std::swap(prev, snap);
+    FillSnapshot(*h, in.rock.nz, snap);
 }
 
 void Spot::Tick() {
@@ -230,23 +244,29 @@ bool Spot::Place(Vector3 local, float& x, float& y, float& z) const {
     return z >= 0;
 }
 
-bool Spot::Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const {
+void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out) {
     out.clear();
-    float x, y, z;
-    if (!Place(local, x, y, z)) return false;
-    if (!(reachM > 0)) return true;
-    const float r = std::min(reachM / snap.cellM, (float)(snap.nx + snap.ny)); // columns
+    if (!(reachM > 0)) return;
+    const int nx = w.g.nx(), ny = w.g.ny();
+    const float r = std::min(reachM / cellM, (float)(nx + ny)); // columns
     const int64_t lowUm = std::llround(((double)z - reachM) * 1e6), highUm = std::llround(((double)z + reachM) * 1e6);
-    for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(snap.ny - 1, (int)(y + r + 1)); ++j)
-        for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(snap.nx - 1, (int)(x + r + 1)); ++i) {
+    for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(ny - 1, (int)(y + r + 1)); ++j)
+        for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(nx - 1, (int)(x + r + 1)); ++i) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y, d2 = dx * dx + dy * dy;
-            if (d2 > r * r || h->bedUm(i, j) >= highUm) continue;
-            const int64_t um = h->columnWaterAboveUm(i, j, lowUm);
+            if (d2 > r * r || w.bedUm(i, j) >= highUm) continue;
+            const int64_t um = w.columnWaterAboveUm(i, j, lowUm);
             if (um > 0) out.push_back({ d2, j, i, um });
         }
     std::sort(out.begin(), out.end(), [](const Reachable& a, const Reachable& b) {
         return a.d2 != b.d2 ? a.d2 < b.d2 : a.j != b.j ? a.j < b.j : a.i < b.i;
     });
+}
+
+bool Spot::Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const {
+    out.clear();
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
+    ReachColumns(*h, x, y, z, reachM, snap.cellM, out);
     return true;
 }
 
@@ -276,6 +296,11 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
     for (const swe::ColumnRock& c : cols) {
         if (c.i < 0 || c.j < 0 || c.i >= ground.nx || c.j >= ground.ny) continue;
         edits.set(what, c);
+        // the drawn ground follows the terrain (not the parts), at its true height as at build
+        if (what == swe::RockOf::Ground && !in.groundUm.empty()) {
+            std::vector<swe::SolidSpan> solid = c.solid;
+            in.groundUm[(size_t)c.j * ground.nx + c.i] = swe::GroundTopUm(solid, ground.nz, ground.cellUm);
+        }
         all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
     }
     return h->setColumns(all);
@@ -375,6 +400,7 @@ void Frame(Scene& world, double simS) {
                 in.east = t.east; in.north = t.north; in.up = t.up;
                 in.rock = std::move(t.rock);
                 in.bedUm = std::move(t.bedUm);
+                in.groundUm = std::move(t.groundUm);
                 in.lakeUm = std::move(t.lakeUm);
                 in.sourceMm3s = std::move(t.sourceMm3s);
                 for (int s = 0; s < 4; ++s) { in.edge[s] = t.edge[s]; in.edgeSlopeE6[s] = t.edgeSlopeE6[s]; }
@@ -390,9 +416,12 @@ void Frame(Scene& world, double simS) {
     }
     Poll();
     if (!gSpot) return;
-    if (!gStrokes.empty() || !gDirty.empty() || !gShut.empty())
-        for (auto& obj : world.objects)
-            if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) { SendEditedColumns(*p); break; }
+    for (auto& obj : world.objects)
+        if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) {
+            if (!gStrokes.empty() || !gDirty.empty() || !gShut.empty()) SendEditedColumns(*p);
+            SendParts(*p);
+            break;
+        }
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS);
     const swe::Hybrid& h = gSpot->water();
@@ -408,6 +437,7 @@ void Reset() {
     gTried = false;
     gStrokes.clear();
     DropColumns();
+    gParts.Clear();
 }
 
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
@@ -415,6 +445,7 @@ void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
     gSpot = std::move(spot);
     gBody = bodyId;
     DropColumns();
+    gParts.Clear();
 }
 
 const Spot* Active() { return gSpot.get(); }
@@ -496,6 +527,14 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
 
 int WaitingColumns() { return (int)gDirty.size(); }
 SendStats LastSend() { return gSend; }
+
+swe::ColumnsDone SendParts(const Planetoid& body) {
+    if (!gSpot || body.id != gBody || gNetRole != NetRole::Offline) return {};
+    gParts.Read(body.plots.get(), [](Vector3 l, int& i, int& j, int64_t& z) { return gSpot->ColumnAt(l, i, j, z); },
+                kPartCellsPerFrame);
+    const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerFrame);
+    return cols.empty() ? swe::ColumnsDone{} : SetColumns(body, swe::RockOf::Parts, cols);
+}
 
 bool Underwater(Scene& world, Vector3 renderPoint) {
     if (!gSpot) return false;
@@ -681,6 +720,21 @@ TEST(S0Spot, ColumnsChangeUnderTheWater) {
     for (int t = 0; t < 40; ++t) spot.Tick();
     EXPECT_EQ(w.massErrorUm(), 0);
     EXPECT_EQ(w.worstLedgerUm(), 0);
+}
+
+TEST(S0Spot, TheDrawnGroundFollowsADig) {
+    s0spot::Inputs in = TestInputs();
+    in.groundUm = in.bedUm;
+    for (int64_t& um : in.groundUm) um += 40000; // drawn a little off the solver's bed
+    std::vector<int64_t> want = in.groundUm;
+    s0spot::Spot spot(std::move(in));
+    const size_t q = 24 * 48 + 30;
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Ground, { { 30, 24, { { 0, 3900000 } } }, { 48, 0, {} } }).changed, 1);
+    want[q] = 3900000; // the height given, not the solver's SnapBedUm of it
+    EXPECT_EQ(spot.inputs().groundUm, want);
+    EXPECT_EQ(spot.water().bedUm(30, 24), swe::SnapBedUm(3900000, 1000000));
+    spot.SetColumns(swe::RockOf::Parts, { { 30, 24, { { 0, 6000000 } } } }); // a part is not ground
+    EXPECT_EQ(spot.inputs().groundUm, want);
 }
 
 TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {

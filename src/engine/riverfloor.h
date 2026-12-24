@@ -125,14 +125,15 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
     }
     st.solveS = lap();
     // The move spreads from each river cell: whole on it and the cells beside it, then less by kSide per m, so the ground
-    // keeps its own relief and the banks of a moved river lie back at 30 degrees. Down and up apart: at each cell the
-    // largest of each (a max-first walk), and their difference.
+    // keeps its own relief and the banks of a moved river lie back at 30 degrees. Only a cell's own move is passed on
+    // whole: one it received, on a river cell too, keeps fading, or it would run undiminished down a chain of moved
+    // river cells into banks far away. Down and up apart: at each cell the largest of each (a max-first walk), and their
+    // difference.
     auto spread = [&](float sign) {
-        std::vector<float> a(G, 0.0f);
-        std::vector<uint8_t> core(G, 0);
+        std::vector<float> a(G, 0.0f), own(G, 0.0f);
         std::priority_queue<std::pair<float, int>> q;
         for (int k = 0; k < M; ++k)
-            if (const float v = sign * move[k]; v > 0.05f) { const int g = cellOfNode[k]; a[g] = v; core[g] = 1; q.push({ v, g }); }
+            if (const float v = sign * move[k]; v > 0.05f) { const int g = cellOfNode[k]; a[g] = own[g] = v; q.push({ v, g }); }
         while (!q.empty()) {
             const auto [v, c] = q.top();
             q.pop();
@@ -140,7 +141,7 @@ Stats WriteBack(std::vector<float>& h, const std::vector<float>& hf, const std::
             neighbours(c, nb);
             for (int o : nb) {
                 if (o < 0) continue;
-                const float w = core[c] ? v : v - kSide * Vector3Distance(dir(c), dir(o)) * R;
+                const float w = std::max(own[c], v - kSide * Vector3Distance(dir(c), dir(o)) * R);
                 if (w > a[o] && w > 0.05f) { a[o] = w; q.push({ w, o }); }
             }
         }

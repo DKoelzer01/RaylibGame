@@ -1,5 +1,5 @@
 #include "scene.h"
-#include "s0spot.h"
+#include "s0world.h"
 #include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
@@ -22,6 +22,7 @@
 #include "scenetarget.h"
 #include "splatrender.h"
 #include "skycube.h"
+#include "skyhalf.h"
 #include "skyphys.h"
 #include "presetknobs.h"
 #include "startphases.h"
@@ -362,6 +363,7 @@ Scene::Scene(std::string name, bool isActive)
     farSphere.reloadIfChanged(true);
     parts.reloadIfChanged(true);
     atmosphereShader.reloadIfChanged(true);
+    if (SkyHalf_On()) skyHalfShader.reloadIfChanged(true);
     atmosphereDome = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
 
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
@@ -611,6 +613,7 @@ void Scene::drawScene(int gamestate) {
     farSphere.reloadIfChanged();
     parts.reloadIfChanged();
     atmosphereShader.reloadIfChanged();
+    if (SkyHalf_On()) skyHalfShader.reloadIfChanged();
 
     if (IsKeyPressed(KEY_F3)) debugDraw = !debugDraw;
 
@@ -963,7 +966,7 @@ void Scene::drawScene(int gamestate) {
                 }
             }
         }
-        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0spot::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
+        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0world::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(s, locFogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
@@ -1128,7 +1131,9 @@ void Scene::drawScene(int gamestate) {
                 }
                 atmosphereDome.materials[0].shader = as;
             }
-            DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
+            // (#4884) RAYLIBGAME_SKY_HALF: at half resolution and upsampled (the sun disc at full), else plainly.
+            if (!SkyHalf_On() || !SkyHalf_Draw(atmosphereDome, skyHalfShader.shader, sun))
+                DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
         };
         if (drawSkybox && !skyLate) drawDome();
         if (!skyLate) Profiler_Counter("loc lookups: sky", skyLocs); // (#4854; with the late dome it counts at the late draw)
@@ -1638,6 +1643,8 @@ Scene::~Scene() {
     farSphere.unload();
     parts.unload();
     atmosphereShader.unload();
+    skyHalfShader.unload();
+    SkyHalf_Unload();
     UnloadShadowmapRenderTexture(shadowMap);
     UnloadShadowmapRenderTexture(shadowNear);
     if (shadowWide.id > 0) UnloadShadowmapRenderTexture(shadowWide);
@@ -1803,8 +1810,8 @@ TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
     EXPECT_FLOAT_EQ(far2000.clipNear, 1.0f);
     EXPECT_FLOAT_EQ(far2000.clipFar, 4000.0f);
     EXPECT_FLOAT_EQ(far2000.depthRange, 3999.0f);
-    // FieldOnlyScene's storage is zero-filled (its constructor never ran), so seed the two fields the
-    // test checks and read them back through the reference.
+    // FieldOnlyScene is shared by the whole process, so seed the two fields the test checks and read them
+    // back through the reference.
     Scene& world = UnitTest::FieldOnlyScene();
     world.sunDistance = 500.0f;
     world.shadowFarDistance = 2000.0f;

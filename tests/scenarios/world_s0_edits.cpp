@@ -1,4 +1,4 @@
-// world/s0-edits (#5863): terrain edits reach S0 water. With RAYLIBGAME_WATER_S0=1 a trench dug from the lake into its
+// world/s0-edits (#5863): terrain edits reach S0 water. With RAYLIBGAME_WATER_S0_SPOT=1 (and _S0=1) a trench dug from the lake into its
 // north bank fills, and a dam filled in across the river above the fall holds the river back. Edits go through
 // ApplyTerrainEdits, the game's own path. The trench and the dam are sent by the scenario itself, to time the call; the
 // last step digs a tunnel 13 m down and leaves the send to the game loop's s0spot::Frame.
@@ -80,7 +80,7 @@ void Send(ScenarioCtx& c, const char* what) {
 SCENARIO("world/s0-edits") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_SPOT", "1" } };
     s.timeout = 600.0;
     s.record = false;
     auto st = std::make_shared<State>();

@@ -3,7 +3,7 @@
 
 // (#5655 step 3) S0 water at one test spot, wired into the game: owns the swe::Hybrid of one box of columns, steps it on
 // the sim clock, publishes a snapshot per tick (s0snapshot.h) and answers "where is the water" from that snapshot, so
-// swimming, current, breath and drawing see ONE water level. Behind RAYLIBGAME_WATER_S0 (default off), single player;
+// swimming, current, breath and drawing see ONE water level. Behind RAYLIBGAME_WATER_S0_SPOT (default off), single player;
 // inside the box only. Not saved: the spot refills on load. Old water (Fluid) is not switched off here; its answers are
 // not consulted inside the box.
 // Box frame as s0snapshot.h: column (i, j), i east, j north, heights in metres above the box floor.
@@ -32,6 +32,7 @@ struct Inputs {
     Vector3 east{}, north{}, up{}; // body-local axes at the box centre
     swe::Terrain3 rock;          // gives nx, ny (multiples of 16), nz
     std::vector<int64_t> bedUm;  // nx * ny, the true bed, um above the floor (the solver keeps SnapBedUm of it)
+    std::vector<int64_t> groundUm; // nx * ny, the drawn ground (drawing only); empty: the solver's beds
     std::vector<int32_t> lakeUm; // nx * ny, starting depth over the true bed
     std::vector<int64_t> sourceMm3s; // nx * ny
     swe::Edge edge[4] = { swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall };
@@ -49,6 +50,15 @@ constexpr int kMaxTicksPerFrame = 2;
 
 constexpr int64_t kUmPerM3 = 1'000'000; // take and pour count column um: 1 m columns, so 1 um = 1 mL
 constexpr int64_t kNotS0 = -1;          // the old water decides this point: the caller calls Fluid:: as before
+
+// The snapshot of a whole Hybrid, nz cells up from its floor (also s0world's). Fills `out` in place, so a buffer used
+// again keeps its memory. detail false: the columns only, the same as with detail; the boxes keep their place and size
+// (Column::box) but no cells, and there is no air and no drop: for a snapshot nothing draws.
+void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool detail = true);
+// The columns a take at (x, y) in columns, z metres above the floor, empties, nearest first, ties by (j, i), and what each
+// can give: those with their middle within reachM whose bed is under z + reachM, water over z - reachM only.
+struct Reachable { float d2; int j, i; int64_t um; };
+void ReachColumns(const swe::Hybrid& water, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out);
 
 class Spot {
 public:
@@ -81,7 +91,6 @@ private:
     // local in columns (x, y; the column is their whole part) and metres above the floor; false: not over the box
     bool Place(Vector3 local, float& x, float& y, float& z) const;
     // the columns Take empties, in its order, and what each can give; false: not over the box
-    struct Reachable { float d2; int j, i; int64_t um; };
     bool Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const;
     void Publish();
     Inputs in;
@@ -118,7 +127,8 @@ int64_t Takeable(const Planetoid& body, Vector3 local, float reachM);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 // (#5863) These columns' rock is now this: swe::Hybrid::setColumns (swe_tier.h) for the spot's box, columns and heights in the box
 // frame (ColumnAt). Main thread, applied at once, water volume exact; seen by Query after the next tick.
-// Ground: the whole ground of each column after a terrain edit. Parts: everything solid that stands or hangs in the column
+// Ground: the whole ground of each column after a terrain edit; its height as given (before SnapBedUm) is the drawn
+// ground from then on (inputs().groundUm, unless that is empty). Parts: everything solid that stands or hangs in the column
 // now, placed parts only (an empty list: none left). Neither call needs to know what the other said.
 // Nothing happens without a spot on this body (or when hosting or joined), and for columns outside the box. Not saved, and
 // a build under way does not hear of it: it reads the terrain of its start.
@@ -138,6 +148,11 @@ SendStats LastSend();
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
 swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns = kColumnsPerFrame);
 int WaitingColumns(); // noted and not yet sent
+// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
+// kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
+constexpr int kPartCellsPerFrame = 2000;
+constexpr int kPartColumnsPerFrame = 8;
+swe::ColumnsDone SendParts(const Planetoid& body);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
 } // namespace s0spot

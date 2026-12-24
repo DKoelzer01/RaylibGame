@@ -245,7 +245,7 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
     // Schema per case file: the first case that names one wins; trader-v1.jsonl names none (trade_reply).
     std::string schemaId = "trade_reply";
     for (const AiEvalCase& c : cases) if (!c.schema.empty()) { schemaId = c.schema; break; }
-    if (schemaId != "trade_reply" && !AiSchema_Load(schemaId, &eng.schema, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    if (schemaId != "trade_reply" && schemaId != "trader_talk" && !AiSchema_Load(schemaId, &eng.schema, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
 
     const std::string outPath = outDir + "/eval_results.jsonl";
     AiEvalRunOut run;

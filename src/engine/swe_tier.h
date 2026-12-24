@@ -14,7 +14,7 @@
 // - Promote (2D -> 3D), per tile; a triggering tile also promotes its 8 neighbours (halo, "refine early"):
 //     G1 roof: a wet column with freeboard under its lid < 0.5 m (and depth >= min(0.5 m, half the headroom))
 //     G2 fall: a face where the bed steps down and the water below lies > 1 m under the upwind surface, the throw u sqrt(2 db / g) > 0.5 dx and
-//        q > 0.05 m^2/s (both tiles)
+//        q > 0.05 m^2/s (both tiles), TierConfig::fallTicks in a row, from fallMinDepthUm of water
 //     (K1, K2 skip faces of bed-level sources and of columns full to their lid: a head there, not a surface)
 //     K1 slope: |d eta| / dx > 0.5 on a face of wet columns, the deeper >= 0.5 m, on 3 consecutive ticks
 //     K2 jump: flow from shallow to deep with Fr1 > 3 and dh > 0.5 m
@@ -43,6 +43,8 @@
 // - Sources (pass n): a tile holding a running source is never D3 (its triggers and its neighbours' halos are vetoed,
 //   and a rectangle that would cover it is cut, below), so a source always pours into 2D outside the boxes. Pass l's
 //   bounding box took G's 30 m^3/s source in, and it poured into a full bottom cell under 5 m of water.
+// - Outlets (#4176): a tile with water on an outflow edge is never D3 either (cut along the edge): a box's side on
+//   the grid's edge is a wall, so a box there dammed the river (measured: outflow 4.4 to 0 m^3/s once one stood there).
 // - Hold (pass n): a box keeps its rectangle (decide's demotes inside it vetoed) until it has been quiet for
 //   TierConfig::regionHoldTicks (10 s): not grown, and none of its tiles with a K1/K2/K3/G2 trigger or airborne water
 //   (G1, a roof, is geometry and does not count); then it shrinks to the rectangles of the tiles still D3 (or goes). Pass l's one
@@ -118,12 +120,19 @@ struct TierConfig {
     int roofFreeboardUm = 500000;
     int fallDropUm = 1000000;
     int throwPermilleDx = 500;
+    // (#4176) G2 in a 2D tile counts once it has lasted this many ticks. Over 1 for rivers: the trough of a wave that runs down
+    // rapids meets the rule for 3 to 8 ticks at each step, and the box it opened there held the river up for good
+    int fallTicks = 1;
+    int fallMinDepthUm = 0; // and only from water this deep at the lip
     int64_t fallMinQE9 = 50000000; // q > 0.05 m^2/s (depth um * mm/s = 1e-9 m^2/s)
     int slopePermille = 500;
     int slopeTicks = 3;
     int jumpFrPermille = 3000;
     int jumpDhUm = 500000;
     int speedCapMmS = 20000;
+    // (#4176) true: a steep surface (K1) and a jump (K2) alone open no 3D box; roofs, falls, edits, drops, airborne water and
+    // the speed cap (K3) do. For rivers: 3D cells hold a plain channel up (0.26 m in a 13 m wide one)
+    bool plainIn2D = false;
     // demote (hysteresis)
     int demoteSlopePermille = 150;
     int demoteFrPermille = 2000;
@@ -274,10 +283,10 @@ private:
     TierConfig cfg;
     int nx, ny, tx, ty;
     std::vector<uint8_t> tierV, whyV, pendV;  // pend: 0 none, 1 geometric, 2 kinematic
-    std::vector<int32_t> ageV, steadyV, k1V, baseSpeedV, changesV;
+    std::vector<int32_t> ageV, steadyV, k1V, fallV, baseSpeedV, changesV;
     std::vector<int64_t> lastEventV, lastChangeV;
     // decide's scratch, applied by commit
-    std::vector<int32_t> nSteady, nK1, nBase;
+    std::vector<int32_t> nSteady, nK1, nFall, nBase;
     std::vector<uint8_t> nPend;
     std::vector<int64_t> nLastEvent;
     struct Event { int i0, j0, i1, j1, radius; int64_t receipt, apply; };
@@ -350,6 +359,9 @@ struct RockRuns {
     int32_t share = 0;
     int groundK() const { return !runs.empty() && runs[0] == 0 ? runs[1] : 0; }
 };
+// Clips the spans to [0, nz * cellUm], drops the empty ones, sorts them, and gives the ground's height as given, before
+// SnapBedUm: what is drawn. used (if asked): the ground is the first `used` of the sorted spans.
+int64_t GroundTopUm(std::vector<SolidSpan>& solid, int nz, int64_t cellUm, size_t* used = nullptr);
 // The runs of these spans. The ground (the spans that reach down to z = 0) keeps its height as Terrain3::setBedUm does. A
 // span over it is rounded to whole layers, at least one. A gap under it of less than a quarter cell, or that rounds away,
 // is shut.
@@ -383,8 +395,15 @@ struct RockColumns {
 class RockEdits {
 public:
     void set(RockOf what, const ColumnRock& c);
+    // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
+    void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
     // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
     ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
+    // the ground set for column (i, j), no parts; null: none was
+    const std::vector<SolidSpan>* dug(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && it->second.dug ? &it->second.ground : nullptr;
+    }
     // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
     template <class F> void each(int x0, int y0, int x1, int y1, F&& fn) const {
         for (auto it = cols.lower_bound({ y0, x0 }); it != cols.end() && it->first.first < y1; ++it)
@@ -392,7 +411,7 @@ public:
     }
     size_t size() const { return cols.size(); }
 private:
-    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; };
+    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; int64_t shutUm = 0; };
     std::map<std::pair<int, int>, Both> cols;               // by (j, i)
 };
 

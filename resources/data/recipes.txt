@@ -130,6 +130,11 @@ station_power 1 = steel_casing 4, battery 1, advanced_circuit 2 # GUESS cost
 docking_port 1 = steel_casing 2, iron_plate 4 # GUESS cost
 # (#3839) piston: GUESS cost; steel_plate/steel_gear/copper_wire are materials.txt-generated ids
 piston 1 = steel_plate 4, steel_gear 2, copper_wire 2
+# (#3839) bearing: a tier 2 drive (iron and rotation). GUESS cost: 4 iron plate, 2 iron rod, 1 cogwheel, tier 2
+bearing 1 = iron_plate 4, iron_rod 2, cogwheel 1
+# (#3839) gantry: GUESS costs after Create's shape (rail in batches; carriage from plates and a cogwheel)
+gantry_shaft 4 = iron_rod 2, shaft 2
+gantry_carriage 1 = iron_plate 4, cogwheel 1
 # (#1105) ladders: 4 of them climb 2 m
 ladder 4           = any_planks 2
 # Claim banners (#343): one per quest tier band; placed in multiplayer, they claim 100 / 200 / 400 / 800 m across for the team.
@@ -244,6 +249,11 @@ shaft 4            = any_planks 2
 cogwheel 1         = shaft 1, any_planks 1
 large_cogwheel 1   = shaft 1, any_planks 2
 gearbox 1          = cogwheel 2, any_planks 4
+# (#5636) iron: up to 256 RPM where wood stops at 128 (GUESS costs)
+iron_shaft 4       = iron_rod 2
+iron_cogwheel 1    = iron_shaft 1, iron_plate 1
+iron_large_cogwheel 1 = iron_shaft 1, iron_plate 2
+iron_gearbox 1     = iron_cogwheel 2, iron_plate 2
 hand_crank 1       = shaft 1, any_planks 3
 stress_gauge 1     = shaft 1, any_planks 2, copper_ingot 1
 millstone 1        = any_stone 8, cogwheel 1, any_planks 4

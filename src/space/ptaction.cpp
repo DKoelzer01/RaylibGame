@@ -966,12 +966,13 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             const bool aiming = TerrainTool_AimingPlant(&aimId);
             if (PtAct_GatherLost(gGatherLost, aiming, TerrainTool_ChopProgress(), GameFrameTime(), 1.5)) {
                 // 1.5 s with nothing aimed and nothing being cut: the target is down or unreachable, so look for another.
+                // (#3099) Looks as far as goto's first ring (400 m): the next tree can be well past 30 m, and the walk there is charged.
                 const std::string a = gAct.a;
                 const bool tree = a == "tree";
                 const bool stone = a == "stone";
                 Plant p;
-                if (!gBody->trees || !gBody->trees->nearestPlant(pl.toFloat(), 30.0f, tree, p, stone)) {
-                    gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 30 m"; return true;
+                if (!gBody->trees || !gBody->trees->nearestPlant(pl.toFloat(), 400.0f, tree, p, stone)) {
+                    gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 400 m"; return true;
                 }
                 const double d = (DVec3(p.base) - pl).length();
                 { // the new target may be another species: count its drops too

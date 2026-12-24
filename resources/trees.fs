@@ -102,7 +102,7 @@ void main()
         if (fade <= 0.0) discard; // the rest: alpha as sample coverage (#141, #252), smooth, no sorting
     } else {
         vec2 cell = floor(gl_FragCoord.xy);
-        if (fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453) > fade) discard;
+        if (fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715)))) > fade) discard; // (#4860) no sin of large arguments
     }
 
     vec3 n = normalize(fragNormal);
