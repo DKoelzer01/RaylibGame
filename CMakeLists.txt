@@ -406,6 +406,7 @@ endif()
 add_executable(s0firstwin EXCLUDE_FROM_ALL tests/bench/s0firstwin/main.cpp src/engine/s0sites.cpp src/engine/s0profile.cpp
     src/engine/swe.cpp src/engine/swe3d.cpp src/engine/swe_tier.cpp src/engine/swe_carry.cpp src/engine/swe_columns.cpp
     src/engine/swe_capfallback.cpp src/engine/jobsystem.cpp src/engine/s0save.cpp)
+set_target_properties(s0firstwin PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
 target_include_directories(s0firstwin PRIVATE src/engine src)
 target_compile_options(s0firstwin PRIVATE -ffp-contract=off)
 find_package(Threads REQUIRED)

@@ -128,7 +128,14 @@ int main(int argc, char** argv) {
         }
         JobSystem js(threads > 1 ? threads : 1);
         Snap full; // the fully settled window as it goes live
-        for (int cut : { -1, 0, 5, 15, 30, 60, 120, 300 }) {
+        std::vector<int> cuts{ -1, 0, 5, 15, 30, 60, 120, 300 };
+        if (argc > 4) { // e.g. 60,120: those alone (the "off the fully settled window" lines then mean nothing)
+            cuts.clear();
+            for (const char* p = argv[4]; *p;) { cuts.push_back(atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; }
+            full.surf.assign(W * W, 0);
+            full.depth.assign(W * W, -1);
+        }
+        for (int cut : cuts) {
             gStudyTrace = true;
             gStudyLiveTicks = cut < 0 ? -1 : cut * 40;
             printf("== %s live after %s%d s\n", river, cut < 0 ? "full settle " : "", cut);

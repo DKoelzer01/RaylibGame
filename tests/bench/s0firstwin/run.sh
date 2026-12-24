@@ -7,6 +7,7 @@ for f in tests/bench/s0firstwin/main.cpp $E/{s0sites,s0profile,swe,swe3d,swe_tie
 done
 for i in $p; do wait $i; done
 g++ -o $O/h $O/*.o -pthread
-for r in small spot large; do timeout 780 $O/h live $r 1 > $O/$r.log 2>&1 || echo "$r rc $?" >> $O/$r.log & done
+R=${1:-small spot large}
+for r in $R; do timeout 780 $O/h live $r 1 $2 > $O/$r.log 2>&1 || echo "$r rc $?" >> $O/$r.log & done
 wait
-for r in small spot large; do grep -v '^S0T sim' $O/$r.log; echo "-- $r time map (sim s: wall ms), full settle"; awk '/^== /{n++} n==1' $O/$r.log | grep '^S0T sim' | awk 'NR%3==0' ; done
+for r in $R; do grep -v '^S0T sim' $O/$r.log; echo "-- $r time map (sim s: wall ms), full settle"; awk '/^== /{n++} n==1' $O/$r.log | grep '^S0T sim' | awk 'NR%3==0' ; done
