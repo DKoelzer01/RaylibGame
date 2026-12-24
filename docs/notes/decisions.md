@@ -2299,6 +2299,16 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
   still holds the default; the milliseconds are measured and reported but do not hold it.
 
+## S0 is tested without the old water (user, 2026-12-24, 12:14 CST, #4176)
+- User: "Can we fully switch over to s0 for the testing? I'm not sure why we keep testing s0+old water since s0 everywhere
+  is going to be what we actually switch to later".
+- Planner's reading, revertible: in single player, on a body with an S0 source, the old sim does not run, answer or draw.
+  The window around the player simulates; outside it S0's store (stored levels, else generated water) answers and is drawn
+  as still water with the same look. Water leaving the window goes into the store and comes back from it.
+- New S0 scenarios, captures and timings use this mode once its switch is in staging. What is missing without the old water
+  shows as missing, with no fallback. Work on the border between S0 and the old water stops (the old-sim half of #6101).
+- Unchanged: multiplayer, bodies without an S0 source and other fluids such as lava use the old water, so its code stays.
+
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
 - Resistance soft cap 75%; perks, affixes and wards raise it to 95%.
