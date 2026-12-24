@@ -268,6 +268,7 @@ bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, co
         const Vector3 was = Vector3Add(pivot, Turn(rel, c.axis, Angle(from)));
         // The player: the cell as a ball around its centre against the capsule's segment.
         for (const Vector3& feet : players) {
+            if (feet.y >= mid.y + 0.5f * kCellSize - 0.1f) continue; // on top of the cell at angle `to` (within 10 cm)
             const float y = std::clamp(mid.y, feet.y + player.radius, feet.y + player.height - player.radius);
             if (Vector3Distance(mid, { feet.x, y, feet.z }) < player.radius + 0.3f) return true;
         }
@@ -333,7 +334,7 @@ bool Blocked(Scene& world, const Planetoid& parent, const Plot& own, const std::
         }
         const Vector3 min = Vector3Add({ q.x * kCellSize, q.y * kCellSize, q.z * kCellSize }, AxisVec(axis, shift));
         const Vector3 mid = Vector3Add(min, { 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize });
-        for (const Vector3& feet : players) if (CapsuleTouches(feet, min)) return true;
+        for (const Vector3& feet : players) if (feet.y < min.y + kCellSize - 0.1f && CapsuleTouches(feet, min)) return true; // feet on top of this shifted cell (within 10 cm) ride, not block
         if (Claimed(parent, own, c, mid)) return true;
         // Terrain: the centre and the leading face. Corners would hold every body that rests on the ground.
         if (Solid(parent, own.toBody(mid)) || Solid(parent, own.toBody(Vector3Add(mid, AxisVec(axis, sign * 0.24f))))) return true;
@@ -1240,6 +1241,15 @@ TEST(Contraption, StopsAtThePlayer) {
     player.position = DVec3(0.0, -5000.0, 0.0);
     r.run(200);
     EXPECT_TRUE(r.cubeAt(3));
+}
+
+TEST(Contraption, RiderOnTopOfTheLoadDoesNotBlockIt) {
+    Rig r;
+    ASSERT_TRUE(r.assemble());
+    player.position = r.body->toWorldD(DVec3(r.plot->toBody({1.25f, 0.5f, 0.25f}))); // feet on top of the cube at cell {1,0,0}, whose top is plot y 0.5
+    r.run(300);
+    EXPECT_TRUE(r.cubeAt(3));
+    player.position = DVec3(0.0, -5000.0, 0.0);
 }
 
 TEST(Contraption, SavedMidMoveLoadsAndFinishes) {
