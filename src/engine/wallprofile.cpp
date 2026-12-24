@@ -352,7 +352,7 @@ TEST(WallProfile, BedsFromTodaysColumnHoldEveryRockBand) {
     for (int province = 0; province < 4; ++province) {
         RockColumn c;
         c.province = (uint8_t)province;
-        for (int k = 0; k < 100; ++k) {
+        for (int k = 0; k < 600; ++k) {
             const float floorY = -50.0f + 37.0f * (float)k, hScale = 1.3f;
             const int n = Wall_Beds(c, floorY, floorY + 170.0f, hScale, 42u, beds.data(), (int)beds.size());
             ASSERT_GT(n, 0);
