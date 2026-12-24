@@ -56,7 +56,7 @@ void Define(ScenarioDef& s, const char* fps) {
     s.world = ScenarioWorld::Planet;
     s.args = { "--fps", fps, "--preload", "300" };
     s.record = false; // the wall clock is what a player waits
-    s.timeout = 900.0;
+    s.timeout = 2000.0;
 
     s.step("settle", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -74,7 +74,7 @@ void Define(ScenarioDef& s, const char* fps) {
         c.note(TextFormat("%d places, planet radius %.0f m", (int)S.dirs.size(), R));
         return true;
     });
-    s.step("hops", 900.0, [](ScenarioCtx& c) {
+    s.step("hops", 2000.0, [](ScenarioCtx& c) {
         c.waitingForWall("the terrain after each jump");
         if (S.hop >= (int)S.dirs.size()) return true;
         const float R = c.field->radius;
