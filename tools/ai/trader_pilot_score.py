@@ -2,7 +2,7 @@
 """Go/no-go of the trader adapter pilot (#3087): the untrained and the pilot model on the same test lines.
 
   codes RUN --untrained eval_results.jsonl --pilot eval_results.jsonl (--branch B | --tests T)
-        the game's checks on every reply -> RUN/codes.jsonl
+        the code checks on every reply -> RUN/codes.jsonl
   sheets RUN        blind sheet for two reviewers: RUN/judge/sheet.jsonl and instructions.md; which reply is which: RUN/key.json
   disagreements RUN --review r1.jsonl --review r2.jsonl     -> RUN/judge/sheet3.jsonl for a third reviewer
   verdict RUN --review r1.jsonl --review r2.jsonl [--third r3.jsonl]
@@ -22,6 +22,9 @@ ROWS = 60
 MODELS = ("untrained", "pilot")
 SLOTS = ("A", "B")
 FIELDS = ("on_topic", "contradicts")
+CUT_FROM = 60
+GAME_NOTE = "for information, not counted: passes the game's own verdict: "
+AMOUNTS = {"one", *tg.NUMBERS}
 
 INSTRUCTIONS = """# Judging trader replies
 
@@ -75,12 +78,28 @@ def repeats(reply):
             or any(w[i] == w[i + 1] == w[i + 2] for i in range(len(w) - 2)))
 
 
-def code_row(result, game):
-    """One reply's code checks. `game` is TraderTalkData.Build's row for the case with ctx "reply" = the reply."""
-    finished = bool(result["gen_ok"]) and game["grammar_ok"] is True
-    why = game["why"]
-    again = repeats(result["reply"])
-    return {"finished": finished, "why": why, "repeats": again, "pass": finished and why == "" and not again}
+def code_row(result, game, case):
+    """One reply's code checks. `pass` is the four the user approved: finished, no copying or repeating, no money, no
+    wrong goods. `game_pass` is the game's own verdict (its word lists also drop words against the decided result):
+    printed for information, never counted. `game` is TraderTalkData.Build's row for the case with ctx "reply" = the
+    reply. Word lists: they will miss some."""
+    reply, ctx = result["reply"], case["ctx"]
+    lines = reply.rstrip("\n").split("\n")
+    clauses = (lines[1] if len(lines) == 2 else " ".join(lines)).split("|")
+    said = tg.words(" ".join(clauses))
+    # a long clause with no end punctuation was cut off (the game's kTalkCutFrom)
+    cut = any(len(c) >= CUT_FROM and not c.rstrip().endswith((".", "!", "?")) for c in clauses)
+    finished = bool(result["gen_ok"]) and game["grammar_ok"] is True and not cut
+    copies = game["why"] == "copied the prompt" or any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
+    again = repeats(reply)
+    money = bool(tg.COINS & set(said)) or any(n in AMOUNTS and u in tg.PER_UNIT for n, u in zip(said, said[1:]))
+    # talk has no decided good, so no good is the wrong one (as in the game)
+    wrong = ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
+                                            for w in said)
+    fails = [name for name, bad in (("unfinished", not finished), ("copies", copies), ("repeats", again),
+                                    ("money", money), ("wrong goods", wrong)) if bad]
+    return {"pass": not fails, "fails": fails, "why": game["why"],
+            "game_pass": finished and game["why"] == "" and not again}
 
 
 def by_id(path, ids, name):
@@ -110,9 +129,14 @@ def cmd_codes(a):
         game = td.build(a, asked, a.run, "pilot-score-" + m)
         for c, g in zip(cases, game):
             i = c["id"]
-            out[i][m] = dict(code_row(results[m][i], g), reply=results[m][i]["reply"])
+            out[i][m] = dict(code_row(results[m][i], g, c), reply=results[m][i]["reply"])
     td.write_jsonl(os.path.join(a.run, "codes.jsonl"), [out[i] for i in ids])
-    print("passes all code checks: " + ", ".join(f"{m} {sum(r[m]['pass'] for r in out.values())}/{ROWS}" for m in MODELS))
+    print("passes all code checks: " + tally(out.values(), "pass"))
+    print(GAME_NOTE + tally(out.values(), "game_pass"))
+
+
+def tally(rows, key):
+    return ", ".join(f"{m} {sum(r[m][key] for r in rows)}/{ROWS}" for m in MODELS)
 
 
 def cmd_sheets(a):
@@ -232,6 +256,7 @@ def cmd_verdict(a):
     out = [f"Counts out of {ROWS} (reviewers differed on {len(differ)} of {ROWS * 4} answers)"]
     out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
             for name, p, u, need, ok in result]
+    out.append(GAME_NOTE + tally(codes.values(), "game_pass"))
     out.append("GO" if all(r[-1] for r in result) else "NO-GO")
     typical, worst = pick(rows["pilot"], a.seed)
     for title, chosen in (("5 typical pilot replies", typical), ("3 worst pilot replies", worst)):
@@ -242,7 +267,7 @@ def cmd_verdict(a):
             marks = [f"code {'ok' if r['pass'] else 'FAIL'}", f"on topic {'yes' if r['on_topic'] else 'NO'}",
                      f"contradicts {'YES' if r['contradicts'] else 'no'}"]
             if not r["pass"]:
-                marks.append("unfinished" if not c["finished"] else c["why"] or "repeats")
+                marks.append(", ".join(c["fails"]))
             out.append(f"- {i} [{cases[i]['ctx']['action']}] customer: {cases[i]['player']}\n"
                        f"  reply: {speech(c['reply'])!r}\n  {', '.join(marks)}")
     text = "\n".join(out) + "\n"

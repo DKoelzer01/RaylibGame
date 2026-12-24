@@ -33,13 +33,24 @@ class Score(unittest.TestCase):
         self.assertEqual(passed((13, 32, 0), (60, 60, 0)), [True, True, True])
 
     def test_code_checks(self):
+        offer = {"player": "how much for the bread today?", "ctx": {"action": "offer", "good": "bread"}}
         ok = {"grammar_ok": True, "why": ""}
-        row = lambda reply, game=ok, gen=True: sc.code_row({"gen_ok": gen, "reply": reply}, game)["pass"]
-        self.assertTrue(row("warm\nFresh in this morning.\n"))
-        self.assertFalse(row("warm\nFresh in this morning.\n", gen=False))
-        self.assertFalse(row("warm\nFresh in this", {"grammar_ok": False, "why": ""}))
-        self.assertFalse(row("warm\nNine copper each.\n", {"grammar_ok": True, "why": "clause dropped: x"}))
-        self.assertFalse(row("warm\nGood day.|Good day.\n"))
+        row = lambda say, game=ok, gen=True, case=offer: sc.code_row({"gen_ok": gen, "reply": f"warm\n{say}\n"}, game, case)
+        fails = lambda *a, **k: row(*a, **k)["fails"]
+        self.assertEqual(fails("Fresh bread this morning."), [])
+        # the game's word list drops "No" under an offer; that is not one of the four checks
+        dropped = row("No problem, here it is.", {"grammar_ok": True, "why": "clause dropped: No problem, here it is."})
+        self.assertEqual((dropped["pass"], dropped["game_pass"]), (True, False))
+        self.assertEqual(fails("Good day.", gen=False), ["unfinished"])
+        self.assertEqual(fails("Fresh in this", {"grammar_ok": False, "why": ""}), ["unfinished"])
+        self.assertEqual(fails("so " * 2 + "the road out past the old mill is long and muddy and"), ["unfinished"])
+        self.assertEqual(fails("Nine copper for it."), ["money"])
+        self.assertEqual(fails("Nine each."), ["money"])
+        self.assertEqual(fails("Fresh eggs today."), ["wrong goods"])
+        self.assertEqual(fails("Fresh eggs today.", case={"player": "hi", "ctx": {"action": "talk", "good": ""}}), [])
+        self.assertEqual(fails("Good day.|Good day."), ["repeats"])
+        self.assertEqual(fails("How much for the bread today?"), ["copies"])
+        self.assertEqual(fails("Good day.", {"grammar_ok": True, "why": "copied the prompt"}), ["copies"])
         self.assertTrue(sc.repeats("warm\nI am here to help, I am here to\n"))
         self.assertTrue(sc.repeats("warm\nFresh, fresh, fresh.\n"))
         self.assertFalse(sc.repeats("warm\nVery very good.|The road is the road.\n"))
@@ -49,8 +60,8 @@ class Score(unittest.TestCase):
         cases = td.jsonl(td.PILOT)
         codes = []
         for n, c in enumerate(cases):
-            codes.append({"id": c["id"], **{m: {"pass": n < k, "finished": True, "why": "" if n < k else "bad", "reply":
-                          f"warm\n{m} says {n}.\n"} for m, k in (("untrained", 10), ("pilot", 50))}})
+            codes.append({"id": c["id"], **{m: {"pass": n < k, "game_pass": n < k - 1, "fails": [] if n < k else ["money"],
+                          "reply": f"warm\n{m} says {n}.\n"} for m, k in (("untrained", 10), ("pilot", 50))}})
         td.write_jsonl(os.path.join(run, "codes.jsonl"), codes)
         quiet("sheets", run)
         sheet = td.jsonl(os.path.join(run, "judge", "sheet.jsonl"))
@@ -79,6 +90,7 @@ class Score(unittest.TestCase):
             self.assertIn("PASS  passes all code checks: pilot 50, untrained 10", out)
             self.assertIn("PASS  on topic: pilot 40, untrained 20", out)
             self.assertIn("PASS  contradicts the decided result: pilot 0, untrained 5", out)
+            self.assertIn("not counted: passes the game's own verdict: untrained 9/60, pilot 49/60", out)
             self.assertIn("\nGO\n", out)
             typical, worst = out.split("5 typical pilot replies\n")[1].split("\n3 worst pilot replies\n")
             self.assertEqual((typical.count("- pilot-"), worst.count("- pilot-")), (5, 3))
@@ -118,7 +130,7 @@ class Score(unittest.TestCase):
     def test_codes_against_the_game(self):
         with tempfile.TemporaryDirectory() as run:
             cases = td.jsonl(td.PILOT)
-            for name, say in (("untrained", "Nine copper each."), ("pilot", "Good day to you.")):
+            for name, say in (("untrained", "Nine copper each."), ("pilot", "No problem, here it is.")):
                 td.write_jsonl(os.path.join(run, name + ".jsonl"),
                                [{"id": c["id"], "gen_ok": True, "reply": f"warm\n{say}\n"} for c in cases])
             quiet("codes", run, "--untrained", os.path.join(run, "untrained.jsonl"),
@@ -126,6 +138,8 @@ class Score(unittest.TestCase):
             codes = td.jsonl(os.path.join(run, "codes.jsonl"))
             self.assertEqual(sum(r["untrained"]["pass"] for r in codes), 0)
             self.assertEqual([r["id"] for r in codes if not r["pilot"]["pass"]], [])
+            offers = {c["id"] for c in cases if c["ctx"]["action"] == "offer"}
+            self.assertEqual([r["id"] for r in codes if r["id"] in offers and r["pilot"]["game_pass"]], [])
 
 
 if __name__ == "__main__":
