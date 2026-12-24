@@ -28,7 +28,7 @@ namespace {
 constexpr float kCrestM = 2.0f;   // the wall's top over the river bed under it
 constexpr float kFillM = 1.1f;    // water at the wall before the blocks come out
 constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
-constexpr float kSearchM = 380.0f; // the window stays well inside the start's region
+constexpr float kSearchM = 1600.0f; // round the start; past 500 m the game makes a new region there
 
 // The river's own frame at the site: s metres downstream, t metres across, altitude above sea level.
 struct Site {
@@ -85,11 +85,11 @@ bool FindSite(ScenarioCtx& c, Site& best) {
     const s0terrain::Frame frame = s0terrain::FrameAt(c.spawnDirLocal());
     int rivers = 0, held = 0, why[3] = {};
     float area = 0;
-    for (float y = -kSearchM; y <= kSearchM; y += 3.0f)
-        for (float x = -kSearchM; x <= kSearchM; x += 3.0f) {
+    for (float y = -kSearchM; y <= kSearchM; y += 4.0f)
+        for (float x = -kSearchM; x <= kSearchM; x += 4.0f) {
             const Vector3 d = Vector3Normalize(Vector3Add(frame.up, Vector3Add(Vector3Scale(frame.east, x / R), Vector3Scale(frame.north, y / R))));
             const RiverNetwork::Hit hit = net->nearest(d, 40.0f);
-            if (!hit.found || hit.dist > 1.5f || hit.halfWidth > 7.0f || hit.depth < 0.85f || hit.slope < 0.015f || hit.slope > 0.1f) continue;
+            if (!hit.found || hit.dist > 2.0f || hit.halfWidth > 7.0f || hit.depth < 0.85f || hit.slope < 0.015f || hit.slope > 0.1f) continue;
             float level, outside;
             if (net->lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin + 40.0f) continue;
             ++rivers;
