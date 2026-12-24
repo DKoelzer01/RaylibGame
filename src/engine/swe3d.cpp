@@ -733,6 +733,9 @@ void Cells::passFaces(int j) {
                     const int64_t mean = s * (int64_t)(sp / sf), u2 = vRef;
                     int64_t shear = s * (p[a][ci] / fcell) - mean;
                     if (bound < 4 && (bound & 2) && shear > 0) shear = std::min(shear, std::max<int64_t>(0, mean - back));
+                    if (bound == 12 && u2 > 0) shear = 0;        // the 2D water comes at the box: it has no shear to bring
+                    if (bound == 13 && mean > 0) shear = 0;      // the same by the box column's mean
+                    if (bound == 14 && (u2 > 0 || mean > 0)) shear = 0;
                     vRef += shear;
                     if ((bound == 6 || bound == 7) && shear > 0) {   // the layer's wave speed: 6 the port's layer, 7 the cell's
                         const int64_t h = bound == 6 ? wetOut : std::min(fcell, cc);
