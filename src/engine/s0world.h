@@ -24,12 +24,6 @@
 // a window with no water, under the region's floor or over its top. Queries (not take/pour) are also the old water's
 // under a column's bed (cave water: S0 has no layers there), and that water is not moved into the window.
 //
-// Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
-// (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
-// (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
-// sent, so a window strip built later has it although its source is older.
-// The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
-//
 // The old water under the window: only once something draws S0's window (SetDrawn; without it the old water stays as it
 // is, or the ground would look dry), and only while S0 answers (CoverNow). Then:
 // - its surface is not drawn over the window's columns (water.fs s0Win), from the frame the window is in until the frame
@@ -41,22 +35,21 @@
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
 //
+// Placed blocks and parts (#5863): each region polls the body's plots with its own s0parts::Tracker and sends the changed
+// columns as RockOf::Parts, with a tick, a bounded share a Step. A region's first window is not asked for until every part
+// is in its site, so parts already there (built in a hosted session, or a load) are under the window and a saved water
+// from the start. Solid as for the old water, by cell shape: gates and hatches dam whether open or shut.
+//
 // Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
 // (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
 // (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
 // sent, so a window strip built later has it although its source is older.
 // The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
 //
-// The ground and water come from a s0sites::ColumnSource. The game has none yet, so without SetMaker nothing changes.
-// To plug the planet source in (once, at start-up):
-//
-//   s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
-//       auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);   // main thread: take what the job reads
-//       return [pf, edits = body.edits, a](s0world::Region& out, std::string& why) { // worker: owns all it reads
-//           ... out.source = std::make_shared<PlanetSource>(pf, edits, a, ...); out.cfg = ...; out.floorRadius = ...;
-//           return true;
-//       };
-//   });
+// The ground and water come from a s0sites::ColumnSource. The game's is the planet's (PlanetMaker: s0source), plugged in
+// once at start-up and kept across loads; it takes the body's field and edit snapshot when a region is made and holds
+// nothing of a world before that. Edits after that reach the region through TerrainEdited (above). Without SetMaker
+// nothing changes.
 //
 // Region frame: column (i, j), i east, j north, has its middle on the body-local direction of
 //   up * radius + east * (i + 0.5 - regionNx / 2) + north * (j + 0.5 - regionNy / 2)
@@ -230,6 +223,7 @@ private:
     void Flush(const std::function<void(Own&, Sim&)>& fn);
     void Poll();
     static void Mark(Own& r, Vector3 local, float radius);
+    static std::vector<swe::ColumnRock> PartColumns(const Planetoid& body, Own& r, int maxColumns);
     void ScanEdited(const Planetoid& body, const PlanetField& field); // one block
     void Submit(Own& r, int ticks);
     void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
@@ -262,12 +256,18 @@ private:
 inline void (*gOwedWater)(World&) = nullptr;
 
 // ---- Game glue: the one World of the running world ----
+constexpr int kPlanetRegion = 1024; // columns a side of a planet region (s0source)
+Maker PlanetMaker();       // natural ground, lakes and rivers with the player's edits; an empty Job on a moon or the plane
 void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the start): no S0 round the player
 // The switch (#4176), saved with the world (gamesave.cpp, "water_s0"). kNewWorldS0 is what a new world gets: flipping it
 // is turning S0 on. A save without the line has the old water. RAYLIBGAME_WATER_S0 overrides it (=1 on, =0 old water).
 // Multiplayer is old water whatever the world says (Frame: single player only), so joiners get nothing on the wire.
 inline constexpr bool kNewWorldS0 = false;
 void SetWorldSetting(bool on); // the world in play: a new one (main.cpp), a loaded one (the save's extras)
+// The switch of a world as it starts: one not read from a save gets `on`, a loaded one keeps its own
+inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
+    if (!fromSave) SetWorldSetting(on);
+}
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
 // Once per frame after the frame's sim steps; body null: no ground near. Off without Enabled() or when not single player.

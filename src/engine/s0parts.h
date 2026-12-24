@@ -23,7 +23,7 @@ using Place = std::function<bool(Vector3 local, int& i, int& j, int64_t& zUm)>;
 
 // A column is solid over a part cell's whole height wherever the cell overlaps its square: walls of one 0.5 m block hold
 // at any angle, and a hole narrower than a column can stay shut. Solid cells as for the old water: a full shape or one
-// holding the cell's centre; no microblocks, no conduits. Main thread.
+// holding the cell's centre; no microblocks, no conduits, and (#6008) not a water wheel. Main thread.
 class Tracker {
 public:
     // Looks for changed plots (null: none left), then reads changed sections until maxCells cells are read; a section is

@@ -53,7 +53,14 @@ flat out float fragLodFade;  // #243: the LOD cross-fade (arena record clip.w; l
 flat out uint fragMatIds;  // arena: the triangle's three material ids (8 bits each); fragColor.xyz = their barycentrics
 
 // Smooth value noise in [0, 1] (the planet palette's macro variation; was per pixel in lighting.fs).
-float hash3(vec3 p) { p = mod(p, 289.0); return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+// (#6038) lighting.fs's hash3.
+float hash3(vec3 p)
+{
+    uvec3 c = uvec3(ivec3(mod(p + 0.5, 289.0)));
+    uint h = c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float vnoise(vec3 p)
 {
     vec3 i = floor(p), f = fract(p);
