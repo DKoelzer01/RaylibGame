@@ -356,6 +356,7 @@ struct ColumnsDone {
     int64_t movedUm = 0;   // water the new rock pushed out: to the neighbours, else up onto the rock
     int shut = 0;          // columns whose new opening UNDER their water stays rock, for want of a 3D box (TierConfig::maxCells3)
     int64_t lostUm = 0;    // water with no open column left anywhere to go to (all rock): taken off as an edit
+    std::vector<int> shutColumns; // the shut ones, j * nx + i
 };
 
 // One column as RockColumns stores it: the solid layers as runs k0, k1 and the solid share of the ground's layer.

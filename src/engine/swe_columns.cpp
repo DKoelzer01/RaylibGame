@@ -329,6 +329,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
             for (size_t a = 0; a < r.runs.size(); a += 2) s.push_back({ r.runs[a] * cell, r.runs[a + 1] * cell });
             r = RunsOf(std::move(s), nz, cell);
             ++done.shut;
+            done.shutColumns.push_back((int)q);
         }
         dropSame();
         if (want.empty()) return done;
