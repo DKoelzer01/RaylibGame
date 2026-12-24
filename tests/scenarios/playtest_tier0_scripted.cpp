@@ -11,6 +11,7 @@
 #include "scene.h"
 #include "world.h"
 #include <raymath.h>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -54,7 +55,16 @@ SCENARIO("playtest/tier0-scripted") {
     s.step("the scripted policy closes tier 0", 540.0, [](ScenarioCtx& c) {
         c.waitingFor("tier 1");
         if (!gBegun) { c.fail("the run never began"); return true; }
-        if (!PtRun_Step(c.world, gLog)) return false;
+        const bool done = PtRun_Step(c.world, gLog);
+        // Trace each turn as it ends, flushed: the notes below are written only at run end, so a killed run has none.
+        static size_t printed = 0;
+        for (; printed < gLog.turns.size(); ++printed) {
+            const PtTurnLog& t = gLog.turns[printed];
+            std::printf("tier0 turn %d: %s -> %s %s (sim %.1f s)\n", t.t.turn, t.action.c_str(),
+                        t.t.ok ? "ok" : t.t.code.c_str(), t.resultText.c_str(), t.t.gameSeconds);
+            std::fflush(stdout);
+        }
+        if (!done) return false;
         for (const auto& t : gLog.turns) c.note(t.action + " -> " + (t.t.ok ? "ok" : t.t.code) + " " + t.resultText);
         c.check("verdict PASS (tier 1 reached), got " + gLog.verdict, gLog.verdict == "PASS");
         c.lt("turns", (double)gLog.turns.size(), 121.0);
