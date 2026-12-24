@@ -49,6 +49,23 @@ bool s0Covered(vec3 p) {
     return h >= texelFetch(s0Floor, ivec2(c), 0).r;
 }
 
+// (#4176) Where S0's window stands in for the old water (s0world::Cover): plain water over those columns is not drawn.
+// s0Win is 0 (the default) unless something draws the window and it is live.
+uniform int s0Win;
+uniform vec3 s0WinCentre;                    // render space: the body's centre
+uniform vec3 s0WinUp, s0WinEast, s0WinNorth; // the region's tangent frame, render space
+uniform vec4 s0WinFrame;                     // x: planet radius (m), y: floor radius (m), z: layers (m)
+uniform vec4 s0WinRect;                      // x0, y0, x1, y1: metres east and north of the region's anchor
+bool s0WinCovers(vec3 p) {
+    vec3 d = p - s0WinCentre;
+    float along = dot(d, s0WinUp);
+    if (along <= 0.0) return false;
+    float h = length(d) - s0WinFrame.y;
+    if (h < 0.0 || h >= s0WinFrame.z) return false;
+    vec2 c = vec2(dot(d, s0WinEast), dot(d, s0WinNorth)) / along * s0WinFrame.x;
+    return all(greaterThanEqual(c, s0WinRect.xy)) && all(lessThan(c, s0WinRect.zw));
+}
+
 // Value noise on a 0.5 m lattice that repeats every 20 m (40 cells), like the ripples: fragTexPos wraps per chunk.
 float latticeHash(ivec3 c)
 {
@@ -203,6 +220,7 @@ void main()
     if (hfMode == 1 && fragHF > 0.99) discard; // all three vertices flagged (interpolated 1): a triangle across the seam stays
     if (hfMode == 2 && fragHF < 0.99) discard;
     if (s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition)) discard; // water only: not oil, lava
+    if (s0Win != 0 && fragKind == 0 && s0WinCovers(fragPosition)) discard; // (#4176) S0's there
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the

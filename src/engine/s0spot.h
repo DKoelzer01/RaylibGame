@@ -3,7 +3,7 @@
 
 // (#5655 step 3) S0 water at one test spot, wired into the game: owns the swe::Hybrid of one box of columns, steps it on
 // the sim clock, publishes a snapshot per tick (s0snapshot.h) and answers "where is the water" from that snapshot, so
-// swimming, current, breath and drawing see ONE water level. Behind RAYLIBGAME_WATER_S0 (default off), single player;
+// swimming, current, breath and drawing see ONE water level. Behind RAYLIBGAME_WATER_S0_SPOT (default off), single player;
 // inside the box only. Not saved: the spot refills on load. Old water (Fluid) is not switched off here; its answers are
 // not consulted inside the box.
 // Box frame as s0snapshot.h: column (i, j), i east, j north, heights in metres above the box floor.
@@ -50,6 +50,15 @@ constexpr int kMaxTicksPerFrame = 2;
 constexpr int64_t kUmPerM3 = 1'000'000; // take and pour count column um: 1 m columns, so 1 um = 1 mL
 constexpr int64_t kNotS0 = -1;          // the old water decides this point: the caller calls Fluid:: as before
 
+// The snapshot of a whole Hybrid, nz cells up from its floor (also s0world's). Fills `out` in place, so a buffer used
+// again keeps its memory. detail false: the columns only, the same as with detail; the boxes keep their place and size
+// (Column::box) but no cells, and there is no air and no drop: for a snapshot nothing draws.
+void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool detail = true);
+// The columns a take at (x, y) in columns, z metres above the floor, empties, nearest first, ties by (j, i), and what each
+// can give: those with their middle within reachM whose bed is under z + reachM, water over z - reachM only.
+struct Reachable { float d2; int j, i; int64_t um; };
+void ReachColumns(const swe::Hybrid& water, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out);
+
 class Spot {
 public:
     explicit Spot(Inputs in, JobSystem* js = nullptr);
@@ -77,7 +86,6 @@ private:
     // local in columns (x, y; the column is their whole part) and metres above the floor; false: not over the box
     bool Place(Vector3 local, float& x, float& y, float& z) const;
     // the columns Take empties, in its order, and what each can give; false: not over the box
-    struct Reachable { float d2; int j, i; int64_t um; };
     bool Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const;
     void Publish();
     Inputs in;

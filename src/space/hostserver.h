@@ -31,6 +31,7 @@ class Scene;
 class Planetoid;
 class Plot;
 struct PartEdit;
+struct ConduitRun;
 struct TerrainEdit;
 struct Part;
 struct NetMessage;
@@ -117,6 +118,7 @@ bool Host_SaveOnShutdown(Scene& world);               // before the scene goes a
 void Host_Stop();                                     // tells every client the server closed
 bool Host_Listening();
 void Host_BroadcastTubeFilter(const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter); // (#1695) a host's own player set it
+void Host_BroadcastBelt(const Planetoid& body, const Plot& plot, const ConduitRun& run, bool removed); // (#5877) a host's own player laid or took up a belt or tube
 int Host_Joins();                                     // joins accepted so far
 int Host_Autosaves();                                 // autosaves written so far
 int Host_OnlinePlayers();                             // sessions connected now

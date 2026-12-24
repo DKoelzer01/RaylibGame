@@ -143,6 +143,7 @@ static void Step() {
         TradeDeal deal;
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
+                  : gTalk.decided ? std::string()  // (#3087) talk or a refusal: the trader's words say it all
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
         Trader_TalkCancel(gTalk);
         gPrepare = true;
@@ -329,7 +330,7 @@ TEST(TraderPanel, EscapeClosesPanel) {
     ImGui::SetCurrentContext(prev);
 }
 
-// The panel sends no earlier exchange: the second request has the round but not the first reply.
+// The panel sends no earlier exchange: the second request is a decided talk without the first reply.
 TEST(TraderPanel, SendsNoHistory) {
     { std::ofstream f("panel_dump.txt"); }  // truncate: the command appends the request bodies to it
     auto setEnv = [](const char* name, const std::string& value) {
@@ -354,7 +355,7 @@ TEST(TraderPanel, SendsNoHistory) {
         const char* v = std::getenv(name);
         restore.saved.emplace_back(name, v ? v : "");
     }
-    const std::string content = "offer warm\\na quokka crossed my mind\\nsell egg 1 120\\n";
+    const std::string content = "warm\\na quokka crossed my mind\\n";
 #ifdef _WIN32
     const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
 #else
@@ -377,7 +378,8 @@ TEST(TraderPanel, SendsNoHistory) {
     }
     std::ifstream dump("panel_dump.txt");
     const std::string bodies((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
-    EXPECT_NE(bodies.find("round: 1/3"), std::string::npos) << bodies;  // the first reply was accepted
+    EXPECT_NE(bodies.find("decided: talk"), std::string::npos) << bodies;
+    EXPECT_NE(gLines[1].find("quokka"), std::string::npos) << gLines[1];  // the first reply passed the checks
     EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
 }
 

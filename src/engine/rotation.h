@@ -42,6 +42,8 @@ constexpr ConsumerSpec kPress     { 8, 16, 32 };
 constexpr ConsumerSpec kBellows   { 2, 8, 16 };
 constexpr ConsumerSpec kMixer     { 4, 32, 64 };
 constexpr ConsumerSpec kMechPump  { 4, 8, 32 };
+constexpr ConsumerSpec kBearing   { 4, 0, 32 }; // (#3839) a contraption bearing: Create's mechanical bearing, 4 SU per RPM, no minimum
+constexpr ConsumerSpec kPiston    { 4, 0, 32 }; // (#5665) a contraption piston: Create's mechanical piston, likewise
 // (#1271 L3) between rotation and LV: the dynamo loads its shaft like a machine and makes up to kDynamoEuPerTick at its rated speed;
 // the motor draws kMotorEuPerTick and turns its shaft as a source (at full power: its rated speed and capacity).
 constexpr ConsumerSpec kDynamo    { 8, 16, 64 };  // 512 SU at 64 RPM

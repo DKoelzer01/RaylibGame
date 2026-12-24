@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 #include <raylib.h>
+#include "plots.h" // Part, held by value in RiftPiece
 
 class Scene;
 class Planetoid;
@@ -32,6 +33,7 @@ void Structures_BenchPlace(Planetoid& body, int nParts);
 void Structures_Save(FILE* f);
 bool Structures_LoadLine(const char* tok, FILE* f);
 int Structures_SetCount();              // sets loaded (tests)
+int Structures_ChestSetCount();         // sets that hold a chest (not gates or rift ends)
 // The Help tab's Places page (#164): a paragraph per kind of site (with discoveredOnly, only the kinds found).
 std::string Structures_PlacesText(bool discoveredOnly);
 // Tests (--test-structures): every set built at sites round the player; parts placed, chests filled.
@@ -85,13 +87,36 @@ RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 
 enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
 struct RiftTravel { Vector3 destLocal{}, destDir{}; };
 RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out);
+// Tests (#3861): the body's ancient ruin gate (Terra only; false: none). fresh: recomputed from the seed, not the cache.
+struct RuinGateInfo {
+    Vector3 at{}, dir{}, start{};  // at: body-local, on the ground
+    int quarters = 0;              // its turn: the frame faces the plot's north (even) or east (odd)
+    std::string name, biome;
+    float fromStart = 0.0f, fromRiftEnd = 1e9f; // m of ground
+    int wet = 0;                   // wet samples over its footprint and water margin
+    bool built = false, found = false;
+    bool held = false;             // a claim, a build or changed ground everywhere keeps it unbuilt: marked on the map
+};
+bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out);
 // (#3859) The rift end of this body's pair within `range` m of body-local `local`, the nearer one; -1: none.
+Vector3 Structures_BodyStart(const Planetoid& body); // the body's start as the sites are measured from it (cached per land)
 int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range);
 // (#3859) What a repair of end `k` still lacks from `inv`, "<item> x<count>" joined by ", " ("": nothing).
 std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start, int k, const Inventory& inv);
 // (#3859) The repaired ends: the authority's saved truth, a joined client's copy of it (RiftState).
 bool Structures_RiftEndRepaired(const std::string& body, int k);
 void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired); // a joined client
+// (#3859) A joined client's copy of an end the host has told of (RiftState): `dir` is the direction of the plot it named,
+// zero when we hold no such plot (the seed's spot is used). The host may have moved the end off changed ground, which the
+// seed alone cannot say. Forgotten with Structures_ClearRiftRepaired.
+void Structures_SetRiftHostEnd(const std::string& body, int k, Vector3 dir);
+// End k stands (or is repaired): the authority's record of it, or what a joined client was told.
+bool Structures_RiftEndBuilt(const std::string& body, int k);
+// (#3859) The arch of end k piece by piece, in its plot's cells, and what stands at each.
+enum class RiftCell : uint8_t { Missing, Right, Wrong };
+struct RiftPiece { Part part; RiftCell state = RiftCell::Missing; };
+struct RiftArch { uint32_t plot = 0; Vector3 ground{}; std::vector<RiftPiece> pieces; }; // plot 0: none stands at it
+bool Structures_RiftArch(const Planetoid& body, Vector3 start, int k, RiftArch& out); // false: no such end
 void Structures_ClearRiftRepaired();                                              // a joined client
 // (#3859) Every rift end of the scene's bodies whose arch has been built, for the clients. plot 0: none stands now.
 struct RiftEndState { uint64_t body = 0; int end = 0; uint32_t plot = 0; bool repaired = false; };

@@ -1,7 +1,8 @@
 // net/craft-chests (#3912): a joined client asks the host to craft one item with useChests=true, and the host pays the
 // shortfall out of the chests near it (hostserver.cpp ChestsNear, within kChestRange 10.0 m). The crafter joins, a
 // chest with an iron ingot in it is laid at its feet and the craft comes back; a second chest ~20 m off is out of range, so
-// the same request is refused ("Missing items for iron_plate") and that chest keeps its ingots.
+// the same request is refused ("Missing items for iron_plate") and that chest keeps its ingots. He leaves and rejoins and is
+// sent the near chest's view again.
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes).
 #include "scenario.h"
 #include "factory.h"
@@ -44,6 +45,7 @@ struct State {
     bool sent = false;                    // the current step's craft has gone out (a step body re-runs until it returns true)
     size_t chatFrom = 0;                  // chat lines before the second request: only a new refusal counts
     uint32_t farPlot = 0;
+    bool left = false, rejoined = false;
     int farChest = -1;
 } S;
 bool ClientFrame(ScenarioCtx& c) {
@@ -57,6 +59,12 @@ std::string ChatTail(const NetClient& n) { std::string out; const size_t from = 
 int ChestIngot(uint64_t body, uint32_t plot, int part) {
     for (const auto& kv : Factory::ChestContents(body, plot, part)) if (kv.first == "iron_ingot") return kv.second;
     return 0;
+}
+bool NearChestHeard() { // the client's last chest view is the near chest, emptied
+    const MsgMachineView& v = S.cl.lastMachineView;
+    if (v.plot != S.plotId || v.part != S.chest || !v.view.valid) return false;
+    for (const auto& slot : v.view.inSlots) if (slot.second > 0) return false;
+    return true;
 }
 // The crafter's feet on the host, body-local (where its own player stands: the chest range is measured from there).
 bool FeetOn(ScenarioCtx& c, Vector3& feetLocal) {
@@ -187,6 +195,33 @@ SCENARIO("net/craft-chests") {
         c.eq("the host still holds one plate", Host_InventoryAmount(S.cl.welcome.session, "iron_plate"), 1);
         c.eq("the client still holds one plate", (double)S.inv.count("iron_plate"), 1);
         c.eq("the far chest keeps its ingots", (double)ChestIngot(S.body, S.farPlot, S.farChest), 2);
+        S.t0 = c.clock;
+        return true;
+    });
+
+    // The near chest does not change while he is away, so only a forgotten record sends its view to the new client.
+    s.step("he rejoins: the host tells him the near chest again", 40.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (!S.left) { // first he has its view as it now is: emptied
+            if (!ClientFrame(c)) return true;
+            c.waitingFor("the emptied near chest's view");
+            if (!NearChestHeard()) {
+                if (c.clock - S.t0 > 10.0) c.fail("no view of the emptied near chest after 10 s");
+                return false;
+            }
+            NetClient_Disconnect(S.cl);
+            S.left = true; S.t0 = c.clock;
+            return false;
+        }
+        RealTime();
+        if (c.clock - S.t0 < 1.0) { NetClient_Update(S.cl); c.waitingFor("the crafter away"); return false; }
+        if (!S.rejoined) { S.rejoined = true; S.cl = NetClient{}; NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", kPort), "crafter"); }
+        NetClient_Update(S.cl);
+        c.waitingFor(TextFormat("crafter %s, the chest's view", NetClient_StateName(S.cl.state)));
+        if (!(S.cl.state == NetClient::State::Joined && NearChestHeard())) {
+            if (c.clock - S.t0 > 20.0) c.fail(TextFormat("no chest view after the rejoin (crafter %s)", NetClient_StateName(S.cl.state)));
+            return false;
+        }
         NetClient_Disconnect(S.cl);
         return true;
     });
