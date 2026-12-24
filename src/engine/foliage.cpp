@@ -107,8 +107,10 @@ void ScatterGrass(const DensityField& field, ChunkMeshData& out) {
     // Nodes at 1 m resolution or finer (the old level 0 and the finer ones around the player).
     if (out.key.stride() > 1.0f || out.indices.empty() || out.texcoords2.empty() || out.tangents.empty()) return;
     // (#830) the plots near this chunk: a blade whose root (lifted 15 cm) is in a part's cell isn't placed
+    // (#5960) `all` lives to the end: blockers points into it, and the main thread may swap the snapshot meanwhile.
+    const auto all = BlockersOf(&field);
     std::vector<const GrassBlockPlot*> blockers;
-    if (const auto all = BlockersOf(&field)) {
+    if (all) {
         const Vector3 c = Vector3AddValue(out.key.origin(), 0.5f * out.key.size());
         const float reach = 0.8660254f * out.key.size();
         for (const GrassBlockPlot& b : *all) {
