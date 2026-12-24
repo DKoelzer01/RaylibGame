@@ -50,6 +50,7 @@ static int BakeThreads() {
 #include <random>
 #include <cstdlib>
 #include <map>
+#include <optional>
 
 // ---------------------------------------------------------------------------------------------
 // PlanetoidField
@@ -6640,6 +6641,42 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
     EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
                 ::testing::ExitedWithCode(0), "");
+}
+
+// (#5842) What is kept per thread for a field is that field's alone: a later planet in the same storage (one address, as a
+// reloaded world can get from the allocator) reads its strata columns and floating islands as a planet elsewhere does.
+TEST(Voxel, ALaterPlanetAtTheSameAddressReadsNothingOfTheEarlierOne) {
+    PlanetField::tIgnoreBake = true;
+    std::vector<Vector3> dirs;
+    for (int i = 0; i < 256; ++i) { // a Fibonacci sphere (det:: trig)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        dirs.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
+    }
+    auto read = [&dirs](const PlanetField& f, std::vector<int>& rocks, std::vector<float>& islands) {
+        for (const Vector3& d : dirs) rocks.push_back((int)f.rockTypeAt(Vector3Scale(d, f.radius - 30.0f), 30.0f, false));
+        std::vector<Vector3> found;
+        for (size_t i = 0; i < dirs.size(); i += 16) {
+            f.floatingIslandsNear(dirs[i], 12000.0f, found);
+            islands.push_back((float)found.size());
+            for (const Vector3& v : found) islands.insert(islands.end(), { v.x, v.y, v.z });
+        }
+    };
+    std::vector<int> wantRocks, rocks, scratchRocks;
+    std::vector<float> wantIslands, islands, scratchIslands;
+    { // the reference: a planet of its own, on its own thread (nothing kept yet)
+        const PlanetField ref(7u, 32000.0f, false);
+        std::thread([&] { PlanetField::tIgnoreBake = true; read(ref, wantRocks, wantIslands); }).join();
+    }
+    std::optional<PlanetField> slot;
+    slot.emplace(42u, 32000.0f, false);
+    read(*slot, scratchRocks, scratchIslands);
+    slot.emplace(7u, 32000.0f, false);
+    read(*slot, rocks, islands);
+    PlanetField::tIgnoreBake = false;
+    ASSERT_NE(scratchRocks, wantRocks) << "the two planets must differ here for the test to mean anything";
+    ASSERT_NE(scratchIslands, wantIslands);
+    EXPECT_EQ(rocks, wantRocks);
+    EXPECT_EQ(islands, wantIslands);
 }
 
 // (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is
