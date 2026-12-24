@@ -5942,6 +5942,108 @@ TEST(Factory, AShaftSpeedLimitSlowsAFarPlotAsItDoesANearOne) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#5975) Shaft and boiler power far from every player: a plot measured near, then advanced by rates, may not make
+// anything its source could not. kind: what drives the machine.
+namespace {
+enum class FarDrive { BoilerDynamo, BoilerPress, CrankPress, WindmillPress };
+struct FarRun { int nearMade = 0, farMade = 0, coalUsed = 0, waterUsed = 0; };
+FarRun RunFarDrive(FarDrive kind, bool fuelGone) {
+    LoadRecipes();
+    const bool was = summaryOn;
+    summaryOn = true;
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 92; L.version = 1;
+    int part = 0;
+    const int xAxis = RotationPlot_OrientFor({ 1, 0, 0 });
+    auto add = [&](PartType t, Int3 at, int orient = 0) {
+        const Part pt = RotationPlot_PartAt(t, at, orient);
+        if (IsMachine(t)) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(pt, fp);
+            std::vector<Int3> cells;
+            for (const auto& c : fp) cells.push_back(c.first);
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        RotationPartMsg rm;
+        if (RotationPlot_Describe(pt, part, rm)) L.rotation.push_back(rm);
+        return part++;
+    };
+    int boiler = -1, crank = -1, mill = -1;
+    if (kind == FarDrive::BoilerDynamo || kind == FarDrive::BoilerPress) {
+        boiler = add(PartType::Boiler, { 0, 0, 0 });
+        add(PartType::SteamEngine, { 2, 0, 0 });
+    } else if (kind == FarDrive::CrankPress) crank = add(PartType::HandCrank, { 3, 0, 0 }, xAxis);
+    else mill = add(PartType::Windmill, { 3, 0, 0 }, xAxis);
+    add(PartType::Shaft, { 4, 0, 0 }, xAxis);
+    int user;
+    if (kind == FarDrive::BoilerDynamo) {
+        add(PartType::Dynamo, { 5, 0, 0 });
+        L.cables = { { 7, 0, 0 }, { 8, 0, 0 } };
+        user = add(PartType::Furnace, { 9, 0, 0 });
+    } else user = add(PartType::Press, { 5, 0, 0 });
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 92);
+    auto M = [&](int p) -> Machine& { return ps.machines[ps.byPart.at(p)]; };
+    int buckets = 0;
+    if (boiler >= 0) { InsertInto(M(boiler), tables.item("coal"), 64, true, buckets); M(boiler).water = kWaterTank; }
+    const bool furnace = kind == FarDrive::BoilerDynamo;
+    InsertInto(M(user), tables.item(furnace ? "iron_ore" : "iron_ingot"), 64, false, buckets);
+    const int out = tables.item(furnace ? "iron_ingot" : "iron_plate");
+    long long made = 0; int active = 0;
+    auto tick = [&](long long t) {
+        UpdateMode(ps, t);
+        if (const int s = StepOf(ps, 0, t)) {
+            if (crank >= 0 && t < kCapTicks) ps.rot.Hold(crank); // (the player lets go on leaving)
+            if (mill >= 0) ps.rot.SetSourceRpm(mill, 16);
+            TickPlot(ps, s, made, active);
+        }
+    };
+    for (long long t = 0; t < kCapTicks; ++t) tick(t);
+    FarRun r;
+    r.nearMade = CountItems(M(user).out, kSlots, out);
+    SetNear(ps, false, kCapTicks);
+    for (long long t = kCapTicks; t <= kCapTicks + kMeasureTicks; ++t) tick(t);
+    EXPECT_EQ(ps.mode, PlotSim::Mode::Summary);
+    if (boiler >= 0 && fuelGone) { Machine& b = M(boiler); b.fuel.count = 0; b.fuel.item = -1; b.energy = 0; b.water = 0; b.heat = 0; }
+    const int before = CountItems(M(user).out, kSlots, out);
+    const int coal = boiler >= 0 ? M(boiler).fuel.count : 0, water = boiler >= 0 ? M(boiler).water : 0;
+    AdvanceSummary(ps, ps.lastAdvance, ps.lastAdvance + 5 * kCapTicks);
+    r.farMade = CountItems(M(user).out, kSlots, out) - before;
+    if (boiler >= 0) { r.coalUsed = coal - M(boiler).fuel.count; r.waterUsed = water - M(boiler).water; }
+    printf("far-power: kind %d fuelGone %d: near made %d, 5 far minutes made %d, coal used %d, water used %d\n", (int)kind, fuelGone ? 1 : 0, r.nearMade, r.farMade, r.coalUsed, r.waterUsed);
+    summaryOn = was;
+    plots.clear(); plotIndexDirty = true;
+    return r;
+}
+}
+
+TEST(Factory, AFarBoilerEngineDynamoMakesNothing) {
+    for (const bool gone : { false, true }) {
+        const FarRun r = RunFarDrive(FarDrive::BoilerDynamo, gone);
+        EXPECT_GT(r.nearMade, 0) << "near, the dynamo powers the furnace";
+        EXPECT_EQ(r.farMade, 0) << "far, a dynamo gives the summary no supply";
+    }
+}
+
+TEST(Factory, AFarShaftMachineWithoutASourceMakesNothing) {
+    for (const bool gone : { true, false }) {
+        const FarRun r = RunFarDrive(FarDrive::BoilerPress, gone);
+        EXPECT_GT(r.nearMade, 0) << "near, the engine drives the press";
+        EXPECT_EQ(r.farMade, 0) << "far, nothing burns the boiler's fuel, so its engine gives no work";
+        EXPECT_EQ(r.coalUsed, 0);
+    }
+    const FarRun crank = RunFarDrive(FarDrive::CrankPress, false);
+    EXPECT_GT(crank.nearMade, 0);
+    EXPECT_EQ(crank.farMade, 0) << "nobody turns a crank far away";
+}
+
+TEST(Factory, AFarWindmillStillDrivesItsMachine) {
+    const FarRun r = RunFarDrive(FarDrive::WindmillPress, false);
+    EXPECT_GT(r.nearMade, 0);
+    EXPECT_GT(r.farMade, 0) << "a windmill needs no fuel";
+}
+
 // (#3839 C1b) Machines carried between plots: the state rides with the part, the source leaves a husk with no
 // refund, and the whole round trip is deterministic (the same state hashes on both runs).
 TEST(Factory, AMoveMachinesCarriesStateAndBackWithoutRefund) {
