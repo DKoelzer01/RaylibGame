@@ -927,6 +927,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
 } // namespace s0surface
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "swe.h"
 #include <gtest/gtest.h>
 #include <array>
 #include <chrono>
@@ -1420,6 +1421,79 @@ TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
         EXPECT_NEAR(last, 8.0f, 1e-4f) << held;
         EXPECT_GE(steps, 30);
     }
+}
+
+// The largest (dir 1) or smallest (dir -1) x where the water on the line y is 2 cm deep. -+1e9: none.
+static float Line2cm(const s0surface::Mesh& m, float y, int dir) {
+    float best = -1e9f;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            float x[3], d[3];
+            int n = 0;
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
+                if ((a.y - y) * (b.y - y) > 0 || a.y == b.y) continue;
+                const float f = (y - a.y) / (b.y - a.y);
+                x[n] = (float)dir * (a.x + f * (b.x - a.x));
+                d[n++] = a.depth + f * (b.depth - a.depth);
+            }
+            for (int u = 0; u < n; ++u)
+                for (int w = 0; w < n; ++w) {
+                    if (d[u] >= s0surface::kMinDepthM) best = std::max(best, x[u]);
+                    else if (d[w] >= s0surface::kMinDepthM)
+                        best = std::max(best, x[u] + (x[w] - x[u]) * (s0surface::kMinDepthM - d[u]) / (d[w] - d[u]));
+                }
+        }
+    return (float)dir * best;
+}
+
+// A dam break on a level dry bed, tick by tick from the solver: where the drawn 2 cm line is against the far edge of the
+// solver's last wet column, and how far it moves in one tick.
+TEST(S0Surface, ADamBreaksFrontTickByTick) {
+    for (const int slant : { 0, 1 })
+        for (const int h0um : { 100000, 500000, 2000000 }) {
+            constexpr int n = 48;
+            swe::Config cfg;
+            cfg.nx = cfg.ny = n;
+            swe::Grid g(cfg);
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    g.setBedUm(i, j, 1000000);
+                    if (i + slant * j < (slant ? 30 : 12)) g.setDepthUm(i, j, h0um);
+                }
+            const int j = 20;
+            float last = 0, lo = 0, hi = 0, jump = 0, firstX = 0, lastX = 0;
+            int ticks = 0, at = 0;
+            for (int t = 0; t < 600; ++t) {
+                g.step(25000);
+                s0snap::Snapshot s = Flat(n);
+                for (int b = 0; b < n; ++b)
+                    for (int a = 0; a < n; ++a) {
+                        if (g.depthUm(a, b) <= 0) continue;
+                        Fill(s, a, b, 1, (float)g.depthUm(a, b) * 1e-6f);
+                        s.col[(size_t)b * n + a].velX = (float)g.velXMmS(a, b) * 1e-3f;
+                        s.col[(size_t)b * n + a].velY = (float)g.velYMmS(a, b) * 1e-3f;
+                    }
+                int far = 0;
+                while (far < n && s.at(far, j).depthM >= s0surface::kMinDepthM) ++far;
+                if (far >= n - 4) break;
+                const float x = Line2cm(s0surface::Build(s, {}), j + 0.5f, 1), off = x - (float)far;
+                if (t > 8) { // once the break has a front
+                    lo = std::min(lo, off);
+                    hi = std::max(hi, off);
+                    jump = std::max(jump, std::fabs(x - last));
+                    if (!ticks) { firstX = (float)far; at = t; }
+                    lastX = (float)far;
+                    ticks = t - at + 1;
+                }
+                last = x;
+            }
+            printf("dam break slant %d h0 %.1f m: off %.2f .. %.2f m, largest move in a tick %.2f m, the solved front %.3f m "
+                   "a tick over %d ticks\n", slant, h0um * 1e-6, lo, hi, jump, (lastX - firstX) / std::max(1, ticks), ticks);
+            EXPECT_GE(lo, -10.0f);
+            EXPECT_LE(hi, 0.5f + 1e-3f);
+            EXPECT_LE(jump, 10.0f);
+        }
 }
 
 // A front of real water is drawn where it is, however deep the water behind: here 0.25 m behind 3 m ends at its far side.
