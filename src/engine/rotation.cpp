@@ -513,8 +513,8 @@ TEST(Rotation, TheResultDoesNotDependOnTheOrderOfNodesOrLinks) {
     int prev = crank;
     for (int i = 0; i < 8; ++i) { const int s = g.addShaft(); g.link(prev, s, i % 3 == 0 ? -1 : 1, i % 4 == 1 ? 2 : 1); prev = s; }
     g.link(prev, engine, 1, 1);
-    g.nodes[3].limitRpm = 40; g.nodes[3].limited = Limited::WoodCog;  // (#5636) a limit that binds
-    g.nodes[5].limitRpm = 40; g.nodes[5].limited = Limited::WoodShaft;
+    g.nodes[3].limitRpm = 2;  g.nodes[3].limited = Limited::WoodCog;  // (#5636) a limit that binds
+    g.nodes[5].limitRpm = 2;  g.nodes[5].limited = Limited::WoodShaft;
     for (int i = 0; i < 6; ++i) { const int c = g.addConsumer(i % 2 ? kPress : kMillstone, i != 4); g.link(2 + i, c, i == 3 ? 3 : 1, i == 3 ? 2 : 1); }
     const int other = g.addSource(kHandCrank, 32), otherMill = g.addConsumer(kMixer);
     g.link(other, otherMill, 1, 3);
