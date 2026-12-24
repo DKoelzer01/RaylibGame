@@ -2289,3 +2289,10 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   river's mouth ("coast" rule, board 8340); cutting keeps 100 m. Within the user's "at most 120 m" ground change.
 - Counts at seed 42: land raised over 50 m 1.27% to 0.55%; falls over 5 m 4267 to 4249 (today 6734).
 - Step 2 stays off until the user has seen pictures.
+
+## AMD and NVIDIA parity is top priority (user, 2026-12-23, 23:25 CST, #5913)
+
+- User: "fixing #5913 is top priority, along with any other nvidia/amd parity issues, as that would be present in the
+  player's experience as well." (#5913: GPU terrain density differs from the CPU on AMD.)
+- Planner, revertible: the fix gives the same bits on NVIDIA, AMD and Intel, without a driver option and without a wider
+  tolerance. The search for other differences runs the drawing scenarios on devbox's MI25 (#5178, step 1).
