@@ -127,7 +127,9 @@ struct TierConfig {
     int jumpDhUm = 500000;
     int speedCapMmS = 20000;
     // (#4176) true: a steep surface (K1) and a jump (K2) alone open no 3D box; roofs, falls, edits, drops, airborne water and
-    // the speed cap (K3) do. For rivers: 3D cells hold a plain channel up (0.26 m in a 13 m wide one)
+    // the speed cap (K3) do. For rivers: 3D cells hold a plain channel up (0.26 m in a 13 m wide one). And the steady close
+    // (steadyCloseTicks) asks only that nothing in the box needed 3D that long, not that its depths stood still: in fast flow
+    // they never do, and a box a passing trough had opened over a drowned step stayed for good, the river 12% higher
     bool plainIn2D = false;
     // demote (hysteresis)
     int demoteSlopePermille = 150;
