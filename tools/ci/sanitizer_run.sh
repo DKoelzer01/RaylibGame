@@ -24,7 +24,8 @@ cmake "${ARGS[@]}"
 nice -n 10 cmake --build "$BUILD_DIR" -j "$JOBS" --target game_tests_san
 
 export ASAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
-# (#6018) UBSan reports every finding and carries on, so one night shows them all. A recovered finding
+# (#6018) UBSan reports every finding in the main run and carries on, so the nightly log lists them all.
+# Death-test and golden child processes still halt, so only the first finding per child shows per night. A recovered finding
 # leaves the exit code at 0: the verdict below also reads the log.
 export UBSAN_OPTIONS="halt_on_error=0:print_stacktrace=1"
 
