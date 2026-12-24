@@ -2,14 +2,14 @@
 #define S0SURFACE_H
 
 // (#5756) The S0 spot's water surface, from its snapshot (through a Source, below): one quad per wet 1 m column (plus the dry bank columns beside
-// them, whose ground hides it; thin water's edge over lower dry ground cuts across the corners) and a wall at each fall or rock step between two, drawn with the old water's program (water.vs, water.fs),
+// them, whose ground hides it; at the edge on open ground the sheet goes on down under the ground, which cuts it) and a wall at each fall or rock step between two, drawn with the old water's program (water.vs, water.fs),
 // which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
 // RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
 // column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
 // (#6025) The drawn surface is not the solved one near a front: it is smoothed over columns on level ground, so a step H there
 // is drawn as a slope, up to 5/16 H off at a column's middle, and reaches up to 1 column past deep water onto dry ground.
-// Every drawn height is between the lowest and highest of the surfaces and grounds within 2 columns. Queries, floating and
-// mass are the solver's: a boat in a front sits where the solved surface is, not the drawn one.
+// Every drawn height is between the lowest and highest of the surfaces and grounds within 2 columns, less up to kSinkM.
+// Queries, floating and mass are the solver's: a boat in a front sits where the solved surface is, not the drawn one.
 
 #include "dvec3.h"
 #include "s0snapshot.h"
@@ -33,6 +33,8 @@ constexpr float kJoinM = 0.5f;      // waters this near in height are one (a ban
 constexpr float kGroundJoinM = 0.5f;
 // Water this deep runs a drawn front one dry column ahead of itself (full at twice this), which tapers to the ground.
 constexpr float kFrontM = 0.25f;
+// How far under the drawn ground the sheet ends at the water's edge on open ground.
+constexpr float kSinkM = 0.15f;
 constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)
 constexpr int kTile = 8;            // columns per side of a tile, drawn nearest first
 
@@ -94,7 +96,7 @@ struct Mesh { // not raylib's
     std::vector<uint8_t> drawn; // nx * ny: 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it)
     std::vector<float> ground;  // nx * ny: the drawn ground, m above the floor of the box
     // Triangles by tile (of kTile x kTile columns, by row): the tops, by column (j, then i), six vertices for a whole square,
-    // then six per wall. At the water's edge a drawn column's corner may be cut off and a dry column may hold a corner.
+    // 24 (eight round its middle) for a column at the water's edge on open ground, then six per wall.
     // Walls close each step between two neighbours' edges down to the lower one. Where a drop falls they end at the lip's
     // bed: the front of the lip's water, over which its sheet (fallstrands.h) hangs once it has landed.
     std::vector<Vertex> verts;
