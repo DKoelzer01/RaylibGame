@@ -7823,7 +7823,7 @@ TEST(Factory, AResearchUnlockWakesAMachineThatFoundNothingToMake) {
             const Machine& m = ps->machines[ps->byPart.at(1)];
             EXPECT_GE(m.recipe, 0) << "the unlock woke it";
             EXPECT_GT(m.progress, 0);
-            if (far) { EXPECT_EQ(ps->mode, PlotSim::Mode::Measuring) << "the summary sim has no rate for it yet"; }
+            if (far) { EXPECT_EQ(ps->mode, PlotSim::Mode::Measuring) << "the summary sim has no rate for it yet; tick " << tickCount.load() << " since " << ps->modeSince << " near " << ps->nearPlayer << " credit " << tickCredit.load(); }
         }
         Factory::Stop();
         lockedSim.clear(); lockedQueued = false;
