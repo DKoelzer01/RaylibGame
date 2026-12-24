@@ -6008,7 +6008,7 @@ FarRun RunFarDrive(FarDrive kind, bool fuelGone) {
             TickPlot(ps, s, made, active);
         }
     };
-    for (long long t = 0; t < kCapTicks; ++t) tick(t);
+    for (long long t = 0; t < kCapTicks; ++t) { RotateNearBuckets(ps, t); tick(t); } // (as the sim loop near: leaving keeps the near caps)
     FarRun r;
     r.nearMade = CountItems(M(user).out, kSlots, out);
     SetNear(ps, false, kCapTicks);
