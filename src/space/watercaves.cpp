@@ -74,8 +74,7 @@ namespace {
         const Vector3 dir = Vector3Scale(lf, 1.0f / r);
         if (net) {
             const RiverNetwork::Hit h = net->nearest(dir, 150.0f);
-            if (h.found && h.piece >= 0 && h.depth > 0.05f && !Fluid::Simulated(p, Vector3Scale(dir, pf.radius + h.level - 0.3f)) &&
-                !s0sound::Holds(p, pf, Vector3Scale(dir, pf.radius + h.level))) { // (#6031) a dammed river is not heard
+            if (h.found && h.piece >= 0 && h.depth > 0.05f && !Fluid::Simulated(p, Vector3Scale(dir, pf.radius + h.level - 0.3f))) {
                 loud = WaterCaves_RiverLoudness(h.halfWidth, h.depth, h.slope, net->flowOf(h.piece));
                 // The centreline point: across the river from here, on whichever side its distance shrinks.
                 down = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(dir, Vector3DotProduct(h.down, dir))));
@@ -93,6 +92,7 @@ namespace {
         sounding.river = 0;
         for (int k = 0; k < 3; ++k) {
             const Vector3 at = Vector3Add(centre, Vector3Scale(down, 30.0f * (k - 1)));
+            // (#6031) each emitter by its own point: a dammed river is not heard
             const float v = loud > 0.0f && s0sound::Holds(p, pf, at) ? 0.0f : loud * (k == 1 ? 1.0f : 0.7f);
             sounding.river += v > 0.01f;
             if (Emitter(riverEm[k], "water", AudioBus::Ambience, att) < 0) continue;

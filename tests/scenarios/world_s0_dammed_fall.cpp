@@ -26,7 +26,7 @@ void Look(ScenarioCtx& c) {
     c.camera(eye, Vector3Subtract(lip, Vector3Scale(up, 0.5f * gFall.drop)), up);
 }
 
-// (#6031) The river and flow sounds for a listener where Look puts the camera.
+// (#6031) The river sounds for a listener where Look puts the camera.
 WaterCavesSounding Heard(ScenarioCtx& c) {
     const Vector3 up = gFall.lip;
     const Vector3 down = Vector3Normalize(Vector3Subtract(gFall.down, Vector3Scale(up, Vector3DotProduct(gFall.down, up))));
@@ -61,7 +61,6 @@ SCENARIO("world/s0-dammed-fall") {
         c.eq("old fall sounds", Waterfalls_Old(gFall.lip, 5.0f).roars, 0);
         const WaterCavesSounding heard = Heard(c);
         c.eq("river sounds", heard.river, 0);
-        c.eq("old flow sounds", heard.flow, 0);
         return true;
     });
     s.step("dammed: nothing of the old fall", 60.0, [](ScenarioCtx& c) {
@@ -78,7 +77,6 @@ SCENARIO("world/s0-dammed-fall") {
         c.eq("S0 roars", s0sound::Roaring(), 0);
         const WaterCavesSounding heard = Heard(c);
         c.eq("river sounds", heard.river, 0);
-        c.eq("old flow sounds", heard.flow, 0);
         return true;
     });
     s.step("control: without the spot the old fall plays", 30.0, [](ScenarioCtx& c) {

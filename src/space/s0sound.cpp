@@ -97,10 +97,18 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local) {
             return true;
     }
     s0world::Cover c; // region columns: the region is centred on up
-    return s0world::CoverNow(body, c) &&
-           on(c.anchor.up, c.anchor.east, c.anchor.north, c.anchor.radius, c.floorRadius, -0.5f * (float)c.regionNx,
-              -0.5f * (float)c.regionNy, q) &&
-           q.x >= (float)c.x0 && q.x < (float)c.x1 && q.y >= (float)c.y0 && q.y < (float)c.y1 && q.z < (float)c.layers;
+    if (!(s0world::CoverNow(body, c) &&
+          on(c.anchor.up, c.anchor.east, c.anchor.north, c.anchor.radius, c.floorRadius, -0.5f * (float)c.regionNx,
+             -0.5f * (float)c.regionNy, q) &&
+          q.x >= (float)c.x0 && q.x < (float)c.x1 && q.y >= (float)c.y0 && q.y < (float)c.y1 && q.z < (float)c.layers))
+        return false;
+    // A column the window has not loaded keeps the old water (as s0surface::Source::loaded), and so its sounds.
+    const s0world::World* w = s0world::Active();
+    if (!w) return false;
+    const s0world::View v = w->view();
+    if (!v.now || !v.loaded) return true;
+    const int i = (int)std::floor(q.x) - v.originX, j = (int)std::floor(q.y) - v.originY;
+    return i >= 0 && j >= 0 && i < v.now->nx && j < v.now->ny && (*v.loaded)[(size_t)j * v.now->nx + i] != 0;
 }
 
 void Update(Scene& world, float dt) {

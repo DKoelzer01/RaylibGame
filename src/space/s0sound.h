@@ -34,7 +34,7 @@ constexpr float kCellM = 4.0f;
 std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded = nullptr);
 
 // S0 holds the water at this body-local point: in the spot's box (RAYLIBGAME_FALLS_DRAW=1) or in the window's cover
-// (s0world::CoverNow), over its floor and under its top.
+// (s0world::CoverNow; not in a column it has not loaded), over its floor and under its top.
 bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local);
 
 void Update(Scene& world, float dt); // once a frame
