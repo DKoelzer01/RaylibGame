@@ -93,7 +93,60 @@ void Normalize(TreeProtoMesh& m, const Plan& plan) {
     m.trunkRadius = plan.trunkW * 0.5f * sxz;
 }
 
+// Recursive broadleaf branch; child yaw/pitch offsets spread the crown.
+void Branch(TreeProtoMesh& m, std::mt19937& r, unsigned char shade, Vec3 start, Vec3 dir, float len, float width, int depth) {
+    const Vec3 end = start + dir * len;
+    Prism(m, start, end, width, width * 0.6f, U(r), shade);
+    if (depth == 0) {
+        LeafCard(m, end, std::atan2(dir.z, dir.x), 0.7f, 0.8f, shade);
+    } else {
+        const float yaw = std::atan2(dir.z, dir.x);
+        const float pitch = std::asin(std::max(-1.0f, std::min(1.0f, dir.y)));
+        for (int k = 0; k < 2; ++k) {
+            const float cyaw = yaw + (k == 0 ? 0.6f : -0.6f);
+            const float cpitch = pitch + (k == 0 ? 0.25f : -0.25f);
+            const Vec3 cdir = normalize(Vec3{ std::cos(cpitch) * std::cos(cyaw), std::sin(cpitch), std::cos(cpitch) * std::sin(cyaw) });
+            Branch(m, r, shade, end, cdir, len * 0.65f, width * 0.6f, depth - 1);
+        }
+    }
+    if (depth == 1) LeafCard(m, end, std::atan2(dir.z, dir.x), 0.5f, 0.6f, shade);
+}
+
 } // namespace
+
+void ProtoNear(TreeProtoMesh& m, unsigned int seed, bool conifer) {
+    m.pos.clear(); m.nrm.clear(); m.col.clear();
+    m.trunkRadius = 0.0f; m.trunkHeight = 0.0f;
+    std::mt19937 r(seed);
+    const Plan plan = MakePlan(r, conifer);
+    const float H = plan.H;
+    if (conifer) {
+        Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.92f * H, 0.0f }, plan.trunkW, 0.12f, 0.0f, plan.shade);
+        for (int k = 0; k < 8; ++k) {
+            const float f = static_cast<float>(k) / 7.0f;
+            const float y = H * (0.15f + 0.75f * f);
+            const float yaw = U(r) * 2.0f * 3.14159265f;
+            const float reach = 0.55f * plan.reach * (1.0f - 0.4f * f);
+            const Vec3 end{ std::cos(yaw) * reach, y + 0.3f, std::sin(yaw) * reach };
+            Prism(m, { 0.0f, y, 0.0f }, end, 0.18f, 0.1f, 0.0f, plan.shade);
+            const float hw = 0.45f * plan.reach * (1.0f - 0.55f * f);
+            LeafCard(m, end, yaw, hw, 0.9f, plan.shade);
+            LeafCard(m, end, yaw + 3.14159265f / 2.0f, hw, 0.9f, plan.shade);
+        }
+        Prism(m, { 0.0f, 0.92f * H, 0.0f }, { 0.0f, H, 0.0f }, 0.3f, 0.05f, 0.0f, plan.shade);
+    } else {
+        Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.35f * H, 0.0f }, plan.trunkW, 0.7f * plan.trunkW, 0.0f, plan.shade);
+        Prism(m, { 0.0f, 0.35f * H, 0.0f }, { 0.0f, 0.7f * H, 0.0f }, 0.7f * plan.trunkW, 0.5f * plan.trunkW, 0.0f, plan.shade);
+        Prism(m, { 0.0f, 0.7f * H, 0.0f }, { 0.0f, H, 0.0f }, 0.5f * plan.trunkW, 0.35f * plan.trunkW, 0.0f, plan.shade);
+        for (int i = 0; i < 4; ++i) {
+            const float yaw = static_cast<float>(i) * 3.14159265f / 2.0f + U(r) * 0.4f;
+            const float elev = 0.6f + 0.3f * U(r);
+            const Vec3 dir = normalize(Vec3{ std::cos(elev) * std::cos(yaw), std::sin(elev), std::cos(elev) * std::sin(yaw) });
+            Branch(m, r, plan.shade, { 0.0f, H * (0.45f + 0.12f * i), 0.0f }, dir, 0.45f * plan.reach, 0.22f, 2);
+        }
+    }
+    Normalize(m, plan);
+}
 
 void ProtoMid(TreeProtoMesh& m, unsigned int seed, bool conifer) {
     m.pos.clear(); m.nrm.clear(); m.col.clear();
@@ -113,3 +166,76 @@ void ProtoMid(TreeProtoMesh& m, unsigned int seed, bool conifer) {
     }
     Normalize(m, plan);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+size_t Tris(const TreeProtoMesh& m) { return m.pos.size() / 9; } // 3 floats/vertex, 3 vertices/triangle
+float Top(const TreeProtoMesh& m) {
+    float t = 0.0f;
+    for (size_t i = 1; i < m.pos.size(); i += 3) t = std::max(t, m.pos[i]);
+    return t;
+}
+float Reach(const TreeProtoMesh& m) {
+    float r = 0.0f;
+    for (size_t i = 0; i + 2 < m.pos.size(); i += 3) r = std::max(r, std::hypot(m.pos[i], m.pos[i + 2]));
+    return r;
+}
+float AvgShade(const TreeProtoMesh& m) {
+    double s = 0.0; size_t n = 0;
+    for (size_t i = 0; i + 1 < m.col.size(); i += 4) if (m.col[i] == 255) { s += m.col[i + 1]; ++n; }
+    return n ? static_cast<float>(s / static_cast<double>(n)) : 0.0f;
+}
+size_t CardVerts(const TreeProtoMesh& m) {
+    size_t n = 0;
+    for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255 && m.col[i + 2] == 128) ++n;
+    return n;
+}
+} // namespace
+
+TEST(TreeProto, NearConifer) {
+    TreeProtoMesh m; ProtoNear(m, 42, true);
+    EXPECT_GT(Tris(m), 0u); EXPECT_LE(Tris(m), 600u);
+    EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
+    EXPECT_GT(CardVerts(m), 0u);
+}
+TEST(TreeProto, NearBroadleaf) {
+    TreeProtoMesh m; ProtoNear(m, 43, false);
+    EXPECT_GT(Tris(m), 0u); EXPECT_LE(Tris(m), 600u);
+    EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
+    EXPECT_GT(CardVerts(m), 0u);
+}
+TEST(TreeProto, MidBudgets) {
+    for (unsigned seed : {44u, 45u}) for (bool c : {true, false}) {
+        TreeProtoMesh m; ProtoMid(m, seed, c);
+        EXPECT_LE(Tris(m), 150u) << "seed " << seed;
+        EXPECT_GT(CardVerts(m), 0u);
+        EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
+    }
+}
+TEST(TreeProto, MidMatchesNear) {
+    for (unsigned seed : {46u, 47u}) for (bool c : {true, false}) {
+        TreeProtoMesh near, mid; ProtoNear(near, seed, c); ProtoMid(mid, seed, c);
+        EXPECT_LE(std::fabs(Top(mid) - Top(near)), 0.15f * Top(near));
+        EXPECT_LE(std::fabs(Reach(mid) - Reach(near)), 0.25f * Reach(near));
+        EXPECT_EQ(AvgShade(mid), AvgShade(near));
+    }
+}
+TEST(TreeProto, CardsMarked) {
+    for (bool c : {true, false}) {
+        for (int which = 0; which < 2; ++which) {
+            TreeProtoMesh m; if (which == 0) ProtoNear(m, 48, c); else ProtoMid(m, 48, c);
+            bool any = false;
+            for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255) { EXPECT_EQ(m.col[i + 2], 128); any = true; }
+            EXPECT_TRUE(any);
+        }
+    }
+}
+TEST(TreeProto, Deterministic) {
+    TreeProtoMesh a, b, c;
+    ProtoNear(a, 49, true); ProtoNear(b, 49, true); ProtoNear(c, 50, true);
+    EXPECT_EQ(a.pos, b.pos); EXPECT_EQ(a.col, b.col);
+    EXPECT_NE(a.pos, c.pos);
+}
+#endif
