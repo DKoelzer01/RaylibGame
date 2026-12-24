@@ -420,6 +420,10 @@ jobs:
           path: build/ci/bin
       - name: Restore the executable bit
         run: chmod +x build/ci/bin/game_tests # download-artifact drops it (cf. the nogl-bin tar comment in job linux)
+      - name: Show what game_tests loads
+        run: |
+          ldd build/ci/bin/game_tests | tee ldd.txt
+          if grep -q "not found" ldd.txt; then echo "::error::game_tests loads a missing shared library (see ldd output above)"; exit 1; fi
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
         timeout-minutes: 25 # a third of the whole run's 35 min on a slow host is about 12; a hang ends here
