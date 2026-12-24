@@ -151,6 +151,14 @@ void TunnelScenario(ScenarioDef& s) {
                 const int lid = rock.lidK(i, j);
                 const double water = (double)spot.water().columnWaterUm(i, j) * 1e-6;
                 if (y >= t->yShore && water > 0.01) top = std::max(top, (double)SurfM(spot, t->st, i, j));
+                if (y >= t->yShore && water > 0.01 && SurfM(spot, t->st, i, j) > 621.02f) { // name what is over the roof
+                    const s0snap::Column& col = spot.snapshot().at(i, j);
+                    char l[240];
+                    snprintf(l, sizeof l, "over the roof: x %+d y %+d: surface %.3f, snapshot bed %.3f depth %.3f, solver bed %.3f lid %.3f water %.3f m, 3D box %d",
+                             i - kTi, y, SurfM(spot, t->st, i, j), floorM + col.bedM, col.depthM, floorM + (double)spot.water().bedUm(i, j) * 1e-6,
+                             lid < rock.nz ? (double)floorM + lid : -1.0, water, spot.water().boxAt(i, j));
+                    c.note(l);
+                }
                 if (y >= t->yShore && spot.water().boxAt(i, j) < 0 && lid < rock.nz) {
                     const double room = lid - (double)spot.water().bedUm(i, j) * 1e-6;
                     inRock += std::max(0.0, water - room);
