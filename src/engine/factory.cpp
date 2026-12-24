@@ -823,6 +823,23 @@ bool resetRequested = false;
 std::vector<int> lockedQueue; bool lockedQueued = false;
 std::unordered_set<int> lockedSim;
 bool RecipeLocked(const Recipe& r) { if (lockedSim.empty()) return false; for (const Stack& s : r.out) if (lockedSim.count(s.item)) return true; return false; }
+// (#6043) Research unlocked these outputs: an idle machine of a kind that makes one looks again (#1214). A far plot with
+// such a machine measures again: the summary sim runs only the recipes it has measured. A busy one does not count (a
+// measurement while it is momentarily blocked would cap it at 0); between crafts it has no recipe but is still Working.
+void WakeUnlocked(const std::unordered_set<int>& freed, long long t) {
+    if (freed.empty()) return;
+    std::array<bool, 256> makes{};
+    for (const Recipe& r : tables.recipes) for (const Stack& s : r.out) if (freed.count(s.item)) makes[(int)r.machine] = true;
+    for (PlotSim& ps : plots) {
+        bool any = false;
+        for (Machine& m : ps.machines) {
+            const bool mb = m.type == PartType::MbController;
+            const bool idle = m.status != MachineStatus::Working && (mb ? m.jobs.empty() : m.recipe < 0 && m.disSlot < 0);
+            if (idle && makes[(int)(mb ? m.mbMachine : m.type)]) { m.asleep = false; any = true; }
+        }
+        if (any && !ps.nearPlayer) BeginMeasuring(ps, t);
+    }
+}
 struct ItemOut { int item = 0, count = 0; uint32_t to = 0; int centi = 0; std::string data; int64_t fresh = -1; bool circle = false; }; // (#5327) circle: a remote player's hand-take of a transmutation circle's output // (#1446 2b) data: one item's record (count 1) // (#1102) centi: a fraction more (from a chest) // (#332) to: the player it goes to (0: this game's own inventory) // (#3802) fresh: ticks the stack carries; -1 = untracked
 std::vector<ItemOut> results;     // sim -> main: (item, count) back to the inventory
 std::vector<ItemOut> cursorResults; // sim -> main: (item, count) onto the cursor (#192)
@@ -3993,11 +4010,16 @@ void SimLoop() {
             std::vector<MoveMachinesMsg> movedMachines;
             std::vector<std::pair<uint64_t, uint32_t>> droppedPlots;
             bool reset = false;
+            std::unordered_set<int> freed; // (#6043) outputs this command phase unlocks
             {
                 std::lock_guard<std::mutex> q(queueMutex);
                 layouts.swap(layoutQueue); items.swap(itemQueue); nears.swap(nearQueue); moves.swap(moveQueue); movedMachines.swap(moveMachinesQueue); droppedPlots.swap(dropPlotQueue);
                 reset = resetRequested; resetRequested = false;
-                if (lockedQueued) { lockedSim = std::unordered_set<int>(lockedQueue.begin(), lockedQueue.end()); lockedQueued = false; } // (#1271 L6b)
+                if (lockedQueued) { // (#1271 L6b)
+                    freed = std::move(lockedSim);
+                    lockedSim = std::unordered_set<int>(lockedQueue.begin(), lockedQueue.end()); lockedQueued = false;
+                    for (int id : lockedQueue) freed.erase(id);
+                }
             }
             if (reset) { plots.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; timers = {}; }
             // Moved plots first, so the new plot's first layout finds its machines (same part indices).
@@ -4005,6 +4027,7 @@ void SimLoop() {
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }
             ApplyCarried(movedMachines, droppedPlots, layouts); // (#3839 C1b) carried machines park before the layouts that place them
             for (const auto& n : nears) if (PlotSim* p = FindPlot(n.first, n.second.first); p && p->nearPlayer != n.second.second) SetNear(*p, n.second.second, tickCount.load()); // (#1261) leaving near starts measuring
+            WakeUnlocked(freed, tickCount.load()); // (#6043)
             std::vector<ItemOut> toCursor; // kind 8 (#192)
             std::vector<ItemOut> back;
             back.swap(refunds); // removed machines' contents (from this tick's layouts)
@@ -7925,6 +7948,80 @@ TEST(Factory, APlotSavedInTheSummaryGoesOnInItWhenLoadedFar) {
     EXPECT_EQ(ps->mode, PlotSim::Mode::Measuring) << "a save without caps measures first";
     summaryOn = was;
     tickCount = 0;
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#6043) A research unlock wakes a machine that was stocked first and found nothing to make, and a far plot in the summary
+// sim measures again for it; an unlock no machine there can use leaves the plot as it is. Through the factory thread.
+TEST(Factory, AResearchUnlockWakesAMachineThatFoundNothingToMake) {
+    LoadRecipes();
+    const bool wasSleep = sleepOn, wasSummary = summaryOn;
+    sleepOn = summaryOn = true;
+    for (const bool far : { false, true }) {
+        SCOPED_TRACE(far ? "a far plot in the summary sim" : "a plot that ticks");
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        Factory::Start();
+        Factory::SetLockedOutputs({ "sand", "iron_ingot" });
+        {
+            std::lock_guard<std::mutex> q(queueMutex);
+            layoutQueue.push_back(OracleLayout(1, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 } }, {}, Row(0, 4, -1)));
+        }
+        Factory::WaitTicks(2);
+        Factory::InsertFuel(9, 1, 0, "coal", 64, 0);
+        Factory::Insert(9, 1, 1, "stone", 8, 0, 0);
+        Factory::WaitTicks(2 * kTicksPerSecond);
+        {
+            std::lock_guard<std::mutex> s(simMutex);
+            PlotSim* ps = FindPlot(9, 1);
+            ASSERT_TRUE(ps);
+            const Machine& m = ps->machines[ps->byPart.at(1)];
+            ASSERT_LT(m.recipe, 0) << "sand is locked";
+            ASSERT_TRUE(m.asleep) << "it found nothing to make";
+            if (far) { ps->nearPlayer = false; ps->mode = PlotSim::Mode::Summary; ps->lastAdvance = tickCount.load(); }
+        }
+        if (far) {
+            Factory::SetLockedOutputs({ "sand" }); // a furnace's: nothing here makes it
+            Factory::WaitTicks(2);
+            std::lock_guard<std::mutex> s(simMutex);
+            EXPECT_EQ(FindPlot(9, 1)->mode, PlotSim::Mode::Summary) << "nothing to measure again";
+        }
+        // A busy macerator, mid-craft or between two crafts, is no reason to measure again
+        for (const bool midCraft : { true, false }) {
+            if (!far) break;
+            SCOPED_TRACE(midCraft ? "mid-craft" : "between crafts");
+            Factory::SetLockedOutputs({ "sand", "iron_ingot" });
+            Factory::WaitTicks(2);
+            int recipe = -1;
+            MachineStatus status = MachineStatus::Idle;
+            {
+                std::lock_guard<std::mutex> s(simMutex);
+                Machine& m = FindPlot(9, 1)->machines[FindPlot(9, 1)->byPart.at(1)];
+                recipe = m.recipe; status = m.status;
+                m.recipe = midCraft ? recipesOf[(int)PartType::Macerator].front() : -1;
+                m.status = MachineStatus::Working;
+            }
+            Factory::SetLockedOutputs({});
+            Factory::WaitTicks(2);
+            std::lock_guard<std::mutex> s(simMutex);
+            EXPECT_EQ(FindPlot(9, 1)->mode, PlotSim::Mode::Summary);
+            Machine& m = FindPlot(9, 1)->machines[FindPlot(9, 1)->byPart.at(1)];
+            m.recipe = recipe; m.status = status;
+        }
+        if (far) { Factory::SetLockedOutputs({ "sand", "iron_ingot" }); Factory::WaitTicks(2); } // locked again for the idle one
+        Factory::SetLockedOutputs({});
+        Factory::WaitTicks(3 * kTicksPerSecond);
+        {
+            std::lock_guard<std::mutex> s(simMutex);
+            PlotSim* ps = FindPlot(9, 1);
+            const Machine& m = ps->machines[ps->byPart.at(1)];
+            EXPECT_GE(m.recipe, 0) << "the unlock woke it";
+            EXPECT_GT(m.progress, 0);
+            if (far) { EXPECT_EQ(ps->mode, PlotSim::Mode::Measuring) << "the summary sim has no rate for it yet"; }
+        }
+        Factory::Stop();
+        lockedSim.clear(); lockedQueued = false;
+    }
+    sleepOn = wasSleep; summaryOn = wasSummary;
     plots.clear(); plotIndexDirty = true;
 }
 
