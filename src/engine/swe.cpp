@@ -517,7 +517,8 @@ template <class F> void Grid::forParts(int pass, F&& perTile) {
     constexpr int kSerialTiles = 4;
     const int n = (int)proc.size();
     if (n == 0) return;
-    const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    if (helpers.cap > 0) threads = std::min(threads, helpers.cap);
     const int64_t t0 = prof ? NowNs() : 0;
     if (threads <= 1 || (n < kSerialTiles && !cfg.fixedParts)) {
         for (int t : proc) perTile(t);
@@ -549,7 +550,7 @@ template <class F> void Grid::forParts(int pass, F&& perTile) {
             partT[(size_t)p * 3 + 1] = NowNs() - t0;
             partT[(size_t)p * 3 + 2] = (int64_t)std::hash<std::thread::id>{}(std::this_thread::get_id());
         }
-    }, 0.0f, JobTag::Fluid);
+    }, helpers.priority, JobTag::Fluid);
     if (!prof) return;
     const int64_t w = NowNs() - t0;
     int64_t busy = 0, mx = 0, first = INT64_MAX, last = 0;
@@ -1038,12 +1039,14 @@ void Grid::dryFilms() {
         if (tileSpeed[t] > 0) wet.push_back(t);
     std::vector<int64_t> lost(wet.size(), 0);
     auto each = [&](auto&& perTile) {                             // perTile(index in wet)
-        const int n = (int)wet.size(), threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+        const int n = (int)wet.size();
+        int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+        if (helpers.cap > 0) threads = std::min(threads, helpers.cap);
         if (threads <= 1 || n < kSerialTiles) { for (int k = 0; k < n; ++k) perTile(k); return; }
         const int parts = std::min(threads, n);
         ParallelParts(*jobs, parts, [&](int p) {
             for (int k = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts); k < e; ++k) perTile(k);
-        }, 0.0f, JobTag::Fluid);
+        }, helpers.priority, JobTag::Fluid);
     };
     auto columns = [&](int t, auto&& f) {                         // f(column index, i, j)
         const int x0 = (t % tilesX) * S, y0 = (t / tilesX) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);

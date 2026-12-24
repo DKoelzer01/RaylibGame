@@ -16,6 +16,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "simclock.h"
+#include "swe.h"
 #include "worldtypes.h"
 #include <raymath.h>
 #include <algorithm>
@@ -262,7 +263,7 @@ void Times(ScenarioCtx& c, const std::string& mode, const std::string& phase) {
 }
 
 bool Ready(const std::string& mode) {
-    if (mode == "window") return s0world::Active() && s0world::Active()->view().now && s0world::Active()->view().now->tick >= 200;
+    if (mode != "off") return s0world::Active() && s0world::Active()->view().now && s0world::Active()->view().now->tick >= 200;
     return true;
 }
 
@@ -276,12 +277,17 @@ void Cost(ScenarioDef& s, const std::string& mode) {
     s.step("at the river", 300.0, [st, mode](ScenarioCtx& c) {
         if (!st->placed) {
             std::remove(("s0cost_" + mode + ".txt").c_str());
-            if (mode == "window") s0world::SetMaker(PlanetMaker());
+            if (mode != "off") s0world::SetMaker(PlanetMaker());
             MakePath(c, *st);
             const Point& p = At(*st, 0.0f);
             player.placeAt(c.world, *c.body, c.body->toWorld(Beside(c, p, p.half + kBankM, 0.5f)));
             gScenarioCamera = true;
             st->placed = true;
+            // diag (#5655): A = the build grid's settle helpers behind the live tick's (priority 1.0 for 0.0), B = 4 threads a pass
+            const bool a = mode == "window-a" || mode == "window-ab", b = mode == "window-b" || mode == "window-ab";
+            swe::gSettlePriority = a ? 1.0f : 0.0f;
+            swe::gSettleCap = b ? 4 : 0;
+            std::printf("S0COST %s settle helpers: priority %.1f, cap %d (0 = all)\n", mode.c_str(), a ? 1.0 : 0.0, b ? 4 : 0);
         }
         Stand(c, *st, 0.0f);
         c.waitingForWall("the ground and S0");
@@ -335,4 +341,16 @@ SCENARIO("world/s0-cost-off") { Cost(s, "off"); }
 SCENARIO("world/s0-cost-window") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     Cost(s, "window");
+}
+SCENARIO("world/s0-cost-window-a") {
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    Cost(s, "window-a");
+}
+SCENARIO("world/s0-cost-window-b") {
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    Cost(s, "window-b");
+}
+SCENARIO("world/s0-cost-window-ab") {
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    Cost(s, "window-ab");
 }

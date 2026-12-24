@@ -758,6 +758,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     for (const Built::Src& s : b.srcs)
         if (away[(size_t)tileOf((size_t)s.j * W + s.i)] <= kNear) { srcs.push_back(s); w.setSourceMm3s(s.i, s.j, s.rate); }
     w.setJobs(js);
+    w.setHelpers({ swe::gSettlePriority.load(), swe::gSettleCap.load() }); // diag (#5655)
     swe::StepProf prof; // diagnostic
     w.setProf(&prof);
     const auto runAt = std::chrono::steady_clock::now();
@@ -2485,6 +2486,33 @@ TEST(S0Sites, AMovedWindowSettlesOnlyItsStrip) {
     EXPECT_LT(worst, 0.05);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+}
+
+// diag (#5655): the strip settle's helper priority and cap change no water.
+TEST(S0Sites, SettleHelperPriorityAndCapKeepTheWater) {
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    c.pinSwap = true;
+    const auto src = std::make_shared<FnSource>(FallRiver(280));
+    JobSystem js(7);
+    std::vector<uint64_t> hash;
+    for (const swe::Helpers v : { swe::Helpers{ 0.0f, 0 }, { 1.0f, 0 }, { 0.0f, 4 }, { 1.0f, 4 } }) {
+        swe::gSettlePriority = v.priority;
+        swe::gSettleCap = v.cap;
+        Site s(c, src, &js);
+        do { s.update(232, 100); std::this_thread::yield(); } while (!s.window() || s.building());
+        s.update(296, 100);
+        for (int t = 0; t < c.swapTicks; ++t) s.tick();
+        while (s.moves() == 0) { s.update(296, 100); std::this_thread::yield(); }
+        for (int t = 0; t < 100; ++t) s.tick();
+        EXPECT_GT(s.lastSettleTicks(), 0);
+        hash.push_back(s.window()->stateHash());
+    }
+    swe::gSettlePriority = 0.0f;
+    swe::gSettleCap = 0;
+    for (const uint64_t h : hash) EXPECT_EQ(h, hash[0]);
 }
 
 // A dig and a wall made while the window settles: in it when it opens, no water lost.

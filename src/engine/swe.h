@@ -93,6 +93,7 @@
 // pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow. The 3D cell model and the seam to
 // it are in swe3d.h.
 
+#include <atomic>
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -183,12 +184,22 @@ struct StepProf {
     void add(const StepProf& o);
 };
 
+// diag (#5655): how a grid's helper jobs run on the pool. The default is the live tick's.
+struct Helpers {
+    float priority = 0.0f; // lower runs first
+    int cap = 0;           // threads a pass, the caller included; 0: all
+};
+// diag (#5655): the window build's strip settle takes these (the scenario switches them at run time)
+inline std::atomic<float> gSettlePriority{ 0.0f };
+inline std::atomic<int> gSettleCap{ 0 };
+
 class Grid {
 public:
     explicit Grid(const Config& cfg);
 
     // Threads: parts run on this pool (and the calling thread). nullptr = all on the calling thread. Same results.
     void setJobs(JobSystem* js) { jobs = js; }
+    void setHelpers(Helpers h) { helpers = h; }
     void setFixedParts(bool on) { cfg.fixedParts = on; } // (pass e) bench A/B: see Config::fixedParts
     void setProf(StepProf* p) { prof = p; } // (#4176 e) timing (see StepProf); the state is the same with or without
 
@@ -330,6 +341,7 @@ private:
 
     Config cfg;
     JobSystem* jobs = nullptr;
+    Helpers helpers;
     StepProf* prof = nullptr;
     std::vector<int64_t> partT;         // prof: per part start, end, thread
     int tilesX = 0, tilesY = 0;
