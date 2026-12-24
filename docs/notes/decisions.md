@@ -1388,6 +1388,12 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   Aeronautics as their reference. The bearing's quest row stays hidden before T2.
 - **Overload keeps slowing the network (user, 2026-12-22);** it does not stop it as Create does. Shaft speed limits may
   depend on the shaft's material, with uses for thousands or tens of thousands of RPM in the mid to late game (#5636).
+- **Shaft speed limits by material (user, 2026-12-23, 19:12 CST, "Yes to all" to the Planner's proposal, #5636):** wood
+  128 RPM, with iron shafts and gears (256 RPM) shipped at the same time; existing wooden builds geared above 128 slow
+  down. Steel and faster parts come only with the first machine that uses the speed: a steam turbine with a generator.
+  Later limits are first guesses: steel 1,024, titanium 4,096, magnetic bearing 32,000.
+- **At the limit (Planner, revertible):** the whole network slows until its weakest part is at its limit, and the gauge
+  names that part. Idle fast gearing stays free. Near and distant factories must agree.
 - **A physics library is fine for vehicles (user, 2026-12-22)** if it is robust and fits our needs: trial first (#5635).
 - **Inventory and cargo (user, 2026-12-22, #5634):** items have weight, tools only a little, with no free allowance per
   material; fewer starting slots, with suit mods and upgrades adding slots; upgradable backpacks and pouches (like the
@@ -2134,6 +2140,10 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   Corrected 2026-12-23 (Planner, #2516): those counts came from a census base in which some rivers ran uphill. With the
   base fixed, share 0.3 gives one per 5.4 km (seed 42) and 3.7 km (seed 2554). The user's choice, share 0.3, stands. The
   figures for B come from before the fix.
+- **Step 2 is the way to go (user, 2026-12-23, 19:12 CST, "Yes to all", after pictures of a mountain and a falls valley):**
+  work on the new rivers continues, and they are switched on for new worlds once S0 is the default water, not before.
+  Known then: falls over 5 m drop from 6,734 to 4,249 on seed 42, the remaining falls still have today's shape (separate
+  work), and 18% of the ground at falls valley 22360 is cut by more than 50 m.
 
 ## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
 - The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
