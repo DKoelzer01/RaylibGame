@@ -262,13 +262,14 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
                                       "The save is backed up first." };
         for (int i = 0; i < 3; ++i) DrawText(lines[i], (GetScreenWidth() - MeasureText(lines[i], fs)) / 2, (int)(GetScreenHeight() * 0.38f + i * 40 * s), fs, kText);
         bool changed = false;
-        if (Button(Row(0, 300.0f, 0.54f), "Switch")) {
+        const float under = 0.38f + 130.0f * s / GetScreenHeight(); // clear of the three lines at any height
+        if (Button(Row(0, 300.0f, under), "Switch")) {
             const std::string backup = GameSave_SetOldWater(e->path);
             saveMessage = backup.empty() ? TextFormat("Could not switch %s: nothing was changed", e->name.c_str()) : TextFormat("%s now uses old water (backup made)", e->name.c_str());
             changed = !backup.empty();
             oldWaterAsk.clear();
         }
-        if (Button(Row(1, 300.0f, 0.54f), "Cancel") || IsKeyPressed(KEY_ESCAPE)) oldWaterAsk.clear();
+        if (Button(Row(1, 300.0f, under), "Cancel") || IsKeyPressed(KEY_ESCAPE)) oldWaterAsk.clear();
         return changed;
     }
 

@@ -26,6 +26,7 @@ SCENARIO("ui/s0-menu") {
     s.world = ScenarioWorld::Sandbox;
     s.needsWorld = false;
     s.needsRender = true;
+    s.args = { "--window", "1920", "1080" }; // the menus are laid out for 1080p
     s.timeout = 120.0;
     s.step("leave the world", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
