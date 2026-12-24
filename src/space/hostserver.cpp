@@ -4417,10 +4417,7 @@ bool Host_Start(uint16_t port, std::string& status) {
         return feet;
     };
     gContraptionMayEnter = [](const Planetoid& body, Vector3 drive, Vector3 at, int team) { // (#3839) claims
-        const Claim* there = Claims_At(body.name, at);
-        if (!there || (team && Claims_Allows(there->team, team))) return true;
-        const Claim* home = Claims_At(body.name, drive);
-        return home && home->team == there->team;
+        return Claims_LoadMayEnter(body.name, drive, at, team);
     };
     treePlantChanges.clear();
     gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
