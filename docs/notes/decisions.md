@@ -2011,6 +2011,14 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   menu row. Low turns bloom off; render scale stays a manual setting.
 - Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
 
+## Graphics preset row in the settings menu: Low and High (user, 2026-12-23, 23:38 CST, #4888)
+- The settings menu gets one preset row with Low and High. High = today's defaults. Low = shadow map 1024, trees 800 m,
+  grass 60 m, bloom off; render scale stays manual. Medium can come later, once it has been measured.
+- Picking a preset overwrites the individual settings; changing one of them afterwards shows "Custom".
+- Rejected for now: no row at all, and Low / Medium / High at once (no measurements for a Medium yet).
+- Planner's call, revertible: the minimum settings preset also draws trees to 800 m (it was 2000 m), after a picture check
+  that every tree a player can reach still draws; the perf baselines are re-measured when it lands.
+
 ## Lower presets: slower far shadows, a Minimal shadow level, 28 ms and a 30 FPS lock (user, 2026-12-21, evening, #4881, #4888)
 - **Shadows**, the user's words: "Distant shadow updates could be every other frame or every 3rd/4th frame on lower
   presets if needed; I imagine for minimum specs, a shadows "Off/Minimal" option would be best that keeps only the bare
