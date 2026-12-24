@@ -60,7 +60,7 @@ void main() {
             vec3 vn = n * dot(v, n);
             v = vn + t + (v - vn - t) * exp(-rate * uDt);
         }
-        if (dot(p, outward) - along < 0.0) v += outward * (lipSpeed - dot(v, outward));
+        if (dot(p, outward) - along < 0.0 && p.z > pt.lip.w - 0.5) v += outward * (lipSpeed - dot(v, outward));
         float fallen = max(0.0, pt.lip.w - p.z);
         float side = kBreak * fallen * length(v) * sin(6.2831853 * (seed * 7.0 + age * (1.0 + 3.0 * seed))) * uDt;
         v.x += -outward.y * side;

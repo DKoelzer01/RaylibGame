@@ -84,7 +84,7 @@ void Step(Point& p, const Field& f, float dt) {
         p.vz = n[2] * vn + t[2] + (p.vz - n[2] * vn - t[2]) * keep;
     }
     const float along = p.px * p.outX + p.py * p.outY - p.lipAlong;
-    if (along < 0) { // the river behind the lip pushes it on
+    if (along < 0 && p.pz > p.lipZ - 0.5f) { // the river behind the lip pushes it on (at the lip's height: not under a ledge)
         const float v = p.vx * p.outX + p.vy * p.outY;
         p.vx += p.outX * (p.lipSpeed - v);
         p.vy += p.outY * (p.lipSpeed - v);
