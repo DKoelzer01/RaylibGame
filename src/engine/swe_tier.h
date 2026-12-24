@@ -350,6 +350,9 @@ struct RockRuns {
     int32_t share = 0;
     int groundK() const { return !runs.empty() && runs[0] == 0 ? runs[1] : 0; }
 };
+// Clips the spans to [0, nz * cellUm], drops the empty ones, sorts them, and gives the ground's height as given, before
+// SnapBedUm: what is drawn. used (if asked): the ground is the first `used` of the sorted spans.
+int64_t GroundTopUm(std::vector<SolidSpan>& solid, int nz, int64_t cellUm, size_t* used = nullptr);
 // The runs of these spans. The ground (the spans that reach down to z = 0) keeps its height as Terrain3::setBedUm does. A
 // span over it is rounded to whole layers, at least one. A gap under it of less than a quarter cell, or that rounds away,
 // is shut.
