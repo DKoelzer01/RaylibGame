@@ -59,6 +59,40 @@ class PlanData(unittest.TestCase):
             else:
                 self.assertEqual(missing, [])
 
+    def test_verify_prompt_and_schema(self):
+        case = pd.make_cases(1, 1)[0]
+        row = {"id": case["id"], "sentence": "build me a house please", "case": case}
+        system = pd._verify_messages(row)[0]["content"]
+        for phrase in ('answer "none"', "wear is 0 (brand new)", "6 (worn, weathered, old)",
+                       "9 (ruined)", "plain integers", 'not offered is "none"'):
+            self.assertIn(phrase, system)
+        schema = pd._verify_schema(case["offered"])
+        props = schema["properties"]
+        self.assertEqual(props["purpose"]["enum"], case["offered"]["purposes"] + ["none"])
+        self.assertEqual(props["wear"]["enum"], [0, 6, 9, "none"])
+        self.assertIn("integer", props["storeys"]["type"])
+        self.assertIn("string", props["storeys"]["type"])
+        user = pd._verify_messages(row)[1]["content"]
+        self.assertIn("sentence:", user)
+        self.assertIn("offered:", user)
+        for field in ("purpose", "size", "storeys", "wear", "budget", "roof", "windows", "decor"):
+            self.assertNotIn(field + ": " + str(case.get(field, "")), user) if field in case else None
+
+    def test_generate_prompt_wear_unoffered_numbers(self):
+        offered = {"purposes": ["house", "farm"], "sizes": ["small"], "roofs": ["gable"],
+                   "windows": ["low"], "decor": ["med"]}
+        case = {"purpose": "house", "windows": "med", "asked_unoffered": "med",
+                "style": "plain", "offered": offered}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("wear 0 means brand new", system)
+        self.assertIn("6 means worn, weathered or old", system)
+        self.assertIn("9 means ruined", system)
+        self.assertIn("windows: med", system)
+        self.assertNotIn("Also state med", system)
+        self.assertIn("no digits or number words", system)
+        with_storeys = dict(case, storeys=2)
+        self.assertNotIn("no digits or number words", pd._generate_messages(with_storeys)[0]["content"])
+
     def test_prompt_exact(self):
         offered = {"purposes": ["house", "farm"], "sizes": ["small"],
                    "roofs": ["gable"], "windows": ["low"], "decor": ["med"]}

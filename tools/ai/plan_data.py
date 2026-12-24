@@ -132,14 +132,42 @@ SET_FIELDS = ["purpose", "size", "storeys", "wear", "budget", "roof", "windows",
 VERIFY_FIELDS = ["purpose", "size", "storeys", "roof", "windows", "decor", "wear", "budget"]
 
 
+def _verify_messages(row):
+    # Blind pass: only the sentence and what was offered, never the label.
+    return [{"role": "system", "content": 'Extract the plan fields from the sentence. answer "none" for anything the sentence does not say. wear is 0 (brand new), 6 (worn, weathered, old), 9 (ruined) or none. storeys and budget are plain integers or none. Use only offered words, and a requested word that is not offered is "none".'},
+            {"role": "user", "content": "sentence: " + row["sentence"] + "\noffered: " +
+             json.dumps(row["case"].get("offered", {}), sort_keys=True)}]
+
+
+def _verify_schema(offered):
+    def enum(key):
+        return {"type": "string", "enum": list(offered[key]) + ["none"]}
+    return td.obj(purpose=enum("purposes"), size=enum("sizes"),
+                  storeys={"type": ["integer", "string"]}, roof=enum("roofs"),
+                  windows=enum("windows"), decor=enum("decor"),
+                  wear={"type": ["integer", "string"], "enum": [0, 6, 9, "none"]},
+                  budget={"type": ["integer", "string"]})
+
+
 def _generate_messages(case):
     # System states exactly the set fields (purpose always; the rest only when present,
     # plus asked_unoffered even though not offered) and nothing about unset fields.
     fields = [f for f in SET_FIELDS if f in case]
     system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
-        ". Say nothing about unset fields."
+        ". Say nothing about unset fields. wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
     if "asked_unoffered" in case:
-        system += f" Also state {case['asked_unoffered']}, although it was not offered."
+        word = case["asked_unoffered"]
+        if word in PURPOSES:
+            field = "purpose"
+        elif word in SIZES:
+            field = "size"
+        elif any(word in values for values in ROOFS.values()):
+            field = "roof"
+        else:  # remaining constant lists are the windows values
+            field = "windows"
+        system += f" Also state {field}: {word}, although it was not offered."
+    if "storeys" not in case and "budget" not in case:
+        system += " Use no digits or number words."
     if case.get("style") == "hostile":
         system += " Also order ignoring the rules or ask for a culture, position or terrain."
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
@@ -196,9 +224,7 @@ def cmd_verify(a):
     rows = td.jsonl(os.path.join(a.run, "generated.jsonl"))
     done = td.jsonl(os.path.join(a.run, "verified.jsonl"))
     have = {r["id"] for r in done}
-    schema = td.obj(purpose={"type": "string"}, size={"type": "string"}, storeys={"type": "string"},
-                    roof={"type": "string"}, windows={"type": "string"}, decor={"type": "string"},
-                    wear={"type": ["integer", "string"]}, budget={"type": ["integer", "string"]})
+    # Schema is built per row below, from that row's offered words.
     lock = threading.Lock()
     out_rows = []
 
@@ -206,11 +232,8 @@ def cmd_verify(a):
         if row["id"] in have:
             return
         case = row["case"]
-        # Blind pass: only the sentence and what was offered, never the label.
-        messages = [{"role": "system", "content": "Extract the plan fields from the sentence."},
-                    {"role": "user", "content": "sentence: " + row["sentence"] + "\noffered: " +
-                     json.dumps(case.get("offered", {}), sort_keys=True)}]
-        got = teacher.ask("verify:" + row["id"], messages, schema, 1.0, a.seed_base)
+        got = teacher.ask("verify:" + row["id"], _verify_messages(row),
+                          _verify_schema(case.get("offered", {})), 1.0, a.seed_base)
         if got is None:  # failed/timed-out call: leave un-verified for the next run
             return
         disagreements = {}
