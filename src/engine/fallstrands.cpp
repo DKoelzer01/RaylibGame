@@ -130,7 +130,8 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             line.push_back({ faceAt, edgeZ });
             for (int a = 1; a <= kArc; ++a) {
                 const float fall = (edgeZ - footZ) * a / kArc;
-                const float lean = std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
+                const float thrown = std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
+                const float lean = thrown * (1.0f - (float)a / kArc) + kWallRun * s.cellM * a / kArc; // out over the ground
                 line.push_back({ faceAt + sign * lean, edgeZ - fall });
             }
             last = d;
@@ -291,9 +292,23 @@ TEST(FallStrands, TheSheetStartsBehindTheLipAndEndsOnThePool) {
     const float top = s.drop[0].lipBedM + s.drop[0].lipDepthM;
     EXPECT_FLOAT_EQ(sh.v[0].z, top - fallstrands::LipBend(fallstrands::kOverlapM, s.drop[0].lipDepthM, s.cellM));
     EXPECT_FLOAT_EQ(sh.foot.z, s.drop[0].landM);
-    EXPECT_GE(sh.foot.x, 80.0f - fallstrands::kMaxLeanM - 1e-5f);
+    EXPECT_NEAR(sh.foot.x, 80.0f - fallstrands::kWallRun, 1e-4f);
     EXPECT_NEAR(sh.dropM, sh.v[0].z - sh.foot.z, 0.05f);
     for (int r = 1; r <= fallstrands::kRows; ++r) EXPECT_GE(sh.fallen[r * 14], sh.fallen[(r - 1) * 14]) << r;
+}
+
+// (#5985) The drawn ground slopes out about a column from the face: the sheet stays over it all the way down.
+TEST(FallStrands, TheSheetStandsOutOverTheGroundsSlope) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // flowing west over x = 80
+    for (float speed : { 0.0f, 4.0f }) {
+        for (s0snap::Drop& d : s.drop) d.lipSpeed = speed;
+        const fallstrands::Sheet sh = Fresh(s).at(0);
+        const float top = sh.v[(size_t)sh.faces + 1].z;
+        for (int r = 2; r <= fallstrands::kRows; ++r) {
+            const fallstrands::Vertex& v = sh.v[(size_t)r * (sh.faces + 1)];
+            EXPECT_GE(80.0f - v.x, (top - v.z) / (top - sh.foot.z) - 1e-3f) << speed << " " << r; // a column over the fall
+        }
+    }
 }
 
 TEST(FallStrands, TheLipBendsDownOverTheLastMetres) {

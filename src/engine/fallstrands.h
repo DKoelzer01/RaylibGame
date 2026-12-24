@@ -18,7 +18,11 @@ namespace fallstrands {
 
 constexpr int kRows = 24;              // sheet segments from lip to foot
 constexpr float kOverlapM = 0.4f;      // the sheet starts this far behind the lip, over its water
-constexpr float kMaxLeanM = 0.5f;      // drawn lean away from a lip face: the foot stays in S0's landing column
+constexpr float kMaxLeanM = 0.5f;      // the most the lip's speed throws the upper sheet away from its face
+// (#5985) The drawn ground under a lip is no vertical face: it slopes out from the face over about a column (measured on
+// a 6.9 m fall: 0 m out at the lip, 0.9 m at the foot). The sheet stands at least this many columns out at each step's
+// foot, in proportion on the way down, so that the ground does not cover its lower part.
+constexpr float kWallRun = 1.1f;
 constexpr int kStepColumns = 4;        // a lower step's lip is looked for this far downstream of a landing
 constexpr float kStepTolM = 0.75f;     // and its water may stand this far over the water landing on it
 constexpr float kRunM = 1.0f;          // neighbouring lips at heights this near are one run
