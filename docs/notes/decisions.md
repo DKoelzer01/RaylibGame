@@ -2349,3 +2349,18 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 - 1,000 example conversations in the new format and a short training on them. The full data set and full training come
   back to the user with the pilot's result.
+
+## Rivers under S0: friction now, pools and steps in the terrain overhaul (user, 2026-12-24, 11:22 CST, #6008, #2516)
+
+- Now: S0 gets friction per river section, so rivers stay as full as generated but run slower (about 0.6-0.7 m/s instead
+  of 3-4 on the two steep rivers looked at). It holds the S0 default. The friction is computed from level, slope and flow.
+- With it: water wheels take power from flow and drop, whitewater follows the slope, and a small 2 m stream stays as
+  generated until the player digs, builds or pours there.
+- Later: the terrain overhaul gives steep rivers pools and steps, with depth following flow. No separate world change before.
+
+## Water over and through a dam (user, 2026-12-24, 11:19 CST, #6092, #5863)
+
+- User, on a clip of a block dam: the water stands too high over the crest before it floods over, does not pass the narrow
+  gap, and at the large gap "it mostly stays a wall of water and just the lower portion flows".
+- Planner, revertible: both hold the S0 default. Flow over a crest and through a gap within 25% of the standard weir
+  formula; the surface sinks smoothly towards an opening.
