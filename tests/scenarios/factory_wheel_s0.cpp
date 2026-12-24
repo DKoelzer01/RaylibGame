@@ -59,7 +59,7 @@ void InstallBox(float depthM, bool still = false) {
 }
 
 std::string Hint(ScenarioCtx& c) {
-    const char* h = RotationSources_WheelHint(c.world, *c.body, *plot, wheel);
+    const char* h = RotationSources_WheelHint(*c.body, *plot, wheel);
     return h ? h : "";
 }
 

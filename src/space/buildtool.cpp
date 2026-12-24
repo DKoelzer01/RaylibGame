@@ -1801,7 +1801,7 @@ std::vector<std::string> WrapItemList(const char* prefix, const std::string& lis
     return lines;
 }
 
-void Machine_DrawHUD(Scene& world) {
+void Machine_DrawHUD() {
     if (GameUI_ContainerOpen()) return; // the open screen watches its own machine
     if (farmAim.on) { // (#1085) farmland ground or a crop
         if (Planetoid* fb = Planetoid::find(farmAim.body)) Farm_DrawAimHUD(*fb, farmAim.local);
@@ -1918,7 +1918,7 @@ void Machine_DrawHUD(Scene& world) {
         Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) iron or wood
         const Plot* aimPlot = aimBody && aimBody->plots ? aimBody->plots->byId(machineAim.plot) : nullptr;
         const bool iron = aimPlot && machineAim.part < (int)aimPlot->parts.size() && IsIronPart(aimPlot->parts[machineAim.part]);
-        const char* water = machineAim.type == PartType::WaterWheel && aimPlot ? RotationSources_WheelHint(world, *aimBody, *aimPlot, machineAim.part) : nullptr; // (#6008)
+        const char* water = machineAim.type == PartType::WaterWheel && aimPlot ? RotationSources_WheelHint(*aimBody, *aimPlot, machineAim.part) : nullptr; // (#6008)
         DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0) + (water ? 20 : 0), Fade(BLACK, 0.55f));
         DrawText(iron ? TextFormat("iron %s", PartName(machineAim.type)) : PartName(machineAim.type), x, y, 20, SKYBLUE);
         if (!rv.valid) { DrawText("...", x, y + 24, 16, RAYWHITE); return; }

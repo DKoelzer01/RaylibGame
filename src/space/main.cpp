@@ -15330,7 +15330,7 @@ int main(int argc, char** argv)
                 Telescope_DrawHUD(world);
                 BuildTool_DrawHUD();
                 Hotbar_DrawHUD(ship.piloted);
-                Machine_DrawHUD(world);
+                Machine_DrawHUD();
                 RuinCache_DrawHUD(); // (#2072) the hold ring and an opened cache's result
                 if (!ship.piloted && !buildTool.active) Animals_DrawHUD();
                 Suit_DrawHUD();

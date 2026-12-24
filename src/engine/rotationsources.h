@@ -44,7 +44,7 @@ int LowestRpm(const std::deque<int>& window);
 
 // What a water wheel's aim panel says when its water gives it nothing (#6008): "Not in the water" or "No current"; null when
 // water moves at its dip point. Read from the local water, so a joined player's panel has it too.
-const char* RotationSources_WheelHint(Scene& world, Planetoid& body, const Plot& plot, int part);
+const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int part);
 void RotationSources_Update(Scene& world);   // main thread, every frame (samples every kSampleSeconds of sim time)
 void RotationSources_Reset();                // a new world / a load
 // Tests: every windmill sees this wind speed (m/s) instead of Wind_At (on = false: back to the real wind).

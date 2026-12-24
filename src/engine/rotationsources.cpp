@@ -132,15 +132,13 @@ int Sample(Planetoid& body, Source& s, bool near) {
 }
 } // namespace
 
-const char* RotationSources_WheelHint(Scene& world, Planetoid& body, const Plot& plot, int part) {
+const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int part) {
     RotationPartMsg rm;
     if (part < 0 || part >= (int)plot.parts.size() || !RotationPlot_Describe(plot.parts[part], part, rm) || rm.geom.cells.empty()) return nullptr;
     const Vector3 at = SampleAt(plot, PartType::WaterWheel, rm);
     bool live = false;
     if (Vector3Length(WheelWater(body, at, live)) >= kStillMps) return nullptr;
-    s0spot::Sample s0;
-    const bool wet = s0world::Query(body, at, s0) ? s0.underwater : live ? Fluid::Wet(body, at) : IsUnderwater(world, body.toWorld(at));
-    return wet ? "No current" : "Not in the water";
+    return IsUnderwaterAt(body, at) ? "No current" : "Not in the water";
 }
 
 void RotationSources_Reset() { cache.clear(); lastSample = -1e9; }
