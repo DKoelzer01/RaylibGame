@@ -5216,6 +5216,7 @@ void Factory::SetRemote(bool remote) {
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
     remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
     remoteSpeedsByPlot.clear();
+    watchKey = { 0, 0, -1 }; // (#5680) a new host gets no watch request until the key changes
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -7100,6 +7101,23 @@ TEST(Factory, AJoinedClientReadsACachesChargeFromTheHostsView) {
     EXPECT_NEAR(Factory::CacheCharged(9, 7, 1), 50.0f * small->capEUt / small->eu, 1e-4) << "the host's charge";
     Factory::SetRemote(false);
     EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 7, 1), 0.0f) << "offline again: the local sim";
+}
+
+// (#5680) After a rejoin, looking at the machine watched before still asks the new host for it.
+TEST(Factory, ARejoinedClientAsksAgainForTheMachineItWatchedBefore) {
+    const auto was = gFactoryRemoteWatch;
+    int asked = 0;
+    gFactoryRemoteWatch = [&](uint64_t, uint32_t, int) { ++asked; };
+    Factory::SetRemote(true);
+    Factory::View(9, 7, 1);
+    Factory::View(9, 7, 1);
+    EXPECT_EQ(asked, 1) << "asked once per key";
+    Factory::SetRemote(false);
+    Factory::SetRemote(true);
+    Factory::View(9, 7, 1);
+    EXPECT_EQ(asked, 2) << "the new host was never asked";
+    Factory::SetRemote(false);
+    gFactoryRemoteWatch = was;
 }
 
 // (#3913) A joined client draws each anvil's workpiece as the host sent it for its plot; the plot's whole list is
