@@ -18,6 +18,7 @@ int64_t Grid::carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& k
             b[k] = o.b[a];                         // under a box: blocked, as it was
             um += (int64_t)o.h[a] - h[k];
             h[k] = o.h[a];
+            setCut(i, j, o.cut(i + x0, j + y0));
             fed[k] = o.fed[a];
         }
     // the grid is fresh: every tile is awake and every hash block dirty already
