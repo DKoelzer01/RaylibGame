@@ -1875,6 +1875,21 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
     for (int i : { 64, 100, 127, 128, 160 }) EXPECT_GT(s.waterUm(i, 100), 950000) << i;
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.totalUm() + s.ledger().evaporated, all);
+    // half the window's water pumped out: what is outside comes back, though the water outside is found again every second
+    for (int j = 90; j < 110; ++j)
+        for (int i = 64; i < 128; ++i) ASSERT_GE(s.takeUm(i, j, 500000), 0);
+    const int64_t left = s.totalUm() + s.ledger().evaporated;
+    for (int t = 0; t < 24000; ++t) {
+        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 0), 0); // any change of the store drops the basins
+        s.tick();
+    }
+    for (int i : { 41, 63, 100, 128, 150, 169 }) {
+        std::printf("s0sites pond pumped, column %d: %.3f m\n", i, (double)s.waterUm(i, 100) * 1e-6);
+        EXPECT_LT(s.waterUm(i, 100), 850000) << i; // level would be 0.75 m
+        EXPECT_GT(s.waterUm(i, 100), 650000) << i;
+    }
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left);
 }
 
 // (board 9166) Water that reaches a river outside is sunk, and the sum still holds.
@@ -1929,6 +1944,7 @@ TEST(S0Sites, TheEdgeExchangeIsCheapAtTheGamesWindowSize) {
         sum += s.lastEdgeMs();
     }
     std::printf("s0sites edge exchange, 256 window: %.3f ms a tick, worst %.3f ms\n", sum / 200, worst);
+    EXPECT_LT(sum / 200, 30.0) << "ms a tick: generous, for an unoptimised build on a loaded machine";
     EXPECT_GT(s.waterUm(384, 256), 0);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
