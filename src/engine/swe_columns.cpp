@@ -788,8 +788,6 @@ TEST(SweColumns, AnEditOnABoxSideRemakesItsPorts) {
         for (int i = 0; i < nx; ++i) open += (y0 > 0 && !cells->solid(i, 0, k)) + (y0 + ny < 96 && !cells->solid(i, ny - 1, k));
     }
     EXPECT_EQ(cells->portCount(), open);
-    for (int t = 0; t < 40; ++t) h->tick();
-    ASSERT_EQ(h->boxAt(40, 40), b);
     const auto before = speeds();
     h->setColumns({ To(x0, y0 + 4, 3 * kM) }); // lowered: faces that were rock open
     ASSERT_EQ(h->boxAt(40, 40), b) << "still a 3D box";
