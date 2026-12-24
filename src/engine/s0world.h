@@ -35,6 +35,11 @@
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
 //
+// Placed blocks and parts (#5863): each region polls the body's plots with its own s0parts::Tracker and sends the changed
+// columns as RockOf::Parts, with a tick, a bounded share a Step. A region's first window is not asked for until every part
+// is in its site, so parts already there (built in a hosted session, or a load) are under the window and a saved water
+// from the start. Solid as for the old water, by cell shape: gates and hatches dam whether open or shut.
+//
 // Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
 // (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
 // (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
@@ -218,6 +223,7 @@ private:
     void Flush(const std::function<void(Own&, Sim&)>& fn);
     void Poll();
     static void Mark(Own& r, Vector3 local, float radius);
+    static std::vector<swe::ColumnRock> PartColumns(const Planetoid& body, Own& r, int maxColumns);
     void ScanEdited(const Planetoid& body, const PlanetField& field); // one block
     void Submit(Own& r, int ticks);
     void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
