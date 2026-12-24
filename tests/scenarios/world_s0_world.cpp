@@ -34,6 +34,7 @@ struct Lakes : s0sites::ColumnSource {
 s0world::Anchor gAnchor;
 float gFloor = 0;
 int64_t gHad = 0; // the window's water before the pump
+int64_t gSavedUm = 0, gSavedColumnUm = 0; // at the save: the window's, and one stored column of the first lake
 
 // body-local, x m east and y m north of the anchor, z m over the region's floor
 Vector3 At(float x, float y, float z) {
@@ -121,6 +122,26 @@ SCENARIO("world/s0-world") {
         c.check("exact mass", w.site()->massErrorUm() == 0, std::to_string(w.site()->massErrorUm()));
         c.metric("window build (ms)", w.site()->lastBuildMs(), "ms");
         c.metric("window swap (ms)", w.site()->lastSwapMs(), "ms");
+        // held: the pump's next request (its collect call asked again) goes back into the window at a save
+        const int64_t before = w.site()->totalUm() + w.heldUm();
+        factorywater::Pour(*c.body, At(160.5f, 0.5f, 4.5f), 2 * factorywater::kUmPerM3, 8); // still queued at the save
+        c.check("the save", SaveWorld(c.world));
+        gSavedUm = before + 2 * factorywater::kUmPerM3;
+        gSavedColumnUm = w.site()->waterUm(kMid, kMid); // the pump's: outside the window, so no tick moves it
+        c.check("the pour is in the save", w.site()->totalUm() == gSavedUm);
+        c.check("the load", LoadWorldSave(c.world), LastLoadError());
+        return true;
+    });
+    // (#5739) through the sidecar: the game's own save and load
+    s.step("the water after the load", 200.0, [](ScenarioCtx& c) {
+        const s0world::World* a = s0world::Active();
+        if (!a || !a->view().now) return false;
+        s0world::Wait();
+        const s0world::World& w = *a;
+        c.check("the same water", w.site()->totalUm() == gSavedUm, std::to_string(w.site()->totalUm() - gSavedUm));
+        const int64_t column = w.site()->waterUm(kMid, kMid);
+        c.check("in the same column", column == gSavedColumnUm, std::to_string(column - gSavedColumnUm));
+        c.check("exact mass after the load", w.site()->massErrorUm() == 0, std::to_string(w.site()->massErrorUm()));
         s0world::SetMaker(nullptr);
         return true;
     });
