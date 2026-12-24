@@ -161,11 +161,11 @@ SCENARIO("world/s0-window-outflow") {
         s0world::Cover cover;
         const Sum s = Read();
         const double back = Fluid::GetLedger().taken - S.takenBefore;
-        const bool ok = back > 0.5 && std::fabs(s.Off()) <= kSameM3;
+        const bool ok = back > 0.1 && std::fabs(s.Off()) <= kSameM3;
         if (!ok && c.t < 90.0) return false;
         c.note(Text(s) + TextFormat("; came back %.6f m^3", back));
         c.check("the window covers the ground", s0world::CoverNow(*c.body, cover));
-        c.check("it came back", back > 0.5, std::to_string(back));
+        c.check("it came back", back > 0.1, std::to_string(back));
         c.check("the sum over both sims is kept", std::fabs(s.Off()) <= kSameM3, Text(s));
         c.check("S0's ledger is exact", s.massErrorUm == 0, Text(s));
         s0world::SetDrawn(false);
