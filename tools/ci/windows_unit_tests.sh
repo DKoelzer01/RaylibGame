@@ -1,10 +1,12 @@
 #!/bin/bash
-# (#5961) One of the three parts of the hosted Windows unit tests (pr-checks.yml, windows-tests), each on its own VM:
+# (#5961) One of the three parts of the hosted unit tests (pr-checks.yml jobs windows-tests and linux-tests), each on
+# its own VM:
 #   tools/ci/windows_unit_tests.sh 1|2|3 EXE XML        (from the repo root: some tests read resources/)
 # Parts 1 and 2 name their suites; part 3 is every test they do not name, so a new or renamed suite lands there. The
-# tests in tools/ci/known_gtest_failures.txt are left out, as in the Linux job (#5092). Before running, the three parts'
-# listed test counts must add up to the whole blocking list's (a suite named in both parts would make them differ).
-# Balanced by the per-suite times in the Windows XML of d4aa5f4ef (seconds: part 1 697, part 2 699, part 3 703).
+# tests in tools/ci/known_gtest_failures.txt are left out of parts 1 and 2 and run in part 3. Before running, the
+# three parts' listed test counts must add up to the whole blocking list's (a suite named in both parts would make
+# them differ).
+# Balanced on the Windows per-suite times (seconds: part 1 697, part 2 699, part 3 703).
 set -uo pipefail
 suites1='SweHybrid.*:SweFilm.*:Swe3Share.*:SweColumns.*:SweScenesAuto.*:IpbfBench.*'
 suites2='SweReach.*:Structures.*:StructShell.*:S0Sites.*:SweSites.*:FluidStateHash.*'
