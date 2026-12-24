@@ -150,6 +150,7 @@ void Tracker::Clear() {
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdio>
 
 namespace {
 
@@ -302,6 +303,183 @@ TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
     for (auto cols = t.Next(8); !cols.empty(); cols = t.Next(8))
         for (const swe::ColumnRock& c : cols) { EXPECT_TRUE(c.solid.empty()); ++cleared; }
     EXPECT_EQ(cleared, sent);
+}
+
+// ---- (#6092, board 9362) roofed places at an angle ----
+namespace {
+
+// Blocks of 0.5 m turned by deg about (cx, cy) on flat ground 2 m up, 64 x 48 columns.
+struct TiltSite {
+    static constexpr int NX = 64, NY = 48, NZ = 14;
+    static constexpr int64_t kBed = 2000000;
+    struct Cell { double u, v; int64_t z0; };
+    std::unique_ptr<swe::Hybrid> h;
+    double deg, cx = 32.3, cy = 23.6;
+    std::vector<Cell> cells;
+    std::vector<uint8_t> in;                       // columns inside: the middle is, and no part stands there
+    std::vector<std::vector<swe::SolidSpan>> whole; // as s0parts::Tracker::Column gives them
+    explicit TiltSite(double d) : deg(d) {
+        swe::Config c;
+        c.nx = NX; c.ny = NY;
+        swe::TierConfig tc;
+        tc.plainIn2D = true;                       // as s0sites.h
+        swe::Terrain3 t(NX, NY, NZ);
+        for (int j = 0; j < NY; ++j)
+            for (int i = 0; i < NX; ++i) t.setBedUm(i, j, kBed);
+        h = std::make_unique<swe::Hybrid>(c, swe::Config3{}, t, tc);
+    }
+    void toCols(double u, double v, double& x, double& y) const {
+        const double a = deg * 3.14159265358979323846 / 180;
+        x = cx + u * std::cos(a) - v * std::sin(a);
+        y = cy + u * std::sin(a) + v * std::cos(a);
+    }
+    void toWall(double x, double y, double& u, double& v) const {
+        const double a = deg * 3.14159265358979323846 / 180;
+        u = (x - cx) * std::cos(a) + (y - cy) * std::sin(a);
+        v = -(x - cx) * std::sin(a) + (y - cy) * std::cos(a);
+    }
+    void box(double u0, double v0, double u1, double v1, double z0, double z1) {
+        for (double u = u0; u < u1 - 0.01; u += 0.5)
+            for (double v = v0; v < v1 - 0.01; v += 0.5)
+                for (double z = z0; z < z1 - 0.01; z += 0.5) cells.push_back({ u, v, kBed + std::llround(z * 1e6) });
+    }
+    // u 0..lenM, v 0..wideM inside, highM high under a roof; the far end open or shut
+    void hall(double u0, double lenM, double wideM, double highM, bool open) {
+        const double u1 = u0 + lenM, v0 = -wideM / 2, v1 = wideM / 2;
+        box(u0 - 0.5, v0 - 0.5, u1, v0, 0, highM);
+        box(u0 - 0.5, v1, u1, v1 + 0.5, 0, highM);
+        box(u0 - 0.5, v0, u0, v1, 0, highM);
+        if (!open) box(u1, v0 - 0.5, u1 + 0.5, v1 + 0.5, 0, highM);
+        box(u0 - 0.5, v0 - 0.5, u1 + (open ? 0 : 0.5), v1 + 0.5, highM, highM + 0.5);
+        whole.assign((size_t)NX * NY, {});
+        for (const Cell& c : cells) {
+            std::vector<size_t> got;
+            for (int a = -1; a <= 1; ++a)
+                for (int b = -1; b <= 1; ++b) {
+                    double x, y;
+                    toCols(c.u + 0.25 + a * 0.24, c.v + 0.25 + b * 0.24, x, y);
+                    const size_t q = (size_t)std::floor(y) * NX + (size_t)std::floor(x);
+                    if (std::find(got.begin(), got.end(), q) == got.end()) { got.push_back(q); whole[q].push_back({ c.z0, c.z0 + 500000 }); }
+                }
+        }
+        in.assign((size_t)NX * NY, 0);
+        for (size_t q = 0; q < whole.size(); ++q) {
+            std::vector<swe::SolidSpan>& s = whole[q];
+            std::sort(s.begin(), s.end(), [](const swe::SolidSpan& a, const swe::SolidSpan& b) { return a.z0Um < b.z0Um; });
+            size_t n = 0;
+            for (size_t k = 1; k < s.size(); ++k)
+                if (s[k].z0Um <= s[n].z1Um + 10000) s[n].z1Um = std::max(s[n].z1Um, s[k].z1Um);
+                else s[++n] = s[k];
+            if (!s.empty()) s.resize(n + 1);
+            double u, v;
+            toWall(q % NX + 0.5, q / NX + 0.5, u, v);
+            in[q] = u > u0 && u < u1 && v > v0 && v < v1 && !s.empty() && s[0].z0Um > kBed;
+        }
+    }
+    std::vector<swe::ColumnRock> rock() const {
+        std::vector<swe::ColumnRock> cols;
+        for (size_t q = 0; q < whole.size(); ++q) {
+            if (whole[q].empty()) continue;
+            swe::ColumnRock c{ (int)(q % NX), (int)(q / NX), { { 0, kBed } } };
+            c.solid.insert(c.solid.end(), whole[q].begin(), whole[q].end());
+            cols.push_back(c);
+        }
+        return cols;
+    }
+    // Inside columns a chain of inside columns joins to q
+    std::vector<size_t> reach(size_t q) const {
+        std::vector<size_t> all{ q };
+        std::vector<uint8_t> seen(in.size(), 0);
+        seen[q] = 1;
+        for (size_t k = 0; k < all.size(); ++k)
+            for (const int d : { -1, 1, -NX, NX }) {
+                const size_t n = all[k] + d;
+                if (in[n] && !seen[n]) { seen[n] = 1; all.push_back(n); }
+            }
+        return all;
+    }
+};
+
+struct Tilt {
+    int inside = 0, joined = 0;          // columns inside, and those the inflow reaches
+    int boxedRun = 0, boxedRest = 0;     // ticks with 3D inside, while the inflow runs and after it
+    int ticksRun = 0, ticksRest = 0;
+    double depth = 0, leak = 0, over = 0, out = 0; // mean depth inside at the end, m; most water outside and over the roof's underside, m3; m3/s at the open end
+    int64_t mass = 0, ledger = 0, seam = 0;
+    std::vector<uint64_t> hash;
+};
+
+// A room 8 x 6 m and 3 m high, or a pipe 40 m long, `wide` m wide and 2 m high; inflow of rate m3/s at the floor of one end, as a
+// source or poured in. Shut places are filled to 0.2 m under the roof, open pipes run for 60 s; then 20 s without inflow.
+template <typename Send> Tilt RunTilt(double deg, bool pipe, double wide, bool open, double rate, bool poured, Send&& send) {
+    TiltSite s(deg);
+    const double high = pipe ? 2 : 3, u0 = pipe ? -20 : -4, len = pipe ? 40 : 8;
+    s.hall(u0, len, pipe ? wide : 6, high, open);
+    send(s);
+    swe::Hybrid& h = *s.h;
+    Tilt r;
+    size_t at = 0;
+    double best = 1e9;
+    for (size_t q = 0; q < s.in.size(); ++q) {
+        double u, v;
+        s.toWall(q % s.NX + 0.5, q / s.NX + 0.5, u, v);
+        r.inside += s.in[q];
+        if (const double d = std::hypot(u - (u0 + 2), v); s.in[q] && d < best) { best = d; at = q; }
+    }
+    const std::vector<size_t> room = s.reach(at);
+    r.joined = (int)room.size();
+    const int si = (int)(at % s.NX), sj = (int)(at / s.NX);
+    r.ticksRun = open ? 2400 : (int)(r.joined * (high - 0.2) / rate * 40);
+    r.ticksRest = 800;
+    if (!poured) h.setSourceMm3s(si, sj, (int64_t)(rate * 1e9));
+    int64_t outUm = 0;
+    for (int t = 0; t < r.ticksRun + r.ticksRest; ++t) {
+        if (t == r.ticksRun && !poured) h.setSourceMm3s(si, sj, 0);
+        if (t < r.ticksRun && poured) h.pourUm(si, sj, (int64_t)(rate * 25000));
+        h.tick();
+        bool boxed = false;
+        int64_t leak = 0, over = 0;
+        for (int j = 0; j < s.NY; ++j)
+            for (int i = 0; i < s.NX; ++i) {
+                const size_t q = (size_t)j * s.NX + i;
+                double u, v;
+                s.toWall(i + 0.5, j + 0.5, u, v);
+                if (open && u > u0 + len + 1) {
+                    const int64_t um = h.takeUm(i, j, h.columnWaterUm(i, j));
+                    if (t >= r.ticksRun - 800 && t < r.ticksRun) outUm += um;
+                    continue;
+                }
+                boxed = boxed || (s.in[q] && h.boxAt(i, j) >= 0);
+                if (s.in[q]) over += h.columnWaterAboveUm(i, j, s.kBed + (int64_t)(high * 1e6));
+                else if (!open || u < u0 + len - 1.5) leak += h.columnWaterUm(i, j);
+            }
+        (t < r.ticksRun ? r.boxedRun : r.boxedRest) += boxed;
+        r.leak = std::max(r.leak, leak * 1e-6);
+        r.over = std::max(r.over, over * 1e-6);
+        r.mass = std::max<int64_t>(r.mass, std::llabs(h.massErrorUm()));
+        r.seam = std::max<int64_t>(r.seam, std::llabs(h.seamErrorUm()));
+        if (t % 40 == 0) r.hash.push_back(h.stateHash());
+    }
+    r.ledger = h.worstLedgerUm();
+    for (size_t q : room) r.depth += h.columnWaterUm((int)(q % s.NX), (int)(q / s.NX)) * 1e-6 / room.size();
+    r.out = outUm * 1e-6 / 20;
+    std::printf("[ tilt ] %s %2.0f deg%s%s, %s: %d of %d columns joined; 3D in %d of %d ticks with inflow, %d of %d after; depth %.2f m; outside %.4f m3, "
+                "over the underside %.4f m3; out %.2f of %.2f m3/s; mass %lld, ledger %lld, seam %lld um\n",
+                pipe ? "pipe" : "room", deg, pipe ? (wide > 2.5 ? " 3 m" : " 2 m") : "", open ? " open" : " shut", poured ? "poured" : "source", r.joined, r.inside,
+                r.boxedRun, r.ticksRun, r.boxedRest, r.ticksRest, r.depth, r.leak, r.over, r.out, rate, (long long)r.mass, (long long)r.ledger, (long long)r.seam);
+    return r;
+}
+
+} // namespace
+
+TEST(S0Tilt, Premise) {
+    auto send = [](TiltSite& s) { s.h->setColumns(s.rock()); };
+    for (const double deg : { 0.0, 30.0 })
+        for (const bool poured : { false, true }) {
+            RunTilt(deg, false, 0, false, 1, poured, send);
+            for (const double wide : { 2.0, 3.0 })
+                for (const bool open : { false, true }) RunTilt(deg, true, wide, open, 1, poured, send);
+        }
 }
 
 namespace {
