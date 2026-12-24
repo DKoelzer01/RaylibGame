@@ -88,7 +88,7 @@ Result Load(const std::string& path, Site& fresh) {
     std::fclose(f);
     if (!read || std::memcmp(h.magic, Header{}.magic, 4) != 0 || h.sum != Fnv(words.data(), words.size(), Fnv(&h, kSummed)))
         return Result::Damaged;
-    if (h.version != kVersion || h.key != fresh.key()) return Result::Mismatch;
+    if (h.version < kOldestVersion || h.version > kVersion || h.key != fresh.key()) return Result::Mismatch;
     Io io(words.data(), words.size());
     fresh.io(io);
     if (!io.ok() || io.remaining() != 0 || fresh.totalUm() != h.totalUm || fresh.stateHash() != h.stateHash) return Result::Damaged;

@@ -9,7 +9,8 @@
 //
 // The file holds the site's words as they are (no rounding): every field the site hands to Io, with the site's total
 // volume and stateHash, which a load checks again. A truncated or damaged file is refused by its checksum before the
-// site is touched. S0 saves may break between builds (bump kVersion): an old sidecar is refused and the site refills.
+// site is touched. S0 saves may break between builds (bump kVersion): a sidecar older than
+// kOldestVersion (or newer than kVersion) is refused and the site refills.
 
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +20,8 @@
 
 namespace s0save {
 
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;        // written
+constexpr uint32_t kOldestVersion = 2;  // still loaded: the site's words say which they are (s0sites::Site::saveIo)
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.

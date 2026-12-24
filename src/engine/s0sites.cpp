@@ -416,6 +416,19 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     b.river.assign(col.size(), 0);
     for (size_t q = 0; q < col.size(); ++q) b.river[q] = !b.wall[q] && col[q].flow != Flow::None;
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
+    // (#4176) the generated level catchRing measures from: over the generated bed, the settled water where there is any
+    b.baseUm.assign((size_t)W * W, -1);
+    b.genWet.assign((size_t)W * W, 0);
+    b.bank.assign((size_t)W * W, 0);
+    for (size_t q = 0; q < col.size(); ++q) {
+        const Column& c = col[q];
+        if (b.wall[q] || c.flow != Flow::None || c.riverMm3s != 0) continue;
+        const int64_t tb = std::min(swe::SnapBedUm(std::max<int64_t>(0, c.bedUm), kCellUm), cfg.layers * kCellUm);
+        const int64_t src = c.depthUm > 0 ? std::max(tb, c.bedUm + c.depthUm) : tb;
+        b.baseUm[q] = tb + b.genUm[q];
+        b.genWet[q] = b.genUm[q] > 0;
+        b.bank[q] = known[q].total < 0 && b.baseUm[q] >= src + kHandUm;
+    }
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
@@ -955,6 +968,8 @@ void Site::swapIn(Built b) {
     countedSum = 0;
     trueUm = std::move(b.trueUm);
     topUm = std::move(b.topUm);
+    baseUm = std::move(b.baseUm);
+    genWet = std::move(b.genWet);
     ground = std::move(b.ground);
     refloor = again;
     loadedUm = 0;
@@ -980,8 +995,10 @@ void Site::swapIn(Built b) {
                     const int c = TileCell(ox + i, oy + j);
                     const bool seen = t && t->seen[c];
                     int64_t um = seen ? t->um[c] : b.genUm[q];
-                    if (!seen) past.generated += um;
-                    else if (const int64_t out = std::min(um, trueUm[q] - t->bed[c]); out > 0) {
+                    if (!seen) {
+                        past.generated += um;
+                        if (b.bank[q]) bankUm[{ oy + j, ox + i }] = baseUm[q];
+                    } else if (const int64_t out = std::min(um, trueUm[q] - t->bed[c]); out > 0) {
                         off[q] = { out, t->bed[c] + um };
                         um -= out;
                     }
@@ -1001,6 +1018,13 @@ void Site::swapIn(Built b) {
                 }
         }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
+    // a later build knows only the source's level: the settled one of the first visit stays
+    for (const auto& [at, level] : bankUm) {
+        const int x = at.second - ox, y = at.first - oy;
+        if (x < 0 || y < 0 || x >= W || y >= W || baseUm[(size_t)y * W + x] < 0) continue;
+        baseUm[(size_t)y * W + x] = level;
+        genWet[(size_t)y * W + x] = 1;
+    }
     // the old window's last river face toward the strip: a dead column behind the source, whose still face would hold the
     // river up. Both of its columns are carried, and it takes the new speed all the same
     std::vector<uint8_t> dead((size_t)W * W, 0);
@@ -1125,6 +1149,49 @@ void Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    if (cfg.handOff) catchRing();
+}
+
+void Site::catchRing() {
+    const int W = cfg.window;
+    for (int y = 0; y < W; ++y)
+        for (int x = 0; x < W; x += (y == 0 || y == W - 1) ? 1 : W - 1) {
+            const size_t q = (size_t)y * W + x;
+            if (wall[q] || baseUm[q] < 0) continue;
+            const int64_t water = waterUm(ox + x, oy + y);
+            // levels, not volumes: a pit in a lake bed holds more water at the same level
+            const int64_t over = std::min(water, trueUm[q] + water - baseUm[q]);
+            if (over < (genWet[q] ? kHandWetUm : kHandUm)) continue;
+            const int64_t got = takeUm(ox + x, oy + y, over / kHandUm * kHandUm);
+            if (got <= 0) continue;
+            past.edits += got; // moved to the outbox: not unmade
+            outbox[{ oy + y, ox + x }] += got;
+        }
+}
+
+std::vector<HandOff> Site::takeHandOff() {
+    std::vector<HandOff> out;
+    for (auto it = outbox.begin(); it != outbox.end();) {
+        const int64_t packets = it->second / kHandUm;
+        if (packets > 0) out.push_back({ it->first.second, it->first.first, packets * kHandUnits });
+        past.handed += packets * kHandUm;
+        it->second -= packets * kHandUm;
+        it = it->second == 0 ? outbox.erase(it) : std::next(it);
+    }
+    return out;
+}
+
+void Site::returnHandOff(const HandOff& refused) {
+    const int64_t um = refused.units / kHandUnits * kHandUm;
+    if (um <= 0) return;
+    past.handed -= um;
+    outbox[{ refused.j, refused.i }] += um;
+}
+
+int64_t Site::outboxUm() const {
+    int64_t sum = 0;
+    for (const auto& [at, um] : outbox) sum += um;
+    return sum;
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
@@ -1234,7 +1301,7 @@ Ledger Site::ledger() const {
 }
 
 int64_t Site::totalUm() const {
-    int64_t sum = h ? h->totalUm() + countedSum : 0;
+    int64_t sum = (h ? h->totalUm() + countedSum : 0) + outboxUm();
     for (const auto& [key, t] : store) {
         const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
         for (int c = 0; c < 256; ++c)
@@ -1245,7 +1312,7 @@ int64_t Site::totalUm() const {
 
 int64_t Site::massErrorUm() const {
     const Ledger l = ledger();
-    return totalUm() - (l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated + l.edits);
+    return totalUm() - (l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated + l.edits - l.handed);
 }
 
 std::map<uint32_t, Site::Tile> Site::savedTiles() const {
@@ -1287,6 +1354,9 @@ uint64_t Site::savedHash() const {
             if (t.seen[c]) x = Mix(Mix(Mix(Mix(x, key), (uint64_t)c), (uint64_t)t.um[c]), (uint64_t)t.bed[c]);
     const Ledger l = savedLedger();
     for (const int64_t v : { l.generated, l.sourced, l.sunk, l.leftEdges, l.evaporated, l.edits }) x = Mix(x, (uint64_t)v);
+    if (l.handed) x = Mix(x, (uint64_t)l.handed); // 0 and empty maps: a version 2 file's hash
+    for (const auto* map : { &outbox, &bankUm })
+        for (const auto& [at, um] : *map) x = Mix(Mix(Mix(x, (uint64_t)at.first), (uint64_t)at.second), (uint64_t)um);
     return x;
 }
 
@@ -1296,7 +1366,41 @@ void Site::saveIo(s0save::Io& io) {
     if (!io.saving() && (h || pend || !store.empty())) return io.fail(); // only into a new site
     std::map<uint32_t, Tile> tiles = io.saving() ? savedTiles() : std::map<uint32_t, Tile>{};
     Ledger l = io.saving() ? savedLedger() : Ledger{};
-    for (int64_t* v : { &l.generated, &l.sourced, &l.sunk, &l.leftEdges, &l.evaporated, &l.edits }) io.value(*v);
+    // These words are also kept verbatim for a region not visited since the load (s0world::Stored), so they say their format
+    // themselves: version 3 words start with kOutboxWords, version 2 words with `generated`, never negative. Version 2 has
+    // no `handed`, outbox or bankUm: all zero and empty.
+    constexpr int64_t kOutboxWords = -3;
+    int64_t first = io.saving() ? kOutboxWords : 0;
+    io.value(first);
+    const bool boxed = first == kOutboxWords;
+    if (boxed) io.value(l.generated);
+    else l.generated = first;
+    for (int64_t* v : { &l.sourced, &l.sunk, &l.leftEdges, &l.evaporated, &l.edits }) io.value(*v);
+    if (boxed) io.value(l.handed);
+    // outbox and bankUm: um over 0 by region column
+    auto columns = [&](std::map<std::pair<int, int>, int64_t>& map) {
+        const size_t count = io.count(map.size(), 2 * sizeof(int32_t) + sizeof(int64_t));
+        auto at = map.begin();
+        for (size_t k = 0; k < count && io.ok(); ++k) {
+            int32_t i = 0, j = 0;
+            int64_t um = 0;
+            if (io.saving()) {
+                j = at->first.first;
+                i = at->first.second;
+                um = (at++)->second;
+            }
+            io.value(j);
+            io.value(i);
+            io.value(um);
+            if (io.saving()) continue;
+            if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy || um <= 0 || !map.emplace(std::pair<int, int>(j, i), um).second)
+                return io.fail();
+        }
+    };
+    if (boxed) {
+        columns(outbox);
+        columns(bankUm);
+    }
     const size_t n = io.count(tiles.size(), sizeof(uint32_t) + 4 * sizeof(uint64_t));
     auto it = tiles.begin();
     int64_t prev = -1;
@@ -1337,6 +1441,7 @@ uint64_t SaveSite::key() const {
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <thread>
@@ -1388,6 +1493,110 @@ void Walk(Site& s, int from, int to, int y, int ticksPerStep = 2) {
         for (int t = 0; t < ticksPerStep; ++t) s.tick();
         if (x == to) return;
     }
+}
+
+// (#4176) A walled valley floor at 5 m running east out of the first window (columns [64, 128)), shut by a dam at i = 80
+Column Valley(int i, int j) { return i > 80 && j >= 90 && j < 110 ? Ground(5000000) : Ground(9000000); }
+
+TEST(S0Sites, ADamPondingPastTheEdgeIsHandedToTheOldWaterExactly) {
+    Config c = Small();
+    c.handOff = true;
+    uint64_t hash[2];
+    for (int run = 0; run < 2; ++run) {
+        Site s(c, std::make_shared<FnSource>(Valley));
+        s.update(100, 100);
+        ASSERT_EQ(s.originX(), 64);
+        for (int j = 90; j < 110; ++j)
+            for (int i = 81; i < 101; ++i) ASSERT_EQ(s.pourUm(i, j, 2000000), 2000000);
+        const int64_t poured = s.totalUm();
+        int64_t oldUnits = 0; // the old sim's side
+        bool first = true; // before the walks: only the east edge gets water
+        auto collect = [&] {
+            for (const s0sites::HandOff& o : s.takeHandOff()) {
+                if (first) EXPECT_EQ(o.i, s.originX() + c.window - 1);
+                EXPECT_EQ(o.units % s0sites::kHandUnits, 0);
+                oldUnits += o.units;
+            }
+        };
+        auto exact = [&] {
+            EXPECT_EQ(s.massErrorUm(), 0);
+            EXPECT_EQ(s.totalUm() + oldUnits / s0sites::kHandUnits * s0sites::kHandUm, poured - s.ledger().evaporated);
+        };
+        // refused units come back and are offered again
+        std::vector<s0sites::HandOff> got;
+        for (int t = 0; t < 2000 && got.empty(); ++t) {
+            s.tick();
+            got = s.takeHandOff();
+        }
+        ASSERT_FALSE(got.empty());
+        const int64_t handed = s.ledger().handed;
+        for (const s0sites::HandOff& o : got) s.returnHandOff(o);
+        EXPECT_LT(s.ledger().handed, handed);
+        EXPECT_GT(s.outboxUm(), 0);
+        exact();
+        collect();
+        EXPECT_EQ(s.outboxUm(), 0);
+        exact();
+        for (int t = 0; t < 2000; ++t) {
+            s.tick();
+            collect();
+        }
+        ASSERT_GT(oldUnits, 0);
+        EXPECT_EQ(s.ledger().leftEdges, 0);
+        for (int j = 90; j < 110; ++j) EXPECT_LT(s.waterUm(127, j), s0sites::kHandUm) << j; // no water stands at the edge
+        exact();
+        first = false;
+        for (int n = 0; n < 2; ++n) { // walking out and in twice
+            Walk(s, 100, 200, 100);
+            Walk(s, 200, 100, 100);
+            collect();
+            exact();
+        }
+        EXPECT_EQ(s.worstMoveErrorUm(), 0);
+        hash[run] = s.savedHash() ^ (uint64_t)oldUnits;
+    }
+    EXPECT_EQ(hash[0], hash[1]);
+}
+
+TEST(S0Sites, AnUncollectedHandOffIsSaved) {
+    Config c = Small();
+    c.handOff = true;
+    Site s(c, std::make_shared<FnSource>(Valley));
+    s.update(100, 100);
+    for (int j = 90; j < 110; ++j) ASSERT_EQ(s.pourUm(127, j, 500000), 500000);
+    s.tick();
+    ASSERT_GT(s.outboxUm(), 0);
+    std::vector<uint8_t> words;
+    s0save::Io out(words);
+    s.saveIo(out);
+    Site t(c, std::make_shared<FnSource>(Valley));
+    s0save::Io in(words.data(), words.size());
+    t.saveIo(in);
+    ASSERT_TRUE(in.ok());
+    EXPECT_EQ(t.outboxUm(), s.outboxUm());
+    EXPECT_EQ(t.savedHash(), s.savedHash());
+    EXPECT_EQ(t.massErrorUm(), 0);
+}
+
+// a 2 m lake over the whole region, its bed snapped down 110 mm: more water than the source's, at the source's level
+Column Lake(int, int) { return Ground(2860000, 2000000); }
+
+TEST(S0Sites, ARestingLakeHandsNothingOffEvenWithAPitAtTheEdge) {
+    Config c = Small();
+    c.handOff = true;
+    Site s(c, std::make_shared<FnSource>(Lake));
+    s.update(100, 100);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.ledger().handed, 0);
+    EXPECT_EQ(s.outboxUm(), 0);
+    const int i = s.originX() + c.window - 1, j = s.originY() + 32;
+    const int64_t before = s.waterUm(i, j);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { i, j, { { 0, 1000000 } } } }).changed, 1);
+    for (int t = 0; t < 1000; ++t) s.tick();
+    EXPECT_GT(s.waterUm(i, j), before + s0sites::kHandWetUm); // the pit filled to the lake's level
+    EXPECT_EQ(s.ledger().handed, 0);
+    EXPECT_EQ(s.outboxUm(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 TEST(S0Sites, WalkOutAndBackKeepsTheLake) {
@@ -2933,6 +3142,72 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     for (int t = 0; t < 20; ++t) s.tick();
     EXPECT_EQ(s.totalUm(), all);
     EXPECT_EQ(from.totalUm(), all);
+}
+
+// (#4176) A sidecar written before the outbox (version 2, #6067): the ledger without `handed`, then the tiles.
+struct Version2 : s0save::Site {
+    uint64_t site = 0;                                     // the key
+    int64_t ledger[6] = { 750000, 0, 0, 0, 0, 0 };         // generated first
+    int64_t um[2] = { 500000, 250000 }, bed = 2000000;     // columns (0, 0) and (1, 0) of the first tile
+    uint64_t key() const override { return site; }
+    void io(s0save::Io& io) override {
+        for (int64_t& v : ledger) io.value(v);
+        uint64_t tiles = 1, seen[4] = { 3, 0, 0, 0 };
+        uint32_t tile = 0;
+        io.value(tiles);
+        io.value(tile);
+        for (uint64_t& bits : seen) io.value(bits);
+        for (int64_t& w : um) { io.value(w); io.value(bed); }
+    }
+    int64_t totalUm() const override { return um[0] + um[1]; }
+    uint64_t stateHash() const override {
+        uint64_t x = s0sites::kHashStart;
+        for (int c = 0; c < 2; ++c) x = s0sites::Mix(s0sites::Mix(s0sites::Mix(s0sites::Mix(x, 0), (uint64_t)c), (uint64_t)um[c]), (uint64_t)bed);
+        for (const int64_t v : ledger) x = s0sites::Mix(x, (uint64_t)v);
+        return x;
+    }
+};
+
+// s0save::Save writes today's version: sets another one in the header and sums the file again.
+void SetVersion(const std::string& path, uint32_t version) {
+    std::vector<uint8_t> file((size_t)std::filesystem::file_size(path));
+    FILE* f = std::fopen(path.c_str(), "rb");
+    ASSERT_EQ(std::fread(file.data(), 1, file.size(), f), file.size());
+    std::fclose(f);
+    constexpr size_t kAt = 4, kSum = 40, kWords = 48; // s0save.cpp's Header
+    std::memcpy(&file[kAt], &version, sizeof(version));
+    uint64_t sum = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < file.size(); ++i)
+        if (i < kSum || i >= kWords) sum = (sum ^ file[i]) * 0x100000001b3ull;
+    std::memcpy(&file[kSum], &sum, sizeof(sum));
+    f = std::fopen(path.c_str(), "wb");
+    ASSERT_EQ(std::fwrite(file.data(), 1, file.size(), f), file.size());
+    std::fclose(f);
+}
+
+TEST(S0Sites, AVersion2SidecarLoadsWithAnEmptyOutbox) {
+    const auto src = std::make_shared<FnSource>(Basin);
+    SaveFile file;
+    Site s(Small(), src), b(Small(), src), again(Small(), src);
+    s0sites::SaveSite into(b, 1, 1), next(again, 1, 1);
+    Version2 old;
+    old.site = into.key();
+    ASSERT_TRUE(s0save::Save(file.path, old));
+    ASSERT_NO_FATAL_FAILURE(SetVersion(file.path, 1));
+    s0sites::SaveSite refused(s, 1, 1);
+    EXPECT_EQ(s0save::Load(file.path, refused), s0save::Result::Mismatch);
+    ASSERT_NO_FATAL_FAILURE(SetVersion(file.path, 2));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.waterUm(0, 0), 500000);
+    EXPECT_EQ(b.waterUm(1, 0), 250000);
+    EXPECT_EQ(b.outboxUm(), 0);
+    EXPECT_EQ(b.ledger().handed, 0);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    // saved again as version 3
+    ASSERT_TRUE(s0save::Save(file.path, into));
+    ASSERT_EQ(s0save::Load(file.path, next), s0save::Result::Ok);
+    EXPECT_EQ(next.stateHash(), into.stateHash());
+    EXPECT_EQ(again.totalUm(), 750000);
 }
 
 // Saved in the middle of a splash, with 3D boxes live: every um is in some column.

@@ -25,7 +25,8 @@
 // stand. It opens when the floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot
 // rise to meet the surface.) A mouth dug at run time stays shut in the window until the next build, which refuses or opens it.
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
-// Saving (SaveSite, below): only each column's water, the bed it stood on and the ledger. A loaded site starts with all its water at rest in the
+// Saving (SaveSite, below): only each column's water, the bed it stood on, the ledger and the hand-off's
+// outbox and settled levels. A loaded site starts with all its water at rest in the
 // store: momentum, 3D boxes, falling water, where water stood in a column, film drying clocks and the tick are lost.
 // Changed rock (setColumns) is not saved either: after a load its owner sends it again, before the first update().
 // A stored column whose ground has risen since its water was kept (a wall built while S0 was off, as when hosting) is loaded
@@ -55,6 +56,11 @@ constexpr int kChunk = 64; // columns a side of a ColumnSource chunk
 constexpr int64_t kRoomUm = 4000000;   // a floor is set this far under the cap: room for drops and waves
 constexpr int64_t kSlackUm = 10000000; // and lowered once the water over it is this much less than it was set for
 constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds for new floors: waves cross the thresholds
+// (#4176) The hand-off's packet: kHandUm of a 1 m column is kHandUnits fill units of the old water (a 0.25 m cell holds 255),
+// exact in both.
+constexpr int64_t kHandUm = 3125;
+constexpr int64_t kHandUnits = 51;
+constexpr int64_t kHandWetUm = 100000; // a generated-wet column hands over only from this much above its level (GUESS)
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 
@@ -105,10 +111,15 @@ struct Config {
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
                                           // window is not used. 0: no settling, they start with the generated water
+    // (#4176) Flood water at the window's edge: after each tick a column of the window's outer ring with no river gives what
+    // it holds above its generated level, in whole kHandUm, to the outbox (takeHandOff). Off: nothing delivers it yet.
+    bool handOff = false;
     int swapTicks = 40;                   // a window built while another is in swaps exactly this many ticks after the build
                                           // began (1 s), whenever the job ended; not done by then: no tick until it is.
                                           // 0: as soon as it is built, which depends on the pool (tests)
 };
+// Water for the old sim from region column (i, j): units fill units, units / kHandUnits * kHandUm of the column.
+struct HandOff { int i = 0, j = 0; int64_t units = 0; };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
 // the floor it has now (-1: none). prevUm is kept while it still fits.
@@ -127,11 +138,13 @@ int32_t DischargeWidthMm(int32_t widthMm, int32_t carvedUm);
 // shallower. A lowland river flatter than 1% for longer than its window stands higher than the river table with it.
 int64_t RiverMm3s(int32_t widthMm, int32_t carvedUm);
 
-// Water made and unmade, over every window so far. totalUm() == generated + sourced - sunk - leftEdges - evaporated + edits.
+// Water made and unmade, over every window so far.
+// totalUm() == generated + sourced - sunk - leftEdges - evaporated + edits - handed.
 struct Ledger {
     int64_t generated = 0;  // put into columns on their first visit
     int64_t sourced = 0, sunk = 0, leftEdges = 0, evaporated = 0;
     int64_t edits = 0;      // drops (receiveDrop)
+    int64_t handed = 0;     // collected from the outbox for the old water (takeHandOff)
 };
 
 class Site {
@@ -154,6 +167,12 @@ public:
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+
+    // (#4176) Collects the outbox, in column order: the caller now holds this water. returnHandOff gives back units it could
+    // not place (whole packets, of what was collected); they are offered again.
+    std::vector<HandOff> takeHandOff();
+    void returnHandOff(const HandOff& refused);
+    int64_t outboxUm() const; // taken from columns, not collected yet; part of totalUm()
 
     // (#5863) These columns' rock is now this, at once, water volume exact (swe::ColumnRock, swe::Hybrid::setColumns). Ground: the
     // whole ground of each column after a terrain edit. Parts: everything placed that is solid in the column now (an empty
@@ -205,6 +224,9 @@ private:
         std::vector<int64_t> genUm;   // window * window: the generated water over the true bed
         std::vector<int64_t> trueUm;  // window * window: the true bed, as the solver would snap it
         std::vector<int64_t> topUm;   // window * window: the highest floor the column can have
+        std::vector<int64_t> baseUm;  // window * window: the generated level of a column with no river, -1: none
+        std::vector<uint8_t> genWet;  // window * window: generated with water
+        std::vector<uint8_t> bank;    // window * window: first visit, settled over the source's level
         struct Ground {               // the source's column, as spans() gives it to RockEdits
             int64_t bedUm = 0;
             int16_t roofK0 = 0, roofK1 = 0;
@@ -260,6 +282,7 @@ private:
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
+    void catchRing(); // Config::handOff
     // at a load: per window column, the water that leaves it and the surface it had; moved aside (empties `off`)
     void pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
@@ -297,6 +320,10 @@ private:
     int ox = 0, oy = 0;
     std::vector<uint8_t> wall;
     std::vector<int64_t> counted, trueUm, topUm; // window * window, with wall
+    std::vector<int64_t> baseUm;                 // window * window, with wall
+    std::vector<uint8_t> genWet;                 // window * window, with wall
+    std::map<std::pair<int, int>, int64_t> bankUm; // (#4176) by region (j, i): a settled column's generated level
+    std::map<std::pair<int, int>, int64_t> outbox; // (#4176) by region (j, i): um, over 0
     int64_t countedSum = 0;
     bool refloor = false;     // a floor no longer fits: build again
     swe::RockEdits edits;                        // region columns
