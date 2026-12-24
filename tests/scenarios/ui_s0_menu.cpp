@@ -1,8 +1,10 @@
 // ui/s0-menu (#6067): the two places that set a world's water, for the eye: the New World screen, the Load page's row and
-// its confirmation. Hidden until the go: RAYLIBGAME_S0_MENU=1 shows the rows. A scratch save is made and removed.
+// its confirmation. Hidden until the go: the scenario sets RAYLIBGAME_S0_MENU=1 itself and fails if the rows are still
+// hidden. A scratch save is made and removed.
 #include "scenario.h"
 #include "menus.h"
 #include "newworld.h"
+#include "s0world.h"
 #include "world.h"
 #include <cstdio>
 #include <filesystem>
@@ -27,8 +29,10 @@ SCENARIO("ui/s0-menu") {
     s.needsWorld = false;
     s.needsRender = true;
     s.args = { "--window", "1920", "1080" }; // the menus are laid out for 1080p
+    s.env = { { "RAYLIBGAME_S0_MENU", "1" } };
     s.timeout = 120.0;
     s.step("leave the world", 30.0, [](ScenarioCtx& c) {
+        if (!s0world::MenuShown()) { c.fail("the water rows are hidden (RAYLIBGAME_S0_MENU)"); return true; }
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !c.body || !WorldIdle()) return false;
         gMenuRequest = MenuResult{}; gMenuRequest.action = MenuAction::SaveAndQuit;

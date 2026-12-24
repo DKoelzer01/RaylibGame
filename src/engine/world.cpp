@@ -3519,7 +3519,7 @@ bool SaveWorld(Scene& world) {
 // in place chunk by chunk). RAYLIBGAME_BACKUPS=N keeps N (0: none).
 int BackupsKept() { static const int n = getenv("RAYLIBGAME_BACKUPS") ? std::max(0, atoi(getenv("RAYLIBGAME_BACKUPS"))) : 5; return n; }
 std::string BackupDir() { return SAVE_PATH_STR + ".backups"; }
-std::string BackupSaveAt(const std::string& savePath, const std::string& prefix, bool withRegions) {
+std::string BackupSaveAt(const std::string& savePath, const std::string& prefix, bool withRegions, bool* saveCopied) {
     namespace fs = std::filesystem;
     std::error_code ec;
     // The name sorts by time: date, time, milliseconds (two saves in one second still get their own).
@@ -3538,23 +3538,29 @@ std::string BackupSaveAt(const std::string& savePath, const std::string& prefix,
     fs::create_directories(to, ec);
     const fs::path save = savePath;
     fs::copy_file(save, to / save.filename(), fs::copy_options::overwrite_existing, ec);
-    if (ec) { LOG_WARN("World", "backup of %s: %s\n", savePath.c_str(), ec.message().c_str()); return ""; }
+    if (saveCopied) *saveCopied = !ec;
+    // The backup a switch back asks for (with regions) is whole or not there: no half folder stays.
+    auto failed = [&] { std::error_code gone; if (withRegions) fs::remove_all(to, gone); return std::string(); };
+    if (ec) { LOG_WARN("World", "backup of %s: %s\n", savePath.c_str(), ec.message().c_str()); return failed(); }
     std::vector<fs::path> parts = { savePath + ".players", s0save::PathFor(savePath) }; // (#5739)
     if (withRegions) parts.push_back(savePath + ".regions");
     bool all = true;
     for (const fs::path& part : parts) {
-        if (!fs::exists(part, ec)) continue;
-        fs::copy(part, to / part.filename(), fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        const bool there = fs::exists(part, ec);
+        if (!ec && !there) continue;
+        if (!ec) fs::copy(part, to / part.filename(), fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
         if (ec) { LOG_WARN("World", "backup of %s: %s\n", part.string().c_str(), ec.message().c_str()); all = false; }
     }
-    return all ? to.string() : "";
+    return all ? to.string() : failed();
 }
 
 void BackupSave(const char* prefix) {
     namespace fs = std::filesystem;
     const int keep = BackupsKept();
     if (keep <= 0) return;
-    if (BackupSaveAt(SAVE_PATH_STR, prefix, false).empty()) return;
+    bool copied = false; // a player record or S0 water that would not copy (a locked file) still lets the old ones go
+    BackupSaveAt(SAVE_PATH_STR, prefix, false, &copied);
+    if (!copied) return;
     std::error_code ec;
     std::vector<fs::path> all;
     for (const auto& e : fs::directory_iterator(BackupDir(), ec)) if (e.is_directory() && e.path().filename().string().rfind("pre-", 0) != 0) all.push_back(e.path());
