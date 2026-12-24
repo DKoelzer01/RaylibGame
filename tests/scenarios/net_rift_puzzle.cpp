@@ -235,7 +235,7 @@ SCENARIO("net/rift-puzzle") {
         if (S.skip) return true;
         Step(c);
         if (!Arrive(c, 1)) return false;
-        Host_TestGive(Bob(), "quartz_block", 12);
+        Host_TestGive(Bob(), "quartz_block", 12); Host_TestGive(Bob(), "amethyst_block", 2);
         inventory.add("quartz_block", 12); inventory.add("amethyst_block", 2);
         inventory.add("relic_shard", 1); inventory.add("relic_dust", 2);
         return true;
