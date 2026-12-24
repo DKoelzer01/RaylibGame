@@ -1461,7 +1461,7 @@ int64_t Site::drain(int id, int64_t um) {
         int64_t w;
         if (land[(size_t)k].river) {
             const Outside o = outside(k);
-            w = (b.um[n] ? *b.um[n] : o.um); // MUTATION
+            w = (b.um[n] ? *b.um[n] : o.um) - o.generated;
         } else w = b.um[n] ? *b.um[n] : outside(k).um;
         if (w > 0) wet.push_back({ n, w });
     }
