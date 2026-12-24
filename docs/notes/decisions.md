@@ -2266,6 +2266,10 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   "A trickle vs a massive fall should be simulated the same way, but the rendering would likely be handled by Gaussian splats".
 - So no separate trickle, strand and fall modes: clinging to the rock and leaving it follow from flow and speed in one rule.
 - For water falls this is an exception to "splats stay out of lit-world geometry" (2026-12-20, #3834).
+- **Detail levels (user, 2026-12-24, 00:17 CST):** minimum settings may turn the splats off entirely; low settings use larger
+  splats with less detail; high is full detail.
+- Planner, revertible: with the splats off, S0's plain sheet stays as the simple fall. It must still follow the flow (a
+  trickle never draws a full sheet), because S0 has to look finished without particles (2026-12-21).
 - Planner's reading, revertible: S0 decides the amount; light points without mass carry it over the rock; the splats have
   thickness and a normal and are shaded as the river is. A prototype has to prove look and cost first. If dense water does
   not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 is a condition for S0 as the default.
