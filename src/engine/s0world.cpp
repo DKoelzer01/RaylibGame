@@ -1812,6 +1812,7 @@ TEST(S0World, TheViewSaysWhichColumnsAreLoaded) {
         c.widthMm = 6000;
         c.carvedUm = 2000000;
         c.slopeE6 = 5000;
+        c.riverMm3s = s0sites::InflowMm3s(6000, 500000, 5000);
         return c;
     }));
     EXPECT_EQ(w.view().loaded, nullptr);
