@@ -522,7 +522,7 @@ void Site::refuse(const Built& b) {
 
 // Is a river's water steady? Its mean over a block of time against the two blocks before: the changes shrink by a factor, and
 // what is still to come if they go on so (a geometric series) is under 1 part in 200. Twice in a row.
-constexpr int kSettleBlock = 1200, kSettleStep = 40; // ticks: 30 s, 1 s
+constexpr int kSettleStep = 40; // ticks: 1 s
 struct Steady {
     int64_t last = -1, change = -1;
     int calm = 0;
@@ -578,7 +578,7 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
     }
 }
 
-// The strip's blocks, ticks (10 s); the tiles round it that run with it. It steps two ticks at a time where the waves allow it.
+// The settling's blocks, ticks (10 s); the tiles round a strip that run with it. The 2D grid steps two ticks at a time where the waves allow it.
 constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
 
 void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
@@ -693,41 +693,65 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     }
     auto run = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);
     swe::Hybrid& w = *run;
+    // First on a 2D grid alone, two ticks a step as SettleStrip does, then with the 3D boxes its steady flow asks for. A box
+    // holds a river up (0.26 m in a 13 m channel), and one the filling opened keeps itself open: two windows on one river
+    // would settle apart.
+    swe::Config cg = c2;
+    cg.maxSubstepUs *= kStripTicks;
+    swe::Grid flat(cg);
     std::vector<int64_t> deep(col.size(), 0); // under the floor, or over the cap: counted, as swapIn does
     for (size_t q = 0; q < col.size(); ++q) {
+        const int i = (int)(q % W), j = (int)(q / W);
         const int64_t um = b.wall[q] ? 0 : b.genUm[q];
+        flat.setBedUm(i, j, w.g.bedUm(i, j));
         deep[q] = std::max(std::clamp<int64_t>(floor[q] - b.trueUm[q], 0, um), um - cfg.capUm);
-        if (um > deep[q]) w.setDepthUm((int)(q % W), (int)(q / W), (int32_t)(um - deep[q]));
+        if (um > deep[q]) flat.setDepthUm(i, j, (int32_t)(um - deep[q]));
     }
     for (size_t q = 0; q < col.size(); ++q) { // the profile's speed
-        if (b.velX[q]) w.g.setFaceVelE9(0, (int)(q % W), (int)(q / W), b.velX[q]);
-        if (b.velY[q]) w.g.setFaceVelE9(1, (int)(q % W), (int)(q / W), b.velY[q]);
+        if (b.velX[q]) flat.setFaceVelE9(0, (int)(q % W), (int)(q / W), b.velX[q]);
+        if (b.velY[q]) flat.setFaceVelE9(1, (int)(q % W), (int)(q / W), b.velY[q]);
     }
     b.velX.clear();
     b.velY.clear();
-    for (const Built::Src& s : b.srcs) w.setSourceMm3s(s.i, s.j, s.rate);
+    for (const Built::Src& s : b.srcs) {
+        flat.setSourceMm3s(s.i, s.j, s.rate);
+        w.setSourceMm3s(s.i, s.j, s.rate);
+    }
+    flat.setJobs(js);
     w.setJobs(js);
-    // First on the 2D grid alone, then with the 3D boxes its steady flow asks for. A box holds a river up (0.26 m in a
-    // 13 m channel), and one the filling opened keeps itself open: two windows on one river would settle apart.
+    std::vector<size_t> river;
+    for (size_t q = 0; q < col.size(); ++q)
+        if (col[q].flow != Flow::None && !b.wall[q]) river.push_back(q);
     bool in3D = false;
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
         int64_t sum = 0;
-        for (int t = 1; t <= kSettleBlock; ++t) {
+        for (int t = in3D ? 1 : kStripTicks; t <= kStripBlock; t += in3D ? 1 : kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
-            PushSources(w.g, b.srcs, 1);
-            if (in3D) w.tick();
-            else w.g.step(25000);
+            if (in3D) {
+                PushSources(w.g, b.srcs, 1);
+                w.tick();
+            } else {
+                PushSources(flat, b.srcs, kStripTicks);
+                flat.step(25000 * kStripTicks);
+            }
             if (t % kSettleStep) continue;
-            for (size_t q = 0; q < col.size(); ++q)
-                if (col[q].flow != Flow::None && !b.wall[q]) sum += w.columnWaterUm((int)(q % W), (int)(q / W));
+            for (const size_t q : river) sum += in3D ? w.columnWaterUm((int)(q % W), (int)(q / W)) : flat.depthUm((int)(q % W), (int)(q / W));
         }
-        b.settleTicks += kSettleBlock;
-        if (!steady.add(sum)) continue;
+        b.settleTicks += kStripBlock;
+        // a flow that has asked for no box in a whole block (longer than TierConfig::fallTicks) stays the 2D one
+        if (in3D && !w.hasBox() && w.mask.promotions() == 0) b.steady = true;
+        if (b.steady || !steady.add(sum)) continue;
         b.steady = in3D;
         if (in3D) break;
         in3D = true;
+        for (size_t q = 0; q < col.size(); ++q) {
+            const int i = (int)(q % W), j = (int)(q / W);
+            if (flat.depthUm(i, j) > 0) w.setDepthUm(i, j, flat.depthUm(i, j));
+            if (i > 0 && flat.faceVelE9(0, i, j)) w.g.setFaceVelE9(0, i, j, flat.faceVelE9(0, i, j));
+            if (j > 0 && flat.faceVelE9(1, i, j)) w.g.setFaceVelE9(1, i, j, flat.faceVelE9(1, i, j));
+        }
         w.evaluate();
         steady = {};
     }
