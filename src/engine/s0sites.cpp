@@ -1407,10 +1407,7 @@ int64_t Site::drain(int id, int64_t um) {
     }
     for (const auto& a : aside) b.next.push(a);
     if (got >= um) {
-        if (got > um) {
-            pour(id, got - um);
-            flush(id);
-        }
+        if (got > um) pour(id, got - um); // may merge this basin away: evenEdge flushes what rose
         return um;
     }
     um -= got;
@@ -1510,6 +1507,8 @@ void Site::evenEdge() {
             past.sunk += got;
         }
     }
+    for (size_t id = 0; id < basins.size(); ++id) // what a drain poured back
+        if (basins[id]) flush((int)id);
     edgeMs = MsSince(start);
 }
 
