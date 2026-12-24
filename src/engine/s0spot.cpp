@@ -1,4 +1,5 @@
 #include "s0spot.h"
+#include "s0parts.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
@@ -34,6 +35,8 @@ struct Pending {
     std::atomic<bool> done{ false };
 };
 std::shared_ptr<Pending> gPend;
+
+s0parts::Tracker gParts; // (#5863) placed blocks and parts on their way to the water; empty without a spot
 
 double MsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -278,6 +281,11 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
     for (const swe::ColumnRock& c : cols) {
         if (c.i < 0 || c.j < 0 || c.i >= ground.nx || c.j >= ground.ny) continue;
         edits.set(what, c);
+        // the drawn ground follows the terrain (not the parts), at its true height as at build
+        if (what == swe::RockOf::Ground && !in.groundUm.empty()) {
+            std::vector<swe::SolidSpan> solid = c.solid;
+            in.groundUm[(size_t)c.j * ground.nx + c.i] = swe::GroundTopUm(solid, ground.nz, ground.cellUm);
+        }
         all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
     }
     return h->setColumns(all);
@@ -374,6 +382,8 @@ void Frame(Scene& world, double simS) {
     }
     Poll();
     if (!gSpot) return;
+    for (auto& obj : world.objects)
+        if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) { SendParts(*p); break; }
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS);
     const swe::Hybrid& h = gSpot->water();
@@ -387,12 +397,14 @@ void Reset() {
     gSpot.reset();
     gBody = 0;
     gTried = false;
+    gParts.Clear();
 }
 
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
     gPend.reset();
     gSpot = std::move(spot);
     gBody = bodyId;
+    gParts.Clear();
 }
 
 const Spot* Active() { return gSpot.get(); }
@@ -419,6 +431,14 @@ swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::
 
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm) {
     return gSpot && body.id == gBody && gSpot->ColumnAt(local, i, j, zUm);
+}
+
+swe::ColumnsDone SendParts(const Planetoid& body) {
+    if (!gSpot || body.id != gBody || gNetRole != NetRole::Offline) return {};
+    gParts.Read(body.plots.get(), [](Vector3 l, int& i, int& j, int64_t& z) { return gSpot->ColumnAt(l, i, j, z); },
+                kPartCellsPerFrame);
+    const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerFrame);
+    return cols.empty() ? swe::ColumnsDone{} : SetColumns(body, swe::RockOf::Parts, cols);
 }
 
 bool Underwater(Scene& world, Vector3 renderPoint) {
@@ -605,6 +625,21 @@ TEST(S0Spot, ColumnsChangeUnderTheWater) {
     for (int t = 0; t < 40; ++t) spot.Tick();
     EXPECT_EQ(w.massErrorUm(), 0);
     EXPECT_EQ(w.worstLedgerUm(), 0);
+}
+
+TEST(S0Spot, TheDrawnGroundFollowsADig) {
+    s0spot::Inputs in = TestInputs();
+    in.groundUm = in.bedUm;
+    for (int64_t& um : in.groundUm) um += 40000; // drawn a little off the solver's bed
+    std::vector<int64_t> want = in.groundUm;
+    s0spot::Spot spot(std::move(in));
+    const size_t q = 24 * 48 + 30;
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Ground, { { 30, 24, { { 0, 3900000 } } }, { 48, 0, {} } }).changed, 1);
+    want[q] = 3900000; // the height given, not the solver's SnapBedUm of it
+    EXPECT_EQ(spot.inputs().groundUm, want);
+    EXPECT_EQ(spot.water().bedUm(30, 24), swe::SnapBedUm(3900000, 1000000));
+    spot.SetColumns(swe::RockOf::Parts, { { 30, 24, { { 0, 6000000 } } } }); // a part is not ground
+    EXPECT_EQ(spot.inputs().groundUm, want);
 }
 
 TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {

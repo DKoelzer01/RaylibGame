@@ -446,7 +446,7 @@ void Site::trySwap(int px, int py) {
     }
     if (h) {
         if (h->tickNo() < pend->at) return;
-        if (h->tickNo() <= dropTick && !pend->left) return; // a drop has to land first (receiveDrop takes no new ones)
+        if (h->tickNo() <= dropTick) return; // a drop has to land first, a left build too: dropped at a tick the job has no say in
     }
     if (!pend->done.load()) return;
     if (pend->left || pend->b.stopped) ++nStale;
@@ -1144,6 +1144,16 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
+int64_t Site::groundUm(int i, int j) const {
+    const int W = cfg.window;
+    if (!h || i < ox || j < oy || i >= ox + W || j >= oy + W) return -1;
+    if (const std::vector<swe::SolidSpan>* dug = edits.dug(i, j)) {
+        std::vector<swe::SolidSpan> s = *dug;
+        return swe::GroundTopUm(s, cfg.layers, kCellUm);
+    }
+    return std::max<int64_t>(0, ground[(size_t)(j - oy) * W + (i - ox)].bedUm);
+}
+
 int64_t Site::countedUm(int i, int j) const {
     return loaded(i, j) ? counted[(size_t)(j - oy) * cfg.window + (i - ox)] : 0;
 }
@@ -1820,45 +1830,120 @@ TEST(S0Sites, TheSwapIsAtItsTick) {
 }
 
 // (#4176) The surface at the swap on a flowing river, walking upstream: the columns both windows hold, and the step over the
-// seam to the strip that came in (settled from the window as it was a second before), against the step beside it.
+// seam to the strip that came in (settled from the window as it was a second before), against the step beside it, then for
+// 3 s after the swap. A quiet river shows no step. A wave made beside the seam during the build (a 2 m^3 pour; a dam of
+// 36 m^3 opened) has not reached the strip yet: the pour's step dies out, the dam's is only printed (board 8671).
 TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
     Config c = Small();
     c.window = 128;
     c.moveAt = 32;
     c.settleMaxTicks = 48000;
     c.swapTicks = 40;
-    for (const int64_t slug : { 0, 2000000 }) { // um poured into the river beside the seam as the build starts
+    enum Wave { Quiet, Pour, Dam };
+    for (const Wave wave : { Quiet, Pour, Dam }) {
+        const char* name = wave == Quiet ? "quiet" : wave == Pour ? "pour" : "dam";
         Site s(c, std::make_shared<FnSource>(FallRiver(280)));
         s.update(232, 100);
         ASSERT_NE(s.window(), nullptr);
         for (int t = 0; t < 400; ++t) s.tick();
+        auto dam = [&](int64_t overBedUm) { // columns 296 and 297 across the channel, that much over its bed
+            std::vector<swe::ColumnRock> cols;
+            for (int i = 296; i < 298; ++i)
+                for (int j = 98; j < 104; ++j) cols.push_back({ i, j, { { 0, 9000000 + (i - 280) * 5000 + overBedUm } } });
+            s.setColumns(swe::RockOf::Ground, cols);
+        };
+        if (wave == Dam) {
+            dam(1500000);
+            for (int i = 298; i < 304; ++i)
+                for (int j = 98; j < 104; ++j) ASSERT_EQ(s.pourUm(i, j, 1000000), 1000000);
+            for (int t = 0; t < 200; ++t) s.tick();
+        }
         s.update(296, 100);
         ASSERT_TRUE(s.building());
-        if (slug) ASSERT_EQ(s.pourUm(300, 100, slug), slug);
+        if (wave == Pour) ASSERT_EQ(s.pourUm(300, 100, 2000000), 2000000);
+        if (wave == Dam) dam(0);
         for (int t = 0; t < 40; ++t) s.tick();
         ASSERT_TRUE(s.overdue());
         const int seam = s.originX() + 128, x0 = s.originX() + 64; // the first column that comes in
         auto surf = [&](int i, int j) { return (s.window()->bedUm(i - s.originX(), j - s.originY()) + s.window()->columnWaterUm(i - s.originX(), j - s.originY()) + s.countedUm(i, j)) * 1e-6; };
+        auto stepNow = [&] { // the seam's step against the mean of the steps 1 to 4 columns either side
+            double step = 0;
+            for (int j = 98; j < 104; ++j) {
+                double beside = 0;
+                for (int d = 1; d <= 4; ++d) beside += (surf(seam - d, j) - surf(seam - d - 1, j) + surf(seam + d, j) - surf(seam + d - 1, j)) / 8;
+                step = std::max(step, std::abs(surf(seam, j) - surf(seam - 1, j) - beside));
+            }
+            return step;
+        };
         std::vector<double> before;
         for (int i = x0; i < seam; ++i)
             for (int j = 98; j < 104; ++j) before.push_back(surf(i, j));
         s.update(296, 100);
         ASSERT_EQ(s.moves(), 1);
-        double overlap = 0, step = 0;
+        double overlap = 0;
         size_t k = 0;
         for (int i = x0; i < seam; ++i)
             for (int j = 98; j < 104; ++j) overlap = std::max(overlap, std::abs(surf(i, j) - before[k++]));
-        for (int j = 98; j < 104; ++j) { // the seam's step against the mean of the steps 1 to 4 columns either side
-            double beside = 0;
-            for (int d = 1; d <= 4; ++d) beside += (surf(seam - d, j) - surf(seam - d - 1, j) + surf(seam + d, j) - surf(seam + d - 1, j)) / 8;
-            step = std::max(step, std::abs(surf(seam, j) - surf(seam - 1, j) - beside));
-        }
-        std::printf("s0sites swap on a river, slug %.1f m: surface jump in the overlap %.4f m, step at the seam %.4f m over the river's own\n",
-                    (double)slug * 1e-6, overlap, step);
+        const double first = stepNow();
+        std::printf("s0sites swap on a river, %s: surface jump in the overlap %.4f m, step at the seam %.4f m over the river's own\n", name, overlap, first);
         EXPECT_EQ(overlap, 0);
-        if (!slug) EXPECT_LT(step, 0.01);
+        if (wave == Quiet) EXPECT_LT(first, 0.01);
+        double most = first;
+        int lastOver = first < 0.01 ? -1 : 0, boxed = 0; // ticks after the swap
+        for (int t = 1; t <= 120; ++t) {
+            s.tick();
+            s.update(296, 100);
+            const double step = stepNow();
+            most = std::max(most, step);
+            if (step >= 0.01) lastOver = t;
+            bool box = false;
+            for (int i = seam - 4; i < seam + 4; ++i)
+                for (int j = 98; j < 104; ++j) box = box || s.window()->boxAt(i - s.originX(), j - s.originY()) >= 0;
+            boxed += box;
+            if (t % 4 == 0) std::printf("s0sites seam step, %s, %.1f s after the swap: %.4f m%s\n", name, t * 0.025, step, box ? ", 3D box" : "");
+        }
+        std::printf("s0sites seam step, %s: most %.4f m, last tick at 1 cm or more %d, ticks with a 3D box at the seam %d\n", name, most, lastOver, boxed);
+        if (wave == Pour) {
+            EXPECT_LT(lastOver, 80) << "under 1 cm within 2 s";
+            EXPECT_LE(most, first + 0.001) << "never grows";
+        }
+        if (wave != Dam) EXPECT_EQ(boxed, 0);
+        EXPECT_EQ(s.moves(), 1);
         EXPECT_EQ(s.massErrorUm(), 0);
     }
+}
+
+// (#4176) The nearest the player comes to the seam at a swap, from the game's Config: a move starts moveAt from the centre,
+// window / 2 - moveAt from the old window's edge, and the player walks on for swapTicks. A late build takes more off.
+TEST(S0Sites, TheSeamAtASwapIsFarFromThePlayer) {
+    const Config c;
+    const double atStart = c.window / 2 - c.moveAt, s = c.swapTicks * 0.025;
+    for (const double speed : { 6.0, 12.0 }) { // m/s: a walk, a run
+        std::printf("s0sites seam distance at a swap, %.0f m/s: %.0f m (under 20 m only if the build takes %.1f s)\n", speed,
+                    atStart - speed * s, (atStart - 20.0) / speed);
+        EXPECT_GE(atStart - speed * s, 20.0);
+    }
+}
+
+// (#4176) A window left behind is dropped at a tick the drops set, not the job: the next build starts at the same tick.
+TEST(S0Sites, AStaleBuildWaitsForADropPastItsTick) {
+    Config c = Small();
+    c.swapTicks = 40;
+    Site s(c, std::make_shared<FnSource>(Block)); // no job system: every build is done at once
+    s.update(110, 100);
+    s.update(140, 100);
+    ASSERT_TRUE(s.building());
+    for (int t = 0; t < 39; ++t) s.tick();
+    const int64_t apply = s.receiveDrop(100, 100, 101, 101, 1000);
+    ASSERT_GT(apply, 40);
+    while (s.window()->tickNo() <= apply) {
+        s.update(300, 100);
+        EXPECT_EQ(s.staleBuilds(), 0) << s.window()->tickNo();
+        s.tick();
+    }
+    s.update(300, 100);
+    EXPECT_EQ(s.staleBuilds(), 1);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // (#4176) A fall two tiles from the outlet: its 3D box may not reach the window's edge, where its side is a wall. (It did,

@@ -50,7 +50,8 @@ Path Resample(const std::vector<Point>& line) {
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed) {
     // water is drawn as drawn ground plus depth: what that adds to a height over the solver's bed of column (i, j)
     const auto lift = [&](int i, int j) {
-        return groundUm.empty() ? 0.0f : (float)groundUm[(size_t)j * s.nx + i] * 1e-6f - s.at(i, j).bedM;
+        const s0snap::Column& c = s.at(i, j);
+        return groundUm.empty() ? 0.0f : DrawnLift((float)groundUm[(size_t)j * s.nx + i] * 1e-6f, c.bedM, c.depthM);
     };
     std::map<uint32_t, const s0snap::Drop*> wet;
     for (const s0snap::Drop& d : s.drop)
@@ -324,6 +325,6 @@ TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {
     }
     const auto was = Fresh(s), now = Fresh(s, groundUm);
     EXPECT_NEAR(now.at(0).v[0].z - was.at(0).v[0].z, 0.125f, 1e-5f);
-    EXPECT_NEAR(now.at(0).foot.z - was.at(0).foot.z, -0.1f, 1e-5f);
+    EXPECT_NEAR(now.at(0).foot.z - was.at(0).foot.z, 0.0f, 1e-5f); // the lake is deep: its own level
 }
 #endif

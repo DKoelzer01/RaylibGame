@@ -32,6 +32,23 @@ uniform int fluidDebug;         // #695: 1 = water coloured by its speed, stripe
 
 out vec4 finalColor;
 
+// (#5756) The S0 spot draws its own water (s0surface.cpp): the old surface over its box is left out. s0Hide is
+// 0 (the default) unless RAYLIBGAME_FALLS_DRAW=1 draws it, and for S0's own draw.
+uniform int s0Hide;
+uniform vec3 s0Anchor;           // render space: the middle of the box's floor
+uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box's axes
+uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's radius (m), zw: columns east, north
+uniform float s0Top;             // the box's height (m)
+uniform sampler2D s0Floor;       // a texel per column: old water lower than this (m over the box's floor) stays, 1e9 past the box
+bool s0Covered(vec3 p) {
+    vec3 d = p - s0Anchor;
+    float h = dot(d, s0Up);
+    if (h > s0Top + 1.0) return false;
+    vec2 c = vec2(dot(d, s0East), dot(d, s0North)) / (s0Frame.y + h) * s0Frame.x + 0.5 * s0Frame.zw; // s0spot's columns
+    if (any(lessThan(c, vec2(0.0))) || any(greaterThanEqual(c, s0Frame.zw))) return false;
+    return h >= texelFetch(s0Floor, ivec2(c), 0).r;
+}
+
 // (#4176) Where S0's window stands in for the old water (s0world::Cover): plain water over those columns is not drawn.
 // s0Win is 0 (the default) unless something draws the window and it is live.
 uniform int s0Win;
@@ -202,6 +219,7 @@ void main()
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
     if (hfMode == 1 && fragHF > 0.99) discard; // all three vertices flagged (interpolated 1): a triangle across the seam stays
     if (hfMode == 2 && fragHF < 0.99) discard;
+    if (s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition)) discard; // water only: not oil, lava
     if (s0Win != 0 && fragKind == 0 && s0WinCovers(fragPosition)) discard; // (#4176) S0's there
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
@@ -358,7 +376,10 @@ void main()
     // the real shore. Clamped at 0 it covered whole triangles past the shore, and the foam ran in their 0.5-1 m stairs.
     if (fragGen > 0.5 && fragKind == 0) {
         float shore = 1.0 - smoothstep(0.03, 0.4, fragDepth);
-        float lace = wNoise(p.xz * 1.7 + vec2(time * 0.25, -time * 0.18), 34.0);
+        // (#4847) In the plane of the face's dominant axis (as waveHeight): p.xz alone streaked on the x and z cube faces.
+        vec3 an = abs(cross(dpx, dpy));
+        vec2 uv = an.x > an.y && an.x > an.z ? p.yz : (an.y > an.z ? p.xz : p.xy);
+        float lace = wNoise(uv * 1.7 + vec2(time * 0.25, -time * 0.18), 34.0);
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }

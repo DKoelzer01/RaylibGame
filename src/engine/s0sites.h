@@ -177,6 +177,9 @@ public:
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
     int64_t countedUm(int i, int j) const;               // of a loaded column: the part the window does not simulate
+    // The ground as drawn: the source's bed, or the top of the ground a terrain edit set (no parts, not snapped to the
+    // solver's steps). -1: outside the window.
+    int64_t groundUm(int i, int j) const;
     int rebuilds() const { return nRebuilds; }           // windows built again in place for new floors
     bool visited(int i, int j) const { return waterUm(i, j) >= 0; }
 
@@ -228,7 +231,7 @@ private:
         Built b;
         int ox = 0, oy = 0;
         int64_t at = 0;               // the live window's tick to swap at
-        bool left = false;            // the player left it behind: dropped at `at`
+        bool left = false;            // the player left it behind: dropped at `at`, or once the drops have landed
         std::vector<Known> known;
         swe::RockEdits edits;
         std::vector<std::array<int, 4>> cut;

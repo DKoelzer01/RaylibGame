@@ -1584,7 +1584,7 @@ bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
 }
 
 void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
-    static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000);
+    static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000 && kNetContraptionReachMax == kGantryReach);
     Contraption c;
     c.netId = m.body; c.plotId = m.plot; c.anchor = (int)m.anchor; c.axis = m.axis; c.dir = m.forward ? 1 : -1;
     c.state = m.state; c.progress = (int)m.progress; c.from = (int)m.from; c.rate = m.rate; c.vehicleNetId = m.vehicle;

@@ -91,11 +91,18 @@ Anchor AnchorAt(Vector3 local, float radius);
 // The newest window as s0snapshot.h lays it out: its column (0, 0) is region column (originX, originY).
 struct View {
     const s0snap::Snapshot* now = nullptr;  // null: no window yet
-    const s0snap::Snapshot* prev = nullptr; // the tick before, same origin, for drawing to blend
+    const s0snap::Snapshot* prev = nullptr; // the tick before, same window (generation), for drawing to blend
     int originX = 0, originY = 0;
     Anchor anchor;
     int regionNx = 0, regionNy = 0;
     float floorRadius = 0;
+    // (#5985) Of `now`, and null or 0 with it. The arrays are window * window, indexed as now->col.
+    int window = 0, layers = 0;                    // columns a side; cells up from the floor
+    uint64_t generation = 0;                       // another one: a window built anew (another region, a move, new floors)
+    const std::vector<uint8_t>* loaded = nullptr;  // 1: the window simulates this column
+    const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
+    // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
+    const std::vector<int64_t>* groundUm = nullptr;
 };
 
 // Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
@@ -170,8 +177,8 @@ public:
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
 
     View view() const;
-    // Whether view()'s snapshots also hold the boxes' cells, the falling water and the drops, for a drawer (on unless
-    // switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
+    // Whether view()'s snapshots also hold the boxes' cells, the falling water, the drops and the drawn ground, for a drawer
+    // (on unless switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
     void SetDetail(bool on) { detail = on; }
     // Where S0 stands in for the old water on `body`; false: nowhere (no window, or one with no water or past the player).
     bool Covering(const Planetoid& body, Cover& out) const;
@@ -182,6 +189,9 @@ public:
     // caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
     int64_t Receive(uint64_t tag, int key, double um, uint64_t body = 0, Vector3 at = {});
     std::vector<Refused> TakeRefused();
+    // (#5947) Water that left the window and nobody can hold: back into the column of `at` (body-local) on `body` at the
+    // next step or save. false: no region has that column, nothing taken, the caller still owes it. Waits for the step.
+    bool GiveBack(uint64_t body, Vector3 at, int64_t um);
     const s0sites::Site* site() const; // of the player's region; null: none, or a step is in flight (Wait first)
     int regions() const { return (int)all.size(); }
     bool making() const { return pend != nullptr; }
@@ -225,6 +235,9 @@ private:
     uint64_t failedBody = 0;
     Vector3 failedAt{};
 };
+
+// (#5947) Asked by ForSave: hand what is owed to GiveBack and forget what it takes. The bucket's (terraintool.cpp).
+inline void (*gOwedWater)(World&) = nullptr;
 
 // ---- Game glue: the one World of the running world ----
 void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the start): no S0 round the player

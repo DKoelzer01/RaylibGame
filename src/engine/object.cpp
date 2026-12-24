@@ -341,6 +341,13 @@ void ChunkBatch::draw(const Mesh& mesh, const Matrix& model) {
     else rlDrawVertexArray(0, mesh.vertexCount);
 }
 
+void ChunkBatch::drawPart(const Mesh& mesh, const Matrix& model, int first, int count) {
+    const int* locs = material.shader.locs;
+    if (locs[SHADER_LOC_MATRIX_MODEL] != -1) rlSetUniformMatrix(locs[SHADER_LOC_MATRIX_MODEL], model);
+    if (locs[SHADER_LOC_MATRIX_MVP] != -1) rlSetUniformMatrix(locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(model, viewProjection));
+    if (rlEnableVertexArray(mesh.vaoId)) rlDrawVertexArray(first, count);
+}
+
 void Chunk::drawChunk(const RenderContext& ctx, const Matrix& m) {
     if (!isActive || !hasMesh() || !ctx.terrainMaterial) return;
     if (!visible(ctx, m)) return;

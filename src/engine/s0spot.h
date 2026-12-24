@@ -122,13 +122,19 @@ int64_t Takeable(const Planetoid& body, Vector3 local, float reachM);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 // (#5863) These columns' rock is now this: swe::Hybrid::setColumns (swe_tier.h) for the spot's box, columns and heights in the box
 // frame (ColumnAt). Main thread, applied at once, water volume exact; seen by Query after the next tick.
-// Ground: the whole ground of each column after a terrain edit. Parts: everything solid that stands or hangs in the column
+// Ground: the whole ground of each column after a terrain edit; its height as given (before SnapBedUm) is the drawn
+// ground from then on (inputs().groundUm, unless that is empty). Parts: everything solid that stands or hangs in the column
 // now, placed parts only (an empty list: none left). Neither call needs to know what the other said.
 // Nothing happens without a spot on this body (or when hosting or joined), and for columns outside the box. Not saved, and
 // a build under way does not hear of it: it reads the terrain of its start.
 swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
 // The box's column over a body-local point and the point's height over the box floor, um. False: not over the box.
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm);
+// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
+// kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
+constexpr int kPartCellsPerFrame = 2000;
+constexpr int kPartColumnsPerFrame = 8;
+swe::ColumnsDone SendParts(const Planetoid& body);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
 } // namespace s0spot

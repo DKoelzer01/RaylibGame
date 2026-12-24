@@ -462,8 +462,9 @@ bool NetRead(NetReader& r, MsgContraption& m) {
     m.blob = r.blob(kNetContraptionBlobMax);
     if (rate < -kNetContraptionRateMax || rate > kNetContraptionRateMax) r.ok = false;
     m.rate = (int32_t)rate;
-    if (m.landed > 1 || m.anchor > 1000000 || m.axis > 2 || m.forward > 1 || m.state < 1 || m.state > 3 || m.from > kNetContraptionStrokeMax
-        || (m.state == 3 ? m.progress >= kNetContraptionTurnMax : m.progress > kNetContraptionStrokeMax)) r.ok = false;
+    if (m.landed > 1 || m.anchor > 1000000 || m.axis > 2 || m.forward > 1 || m.state < 1 || m.state > 4 || m.from > kNetContraptionStrokeMax) r.ok = false;
+    if (m.state == 4 ? (int32_t)m.progress < -kNetContraptionReachMax || (int32_t)m.progress > kNetContraptionReachMax
+        : m.state == 3 ? m.progress >= kNetContraptionTurnMax : m.progress > kNetContraptionStrokeMax) r.ok = false;
     if (m.blob.empty() != m.parts.empty()) r.ok = false;
     return Done(r);
 }
@@ -1651,6 +1652,9 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     uint8_t jam = 0; // (#1311) Rotation::Jam
     for (uint8_t i = 1; i <= (uint8_t)Rotation::Jam::Direction; ++i) if (std::strcmp(v.rotJam, Rotation::JamName((Rotation::Jam)i)) == 0) jam = i;
     w.u8(jam); w.vari(v.capacity); w.vari(v.demand);
+    uint8_t limit = 0; // (#5636) Rotation::Limited
+    for (uint8_t i = 1; i < (uint8_t)Rotation::Limited::Count; ++i) if (std::strcmp(v.rotLimit, Rotation::LimitedName((Rotation::Limited)i)) == 0) limit = i;
+    w.u8(limit);
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1695,6 +1699,9 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     v.rotStatus = rs && r.ok ? Rotation::StatusName((Rotation::Status)(rs - 1)) : "";
     v.speedPercent = (int)speed; v.stressPercent = (int)stress;
     v.rotJam = Rotation::JamName((Rotation::Jam)(r.ok ? jam : 0)); v.capacity = (int)capacity; v.demand = (int)demand;
+    const uint8_t limit = r.u8(); // (#5636)
+    if (limit >= (uint8_t)Rotation::Limited::Count) r.ok = false;
+    v.rotLimit = Rotation::LimitedName((Rotation::Limited)(r.ok ? limit : 0));
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -2285,10 +2292,10 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     good.state = 1; good.progress = 2048; good.from = 1024; good.rate = 12750; good.parts = { 1, 2 }; good.blob = { 'x' };
     ASSERT_TRUE(RoundTrip(good, back));
     EXPECT_EQ(back.from, 1024u);
-    for (int bad = 0; bad < 11; ++bad) {
+    for (int bad = 0; bad < 13; ++bad) {
         MsgContraption x = good;
         if (bad == 0) x.state = 0;
-        if (bad == 1) x.state = 4;
+        if (bad == 1) x.state = 5;
         if (bad == 2) x.progress = 2049;
         if (bad == 3) x.state = 3, x.progress = kNetContraptionTurnMax;
         if (bad == 4) x.rate = kNetContraptionRateMax + 1;
@@ -2298,8 +2305,13 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
         if (bad == 8) x.blob.assign(kNetContraptionBlobMax + 1, 0);
         if (bad == 9) x.blob.clear(); // parts without their plot
         if (bad == 10) x.from = 2049;
+        if (bad == 11) x.state = 4, x.progress = (uint32_t)(-kNetContraptionReachMax - 1);
+        if (bad == 12) x.state = 4, x.progress = (uint32_t)(kNetContraptionReachMax + 1);
         EXPECT_FALSE(RoundTrip(x, back)) << bad;
     }
+    good.state = 4; good.progress = (uint32_t)-5120; // (#3839 d) a gantry's progress is signed
+    ASSERT_TRUE(RoundTrip(good, back));
+    EXPECT_EQ((int32_t)back.progress, -5120);
 }
 
 TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)
@@ -3043,6 +3055,13 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
     a.view.demand = -1;
     EXPECT_FALSE(RoundTrip(a, b)) << "a negative SU is refused";
     a.view.demand = 384;
+
+    a.view.rotLimit = "wooden cogwheel"; // (#5636)
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_STREQ(b.view.rotLimit, "wooden cogwheel");
+    a.view.rotLimit = "iron gearbox"; // the last of Rotation::Limited
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_STREQ(b.view.rotLimit, "iron gearbox");
 
     a.view.stressPercent = 10000;
     EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";

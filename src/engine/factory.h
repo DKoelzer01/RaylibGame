@@ -72,6 +72,7 @@ struct MachineView {             // published per machine each tick
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
     const char* rotJam = "";        // (#1311) Rotation::JamName: why its network is jammed ("" if not)
     int capacity = 0, demand = 0;   // (#1311) its network's SU
+    const char* rotLimit = "";      // (#5636) Rotation::LimitedName: the part whose speed limit holds the network back ("" none)
     std::string alt;                // (#2072) the alternate recipe chosen for it ("" the base recipes)
     long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
     std::string runLine;            // (#1401) an alchemy vessel's run line; the host fills it for a client's watched machine ("" none)
@@ -87,6 +88,7 @@ struct RotationView {
     int stressPercent = 0;          // demand / capacity
     int speedPercent = 100;         // the network's stress ratio: every part turns at this share of its nominal speed
     int capacity = 0, demand = 0;   // SU
+    const char* limit = "";         // (#5636) the part whose speed limit holds the network back ("" none)
 };
 
 // A cable's power network, for its look-at panel (#570): what is on it and what flowed in the last step.
