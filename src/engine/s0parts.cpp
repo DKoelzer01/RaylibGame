@@ -389,11 +389,11 @@ TEST(S0Parts, APipeOrAShaftDoesNotDamAChannel) {
     EXPECT_EQ(RunChannel(PartType::Shaft).waterUm, open.waterUm);
 }
 
-// (#6008) A piston across a 1 m channel (row 7: cells 0 and 1), facing +z with a cube to push, laid out as it stands
+// (#6008) A piston across a 1 m channel (row 8: cells 0 and 1), facing +z with a cube to push, laid out as it stands
 // retracted (the cube next to its base) and extended (1 m further). Its base holds; the arm between is no cell.
 TEST(S0Parts, APistonsBaseHoldsAndItsArmDoesNot) {
     {
-        const s0spot::Spot spot(Channel(7, 7));
+        const s0spot::Spot spot(Channel(8, 8));
         PlotSet plots;
         const Plot* pl = OnBed(plots);
         for (int k = -1; k <= 2; ++k) {
@@ -401,14 +401,14 @@ TEST(S0Parts, APistonsBaseHoldsAndItsArmDoesNot) {
             int i, j;
             int64_t z;
             ASSERT_TRUE(spot.ColumnAt(pl->toBody({ 0.5f * kCellSize, 0.5f * kCellSize, (k + 0.5f) * kCellSize }), i, j, z));
-            ASSERT_EQ(j == 7, k == 0 || k == 1);
+            ASSERT_EQ(j == 8, k == 0 || k == 1);
         }
     }
     const auto run = [](int base, int cube) {
         const uint8_t facing = (uint8_t)RotationPlot_OrientFor({ 0, 0, 1 });
-        return RunParts({ Part{ PartType::Piston, { 0, 0, base }, facing, 0 }, Part{ PartType::Cube, { 0, 0, cube }, 0, 0 } }, 7, 7).waterUm;
+        return RunParts({ Part{ PartType::Piston, { 0, 0, base }, facing, 0 }, Part{ PartType::Cube, { 0, 0, cube }, 0, 0 } }, 8, 8).waterUm;
     };
-    const std::vector<int64_t> open = RunParts({}, 7, 7).waterUm;
+    const std::vector<int64_t> open = RunParts({}, 8, 8).waterUm;
     // the base in the channel
     EXPECT_NE(run(0, 1), open);
     EXPECT_NE(run(0, 3), open);
