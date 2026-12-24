@@ -29,7 +29,7 @@ namespace {
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
 constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0terrain's smallest rectangle
 constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
-constexpr int kPartCells = 1000, kPartColumns = 8; // (#5863) a Step's budget for placed parts; 2000 cells took 3-7 ms of the main thread on a budget machine
+constexpr int kPartCells = 1000, kPartColumns = 8; // (#5863) a Step's budget for placed parts; 2000 cells took 2-7 ms of the main thread on a budget machine
 constexpr int kPartColumnsFirst = 2000;            // before a region's first window: nothing there to push water in
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
 // where the old voxel ground and the column's one bed differ, S0's.

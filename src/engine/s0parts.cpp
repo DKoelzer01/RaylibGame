@@ -224,7 +224,8 @@ TEST(S0Parts, ABlockWallHoldsWaterAndRemovingItReleasesIt) {
 }
 
 // (#5863) The narrowest opening in a block wall that passes water depends on where its edges fall among the 1 m columns:
-// 2 blocks (1 m) pass only with the edges on column lines, 3 blocks (1.5 m) fail a quarter block off, 4 (2 m) always pass.
+// 2 blocks (1 m) pass only with the edges on column lines, 3 blocks (1.5 m) fail a quarter column past a line, 4 (2 m)
+// always pass.
 TEST(S0Parts, AnOpeningInABlockWallNeedsAWholeColumnClear) {
     s0spot::Inputs flat = Flat();
     flat.floorRadius = kR; // Flat()'s floor is 1% further out than its columns' radius: 1 m of plot would be 0.99 column

@@ -30,6 +30,7 @@ constexpr float kFillM = 3.5f;    // the pool ends where the bed upstream is thi
 constexpr float kRiseM = 1.0f;    // the water at the wall rises this much before the blocks come out
 constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
 constexpr float kSearchM = 1600.0f; // round the start; past 500 m the game makes a new region there
+constexpr double kStillM3 = 0.5;  // the settled reach below the wall changes less than this: more gained is water passing
 
 // The river's own frame at the site: s metres downstream, t metres across, altitude above sea level.
 struct Site {
@@ -328,6 +329,30 @@ SCENARIO("world/s0-window-dam") {
         c.check("the water rose behind the wall", behind > st->behind0 + 30.0 && depth > st->atWall0 + 0.4, TextFormat("%.1f m3, %.2f m", behind - st->behind0, depth - st->atWall0));
         return true;
     });
+    // the reach below is still running out: no gain there says anything until it has stopped
+    s.step("the reach below drains", 600.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        Hurry(c, 10);
+        const int64_t now = Ticks();
+        if (st->mark == 0) {
+            st->mark = (double)now;
+            st->tick0 = now;
+            st->markBelow = Below(st->at);
+        }
+        if (now - (int64_t)st->mark < 200) return false; // 5 s of water
+        const double below = Below(st->at), change = below - st->markBelow, simS = (double)(now - st->tick0) * 0.025;
+        char t[160];
+        snprintf(t, sizeof t, "drain +%.0f s water: below %.2f m3, %+.2f m3 in 5 s", simS, below, change);
+        c.note(t);
+        if (std::fabs(change) >= kStillM3 && simS < 300.0) {
+            st->mark = (double)now;
+            st->markBelow = below;
+            return false;
+        }
+        c.metric("water time for the reach below to settle", simS, "s");
+        c.check("the reach below the wall settled", std::fabs(change) < kStillM3, std::to_string(change));
+        return true;
+    });
     s.step("world idle, record", 200.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         c.waitingFor("an idle world");
@@ -345,8 +370,9 @@ SCENARIO("world/s0-window-dam") {
         c.metric("held: gain below the wall in 5 s", gain, "m3");
         c.metric("held: water below", Below(st->at), "m3");
         c.metric("held: depth at the wall's line, 4 m upstream", DepthAt(st->at, -4.0f), "m");
-        c.check("the river below the wall fell", Below(st->at) < 0.5 * st->below0, TextFormat("%.1f of %.1f", Below(st->at), st->below0));
-        c.check("the wall holds", gain < 2.0, std::to_string(gain));
+        // a steady leak would settle too: the reach has to be nearly empty as well
+        c.check("the river below the wall fell", Below(st->at) < 0.1 * st->below0, TextFormat("%.1f of %.1f", Below(st->at), st->below0));
+        c.check("the wall holds", gain < kStillM3, std::to_string(gain));
         return true;
     });
     s.step("take one block out", 30.0, [st](ScenarioCtx& c) {
@@ -365,7 +391,7 @@ SCENARIO("world/s0-window-dam") {
         c.metric("one block out: gain below in 5 s", gain, "m3");
         c.metric("one block out: depth 3 m below", DepthAt(st->at, 3.0f), "m");
         c.metric("one block out: depth 4 m upstream", DepthAt(st->at, -4.0f), "m");
-        c.note(gain > 2.0 ? "one block out: water passes" : "one block out: NOTHING passes (a 1 m column stays solid while any block overlaps it)");
+        c.note(gain > kStillM3 ? "one block out: water passes" : "one block out: NOTHING passes (a 1 m column stays solid while any block overlaps it)");
         c.grab("one_block");
         st->removed = 0;
         st->mark = -1.0;
@@ -380,7 +406,7 @@ SCENARIO("world/s0-window-dam") {
             char t[160];
             snprintf(t, sizeof t, "gap of %d blocks (%.1f m): gain below in 3 s %.2f m3", st->removed, st->removed * kCellSize, gain);
             c.note(t);
-            if (gain > 3.0) st->passedAt = st->removed;
+            if (gain > kStillM3) st->passedAt = st->removed;
         }
         if (st->passedAt || st->removed >= 8) return true;
         const int mid = (int)st->stacks.size() / 2;
@@ -528,6 +554,7 @@ SCENARIO("world/s0-window-parts-cost") {
         for (int y = 1; y <= 8; ++y)
             for (int q = 0; q < 50; ++q) { put(q + 4, y, 4); put(q + 4, y, 53); put(4, y, q + 4); put(53, y, q + 4); }
         c.metric("blocks placed", placed, "");
+        c.check("all the blocks are placed", placed == 50 * 50 + 8 * 196, std::to_string(placed)); // the corners once
         return true;
     });
     s.step("settle", 200.0, [](ScenarioCtx& c) {
@@ -561,6 +588,11 @@ SCENARIO("world/s0-window-parts-cost") {
         c.metric("20 single blocks: s0: placed parts, mean", Profiler_ZoneMeanMs("s0: placed parts"), "ms");
         const int64_t err = MassErrorUm();
         c.check("exact mass", err == 0, std::to_string(err));
+        // nothing was dug: every changed column is one with parts, and the 25 x 25 m floor covers at least 625
+        const s0world::World* w = s0world::Active();
+        const size_t changed = w && w->site() ? w->site()->changedColumns() : 0;
+        c.metric("columns with parts in S0", (double)changed, "");
+        c.check("the parts reached S0 water", changed >= 625, std::to_string(changed));
         s0world::Reset();
         s0world::SetWorldSetting(false);
         return true;
