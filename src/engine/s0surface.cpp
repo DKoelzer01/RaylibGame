@@ -513,7 +513,7 @@ WindowStats gStats;
 bool gWindowDrawn = false; // in this frame
 
 bool On() {
-    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW");
+    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW") || s0world::Only(); // (#4176) S0 only draws its window
     return on;
 }
 
