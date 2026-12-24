@@ -134,8 +134,34 @@ std::vector<int64_t> OutletLevels(const Config& cfg, const ColumnSource& src, in
     }
     if (in.outlets.empty()) return {};
     const Profile p = SteadyProfile(in);
+    // One level where a river crosses: its sections there hold a few of the columns each. The middle one, by the water they carry.
     std::vector<int64_t> level(col.size(), -1);
-    for (const int q : outlets) level[(size_t)q] = p.levelUm[(size_t)(q / W + kBeyond) * E + (q % W + kBeyond)];
+    std::vector<int> left = outlets;
+    while (!left.empty()) {
+        std::vector<int> run{ left.back() };
+        left.pop_back();
+        for (size_t n = 0; n < run.size(); ++n)
+            for (size_t k = left.size(); k-- > 0;) {
+                if (std::abs(left[k] % W - run[n] % W) > 1 || std::abs(left[k] / W - run[n] / W) > 1) continue;
+                run.push_back(left[k]);
+                left.erase(left.begin() + (long)k);
+            }
+        std::vector<std::pair<int64_t, __int128>> found; // level, depth^(5/3)
+        __int128 all = 0, upTo = 0;
+        for (const int q : run) {
+            const int64_t l = p.levelUm[(size_t)(q / W + kBeyond) * E + (q % W + kBeyond)], d = col[(size_t)q].depthUm;
+            const __int128 c = swe::CbrtE4(d);
+            if (l < 0 || d <= 0) continue;
+            found.push_back({ l, c * c * d });
+            all += found.back().second;
+        }
+        std::sort(found.begin(), found.end());
+        for (const auto& [l, share] : found)
+            if ((upTo += share) * 2 >= all) {
+                for (const int q : run) level[(size_t)q] = l;
+                break;
+            }
+    }
     return level;
 }
 
