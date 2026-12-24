@@ -34,6 +34,12 @@
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
 //
+// Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
+// (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
+// (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
+// sent, so a window strip built later has it although its source is older.
+// The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
+//
 // The ground and water come from a s0sites::ColumnSource. The game has none yet, so without SetMaker nothing changes.
 // To plug the planet source in (once, at start-up):
 //
@@ -65,7 +71,9 @@
 
 class JobSystem;
 class Planetoid;
+class PlanetField;
 class Scene;
+struct TerrainEdit;
 
 namespace s0world {
 
@@ -174,6 +182,9 @@ public:
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
     // Terrain edits of region columns of the player's region (s0sites::Site::setColumns), at the next step.
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
+    // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
+    void TerrainEdited(const Planetoid& body, Vector3 local, float radius);
+    int waitingBlocks() const; // marked and not yet rescanned
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
 
     View view() const;
@@ -211,6 +222,8 @@ private:
     int Kept(const Planetoid& body, Vector3 local, float radius) const; // the saved region to build here; -1: none
     void Flush(const std::function<void(Own&, Sim&)>& fn);
     void Poll();
+    static void Mark(Own& r, Vector3 local, float radius);
+    void ScanEdited(const Planetoid& body, const PlanetField& field); // one block
     void Submit(Own& r, int ticks);
     void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
@@ -228,6 +241,8 @@ private:
     uint64_t nBehind = 0;
     std::vector<Refused> refused;
     Saved kept; // loaded and not built yet
+    struct Stroke { uint64_t body; Vector3 at; float radius; };
+    std::vector<Stroke> early; // strokes made while `pend` was building
     uint64_t handedTag = 0;  // the last NewColumns: its region and cover (0: nothing was covered)
     Cover handed;
     std::shared_ptr<Pending> pend;
@@ -243,6 +258,8 @@ inline void (*gOwedWater)(World&) = nullptr;
 void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the start): no S0 round the player
 // Once per frame after the frame's sim steps; body null: no ground near. Off without RAYLIBGAME_WATER_S0 or when not single player.
 void Frame(const Planetoid* body, Vector3 local, double simS);
+// Terrain strokes of `body` (AfterTerrainEdits calls it); till strokes change no ground. Nothing without a World.
+void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
 void Reset(); // the world goes (unload, load): every region and its water with it (not saved yet)
 const World* Active(); // null: none
 void SetDrawn(bool on); // something draws the window (off at the start): the old water under it is switched off
