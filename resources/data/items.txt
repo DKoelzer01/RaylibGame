@@ -431,6 +431,10 @@ shaft            | Shaft            | 256 | 150,112, 70 | Mechanical power: carr
 cogwheel         | Cogwheel         | 256 | 160,120, 76 | A shaft with a small cog: meshes with a cog beside it (turning the other way) and drives a large cogwheel set diagonally at half speed.
 large_cogwheel   | Large cogwheel   | 256 | 150,108, 66 | A big cog: driven diagonally by a small cogwheel, it turns at half the speed.
 gearbox          | Gearbox          | 64  | 150,112, 70 | Takes rotation round a corner: joins the shafts on its four sides (opposite sides turn opposite ways).
+steel_shaft      | Steel shaft      | block | 112,122,148 | A steel shaft: carries rotation as a wooden one does, up to 1024 RPM instead of 128.
+steel_cogwheel   | Steel cogwheel   | block | 122,132,158 | A small steel cog: meshes as the wooden one does, up to 1024 RPM instead of 128.
+steel_large_cogwheel | Steel large cogwheel | block | 102,112,138 | A big steel cog: driven diagonally by a small cogwheel, up to 1024 RPM instead of 128.
+steel_gearbox    | Steel gearbox    | block | 112,122,148 | A steel gearbox: joins the shafts on its four sides, up to 1024 RPM instead of 128.
 iron_shaft       | Iron shaft       | block | 150,156,168 | An iron shaft: carries rotation as a wooden one does, up to 256 RPM instead of 128.
 iron_cogwheel    | Iron cogwheel    | block | 160,166,178 | A small iron cog: meshes as the wooden one does, up to 256 RPM instead of 128.
 iron_large_cogwheel | Iron large cogwheel | block | 140,146,158 | A big iron cog: driven diagonally by a small cogwheel, up to 256 RPM instead of 128.

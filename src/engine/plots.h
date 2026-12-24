@@ -188,13 +188,16 @@ inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartTy
 inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
 inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
-// (#5636) The rotation parts that also come in iron: Part::material 1. Anything else is wood (older worlds left the build
-// tool's last shape material in the byte).
+// (#5636, #5966) The rotation parts that also come in metal: Part::material 1 iron, 2 steel. Anything else is wood (older
+// worlds left the build tool's last shape material in the byte).
 inline bool IsMetalRotationType(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox; }
 inline bool IsIronPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 1; }
-const char* IronPartItem(PartType t);                        // "iron_shaft", ...; nullptr: it has no iron variant
-bool IronPart_ItemType(const std::string& item, PartType& t); // the reverse
+inline bool IsSteelPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 2; }
+inline bool IsMetalPart(const Part& p) { return IsIronPart(p) || IsSteelPart(p); }
+const char* MetalPartItem(PartType t, int material);          // "iron_shaft", "steel_shaft", ...; nullptr: no such variant
+bool MetalPart_ItemType(const std::string& item, PartType& t, int& material); // the reverse
 constexpr Color kIronPartColor = { 150, 156, 168, 255 };
+constexpr Color kSteelPartColor = { 112, 122, 148, 255 };     // (#5966) a darker blue-grey than iron (GUESS)
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
 // A cell's solid shape in cell space [0,1]^3: the cube cut by up to two half-spaces
