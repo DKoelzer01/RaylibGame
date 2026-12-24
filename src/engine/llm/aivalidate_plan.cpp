@@ -493,7 +493,7 @@ TEST(AiPlanSentencePrompt, Rejects) {
     expectReject(ctx, "");
     expectReject(ctx, std::string(301, 'a'));
     expectReject(ctx, "two\nlines");
-    expectReject(ctx, "bad\x7fbyte");
+    expectReject(ctx, "bad\x7f" "byte");
     { PlanCtx bad = ctx; bad.purposes = {"9farm"}; expectReject(bad, "a farm"); }
     { PlanCtx bad = ctx; bad.sizes = {"bad-size"}; expectReject(bad, "a farm"); }
     { PlanCtx bad = ctx; bad.roofs = {"round"}; expectReject(bad, "a farm"); }
