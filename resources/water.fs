@@ -41,6 +41,14 @@ uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's 
 uniform float s0Top;             // the box's height (m)
 uniform vec2 s0Origin;           // the box's column (0, 0) corner, columns east and north of s0Anchor
 uniform sampler2D s0Floor;       // a texel per column: old water lower than this (m over the box's floor) stays, 1e9 past the box
+// (#6014) 1 while S0's own surface is drawn: foam where its falls land, a texel per column (fallfoam.h).
+uniform int s0FoamOn;
+uniform sampler2D s0Foam;
+// p in the box's columns, as s0surface::Local backwards.
+vec2 s0Column(vec3 p) {
+    vec3 d = p - s0Anchor;
+    return vec2(dot(d, s0East), dot(d, s0North)) / (s0Frame.y + dot(d, s0Up)) * s0Frame.x - s0Origin;
+}
 bool s0Covered(vec3 p) {
     vec3 d = p - s0Anchor;
     float h = dot(d, s0Up);
@@ -392,6 +400,18 @@ void main()
     }
     color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
     alpha = mix(alpha, 0.9, foam);
+    if (s0FoamOn != 0 && fragKind == 0) {
+        // (#6014) Not on the water hanging down a cliff: the sheet is over it.
+        float flat_ = smoothstep(0.3, 0.7, dot(normalize(fragNormal), normalize(s0Up)));
+        vec2 c = s0Column(fragPosition);
+        float fed = texture(s0Foam, c / vec2(textureSize(s0Foam, 0))).r * flat_;
+        if (fed > 0.0) {
+            float churn = 0.6 * wNoise(c * 2.0 + vec2(time * 0.7, -time * 0.5), 34.0) + 0.4 * wNoise(c * 5.0 - time * 1.3, 34.0);
+            float white = smoothstep(0.05, 0.55, fed * (0.55 + 0.9 * churn));
+            color = mix(color, vec3(0.75, 0.82, 0.85) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, white);
+            alpha = mix(alpha, 0.95, white);
+        }
+    }
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
     float fluidGlow = fluidGlows[clamp(fragKind, 0, 7)];
     if (fluidColor.a > 0.0) {

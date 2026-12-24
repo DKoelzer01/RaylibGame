@@ -3,7 +3,7 @@
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 fragUV;
-in vec4 fragColor;
+in vec4 fragColor; // a: over 0.5 sheet (S0's: 0.5 + half its share of the flow, fallstrands::Share), 0 foam
 
 uniform float time;
 uniform vec3 sunDir;      // towards the sun
@@ -57,6 +57,7 @@ void main() {
         float streak = noise(vec2(fragUV.x * 22.0, phase * 3.0));
         float fine = noise(vec2(fragUV.x * 61.0, phase * 9.0));
         float white, fadeIn;
+        float flow = s0Sheet != 0 ? clamp(fragColor.a * 2.0 - 1.0, 0.0, 1.0) : 1.0; // (#6033)
         if (s0Sheet != 0) {
             float turnM = mix(0.8, 2.5, smoothstep(0.05, 0.6, fragColor.b)); // GUESS: metres fallen until fully there
             float turned = smoothstep(0.0, turnM, fallen);
@@ -66,10 +67,11 @@ void main() {
             white = clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s) + 0.3 * (1.0 - smoothstep(0.0, 0.12, s)), 0.0, 1.0);
             fadeIn = smoothstep(0.0, 0.03, s + 0.03);
         }
-        col = mix(water, foam, white);
+        white *= mix(0.15, 1.0, flow);                  // (#6033) little water: a dark wet streak, not white
+        col = mix(mix(vec3(0.10, 0.14, 0.16), water, flow), foam, white);
         float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
         edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
-        alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn;
+        alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn * mix(0.35, 1.0, flow);
     } else {
         // The foam where it lands: churning rings fading out from the middle.
         vec2 c = fragUV - 0.5;
