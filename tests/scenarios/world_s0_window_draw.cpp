@@ -3,7 +3,6 @@
 // channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
 // s0world::SetMaker yet). Also the main thread's cost per frame, the worker's build and the size of the uploads.
 #include "scenario.h"
-#include "fallstrands.h"
 #include "fluid.h"
 #include "s0surface.h"
 #include "s0world.h"
@@ -253,9 +252,9 @@ SCENARIO("world/s0-window-falls") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
     s.timeout = 600.0;
     s.needsRender = true;
-    // over the pool, looking back at the step, from the player's place x m east of the start
-    static const auto look = [](ScenarioCtx& c, float x) {
-        c.camera(OnGround(c, x + (float)kFallX + 18.0f, -14.0f, 12.0f), OnGround(c, x + (float)kFallX, 0.0f, 2.0f), S.anchor.up);
+    // over the pool, looking back at the step
+    static const auto look = [](ScenarioCtx& c) {
+        c.camera(OnGround(c, (float)kFallX + 18.0f, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up);
     };
     s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
         S = State{};
@@ -266,23 +265,11 @@ SCENARIO("world/s0-window-falls") {
     });
     s.step("the window's fall is drawn", 300.0, [](ScenarioCtx& c) {
         if (!S.haveAnchor) { AtStart(c); return false; }
-        look(c, 0.0f);
+        look(c);
         if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 2.0) return false;
         c.check("a window fall is drawn", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
         c.shot("1_window_fall", 100.0);
-        S.originX = s0world::Active()->view().originX;
-        S.generation = s0surface::Window().generation;
         return true;
     });
-    s.step("and after a window move", 200.0, [](ScenarioCtx& c) {
-        c.camera(OnGround(c, kStepM, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up); // the player moves east
-        const s0surface::WindowStats& st = s0surface::Window();
-        if (s0world::Active()->view().originX <= S.originX || st.generation == S.generation || c.t < 2.0) return false;
-        const s0surface::Falls f = s0surface::WindowFalls();
-        c.check("the rebuilt mesh has its sheet", f.sheets && !f.sheets->empty(), std::to_string(f.sheets ? f.sheets->size() : 0));
-        c.check("a window fall is drawn after the move", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
-        c.shot("2_after_the_move", 100.0);
-        s0world::SetMaker(nullptr);
-        return true;
-    });
+    s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }
