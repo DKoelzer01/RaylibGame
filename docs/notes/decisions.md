@@ -2011,6 +2011,14 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   menu row. Low turns bloom off; render scale stays a manual setting.
 - Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
 
+## Graphics preset row in the settings menu: Low and High (user, 2026-12-23, 23:38 CST, #4888)
+- The settings menu gets one preset row with Low and High. High = today's defaults. Low = shadow map 1024, trees 800 m,
+  grass 60 m, bloom off; render scale stays manual. Medium can come later, once it has been measured.
+- Picking a preset overwrites the individual settings; changing one of them afterwards shows "Custom".
+- Rejected for now: no row at all, and Low / Medium / High at once (no measurements for a Medium yet).
+- Planner's call, revertible: the minimum settings preset also draws trees to 800 m (it was 2000 m), after a picture check
+  that every tree a player can reach still draws; the perf baselines are re-measured when it lands.
+
 ## Lower presets: slower far shadows, a Minimal shadow level, 28 ms and a 30 FPS lock (user, 2026-12-21, evening, #4881, #4888)
 - **Shadows**, the user's words: "Distant shadow updates could be every other frame or every 3rd/4th frame on lower
   presets if needed; I imagine for minimum specs, a shadows "Off/Minimal" option would be best that keeps only the bare
@@ -2253,11 +2261,26 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Waterfalls:** "The waterfalls can still be the old system waterfalls for now - once we switch on S0 water, it should be
   replaced with the simulated falls and particles instead." No new drawn look for falls outside S0.
 
+## Waterfalls: one simulation for every flow, likely drawn as Gaussian splats (user, 2026-12-24, 00:14 CST, #6033)
+- The user's words: "It shouldnt make a full fall if it isn't enough flow to separate from the rock it is running over", and
+  "A trickle vs a massive fall should be simulated the same way, but the rendering would likely be handled by Gaussian splats".
+- So no separate trickle, strand and fall modes: clinging to the rock and leaving it follow from flow and speed in one rule.
+- For water falls this is an exception to "splats stay out of lit-world geometry" (2026-12-20, #3834).
+- **Detail levels (user, 2026-12-24, 00:17 CST):** minimum settings may turn the splats off entirely; low settings use larger
+  splats with less detail; high is full detail.
+- Planner, revertible: with the splats off, S0's plain sheet stays as the simple fall. It must still follow the flow (a
+  trickle never draws a full sheet), because S0 has to look finished without particles (2026-12-21).
+- Planner's reading, revertible: S0 decides the amount; light points without mass carry it over the rock; the splats have
+  thickness and a normal and are shaded as the river is. A prototype has to prove look and cost first. If dense water does
+  not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 is a condition for S0 as the default.
+
 ## S0 water becomes the default early (user, 2026-12-22, 21:37 CST, #4176, #5335, #5655)
 - S0 becomes the default once (a) everything in the game that uses water works with it (digging, pumps, wheels, buckets, lava,
   saving, all rivers and lakes) and (b) its look is in (simulated falls and particles). Caves and upper floors (#5335),
   speed, stability and multiplayer continue after that. This replaces "#5335 before any wider use" (same day, 17:26 CST) and
   the order of 2026-12-21.
+- **Amended (user, 2026-12-24, 00:27 CST, #5064, #5065):** the separate particle work for splashes and shores may follow
+  after S0 is the default. The simulated falls, drawn as splats with their mist and spray (#6033), still come before it.
 - The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
   planning ahead of time". Terrain and water plan the merge now.
 - Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
