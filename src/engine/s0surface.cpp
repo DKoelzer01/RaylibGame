@@ -941,11 +941,12 @@ void EndFrame() {
         const int64_t now = spot ? spot->snapshot().tick : -1;
         const ProbeRow &a = gProbe[1], &l = gProbe[0], &r = gProbe[2];
         fprintf(stderr, "FRONT %ld %s drawn %d snapTick %lld meshTick %lld lag %lld sinceBreak %.3f solver %.3f vAny %.3f v2cm %.3f line %.3f line2cm %.3f "
-                "gapAny %.3f gap2cm %.3f gapLine %.3f gapLine2cm %.3f | y-3 %.3f %.3f %.3f | y+3 %.3f %.3f %.3f\n",
+                "gapAny %.3f gap2cm %.3f gapLine %.3f gapLine2cm %.3f | y-3 %.3f %.3f %.3f | y+3 %.3f %.3f %.3f | side2cm y-3 %.3f %.3f y+3 %.3f %.3f\n",
                 ++frame, gProbeT0 < 0 ? "hold" : "wave", (int)gProbeShown, (long long)now, (long long)gProbeMeshTick, (long long)(now - gProbeMeshTick),
                 gProbeT0 < 0 ? -1.0 : (double)(now - gProbeT0) * 0.025, a.solver, a.vAny, a.v2cm, a.line, a.line2cm,
                 a.vAny - a.solver, a.v2cm - a.solver, a.line - a.solver, a.line2cm - a.solver,
-                l.solver, l.vAny - l.solver, l.v2cm - l.solver, r.solver, r.vAny - r.solver, r.v2cm - r.solver);
+                l.solver, l.vAny - l.solver, l.v2cm - l.solver, r.solver, r.vAny - r.solver, r.v2cm - r.solver,
+                l.line2cm, l.line2cm - l.solver, r.line2cm, r.line2cm - r.solver);
         gProbeShown = false;
     }
     s0world::SetDrawn(gWindowDrawn);
