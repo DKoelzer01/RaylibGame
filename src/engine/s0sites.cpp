@@ -1841,7 +1841,10 @@ TEST(S0Sites, AFloodDownASlopeDoesNotBackUpAtTheWindowsEdge) {
         if (t == 2400) first = edge;
         worst = std::max(worst, edge);
     }
-    std::printf("s0sites slope flood: edge %.4f m at 1 min, %.4f m at most after\n", (double)first / 20e6, (double)worst / 20e6);
+    int64_t end = 0;
+    for (int j = 90; j < 110; ++j) end += s.waterUm(127, j);
+    std::printf("s0sites slope flood: edge %.4f m at 1 min, %.4f m at 10 min, %.4f m at most after 1 min\n", (double)first / 20e6,
+                (double)end / 20e6, (double)worst / 20e6);
     EXPECT_LT(worst, first + 20 * 20000);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.totalUm() + s.ledger().evaporated, poured);
@@ -2036,6 +2039,35 @@ std::function<Column(int, int)> River(int x0, int x1) {
         c.riverMm3s = s0sites::InflowMm3s(6000, 500000, 5000);
         return c;
     };
+}
+
+// (#6047, board 9289) A dam break upstream of a river's exit: what it loses as left over what the river alone loses.
+TEST(S0Sites, ADamBreakAtARiverExitMeasured) {
+    for (const bool walled : { true, false }) {
+        auto src = std::make_shared<FnSource>([walled](int i, int j) {
+            Column c = River(0, 512)(i, j);
+            if (c.flow == Flow::None && walled) c.bedUm = j >= 90 && j < 110 ? 5000000 : 9000000;
+            return c;
+        });
+        Site base(Small(), src), s(Small(), src);
+        base.update(100, 100);
+        s.update(100, 100);
+        for (int t = 0; t < 1200; ++t) base.tick(), s.tick();
+        int64_t released = 0;
+        for (int j = 90; j < 110; ++j)
+            for (int i = 96; i < 116; ++i) released += s.pourUm(i, j, 2000000);
+        const int64_t left0 = s.ledger().leftEdges - base.ledger().leftEdges, sunk0 = s.ledger().sunk;
+        for (int t = 1; t <= 24000; ++t) {
+            base.tick();
+            s.tick();
+            if (t % 2400 && t != 1200) continue;
+            std::printf("s0sites exit break, %s, %.1f min: released %.1f m^3, left over the river's %.1f, sunk %.1f, river left %.1f\n",
+                        walled ? "walled valley" : "open plain", t / 2400.0, released * 1e-6,
+                        (s.ledger().leftEdges - base.ledger().leftEdges - left0) * 1e-6, (s.ledger().sunk - sunk0) * 1e-6,
+                        base.ledger().leftEdges * 1e-6);
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 TEST(S0Sites, TheSourceRule) {
