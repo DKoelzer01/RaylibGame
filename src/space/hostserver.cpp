@@ -6159,6 +6159,7 @@ TEST(HostGuard, AStallsBacklogIsNotAFloodButABurstThatArrivedAtOnceIs) {
     EXPECT_EQ(Host_GuardKicks(), kicks + 1);
     peers.erase(conn); remotes.erase(id);
 }
+#ifdef RAYLIBGAME_GNS // (no transport without it)
 // (#3839) A drive that will not lift tells a joined player nearby why, over the loopback transport.
 TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
     std::string error;
@@ -6227,4 +6228,5 @@ TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
     Net_Shutdown();
     EXPECT_EQ(heard, (std::vector<std::string>{ "Nothing to move" })) << "once, not once a retry";
 }
+#endif
 #endif
