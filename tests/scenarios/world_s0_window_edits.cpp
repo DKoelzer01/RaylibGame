@@ -25,9 +25,9 @@
 
 namespace {
 
-constexpr float kCrestM = 2.8f;   // the wall's top over the river bed under it
-constexpr float kFillM = 2.0f;    // the pool ends where the bed upstream is this far over the bed at the wall
-constexpr float kRiseM = 0.8f;    // the water at the wall rises this much before the blocks come out
+constexpr float kCrestM = 4.5f;   // the wall's top over the river bed under it
+constexpr float kFillM = 3.5f;    // the pool ends where the bed upstream is this far over the bed at the wall
+constexpr float kRiseM = 1.0f;    // the water at the wall rises this much before the blocks come out
 constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
 constexpr float kSearchM = 1600.0f; // round the start; past 500 m the game makes a new region there
 
@@ -316,7 +316,7 @@ SCENARIO("world/s0-window-dam") {
                      Behind(k), Below(k), DepthAt(k, 3.0f));
             c.note(t);
         }
-        if ((simS < 40.0 || depth < std::min((double)kCrestM - 0.6, st->atWall0 + kRiseM)) && simS < 900.0) return false;
+        if ((simS < 5.0 || depth < st->atWall0 + kRiseM) && simS < 900.0) return false;
         const double behind = Behind(k), below = Below(k);
         c.metric("water time to fill", simS, "s");
         c.metric("after the rise: water behind", behind, "m3");
@@ -325,7 +325,6 @@ SCENARIO("world/s0-window-dam") {
         c.metric("after the rise: depth 4 m upstream", depth, "m");
         c.metric("after the rise: depth 3 m below", DepthAt(k, 3.0f), "m");
         c.check("the water rose behind the wall", behind > st->behind0 + 30.0 && depth > st->atWall0 + 0.4, TextFormat("%.1f m3, %.2f m", behind - st->behind0, depth - st->atWall0));
-        c.check("the river below the wall fell", below < 0.5 * st->below0, TextFormat("%.1f of %.1f", below, st->below0));
         return true;
     });
     s.step("world idle, record", 200.0, [st](ScenarioCtx& c) {
@@ -343,6 +342,9 @@ SCENARIO("world/s0-window-dam") {
         if (c.t < 5.0) return false;
         const double gain = Below(st->at) - st->markBelow;
         c.metric("held: gain below the wall in 5 s", gain, "m3");
+        c.metric("held: water below", Below(st->at), "m3");
+        c.metric("held: depth at the wall's line, 4 m upstream", DepthAt(st->at, -4.0f), "m");
+        c.check("the river below the wall fell", Below(st->at) < 0.5 * st->below0, TextFormat("%.1f of %.1f", Below(st->at), st->below0));
         c.check("the wall holds", gain < 2.0, std::to_string(gain));
         return true;
     });
@@ -355,11 +357,11 @@ SCENARIO("world/s0-window-dam") {
         st->markBelow = Below(st->at);
         return true;
     });
-    s.step("10 s with one block out", 40.0, [st](ScenarioCtx& c) {
+    s.step("5 s with one block out", 40.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
-        if (c.t < 10.0) return false;
+        if (c.t < 5.0) return false;
         const double gain = Below(st->at) - st->markBelow;
-        c.metric("one block out: gain below in 10 s", gain, "m3");
+        c.metric("one block out: gain below in 5 s", gain, "m3");
         c.metric("one block out: depth 3 m below", DepthAt(st->at, 3.0f), "m");
         c.metric("one block out: depth 4 m upstream", DepthAt(st->at, -4.0f), "m");
         c.note(gain > 2.0 ? "one block out: water passes" : "one block out: NOTHING passes (a 1 m column stays solid while any block overlaps it)");
@@ -368,14 +370,14 @@ SCENARIO("world/s0-window-dam") {
         st->mark = -1.0;
         return true;
     });
-    // whole stacks (bed to crest) from the middle outward, 4 s apart, until water passes
+    // whole stacks (bed to crest) from the middle outward, 3 s apart, until water passes
     s.step("widen the hole until water passes", 200.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
-        if (st->mark >= 0.0 && c.t - st->mark < 4.0) return false;
+        if (st->mark >= 0.0 && c.t - st->mark < 3.0) return false;
         if (st->mark >= 0.0) {
             const double gain = Below(st->at) - st->markBelow;
             char t[160];
-            snprintf(t, sizeof t, "gap of %d blocks (%.1f m): gain below in 4 s %.2f m3", st->removed, st->removed * kCellSize, gain);
+            snprintf(t, sizeof t, "gap of %d blocks (%.1f m): gain below in 3 s %.2f m3", st->removed, st->removed * kCellSize, gain);
             c.note(t);
             if (gain > 3.0) st->passedAt = st->removed;
         }
@@ -400,11 +402,11 @@ SCENARIO("world/s0-window-dam") {
     });
     s.step("water goes through", 80.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
-        if (c.t < 20.0) return false;
+        if (c.t < 12.0) return false;
         const double gain = Below(st->at) - st->markBelow, depth = DepthAt(st->at, 3.0f);
         c.metric("blocks-wide gap at which water first passed (0: not by 8)", st->passedAt, "");
-        c.metric("4 m gap: gain below in 20 s", gain, "m3");
-        c.metric("4 m gap: change behind in 20 s", Behind(st->at) - st->behind0, "m3");
+        c.metric("4 m gap: gain below in 12 s", gain, "m3");
+        c.metric("4 m gap: change behind in 12 s", Behind(st->at) - st->behind0, "m3");
         c.metric("4 m gap: depth 3 m below", depth, "m");
         c.metric("4 m gap: depth 4 m upstream", DepthAt(st->at, -4.0f), "m");
         c.check("water goes through the gap", gain > 10.0 && depth > 0.1, std::to_string(gain));
