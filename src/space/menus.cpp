@@ -693,14 +693,14 @@ void Settings_FillLow(GameSettings& s) {
 
 void Settings_FillQualityPreset(GameSettings& s, int preset) {
     if (preset == 0) { // Low
-        s.bloom = false; s.treeDist = 800; s.grassDist = 60;
+        s.bloom = false; s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
     } else { // High: today's defaults
         s.bloom = true; s.treeDist = 2000; s.grassDist = 100;
     }
 }
 
 int Settings_QualityPresetOf(const GameSettings& s) {
-    if (!s.bloom && s.treeDist == 800 && s.grassDist == 60) return 0; // Low
+    if (!s.bloom && s.treeDist == kLowTreeDist && s.grassDist == kLowGrassDist) return 0; // Low
     if (s.bloom && s.treeDist == 2000 && s.grassDist == 100) return 1; // High
     return 2; // Custom
 }
@@ -1164,7 +1164,7 @@ TEST(Settings, QualityPresetLowHighAndCustom) {
     EXPECT_EQ(Settings_QualityPresetOf(d), 1);
     GameSettings s = d;
     Settings_FillQualityPreset(s, 0);
-    EXPECT_FALSE(s.bloom); EXPECT_EQ(s.treeDist, 800); EXPECT_EQ(s.grassDist, 60);
+    EXPECT_FALSE(s.bloom); EXPECT_EQ(s.treeDist, kLowTreeDist); EXPECT_EQ(s.grassDist, kLowGrassDist);
     EXPECT_EQ(Settings_QualityPresetOf(s), 0);
     EXPECT_EQ(s.ssao, d.ssao); EXPECT_EQ(s.shadowQuality, d.shadowQuality); EXPECT_EQ(s.terrainDetail, d.terrainDetail);
     EXPECT_EQ(s.treeNear, d.treeNear); EXPECT_EQ(s.terrainAniso, d.terrainAniso);
@@ -1281,12 +1281,12 @@ TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
     const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_quality_preset";
     fs::create_directories(dir);
     fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
-    settings.bloom = false; settings.treeDist = 800; settings.grassDist = 60;
+    settings.bloom = false; settings.treeDist = kLowTreeDist; settings.grassDist = kLowGrassDist;
     settings.vsync = false; // Settings_Load applies it, and there is no window here
     Settings_Save();
     settings = GameSettings{};
     Settings_Load();
-    EXPECT_FALSE(settings.bloom); EXPECT_EQ(settings.treeDist, 800); EXPECT_EQ(settings.grassDist, 60);
+    EXPECT_FALSE(settings.bloom); EXPECT_EQ(settings.treeDist, kLowTreeDist); EXPECT_EQ(settings.grassDist, kLowGrassDist);
     EXPECT_EQ(Settings_QualityPresetOf(settings), 0);
     fs::current_path(old);
     fs::remove_all(dir);
