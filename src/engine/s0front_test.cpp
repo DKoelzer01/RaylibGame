@@ -2,14 +2,14 @@
 // written here (HLL, floats, fine cells, n = 0.03; no S0 code), with the same opening at the same time. Arrival times are read
 // on S0's 1 m columns in both.
 #ifdef RAYLIBGAME_UNIT_TESTS
-#include "planetoid.h"
-#include "planetfield.h"
 #include "s0sites.h"
 #include "s0spot.h"
 #include "s0terrain.h"
 #include "s0world.h"
 #include "swe_tier.h"
 #include "terraindeltas.h"
+#include "voxel.h"
+#include "world.h"
 
 #include <gtest/gtest.h>
 #include <raymath.h>
