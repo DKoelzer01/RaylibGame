@@ -1669,6 +1669,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
   distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
   water site of the planet-wide version, not a separate stage.
+- Planner, revertible, 2026-12-24 (changes the line above for springs): with the old water off (user, 2026-12-24, 12:14 CST) a
+  spring under S0 is simply missing, so natural springs now hold the default in a simple version: same place and rate as
+  before, exact mass. A pump far from the player that draws and pours S0 water (#5991) and a step over about 5 cm at a window
+  move (#6058) hold it too.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
@@ -2324,6 +2328,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner's reading, revertible: S0 goes first, planned terrain second. Trees, the rift arch look and the land's new look
   (#6049) count as planned terrain. Fixes for a red staging or for a bug that blocks S0 are always allowed. New ground
   shapes stay behind switches until S0 is the default.
+- User, 15:00: the model side of structure planning (#4124, #5216) is a second exception to that pause: "Let the local
+  llm work continue since it will likely require training, which takes time". The In-game LLM lane goes on with scoring,
+  the v2 hint format and the training preparation; the Building lane's part (generator v2 using the hints) stays paused.
 
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 

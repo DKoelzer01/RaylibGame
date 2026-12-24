@@ -52,6 +52,7 @@ struct State {
     std::vector<int> cellY;               // the first cell over the ground in each stack
     double behind0 = 0, below0 = 0, below = 0, atWall0 = 0, lastLog = -1.0;
     int64_t tick0 = 0;
+    int sends0 = 0;
     int removed = 0, passedAt = 0;        // stacks taken out; how many it took for water to pass
     double mark = 0, markBelow = 0;
     Vector3 eye{}, look{};
@@ -526,6 +527,19 @@ SCENARIO("world/s0-window-dig") {
         st->mark = c.t;
         st->tick0 = Ticks();
         st->lastLog = -1.0;
+        st->sends0 = s0world::Active()->editSends().sends;
+        return true;
+    });
+    // (#6066) every frame, so that the metric is to the frame. S0World.ADigReachesTheWindowWholeAtAFixedTick checks the tick
+    s.step("the trench reaches the water", 30.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const s0world::World* w = s0world::Active();
+        if (w->waitingBlocks() > 0) return false;
+        const s0world::World::EditSends e = w->editSends();
+        c.metric("dig: window ticks from the edit until the batch was sent", (double)(Ticks() - st->tick0), "ticks");
+        c.metric("dig: sends", e.sends - st->sends0, "");
+        c.metric("dig: columns sent", e.columns, "");
+        c.check("in one send", e.sends - st->sends0 == 1, std::to_string(e.sends - st->sends0));
         return true;
     });
     s.step("the trench fills", 90.0, [st](ScenarioCtx& c) {
@@ -546,6 +560,7 @@ SCENARIO("world/s0-window-dig") {
         c.metric("trench far end (2 x 2 m) water", end, "m3");
         c.metric("s0: edited columns, mean", Profiler_ZoneMeanMs("s0: edited columns"), "ms");
         c.metric("s0: edited columns, max", Profiler_ZoneMaxMs("s0: edited columns"), "ms");
+        c.metric("s0: edit take, max", Profiler_ZoneMaxMs("s0: edit take"), "ms");
         c.metric("s0: main, max from the dig on", Profiler_ZoneMaxMs("s0: main"), "ms");
         c.check("water entered the trench", trench > st->behind0 + 2.0, std::to_string(trench - st->behind0));
         c.check("it reached the far end", end > 0.2, std::to_string(end));
