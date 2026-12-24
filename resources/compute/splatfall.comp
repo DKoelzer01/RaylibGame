@@ -1,0 +1,81 @@
+#version 430
+
+// (#6033) Moves the splat falls' points: splatfall::Step (src/engine/splatfall.cpp), the same rule with the same
+// constants; keep the two alike.
+layout(local_size_x = 64) in;
+
+struct Point { vec4 posAge; vec4 velFilm; vec4 face; vec4 lip; }; // face: out.xy, lipAlong, landZ; lip: speed, seed, radius, z
+layout(std430, binding = 26) buffer Points { Point points[]; };
+layout(std430, binding = 27) readonly buffer Rock { float sd[]; };
+
+uniform ivec3 uSize;
+uniform vec4 uGrid;  // x0, y0, z0, cell
+uniform float uDt;   // one step, s
+uniform int uSteps;
+
+const float kGravity = 9.81, kSkinM = 0.03, kWetM = 0.15, kAdhere = 0.2, kFriction = 0.08, kMinFilmM = 0.005,
+            kMaxFrictionRate = 12.0, kBreak = 0.12, kReachM = 1.5, kMaxAgeS = 6.0, kFarM = 0.5;
+
+float at(ivec3 c) { return sd[(c.z * uSize.y + c.y) * uSize.x + c.x]; }
+
+float rock(vec3 p, out vec3 n) {
+    n = vec3(0.0);
+    vec3 g = (p - uGrid.xyz) / uGrid.w;
+    if (!(all(greaterThanEqual(g, vec3(0.0))) && all(lessThan(g, vec3(uSize - 1))))) return kFarM;
+    ivec3 c = ivec3(g);
+    vec3 f = g - vec3(c);
+    float c000 = at(c), c100 = at(c + ivec3(1, 0, 0)), c010 = at(c + ivec3(0, 1, 0)), c110 = at(c + ivec3(1, 1, 0));
+    float c001 = at(c + ivec3(0, 0, 1)), c101 = at(c + ivec3(1, 0, 1)), c011 = at(c + ivec3(0, 1, 1)), c111 = at(c + ivec3(1));
+    float d = mix(mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y), mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y), f.z);
+    vec3 grad = vec3(mix(mix(c100 - c000, c110 - c010, f.y), mix(c101 - c001, c111 - c011, f.y), f.z),
+                     mix(mix(c010 - c000, c110 - c100, f.x), mix(c011 - c001, c111 - c101, f.x), f.z),
+                     mix(mix(c001 - c000, c101 - c100, f.x), mix(c011 - c010, c111 - c110, f.x), f.y));
+    float len = length(grad);
+    if (len > 1e-6) n = grad / len;
+    return d;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(points.length())) return;
+    Point pt = points[i];
+    if (pt.posAge.w < 0.0) return;
+    vec3 p = pt.posAge.xyz, v = pt.velFilm.xyz, outward = vec3(pt.face.xy, 0.0);
+    float age = pt.posAge.w, lipSpeed = pt.lip.x, seed = pt.lip.y;
+    float h = max(pt.velFilm.w, kMinFilmM);
+    for (int s = 0; s < uSteps; ++s) {
+        vec3 n;
+        float d = rock(p, n);
+        float w = clamp(1.0 - (d - kSkinM) / (kWetM - kSkinM), 0.0, 1.0);
+        v -= n * (kAdhere / h * w * uDt);
+        v.z -= kGravity * uDt;
+        float rate = w * min(kFriction / h, kMaxFrictionRate);
+        if (rate > 0.0) {
+            vec3 t = outward * (lipSpeed * max(n.z, 0.0));
+            t -= n * dot(t, n);
+            vec3 vn = n * dot(v, n);
+            v = vn + t + (v - vn - t) * exp(-rate * uDt);
+        }
+        if (dot(p, outward) - pt.face.z < 0.0) v += outward * (lipSpeed - dot(v, outward));
+        float fallen = max(0.0, pt.lip.w - p.z);
+        float side = kBreak * fallen * length(v) * sin(6.2831853 * (seed * 7.0 + age * (1.0 + 3.0 * seed))) * uDt;
+        v.x += -outward.y * side;
+        v.y += outward.x * side;
+        p += v * uDt;
+        d = rock(p, n);
+        if (d < kSkinM) {
+            p += n * (kSkinM - d);
+            float vn = dot(v, n);
+            if (vn < 0.0) v -= n * vn;
+        }
+        float over = dot(p, outward) - pt.face.z - kReachM;
+        if (over > 0.0) {
+            p -= outward * over;
+            v -= outward * max(dot(v, outward), 0.0);
+        }
+        age += uDt;
+        if (p.z < pt.face.w || age > kMaxAgeS) { age = -1.0; break; }
+    }
+    points[i].posAge = vec4(p, age);
+    points[i].velFilm.xyz = v;
+}
