@@ -129,6 +129,8 @@ void Contraption_Save(FILE* f);
 bool Contraption_LoadLine(const std::string& line);
 int Contraption_CountFor(const PlotSet& set, uint64_t bodyNetId = 0);
 void Contraption_SaveFor(const PlotSet& set, FILE* f, uint64_t bodyNetId = 0);
+// A moving record names this plot, so a save keeps it even with nothing left on it: its load lands back there.
+bool Contraption_HoldsPlot(uint64_t bodyNetId, uint32_t plotId);
 // (#3839) The lifted bodies (world extras): "contraption_body <src> <plot> <drive> <vehicle>", the moving plot set and its
 // machine contents. LoadBodyLine takes the tag already read; LoadDone adds the bodies to the world once its own are back.
 void Contraption_SaveBodies(FILE* f);

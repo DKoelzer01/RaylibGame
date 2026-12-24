@@ -622,7 +622,8 @@ struct MsgSyncDone { uint32_t snapshot = 0, entries = 0; uint64_t bytes = 0; };
 struct MsgResync {};
 // (#3839 slice c) One drive's lifted body as the host has it. `parts` (ascending) and `blob` (the moving plot set as the save
 // writes it) come with a lift and at a join; progress and landing messages leave both empty. `state` 1 extending,
-// 2 retracting, 3 turning (contraption.h); `rate` the signed milli-RPM it moves at (0: held).
+// 2 retracting, 3 turning, 4 sliding (contraption.h; a gantry, whose `progress` is its signed distance from the lift, an
+// int32 in the unsigned field, within +-kNetContraptionReachMax); `rate` the signed milli-RPM it moves at (0: held).
 constexpr size_t kNetContraptionPartsMax = 512, kNetContraptionBlobMax = 256 * 1024;
 constexpr uint32_t kNetContraptionStrokeMax = 2048, kNetContraptionTurnMax = 3600000; // progress: a piston's last, one past a bearing's
 constexpr int32_t kNetContraptionRateMax = 256000, kNetContraptionReachMax = 1048576; // reach: a gantry's progress, signed, sent in `progress`

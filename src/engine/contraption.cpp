@@ -59,12 +59,19 @@ bool DriveSpeed(const Planetoid& parent, const Plot& own, int drive, int& milli)
     return true;
 }
 
+// (#3839 d) The same for a gantry's rail, capped at the piston's limit: positive carries along the plot axis, whichever way
+// each segment faces (segments of one rail may face either way).
+bool RailSpeed(const Planetoid& parent, const Plot& own, int rail, int& milli) {
+    if (!DriveSpeed(parent, own, rail, milli)) return false;
+    milli = std::clamp(milli, -kPistonMaxMilli, kPistonMaxMilli);
+    return true;
+}
+
 // (#5665) The same for a piston: positive extends, which is a positive turn about the drive's own shaft axis (local +x).
 bool PistonSpeed(const Planetoid& parent, const Plot& own, int drive, int& milli) {
-    if (!DriveSpeed(parent, own, drive, milli)) return false;
+    if (!RailSpeed(parent, own, drive, milli)) return false;
     RotationPartMsg m;
     if (RotationPlot_Describe(own.parts[drive], drive, m)) milli *= m.axisSign;
-    milli = std::clamp(milli, -kPistonMaxMilli, kPistonMaxMilli);
     return true;
 }
 
@@ -729,7 +736,7 @@ void Contraption_UpdateWorld(Scene& world) {
                 int axis = -1;
                 const int rail = RailUnder(*own, *own, c.anchor, axis, 0);
                 if (rail >= 0) c.axis = axis, c.dir = 1; // (the rail may have been laid anew)
-                if (rail >= 0 && PistonSpeed(*parent, *own, rail, speed) && speed != 0
+                if (rail >= 0 && RailSpeed(*parent, *own, rail, speed) && speed != 0
                     && RailTravel(*own, *own, c, 0, speed > 0 ? 1 : -1) != 0) go = kContraptionSliding; // (at the rail's end: quiet)
             } else {
                 // (#5665) At rest a piston stands on a whole cell.
@@ -769,7 +776,7 @@ void Contraption_UpdateWorld(Scene& world) {
                 // The part the speed is read at: the piston, or the rail under the carriage (which is in the load itself).
                 const int shaft = sliding ? RailNear(*own, moving, c) : (alive ? c.anchor : -1);
                 int speed = 0;
-                const bool known = shaft < 0 || PistonSpeed(*parent, *own, shaft, speed); // a mined drive or rail is a stopped one
+                const bool known = shaft < 0 || (sliding ? RailSpeed : PistonSpeed)(*parent, *own, shaft, speed); // a mined drive or rail is a stopped one
                 if (c.wait > 0) c.wait = known && speed != 0 ? 0 : c.wait - 1;
                 const bool stopped = known && speed == 0 && c.wait == 0;
                 if (speed != 0 && !sliding) c.state = speed > 0 ? kContraptionExtending : kContraptionRetracting; // the shaft may reverse it
@@ -823,6 +830,11 @@ int Contraption_CountFor(const PlotSet& set, uint64_t bodyNetId) {
     int n = 0;
     for (const Contraption& c : gContraptions) if (OwnedBy(set, c, bodyNetId)) ++n;
     return n;
+}
+bool Contraption_HoldsPlot(uint64_t bodyNetId, uint32_t plotId) {
+    for (const Contraption& c : gContraptions)
+        if (c.state != kContraptionIdle && c.plotId == plotId && (bodyNetId == 0 || c.netId == bodyNetId)) return true;
+    return false;
 }
 void Contraption_SaveFor(const PlotSet& set, FILE* f, uint64_t bodyNetId) {
     for (const Contraption& c : gContraptions) if (OwnedBy(set, c, bodyNetId)) Contraption_SaveLine(f, c);
@@ -2090,6 +2102,54 @@ TEST(Contraption, GantrySavedMidRideTheOtherWayLoadsAndFinishes) {
     r.run(600);
     EXPECT_EQ(r.record().state, kContraptionIdle);
     EXPECT_TRUE(r.loadAt(0));
+}
+
+TEST(Contraption, GantryRidesARailWhoseSegmentsFaceBothWays) {
+    GantryRig r;
+    for (int x = 1; x <= 6; x += 2) {
+        r.plot->remove(r.plot->partAt({ x, 0, 0 }));
+        ASSERT_GE(r.plot->place(RotationPlot_PartAt(PartType::GantryShaft, { x, 0, 0 }, RotationPlot_OrientFor({ -1, 0, 0 }))), 0);
+    }
+    ASSERT_TRUE(r.engage());
+    for (int tick = 1; tick <= 200; ++tick) {
+        r.run(1);
+        ASSERT_EQ(r.record().progress, tick * 17) << "one way all the ride";
+    }
+    r.run(600);
+    ASSERT_TRUE(r.loadAt(6));
+    r.milli = -kRigSpeed;
+    r.run(600);
+    EXPECT_TRUE(r.loadAt(0));
+}
+
+TEST(Contraption, GantryWhosePlotIsEmptiedMidRideIsSavedAndLands) {
+    GantryRig r;
+    ASSERT_TRUE(r.engage());
+    r.run(100);
+    for (int x = 0; x <= 6; ++x) r.plot->remove(r.plot->partAt({ x, 0, 0 }));
+    ASSERT_EQ(r.plot->partCount(), 0);
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Contraption_SaveBodies(f);
+    r.body->plots->save(f, kBody);
+    fflush(f);
+    rewind(f);
+    Contraption_Reset();
+    r.world.objects.resize(1);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    ASSERT_TRUE(Contraption_LoadBodyLine(tok, f));
+    auto plots = std::make_unique<PlotSet>();
+    ASSERT_TRUE(plots->load(f));
+    fclose(f);
+    r.body->plots = std::move(plots);
+    r.plot = r.body->plots->byId(7u);
+    ASSERT_NE(r.plot, nullptr) << "the record's plot is saved though nothing is left on it";
+    r.plot->up = { 0, 1, 0 }; r.plot->east = { 1, 0, 0 }; r.plot->north = { 0, 0, 1 };
+    Contraption_LoadDone(r.world);
+    r.run(600);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_TRUE(r.loadAt(2)) << "the nearest cell";
 }
 
 TEST(Contraption, AClientsCopyOfAGantryFollowsAndLandsAsTheHosts) {

@@ -2607,11 +2607,13 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     bool anyTint = false; // (#3726)
     for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
     bool anyFrame = false; // (#1771) a written plot whose frame is not the cardinal one its origin gives: plots12 stores per-plot "frame" lines
-    for (const auto& p : plots)
-        if ((p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) && !FrameIsCardinal(*p)) anyFrame = true;
+    const auto written = [&](const Plot& p) { // (#3839) an emptied plot a moving load returns to is kept
+        return p.partCount() > 0 || !p.belts.empty() || !p.micro.empty() || Contraption_HoldsPlot(bodyNetId, p.id);
+    };
+    for (const auto& p : plots) if (written(*p) && !FrameIsCardinal(*p)) anyFrame = true;
     bool anyFree = false; // (#3289) furniture with a free transform: plots13 stores per-plot "free" sections
     for (const auto& p : plots) if (!p->freeX.empty()) anyFree = true;
-    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
+    for (const auto& p : plots) if (written(*p)) ++live;
     const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
     if (nc > 0 || anyTint || anyFrame || anyFree) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
@@ -2628,7 +2630,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     // plots14: both of the above (frame lines and free sections) in one save.
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
-        if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
+        if (!written(*p)) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
         fprintf(f, "\n");
