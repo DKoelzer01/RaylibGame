@@ -67,8 +67,10 @@ struct RotationPlot {
     const Rotation::NetResult* NetOf(int part) const;
     int ProgressPermille(int part) const;        // a consumer's work rate this tick (permille of its rated speed)
     // (#5975) The work rate each of `loading` would have, all of them loading the shaft, from sources that need nothing
-    // (water wheels and windmills, as last sampled) alone: engines, motors and cranks give nothing. Changes no state.
-    std::vector<int> FreeSourcePermille(const std::vector<int>& loading) const;
+    // (water wheels and windmills, as last sampled) and the `fed` steam engines (part, rpm): motors and cranks give nothing.
+    // Dynamos load only if listed. Changes no state.
+    std::vector<int> FreeSourcePermille(const std::vector<int>& loading, const std::vector<std::pair<int, int>>& fed = {}) const;
+    int NetId(int part) const;                   // its rotation network's index (-1 if unknown)
     uint64_t Hash() const;                      // speeds, statuses and crank state (the determinism test)
 };
 
