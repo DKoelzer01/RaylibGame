@@ -3,6 +3,7 @@
 #include "fluid.h"
 #include "plots.h"
 #include "rotationplot.h"
+#include "s0world.h"
 #include "scene.h"
 #include "simclock.h"
 #include "voxel.h"
@@ -104,15 +105,19 @@ int Sample(Planetoid& body, Source& s, bool near) {
         }
         return WindmillRpm(speed);
     }
-    // A water wheel: simulated water where a simulated cell decides, else the generated river's current.
-    const bool simulated = Fluid::Simulated(body, s.at);
+    // A water wheel: S0's water where S0 answers (#5989; the old water under its window is hidden), else simulated water
+    // where a simulated cell decides, else the generated river's current. S0 and simulated water are both live water.
+    s0spot::Sample s0;
+    const bool inS0 = s0world::Query(body, s.at, s0);
+    const bool live = inS0 || Fluid::Simulated(body, s.at);
     Vector3 v{};
-    if (simulated) v = Vector3Scale(Fluid::FlowAt(body, s.at, 1.0f), 1.0f / kWheelDipArea);
+    if (inS0) v = s0.velocity; // body-local m/s, zero unless the dip point is in the water
+    else if (live) v = Vector3Scale(Fluid::FlowAt(body, s.at, 1.0f), 1.0f / kWheelDipArea);
     else { const Vector3 w = RiverCurrent(&body, body.toWorld(s.at)); v = Vector3Scale(body.dirToLocal(w), Vector3Length(w)); } // dirToLocal normalizes (#2205)
     const int rpm = WaterWheelRpm(v, s.axis, s.up);
     s.window.push_back(rpm);
     while ((int)s.window.size() > kFarWindow) s.window.pop_front();
-    return near || !simulated ? rpm : LowestRpm(s.window); // (2.9) far on simulated water: the lowest of the last minute
+    return near || !live ? rpm : LowestRpm(s.window); // (2.9) far on live water: the lowest of the last minute
 }
 } // namespace
 

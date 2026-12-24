@@ -22,6 +22,7 @@ Each plot is in one of three modes:
 **Rules.**
 - The summary rounds down: it never makes more than the full sim would (unit tests
   `Factory.TheSummaryNeverMakesMoreThanTheFullSimAndNotMuchLess` and `...WithLongCrafts`).
+- Far shaft machines run from water wheels, windmills and the steam engines of a hot boiler with fuel and water (`AdvanceSummary`, `RotationPlot::FreeSourcePermille`, #5975 (far plots: boilers and shafts)). The boiler burns 1 tick of fuel and water a tick while something on its engines' shafts works, takes fuel from its net's chests into an empty fire, cools when dry and warms (burning, giving nothing) when resupplied. Pipes keep filling its tank (main thread, every 0.5 s). A dynamo supplies at most its measured EU (`ecap`) and what its shaft turns. Motors, cranks and large boilers give nothing far.
 - A player insert or take on a far plot, or a layout change, restarts measuring (pipe flows into tanks and out of
   pumps do not).
 - Leaving near after 30 s or more keeps the caps of the last 30-60 s near; measuring may only raise them (`SetNear`).

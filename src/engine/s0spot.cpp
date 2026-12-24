@@ -1,4 +1,5 @@
 #include "s0spot.h"
+#include "s0parts.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "s0terrain.h"
@@ -34,6 +35,8 @@ struct Pending {
     std::atomic<bool> done{ false };
 };
 std::shared_ptr<Pending> gPend;
+
+s0parts::Tracker gParts; // (#5863) placed blocks and parts on their way to the water; empty without a spot
 
 double MsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -379,6 +382,8 @@ void Frame(Scene& world, double simS) {
     }
     Poll();
     if (!gSpot) return;
+    for (auto& obj : world.objects)
+        if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) { SendParts(*p); break; }
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS);
     const swe::Hybrid& h = gSpot->water();
@@ -392,12 +397,14 @@ void Reset() {
     gSpot.reset();
     gBody = 0;
     gTried = false;
+    gParts.Clear();
 }
 
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
     gPend.reset();
     gSpot = std::move(spot);
     gBody = bodyId;
+    gParts.Clear();
 }
 
 const Spot* Active() { return gSpot.get(); }
@@ -424,6 +431,14 @@ swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::
 
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm) {
     return gSpot && body.id == gBody && gSpot->ColumnAt(local, i, j, zUm);
+}
+
+swe::ColumnsDone SendParts(const Planetoid& body) {
+    if (!gSpot || body.id != gBody || gNetRole != NetRole::Offline) return {};
+    gParts.Read(body.plots.get(), [](Vector3 l, int& i, int& j, int64_t& z) { return gSpot->ColumnAt(l, i, j, z); },
+                kPartCellsPerFrame);
+    const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerFrame);
+    return cols.empty() ? swe::ColumnsDone{} : SetColumns(body, swe::RockOf::Parts, cols);
 }
 
 bool Underwater(Scene& world, Vector3 renderPoint) {

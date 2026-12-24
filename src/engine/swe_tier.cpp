@@ -50,7 +50,7 @@ TierMask::TierMask(int nx_, int ny_, const TierConfig& c) : cfg(c), nx(std::max(
     ty = (ny + cfg.tileSize - 1) / cfg.tileSize;
     const size_t n = (size_t)tx * ty;
     tierV.assign(n, 0); whyV.assign(n, 0); pendV.assign(n, 0);
-    ageV.assign(n, 0); steadyV.assign(n, 0); k1V.assign(n, 0); baseSpeedV.assign(n, 0); changesV.assign(n, 0);
+    ageV.assign(n, 0); steadyV.assign(n, 0); k1V.assign(n, 0); fallV.assign(n, 0); baseSpeedV.assign(n, 0); changesV.assign(n, 0);
     lastEventV.assign(n, INT64_MIN / 2); lastChangeV.assign(n, INT64_MIN / 2);
     cWhy.assign(n, 0); cCalm.assign(n, 1); cK1.assign(n, 0); cNeed.assign(n, 0); cSpd.assign(n, 0);
 }
@@ -194,7 +194,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
                    a.surfUm() >= a.lidUm || b.surfUm() >= b.lidUm; // at its lid a column's level is a head (G1 sees it)
         if (wa && wb && !src) {
             const int64_t de = Abs64(a.surfUm() - b.surfUm());
-            if (de * 1000 > (int64_t)cfg.slopePermille * dxUm && std::max(a.depthUm, b.depthUm) >= cfg.minDepthUm)
+            if (!cfg.plainIn2D && de * 1000 > (int64_t)cfg.slopePermille * dxUm && std::max(a.depthUm, b.depthUm) >= cfg.minDepthUm)
                 k1face = 1;
             if (de * 1000 >= (int64_t)cfg.demoteSlopePermille * dxUm) calm = 0;
         }
@@ -206,13 +206,13 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
         if (up.depthUm < cfg.wetUm || uu <= 0) return;
         const int64_t db = up.surfUm() - dn.surfUm();      // the fall: to the water (or bed) below, over a ledge
         // G2: x = u sqrt(2 db / g) > throw dx  <=>  u^2 2 db 100 > 981 throw^2 dx^2 (u mm/s, db um, dx mm, throw o/oo)
-        if (db > cfg.fallDropUm && dn.bedUm < up.bedUm && (int64_t)up.depthUm * uu > cfg.fallMinQE9 &&
+        if (db > cfg.fallDropUm && up.depthUm >= cfg.fallMinDepthUm && dn.bedUm < up.bedUm && (int64_t)up.depthUm * uu > cfg.fallMinQE9 &&
             (__int128)uu * uu * 2 * db * 100 > (__int128)981 * cfg.throwPermilleDx * cfg.throwPermilleDx * cfg.cellMm * cfg.cellMm) {
             why |= WhyG2;
         }
         if (dn.depthUm >= cfg.wetUm && !src) {
             const int64_t dh = dn.depthUm - up.depthUm;
-            if (dh > cfg.jumpDhUm && FrAbove(uu, up.depthUm, cfg.jumpFrPermille) &&
+            if (!cfg.plainIn2D && dh > cfg.jumpDhUm && FrAbove(uu, up.depthUm, cfg.jumpFrPermille) &&
                 std::max(up.depthUm, dn.depthUm) >= cfg.minDepthUm) {
                 why |= WhyK2;
             }
@@ -266,6 +266,12 @@ TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vect
     for (int t = 0; t < T; ++t) {
         nK1[t] = k1face[t] ? k1V[t] + 1 : 0;
         if (nK1[t] >= cfg.slopeTicks) whyV[t] |= WhyK1;
+    }
+    nFall.assign(T, 0);
+    for (int t = 0; t < T && cfg.fallTicks > 1; ++t) {
+        if (!(whyV[t] & WhyG2)) continue;
+        nFall[t] = std::min(fallV[t] + 1, cfg.fallTicks);
+        if (nFall[t] < cfg.fallTicks && tierV[t] == (uint8_t)Tier::D2) whyV[t] &= (uint8_t)~WhyG2;   // a wave going by, so far
     }
 
     // ---- E1: events received by now promote at once, uncapped ----
@@ -337,10 +343,10 @@ TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vect
 
 void TierMask::commit(int64_t tick, const TierDecision& d) {
     const int T = tx * ty;
-    if ((int)nSteady.size() != T) { nSteady = steadyV; nK1 = k1V; nPend = pendV; nBase = baseSpeedV; nLastEvent = lastEventV; }
+    if ((int)nSteady.size() != T) { nSteady = steadyV; nK1 = k1V; nFall = fallV; nPend = pendV; nBase = baseSpeedV; nLastEvent = lastEventV; }
     for (int t = 0; t < T; ++t) {
         ageV[t] = std::min(ageV[t] + 1, INT32_MAX - 1);
-        steadyV[t] = nSteady[t]; k1V[t] = nK1[t]; pendV[t] = nPend[t]; baseSpeedV[t] = nBase[t];
+        steadyV[t] = nSteady[t]; k1V[t] = nK1[t]; fallV[t] = nFall[t]; pendV[t] = nPend[t]; baseSpeedV[t] = nBase[t];
         lastEventV[t] = nLastEvent[t];
     }
     auto change = [&](int t, Tier w) {
@@ -398,7 +404,7 @@ void TierMask::copyFrom(const TierMask& o, int sx, int sy, int w, int h, int dtx
         for (int a = 0; a < w; ++a) {
             const size_t s = (size_t)(b + sy) * o.tx + a + sx, d = (size_t)(b + dty) * tx + a + dtx;
             tierV[d] = o.tierV[s]; whyV[d] = o.whyV[s]; pendV[d] = o.pendV[s];
-            ageV[d] = o.ageV[s]; steadyV[d] = o.steadyV[s]; k1V[d] = o.k1V[s]; baseSpeedV[d] = o.baseSpeedV[s];
+            ageV[d] = o.ageV[s]; steadyV[d] = o.steadyV[s]; k1V[d] = o.k1V[s]; fallV[d] = o.fallV[s]; baseSpeedV[d] = o.baseSpeedV[s];
             changesV[d] = o.changesV[s]; lastEventV[d] = o.lastEventV[s]; lastChangeV[d] = o.lastChangeV[s];
         }
     const int di = (dtx - sx) * cfg.tileSize, dj = (dty - sy) * cfg.tileSize;
@@ -420,6 +426,7 @@ uint64_t TierMask::hash() const {
         x = Mix(x, (uint64_t)(uint32_t)ageV[t] | (uint64_t)(uint32_t)steadyV[t] << 32);
         x = Mix(x, (uint64_t)(uint32_t)k1V[t] | (uint64_t)(uint32_t)baseSpeedV[t] << 32);
         x = Mix(x, (uint64_t)lastEventV[t]);
+        if (cfg.fallTicks > 1) x = Mix(x, (uint64_t)(uint32_t)fallV[t]);
     }
     for (const Event& e : events) {
         x = Mix(x, (uint64_t)(uint32_t)e.i0 | (uint64_t)(uint32_t)e.j0 << 32);
@@ -1044,7 +1051,19 @@ void Hybrid::evaluate() {
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
     // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
     // back to 2D, a held rectangle is split there, and the region is recomputed
+    // (#4176) so does a tile with water on an outflow edge: a box has no way out there (its side on the grid's edge is a
+    // wall, the rating is the grid's), so it would dam the outlet. Cut along the edge: a row for south and north
     std::vector<uint8_t> src(TX * TY, 0);
+    auto outlet = [&](int side) { return g.config().edge[side] == Edge::ManningOutflow || g.config().edge[side] == Edge::FreeOutflow; };
+    auto wetAt = [&](int i, int j) { return P.at(i, j).depthUm >= mask.config().wetUm; };
+    for (int i = 0; i < nx; ++i) {
+        if (outlet(South) && wetAt(i, 0)) src[mask.tileOf(i, 0)] = 2;
+        if (outlet(North) && wetAt(i, ny - 1)) src[mask.tileOf(i, ny - 1)] = 2;
+    }
+    for (int j = 0; j < ny; ++j) {
+        if (outlet(West) && wetAt(0, j)) src[mask.tileOf(0, j)] = 1;
+        if (outlet(East) && wetAt(nx - 1, j)) src[mask.tileOf(nx - 1, j)] = 1;
+    }
     for (const Src& q : srcs)
         if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
     std::vector<uint8_t> is3(TX * TY, 0);
@@ -1092,17 +1111,28 @@ void Hybrid::evaluate() {
                     if (mask.tier(y * TX + x) == Tier::D3) is3[y * TX + x] = 0;
     for (;;) {
         tr = regionRects(is3, held);
-        int sa = -1;
+        int sa = -1, sb = -1;
+        bool row = false;
         Rect cr;
         for (const Rect& q : tr) {
             for (int b = q.y0; b <= q.y1 && sa < 0; ++b)
                 for (int a = q.x0; a <= q.x1 && sa < 0; ++a)
-                    if (src[b * TX + a]) { sa = a; cr = q; }
+                    if (src[b * TX + a]) { sa = a; sb = b; row = src[b * TX + a] == 2; cr = q; }
             if (sa >= 0) break;
         }
         if (sa < 0) break;
-        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
         std::vector<Rect> split;
+        if (row) {
+            for (int a = cr.x0; a <= cr.x1; ++a) is3[sb * TX + a] = 0;
+            for (const Rect& q : held) {
+                if (q.y0 > sb || q.y1 < sb || q.x0 > cr.x1 || q.x1 < cr.x0) { split.push_back(q); continue; }
+                if (q.y0 < sb) split.push_back(Rect{ q.x0, q.y0, q.x1, sb - 1 });
+                if (q.y1 > sb) split.push_back(Rect{ q.x0, sb + 1, q.x1, q.y1 });
+            }
+            held = std::move(split);
+            continue;
+        }
+        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
         for (const Rect& q : held) {
             if (q.x0 > sa || q.x1 < sa || q.y0 > cr.y1 || q.y1 < cr.y0) { split.push_back(q); continue; }
             if (q.x0 < sa) split.push_back(Rect{ q.x0, q.y0, sa - 1, q.y1 });
@@ -1924,6 +1954,24 @@ TEST(SweTier, TriggersOnMadeUpColumns) {
             EXPECT_EQ(d.promote.size(), u == 1500 ? 1u : 0u) << u;
             if (u == 1500) { EXPECT_EQ(d.promote[0], 1); EXPECT_TRUE(m.why(1) & WhyG2); }
         }
+    }
+    {   // G2 with fallTicks: a trough that goes by in 4 ticks opens nothing, a fall does on the 5th; a gap starts the count again
+        TierConfig k = Cfg();
+        k.fallTicks = 5;
+        TierMask m(32, 16, k);
+        Field f(32, 16);
+        f.at(20, 5).bedUm = 10000000; f.at(21, 5).depthUm = 0;
+        for (int t = 0; t < 10; ++t) {
+            f.at(20, 5).uMmS = t == 4 ? 0 : 1500;
+            const TierDecision d = Step(m, t, f);
+            EXPECT_EQ(d.promote.size(), t == 9 ? 1u : 0u) << t;
+        }
+        k.fallMinDepthUm = 250000;                                  // 0.2 m at the lip is too thin now
+        TierMask thin(32, 16, k);
+        for (int t = 0; t < 10; ++t) EXPECT_TRUE(Step(thin, t, f).promote.empty()) << t;
+        TierMask e(32, 16, k);                                      // an edit there does not wait
+        e.receiveEvent(0, 20, 5, 20, 5, 0);
+        EXPECT_FALSE(Step(e, 0, f).promote.empty());
     }
     {   // K1: a 0.6 slope on 1 m water takes 3 consecutive ticks; on 0.4 m water (both under 0.5 m) never
         Field f(32, 16);
