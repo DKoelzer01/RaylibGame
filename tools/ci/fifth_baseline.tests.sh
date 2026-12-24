@@ -113,13 +113,13 @@ check "next prints 2 after red on c3 over green on c2" "2" "$out"
 bash "$SCRIPT" ready "$c3"; rc=$?
 check "ready c3 exits 1 with red on c3" "1" "$rc"
 
-# Green only on the baseline commit c1 does not count.
+# Green only on the baseline commit c1 does not count: with 0,1,2 green
+# after the baseline, next must still print 3, not skip past it.
+seed_status "$c3" "self-hosted/fifth-2" "success"
 seed_status "$c1" "self-hosted/fifth-3" "success"
 seed_status "$c1" "self-hosted/fifth-4" "success"
 out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
-check "next still prints 2 (green only on baseline ignored)" "2" "$out"
-# Clear the c3 red on fifth-2 so the remaining cases can use it as green.
-seed_status "$c3" "self-hosted/fifth-2" "success"
+check "next prints 3 (green only on baseline ignored)" "3" "$out"
 
 # ready c3 exits 0 once all five are green on c2/c3 after c1.
 seed_status "$c2" "self-hosted/fifth-3" "success"
@@ -147,6 +147,14 @@ POST $c3 context=self-hosted/fifth-3 state=failure" \
 # record with k=5 exits 2.
 bash "$SCRIPT" record "$c3" 5 green; rc=$?
 check "record with k=5 exits 2" "2" "$rc"
+
+# The record red above took fifth-3 back after all five were green:
+# ready is non-zero again and next names it.
+bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready c3 exits 1 after later red on fifth-3" "1" "$rc"
+out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
+check "next prints 3 after later red on fifth-3" "3" "$out"
+check "next exits 0 after later red on fifth-3" "0" "$rc"
 
 if [ "$failures" -eq 0 ]; then
     printf 'all tests passed\n'
