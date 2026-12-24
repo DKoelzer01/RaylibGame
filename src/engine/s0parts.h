@@ -31,12 +31,15 @@ struct Footprint {
 
 // (#6092) What the parts leave open in column (i, j) over ground at bedUm. Its square metre is sampled 16 x 16. A sample in or on
 // the edge of a cell (1 cm wider all round: float noise at a planet's radius) is shut, and so is the step between two samples that
-// a cell cuts through, so cells that touch, even at a corner, leave no way between them. Of what is open at every height of the parts
-// standing on the ground, the largest connected piece is kept (equal ones: the first sample's): water that gets from one column
-// to the next has a real gap all the way. Whole numbers only; the order of the cells changes nothing.
+// a cell cuts through, so cells that touch, even at a corner, leave no way between them. Of what no part
+// standing on the ground covers, the largest connected piece is kept (equal ones: the first sample's): water that gets from one
+// column to the next has a real gap all the way. A part that hangs over the piece (a deck across a gap) is a roof, not a wall.
+// Whole numbers only; the order of the cells changes nothing. Open or shut depends on the parts and the ground alone, never on the
+// water: only an edit may switch it, so no opening shuts while water runs through it.
 struct Opening {
-    std::vector<swe::SolidSpan> solid;  // the parts the cut does not stand for: over the opening, or all of them if under a
-                                        // quarter of the column is left (then it is shut, as without #6092)
+    std::vector<swe::SolidSpan> solid;  // the parts the cut does not stand for: roofs over the opening (the water's lid is the lowest
+                                        // underside, also under cut.topUm); if under a quarter of the column is left, first the
+                                        // ground's own { bedUm, the parts' top }: the column is shut, as without #6092
     bool isCut = false;
     swe::Cut cut;                       // if isCut
 };

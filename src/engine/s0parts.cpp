@@ -56,31 +56,45 @@ void Shut(int64_t lo, int64_t hi, uint32_t& samples, uint32_t& steps) {
 Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bedUm) {
     Opening out;
     std::vector<const Footprint*> up;
-    for (const Footprint& f : cells) up.push_back(&f);
+    for (const Footprint& f : cells)
+        if (f.z1 > bedUm) up.push_back(&f);
     std::sort(up.begin(), up.end(), [](const Footprint* a, const Footprint* b) { return a->z0 != b->z0 ? a->z0 < b->z0 : a->z1 < b->z1; });
-    int64_t top = bedUm;                    // of the parts that stand on the ground, by the gap rule of swe::GroundTopUm
-    for (const Footprint* f : up)
-        if (f->z0 < top + kUm / 4) top = std::max(top, f->z1);
 
-    // row y: samples and the steps along x; column x: samples and the steps along y
-    std::array<uint32_t, kN> rowS{}, rowT{}, colS{}, colT{};
+    // Per sample and per step: how high the parts stand on the ground there, by the gap rule of swe::GroundTopUm
+    std::vector<int64_t> at(kN * kN + 2 * kN * (kN + 1), bedUm);
+    int64_t* const stepX = at.data() + kN * kN;             // row y, step x
+    int64_t* const stepY = stepX + kN * (kN + 1);            // column x, step y
+    struct Hangs { const Footprint* f; std::array<uint16_t, kN> over{}; };
+    std::vector<Hangs> hangs;
+    int64_t top = bedUm;                                    // of all that stands
     for (const Footprint* f : up) {
-        if (f->z1 <= bedUm) continue;
         std::array<int64_t, 4> x, y;
         for (int a = 0; a < 4; ++a) { x[a] = f->x[a] - i * kUm; y[a] = f->y[a] - j * kUm; }
-        const bool over = f->z0 >= top;     // a roof: solid if it covers a sample of this column
-        uint32_t hit = 0, unused = 0;
+        std::array<uint32_t, kN> rowS{}, rowT{}, colS{}, colT{};
         int64_t lo, hi;
         for (int k = 0; k < kN; ++k) {
-            if (Across(x, y, SampleUm(k), lo, hi)) Shut(lo, hi, over ? hit : rowS[k], over ? unused : rowT[k]);
-            if (Across(y, x, SampleUm(k), lo, hi)) Shut(lo, hi, over ? hit : colS[k], over ? unused : colT[k]);
+            if (Across(x, y, SampleUm(k), lo, hi)) Shut(lo, hi, rowS[k], rowT[k]);
+            if (Across(y, x, SampleUm(k), lo, hi)) Shut(lo, hi, colS[k], colT[k]);
         }
-        if (hit == 0) continue;
-        if (!out.solid.empty() && f->z0 <= out.solid.back().z1Um + 10000) out.solid.back().z1Um = std::max(out.solid.back().z1Um, f->z1); // as Column
-        else out.solid.push_back({ f->z0, f->z1 });
+        auto put = [&](int64_t& high) { // true: it hangs here
+            if (f->z0 >= high + kUm / 4) return true;
+            high = std::max(high, f->z1);
+            top = std::max(top, high);
+            return false;
+        };
+        Hangs h{ f };
+        bool any = false;
+        for (int k = 0; k < kN; ++k)
+            for (int m = 0; m <= kN; ++m) {
+                if (m < kN && ((rowS[k] >> m | colS[m] >> k) & 1) && put(at[(size_t)k * kN + m])) { h.over[k] |= (uint16_t)(1u << m); any = true; }
+                if (rowT[k] >> m & 1) put(stepX[k * (kN + 1) + m]);
+                if (colT[k] >> m & 1) put(stepY[k * (kN + 1) + m]);
+            }
+        if (any) hangs.push_back(h);
     }
-    if (top <= bedUm) return out;
-    auto open = [&](int x, int y) { return !((rowS[y] >> x | colS[x] >> y) & 1); };
+    auto open = [&](int x, int y) { return at[(size_t)y * kN + x] == bedUm; };
+    auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] == bedUm; };
+    auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] == bedUm; };
     std::array<uint16_t, kN> seen{}, best{};
     int bestN = 0;
     for (int s = 0; s < kN * kN; ++s) {
@@ -98,26 +112,35 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
         add(s % kN, s / kN);
         while (n > 0) {
             const int c = todo[--n], x = c % kN, y = c / kN;
-            if (x > 0 && !(rowT[y] >> x & 1)) add(x - 1, y);
-            if (x + 1 < kN && !(rowT[y] >> (x + 1) & 1)) add(x + 1, y);
-            if (y > 0 && !(colT[x] >> y & 1)) add(x, y - 1);
-            if (y + 1 < kN && !(colT[x] >> (y + 1) & 1)) add(x, y + 1);
+            if (x > 0 && goX(x, y)) add(x - 1, y);
+            if (x + 1 < kN && goX(x + 1, y)) add(x + 1, y);
+            if (y > 0 && goY(x, y)) add(x, y - 1);
+            if (y + 1 < kN && goY(x, y + 1)) add(x, y + 1);
         }
         if (count > bestN) { bestN = count; best = piece; }
     }
-    if (bestN < kN * kN / 4) {
-        out.solid.insert(out.solid.begin(), { bedUm, top });
-        return out;
+    const bool shut = bestN < kN * kN / 4;
+    if (shut) out.solid.push_back({ bedUm, top });
+    // the roofs: what hangs over the piece, and what reaches over the parts' top (there the column is whole)
+    auto roof = [&](int64_t z0, int64_t z1) {
+        if (out.solid.size() > (shut ? 1u : 0u) && z0 <= out.solid.back().z1Um + 10000) out.solid.back().z1Um = std::max(out.solid.back().z1Um, z1); // as Column
+        else out.solid.push_back({ z0, z1 });
+    };
+    for (const Hangs& h : hangs) {
+        bool over = h.f->z1 > top;
+        for (int k = 0; k < kN && !over && !shut; ++k) over = (h.over[k] & best[k]) != 0;
+        if (over) roof(h.f->z0, h.f->z1);
     }
+    if (shut) return out;
     out.cut.topUm = (int32_t)std::min<int64_t>(top, swe::kBlockedBedUm);
     out.cut.mask = best;
     uint32_t whole = 0xffff;
     for (int k = 0; k < kN; ++k) {
         const uint16_t bit = (uint16_t)(1u << k);
-        if (best[k] & 1 && !(rowT[k] & 1)) out.cut.edge[swe::West] |= bit;
-        if (best[k] >> (kN - 1) & 1 && !(rowT[k] >> kN & 1)) out.cut.edge[swe::East] |= bit;
-        if (best[0] >> k & 1 && !(colT[k] & 1)) out.cut.edge[swe::South] |= bit;
-        if (best[kN - 1] >> k & 1 && !(colT[k] >> kN & 1)) out.cut.edge[swe::North] |= bit;
+        if (best[k] & 1 && goX(0, k)) out.cut.edge[swe::West] |= bit;
+        if (best[k] >> (kN - 1) & 1 && goX(kN, k)) out.cut.edge[swe::East] |= bit;
+        if (best[0] >> k & 1 && goY(k, 0)) out.cut.edge[swe::South] |= bit;
+        if (best[kN - 1] >> k & 1 && goY(k, kN)) out.cut.edge[swe::North] |= bit;
     }
     for (uint16_t e : out.cut.edge) whole &= e;
     out.isCut = bestN < kN * kN || whole != 0xffff;      // else no cell reaches a sample
@@ -436,6 +459,12 @@ struct WallPlan { // blocks of 0.5 m, 2 m high, turned by deg about the middle o
         f.z0 = 0; f.z1 = 2000000;
         cells.push_back(f);
     }
+    void deck(double z0) { // half a metre thick, over a gap of 1 m and half a metre past it on every side
+        const size_t n = cells.size();
+        for (int a = -1; a < 2; ++a)
+            for (int b = -1; b < 3; ++b) block(a * 0.5, b * 0.5);
+        for (size_t k = n; k < cells.size(); ++k) { cells[k].z0 = std::llround(z0 * 1e6); cells[k].z1 = cells[k].z0 + 500000; }
+    }
     void wall(double gapM) { // one block thick, along v; open over [0, gapM)
         for (int k = -24; k < 24; ++k)
             if (k < 0 || k >= gapM * 2 - 0.01) block(0, k * 0.5);
@@ -454,6 +483,8 @@ struct WallPlan { // blocks of 0.5 m, 2 m high, turned by deg about the middle o
     }
 };
 
+bool Shut(const s0parts::Opening& o) { return !o.solid.empty() && o.solid[0].z0Um <= 0; }   // to the parts' top, ground at 0
+
 struct Flow { double m3s = 0; int64_t far = 0, mass = 0; uint64_t hash = 0; };
 
 // Columns more than 3 m before the wall (or the channel's middle) are held at 1 m, those as far behind it emptied each 25 ms; what
@@ -469,7 +500,7 @@ Flow RunScene(const WallPlan& s, double channelM = 0, JobSystem* js = nullptr, b
         for (int i = 0; i < N; ++i) {
             const s0parts::Opening o = s.at(i, j);
             if (o.isCut) g.setCut(i, j, o.cut);
-            if (!o.solid.empty()) { g.setBedUm(i, j, (int32_t)o.solid[0].z1Um); continue; }
+            if (Shut(o)) { g.setBedUm(i, j, (int32_t)o.solid[0].z1Um); continue; }
             double u, v;
             s.toWall(i + 0.5, j + 0.5, u, v);
             if (channelM > 0 && !(v > 0 && v < channelM)) continue;
@@ -538,7 +569,7 @@ bool Tight(const WallPlan& s, const WallPlan* bent = nullptr) {
         for (int i = 0; i < N; ++i) o.push_back(s.at(i, j));
     auto edge = [&](int i, int j, int side) -> uint32_t {
         const s0parts::Opening& a = o[(size_t)j * N + i];
-        return a.isCut ? a.cut.edge[side] : a.solid.empty() ? 0xffffu : 0u;
+        return a.isCut ? a.cut.edge[side] : Shut(a) ? 0u : 0xffffu;
     };
     std::vector<int> todo;
     std::vector<uint8_t> seen(N * N, 0);
@@ -552,7 +583,7 @@ bool Tight(const WallPlan& s, const WallPlan* bent = nullptr) {
     };
     for (int j = 0; j < N; ++j)
         for (int i = 0; i < N; ++i) {
-            if (before(i, j) < -1.5 && o[(size_t)j * N + i].solid.empty()) add(i, j);
+            if (before(i, j) < -1.5 && !Shut(o[(size_t)j * N + i])) add(i, j);
         }
     while (!todo.empty()) {
         const int i = todo.back() % N, j = todo.back() / N;
@@ -702,6 +733,23 @@ TEST(S0Openings, StacksRoofsAndSlivers) {
     const s0parts::Opening h = s0parts::OpeningOf({ wall[0] }, 0, 0, 700000);
     EXPECT_FALSE(h.isCut);
     EXPECT_EQ(h.solid.size(), 1u);
+    // a beam across the way, on the wall's top or lower: a roof, not a shut column; the same beam on the ground shuts it
+    for (const double z : { 2.0, 1.5 }) {
+        std::vector<Footprint> beam = wall;
+        beam.push_back(cell(0.5, 0, 1, 0.5, z, z + 0.5));
+        beam.push_back(cell(0, 0, 0.5, 0.5, z, z + 0.5));
+        const s0parts::Opening b = s0parts::OpeningOf(beam, 0, 0, 1000000);
+        ASSERT_TRUE(b.isCut) << z;
+        EXPECT_TRUE(b.cut.mask == o.cut.mask && b.cut.edge == o.cut.edge) << z;
+        ASSERT_EQ(b.solid.size(), 1u) << z;
+        EXPECT_EQ(b.solid[0].z0Um, std::llround(z * 1e6));
+    }
+    std::vector<Footprint> low = wall;
+    low.push_back(cell(0.5, 0, 1, 1, 1, 1.5));
+    const s0parts::Opening l = s0parts::OpeningOf(low, 0, 0, 1000000);
+    EXPECT_FALSE(l.isCut);
+    ASSERT_EQ(l.solid.size(), 1u);
+    EXPECT_EQ(l.solid[0].z1Um, 2000000);
     // under a quarter left: shut; a cell beside the column: whole
     const s0parts::Opening shut = s0parts::OpeningOf({ cell(-1, -1, 0.8, 2, 0, 1) }, 0, 0, 0);
     EXPECT_FALSE(shut.isCut);
@@ -710,6 +758,53 @@ TEST(S0Openings, StacksRoofsAndSlivers) {
     const s0parts::Opening beside = s0parts::OpeningOf({ cell(1.5, 0, 2, 0.5, 0, 1) }, 0, 0, 0);
     EXPECT_FALSE(beside.isCut);
     EXPECT_TRUE(beside.solid.empty());
+}
+
+// A dam 5 m high with a breach of 1 m, a pool of 4 m held behind it, 60 s: water goes through in every tick once it has begun, in
+// the open, under a deck that lies on the dam, and under one that hangs into the pool. The way through comes from the parts alone.
+TEST(S0Openings, ABreachNeverShutsWhileWaterFlows) {
+    constexpr int N = WallPlan::kSide;
+    for (const double deck : { 0.0, 5.0, 3.0 })
+        for (const double deg : kDegs) {
+            WallPlan s;
+            s.deg = deg; s.ox = 0.37; s.oy = 0.61;
+            s.wall(1);
+            for (Footprint& f : s.cells) f.z1 = 5000000;
+            if (deck > 0) s.deck(deck);
+            swe::Config c;
+            c.nx = c.ny = N;
+            swe::Grid g(c);
+            std::vector<std::array<int, 2>> pool, past;
+            for (int j = 0; j < N; ++j)
+                for (int i = 0; i < N; ++i) {
+                    const s0parts::Opening o = s.at(i, j);
+                    if (o.isCut) g.setCut(i, j, o.cut);
+                    if (Shut(o)) { g.setBedUm(i, j, (int32_t)o.solid[0].z1Um); continue; }
+                    if (!o.solid.empty()) g.setLidUm(i, j, (int32_t)o.solid[0].z0Um);
+                    double u, v;
+                    s.toWall(i + 0.5, j + 0.5, u, v);
+                    if (u < -2) pool.push_back({ i, j });
+                    if (u > 2) past.push_back({ i, j });
+                }
+            int begun = -1, stops = 0;
+            bool flowed = false;
+            int64_t least = INT64_MAX, most = 0;
+            for (int t = 0; t < 2400; ++t) {
+                for (const auto& k : pool) g.setDepthUm(k[0], k[1], (int32_t)g.volumeAtUm(k[0], k[1], 4000000));
+                g.step(25000);
+                int64_t got = 0;
+                for (const auto& k : past) { got += g.depthUm(k[0], k[1]); g.setDepthUm(k[0], k[1], 0); }
+                if (got > 0 && begun < 0) begun = t;
+                stops += flowed && got == 0;
+                flowed = got > 0;
+                if (begun >= 0 && t > begun + 200) { least = std::min(least, got); most = std::max(most, got); }
+            }
+            std::printf("[ breach ] deck %.0f m, %2.0f deg: begins at tick %d, stops %d times, then %.3f to %.3f m3/s\n", deck, deg, begun, stops,
+                        least * 40e-6, most * 40e-6);
+            EXPECT_GE(begun, 0) << deck << " m, " << deg << " deg";
+            EXPECT_EQ(stops, 0) << deck << " m, " << deg << " deg";
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
 }
 
 // The tracker's footprints of a real plot's wall: closed as built, open where a metre of it is taken away, whole again without it.
