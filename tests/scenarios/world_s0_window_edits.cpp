@@ -219,6 +219,7 @@ void ArriveSteps(ScenarioDef& s, const std::shared_ptr<State>& st, float eyeS, f
         Hurry(c, 8);
         c.waitingFor("an idle world");
         if (Ticks() - st->tick0 < 800 || !WorldIdle()) return false;
+        c.grab("camera");
         return true;
     });
 }
