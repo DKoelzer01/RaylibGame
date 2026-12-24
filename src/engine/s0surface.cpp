@@ -133,11 +133,11 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             size_t ahead, behind;
             const int ai = (int)(q % nx) + di[f], aj = (int)(q / nx) + dj[f];
             const bool dry = inside(ai, aj) && !Wet(s.at(ai, aj));
-            // A wall, a block, a ledge, a listed drop or ground over the water ahead: the lead stops at the shared edge.
-            if (!next(q, f, ahead) || (dry && out.ground[ahead] > surf[q])) {
-                if (dry) stop[q] |= (uint8_t)(1 << f);
-                if (!next(q, f, ahead)) continue;
-            }
+            // A wall, a block, a ledge, a film, a listed drop or ground over the water ahead: the lead stops at the shared
+            // edge, wet or dry beyond it, for the rows beside too.
+            const bool runs = next(q, f, ahead);
+            if (inside(ai, aj) && (!runs || (dry && out.ground[ahead] > surf[q]))) stop[q] |= (uint8_t)(1 << f);
+            if (!runs) continue;
             // Open ahead: dry ground, or less so water there that has itself only begun, so nothing jumps as it gets wet.
             float open = 0;
             if (!Wet(s.col[ahead])) open = !only || (*only)[ahead] ? 1.0f : 0.0f;
@@ -231,6 +231,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     // Where each corner point is drawn, in columns off its place: back with the front sides that meet there. One place
     // whichever column asks, so the outline stays closed. A lip's points stay, for its sheet.
     std::vector<Vector2> shift((size_t)(nx + 1) * (ny + 1), Vector2{ 0, 0 });
+    std::vector<float> fall((size_t)(nx + 1) * (ny + 1), 0.0f); // how far the ground goes down to where a led point is drawn
     for (int cy = 0; cy <= ny; ++cy)
         for (int cx = 0; cx <= nx; ++cx) {
             float sum[4] = {}, weight[4] = {};
@@ -256,7 +257,40 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 const float v = weight[f] > 0 ? sum[f] / weight[f] : 0.0f;
                 return stopped & (1 << f) ? std::max(v, 0.0f) : v; // nor by the lead of the water beside it
             };
-            shift[(size_t)cy * (nx + 1) + cx] = { mean(s0snap::kWest) - mean(s0snap::kEast), mean(s0snap::kSouth) - mean(s0snap::kNorth) };
+            const float west = mean(s0snap::kWest), east = mean(s0snap::kEast), south = mean(s0snap::kSouth), north = mean(s0snap::kNorth);
+            Vector2 d = { west - east, south - north };
+            const float leadX = d.x > 0 ? -east : -west, leadY = d.y > 0 ? -north : -south; // over 0: led that way
+            if (!(leadX > 0) && !(leadY > 0)) { shift[(size_t)cy * (nx + 1) + cx] = d; continue; }
+            // A diagonal drop, ledge or wall: the point is not led into it. What both directions have of the lead is taken off,
+            // so it goes along the edge at most and nothing jumps.
+            for (int m = 0; m < 4; ++m) {
+                const int a = cx - kCx[m], b = cy - kCy[m], oa = cx - kCx[3 - m], ob = cy - kCy[3 - m];
+                if (!inside(a, b) || !inside(oa, ob)) continue;
+                const size_t q = (size_t)b * nx + a, o = (size_t)ob * nx + oa; // diagonal to each other
+                if (!(part[q] > 0)) continue;
+                if (levelGround(q, o) && !film[o] && (Wet(s.col[o]) || out.ground[o] <= surf[q])) continue;
+                const float tx = oa == cx ? d.x : -d.x, ty = ob == cy ? d.y : -d.y; // toward o
+                const float both = std::min({ tx, ty, std::max(leadX, leadY) });
+                if (!(both > 0)) continue;
+                d.x -= std::copysign(both, d.x);
+                d.y -= std::copysign(both, d.y);
+            }
+            shift[(size_t)cy * (nx + 1) + cx] = d;
+            // The ground's slope at the point, from the pairs of columns across it that are open ground or water.
+            const auto slope = [&](int ax, int ay, int bx, int by, float& sum2, int& n) {
+                if (!inside(ax, ay) || !inside(bx, by)) return;
+                const size_t a = (size_t)ay * nx + ax, b = (size_t)by * nx + bx;
+                if (!levelGround(a, b) || film[a] || film[b] || (!(part[a] > 0) && !(part[b] > 0))) return;
+                sum2 += out.ground[b] - out.ground[a];
+                ++n;
+            };
+            float gx = 0, gy = 0;
+            int ngx = 0, ngy = 0;
+            for (int r = 0; r < 2; ++r) {
+                slope(cx - 1, cy - r, cx, cy - r, gx, ngx);
+                slope(cx - r, cy - 1, cx - r, cy, gy, ngy);
+            }
+            fall[(size_t)cy * (nx + 1) + cx] = std::min(0.0f, (ngx ? d.x * gx / ngx : 0.0f) + (ngy ? d.y * gy / ngy : 0.0f));
         }
 
     // Corner k of column (i, j). The columns round a corner point that are one water share its height, whichever of them
@@ -337,14 +371,19 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         v.x = (cx + shift[(size_t)cy * (nx + 1) + cx].x) * s.cellM;
         v.y = (cy + shift[(size_t)cy * (nx + 1) + cx].y) * s.cellM;
         v.z = level[q];
-        if (part[q] > 0) return water(label[k], v, sunk);
+        const float down = fall[(size_t)cy * (nx + 1) + cx]; // a led point goes down with the ground
+        if (part[q] > 0) {
+            Vertex w = water(label[k], v, sunk);
+            w.z += down;
+            return w;
+        }
         uint8_t bank = 0; // a bank's own square is never a fan
         Vertex best = v;
         float gap = kJoinM;
         for (int m = 0; m < 4; ++m) {
             if (label[m] != m) continue; // each water once
-            const Vertex w = water(m, v, bank);
-            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); best = w; }
+            Vertex w = water(m, v, bank);
+            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); w.z += down; best = w; }
         }
         return best;
     };
@@ -423,7 +462,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         return a;
     };
     // The middle of a soft column (always a wet one): its own water, in the middle of its corners; running, at the column's
-    // middle, as corners drawn off their places would move a thin front's 2 cm line with them (#6025).
+    // middle, as corners drawn off their places would move a thin front's 2 cm line with them (#6025). Never past its
+    // corners on a side, else the outline folds back where the water runs away from that side or along it.
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
@@ -432,8 +472,10 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             v.y += 0.25f * corner[q * 4 + k].y;
         }
         const float running = movingAt(std::hypot(c.velX, c.velY));
-        v.x += running * (((float)(q % nx) + 0.5f) * s.cellM - v.x);
-        v.y += running * (((float)(q / nx) + 0.5f) * s.cellM - v.y);
+        const Vertex* k4 = &corner[q * 4]; // south-west, south-east, north-west, north-east
+        const auto within = [](float at, float lo, float hi, float now) { return std::clamp(at, std::min(lo, now), std::max(hi, now)); };
+        v.x += running * (within(((float)(q % nx) + 0.5f) * s.cellM, std::max(k4[0].x, k4[2].x), std::min(k4[1].x, k4[3].x), v.x) - v.x);
+        v.y += running * (within(((float)(q / nx) + 0.5f) * s.cellM, std::max(k4[0].y, k4[1].y), std::min(k4[2].y, k4[3].y), v.y) - v.y);
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
@@ -1413,6 +1455,13 @@ TEST(S0Surface, OnlyRunningWaterOnOpenGroundLeads) {
         last = x;
     }
     EXPECT_GT(last, 10.2f);
+    // Ground over the water but about level with its bed (0.3 m up, water 0.1 m), and a ledge with no listed drop.
+    for (const float bed : { 1.3f, 0.3f }) {
+        s0snap::Snapshot s = Running(14, 0.1f, 0.1f, 0);
+        for (int j = 0; j < 14; ++j) Dry(s, 10, j, bed);
+        for (const s0surface::Vertex& v : build(s).verts)
+            if (v.depth > 1e-4f) EXPECT_LE(v.x, 10.0f + 1e-4f) << bed << " " << v.y;
+    }
     for (const int what : { 0, 1, 2 }) { // a wall, a single block, a listed drop
         s0snap::Snapshot s = Running(14, 0.3f, 0.3f, 0);
         for (int j = 0; j < 14; ++j) {
@@ -1433,6 +1482,83 @@ TEST(S0Surface, OnlyRunningWaterOnOpenGroundLeads) {
     }
 }
 
+// Water running north-east at a corner, its east and north neighbours open and the diagonal one a pit, a low ledge or a
+// block; and a drop in one row only, where the row beside shares its corners: nothing is drawn over it.
+TEST(S0Surface, NoLeadOverADiagonalOrFromTheRowBeside) {
+    const auto corner = [](float bed) {
+        s0snap::Snapshot s = Flat(12);
+        for (int j = 0; j <= 5; ++j)
+            for (int i = 0; i <= 5; ++i) {
+                Fill(s, i, j, 1, 0.3f);
+                s.col[(size_t)j * 12 + i].velX = s.col[(size_t)j * 12 + i].velY = 1;
+            }
+        Dry(s, 6, 6, bed);
+        return s0surface::Build(s, {});
+    };
+    const auto inside = [](const s0surface::Mesh& m) { // vertices over the column diagonal to the corner
+        int n = 0;
+        for (const s0surface::Vertex& v : m.verts) n += v.depth > 1e-4f && v.x > 6.001f && v.y > 6.001f && v.x < 7 && v.y < 7;
+        return n;
+    };
+    EXPECT_GT(inside(corner(1.0f)), 0); // open ground: the corner is led there
+    for (const float bed : { 0.3f, 1.4f, 3.0f }) EXPECT_EQ(inside(corner(bed)), 0) << bed;
+    for (const float below : { 0.0f, 0.1f }) { // a ledge in row 6 alone, dry and with water under it
+        s0snap::Snapshot s = Running(14, 0.3f, 0.3f, 0);
+        Dry(s, 10, 6, 0.3f);
+        if (below > 0) Fill(s, 10, 6, 0.3f, below);
+        const s0surface::Mesh m = s0surface::Build(s, {});
+        for (const s0surface::Vertex& v : m.verts)
+            if (v.z > 1.001f && (v.y == 6 || v.y == 7)) EXPECT_LE(v.x, 10.0f + 1e-4f) << below << " " << v.y;
+        EXPECT_GT(Line2cm(m, 3.5f, 1), 10.2f);
+    }
+}
+
+// Down a slope of up to 15 degrees a led edge goes down with the ground.
+TEST(S0Surface, ALedEdgeDoesNotFloatDownASlope) {
+    for (const int slant : { 0, 1 })
+        for (const float degrees : { 5.0f, 10.0f, 15.0f })
+            for (const float depth : { 0.03f, 0.1f, 0.3f, 1.0f }) {
+                constexpr int n = 14;
+                const float per = std::tan(degrees * 3.14159265f / 180);
+                const auto groundAt = [&](float x) { return 10.0f - per * (x - 0.5f); };
+                s0snap::Snapshot s = Flat(n);
+                for (int j = 0; j < n; ++j)
+                    for (int i = 0; i < n; ++i) {
+                        if (i <= 9 - slant * j) {
+                            Fill(s, i, j, groundAt(i + 0.5f), depth);
+                            s.col[(size_t)j * n + i].velX = 1;
+                        } else Dry(s, i, j, groundAt(i + 0.5f));
+                    }
+                float most = -1e9f, far = 0;
+                for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts) {
+                    if (v.y < 3 || v.y > 8) continue;
+                    const float front = 10.0f - (float)slant * std::floor(v.y);
+                    if (v.x <= front + 1e-3f) continue;
+                    far = std::max(far, v.x - front);
+                    most = std::max(most, v.z - groundAt(v.x));
+                }
+                EXPECT_GT(far, 0.2f) << slant << " " << degrees << " " << depth;
+                EXPECT_LE(most, 0.02f) << slant << " " << degrees << " " << depth;
+            }
+}
+
+// A thin front column running back or along its front: no triangle's middle past the outline its corners make.
+TEST(S0Surface, AThinFrontRunningBackOrAcrossHasNoScallop) {
+    for (const float first : { 0.02f, 0.03f, 0.05f })
+        for (const float speed : { 0.15f, 0.3f, 1.0f })
+            for (const bool across : { false, true }) {
+                s0snap::Snapshot s = Running(14, first, 0.3f, 0, 0);
+                for (s0snap::Column& c : s.col)
+                    if (c.depthM > 0) (across ? c.velY : c.velX) = across ? speed : -speed;
+                const s0surface::Mesh m = s0surface::Build(s, {});
+                float edge = 0; // the corners of row 6
+                for (const s0surface::Vertex& v : m.verts)
+                    if (v.y == 6 || v.y == 7) edge = std::max(edge, v.x);
+                for (const s0surface::Vertex& v : m.verts)
+                    if (v.y > 6 && v.y < 7) EXPECT_LE(v.x, edge + 1e-4f) << first << " " << speed << " " << across;
+            }
+}
+
 // A dam break on a level dry bed, tick by tick from the solver: where the drawn 2 cm line is against the far edge of the
 // solver's last wet column, and how far it moves in one tick.
 TEST(S0Surface, ADamBreaksFrontTickByTick) {
@@ -1448,7 +1574,7 @@ TEST(S0Surface, ADamBreaksFrontTickByTick) {
                     if (i + slant * j < (slant ? 30 : 12)) g.setDepthUm(i, j, h0um);
                 }
             const int j = 20;
-            float last = 0, lo = 0, hi = 0, jump = 0, firstX = 0, lastX = 0;
+            float last = 0, lo = 0, hi = 0, jump = 0, back = 0, firstX = 0, lastX = 0;
             int ticks = 0, at = 0;
             for (int t = 0; t < 600; ++t) {
                 g.step(25000);
@@ -1468,14 +1594,16 @@ TEST(S0Surface, ADamBreaksFrontTickByTick) {
                     lo = std::min(lo, off);
                     hi = std::max(hi, off);
                     jump = std::max(jump, std::fabs(x - last));
+                    back = std::max(back, last - x);
                     if (!ticks) { firstX = (float)far; at = t; }
                     lastX = (float)far;
                     ticks = t - at + 1;
                 }
                 last = x;
             }
-            printf("dam break slant %d h0 %.1f m: off %.2f .. %.2f m, largest move in a tick %.2f m, the solved front %.3f m "
-                   "a tick over %d ticks\n", slant, h0um * 1e-6, lo, hi, jump, (lastX - firstX) / std::max(1, ticks), ticks);
+            printf("dam break slant %d h0 %.1f m: off %.2f .. %.2f m, largest move in a tick %.2f m, back %.3f m, the solved "
+                   "front %.3f m a tick over %d ticks\n", slant, h0um * 1e-6, lo, hi, jump, back, (lastX - firstX) / std::max(1, ticks), ticks);
+            EXPECT_LE(back, 0.1f); // an advancing front never steps back: a lead that flickers would
             EXPECT_GE(lo, -0.5f - 1e-3f);
             EXPECT_LE(hi, 0.5f + 1e-3f);
             EXPECT_LE(jump, 1.0f); // under a column: the solver's own front moves a column at a time
