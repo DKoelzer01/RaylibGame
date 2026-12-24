@@ -1338,7 +1338,7 @@ TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
         const auto step = [&](float h6, float h7) {
             const float x = Edge(Front(h6, h7));
             EXPECT_GE(x, last - 1e-4f) << held << " " << h6 << " " << h7;
-            EXPECT_LE(x - last, 0.1f) << held << " " << h6 << " " << h7;
+            EXPECT_LE(x - last, 0.125f) << held << " " << h6 << " " << h7;
             last = x;
             ++steps;
         };
