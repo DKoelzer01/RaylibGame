@@ -7711,12 +7711,13 @@ namespace {
 struct HandoverSource : s0sites::ColumnSource {
     static bool Lake(int i, int j) { return i == 257 && (j == 257 || j == 258); }
     static bool Channel(int i, int j) { return i == 258 && (j == 257 || j == 258); }
+    static bool Pit(int i, int j) { return i == 261 && (j == 257 || j == 258); } // dry ground the lake cannot reach
     void chunk(int cx, int cy, s0sites::Column* out) const override {
         for (int j = 0; j < s0sites::kChunk; ++j)
             for (int i = 0; i < s0sites::kChunk; ++i) {
                 const int x = cx * s0sites::kChunk + i, y = cy * s0sites::kChunk + j;
                 s0sites::Column c;
-                c.bedUm = Lake(x, y) || Channel(x, y) ? 1000000 : 3500000;
+                c.bedUm = Lake(x, y) || Channel(x, y) || Pit(x, y) ? 1000000 : 3500000;
                 c.depthUm = Lake(x, y) ? 2000000 : 0;
                 out[j * s0sites::kChunk + i] = c;
             }
@@ -7752,7 +7753,7 @@ struct HandoverRig {
         const Vector3 e = a.east, n = a.north;
         FieldPtr ground = std::make_shared<ReclassField>([e, n](Vector3 p) {
             const float x = Vector3DotProduct(p, e), y = Vector3DotProduct(p, n);
-            const bool inside = x > 1.0f && x < 3.0f && y > 1.0f && y < 3.0f;
+            const bool inside = ((x > 1.0f && x < 3.0f) || (x > 5.0f && x < 6.0f)) && y > 1.0f && y < 3.0f;
             return (p.y - 60000.0f) - (inside ? 1.0f : 3.5f);
         });
         auto b = std::make_unique<Brick>();
@@ -7830,7 +7831,7 @@ struct HandoverRig {
 };
 } // namespace
 
-// Control: water poured into the old sim while hosted, over a dry column S0 holds none of, comes in once.
+// Control: water poured into the old sim while hosted, over a dry column S0 holds none of (the pit), comes in once.
 TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
     HandoverRig r;
     r.HandOverNow();
@@ -7839,14 +7840,34 @@ TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
     r.SaveLoadSolo("s0ho-a.s0");
     r.HandOverNow();
     EXPECT_NEAR(r.S0(), 4.0, 0.001) << "a load with nothing new in the old sim";
-    const double before = r.Old(0, 16);
-    r.Pour(2.5f, 1.0f); // the hosted session: only the old sim has it
-    const double poured = r.Old(0, 16) - before;
+    const double before = r.Old(0, 32);
+    r.Pour(5.5f, 1.0f); // the hosted session: only the old sim has it
+    const double poured = r.Old(0, 32) - before;
+    ASSERT_GT(poured, 0.5);
     r.SaveLoadSolo("s0ho-a.s0");
     r.HandOverNow();
     r.Print("hosted pour, solo again");
     std::printf("s0handover poured %.3f m3\n", poured);
-    EXPECT_NEAR(r.S0(), 4.0 + poured, 0.01);
+    EXPECT_NEAR(r.S0(), 4.0 + poured, 0.001);
+    const long long once = r.S0Um();
+    r.SaveLoadSolo("s0ho-a.s0");
+    r.HandOverNow();
+    EXPECT_EQ(r.S0Um(), once) << "and only once";
+}
+
+// The other side of the rule (#6079): where S0 holds water, its copy is the only truth, so old water there is dropped,
+// new or not (the channel has S0's water from its first tick).
+TEST(S0Handover, OldWaterOverAColumnS0HoldsIsDropped) {
+    HandoverRig r;
+    r.HandOverNow();
+    const long long truth = r.S0Um();
+    ASSERT_GT(r.S0Channel(), 0.0);
+    r.Pour(2.5f, 1.0f);
+    ASSERT_GT(r.Old(8, 12), 0.5);
+    r.SaveLoadSolo("s0ho-d.s0");
+    r.HandOverNow();
+    EXPECT_EQ(r.S0Um(), truth);
+    EXPECT_EQ(r.Old(8, 12), 0.0);
 }
 
 // The old sim's hidden copy of the lake runs into the channel as S0's does; loads (and a window dropped and taken
