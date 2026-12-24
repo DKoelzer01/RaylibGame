@@ -6,7 +6,8 @@ decided results, asks the teacher for player lines and replies, and assembles wh
 
   plan RUN [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
   lines RUN                            the teacher writes the player lines -> RUN/cases.jsonl
-  game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl
+  game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
+                                       hashes it: tools/llm/prompt_probe.py)
   replies RUN                          the teacher writes mood and speech -> RUN/check.jsonl
   game RUN check --branch B --model M  the game's reply checks -> RUN/checked.jsonl (then `replies` again for rejects)
   judge RUN                            the teacher judges the replies that passed -> RUN/judge.jsonl
@@ -28,6 +29,7 @@ import trader_gates as tg  # noqa: E402
 ATTEMPTS = 3
 MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
+PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
 TRADE = ("offer", "accept", "counter", "refuse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
 SUBS = {
@@ -315,8 +317,14 @@ def cmd_game(a):
                  for c in cases if c["id"] in places]
     if not cases:
         sys.exit(f"nothing to build: {src} is empty")
-    rows = build(a, cases, a.run, os.path.basename(os.path.abspath(a.run)) + "-" + a.phase,
+    probes = jsonl(PROBE) if a.phase == "prompts" else []  # built by the same binary as the training prompts
+    rows = build(a, cases + probes, a.run, os.path.basename(os.path.abspath(a.run)) + "-" + a.phase,
                  a.model if a.phase == "check" else None)
+    if probes:  # in the shape of a training row, so the trainer renders them with the same function
+        write_jsonl(os.path.join(a.run, "probe.jsonl"),
+                    [{"id": r["id"], "system": r["system"], "history": [], "d": r["user"], "target": ""}
+                     for r in rows[len(cases):]])
+        rows = rows[:len(cases)]
     if a.phase == "check":
         attempt = {c["id"]: c["attempt"] for c in cases}
         rows = jsonl(os.path.join(a.run, dst)) + [dict(r, attempt=attempt[r["id"]]) for r in rows]

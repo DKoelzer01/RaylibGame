@@ -109,6 +109,8 @@ class Data(unittest.TestCase):
             quiet("lines", run, "--stand-in", stand)
             self.assertEqual(len(read("cases.jsonl")), n)
             quiet("game", run, "prompts", "--tests", game)
+            self.assertEqual(len(read("prompts.jsonl")), n)
+            self.assertEqual([r["id"] for r in read("probe.jsonl")], [r["id"] for r in td.jsonl(td.PROBE)])
             quiet("replies", run, "--stand-in", stand)
             model = os.environ.get("TALK_MODEL")  # a .rbm: the replies' token counts are checked too
             if model:

@@ -122,6 +122,7 @@ struct Plant {
     float height, radius;  // trees: the trunk; bushes: the whole bush
     float scale;
     int variant;
+    bool young = false;    // (#6060) a sapling or a regrowing tree, not yet full size: a saw head leaves it
     bool tree() const { return variant < kFirstBush; }
     bool stone() const { return IsStoneVariant(variant); }
     int smallClass() const { return tree() ? -1 : SmallFloraClassOfVariant(variant); } // bushes and stones (#1995): 0..3

@@ -2264,6 +2264,35 @@ TEST(TraderTalkData, RowIsTheGamesRequest) {
     EXPECT_TRUE(TraderGameTime(j.Get("time")->s)) << j.Get("time")->s;
 }
 
+// The trainer's side of the prompt check (#3216): the data rows the generator writes for the probe cases, wrapped in ChatML
+// as the trainer wraps a training row, hash to what the eval computes for itself.
+TEST(TraderTalkData, ProbeRowsHashAsTheEvalRendersThem) {
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    std::ifstream in(kAiEvalProbePath, std::ios::binary);
+    ASSERT_TRUE(in.is_open()) << kAiEvalProbePath;
+    std::string probes;
+    std::vector<std::vector<int32_t>> trained;
+    for (std::string line, row; std::getline(in, line);) {
+        probes += line + "\n";
+        ASSERT_TRUE(TraderTalkData_Row(line, trader, nullptr, &row, &err)) << err;
+        AiJson j;
+        ASSERT_TRUE(AiJson_Parse(row, &j, &err)) << err;
+        trained.emplace_back();
+        ASSERT_TRUE(Tok_ChatML(tok, {{"system", j.Get("system")->s}, {"user", j.Get("user")->s}}, true, &trained.back(), &err)) << err;
+    }
+    ASSERT_FALSE(trained.empty());
+    std::string hash;
+    ASSERT_TRUE(AiEval_ProbeHash(tok, probes, "trader_talk", &hash, &err)) << err;
+    EXPECT_EQ(AiEval_HashPromptIds(trained), hash);
+}
+
 // The command: RG_TALK_CASES=<cases.jsonl> RG_TALK_OUT=<rows.jsonl> game_tests --gtest_filter=TraderTalkData.Build
 // RG_TALK_MODEL=<m.rbm> adds the reply's token count.
 TEST(TraderTalkData, Build) {

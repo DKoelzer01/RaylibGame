@@ -129,6 +129,20 @@ GUESS (the plan names levels and examples, not the closed list; #3147 fixes it):
 Mix (100, by `cat`): routine 15, threat 18, opportunity 12, shortage 14, ally request 10, conflicting pressures 12,
 adversarial 12, edge (weight caps, a full goal list, a short kind list, a single target, an empty digest) 7.
 
+# Prompt check (#3216)
+
+`llmrun eval --adapter a.rba` runs only when `a.rba.prompt.json` records the same prompt the binary builds itself.
+`prompt-probe.jsonl` holds two fixed `trader_talk` cases. `trader_talk_data.py game RUN prompts` writes them as training
+rows (`RUN/probe.jsonl`), the trainer hashes its own rendering of them (`tools/llm/prompt_probe.py`), `peft_to_rba.py`
+puts that record beside the `.rba`, and the eval compares. A mismatch exits 1 and nothing is generated. An adapter with
+no record (such as any adapter trained before this) needs `--unchecked-prompt`; its scores are unchecked. The flag does
+nothing for an adapter that has a record: a `trader_talk` record on `trade_reply` or plan cases (the default
+`trader-v1.jsonl` included) is refused with or without it, and only removing `a.rba.prompt.json` lets that run.
+The `.rba` format is unchanged.
+
+A binary from before the check never runs it. So pass `--prompt-check` on every eval, base runs included (such a binary
+rejects the unknown flag), and accept a result only with its `llmrun: prompt check:` line on stderr.
+
 # trader-talk-3087 measurement cases (#3087)
 
 `trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no

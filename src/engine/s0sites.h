@@ -25,9 +25,12 @@
 // stand. It opens when the floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot
 // rise to meet the surface.) A mouth dug at run time stays shut in the window until the next build, which refuses or opens it.
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
-// Saving (SaveSite, below): only each column's water and the ledger. A loaded site starts with all its water at rest in the
+// Saving (SaveSite, below): only each column's water, the bed it stood on and the ledger. A loaded site starts with all its water at rest in the
 // store: momentum, 3D boxes, falling water, where water stood in a column, film drying clocks and the tick are lost.
 // Changed rock (setColumns) is not saved either: after a load its owner sends it again, before the first update().
+// A stored column whose ground has risen since its water was kept (a wall built while S0 was off, as when hosting) is loaded
+// with that much less, up to all of it, and the rest goes to the water round it (swe::Hybrid::pourAroundUm). A dug one keeps
+// its water.
 // Nothing in the game calls it yet: there is no terrain adapter and no chunk cache.
 //
 // Columns are region columns (i east, j north), heights micrometres above the region's floor, water volumes column
@@ -103,9 +106,11 @@ struct Config {
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
                                           // window is not used. 0: no settling, they start with the generated water
-    int swapTicks = 40;                   // a window built while another is in swaps exactly this many ticks after the build
-                                          // began (1 s), whenever the job ended; not done by then: no tick until it is.
-                                          // 0: as soon as it is built, which depends on the pool (tests)
+    int swapTicks = 40;                   // a window built while another is in swaps no sooner than this many ticks after the
+                                          // build began (1 s). Not done by then: the live window runs on and swaps when it
+                                          // is; it stops only while the player is past what it covers()
+    bool pinSwap = false;                 // (determinism tests) swap exactly at that tick: no tick from it until the build is in,
+                                          // wherever the player is. Without it the swap tick depends on the pool
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
@@ -141,9 +146,11 @@ public:
     // enough. Without a job system the build runs here and swaps at once. Does nothing unless NetRole::Offline.
     void update(int px, int py);
     void tick(); // one 25 ms tick of the window (NetRole::Offline only); none while overdue()
-    bool overdue() const; // the window has reached its swap tick and the new one is not in (update() swaps a built one)
+    // The window is past its swap tick, the new one is not in (update() swaps a built one) and the window must wait for it:
+    // the player of the last update() is past its edge (covers) and not past the new one's too. With Config::pinSwap: always.
+    bool overdue() const;
     // swe::Hybrid::receiveDrop over region columns [i0, i1] x [j0, j1]. -1, nothing done: a column is not loaded, or a
-    // window on its way has reached its swap tick, or a move waits for earlier drops to land (try again). The window does not
+    // window on its way is ready to swap (with Config::pinSwap: has reached its swap tick), or a move waits for earlier drops to land (try again). The window does not
     // move before a drop has landed.
     int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
 
@@ -235,7 +242,7 @@ private:
     struct Pending {                  // the build's inputs as they were at the request, kept for a job dropped unrun
         Built b;
         int ox = 0, oy = 0;
-        int64_t at = 0;               // the live window's tick to swap at
+        int64_t at = 0;               // the live window's first tick to swap at
         bool left = false;            // the player left it behind: dropped at `at`, or once the drops have landed
         std::vector<Known> known;
         swe::RockEdits edits;
@@ -245,6 +252,7 @@ private:
     struct Tile {                     // 16 x 16 columns of the store
         std::array<int64_t, 256> um{};
         std::bitset<256> seen;
+        std::array<int64_t, 256> bed{}; // the true bed um was last kept over
     };
 
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
@@ -260,9 +268,11 @@ private:
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
+    // at a load: per window column, the water that leaves it and the surface it had; moved aside (empties `off`)
+    void pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
     void submit();               // pend's build, on a job
-    void trySwap(int px, int py); // at pend's tick: swaps it in, or drops it
+    void trySwap(int px, int py); // from pend's tick on, once built: swaps it in, or drops it
     void swapIn(Built b);
     void refuse(const Built& b); // a build whose river did not settle
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
@@ -293,6 +303,7 @@ private:
     std::unique_ptr<swe::Hybrid> h;
     std::shared_ptr<Pending> pend;
     int ox = 0, oy = 0;
+    int atX = 0, atY = 0; // the player at the last update()
     std::vector<uint8_t> wall;
     std::vector<int64_t> counted, trueUm, topUm; // window * window, with wall
     int64_t countedSum = 0;

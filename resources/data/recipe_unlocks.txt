@@ -18,6 +18,7 @@ rotary_pump   | tier 2
 bearing       | tier 2
 gantry_shaft  | tier 2
 gantry_carriage | tier 2
+saw_head      | tier 2
 # (#1271 L6c) the LV assembler comes with tier 4: it makes the LV packs tier 4's research needs
 lv_assembler  | tier 4
 # (#1427 L7b) the tiered machines come with their tier
