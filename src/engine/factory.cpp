@@ -3154,8 +3154,9 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             for (const auto& [recipe, cap] : m.capPerWindow) {
                 if (cap <= 0) continue;
                 const Recipe& r = tables.recipes[recipe];
-                SumNode n{ mi, recipe, std::min<long long>((long long)cap * kFix / kCapTicks, kFix / std::max(1, TicksOf(m, r))) };
-                if (def.power == Power::Rotation) n.rate = std::min(n.rate, (long long)freePermille[mi] * (kFix / 1000) / std::max(1, TicksOf(m, r))); // (#5975)
+                // (#5975) one craft at a time at rated speed; a shaft machine as fast as its shaft turns it (over rated too)
+                const long long top = (def.power == Power::Rotation ? (long long)freePermille[mi] * (kFix / 1000) : kFix) / std::max(1, TicksOf(m, r));
+                SumNode n{ mi, recipe, std::min((long long)cap * kFix / kCapTicks, top) };
                 if (def.power == Power::Fuel) {
                     n.fuelItem = m.fuel.count > 0 ? m.fuel.item : -1;
                     for (int f : def.fuels) if (n.fuelItem < 0 && chestStock.count({ netOf(mi), f })) n.fuelItem = f;
@@ -6074,7 +6075,7 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
     PlotSim& ps = *FindPlot(7, 92);
     auto M = [&](int p) -> Machine& { return ps.machines[ps.byPart.at(p)]; };
     int buckets = 0;
-    if (boiler >= 0) { InsertInto(M(boiler), tables.item("coal"), 64, true, buckets); M(boiler).water = kWaterTank; }
+    if (boiler >= 0) { InsertInto(M(boiler), tables.item("coal"), 64, true, buckets); M(boiler).water = kWaterTank; M(boiler).heat = kHeatMax; } // (hot, so the near minute is a steady one)
     const bool furnace = kind == FarDrive::BoilerDynamo, pump = kind == FarDrive::BoilerPump;
     if (!pump) InsertInto(M(user), tables.item(furnace ? "iron_ore" : "iron_ingot"), 640, false, buckets);
     const int out = tables.item(pump ? "water" : furnace ? "iron_ingot" : "iron_plate");
