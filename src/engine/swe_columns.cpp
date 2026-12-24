@@ -768,8 +768,11 @@ TEST(SweColumns, ATunnelUnderALakeWithAFallOpen) {
         ASSERT_GE(h->boxAt(96, 24), 0) << "the fall's box";
         if (pass == 0) { fall = h->cells3(); continue; }
         const int64_t tot = h->totalUm();
-        std::vector<ColumnRock> dig{ To(19, 20, 2 * kM) };
-        for (int i = 20; i < 24; ++i) dig.push_back({ i, 20, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } });
+        std::vector<ColumnRock> dig;     // across three tiles: more than the fall's box leaves of the cap
+        for (int j = 8; j < 40; ++j) {
+            dig.push_back(To(19, j, 2 * kM));
+            for (int i = 20; i < 24; ++i) dig.push_back({ i, j, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } });
+        }
         const ColumnsDone d = h->setColumns(dig);
         std::printf("[ edit box ] pass %d: fall %lld cells, cap %lld, after the dig %lld\n", pass, (long long)fall,
                     (long long)tc.maxCells3, (long long)h->cells3());
