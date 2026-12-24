@@ -14,6 +14,8 @@
 #include <thread>
 #include <filesystem>
 #include <array>
+#include <bit>
+#include <cmath>
 #include "terrainarena.h"
 #include "caveislands.h"
 #include "underground.h"
@@ -654,6 +656,61 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
 }
 
 int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
+
+// (#5913) resources/compute/fma_probe.comp against IEEE results, bit for bit (--test-terrain-gpu). Prints counts only:
+// the density compare below is the gate.
+static void fmaProbeGpu() {
+    ComputeProgram prog;
+    if (!prog.load("resources/compute/fma_probe.comp")) { printf("bench: fma probe: no shader\n"); return; }
+    constexpr int N = 1 << 14, R = 8;
+    std::vector<float> in(N * 4);
+    std::mt19937 rng(5913);
+    std::uniform_real_distribution<float> u(1.0f, 2.0f);
+    const auto rnd = [&]() { const float m = u(rng); return std::ldexp((rng() & 1) ? -m : m, (int)(rng() % 25) - 12); };
+    const float divisors[] = { 0.006f, 64.0f, 24.0f, 55.0f, 1000.0f, 3.0f, 0.75f, 4.0f };
+    for (int k = 0; k < N; ++k) {
+        float a = rnd(), b = (k % 4 == 1) ? divisors[(k / 4) % 8] : rnd();
+        float c = -(a * b) + std::ldexp(u(rng), -20) * (a * b);
+        if (k % 64 == 2) a = std::nextafterf(64.0f, 65.0f) * std::ldexp(1.0f, 2 * ((k / 64) % 8 - 4)); // (#1022) roots near a midpoint
+        if (k % 64 == 3) { a = std::ldexp(u(rng), -70); b = std::ldexp(u(rng), -70); c = 0.0f; }       // subnormal product
+        if (k % 64 == 4) a = 0.0f;
+        in[k * 4] = a; in[k * 4 + 1] = b; in[k * 4 + 2] = c; in[k * 4 + 3] = 0.0f;
+    }
+    ComputeBuffer bin, bout;
+    bin.create(N * 16, in.data(), false);
+    bout.create(N * R * 4, nullptr, true);
+    prog.use();
+    prog.setUint("count", (unsigned)N);
+    bin.bind(0); bout.bind(1);
+    prog.dispatch((N + 63) / 64);
+    std::vector<float> g(N * R);
+    bout.download(g.data(), N * R * 4);
+    const auto same = [](float x, float y) { return std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y); };
+    int fmaBad = 0, fmaTwice = 0, splitBad = 0, divBad = 0, sqrtBad = 0, fused = 0, sumOther = 0, subFlushed = 0, subN = 0, rawDiv = 0, rawSqrt = 0;
+    for (int k = 0; k < N; ++k) {
+        const float a = in[k * 4], b = in[k * 4 + 1], c = in[k * 4 + 2];
+        const float* r = &g[(size_t)k * R];
+        const float q = r[0]; // the GPU's own quotient: the remainder of it is what xdiv needs
+        rawDiv += !same(q, a / b);
+        const float exact = std::fma(-q, b, a);
+        volatile float qb = -q * b;
+        const float twice = qb + a;
+        if (!same(r[1], exact) && !(r[1] == 0.0f && exact == 0.0f)) { ++fmaBad; fmaTwice += same(r[1], twice); }
+        splitBad += !same(r[2], exact) && !(r[2] == 0.0f && exact == 0.0f);
+        divBad += !same(r[3], a / b);
+        sqrtBad += !same(r[4], std::sqrt(std::fabs(a)));
+        volatile float ab = a * b;
+        const float two = ab + c, one = std::fma(a, b, c);
+        const bool subnormal = ab != 0.0f && std::fabs(ab) < 1.17549435e-38f;
+        if (subnormal) { ++subN; subFlushed += r[6] == 0.0f; }
+        else if (!same(r[5], two)) { if (same(r[5], one)) ++fused; else ++sumOther; }
+        rawSqrt += !same(r[7], std::sqrt(std::fabs(a)));
+    }
+    printf("bench: fma probe: %d inputs; fma(-q,b,a) differs %d (of them equal to mul-then-add %d); split remainder differs %d; "
+           "xdiv differs %d (raw a/b %d); xsqrt differs %d (raw sqrt %d); precise a*b+c fused %d, other %d; subnormal products flushed %d of %d\n",
+           N, fmaBad, fmaTwice, splitBad, divBad, rawDiv, sqrtBad, rawSqrt, fused, sumOther, subFlushed, subN);
+    bin.destroy(); bout.destroy(); prog.unload();
+}
 
 int main(int argc, char** argv)
 {
@@ -2559,6 +2616,7 @@ int main(int argc, char** argv)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             ComputeProgram prog;
             if (!pf || !prog.load("resources/compute/terrain_test.comp")) { printf("bench: terrain gpu: no planet or shader -> FAIL\n"); return 1; }
+            fmaProbeGpu(); // (#5913) informational: which float primitive this driver rounds differently
             const int N = 1 << 20;
             std::vector<float> in(N * 4);
             std::mt19937 rng(11);
