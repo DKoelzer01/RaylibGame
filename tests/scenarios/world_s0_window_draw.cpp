@@ -294,7 +294,7 @@ SCENARIO("world/s0-window-falls") {
     s.step("the window's fall is drawn", 300.0, [](ScenarioCtx& c) {
         if (!S.haveAnchor) { AtStart(c); return false; }
         look(c, kNearM);
-        // 10 s: the river has reached its flow, so the lip's height holds still
+        // 10 s first: the lip's height follows the water's depth (measured: 0.16 m between here and after the move)
         if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 10.0) return false;
         c.check("a window fall is drawn", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
         c.shot("1_window_fall", 100.0);
