@@ -600,6 +600,8 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }} # #1168/#1898: the pressure pass (on unless asked off)
           RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios are not run on the runner (#3987)
+          FIFTH: ${{ needs.plan.outputs.fifth }}
+          BATCH_AFFECTED: ${{ needs.plan.outputs.batch_affected }}
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
@@ -613,11 +615,9 @@ jobs:
           [ "$parts" -lt 1 ] && parts=1
           [ "$parts" -gt 8 ] && parts=8
           names() { "$OUT/bin/game" --scenario-list "$1" 2> /dev/null | grep -E '^[A-Za-z0-9_.-]+/' | awk '{print $1}' || true; }
-          # TEMPORARY: the whole list no longer fits the step's time on this runner, so a schedule run takes a fifth of it,
-          # by UTC day since 1970 (name k of the list runs when k % 5 == day % 5). The `passed` job skips such a run.
-          fifth=0
+          # A batch-tier run takes one fifth of the whole list (name k runs when k % 5 == d) plus the always-run set.
+          fifth=0; if [ "${TIER:-}" = batch ]; then fifth=1; fi
           rm -f scenario-share.txt # (#5791) the whole list's size and the fifth, for save_summary.sh
-          [ "$GITHUB_EVENT_NAME" != schedule ] || fifth=1
           sels=()
           if [ "$fifth" = 0 ] && [ "$parts" -eq 2 ]; then sels=("${p1[1]}" "${p2[1]}")
           elif [ "$fifth" = 0 ] && [ "$parts" -eq 1 ]; then sels=("${p1[1]},${p2[1]}")
@@ -625,11 +625,25 @@ jobs:
             mapfile -t all < <(names "${p1[1]},${p2[1]}")
             if [ "$fifth" = 1 ]; then
               total=${#all[@]}
-              day=$(($(date -u +%s) / 86400))
-              d=$((day % 5))
+              d="${FIFTH:-}"; case "$d" in 0|1|2|3|4) ;; *) d=$(( $(date -u +%s) / 86400 % 5 )) ;; esac
               echo "$total $((d + 1))" > scenario-share.txt
+              whole=("${all[@]}") # pre-filter list: the existence check for always-run additions
               mapfile -t all < <(printf '%s\n' "${all[@]}" | awk -v d="$d" 'NF && NR % 5 == d')
-              echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios (UTC day $day); the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
+              extra=()
+              while IFS= read -r name; do [ -n "$name" ] && extra+=("$name"); done < <(grep '^scenario ' "$GITHUB_WORKSPACE/tools/ci/s0_report.txt" 2>/dev/null | awk '{print $2}' || true)
+              IFS=',' read -ra affected <<< "${BATCH_AFFECTED:-}"
+              for name in "${affected[@]}"; do [ -n "$name" ] && extra+=("$name"); done
+              fifth_count=${#all[@]}
+              for name in "${extra[@]}"; do
+                [[ " ${all[*]} " == *" $name "* ]] && continue
+                printf '%s\n' "${whole[@]}" | grep -qxF "$name" || continue
+                all+=("$name")
+              done
+              if [ ${#all[@]} -gt $fifth_count ]; then
+                echo "headless scenarios: fifth $((d + 1)) of 5 plus always-run (S0 + affected since last run): ${#all[@]} of $total scenarios selected; $((total - ${#all[@]})) did not run; always-run set was not dropped" | tee -a "$GITHUB_STEP_SUMMARY"
+              else
+                echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios; the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
               if [ ${#all[@]} -gt 0 ]; then echo "selected ${#all[@]}: first ${all[0]}, last ${all[-1]}"; fi
             fi
             # none means the listing broke: no part would start and the step would pass with nothing run
