@@ -410,6 +410,133 @@ void TunnelScenario(ScenarioDef& s, float kX, float underLakeM, int64_t maxCells
     });
 }
 
+// (#6025, tmp branch only) Clips of the trench opening. The recording is cued at a fixed S0 tick, so that two runs see the
+// same water: 180 frames, the dig, then 480 frames (11 s at 60 fps). A capture job holds 600 frames, so the "tail" variant
+// runs the same and cues 600 frames later. follow: the camera stays close to the front.
+void ClipScenario(ScenarioDef& s, bool follow, bool tail) {
+    auto st = std::make_shared<State>();
+    auto frame = std::make_shared<int>(0); // frames since the cue of part 1
+    auto frontY = std::make_shared<float>(13.0f);
+    const float tx = kTrenchX;
+    const int ti = kHalf + (int)std::floor(tx);
+    CommonSteps(s, st, { tx - 4.0f, -6.0f, 4.0f }, 22.0f, { tx, 21.0f, 0.0f },
+            { { tx, 16.0f, 0.0f }, { tx, kTrenchY1, 0.0f }, { tx, 8.0f, 10.0f } });
+    const auto hold = [st, frontY, follow, tx, ti](ScenarioCtx& c) {
+        if (follow) {
+            int y = 12;
+            while (y < 33 && s0spot::Active()->snapshot().at(ti, kHalf + y).depthM > 0.05f) ++y;
+            *frontY += (std::max(13.0f, (float)y) - *frontY) * 0.05f;
+            const float fy = *frontY, ex = tx - 3.0f, ey = fy - 7.0f;
+            st->eye = { ex, ey, std::max(GroundM(*st, ex, ey) + 3.0f, s0terrain::kLakeLevelM + 7.0f) };
+            st->look = { tx, fy, s0terrain::kLakeLevelM - 2.0f };
+        }
+        Hold(c, *st);
+    };
+    s.step("world idle", 200.0, [st, hold](ScenarioCtx& c) {
+        hold(c);
+        c.waitingFor("an idle world");
+        return c.t >= 3.0 && WorldIdle();
+    });
+    s.step("to S0 tick 6000, record", 300.0, [hold, tail](ScenarioCtx& c) {
+        hold(c);
+        if (s0spot::Active()->water().tickNo() < 6000) {
+            for (int k = 0; k < 4; ++k) s0spot::Frame(c.world, 0.05);
+            return false;
+        }
+        char t[96];
+        snprintf(t, sizeof t, "clip starts at S0 tick %lld", (long long)s0spot::Active()->water().tickNo());
+        c.note(t);
+        if (!tail) c.cue();
+        return true;
+    });
+    s.step("before the dig", 30.0, [hold, frame, tail](ScenarioCtx& c) {
+        hold(c);
+        ++*frame;
+        return *frame >= 180;
+    });
+    s.step("dig", 30.0, [st, hold, frame, tx](ScenarioCtx& c) {
+        hold(c);
+        const float R = c.field->radius;
+        std::vector<TerrainEdit> dig;
+        for (float y = kTrenchY1; y >= kTrenchY0; y -= 2.0f) {
+            const float top = std::max(6.5f, GroundM(*st, tx, y) - s0terrain::kLakeLevelM + 1.0f);
+            for (float up = -1.5f; up < top + 2.0f; up += 2.0f) {
+                TerrainEdit e{};
+                e.center = Vector3Scale(s0terrain::DirAt(tx, y, R), R + s0terrain::kLakeLevelM + up);
+                e.radius = 2.5f;
+                e.carve = true;
+                dig.push_back(e);
+            }
+        }
+        ApplyTerrainEdits(*c.body, dig.data(), dig.size());
+        char t[96];
+        snprintf(t, sizeof t, "trench opened at clip frame %d, S0 tick %lld", *frame, (long long)s0spot::Active()->water().tickNo());
+        c.note(t);
+        ++*frame;
+        return true;
+    });
+    s.step("after the dig", 60.0, [hold, frame, tail, ti](ScenarioCtx& c) {
+        hold(c);
+        if (tail && *frame == 600) c.cue();
+        if (*frame % 30 == 0) {
+            int y = 12;
+            while (y < 36 && s0spot::Active()->snapshot().at(ti, kHalf + y).depthM > 0.01f) ++y;
+            char t[96];
+            snprintf(t, sizeof t, "clip frame %d: front at y %d", *frame, y);
+            c.note(t);
+        }
+        return ++*frame >= 690;
+    });
+    LastStep(s, st);
+}
+
+// (#6025, tmp branch only) Water running down a 15 degree cut from the lake, seen from low at its lower end.
+void SlopeScenario(ScenarioDef& s) {
+    auto st = std::make_shared<State>();
+    constexpr float tx = kTrenchX, y0 = 11.0f, y1 = 28.0f;
+    const auto floorAt = [](float y) { return s0terrain::kLakeLevelM - 0.5f - std::max(0.0f, y - y0) * tanf(15.0f * DEG2RAD); };
+    CommonSteps(s, st, { tx - 4.0f, -6.0f, 4.0f }, 22.0f, { tx, 21.0f, 0.0f }, { { tx, 16.0f, 0.0f } });
+    s.step("world idle, dig the slope, record", 200.0, [st, floorAt](ScenarioCtx& c) {
+        st->eye = { tx + 0.8f, 25.0f, floorAt(25.0f) + 3.2f };
+        st->look = { tx, 18.0f, floorAt(18.0f) };
+        Hold(c, *st);
+        c.waitingFor("an idle world");
+        if (c.t < 3.0 || !WorldIdle()) return false;
+        const float R = c.field->radius;
+        std::vector<TerrainEdit> dig;
+        for (float y = 8.0f; y <= y1; y += 0.5f) {
+            const float top = std::max(s0terrain::kLakeLevelM + 6.5f, GroundM(*st, tx, y) + 1.0f);
+            for (float z = floorAt(y) + 3.0f; z < top + 3.0f; z += 2.0f) {
+                TerrainEdit e{};
+                e.center = Vector3Scale(s0terrain::DirAt(tx, y, R), R + z);
+                e.radius = 3.0f;
+                e.carve = true;
+                dig.push_back(e);
+            }
+        }
+        ApplyTerrainEdits(*c.body, dig.data(), dig.size());
+        c.cue();
+        return true;
+    });
+    s.step("the water runs down", 60.0, [st, frame = std::make_shared<int>(0)](ScenarioCtx& c) {
+        Hold(c, *st);
+        const int ti = kHalf + (int)std::floor(tx);
+        if (*frame % 12 == 0) {
+            const s0spot::Spot& spot = *s0spot::Active();
+            int y = 9;
+            while (y < 30 && spot.snapshot().at(ti, kHalf + y).depthM > 0.01f) ++y;
+            char t[160];
+            snprintf(t, sizeof t, "frame %d: front at y %d, solver bed there %.2f, at y 16 / 22: %.2f / %.2f", *frame, y,
+                     (double)st->sp.floorM + (double)spot.water().bedUm(ti, kHalf + y) * 1e-6,
+                     (double)st->sp.floorM + (double)spot.water().bedUm(ti, kHalf + 16) * 1e-6,
+                     (double)st->sp.floorM + (double)spot.water().bedUm(ti, kHalf + 22) * 1e-6);
+            c.note(t);
+        }
+        return ++*frame >= 420;
+    });
+    LastStep(s, st);
+}
+
 } // namespace
 
 // Beside the fall (x +3.5, outside the fall's 3D box), ceiling 3 m under the lake: the bank's wet columns keep rock over it.
@@ -419,6 +546,12 @@ SCENARIO("world/s0-tunnel-raised") { TunnelScenario(s, 3.5f, 4.5f, 200000); }
 
 // Ceiling 1 m under the lake, through the fall's box: no wet column keeps a roof.
 SCENARIO("world/s0-tunnel-shallow") { TunnelScenario(s, -1.5f, 2.5f, 0); }
+
+SCENARIO("world/s0-clip-wide") { ClipScenario(s, false, false); }
+SCENARIO("world/s0-clip-wide-tail") { ClipScenario(s, false, true); }
+SCENARIO("world/s0-clip-front") { ClipScenario(s, true, false); }
+SCENARIO("world/s0-clip-front-tail") { ClipScenario(s, true, true); }
+SCENARIO("world/s0-clip-slope") { SlopeScenario(s); }
 
 SCENARIO("world/s0-captures-dig") { DigScenario(s, kTrenchX, false); }
 
