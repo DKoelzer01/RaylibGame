@@ -2365,8 +2365,8 @@ TEST(S0World, AWallBuiltBeforeALoadHoldsTheSavedWater) {
     // more than one Step's cells of parts elsewhere: the window waits for all of them
     Plot* pile = a.plots->createAt(2, Over(kMid, kMid + 20, 5.0f));
     ASSERT_NE(pile, nullptr);
-    for (int y = 0; y < 6; ++y)
-        for (int x = 0; x < 24; ++x)
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 32; ++x)
             for (int z = 0; z < 16; ++z) ASSERT_GE(pile->place(Part{ PartType::Cube, { x, y, z }, 0, 0 }), 0);
     s0world::World w(MakerOf(HalfBasin));
     w.Restore(saved);
