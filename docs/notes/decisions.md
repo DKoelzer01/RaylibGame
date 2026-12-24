@@ -2153,6 +2153,12 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - User, 2026-12-23, 19:22 CST, on the first pictures of the puzzle: the final version must be much larger and needs a lot
   of visual work; today it "just looks like a small door frame". The current arch is a stand-in for the rules, not the
   final look. The new size, piece count and look are open: Worldgen proposes, the user picks.
+- User, 2026-12-23, 19:38 CST, on the sizes: "B for the earlier rifts, C for those on later planets". B = 14 m high, 12 m
+  wide, 7 missing pieces; C = 28 m high, 24 m wide, 9 pieces.
+- Planner, revertible: an arch's size follows the planet it stands on, B on Terra and C on the planets after it. A missing
+  piece is one crafted rift stone set into its outline, not single blocks (proposed to the user together with the sizes,
+  not answered separately). C's materials must fit the supply on the planets where it stands. A plain grey B in the game
+  comes before any art.
 
 ## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
 - Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
