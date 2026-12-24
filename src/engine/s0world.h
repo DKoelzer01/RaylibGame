@@ -33,6 +33,12 @@
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
 //
+// Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
+// (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
+// (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
+// sent, so a window strip built later has it although its source is older.
+// The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
+//
 // The ground and water come from a s0sites::ColumnSource. The game's is the planet's (PlanetMaker: s0source), plugged in
 // once at start-up and kept across loads; it takes the body's field and edit snapshot when a region is made and holds
 // nothing of a world before that. Edits after that reach the region through TerrainEdited (above). Without SetMaker

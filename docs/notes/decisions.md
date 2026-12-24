@@ -429,7 +429,7 @@ Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling n
     - Priority P1.
   - Every biome gets its own grass and foliage tint (#2032, 2026-11-27).
   - Trees (#1995):
-    - Blocky low-poly with more structure.
+    - Blocky low-poly with more structure. (Replaced 2026-12-24, #6049: more realistic.)
     - Shapes per species, seeded variants and size classes.
     - Bark and bush textures. Blender is allowed.
 - Underground (#1465, 2026-11-27 evening):
@@ -519,6 +519,7 @@ the earlier playtest batches is in git history and the closed issues.
 - C: dramatic terrain tied to biomes, with a good variety of flat building spots as well as
   interesting ones; floating islands rare; ravines and cave mouths in the same pass.
 - D: some PBR; stylized look - higher resolution than Minecraft but fairly unrealistic.
+  Replaced for terrain and foliage on 2026-12-24 (#6049): more realistic.
 
 ## Generic fluids (user, 2026-11-12) - on m25-biomes / PR #30
 - One fluid model, not per-fluid copies: kinds come from resources/data/fluids.txt (water = 0, crude_oil;
@@ -2273,6 +2274,15 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner's reading, revertible: S0 decides the amount; light points without mass carry it over the rock; the splats have
   thickness and a normal and are shaded as the river is. A prototype has to prove look and cost first. If dense water does
   not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 is a condition for S0 as the default.
+
+## Terrain and foliage become more realistic too (user, 2026-12-24, 01:32 CST, #6049)
+- Asked whether to keep the stylized shapes, or make terrain and foliage more realistic to match the water: "Terrain and
+  foliage as well." This replaces "stylized, fairly unrealistic" (2026-11-12) and "blocky low-poly" trees (#1995).
+- Planner's reading, revertible: buildings, machines and creatures were not part of the question and keep their look.
+- Planner, revertible: order = wet shores and rain (#6050), the same sky light and haze as the water (#6051), trees (#4838),
+  ground close up (#3371, #3037), shore plants, grass light and small ground objects (#6052), far trees. S0 as the default
+  stays first; only the tree prototype starts before it. One finished river bank scene, before and after, goes to the user
+  before a roll-out. The frame budgets and "plants the player can interact with stay on at minimum" hold.
 
 ## S0 water becomes the default early (user, 2026-12-22, 21:37 CST, #4176, #5335, #5655)
 - S0 becomes the default once (a) everything in the game that uses water works with it (digging, pumps, wheels, buckets, lava,
