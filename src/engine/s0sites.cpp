@@ -473,9 +473,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     mark("boxes");
     b.ms = MsSince(start);
     b.diag.push_back(Fmt("stages wall/cpu ms, r = pool jobs running:%s", stages.c_str()));
-    b.diag.push_back(Fmt("total %.1f ms, this thread CPU %.1f ms; chunks %d, sampled %d in %.1f ms (max %.1f), sample rows on "
-                         "helpers %lld of %d; cut boxes %zu", b.ms, CpuMs() - cpu0, chunks, sampled, sampledMs, sampledMax, helperRows,
-                         sampled * kChunk, cut.size()));
+    b.diag.push_back(Fmt("total %.1f ms, this thread CPU %.1f ms; chunks %d, sampled %d in %.1f ms (max %.1f), sampled rows run "
+                         "by helpers %lld (64 a chunk and pass, %d chunks sampled); cut boxes %zu", b.ms, CpuMs() - cpu0, chunks, sampled, sampledMs, sampledMax, helperRows,
+                         sampled, cut.size()));
     return b;
 }
 
