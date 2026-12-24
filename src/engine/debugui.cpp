@@ -207,9 +207,14 @@ void DebugUI_Draw(Scene& world) {
                 ImGui::PopID();
             }
             ImGui::TextDisabled("Chunks build on worker threads, nearest first.");
-            if (ImGui::Button("Regenerate world")) regenerateWorld(world);
+            // (#5947) developer actions: like a reload they may drop the bucket's owed water, and say how much
+            const auto logOwedDrop = [] {
+                if (const int64_t um = TerrainTool_OwedWaterUm())
+                    TraceLog(LOG_WARNING, "S0 water: new world drops %lld um of owed bucket water", (long long)um);
+            };
+            if (ImGui::Button("Regenerate world")) { logOwedDrop(); regenerateWorld(world); }
             ImGui::SameLine();
-            if (ImGui::Button("Reload bodies file")) { ReloadSystemDef(); regenerateWorld(world); }
+            if (ImGui::Button("Reload bodies file")) { logOwedDrop(); ReloadSystemDef(); regenerateWorld(world); }
         }
     }
     ImGui::End();

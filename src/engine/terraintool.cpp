@@ -1231,6 +1231,12 @@ bool TerrainTool_TestFillOffHand() {
     return ok;
 }
 
+int64_t TerrainTool_OwedWaterUm() {
+    int64_t um = (int64_t)gOwedPours.size() * factorywater::kUmPerM3;
+    for (const OwedWater& w : gOwedWater) um += w.um;
+    return um;
+}
+
 // The world is going (#902): the last hit and the plant under the crosshair point into its bodies - drawing goes on while the
 // next world loads, and TerrainTool_Draw3D drew the old hit on a freed planet.
 void TerrainTool_ForgetWorld() {
@@ -1446,7 +1452,9 @@ TEST(S0Bucket, AnUnloadForgetsWhatTheOldWorldOwed) { // (#5947)
     OwedRig rig;
     const int64_t had = rig.world.site()->totalUm();
     rig.oweAScoop();
+    EXPECT_EQ(TerrainTool_OwedWaterUm(), factorywater::kUmPerM3);
     TerrainTool_ForgetWorld();
+    EXPECT_EQ(TerrainTool_OwedWaterUm(), 0);
     EXPECT_EQ(rig.saved(), had - factorywater::kUmPerM3) << "not written into the next world's save";
 }
 
