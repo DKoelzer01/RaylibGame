@@ -39,7 +39,7 @@ bool Window(ScenarioCtx& c, const char* label, long frames) {
         const auto it = S.calls0.find(kv.first);
         const size_t base = it == S.calls0.end() ? 0 : it->second;
         if (kv.second > base)
-            c.metric(std::string(label) + ": calls by tag " + kv.first, (double)(kv.second - base), "", false);
+            c.metric(std::string(label) + ": calls by tag " + kv.first, (double)(kv.second - base), "", true);
     }
     S.f0 = -1;
     return true;
