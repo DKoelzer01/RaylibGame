@@ -15568,6 +15568,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    WorldFingerprint_FinishWarm(); // (#2824) a quit mid-warm-up waits here: findSpawnDir's static cache is destroyed before the future
     WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();

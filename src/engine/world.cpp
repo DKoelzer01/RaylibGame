@@ -323,6 +323,8 @@ void WorldFingerprint_Warm(const Scene& world) {
     });
 }
 
+void WorldFingerprint_FinishWarm() { gFingerprintWarm = {}; } // (releasing a std::async future waits for its worker)
+
 uint64_t WorldFingerprint(const Scene& world) {
     // FNV-1a over the seed and, per generated body, its id, kind and size plus the CPU density field sampled at fixed
     // directions and heights (no edits: that is what every machine regenerates from the seed). Float bits are hashed as is.
