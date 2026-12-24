@@ -391,7 +391,7 @@ s0spot::Inputs Ground5(bool box) {
     return in;
 }
 
-Vector3 At(float x, float y, float z) { return Vector3Scale(Vector3Normalize({ (x - 8) / kR, 1.0f, -(y - 8) / kR }), kR + z); }
+Vector3 At(float x, float y, float z) { return Vector3Scale(Vector3Normalize({ (x - kNx / 2) / kR, 1.0f, -(y - kNy / 2) / kR }), kR + z); }
 
 struct Dam {
     Planetoid body{ "w9106", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR };
