@@ -552,6 +552,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     }
     // The starting kit by difficulty (a save restores its own inventory and difficulty).
     if (reset) { worldDifficulty = settings.difficulty; worldXpRate = settings.xpRate; World_SetLength(WorldLength::Normal); } // (xp: #883) (#4284) a new world starts at Normal
+    s0world::SetWorldSetting(s0world::kNewWorldS0); // (#4176) every call is a new world, a host's too (which passes reset = false)
     if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
     if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1); // hard: find your own way
     if (reset && worldDifficulty == 0) inventory.add("berries", 6);

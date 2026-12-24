@@ -946,6 +946,7 @@ namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
 bool gDrawn = false;
+bool gWorldSetting = false; // the world in play (SetWorldSetting)
 
 // (#5739) The sidecar, s0save::gHost. A loaded file waits here for the World; without one (S0 off) the file stays.
 std::unique_ptr<Saved> gLoaded;
@@ -999,10 +1000,9 @@ void SetMaker(Maker make) {
 }
 
 // Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
-static bool Enabled() {
-    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
-    return on;
-}
+void SetWorldSetting(bool on) { gWorldSetting = on; }
+bool WorldSetting() { return gWorldSetting; }
+bool Enabled() { return EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting); }
 
 void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
@@ -2244,5 +2244,49 @@ TEST(S0World, OfflineOnly) {
     EXPECT_FALSE(w.Query(a, Over(kMid, kMid, 3.0f), s));
     EXPECT_EQ(w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 1000, 1), s0spot::kNotS0);
     gNetRole = was;
+}
+
+TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_WATER_S0", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_WATER_S0");
+    const std::string envWas = e ? e : "";
+    const bool settingWas = s0world::WorldSetting();
+    const NetRole roleWas = gNetRole;
+    EXPECT_FALSE(s0world::kNewWorldS0) << "off until the go";
+
+    HomeBody ta;
+    int made = 0;
+    s0world::SetMaker(MakerOf(Lake, &made));
+    const auto frame = [&](NetRole role) {
+        gNetRole = role;
+        s0world::Frame(&ta.p, Player(kMid), 0.0);
+        const bool there = s0world::Active() != nullptr;
+        s0world::Reset();
+        gNetRole = roleWas;
+        return there;
+    };
+    env(nullptr);
+    s0world::SetWorldSetting(false);
+    EXPECT_FALSE(frame(NetRole::Offline));
+    s0world::SetWorldSetting(true);
+    EXPECT_TRUE(frame(NetRole::Offline));
+    EXPECT_FALSE(frame(NetRole::Host)) << "multiplayer is old water";
+    EXPECT_FALSE(frame(NetRole::Client)) << "a joiner too";
+    env("0");
+    EXPECT_FALSE(frame(NetRole::Offline)) << "the way back";
+    s0world::SetWorldSetting(false);
+    env("1");
+    EXPECT_TRUE(frame(NetRole::Offline));
+
+    env(envWas.empty() ? nullptr : envWas.c_str());
+    s0world::SetWorldSetting(settingWas);
+    s0world::SetMaker(nullptr);
 }
 #endif
