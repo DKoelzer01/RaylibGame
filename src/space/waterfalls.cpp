@@ -6,7 +6,7 @@
 #include "particles.h"
 #include "player.h"
 #include "rivers.h"
-#include "s0spot.h"
+#include "s0surface.h"
 #include "s0terrain.h"
 #include "scene.h"
 #include "voxel.h"
@@ -154,7 +154,7 @@ namespace {
     struct S0Fall { Frame fr; DVec3 foot; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
-    const s0spot::Spot* s0Spot = nullptr; // whose tick s0Verts holds
+    uint64_t s0Generation = 0;            // of the s0surface::Source whose tick s0Verts holds; 0: none
     int64_t s0Tick = -1;
     int s0Logged[3] = { -1, -1, -1 };     // drops, sheets, triangles last logged
     std::vector<fallstrands::Sheet> s0Sheets;
@@ -162,21 +162,21 @@ namespace {
     std::vector<int> s0Shown;             // falls (indices into `falls`) now taken over from the old sheet
 
     void ForgetS0Falls() {
-        s0Spot = nullptr; s0Tick = -1; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear(); s0Shown.clear();
+        s0Generation = 0; s0Tick = -1; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear(); s0Shown.clear();
     }
 
     // True: S0 draws this fall now, so its old sheet, foam disc and spray are not.
     bool S0ShowsFall(int i, const PlanetField& pf) {
-        if (!s0Spot || s0Spot != s0spot::Active()) return false;
-        const s0snap::Snapshot& snap = s0Spot->snapshot();
-        const s0spot::Inputs& in = s0Spot->inputs();
+        const s0surface::Source src = s0surface::SpotSource();
+        if (!src.snap || src.generation != s0Generation) return false;
+        const s0snap::Snapshot& snap = *src.snap;
         const RiverNetwork::Fall& f = falls[i];
-        const float along = Vector3DotProduct(f.lip, in.up);
+        const float along = Vector3DotProduct(f.lip, src.up);
         if (along <= 0) return false;
-        // Box metres, as s0spot::Spot::At; the record's lip lies within 8 m of the ground's (s0terrain::Build).
-        const float x = Vector3DotProduct(f.lip, in.east) / along * in.radius + 0.5f * (float)snap.nx * snap.cellM;
-        const float y = Vector3DotProduct(f.lip, in.north) / along * in.radius + 0.5f * (float)snap.ny * snap.cellM;
-        const float midZ = pf.radius + f.top - 0.5f * f.drop - in.floorRadius;
+        // Box metres, as s0surface::Local backwards; the record's lip lies within 8 m of the ground's (s0terrain::Build).
+        const float x = Vector3DotProduct(f.lip, src.east) / along * src.radius - (float)src.originX;
+        const float y = Vector3DotProduct(f.lip, src.north) / along * src.radius - (float)src.originY;
+        const float midZ = pf.radius + f.top - 0.5f * f.drop - src.floorRadius;
         const bool shows = fallstrands::ShowsFall(snap, s0Sheets, x, y, f.halfWidth + 8.0f, midZ);
         const auto was = std::find(s0Shown.begin(), s0Shown.end(), i);
         if (shows != (was != s0Shown.end())) {
@@ -187,29 +187,20 @@ namespace {
         return shows;
     }
 
-    void RebuildS0Falls(const s0spot::Spot& spot) {
-        const s0snap::Snapshot& snap = spot.snapshot();
-        const s0spot::Inputs& in = spot.inputs();
-        s0Sheets = fallstrands::Build(snap, in.groundUm, s0Landed);
-        // Box metres to body-local (s0spot::Spot::At's inverse).
-        auto local = [&](const fallstrands::Vertex& v) {
-            const double x = ((double)v.x - 0.5 * snap.nx * snap.cellM) / in.radius;
-            const double y = ((double)v.y - 0.5 * snap.ny * snap.cellM) / in.radius;
-            const double dx = in.up.x + in.east.x * x + in.north.x * y;
-            const double dy = in.up.y + in.east.y * x + in.north.y * y;
-            const double dz = in.up.z + in.east.z * x + in.north.z * y;
-            const double k = ((double)in.floorRadius + v.z) / std::sqrt(dx * dx + dy * dy + dz * dz);
-            return DVec3(dx, dy, dz) * k;
-        };
+    void RebuildS0Falls(const s0surface::Source& src) {
+        static const std::vector<int64_t> none;
+        const s0snap::Snapshot& snap = *src.snap;
+        s0Sheets = fallstrands::Build(snap, src.groundUm ? *src.groundUm : none, s0Landed);
+        auto local = [&](const fallstrands::Vertex& v) { return s0surface::Local(src, v.x, v.y, v.z); };
         s0Verts.clear();
         s0Falls.clear();
         for (const fallstrands::Sheet& sh : s0Sheets) {
             const int n = sh.faces;
             const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
             Frame fr{};
-            fr.up = in.up;
-            fr.down = Vector3Scale(alongY ? in.east : in.north, sh.face == s0snap::kEast || sh.face == s0snap::kNorth ? 1.0f : -1.0f);
-            fr.across = alongY ? in.north : in.east;
+            fr.up = src.up;
+            fr.down = Vector3Scale(alongY ? src.east : src.north, sh.face == s0snap::kEast || sh.face == s0snap::kNorth ? 1.0f : -1.0f);
+            fr.across = alongY ? src.north : src.east;
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
             const fallstrands::Vertex& foot = sh.foot; // on S0's pool, which is what is drawn there (s0surface.h)
@@ -236,15 +227,15 @@ namespace {
     void DrawS0Falls(Scene& world) {
         static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
         if (!on) return;
-        const s0spot::Spot* spot = s0spot::Active();
+        const s0surface::Source src = s0surface::SpotSource();
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
-        if (!spot || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { ForgetS0Falls(); return; }
-        if (spot != s0Spot || spot->snapshot().tick != s0Tick) {
-            if (spot != s0Spot) { s0Landed.clear(); s0Shown.clear(); }
-            s0Spot = spot;
-            s0Tick = spot->snapshot().tick;
-            RebuildS0Falls(*spot);
+        if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { ForgetS0Falls(); return; }
+        if (src.generation != s0Generation || src.tick != s0Tick) {
+            if (src.generation != s0Generation) { s0Landed.clear(); s0Shown.clear(); }
+            s0Generation = src.generation;
+            s0Tick = src.tick;
+            RebuildS0Falls(src);
         }
         if (s0Falls.empty() || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
