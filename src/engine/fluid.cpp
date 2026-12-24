@@ -7764,6 +7764,11 @@ struct HandoverRig {
                     if (!(b->flags[Idx(x, y, z)] & kSolid)) b->fill[Idx(x, y, z)] = 255;
         b->ready = true; b->active = true;
         sp->bricks[Key(0, 0, 0)] = std::move(b);
+        auto dry = std::make_unique<Brick>(); // the pit's, x 4 m to 8 m
+        dry->bi = 1;
+        ReclassRig::Classify(*sp, *dry, ground, false);
+        dry->ready = true; dry->active = true;
+        sp->bricks[Key(1, 0, 0)] = std::move(dry);
         sites.push_back(std::move(site));
         refs[body.id] = BodyRef{};
         refs[body.id].field = ground;
