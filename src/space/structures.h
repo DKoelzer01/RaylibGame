@@ -73,16 +73,17 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
 bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std::string& set);
 // (#1692) the same within 3000 m of player.nearest; for survival.cpp.
 bool Structures_ReadFragment();
-// (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
-// Cost: gate_relics.txt pieces + one build material block for each arch part not standing yet; consumed only on success.
-// BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
+// (#3859) Repair one end of this body's rift pair (the call site confirms the player is at it first).
+// Cost: the gate_relics.txt pieces, consumed only on success.
 // HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
-enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed, HostOnly };
-RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
+// (#3859) The puzzle: nothing is placed by the repair. Unfilled: a cell of the arch is missing or wrong. Repaired: every cell
+// was right, the relics are taken (once) and the end is marked.
+enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, Unfilled, HostOnly };
+RiftRepairResult Structures_RepairRift(Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
 // (#3859 slice 3) Interact: repairs the end of this body's rift pair within `range` m of body-local `local`
 // (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
 // each cost the inventory falls short of, "<item> x<count>", joined by ", ".
-RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing);
+RiftRepairResult Structures_InteractRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing);
 // (#3860) Travel through a repaired gate: from the end of this body's rift pair within `range` m of body-local `local` to the OTHER end; both ends must be repaired; costs one charge item. Travelled: out = paired end, body-local.
 enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
 struct RiftTravel { Vector3 destLocal{}, destDir{}; };
@@ -102,7 +103,7 @@ bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& ou
 Vector3 Structures_BodyStart(const Planetoid& body); // the body's start as the sites are measured from it (cached per land)
 int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range);
 // (#3859) What a repair of end `k` still lacks from `inv`, "<item> x<count>" joined by ", " ("": nothing).
-std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start, int k, const Inventory& inv);
+std::string Structures_RiftMissing(const Planetoid& body, Vector3 start, int k, const Inventory& inv); // the relics `inv` lacks
 // (#3859) The repaired ends: the authority's saved truth, a joined client's copy of it (RiftState).
 bool Structures_RiftEndRepaired(const std::string& body, int k);
 void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired); // a joined client
@@ -114,9 +115,16 @@ void Structures_SetRiftHostEnd(const std::string& body, int k, Vector3 dir);
 bool Structures_RiftEndBuilt(const std::string& body, int k);
 // (#3859) The arch of end k piece by piece, in its plot's cells, and what stands at each.
 enum class RiftCell : uint8_t { Missing, Right, Wrong };
-struct RiftPiece { Part part; RiftCell state = RiftCell::Missing; };
+// keystone: the cell filled last; stump: stood there from the start, never broken (so the plot is never lost).
+struct RiftPiece { Part part; RiftCell state = RiftCell::Missing; bool keystone = false, stump = false; };
 struct RiftArch { uint32_t plot = 0; Vector3 ground{}; std::vector<RiftPiece> pieces; }; // plot 0: none stands at it
 bool Structures_RiftArch(const Planetoid& body, Vector3 start, int k, RiftArch& out); // false: no such end
+// (#3859) The puzzle's rules, for whoever places or breaks parts on the authority (stumps: a client's too).
+bool Structures_RiftStump(const Planetoid& body, const Plot& plot, int part);        // never broken
+bool Structures_RiftKeystoneEarly(const Planetoid& body, const Plot& plot, const Part& part); // the keystone before the rest: not placed
+int Structures_RiftKeystoneLoose(const Planetoid& body, const Plot& plot);           // after a break: the keystone's part index to take out, or -1
+RiftRepairResult Structures_RiftAfterPlace(Planetoid& body, const Plot& plot, Inventory& inv, int* end = nullptr); // completes the arch; `inv`: the placer's; end: which (NotNear, -1: no rift plot)
+int Structures_TestFillRift(Planetoid& body, Vector3 start, int k);                  // tests: the missing pieces placed; how many
 void Structures_ClearRiftRepaired();                                              // a joined client
 // (#3859) Every rift end of the scene's bodies whose arch has been built, for the clients. plot 0: none stands now.
 struct RiftEndState { uint64_t body = 0; int end = 0; uint32_t plot = 0; bool repaired = false; };

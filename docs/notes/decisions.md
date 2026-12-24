@@ -2150,6 +2150,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
 - No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
 - This replaces the automatic placing of the frame.
+- User, 2026-12-23, 19:22 CST, on the first pictures of the puzzle: the final version must be much larger and needs a lot
+  of visual work; today it "just looks like a small door frame". The current arch is a stand-in for the rules, not the
+  final look. The new size, piece count and look are open: Worldgen proposes, the user picks.
 
 ## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
 - Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared

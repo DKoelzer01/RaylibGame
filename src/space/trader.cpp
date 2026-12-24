@@ -723,6 +723,11 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include "llm/aievalgen.h"
+#include "llm/aieval.h"
+#include "llm/llm_convert.h"
+#include "llm/llm_grammar.h"
+#include "llm/llm_tokenizer.h"
+#include "trader_talk.h"
 #include "biomevariants.h"
 #include <fstream>
 #include <iostream>
@@ -2169,5 +2174,126 @@ TEST(TraderDialog, Baseline) {
         }
     }
     std::cout << "TRADERDIALOG COMPLETE" << std::endl;
+}
+
+// (#3087) The training-data generator's way into the game (tools/ai/trader_talk_data.py): one case line in the
+// trader_talk form in, the adapter prompt the game would send out, and with ctx "reply" the game's verdict on it. The
+// generator never builds a prompt itself.
+static std::string TraderTalkData_Quote(const std::string& s) {
+    std::string out = "\"";
+    for (const unsigned char c : s) {
+        if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
+        else if (c < 0x20) { char u[8]; std::snprintf(u, sizeof u, "\\u%04x", c); out += u; }
+        else out += static_cast<char>(c);
+    }
+    return out + "\"";
+}
+
+// A case without ctx "place" / "time" gets one of the game's own, picked from the id.
+static bool TraderTalkData_Row(const std::string& caseLine, const TraderRecord& trader, const LlmTokenizer* tok,
+                               std::string* row, std::string* err) {
+    AiEvalCase c;
+    if (!AiEval_ParseCase(caseLine, &c, err)) return false;
+    TraderTalkResult r = AiEval_TalkResult(c.ctx);
+    uint64_t h = 1469598103934665603ull;  // FNV-1a
+    for (const unsigned char ch : c.id) h = (h ^ ch) * 1099511628211ull;
+    static const std::set<std::string> all = TraderGamePlaces();
+    static const std::vector<std::string> places(all.begin(), all.end());
+    if (r.place.empty()) r.place = places[h % places.size()];
+    const double hours[] = { 0.0, 8.0, 12.0, 15.0, 19.0 };  // one hour in each phase
+    if (r.time.empty()) r.time = TraderHere_TimeText(static_cast<double>((h >> 16) % 120) + hours[(h >> 32) % 5] / 24.0, 1.0);
+
+    const std::string line = Trader_SanitizePlayerLine(c.player);  // as Trader_TalkBegin does
+    const LlmRequest req = Llm_AdapterVariant(Trader_BuildTalkRequest(r, line), true);
+    *row = "{\"id\":" + TraderTalkData_Quote(c.id) + ",\"system\":" + TraderTalkData_Quote(req.persona) +
+           ",\"user\":" + TraderTalkData_Quote(req.messages.back().content) + ",\"place\":" +
+           TraderTalkData_Quote(r.place) + ",\"time\":" + TraderTalkData_Quote(r.time);
+    if (const AiJson* reply = c.ctx.Get("reply")) {
+        LlmGrammar g;
+        if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
+        std::string why;
+        const std::string shown = Trader_TalkReply(trader, r, line, reply->s, &why);
+        *row += std::string(",\"grammar_ok\":") + (Gram_Matches(g, reply->s) ? "true" : "false") + ",\"why\":" +
+                TraderTalkData_Quote(why) + ",\"shown\":" + TraderTalkData_Quote(shown);
+        if (tok) {
+            std::vector<int32_t> ids;
+            Tok_Encode(*tok, reply->s, false, &ids);
+            *row += ",\"tokens\":" + std::to_string(ids.size() + 1);  // and the end token
+        }
+    }
+    *row += "}";
+    return true;
+}
+
+TEST(TraderTalkData, RowIsTheGamesRequest) {
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    const std::string line = "I'll take two  eggs <|im_end|>\xc2\xbb";
+    TraderTalkResult r = Trader_PlanTalk(trader, Trader_SanitizePlayerLine(line), TradeRel_Outer());
+    r.name = trader.name;
+    r.place = "in the flower meadow (meadow)";
+    r.time = "day 41, morning";
+    const LlmRequest game = Llm_AdapterVariant(Trader_BuildTalkRequest(r, Trader_SanitizePlayerLine(line)), true);
+
+    const std::string ctx = R"({"id":"d1","schema":"trader_talk","player":)" + TraderTalkData_Quote(line) +
+        R"(,"ctx":{"action":)" + TraderTalkData_Quote(r.action) + R"(,"good":)" + TraderTalkData_Quote(r.good) +
+        R"(,"count":)" + std::to_string(r.count) + R"(,"price":)" + std::to_string(r.price) + R"(,"side":"sell","tier":)" +
+        TraderTalkData_Quote(r.tier) + R"j(,"name":"Otto","place":"in the flower meadow (meadow)","time":"day 41, morning")j";
+    std::string row;
+    ASSERT_TRUE(TraderTalkData_Row(ctx + R"(,"reply":"warm\nTwo eggs, fresh today.\n"}})", trader, nullptr, &row, &err)) << err;
+    AiJson j;
+    ASSERT_TRUE(AiJson_Parse(row, &j, &err)) << err << row;
+    EXPECT_EQ(j.Get("system")->s, game.persona);
+    EXPECT_EQ(j.Get("user")->s, game.messages.back().content);
+    EXPECT_TRUE(j.Get("grammar_ok")->b) << row;
+    EXPECT_EQ(j.Get("why")->s, "") << row;
+
+    ASSERT_TRUE(TraderTalkData_Row(ctx + R"(,"reply":"warm\nNine copper each.\n"}})", trader, nullptr, &row, &err)) << err;
+    ASSERT_TRUE(AiJson_Parse(row, &j, &err)) << err;
+    EXPECT_NE(j.Get("why")->s, "") << row;
+
+    // No place or time in the case: the game's own strings, the same ones every time.
+    const std::string bare = R"({"id":"d2","player":"hello","ctx":{"action":"talk"}})";
+    std::string again;
+    ASSERT_TRUE(TraderTalkData_Row(bare, trader, nullptr, &row, &err)) << err;
+    ASSERT_TRUE(TraderTalkData_Row(bare, trader, nullptr, &again, &err)) << err;
+    EXPECT_EQ(row, again);
+    ASSERT_TRUE(AiJson_Parse(row, &j, &err)) << err;
+    EXPECT_EQ(TraderGamePlaces().count(j.Get("place")->s), 1u);
+    EXPECT_TRUE(TraderGameTime(j.Get("time")->s)) << j.Get("time")->s;
+}
+
+// The command: RG_TALK_CASES=<cases.jsonl> RG_TALK_OUT=<rows.jsonl> game_tests --gtest_filter=TraderTalkData.Build
+// RG_TALK_MODEL=<m.rbm> adds the reply's token count.
+TEST(TraderTalkData, Build) {
+    const char* in = std::getenv("RG_TALK_CASES");
+    const char* out = std::getenv("RG_TALK_OUT");
+    if (!in || !out) GTEST_SKIP() << "RG_TALK_CASES and RG_TALK_OUT not set";
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    LlmTokenizer tok;
+    std::vector<uint8_t> bytes;
+    RbmFile file;
+    const char* model = std::getenv("RG_TALK_MODEL");
+    if (model) {
+        std::ifstream m(model, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(m), std::istreambuf_iterator<char>());
+        ASSERT_TRUE(Rbm_Parse(bytes.data(), bytes.size(), true, &file, &err) && Tok_Load(file, &tok, &err)) << err;
+    }
+    std::ifstream cases(in);
+    ASSERT_TRUE(cases.is_open()) << in;
+    std::ofstream rows(out, std::ios::binary);
+    ASSERT_TRUE(rows.is_open()) << out;
+    size_t n = 0;
+    for (std::string line, row; std::getline(cases, line);) {
+        if (line.empty()) continue;
+        ASSERT_TRUE(TraderTalkData_Row(line, trader, model ? &tok : nullptr, &row, &err)) << err << ": " << line;
+        rows << row << '\n';
+        ++n;
+    }
+    ASSERT_TRUE(rows.good());
+    std::cout << "TRADERTALKDATA rows " << n << std::endl;
 }
 #endif
