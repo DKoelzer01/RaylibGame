@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 83a98d1e kb-review-3893
 status: draft
 ---
-Env only, in no preset until measured (#4888, `src/engine/presetknobs.h`): `RAYLIBGAME_SHADOW_MAP` (256-4096, default 2048), `RAYLIBGAME_TREE_DIST` (100-10000 m), `RAYLIBGAME_GRASS_DIST` (10-200 m).
+Env knobs, in no menu row (#4888, `src/engine/presetknobs.h`): `RAYLIBGAME_SHADOW_MAP` (256-4096, default 2048), `RAYLIBGAME_TREE_DIST` (100-10000 m), `RAYLIBGAME_GRASS_DIST` (10-200 m).
 
 The quality options in `GameSettings` are applied in `Settings_ApplyGraphics` (VSync, FPS cap and FOV in `Settings_Apply`); it does not pick values by GPU. Terrain detail Low also forces anti-aliasing off.
 
@@ -23,5 +23,7 @@ The quality options in `GameSettings` are applied in `Settings_ApplyGraphics` (V
 - `foliage`: grass only (`grassEnabled`). Trees, bushes and stones are harvestable and always drawn; `--no-foliage` is a bench flag.
 
 **Minimum preset (#5170).** `RAYLIBGAME_SETTINGS=min` lays `Settings_FillMin` over a copy of the settings (never saved). A new quality knob joins it and `Settings_ApplyGraphics` (#4888).
+
+**Low preset (#4888).** `RAYLIBGAME_SETTINGS=low`, env only, no menu row: shadow map 1024, trees 800 m, grass 60 m (defaults swapped in `presetknobs.cpp`; their env variables and `--tree-dist` / `--grass-dist` win) and bloom off (`Settings_FillLow`; `RAYLIBGAME_BLOOM` wins). Everything else is the player's setting. SSAO, contact shadows and anisotropy stay out: none is measured alone. Unlike Minimum, Low shortens the tree draw distance (Minimum keeps 2000 m; open with the Planner).
 
 **Not a setting** (env, CLI or constant): bloom levels, SSAO strength and radius, tree and grass draw distance (`--tree-dist`, `--grass-dist`), shadow map size 2048, cascade half-widths (near 32 m, far 200 m, wide 2000 m).

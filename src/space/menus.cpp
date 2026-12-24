@@ -2,6 +2,7 @@
 #include "framepacer.h"
 #include "utils/logger.h"
 #include "playerinput.h"
+#include "presetknobs.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
 #include "playerrecord.h"
 #include "scene.h"
@@ -670,12 +671,17 @@ void Settings_FillMin(GameSettings& s) {
     s.cameraSmoothing = 0;   // Off
 }
 
+// (#4888) Only the measured knob that is a setting; shadow map, tree and grass distance: presetknobs.h.
+void Settings_FillLow(GameSettings& s) {
+    s.bloom = false;         // user 2026-12-21
+}
+
 bool Settings_MinPreset() {
     static const bool on = [] {
         const char* e = getenv("RAYLIBGAME_SETTINGS");
         if (!e || !e[0]) return false;
         if (!strcmp(e, "min")) return true;
-        LOG_WARN("Settings", "RAYLIBGAME_SETTINGS=%s is unknown (only min): ignored", e);
+        if (strcmp(e, "low")) LOG_WARN("Settings", "RAYLIBGAME_SETTINGS=%s is unknown (only min or low): ignored", e);
         return false;
     }();
     return on;
@@ -694,6 +700,7 @@ static int ShadowLevelInEffect(int setting, const char* quality, const char* min
 void Settings_ApplyGraphics() {
     GameSettings s = settings;
     if (Settings_MinPreset()) Settings_FillMin(s);
+    if (PresetKnobs_Low()) Settings_FillLow(s);
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
     { const int level = ShadowLevelInEffect(s.shadowQuality, getenv("RAYLIBGAME_SHADOW_QUALITY"), getenv("RAYLIBGAME_SHADOWS_MINIMAL")); // (#4881)
       Scene_SetShadowQuality(level); Scene_SetShadowsMinimal(level < 0); }
@@ -719,7 +726,7 @@ void Settings_PrintInEffect() {
     bool ssao = false, contact = false, bloom = false;
     SceneTarget_PostEffects(ssao, contact, bloom);
     printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d ssao=%d contact_shadows=%d bloom=%d tree_near=%g terrain_aniso=%d\n",
-           Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
+           Settings_MinPreset() ? "min" : PresetKnobs_Low() ? "low" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
            foliageEnabled ? 1 : 0, grassEnabled ? 1 : 0, samples, fxaa ? 1 : 0, taa ? 1 : 0, (int)lroundf(scale * 100.0f),
            player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap,
            ssao ? 1 : 0, contact ? 1 : 0, bloom ? 1 : 0, Trees_NearDistance(), TerrainLayers_Aniso());
@@ -1117,6 +1124,15 @@ TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
     EXPECT_TRUE(s.foliage); // the player's option is left alone
     EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
+}
+TEST(Settings, TheLowPresetOnlyTurnsBloomOff) { // (#4888) its other knobs: PresetKnobs.LowPreset...
+    GameSettings s;
+    Settings_FillLow(s);
+    const GameSettings d;
+    EXPECT_FALSE(s.bloom);
+    EXPECT_EQ(s.ssao, d.ssao); EXPECT_EQ(s.contactShadows, d.contactShadows); EXPECT_EQ(s.terrainAniso, d.terrainAniso);
+    EXPECT_EQ(s.shadowQuality, d.shadowQuality); EXPECT_EQ(s.treeNear, d.treeNear); EXPECT_EQ(s.terrainDetail, d.terrainDetail);
+    EXPECT_EQ(s.antiAliasing, d.antiAliasing); EXPECT_EQ(s.renderScale, d.renderScale); EXPECT_EQ(s.grass, d.grass);
 }
 TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and stones follow foliageEnabled
     const GameSettings saved = settings;
