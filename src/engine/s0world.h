@@ -45,9 +45,11 @@
 // from the start. Solid as for the old water, by cell shape: gates and hatches dam whether open or shut.
 //
 // Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
-// (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
-// (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
-// sent, so a window strip built later has it although its source is older.
+// (and, for a region being built, once it is in). The next Step gives all marked blocks to jobs as one batch over the body's
+// edits of that moment (s0terrain::SampleGround, what the planet's source is made of), and the region's tick kEditTicks
+// later applies the whole batch as one SetColumns, the main thread scanning what is left and waiting if it must (#6066).
+// The tick follows from the Step calls alone, never from the jobs' timing; a save applies what is pending. The site keeps
+// what it is sent, so a window strip built later has it although its source is older.
 // The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
 //
 // The ground and water come from a s0sites::ColumnSource. The game's is the planet's (PlanetMaker: s0source), plugged in
@@ -83,6 +85,7 @@ struct TerrainEdit;
 namespace s0world {
 
 constexpr int kMaxTicksPerFrame = 4; // 100 ms, the sim clock's longest frame (kSimMaxSteps)
+constexpr int kEditTicks = 8;       // 0.2 s: the jobs' time to scan an edit's blocks; the edit is in the 9th tick after it
 constexpr float kCeilingM = 1000.0f;  // over the planet's highest ground: no new window up there
 constexpr float kRetryM = 500.0f;     // a region that could not be made is tried again this far from there
 constexpr int64_t kPending = -2;      // Scoop and Tip: the step has not decided yet, ask again
@@ -195,7 +198,11 @@ public:
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
     void TerrainEdited(const Planetoid& body, Vector3 local, float radius);
-    int waitingBlocks() const; // marked and not yet rescanned
+    int waitingBlocks() const; // marked or in a batch, not yet sent (one in two batches counts twice)
+    // (#6066) The terrain batches sent to a site, and the last one: its columns and the ticks from its edit to the first
+    // tick with it (kEditTicks + 1).
+    struct EditSends { int sends = 0, columns = 0, ticks = 0; };
+    EditSends editSends() const { return sent; }
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
 
     View view() const;
@@ -223,6 +230,7 @@ private:
     struct Own;     // a region: its runner, queued commands and buffers (s0world.cpp)
     struct Sim;     // what the runner owns: the site
     struct Command;
+    struct EditBatch; // (#6066) one edit's blocks on their way through the jobs
     struct Shot;    // what a step publishes
     struct Result;  // what a command did
     struct Pending;
@@ -236,7 +244,7 @@ private:
     void Poll();
     static void Mark(Own& r, Vector3 local, float radius);
     static std::vector<swe::ColumnRock> PartColumns(const Planetoid& body, Own& r, int maxColumns);
-    void ScanEdited(const Planetoid& body, const PlanetField& field); // one block
+    void ScanEdited(const Planetoid& body, const std::shared_ptr<const PlanetField>& field); // marked blocks to jobs
     void Submit(Own& r, int ticks);
     void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
@@ -252,6 +260,7 @@ private:
     Own* cur = nullptr;
     bool detail = true;
     uint64_t nBehind = 0;
+    EditSends sent;
     std::vector<Refused> refused;
     Saved kept; // loaded and not built yet
     struct Stroke { uint64_t body; Vector3 at; float radius; };
