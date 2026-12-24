@@ -1333,9 +1333,9 @@ RiverNetwork::Params PlanetField::riverParams() const {
         // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
         if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
         // (#2525) The rock under a river's bed, for the long profile: the strata column's bed at that height (as the gorge
-        // walls' rockSlope reads it, #641). Not through CachedColumn: its 16 m cells keep the column of whichever point
-        // filled them first, which depends on how the network's nodes split over threads (the core count), and the
-        // network must come out the same on every machine (its content hash, test_join).
+        // walls' rockSlope reads it, #641). Not through CachedColumn: with its switches off, its 16 m cells keep the column of
+        // whichever point filled them first, which depends on how the network's nodes split over threads (the core count), and
+        // the network must come out the same on every machine (its content hash, test_join).
         if (ero->bFace >= 0)
             rp.bedRock = [this, ero](Vector3 d, float h) {
                 const RockColumn col = rockColumn(d);
@@ -6206,11 +6206,19 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u) & 1023u];
     if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz) {
         e.ver = ver; e.x = qx; e.y = qy; e.z = qz;
-        // (#3678) Sequence columns are read at the cell's centre: the same answer whichever point filled the cell first.
-        const Vector3 at = gStrataSeq ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
+        // (#3678) With the sequences or the cliff field on, the column is read at the cell's centre: the same answer whichever
+        // point filled the cell first. Both off, it is the first point's, so the ground stays as it was.
+        const Vector3 at = gStrataSeq || gCliffField ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
         e.c = pf.rockColumn(at);
     }
     return e.c;
+}
+
+std::string CliffField_JoinRefusal(const std::string& worldgen, bool on) {
+    const bool server = ("\n" + worldgen).find(std::string("\n") + kCliffFieldJoinLine) != std::string::npos;
+    if (server == on) return std::string();
+    return server ? "the server has the cliff field on: start the game with RAYLIBGAME_CLIFF_FIELD=1"
+                  : "the server has the cliff field off: start the game without RAYLIBGAME_CLIFF_FIELD";
 }
 
 RockType PlanetField::rockTypeAt(Vector3 p) const {
@@ -6265,10 +6273,15 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     // 35-60% of the layers, warped and tilted), not the regular treads of the old terraces (#543). Granite cores keep
     // the bake's shape. Fine footprints only (faded out by 32 m).
     if (!gCliffFaces || fp >= 32.0f || h < 2.0f) return 0.0f;
-    const float steep = Smoothstep(0.6f, 1.2f, Vector3Length(grad));
-    if (steep <= 0.0f) return 0.0f;
     const float d = Vector3Length(s);
     if (d < 1.0f) return 0.0f;
+    // #2527 (gCliffField, off by default): the bake's cliff-band field adds to the slope rule. It stores one bed per 50 m cell, so a cell cropping
+    // another bed counts as the slope here, and the field never weakens a face below the slope rule's.
+    const PlanetErosion* eroded = erosion();
+    const bool field = gCliffField && eroded && eroded->hasCliffField();
+    const Vector3 dir = Vector3Scale(s, 1.0f / d);
+    float steep = Smoothstep(0.6f, 1.2f, Vector3Length(grad));
+    if (steep <= 0.0f && !(field && eroded->bandNear(dir))) return 0.0f;
     const RockColumn& cached = CachedColumn(*this, s, d);
     if (cached.province == 1) return 0.0f;
     RockColumn c = cached;
@@ -6277,11 +6290,13 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
         const Vector3 on = Vector3Scale(s, radius / d); // (rockColumn's surface point)
         c.shatter = Strata_Shatter(canyonFault(on.x, on.y, on.z));
     }
-    const PlanetErosion* eroded = erosion();
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
     const float hs = h / scale;
     if (!c.seq && Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
     const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
+    // (the face term is zero at a bed's ends: continuous in height. The bake marked beds of the plain strata column: a
+    // sequence column's bed numbers are others, so it keeps the slope rule)
+    if (field && !c.seq) steep = std::max(steep, eroded->bandStrength(dir, b.index));
     const float face = Smoothstep(0.25f, 0.75f, b.frac);
     const float ledge = c.seq ? Strata_LedgeAt(c, hs) : 1.0f; // (the whole member: an interbed cutting it would jump the ground where it pinches out)
     return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f) * (1.0f - 0.4f * c.shatter) * ledge;
@@ -7706,6 +7721,92 @@ TEST(Voxel, StoneTermFadesWithFootprintAndStaysNearSurface) {
     PlanetField::tIgnoreBake = false;
 }
 
+// #3678: two points of one 16 m cell read the same column whichever asks first (each thread has its own cache).
+TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
+    const bool was = gCliffField;
+    gCliffField = true;
+    PlanetField f(42u, 32000.0f, false);
+    const Vector3 a = { 32001.0f, 1.0f, 1.0f }, b = { 32015.0f, 15.0f, 15.0f }; // one cell, opposite corners
+    float got[2][2];
+    for (int order = 0; order < 2; ++order)
+        std::thread([&] {
+            for (int k = 0; k < 2; ++k) {
+                const int which = k ^ order;
+                got[order][which] = CachedColumn(f, which ? b : a, f.radius).offset;
+            }
+        }).join();
+    const float centre = f.strataColumn(Vector3Normalize({ 32008.0f, 8.0f, 8.0f })).offset;
+    for (const auto& o : got)
+        for (float v : o) EXPECT_EQ(v, centre);
+    gCliffField = was;
+}
+
+// #3678: cliffFace on a baked planet, switch off and on. At a marked cell on flat ground the slope rule makes no face and
+// the field does; on any slope the field never weakens the face; a sequence column keeps the slope rule.
+TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
+    const bool wasField = gCliffField, wasSeq = gStrataSeq;
+    gCliffField = false; gStrataSeq = false;
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    const PlanetErosion* e = f.testErosion();
+    ASSERT_NE(e, nullptr);
+    ASSERT_TRUE(e->hasCliffField());
+    const float scale = e->heightScale > 0.0f ? e->heightScale : 1.0f;
+    struct Probe { Vector3 s; float h; };
+    // Per marked cell: a surface point lying over its 16 m cell's centre, so the switch-off cache (the point's own column) and
+    // the switch-on one (the centre's) hold the same column, at a height a quarter up the marked bed (face - frac != 0).
+    auto cellCentre = [](Vector3 p) { return Vector3{ (floorf(p.x / 16.0f) + 0.5f) * 16.0f, (floorf(p.y / 16.0f) + 0.5f) * 16.0f, (floorf(p.z / 16.0f) + 0.5f) * 16.0f }; };
+    std::vector<Probe> probes;
+    for (int g = 0; g < e->flowCells() && probes.size() < 200; ++g) {
+        const PlanetErosion::CliffBand q = e->bandAt(e->flowDir(g));
+        if (q.strength < 64) continue;
+        const Vector3 mid = cellCentre(Vector3Scale(e->flowDir(g), f.radius));
+        const Vector3 s = Vector3Scale(Vector3Normalize(mid), f.radius);
+        if (Vector3Distance(cellCentre(s), mid) > 1.0f) continue;
+        const StrataColumn col = f.strataColumn(Vector3Normalize(mid));
+        if (col.province == 1) continue;
+        for (float h = 2.0f; h < f.maxElevation; h += 1.0f) {
+            const StrataBed bed = Strata_BedAt(col, h / scale, f.terrainSeed());
+            if (bed.index != q.bed || bed.frac < 0.15f || bed.frac > 0.35f || Strata_RockAt(col, h / scale, f.terrainSeed()) == RockType::Soft) continue;
+            probes.push_back({ s, h });
+            break;
+        }
+    }
+    ASSERT_GE(probes.size(), 8u);
+    const float slopes[] = { 0.0f, 0.9f, 3.0f }; // flat, half and full strength of the slope rule
+    auto read = [&](bool field, bool seq) { // (a thread of its own: the column cache does not see the switches)
+        gCliffField = field; gStrataSeq = seq;
+        std::vector<float> out;
+        std::thread([&] {
+            for (const Probe& p : probes)
+                for (float g : slopes) out.push_back(f.cliffFace(p.s, p.h, { g, 0.0f, 0.0f }, 0.0f));
+        }).join();
+        return out;
+    };
+    const std::vector<float> off = read(false, false), on = read(true, false), seqOff = read(false, true), seqOn = read(true, true);
+    int added = 0;
+    for (size_t i = 0; i < probes.size(); ++i) {
+        EXPECT_EQ(off[i * 3], 0.0f) << "probe " << i;
+        added += fabsf(on[i * 3]) > 0.1f;
+        EXPECT_EQ(seqOff[i * 3], 0.0f) << "probe " << i;
+        EXPECT_EQ(seqOn[i * 3], 0.0f) << "probe " << i;
+        for (int k = 0; k < 3; ++k) // (both <= 0 a quarter up a bed: the field's face is at least as deep)
+            EXPECT_LE(on[i * 3 + k], off[i * 3 + k] + 0.01f) << "probe " << i << " slope " << slopes[k];
+    }
+    EXPECT_GT(added, (int)probes.size() / 2) << "faces the field adds on flat ground, of " << probes.size();
+    gCliffField = wasField; gStrataSeq = wasSeq;
+}
+
+// #3678: host and client must agree on the switch.
+TEST(Voxel, CliffFieldJoinRefusedWhenTheSwitchesDiffer) {
+    const std::string off = "ocean 0\nmountains 1\n", on = off + kCliffFieldJoinLine;
+    EXPECT_TRUE(CliffField_JoinRefusal(off, false).empty());
+    EXPECT_TRUE(CliffField_JoinRefusal(on, true).empty());
+    EXPECT_FALSE(CliffField_JoinRefusal(on, false).empty());
+    EXPECT_FALSE(CliffField_JoinRefusal(off, true).empty());
+    EXPECT_TRUE(CliffField_JoinRefusal(kCliffFieldJoinLine, true).empty());
+}
+
 // (#6097) A stone filled a 2 m river channel and dammed it: in a channel column (river 1) there is none, as with the
 // boulders (#1438). Every sample is at a stone's own centre, so without a channel it is solid.
 TEST(Voxel, NoStonesInARiverChannel) {
@@ -7736,26 +7837,5 @@ TEST(Voxel, NoStonesInARiverChannel) {
                 }
     EXPECT_GE(stones, 20);
     PlanetField::tIgnoreBake = false;
-}
-
-// Temporary (#3678): switched-off ground hash, run on staging's sources and on the branch's. Removed after the runs.
-TEST(Voxel, TempGroundProbe) {
-    PlanetField f(42u, 16000.0f, false);
-    f.bakeErosion("");
-    ASSERT_NE(f.testErosion(), nullptr);
-    constexpr int N = 1064001;
-    uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](float v) { uint32_t u; memcpy(&u, &v, sizeof u); h = (h ^ u) * 1099511628211ull; };
-    int faces = 0;
-    for (int i = 0; i < N; ++i) {
-        const float y = 1.0f - 2.0f * (i + 0.5f) / N, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
-        const Vector3 d = Vector3Normalize({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
-        const float e = f.elevation(d);
-        mix(e);
-        const PlanetErosion::Slope s = f.testErosion()->slopeAt(d, 0.0f);
-        faces += f.cliffFace(Vector3Scale(d, f.radius), s.h, s.grad, 0.0f) != 0.0f;
-        if (i % 512 == 0) for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(d, f.radius + e + off)));
-    }
-    printf("temp ground probe: %d elevations, %d on a cliff face, hash %016llx\n", N, faces, (unsigned long long)h);
 }
 #endif

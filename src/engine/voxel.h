@@ -102,6 +102,14 @@ inline bool gErosionPrototype = true; // erosion-baked terrain by default (user 
 inline bool gTerrain3D = false;
 inline bool gGullies = true; // erosion-filter gullies on the baked height (#357); RAYLIBGAME_GULLIES=0 for A/B
 inline bool gCliffFaces = true; // one face per steep resistant layer (#588, Plan 9 step 5); RAYLIBGAME_CLIFF_FACES=0 for A/B
+// (#3678) cliffFace also reads the bake's cliff-band field, and the strata column cache holds each cell's centre column.
+// Off until the user has seen pictures: RAYLIBGAME_CLIFF_FIELD=1 (=0 also skips the bake's pass, #2527).
+inline bool gCliffField = false;
+// The switch changes the ground, so host and client must match: a host with it on adds this line to the Welcome's
+// worldgen text (WorldGenParams_FromText skips it).
+constexpr const char* kCliffFieldJoinLine = "cliffField 1\n";
+// What a joining player reads when the host's text and this game's switch differ; "" when they agree.
+std::string CliffField_JoinRefusal(const std::string& worldgen, bool on);
 inline bool gTerrainAO = true; // per-vertex ambient occlusion in chunk meshing (#132); RAYLIBGAME_AO=0 for A/B
 inline bool gSkyProbes = true; // sky light under overhangs from short rays (#369); RAYLIBGAME_SKY_PROBES=0 for A/B
 // (#4881) Water and part meshing probes Minimal's sun flags only once Minimal has been asked for (RAYLIBGAME_SHADOWS_MINIMAL=1
