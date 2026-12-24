@@ -2948,7 +2948,11 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     const auto tProbe0 = std::chrono::steady_clock::now(); // (#1650)
     // (#1650 slice 3) Pass 2: the probes, in parallel.
     std::vector<MoveRes> moveRes(moveReqs.size());
-    { PROFILE_SCOPE("creatures: probes"); AiParallelFor((int)moveReqs.size(), [&](int k) { ProbeMove(moveReqs[k], moveRes[k]); }); }
+    { PROFILE_SCOPE("creatures: probes"); double g0, g1; int gn0, gn1; Tmp2824Gathers(g0, gn0); const double c0 = tmpCpu(); const auto t0 = std::chrono::steady_clock::now();
+      AiParallelFor((int)moveReqs.size(), [&](int k) { ProbeMove(moveReqs[k], moveRes[k]); });
+      const double w = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); Tmp2824Gathers(g1, gn1);
+      if (w > 100) { int cells = 0; std::vector<uint64_t> seen; for (const auto& m : moveReqs) { const uint64_t k = ((uint64_t)(int)floorf(m.curPos.x / 256) << 42) ^ ((uint64_t)((int)floorf(m.curPos.y / 256) & 0x1fffff) << 21) ^ (uint64_t)((int)floorf(m.curPos.z / 256) & 0x1fffff); if (std::find(seen.begin(), seen.end(), k) == seen.end()) { seen.push_back(k); ++cells; } }
+        int sw = 0; fprintf(stderr, "TMP2824 probes n %d in %d cells: %.0f ms, cpu %.0f, gathers %d %.0f ms\n", (int)moveReqs.size(), cells, w, tmpCpu() - c0, gn1 - gn0, g1 - g0); } }
     // Pass 3: applied in the loop's order on this thread (the path search is one shared search).
     std::unordered_map<uint64_t, int> indexOfNet;
     if (!moveReqs.empty()) { indexOfNet.reserve(animals.size()); for (size_t k = 0; k < animals.size(); ++k) indexOfNet[animals[k].netId] = (int)k; }
