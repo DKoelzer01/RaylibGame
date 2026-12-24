@@ -15526,6 +15526,7 @@ int main(int argc, char** argv)
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
         EndDrawing();
+        GpuTimer_CpuMark("draw-submit"); // diag #5655: the BeginDrawing..EndDrawing CPU draw-submit interval
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.

@@ -11,6 +11,7 @@
 #include <queue>
 #include <thread>
 #include <vector>
+#include "profiler.h"
 
 // What a job is (#387: the per-second job mix in --perf-log).
 enum class JobTag : uint8_t { Other = 0, ChunkPrep, ChunkMesh, RingCollect, WaterRebuild, Trees, Fluid, FarSphere, NavMap, TerrainFold, Count };
@@ -104,6 +105,7 @@ struct SpinPolicy {
 // (#747). Returns the yields executed before done() was true (kBackoffYields: the pause phase caught it). It only
 // waits - who runs what never changes.
 template <class Done, class Policy = SpinPolicy> inline int SpinWaitBackoff(Done&& done) { // a template: no std::function heap allocation per barrier
+    PROFILE_SCOPE("job-wait"); // diag #5655: time every main-thread spin wait on jobs under one zone
     constexpr int kBackoffYields = 64;
     for (int i = 0; i < kBackoffYields; ++i) {
         if (done()) return i;

@@ -86,6 +86,7 @@ namespace {
             if (Profiler_On()) Profiler_Sample((std::string("gpu:") + s.name[i]).c_str(), ms); // (#871) the run summary's GPU passes
             if (i < s.used) frame += ms; // the tail (GPU idle between frames included) shows as its own column, outside the total
         }
+        if (Profiler_On()) Profiler_Sample("gpu:frame", frame); // diag #5655: the per-frame GPU total as a zone
         totalMs += frame;
         ++frames;
     }
