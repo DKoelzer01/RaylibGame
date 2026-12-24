@@ -294,12 +294,16 @@ namespace {
                         const fallstrands::Vertex& lip = sh.v[(size_t)sh.faces + 1 + k];
                         const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
                         const float sg = sh.face == s0snap::kEast || sh.face == s0snap::kNorth ? 1.0f : -1.0f;
-                        for (float at = -1.5f; at <= 6.01f; at += 0.25f) {
-                            const DVec3 q = s0surface::Local(f.src, lip.x + (alongY ? sg * at : 0), lip.y + (alongY ? 0 : sg * at), 0);
-                            const Vector3 d = Vector3Normalize(q.toFloat());
-                            printf("PROBE ter k %d flow %.2f h0 %.2f h1 %.2f\n", k, at, pf->radius + pf->elevation(d, 0.0f) - f.src.floorRadius,
-                                   pf->radius + pf->elevation(d, 1.0f) - f.src.floorRadius);
+                        for (float z = 46.5f; z <= 53.01f; z += 0.5f) { // the outermost solid at height z, coming from downstream
+                            float wall = -9.0f, mesh = -9.0f;
+                            for (float at = 4.0f; at >= -1.5f; at -= 0.05f) {
+                                const DVec3 q = s0surface::Local(f.src, lip.x + (alongY ? sg * at : 0), lip.y + (alongY ? 0 : sg * at), z);
+                                if (p->densityAt(q.toFloat()) >= ISO_LEVEL) { wall = at; break; }
+                            }
+                            printf("PROBE wall k %d z %.2f flow %.2f\n", k, z, wall);
                         }
+                        const DVec3 c = s0surface::Local(f.src, lip.x, lip.y, 49.5f);
+                        printf("PROBE cam dist %.1f\n", Vector3Distance(c.toFloat(), p->toLocal(world.camera.position)));
                         fflush(stdout);
                     }
         }
