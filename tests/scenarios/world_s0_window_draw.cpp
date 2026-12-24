@@ -164,13 +164,19 @@ double SheetsEndOver(ScenarioCtx& c, bool ground, int& edges) {
             const bool wet = i >= 0 && j >= 0 && i < now.nx && j < now.ny && now.at(i, j).depthM > 0;
             const float water = wet ? now.at(i, j).surfM : -1e9f;
             float low = at(1).z;
+            int buried = 0; // the row the ground covers
             for (int r = 2; r <= fallstrands::kRows; ++r) {
                 const fallstrands::Vertex& v = at(r);
                 if (ground && v.z > water + 0.3f &&
-                    c.body->densityAt(s0surface::Local(f.src, v.x, v.y, v.z).toFloat()) >= ISO_LEVEL)
+                    c.body->densityAt(s0surface::Local(f.src, v.x, v.y, v.z).toFloat()) >= ISO_LEVEL) {
+                    buried = r;
                     break;
+                }
                 low = v.z;
             }
+            if (const double over = wet ? (double)(low - water) : 1e9; over > 0.3)
+                c.note(TextFormat("edge %d of %d: ends %.2f over water %.2f, covered at row %d (z %.2f, foot z %.2f)", k, sh.faces,
+                                  over, water, buried, buried ? at(buried).z : 0.0f, foot.z));
             worst = std::max(worst, wet ? (double)(low - water) : 1e9);
             ++edges;
         }
