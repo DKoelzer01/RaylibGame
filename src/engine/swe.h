@@ -390,8 +390,9 @@ private:
         int64_t same;                   // levels this close are equal, um
         int64_t crest;                  // > 0: a wall's top is the bed here, FaceWidth::crest
         // at most what a free weir passes: 1.7 H^1.5 for H um over its top, 1e-9 m^2/s. The stairs of faces along a slanted wall are longer
-        // than the wall; with crest they add up to its length
-        int64_t capped(int64_t q, int64_t level) const;
+        // than the wall; with crest they add up to its length. With the lower level over the top too, S of H: / (1 - (S / H)^2), so
+        // a wall deep under water stops nothing, also not at the few faces across a slightly tilted one (crest near 0)
+        int64_t capped(int64_t q, int64_t up, int64_t down) const;   // the levels q comes from and goes to
         int64_t areaUm(int64_t level) const {   // um of depth times width: the wetted area over the column width
             const int64_t a = std::max<int64_t>(0, std::min(level, t0) - bed), c = std::max<int64_t>(0, std::min(level, t1) - std::max(bed, t0));
             return (a * w0 + c * w1) / 4096 + std::max<int64_t>(0, level - std::max(bed, t1));
