@@ -2239,7 +2239,7 @@ TEST(TraderTalkData, RowIsTheGamesRequest) {
     const std::string ctx = R"({"id":"d1","schema":"trader_talk","player":)" + TraderTalkData_Quote(line) +
         R"(,"ctx":{"action":)" + TraderTalkData_Quote(r.action) + R"(,"good":)" + TraderTalkData_Quote(r.good) +
         R"(,"count":)" + std::to_string(r.count) + R"(,"price":)" + std::to_string(r.price) + R"(,"side":"sell","tier":)" +
-        TraderTalkData_Quote(r.tier) + R"(,"name":"Otto","place":"in the flower meadow (meadow)","time":"day 41, morning")";
+        TraderTalkData_Quote(r.tier) + R"j(,"name":"Otto","place":"in the flower meadow (meadow)","time":"day 41, morning")j";
     std::string row;
     ASSERT_TRUE(TraderTalkData_Row(ctx + R"(,"reply":"warm\nTwo eggs, fresh today.\n"}})", trader, nullptr, &row, &err)) << err;
     AiJson j;
