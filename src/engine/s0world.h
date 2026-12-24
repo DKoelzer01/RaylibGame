@@ -4,7 +4,7 @@
 // (#4176 S0 slice 10, #5655) S0 water round the player in the running game: the glue over s0sites::Site. It picks the region
 // the player is in (or makes one, on a job), moves the site's window with the player, ticks it on the sim clock (capped),
 // publishes a snapshot per tick and answers underwater / current / take / pour from the window. Behind
-// RAYLIBGAME_WATER_S0, single player (NetRole::Offline).
+// the world's S0 setting (or RAYLIBGAME_WATER_S0, below), single player (NetRole::Offline).
 //
 // Off the main thread (s0async.h): each region's Site is owned by a step runner. Step() collects the finished step (a
 // buffer swap) and submits the next: at most one a frame, at most kMaxTicksPerFrame ticks; a worker behind slows the water
@@ -256,7 +256,14 @@ inline void (*gOwedWater)(World&) = nullptr;
 
 // ---- Game glue: the one World of the running world ----
 void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the start): no S0 round the player
-// Once per frame after the frame's sim steps; body null: no ground near. Off without RAYLIBGAME_WATER_S0 or when not single player.
+// The switch (#4176), saved with the world (gamesave.cpp, "water_s0"). kNewWorldS0 is what a new world gets: flipping it
+// is turning S0 on. A save without the line has the old water. RAYLIBGAME_WATER_S0 overrides it (=1 on, =0 old water).
+// Multiplayer is old water whatever the world says (Frame: single player only), so joiners get nothing on the wire.
+inline constexpr bool kNewWorldS0 = false;
+void SetWorldSetting(bool on); // the world in play: a new one (main.cpp), a loaded one (the save's extras)
+bool WorldSetting();
+bool Enabled();                // the override, else the world's setting
+// Once per frame after the frame's sim steps; body null: no ground near. Off without Enabled() or when not single player.
 void Frame(const Planetoid* body, Vector3 local, double simS);
 // Terrain strokes of `body` (AfterTerrainEdits calls it); till strokes change no ground. Nothing without a World.
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);

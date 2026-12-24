@@ -57,6 +57,7 @@
 #include "station.h"
 #include "contraption.h"
 #include "saveversion.h"
+#include "s0world.h"
 #include "savemigrate.h"
 
 #include <raylib.h>
@@ -492,6 +493,7 @@ void GameSave_Register() {
         fprintf(f, "difficulty %d\n", worldDifficulty);
         fprintf(f, "xp_rate %g\n", worldXpRate); // (#883)
         fprintf(f, "world_length %d\n", (int)worldLengthPreset); // (#4284)
+        if (s0world::WorldSetting()) fputs("water_s0 1\n", f); // (#4176) no line: the old water
         fputs("ladder 1\n", f); // (#1272) written on the new tier ladder: never migrated again
         // Teams and their quest books (#346: quests and tiers are a team's); this game's player is in one (a team of one to
         // start with), and the world's owner is whoever saved it first.
@@ -577,6 +579,7 @@ void GameSave_Register() {
         worldDifficulty = 1; // a save without the line: normal
         worldXpRate = 1.0f; // (#883) likewise: 1x
         worldLengthPreset = WorldLength::Normal; // (#4284) a save without the line: normal
+        s0world::SetWorldSetting(false); // (#4176) likewise: the old water
         ladderWorld = false; // (#1272) a save without the line: from before the ladder
         playerLoaded = false;
         bodyFramed = false;
@@ -616,6 +619,7 @@ void GameSave_Register() {
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
             if (strcmp(tok, "world_length") == 0) { int v = 1; if (fscanf(f, " %d", &v) == 1) worldLengthPreset = (WorldLength)std::clamp(v, 0, 2); continue; } // (#4284)
+            if (strcmp(tok, "water_s0") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) s0world::SetWorldSetting(v != 0); continue; } // (#4176)
             if (strcmp(tok, "saved_at") == 0) { if (fscanf(f, " %lld", &savedAt) != 1) savedAt = 0; continue; } // (#3553)
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
@@ -1126,6 +1130,24 @@ TEST_F(SaveTest, WorldLengthRoundTripsForEveryPreset) {
     World_SetLength(saved);
 }
 
+// (#4176) The S0 water switch is saved only when on; a save without the line (every old one) loads the old water.
+TEST_F(SaveTest, WaterS0RoundTripsAndAnOldSaveHasTheOldWater) {
+    const bool saved = s0world::WorldSetting();
+    s0world::SetWorldSetting(false);
+    const std::string off = WriteExtras();
+    EXPECT_EQ(Lines(off, "water_s0"), 0) << "off: the save is as before";
+    s0world::SetWorldSetting(true);
+    const std::string on = WriteExtras();
+    EXPECT_EQ(Lines(on, "water_s0 1"), 1);
+    ReadExtras(off);
+    EXPECT_FALSE(s0world::WorldSetting());
+    ReadExtras(on);
+    EXPECT_TRUE(s0world::WorldSetting());
+    ReadExtras("world_length 1\nend_extras\n"); // an old save, after an S0 world
+    EXPECT_FALSE(s0world::WorldSetting());
+    s0world::SetWorldSetting(saved);
+}
+
 TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
     const int saved = worldDifficulty;
     const float hunger[] = {0.6f, 1.0f, 1.25f, 0.8f};
@@ -1209,7 +1231,7 @@ const char* const kFuzzExtras =
     "rocket flying 0 70000 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0.5 10 30\nplots7 1\nplot 1 0 0 0 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
     "machines 1\nm 1 0 -1 0 0 0 2 iron_ingot 40 copper_ingot 7 0\nrocket_id 288230376151711745\nrocket_frame 72057594037927936 F 1 2 3 4 5 6\n"
     "station terra 70000 0 0 0 950 0 0 0 0 12\nplots5 1\nplot 1 0 0 0 1 0.0\n9 0 0 0 0 0\nwear 0 0.00\nmachines 0\nstation_id 360287970189639681\n"
-    "difficulty 1\nxp_rate 1\nladder 1\nsaved_at 1795740722\n"
+    "difficulty 1\nxp_rate 1\nwater_s0 1\nladder 1\nsaved_at 1795740722\n"
     "owner b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam 1 000000 player\nteam_member 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam_owner 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\n"
     "team_quests 1\nquest 0\ntier_time 0 12\nquest_done 0 1\nplaced furnace\nobtained map 1.00\nquest_flags 0 0 0\nquest_count explored 16.00\nside_done first_steps\nteam_tiles terra 2 1f 2f\nteam_quests_end\n"
     "team_tome 1\npages a b c\nteam_tome_end\nteam_research 1\ndone smelting\nqueue alloys\nprogress alloys 3\nteam_research_end\nteam_store 1 2 iron_ingot 500 coal 100\n"
