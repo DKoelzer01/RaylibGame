@@ -10,6 +10,10 @@
 #include <cstdlib>
 
 namespace s0sites {
+// STUDY ONLY (first-window measurement, never merge): the sim ticks the first window is settled for before it goes live
+// (-1: until steady, as is), and phase times on stdout.
+int gStudyLiveTicks = -1;
+bool gStudyTrace = false;
 namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
@@ -381,7 +385,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
+        const auto t0 = std::chrono::steady_clock::now();
         StartProfile(b, col, known, floor, outlets);
+        if (gStudyTrace) printf("S0T columns %.0f ms, profile %.0f ms\n", std::chrono::duration<double, std::milli>(t0 - start).count(), MsSince(t0));
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -735,10 +741,17 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     bool in3D = false, plain = false; // plain: it asked for no box
     Steady steady;
     b.steady = false;
-    while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
+    int ran = 0; // STUDY: sim ticks run
+    bool cutShort = false;
+    const auto t0 = std::chrono::steady_clock::now();
+    auto lap = t0;
+    double ms2 = 0, ms3 = 0;
+    while (b.settleTicks < cfg.settleMaxTicks && !b.steady && !cutShort) {
         int64_t sum = 0;
         for (int t = in3D ? 1 : kStripTicks; t <= kSettleBlock; t += in3D ? 1 : kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
+            if (gStudyLiveTicks >= 0 && ran >= gStudyLiveTicks) { cutShort = true; break; }
+            ran += in3D ? 1 : kStripTicks;
             if (in3D) {
                 PushSources(w.g, b.srcs, 1);
                 w.tick();
@@ -747,6 +760,9 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
                 flat.step(25000 * kStripTicks);
             }
             if (t % kSettleStep) continue;
+            (in3D ? ms3 : ms2) += MsSince(lap);
+            lap = std::chrono::steady_clock::now();
+            if (gStudyTrace && ran % 200 == 0) printf("S0T sim %d s, %s, wall %.0f ms, boxes %d\n", ran / 40, in3D ? "3D" : "2D", MsSince(t0), in3D ? w.boxCount() : 0);
             // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) settles on in 2D: a slow pool passes for
             // steady once, and a window step without a box costs twice the grid's
             if (in3D && t == 2 * kSettleStep && !w.hasBox() && w.mask.promotions() == 0) {
@@ -755,6 +771,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             }
             for (const size_t q : river) sum += in3D ? w.columnWaterUm((int)(q % W), (int)(q / W)) : flat.depthUm((int)(q % W), (int)(q / W));
         }
+        if (cutShort) break;
         if (plain && in3D) {
             in3D = false;
             steady = {};
@@ -770,6 +787,11 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         w.evaluate();
         steady = {};
     }
+    if (cutShort) {
+        if (!in3D) take();
+        b.steady = true;
+    }
+    if (gStudyTrace) printf("S0T settled: sim %.1f s, 2D %.0f ms, 3D %.0f ms, total %.0f ms%s\n", ran / 40.0, ms2, ms3, MsSince(t0), cutShort ? " (cut)" : "");
     for (size_t q = 0; q < col.size(); ++q) // no column was visited: it goes live as it is
         if (!b.wall[q]) b.genUm[q] = w.columnWaterUm((int)(q % W), (int)(q / W)) + deep[q];
     b.h = std::move(run);

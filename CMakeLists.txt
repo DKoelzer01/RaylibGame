@@ -401,3 +401,12 @@ if(RAYLIBGAME_RELEASE_BUILD)
         target_compile_definitions(game_tests PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
     endif()
 endif()
+
+# STUDY ONLY (#4176, never merge): the first S0 water window's build time (gpu job, target s0firstwin)
+add_executable(s0firstwin EXCLUDE_FROM_ALL tests/bench/s0firstwin/main.cpp src/engine/s0sites.cpp src/engine/s0profile.cpp
+    src/engine/swe.cpp src/engine/swe3d.cpp src/engine/swe_tier.cpp src/engine/swe_carry.cpp src/engine/swe_columns.cpp
+    src/engine/swe_capfallback.cpp src/engine/jobsystem.cpp src/engine/s0save.cpp)
+target_include_directories(s0firstwin PRIVATE src/engine src)
+target_compile_options(s0firstwin PRIVATE -ffp-contract=off)
+find_package(Threads REQUIRED)
+target_link_libraries(s0firstwin PRIVATE Threads::Threads)
