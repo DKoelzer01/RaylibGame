@@ -9,8 +9,9 @@
 // Off the main thread (s0async.h): each region's Site is owned by a step runner. Step() collects the finished step (a
 // buffer swap) and submits the next: at most one a frame, at most kMaxTicksPerFrame ticks; a worker behind slows the water
 // (behind()), it never queues. The main thread reads only the published snapshot. While a window is being built the old one
-// runs on, up to the swap tick (s0sites::Config::swapTicks); a later build holds the water there. So for the same commands
-// and positions per window tick, the water at every window tick is the same, whatever the pool and the build time.
+// runs on, past the swap tick (s0sites::Config::swapTicks) if the build is late; it holds only while the player is past its
+// edge. With Config::pinSwap a late build holds the water at the swap tick instead, and for the same commands and positions
+// per window tick the water at every window tick is the same, whatever the pool and the build time.
 // Takes, pours and edits are commands, applied to the live window at the start of the next step. So:
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
@@ -78,7 +79,7 @@ struct TerrainEdit;
 
 namespace s0world {
 
-constexpr int kMaxTicksPerFrame = s0spot::kMaxTicksPerFrame;
+constexpr int kMaxTicksPerFrame = 4; // 100 ms, the sim clock's longest frame (kSimMaxSteps)
 constexpr float kCeilingM = 1000.0f;  // over the planet's highest ground: no new window up there
 constexpr float kRetryM = 500.0f;     // a region that could not be made is tried again this far from there
 constexpr int64_t kPending = -2;      // Scoop and Tip: the step has not decided yet, ask again
