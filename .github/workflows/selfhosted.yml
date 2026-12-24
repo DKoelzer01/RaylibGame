@@ -1223,17 +1223,64 @@ jobs:
     needs: [plan, package, linux-cpu, linux-gpu, regression]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' && needs.plan.outputs.sha != ''
-      && github.event_name != 'schedule'
       && needs.package.result == 'success'
+      && (needs.plan.outputs.tier == 'batch'
+      || (github.event_name != 'schedule'
       && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
       && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
-      && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       statuses: write
+    env:
+      FIFTH: ${{ needs.plan.outputs.fifth }}
     steps:
-      - name: Post self-hosted/passed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Record the fifth result
+        id: fifth
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TIER: ${{ needs.plan.outputs.tier }}
+          CPU_RESULT: ${{ needs.linux-cpu.result }}
+          CPU_NEW: ${{ needs.linux-cpu.outputs.new }}
+          CPU_KNOWN: ${{ needs.linux-cpu.outputs.known }}
+          GPU_RESULT: ${{ needs.linux-gpu.result }}
+          GPU_NEW: ${{ needs.linux-gpu.outputs.new }}
+          GPU_KNOWN: ${{ needs.linux-gpu.outputs.known }}
+          REGRESSION_RESULT: ${{ needs.regression.result }}
+        run: |
+          # A tier=full run covers the whole list (today's behaviour); a tier=batch run records its
+          # fifth (a cut headless step is red) and posts only once every fifth is ready.
+          if [ "$TIER" != 'batch' ]; then # tier=full covers the whole list (today's behaviour)
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          verdict=red
+          cpu_green=false
+          if [ "$CPU_RESULT" = 'success' ] || { [ "$CPU_RESULT" = 'failure' ] && [ "$CPU_NEW" = '0' ] && [ -n "$CPU_KNOWN" ] && [ "$CPU_KNOWN" != '0' ]; }; then cpu_green=true; fi
+          gpu_green=false
+          if [ "$GPU_RESULT" = 'success' ] || [ "$GPU_RESULT" = 'skipped' ] || { [ "$GPU_RESULT" = 'failure' ] && [ "$GPU_NEW" = '0' ] && [ -n "$GPU_KNOWN" ] && [ "$GPU_KNOWN" != '0' ]; }; then gpu_green=true; fi
+          if $cpu_green && $gpu_green && { [ "$REGRESSION_RESULT" = 'success' ] || [ "$REGRESSION_RESULT" = 'skipped' ]; }; then verdict=green; fi
+          if [ -x tools/ci/fifth_baseline.sh ]; then
+            case "$FIFTH" in
+              0|1|2|3|4) bash tools/ci/fifth_baseline.sh record "$SHA" "$FIFTH" "$verdict" ;;
+            esac
+          fi
+          ready=false
+          if [ -x tools/ci/fifth_baseline.sh ] && bash tools/ci/fifth_baseline.sh ready "$SHA"; then ready=true; fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+      - name: Post self-hosted/passed when ready
+        if: >-
+          ${{ (needs.plan.outputs.tier == 'full' || steps.fifth.outputs.ready == 'true')
+          && needs.package.result == 'success'
+          && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
+          && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
+          && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
