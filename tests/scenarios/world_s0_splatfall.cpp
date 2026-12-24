@@ -2,6 +2,7 @@
 // from 0.002 to 1.5 m^2/s, seen from the front and from the side in turn. With RAYLIBGAME_SLIDE_SHOTS=<dir> it writes a frame of
 // each every half second for the clip.
 #include "scenario.h"
+#include "recorder.h"
 #include "rivers.h"
 #include "s0spot.h"
 #include "splatfall.h"
@@ -10,6 +11,7 @@
 #include <raymath.h>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace {
@@ -49,12 +51,13 @@ bool Ramp(ScenarioCtx& c) {
     ++frame;
     return t >= kRampS + 2.0f;
 }
-}
 
-SCENARIO("world/s0-splatfall") {
+void Setup(ScenarioDef& s, bool (*ramp)(ScenarioCtx&)) {
     s.tags = { "water" };
     s.world = ScenarioWorld::Planet;
-    s.env = { { "RAYLIBGAME_WATER_S0_SPOT", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" }, { "RAYLIBGAME_FALL_SPLATS", "high" } };
+    s.env = { { "RAYLIBGAME_WATER_S0_SPOT", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    // RAYLIBGAME_SPLATFALL_BASE=1: the same pictures without the splats, to tell their faults from the scene's
+    if (!std::getenv("RAYLIBGAME_SPLATFALL_BASE")) s.env.push_back({ "RAYLIBGAME_FALL_SPLATS", "high" });
     s.timeout = 600.0;
     s.record = false;
     s.needsRender = true;
@@ -67,18 +70,33 @@ SCENARIO("world/s0-splatfall") {
             if (const float d = Vector3DotProduct(f.lip, mid); d > best) { best = d; gAt = f; }
         Look(c, 0.0f, 11.0f);
         Splatfall_SetQ(kQ0);
-        return Splatfall_Stats().faces > 0;
+        return std::getenv("RAYLIBGAME_SPLATFALL_BASE") ? c.t > 20.0 : Splatfall_Stats().faces > 0;
     });
     s.step("the world settles", 30.0, [](ScenarioCtx& c) {
         Look(c, 0.0f, 11.0f);
-        return c.t > 3.0;
+        return c.t > 6.0;
     });
-    s.step("0.002 to 1.5, front and side", 60.0, [](ScenarioCtx& c) { return Ramp(c); });
+    s.step("0.002 to 1.5", 60.0, ramp);
     s.step("points were sent", 5.0, [](ScenarioCtx& c) {
         const SplatfallStats st = Splatfall_Stats();
-        c.gt("lip faces", st.faces, 0);
-        c.gt("points emitted", st.emitted, 1000);
+        if (!std::getenv("RAYLIBGAME_SPLATFALL_BASE")) {
+            c.gt("lip faces", st.faces, 1);
+            c.gt("points emitted", st.emitted, 1000);
+        }
         Splatfall_SetQ(-1.0f);
         return true;
     });
 }
+
+// The rise from one fixed view, for --record --record-on-cue --gif.
+bool Clip(ScenarioCtx& c) {
+    Look(c, 40.0f, 12.0f);
+    Recorder_Cue();
+    const float t = std::max(0.0f, (float)c.t - 2.0f);
+    Splatfall_SetQ(kQ0 * std::pow(kQ1 / kQ0, std::min(t / kRampS, 1.0f)));
+    return t >= kRampS + 3.0f;
+}
+}
+
+SCENARIO("world/s0-splatfall") { Setup(s, Ramp); }
+SCENARIO("world/s0-splatfall-clip") { Setup(s, Clip); }

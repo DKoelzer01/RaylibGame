@@ -94,25 +94,36 @@ struct Ground {
     }
 };
 
-// The faces of the fall by the camera, and the rock field round them.
+// A drop belongs to the fall: it looks the same way as it and is beside one of its faces on the same step, or on the step
+// above or below (its lip at another face's pool, or its pool at another face's lip).
+bool Joins(const s0snap::Drop& d, const std::vector<LipFace>& faces, float cellM) {
+    for (const LipFace& f : faces) {
+        if (d.face != f.face) return false;
+        const float away = std::hypot((float)(d.i - f.i), (float)(d.j - f.j)) * cellM;
+        if (away <= 4.0f && std::fabs(d.lipBedM - f.lipBed) <= 1.5f) return true;
+        if (away <= 8.0f && (std::fabs(d.lipBedM - f.landZ) <= 2.0f || std::fabs(d.landM - f.lipBed) <= 2.0f)) return true;
+    }
+    return false;
+}
+
+bool Has(const s0snap::Drop& d) {
+    for (const LipFace& f : st.faces)
+        if (d.i == f.i && d.j == f.j && d.face == f.face) return true;
+    return false;
+}
+
+// True: S0 lists a face of the fall that is not gathered yet.
+bool Grown(const s0snap::Snapshot& s) {
+    for (const s0snap::Drop& d : s.drop)
+        if (!Has(d) && Joins(d, st.faces, s.cellM)) return true;
+    return false;
+}
+
+// The faces of the fall by the camera (every lip column of it, every step), added to those already there, and the rock
+// field round them.
 bool Gather(const s0surface::Source& src, const Ground& ground, Vector3 camL) {
     const s0snap::Snapshot& s = *src.snap;
-    const auto facePos = [&](const s0snap::Drop& d) {
-        return s0surface::Local(src, (d.i + 0.5f) * s.cellM, (d.j + 0.5f) * s.cellM, d.lipBedM).toFloat();
-    };
-    const s0snap::Drop* anchor = nullptr;
-    float best = 0;
-    for (const s0snap::Drop& d : s.drop) {
-        const float away = Vector3Distance(facePos(d), camL);
-        const float score = (d.lipBedM - d.landM) / (1.0f + away / 30.0f);
-        if (away < 100.0f && score > best) { best = score; anchor = &d; }
-    }
-    if (!anchor) return false;
-    st.faces.clear();
-    float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
-    for (const s0snap::Drop& d : s.drop) {
-        if (d.face != anchor->face || std::fabs(d.lipBedM - anchor->lipBedM) > 1.5f ||
-            std::hypot((float)d.i - anchor->i, (float)d.j - anchor->j) * s.cellM > kGroupM) continue;
+    const auto add = [&](const s0snap::Drop& d) {
         LipFace f;
         f.i = d.i; f.j = d.j; f.face = d.face;
         f.ox = d.face == s0snap::kEast ? 1.0f : d.face == s0snap::kWest ? -1.0f : 0.0f;
@@ -122,26 +133,48 @@ bool Gather(const s0surface::Source& src, const Ground& ground, Vector3 camL) {
             float x, y;
             FacePoint(f, s.cellM, (k + 0.5f) / kAcross, 0.1f, x, y);
             f.height[k] = ground.Height(x, y, f.lipBed + 1.2f);
-            // the box round the face: behind the lip, the reach and a metre beyond, the foot to over the lip
+        }
+        st.faces.push_back(f);
+    };
+    if (st.faces.empty()) {
+        const s0snap::Drop* anchor = nullptr;
+        float best = 0;
+        for (const s0snap::Drop& d : s.drop) {
+            const float away = Vector3Distance(
+                s0surface::Local(src, (d.i + 0.5f) * s.cellM, (d.j + 0.5f) * s.cellM, d.lipBedM).toFloat(), camL);
+            const float score = (d.lipBedM - d.landM) / (1.0f + away / 30.0f);
+            if (away < 100.0f && score > best) { best = score; anchor = &d; }
+        }
+        if (!anchor) return false;
+        add(*anchor);
+    }
+    for (bool more = true; more;) {
+        more = false;
+        for (const s0snap::Drop& d : s.drop)
+            if (!Has(d) && Joins(d, st.faces, s.cellM)) { add(d); more = true; }
+    }
+    float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+    for (const LipFace& f : st.faces) {
+        // the box round the face: behind the lip, the reach and a metre beyond, the foot to over the lip
+        for (int k = 0; k < 2; ++k)
             for (float out : { -1.0f, kReachM + 1.0f }) {
                 float px, py;
-                FacePoint(f, s.cellM, (float)k / (kAcross - 1), -out, px, py);
+                FacePoint(f, s.cellM, (float)k, -out, px, py);
                 lo[0] = std::min(lo[0], px); hi[0] = std::max(hi[0], px);
                 lo[1] = std::min(lo[1], py); hi[1] = std::max(hi[1], py);
             }
-        }
         lo[2] = std::min(lo[2], f.landZ - 1.0f); hi[2] = std::max(hi[2], f.lipBed + 2.0f);
-        st.faces.push_back(f);
     }
-    if (st.faces.empty()) return false;
     int n[3];
     for (int a = 0; a < 3; ++a) n[a] = std::clamp((int)std::ceil((hi[a] - lo[a]) / kCellM) + 3, 4, 128);
     const double start = GetTime();
     st.field = BuildField(lo[0] - kCellM, lo[1] - kCellM, lo[2] - kCellM, n[0], n[1], n[2], kCellM,
                           [&](float x, float y, float z) { return ground.Excess(x, y, z); });
     st.centre = DVec3(Vector3{ 0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2]) });
-    printf("splatfall: %d faces (dir %d, lip %.1f m, land %.1f m), field %d x %d x %d in %.0f ms\n", (int)st.faces.size(),
-           anchor->face, anchor->lipBedM, anchor->landM, n[0], n[1], n[2], (GetTime() - start) * 1e3);
+    printf("splatfall: %d faces of %d drops, field %d x %d x %d in %.0f ms\n", (int)st.faces.size(), (int)s.drop.size(),
+           n[0], n[1], n[2], (GetTime() - start) * 1e3);
+    for (const LipFace& f : st.faces)
+        printf("splatfall:   face %d,%d dir %d lip %.1f land %.1f q %.3f\n", f.i, f.j, f.face, f.lipBed, f.landZ, f.q);
     return true;
 }
 
@@ -378,13 +411,15 @@ void Splatfall_Draw(Scene& world) {
     if (!src.snap || !body || !body->field || !Init()) return;
     rlDrawRenderBatchActive();
     if (src.generation != st.generation) { st.generation = src.generation; st.faces.clear(); }
-    if (st.faces.empty()) {
+    if (st.faces.empty() || Grown(*src.snap)) {
         const Ground ground{ src, *body->field, body->edits.get() };
+        const bool first = st.faces.empty();
         if (!Gather(src, ground, body->toLocal(world.camera.position))) return;
         st.rock.destroy();
         st.rock.create((unsigned)(st.field.sd.size() * sizeof(float)), st.field.sd.data(), false);
-        st.clock = -1;
-    } else Refresh(*src.snap);
+        if (first) st.clock = -1;
+    }
+    Refresh(*src.snap);
 
     const double now = GameClock();
     const float dt = st.clock < 0 ? 0.0f : (float)std::clamp(now - st.clock, 0.0, 0.1);
