@@ -348,6 +348,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     swe::Config c2;
     c2.nx = c2.ny = W;
     c2.tileSize = 16;
+    c2.seamKeepsHead = true;
     // Where one river leaves: its discharge there. What came in and what joined on the way add up to it.
     int leaving = 0;
     int64_t outflow = 0, edgeIn = 0;

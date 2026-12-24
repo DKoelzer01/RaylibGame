@@ -315,13 +315,13 @@ void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t out
     // running away from the box gained more, and scene E's pool turned into a jet down its middle and a return along
     // its banks, fed through the box (q 1-2 m^2/s against the 0.25 through-flow; the seam 12.5 mm over its gate).
     // (#5942) Past a shut side the solver takes half of the velocity out of what leaves by the open face: the water behind it
-    // stands still there, for all the solver knows. The box's did not, so that comes back. Without it a river stood a good
-    // part of its velocity head too high in the first column past a box (0.13 m at 1.8 m/s), and so all through the box.
+    // stands still there, for all the solver knows. The box's did not, so with Config::seamKeepsHead that comes back. Without
+    // it a river stood 0.13 m too high (at 1.8 m/s) in the first column past a box, and so all through the box.
     auto push = [&](int64_t mom, int64_t& lo, int64_t& hi, bool oLo, bool oHi) {
         if ((mom == 0 && outUm == 0) || (!oLo && !oHi)) return;
         const i128 dd = (i128)d * (oLo && oHi ? 2 : 1);
         auto add = [&](int64_t& u) {                              // rounded half away from zero (mirror symmetric)
-            const int64_t away = oLo && oHi ? 0 : oHi ? std::max<int64_t>(0, u - lo) : std::min<int64_t>(0, u - hi);
+            const int64_t away = !cfg.seamKeepsHead || (oLo && oHi) ? 0 : oHi ? std::max<int64_t>(0, u - lo) : std::min<int64_t>(0, u - hi);
             const i128 n = (i128)mom - (i128)outUm * u + (i128)outUm * away / 2;
             const int64_t du = (int64_t)(n >= 0 ? (n + dd / 2) / dd : -((-n + dd / 2) / dd));
             u = std::max(-vmax, std::min(vmax, u + du));
