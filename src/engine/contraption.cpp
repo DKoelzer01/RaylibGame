@@ -213,22 +213,25 @@ int RailUnder(const Plot& own, const Plot& at, int carriage, int& axis, int k) {
     return n;
 }
 
-// The rail segment a moving carriage takes its speed from: the nearest under it, else the other it overlaps (-1: none left).
+// The rail segment a moving carriage takes its speed from: the nearer of those it overlaps, -1 when one of them is gone.
 int RailNear(const Plot& own, const Plot& moving, const Contraption& c) {
     int axis = c.axis;
-    const int near = FloorCell(c.progress + kContraptionUnit / 2), low = FloorCell(c.progress);
-    const int n = RailUnder(own, moving, c.anchor, axis, near);
-    return n >= 0 ? n : RailUnder(own, moving, c.anchor, axis, near == low ? FloorCell(c.progress + kContraptionUnit - 1) : low);
+    const int low = FloorCell(c.progress);
+    const int a = RailUnder(own, moving, c.anchor, axis, low), b = RailUnder(own, moving, c.anchor, axis, FloorCell(c.progress + kContraptionUnit - 1));
+    return a < 0 || b < 0 ? -1 : (c.progress - low * kContraptionUnit < kContraptionUnit / 2 ? a : b);
 }
 
-// How much of the step `by` (under a cell) from `from` the rail allows: the carriage never enters a cell with no rail under it.
+// How much of the step `by` (under a cell) from `from` the rail allows: the carriage never enters, or goes further into, a
+// cell with no rail under it (unless it has none at all left, when it goes either way to be placed).
 int RailTravel(const Plot& own, const Plot& at, const Contraption& c, int from, int by) {
     by = std::clamp(from + by, -kGantryReach, kGantryReach) - from;
     if (by == 0) return 0;
-    const int cell = by > 0 ? FloorCell(from + kContraptionUnit - 1) : FloorCell(from), edge = cell * kContraptionUnit;
+    const int low = FloorCell(from), high = FloorCell(from + kContraptionUnit - 1);
+    const int cell = by > 0 ? high : low, edge = cell * kContraptionUnit;
+    const auto rail = [&](int k) { int axis = c.axis; return RailUnder(own, at, c.anchor, axis, k) >= 0; };
+    if (low != high && !rail(cell) && rail(by > 0 ? low : high)) return 0;
     if (by > 0 ? from + by <= edge : from + by >= edge) return by;
-    int axis = c.axis;
-    return RailUnder(own, at, c.anchor, axis, cell + (by > 0 ? 1 : -1)) >= 0 ? by : edge - from;
+    return rail(cell + (by > 0 ? 1 : -1)) ? by : edge - from;
 }
 
 // The point of the bearing's axis the body turns about, in plot metres.
