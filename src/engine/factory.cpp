@@ -6138,7 +6138,8 @@ TEST(Factory, AFarBoilerDrivesAShaftAndADynamoNoMoreThanTheFullSim) {
         const FarRun full = RunFarDrive(kind, FarCase::Supplied, true), far = RunFarDrive(kind, FarCase::Supplied, false);
         EXPECT_GT(full.made, 0);
         EXPECT_LE(far.made, full.made);
-        EXPECT_GE(far.made * 100, full.made * 85);
+        // (a cap is whole crafts a minute, rounded down: the furnace, 5.9 crafts a minute, keeps 5)
+        EXPECT_GE(far.made * 100, full.made * (kind == FarDrive::BoilerDynamo ? 80 : 85));
         EXPECT_GT(far.coalUsed, 0) << "nothing is free";
         EXPECT_GT(far.waterUsed, 0);
     }
