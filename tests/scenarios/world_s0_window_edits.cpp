@@ -25,11 +25,12 @@
 
 namespace {
 
-constexpr float kCrestM = 3.0f;   // the wall's top over the river bed under it
-constexpr float kFillM = 1.6f;    // water at the wall before the blocks come out
+constexpr float kCrestM = 2.5f;   // the wall's top over the river bed under it
+constexpr float kFillM = 1.4f;    // water at the wall before the blocks come out
+constexpr int kWallReach = 30;    // the wall's ends are at most this far from the river's middle
 constexpr int kPoolBack = 100;    // the river's ground holds the pool: it closes within this far upstream,
-constexpr int kPoolSide = 30;     // and this far to each side
-constexpr float kSearchM = 400.0f;
+constexpr int kPoolSide = 40;     // and this far to each side
+constexpr float kSearchM = 380.0f; // the window stays well inside the start's region
 
 // The river's own frame at the site: s metres downstream, t metres across, altitude above sea level.
 struct Site {
@@ -59,11 +60,11 @@ float Ground(const PlanetField& f, const Site& k, float s, float t) { return f.e
 Vector3 At(const PlanetField& f, const Site& k, float s, float t, float alt) { return Vector3Scale(Dir(k, f.radius, s, t), f.radius + alt); }
 
 // The ground holds a pool to the crest behind a wall at s = 0, and both of the wall's ends reach the crest.
-bool Holds(const PlanetField& f, Site& k) {
+bool Holds(const PlanetField& f, Site& k, int* why) {
     const float crest = k.bed + kCrestM;
-    for (k.tHi = 1; k.tHi <= 20 && Ground(f, k, 0, (float)k.tHi) < crest; ++k.tHi) {}
-    for (k.tLo = -1; k.tLo >= -20 && Ground(f, k, 0, (float)k.tLo) < crest; --k.tLo) {}
-    if (k.tHi > 20 || k.tLo < -20) return false;
+    for (k.tHi = 1; k.tHi <= kWallReach && Ground(f, k, 0, (float)k.tHi) < crest; ++k.tHi) {}
+    for (k.tLo = -1; k.tLo >= -kWallReach && Ground(f, k, 0, (float)k.tLo) < crest; --k.tLo) {}
+    if (k.tHi > kWallReach || k.tLo < -kWallReach) { ++why[0]; return false; } // no banks to end the wall in
     constexpr int W = 2 * kPoolSide + 1;
     std::vector<uint8_t> seen((size_t)W * (kPoolBack + 1), 0);
     std::vector<std::pair<int, int>> todo{ { -1, 0 } };
@@ -77,10 +78,10 @@ bool Holds(const PlanetField& f, Site& k) {
         for (const auto& n : next) {
             const int ns = n[0], nt = n[1];
             if (ns >= 0) { // the wall's line: past its ends is a way round
-                if (nt <= k.tLo || nt >= k.tHi) return false;
+                if (nt <= k.tLo || nt >= k.tHi) { ++why[1]; return false; }
                 continue;
             }
-            if (ns <= -kPoolBack || nt <= -kPoolSide || nt >= kPoolSide) return false;
+            if (ns <= -kPoolBack || nt <= -kPoolSide || nt >= kPoolSide) { ++why[2]; return false; }
             uint8_t& v = seen[(size_t)(-ns) * W + (size_t)(nt + kPoolSide)];
             if (v || Ground(f, k, (float)ns, (float)nt) >= crest) continue;
             v = 1;
@@ -98,13 +99,13 @@ bool FindSite(ScenarioCtx& c, Site& best) {
     const RiverNetwork::NaturalScope natural;
     const float R = f.radius;
     const s0terrain::Frame frame = s0terrain::FrameAt(c.spawnDirLocal());
-    int rivers = 0, held = 0;
+    int rivers = 0, held = 0, why[3] = {};
     best.pool = 0;
-    for (float y = -kSearchM; y <= kSearchM; y += 6.0f)
-        for (float x = -kSearchM; x <= kSearchM; x += 6.0f) {
+    for (float y = -kSearchM; y <= kSearchM; y += 3.0f)
+        for (float x = -kSearchM; x <= kSearchM; x += 3.0f) {
             const Vector3 d = Vector3Normalize(Vector3Add(frame.up, Vector3Add(Vector3Scale(frame.east, x / R), Vector3Scale(frame.north, y / R))));
             const RiverNetwork::Hit hit = net->nearest(d, 40.0f);
-            if (!hit.found || hit.dist > 2.0f || hit.halfWidth > 7.0f || hit.depth < 0.4f || hit.slope < 0.015f) continue;
+            if (!hit.found || hit.dist > 1.5f || hit.halfWidth > 7.0f || hit.depth < 0.4f || hit.slope < 0.01f) continue;
             float level, outside;
             if (net->lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin + 40.0f) continue;
             ++rivers;
@@ -117,13 +118,15 @@ bool FindSite(ScenarioCtx& c, Site& best) {
             k.slope = hit.slope;
             k.depth = hit.depth;
             k.fromSpawn = std::sqrt(x * x + y * y);
-            if (!Holds(f, k) || k.pool < 80) continue;
+            if (!Holds(f, k, why) || k.pool < 80) continue;
             ++held;
-            if (!best.pool || k.pool < best.pool) best = k;
+            // a river under 0.1 in slope first (a steeper one is a cascade), then the smallest pool: it fills soonest
+            const bool gentle = k.slope <= 0.1f, was = best.slope <= 0.1f;
+            if (!best.pool || (gentle && !was) || (gentle == was && k.pool < best.pool)) best = k;
         }
     char t[300];
-    snprintf(t, sizeof t, "site: %d river points, %d hold a pool; picked %.0f m from the start: half width %.1f m, carved %.2f m, slope %.3f, bed %.2f m, "
-             "wall ends t %+d / %+d, pool ground %d m2", rivers, held, best.fromSpawn, best.halfWidth, best.depth, best.slope, best.bed, best.tLo, best.tHi, best.pool);
+    snprintf(t, sizeof t, "site: %d river points, %d hold a pool (not: %d no banks for the wall, %d round its end, %d out of the pool's box); picked %.0f m from the start: half width %.1f m, carved %.2f m, slope %.3f, bed %.2f m, "
+             "wall ends t %+d / %+d, pool ground %d m2", rivers, held, why[0], why[1], why[2], best.fromSpawn, best.halfWidth, best.depth, best.slope, best.bed, best.tLo, best.tHi, best.pool);
     c.note(t);
     return best.pool > 0;
 }
