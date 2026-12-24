@@ -1628,10 +1628,9 @@ PlanetField::Column3D PlanetField::terrain3DColumn(Vector3 dir, float elev) cons
 float PlanetField::riverChannel(Vector3 dir) const {
     const RiverNetwork* net = rivers();
     if (!net) return 0.0f;
-    // (#5655) The S0 test spot's ground is prepared: no crags or boulders in its box.
+    // (#5655) The S0 test spot's ground is prepared: no crags, boulders or stones in its box.
     const float spot = s0terrain::Enabled() && fieldSeed == s0terrain::kFieldSeed ? s0terrain::Prepared(dir, radius) : 0.0f;
     const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
-    if (spot >= 1.0f) return 2.0f; // (#5827) over 1: densityNear leaves the stones out too
     if (!rh.found) return spot;
     return std::max(spot, 1.0f - Smoothstep(rh.halfWidth + 3.0f, rh.halfWidth + 15.0f, rh.dist));
 }
@@ -3771,9 +3770,6 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
     // (#1438) faded out in river channels: the detail and the rock features refilled the 1 m channel over its water
     float river = std::fabs(depth) < 14.0f ? (col ? col->river : riverChannel(Vector3Scale(p, 1.0f / d))) : 0.0f;
-    // (#5827) The part over 1 is the S0 spot's box (riverChannel); the margin ignores a lerp's rounding of 1.
-    const float noStones = river > 1.001f ? river - 1.0f : 0.0f;
-    if (noStones > 0.0f) river = 1.0f;
     if (fabsf(depth) < 6.0f) v += DENSITY_GRADIENT * 1.5f * (1.0f - river) * detail.fractalLimited(2, fp, p.x, p.y * 1.3f, p.z); // crags, overhangs
     if (depth < 3.0f && depth > -14.0f) {
         const float m = rockFeature(p, d, surface, fp) - 16.0f * river; // (#1438) none in a channel
@@ -3781,7 +3777,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     }
     // (#4835) Stone size classes merge like the boulders; stoneField gates and fades.
     if (depth < 3.0f && depth > -14.0f) {
-        const float m = stoneField(p, d, surface, fp) - 16.0f * noStones;
+        const float m = stoneField(p, d, surface, fp) - 16.0f * river; // (#6097) none in a channel
         if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     // Caves (#615 step 1: one shared caveDistance, bit-exact with terrain.glsl's): carved where under the meshing reach.
@@ -6638,7 +6634,7 @@ static void CheckBakedGroundGolden() {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0xcf7969fe111aefc3ull; // Linux GCC
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0x2bc0e4f6e9f4b306ull; // Linux GCC (#6097: no stones in channels)
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
@@ -7707,6 +7703,38 @@ TEST(Voxel, StoneTermFadesWithFootprintAndStaysNearSurface) {
                     }
         EXPECT_TRUE(found);
     }
+    PlanetField::tIgnoreBake = false;
+}
+
+// (#6097) A stone filled a 2 m river channel and dammed it: in a channel column (river 1) there is none, as with the
+// boulders (#1438). Every sample is at a stone's own centre, so without a channel it is solid.
+TEST(Voxel, NoStonesInARiverChannel) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField g(7u, 300.0f, false);
+    int stones = 0;
+    for (int cz = -40; cz <= 40 && stones < 20; ++cz)
+        for (int cy = -40; cy <= 40 && stones < 20; ++cy)
+            for (int cx = -40; cx <= 40 && stones < 20; ++cx)
+                for (int cls = 0; cls < 4; ++cls) {
+                    uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(g.radius * 3.0f) ^ kStoneSeed[cls]);
+                    if (PondUnit(hh) >= kStoneOcc[cls]) continue;
+                    const Vector3 c = { (cx + PondUnit(hh)) * kStoneCell[cls], (cy + PondUnit(hh)) * kStoneCell[cls], (cz + PondUnit(hh)) * kStoneCell[cls] };
+                    const float len = Vector3Length(c); if (len < 1.0f) continue;
+                    const Vector3 bdir = Vector3Scale(c, 1.0f / len);
+                    const Vector3 q = Vector3Scale(bdir, g.radius);
+                    if ((int)floorf(q.x / kStoneCell[cls]) != cx || (int)floorf(q.y / kStoneCell[cls]) != cy || (int)floorf(q.z / kStoneCell[cls]) != cz) continue;
+                    const float u = PondUnit(hh);
+                    const float r = kStoneRMin[cls] + (kStoneRMax[cls] - kStoneRMin[cls]) * u * u;
+                    const float lift = r * (0.1f + 0.3f * PondUnit(hh));
+                    const float d = g.radius + 10.0f + lift;
+                    const Vector3 p = Vector3Scale(bdir, d);
+                    PlanetField::Column3D land, channel;
+                    channel.river = 1.0f;
+                    EXPECT_GE(g.densityNoCaves(p, d, 10.0f, &land), ISO_LEVEL) << "cls " << cls << " cell " << cx << "," << cy << "," << cz;
+                    EXPECT_LT(g.densityNoCaves(p, d, 10.0f, &channel), ISO_LEVEL) << "cls " << cls << " cell " << cx << "," << cy << "," << cz;
+                    ++stones;
+                }
+    EXPECT_GE(stones, 20);
     PlanetField::tIgnoreBake = false;
 }
 #endif

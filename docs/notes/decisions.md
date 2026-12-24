@@ -1662,7 +1662,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
   subagent at a time" of 2026-12-15 for the path to the default.
 - **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
-  the local route then.
+  the local route then. (Added 2026-12-24: the second terrain session is Claude only too, see "Faster pace for S0 and
+  terrain".)
 - **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
   & balance. The Mistral trial keeps running.
 - Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
@@ -2298,6 +2299,28 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
   old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
   still holds the default; the milliseconds are measured and reported but do not hold it.
+
+## S0 is tested without the old water (user, 2026-12-24, 12:14 CST, #4176)
+- User: "Can we fully switch over to s0 for the testing? I'm not sure why we keep testing s0+old water since s0 everywhere
+  is going to be what we actually switch to later".
+- Planner's reading, revertible: in single player, on a body with an S0 source, the old sim does not run, answer or draw.
+  The window around the player simulates; outside it S0's store (stored levels, else generated water) answers and is drawn
+  as still water with the same look. Water leaving the window goes into the store and comes back from it.
+- New S0 scenarios, captures and timings use this mode once its switch is in staging. What is missing without the old water
+  shows as missing, with no fallback. Work on the border between S0 and the old water stops (the old-sim half of #6101).
+- Unchanged: multiplayer, bodies without an S0 source and other fluids such as lava use the old water, so its code stays.
+
+## Faster pace for S0 and terrain, other new work paused (user, 2026-12-24, 12:45-13:34 CST, #4176, #2516, #6049)
+- User, 13:32: "I am fine increasing the pace for S0 and terrain work we have planned over the last couple of days. I want
+  to get the world looking good before I playtest next."
+- User, 13:34: new work that is neither S0 nor terrain pauses until S0 is the default, except the trader and tools ("Keep
+  trader and tools going for now, pause the others").
+- User, 12:45 and 12:51: a temporary second terrain session carries on the terrain model beside S0, with Claude only (no
+  delegates, no code_worker). It borrows the Magic lane, which gets its own work back when S0 is the default.
+- User, 12:51: Rendering is priority 1 until S0 is the default. User, 13:01: the second terrain session has normal priority.
+- Planner's reading, revertible: S0 goes first, planned terrain second. Trees, the rift arch look and the land's new look
+  (#6049) count as planned terrain. Fixes for a red staging or for a bug that blocks S0 are always allowed. New ground
+  shapes stay behind switches until S0 is the default.
 
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
