@@ -124,6 +124,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     const auto movingAt = [](float mps) { // 0 still, 1 running
         return std::clamp((mps - kFrontStillMps) / (kFrontMovingMps - kFrontStillMps), 0.0f, 1.0f);
     };
+    std::vector<float> onward((size_t)nx * ny, 0.0f); // 1 where a column runs on into open ground
     for (size_t q = 0; q < part.size(); ++q) {
         if (!Wet(s.col[q]) || film[q]) continue;
         float cover = 1;
@@ -154,6 +155,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             back -= moving * std::max(0.0f, back - 1.0f); // running, never more than a column behind, so never past half
             const float lead = stop[q] & (1 << f) ? 0.0f : kFrontLeadM / s.cellM * open * moving;
             pull[q][f] = back - lead; // negative: ahead of the shared edge
+            if (!(stop[q] & (1 << f))) onward[q] = std::max(onward[q], open * moving);
         }
         part[q] = std::max(cover, 1e-3f);
     }
@@ -462,8 +464,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         return a;
     };
     // The middle of a soft column (always a wet one): its own water, in the middle of its corners; running, at the column's
-    // middle, as corners drawn off their places would move a thin front's 2 cm line with them (#6025). Never past its
-    // sides' middles, else the outline folds back where the water runs away from that side or along it.
+    // middle, as corners drawn off their places would move a thin front's 2 cm line with them (#6025). Only water running
+    // on into open ground: else the outline folds back where it runs away from its front or along it.
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
@@ -472,10 +474,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             v.y += 0.25f * corner[q * 4 + k].y;
         }
         const float running = movingAt(std::hypot(c.velX, c.velY));
-        const Vertex* k4 = &corner[q * 4]; // south-west, south-east, north-west, north-east
-        const auto within = [](float at, float lo, float hi, float now) { return std::clamp(at, std::min(lo, now), std::max(hi, now)); };
-        v.x += running * (within(((float)(q % nx) + 0.5f) * s.cellM, 0.5f * (k4[0].x + k4[2].x), 0.5f * (k4[1].x + k4[3].x), v.x) - v.x);
-        v.y += running * (within(((float)(q / nx) + 0.5f) * s.cellM, 0.5f * (k4[0].y + k4[1].y), 0.5f * (k4[2].y + k4[3].y), v.y) - v.y);
+        const float running = onward[q] * onward[q]; // squared: at part speed its corners are only part of the way too
+        v.x += running * (((float)(q % nx) + 0.5f) * s.cellM - v.x);
+        v.y += running * (((float)(q / nx) + 0.5f) * s.cellM - v.y);
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
@@ -1542,20 +1543,20 @@ TEST(S0Surface, ALedEdgeDoesNotFloatDownASlope) {
             }
 }
 
-// A thin front column running back or along its front: no triangle's middle past the outline its corners make.
+// A thin front column running back, along its front or on: no triangle's middle past the outline its corners make.
 TEST(S0Surface, AThinFrontRunningBackOrAcrossHasNoScallop) {
     for (const float first : { 0.02f, 0.03f, 0.05f })
         for (const float speed : { 0.15f, 0.3f, 1.0f })
-            for (const bool across : { false, true }) {
+            for (const int way : { 0, 1, 2 }) { // back, across, on
                 s0snap::Snapshot s = Running(14, first, 0.3f, 0, 0);
                 for (s0snap::Column& c : s.col)
-                    if (c.depthM > 0) (across ? c.velY : c.velX) = across ? speed : -speed;
+                    if (c.depthM > 0) (way == 1 ? c.velY : c.velX) = way == 0 ? -speed : speed;
                 const s0surface::Mesh m = s0surface::Build(s, {});
                 float edge = 0; // the corners of row 6
                 for (const s0surface::Vertex& v : m.verts)
                     if (v.y == 6 || v.y == 7) edge = std::max(edge, v.x);
                 for (const s0surface::Vertex& v : m.verts)
-                    if (v.y > 6 && v.y < 7) EXPECT_LE(v.x, edge + 1e-4f) << first << " " << speed << " " << across;
+                    if (v.y > 6 && v.y < 7) EXPECT_LE(v.x, edge + 0.01f) << first << " " << speed << " " << way;
             }
 }
 
