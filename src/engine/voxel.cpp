@@ -7838,4 +7838,53 @@ TEST(Voxel, NoStonesInARiverChannel) {
     EXPECT_GE(stones, 20);
     PlanetField::tIgnoreBake = false;
 }
+
+// Temporary (#3678): switched-off ground hash, run on staging's sources and on the branch's. Removed after the runs.
+TEST(Voxel, TempGroundProbe) {
+    PlanetField f(42u, 16000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    constexpr int N = 1064001;
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](float v) { uint32_t u; memcpy(&u, &v, sizeof u); h = (h ^ u) * 1099511628211ull; };
+    int faces = 0;
+    for (int i = 0; i < N; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / N, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 d = Vector3Normalize({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
+        const float e = f.elevation(d);
+        mix(e);
+        const PlanetErosion::Slope s = f.testErosion()->slopeAt(d, 0.0f);
+        faces += f.cliffFace(Vector3Scale(d, f.radius), s.h, s.grad, 0.0f) != 0.0f;
+        if (i % 512 == 0) for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(d, f.radius + e + off)));
+    }
+    printf("temp ground probe: %d elevations, %d on a cliff face, hash %016llx\n", N, faces, (unsigned long long)h);
+}
+
+// Temporary (#3678): switch on against off on the same land points, each pass in a fresh thread (per-thread caches).
+TEST(Voxel, TempGroundProbeOnOff) {
+    PlanetField f(42u, 16000.0f, false);
+    f.bakeErosion("");
+    constexpr int N = 1064001;
+    std::vector<float> h[2];
+    for (int on = 0; on < 2; ++on) {
+        gCliffField = on != 0;
+        h[on].resize(N);
+        std::thread([&] {
+            for (int i = 0; i < N; ++i) {
+                const float y = 1.0f - 2.0f * (i + 0.5f) / N, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+                h[on][i] = f.elevation(Vector3Normalize({ rr * det::Cosf(a), y, rr * det::Sinf(a) }));
+            }
+        }).join();
+    }
+    gCliffField = false;
+    int land = 0, any = 0, d01 = 0, d1 = 0, d4 = 0;
+    float most = 0.0f;
+    for (int i = 0; i < N; ++i) {
+        if (h[0][i] <= 0.0f) continue;
+        ++land;
+        const float d = fabsf(h[1][i] - h[0][i]);
+        any += d != 0.0f; d01 += d > 0.1f; d1 += d > 1.0f; d4 += d > 4.0f; most = std::max(most, d);
+    }
+    printf("temp on/off probe: %d land points, differ %d, >0.1 m %d, >1 m %d, >4 m %d, max %.2f m\n", land, any, d01, d1, d4, most);
+}
 #endif
