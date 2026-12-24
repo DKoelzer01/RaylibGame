@@ -332,18 +332,20 @@ s0spot::Inputs Channel(int south = 7, int north = 8) {
 struct Race { std::vector<int64_t> waterUm; int rpm = 0; bool underwater = false; };
 
 // A plot on the channel's bed at column x 24, y 8; its cells { 0, 0, k } run across the channel.
-Plot* OnBed(PlotSet& plots) {
-    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), kFloor + 4.24f);
+Plot* OnBed(PlotSet& plots, float floor = kFloor) {
+    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), floor + 4.24f);
     return plots.createAt(1, at, { 0, 0, -1 });
 }
 
 // The channel of rows south to north after 150 s, with these parts on its bed.
-Race RunParts(const std::vector<Part>& parts, int south, int north) {
+Race RunParts(const std::vector<Part>& parts, int south, int north, float floor = kFloor) {
     Planetoid body("race", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
     body.plots = std::make_unique<PlotSet>();
-    Plot* pl = OnBed(*body.plots);
+    Plot* pl = OnBed(*body.plots, floor);
     for (const Part& p : parts) EXPECT_GE(pl->place(p), 0);
-    auto owned = std::make_unique<s0spot::Spot>(Channel(south, north));
+    s0spot::Inputs in = Channel(south, north);
+    in.floorRadius = floor;
+    auto owned = std::make_unique<s0spot::Spot>(in);
     s0spot::Spot& spot = *owned;
     s0spot::Install(std::move(owned), body.id);
     Settle(body, spot, 6000);
@@ -392,23 +394,27 @@ TEST(S0Parts, APipeOrAShaftDoesNotDamAChannel) {
 // (#6008) A piston across a 1 m channel (row 8: cells 0 and 1), facing +z with a cube to push, laid out as it stands
 // retracted (the cube next to its base) and extended (1 m further). Its base holds; the arm between is no cell.
 TEST(S0Parts, APistonsBaseHoldsAndItsArmDoesNot) {
+    // the columns' floor at their own radius: at kFloor the far bank's cell would reach into the row by 0.1 mm
     {
-        const s0spot::Spot spot(Channel(8, 8));
+        s0spot::Inputs in = Channel(8, 8);
+        in.floorRadius = kR;
+        const s0spot::Spot spot(in);
         PlotSet plots;
-        const Plot* pl = OnBed(plots);
-        for (int k = -1; k <= 2; ++k) {
-            SCOPED_TRACE(k);
-            int i, j;
-            int64_t z;
-            ASSERT_TRUE(spot.ColumnAt(pl->toBody({ 0.5f * kCellSize, 0.5f * kCellSize, (k + 0.5f) * kCellSize }), i, j, z));
-            ASSERT_EQ(j == 8, k == 0 || k == 1);
-        }
+        const Plot* pl = OnBed(plots, kR);
+        for (int k = -1; k <= 2; ++k)
+            for (const float e : { 0.02f, 0.5f, 0.98f }) { // the tracker's samples: both edges and the middle
+                SCOPED_TRACE(testing::Message() << "cell " << k << ", at " << e);
+                int i, j;
+                int64_t z;
+                ASSERT_TRUE(spot.ColumnAt(pl->toBody({ 0.5f * kCellSize, 0.5f * kCellSize, (k + e) * kCellSize }), i, j, z));
+                ASSERT_EQ(j == 8, k == 0 || k == 1);
+            }
     }
     const auto run = [](int base, int cube) {
         const uint8_t facing = (uint8_t)RotationPlot_OrientFor({ 0, 0, 1 });
-        return RunParts({ Part{ PartType::Piston, { 0, 0, base }, facing, 0 }, Part{ PartType::Cube, { 0, 0, cube }, 0, 0 } }, 8, 8).waterUm;
+        return RunParts({ Part{ PartType::Piston, { 0, 0, base }, facing, 0 }, Part{ PartType::Cube, { 0, 0, cube }, 0, 0 } }, 8, 8, kR).waterUm;
     };
-    const std::vector<int64_t> open = RunParts({}, 8, 8).waterUm;
+    const std::vector<int64_t> open = RunParts({}, 8, 8, kR).waterUm;
     // the base in the channel
     EXPECT_NE(run(0, 1), open);
     EXPECT_NE(run(0, 3), open);
