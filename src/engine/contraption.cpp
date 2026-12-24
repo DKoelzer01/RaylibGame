@@ -403,7 +403,10 @@ Planetoid* BodyOf(Scene& world, uint64_t netId) {
 }
 
 void Tell(Contraption& c, const char* why) {
-    if (c.said != why && why && gContraptionNotice) gContraptionNotice(why);
+    if (c.said != why && why) {
+        if (gContraptionNotice) gContraptionNotice(why);
+        if (gContraptionRefused) gContraptionRefused(c, why);
+    }
     c.said = why;
 }
 
