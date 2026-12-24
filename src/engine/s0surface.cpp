@@ -664,12 +664,12 @@ TEST(S0Surface, NoOpenSlitBetweenColumns) {
 bool Covers(const s0surface::Mesh& m, float x, float y) {
     for (const s0surface::Mesh::Tile& t : m.tiles)
         for (int k = t.first; k < t.first + t.top; k += 3) {
-            int left = 0;
+            int left = 0; // of the counter-clockwise triangle's sides, or on them
             for (int e = 0; e < 3; ++e) {
                 const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
-                left += (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) > 0;
+                left += (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) > -1e-5f;
             }
-            if (left == 0 || left == 3) return true;
+            if (left == 3) return true;
         }
     return false;
 }
