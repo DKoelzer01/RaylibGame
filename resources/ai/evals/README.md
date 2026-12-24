@@ -134,3 +134,11 @@ adversarial 12, edge (weight caps, a full goal list, a short kind list, a single
 `trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
 `expect` (replies are read by a person). `ctx.think` overrides the game's default for Qwen3's empty think block at the
 prompt's end (`kTraderTalkThinkBlock`).
+
+# trader-talk-heldout-3087 pass-mark lines (#3087)
+
+`trader-talk-heldout-3087.jsonl`: 320 cases, schema `trader_talk`, for the dialog pass mark of the trained adapter: 160
+trading (offer 55, accept 35, counter 40, refuse 30) and 160 talk (question 70, chat 40, offworld 25, insult 25). The player
+lines were written by a Claude subagent that had seen no training data or generator, before any example existed; results are
+hand-fixed from the line, place and time are the game's own strings. Never a training target, and training lines may not come
+near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.

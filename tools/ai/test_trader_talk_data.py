@@ -83,7 +83,10 @@ class Data(unittest.TestCase):
             self.assertEqual(len(read("cases.jsonl")), n)
             quiet("game", run, "prompts", "--tests", game)
             quiet("replies", run, "--stand-in", stand)
-            quiet("game", run, "check", "--tests", game)
+            model = os.environ.get("TALK_MODEL")  # a .rbm: the replies' token counts are checked too
+            quiet("game", run, "check", "--tests", game, *(["--model", model] if model else []))
+            if model:
+                self.assertTrue(all(r["tokens"] > 1 for r in read("checked.jsonl")))
             bad = [r for r in read("checked.jsonl") if not td.game_ok(r)]
             self.assertEqual(bad, [])
             quiet("judge", run, "--stand-in", stand)
