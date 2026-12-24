@@ -87,7 +87,7 @@ Vector3 WheelWater(Planetoid& body, Vector3 at, Vector3 axis, Vector3 up, bool& 
         const Vector3 t = Vector3CrossProduct(axis, up);
         const WheelReach::Section reach = WheelReach::Ask(
             [&body](Vector3 p, s0spot::Sample& out) { return s0world::Query(body, p, out); }, at, axis, up, kWheelRadius);
-        return Vector3Scale(t, WheelReach::Speed(reach, Vector3DotProduct(s0.velocity, t), kWheelDipArea));
+        return Vector3Scale(t, WheelReach::Speed(reach, Vector3DotProduct(s0.velocity, t), kWheelDipArea, kStillMps));
     }
     if (live) return Vector3Scale(Fluid::FlowAt(body, at, 1.0f), 1.0f / kWheelDipArea);
     const Vector3 w = RiverCurrent(&body, body.toWorld(at));

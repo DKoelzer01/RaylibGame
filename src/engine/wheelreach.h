@@ -30,8 +30,9 @@ Section Ask(const Read& read, Vector3 at, Vector3 axis, Vector3 up, float radius
 
 // The speed of the water at the wheel's bottom, m/s, positive along axis x up: alongMps (the water's speed there) plus the
 // head of the drop, sqrt(v^2 + 2 g drop), in the direction of the discharge; no more than the discharge gives through the
-// wheel's dipped area (|Q| / areaM2). No discharge: 0.
-float Speed(const Section& s, float alongMps, float areaM2);
+// wheel's dipped area (|Q| / areaM2). No discharge: 0. Water under stillMps at the wheel is still: 0, whatever its
+// surface does (a ripple of 1 mm would else count as a head of 0.14 m/s).
+float Speed(const Section& s, float alongMps, float areaM2, float stillMps);
 
 } // namespace WheelReach
 
