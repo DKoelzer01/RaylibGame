@@ -482,6 +482,28 @@ SCENARIO("world/s0-captures-dam") {
         c.check("the water rose behind the wall", now > st->buildBehind + 30.0, std::to_string(now - st->buildBehind));
         return true;
     });
+    // The wall leaves water in the river bed below it, which drains slowly: the wave is filmed running onto a dry bed. At the
+    // deadlines it goes on as it is (the step's timeout is far off).
+    s.step("the bed below the wall drains", 900.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const s0spot::Spot& spot = *s0spot::Active();
+        // From the lip (x 18) to clear of the wall's spheres.
+        constexpr int kI0 = kHalf + 18, kI1 = kHalf + kDamX - 3;
+        float deepest = 0.0f;
+        for (int j = kHalf - 13; j < kHalf + 13; ++j)
+            for (int i = kI0; i < kI1; ++i) deepest = std::max(deepest, spot.snapshot().at(i, j).depthM);
+        const double simS = (double)(spot.water().tickNo() - st->tick0) * 0.025; // since the wall was placed
+        // 4.5 m behind the wall: before the river goes over the banks (5 m) and fills the bed again.
+        if (deepest >= 0.01f && simS < 1200.0 && c.t < 600.0 && spot.snapshot().at(kBehindI, kHalf).depthM < 4.5f) {
+            for (int k = 0; k < 8; ++k) s0spot::Frame(c.world, 0.05);
+            NoteBoxes(c, *st, spot);
+            return false;
+        }
+        c.metric("below the wall: deepest water left before the recording", deepest, "m");
+        c.metric("below the wall: water left before the recording", VolumeM3(spot, kI0, kI1, kHalf - 13, kHalf + 13), "m3");
+        c.metric("below the wall: water time since the wall was placed", simS, "s");
+        return true;
+    });
     s.step("world idle, record", 200.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         c.waitingFor("an idle world");
