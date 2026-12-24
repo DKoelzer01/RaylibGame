@@ -1345,8 +1345,9 @@ TEST(S0World, TheResultDoesNotDependOnTheWorkerCount) {
 
 TEST(S0World, ASaveDoesNotWaitForTheFirstWindow) {
     struct Held : s0sites::ColumnSource {
-        mutable std::atomic<bool> hold{ true };
+        mutable std::atomic<bool> hold{ true }, asked{ false };
         void chunk(int cx, int cy, Column* out) const override {
+            asked = true;
             while (hold) std::this_thread::yield();
             FnSource(Lake).chunk(cx, cy, out);
         }
@@ -1364,7 +1365,8 @@ TEST(S0World, ASaveDoesNotWaitForTheFirstWindow) {
             return true;
         };
     }, &js);
-    while (w.regions() == 0 || !w.site()) { w.Step(a, Player(kMid), 0.0); std::this_thread::yield(); }
+    // not until site() answers: with the workers held, a step queued behind them keeps it null for good
+    while (!source->asked) { w.Step(a, Player(kMid), 0.0); std::this_thread::yield(); }
     // without the save going past the build, this releases it after 20 s and the expectation fails
     std::atomic<bool> saved{ false };
     std::thread release([&] {
