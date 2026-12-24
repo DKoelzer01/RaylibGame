@@ -129,6 +129,16 @@ SCENARIO("net/contraption-host") {
         const MsgContraption& last = S.bob.contraptionLog.back();
         c.check("progress goes up at the shaft's rate", last.parts.empty() && !last.landed && last.rate == 750 && last.progress > lift->progress);
         c.check("the parts are off the host's plot", PlotOf(c)->parts[S.kiln].type == PartType::Count && PlotOf(c)->parts[S.chest].type == PartType::Count);
+        NetClient_RequestPart(S.bob, *c.body, PlotOf(c), {}, PlotOf(c)->parts[S.piston], true, S.piston);
+        return true;
+    });
+    s.step("bob cannot break off the drive while it holds the load", 10.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update();
+        c.waitingFor("the host's refusal");
+        if (S.bob.partsRefused == 0 && PlotOf(c)->parts[S.piston].type == PartType::Piston) return false;
+        c.check("refused as blocked", (S.bob.partRefusedWhy & (1u << (unsigned)NetPartRefusal::Blocked)) != 0, TextFormat("why bits %u", (unsigned)S.bob.partRefusedWhy));
+        c.check("the piston stays", PlotOf(c)->parts[S.piston].type == PartType::Piston);
         Connect(S.carol, "carol");
         return true;
     });

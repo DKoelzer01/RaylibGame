@@ -2303,4 +2303,106 @@ TEST(NetClockFilter, SkipsAStallAndFollowsASlowerLink) {
     for (int i = 0; i < NetClockFilter::kWindow - 1; ++i) EXPECT_FALSE(f.Use(570.0)) << i;
     EXPECT_TRUE(f.Use(570.0));
 }
+
+// ---- (#3839) what a joined player does with the host's contraption messages ----
+#include "rotationplot.h"
+
+namespace {
+constexpr uint64_t kDriveBody = 900;
+// A body with one plot 60 m over the pole: a piston facing +x (part 0) with a cube in front of it (part 1).
+Plot* DrivePlot(Scene& world) {
+    Contraption_Reset();
+    world.objects.clear();
+    auto* b = new Planetoid("unit", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    b->field = field;
+    b->netId = kDriveBody;
+    b->plots = std::make_unique<PlotSet>();
+    Plot* plot = b->plots->createAt(7u, { 0.0f, field->radius + field->elevation({ 0, 1, 0 }) + 60.0f, 0.0f });
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    plot->place({ PartType::Piston, { 0, 0, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+    plot->place({ PartType::Cube, { 1, 0, 0 }, 0, 1, 3 });
+    return plot;
+}
+// As the host's ContraptionMsg fills it.
+MsgContraption DriveMsg(const Contraption& c, bool landed, bool full) {
+    MsgContraption m;
+    m.landed = landed ? 1 : 0; m.body = c.netId; m.plot = c.plotId; m.anchor = (uint32_t)c.anchor;
+    m.axis = (uint8_t)c.axis; m.forward = c.dir > 0 ? 1 : 0; m.state = (uint8_t)c.state;
+    m.progress = (uint32_t)c.progress; m.from = (uint32_t)c.from; m.rate = c.rate; m.vehicle = c.vehicleNetId;
+    if (full)
+        if (const Planetoid* v = Planetoid::findNet(c.vehicleNetId); v && v->plots) {
+            m.parts.assign(c.parts.begin(), c.parts.end());
+            m.blob = Plots_Blob(*v->plots, v->netId);
+        }
+    return m;
+}
+} // namespace
+
+TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
+    const NetRole was = gNetRole;
+    const DVec3 playerWas = player.position;
+    player.position = DVec3(0.0, -5000.0, 0.0);
+    Scene& world = UnitTest::FieldOnlyScene();
+
+    // The host's messages: the lift, one in mid-move (without and with the moving plot), the landing.
+    Plot* plot = DrivePlot(world);
+    std::vector<MsgContraption> sent;
+    gNetRole = NetRole::Host;
+    gContraptionEvent = [&](const Contraption& c, bool landed) { sent.push_back(DriveMsg(c, landed, !landed)); };
+    gContraptionSpeed = [&](uint64_t, uint32_t, int drive, int& milli) {
+        RotationPartMsg r;
+        if (!RotationPlot_Describe(plot->parts[drive], drive, r)) return false;
+        milli = 17 * kPistonMilliPerUnit * r.axisSign;
+        return true;
+    };
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*plot, kDriveBody, 0, c));
+    for (int i = 0; i < 30; ++i) Contraption_UpdateWorld(world);
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    MsgContraption progress = DriveMsg(Contraption_All()[0], false, false);
+    const MsgContraption join = DriveMsg(Contraption_All()[0], false, true);
+    for (int i = 0; i < 200; ++i) Contraption_UpdateWorld(world);
+    gContraptionEvent = nullptr; gContraptionSpeed = nullptr;
+    ASSERT_EQ(sent.size(), 2u);
+    ASSERT_TRUE(sent[1].landed);
+    ASSERT_GT(progress.progress, sent[0].progress);
+    ASSERT_TRUE(progress.parts.empty());
+    progress.rate = 0; // no prediction past it
+    gNetRole = NetRole::Client;
+
+    plot = DrivePlot(world);
+    NetClient_ApplyContraption(world, progress); // of a lift never heard of
+    EXPECT_EQ(world.objects.size(), 1u);
+    EXPECT_TRUE(Contraption_All().empty());
+    NetClient_ApplyContraption(world, sent[0]);
+    ASSERT_EQ(world.objects.size(), 2u);
+    EXPECT_EQ(plot->parts[1].type, PartType::Count);
+    NetClient_ApplyContraption(world, progress);
+    for (int i = 0; i < 60; ++i) Contraption_UpdateWorld(world);
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    EXPECT_EQ(Contraption_All()[0].progress, (int)progress.progress);
+    EXPECT_EQ(Contraption_All()[0].parts, (std::vector<int>{ 1 })) << "the lift's parts are kept";
+    NetClient_ApplyContraption(world, sent[1]);
+    EXPECT_EQ(world.objects.size(), 1u);
+    EXPECT_EQ(plot->partAt({ 3, 0, 0 }), 1);
+
+    // A late join: the synced plot already has the load off it.
+    plot = DrivePlot(world);
+    plot->remove(1);
+    NetClient_ApplyContraption(world, join);
+    ASSERT_EQ(world.objects.size(), 2u);
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    EXPECT_EQ(Contraption_All()[0].progress, (int)join.progress);
+    NetClient_ApplyContraption(world, sent[1]);
+    EXPECT_EQ(world.objects.size(), 1u);
+    EXPECT_EQ(plot->partAt({ 3, 0, 0 }), 1);
+    EXPECT_EQ(plot->parts[1].tint, 3);
+
+    Contraption_Reset();
+    world.objects.clear();
+    player.position = playerWas;
+    gNetRole = was;
+}
 #endif

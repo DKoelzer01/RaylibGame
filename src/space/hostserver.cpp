@@ -3331,6 +3331,7 @@ namespace {
             const Vector3 at = plot->toBody({ (removed.origin.x + 0.5f) * kCellSize, (removed.origin.y + 0.5f) * kCellSize, (removed.origin.z + 0.5f) * kCellSize });
             if (!InBuildReach(world, rm, q.body, at, p->scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
             if (ClaimBlocks(session, p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // (#343)
+            if (const Contraption* drive = Contraption_Find(q.body, q.plot, (int)q.partIndex); drive && drive->state != kContraptionIdle) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3839) a drive holding a moving load, as BuildTool refuses it
             // (#343) a claim banner: only its team (or an op) may break it, and breaking it unclaims
             const uint32_t bannerClaim = ClaimBannerTier(removed.type) >= 0 ? Claims_OfBanner(p->name, plot->id, (int)q.partIndex) : 0;
             int bannerTeam = 0;
