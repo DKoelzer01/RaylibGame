@@ -117,6 +117,20 @@ void NoteBoxes(ScenarioCtx& c, State& st, const s0spot::Spot& spot) {
     st.boxes = n;
 }
 
+void Dump(const s0spot::Spot& spot, const State& st, const char* tag) {
+    const s0terrain::Spot& sp = st.sp;
+    printf("DUMP %s tick %lld floor %.2f edges %d %d %d %d total %.1f\n", tag, (long long)spot.water().tickNo(), sp.floorM,
+           (int)sp.edge[0], (int)sp.edge[1], (int)sp.edge[2], (int)sp.edge[3], (double)spot.water().totalUm() * 1e-6);
+    for (int j = 0; j < s0terrain::kNy; ++j) {
+        printf("ROW %s %d", tag, j);
+        for (int i = 0; i < s0terrain::kNx; ++i)
+            printf(" %lld:%lld:%lld", (long long)spot.water().bedUm(i, j) / 1000, (long long)spot.water().columnWaterUm(i, j) / 1000,
+                   (long long)sp.sourceMm3s[(size_t)j * s0terrain::kNx + i] / 1000000);
+        printf("\n");
+    }
+    fflush(stdout);
+}
+
 // The spot's ground, the camera's place and a built, settled world.
 void CommonSteps(ScenarioDef& s, const std::shared_ptr<State>& st, Vector3 eye, float overLookM, Vector3 look, const std::vector<Vector3>& subjects) {
     s.tags = { "world", "water" };
@@ -125,7 +139,7 @@ void CommonSteps(ScenarioDef& s, const std::shared_ptr<State>& st, Vector3 eye, 
     s.args = { "--no-hud", "--record-on-cue", "--gif-width", "960" };
     s.timeout = 900.0;
     s.record = false;
-    s.needsRender = true;
+    s.needsRender = false;
     s.step("the spot and the camera", 200.0, [st, eye, overLookM, look, subjects](ScenarioCtx& c) {
         std::string why;
         if (!c.check("the spot builds", s0terrain::Build(*c.field, c.body->edits.get(), st->sp, &why), why)) {
@@ -253,6 +267,7 @@ SCENARIO("world/s0-captures-dam") {
                 dam.push_back(e);
             }
         st->buildBehind = Behind(*s0spot::Active());
+        Dump(*s0spot::Active(), *st, "pre");
         st->tick0 = s0spot::Active()->water().tickNo();
         ApplyTerrainEdits(*c.body, dam.data(), dam.size());
         return true;
@@ -311,6 +326,7 @@ SCENARIO("world/s0-captures-dam") {
         st->behind0 = Behind(*s0spot::Active());
         st->tick0 = s0spot::Active()->water().tickNo();
         c.metric("water behind the wall at the break", st->behind0, "m3");
+        Dump(*s0spot::Active(), *st, "b0");
         ApplyTerrainEdits(*c.body, gap.data(), gap.size());
         return true;
     });
@@ -330,8 +346,21 @@ SCENARIO("world/s0-captures-dam") {
             c.note(t);
         }
         if (c.t < 25.0) return false;
+        Dump(*s0spot::Active(), *st, "b25");
         c.metric("volume through the gap (drop behind the wall + inflow)", through, "m3");
         c.check("water went through the gap", through > 30.0, std::to_string(through));
+        return true;
+    });
+    s.step("to +120 s", 600.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        for (int k = 0; k < 8; ++k) s0spot::Frame(c.world, 0.05);
+        const s0spot::Spot& spot = *s0spot::Active();
+        const double simS = (double)(spot.water().tickNo() - st->tick0) * 0.025;
+        if (simS < 120.0) return false;
+        char t[160];
+        snprintf(t, sizeof t, "break +%.1f s: behind the wall %.1f m3", simS, Behind(spot));
+        c.note(t);
+        Dump(spot, *st, "b120");
         return true;
     });
     LastStep(s, st);
