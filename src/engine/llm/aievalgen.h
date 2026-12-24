@@ -57,7 +57,8 @@ bool AiEval_ProbeHash(const LlmTokenizer& tok, const std::string& probes, const 
                       std::string* err);
 // False = the eval must not run. `adapter`: the .rba bytes, nullptr for a base run (never refused unless the probes of
 // trader_talk cases cannot be rendered). `record`: the text of <adapter>.prompt.json, nullptr when there is none.
-// allowUnchecked lets an adapter run without a record (or without probes for its case kind), never past a mismatch.
+// allowUnchecked only lets an adapter with no record run, on any case kind. A record is never overridden: it is refused
+// on a mismatch and on cases of another kind (trade_reply, plan), flag or not.
 // *line is always set: what was checked, or why it is refused.
 bool AiEval_CheckPrompt(const LlmTokenizer& tok, const std::vector<AiEvalCase>& cases, const std::string& probes,
                         const std::vector<uint8_t>* adapter, const std::string* record, bool allowUnchecked,
