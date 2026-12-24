@@ -6294,7 +6294,8 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     const float hs = h / scale;
     if (!c.seq && Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
     const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
-    // (the face term is zero at a bed's ends: continuous in height. The bake marked beds of the plain strata column: a sequence column's bed numbers are others, so it keeps the slope rule.)
+    // (the face term is zero at a bed's ends: continuous in height. The bake marked beds of the plain strata column: a
+    // sequence column's bed numbers are others, so it keeps the slope rule)
     if (field && !c.seq) steep = std::max(steep, eroded->bandStrength(dir, b.index));
     const float face = Smoothstep(0.25f, 0.75f, b.frac);
     const float ledge = c.seq ? Strata_LedgeAt(c, hs) : 1.0f; // (the whole member: an interbed cutting it would jump the ground where it pinches out)
