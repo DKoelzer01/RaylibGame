@@ -111,6 +111,8 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local) {
     return i >= 0 && j >= 0 && i < v.now->nx && j < v.now->ny && (*v.loaded)[(size_t)j * v.now->nx + i] != 0;
 }
 
+void Drive(Planetoid* p, std::vector<std::pair<float, std::pair<Vector3, float>>> near, float dt);
+
 void Update(Scene& world, float dt) {
     Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
@@ -128,6 +130,10 @@ void Update(Scene& world, float dt) {
             }
         }
     }
+    Drive(p, near, dt);
+}
+
+void Drive(Planetoid* p, std::vector<std::pair<float, std::pair<Vector3, float>>> near, float dt) {
     std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     if (near.size() > kRoars) near.resize(kRoars);
     // A fall keeps its emitter (the nearest within 8 m), so it fades and never jumps; a new one takes a silent emitter.
@@ -147,7 +153,7 @@ void Update(Scene& world, float dt) {
     static int snd = -2;
     for (Roar& r : roars) {
         r.volume = Smooth(r.volume, r.target, dt);
-        if (r.volume <= 0 || !p) {
+        if (r.volume <= 0) {
             if (r.em >= 0) Audio_EmitterSetPlaying(r.em, false);
             continue;
         }
@@ -161,7 +167,7 @@ void Update(Scene& world, float dt) {
             r.em = Audio_EmitterCreate(snd, AudioBus::Ambience, AudioPriority::Low, att, true);
         }
         if (r.em < 0) continue;
-        Audio_EmitterSetPosition(r.em, p->toWorldD(DVec3(r.at)));
+        Audio_EmitterSetPosition(r.em, p ? p->toWorldD(DVec3(r.at)) : DVec3(r.at)); // null: the render test
         Audio_EmitterSetVolume(r.em, r.volume);
         Audio_EmitterSetPitch(r.em, 1.05f - 0.3f * r.volume);
         Audio_EmitterSetPlaying(r.em, r.volume >= kSilent);
@@ -219,5 +225,73 @@ TEST(S0Sound, NeighbouringDropsAreOneFall) {
     EXPECT_TRUE(s0sound::Group(s, &none).empty());
     for (s0snap::Drop& d : s.drop) d.q = 0;
     EXPECT_TRUE(s0sound::Group(s).empty());
+}
+
+#include <chrono>
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace {
+    std::mutex gWavLock;
+    std::vector<float> gWav;
+    bool gWavOn = false;
+    void Capture(void* data, unsigned int frames) {
+        std::lock_guard<std::mutex> g(gWavLock);
+        if (gWavOn) gWav.insert(gWav.end(), (float*)data, (float*)data + 2 * frames);
+    }
+}
+
+// Temporary (not for the PR): the game's own audio path, mixed by raylib on a device with no hardware, to raw floats.
+TEST(S0SoundRender, Wav) {
+    const char* dir = getenv("S0SOUND_WAV");
+    if (!dir) GTEST_SKIP();
+    Audio_Init();
+    ASSERT_TRUE(Audio_V2());
+    AttachAudioMixedProcessor(Capture);
+    using clock = std::chrono::steady_clock;
+    struct Case { const char* name; float flow, dist; };
+    for (const Case& c : { Case{ "trickle_10m", 0.1f, 10.0f }, Case{ "full_10m", 6.0f, 10.0f },
+                           Case{ "trickle_30m", 0.1f, 30.0f }, Case{ "full_30m", 6.0f, 30.0f } }) {
+        s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+        for (s0snap::Drop& d : s.drop) {
+            d.lipBedM = 10.0f; d.lipDepthM = 0.3f; d.landM = 3.3f;
+            d.q = c.flow / ((float)s.drop.size() * s.cellM);
+        }
+        const auto falls = s0sound::Group(s);
+        ASSERT_EQ(falls.size(), 1u);
+        const float loud = s0sound::Loudness(falls[0].flow, falls[0].drop);
+        s0sound::Reset();
+        auto last = clock::now();
+        const auto t0 = last;
+        double recFrom = -1, t = 0;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            const auto now = clock::now();
+            const float dt = std::chrono::duration<float>(now - last).count();
+            last = now;
+            t = std::chrono::duration<double>(now - t0).count();
+            Audio_SetListener(DVec3{ 0, 0, 0 }, { 0, 0, -1 }, { 0, 1, 0 });
+            s0sound::Drive(nullptr, { { c.dist, { Vector3{ 0, 0, -c.dist }, loud } } }, dt);
+            Audio_Update();
+            if (recFrom < 0 && t > 4.0) { std::lock_guard<std::mutex> g(gWavLock); gWav.clear(); gWavOn = true; recFrom = t; }
+            if (recFrom >= 0 && t - recFrom >= 15.0) break;
+        }
+        std::lock_guard<std::mutex> g(gWavLock);
+        gWavOn = false;
+        int count = 0, voiced = 0;
+        Audio_EmitterStats(count, voiced);
+        printf("%s flow %.3f drop %.3f loud %.4f pitch %.4f frames %zu in %.3f s emitters %d voiced %d voiceGain %.5f %s\n", c.name,
+               falls[0].flow, falls[0].drop, loud, 1.05f - 0.3f * loud, gWav.size() / 2, t - recFrom, count, voiced,
+               Audio_DebugVoiceGain(0), Audio_SpatialBackend());
+        FILE* f = fopen((std::string(dir) + "/" + c.name + ".f32").c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite(gWav.data(), sizeof(float), gWav.size(), f);
+        fclose(f);
+    }
+    DetachAudioMixedProcessor(Capture);
+    s0sound::Reset();
+    Audio_Shutdown();
 }
 #endif

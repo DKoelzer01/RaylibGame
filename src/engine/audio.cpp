@@ -769,7 +769,7 @@ AudioPriority Audio_SfxPriority(Sfx s) {
 
 void Audio_Init() {
 #if RAYLIBGAME_HEADLESS_PLATFORM
-    if ((true)) return; // the Linux dedicated server build: no audio device at all (#1238)
+    if (!getenv("S0SOUND_WAV")) return; // the Linux dedicated server build: no audio device at all (#1238); temporary render
 #endif
     if (Headless()) return; // --host / --headless: a server never plays a sound
     InitAudioDevice();
