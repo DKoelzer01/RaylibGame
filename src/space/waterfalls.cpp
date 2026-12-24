@@ -351,6 +351,7 @@ void Waterfalls_Update(Scene& world, float dt) {
 
 void Waterfalls_Draw3D(Scene& world) {
     drawnLast = 0;
+    s0surface::EndFrame(); // (#5985) after the water passes; here because it runs every drawn frame
     DrawS0Falls(world); // (#5756) its own switch; before the old sheet's early returns
     Planetoid* p = StartBody(world);
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;

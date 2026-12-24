@@ -1,0 +1,215 @@
+// world/s0-window-draw (#5985): with RAYLIBGAME_WATER_S0=1 and RAYLIBGAME_FALLS_DRAW=1 the S0 window round the player is
+// drawn, the old water under it is left out, and it stays on screen over three window moves. A made-up source: a still
+// channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
+// s0world::SetMaker yet). Also the cost of the main thread's mesh rebuild and the size of its upload.
+#include "scenario.h"
+#include "fluid.h"
+#include "s0surface.h"
+#include "s0world.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+namespace {
+
+constexpr int kRegion = 1024, kMid = kRegion / 2;
+constexpr float kStepM = 80.0f; // east per move: past moveAt (64), inside what the window still answers (96)
+
+struct Channel : s0sites::ColumnSource {
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int y = cy * s0sites::kChunk + j - kMid;
+                const bool wet = y >= -12 && y < 12;
+                s0sites::Column c;
+                c.bedUm = wet ? 4000000 : 8000000;
+                c.depthUm = wet ? 2000000 : 0;
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+
+struct State {
+    s0world::Anchor anchor;
+    bool haveAnchor = false;
+    Image dry{}, hidden{};
+    bool poured = false;
+    long frames = 0, blank = 0, missed = 0;
+    int originX = 0;
+    uint64_t generation = 0;
+} S;
+
+void SetSource() {
+    s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
+        const float floor = a.radius + pf->elevation(a.up) - 5.0f;
+        if (!S.haveAnchor) S.anchor = a;
+        S.haveAnchor = true;
+        return [floor](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<Channel>();
+            r.cfg.regionNx = r.cfg.regionNy = kRegion;
+            r.cfg.layers = 16;
+            r.floorRadius = floor;
+            return true;
+        };
+    });
+}
+
+// body-local, x m east and y m north of the first anchor, z m over the real ground there
+Vector3 OnGround(ScenarioCtx& c, float x, float y, float z) {
+    const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(S.anchor.up, S.anchor.radius),
+                                                  Vector3Add(Vector3Scale(S.anchor.east, x), Vector3Scale(S.anchor.north, y))));
+    return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
+}
+
+// over the channel x m east of the start, looking down it
+void Look(ScenarioCtx& c, float x) { c.camera(OnGround(c, x - 14.0f, -10.0f, 14.0f), OnGround(c, x + 4.0f, 0.0f, 0.0f), S.anchor.up); }
+
+void AtStart(ScenarioCtx& c) {
+    if (S.haveAnchor) { Look(c, 0.0f); return; }
+    const Vector3 d = c.spawnDirLocal();
+    const Vector3 up = Vector3Normalize(Vector3CrossProduct(d, { 0.0f, 0.0f, 1.0f }));
+    const float ground = c.field->radius + c.field->elevation(d);
+    c.camera(Vector3Scale(d, ground + 20.0f), Vector3Scale(d, ground), up);
+}
+
+// mean difference of the middle third of two pictures, 0-255
+double Changed(const Image& a, const Image& b) {
+    double sum = 0;
+    long n = 0;
+    for (int y = a.height / 3; y < 2 * a.height / 3; y += 2)
+        for (int x = a.width / 3; x < 2 * a.width / 3; x += 2, ++n) {
+            const Color p = GetImageColor(a, x, y), q = GetImageColor(b, x, y);
+            sum += (std::abs(p.r - q.r) + std::abs(p.g - q.g) + std::abs(p.b - q.b)) / 3.0;
+        }
+    return n ? sum / (double)n : 0.0;
+}
+
+bool Drawing() {
+    const s0world::World* w = s0world::Active();
+    return w && w->view().now && w->view().now->tick >= 40 && s0surface::Window().frames > 20;
+}
+
+void Cost(ScenarioCtx& c, const char* when) {
+    const s0surface::WindowStats& s = s0surface::Window();
+    c.note(TextFormat("%s: %ld rebuilds, last %.1f ms, mean %.1f ms, max %.1f ms; %zu vertices, last upload %.2f MB, all %.1f MB; %ld frames drawn",
+                      when, s.uploads, s.lastMs, s.uploads ? s.totalMs / (double)s.uploads : 0.0, s.maxMs, s.vertices, s.lastMB, s.totalMB, s.frames));
+}
+
+} // namespace
+
+SCENARIO("world/s0-window-draw") {
+    s.tags = { "world", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.timeout = 900.0;
+    s.needsRender = true;
+    s.step("a source", 60.0, [](ScenarioCtx& c) {
+        S = State{};
+        s0surface::gNoWindowTilesForTest = false;
+        AtStart(c); // the window is made round the player
+        SetSource();
+        return true;
+    });
+    s.step("the window is drawn", 300.0, [](ScenarioCtx& c) {
+        AtStart(c);
+        return Drawing() && WorldIdle();
+    });
+    s.step("counted", 60.0, [](ScenarioCtx& c) {
+        Look(c, 0.0f);
+        if (c.t < 2.0) return false;
+        const s0surface::WindowStats& st = s0surface::Window();
+        s0world::Cover cover;
+        c.check("S0 covers and is drawn", s0world::CoverNow(*c.body, cover));
+        c.check("the mesh has the channel", st.vertices >= 24u * 200u * 6u, std::to_string(st.vertices));
+        c.check("an upload has a size", st.lastMB > 0.0, std::to_string(st.lastMB));
+        Cost(c, "standing");
+        c.shot("1_window", 100.0);
+        s0surface::gNoWindowTilesForTest = true; // for the next step: the leave-out alone
+        return true;
+    });
+    s.step("old water under it is left out", 200.0, [](ScenarioCtx& c) {
+        Look(c, 0.0f);
+        if (c.t < 2.0) return false;
+        if (!S.poured) {
+            S.dry = LoadImageFromScreen();
+            Fluid::Reset();
+            Fluid::Pour(*c.body, OnGround(c, 4.0f, 0.5f, 0.3f), 3.0f);
+            S.poured = true;
+            return false;
+        }
+        if (c.t < 8.0) return false;
+        const double held = Fluid::WaterAt(*c.body, OnGround(c, 4.0f, 0.5f, 0.3f), 8.0f);
+        c.check("the old sim holds water over the channel", held > 1.0, std::to_string(held));
+        S.hidden = LoadImageFromScreen();
+        c.shot("2_old_water_left_out", 100.0);
+        s0world::SetMaker(nullptr); // the window goes
+        return true;
+    });
+    s.step("and is back without the window", 60.0, [](ScenarioCtx& c) {
+        Look(c, 0.0f);
+        if (c.t < 1.0) return false;
+        const long frames = s0surface::Window().frames;
+        if (c.t < 2.0) { S.frames = frames; return false; }
+        const Image back = LoadImageFromScreen();
+        const double hidden = Changed(S.dry, S.hidden), shown = Changed(S.dry, back);
+        c.check("nothing draws the window", frames == S.frames, std::to_string(frames - S.frames));
+        c.check("the old water was not on screen under the window", shown > 2.0 && shown > 2.0 * hidden,
+                TextFormat("left out %.2f, shown %.2f", hidden, shown));
+        c.shot("3_old_water", 100.0);
+        UnloadImage(back);
+        UnloadImage(S.dry);
+        UnloadImage(S.hidden);
+        s0surface::gNoWindowTilesForTest = false;
+        SetSource();
+        return true;
+    });
+    s.step("drawn again", 300.0, [](ScenarioCtx& c) {
+        Look(c, 0.0f);
+        const s0surface::WindowStats& st = s0surface::Window();
+        s0world::Cover cover;
+        if (!Drawing() || !s0world::CoverNow(*c.body, cover) || c.t < 3.0) return false;
+        S.frames = st.frames;
+        S.missed = st.missed;
+        S.originX = s0world::Active()->view().originX;
+        S.generation = st.generation;
+        return true;
+    });
+    for (int move = 1; move <= 3; ++move) {
+        s.step("window move " + std::to_string(move), 200.0, [move](ScenarioCtx& c) {
+            const s0surface::WindowStats& st = s0surface::Window();
+            S.blank += st.frames == S.frames; // the frame since the last call drew no window
+            S.frames = st.frames;
+            Look(c, kStepM * (float)move);
+            const s0world::World* w = s0world::Active();
+            if (w->view().originX <= S.originX || st.generation == S.generation || c.t < 3.0) return false;
+            s0world::Cover cover;
+            const std::string n = "move " + std::to_string(move) + ": ";
+            c.check(n + "the window moved and was rebuilt", true, std::to_string(w->view().originX - S.originX));
+            c.check(n + "covered", s0world::CoverNow(*c.body, cover));
+            c.check(n + "no frame without it", S.blank == 0 && st.missed == S.missed,
+                    TextFormat("%ld frames, %ld passes", S.blank, st.missed - S.missed));
+            S.originX = w->view().originX;
+            S.generation = st.generation;
+            Cost(c, "after the move");
+            c.shot("4_move_" + std::to_string(move), 100.0);
+            return true;
+        });
+    }
+    s.step("cost", 10.0, [](ScenarioCtx& c) {
+        const s0surface::WindowStats& st = s0surface::Window();
+        c.metric("s0 window rebuilds", (double)st.uploads);
+        c.metric("s0 window rebuild mean (ms)", st.uploads ? st.totalMs / (double)st.uploads : 0.0, "ms");
+        c.metric("s0 window rebuild max (ms)", st.maxMs, "ms");
+        c.metric("s0 window upload (MB)", st.lastMB, "MB");
+        Cost(c, "in all");
+        s0world::SetMaker(nullptr);
+        return true;
+    });
+}

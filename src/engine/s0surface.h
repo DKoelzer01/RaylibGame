@@ -18,6 +18,7 @@
 class ChunkBatch;
 class Planetoid;
 struct RenderContext;
+namespace s0world { struct View; }
 
 namespace s0surface {
 
@@ -44,10 +45,33 @@ struct Source {
     double originX = 0, originY = 0;                  // the box's column (0, 0) corner, m east and north of up's direction
     int64_t tick = 0;                                 // the snapshot's
     uint64_t generation = 0;                          // changes when the filler's data is another one's (ticks then restart)
+    const std::vector<uint8_t>* loaded = nullptr;     // nx * ny, 0: not the filler's column, the old water stays; null: all are
 };
 
 // The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
 Source SpotSource();
+
+// (#5985) The walking window's published snapshot (s0world::View) as the pass draws it, into `out`: a column the window does
+// not simulate is dry on its ground, and the water counted under the window's floor is part of its column's depth.
+void FillWindow(const s0world::View& v, s0snap::Snapshot& out);
+// The window's (s0world::Active); snap null without one. Its generation has the top bit, so it is never the spot's. Main
+// thread.
+Source WindowSource();
+
+// (#5985) What the pass did with the window, for scenarios.
+struct WindowStats {
+    long frames = 0;                  // frames that drew it (EndFrame)
+    long missed = 0;                  // passes where S0 answered for the body and nothing of the window was drawn
+    long uploads = 0;                 // rebuilds of its mesh, on the main thread
+    double lastMs = 0, totalMs = 0, maxMs = 0; // copy, build, pack and upload of one rebuild
+    double lastMB = 0, totalMB = 0;   // sent to the GPU: the vertices drawn and the floor texture
+    size_t vertices = 0;              // of the last rebuild
+    uint64_t generation = 0;          // of the last rebuild's source
+};
+const WindowStats& Window();
+// Once a frame, after the water passes: with RAYLIBGAME_FALLS_DRAW=1 tells s0world (SetDrawn) whether the window was drawn.
+void EndFrame();
+inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
 
 // Box metres to body-local (s0spot::Spot::At's inverse for the spot's).
 DVec3 Local(const Source& src, float bx, float by, float bz);
@@ -74,10 +98,10 @@ Mesh Build(const Source& src); // src.snap not null
 
 // water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
 // decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
-std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m);
+std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::vector<uint8_t>* loaded = nullptr); // as Source's
 
-// The part of one water pass of one body that is S0's. While it lives the water programs leave the old water out over the
-// whole box; nothing is touched when there is nothing to draw (switch off, no spot, another body, a dry box).
+// The part of one water pass of one body that is S0's: the test spot's box, else (#5985) the walking window's. While it lives the water programs leave the old water out over the
+// whole box; nothing is touched when there is nothing to draw (switch off, no spot or window, another body, a dry box).
 class Pass {
 public:
     Pass(const Planetoid& body, const RenderContext& ctx);
@@ -87,6 +111,7 @@ public:
     // With the water material's program bound by batch: the tiles not drawn yet whose middle is within sqrt(d2) of the camera
     // (render space), nearest first. The stencil gives a pixel to the first water drawn there.
     void draw(const RenderContext& ctx, ChunkBatch& batch, float d2);
+    bool window() const { return active && isWindow; } // it draws the walking window, and does its leave-out
     float nextDist2() const { return next < order.size() ? order[next].first : 3e38f; } // of the next tile; 3e38: none left
 
 private:
@@ -95,6 +120,7 @@ private:
     const RenderContext& ctx;
     Source src; // of this pass
     bool active = false;
+    bool isWindow = false;
     std::vector<std::pair<float, int>> order; // distance^2, tile; from next on not drawn yet
     size_t next = 0;
     Matrix model{};

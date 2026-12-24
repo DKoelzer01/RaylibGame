@@ -5,6 +5,7 @@
 #include "object.h"
 #include "s0spot.h"
 #include "s0terrain.h"
+#include "s0world.h"
 #include "voxel.h"
 #include "world.h"
 
@@ -303,6 +304,62 @@ Source SpotSource() {
     return src;
 }
 
+void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
+    const s0snap::Snapshot& s = *v.now;
+    out.tick = s.tick;
+    out.nx = s.nx;
+    out.ny = s.ny;
+    out.nz = s.nz;
+    out.cellM = s.cellM;
+    out.col = s.col;
+    out.drop = s.drop;
+    const bool ground = v.groundUm && v.groundUm->size() == out.col.size();
+    for (size_t q = 0; q < out.col.size(); ++q) {
+        s0snap::Column& c = out.col[q];
+        c.box = -1; // the pass reads no cells, and they are not copied
+        if (v.loaded && !(*v.loaded)[q]) { // walled: the snapshot's bed is the top of the layers
+            c = s0snap::Column{};
+            c.bedM = ground ? (float)(*v.groundUm)[q] * 1e-6f : 0.0f;
+            continue;
+        }
+        const float deep = v.counted ? (float)(*v.counted)[q] * 1e-6f : 0.0f;
+        if (deep <= 0) continue;
+        if (c.depthM <= 0) c.surfM = c.bedM;
+        c.depthM = std::max(c.depthM, 0.0f) + deep;
+        c.bedM = c.surfM - c.depthM;
+    }
+}
+
+Source WindowSource() {
+    static s0snap::Snapshot copy;
+    static uint64_t generation = 0;
+    static int64_t tick = -1;
+    static bool detail = false;
+    Source src;
+    const s0world::World* w = s0world::Active();
+    if (!w) return src;
+    const s0world::View v = w->view();
+    if (!v.now) return src;
+    const bool ground = v.groundUm && v.groundUm->size() == v.now->col.size();
+    if (v.generation != generation || v.now->tick != tick || ground != detail) {
+        FillWindow(v, copy);
+        generation = v.generation;
+        tick = v.now->tick;
+        detail = ground;
+    }
+    src.snap = &copy;
+    src.groundUm = ground ? v.groundUm : nullptr;
+    src.loaded = v.loaded;
+    src.radius = v.anchor.radius;
+    src.floorRadius = v.floorRadius;
+    src.east = v.anchor.east; src.north = v.anchor.north; src.up = v.anchor.up;
+    src.originX = ((double)v.originX - 0.5 * v.regionNx) * copy.cellM;
+    src.originY = ((double)v.originY - 0.5 * v.regionNy) * copy.cellM;
+    src.tick = copy.tick;
+    src.generation = v.generation | (1ull << 63);
+    return src;
+}
+
 DVec3 Local(const Source& src, float bx, float by, float bz) {
     const double x = ((double)bx + src.originX) / src.radius;
     const double y = ((double)by + src.originY) / src.radius;
@@ -313,12 +370,12 @@ DVec3 Local(const Source& src, float bx, float by, float bz) {
     return DVec3(dx, dy, dz) * k;
 }
 
-std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m) {
+std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::vector<uint8_t>* loaded) {
     std::vector<float> floor((size_t)kMaxColumns * kMaxColumns, 1e9f);
     for (int j = 0; j < std::min(s.ny, kMaxColumns); ++j)
         for (int i = 0; i < std::min(s.nx, kMaxColumns); ++i) {
             const size_t q = (size_t)j * s.nx + i;
-            floor[(size_t)j * kMaxColumns + i] = m.ground[q] - 0.5f;
+            if (!loaded || (*loaded)[q]) floor[(size_t)j * kMaxColumns + i] = m.ground[q] - 0.5f;
         }
     return floor;
 }
@@ -334,6 +391,14 @@ unsigned int gFloor = 0;             // the texture Floor fills
 constexpr int kFloorUnit = 19;       // past the height surface's tiles and the light grid (18)
 uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
+bool gGround = false;     // whether that source had the drawn ground (it can arrive without a tick)
+WindowStats gStats;
+bool gWindowDrawn = false; // in this frame
+
+bool On() {
+    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW");
+    return on;
+}
 
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
@@ -368,7 +433,7 @@ void Upload(const Source& src) {
     gMesh.vertexCount = (int)m.verts.size();
     gMesh.triangleCount = gMesh.vertexCount / 3;
     if (m.verts.empty()) return;
-    const std::vector<float> floor = Floor(s, m);
+    const std::vector<float> floor = Floor(s, m, src.loaded);
     if (!gFloor) gFloor = rlLoadTexture(floor.data(), kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(gFloor, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, floor.data());
     const DVec3 anchor = Anchor(src);
@@ -404,19 +469,51 @@ void Upload(const Source& src) {
 
 } // namespace
 
+const WindowStats& Window() { return gStats; }
+
+void EndFrame() {
+    if (!On()) return; // nothing draws: s0world is left alone
+    s0world::SetDrawn(gWindowDrawn);
+    gStats.frames += gWindowDrawn;
+    gWindowDrawn = false;
+}
+
 Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
-    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW");
-    if (!on || !ctx.waterMaterial) return;
+    if (!On() || !ctx.waterMaterial) return;
     src = SpotSource();
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) return;
-    if (src.snap->nx > kMaxColumns || src.snap->ny > kMaxColumns) return;
-    if (src.generation != gGeneration || src.tick != gTick) {
+    if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { // no spot here: the walking window
+        s0world::Cover cover;
+        const s0world::World* w = s0world::Active();
+        if (!w || !w->Covering(body, cover)) return;
+        isWindow = true;
+    }
+    const double start = GetTime(); // the window's copy is part of its rebuild
+    if (isWindow) src = WindowSource();
+    const bool fits = src.snap && src.snap->nx <= kMaxColumns && src.snap->ny <= kMaxColumns;
+    if (fits && (src.generation != gGeneration || src.tick != gTick || (src.groundUm != nullptr) != gGround)) {
         gGeneration = src.generation;
         gTick = src.tick;
+        gGround = src.groundUm != nullptr;
         Upload(src);
+        if (isWindow) {
+            gStats.lastMs = (GetTime() - start) * 1e3;
+            gStats.totalMs += gStats.lastMs;
+            gStats.maxMs = std::max(gStats.maxMs, gStats.lastMs);
+            gStats.vertices = (size_t)gMesh.vertexCount;
+            gStats.lastMB = gMesh.vertexCount ? (gMesh.vertexCount * 36.0 + 4.0 * kMaxColumns * kMaxColumns) / 1e6 : 0.0;
+            gStats.totalMB += gStats.lastMB;
+            gStats.generation = src.generation;
+            ++gStats.uploads;
+        }
     }
-    if (!gMesh.vertexCount) return;
+    const bool any = fits && gMesh.vertexCount > 0;
+    if (isWindow) { // before the old water's leave-out asks (world.cpp): on only while the window is on screen
+        s0world::SetDrawn(any);
+        gWindowDrawn |= any;
+        gStats.missed += !any;
+    }
+    if (!any) return;
     active = true;
     model = body.localModel(Anchor(src), ctx.renderOrigin);
     for (size_t t = 0; t < gTiles.size(); ++t)
@@ -465,6 +562,7 @@ void Pass::hide(const RenderContext& c, int on) const {
 
 void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     if (next >= order.size() || order[next].first > d2) return;
+    if (isWindow && gNoWindowTilesForTest) { next = order.size(); return; }
     batch.rebind();
     const DVec3 anchor = Anchor(src);
     const double period = 1.0 / std::max(c.texScale, 1e-6f);
@@ -905,6 +1003,34 @@ TEST(S0Surface, MeasureAWindowSizedUpload) {
                name, m.verts.size(), m.tiles.size(), mesh / 1e6, floor.size() * sizeof(float) / 1e6, ms(t0, t1), ms(t1, t2), ms(t2, t3));
         EXPECT_EQ(mesh, m.verts.size() * 36);
     }
+}
+
+// (#5985) The walking window as the pass draws it: a walled column is dry on its ground and keeps the old water, and the
+// water counted under the window's floor keeps the column's surface and deepens it to the true bed.
+TEST(S0Surface, TheWindowsWalledAndCountedColumns) {
+    s0snap::Snapshot now = Flat(4);
+    Fill(now, 1, 1, 20, 3);                        // 5 m more under the window's floor
+    Dry(now, 2, 1, 64);                            // walled: the solver's bed is the top of the layers
+    std::vector<uint8_t> loaded(16, 1);
+    std::vector<int64_t> counted(16, 0), ground(16, 1000000);
+    loaded[6] = 0;
+    counted[5] = 5000000;
+    ground[5] = 15000000;
+    s0world::View v;
+    v.now = &now;
+    v.loaded = &loaded;
+    v.counted = &counted;
+    v.groundUm = &ground;
+    s0snap::Snapshot out;
+    s0surface::FillWindow(v, out);
+    EXPECT_FLOAT_EQ(out.col[5].surfM, 23);
+    EXPECT_FLOAT_EQ(out.col[5].depthM, 8);
+    EXPECT_FLOAT_EQ(out.col[5].bedM, 15);
+    EXPECT_FLOAT_EQ(out.col[6].bedM, 1);
+    EXPECT_EQ(out.col[6].depthM, 0);
+    const std::vector<float> floor = s0surface::Floor(out, s0surface::Build(out, ground), &loaded);
+    EXPECT_FLOAT_EQ(floor[s0surface::kMaxColumns + 1], 14.5f);
+    EXPECT_EQ(floor[s0surface::kMaxColumns + 2], 1e9f); // S0 draws nothing there
 }
 
 // Every vertex is in exactly one tile, and each tile holds its own columns only.

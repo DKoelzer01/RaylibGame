@@ -930,9 +930,10 @@ namespace {
 // (water.fs s0Win). Nothing is touched where there is no cover (switch off, nothing drawing S0, another body).
 class S0HidesOldWater {
 public:
-    S0HidesOldWater(const Planetoid& body, const RenderContext& ctx) : ctx(ctx) {
+    // drawn: S0's pass draws the window and leaves the old water out itself (#5985), over the ground only: caves stay wet
+    S0HidesOldWater(const Planetoid& body, const RenderContext& ctx, bool drawn) : ctx(ctx) {
         s0world::Cover c;
-        if (!s0world::CoverNow(body, c)) return;
+        if (drawn || !s0world::CoverNow(body, c)) return;
         active = true;
         const Vector3 centre = (body.toWorldD(DVec3{ 0, 0, 0 }) - ctx.renderOrigin).toFloat();
         auto axis = [&](Vector3 local) { return Vector3Normalize(Vector3Subtract((body.toWorldD(DVec3(local)) - ctx.renderOrigin).toFloat(), centre)); };
@@ -980,8 +981,8 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
     // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
     const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
-    s0surface::Pass s0(*this, ctx); // (#5756) the S0 spot's surface (off by default); declared first: resets after the batch
-    const S0HidesOldWater s0Hides(*this, ctx); // (#4176) declared first: reset after the batch
+    s0surface::Pass s0(*this, ctx); // (#5756) the S0 spot's surface or (#5985) window (off by default); declared first: resets after the batch
+    const S0HidesOldWater s0Hides(*this, ctx, s0.window()); // (#4176) declared first: reset after the batch
     int tiles = 0;
     if (handOver) tiles = WaterHF::Prepare(*this, ctx);
     else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
