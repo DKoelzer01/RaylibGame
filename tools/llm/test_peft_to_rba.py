@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Refusal and scale tests for peft_to_rba.py (#3087). Standard library only; run by LlmPeft.ConverterRefusals.
 The numeric round trip through the runtime is LlmPeft.RoundTrip (src/engine/llm/llm_peft_test.cpp)."""
+import hashlib
 import json
 import os
 import struct
@@ -10,6 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import peft_to_rba as p  # noqa: E402
+import prompt_probe  # noqa: E402
 
 PRE = "base_model.model.model.layers.0."
 SHAPES = {"blk.0.attn_q.weight": (4, 6)}
@@ -108,6 +110,23 @@ class Weights(unittest.TestCase):
         for raw in bad:
             with self.subTest(raw=raw[:40]), self.assertRaises(p.Refused):
                 p.read_safetensors(raw)
+
+
+class PromptRecord(unittest.TestCase):
+    def test_trainer_hash_and_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(p.prompt_record(d, b"rba"))
+            probe = os.path.join(d, "probe.jsonl")
+            with open(probe, "w") as f:
+                f.write('{"n": 1}\n{"n": 3}\n')
+            prompt_probe.write(d, probe, lambda r: [1, 2] if r["n"] == 1 else [3])
+            got = json.loads(p.prompt_record(d, b"rba"))
+            self.assertEqual(got, {"kind": "trader_talk", "prompt_sha256": hashlib.sha256(b"1,2\n3\n").hexdigest(),
+                                   "adapter_sha256": hashlib.sha256(b"rba").hexdigest()})
+            with open(os.path.join(d, "prompt_probe.json"), "w") as f:
+                json.dump({"kind": "trader_talk", "prompt_sha256": "zz"}, f)
+            with self.assertRaises(p.Refused):
+                p.prompt_record(d, b"rba")
 
 
 if __name__ == "__main__":

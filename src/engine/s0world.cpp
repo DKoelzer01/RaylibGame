@@ -28,6 +28,9 @@ namespace {
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
 constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0terrain's smallest rectangle
 constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
+// Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
+// where the old voxel ground and the column's one bed differ, S0's.
+constexpr float kBedSlackM = 0.5f;
 
 bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site::covers for a published window
     const int W = c.window, m = W / 8;
@@ -129,6 +132,7 @@ struct World::Sim {
     std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
+    s0spot::TrickleBand band; // of the snapshots this publishes
     bool s0 = false;
     int builds = -1;          // the site's moves() + rebuilds() at `generation`
     uint64_t generation = 0;
@@ -233,7 +237,7 @@ struct World::Sim {
         out.s0 = s0;
         out.ox = seenX;
         out.oy = seenY;
-        s0spot::FillSnapshot(*w, cfg.layers, out.water, detail);
+        s0spot::FillSnapshot(*w, cfg.layers, out.water, detail, &band, seenX, seenY);
         const int W = cfg.window;
         out.loaded.resize((size_t)W * W);
         out.counted.resize((size_t)W * W);
@@ -698,6 +702,7 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     out = s0spot::Sample{};
     out.bedM = c.bedM - counted; // the true bed: counted water lies under the window's floor
     out.surfM = c.depthM > 0 ? c.surfM : counted > 0 ? c.bedM : NAN;
+    if (p.z < out.bedM - kBedSlackM) return false; // S0 has no layers below its bed yet
     out.heightM = p.z;
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
     if (out.underwater && p.z >= c.bedM)
@@ -902,9 +907,15 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
     if (handedTag == cur->tag && was.x0 == now.x0 && was.y0 == now.y0 && was.x1 == now.x1 && was.y1 == now.y1) return {};
     handedTag = tag = cur->tag;
     handed = now;
+    const Shot& s = *cur->shot();
+    const int W = cur->cfg.window, ox = s.ox, oy = s.oy;
+    auto beds = std::make_shared<std::vector<float>>((size_t)W * W); // the true beds, edits in (Query's)
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i)
+            (*beds)[(size_t)j * W + i] = s.water.at(i, j).bedM - (float)s.counted[(size_t)j * W + i] * 1e-6f;
     // the source's chunks are read where the old sim has water, and kept for the next cell
     auto chunks = std::make_shared<std::map<std::pair<int, int>, std::vector<s0sites::Column>>>();
-    return [now, was, chunks, source = cur->source](Vector3 local) {
+    return [now, was, chunks, beds, W, ox, oy, source = cur->source](Vector3 local) {
         const float along = Vector3DotProduct(local, now.anchor.up);
         if (along <= 0) return -1;
         const float z = Vector3Length(local) - now.floorRadius;
@@ -913,6 +924,7 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
         if (!(z >= 0 && z < (float)now.layers && x >= (float)now.x0 && y >= (float)now.y0 && x < (float)now.x1 && y < (float)now.y1)) return -1;
         const int i = (int)x, j = (int)y;
         if (i >= was.x0 && i < was.x1 && j >= was.y0 && j < was.y1) return -1; // covered before: handed over then
+        if (z < (*beds)[(size_t)(j - oy) * W + (i - ox)] - kBedSlackM) return -1; // cave water stays: Query asks the old sim
         std::vector<s0sites::Column>& c = (*chunks)[{ i / s0sites::kChunk, j / s0sites::kChunk }];
         if (c.empty()) {
             c.resize((size_t)s0sites::kChunk * s0sites::kChunk);
@@ -949,6 +961,7 @@ namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
 bool gDrawn = false;
+bool gWorldSetting = false; // the world in play (SetWorldSetting)
 
 // (#5739) The sidecar, s0save::gHost. A loaded file waits here for the World; without one (S0 off) the file stays.
 std::unique_ptr<Saved> gLoaded;
@@ -1016,11 +1029,10 @@ void SetMaker(Maker make) {
     gWorld.reset();
 }
 
+void SetWorldSetting(bool on) { gWorldSetting = on; }
+bool WorldSetting() { return gWorldSetting; }
 // Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
-static bool Enabled() {
-    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
-    return on;
-}
+bool Enabled() { return EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting); }
 
 void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
@@ -2018,6 +2030,23 @@ TEST(S0World, TheViewHasTheWindowsSizeAndGeneration) {
     EXPECT_NE(other.view().generation, first) << "another world's window";
 }
 
+// Below S0's bed the old sim answers (its cave water), and its water there is not moved into the window.
+TEST(S0World, BelowTheBedIsTheOldWaters) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake)); // beds: 2 m in the lake, 5 m round it
+    w.Step(a, Player(kMid), 0.0);
+    s0spot::Sample s;
+    ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 1.8f), s)) << "on the bed: still S0's";
+    EXPECT_FALSE(w.Query(a, Over(kMid, kMid, 1.0f), s));
+    EXPECT_FALSE(w.Query(a, Over(kMid + 20, kMid, 3.0f), s)) << "a cave under dry land";
+    uint64_t tag = 0;
+    const auto column = w.NewColumns(a, tag);
+    ASSERT_TRUE((bool)column);
+    EXPECT_GE(column(Over(kMid + 20, kMid, 5.5f)), 0);
+    EXPECT_EQ(column(Over(kMid + 20, kMid, 3.0f)), -1) << "cave water stays in the old sim";
+}
+
 // The hand-over from the old water: cover only once there is a window with water round the player, the columns it asks
 // the old sim for are the covered and generated dry ones, each once, and what comes back goes in to the um.
 TEST(S0World, TheOldWaterIsCoveredOnlyWhileTheWindowAnswers) {
@@ -2321,5 +2350,49 @@ TEST(S0World, OfflineOnly) {
     EXPECT_FALSE(w.Query(a, Over(kMid, kMid, 3.0f), s));
     EXPECT_EQ(w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 1000, 1), s0spot::kNotS0);
     gNetRole = was;
+}
+
+TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_WATER_S0", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_WATER_S0");
+    const std::string envWas = e ? e : "";
+    const bool settingWas = s0world::WorldSetting();
+    const NetRole roleWas = gNetRole;
+    EXPECT_FALSE(s0world::kNewWorldS0) << "off until the go";
+
+    HomeBody ta;
+    int made = 0;
+    s0world::SetMaker(MakerOf(Lake, &made));
+    const auto frame = [&](NetRole role) {
+        gNetRole = role;
+        s0world::Frame(&ta.p, Player(kMid), 0.0);
+        const bool there = s0world::Active() != nullptr;
+        s0world::Reset();
+        gNetRole = roleWas;
+        return there;
+    };
+    env(nullptr);
+    s0world::SetWorldSetting(false);
+    EXPECT_FALSE(frame(NetRole::Offline));
+    s0world::SetWorldSetting(true);
+    EXPECT_TRUE(frame(NetRole::Offline));
+    EXPECT_FALSE(frame(NetRole::Host)) << "multiplayer is old water";
+    EXPECT_FALSE(frame(NetRole::Client)) << "a joiner too";
+    env("0");
+    EXPECT_FALSE(frame(NetRole::Offline)) << "the way back";
+    s0world::SetWorldSetting(false);
+    env("1");
+    EXPECT_TRUE(frame(NetRole::Offline));
+
+    env(envWas.empty() ? nullptr : envWas.c_str());
+    s0world::SetWorldSetting(settingWas);
+    s0world::SetMaker(nullptr);
 }
 #endif
