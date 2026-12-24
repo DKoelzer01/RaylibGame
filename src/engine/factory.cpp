@@ -3295,7 +3295,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 const Machine& g = ps.machines[k];
                 const MachineDef& gd = Def(g.type);
                 if (g.euCap <= 0 || g.powerNet != ps.machines[mo.mi].powerNet) continue;
-                mo.on = gd.power == Power::Dynamo || (gd.power == Power::Generator && g.fuel.count > 0);
+                mo.on = gd.power == Power::Dynamo || (gd.power == Power::Generator && (g.fuel.count > 0 || g.energy > 0));
                 if (gd.power == Power::Generator)
                     for (int c = 0; c < nm && !mo.on; ++c)
                         if (ps.machines[c].type == PartType::Chest && netOf(c) == netOf(k))
@@ -3353,7 +3353,10 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 SumGen g{ mi, m.euCap * kFix / kCapTicks };
                 g.fuelItem = m.fuel.count > 0 ? m.fuel.item : -1;
                 for (int f : def.fuels) if (g.fuelItem < 0 && chestStock.count({ netOf(mi), f })) g.fuelItem = f;
-                if (g.fuelItem < 0) continue; // nothing to burn (water-only boilers come with the rotation step)
+                if (g.fuelItem < 0) { // (#6057) no item to take: what is left of the last one, spread over the rest of the advance
+                    if (m.energy <= 0) continue;
+                    g.eu = std::min(g.eu, ((long long)m.energy * std::max(1, def.euOut) + m.fuelEU) * kFix / (t1 - t));
+                }
                 gens.push_back(g);
                 continue;
             }
@@ -3556,6 +3559,57 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             crafts[k] = total / kFix;
             carry = total % kFix;
         }
+        // (#6057) Generators, for the EU their consumers drew in whole crafts, as near (TickGenerator): the banked EU first, then
+        // whole ticks of burn (the part tick banked), a new item only when the ticks of the last one run out. A net's
+        // generators share by supply; what one has no fuel for, the others burn, and what none has is `shortBy`.
+        struct GenBurn { long long ticks = 0, bank = 0, items = 0; };
+        std::vector<long long> pnEuAll, shortBy; // per power net
+        auto burnGens = [&](std::map<std::pair<int, int>, long long> pool) { // pool: a net's items left for its generators
+            std::vector<GenBurn> burns(gens.size());
+            pnEuAll.assign(pnNodes.size(), 0); shortBy.assign(pnNodes.size(), 0);
+            for (size_t pn = 0; pn < pnNodes.size(); ++pn) { // (#4872) per power net, once
+                for (int k : visit(pnNodes[pn])) { const Recipe& r = tables.recipes[nodes[k].recipe]; pnEuAll[pn] += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
+                for (int j : pnMotors[pn]) pnEuAll[pn] += (motorEu(motors[j].net) * dt + kFix - 1) / kFix; // (#6009) (rounded up)
+                const std::vector<int>& gs = visit(pnGens[pn]);
+                long long supply = 0;
+                for (int g : gs) supply += Scaled(gens[g].eu, gens[g].scale, kFix);
+                std::vector<long long> take(gs.size()), held(gs.size()), ownUsed(gs.size());
+                auto grant = [&](size_t i, long long eu) { // what generator i can give of eu, holding the items for it
+                    const SumGen& g = gens[gs[i]];
+                    const Machine& m = ps.machines[g.mi];
+                    const long long euOut = std::max(1, Def(m.type).euOut), bank = std::max(0, m.fuelEU), per = g.fuelItem >= 0 ? fuelOf(g.fuelItem) : 1;
+                    const long long ticks = (std::max(0LL, eu - bank) + euOut - 1) / euOut;
+                    long long more = g.fuelItem >= 0 ? (std::max(0LL, ticks - std::max(0, m.energy)) + per - 1) / per - held[i] : 0;
+                    if (more > 0) {
+                        const long long mine = own[g.mi].count(g.fuelItem) ? own[g.mi][g.fuelItem] : 0;
+                        const long long a = std::min(more, mine - ownUsed[i]);
+                        ownUsed[i] += a; held[i] += a; more -= a;
+                        long long& left = pool[{ netOf(g.mi), g.fuelItem }];
+                        const long long b = std::max(0LL, std::min(more, left));
+                        left -= b; held[i] += b;
+                    }
+                    return std::min(eu, bank + (std::max(0, m.energy) + held[i] * per) * euOut);
+                };
+                auto dynamo = [&](size_t i) { return Def(ps.machines[gens[gs[i]].mi].type).power != Power::Generator; }; // (#5975) its boiler burnt above
+                for (size_t i = 0; i < gs.size(); ++i) {
+                    const long long give = Scaled(gens[gs[i]].eu, gens[gs[i]].scale, kFix);
+                    const long long share = supply > 0 ? (long long)(((__int128)pnEuAll[pn] * give + supply - 1) / supply) : 0;
+                    take[i] = dynamo(i) ? share : grant(i, share);
+                    shortBy[pn] += share - take[i];
+                }
+                for (size_t i = 0; i < gs.size(); ++i) {
+                    if (dynamo(i)) continue;
+                    if (shortBy[pn] > 0) { const long long more = grant(i, take[i] + shortBy[pn]); shortBy[pn] -= more - take[i]; take[i] = more; }
+                    const Machine& m = ps.machines[gens[gs[i]].mi];
+                    const long long euOut = std::max(1, Def(m.type).euOut), fromBank = std::min<long long>(std::max(0, m.fuelEU), take[i]), need = take[i] - fromBank;
+                    GenBurn& b = burns[gs[i]];
+                    b.ticks = (need + euOut - 1) / euOut;
+                    b.bank = std::max(0, m.fuelEU) - fromBank + b.ticks * euOut - need;
+                    b.items = held[i];
+                }
+            }
+            return burns;
+        };
         // Whole items: a shortfall from rounding (an input that is not there) takes crafts away, never adds any.
         for (int pass = 0; pass < 8; ++pass) {
             std::map<std::pair<int, int>, long long> makeN, needN;
@@ -3581,6 +3635,14 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                     if (uses) crafts[k] = crafts[k] * have / need;
                 }
             }
+            std::map<std::pair<int, int>, long long> pool = chestStock; // (#6057) and the generators' fuel
+            for (const auto& [key, n] : makeN) pool[key] += n;
+            for (const auto& [key, n] : needN) pool[key] -= n;
+            burnGens(std::move(pool));
+            for (size_t pn = 0; pn < pnNodes.size(); ++pn) {
+                if (shortBy[pn] <= 0) continue;
+                for (int k : visit(pnNodes[pn])) if (crafts[k] > 0) { crafts[k] = Scaled(crafts[k], std::max(0LL, pnEuAll[pn] - shortBy[pn]), pnEuAll[pn]); short_ = true; }
+            }
             if (!short_) break;
         }
         // (#2071) Drills: as many crafts as their grant and their deposit's pool hold (this runs on the sim thread between
@@ -3600,22 +3662,6 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 const int left = AddItems(m.out, kSlots, r.out[0].item, (int)std::min<long long>(extra, 1 << 20)); // (no room: lost, as the summary's own outputs)
                 if (extra > left) ps.stats.items[r.out[0].item].made.add(extra - left);
             }
-        }
-        // Generators: the fuel for the EU their consumers drew in whole crafts (rounded up).
-        std::vector<long long> genFuel(gens.size()), pnEuAll(pnNodes.size(), 0), pnSupply(pnNodes.size(), 0); // (#4872) per power net, once
-        for (size_t pn = 0; pn < pnNodes.size(); ++pn) {
-            for (int k : visit(pnNodes[pn])) { const Recipe& r = tables.recipes[nodes[k].recipe]; pnEuAll[pn] += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
-            for (int g : visit(pnGens[pn])) pnSupply[pn] += Scaled(gens[g].eu, gens[g].scale, kFix);
-            for (int j : pnMotors[pn]) pnEuAll[pn] += (motorEu(motors[j].net) * dt + kFix - 1) / kFix; // (#6009) (rounded up)
-        }
-        for (size_t g = 0; g < gens.size(); ++g) {
-            if (gens[g].fuelItem < 0) continue; // (#5975) a dynamo: its boiler burnt above
-            long long eu = 0;
-            const int pn = ps.machines[gens[g].mi].powerNet;
-            const long long euAll = pn >= 0 && pn < (int)pnEuAll.size() ? pnEuAll[pn] : 0, supply = pn >= 0 && pn < (int)pnSupply.size() ? pnSupply[pn] : 0;
-            eu = Scaled(euAll, Scaled(gens[g].eu, gens[g].scale, kFix), std::max(1LL, supply));
-            const long long per = (long long)std::max(1, Def(ps.machines[gens[g].mi].type).euOut) * fuelOf(gens[g].fuelItem);
-            genFuel[g] = (eu + per - 1) / per;
         }
         // Take the inputs.
         std::map<std::pair<int, int>, long long> fromNet, makeN;
@@ -3641,7 +3687,6 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 if (all >= kChanceUnit) { makeN[{ netOf(mi), s.item }] += all / kChanceUnit; ps.stats.items[s.item].made.add(all / kChanceUnit); }
             }
         }
-        for (size_t g = 0; g < gens.size(); ++g) if (genFuel[g] > 0) { const long long left = takeFrom(gens[g].mi, gens[g].fuelItem, genFuel[g]); if (left) fromNet[{ netOf(gens[g].mi), gens[g].fuelItem }] += left; ps.stats.items[gens[g].fuelItem].used.add(genFuel[g]); }
         // What the net made covers what it needed; the rest of the need comes out of its chests; the rest of the making goes
         // into its chests, then its makers' own output slots.
         for (const auto& [key, need] : fromNet) {
@@ -3654,6 +3699,36 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 const long long a = std::min<long long>(left, CountItems(c.in.data(), kChestSlots, key.second));
                 if (a > 0) { TakeItems(c.in.data(), kChestSlots, key.second, (int)a); left -= a; c.dirty = true; }
             }
+        }
+        // (#6057) The generators burn, from what is really left: their own slots, what the net made, its chests.
+        std::map<std::pair<int, int>, long long> fuelPool;
+        for (const SumGen& g : gens) {
+            const std::pair<int, int> key{ netOf(g.mi), g.fuelItem };
+            if (g.fuelItem < 0 || fuelPool.count(key)) continue;
+            long long& n = fuelPool[key];
+            n = makeN.count(key) ? makeN[key] : 0;
+            for (int mi : visit(netChests[key.first])) n += CountItems(ps.machines[mi].in.data(), kChestSlots, key.second);
+        }
+        const std::vector<GenBurn> burns = burnGens(std::move(fuelPool));
+        for (size_t g = 0; g < gens.size(); ++g) {
+            Machine& m = ps.machines[gens[g].mi];
+            if (Def(m.type).power != Power::Generator) continue;
+            const int item = gens[g].fuelItem;
+            if (burns[g].items > 0) {
+                const std::pair<int, int> key{ netOf(gens[g].mi), item };
+                long long left = takeFrom(gens[g].mi, item, burns[g].items);
+                const long long fromMade = std::min(left, makeN.count(key) ? makeN[key] : 0LL);
+                if (fromMade) { makeN[key] -= fromMade; left -= fromMade; }
+                for (int mi : visit(netChests[key.first])) {
+                    if (left <= 0) break;
+                    Machine& c = ps.machines[mi];
+                    const long long a = std::min<long long>(left, CountItems(c.in.data(), kChestSlots, item));
+                    if (a > 0) { TakeItems(c.in.data(), kChestSlots, item, (int)a); left -= a; c.dirty = true; }
+                }
+                ps.stats.items[item].used.add(burns[g].items);
+            }
+            m.energy = (int)std::max(0LL, m.energy + (item >= 0 ? burns[g].items * fuelOf(item) : 0) - burns[g].ticks);
+            m.fuelEU = (int)burns[g].bank;
         }
         for (auto& [key, extra] : makeN) {
             long long left = extra;
@@ -6293,7 +6368,7 @@ enum class FarDrive { BoilerDynamo, BoilerPress, CrankPress, WindmillPress, Boil
 // Supplied: pipes top the tank up every 10 s. FuelGone / WaterGone: taken away before going far. OneCoal: one item of fuel
 // left. NoPipes: the tank alone. (#6009) MotorPress and MotorLoop have a generator, not a boiler: FuelGone takes its coal.
 enum class FarCase { Supplied, FuelGone, WaterGone, OneCoal, NoPipes };
-struct FarRun { int nearMade = 0, made = 0, coalUsed = 0, waterUsed = 0, waterLow = kWaterTank; };
+struct FarRun { int nearMade = 0, made = 0, coalUsed = 0, waterUsed = 0, waterLow = kWaterTank; long long ticksBurnt = 0; }; // ticksBurnt: of fuel, over the 5 minutes
 // 60 s near, 60 s measuring, then 5 minutes: advanced by rates far (`full` false), or ticked near (the full sim).
 // supplyEu (far only): the generator's measured EU a tick, lowered to this before the far advances.
 FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full, int supplyEu = -1) {
@@ -6402,12 +6477,14 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full, int supplyEu = -1) {
         if (fc == FarCase::WaterGone) b.water = 0;
         if (fc == FarCase::NoPipes) b.water = kWaterTank;
     }
+    if (gen >= 0 && fc == FarCase::OneCoal) { M(gen).energy = 0; M(gen).fuelEU = 0; M(gen).fuel.count = 1; M(gen).fuel.item = tables.item("coal"); }
     if (gen >= 0 && fc == FarCase::FuelGone) { M(gen).fuel.count = 0; M(gen).fuel.item = -1; M(gen).fuelEU = 0; M(gen).energy = 0; }
     if (loopDynamo >= 0) M(loopDynamo).euCap = 32 * kCapTicks; // (as if measured at its full output: the loop at its most tempting)
     if (supplyEu >= 0) M(gen).euCap = (long long)supplyEu * kCapTicks;
     const long long before = produced() + taken;
     const int burner = boiler >= 0 ? boiler : gen;
     const int coal = burner >= 0 ? M(burner).fuel.count : 0;
+    const int energy = burner >= 0 ? M(burner).energy : 0;
     r.waterLow = kWaterTank;
     for (long long t = kStart; t < kEnd; t += kAdvanceEvery) {
         pipes(true);
@@ -6418,6 +6495,7 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full, int supplyEu = -1) {
     }
     r.made = (int)(produced() + taken - before);
     if (burner >= 0) r.coalUsed = coal - M(burner).fuel.count;
+    if (burner >= 0) r.ticksBurnt = (long long)r.coalUsed * fuelTicks[tables.item("coal")] + energy - M(burner).energy;
     printf("far-power: kind %d case %d full %d: near made %d, 5 minutes made %d, coal used %d, water used %d, tank low %d\n", (int)kind, (int)fc, full ? 1 : 0, r.nearMade, r.made, r.coalUsed, r.waterUsed, r.waterLow);
     summaryOn = was;
     plots.clear(); plotIndexDirty = true;
@@ -6481,13 +6559,27 @@ TEST(Factory, AFarMotorDrivesItsMachineOnEuItPaysFor) {
         EXPECT_GT(full.made, 0);
         EXPECT_LE(far.made, full.made);
         EXPECT_GE(far.made * 100, full.made * 80);
-        EXPECT_GE(far.coalUsed, full.coalUsed) << "never less fuel than near";
-        EXPECT_GT(far.coalUsed, 0);
+        EXPECT_GE(far.ticksBurnt * full.made, full.ticksBurnt * far.made) << "never less fuel for what it makes than near";
+        EXPECT_GT(far.ticksBurnt, 0);
     }
     const FarRun dry = RunFarDrive(FarDrive::MotorPress, FarCase::FuelGone, false);
     EXPECT_GT(dry.nearMade, 0);
     EXPECT_EQ(dry.made, 0) << "no fuel, no EU, no motor";
     for (const FarCase fc : { FarCase::FuelGone, FarCase::WaterGone }) EXPECT_EQ(RunFarDrive(FarDrive::DynamoMotorPress, fc, false).made, 0);
+}
+
+// (#6057) A far generator carries the part-burnt item across advances: it burns as near, not a whole item every 10 s, and
+// the ticks left on its last item still power the plot.
+TEST(Factory, AFarGeneratorBurnsFuelAsNear) {
+    const FarRun full = RunFarDrive(FarDrive::MotorPress, FarCase::Supplied, true), far = RunFarDrive(FarDrive::MotorPress, FarCase::Supplied, false);
+    EXPECT_LE(far.coalUsed, full.coalUsed + 1) << "it was one item an advance";
+    EXPECT_LE(far.ticksBurnt * 100, full.ticksBurnt * 115);
+    EXPECT_GE(far.ticksBurnt * full.made, full.ticksBurnt * far.made);
+    const FarRun oneFull = RunFarDrive(FarDrive::MotorPress, FarCase::OneCoal, true), oneFar = RunFarDrive(FarDrive::MotorPress, FarCase::OneCoal, false);
+    EXPECT_EQ(oneFar.coalUsed, 1);
+    EXPECT_LE(oneFar.made, oneFull.made);
+    EXPECT_GE(oneFar.made * 100, oneFull.made * 80) << "the whole item's ticks, over many advances";
+    EXPECT_GE(oneFar.ticksBurnt * oneFull.made, oneFull.ticksBurnt * oneFar.made);
 }
 
 // (#6009) Two machines on one motor: it draws once, so a supply a little short slows them a little.
