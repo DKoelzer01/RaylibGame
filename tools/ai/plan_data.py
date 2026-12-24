@@ -150,7 +150,8 @@ def _generate_messages(case):
 def _teacher_parser(p):
     p.add_argument("run")
     p.add_argument("--stand-in", default=None)
-    p.add_argument("--capacity", default=None)
+    p.add_argument("--capacity", default="~/deweyserver/datagen")
+    p.add_argument("--exclude", action="append", default=[])
     p.add_argument("--max-pc", type=int, default=3)
     p.add_argument("--max-server-day", type=int, default=1)
     p.add_argument("--max-server-night", type=int, default=3)
@@ -158,6 +159,7 @@ def _teacher_parser(p):
 
 
 def cmd_generate(a):
+    excluded = _exclude_index(a.exclude)
     teacher = td.Teacher(a)
     path = os.path.join(a.run, "generated.jsonl")
     done = td.jsonl(path)
@@ -177,7 +179,7 @@ def cmd_generate(a):
                               1.0, a.seed_base + attempt)
             sentence = " ".join((out or {}).get("sentence", "").split())
             with lock:
-                if check(case, sentence, seen, tg.Index([])):
+                if check(case, sentence, seen, excluded):
                     continue
                 seen.add(tg.norm(sentence))
             td.append(path, {"id": case["id"], "sentence": sentence, "case": case}, lock)
@@ -240,13 +242,15 @@ def cmd_verify(a):
 
 
 def cmd_assemble(a):
-    rows = td.jsonl(os.path.join(a.run, "kept.jsonl"))
+    excluded = _exclude_index(a.exclude)
+    rows = [row for row in td.jsonl(os.path.join(a.run, "kept.jsonl"))
+            if not excluded.near(tg.norm(row["sentence"]))]
     shuffled = list(rows)
     random.Random(1).shuffle(shuffled)
     out = []
     for row in shuffled:
         case = row["case"]
-        out.append({"id": row["id"], "system": INSTRUCTION, "history": [],
+        out.append({"id": row["id"], "system": "", "history": [],
                     "d": prompt(case["offered"], row["sentence"]), "target": render(case),
                     "parsed": {field: case[field] for field in ("purpose",) + tuple(FIELD_ORDER) if field in case},
                     "meta": {"intent": case["purpose"], "adversarial": case.get("style") == "hostile"},
@@ -283,6 +287,7 @@ def main(argv=None):
     a_ = sub.add_parser("assemble")
     a_.add_argument("run")
     a_.add_argument("--val", type=int, default=300)
+    a_.add_argument("--exclude", action="append", default=[])
     s = sub.add_parser("sample")
     s.add_argument("run")
     s.add_argument("--n", type=int, default=20)

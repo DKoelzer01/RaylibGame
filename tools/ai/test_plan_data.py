@@ -93,6 +93,46 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(with_budget, "two storeys please", empty, empty), "")
         self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
 
+    def test_capacity_default_and_exclude_generate(self):
+        import argparse
+        p = argparse.ArgumentParser()
+        pd._teacher_parser(p)
+        self.assertEqual(p.parse_args(["run"]).capacity, "~/deweyserver/datagen")
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "1", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            _stand_in(os.path.join(run, "stand.jsonl"), cases)
+            excl = os.path.join(run, "excl.txt")
+            with open(excl, "w", encoding="utf-8") as f:
+                f.write(_sentence(cases[0]) + "\n")
+            rc, out = _run("generate", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--seed-base", "1", "--exclude", excl)
+            self.assertEqual(rc, 0)
+            self.assertIn("generated: 0", out)
+            path = os.path.join(run, "generated.jsonl")
+            self.assertTrue(not os.path.exists(path) or os.path.getsize(path) == 0)
+
+    def test_assemble_exclude_and_system_empty(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = pd.make_cases(3, 1)
+            kept = [{"id": case["id"], "sentence": f"build me a {case['purpose']}",
+                     "case": case, "verdict": "kept", "disagreements": {}} for case in cases]
+            td.write_jsonl(os.path.join(run, "kept.jsonl"), kept)
+            excl = os.path.join(run, "excl.txt")
+            with open(excl, "w", encoding="utf-8") as f:
+                f.write(kept[0]["sentence"] + "\n")
+            rc, out = _run("assemble", run, "--val", "1", "--exclude", excl)
+            self.assertEqual(rc, 0)
+            train = td.jsonl(os.path.join(run, "train.jsonl"))
+            val = td.jsonl(os.path.join(run, "val.jsonl"))
+            self.assertEqual(len(train) + len(val), 2)
+            self.assertNotIn(kept[0]["id"], {r["id"] for r in train + val})
+            by_id = {r["id"]: r for r in kept}
+            for row in train + val:
+                src = by_id[row["id"]]
+                self.assertEqual(row["system"], "")
+                self.assertEqual(row["d"], pd.prompt(src["case"]["offered"], src["sentence"]))
+
 
 def _sentence(case):
     # States exactly the set fields, plus an asked_unoffered word; passes pd.check.
@@ -220,12 +260,6 @@ class PlanDataExtra(unittest.TestCase):
             lines = out.splitlines()
             self.assertEqual(len(lines), 1)
             self.assertEqual(json.loads(lines[0])["id"], "r00000")
-
-
-PlanData.test_assemble_row_format = PlanDataExtra.test_assemble_row_format
-PlanData.test_sample = PlanDataExtra.test_sample
-PlanData.test_generate_verify_stand_in = PlanDataExtra.test_generate_verify_stand_in
-PlanData.test_hostile_generate_prompt = PlanDataExtra.test_hostile_generate_prompt
 
 
 if __name__ == "__main__":
