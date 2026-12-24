@@ -316,6 +316,7 @@ void Foliage_Draw(const FoliageGpu& g, Shader shader, int modelLoc, const Matrix
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 namespace {
@@ -366,12 +367,18 @@ TEST(GrassBlockers, ScatterKeepsItsSnapshotWhileBlockersAreSwapped) {
 
     publish();
     std::atomic<bool> stop{ false };
-    std::thread main([&] { while (!stop) publish(); });
+    std::atomic<int> swaps{ 0 };
+    std::thread main([&] { while (!stop) { publish(); ++swaps; } });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (swaps == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    const int before = swaps;
+    EXPECT_GT(before, 0) << "the swap thread never ran";
     for (int k = 0; k < 100; ++k) {
         ChunkMeshData out = mesh;
         ScatterGrass(field, out);
         EXPECT_EQ(out.grass.size(), alone.grass.size());
     }
+    EXPECT_GT(swaps.load(), before) << "no swap during the scatters";
     stop = true;
     main.join();
     Grass_SetBlockers(&field, nullptr);
