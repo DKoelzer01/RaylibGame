@@ -560,10 +560,9 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
     const auto t1 = std::chrono::steady_clock::now();
     const swe::ColumnsDone done = SetColumns(body, swe::RockOf::Ground, cols);
     gSend = { (int)cols.size(), 0, MsSince(t1) };
-    if (done.shut > 0) { // which ones is not said: all of them again
+    if (done.shut > 0) {
         int given = 0;
-        for (const swe::ColumnRock& c : cols) {
-            const int q = c.j * nx + c.i;
+        for (int q : done.shutColumns) {
             const int tries = ++gTries[(size_t)q];
             if (tries > kShutRetries) { ++given; continue; }
             if (gShut.empty()) gShutAt = tick + ((int64_t)kShutRetryTicks << (tries - 1));
@@ -1053,9 +1052,14 @@ TEST(S0Spot, AShutOpeningIsSentAgainAndThenGivenUp) {
     d.dig(4.0f, 2.0f); // a cave under the ground, under the water
     std::vector<int64_t> at; // the ticks of the sends that left an opening shut
     double sim = 0;
+    int lastShut = 0;
     for (int n = 0; n < 4000; ++n) {
-        if (s0spot::SendEditedColumns(d.body).shut > 0 && (at.empty() || spot.water().tickNo() > at.back()))
+        const int shut = s0spot::SendEditedColumns(d.body).shut;
+        if (shut > 0 && (at.empty() || spot.water().tickNo() > at.back())) {
+            if (!at.empty()) { EXPECT_EQ(s0spot::LastSend().columns, lastShut) << "only the shut ones again"; }
+            lastShut = shut;
             at.push_back(spot.water().tickNo());
+        }
         if (s0spot::WaitingColumns() == 0) spot.Advance(sim += 0.025);
     }
     ASSERT_EQ(at.size(), 1u + s0spot::kShutRetries);

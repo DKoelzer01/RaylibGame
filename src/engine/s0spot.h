@@ -175,10 +175,10 @@ bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm
 // SendEditedColumns, which Frame calls ahead of each tick, rescans the columns they can have changed (s0terrain::ScanColumn),
 // kColumnsPerTick a call, and gives the whole batch to one SetColumns through a SendQueue, in the call after the last scan.
 // A batch is scanned from the body's edits as they were when its scan began, so the water gets one terrain state whole;
-// strokes made meanwhile go with the next batch. Columns of a send that left an opening shut are sent again after
+// strokes made meanwhile go with the next batch. The columns a send left shut are sent again after
 // kShutRetryTicks, the wait doubling, kShutRetries times; then not until another stroke there. Without a spot or a build on
 // this body, nothing.
-constexpr int kColumnsPerTick = 8; // a scan is about 0.1 ms a column, on a filled dam 1 to 2 ms (-O1, loaded sandbox)
+constexpr int kColumnsPerTick = 2; // a scan is about 0.1 ms a column, on a filled dam 1 to 2 ms (-O1, loaded sandbox)
 constexpr int kShutRetryTicks = 40;
 constexpr int kShutRetries = 5;
 struct SendStats { int columns = 0; double scanMs = 0, setMs = 0; }; // the last call that scanned or sent; columns: sent
