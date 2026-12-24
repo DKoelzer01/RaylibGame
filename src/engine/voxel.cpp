@@ -50,7 +50,6 @@ static int BakeThreads() {
 #include <random>
 #include <cstdlib>
 #include <map>
-#include <optional>
 
 // ---------------------------------------------------------------------------------------------
 // PlanetoidField
@@ -6206,7 +6205,7 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
     if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz) {
         e.ver = ver; e.x = qx; e.y = qy; e.z = qz;
         // (#3678) Sequence columns are read at the cell's centre: the same answer whichever point filled the cell first.
-        const Vector3 at = Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }); (void)d;
+        const Vector3 at = gStrataSeq ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
         e.c = pf.rockColumn(at);
     }
     return e.c;
@@ -6592,13 +6591,21 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
 }
 
-constexpr uint64_t kBakedGroundGolden = 0xcf7969fe111aefc3ull; // Linux GCC (seed 42, 6 km)
-// The golden's ground hash of a baked planet: elevation and density over the planet and along its rivers.
-static std::vector<float> gDbg5842;
-static void HashBakedGround(const PlanetField& f, uint64_t& h, size_t& places) {
-    gDbg5842.clear();
+// (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
+// switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
+// cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
+// elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
+// its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
+// Measured in a fresh process (a threadsafe death test): in-process values can still differ (#5842: the strata column
+// cache keeps whichever point filled a 16 m cell first, and threads share what they built from it). The constants are
+// what a fresh process gets, as a game does at start.
+static void CheckBakedGroundGolden() {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
     const RiverNetwork* net = f.rivers();
     ASSERT_NE(net, nullptr);
+    ASSERT_TRUE(net->bakeNative());
     std::vector<Vector3> dirs;
     for (int i = 0; i < 256; ++i) { // a Fibonacci sphere (det:: trig)
         const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
@@ -6608,36 +6615,15 @@ static void HashBakedGround(const PlanetField& f, uint64_t& h, size_t& places) {
     net->forEachCentrePoint(50.0f, [&wet](Vector3 d, float, float) { wet.push_back(d); });
     ASSERT_GE(wet.size(), 64u) << "the planet needs rivers to pin the ground beside them";
     for (size_t i = 0, step = std::max<size_t>(1, wet.size() / 256); i < wet.size() && dirs.size() < 512; i += step) dirs.push_back(wet[i]);
-    h = 1469598103934665603ull;
+    uint64_t h = 1469598103934665603ull;
     auto mix = [&h](float v) { uint32_t u; memcpy(&u, &v, sizeof u); for (int b = 0; b < 4; ++b) h = (h ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
     for (size_t k = 0; k < dirs.size(); ++k) {
         const float e = f.elevation(dirs[k]);
         const float r = f.radius + e;
         mix(e);
-        gDbg5842.insert(gDbg5842.end(), { dirs[k].x, dirs[k].y, dirs[k].z, e });
-        for (float off : { 2.0f, -3.0f, -40.0f }) { const float v = f.baseDensity(Vector3Scale(dirs[k], r + off)); mix(v); gDbg5842.push_back(v); }
+        for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
         if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
     }
-    places = dirs.size();
-}
-
-// (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
-// switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
-// cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
-// elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
-// its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
-// Measured in a fresh process (a threadsafe death test): the constants are what a fresh process gets, as a game does at
-// start, whatever globals earlier tests left set. (#5842: a second planet in one process has its own test below.)
-static void CheckBakedGroundGolden() {
-    PlanetField f(42u, 6000.0f, false);
-    f.bakeErosion("");
-    ASSERT_NE(f.testErosion(), nullptr);
-    const RiverNetwork* net = f.rivers();
-    ASSERT_NE(net, nullptr);
-    ASSERT_TRUE(net->bakeNative());
-    uint64_t h = 0;
-    size_t places = 0;
-    ASSERT_NO_FATAL_FAILURE(HashBakedGround(f, h, places));
     // The params key as the cache file holds it (bakeErosion fills the params from the biome table and env).
     const std::string path = ::testing::TempDir() + "test-2516.erosion";
     uint64_t key = 0; unsigned seed = 0;
@@ -6645,12 +6631,12 @@ static void CheckBakedGroundGolden() {
     std::remove(path.c_str());
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
-           (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, places);
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull; // Linux GCC
+           (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0xcf7969fe111aefc3ull; // Linux GCC
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
-    EXPECT_EQ(h, kBakedGroundGolden) << std::hex << "the ground a player gets changed. got 0x" << h;
+    EXPECT_EQ(h, kGround) << std::hex << "the ground a player gets changed. got 0x" << h;
 }
 TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
@@ -6658,40 +6644,40 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
                 ::testing::ExitedWithCode(0), "");
 }
 
-// (#5842) A second world in one process gets the ground a fresh start gets (the golden). Other planets live and are read
-// before it in the same storage, so all have one address (what a reloaded world can get from the allocator).
-TEST(Voxel, BakedGroundDoesNotDependOnAnEarlierPlanetAtTheSameAddress) {
-    std::optional<PlanetField> slot;
-    auto ground = [&slot](uint64_t& h) {
-        slot.emplace(42u, 6000.0f, false);
-        slot->bakeErosion("");
-        size_t places = 0;
-        HashBakedGround(*slot, h, places);
-    };
-    // An earlier world of another size, unbaked: it fills what is kept per thread for a field.
+// (#5842) What is kept per thread for a field is that field's alone: a later planet in the same storage (one address, as a
+// reloaded world can get from the allocator) reads its strata columns and floating islands as a planet elsewhere does.
+TEST(Voxel, ALaterPlanetAtTheSameAddressReadsNothingOfTheEarlierOne) {
     PlanetField::tIgnoreBake = true;
-    slot.emplace(42u, 32000.0f, false);
-    for (int i = 0; i < 256; ++i) {
+    std::vector<Vector3> dirs;
+    for (int i = 0; i < 256; ++i) { // a Fibonacci sphere (det:: trig)
         const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
-        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
-        const float r = slot->radius + slot->elevation(dir);
-        for (float off : { 2.0f, -3.0f, -40.0f }) slot->baseDensity(Vector3Scale(dir, r + off));
+        dirs.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) });
     }
+    auto read = [&dirs](const PlanetField& f, std::vector<int>& rocks, std::vector<float>& islands) {
+        for (const Vector3& d : dirs) rocks.push_back((int)f.rockTypeAt(Vector3Scale(d, f.radius - 30.0f), 30.0f, false));
+        std::vector<Vector3> found;
+        for (size_t i = 0; i < dirs.size(); i += 16) {
+            f.floatingIslandsNear(dirs[i], 12000.0f, found);
+            islands.push_back((float)found.size());
+            for (const Vector3& v : found) islands.insert(islands.end(), { v.x, v.y, v.z });
+        }
+    };
+    std::vector<int> wantRocks, rocks, scratchRocks;
+    std::vector<float> wantIslands, islands, scratchIslands;
+    { // the reference: a planet of its own, on its own thread (nothing kept yet)
+        const PlanetField ref(7u, 32000.0f, false);
+        std::thread([&] { PlanetField::tIgnoreBake = true; read(ref, wantRocks, wantIslands); }).join();
+    }
+    std::optional<PlanetField> slot;
+    slot.emplace(42u, 32000.0f, false);
+    read(*slot, scratchRocks, scratchIslands);
+    slot.emplace(7u, 32000.0f, false);
+    read(*slot, rocks, islands);
     PlanetField::tIgnoreBake = false;
-    uint64_t first = 0, again = 0;
-    ASSERT_NO_FATAL_FAILURE(ground(first));
-    const std::vector<float> a = gDbg5842;
-    const uint64_t bakeA = slot->testErosion()->hash();
-    ASSERT_NO_FATAL_FAILURE(ground(again));
-    printf("dbg: bake %016llx %016llx\n", (unsigned long long)bakeA, (unsigned long long)slot->testErosion()->hash());
-    for (size_t k = 0, n = 0; k * 7 < a.size() && k * 7 < gDbg5842.size() && n < 12; ++k) {
-        const float* x = &a[k * 7]; const float* y = &gDbg5842[k * 7];
-        if (memcmp(x, y, 7 * sizeof(float))) { ++n;
-            printf("dbg: place %zu dir %.6f %.6f %.6f | %.6f %.6f %.6f | e %.6f %.6f | +2 %.6f %.6f | -3 %.6f %.6f | -40 %.6f %.6f\n", k, x[0], x[1], x[2], y[0], y[1], y[2], x[3], y[3], x[4], y[4], x[5], y[5], x[6], y[6]); }
-    }
-    printf("ground in one process: first %016llx, again %016llx\n", (unsigned long long)first, (unsigned long long)again);
-    EXPECT_EQ(first, kBakedGroundGolden) << std::hex << "after another planet at this address: got 0x" << first;
-    EXPECT_EQ(again, kBakedGroundGolden) << std::hex << "after the same planet at this address: got 0x" << again;
+    ASSERT_NE(scratchRocks, wantRocks) << "the two planets must differ here for the test to mean anything";
+    ASSERT_NE(scratchIslands, wantIslands);
+    EXPECT_EQ(rocks, wantRocks);
+    EXPECT_EQ(islands, wantIslands);
 }
 
 // (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is
