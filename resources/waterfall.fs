@@ -20,10 +20,17 @@ uniform int s0Sheet;
 
 out vec4 finalColor;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// (#6038) An integer hash, the same on every GPU. p is in [0, 32) (cell).
+float hash(vec2 p)
+{
+    uvec2 c = uvec2(p);
+    uint h = c.x * 73856093u ^ c.y * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 // (#4843) The lattice repeats every 32 cells, so every scroll below is unchanged when the clock wraps
 // (kWaterfallClockPeriod, src/engine/animclock.h: check a new scroll rate there).
-float cell(vec2 i) { return hash(mod(i, 32.0)); }
+float cell(vec2 i) { return hash(mod(i + 0.5, 32.0)); }
 float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
