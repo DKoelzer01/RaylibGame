@@ -6,8 +6,8 @@ area: water
 topics: [shallow-water, swe, seam, scenes]
 status: draft
 confidence: code-verified
-paths: [src/engine/swe.h, src/engine/swe.cpp, src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_reach.h, src/engine/swe_reach.cpp, src/engine/swe_scenes.h, src/engine/swe_scenes.cpp, src/engine/swe_tier.h, src/engine/swe_tier.cpp, src/engine/swedbg.h, src/engine/swedbg.cpp, src/engine/ipbf_solver.h]
-sources: ["#4176", "#4339"]
+paths: [src/engine/swe.h, src/engine/swe.cpp, src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_reach.h, src/engine/swe_reach.cpp, src/engine/swe_scenes.h, src/engine/swe_scenes.cpp, src/engine/swe_tier.h, src/engine/swe_tier.cpp, src/engine/swedbg.h, src/engine/swedbg.cpp, src/engine/ipbf_solver.h, src/engine/swe_carry.cpp, src/engine/s0sites.cpp]
+sources: ["#4176", "#4339", src/engine/swe_carry.cpp:Hybrid::carry, src/engine/s0sites.cpp:Site::swapIn, "#5814"]
 supersedes: []
 verified: 2026-12-22 24aa82a6 kbw-factcheck
 ---
@@ -23,6 +23,10 @@ verified: 2026-12-22 24aa82a6 kbw-factcheck
 ## Seam - `Coupled` (swe3d.h; swe3d.cpp)
 
 `Grid&` + `Cells&` + box origin (ox, oy): box cell (i, j, *) sits over 2D column (ox+i, oy+j). `autoPorts(lateral, down)` joins the side and bottom faces to external columns; `step`/`substep` step both sides in lockstep; `seamErrorUm()` = 2D seam ledger + 3D port ledger (swe3d.h); `externalFor` maps a 2D column to its `External`.
+
+## S0 window moves - src/engine/swe_carry.cpp
+
+`Hybrid::carryColumns` / `Hybrid::carry` take the columns a new window shares with the old one over the same rock, with momentum (`Grid::carry`, `TierMask::carry`, `Cells::adoptPorts`, the rebinding `Coupled` constructor). Caller: `s0sites::Site::swapIn`. Add new per-box, per-grid or per-mask sim state to carry as well as to `Hybrid::adopt` (absorb/crop), or it restarts at a window move. Do not call `evaluate()` after a carry: the next tick does, and an extra one ages the mask's counters. Tests: SweCarry.*, `S0Sites.ARiverWithAFallFlowsOnThroughTenMoves` (s0sites.cpp).
 
 ## Reach scenes A-D - src/engine/swe_reach.{h,cpp}
 
