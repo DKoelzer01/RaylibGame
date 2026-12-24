@@ -73,7 +73,7 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
 // Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
 // both from the ground and the water levels.
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
-          const std::vector<float>& waterLevel, bool countVoids, JobSystem* js, int threads) {
+          const std::vector<float>& waterLevel, const std::vector<float>& elev, bool countVoids, JobSystem* js, int threads) {
     const int nx = out.nx, ny = out.ny;
     const float R = field.radius;
     struct Col { float elev, top, bed; };
@@ -94,7 +94,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         for (int i = 0; i < nx; ++i) {
             const Vector3 d = out.columnDir(i, j, R);
             Col& col = cols[(size_t)j * nx + i];
-            col.elev = field.elevation(d, 0.0f);
+            col.elev = elev[(size_t)j * nx + i];
             PlanetField::Column3D c3 = field.terrain3DColumn(d, col.elev);
             c3.river = field.riverChannel(d);
             auto ground = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, &c3) >= ISO_LEVEL; };
@@ -325,6 +325,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     // water out to the pool's rim (the fall record's radius).
     std::vector<float> level((size_t)out.nx * out.ny, -1e9f);
     std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
+    std::vector<float> elev(level.size()); // the generated surface, for the sea here and the ground in Fill
     out.river.assign(level.size(), RiverColumn{});
     const RiverNetwork* net = field.rivers();
     Rows(out.ny, js, threads, [&](int j) {
@@ -332,10 +333,11 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
         for (int i = 0; i < out.nx; ++i) {
             const size_t q = (size_t)j * out.nx + i;
             const Vector3 d = out.columnDir(i, j, R);
+            elev[q] = field.elevation(d, 0.0f);
             const PlanetField::WaterSource ws = field.waterSourceAt(d);
             // The sea has no source of its own: generated ground under sea level holds still water up to it (a lake's kind),
             // unless a higher water stands there (#5987).
-            if ((!ws.kind || ws.level < 0.0f) && field.elevation(d, 0.0f) < 0.0f) { level[q] = 0.0f; kind[q] = 2; continue; }
+            if ((!ws.kind || ws.level < 0.0f) && elev[q] < 0.0f) { level[q] = 0.0f; kind[q] = 2; continue; }
             if (!ws.kind) continue; // no source: not within a river's half width either (a river's reaches 1.05 of it)
             level[q] = ws.level; kind[q] = (uint8_t)ws.kind;
             float lake, outside;
@@ -345,7 +347,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
             out.river[q] = { Vector3DotProduct(hit.down, out.east), Vector3DotProduct(hit.down, out.north), 2.0f * hit.halfWidth, hit.depth, hit.slope };
         }
     });
-    Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids, js, threads);
+    Fill(field, deltas, out, rect.floorM, rect.nz, level, elev, rect.countVoids, js, threads);
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
         if (!kind[q]) continue;

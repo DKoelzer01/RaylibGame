@@ -88,12 +88,16 @@ SCENARIO("world/s0-sea") {
 
         // The sea: columns with no river, lake or pond source whose generated ground and bed are over 1 m under sea level.
         std::vector<char> sea((size_t)kWindow * kWindow, 0);
-        int count = 0, shortOf = 0, river = 0;
+        int count = 0, shortOf = 0, river = 0, land = 0, landWet = 0;
         for (int j = 0; j < kWindow; ++j)
             for (int i = 0; i < kWindow; ++i) {
                 const size_t q = (size_t)j * kWindow + i;
                 const float bed = kFloorM + (float)((double)t.bedUm[q] * 1e-6);
                 river += t.riverUm[q] > 0;
+                if (f.elevation(t.columnDir(i, j, R), 0.0f) >= 0.0f && !f.waterSourceAt(t.columnDir(i, j, R)).kind) {
+                    ++land;
+                    landWet += t.lakeUm[q] != 0;
+                }
                 if (bed > -1.0f || f.elevation(t.columnDir(i, j, R), 0.0f) > -1.0f || f.waterSourceAt(t.columnDir(i, j, R)).kind) continue;
                 sea[q] = 1;
                 ++count;
@@ -103,6 +107,8 @@ SCENARIO("world/s0-sea") {
         c.metric("river columns", (float)river);
         c.check("the rectangle has sea", count > 100, std::to_string(count));
         c.check("every sea column holds water up to sea level", shortOf == 0, std::to_string(shortOf) + " of " + std::to_string(count) + " short");
+
+        c.check("dry land stays dry", land > 100 && landWet == 0, std::to_string(landWet) + " wet of " + std::to_string(land));
 
         // The window over it.
         const PlanetField* field = c.field;
