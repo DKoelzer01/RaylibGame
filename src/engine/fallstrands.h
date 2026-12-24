@@ -2,13 +2,14 @@
 #define FALLSTRANDS_H
 
 // (#5756) Geometry of S0's falls from its snapshot, for the old waterfall sheet's material: CPU only, no GL. Drawing only
-// shows the simulated water: one sheet per contiguous run of wet lip faces, as wide as those faces, following each face's
-// water down every step under it, and only once it has reached the bottom. Vertices are in the snapshot's box frame,
-// metres. No smoothing of q over time.
+// shows the simulated water: a face with full flow is as wide as the face and joins its full neighbours in one sheet, a
+// face with less (#6033) is a strip of its own, as wide as Share of its flow. Each follows its face's water down every
+// step under it, and only once it has reached the bottom. Vertices are in the snapshot's box frame, metres.
 
 #include "s0snapshot.h"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <utility>
@@ -28,6 +29,13 @@ constexpr float kDropStepM = 1.0f;     // ground this far under a landing is ano
 struct Vertex {
     float x = 0, y = 0, z = 0;
 };
+
+// (#6033) How much of a full sheet a face with flow q (m^2/s) draws, 0..1: its share of the face's width, and what
+// waterfall.fs takes its opacity and whiteness from.
+constexpr float kFullQ = 0.2f;    // GUESS: from here the whole face
+constexpr float kShareExp = 0.6f; // GUESS
+constexpr float kSmoothS = 0.3f;  // q is smoothed over about this long
+inline float Share(float q) { return q >= kFullQ ? 1.0f : q > 0 ? std::pow(q / kFullQ, kShareExp) : 0.0f; }
 
 // (#6014) The drawn bend of a river down to a lip, the same for the surface (s0surface.h) and the sheets: metres the water
 // is drawn below its level, behindM before the lip face. Drawing only. Linear between columns, as the surface's quads are.
@@ -55,7 +63,8 @@ inline float DrawnLift(float groundM, float bedM, float depthM) {
 
 struct Sheet {
     uint8_t face = s0snap::kWest; // the lip faces' direction
-    int faces = 0;                // wet lip faces side by side: the sheet is that many columns wide
+    int faces = 0;                // wet lip faces side by side
+    float share = 1;              // Share of the flow; under 1 only for a sheet of one face
     // (kRows + 1) rows, faces + 1 vertices each, lower x or y first: v[r * (faces + 1) + k]. Row 0 lies kOverlapM behind
     // the lip, row 1 on the lip, the last on the foot.
     std::vector<Vertex> v;
@@ -64,7 +73,7 @@ struct Sheet {
     std::vector<float> depth, velX, velY; // faces + 1: the lip columns' water
     std::vector<std::pair<int, int>> lipColumn; // faces: (i, j) of the top lip
     std::vector<uint32_t> lips;   // LipKey of every face the sheet hangs from, lower steps too
-    float widthM = 0, dropM = 0;  // faces * cellM; mean fall from lip to foot
+    float widthM = 0, dropM = 0;  // faces * cellM * share; mean fall from lip to foot
     Vertex foot;                  // the middle of the foot row
 };
 
@@ -80,6 +89,8 @@ struct Fall {
     int64_t tick = 0;
     Path path{};
     std::vector<uint32_t> lips{};
+    float q = 0;       // the top lip's flow, smoothed
+    int64_t qTick = 0; // when
 };
 using Landed = std::map<uint32_t, Fall>;
 

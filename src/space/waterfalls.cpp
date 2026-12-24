@@ -159,9 +159,13 @@ namespace {
     constexpr float kFoamReach = 1.5f;  // its foam disc over the old sheet's size, which looked small on S0's pool (capture job 1659)
     constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
     struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, depth; }; // n: body-local
-    struct S0Fall { Frame fr; DVec3 foot; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
+    struct S0Fall { Frame fr; DVec3 foot; size_t end, bandEnd; float share; }; // one sheet: s0Verts, s0Band up to their ends
+    struct S0Band { DVec3 pos; float u, across, g; }; // (#6033) foam along the foot line: u metres, across -1..1, g opacity
+    // Its profile {m downstream of the foot, m over it, across}: up against the sheet's end, then out over the pool.
+    constexpr float kBand[3][3] = { { 0.05f, 0.6f, -1.0f }, { 0.3f, 0.2f, 0.0f }, { 1.8f, 0.05f, 1.0f } }; // GUESS
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
+    std::vector<S0Band> s0Band;           // triangles, body-local
     uint64_t s0Generation = 0;            // of the s0surface::Source whose tick s0Verts holds; 0: none
     int64_t s0Tick = -1;
     int s0Logged[3] = { -1, -1, -1 };     // drops, sheets, triangles last logged
@@ -175,7 +179,7 @@ namespace {
     }
 
     void ForgetS0Falls() {
-        s0Generation = 0; s0Tick = -1; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
+        s0Generation = 0; s0Tick = -1; s0Verts.clear(); s0Band.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
     }
 
     // (#6029) True: S0 holds the water at this fall's lip, in the test spot's box (while S0's falls are drawn) or in the
@@ -220,6 +224,7 @@ namespace {
         s0Sheets = fallstrands::Build(snap, src.groundUm ? *src.groundUm : none, s0Landed);
         auto local = [&](const fallstrands::Vertex& v) { return s0surface::Local(src, v.x, v.y, v.z); };
         s0Verts.clear();
+        s0Band.clear();
         s0Falls.clear();
         for (const fallstrands::Sheet& sh : s0Sheets) {
             const int n = sh.faces;
@@ -246,7 +251,21 @@ namespace {
                     put(r, k); put(r, k + 1); put(r + 1, k + 1);
                     put(r, k); put(r + 1, k + 1); put(r + 1, k);
                 }
-            s0Falls.push_back({ fr, local(foot), s0Verts.size() });
+            // (#6033) foam hides the join with the pool along the whole foot, fading out just past the sheet's two ends
+            const float past = 0.1f + 0.5f * sh.share;
+            const auto band = [&](int k, int row) { // k: -1 and n + 1 are the faded ends
+                const fallstrands::Vertex& v = sh.v[(size_t)fallstrands::kRows * (n + 1) + std::clamp(k, 0, n)];
+                const float side = k < 0 ? -past : k > n ? past : 0.0f;
+                const DVec3 at = local(v) + DVec3(Vector3Add(Vector3Add(Vector3Scale(fr.across, side), Vector3Scale(fr.down, kBand[row][0])),
+                                                             Vector3Scale(fr.up, kBand[row][1])));
+                s0Band.push_back({ at, (alongY ? v.y : v.x) + side, kBand[row][2], side != 0 ? 0.0f : 0.35f + 0.65f * sh.share });
+            };
+            for (int k = -1; k <= n; ++k)
+                for (int row = 0; row < 2; ++row) {
+                    band(k, row); band(k + 1, row); band(k + 1, row + 1);
+                    band(k, row); band(k + 1, row + 1); band(k, row + 1);
+                }
+            s0Falls.push_back({ fr, local(foot), s0Verts.size(), s0Band.size(), sh.share });
         }
         const int now[3] = { (int)snap.drop.size(), (int)s0Sheets.size(), (int)s0Verts.size() / 3 };
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
@@ -275,19 +294,30 @@ namespace {
         SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
         BeginShaderMode(shader.shader);
         rlBegin(RL_TRIANGLES);
-        size_t at = 0;
+        size_t at = 0, atBand = 0;
         for (const S0Fall& fall : s0Falls) {
+            // (#6033) alpha: over half marks the sheet (foam: 0), the rest its share of the flow
+            const unsigned char a8 = (unsigned char)(128.0f + 127.0f * fall.share);
             for (; at < fall.end; ++at) {
                 const S0Vertex& v = s0Verts[at];
                 const Vector3 n = p->dirToWorld(v.n);
                 const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
                 // r the fraction fallen and g opacity, as the old sheet; b: the lip's depth, 255 = 1 m or more (s0Sheet)
-                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.depth), 255);
+                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.depth), a8);
                 rlNormal3f(n.x, n.y, n.z);
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
             }
-            PutFoam(world, *p, fall.fr, fall.foot, 255, 255, kFoamReach);
+            PutFoam(world, *p, fall.fr, fall.foot, (unsigned char)(255.0f * (0.35f + 0.65f * fall.share)), 255, kFoamReach);
+            const Vector3 up = p->dirToWorld(fall.fr.up);
+            for (; atBand < fall.bandEnd; ++atBand) {
+                const S0Band& v = s0Band[atBand];
+                const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
+                rlColor4ub(0, (unsigned char)(255.0f * v.g), 0, 0); // r 0: the band (the disc: 255)
+                rlNormal3f(up.x, up.y, up.z);
+                rlTexCoord2f(v.u, v.across);
+                rlVertex3f(q.x, q.y, q.z);
+            }
             ++drawnLast;
         }
         rlEnd();
@@ -365,7 +395,9 @@ void Waterfalls_Update(Scene& world, float dt) {
         }
         for (const S0Fall& fall : s0Falls) {
             const Vector3 footL = { (float)fall.foot.x, (float)fall.foot.y, (float)fall.foot.z };
-            if (Vector3Distance(footL, cam) <= kMistRange) EmitFootSpray(*p, fall.fr, footL);
+            // (#6033) less flow, fewer puffs
+            if (Vector3Distance(footL, cam) <= kMistRange && GetRandomValue(0, 99) < (int)(100.0f * fall.share))
+                EmitFootSpray(*p, fall.fr, footL);
         }
     }
     // (#1242) The roar of the nearest falls (audio v2): at the pool, as loud as the fall is powerful, deeper the bigger.
