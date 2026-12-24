@@ -1,5 +1,5 @@
 // world/rift-arch-b-view (#3859): the grey box of the large rift arch at Terra's first rift end (seed 42), with a
-// 1.75 m brick marker (player-sized) beside it, seen from 10, 50 and 200 m at eye height.
+// 1.75 m brick marker (player-sized) beside it, seen from 10, 50 and 200 m at eye height, from both faces.
 // Run with --scenario-no-record and the recorder's own flags; the recording starts on cue.
 #include "scenario.h"
 #include "player.h"
@@ -107,8 +107,9 @@ SCENARIO("world/rift-arch-b-view") {
         Look(c, 10.0f);
         return c.t > 3.0 && WorldIdle();
     });
-    for (const int dist : { 10, 50, 200 }) {
-        s.step(TextFormat("seen from %d m", dist), 120.0, [dist](ScenarioCtx& c) {
+    // Negative: the same distance from the other face (where the first face is in shade, the sun is in front here).
+    for (const int dist : { 10, 50, 200, -10, -50, -200 }) {
+        s.step(TextFormat("seen from %s %d m", dist < 0 ? "behind" : "the front", std::abs(dist)), 120.0, [dist](ScenarioCtx& c) {
             if (!S.any) return true;
             Look(c, (float)dist);
             static double since = -1.0;
@@ -120,7 +121,7 @@ SCENARIO("world/rift-arch-b-view") {
                 c.cue();
             }
             if (c.t < since + 4.0) return false;
-            c.grab(TextFormat("arch-b-%dm", dist));
+            c.grab(TextFormat("arch-b-%s%dm", dist < 0 ? "back-" : "", std::abs(dist)));
             return true;
         });
     }

@@ -30,6 +30,7 @@
 #include "envflag.h" // (#3159) RAYLIBGAME_STRUCTURE_PLANS
 #include "world.h"
 #include "worldtypes.h"
+#include "worldgenparams.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -552,6 +553,7 @@ bool SpotOk(const PlanetField& pf, Vector3 dir, Int3 size, const char** why) {
 Int3 SiteSize(const Set& S) {
     if (S.pool == "ruin") return { 56, 56, 56 };
     if (S.pool == "camp") return { 48, 48, 48 };
+    if (S.kind == "rift_b") return { 32, S.size.y, 32 }; // (#3859) 16 m square: the arch with its paved ground
     return S.size;
 }
 // The body's start (where a new game spawns): the keep-out and the ring sites are measured from it.
@@ -1589,7 +1591,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     // Steepness over the footprint's corners; the structure stands on the lowest of them.
     const float half = 0.5f * kCellSize * std::max(S.size.x, S.size.z);
     const float lo = LowestGround(pf, site.dir, S.size, e); // (the footprint's rise is SpotOk's)
-    if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
+    if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.kind == "rift_b" ? SiteSize(S) : S.size, &why)) { lastSkip = why; return -1; }
     const bool only = tile == kGateTile || tile == kRiftTile || tile == kRiftTile + 1; // (#3861)
     const char* held = force ? nullptr : SiteHeld(body, ground, S, only);
     if (!held && !force && GroundChanged(body, ground, S)) held = "dug or levelled ground";
@@ -4088,33 +4090,36 @@ TEST(Structures, RiftArchBSetLoads) {
     EXPECT_EQ(s.sockets.back().first, "keystone");
 }
 
-// (#3859) Measurement, not for merging: rift ends found with a 16 x 16 m footprint, and the build's main-thread cost.
+// (#3859) Measurement, not for merging: how many dry spots of real Terra (baked land, as generateWorld makes it) pass
+// the site check, by footprint, and whether both rift ends are found.
 TEST(Structures, RiftArchBMeasure) {
     Ensure();
     int bi = -1;
     for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift_b") bi = i;
     ASSERT_GE(bi, 0);
-    const Int3 real = sets[bi].size;
+    EXPECT_EQ(SiteSize(sets[bi]).x, 32);
     setenv("RAYLIBGAME_RIFT_ARCH", "rift_b", 1);
-    for (const uint32_t seed : { 42u, 2554u, 7u, 1u, 1000u }) {
-        PlanetField pf(seed, 60000.0f, false);
-        pf.foliageSeed = 4242u;
-        const Vector3 start = pf.findSpawnDir(seed);
-        for (const int cells : { 4, 32 }) { // 2 m and 16 m square
-            sets[bi].size = { cells, real.y, cells };
-            const RiftPair pair = RiftPairFind(pf, start);
-            int dry = 0, ok = 0;
-            uint32_t h = seed;
-            for (int n = 0; n < 2000; ++n) {
-                const float z = Unit(h) * 2.0f - 1.0f, phi = Unit(h) * 2.0f * PI, r = sqrtf(std::max(0.0f, 1.0f - z * z));
-                const Vector3 d{ cosf(phi) * r, sinf(phi) * r, z };
-                if (Wet(pf, d)) continue;
-                ++dry;
-                if (SpotOk(pf, d, SiteSize(sets[bi]), nullptr)) ++ok;
-            }
-            printf("RIFTB seed %u foot %d cells: ends %d%d, spots %d of %d dry\n", seed, cells, pair.ends[0].any, pair.ends[1].any, ok, dry);
+    for (const uint32_t world : { 42u, 2554u, 7u, 1u, 1000u }) {
+        unsigned int ts = 0; float radius = 0.0f;
+        ASSERT_TRUE(WorldGen_StartPlanet(world, ts, radius));
+        PlanetField pf(ts, radius, false);
+        pf.bakeErosion("");
+        pf.rivers();
+        pf.foliageSeed = ts ^ 0x7aee5u;
+        const Vector3 start = pf.findSpawnDir(ts);
+        const RiftPair pair = RiftPairFind(pf, start);
+        const int cells[3] = { 4, 24, 32 }; // 2, 12 and 16 m squares
+        int dry = 0, ok[3] = { 0, 0, 0 };
+        uint32_t h = world;
+        for (int n = 0; n < 20000; ++n) {
+            const float z = Unit(h) * 2.0f - 1.0f, phi = Unit(h) * 2.0f * PI, r = sqrtf(std::max(0.0f, 1.0f - z * z));
+            const Vector3 d{ cosf(phi) * r, sinf(phi) * r, z };
+            if (Wet(pf, d)) continue;
+            ++dry;
+            for (int k = 0; k < 3; ++k) if (SpotOk(pf, d, { cells[k], 1, cells[k] }, nullptr)) ++ok[k];
         }
-        sets[bi].size = real;
+        printf("RIFTB world %u terrain %u radius %.0f baked %d: ends %d%d, dry %d of 20000, pass 2m %d, 12m %d, 16m %d\n",
+               world, ts, radius, (int)pf.caveBaked(), pair.ends[0].any, pair.ends[1].any, dry, ok[0], ok[1], ok[2]);
     }
     unsetenv("RAYLIBGAME_RIFT_ARCH");
 }
