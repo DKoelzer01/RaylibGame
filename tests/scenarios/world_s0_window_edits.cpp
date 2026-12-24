@@ -173,6 +173,25 @@ double DepthAt(const Site& k, float s) {
     return deep;
 }
 
+// Where the water is round the wall. Left and right as the clip's camera sees it, from downstream: left is +t.
+void Where(ScenarioCtx& c, const Site& k, double waterS) {
+    const PlanetField& f = *c.field;
+    double surf = 0; // the pool's surface 3 m upstream, over the bed at the wall
+    for (float t = -std::floor(k.halfWidth); t < k.halfWidth; t += 1.0f) {
+        const double d = VolumeM3(k, -3.5f, -2.5f, t, t + 1.0f);
+        if (d > 0.05) surf = std::max(surf, (double)(Ground(f, k, -3.0f, t + 0.5f) - k.bed) + d);
+    }
+    const float lo = (float)k.tLo, hi = (float)k.tHi, back = (float)k.back;
+    char t[400];
+    snprintf(t, sizeof t, "where +%.0f s: pool surface %.2f m; beside the pool L %.1f R %.1f m3, above its side walls' ends L %.1f R %.1f; "
+             "0.75..6 m below: beyond L end %.1f, inside L end %.1f, middle %.1f, inside R end %.1f, beyond R end %.1f", waterS, surf,
+             VolumeM3(k, -back, -0.75f, hi + 1.0f, hi + 15.0f), VolumeM3(k, -back, -0.75f, lo - 15.0f, lo - 1.0f),
+             VolumeM3(k, -back - 15.0f, -back, hi + 1.0f, hi + 15.0f), VolumeM3(k, -back - 15.0f, -back, lo - 15.0f, lo - 1.0f),
+             VolumeM3(k, 0.75f, 6.0f, hi, hi + 15.0f), VolumeM3(k, 0.75f, 6.0f, hi - 5.0f, hi), VolumeM3(k, 0.75f, 6.0f, lo + 5.0f, hi - 5.0f),
+             VolumeM3(k, 0.75f, 6.0f, lo, lo + 5.0f), VolumeM3(k, 0.75f, 6.0f, lo - 15.0f, lo));
+    c.note(t);
+}
+
 int64_t MassErrorUm() {
     s0world::Wait();
     const s0world::World* w = s0world::Active();
@@ -301,6 +320,11 @@ SCENARIO("world/s0-window-dam") {
                 }
             }
         c.metric("blocks in the side walls", placed - across, "");
+        char g[240];
+        snprintf(g, sizeof g, "ground over the wall's bed: at the L end %.2f, R end %.2f, at the side walls' upstream ends L %.2f R %.2f m; signS %.0f",
+                 Ground(f, k, 0, (float)k.tHi) - k.bed, Ground(f, k, 0, (float)k.tLo) - k.bed, Ground(f, k, -(float)k.back, (float)k.tHi) - k.bed,
+                 Ground(f, k, -(float)k.back, (float)k.tLo) - k.bed, signS);
+        c.note(g);
         c.check("every block placed", refusedParts == 0, std::to_string(refusedParts));
         st->tick0 = Ticks();
         return true;
@@ -344,7 +368,8 @@ SCENARIO("world/s0-window-dam") {
         char t[160];
         snprintf(t, sizeof t, "drain +%.0f s water: below %.2f m3, %+.2f m3 in 5 s", simS, below, change);
         c.note(t);
-        if (std::fabs(change) >= kStillM3 && simS < 300.0) {
+        Where(c, st->at, simS);
+        if ((std::fabs(change) >= kStillM3 || simS < 70.0) && simS < 300.0) {
             st->mark = (double)now;
             st->markBelow = below;
             return false;
