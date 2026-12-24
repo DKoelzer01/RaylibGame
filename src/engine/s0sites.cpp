@@ -2,6 +2,7 @@
 #include "jobsystem.h"
 #include "net.h"
 
+#include <string>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -539,7 +540,9 @@ void Site::swapIn(Built b) {
         h->setSourceMm3s(q.i, q.j, q.rate);
         srcRate += q.rate;
     }
-    h->setJobs(jobs);
+    // diagnostic: RAYLIBGAME_DIAG_S0=serial steps the window on the step's one worker (builds stay on the pool)
+    const char* diag = std::getenv("RAYLIBGAME_DIAG_S0");
+    h->setJobs(diag && std::string(diag) == "serial" ? nullptr : jobs);
     if (keep.empty()) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
     builtAt = h->tickNo();
     if (shifted) ++nMoves;

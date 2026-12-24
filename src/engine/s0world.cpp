@@ -9,6 +9,8 @@
 #include "voxel.h"
 #include "world.h"
 
+#include <string>
+#include <cstdlib>
 #include <raymath.h>
 #include <algorithm>
 #include <atomic>
@@ -152,6 +154,8 @@ struct World::Sim {
     }
 
     bool pausing = false; // diagnostic (perf/s0-walk-offmain only)
+    // diagnostic: RAYLIBGAME_DIAG_S0=nostep freezes the water after 200 ticks (window moves and snapshots go on)
+    const bool noStep = std::getenv("RAYLIBGAME_DIAG_S0") && std::string(std::getenv("RAYLIBGAME_DIAG_S0")) == "nostep";
     std::chrono::steady_clock::time_point pauseStart;
 
     void tick(JobSystem&) { // the Site has its pool already
@@ -167,6 +171,7 @@ struct World::Sim {
         }
         if (pausing) DiagPause(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pauseStart).count());
         pausing = false;
+        if (noStep && site->window() && site->window()->tickNo() >= 200) return;
         site->tick();
     }
 

@@ -183,6 +183,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     }
     out(facts);
     c.note(phase + ": " + facts);
+    if (f) std::fprintf(f, "%s PROFILE %s %s\n", mode.c_str(), phase.c_str(), j.c_str()); // every zone, for off/on diffs
     if (ran) { // tick zones include the stalled calls of a build, which run no tick: divide by ticks run
         const std::string sim = "sim (tick+snapshot) " + std::to_string((tickMs + snapMs) / (double)ran) + " ms per 25 ms tick (limit 25)";
         out(sim);
@@ -195,7 +196,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
         out(p);
         c.note(phase + ": " + p);
     }
-    if (mode != "off" && phase == "walk") {
+    if (mode != "off" && mode != "nostep" && phase == "walk") {
         c.check("S0 water beside the walk", st.wet > 0, facts);
         c.check("more than 1000 ticks walked", ran > 1000, std::to_string(ran));
     }
@@ -205,7 +206,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
 }
 
 bool Ready(const std::string& mode) {
-    if (mode == "window") return s0world::Active() && s0world::Active()->view().now && s0world::Active()->view().now->tick >= 200;
+    if (mode != "off") return s0world::Active() && s0world::Active()->view().now && s0world::Active()->view().now->tick >= 200;
     return true;
 }
 
@@ -219,7 +220,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
     s.step("at the river", 300.0, [st, mode](ScenarioCtx& c) {
         if (!st->placed) {
             std::remove(("s0cost_" + mode + ".txt").c_str());
-            if (mode == "window") s0world::SetMaker(PlanetMaker());
+            if (mode != "off") s0world::SetMaker(PlanetMaker());
             MakePath(c, *st);
             const Point& p = At(*st, 0.0f);
             player.placeAt(c.world, *c.body, c.body->toWorld(Beside(c, p, p.half + kBankM, 0.5f)));
@@ -253,4 +254,13 @@ SCENARIO("world/s0-cost-off") { Cost(s, "off"); }
 SCENARIO("world/s0-cost-window") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     Cost(s, "window");
+}
+// The walk split (#5655): the water frozen (nostep), and stepped on one worker (serial).
+SCENARIO("world/s0-cost-nostep") {
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_DIAG_S0", "nostep" } };
+    Cost(s, "nostep");
+}
+SCENARIO("world/s0-cost-serial") {
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_DIAG_S0", "serial" } };
+    Cost(s, "serial");
 }
