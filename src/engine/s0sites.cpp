@@ -75,96 +75,6 @@ uint64_t Mix(uint64_t h, uint64_t v) { // FNV-1a over v's bytes
 }
 constexpr uint64_t kHashStart = 0xcbf29ce484222325ull;
 
-// Does a river column go toward this side, by its major direction or its minor one?
-bool Crosses(const Column& c, Flow f) { return c.flow == f || c.cross == f; }
-
-// The river's own level where it leaves the window, um: its steady profile over the kBeyond m past the window's sides, down to
-// the river table's level there or to the lake it ends in. A fact of the place: the same whichever window asks. (Held to the
-// table's level at the side itself, the river stood up to 0.3 m off there, and that reach filled or fell when the window had
-// moved on.) By window column; -1: none found, empty: the river goes nowhere out there.
-constexpr int kBeyond = 64;
-std::vector<int64_t> OutletLevels(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Column>& col,
-                                  const std::vector<int>& outlets) {
-    const int W = cfg.window, E = W + 2 * kBeyond;
-    std::map<std::pair<int, int>, std::vector<Column>> chunks;
-    auto inWindow = [&](int x, int y) { return x >= kBeyond && y >= kBeyond && x < kBeyond + W && y < kBeyond + W; };
-    auto look = [&](int x, int y) -> const Column* { // null: outside the region or the ground looked at
-        const int i = ox + x - kBeyond, j = oy + y - kBeyond;
-        if (x < 0 || y < 0 || x >= E || y >= E || i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return nullptr;
-        if (inWindow(x, y)) return &col[(size_t)(y - kBeyond) * W + (x - kBeyond)];
-        std::vector<Column>& c = chunks[{ i / kChunk, j / kChunk }];
-        if (c.empty()) {
-            c.resize((size_t)kChunk * kChunk);
-            src.chunk(i / kChunk, j / kChunk, c.data());
-        }
-        return &c[(size_t)(j % kChunk) * kChunk + i % kChunk];
-    };
-    ProfileIn in;
-    in.W = E;
-    in.bedUm.assign((size_t)E * E, cfg.layers * kCellUm);
-    in.rateMm3s.assign((size_t)E * E, 0);
-    in.levelUm.assign((size_t)E * E, -1);
-    std::vector<int> reached;
-    auto add = [&](int x, int y, const Column& c) {
-        const size_t q = (size_t)y * E + x;
-        if (in.rateMm3s[q] > 0 || c.riverMm3s <= 0) return;
-        in.rateMm3s[q] = c.riverMm3s;
-        in.bedUm[q] = std::min(swe::SnapBedUm(std::max<int64_t>(0, c.bedUm), kCellUm), cfg.layers * kCellUm);
-        reached.push_back((int)q);
-    };
-    for (const int q : outlets) add(q % W + kBeyond, q / W + kBeyond, col[(size_t)q]);
-    static const struct { Flow f; int dx, dy; } way[4] = { { Flow::West, -1, 0 }, { Flow::East, 1, 0 }, { Flow::South, 0, -1 }, { Flow::North, 0, 1 } };
-    for (size_t n = 0; n < reached.size(); ++n) {
-        const int q = reached[n], x = q % E, y = q / E;
-        const Column c = *look(x, y);
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx)
-                if (!inWindow(x + dx, y + dy))
-                    if (const Column* o = look(x + dx, y + dy); o && o->flow != Flow::None) add(x + dx, y + dy, *o);
-        if (inWindow(x, y)) continue;
-        bool ends = false; // here the ground looked at does, or a lake begins
-        for (const auto& w : way) {
-            if (!Crosses(c, w.f)) continue;
-            const Column* o = look(x + w.dx, y + w.dy);
-            ends |= !o || (o->flow == Flow::None && o->depthUm > 0);
-        }
-        if (!ends || c.depthUm <= 0) continue;
-        in.outlets.push_back(q);
-        in.levelUm[(size_t)q] = c.bedUm + c.depthUm;
-    }
-    if (in.outlets.empty()) return {};
-    const Profile p = SteadyProfile(in);
-    // One level where a river crosses: its sections there hold a few of the columns each. The middle one, by the water they carry.
-    std::vector<int64_t> level(col.size(), -1);
-    std::vector<int> left = outlets;
-    while (!left.empty()) {
-        std::vector<int> run{ left.back() };
-        left.pop_back();
-        for (size_t n = 0; n < run.size(); ++n)
-            for (size_t k = left.size(); k-- > 0;) {
-                if (std::abs(left[k] % W - run[n] % W) > 1 || std::abs(left[k] / W - run[n] / W) > 1) continue;
-                run.push_back(left[k]);
-                left.erase(left.begin() + (long)k);
-            }
-        std::vector<std::pair<int64_t, __int128>> found; // level, depth^(5/3)
-        __int128 all = 0, upTo = 0;
-        for (const int q : run) {
-            const int64_t l = p.levelUm[(size_t)(q / W + kBeyond) * E + (q % W + kBeyond)], d = col[(size_t)q].depthUm;
-            const __int128 c = swe::CbrtE4(d);
-            if (l < 0 || d <= 0) continue;
-            found.push_back({ l, c * c * d });
-            all += found.back().second;
-        }
-        std::sort(found.begin(), found.end());
-        for (const auto& [l, share] : found)
-            if ((upTo += share) * 2 >= all) {
-                for (const int q : run) level[(size_t)q] = l;
-                break;
-            }
-    }
-    return level;
-}
-
 } // namespace
 
 int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
@@ -273,7 +183,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     auto goes = [&](const Column& c, Flow f) { return c.flow == f || (slant && c.cross == f); };
     // where a river crosses a side, all of its columns that go that way at all: one that bends there crosses with a few by
     // their major direction and the rest by the minor
-    auto crosses = Crosses;
+    auto crosses = [](const Column& c, Flow f) { return c.flow == f || c.cross == f; };
     for (int pass = 0; pass < 2 && b.srcs.empty(); ++pass) {
         slant = pass != 0;
         bool anyOut = false;
@@ -407,8 +317,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
     }
     int64_t inflow = 0;
+    __int128 passes = 0; // the outlet columns' depth^(5/3), um * (1e4 m^(1/3))^2
     for (const Built::Src& q : b.srcs) inflow += q.rate;
-    std::vector<int> outlets;
     for (int s = 0; open && s < 4; ++s) {
         if (!leaves[s]) continue;
         for (int p = 0; p < W; ++p) {
@@ -417,11 +327,18 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             // and broke out when the window had moved on.
             if (p > 0 && p < W - 1 && c.flow == Flow::None && c.depthUm == 0) continue;
             if (p == 0 || p == W - 1 || !crosses(c, out[s])) { b.wall[at(s, p, 0)] = 1; continue; }
-            outlets.push_back((int)at(s, p, 0));
+            const __int128 r = swe::CbrtE4(c.depthUm);
+            passes += r * r * c.depthUm;
         }
     }
-    std::vector<int64_t> own; // the river's level at its outlets
-    if (cfg.settleMaxTicks > 0 && !outlets.empty()) own = OutletLevels(cfg, src, ox, oy, col, outlets);
+    // The outlet's rating is the one that passes the inflow at the river's own depth there: sqrt(S) = n Q / sum of h^(5/3).
+    // (Its own slope would hold the water up or draw it down at the edge: an outlet in a flat pool has none.)
+    const int64_t root = passes > 0 ? (int64_t)std::min<__int128>((__int128)3000000000ll * inflow / passes, 1000000) : 0; // sqrt(S) * 1e6
+    for (int s = 0; open && s < 4; ++s) {
+        if (!leaves[s]) continue;
+        c2.edge[s] = swe::Edge::ManningOutflow;
+        c2.edgeSlopeE6[s] = passes > 0 ? (int)std::clamp<int64_t>(root * root / 1000000, 1, kMaxOutletE6) : kMaxSlopeE6;
+    }
 
     swe::Terrain3 rock(W, W, cfg.layers);
     b.genUm.assign((size_t)W * W, 0);
@@ -452,23 +369,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.topUm[q] = TopUm(it->second, cfg.layers);
             lids[q] = LidUm(it->second);
         }
-        if (!own.empty() && own[q] >= 0) b.genUm[q] = std::max<int64_t>(0, own[q] - b.trueUm[q]);
         const Known& kn = known[q];
         floor[q] = SimFloorUm(b.trueUm[q], b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm);
-    }
-    // The outlet's rating is the one that passes the inflow at the river's own depth there: sqrt(S) = n Q / sum of h^(5/3).
-    // (Its own slope would hold the water up or draw it down at the edge: an outlet in a flat pool has none.)
-    __int128 passes = 0; // the outlet columns' depth^(5/3), um * (1e4 m^(1/3))^2
-    for (const int q : outlets) {
-        const int64_t d = own.empty() || own[(size_t)q] < 0 ? col[(size_t)q].depthUm : b.genUm[(size_t)q];
-        const __int128 r = swe::CbrtE4(d);
-        passes += r * r * d;
-    }
-    const int64_t root = passes > 0 ? (int64_t)std::min<__int128>((__int128)3000000000ll * inflow / passes, 1000000) : 0; // sqrt(S) * 1e6
-    for (int s = 0; open && s < 4; ++s) {
-        if (!leaves[s]) continue;
-        c2.edge[s] = swe::Edge::ManningOutflow;
-        c2.edgeSlopeE6[s] = passes > 0 ? (int)std::clamp<int64_t>(root * root / 1000000, 1, kMaxOutletE6) : kMaxSlopeE6;
     }
     // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
     std::vector<size_t> refused;
@@ -476,7 +378,10 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
     if (open && cfg.settleMaxTicks > 0) {
-        outlets.erase(std::remove_if(outlets.begin(), outlets.end(), [&](int q) { return b.wall[(size_t)q] != 0; }), outlets.end());
+        std::vector<int> outlets;
+        for (int s = 0; s < 4; ++s)
+            for (int p = 1; leaves[s] && p < W - 1; ++p)
+                if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
         StartProfile(b, col, known, floor, outlets);
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
@@ -2014,28 +1919,6 @@ TEST(S0Sites, AWindowOpensSettled) {
     std::printf("s0sites settled in %d ticks (%.0f ms): mean depth %.3f m, off by at most %.2f%% in 2 min\n", s.lastSettleTicks(),
                 s.lastBuildMs(), open, worst * 100);
     EXPECT_LT(worst, 0.05);
-    EXPECT_EQ(s.massErrorUm(), 0);
-}
-
-// (#4176) Where a river leaves a window it stands at its own level, not the river table's: 0.742 m^2/s on 5 mm/m runs at a
-// normal depth of 0.5 m, (q n / sqrt(S))^(3/5), and the table says 0.2 m. The level is found from the ground past the window.
-TEST(S0Sites, TheOutletStandsAtTheRiversOwnLevel) {
-    Config c = Small();
-    c.settleMaxTicks = 48000;
-    Site s(c, std::make_shared<FnSource>([](int i, int j) {
-        Column col = River(0, 512)(i, j);
-        if (col.flow == Flow::None) return Ground(2000000 + i * 5000 + 2000000);
-        col.bedUm = 2000000 + i * 5000;
-        col.depthUm = 200000;
-        return col;
-    }));
-    s.update(200, 100);
-    ASSERT_NE(s.window(), nullptr);
-    for (int t = 0; t < 2400; ++t) s.tick();
-    double worst = 0;
-    for (int i = s.originX() + 1; i < s.originX() + 48; ++i) worst = std::max(worst, std::abs(MeanDepthM(s, i) - 0.5));
-    std::printf("s0sites outlet: %.3f m deep at the edge, off the normal depth by at most %.3f m\n", MeanDepthM(s, s.originX() + 1), worst);
-    EXPECT_LT(worst, 0.03);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
