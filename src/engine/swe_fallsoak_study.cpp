@@ -12,7 +12,7 @@
 #include <vector>
 using namespace swe;
 namespace {
-struct Var { std::string name; int cflp = 400, dt = 25000, ten = 50; bool seamMom = true, share = false; double q = 3.3258, level = 12.8, deep = 10.0; };
+struct Var { std::string name; int cflp = 400, dt = 25000, ten = 50; bool seamMom = true, share = false, fix = false; double q = 3.3258, level = 12.8, deep = 10.0; };
 double BedM(double x, double y, const Var& v) {          // m over the box floor (611 m)
     if (x > 16.0) return 21.46 + 0.17 * std::fabs(y);
     const double r = std::hypot(x + 2.0, y), west = 9.1 + 0.08 * (x + 64.0) + 0.1 * std::max(0.0, std::fabs(y) - 4.0);
@@ -35,7 +35,7 @@ void RunVar(const Var& v, double minutes) {
         }
     Config c2; c2.nx = c2.ny = n;
     c2.edge[West] = Edge::ManningOutflow; c2.edgeSlopeE6[West] = 20000;
-    Config3 c3; c3.cflPressurePermille = v.cflp; c3.maxSubstepUs = v.dt; c3.tensionPermille = v.ten; c3.seamMomentum = v.seamMom;
+    Config3 c3; c3.cflPressurePermille = v.cflp; c3.maxSubstepUs = v.dt; c3.tensionPermille = v.ten; c3.seamMomentum = v.seamMom; c3.fallFix = v.fix;
     Hybrid h(c2, c3, t, TierConfig{});
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
@@ -95,13 +95,10 @@ void RunVar(const Var& v, double minutes) {
 } // namespace
 TEST(SweFallSoak, DISABLED_Study) {
     const double m = std::getenv("SOAK_MIN") ? std::atof(std::getenv("SOAK_MIN")) : 7.0;
-    std::vector<Var> vs(6);
-    vs[0].name = "base";
-    vs[1].name = "cflp200"; vs[1].cflp = 200;
-    vs[2].name = "noseammom"; vs[2].seamMom = false;
-    vs[3].name = "nofall"; vs[3].q = 0;
-    vs[4].name = "share"; vs[4].share = true;
-    vs[5].name = "deep5"; vs[5].deep = 5.0;
+    std::vector<Var> vs(3);
+    vs[0].name = "fix"; vs[0].fix = true;
+    vs[1].name = "fix-q8"; vs[1].fix = true; vs[1].q = 8;
+    vs[2].name = "q8"; vs[2].q = 8;
     std::vector<std::thread> th;
     for (const Var& v : vs) th.emplace_back([&v, m] { RunVar(v, m); });
     for (auto& x : th) x.join();

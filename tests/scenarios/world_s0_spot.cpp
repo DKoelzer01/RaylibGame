@@ -334,6 +334,7 @@ SCENARIO("world/s0-spot") {
             q.cflPressurePermille = (int)envD("P_CFLP", q.cflPressurePermille);
             q.maxSubstepUs = (int)envD("P_DT", q.maxSubstepUs);
             q.tensionPermille = (int)envD("P_TEN", q.tensionPermille);
+            q.fallFix = envD("P_FIX", 0) != 0;
             q.seamMomentum = envD("P_SEAMMOM", 1) != 0;
             return q;
         }(), sp.rock, swe::TierConfig{});

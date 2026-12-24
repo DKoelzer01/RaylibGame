@@ -156,6 +156,7 @@ struct Config3 {
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
                                  // off: it arrives at rest (an A/B)
+    bool fallFix = false;        // STUDY
     bool sleep = true;           // skip rows of cells where nothing can change (exact; off only for tests)
 };
 
