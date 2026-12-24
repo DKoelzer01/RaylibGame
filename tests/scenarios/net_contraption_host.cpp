@@ -1,18 +1,21 @@
-// net/contraption-host (#3839): a game is opened to others while a piston holds a kiln and a chest in the air. The lifted
-// load goes back where it was lifted before anyone is sent the world; a client joins, leaves and joins again; once hosting
-// stops the drive lifts it again and finishes. Same part indices and items throughout, one drive, no body left over.
-// (--host; needs a GameNetworkingSockets build, else one SKIP check passes. Hosting is stopped first so the drive can lift.)
+// net/contraption-host (#3839 slice c): contraptions in a hosted game. A joined player engages a piston with a kiln and a
+// chest in front of it; the host lifts them, sends the lift (with the moving plot), the progress and the rate, and the
+// landing. A second client joins mid-move and is sent the lifted body after its join sync. The load lands under the same
+// part indices with its items. The drive's shaft speed is given to it directly (contraption/piston covers the rotation
+// network). Joined clients here share the host's process, so what they are sent is checked, not applied: the applying is
+// covered by the Contraption unit tests. (--host; needs a GameNetworkingSockets build, else one SKIP check passes.)
 #include "scenario.h"
-#include "buildtool.h"
 #include "contraption.h"
 #include "factory.h"
 #include "hostserver.h"
+#include "machineact.h"
 #include "net.h"
 #include "netclient.h"
-#include "player.h"
 #include "plots.h"
 #include "rotationplot.h"
 #include "world.h"
+#include <algorithm>
+#include <raymath.h>
 #include <string>
 #include <thread>
 
@@ -24,7 +27,13 @@ void RealTime() { // a frame at most every 1/60 s of wall time (see net/late-joi
     next = std::max(now, next) + 1.0 / 60.0;
 }
 constexpr uint16_t kPort = 27958;
-struct State { NetClient bob, bob2; uint32_t plotId = 0; Int3 base{}; int kiln = -1, chest = -1, shaft = -1, parts = 0; bool skip = false; double t0 = 0.0; } S;
+struct State {
+    NetClient bob, carol;
+    uint32_t plotId = 0;
+    int piston = -1, kiln = -1, chest = -1, parts = 0;
+    int milli = 0; // the shaft's speed
+    bool skip = false;
+} S;
 
 Plot* PlotOf(ScenarioCtx& c) { return c.body->plots ? c.body->plots->byId(S.plotId) : nullptr; }
 int Count(const std::vector<std::pair<std::string, int>>& slots, const std::string& item) {
@@ -32,72 +41,29 @@ int Count(const std::vector<std::pair<std::string, int>>& slots, const std::stri
     for (const auto& [name, k] : slots) if (name == item) n += k;
     return n;
 }
-int LiftedBodies(ScenarioCtx& c) {
-    int n = 0;
-    for (const auto& o : c.world.objects)
-        if (auto* p = dynamic_cast<Planetoid*>(o.get()); p && p->contraption) ++n;
-    return n;
+void Update() {
+    RealTime();
+    for (NetClient* n : { &S.bob, &S.carol })
+        if (n->state != NetClient::State::Idle) NetClient_Update(*n);
 }
-// The load is on its plot, `on` cells along from where it was built, with what it held.
-void OnPlot(ScenarioCtx& c, const std::string& when, int on) {
-    const Plot* p = PlotOf(c);
-    c.eq(when + ": one drive", (double)Contraption_All().size(), 1);
-    c.eq(when + ": it is at rest", Contraption_All().empty() ? -1 : Contraption_All()[0].state, kContraptionIdle);
-    c.eq(when + ": no lifted body left", LiftedBodies(c), 0);
-    c.eq(when + ": the kiln, same index", p->partAt({ S.base.x + 1 + on, S.base.y, S.base.z }), S.kiln);
-    c.eq(when + ": the chest, same index", p->partAt({ S.base.x + 3 + on, S.base.y, S.base.z }), S.chest);
-    c.eq(when + ": no part lost or doubled", p->partCount(), S.parts);
-    Factory::Sync(c.world);
-    Factory::WaitTicks(3);
-    // The watched view, not ChestContents: a host publishes chest lists only for plots near a joined player.
-    Factory::View(c.body->id, S.plotId, S.chest);
-    Factory::WaitTicks(2);
-    c.eq(when + ": iron ingots in the chest", Count(Factory::View(c.body->id, S.plotId, S.chest).inSlots, "iron_ingot"), 40);
-    Factory::View(c.body->id, S.plotId, S.kiln);
-    Factory::WaitTicks(2);
-    const MachineView v = Factory::View(c.body->id, S.plotId, S.kiln);
-    c.between(when + ": clay plus bricks/2 in the kiln", Count(v.inSlots, "clay") + Count(v.outSlots, "brick") / 2, 39, 40);
+void Connect(NetClient& n, const char* name) {
+    n.keepContraptionLog = true;
+    NetClient_Connect(n, TextFormat("127.0.0.1:%d", kPort), name);
+    n.syncAssumeEmpty = true;
 }
-// True once `n` is in the game and has its world.
-bool Synced(ScenarioCtx& c, NetClient& n) {
-    if (n.state == NetClient::State::Idle) { NetClient_Connect(n, TextFormat("127.0.0.1:%d", kPort), "bob"); n.syncAssumeEmpty = true; S.t0 = c.clock; }
-    RealTime(); NetClient_Update(n);
-    c.waitingFor(TextFormat("bob in the game (%s, syncing %d)", NetClient_StateName(n.state), (int)n.syncing));
-    if (n.state == NetClient::State::Joined && n.haveOwn && !n.syncing) return true;
-    if (c.clock - S.t0 > 50.0) c.fail(TextFormat("bob not in the game after 50 s (%s)", NetClient_StateName(n.state)));
-    return false;
+bool In(ScenarioCtx& c, const NetClient& n) {
+    c.waitingFor(TextFormat("a client in the game (%s, syncing %d)", NetClient_StateName(n.state), (int)n.syncing));
+    return n.state == NetClient::State::Joined && n.haveOwn && !n.syncing;
 }
-// Offline: build the drive with its load and wait until it is in the air.
-bool LiftStep(ScenarioCtx& c) {
-    c.waitingFor("an idle world");
-    if (S.plotId == 0) {
-        if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { Scenario_NotListening(c); S.skip = true; return true; }
-        Host_Stop();
-        const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
-        Plot* p = c.body->plots->plotFor(feet, 0.0f, true);
-        S.plotId = p->id;
-        S.base = p->cellAt(p->toPlot(feet));
-        S.base.x += 3; S.base.y += 2; // (clear of the ground)
-        const Int3 b = S.base;
-        const int piston = p->place({ PartType::Piston, b, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
-        S.kiln = p->place(RotationPlot_PartAt(PartType::Kiln, { b.x + 1, b.y, b.z }, 0));
-        S.chest = p->place(RotationPlot_PartAt(PartType::Chest, { b.x + 3, b.y, b.z }, 0));
-        if (!c.check("piston, kiln and chest placed", piston >= 0 && S.kiln >= 0 && S.chest >= 0)) return true;
-        Factory::Sync(c.world);
-        Factory::WaitTicks(3);
-        Factory::Insert(c.body->id, S.plotId, S.chest, "iron_ingot", 40);
-        Factory::Insert(c.body->id, S.plotId, S.kiln, "clay", 40);
-        Factory::InsertFuel(c.body->id, S.plotId, S.kiln, "coal", 20);
-        Factory::WaitTicks(40);
-        Contraption r;
-        if (!c.check("the drive registers", Contraption_Assemble(*p, c.body->netId, piston, r))) return true;
-        S.shaft = p->place({ PartType::Shaft, { b.x, b.y, b.z - 1 }, 0, 0 });
-        S.parts = p->partCount();
-        return false;
-    }
-    return !Contraption_All().empty() && Contraption_All()[0].progress > 100;
+// The client's first message that carries a lift (parts and the moving plot), or nullptr.
+const MsgContraption* Lift(const NetClient& n) {
+    for (const MsgContraption& m : n.contraptionLog) if (!m.parts.empty()) return &m;
+    return nullptr;
+}
+bool LiftIsRight(const MsgContraption& m) {
+    std::vector<uint32_t> want{ (uint32_t)S.kiln, (uint32_t)S.chest };
+    std::sort(want.begin(), want.end());
+    return m.parts == want && !m.blob.empty() && !m.landed && m.anchor == (uint32_t)S.piston && m.plot == S.plotId;
 }
 }
 
@@ -107,105 +73,107 @@ SCENARIO("net/contraption-host") {
     s.args = { "--host", "saves/scenario-net-contraption-host.sav", "--port", std::to_string(kPort) };
     s.timeout = 240.0;
     s.realTime = true; // (#1972) joins over real sockets
-    s.step("offline: a piston lifts a kiln and a chest", 60.0, LiftStep);
-    s.step("hosting starts mid-move; bob joins", 60.0, [](ScenarioCtx& c) {
+    s.step("bob joins", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        if (!Host_Listening()) { Scenario_NotListening(c); S.skip = true; return true; }
+        if (S.bob.state == NetClient::State::Idle) Connect(S.bob, "bob");
+        Update();
+        return In(c, S.bob);
+    });
+    s.step("a piston with a kiln and a chest by him; he engages it", 30.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        if (!Host_Listening()) {
-            c.eq("the load is in the air", LiftedBodies(c), 1);
-            std::string status;
-            if (!c.check("hosting starts", Host_Start(kPort, status), status)) return true;
+        Update();
+        if (S.plotId == 0) {
+            uint64_t body = 0; DVec3 local;
+            if (!c.check("bob is in the world on the host", Host_PlayerLocal(c.world, S.bob.welcome.session, body, local) && body == c.body->netId)) return true;
+            const Vector3 up = Vector3Normalize(local.toFloat());
+            const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
+            const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(up, Vector3Length(local.toFloat())), Vector3Scale(east, 3.0f)));
+            if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+            Plot* p = c.body->plots->plotFor(Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f), 0.0f, true);
+            S.plotId = p->id;
+            S.piston = p->place({ PartType::Piston, { 0, 2, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+            S.kiln = p->place(RotationPlot_PartAt(PartType::Kiln, { 1, 2, 0 }, 0));
+            S.chest = p->place(RotationPlot_PartAt(PartType::Chest, { 3, 2, 0 }, 0));
+            if (!c.check("piston, kiln and chest placed", S.piston >= 0 && S.kiln >= 0 && S.chest >= 0)) return true;
+            S.parts = p->partCount();
+            Factory::Sync(c.world);
+            Factory::WaitTicks(3);
+            Factory::Insert(c.body->id, S.plotId, S.chest, "iron_ingot", 40);
+            Factory::WaitTicks(3);
+            gContraptionSpeed = [](uint64_t, uint32_t, int drive, int& milli) {
+                RotationPartMsg m;
+                const Plot* plot = nullptr;
+                for (Planetoid* b : Planetoid::All()) if (b->plots && !b->contraption) if (const Plot* q = b->plots->byId(S.plotId)) plot = q;
+                if (!plot || !RotationPlot_Describe(plot->parts[drive], drive, m)) return false;
+                milli = S.milli * m.axisSign;
+                return true;
+            };
+            Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
+            NetClient_MachineAction(S.bob, c.body->netId, S.plotId, S.piston, kMachineActDrive, std::string(), 0, 0, 0);
         }
-        if (!Synced(c, S.bob)) return false;
-        c.eq("bob's sync has no bad entry", S.bob.syncHashBad, 0);
-        c.check("bob fetched the world's plots", S.bob.syncEntriesDone > 0 && S.bob.syncEntriesDone == S.bob.syncEntriesWanted);
-        OnPlot(c, "bob joined", 0);
-        NetClient_Disconnect(S.bob);
-        S.t0 = 0.0; // (the next step's clock starts at 0)
+        c.waitingFor("bob's drive engaged on the host");
+        if (Contraption_All().size() != 1) return false;
+        c.eq("it is bob's piston", Contraption_All()[0].anchor, S.piston);
+        S.milli = 750; // 1 unit a tick: the move lasts half a minute
         return true;
     });
-    s.step("bob rejoins", 60.0, [](ScenarioCtx& c) {
+    s.step("the host lifts the load; bob is sent the lift and its progress", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        if (S.bob2.state == NetClient::State::Idle && c.clock - S.t0 < 1.0) { RealTime(); return false; }
-        if (!Synced(c, S.bob2)) return false;
-        c.eq("bob's second sync has no bad entry", S.bob2.syncHashBad, 0);
-        OnPlot(c, "bob rejoined", 0);
-        NetClient_Disconnect(S.bob2);
-        Host_Stop();
+        Update();
+        c.waitingFor(TextFormat("the lift and progress (%d messages)", (int)S.bob.contraptionLog.size()));
+        const MsgContraption* lift = Lift(S.bob);
+        if (!lift || S.bob.contraptionLog.size() < 4) return false;
+        c.check("the lift names the kiln and the chest and carries their plot", LiftIsRight(*lift));
+        const MsgContraption& last = S.bob.contraptionLog.back();
+        c.check("progress goes up at the shaft's rate", last.parts.empty() && !last.landed && last.rate == 750 && last.progress > lift->progress);
+        c.check("the parts are off the host's plot", PlotOf(c)->parts[S.kiln].type == PartType::Count && PlotOf(c)->parts[S.chest].type == PartType::Count);
+        NetClient_RequestPart(S.bob, *c.body, PlotOf(c), {}, PlotOf(c)->parts[S.piston], true, S.piston);
         return true;
     });
-    s.step("offline again: the drive finishes the move", 60.0, [](ScenarioCtx& c) {
+    s.step("bob cannot break off the drive while it holds the load", 10.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        c.waitingFor("the piston out");
-        if (Contraption_All().empty() || Contraption_All()[0].state != kContraptionIdle || Contraption_All()[0].progress != kPistonStroke) return false;
-        OnPlot(c, "landed", 2);
+        Update();
+        c.waitingFor("the host's refusal");
+        if (S.bob.partsRefused == 0 && PlotOf(c)->parts[S.piston].type == PartType::Piston) return false;
+        c.check("refused as blocked", (S.bob.partRefusedWhy & (1u << (unsigned)NetPartRefusal::Blocked)) != 0, TextFormat("why bits %u", (unsigned)S.bob.partRefusedWhy));
+        c.check("the piston stays", PlotOf(c)->parts[S.piston].type == PartType::Piston);
+        Connect(S.carol, "carol");
         return true;
     });
-}
-
-// net/contraption-host-filled (#5426): the kiln's cell is filled before the game is hosted, so the load stays lifted and a
-// client is sent the plot without it. Once the cell is freed the load lands, and the client's copy of the plot (its plot
-// as synced plus the edits it is then sent) holds the same parts at the same indices as the host's.
-namespace {
-struct Filled { int blocker = -1; Plot copy; } F;
-}
-
-SCENARIO("net/contraption-host-filled") {
-    s.tags = { "multiplayer", "net" };
-    s.world = ScenarioWorld::Sandbox;
-    s.args = { "--host", "saves/scenario-net-contraption-host-filled.sav", "--port", std::to_string(kPort) };
-    s.timeout = 240.0;
-    s.realTime = true; // (#1972) joins over real sockets
-    s.step("offline: a piston lifts a kiln and a chest", 60.0, LiftStep);
-    s.step("the kiln's cell is filled, hosting starts, bob joins", 60.0, [](ScenarioCtx& c) {
+    s.step("carol joins mid-move and is sent the lifted body", 60.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        if (!Host_Listening()) {
-            F.blocker = PlotOf(c)->place({ PartType::Shaft, { S.base.x + 1, S.base.y, S.base.z }, 0, 0 });
-            if (!c.check("the cell is filled", F.blocker >= 0)) return true;
-            std::string status;
-            if (!c.check("hosting starts", Host_Start(kPort, status), status)) return true;
-            S.bob.keepPlotLog = true;
-        }
-        if (!Synced(c, S.bob)) return false;
-        c.eq("the load is still lifted", LiftedBodies(c), 1);
-        const Plot* p = PlotOf(c); // bob's copy is built from the host plot, not the synced blob: every slot, the lifted ones empty
-        for (int i = 0; i < (int)p->parts.size(); ++i)
-            if (p->parts[i].type != PartType::Count) F.copy.putAt(i, p->parts[i]);
-        F.copy.parts.resize(p->parts.size(), Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
-        S.bob.plotLog.clear();
-        PlotOf(c)->remove(F.blocker);
-        Host_BroadcastPartEdits(*c.body, *PlotOf(c), { PartEdit{ true, F.blocker, {} } });
-        S.t0 = 0.0;
+        Update();
+        if (!In(c, S.carol)) return false;
+        c.waitingFor("carol's lift");
+        const MsgContraption* lift = Lift(S.carol);
+        if (!lift) return false;
+        c.eq("carol's sync has no bad entry", S.carol.syncHashBad, 0);
+        c.check("carol is sent the lift", LiftIsRight(*lift) && lift->progress > 0);
+        c.check("still moving", !Contraption_All().empty() && Contraption_All()[0].state == kContraptionExtending);
+        S.milli = 12750;
         return true;
     });
-    s.step("the load lands and bob is told", 60.0, [](ScenarioCtx& c) {
+    s.step("the load lands with its items; both are told", 40.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        RealTime(); NetClient_Update(S.bob);
-        c.waitingFor("the load down");
-        if (LiftedBodies(c) != 0) { S.t0 = c.clock; return false; }
-        if (S.bob.plotLog.size() < 3 && c.clock - S.t0 < 5.0) return false; // the freed cell, the kiln, the chest
-        for (const MsgPlotEdit& e : S.bob.plotLog) {
-            if (e.plot != S.plotId) continue;
-            if (e.op == NetPartOp::Place) F.copy.place({ (PartType)e.part.type, { e.part.x, e.part.y, e.part.z }, e.part.orient, e.part.material });
-            else if (e.op == NetPartOp::Remove) F.copy.remove((int)e.partIndex);
-        }
+        Update();
+        c.waitingFor("the landing on both clients");
+        auto landed = [](const NetClient& n) { return !n.contraptionLog.empty() && n.contraptionLog.back().landed; };
+        if (!landed(S.bob) || !landed(S.carol)) return false;
+        c.eq("landed two cells out", (double)S.bob.contraptionLog.back().progress, kPistonStroke);
         const Plot* p = PlotOf(c);
-        const int kiln = p->partAt({ S.base.x + 1, S.base.y, S.base.z }), chest = p->partAt({ S.base.x + 3, S.base.y, S.base.z });
-        c.check("the host has the kiln and the chest back", kiln >= 0 && chest >= 0);
-        c.eq("bob: the kiln, at the host's index", F.copy.partAt({ S.base.x + 1, S.base.y, S.base.z }), kiln);
-        c.eq("bob: the chest, at the host's index", F.copy.partAt({ S.base.x + 3, S.base.y, S.base.z }), chest);
-        c.eq("bob: as many parts as the host", F.copy.partCount(), p->partCount());
-        c.eq("bob: as many part slots as the host", (double)F.copy.parts.size(), (double)p->parts.size());
+        c.eq("the kiln, same index", p->partAt({ 3, 2, 0 }), S.kiln);
+        c.eq("the chest, same index", p->partAt({ 5, 2, 0 }), S.chest);
+        c.eq("no part lost or doubled", p->partCount(), S.parts);
         Factory::Sync(c.world);
+        Factory::View(c.body->id, S.plotId, S.chest);
         Factory::WaitTicks(3);
-        Factory::View(c.body->id, S.plotId, chest);
-        Factory::WaitTicks(2);
-        c.eq("iron ingots in the chest", Count(Factory::View(c.body->id, S.plotId, chest).inSlots, "iron_ingot"), 40);
-        Factory::View(c.body->id, S.plotId, kiln);
-        Factory::WaitTicks(2);
-        const MachineView v = Factory::View(c.body->id, S.plotId, kiln);
-        c.between("clay plus bricks/2 in the kiln", Count(v.inSlots, "clay") + Count(v.outSlots, "brick") / 2, 39, 40);
+        c.eq("iron ingots in the chest", Count(Factory::View(c.body->id, S.plotId, S.chest).inSlots, "iron_ingot"), 40);
         NetClient_Disconnect(S.bob);
+        NetClient_Disconnect(S.carol);
         Host_Stop();
+        gContraptionSpeed = nullptr;
         return true;
     });
 }

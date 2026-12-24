@@ -128,6 +128,7 @@ enum class NetMsg : uint8_t {
     RiftState = 96,    // server -> client (#3859): the rift ends whose arch was built, and which are repaired
     AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
     Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102-105 are other branches')
+    Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101-105 are other branches')
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -619,6 +620,23 @@ struct MsgSyncWant { uint32_t snapshot = 0; uint32_t total = 0; std::vector<uint
 struct MsgSyncData { uint32_t snapshot = 0, entry = 0, offset = 0, size = 0; std::vector<uint8_t> bytes; };
 struct MsgSyncDone { uint32_t snapshot = 0, entries = 0; uint64_t bytes = 0; };
 struct MsgResync {};
+// (#3839 slice c) One drive's lifted body as the host has it. `parts` (ascending) and `blob` (the moving plot set as the save
+// writes it) come with a lift and at a join; progress and landing messages leave both empty. `state` 1 extending,
+// 2 retracting, 3 turning (contraption.h); `rate` the signed milli-RPM it moves at (0: held).
+constexpr size_t kNetContraptionPartsMax = 512, kNetContraptionBlobMax = 256 * 1024;
+constexpr uint32_t kNetContraptionStrokeMax = 2048, kNetContraptionTurnMax = 3600000; // progress: a piston's last, one past a bearing's
+constexpr int32_t kNetContraptionRateMax = 256000;
+struct MsgContraption {
+    uint8_t landed = 0;
+    uint64_t body = 0;
+    uint32_t plot = 0, anchor = 0;
+    uint8_t axis = 1, forward = 1, state = 1;
+    uint32_t progress = 0, from = 0;
+    int32_t rate = 0;
+    uint64_t vehicle = 0;
+    std::vector<uint32_t> parts;
+    std::vector<uint8_t> blob;
+};
 // #998: the erosion bake file, shipped to a joining client in order on the reliable channel.
 constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
 constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
@@ -650,6 +668,7 @@ void NetWrite(NetWriter& w, const MsgSyncWant& m);
 void NetWrite(NetWriter& w, const MsgSyncData& m);
 void NetWrite(NetWriter& w, const MsgSyncDone& m);
 void NetWrite(NetWriter& w, const MsgResync& m);
+void NetWrite(NetWriter& w, const MsgContraption& m);
 bool NetRead(NetReader& r, MsgHello& m);
 bool NetRead(NetReader& r, MsgWelcome& m);
 bool NetRead(NetReader& r, MsgReject& m);
@@ -675,6 +694,7 @@ bool NetRead(NetReader& r, MsgSyncWant& m);
 bool NetRead(NetReader& r, MsgSyncData& m);
 bool NetRead(NetReader& r, MsgSyncDone& m);
 bool NetRead(NetReader& r, MsgResync& m);
+bool NetRead(NetReader& r, MsgContraption& m);
 void NetWrite(NetWriter& w, const MsgBakeWant& m);
 bool NetRead(NetReader& r, MsgBakeWant& m);
 void NetWrite(NetWriter& w, const MsgBakeData& m);

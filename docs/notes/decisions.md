@@ -1388,6 +1388,12 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   Aeronautics as their reference. The bearing's quest row stays hidden before T2.
 - **Overload keeps slowing the network (user, 2026-12-22);** it does not stop it as Create does. Shaft speed limits may
   depend on the shaft's material, with uses for thousands or tens of thousands of RPM in the mid to late game (#5636).
+- **Shaft speed limits by material (user, 2026-12-23, 19:12 CST, "Yes to all" to the Planner's proposal, #5636):** wood
+  128 RPM, with iron shafts and gears (256 RPM) shipped at the same time; existing wooden builds geared above 128 slow
+  down. Steel and faster parts come only with the first machine that uses the speed: a steam turbine with a generator.
+  Later limits are first guesses: steel 1,024, titanium 4,096, magnetic bearing 32,000.
+- **At the limit (Planner, revertible):** the whole network slows until its weakest part is at its limit, and the gauge
+  names that part. Idle fast gearing stays free. Near and distant factories must agree.
 - **A physics library is fine for vehicles (user, 2026-12-22)** if it is robust and fits our needs: trial first (#5635).
 - **Inventory and cargo (user, 2026-12-22, #5634):** items have weight, tools only a little, with no free allowance per
   material; fewer starting slots, with suit mods and upgrades adding slots; upgradable backpacks and pouches (like the
@@ -2131,12 +2137,28 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Spacing of falls over 5 m after step 2 (user, 2026-12-22, 20:03 CST):** option A, a hard-over-soft share of 0.3. That
   is calculated as about one fall per 5.1 km of larger river (draining at least 4 km2) on seed 42 and one per 3.4 km on
   seed 2554, as an average; falls may still cluster. Not chosen: B, share 0.1 (one per 8.9 and 5.6 km).
+  Corrected 2026-12-23 (Planner, #2516): those counts came from a census base in which some rivers ran uphill. With the
+  base fixed, share 0.3 gives one per 5.4 km (seed 42) and 3.7 km (seed 2554). The user's choice, share 0.3, stands. The
+  figures for B come from before the fix.
+- **Step 2 is the way to go (user, 2026-12-23, 19:12 CST, "Yes to all", after pictures of a mountain and a falls valley):**
+  work on the new rivers continues, and they are switched on for new worlds once S0 is the default water, not before.
+  Known then: falls over 5 m drop from 6,734 to 4,249 on seed 42, the remaining falls still have today's shape (separate
+  work), and 18% of the ground at falls valley 22360 is cut by more than 50 m.
 
 ## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
 - The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
   wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
 - No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
 - This replaces the automatic placing of the frame.
+- User, 2026-12-23, 19:22 CST, on the first pictures of the puzzle: the final version must be much larger and needs a lot
+  of visual work; today it "just looks like a small door frame". The current arch is a stand-in for the rules, not the
+  final look. The new size, piece count and look are open: Worldgen proposes, the user picks.
+- User, 2026-12-23, 19:38 CST, on the sizes: "B for the earlier rifts, C for those on later planets". B = 14 m high, 12 m
+  wide, 7 missing pieces; C = 28 m high, 24 m wide, 9 pieces.
+- Planner, revertible: an arch's size follows the planet it stands on, B on Terra and C on the planets after it. A missing
+  piece is one crafted rift stone set into its outline, not single blocks (proposed to the user together with the sizes,
+  not answered separately). C's materials must fit the supply on the planets where it stands. A plain grey B in the game
+  comes before any art.
 
 ## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
 - Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
