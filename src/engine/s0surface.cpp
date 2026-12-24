@@ -1077,8 +1077,9 @@ TEST(S0Surface, ABankNeverFloatsBetweenTwoWaters) {
 }
 
 // Cracks between the tops of a mesh: two sides that no other top triangle shares, lying over each other in plan at
-// different heights, with no wall at both ends of the first. A side with nothing over or under it is the water's outline.
-static int Cracks(const s0surface::Mesh& m) {
+// different heights, with no wall at both ends of the first. A side with nothing over or under it is the water's outline, and
+// the box's own sides (n columns a side) have nothing beyond them.
+static int Cracks(const s0surface::Mesh& m, int n) {
     using P = std::array<long, 3>;
     const auto at = [](const s0surface::Vertex& v) { return P{ std::lround(v.x * 1e3), std::lround(v.y * 1e3), std::lround(v.z * 1e3) }; };
     std::map<std::pair<P, P>, int> sides;
@@ -1097,7 +1098,8 @@ static int Cracks(const s0surface::Mesh& m) {
     int cracks = 0;
     for (const auto& [a, b] : open) {
         const double x = 0.5 * (a[0] + b[0]), y = 0.5 * (a[1] + b[1]), z = 0.5 * (a[2] + b[2]); // mm
-        if (walls.count(a) && walls.count(b)) continue;
+        const auto boxSide = [&](int c) { return a[c] == b[c] && (a[c] == 0 || a[c] == n * 1000); };
+        if (boxSide(0) || boxSide(1) || (walls.count(a) && walls.count(b))) continue;
         for (const auto& [c, d] : open) {
             if (c == a && d == b) continue;
             const double ux = d[0] - c[0], uy = d[1] - c[1], len2 = ux * ux + uy * uy;
@@ -1129,7 +1131,7 @@ TEST(S0Surface, NoOpenSlitBetweenColumns) {
             }
         const s0surface::Mesh m = s0surface::Build(s, {});
         ASSERT_EQ(m.tiles.size(), 4u);
-        EXPECT_EQ(Cracks(m), 0) << box;
+        EXPECT_EQ(Cracks(m, kN), 0) << box;
     }
 }
 
