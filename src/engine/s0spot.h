@@ -122,7 +122,8 @@ int64_t Takeable(const Planetoid& body, Vector3 local, float reachM);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 // (#5863) These columns' rock is now this: swe::Hybrid::setColumns (swe_tier.h) for the spot's box, columns and heights in the box
 // frame (ColumnAt). Main thread, applied at once, water volume exact; seen by Query after the next tick.
-// Ground: the whole ground of each column after a terrain edit. Parts: everything solid that stands or hangs in the column
+// Ground: the whole ground of each column after a terrain edit; its height as given (before SnapBedUm) is the drawn
+// ground from then on (inputs().groundUm, unless that is empty). Parts: everything solid that stands or hangs in the column
 // now, placed parts only (an empty list: none left). Neither call needs to know what the other said.
 // Nothing happens without a spot on this body (or when hosting or joined), and for columns outside the box. Not saved, and
 // a build under way does not hear of it: it reads the terrain of its start.
