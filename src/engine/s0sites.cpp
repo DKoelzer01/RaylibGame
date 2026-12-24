@@ -446,10 +446,7 @@ void Site::trySwap(int px, int py) {
     }
     if (h) {
         if (h->tickNo() < pend->at) return;
-        if (h->tickNo() <= dropTick && !pend->left) { // a drop has to land first; no new ones
-            swapWaits = true;
-            return;
-        }
+        if (h->tickNo() <= dropTick && !pend->left) return; // a drop has to land first (receiveDrop takes no new ones)
     }
     if (!pend->done.load()) return;
     if (pend->left || pend->b.stopped) ++nStale;
@@ -471,7 +468,8 @@ void Site::update(int px, int py) {
     if (gNetRole != NetRole::Offline) return;
     swapWaits = false;
     // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: the same build again
-    if (pend && !pend->done.load() && pend.use_count() == 1) submit();
+    // use_count first: a job that ends between the two reads has set done before it let go
+    if (pend && pend.use_count() == 1 && !pend->done.load()) submit();
     trySwap(px, py);
     if (pend) return;
     if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
@@ -1067,7 +1065,8 @@ void Site::tick() {
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
-    if (gNetRole != NetRole::Offline || !h || swapWaits) return -1;
+    // none from the swap tick on: a late build's window must not tick on for one
+    if (gNetRole != NetRole::Offline || !h || swapWaits || (pend && h->tickNo() >= pend->at)) return -1;
     for (int j = std::min(j0, j1); j <= std::max(j0, j1); ++j)
         for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i)
             if (!loaded(i, j)) return -1;
@@ -1811,6 +1810,9 @@ TEST(S0Sites, TheSwapIsAtItsTick) {
     for (int t = 0; t < 60; ++t) { late.update(140, 100); late.tick(); }
     EXPECT_EQ(late.window()->tickNo(), 40);
     EXPECT_EQ(late.moves(), 0);
+    EXPECT_EQ(late.receiveDrop(100, 100, 101, 101, 1000), -1); // none from the swap tick on
+    late.tick();
+    EXPECT_EQ(late.window()->tickNo(), 40);
     src->hold = false;
     while (late.moves() == 0) { late.update(140, 100); std::this_thread::yield(); }
     EXPECT_EQ(late.window()->tickNo(), 40);

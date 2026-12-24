@@ -421,7 +421,7 @@ void World::CancelBucket(const Own* keep) {
 void World::Submit(Own& r, int ticks) {
     const bool building = r.shot() && r.shot()->building;
     r.run->withIdleSim([&](Sim& sim) {
-        if (!building) { // a build on its way stays where it was asked from
+        if (!building) { // a build on its way stays where it was asked from: it swaps in even if left behind
             sim.px = r.px;
             sim.py = r.py;
             sim.near = r.near;

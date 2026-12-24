@@ -142,7 +142,8 @@ public:
     void tick(); // one 25 ms tick of the window (NetRole::Offline only); none while overdue()
     bool overdue() const; // the window has reached its swap tick and the new one is not in (update() swaps a built one)
     // swe::Hybrid::receiveDrop over region columns [i0, i1] x [j0, j1]. -1, nothing done: a column is not loaded, or a
-    // built window is waiting for earlier drops to land (try again). The window does not move before a drop has landed.
+    // window on its way has reached its swap tick, or a move waits for earlier drops to land (try again). The window does not
+    // move before a drop has landed.
     int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
 
     // Take or add a column's water, in the window or in the store. takeUm takes from the top (the simulated water, then the
