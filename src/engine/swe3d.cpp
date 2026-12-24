@@ -1066,7 +1066,11 @@ void Cells::passLimit(int j) {
             int64_t e = 3 * (vb - vc) - (va - vd);
             if (full && SX() > 0) { const int64_t lim = 4000000ll * SX(); e += Clamp64(4 * (vb - vc) - e, -lim, lim); }
             if (full && SX() == -2 && (vb - vc) * ((va - vb) + (vc - vd)) < 0) e = 4 * (vb - vc);
-            if (full && SX() <= -3) {
+            if (full && SX() <= -1000000) { // -(1000000 + shear bound * 10000 + normal bound), mm/s; 9999 none; vz as staging
+                const int x = -SX() - 1000000, B = q == 2 ? 9999 : q == (c - b == 1 ? 0 : 1) ? x % 10000 : x / 10000;
+                const int64_t lim = B == 9999 ? INT64_MAX : 4000000ll * B;
+                e += Clamp64(4 * (vb - vc) - e, -lim, lim);
+            } else if (full && SX() <= -3) {
                 const bool normal = q == (c - b == 1 ? 0 : 1), z = q == 2;
                 const bool lap = SX() == -3 ? z : SX() == -4 ? !normal : SX() == -5 ? normal : SX() == -6 ? !z && !normal : SX() == -7 ? normal || z : false;
                 if (lap) e = 4 * (vb - vc);
