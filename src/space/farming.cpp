@@ -4,6 +4,7 @@
 #include "gamerng.h"
 #include "terraintool.h"
 #include "fluid.h"
+#include "s0world.h"
 #include "audio.h"
 #include "buildtool.h"
 #include "gameui.h"
@@ -151,9 +152,12 @@ void Farm_Update(Scene& world, float dt) {
         // more than 3 km away grow at their own rate).
         const bool rainy = (Weather_Here().kind == WeatherKind::Rain || Weather_Here().kind == WeatherKind::Storm) && body == player.nearest &&
                            Vector3Distance(pos, body->toLocalOf(player.position, world.renderOrigin)) < 3000.0f;
-        // Irrigation by moving water (a channel dug to the field, water carried in a bucket).
-        if (g.rate < 2.0f && SimTime() - g.wetChecked > 2.0) { g.wetChecked = SimTime(); g.flowing = Fluid::StandingWaterNear(*body, pos, 4.0f); }
-        const float rate = std::max(g.rate, g.flowing ? 2.0f : 0.0f) * (rainy ? 1.5f : 1.0f);
+        // Irrigation by moving water (a channel dug to the field, water carried in a bucket). (#5990) Where S0 answers, only
+        // the water it holds now counts: the once-per-field shore bonus may be a lake it has drained.
+        s0spot::Sample smp;
+        const bool s0 = s0world::Query(*body, pos, smp);
+        if ((s0 || g.rate < 2.0f) && SimTime() - g.wetChecked > 2.0) { g.wetChecked = SimTime(); g.flowing = Fluid::StandingWaterNear(*body, pos, 4.0f); }
+        const float rate = Farm_WaterRate(g.rate, s0, g.flowing) * (rainy ? 1.5f : 1.0f);
         g.growth = std::min(1.0f, g.growth + dt * rate / c->growSeconds);
         ++it;
     }
@@ -372,3 +376,77 @@ void Farm_LoadDone() {
     if (!placed.empty()) printf("farming: %zu farmland parts became tilled ground (%d crops kept) (#1085)\n", placed.size(), moved);
     legacy.clear();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "s0spot.h"
+#include "waterfield.h"
+
+TEST(FarmWater, UnderS0ADrainedShoreLosesItsBonus) { // (#5990)
+    EXPECT_EQ(Farm_WaterRate(2.0f, false, false), 2.0f) << "outside S0 the cached shore bonus stays";
+    EXPECT_EQ(Farm_WaterRate(1.0f, false, true), 2.0f);
+    EXPECT_EQ(Farm_WaterRate(2.0f, true, false), 1.0f);
+    EXPECT_EQ(Farm_WaterRate(2.0f, true, true), 2.0f);
+}
+
+TEST(FarmWater, S0DecidesIrrigationWhereItAnswersElseTheOldWater) { // (#5990)
+    constexpr float kR = 60000.0f, kFloor = 60600.0f;
+    s0spot::Inputs in; // 16 x 16 x 8 on +Y, ground 5 m over the floor, a 1 m pit at column (10, 8)
+    in.radius = kR;
+    in.floorRadius = kFloor;
+    in.east = { 1, 0, 0 }; in.north = { 0, 0, -1 }; in.up = { 0, 1, 0 };
+    in.rock = swe::Terrain3(16, 16, 8);
+    in.bedUm.assign(16 * 16, 5000000);
+    in.lakeUm.assign(16 * 16, 0);
+    in.sourceMm3s.assign(16 * 16, 0);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i)
+            for (int k = 0; k < (i == 10 && j == 8 ? 4 : 5); ++k) in.rock.set(i, j, k, true);
+    in.bedUm[8 * 16 + 10] = 4000000;
+    const auto over = [&](int i, int j, float z) { // z m above the floor, over the middle of column (i, j)
+        return Vector3Scale(Vector3Normalize({ (i + 0.5f - 8) / kR, 1.0f, -(j + 0.5f - 8) / kR }), kFloor + z);
+    };
+    Planetoid body("farm-s0", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+    // old water: one full brick from 1 m under the point
+    const auto oldWaterAt = [&](Vector3 at) {
+        auto brick = std::make_shared<WaterField::Brick>();
+        brick->fill.fill(255);
+        auto map = std::make_shared<WaterField::SiteMap>();
+        (*map)[WaterField::BrickKey(0, 0, 0)] = brick;
+        WaterField::Site site;
+        site.body = body.id;
+        site.u = Vector3Normalize(at); site.e = { 1, 0, 0 }; site.n = Vector3CrossProduct(site.u, site.e);
+        site.origin = Vector3Subtract(at, Vector3Add(site.u, Vector3Add(site.e, site.n)));
+        site.bricks = map;
+        auto snap = std::make_shared<WaterField::Snapshot>();
+        snap->sites.push_back(site);
+        WaterField::Publish(std::move(snap), {});
+    };
+    const Vector3 field = over(8, 8, 5.0f), pit = over(10, 8, 5.0f);
+    auto spot = std::make_unique<s0spot::Spot>(in);
+    s0spot::Spot& s0 = *spot;
+    s0spot::Install(std::move(spot), body.id);
+    const auto wet = [&](Vector3 at) { return Fluid::StandingWaterNear(body, at, 4.0f); };
+
+    oldWaterAt(field);
+    EXPECT_FALSE(wet(field)) << "S0's column is dry: the old water under it does not count";
+    WaterField::Clear();
+    EXPECT_EQ(s0spot::Pour(body, pit, 800000), 800000);
+    s0.Tick();
+    EXPECT_TRUE(wet(field)) << "poured S0 water, 2 m off";
+    EXPECT_FALSE(wet(over(3, 8, 5.0f))) << "7 m off";
+    EXPECT_FALSE(wet(over(8, 8, 7.5f))) << "more than 3 m under the field";
+    EXPECT_GT(s0spot::Take(body, pit, 1000.0f, 800000), 0);
+    s0.Tick();
+    EXPECT_FALSE(wet(field)) << "drained";
+
+    const Vector3 outside = over(60, 8, 5.0f);
+    EXPECT_FALSE(wet(outside));
+    oldWaterAt(outside);
+    EXPECT_TRUE(wet(outside)) << "outside the box the old water decides";
+    oldWaterAt(field);
+    s0spot::Reset();
+    EXPECT_TRUE(wet(field)) << "no S0: as before";
+    WaterField::Clear();
+}
+#endif
