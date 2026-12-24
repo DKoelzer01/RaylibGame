@@ -313,12 +313,17 @@ void Foliage_Draw(const FoliageGpu& g, Shader shader, int modelLoc, const Matrix
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
-#include "unit_helpers.h"
 #include <atomic>
 #include <thread>
 
 namespace {
-struct SeaFlatField : FlatField { float seaLevelRadius() const override { return 10.0f; } };
+struct SeaFlatField : DensityField {
+    float baseDensity(Vector3 p) const override { return ISO_LEVEL - DENSITY_GRADIENT * p.y; }
+    VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Grass; }
+    Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+    float maxRadius() const override { return 1e6f; }
+    float seaLevelRadius() const override { return 10.0f; }
+};
 }
 
 // (#5960) The main thread swaps a body's blockers while workers scatter: the scatter keeps the snapshot it started with.
