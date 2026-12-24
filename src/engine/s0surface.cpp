@@ -144,6 +144,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 back = (1.0f - fillOf(q, onSlope(q, behind))) * open;
                 cover = std::min(cover, 1.0f - back);
                 back *= 2.0f - fill[behind]; // and what the column behind has not yet covered
+                back = std::min(back, 1.0f);
             }
             // Water running that way is drawn kFrontLeadM ahead of that, so the error is about half a column either way and
             // not a whole column behind. Still water gets none: a shore stays where it is.
