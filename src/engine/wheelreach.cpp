@@ -94,7 +94,8 @@ int Rpm(const WheelReach::Read& read) {
     s0spot::Sample dip;
     read({ 0, 0, 0 }, dip);
     const float v = WheelReach::Speed(s, -dip.velocity.x, RotationSources::kWheelDipArea);
-    return RotationSources::WaterWheelRpm(Vector3Scale(Vector3CrossProduct(kAxis, kUp), v), kAxis, kUp);
+    // the rim goes against axis x up's RPM sign: negated, so that positive is with the water toward -x
+    return -RotationSources::WaterWheelRpm(Vector3Scale(Vector3CrossProduct(kAxis, kUp), v), kAxis, kUp);
 }
 } // namespace
 
