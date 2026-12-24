@@ -10343,9 +10343,10 @@ TEST(Factory, APipedTurbineDrivesAnAlternatorAtMvAndSharesItsBoiler) {
     };
     const int boiler = add(PartType::Boiler, { 0, 0, 0 });
     const int turbine = add(PartType::SteamTurbine, { 4, 0, 0 }), alternator = add(PartType::Alternator, { 6, 0, 0 });
-    const int a = add(PartType::Electrolyzer, { 8, 0, 1 }), b = add(PartType::Electrolyzer, { 10, 0, 0 });
+    const int a = add(PartType::Electrolyzer, { 9, 0, 0 }), b = add(PartType::Electrolyzer, { 8, 0, 2 });
     L.pipes = { { 2, 0, 0 }, { 3, 0, 0 } };
-    L.cables = { { 8, 0, 0 }, { 9, 0, 0 } };
+    // (a cable path carries 32 EU a tick: four cells on the alternator's face)
+    L.cables = { { 8, 0, 0 }, { 8, 1, 0 }, { 8, 0, 1 }, { 8, 1, 1 } };
     ApplyLayout(L);
     PlotSim* ps = FindPlot(7, 93); ASSERT_TRUE(ps);
     auto M = [&](int p) -> Machine& { return ps->machines[ps->byPart.at(p)]; };

@@ -60,7 +60,12 @@ SCENARIO("factory/steam-turbine") {
     s.step("the boiler heats: the turbine reaches 1024 RPM on the steel shaft", 40.0, [](ScenarioCtx& c) {
         Water(); Factory::Sync(c.world);
         const RotationView a = View(alternator);
-        c.waitingFor(TextFormat("alternator %.1f RPM, limit %s", a.rpm, a.limit));
+        static int k = 0;
+        static std::string diag;
+        const int who[3] = { boiler, turbine, electrolyzer };
+        const MachineView v = Factory::View(bodyId, plot->id, who[(k / 20) % 3]);
+        if (++k % 20 == 0) diag = TextFormat("%s | part %d: status %d heat %d water %d in %s", diag.substr(diag.size() > 200 ? diag.size() - 200 : 0).c_str(), who[((k - 1) / 20) % 3], (int)v.status, v.heat, v.water, v.input.c_str());
+        c.waitingFor(TextFormat("alternator %.1f RPM, limit %s; %s", a.rpm, a.limit, diag.c_str()));
         if (!a.valid || fabsf(a.rpm) < 1023.0f) return false;
         c.near("the alternator turns at 1024", fabsf(a.rpm), 1024.0, 1.0);
         c.check("nothing holds it", std::string(a.limit).empty(), a.limit);
