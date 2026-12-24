@@ -7806,7 +7806,6 @@ struct HandoverRig {
             RunJob();
             w->Step(body, player, 0.025);
             w->Wait();
-            if (t == 0) HandOverNow();
         }
     }
     void SaveLoadSolo(const char* name) { // the .s0 file there and back into a new World; the old sim's state stays
@@ -7850,6 +7849,7 @@ TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
 TEST(S0Handover, ALoadDoesNotAddTheHiddenCopyAgain) {
     HandoverRig r;
     r.Print("start");
+    r.HandOverNow(); // the first cover, before the old water has run into the channel
     r.Play(800);
     r.Print("solo, 20 s");
     EXPECT_NEAR(r.S0(), 4.0, 0.001);
