@@ -1676,9 +1676,9 @@ TEST(Contraption, AClientsCopyOfABearingLandsTurnedAsTheHosts) {
     {
         TurnRig r;
         ASSERT_TRUE(r.assemble());
-        r.run(120);
+        r.run(150); // 54 degrees: it settles on the quarter
         r.unpower();
-        r.run(600);
+        r.run(20);
         ASSERT_EQ(r.record().state, kContraptionIdle);
         want = r.arm();
     }
