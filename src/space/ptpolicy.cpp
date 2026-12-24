@@ -24,7 +24,9 @@ const std::vector<std::string>& PtPolicy_Tier0Script() {
         "goto home",
         "place campfire",
         "insert campfire crucible_mold",
-        "insert campfire any_log fuel",
+        // Planks, not logs: "craft planks 2" can use every log carried (#3099). 8 planks - 2 pickaxe - 4 campfire leaves 2;
+        // one burns 300 ticks and the crucible takes 400, so both go in.
+        "insert campfire any_planks fuel 2",
         "wait 300 campfire",
         "take campfire",
     };

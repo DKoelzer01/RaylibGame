@@ -60,8 +60,8 @@ SCENARIO("playtest/tier0-scripted") {
         static size_t printed = 0;
         for (; printed < gLog.turns.size(); ++printed) {
             const PtTurnLog& t = gLog.turns[printed];
-            std::printf("tier0 turn %d: %s -> %s %s (sim %.1f s)\n", t.t.turn, t.action.c_str(),
-                        t.t.ok ? "ok" : t.t.code.c_str(), t.resultText.c_str(), t.t.gameSeconds);
+            std::printf("tier0 turn %d: %s -> %s %s (sim %.1f s, game %.1f s)\n", t.t.turn, t.action.c_str(),
+                        t.t.ok ? "ok" : t.t.code.c_str(), t.resultText.c_str(), c.T, t.t.gameSeconds);
             std::fflush(stdout);
         }
         if (!done) return false;
