@@ -716,7 +716,8 @@ void Cells::passFaces(int j) {
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
             int64_t vRef = (int64_t)s * e.vel[a];
-            if (fcell > 0 && (sup[ci] || !cfg.fallFix)) {
+            static const bool noShear = std::getenv("P_NOSHEAR") != nullptr; // STUDY
+            if (fcell > 0 && !noShear && (sup[ci] || !cfg.fallFix)) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = k0; kk < k1; ++kk) {
