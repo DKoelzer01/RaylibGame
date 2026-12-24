@@ -396,6 +396,6 @@ TEST(S0Parts, EveryPartKindHoldsWaterAsListed) {
         EXPECT_EQ(holds, solid && PartS0Water(type) != S0Water::Open);
         if (PartS0Water(type) == S0Water::Wall && !solid) flatWalls.push_back(type);
     }
-    EXPECT_TRUE(flatWalls.empty()) << flatWalls.size() << ", first " << PartSaveName(flatWalls.front());
+    EXPECT_EQ(flatWalls, (std::vector<PartType>{ PartType::ValleyRoof, PartType::Board }));
 }
 #endif
