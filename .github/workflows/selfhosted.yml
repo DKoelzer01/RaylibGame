@@ -286,7 +286,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-tier0.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -512,7 +512,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-tier0.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -804,6 +804,33 @@ jobs:
       - name: End leftover processes (planted failures)
         if: ${{ always() }}
         run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-planted"; fi
+      # (#3099) The scripted tier-0 playtest: scheduled runs only (nightly and weekly; the weekly stands in for Thursday's
+      # nightly). Tagged `local`, so it is in none of the tag lists above and runs here by name. About 650 s wall on a loaded
+      # runner with a warm erosion bake (the warm-up step above); a cold bake would add about 650 s and fails the scenario
+      # where a miss must not happen (#2434).
+      - name: Scripted tier-0 playtest (playtest/tier0-scripted; scheduled runs only, #3099)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'schedule' && needs.plan.outputs.tier == 'full' }}
+        continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
+        timeout-minutes: 25 # up to 10 min waiting for the GPU lock (then it runs without it), ~11 min run
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-tier0 # (#5453)
+        run: |
+          echo "scenarios-tier0.log started 1" > rc-tier0.txt # (#2120) still "started" if the step's timeout kills it
+          set +e
+          RAYLIBGAME_SCENARIO_NO_RENDER=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 600 -- "$OUT/bin/game" \
+            --scenario playtest/tier0-scripted --scenario-no-record --scenario-out "$RUN/scenarios/tier0" \
+            > scenarios-tier0.log 2>&1
+          rc=$?
+          set -e
+          echo "scenarios-tier0.log $rc 1" > rc-tier0.txt
+          grep -E "^(scenario: |tier0 turn )" scenarios-tier0.log | grep -vE "heartbeat|waiting" | tail -40 || true
+          echo "scenarios playtest/tier0-scripted: exit $rc" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: End leftover processes (tier-0 playtest)
+        if: ${{ always() }}
+        run: if [ -f tools/ci/end_step_processes.sh ]; then bash tools/ci/end_step_processes.sh "${{ github.run_id }}-${{ github.run_attempt }}-tier0"; fi
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -812,7 +839,7 @@ jobs:
         # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
         # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-3.log" "$RUN/scenarios-4.log" "$RUN/scenarios-5.log" "$RUN/scenarios-6.log" "$RUN/scenarios-7.log" "$RUN/scenarios-8.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/join-logs" "$RUN/scenarios"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-3.log" "$RUN/scenarios-4.log" "$RUN/scenarios-5.log" "$RUN/scenarios-6.log" "$RUN/scenarios-7.log" "$RUN/scenarios-8.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-tier0.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ always() && env.GPU_STATE == '1' }}
         run: |
@@ -921,7 +948,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-tier0.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
