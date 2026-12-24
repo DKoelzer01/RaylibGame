@@ -4088,6 +4088,13 @@ TEST(Structures, RiftArchBSetLoads) {
     EXPECT_EQ(s.parts.size(), 744u);
     ASSERT_EQ(s.sockets.size(), 7u);
     EXPECT_EQ(s.sockets.back().first, "keystone");
+    int stone = 0, limestone = 0;
+    for (const Part& p : s.parts) {
+        if (p.material == (uint8_t)BuildMaterialForItem("stone_brick")) ++stone;
+        if (p.material == (uint8_t)BuildMaterialForItem("limestone_brick")) ++limestone;
+    }
+    EXPECT_EQ(stone, 0);
+    EXPECT_GT(limestone, 0);
 }
 
 // (#3859) Measurement, not for merging: how many dry spots of real Terra (baked land, as generateWorld makes it) pass
