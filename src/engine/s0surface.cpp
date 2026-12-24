@@ -107,8 +107,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     };
 
     // (#6025) How far a front has come into its column, so the drawn edge moves through the column and not a column at a
-    // time: the column's depth over the depth the higher water behind would give it, at most kFrontFullM: deeper water is
-    // full, so a front hides only thin water and is not drawn metres behind where it is. Level water is full. `part` is the
+    // time: the column's depth over the depth the higher water behind would give it, going to full from kFrontThinM to
+    // kFrontFullM, so a front hides only thin water and is not drawn metres behind where it is. Level water is full. `part` is the
     // share of a column in the drawn water (0 dry), `pull` how many columns each side of it is drawn back (s0snap::Face).
     constexpr int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 };
     const auto next = [&](size_t q, int f, size_t& o) { // the neighbour over face f, if the water can run between them
@@ -118,7 +118,11 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         return levelGround(q, o) && !lipBetween(q, o) && !film[o];
     };
     const auto fillOf = [&](size_t q, float top) { // of wet column q under water at top behind it
-        return top > surf[q] ? std::clamp((surf[q] - out.ground[q]) / std::min(top - out.ground[q], kFrontFullM), 0.0f, 1.0f) : 1.0f;
+        if (!(top > surf[q])) return 1.0f;
+        const float ratio = std::clamp((surf[q] - out.ground[q]) / (top - out.ground[q]), 0.0f, 1.0f);
+        // Up to kFrontThinM the ratio alone, so a column just wet starts at nothing; full from kFrontFullM on.
+        const float deep = std::clamp((s.col[q].depthM - kFrontThinM) / (kFrontFullM - kFrontThinM), 0.0f, 1.0f);
+        return ratio + (1.0f - ratio) * deep;
     };
     // o's surface less the ground's rise to it, so water of one depth down a slope is full, not a front.
     const auto onSlope = [&](size_t q, size_t o) { return surf[o] - std::max(0.0f, out.ground[o] - out.ground[q]); };
@@ -1325,10 +1329,10 @@ static float Edge(const s0surface::Mesh& m) {
 // The edge is as far into the front column as that column is full, and goes on without a jump as columns turn wet.
 TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
     EXPECT_NEAR(Edge(Front(0, 0)), 6.0f, 1e-4f);
-    EXPECT_NEAR(Edge(Front(0.05f, 0)), 6.25f, 1e-4f);
-    EXPECT_NEAR(Edge(Front(0.15f, 0)), 6.75f, 1e-4f);
-    EXPECT_NEAR(Edge(Front(0.2f, 0)), 7.0f, 1e-4f);
-    for (const float held : { 1.0f, 0.15f }) { // column 6 full, or not yet, when column 7 gets wet
+    EXPECT_NEAR(Edge(Front(0.05f, 0)), 6.05f, 1e-4f);
+    EXPECT_NEAR(Edge(Front(0.15f, 0)), 6.575f, 1e-4f);
+    EXPECT_NEAR(Edge(Front(0.25f, 0)), 7.0f, 1e-4f);
+    for (const float held : { 1.0f, 0.2f }) { // column 6 full, or not yet, when column 7 gets wet
         float last = 6;
         int steps = 0;
         const auto step = [&](float h6, float h7) {
@@ -1447,19 +1451,19 @@ TEST(S0Surface, AFilmDownASlopeIsNotLifted) {
 
 // A column beside the front turning wet does not move the corner it shares with the front's next row.
 TEST(S0Surface, AFrontRowsSharedCornerDoesNotJump) {
-    const auto corner = [](float beside) { // column 6: a front at 0.25 m in rows j < 6, `beside` m in the others
+    const auto corner = [](float beside) { // column 6: a front at 0.05 m in rows j < 6, `beside` m in the others
         s0snap::Snapshot s = Flat(12);
         for (int j = 0; j < 12; ++j) {
             for (int i = 0; i < 6; ++i) Fill(s, i, j, 1, 1.0f);
-            const float h = j < 6 ? 0.25f : beside;
+            const float h = j < 6 ? 0.05f : beside;
             if (h > 0) Fill(s, 6, j, 1, h);
         }
         float x = 0, off = 1e9f; // of the drawn edge's point nearest (6.25, 6), the corner while `beside` is dry
         for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts)
-            if (std::hypot(v.x - 6.25f, v.y - 6) < off) { off = std::hypot(v.x - 6.25f, v.y - 6); x = v.x; }
+            if (std::hypot(v.x - 6.05f, v.y - 6) < off) { off = std::hypot(v.x - 6.05f, v.y - 6); x = v.x; }
         return x;
     };
-    EXPECT_NEAR(corner(0), 6.25f, 1e-4f);
+    EXPECT_NEAR(corner(0), 6.05f, 1e-4f);
     EXPECT_NEAR(corner(0.021f), corner(0), 0.02f);
 }
 
