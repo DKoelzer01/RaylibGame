@@ -26,6 +26,9 @@ constexpr int kShareWindow = 12; // of 255: hardShare is averaged over this much
 
 int SetOf(int32_t index) { return index >= 0 ? index / kSet : -((-index - 1) / kSet) - 1; }
 
+// How far past a bed boundary to probe (strata units): several float steps at any height.
+float Past(float h) { return 0.01f + 2e-6f * std::fabs(h); }
+
 // One set of beds as a column with one hardShare has it.
 struct SetBeds {
     float top[kSet];        // strata height units
@@ -36,13 +39,13 @@ struct SetBeds {
 
 SetBeds ReadSet(const StrataColumn& c, int set, float base, unsigned int seed) {
     SetBeds s;
-    float h = base + 0.001f, below = base;
+    float h = base + Past(base), below = base;
     int next = 0;
     while (next < kSet) {
         const StrataBed b = Strata_BedAt(c, h, seed);
         const int k = b.index - set * kSet;
         if (SetOf(b.index) != set || k < next) break;
-        const float top = std::max(h + 0.001f, h + (1.0f - b.frac) * b.thick);
+        const float top = std::max(h + Past(h), h + (1.0f - b.frac) * b.thick);
         for (; next < k; ++next) { s.top[next] = below; s.split[next] = 0.0f; s.foot[next] = s.upper[next] = RockType::Soft; }
         const auto rock = [&](float f) { return Strata_RockAt(c, below + f * (top - below), seed); };
         s.top[k] = top;
@@ -56,7 +59,7 @@ SetBeds ReadSet(const StrataColumn& c, int set, float base, unsigned int seed) {
         }
         if (b.hard) s.hard |= 1 << k;
         below = top;
-        h = top + 0.001f;
+        h = top + Past(top);
         next = k + 1;
     }
     for (; next < kSet; ++next) { s.top[next] = below; s.split[next] = 0.0f; s.foot[next] = s.upper[next] = RockType::Soft; }
@@ -105,7 +108,7 @@ int Wall_Beds(const RockColumn& c, float floorY, float topY, float hScale, unsig
             const float mid = top - 0.5f * std::max(b.thick, 0.01f);
             out[n++] = { Strata_RockAt(c, mid, seed), top * scale, Strata_HardnessAt(c, mid, seed) };
             if (top >= end) return n;
-            h = top + 0.001f;
+            h = top + Past(top);
         }
     } else {
         // Down to the base of the floor's set, then up set by set.
@@ -113,9 +116,10 @@ int Wall_Beds(const RockColumn& c, float floorY, float topY, float hScale, unsig
         const int first = SetOf(b.index);
         float base = h - b.frac * b.thick;
         for (int i = 1; i < kSet; ++i) {
-            b = Strata_BedAt(c, base - 0.001f, seed);
+            const float under = base - Past(base);
+            b = Strata_BedAt(c, under, seed);
             if (SetOf(b.index) != first) break;
-            base = base - 0.001f - b.frac * b.thick;
+            base = under - b.frac * b.thick;
         }
         const int lo = std::max(0, c.hardShare - kShareWindow), hi = std::min(255, c.hardShare + kShareWindow);
         StrataColumn v = c;
@@ -142,9 +146,11 @@ int Wall_Beds(const RockColumn& c, float floorY, float topY, float hScale, unsig
                 below = top * scale;
                 if (top >= end) return n;
             }
+            if (bedBase <= base) break; // (a set thinner than the probe: not with the strata's 40 m layers)
             base = bedBase;
         }
     }
+    if (n == 0) out[n++] = { Strata_RockAt(c, h, seed), topY, Strata_HardnessAt(c, h, seed) };
     out[n - 1].top = std::max(out[n - 1].top, topY); // a full list still reaches topY
     return n;
 }
@@ -352,9 +358,10 @@ TEST(WallProfile, BedsFromTodaysColumnHoldEveryRockBand) {
     for (int province = 0; province < 4; ++province) {
         RockColumn c;
         c.province = (uint8_t)province;
-        for (int k = 0; k < 600; ++k) {
-            const float floorY = -50.0f + 37.0f * (float)k, hScale = 1.3f;
-            const int n = Wall_Beds(c, floorY, floorY + 170.0f, hScale, 42u, beds.data(), (int)beds.size());
+        for (int k = 0; k < 800; ++k) { // floors over 7.4 km of height, four seeds
+            const float floorY = -50.0f + 37.0f * (float)(k % 200), hScale = 1.3f;
+            const unsigned int seed = 42u + (unsigned int)(k / 200);
+            const int n = Wall_Beds(c, floorY, floorY + 170.0f, hScale, seed, beds.data(), (int)beds.size());
             ASSERT_GT(n, 0);
             ASSERT_LT(n, (int)beds.size());
             ASSERT_GE(beds[n - 1].top, floorY + 170.0f - 0.01f);
@@ -363,7 +370,7 @@ TEST(WallProfile, BedsFromTodaysColumnHoldEveryRockBand) {
                 ASSERT_GT(beds[i].top, last) << province << " " << floorY;
                 ASSERT_EQ(beds[i].hardness, Strata_Hardness(beds[i].rock));
                 for (float y = last + 0.1f; y < beds[i].top - 0.1f; y += 0.5f) {
-                    const RockType r = Strata_RockAt(c, y / hScale, 42u);
+                    const RockType r = Strata_RockAt(c, y / hScale, seed);
                     marble += r == RockType::Marble;
                     if (r != RockType::Soft) {
                         ASSERT_EQ((int)beds[i].rock, (int)r) << province << " " << y;
