@@ -156,8 +156,22 @@ else
     scenarios=ALL; server=true
 fi
 if [ "$tier" = batch ]; then
-    k=$(bash "$(dirname "$0")/fifth_baseline.sh" next 2>/dev/null) || k=""
-    if [[ "$k" =~ ^[0-4]$ ]]; then fifth="$k"; else k=$(( $(date -u +%s) / 86400 % 5 )); fifth="$k"; fi
+    fifth_fallback=false; fifth_source=""
+    script="$(dirname "$0")/fifth_baseline.sh"
+    if [ -x "$script" ]; then
+        k=$(bash "$script" next 2>/dev/null); rc=$?
+        if [ "$rc" = 0 ] && [[ "$k" =~ ^[0-4]$ ]]; then fifth="$k"; fifth_source="fifth_baseline.sh next"
+        elif [ "$rc" = 1 ] && [ -z "$k" ]; then
+            # next prints nothing and exits 1 when all five are already green: not a failure
+            fifth=$(( $(date -u +%s) / 86400 % 5 )); fifth_source="UTC day % 5 fallback: all five fifths are already green, so next printed nothing and exited 1 (not a failure)"
+        else
+            fifth=$(( $(date -u +%s) / 86400 % 5 )); fifth_fallback=true
+            fifth_source="UTC day % 5 fallback: fifth_baseline.sh next failed (exit $rc, output '$k'): this run never posts self-hosted/passed"
+        fi
+    else
+        fifth=$(( $(date -u +%s) / 86400 % 5 )); fifth_fallback=true
+        fifth_source="UTC day % 5 fallback: tools/ci/fifth_baseline.sh is missing: this run never posts self-hosted/passed"
+    fi
     last=""
     if [ -n "$head" ]; then
         for c in $(git rev-list --first-parent -n 20 "$head^" 2>/dev/null); do
@@ -194,9 +208,11 @@ fi
     echo "sha=$head" # (the `passed` job posts self-hosted/passed on it)
     echo "base=${baseSha:-}" # (the affected tier: the merge base, so the GPU check is gated on the PR's own changes)
     echo "fifth=$fifth"
+    echo "fifth_fallback=${fifth_fallback:-false}"
     echo "batch_affected=$batch_affected"
 } >> "$out"
 line="CI tier: **$tier**$([ $skip = true ] && echo ' (skipped)') - $why. Scenarios: ${scenarios:-none}; server and join tests: $server; GPU check: $gpu; regression: $regression"
+if [ "$tier" = batch ]; then line="$line; fifth $((fifth + 1)) of 5 (${fifth_source:-UTC day % 5 fallback})"; fi
 echo "$line"
 echo "$line" >> "$summary"
 # (#2706) a repeat of a failed run fails too (see above)

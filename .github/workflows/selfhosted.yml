@@ -141,6 +141,7 @@ jobs:
       base: ${{ steps.plan.outputs.base }}
       sha: ${{ steps.plan.outputs.sha }}
       fifth: ${{ steps.plan.outputs.fifth }}
+      fifth_fallback: ${{ steps.plan.outputs.fifth_fallback }}
       batch_affected: ${{ steps.plan.outputs.batch_affected }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -630,7 +631,7 @@ jobs:
               whole=("${all[@]}") # pre-filter list: the existence check for always-run additions
               mapfile -t all < <(printf '%s\n' "${all[@]}" | awk -v d="$d" 'NF && NR % 5 == d')
               extra=()
-              while IFS= read -r name; do [ -n "$name" ] && extra+=("$name"); done < <(grep '^scenario ' "$GITHUB_WORKSPACE/tools/ci/s0_report.txt" 2>/dev/null | awk '{print $2}' || true)
+              # (#5455) the S0 scenarios run once, in the s0 job, not in the fifth step
               IFS=',' read -ra affected <<< "${BATCH_AFFECTED:-}"
               for name in "${affected[@]}"; do [ -n "$name" ] && extra+=("$name"); done
               fifth_count=${#all[@]}
@@ -1277,6 +1278,7 @@ jobs:
       - name: Post self-hosted/passed when ready
         if: >-
           ${{ (needs.plan.outputs.tier == 'full' || steps.fifth.outputs.ready == 'true')
+          && needs.plan.outputs.fifth_fallback != 'true'
           && needs.package.result == 'success'
           && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
           && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
