@@ -3019,6 +3019,9 @@ int main(int argc, char** argv)
         std::string status;
         Host_SetAutosaveMinutes(autosaveMinutes);
         printf("host: autosave %s\n", autosaveMinutes > 0.0 ? TextFormat("every %g minutes, and on shutdown", autosaveMinutes) : "off (still on shutdown)");
+        // (#2824) A bench's clients join this process: take the samples before it listens, not inline in the first Hello
+        // (47-75 s of main thread at -O1, which timed the clients out).
+        if (bench) WorldFingerprint(world);
         Host_Start(hostPort, status);
         printf("host: %s\n", status.c_str());
         Events_SetLocalPlayerTimer(false); // (#2716) this process's own player is a stand-in at the spawn: no meteor showers
@@ -13380,7 +13383,9 @@ int main(int argc, char** argv)
         // bob digs once more mid-sync, and erin joins after him holding the same world (fetching nothing). Checks: dave got
         // every entry, each with its hash right; the transfer kept to the byte rate (RAYLIBGAME_SYNC_KBPS); bob's live dig
         // reached dave only after his sync was done (held, then applied); erin wanted nothing.
-        if (benchNetSync && gameState == 1 && !loading && WorldIdle()) {
+        // The clients live in this process: once one is connecting they are pumped every frame, idle world or not (the
+        // 3000 strokes remesh for over a minute, and a client that isn't pumped never says Hello and is dropped).
+        if (benchNetSync && gameState == 1 && !loading) {
             static NetClient bob, dave, erin;
             static Player bobSelf;
             static bool synced = false;
@@ -13391,7 +13396,7 @@ int main(int argc, char** argv)
             static double worstFrame = 0.0; // the server's longest frame while dave syncs (the index, compressing, installing)
             static int strokes = 0;
             if (!Host_Listening()) { printf("bench: net sync: needs --host with ENABLE_GNS -> SKIP\n"); benchNetSync = false; }
-            else {
+            else if (phase > 0 || WorldIdle()) {
                 const char* addr = TextFormat("127.0.0.1:%d", hostPort);
                 NetClient_Update(bob); NetClient_Update(dave); NetClient_Update(erin);
                 if (!synced && bob.state == NetClient::State::Joined && bob.haveOwn)
@@ -13401,7 +13406,7 @@ int main(int argc, char** argv)
                         synced = true; stepped = SimTick(); syncedAt = GetTime();
                     }
                 if (synced) for (; stepped < SimTick(); ++stepped) { PlayerInput idle; NetClient_Step(bob, world, bobSelf, idle); }
-                if (phase == 2 || phase == 3) worstFrame = std::max(worstFrame, (double)GetFrameTime());
+                if ((phase == 2 || phase == 3) && WorldIdle()) worstFrame = std::max(worstFrame, (double)GetFrameTime());
                 if (phase == 0) {
                     // The world's edits: strokes scattered over 600 m around the start (every few regions), and a plot.
                     Planetoid* p = nullptr;
@@ -13429,7 +13434,7 @@ int main(int argc, char** argv)
                         NetClient_Connect(bob, addr, "bob");
                         phase = 1; t0 = GetTime();
                     }
-                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0) {
+                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0 && WorldIdle()) { // (dave syncs from a settled world)
                     bytes0 = Host_SyncBytesSent();
                     dave.syncAssumeEmpty = true; // nothing cached: everything comes over
                     NetClient_SetLoadout(bob, "stone_pickaxe", false, 0); // (his dig mid-sync must be one the server takes)
@@ -13469,7 +13474,7 @@ int main(int argc, char** argv)
                     Net_SetFakeConditions(0, 0.0f);
                     benchNetSync = false;
                 }
-                if (phase >= 1 && phase < 4 && GetTime() - t0 > 90.0) {
+                if (phase >= 1 && phase < 4 && GetTime() - t0 > (phase == 1 ? 600.0 : 90.0)) { // (phase 1 includes the remesh)
                     printf("bench: net sync: stuck in phase %d (dave %s, syncing %d, %d of %d entries) -> FAIL\n", phase, NetClient_StateName(dave.state), (int)dave.syncing, dave.syncEntriesDone, dave.syncEntriesWanted);
                     benchNetSync = false;
                 }
