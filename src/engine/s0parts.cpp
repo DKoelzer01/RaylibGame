@@ -187,7 +187,7 @@ int64_t EastUm(const swe::Hybrid& w) {
     return um;
 }
 
-void Run(const Planetoid& body, s0spot::Spot& spot, int ticks) {
+void Settle(const Planetoid& body, s0spot::Spot& spot, int ticks) {
     for (int t = 0; t < ticks; ++t) {
         s0spot::SendParts(body);
         spot.Tick();
@@ -207,16 +207,16 @@ TEST(S0Parts, ABlockWallHoldsWaterAndRemovingItReleasesIt) {
     auto owned = std::make_unique<s0spot::Spot>(Flat());
     s0spot::Spot& spot = *owned;
     s0spot::Install(std::move(owned), body.id);
-    Run(body, spot, 40); // the wall arrives, 8 columns a call
+    Settle(body, spot, 40); // the wall arrives, 8 columns a call
     const int64_t dry = spot.water().totalUm();
     for (int j = 0; j < 16; ++j) // 0.25 m deep, under the wall's top
         for (int i = 0; i < 8; ++i) ASSERT_EQ(s0spot::Pour(body, Over(i + 0.5f, j + 0.5f, 6.0f), 250'000), 250'000);
-    Run(body, spot, 400);
+    Settle(body, spot, 400);
     EXPECT_EQ(EastUm(spot.water()), 0);
     EXPECT_EQ(spot.water().totalUm(), dry + 32'000'000);
 
     for (int p : wall) ASSERT_TRUE(pl->remove(p));
-    Run(body, spot, 400);
+    Settle(body, spot, 400);
     EXPECT_GT(EastUm(spot.water()), 8'000'000);
     EXPECT_EQ(spot.water().totalUm(), dry + 32'000'000);
     EXPECT_EQ(spot.water().massErrorUm(), 0);
