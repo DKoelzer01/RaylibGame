@@ -100,7 +100,8 @@ std::vector<uint8_t> Hybrid::carryColumns(const Hybrid& o, int x0, int y0) const
         for (int i = std::max(0, -x0); i < std::min(nx, onx - x0); ++i) {
             const uint32_t n = terr.count(i, j), r = 2 * terr.first(i, j), q = 2 * o.terr.first(i + x0, j + y0);
             keep[(size_t)j * nx + i] = n == o.terr.count(i + x0, j + y0) && terr.shareUm(i, j) == o.terr.shareUm(i + x0, j + y0) &&
-                                       std::equal(terr.runs.begin() + r, terr.runs.begin() + r + 2 * n, o.terr.runs.begin() + q);
+                                       std::equal(terr.runs.begin() + r, terr.runs.begin() + r + 2 * n, o.terr.runs.begin() + q) &&
+                                       (o.placed.empty() || g.cut(i, j) == o.g.cut(i + x0, j + y0));
         }
     return keep;
 }
@@ -200,6 +201,7 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
     evalCache = o.evalCache;
     probesOk = false;
     std::fill(waterT.begin(), waterT.end(), 1);
+    leaveParts();                              // (#6092) parts in the columns that came in
     return um;
 }
 

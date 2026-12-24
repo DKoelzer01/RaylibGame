@@ -651,7 +651,7 @@ int64_t Hybrid::pourUm(int i, int j, int64_t um) {
     int64_t put = 0;
     const int b = boxAt(i, j);
     if (b < 0) {
-        const int64_t d = g.depthUm(i, j), room = std::min<int64_t>(kl * ((int64_t)c3.cellMm * 1000) - bedOf(q), INT32_MAX) - d;
+        const int64_t d = g.depthUm(i, j), room = std::min<int64_t>(g.volumeAtUm(i, j, kl * ((int64_t)c3.cellMm * 1000)), INT32_MAX) - d;
         put = std::max<int64_t>(0, std::min(um, room));
         if (put > 0) g.setDepthUm(i, j, (int32_t)(d + put));
     } else {
@@ -682,7 +682,7 @@ ColumnProbe Hybrid::probe(int i, int j) const {
     p.source = src2[q] != 0;
     const int b = boxAt(i, j);
     if (b < 0) {
-        p.depthUm = g.depthUm(i, j);
+        p.depthUm = g.surfaceUm(i, j) - g.bedUm(i, j);       // (#6092) of a cut column its true depth, not its volume
         p.uMmS = g.velXMmS(i, j);
         p.vMmS = g.velYMmS(i, j);
         return p;
@@ -783,7 +783,7 @@ int64_t Hybrid::columnWaterUm(int i, int j) const {
 int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
     auto above = [&](int64_t floor, int64_t d) { return std::max<int64_t>(0, std::min(d, floor + d - zUm)); };
     const int b = boxAt(i, j);
-    if (b < 0) return above(bedUm(i, j), g.depthUm(i, j));
+    if (b < 0) return std::max<int64_t>(0, g.depthUm(i, j) - std::max<int64_t>(0, g.volumeAtUm(i, j, zUm)));
     const Cells& c = *boxes[b].c;
     const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
     int64_t sum = 0;
@@ -985,6 +985,54 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
     }
 }
 
+// (pass n; #4176: rows; #6092: parts) see swe_tier.h
+std::vector<Hybrid::Rect> Hybrid::cutRegion(std::vector<uint8_t>& is3, std::vector<Rect>& held, const std::vector<uint8_t>& src) const {
+    const int TX = mask.tilesX(), S = mask.config().tileSize;
+    // tiles with a roof in row (or column) `at` of rectangle q: what a cut there would take 3D from
+    auto roofs = [&](const Rect& q, int at, bool isRow) {
+        int n = 0;
+        for (int k = isRow ? q.x0 : q.y0; k <= (isRow ? q.x1 : q.y1); ++k) {
+            const int x0 = (isRow ? k : at) * S, y0 = (isRow ? at : k) * S;
+            bool any = false;
+            for (int j = y0; j < std::min(g.ny(), y0 + S) && !any; ++j)
+                for (int i = x0; i < std::min(g.nx(), x0 + S) && !any; ++i) any = kl2[(size_t)j * g.nx() + i] < terr.nz;
+            n += any;
+        }
+        return n;
+    };
+    for (;;) {
+        std::vector<Rect> tr = regionRects(is3, held);
+        int sa = -1, sb = -1;
+        bool row = false;
+        Rect cr;
+        for (const Rect& q : tr) {
+            for (int b = q.y0; b <= q.y1 && sa < 0; ++b)
+                for (int a = q.x0; a <= q.x1 && sa < 0; ++a)
+                    if (src[b * TX + a]) { sa = a; sb = b; row = src[b * TX + a] == 2 || (src[b * TX + a] == 3 && roofs(q, b, true) < roofs(q, a, false)); cr = q; }
+            if (sa >= 0) break;
+        }
+        if (sa < 0) return tr;
+        std::vector<Rect> split;
+        if (row) {
+            for (int a = cr.x0; a <= cr.x1; ++a) is3[sb * TX + a] = 0;
+            for (const Rect& q : held) {
+                if (q.y0 > sb || q.y1 < sb || q.x0 > cr.x1 || q.x1 < cr.x0) { split.push_back(q); continue; }
+                if (q.y0 < sb) split.push_back(Rect{ q.x0, q.y0, q.x1, sb - 1 });
+                if (q.y1 > sb) split.push_back(Rect{ q.x0, sb + 1, q.x1, q.y1 });
+            }
+            held = std::move(split);
+            continue;
+        }
+        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
+        for (const Rect& q : held) {
+            if (q.x0 > sa || q.x1 < sa || q.y0 > cr.y1 || q.y1 < cr.y0) { split.push_back(q); continue; }
+            if (q.x0 < sa) split.push_back(Rect{ q.x0, q.y0, sa - 1, q.y1 });
+            if (q.x1 > sa) split.push_back(Rect{ sa + 1, q.y0, q.x1, q.y1 });
+        }
+        held = std::move(split);
+    }
+}
+
 void Hybrid::evaluate() {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     ProbeStore& P = probes;
@@ -1076,6 +1124,8 @@ void Hybrid::evaluate() {
     }
     for (const Src& q : srcs)
         if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
+    for (size_t t = 0; t < partT.size(); ++t)             // (#6092) placed parts
+        if (partT[t] && !src[t]) src[t] = 3;
     std::vector<uint8_t> is3(TX * TY, 0);
     for (int t = 0; t < TX * TY; ++t) is3[t] = mask.tier(t) == Tier::D3;
     for (int t : d.promote) is3[t] = 1;
@@ -1119,37 +1169,7 @@ void Hybrid::evaluate() {
             for (int y = boxes[b].r.y0 / S; y <= (boxes[b].r.y1 - 1) / S; ++y)
                 for (int x = boxes[b].r.x0 / S; x <= (boxes[b].r.x1 - 1) / S; ++x)
                     if (mask.tier(y * TX + x) == Tier::D3) is3[y * TX + x] = 0;
-    for (;;) {
-        tr = regionRects(is3, held);
-        int sa = -1, sb = -1;
-        bool row = false;
-        Rect cr;
-        for (const Rect& q : tr) {
-            for (int b = q.y0; b <= q.y1 && sa < 0; ++b)
-                for (int a = q.x0; a <= q.x1 && sa < 0; ++a)
-                    if (src[b * TX + a]) { sa = a; sb = b; row = src[b * TX + a] == 2; cr = q; }
-            if (sa >= 0) break;
-        }
-        if (sa < 0) break;
-        std::vector<Rect> split;
-        if (row) {
-            for (int a = cr.x0; a <= cr.x1; ++a) is3[sb * TX + a] = 0;
-            for (const Rect& q : held) {
-                if (q.y0 > sb || q.y1 < sb || q.x0 > cr.x1 || q.x1 < cr.x0) { split.push_back(q); continue; }
-                if (q.y0 < sb) split.push_back(Rect{ q.x0, q.y0, q.x1, sb - 1 });
-                if (q.y1 > sb) split.push_back(Rect{ q.x0, sb + 1, q.x1, q.y1 });
-            }
-            held = std::move(split);
-            continue;
-        }
-        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
-        for (const Rect& q : held) {
-            if (q.x0 > sa || q.x1 < sa || q.y0 > cr.y1 || q.y1 < cr.y0) { split.push_back(q); continue; }
-            if (q.x0 < sa) split.push_back(Rect{ q.x0, q.y0, sa - 1, q.y1 });
-            if (q.x1 > sa) split.push_back(Rect{ sa + 1, q.y0, q.x1, q.y1 });
-        }
-        held = std::move(split);
-    }
+    tr = cutRegion(is3, held, src);
     auto inR = [&](int t) {
         for (const Rect& q : tr)
             if (t % TX >= q.x0 && t % TX <= q.x1 && t / TX >= q.y0 && t / TX <= q.y1) return true;
@@ -1379,6 +1399,11 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
     const int nx = g.nx(), onx = o.g.nx();
     for (int j = std::max(0, -dj); j < std::min(o.g.ny(), g.ny() - dj); ++j)
         for (int i = std::max(0, -di); i < std::min(onx, nx - di); ++i) src2[(size_t)(j + dj) * nx + i + di] = o.src2[(size_t)j * onx + i];
+    for (const auto& [q, p] : o.placed) {                  // (#6092)
+        const int i = (int)(q % onx) + di, j = (int)(q / onx) + dj;
+        if (i >= 0 && j >= 0 && i < nx && j < g.ny()) placed[(size_t)j * nx + i] = p;
+    }
+    if (!placed.empty()) partT = partTilesOf(placed, [&](size_t q) { return kl2[q] < terr.nz; });
     for (const Box& ob : o.boxes) {
         Box nb;
         nb.r = Rect{ ob.r.x0 + di, ob.r.y0 + dj, ob.r.x1 + di, ob.r.y1 + dj };
