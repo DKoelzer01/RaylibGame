@@ -784,14 +784,16 @@ Reading Read(ScenarioCtx& c, const Walk& w, const std::string& when) {
 }
 
 // The camera by the old edge, `from` metres down the path from it (negative: upstream), looking across it. The player, and
-// so the window, stays where `stay` is.
+// so the window, stays where `stay` is: not flying, so that it is not put back at the camera.
 void EdgeView(ScenarioCtx& c, const Walk& w, float from, const Vector3* stay) {
     const PlanetField& f = *c.field;
     State view; // not the scenario's: its eye is where the other steps hold the player
     view.eye = OnPath(f, w, w.edgeS + from, 14.0f);
     view.look = OnPath(f, w, w.edgeS - 0.25f * from, 0.0f);
     Hold(c, view);
-    if (stay) player.position = c.world.renderOrigin + c.body->toWorld(*stay);
+    if (!stay) return;
+    player.flyMode = false;
+    player.position = c.world.renderOrigin + c.body->toWorld(*stay);
 }
 
 // Two pictures of the old edge: from upstream of it looking down, then from past it looking back.
