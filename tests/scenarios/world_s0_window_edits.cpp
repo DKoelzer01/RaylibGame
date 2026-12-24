@@ -25,7 +25,10 @@
 
 namespace {
 
-constexpr float kCrestM = 4.5f;   // the wall's top over the river bed under it
+constexpr float kCrestM = 4.5f;   // a site's banks reach this far over the river bed under the wall
+// The wall's top over that bed. The pool keeps rising while the reach below drains (some 35 s of water): a 4.5 m wall was
+// overtopped by then. The side walls go on this far past the site's pool, so it doesn't run round their ends either.
+constexpr float kTopM = 6.0f, kMoreSideM = 12.0f;
 constexpr float kFillM = 3.5f;    // the pool ends where the bed upstream is this far over the bed at the wall
 constexpr float kRiseM = 1.0f;    // the water at the wall rises this much before the blocks come out
 constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
@@ -289,7 +292,7 @@ SCENARIO("world/s0-window-dam") {
         const float sign = xt > 0 ? 1.0f : -1.0f;
         const int k0 = (int)std::floor((sign > 0 ? (float)k.tLo : -(float)k.tHi) / kCellSize);
         const int k1 = (int)std::ceil((sign > 0 ? (float)k.tHi : -(float)k.tLo) / kCellSize);
-        const int top = (int)std::ceil((k.bed + kCrestM - originAlt) / kCellSize);
+        const int top = (int)std::ceil((k.bed + kTopM - originAlt) / kCellSize);
         int placed = 0, refusedParts = 0;
         for (int x = k0; x <= k1; ++x) {
             const float t = sign * ((float)x + 0.5f) * kCellSize;
@@ -305,13 +308,13 @@ SCENARIO("world/s0-window-dam") {
             st->cellY.push_back((int)std::floor((ground - originAlt) / kCellSize + 0.5f) - bottom);
         }
         c.metric("blocks in the wall across", placed, "");
-        // the side walls, upstream from the wall's two ends, only where the ground is under the crest
+        // the side walls, upstream from the wall's two ends, only where the ground is under the wall's top
         const int across = placed;
         for (const int x : { k0, k1 })
-            for (int z = 1; z <= (int)((float)k.back / kCellSize); ++z) {
+            for (int z = 1; z <= (int)(((float)k.back + kMoreSideM) / kCellSize); ++z) {
                 const float s = -((float)z + 0.5f) * kCellSize, t = sign * ((float)x + 0.5f) * kCellSize;
                 const float ground = Ground(f, k, s, t);
-                if (ground >= k.bed + kCrestM) continue;
+                if (ground >= k.bed + kTopM) continue;
                 const int cz = signS > 0 ? -z - 1 : z;
                 for (int y = (int)std::floor((ground - originAlt) / kCellSize) - 2; y < top; ++y) {
                     const int p = pl.place(Part{ PartType::Cube, { x, y, cz }, 0, 0 });
@@ -320,11 +323,6 @@ SCENARIO("world/s0-window-dam") {
                 }
             }
         c.metric("blocks in the side walls", placed - across, "");
-        char g[240];
-        snprintf(g, sizeof g, "ground over the wall's bed: at the L end %.2f, R end %.2f, at the side walls' upstream ends L %.2f R %.2f m; signS %.0f",
-                 Ground(f, k, 0, (float)k.tHi) - k.bed, Ground(f, k, 0, (float)k.tLo) - k.bed, Ground(f, k, -(float)k.back, (float)k.tHi) - k.bed,
-                 Ground(f, k, -(float)k.back, (float)k.tLo) - k.bed, signS);
-        c.note(g);
         c.check("every block placed", refusedParts == 0, std::to_string(refusedParts));
         st->tick0 = Ticks();
         return true;
@@ -369,7 +367,7 @@ SCENARIO("world/s0-window-dam") {
         snprintf(t, sizeof t, "drain +%.0f s water: below %.2f m3, %+.2f m3 in 5 s", simS, below, change);
         c.note(t);
         Where(c, st->at, simS);
-        if ((std::fabs(change) >= kStillM3 || simS < 70.0) && simS < 300.0) {
+        if (std::fabs(change) >= kStillM3 && simS < 300.0) {
             st->mark = (double)now;
             st->markBelow = below;
             return false;
@@ -398,6 +396,8 @@ SCENARIO("world/s0-window-dam") {
         // a steady leak would settle too: the reach has to be nearly empty as well
         c.check("the river below the wall fell", Below(st->at) < 0.1 * st->below0, TextFormat("%.1f of %.1f", Below(st->at), st->below0));
         c.check("the wall holds", gain < kStillM3, std::to_string(gain));
+        Where(c, st->at, (double)(Ticks() - st->tick0) * 0.025);
+        c.check("the pool is not over or round its walls", Outside(st->at) < kStillM3, std::to_string(Outside(st->at)));
         return true;
     });
     s.step("take one block out", 30.0, [st](ScenarioCtx& c) {
