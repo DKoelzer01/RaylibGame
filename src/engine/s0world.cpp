@@ -1876,6 +1876,30 @@ TEST(S0World, ADugAndFilledPitLoadsColumnForColumn) {
     EXPECT_EQ(again.site()->massErrorUm(), 0);
 }
 
+// (#5863) Site edits are not in the sidecar: after a load the rock comes from the source, made from the body's saved edits.
+TEST(S0World, ADigSurvivesASaveAndLoad) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(PlanetMaker());
+    const Vector3 start = Player(kMid, 32.0f);
+    w.Step(a, start, 0.0);
+    Lockstep(w, a, start);
+    ASSERT_NE(w.view().now, nullptr);
+    const float was = Bed(w, kMid + 8, kMid);
+    Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
+    w.TerrainEdited(a, Ground(a, kMid + 8, kMid), 3.0f);
+    for (int n = 0; n < 200 && w.waitingBlocks() > 0; ++n) Lockstep(w, a, start);
+    Lockstep(w, a, start);
+    const float dug = Bed(w, kMid + 8, kMid);
+    EXPECT_LT(dug, was - 1.5f);
+    s0world::World again(PlanetMaker());
+    Reload(w, again, "s0world-dig.s0");
+    again.Step(a, start, 0.0);
+    Lockstep(again, a, start);
+    ASSERT_NE(again.view().now, nullptr);
+    EXPECT_NEAR(Bed(again, kMid + 8, kMid), dug, 0.001f);
+}
+
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
 TEST(S0World, WaterOnItsWayInSurvivesALoad) {
     HomeBody ta;
