@@ -78,7 +78,7 @@ struct TerrainEdit;
 
 namespace s0world {
 
-constexpr int kMaxTicksPerFrame = s0spot::kMaxTicksPerFrame;
+constexpr int kMaxTicksPerFrame = 4; // 100 ms, the sim clock's longest frame (kSimMaxSteps)
 constexpr float kCeilingM = 1000.0f;  // over the planet's highest ground: no new window up there
 constexpr float kRetryM = 500.0f;     // a region that could not be made is tried again this far from there
 constexpr int64_t kPending = -2;      // Scoop and Tip: the step has not decided yet, ask again
