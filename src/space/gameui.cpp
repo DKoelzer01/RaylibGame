@@ -424,8 +424,8 @@ struct PlayerGrid : SlotGrid {
             const std::string id = c.id;
             if (!ContainerTakes(id)) { GameUI_Toast(TextFormat("The %s doesn't take %s", PartName(container.type), itemDB.find(id) ? itemDB.find(id)->name.c_str() : id.c_str())); return; }
             const int64_t amount = std::min(centi, c.centi);
-            // (#1102) a chest (here, not as a joined client) keeps the fraction too; a machine takes whole units
-            const bool fractions = container.type == PartType::Chest && !MachineAct_Remote();
+            // (#1102) a chest keeps the fraction too; a machine takes whole units
+            const bool fractions = container.type == PartType::Chest;
             const int n = (int)(amount / 100), frac = fractions ? (int)(amount % 100) : 0;
             if (n <= 0 && frac <= 0) return;
             const int64_t fr = c.freshLeft; // (#3802) capture before the slot mutates
@@ -502,7 +502,7 @@ struct ContainerGrid : SlotGrid {
     }
     // (#1102) A chest here keeps fractions (0.4 dirt); machines hold whole units, and a joined client's moves are whole too
     // (the fraction stays in its inventory) until the container messages carry fractions.
-    bool keepsFractions() const { return container.type == PartType::Chest && which == 0 && !MachineAct_Remote(); }
+    bool keepsFractions() const { return container.type == PartType::Chest && which == 0; }
     // (#2391) Taking a transmutation circle's output by hand strains whoever takes it (the output's aspect points; burden follows
     // from the strain), and a backlash does what a spell's does. `n` is the count taken, 0 = the whole slot. The chambers cost none.
     void chargeCircleStrain(int i, int n) const {
