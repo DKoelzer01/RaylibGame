@@ -267,6 +267,15 @@ private:
 // (#5947) Asked by ForSave: hand what is owed to GiveBack and forget what it takes. The bucket's (terraintool.cpp).
 inline void (*gOwedWater)(World&) = nullptr;
 
+// Natural water springs under "S0 only" (below), where the old sim's Fluid::AddSource is refused. ambience.cpp says where they
+// are (the places it registers the old sim's at). A spring runs while the window simulates its column: kSpringUmPerTick each
+// window tick into that column, booked as Ledger::sourced, up to kSpringStandUm of water there. Outside the window it is
+// paused: no water is made and none is owed.
+inline constexpr float kSpringRateM3s = 0.06f;
+constexpr int64_t kSpringUmPerTick = 1500;    // kSpringRateM3s over one 25 ms tick on a 1 m^2 column
+constexpr int64_t kSpringStandUm = 1500000;   // the old spring's head: 1.2 m over its source, 0.3 m over the ground
+inline int (*gSprings)(const Planetoid&, Vector3 local, float rangeM, std::vector<Vector3>& out) = nullptr;
+
 // (#4176) The test switch "S0 only", RAYLIBGAME_WATER_S0_ONLY=1 (implies S0 on): on a planet with an S0 source, single
 // player, the old water (kind 0) does not run, answer or take water; other fluids (lava, oil) stay in the old sim, and
 // generated water keeps answering and being drawn beyond the window. No fallback: what S0 does not serve is missing, and

@@ -133,6 +133,7 @@ struct World::Sim {
     bool near = false, detail = true;
     bool ticked = false;    // this step ran tick()
     bool stalled = false;   // a late build made this step's window wait (Site::overdue)
+    std::vector<std::array<int, 2>> springs; // region columns (gSprings); not saved: a region asks again
     std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
@@ -188,9 +189,20 @@ struct World::Sim {
         PROFILE_SCOPE("s0: tick");
         ticked = true;
         update();
+        if (site->window() && !site->overdue()) spring(); // only before a tick that runs
         const bool did = site->tick(); // none while overdue
         stalled |= site->window() && !did;
         ran += did;
+    }
+
+    void spring() {
+        for (const auto [i, j] : springs) {
+            if (!site->loaded(i, j)) continue;
+            const int64_t room = kSpringStandUm - site->waterUm(i, j);
+            if (room <= 0 || site->sourceUm(i, j, std::min(room, kSpringUmPerTick)) <= 0) continue;
+            wetTiles.insert(((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16));
+            s0 = true; // a window that was built dry answers from now on
+        }
     }
 
     // A new window is in: does it have water
@@ -302,6 +314,7 @@ struct World::Pending {
     Job job;
     Region region;
     Anchor anchor;
+    std::vector<Vector3> springs; // body-local, asked on the main thread
     std::string why;
     uint64_t body = 0;
     uint64_t netId = 0;
@@ -372,6 +385,8 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
     p->netId = body.netId;
     p->seed = body.seed;
     p->at = local;
+    // (the range reaches a region's corners and the highest spring)
+    if (gSprings && Owns(body)) gSprings(body, Vector3Scale(p->anchor.up, radius), 1.5f * kPlanetRegion, p->springs);
     p->job = make(body, p->anchor);
     pend = p;
     if (!p->job) {
@@ -419,6 +434,11 @@ void World::Poll() {
     sim->cfg = c;
     sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
     r->had.assign((size_t)c.regionNx * c.regionNy, 0);
+    for (const Vector3& at : p->springs) {
+        Point q;
+        if (Place(*r, at, q) && q.x >= 0 && q.y >= 0 && q.x < (float)c.regionNx && q.y < (float)c.regionNy)
+            sim->springs.push_back({ (int)q.x, (int)q.y });
+    }
     if (const Stored* from = p->from.get()) { // the water before the first update()
         s0save::Io io(from->words.data(), from->words.size());
         if (c.regionNx == from->regionNx && c.regionNy == from->regionNy) sim->site->saveIo(io);
@@ -2741,6 +2761,59 @@ TEST(S0World, S0OnlyRefusesTheOldWaterAndCountsIt) {
     EXPECT_GT(Fluid::Pour(a, at, 1.0f, 0), 0.0f);
     env(was.empty() ? nullptr : was.c_str());
     Fluid::Reset();
+}
+
+// (#4176) "S0 only" springs: 0.06 m^3/s exactly into S0's ledger, full at the old head, paused outside the window, the same
+// water on a second run; without the switch none.
+TEST(S0World, ASpringRunsAtTheOldRateWhileTheWindowHoldsIt) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_WATER_S0_ONLY");
+    const std::string was = e ? e : "";
+    const auto hook = s0world::gSprings;
+    s0world::gSprings = [](const Planetoid&, Vector3, float, std::vector<Vector3>& out) {
+        out = { Over(kMid + 6, kMid, 0.0f), Over(kMid - 6, kMid, 0.0f), Over(kMid + 150, kMid, 0.0f) }; // open, in a pit, far off
+        return (int)out.size();
+    };
+    const auto ground = [](int i, int j) { // flat and dry but a 1 m^2 pit 6 m deep
+        Column c;
+        c.bedUm = i == kMid - 6 && j == kMid ? 1000000 : 7000000;
+        return c;
+    };
+    constexpr int kTicks = 4800; // 2 minutes
+    uint64_t hash[2] = {};
+    env("1");
+    for (int run = 0; run < 2; ++run) {
+        HomeBody ta;
+        s0world::World w(MakerOf(ground));
+        while (!w.site() || !w.site()->window() || w.site()->window()->tickNo() < kTicks)
+            Lockstep(w, ta.p, Player(kMid, 9.0f), 0.1);
+        const s0sites::Site& s = *w.site();
+        const int64_t ticks = (int64_t)s.window()->tickNo();
+        ASSERT_EQ(ticks, kTicks);
+        EXPECT_EQ(s.ledger().sourced, ticks * s0world::kSpringUmPerTick + s0world::kSpringStandUm);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        EXPECT_EQ(s.waterUm(kMid - 6, kMid), s0world::kSpringStandUm) << "full at the head";
+        EXPECT_EQ(s.waterUm(kMid + 150, kMid), -1) << "outside the window";
+        s0spot::Sample at;
+        EXPECT_TRUE(w.Query(ta.p, Over(kMid - 6, kMid, 2.0f), at)) << "a window built dry answers once a spring runs";
+        hash[run] = s.savedHash();
+    }
+    EXPECT_EQ(hash[0], hash[1]);
+    env(nullptr);
+    HomeBody ta;
+    s0world::World w(MakerOf(ground));
+    for (int k = 0; k < 40; ++k) Lockstep(w, ta.p, Player(kMid, 9.0f), 0.1);
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.site()->ledger().sourced, 0) << "switch off";
+    env(was.empty() ? nullptr : was.c_str());
+    s0world::gSprings = hook;
 }
 
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
