@@ -113,7 +113,8 @@ float xdivOctaves(float a, float b, int octaves) {
     if (octaves == 1) return a;                // b = 1
     if (octaves < 2 || octaves > 5) return xdiv(a, b);
     const uint K_INV[4] = uint[4](0x3f2aaaabu, 0x3f124925u, 0x3f088889u, 0x3f042108u); // 1 / 1.5, 1.75, 1.875, 1.9375
-    float inv = uintBitsToFloat(K_INV[octaves - 2]);
+    // (clamp: NVIDIA rejects the inlined out-of-range index of a constant `octaves` even behind the guard above)
+    float inv = uintBitsToFloat(K_INV[clamp(octaves - 2, 0, 3)]);
     precise float q = a * inv;
     precise float r = xrem(a, q, b);
     if (r == 0.0) return q;
