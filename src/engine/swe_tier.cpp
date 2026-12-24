@@ -824,7 +824,7 @@ void Hybrid::watchSteady(Box& b) {
             if ((mask.why(y * TX + x) & ~WhyAir) || mask.needs3D(y * TX + x)) { b.ref.clear(); return; }
     const int64_t tol = mask.config().steadyUm;
     bool moved = b.ref.empty();
-    for (int j = 0; j < h && !moved && !mask.config().plainIn2D; ++j)
+    for (int j = 0; j < h && !moved; ++j)
         for (int i = 0; i < w && !moved; ++i) {
             const int x0 = b.r.x0 + i, y0 = b.r.y0 + j;
             if (i % S == 0 && !chgT[(size_t)mask.tileOf(x0, y0)]) { i += S - 1; continue; }   // boxes are whole tiles
