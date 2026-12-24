@@ -14,3 +14,5 @@ float PresetKnob_Parse(const char* text, float def, float lo, float hi);
 bool PresetKnobs_Low();           // RAYLIBGAME_SETTINGS=low
 int PresetKnob_ShadowMapSize();
 void PresetKnobs_ApplyEnv(); // sets kTreeDrawDistance and kGrassDrawDistance; logs the values if any knob is set
+inline bool kTreeDistFromFlag = false; // --tree-dist given: wins over env and saved
+inline bool kGrassDistFromFlag = false; // --grass-dist given: wins over env and saved
