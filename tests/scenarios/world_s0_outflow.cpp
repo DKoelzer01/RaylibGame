@@ -46,11 +46,11 @@ struct State {
     float dropped = 0;
 } S;
 
-void AtStart(ScenarioCtx& c) {
+void AtStart(ScenarioCtx& c, float over = 40.0f) {
     const Vector3 d = c.spawnDirLocal();
     const Vector3 up = Vector3Normalize(Vector3CrossProduct(d, { 0.0f, 0.0f, 1.0f }));
     const float ground = c.field->radius + c.field->elevation(d);
-    c.camera(Vector3Scale(d, ground + 40.0f), Vector3Scale(d, ground), up);
+    c.camera(Vector3Scale(d, ground + over), Vector3Scale(d, ground), up);
 }
 
 struct Sum {
@@ -138,14 +138,16 @@ SCENARIO("world/s0-window-outflow") {
         return true;
     });
     s.step("the window drawn: old water under it comes back", 120.0, [](ScenarioCtx& c) {
-        AtStart(c);
+        AtStart(c, 6.0f); // within S0's height, so that the window covers the ground
         s0world::SetDrawn(true);
         if (c.t < 15.0) return false;
+        s0world::Cover cover;
         const Sum s = Read();
         const double back = Fluid::GetLedger().taken - S.start.taken;
         const bool ok = back > 0.0 && std::fabs(s.Off()) <= kSameM3;
         if (!ok && c.t < 90.0) return false;
         c.note(Text(s) + TextFormat("; came back %.6f m^3", back));
+        c.check("the window covers the ground", s0world::CoverNow(*c.body, cover));
         c.check("some came back", back > 0.0, std::to_string(back));
         c.check("the sum over both sims is kept", std::fabs(s.Off()) <= kSameM3, Text(s));
         c.check("S0's ledger is exact", s.massErrorUm == 0, Text(s));
