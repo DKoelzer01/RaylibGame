@@ -402,7 +402,7 @@ void World::Poll() {
             return s.body == from->body && s.seed == from->seed && Vector3Equals(s.anchor.up, from->anchor.up);
         });
         if (it != kept.regions.end()) kept.regions.erase(it);
-        cur = r.get(); // it stays the player's up to its edge, as before the save
+        if (!cur) cur = r.get(); // it stays the player's up to its edge, as before the save; one taken meanwhile keeps them
     }
     r->run = std::make_unique<s0async::StepRunner<Sim>>(jobs ? *jobs : *own, std::move(sim));
     all.push_back(std::move(r));
@@ -1710,6 +1710,39 @@ TEST(S0World, ARegionNotVisitedSinceTheLoadStaysSaved) {
     Reload(w, other, "s0world-two.s0");
     other.Step(tb.p, Player(kMid), 0.0);
     EXPECT_EQ(other.site()->totalUm(), had) << "another seed: a new region";
+}
+
+// (#5739) A saved region that finishes building after the player went back to another one does not take its place.
+TEST(S0World, ALateRestoredRegionLeavesThePlayersOne) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const Vector3 far = Over(kMid + 2000, kMid, 6.0f);
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, far, 0.0);
+    std::atomic<bool> hold{ false };
+    JobSystem js(3);
+    s0world::World again([&](const Planetoid& body, const s0world::Anchor& at) -> s0world::Job {
+        const s0world::Job build = MakerOf(Lake)(body, at);
+        return [&hold, build](s0world::Region& r, std::string& why) {
+            while (hold.load()) std::this_thread::yield();
+            return build(r, why);
+        };
+    }, &js);
+    Reload(w, again, "s0world-late.s0");
+    auto built = [&](Vector3 at) {
+        do { again.Step(a, at, 0.0); again.Wait(); std::this_thread::yield(); } while (again.making());
+    };
+    built(Player(kMid));
+    hold = true;
+    again.Step(a, far, 0.0); // the saved region is on its way
+    again.Step(a, Player(kMid), 0.0);
+    const Vector3 edge = Over(8, kMid, 6.0f); // still the first region's, but not well inside
+    Lockstep(again, a, edge, 0.0);
+    hold = false;
+    built(edge);
+    again.Step(a, edge, 0.0);
+    EXPECT_FALSE(again.making()) << "no third region over the first";
+    EXPECT_EQ(again.regions(), 2);
 }
 
 TEST(S0World, OfflineOnly) {
