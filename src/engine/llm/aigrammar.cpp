@@ -1,5 +1,6 @@
 // Grammar for constrained decoding: trade_reply_v1 is the 3-line trader text (act mood, say, deal), goal_lines_v1 the goal lines.
 #include "llm/aigrammar.h"
+#include "llm/aivalidate_plan.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -166,7 +167,17 @@ void GoalWalk(const std::string& name, const std::map<std::string, std::string>&
     for (const std::string& ref : refs) GoalWalk(ref, bodies, visited, order);
 }
 
+// The mood word and the speech line, shared by the trade reply and the talk reply (#3087).
+const char* const kMoodSayRules =
+    "\nmood ::= \"warm\"|\"flat\"|\"wry\"|\"stern\"|\"wary\"|\"glad\""
+    "\nsay ::= clause (\"|\" clause (\"|\" clause)?)?"
+    // A clause is 2..70 bytes: the first one a letter or an apostrophe, the rest letters, spaces and sentence punctuation.
+    "\nclause ::= [A-Za-z'] [A-Za-z ,.;!?'" "\\x2d" "]{1,69}";
+
 }  // namespace
+
+// Mood line and speech line only (#3087, Trader_BuildTalk).
+std::string AiGrammar_TalkText() { return std::string("root ::= mood \"\\n\" say \"\\n\"") + kMoodSayRules; }
 
 bool AiGrammar_TradeText(const AiJson& ctx, std::string* text, std::string* err) {
     if (err) err->clear();
@@ -233,10 +244,7 @@ bool AiGrammar_TradeText(const AiJson& ctx, std::string* text, std::string* err)
     g += "\nnact ::= \"greet\"|\"refuse\"|\"inform\"|\"warn\"|\"ask\"|\"chat\"|\"deflect\"|\"end\"";
     if (hasUsable) g += "\ndact ::= \"offer\"|\"counter\"|\"accept\"";
 
-    g += "\nmood ::= \"warm\"|\"flat\"|\"wry\"|\"stern\"|\"wary\"|\"glad\"";
-    g += "\nsay ::= clause (\"|\" clause (\"|\" clause)?)?";
-    // A clause is 2..70 bytes: the first one a letter or an apostrophe, the rest letters, spaces and sentence punctuation.
-    g += "\nclause ::= [A-Za-z'] [A-Za-z ,.;!?'" "\\x2d" "]{1,69}";
+    g += kMoodSayRules;
 
     if (hasUsable) {
         g += "\ndealnn ::=";
@@ -304,12 +312,19 @@ bool AiGrammar_PlanHintsText(const AiJson& ctx, std::string* text, std::string* 
         for (const std::string& w : v) { if (!s.empty()) s += " | "; s += GoalLiteralText(w); }
         return s;
     };
+    // Only ids Ai_ParsePlanText accepts become literals (#5236).
+    auto words = [&ctx](const char* key) {
+        std::vector<std::string> v = UniqueStringArray(ctx, key);
+        v.erase(std::remove_if(v.begin(), v.end(), [](const std::string& w) { return !Ai_PlanWordOk(w); }), v.end());
+        return v;
+    };
     std::string slotAlts;
     for (const std::string& s : UniqueStringArray(ctx, "slots")) {
+        if (!Ai_PlanSlotOk("@" + s)) continue;
         if (!slotAlts.empty()) slotAlts += " | ";
         slotAlts += GoalLiteralText("@" + s);
     }
-    std::vector<std::string> purposes = UniqueStringArray(ctx, "purposes"), sizes = UniqueStringArray(ctx, "sizes"), buildings = UniqueStringArray(ctx, "buildings");
+    std::vector<std::string> purposes = words("purposes"), sizes = words("sizes"), buildings = words("buildings");
     std::string g = "root ::= \"plan v1 building surface\\n\" \"intent \" purpose \"\\n\" tail0";
     g += "\nftext ::= [ -~]{1,60}\nword ::= [A-Za-z] [A-Za-z0-9_]{0,31}";
     g += "\npurpose ::= " + (purposes.empty() ? std::string("word") : lits(purposes));
@@ -368,6 +383,7 @@ namespace {
 // The two fuzz contexts: the trader's table and the player's goal board.
 const char kTradeCtx[] = R"({"items":[{"id":"egg","side":"sell","qty":32,"lo":99,"hi":134},{"id":"shears","side":"buy","qty":4,"lo":148,"hi":229}]})";
 const char kGoalCtx[] = R"({"kinds":["stock_food","expand","avenge"],"targets":["Saltford","Dunpit","grain"],"current":[{"kind":"expand","target":"Dunpit","weight":40}]})";
+const char kPlanCtx[] = R"({"purposes":["farm","mine"],"sizes":["small","big"],"buildings":["mill","well"],"slots":["pit","store"]})";
 
 // One compiled schema plus the tokenizer and trie the mask needs.
 struct Rig { LlmTokenizer t; GTrie trie; LlmGrammar g; AiJson ctx; };
@@ -602,7 +618,7 @@ TEST(AiGrammarGoal, RejectsTooManyKinds) {
 }
 
 TEST(AiGrammarDispatch, CompilesKnownIds) {
-    const char* const ids[] = {"trade_reply", "goal_lines"};
+    const char* const ids[] = {"trade_reply", "goal_lines", "layout_hints_building"};
     for (const char* id : ids) {
         AiSchema s;
         std::string err;
@@ -617,6 +633,8 @@ TEST(AiGrammarDispatch, CompilesKnownIds) {
         // trade_reply's fallback is the 3-line text the grammar must accept.
         if (s.id == "trade_reply")
             EXPECT_TRUE(Gram_Matches(g, "deflect flat\nNot today, friend.\n-\n")) << id;
+        if (s.id == "layout_hints_building")
+            EXPECT_TRUE(Gram_Matches(g, "plan v1 building surface\nintent farm\n")) << id;
     }
 }
 
@@ -663,6 +681,28 @@ TEST(AiGrammarFuzz, GoalValid) {
         std::string reason;
         ASSERT_TRUE(AiSchema_Validate("goal_lines_v1", out, rig.ctx, &reason))
             << "seed " << seed << ": " << reason << " text: " << text;
+    }
+}
+
+TEST(AiGrammarFuzz, PlanValid) {
+    // With the ctx vocabularies, and with an empty ctx (free words and slot names).
+    for (const char* ctxText : {kPlanCtx, "{}"}) {
+        Rig rig;
+        ASSERT_TRUE(Make("layout_hints_building", ctxText, &rig));
+        int withFact = 0;
+        for (uint64_t seed = 1; seed <= 200; ++seed) {
+            std::string text;
+            ASSERT_TRUE(Gen(rig, seed, 1.0f, &text)) << "seed " << seed << " ctx " << ctxText;
+            AiJson out;
+            out.kind = AiJson::Str;
+            out.s = text;
+            std::string reason;
+            ASSERT_TRUE(AiSchema_Validate("layout_hints_building_v1", out, rig.ctx, &reason))
+                << "seed " << seed << ": " << reason << " text: " << text;
+            if (text.find("\nfact ") != std::string::npos) ++withFact;
+        }
+        // The samples must reach the optional lines, not only the header and intent.
+        EXPECT_GT(withFact, 0) << ctxText;
     }
 }
 
@@ -757,5 +797,28 @@ TEST(AiGrammarPlan, MatchesValid) {
     EXPECT_FALSE(Gram_Matches(g, "plan v1 building surface\nintent farm\nstoreys 100\n"));
     EXPECT_FALSE(Gram_Matches(g, "plan v1 building surface\nintent farm\nfact @pit a\nfact @store b\nfact @pit c\nfact @store d\nfact @pit e\n"));
     EXPECT_FALSE(Gram_Matches(g, "plan v1 building surface\nintent farm"));
+}
+
+// #5236: ids Ai_ParsePlanText rejects are not offered by the grammar.
+TEST(AiGrammarPlan, SkipsIdsTheParserRejects) {
+    const std::string tooLong(33, 'a');
+    const std::string words = R"(["farm","dry-dock","9mill","_hut",")" + tooLong + R"("])";
+    AiJson ctx;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse(R"({"purposes":)" + words + R"(,"sizes":)" + words + R"(,"buildings":)" + words +
+                             R"(,"slots":["pit","Store","9a","a-b",")" + std::string(32, 'a') + R"("]})", &ctx, &err)) << err;
+    std::string text;
+    ASSERT_TRUE(AiGrammar_PlanHintsText(ctx, &text, &err)) << err;
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText(text, "root", &g, &err)) << err;
+    const std::string head = "plan v1 building surface\nintent farm\n";
+    EXPECT_TRUE(Gram_Matches(g, head + "size farm\nbuilding farm\nfact @pit a\n"));
+    for (const std::string& bad : {std::string("dry-dock"), std::string("9mill"), std::string("_hut"), tooLong}) {
+        EXPECT_FALSE(Gram_Matches(g, "plan v1 building surface\nintent " + bad + "\n")) << bad;
+        EXPECT_FALSE(Gram_Matches(g, head + "size " + bad + "\n")) << bad;
+        EXPECT_FALSE(Gram_Matches(g, head + "building " + bad + "\n")) << bad;
+    }
+    for (const std::string& bad : {std::string("Store"), std::string("9a"), std::string("a-b"), std::string(32, 'a')})
+        EXPECT_FALSE(Gram_Matches(g, head + "fact @" + bad + " x\n")) << bad;
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

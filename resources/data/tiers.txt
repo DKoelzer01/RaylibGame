@@ -1,14 +1,14 @@
 # Tiers (Current Objectives): tier | name | gate item (used only by a tier without tasks) | the hint under the tasks
 # Indented task lines under a tier: task | <kind and target> | text. A tier opens the next when all are done:
 #   get <item> <n> (n obtained, ever) - place <item> (that machine placed) - orbit - visit moon | visit ring
-0 | Primitive        | fired_crucible   | Chop trees for logs (saw them into planks, Tab), harvest bushes for fibre, dig dirt and stone. Find clay (river and pond beds, swamps, now and then a pocket in the dirt), mould a crucible (Tab) and fire it in a campfire (G to place, I to feed it logs or planks).
+0 | Primitive        | fired_crucible   | Chop trees for logs (saw them into planks, Tab), harvest bushes for fibre, dig dirt and stone. Find clay (the clay item, dug from river and pond beds, swamps and pockets in the dirt).
     task | get any_log 2          | Chop a tree for logs (LMB on a trunk)
     task | get fibre 2            | Harvest a bush for fibre
     task | get stone 4            | Pick up loose stones (LMB) until you have 4 stone
-    task | get stone_pickaxe 1    | Craft a stone pickaxe (Tab)
-    task | get any_stone 8        | Dig stone with the pickaxe (any rock counts: granite, basalt, sandstone, limestone, marble)
+    task | get stone_pickaxe 1    | Craft a stone pick head (stone_pick_head), then haft it with planks and fibre into a pickaxe (tool_pickaxe, Tab)
+    task | get any_stone 8        | Dig stone with the pickaxe (tool_pickaxe; any rock counts: granite, basalt, sandstone, limestone, marble)
     task | place campfire         | Place a campfire (G) and feed it logs or planks (I)
-    task | get fired_crucible 1   | Mould a crucible from clay and fire it in the campfire
+    task | get fired_crucible 1   | Mould a crucible mould (crucible_mold) from clay and fire it in the campfire into a fired crucible (fired_crucible)
 1 | Copper and bronze | bronze_pickaxe  | Build a kiln. Dig deep for copper and tin ore (veins below 8 m), smelt them in the kiln (fuel: logs, planks, charcoal, coal) and alloy 3 copper + 1 tin into bronze. Fire a clay mould in the kiln and cast bronze into it; finish the rough head at an anvil (hold RMB to hammer) and haft it into a bronze pickaxe.
     task | place kiln             | Build and place a kiln
     task | get copper_ore 4       | Find copper ore (deposits and pockets below 8 m)
@@ -19,12 +19,18 @@
     task | place anvil            | Make an anvil (6 bronze ingots) and place it
     task | get bronze_pick_head 1 | Hammer the rough head at the anvil (hold RMB on it)
     task | get bronze_pickaxe 1   | Haft the head into a bronze pickaxe (Tab)
+    milestone | settlers-housed 3 | Hamlet: 3 settlers housed | CIV
+    milestone | room-role workshop 1 | Workshop: an enclosed workshop room with a door | CIV
+    milestone | needs-met 3 2 | Fed and safe: 3 settlers' needs met for 2 days | CIV
 2 | Iron and rotation | iron_ingot      | Iron comes from a bloomery: iron ore and charcoal (logs in a campfire) make a bloom; hammer it into an ingot at the anvil. A water wheel in a stream or a windmill in the wind turns shafts; set a mechanical press on one to press blooms, ingots into plates, faster than any hammer.
     task | place bloomery         | Build a bloomery (stone and clay) and place it
     task | get iron_bloom 4       | Smelt iron blooms: iron ore and charcoal in the bloomery
     task | get iron_ingot 4       | Hammer blooms into iron ingots at the anvil
     task | place mechanical_press | Make a mechanical press and place it on a shaft
     task | do wheel_press 300     | Turn the press with a water wheel or a windmill: 5 minutes of it pressing
+    milestone | settlers-housed 6 | Village: 6 settlers housed | CIV
+    milestone | mill-fed 3 | Water and mill: the settlement fed by a mill for 3 days | CIV
+    milestone | harvest 1 | Harvest: settlers bring in a field harvest | CIV
 3 | Steam and steel  | vacuum_tube      | A boiler drives a steam engine set against it, and shafts carry its power to the machines. Bake coal into coke, burn coke in a blast furnace to turn iron into steel; glass (sand in a kiln), copper wire and a steel plate make a vacuum tube: the first circuit. The steam lab begins research.
     task | place boiler           | Place a steam boiler and feed it fuel and water
     task | place steam_engine     | Set a steam engine against the boiler: its steam turns a shaft
@@ -37,12 +43,16 @@
     task | get vacuum_tube 1      | Craft a vacuum tube
     task | place steam_lab        | Build a steam lab and turn it with a shaft
     task | place borehole_rig     | Set a borehole rig over an ore deposit (32 m down) and turn it with a shaft
-# (#1271) Tier 3's milestone (research; inert until the ladder's step L6): the tier's core research and every line below
+# (#1271) Tier 3's milestone (research; inert until the ladder's step L6): the tier's core research and every TEC line below (the CIV lines are not required)
     milestone | deliver steel_plate 50   | Hand in 50 steel plates at a lab
     milestone | deliver cogwheel 20      | Hand in 20 cogwheels at a lab
     milestone | deliver vacuum_tube 10   | Hand in 10 vacuum tubes at a lab
     milestone | build lab_node           | A boiler and steam engine feeding a lab that completes a node
     milestone | find coal_seam           | Survey a deep coal seam in the caves and bring back a sample
+    milestone | room-role council 1 | Council room | CIV
+    milestone | settlers-working steam | Steam settlement: a settler runs a steam machine (needs settlers, not in the game yet) | CIV
+    milestone | room-role kitchen 1 | Kitchen: an enclosed kitchen room with a door | CIV
+    milestone | room-role library 1 | Library: an enclosed library room with a door | CIV
 4 | LV electric      | electric_furnace | Basic circuits on a steel hull make your first LV machine. Power it from an LV generator (32 V; steam machines refuse it).
     task | get basic_circuit 1    | Craft a basic circuit
     task | get lv_hull 1          | Craft an LV machine hull
@@ -105,6 +115,9 @@
     task | visit moon | Land on the moon
     task | get anorthite 16 | Mine anorthite on the moon (its pale rock)
     task | get helium3 2 | Separate helium-3 from moon regolith (centrifuge)
+    milestone | deliver anorthite 16 | Hand in 16 anorthite at a lab
+    milestone | build rocket_on_pad      | An assembled, fuelled rocket on its pad
+    milestone | find luna_sample         | A sample of the moon's pale rock
 9 | The Belt | - | Ring rocks hold nickel-iron, platinum and iridium; superconductors wire the EV row.
     task | get nickel_iron_ore 8 | Mine nickel-iron from ring rocks
     task | get platinum_ingot 2 | Smelt platinum from ring rocks (arc furnace)

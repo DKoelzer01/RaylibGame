@@ -1,6 +1,6 @@
 ---
 id: space.rocket-autopilot
-title: The rocket autopilot: Ascent, Circularize, Deorbit, Land
+title: "The rocket autopilot: Ascent, Circularize, Deorbit, Land"
 kind: subsystem
 area: space
 topics: [rocket, autopilot, landing, orbit]
@@ -8,7 +8,7 @@ sources: [src/space/rocket.cpp:RunAutopilot, src/space/rocket.h:RocketAutopilot,
 paths: [src/space/rocket.cpp, src/space/rocket.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 1b75574b fact-check
 status: reviewed
 ---
 `enum class RocketAutopilot { Off, Ascent, Circularize, Deorbit, Land }`. Set with
@@ -36,7 +36,7 @@ under 5 m/s with 0 damage (#1276).
 **Telemetry** (`RocketTelemetry`, from `Rocket_Telemetry(world)`): altitude, groundAltitude, verticalSpeed,
 surfaceSpeed, orbitalSpeed, apoapsis (negative = escaping), periapsis, fuel, throttle, twr, body, autopilot, landings,
 lastTouchdown, damage. Its body is the strongest pull, not the frame body (`space.gotcha-telemetry-dominant`).
-The HUD writes "IN ORBIT" when the periapsis is above 35 km.
+The HUD writes "IN ORBIT" when the periapsis is above `kRocketOrbitAltitude` (rocket.h, #3693: raised off the air top so orbit is claimed above the frame up-switch, 1.05 x the altitude line, frames.cpp).
 
 Why 45 km: Terra's air ends at 35 km (`kAirTop`), so an orbit must stay above it.
 

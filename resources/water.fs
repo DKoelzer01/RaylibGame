@@ -11,6 +11,7 @@ flat in int fragKind;          // fluid kind (fluids.txt; 0 water)
 in vec4 fragFlow;              // the current (#361): xyz direction (body-aligned), w speed m/s (0: still water)
 in vec3 fragFlowW;             // its direction in world (render) space, as fragNormal
 in float fragGen;              // (#1164) 1: undisturbed generated water (sea, lake): its shores foam
+in float fragShut;         // (#4881) 1: under ground or a roof
 in float fragHF;               // (#3453) 1: the top surface of a column the height surface draws (a vertex flag, water.vs)
 uniform int hfMode;            // (#3453) 0: all of it; 1: not the flagged surface (the grid draws it, first claim wins); 2: only that (the pass for pixels nothing claimed)
 
@@ -30,6 +31,40 @@ uniform int fluidDebug;         // #695: 1 = water coloured by its speed, stripe
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
 
 out vec4 finalColor;
+
+// (#5756) The S0 spot draws its own water (s0surface.cpp): the old surface over its box is left out. s0Hide is
+// 0 (the default) unless RAYLIBGAME_FALLS_DRAW=1 draws it, and for S0's own draw.
+uniform int s0Hide;
+uniform vec3 s0Anchor;           // render space: the middle of the box's floor
+uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box's axes
+uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's radius (m), zw: columns east, north
+uniform float s0Top;             // the box's height (m)
+uniform sampler2D s0Floor;       // a texel per column: old water lower than this (m over the box's floor) stays, 1e9 past the box
+bool s0Covered(vec3 p) {
+    vec3 d = p - s0Anchor;
+    float h = dot(d, s0Up);
+    if (h > s0Top + 1.0) return false;
+    vec2 c = vec2(dot(d, s0East), dot(d, s0North)) / (s0Frame.y + h) * s0Frame.x + 0.5 * s0Frame.zw; // s0spot's columns
+    if (any(lessThan(c, vec2(0.0))) || any(greaterThanEqual(c, s0Frame.zw))) return false;
+    return h >= texelFetch(s0Floor, ivec2(c), 0).r;
+}
+
+// (#4176) Where S0's window stands in for the old water (s0world::Cover): plain water over those columns is not drawn.
+// s0Win is 0 (the default) unless something draws the window and it is live.
+uniform int s0Win;
+uniform vec3 s0WinCentre;                    // render space: the body's centre
+uniform vec3 s0WinUp, s0WinEast, s0WinNorth; // the region's tangent frame, render space
+uniform vec4 s0WinFrame;                     // x: planet radius (m), y: floor radius (m), z: layers (m)
+uniform vec4 s0WinRect;                      // x0, y0, x1, y1: metres east and north of the region's anchor
+bool s0WinCovers(vec3 p) {
+    vec3 d = p - s0WinCentre;
+    float along = dot(d, s0WinUp);
+    if (along <= 0.0) return false;
+    float h = length(d) - s0WinFrame.y;
+    if (h < 0.0 || h >= s0WinFrame.z) return false;
+    vec2 c = vec2(dot(d, s0WinEast), dot(d, s0WinNorth)) / along * s0WinFrame.x;
+    return all(greaterThanEqual(c, s0WinRect.xy)) && all(lessThan(c, s0WinRect.zw));
+}
 
 // Value noise on a 0.5 m lattice that repeats every 20 m (40 cells), like the ripples: fragTexPos wraps per chunk.
 float latticeHash(ivec3 c)
@@ -95,6 +130,7 @@ vec4 ssrTrace(vec3 origin, vec3 dir) {
 // window: only the uv from ssrViewProj is used, never the window's pixel coordinates.
 uniform int thickOn;           // 1: opacity and tint follow the thickness; 0: the old shading (RAYLIBGAME_WATER_THICKNESS=0)
 uniform int filmDrape; // 1: the edge fade widens to the thickness one pixel spans (RAYLIBGAME_WATER_FILM_DRAPE=1, #3420)
+uniform int causticsOn; // (#411) 1: animated Voronoi caustics on the bed through clear shallow water; 0: none (RAYLIBGAME_WATER_CAUSTICS=1 opts in; default off)
 float rayThickness(float dist) {
     if (ssrOn == 0) return -1.0;
     vec4 clip = ssrViewProj * vec4(fragPosition, 1.0);
@@ -134,11 +170,57 @@ float waveHeight(vec3 p, vec3 nb, float t) {
 
 uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
 
+// (#411) Caustics: animated Voronoi cell borders on the bed through clear shallow water. Every amount is a
+// GUESS (#411): the reviewer's A/B capture (RAYLIBGAME_WATER_CAUSTICS=0 vs 1) tunes them.
+const float kCausticCell = 1.5;     // GUESS m: one Voronoi cell on the bed
+const float kCausticDepth = 3.0;    // GUESS m: tintDepth over which the caustics fade out
+const float kCausticWidth = 0.18;   // GUESS, cell units: the bright line's width around a cell border (F2-F1)
+const float kCausticStrength = 0.9; // GUESS: added linear light at full clarity, no fade, no film
+
+// F2-F1 of a 3x3 animated Voronoi at p (cell units): 0 on the cell borders, growing inside the cells.
+float causticEdge(vec2 p, float t) {
+    vec2 ip = floor(p);
+    vec2 fp = p - ip;
+    float f1 = 8.0, f2 = 8.0;
+    for (int j = -1; j <= 1; j++)
+        for (int i = -1; i <= 1; i++) {
+            vec2 g = vec2(float(i), float(j));
+            vec2 cell = ip + g;
+            vec2 o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
+            o = 0.5 + 0.35 * sin(t * vec2(0.6, 0.83) + 6.2831853 * o);
+            vec2 r = g + o - fp;
+            float d = dot(r, r);
+            if (d < f1) { f2 = f1; f1 = d; } else if (d < f2) { f2 = d; }
+        }
+    return sqrt(f2) - sqrt(f1);
+}
+
+// Linear light to add for the bed's caustics, or vec3(0.0) when a gate hides them. v: the fragment-to-camera
+// direction; dist: length(viewPos - fragPosition) in m; tintDepth, clarity, film as in main().
+vec3 bedCaustics(vec3 v, float dist, bool below, float tintDepth, float clarity, float film) {
+    if (causticsOn == 0 || fragKind != 0 || below || clarity <= 0.0 || film >= 1.0) return vec3(0.0);
+    float ray = rayThickness(dist);
+    if (ray < 0.0 || sunOccluder.w <= 0.0) return vec3(0.0);
+    float fade = clamp(1.0 - tintDepth / kCausticDepth, 0.0, 1.0);
+    if (fade <= 0.0) return vec3(0.0);
+    vec3 bed = fragPosition - v * ray;
+    vec3 up = normalize(bed - sunOccluder.xyz);
+    // Tangent frame from the axis up is least aligned with; the flip seam is accepted for #411.
+    vec3 a = abs(up);
+    vec3 ref = a.x <= a.y && a.x <= a.z ? vec3(1.0, 0.0, 0.0) : (a.y <= a.z ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+    vec3 t1 = normalize(cross(up, ref));
+    vec2 p = vec2(dot(bed, t1), dot(bed, cross(up, t1))) / kCausticCell;
+    float line = 1.0 - smoothstep(0.0, kCausticWidth, causticEdge(p, time));
+    return vec3(0.85, 1.0, 0.95) * (line * line) * clarity * fade * (1.0 - film) * kCausticStrength;
+}
+
 void main()
 {
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
     if (hfMode == 1 && fragHF > 0.99) discard; // all three vertices flagged (interpolated 1): a triangle across the seam stays
     if (hfMode == 2 && fragHF < 0.99) discard;
+    if (s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition)) discard; // water only: not oil, lava
+    if (s0Win != 0 && fragKind == 0 && s0WinCovers(fragPosition)) discard; // (#4176) S0's there
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the
@@ -245,7 +327,7 @@ void main()
         // Soft-edged: a penumbra 4% of the body's radius, widening behind it (a hard edge looked cut out).
         if (b < 0.0) sunVis *= smoothstep(sunOccluder.w - max(sunOccluder.w * 0.04, -b * 0.03), sunOccluder.w + max(sunOccluder.w * 0.04, -b * 0.03), sqrt(max(c + sunOccluder.w * sunOccluder.w - b * b, 0.0)));
     }
-    sunVis *= sunShadowSimple(fragPosition, 1); // terrain, trees and builds shade the surface
+    sunVis *= sunShadowSimple(fragPosition, 1) * sunGate(1.0 - fragShut, 0.0, 1.0); // terrain, trees and builds shade the surface; (#4881) Minimal
     float light = sunVis * max(dot(n, sunDir), 0.0);
     // (#1164) Deeper, richer water (it read as a pale blue see-through liquid): a dark blue-green body that light enters
     // from above (the sky's share always, the sun's where it shines), clear green-teal only in the first metre or two, and
@@ -269,6 +351,8 @@ void main()
         refl = mix(refl, hit.rgb, hit.a);
     }
     vec3 color = mix(mix(deep, shallow, Tr), refl, max(fresnel, kWetFresnel * wet)); // (#3446) wet: the reflection never falls under its floor
+    // (#411) Caustics on the bed through clear shallow water: additive linear light, before the foam.
+    color += bedCaustics(v, dist, below, tintDepth, clarity, film);
     vec3 h = normalize(sunDir + v);
     // (#3448) The sun's glint is a lobe of exponent 800 (normals spread ~1/sqrt(800) = 2 degrees). Normals that change by
     // more than that across one pixel (ripples smaller than it) add their spread: the exponents combine as 1/s' = 1/s + variance,

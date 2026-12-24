@@ -76,6 +76,9 @@ namespace {
 std::vector<GearRow> gRows;
 std::map<std::string, int> gTiers;
 bool gLoaded = false;
+std::vector<GearUnique> gUniques;
+std::vector<GearSetDef> gSets;
+bool gUniquesLoaded = false;
 
 std::string Trim(const std::string& s) {
     size_t a = 0, b = s.size();
@@ -107,9 +110,30 @@ bool ToFloat(const std::string& v, float& out) {
 }
 // A kind a row may name: which class of item it lands on.
 bool IsKind(const std::string& k) {
-    static const char* kinds[] = { "weapon", "tool", "armour", "head", "chest", "legs", "feet", "shield", "ranged" };
+    static const char* kinds[] = { "weapon", "tool", "armour", "head", "chest", "legs", "feet", "shield", "ranged", "focus" };
     for (const char* k2 : kinds) if (k == k2) return true;
     return false;
+}
+static bool ParseMods(const std::string& s, std::vector<GearAffix>& out) {
+    const auto entries = Split(s, ',');
+    if (entries.empty()) return false;
+    std::set<std::string> seen;
+    for (const std::string& entry : entries) {
+        const size_t colon = entry.find(':');
+        if (colon == std::string::npos || entry.find(':', colon + 1) != std::string::npos) return false;
+        const std::string id = entry.substr(0, colon);
+        if (id.empty() || id.size() > 24) return false;
+        for (char c : id) if (!islower((unsigned char)c) && !isdigit((unsigned char)c) && c != '_') return false;
+        const std::string number = entry.substr(colon + 1);
+        if (number.empty()) return false;
+        char* end = nullptr;
+        const long long milli = strtoll(number.c_str(), &end, 10);
+        if (!end || *end != '\0' || milli < 0) return false;
+        if (seen.count(id)) return false;
+        seen.insert(id);
+        out.push_back({ id, (int)std::min<long long>(milli, INT_MAX) });
+    }
+    return !out.empty();
 }
 void EnsureLoaded() { if (!gLoaded) Gear_Load(); }
 }
@@ -193,6 +217,110 @@ bool Gear_Load(const char* affixes, const char* tiers) {
     return Gear_LoadText(affixText, tierText);
 }
 
+bool Gear_LoadUniquesText(const std::string& uniquesText, const std::string& setsText) {
+    gUniquesLoaded = true;
+    std::vector<GearUnique> uniques;
+    std::vector<GearSetDef> sets;
+    // Parse uniques lines: id | kinds | mods | set | text
+    {
+        std::istringstream in(uniquesText);
+        std::string line;
+        while (std::getline(in, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto p = Split(line, '|');
+            if (p.size() != 5) return false; // id | kinds | mods | set | text
+            GearUnique u;
+            u.id = p[0];
+            if (u.id.empty() || u.id.size() > 24) return false;
+            for (char c : u.id) if (!islower((unsigned char)c) && !isdigit((unsigned char)c) && c != '_') return false;
+            for (const GearUnique& o : uniques) if (o.id == u.id) return false;
+            const auto kinds = Split(p[1], ',');
+            for (const std::string& k : kinds) { if (k.empty() || !IsKind(k)) return false; u.kinds.push_back(k); }
+            if (u.kinds.empty()) return false;
+            if (!ParseMods(p[2], u.mods)) return false;
+            u.setId = p[3];
+            if (u.setId != "-") {
+                if (u.setId.empty() || u.setId.size() > 24) return false;
+                for (char c : u.setId) if (!islower((unsigned char)c) && !isdigit((unsigned char)c) && c != '_') return false;
+            }
+            u.text = p[4];
+            if (u.text.empty()) return false;
+            uniques.push_back(u);
+        }
+    }
+    // Parse sets lines: id | pieces | b2 | b3 | b4
+    {
+        std::istringstream in(setsText);
+        std::string line;
+        while (std::getline(in, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto p = Split(line, '|');
+            if (p.size() != 5) return false; // id | pieces | b2 | b3 | b4
+            GearSetDef s;
+            s.id = p[0];
+            if (s.id.empty() || s.id.size() > 24) return false;
+            for (char c : s.id) if (!islower((unsigned char)c) && !isdigit((unsigned char)c) && c != '_') return false;
+            for (const GearSetDef& o : sets) if (o.id == s.id) return false;
+            long n = 0;
+            if (!ToInt(p[1], n) || n < 2 || n > 4) return false;
+            s.pieces = (int)n;
+            for (int t = 0; t < 3; ++t) {
+                const int threshold = t + 2; // 2, 3, 4
+                if (threshold <= s.pieces) {
+                    if (!ParseMods(p[t + 2], s.bonus[t])) return false;
+                } else {
+                    if (p[t + 2] != "-") return false;
+                }
+            }
+            sets.push_back(s);
+        }
+    }
+    gUniques = std::move(uniques);
+    gSets = std::move(sets);
+    return true;
+}
+
+bool Gear_LoadUniques(const char* uniques, const char* sets) {
+    gUniquesLoaded = true;
+    std::string uniquesText, setsText;
+    {
+        std::ifstream f(uniques, std::ios::binary);
+        if (!f) return false;
+        std::stringstream ss; ss << f.rdbuf();
+        uniquesText = ss.str();
+    }
+    {
+        std::ifstream f(sets, std::ios::binary);
+        if (!f) return false;
+        std::stringstream ss; ss << f.rdbuf();
+        setsText = ss.str();
+    }
+    return Gear_LoadUniquesText(uniquesText, setsText);
+}
+
+namespace { void EnsureUniquesLoaded() { if (!gUniquesLoaded) Gear_LoadUniques(); } }
+
+const GearUnique* Gear_Unique(const std::string& id) {
+    EnsureUniquesLoaded();
+    for (const GearUnique& u : gUniques) if (u.id == id) return &u;
+    return nullptr;
+}
+const GearUnique* Gear_UniqueOf(const std::string& data) {
+    const std::string id = ItemData::Get(data, "u");
+    if (id.empty()) return nullptr;
+    EnsureUniquesLoaded();
+    return Gear_Unique(id);
+}
+const std::vector<GearUnique>& Gear_Uniques() { EnsureUniquesLoaded(); return gUniques; }
+const GearSetDef* Gear_Set(const std::string& id) {
+    EnsureUniquesLoaded();
+    for (const GearSetDef& s : gSets) if (s.id == id) return &s;
+    return nullptr;
+}
+const std::vector<GearSetDef>& Gear_Sets() { EnsureUniquesLoaded(); return gSets; }
+
 const std::vector<GearRow>& Gear_Rows() { EnsureLoaded(); return gRows; }
 const GearRow* Gear_Row(const std::string& id) {
     EnsureLoaded();
@@ -218,6 +346,8 @@ void Gear_Range(const GearRow& r, int tier, float& lo, float& hi) {
 
 std::vector<std::string> Gear_KindsOf(const std::string& cls) {
     if (cls == "ranged") return { "ranged" }; // (#3386) the pseudo-class of a launcher copy (bow, sling): affix rows of kind `ranged`
+    // (#3675) The spell foci (resources/data/foci.txt, a space table) are plain items, not composed classes.
+    if (cls == "wand" || cls == "staff" || cls == "scepter") return { "focus" };
     std::vector<std::string> out;
     const ComposedClass* c = Composed_Class(cls);
     if (!c) return out;
@@ -282,6 +412,9 @@ GearMods Gear_ModsOf(const std::string& cls, const std::string& data) {
         if (!row || !row->live || !Fits(cls, *row)) continue;
         mods.v[a.id] += (float)(EffectiveMilli(cls, *row, a.milli) / 1000.0);
     }
+    if (const GearUnique* u = Gear_UniqueOf(data)) { // (#3357) fixed mods, unscaled
+        for (const GearAffix& m : u->mods) mods.v[m.id] += m.milli / 1000.0f;
+    }
     return mods;
 }
 
@@ -304,6 +437,11 @@ std::string Gear_FormatValue(const GearRow& r, int milli) {
 GearLine Gear_HeaderLine(const std::string& name, const std::string& data) {
     GearLine line;
     const int rarity = Gear_RarityOf(data);
+    if (const GearUnique* u = Gear_UniqueOf(data)) { // (#3357) a unique names itself in the header
+        line.text = name + "  (" + u->id + ")";
+        line.rgb = Gear_RarityColour(rarity); // the record keeps its rarity colour
+        return line;
+    }
     if (rarity > 0) {
         line.text = name + "  (" + Gear_RarityName(rarity) + ")";
         line.rgb = Gear_RarityColour(rarity);
@@ -315,6 +453,18 @@ std::vector<GearLine> Gear_AffixLines(const std::string& cls, const std::string&
     std::vector<GearLine> lines;
     const std::vector<GearAffix> affixes = Gear_AffixesOf(data);
     const int rarity = Gear_RarityOf(data);
+    if (const GearUnique* u = Gear_UniqueOf(data)) { // (#3357) a unique shows its fixed mods, unscaled
+        for (const GearAffix& m : u->mods) {
+            const GearRow* row = Gear_Row(m.id);
+            if (!row) continue;
+            GearLine line;
+            line.text = Gear_FormatValue(*row, m.milli); // raw milli: no EffectiveMilli, no slot share
+            line.rgb = active ? Gear_RarityColour(rarity) : GearTune::kInactiveColour;
+            if (!active) line.text += " (inactive: worn out)";
+            lines.push_back(line);
+        }
+        return lines;
+    }
     for (const GearAffix& a : affixes) {
         const GearRow* row = Gear_Row(a.id);
         if (!row || !row->live || !Fits(cls, *row)) continue;
@@ -479,7 +629,7 @@ TEST(Gear, DefaultFilesLoad) {
     GearTablesGuard g;
     ASSERT_TRUE(Gear_Load());
     const std::vector<GearRow>& rows = Gear_Rows();
-    ASSERT_EQ(rows.size(), 50u);
+    ASSERT_EQ(rows.size(), 53u);
     int live = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].live) ++live;
@@ -487,7 +637,7 @@ TEST(Gear, DefaultFilesLoad) {
         EXPECT_LE(rows[i].lo7, rows[i].hi7) << rows[i].id;
         for (size_t j = i + 1; j < rows.size(); ++j) EXPECT_NE(rows[i].id, rows[j].id) << "ids are unique";
     }
-    EXPECT_EQ(live, 19);
+    EXPECT_EQ(live, 22);
     EXPECT_EQ(rows.back().id, "durability") << "durability stays last: file order is the roll's tie-break";
     ASSERT_NE(Gear_Row("res_all"), nullptr);
     EXPECT_EQ(Gear_Row("res_all")->minRarity, 3);
@@ -495,13 +645,22 @@ TEST(Gear, DefaultFilesLoad) {
     EXPECT_EQ(Gear_Row("leech")->minRarity, 2);
     // A bad line leaves the tables as they were: no half-swapped table.
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", ""));
-    EXPECT_EQ(Gear_Rows().size(), 50u);
+    EXPECT_EQ(Gear_Rows().size(), 53u);
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2\n", "")) << "nine columns";
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\nx | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", "")) << "one row per id";
-    EXPECT_EQ(Gear_Rows().size(), 50u) << "the rejected rows left the table alone";
+    EXPECT_EQ(Gear_Rows().size(), 53u) << "the rejected rows left the table alone";
     // A valid row with no tier rows swaps the tables in.
     EXPECT_TRUE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 1-2 | 1-2 | t\n", "")) << "no tier rows is fine";
     EXPECT_EQ(Gear_Rows().size(), 1u) << "the good row replaced the table";
+}
+
+TEST(Gear, FocusKind) { // (#3675)
+    GearTablesGuard g;
+    ASSERT_TRUE(Gear_Load());
+    const std::vector<std::string> want = { "focus_delay", "focus_recharge" };
+    for (const char* id : { "wand", "staff", "scepter" }) EXPECT_EQ(Gear_EligibleIds(id, "b=1", 1), want) << id;
+    EXPECT_FLOAT_EQ(Gear_ModsOf("wand", "b=1;r=1;a=focus_delay:80").get("focus_delay"), 0.08f);
+    EXPECT_EQ(Gear_ModsOf("weapon_sword", "r=1;a=focus_delay:80").get("focus_delay"), 0.0f);
 }
 
 TEST(Gear, Tiers) {
@@ -535,9 +694,9 @@ TEST(Gear, EligibleByKindAndRarity) {
     ASSERT_TRUE(Composed_Load());
     const std::vector<std::string> sword = { "dmg_pct", "add_heat", "add_cold", "add_energy", "atk_speed", "crit_chance", "crit_dmg", "poise_dmg", "stamina_cost", "durability" };
     EXPECT_EQ(Gear_EligibleIds("weapon_sword", Composed_MakeData("bronze"), 2), sword);
-    const std::vector<std::string> chest = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "lighter", "durability" };
+    const std::vector<std::string> chest = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "lighter", "gas_filter", "durability" };
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 2), chest);
-    const std::vector<std::string> chest3 = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "res_all", "lighter", "durability" };
+    const std::vector<std::string> chest3 = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "res_all", "lighter", "gas_filter", "durability" };
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 3), chest3);
     EXPECT_EQ(Gear_EligibleIds("tool_pickaxe", Composed_MakeData("bronze"), 2), std::vector<std::string>{ "durability" });
     EXPECT_EQ(Gear_EligibleIds("tool_axe", Composed_MakeData("bronze"), 2), sword) << "an axe is a weapon and a tool";
@@ -831,5 +990,242 @@ TEST(Gear, SeededRollIsDeterministic) {
             EXPECT_LE(result.size(), 200u) << "rarity " << rarity << " seed " << seed;
         }
     }
+}
+
+TEST(Gear, UniquesTextParses) {
+    ASSERT_TRUE(Gear_LoadUniquesText(
+        "u1 | weapon | dmg_pct:400,atk_speed:150 | - | A sword\n"
+        "u2 | armour,chest | flat_armour:8000 | warden | A plate\n",
+        "warden | 4 | res_heat:150,res_cold:150 | flat_armour:4000 | res_all:80\n"
+        "storm | 2 | atk_speed:100 | - | -\n"));
+    ASSERT_EQ(Gear_Uniques().size(), 2u);
+    const GearUnique* u1 = Gear_Unique("u1");
+    ASSERT_NE(u1, nullptr);
+    ASSERT_EQ(u1->kinds.size(), 1u);
+    EXPECT_EQ(u1->kinds[0], "weapon");
+    ASSERT_EQ(u1->mods.size(), 2u);
+    EXPECT_EQ(u1->mods[0].id, "dmg_pct");
+    EXPECT_EQ(u1->mods[0].milli, 400);
+    EXPECT_EQ(u1->mods[1].id, "atk_speed");
+    EXPECT_EQ(u1->mods[1].milli, 150);
+    EXPECT_EQ(u1->setId, "-");
+    EXPECT_EQ(u1->text, "A sword");
+    const GearUnique* u2 = Gear_Unique("u2");
+    ASSERT_NE(u2, nullptr);
+    EXPECT_EQ(u2->setId, "warden");
+    ASSERT_EQ(u2->kinds.size(), 2u);
+    EXPECT_EQ(u2->kinds[0], "armour");
+    EXPECT_EQ(u2->kinds[1], "chest");
+    EXPECT_EQ(Gear_Unique("nope"), nullptr);
+    ASSERT_EQ(Gear_Sets().size(), 2u);
+    const GearSetDef* warden = Gear_Set("warden");
+    ASSERT_NE(warden, nullptr);
+    EXPECT_EQ(warden->pieces, 4);
+    EXPECT_EQ(warden->bonus[0].size(), 2u);
+    EXPECT_EQ(warden->bonus[1].size(), 1u);
+    EXPECT_EQ(warden->bonus[2].size(), 1u);
+    EXPECT_EQ(warden->bonus[0][0].id, "res_heat");
+    EXPECT_EQ(warden->bonus[0][0].milli, 150);
+    EXPECT_EQ(warden->bonus[0][1].id, "res_cold");
+    EXPECT_EQ(warden->bonus[0][1].milli, 150);
+    const GearSetDef* storm = Gear_Set("storm");
+    ASSERT_NE(storm, nullptr);
+    EXPECT_EQ(storm->pieces, 2);
+    EXPECT_EQ(storm->bonus[0].size(), 1u);
+    EXPECT_EQ(storm->bonus[1].size(), 0u);
+    EXPECT_EQ(storm->bonus[2].size(), 0u);
+    EXPECT_EQ(Gear_Set("x"), nullptr);
+}
+
+TEST(Gear, UniquesTextRejects) {
+    // load the good texts first
+    ASSERT_TRUE(Gear_LoadUniquesText(
+        "u1 | weapon | dmg_pct:400,atk_speed:150 | - | A sword\n"
+        "u2 | armour,chest | flat_armour:8000 | warden | A plate\n",
+        "warden | 4 | res_heat:150,res_cold:150 | flat_armour:4000 | res_all:80\n"
+        "storm | 2 | atk_speed:100 | - | -\n"));
+    // uniques: 4 columns
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | dmg_pct:400 | -\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: 6 columns
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | dmg_pct:400 | - | text | extra\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: id "U1" (uppercase)
+    EXPECT_FALSE(Gear_LoadUniquesText("U1 | weapon | dmg_pct:400 | - | A sword\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: repeated id "u1"
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | dmg_pct:400 | - | A sword\nu1 | armour | flat_armour:100 | - | B\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: kind "widget"
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | widget | dmg_pct:400 | - | A sword\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: mods "-"
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | - | - | A sword\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: mods "dmg_pct:x"
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | dmg_pct:x | - | A sword\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: mods "dmg_pct:1,dmg_pct:2" (repeated id)
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | dmg_pct:1,dmg_pct:2 | - | A sword\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: set "Warden" (uppercase)
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | dmg_pct:400 | Warden | A sword\n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // uniques: empty text
+    EXPECT_FALSE(Gear_LoadUniquesText("u1 | weapon | dmg_pct:400 | - | \n", ""));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // sets: pieces "1"
+    EXPECT_FALSE(Gear_LoadUniquesText("", "warden | 1 | atk_speed:100 | - | -\n"));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // sets: pieces "5"
+    EXPECT_FALSE(Gear_LoadUniquesText("", "warden | 5 | atk_speed:100 | - | -\n"));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // sets: pieces "x"
+    EXPECT_FALSE(Gear_LoadUniquesText("", "warden | x | atk_speed:100 | - | -\n"));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // sets: pieces 2 with b3 "atk_speed:100" (should be "-")
+    EXPECT_FALSE(Gear_LoadUniquesText("", "warden | 2 | atk_speed:100 | atk_speed:100 | -\n"));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // sets: pieces 4 with b3 "-" (should have mods)
+    EXPECT_FALSE(Gear_LoadUniquesText("", "warden | 4 | atk_speed:100 | - | atk_speed:100\n"));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // sets: repeated set id
+    EXPECT_FALSE(Gear_LoadUniquesText("", "warden | 2 | atk_speed:100 | - | -\nwarden | 3 | atk_speed:100 | flat_armour:100 | -\n"));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+    // missing files
+    EXPECT_FALSE(Gear_LoadUniques("no_such_uniques.txt", "no_such_sets.txt"));
+    EXPECT_EQ(Gear_Uniques().size(), 2u);
+    EXPECT_EQ(Gear_Sets().size(), 2u);
+}
+
+TEST(Gear, UniquesDefaultFilesLoad) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(Gear_LoadUniques());
+
+    EXPECT_EQ(Gear_Uniques().size(), 7u);
+    EXPECT_EQ(Gear_Sets().size(), 3u);
+
+    // Every unique: mods non-empty; caps, set, and kinds coverage
+    for (const GearUnique& u : Gear_Uniques()) {
+        EXPECT_FALSE(u.mods.empty());
+        for (const GearAffix& m : u.mods) {
+            const GearRow* r = Gear_Row(m.id);
+            ASSERT_TRUE(r != nullptr);
+            EXPECT_TRUE(r->live);
+            EXPECT_TRUE(m.milli <= (int)(std::max(r->hi0, r->hi7) * 1000.0 * GearTune::kMaxOver));
+        }
+        if (u.setId != "-") {
+            EXPECT_TRUE(Gear_Set(u.setId) != nullptr);
+        }
+        // Every kind k of u appears in the kinds of at least one of u's mods' affix rows
+        for (const std::string& k : u.kinds) {
+            bool found = false;
+            for (const GearAffix& m : u.mods) {
+                const GearRow* r = Gear_Row(m.id);
+                if (r) {
+                    for (const std::string& rk : r->kinds) {
+                        if (rk == k) { found = true; break; }
+                    }
+                }
+                if (found) break;
+            }
+            EXPECT_TRUE(found);
+        }
+    }
+
+    // Every set: pieces 2..4; bonus checks
+    for (const GearSetDef& s : Gear_Sets()) {
+        EXPECT_TRUE(s.pieces >= 2 && s.pieces <= 4);
+        for (int t = 2; t <= 4; ++t) {
+            bool nonEmpty = !s.bonus[t - 2].empty();
+            if (t <= s.pieces) {
+                EXPECT_TRUE(nonEmpty);
+                for (const GearAffix& m : s.bonus[t - 2]) {
+                    const GearRow* r = Gear_Row(m.id);
+                    ASSERT_TRUE(r != nullptr);
+                    EXPECT_TRUE(r->live);
+                    EXPECT_TRUE(m.milli <= (int)(std::max(r->hi0, r->hi7) * 1000.0 * GearTune::kMaxOver));
+                }
+            } else {
+                EXPECT_FALSE(nonEmpty);
+            }
+        }
+    }
+
+    // Gear_ModsOf reuse: a unique is an ordinary gear row with fixed mods
+    {
+        const GearUnique* u = Gear_Unique("emberbrand");
+        ASSERT_TRUE(u != nullptr);
+        std::string list;
+        for (size_t i = 0; i < u->mods.size(); ++i) {
+            if (i > 0) list += ",";
+            list += u->mods[i].id + ":" + std::to_string(u->mods[i].milli);
+        }
+        // list should be "dmg_pct:400,atk_speed:150,add_heat:16000"
+        EXPECT_EQ(list, "dmg_pct:400,atk_speed:150,add_heat:16000");
+        const GearMods m = Gear_ModsOf("weapon_sword", "r=5;a=" + list);
+        EXPECT_NEAR(m.get("dmg_pct"), 0.40f, 1e-5f);
+        EXPECT_NEAR(m.get("atk_speed"), 0.15f, 1e-5f);
+        EXPECT_NEAR(m.get("add_heat"), 16.0f, 1e-5f);
+    }
+}
+
+TEST(Gear, UniqueTooltipLines) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(Gear_LoadUniques());
+    std::string d = ItemData::Set(Composed_MakeData("bronze"), "u", "emberbrand");
+    d = ItemData::SetInt(d, "r", 3);
+    GearLine line = Gear_HeaderLine("Bronze sword", d);
+    EXPECT_EQ(line.text, "Bronze sword  (emberbrand)");
+    EXPECT_EQ(line.rgb, 0xAA5ADCu); // Epic: the record keeps its rarity
+    std::vector<GearLine> lines = Gear_AffixLines("weapon_sword", d, true);
+    ASSERT_EQ(lines.size(), 3u); // emberbrand's three fixed mods, uniques.txt file order
+    EXPECT_EQ(lines[0].text, "+40% damage");
+    EXPECT_EQ(lines[1].text, "+15% attack speed");
+    EXPECT_EQ(lines[2].text, "+16 heat damage");
+    EXPECT_EQ(lines[0].rgb, 0xAA5ADCu);
+}
+
+TEST(Gear, UniqueRecordKeyRoundTrip) {
+    ASSERT_TRUE(Gear_LoadUniques());
+    std::string d = ItemData::Set(Composed_MakeData("bronze"), "u", "emberbrand");
+    d = ItemData::SetInt(d, "r", 3);
+    EXPECT_TRUE(ItemData::Valid(d));
+    EXPECT_EQ(ItemData::Get(d, "u"), "emberbrand");
+    const GearUnique* u = Gear_UniqueOf(d);
+    ASSERT_NE(u, nullptr);
+    EXPECT_EQ(Gear_RarityOf(d), 3);
+    EXPECT_TRUE(Gear_AffixesOf(d).empty());
+    EXPECT_EQ(Gear_UniqueOf(Composed_MakeData("bronze")), nullptr);
+    EXPECT_EQ(Gear_UniqueOf(ItemData::Set(Composed_MakeData("bronze"), "u", "nope")), nullptr);
+}
+
+TEST(Gear, UniqueModsReachGearModsOf) {
+    ASSERT_TRUE(Gear_LoadUniques());
+    std::string d = ItemData::Set(Composed_MakeData("bronze"), "u", "emberbrand");
+    d = ItemData::SetInt(d, "r", 3);
+    const GearMods m = Gear_ModsOf("weapon", d);
+    EXPECT_NEAR(m.get("dmg_pct"), 0.4f, 1e-4f);
+    EXPECT_NEAR(m.get("atk_speed"), 0.15f, 1e-4f);
+    EXPECT_NEAR(m.get("add_heat"), 16.0f, 1e-3f);
+    EXPECT_FLOAT_EQ(Gear_ModsOf("weapon", Composed_MakeData("bronze")).get("dmg_pct"), 0.0f);
 }
 #endif

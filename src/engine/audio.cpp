@@ -1,18 +1,26 @@
 #include "audio.h"
 
+#include "audioraybudget.h"
 #include "headless.h"
 #include "utils/logger.h"
 #include "profiler.h"
 #include "steamaudio.h"
 #include "audioscene.h"
+#include "audiosynth_lines.h"
 #include "audiosynth.h"
+#include "audiosynth_spells.h"
+#include "audiopcmsource.h"
+#include "playercues.h"
+#include "creaturecues.h"
 #include "subtitles.h"
 #include "world.h"
+#include "uicues.h"
 
 #include <raylib.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -55,9 +63,12 @@ namespace {
         float lp = 0.0f, lpR = 0.0f;    // audio thread
         std::atomic<float> alpha{ 1.0f };
         std::atomic<bool> done{ false };
+        AudioPcmRing* ring = nullptr;    // (#3206) play the ring, not data
+        std::atomic<bool> ringEnded{ false };    // (#3206) no more samples, ends when drained
         // Steam Audio (#1292): stereo streams; effects on 256-frame blocks, handed out through the FIFO.
         SteamAudio::VoiceFx* fx = nullptr;
         AudioBlockFifo fifo;
+        static_assert(AudioPcmRing::kUnderrunBlock == AudioBlockFifo::kBlock, "one underrun per rendered block");
         float block[AudioBlockFifo::kBlock], left[AudioBlockFifo::kBlock], right[AudioBlockFifo::kBlock];
         std::atomic<float> dir[3] = { 0.0f, 0.0f, -1.0f };
         std::atomic<float> blend{ 0.0f };
@@ -72,6 +83,13 @@ namespace {
     VoiceDsp dsp[AudioMixer::kVoices];
     AudioStream voiceStream[AudioMixer::kVoices] = {};
     std::shared_ptr<const AudioScene> worldScene; // (#1293) the ground and parts around the listener (Audio_SetWorld)
+    AudioAnchor worldAnchor;            // (#1020) the snapshot's origin on its body: the ground turns under a global point
+    constexpr double kOcclusionPeriod = 0.25;   // s between a voice's rays,
+    constexpr double kOcclusionOverdue = 1.0;   // s a due refresh waits before it goes ahead of new sounds
+    constexpr double kOcclusionMove = 2.0;      // or after the source or the listener moved this far (m, on the ground)
+    constexpr float kOcclusionGlide = 10.0f;    // 1/s: no click when a wall gets in the way
+    // (#1020) Our own occlusion, when Steam Audio does not simulate: this frame's rays.
+    AudioRayBudget occlusionBudget([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); });
     static_assert(SteamAudio::kMaxVoices == AudioMixer::kVoices, "one Steam Audio source per voice");
     bool steam = false;                 // Steam Audio loaded: every voice is stereo and goes through its effects
     std::atomic<bool> debugLR{ false }; // (#1724) the voices sum their output energy (Audio_DebugLR)
@@ -104,9 +122,20 @@ namespace {
         DVec3 pos{};
         AudioAnchor anchor{};           // (#1724) pos on its body: resolved each update, so it turns with the ground
         AudioAttenuation att{};
+        int srcSlot = -1; // (#3206) PcmSource slot whose ring this voice plays, -1 otherwise
         float gain = -1.0f, pan = -1.0f, alpha = -1.0f, pitch = -1.0f; // last values handed to raylib
+        float openGain = 0.0f; // (#1020) the gain before occlusion
+        // (#1020) Our own occlusion: the last ray's answer (occTime < 0: none yet), where it was cast from and to.
+        double occTime = -1.0, occGlideTime = 0.0;
+        float occTarget = 0.0f, occ = 0.0f;
+        bool occGuessed = false;        // no ray yet: occ holds a guess, and the first ray's answer is faded to
+        AudioAnchor occSource{}, occListener{};
     };
     VoiceState vs[AudioMixer::kVoices];
+
+    // (#3206) Generated PCM sources: fixed pool, the handle is the slot index; no allocation on the audio path.
+    struct PcmSource { bool used = false; AudioPcmRing ring; int voice = -1; };
+    PcmSource pcmSources[AudioMixer::kVoices];
 
     AudioMixer mixer;
     AudioEmitters emitters;
@@ -120,9 +149,19 @@ namespace {
         const float a = d.alpha.load(std::memory_order_relaxed);
         for (unsigned int i = 0; i < frames; ++i) {
             float x = 0.0f;
-            if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
-            if (d.cursor < d.len) x = d.data[d.cursor++];
-            else d.done.store(true, std::memory_order_relaxed);
+            if (d.ring) {
+                float s = 0.0f;
+                // Narrow race, accepted: ringEnded is read before the Pop, so if the last push with endOfStream lands
+                // between the two and the ring still falls short, one underrun is counted for an ended stream.
+                d.ring->Pop(&s, 1, !d.ringEnded.load(std::memory_order_acquire));
+                x = s;
+                if (d.ringEnded.load(std::memory_order_acquire) && d.ring->Available() == 0)
+                    d.done.store(true, std::memory_order_relaxed);
+            } else {
+                if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
+                if (d.cursor < d.len) x = d.data[d.cursor++];
+                else d.done.store(true, std::memory_order_relaxed);
+            }
             d.lp += a * (x - d.lp);
             out[i] = d.lp;
         }
@@ -131,12 +170,18 @@ namespace {
     // non-positional sound), then the listener's muffle, into the FIFO.
     void RenderBlock(VoiceDsp& d) {
         constexpr int n = AudioBlockFifo::kBlock;
-        for (int i = 0; i < n; ++i) {
-            float x = 0.0f;
-            if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
-            if (d.cursor < d.len) x = d.data[d.cursor++];
-            else d.done.store(true, std::memory_order_relaxed);
-            d.block[i] = x;
+        if (d.ring) {
+            d.ring->Pop(d.block, n, !d.ringEnded.load(std::memory_order_acquire)); // same endOfStream race as FillVoice
+            if (d.ringEnded.load(std::memory_order_acquire) && d.ring->Available() == 0)
+                d.done.store(true, std::memory_order_relaxed);
+        } else {
+            for (int i = 0; i < n; ++i) {
+                float x = 0.0f;
+                if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
+                if (d.cursor < d.len) x = d.data[d.cursor++];
+                else d.done.store(true, std::memory_order_relaxed);
+                d.block[i] = x;
+            }
         }
         if (reverbLive) { // (#1294) the dry sound into the reverb's send ring
             const float s = d.send.load(std::memory_order_relaxed);
@@ -171,6 +216,54 @@ namespace {
             if (d.fifo.available() == 0) RenderBlock(d);
             done += (unsigned int)d.fifo.pop(out + 2 * done, (int)(frames - done));
         }
+    }
+    // (#3206) Begin a voice playing from a PcmSource ring. No device calls; the caller must have a ready audio device.
+    int BeginRingVoice(double now, int slot, AudioBus bus, AudioPriority priority, const DVec3* pos, const AudioAttenuation& att) {
+        const int v = mixer.play(now, -1, bus, priority, 1.0f, 1.0f, -1.0f);
+        if (v < 0) return -1;
+        pcmSources[slot].used = true;
+        pcmSources[slot].voice = v;
+        pcmSources[slot].ring.Reset();
+        VoiceDsp& q = dsp[v];
+        q.data = nullptr;
+        q.len = 0;
+        q.loop = false;
+        q.cursor = 0;
+        q.lp = q.lpR = 0.0f;
+        q.done.store(false);
+        q.alpha.store(1.0f);
+        q.blend.store(0.0f);
+        q.send.store(0.0f);
+        q.sendCursor = 0;
+        q.fifo.clear();
+        SteamAudio::ResetVoice(q.fx);
+        q.ring = &pcmSources[slot].ring;
+        q.ringEnded.store(false, std::memory_order_relaxed);
+        vs[v] = VoiceState{};
+        vs[v].kind = VKind::Pcm;
+        vs[v].sound = -1;
+        vs[v].emitter = -1;
+        vs[v].srcSlot = slot;
+        vs[v].positional = (pos != nullptr);
+        vs[v].att = att;
+        if (pos) {
+            vs[v].pos = *pos;
+            vs[v].anchor = Audio_AnchorOf(*pos);
+        }
+        return v;
+    }
+    void StopRingSource(int slot) {
+        PcmSource& s = pcmSources[slot];
+        const int v = s.voice;
+        s.voice = -1;
+        if (v >= 0 && vs[v].srcSlot == slot) {
+            if (ready) StopAudioStream(voiceStream[v]);
+            dsp[v].ring = nullptr;
+            dsp[v].ringEnded.store(false, std::memory_order_relaxed);
+            vs[v] = VoiceState{};
+            mixer.release(v);
+        }
+        s.ring.Reset();
     }
     // raylib's stream callbacks carry no user pointer: one function per voice.
     template <int V> void VoiceCallback(void* out, unsigned int frames) {
@@ -336,6 +429,7 @@ namespace {
             });
             return true;
         }
+        if (AudioSynth_MachineLine(name, (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu), out)) return true; // (#5253)
         if (name.rfind("step_", 0) == 0) return MakeProceduralStep(name.substr(5), out); // (#1240)
         // (#1241) ambience beds (12 s loops of layered wind, birds, crickets, frogs, insects, surf, rain) and thunder
         const unsigned seed = (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu);
@@ -343,12 +437,16 @@ namespace {
         if (name == "thunder_near") { out = AudioSynth_Thunder(1.0f, seed); return true; }
         if (name == "thunder_far") { out = AudioSynth_Thunder(0.0f, seed); return true; }
         if (name == "drip") { out = AudioSynth_Drip(seed); return true; } // (#1242) cave drips
+        if (AudioSynth_PlayerCue(name, seed, out)) return true;          // (#5252) the player's cues
+        if (AudioSynth_CreatureCue(name, seed, out)) return true;        // (#5255) creature and combat cues, wildlife voices
         if (AudioSynth_Machine(name, seed, out)) return true;            // (#1243) machine hums, the factory bed, cues
         if (AudioSynth_Music(name, seed, out)) return true;              // (#1245) generative music until real pieces exist
+        if (AudioSynth_UiCue(name, seed, out)) return true;              // (#5256) the interface's cues
         if (name.rfind("creature_", 0) == 0) {                           // (#1246) creature_<event>_<voice>
             const size_t us = name.find('_', 9);
             if (us != std::string::npos && AudioSynth_Creature(name.substr(9, us - 9), name.substr(us + 1), seed, out)) return true;
         }
+        if (AudioSynth_SpellCue(name, seed, out)) return true;             // (#5254) spells, potions, rituals
         return false;
     }
 
@@ -393,7 +491,7 @@ namespace {
 
     void StopVoiceRaw(int v) {
         VoiceState& s = vs[v];
-        if (s.kind == VKind::Pcm) StopAudioStream(voiceStream[v]);
+        if (s.kind == VKind::Pcm) { StopAudioStream(voiceStream[v]); dsp[v].ring = nullptr; dsp[v].ringEnded.store(false, std::memory_order_relaxed); }
         else if (s.kind == VKind::Stream && s.sound >= 0) {
             SoundDef& d = table[s.sound];
             if (d.musicVoice == v) { StopMusicStream(d.music); d.musicVoice = -1; }
@@ -438,11 +536,129 @@ namespace {
         s.kind = VKind::Pcm;
     }
 
+    // Where a placed voice is now (global); false for a centred one.
+    bool VoiceWorldPos(int v, DVec3& pos) {
+        const VoiceState& s = vs[v];
+        if (s.emitter >= 0) {
+            const AudioEmitters::Emitter* em = emitters.get(s.emitter);
+            if (!em || !em->positional) return false;
+            pos = em->pos;
+        } else if (s.positional) pos = Audio_AnchorPos(s.anchor, s.pos);
+        else return false;
+        return true;
+    }
+
+    // (#1020) Recent ray answers, for the guess of a sound that has to wait for its own.
+    constexpr double kOcclusionMemoryAge = 5.0; // s
+    struct OccMemory {
+        double time = -1.0;
+        float value = 0.0f;
+        DVec3 source{}, listener{};              // global, used in space where there is no body to anchor to
+        AudioAnchor sourceAnchor{}, listenerAnchor{};
+    };
+    OccMemory occMemory[AudioMixer::kVoices];
+    int occMemoryNext = 0;
+
+    void RememberOcclusion(const DVec3& src, float value, double now) {
+        occMemory[occMemoryNext] = { now, value, src, listener.pos, Audio_AnchorOf(src), Audio_AnchorOf(listener.pos) };
+        occMemoryNext = (occMemoryNext + 1) % AudioMixer::kVoices;
+    }
+
+    // The newest answer cast from about here to about there; else muffled when the source is under cover and the listener is not.
+    float GuessOcclusion(const DVec3& src, double now) {
+        const OccMemory* best = nullptr;
+        for (const OccMemory& m : occMemory)
+            if (m.time >= 0.0 && now - m.time <= kOcclusionMemoryAge && (!best || m.time > best->time)
+                && (src - Audio_AnchorPos(m.sourceAnchor, m.source)).length() <= kOcclusionMove
+                && (listener.pos - Audio_AnchorPos(m.listenerAnchor, m.listener)).length() <= kOcclusionMove)
+                best = &m;
+        if (best) return best->value;
+        const DVec3 origin = Audio_AnchorPos(worldAnchor, worldScene->origin);
+        return worldScene->underCover((src - origin).toFloat()) && !worldScene->underCover((listener.pos - origin).toFloat()) ? 1.0f : 0.0f;
+    }
+
+    // (#1020) Whether our own rays occlude this voice, and where it is. Not while Steam Audio occludes (#1293), nor with
+    // RAYLIBGAME_AUDIO_OCCLUSION=0, nor beyond the sound's hearing range (silent there: no ray is longer than it).
+    bool VoiceUsesOwnRays(int v, DVec3& src) {
+        static const bool off = [] { const char* e = getenv("RAYLIBGAME_AUDIO_OCCLUSION"); return e && e[0] == '0'; }();
+        const VoiceState& s = vs[v];
+        if (off || SteamAudio::Occluding() || !worldScene || s.kind != VKind::Pcm || !VoiceWorldPos(v, src)) return false;
+        const AudioEmitters::Emitter* em = s.emitter >= 0 ? emitters.get(s.emitter) : nullptr;
+        return (src - listener.pos).length() < (em ? em->att : s.att).maxDistance;
+    }
+
+    // Its answer is missing or old, or the source or the listener moved since.
+    bool OcclusionStale(const VoiceState& s, const DVec3& src, double now) {
+        return s.occTime < 0.0 || now - s.occTime >= kOcclusionPeriod
+            || (src - Audio_AnchorPos(s.occSource, src)).length() > kOcclusionMove
+            || (listener.pos - Audio_AnchorPos(s.occListener, listener.pos)).length() > kOcclusionMove;
+    }
+
+    void CastOcclusionRay(int v, const DVec3& src, double now) {
+        PROFILE_SCOPE("audio:occlusion ray");
+        VoiceState& s = vs[v];
+        const bool first = s.occTime < 0.0;
+        const DVec3 origin = Audio_AnchorPos(worldAnchor, worldScene->origin);
+        s.occTarget = Audio_OcclusionBlocked(*worldScene, origin, listener.pos, src) ? 1.0f : 0.0f;
+        s.occTime = now;
+        // An anchor keeps the point on its body (in space there is none: only the time counts).
+        s.occSource = Audio_AnchorOf(src);
+        s.occListener = Audio_AnchorOf(listener.pos);
+        if (first && !s.occGuessed) { s.occ = s.occTarget; s.occGlideTime = now; } // a new sound starts as it is
+        RememberOcclusion(src, s.occTarget, now);
+    }
+
+    // Audio_Update's rays: the stale voices, as many as the frame's budget has room for.
+    void CastDueOcclusionRays(double now) {
+        AudioRayBudget::Request due[AudioMixer::kVoices];
+        DVec3 src[AudioMixer::kVoices];
+        int n = 0;
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            const VoiceState& s = vs[v];
+            if (!mixer.voice(v).active || !VoiceUsesOwnRays(v, src[v]) || !OcclusionStale(s, src[v], now)) continue;
+            const bool first = s.occTime < 0.0;
+            due[n++] = { v, first, first ? mixer.voice(v).start : s.occTime };
+        }
+        occlusionBudget.Run(due, due + n, [&](int v) { CastOcclusionRay(v, src[v], now); });
+    }
+
+    // (#1020) The floor under "new sounds first": the refresh that has waited longest, if more than kOcclusionOverdue,
+    // is cast as a budget frame starts, before any sound played in it. One a frame.
+    void CastOverdueOcclusionRay(double now) {
+        int oldest = -1;
+        DVec3 src, at;
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            const double t = vs[v].occTime;
+            if (t < 0.0 || now - t <= kOcclusionPeriod + kOcclusionOverdue || (oldest >= 0 && t >= vs[oldest].occTime)
+                || !mixer.voice(v).active || !VoiceUsesOwnRays(v, at)) continue;
+            oldest = v;
+            src = at;
+        }
+        if (oldest >= 0) occlusionBudget.TryCast([&] { CastOcclusionRay(oldest, src, now); });
+    }
+
+    // (#1020) How occluded a voice is (0 free .. 1 behind something), gliding to its last ray's answer. A sound just
+    // played casts its first ray here if the frame has room; else it starts at a guess and a later Audio_Update casts it.
+    float VoiceOcclusion(int v, double now) {
+        VoiceState& s = vs[v];
+        DVec3 src;
+        if (!VoiceUsesOwnRays(v, src)) return 0.0f;
+        if (s.occTime < 0.0 && !s.occGuessed && !occlusionBudget.TryCast([&] { CastOcclusionRay(v, src, now); })) {
+            s.occGuessed = true;
+            s.occ = s.occTarget = GuessOcclusion(src, now);
+            s.occGlideTime = now;
+        }
+        s.occ += (s.occTarget - s.occ) * std::min(1.0f, (float)(now - s.occGlideTime) * kOcclusionGlide);
+        s.occGlideTime = now;
+        return s.occ;
+    }
+
     void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch) {
         VoiceState& s = vs[v];
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
-        const float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
-        const float alpha = AudioOnePoleAlpha(sp.cutoffHz, (float)kRate);
+        float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
+        const AudioOcclusion occ = Audio_OcclusionFor(VoiceOcclusion(v, GetTime()));
+        const float alpha = AudioOnePoleAlpha(std::min(sp.cutoffHz, occ.cutoffHz), (float)kRate);
         if (reverbLive && s.kind == VKind::Pcm) {
             // (#1294) The reverb send: the room's wet level, the sound's level with only half its distance loss (a
             // room's reverb is about as loud anywhere in it). Not for UI and music, nor for centred ambience beds.
@@ -452,6 +668,8 @@ namespace {
             const float dist = placed ? std::max(sp.gain, 1e-3f) : 1.0f;
             dsp[v].send.store(sends ? std::min(1.0f, SteamAudio::ReverbWet() * gain / sqrtf(dist)) : 0.0f, std::memory_order_relaxed);
         }
+        s.openGain = gain;
+        gain *= occ.gain; // (#1020) after the send: the reverb's level does not change with it
         if (s.kind == VKind::Pcm) {
             if (fabsf(gain - s.gain) > 1e-4f) SetAudioStreamVolume(voiceStream[v], gain);
             if (fabsf(sp.pan - s.pan) > 1e-3f) SetAudioStreamPan(voiceStream[v], sp.pan);
@@ -480,6 +698,25 @@ namespace {
         const VoiceState& s = vs[v];
         if (s.emitter >= 0) if (const AudioEmitters::Emitter* e = emitters.get(s.emitter)) return e->spatial;
         return s.positional ? Audio_Spatialize(listener, Audio_AnchorPos(s.anchor, s.pos), s.att) : Audio_Spatialize2D(listener);
+    }
+
+    // Audio_Update's voices: the due rays, then every voice's gain, pan and pitch.
+    void UpdateVoices(double now) {
+        CastDueOcclusionRays(now);
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
+            float pitch = mixer.voice(v).pitch;
+            if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
+            ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
+            // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
+            if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
+                if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
+                    Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
+        }
+        // The next frame starts here: a sound played before the next update casts from a full budget, and that update's
+        // refreshes get what is left.
+        occlusionBudget.BeginFrame();
+        CastOverdueOcclusionRay(now);
     }
 
     void PlayOneShot(int sound, AudioBus bus, AudioPriority priority, float volume, float pitch, const DVec3* pos, const AudioAttenuation& att) {
@@ -589,6 +826,8 @@ void Audio_Shutdown() {
         if (reverbLive) { StopAudioStream(reverbStream); UnloadAudioStream(reverbStream); reverbLive = false; }
         for (SoundDef& d : table) if (d.stream) UnloadMusicStream(d.music);
         table.clear();
+        for (PcmSource& s : pcmSources) { s.used = false; s.voice = -1; s.ring.Reset(); }
+        for (VoiceDsp& q : dsp) { q.ring = nullptr; q.ringEnded.store(false); }
         for (VoiceDsp& q : dsp) { SteamAudio::DestroyVoice(q.fx); q.fx = nullptr; } // the streams are gone: no callback runs
         SteamAudio::Shutdown();
         worldScene.reset();
@@ -611,7 +850,10 @@ void Audio_Update() {
     for (int v = 0; v < AudioMixer::kVoices; ++v) {
         const AudioMixer::Voice& vo = mixer.voice(v);
         if (!vo.active) continue;
-        if (vs[v].kind == VKind::Pcm && dsp[v].done.load(std::memory_order_relaxed)) mixer.release(v);
+        if (vs[v].kind == VKind::Pcm && dsp[v].done.load(std::memory_order_relaxed)) {
+            if (dsp[v].ring) for (PcmSource& s : pcmSources) if (s.voice == v) s.voice = -1; // (#3206) source ended
+            mixer.release(v);
+        }
         else if (vs[v].kind == VKind::Stream) {
             Music& m = table[vs[v].sound].music;
             UpdateMusicStream(m);
@@ -638,27 +880,15 @@ void Audio_Update() {
         }
     }
     mixer.update(now, dt);
-    for (int v = 0; v < AudioMixer::kVoices; ++v) {
-        if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
-        float pitch = mixer.voice(v).pitch;
-        if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
-        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
-        // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
-        if (vs[v].emitter >= 0 && vs[v].gain > 0.02f)
-            if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
-                Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
-    }
+    UpdateVoices(now);
     // (#1293) The occlusion simulation: where each placed voice is, the listener, the world snapshot.
     if (SteamAudio::Simulating() && worldScene) {
         PROFILE_SCOPE("audio:occlusion inputs");
         SteamAudio::SimVoice sv[SteamAudio::kMaxVoices];
         for (int v = 0; v < AudioMixer::kVoices; ++v) {
             if (!mixer.voice(v).active || vs[v].kind != VKind::Pcm) continue;
-            if (vs[v].emitter >= 0) {
-                const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter);
-                if (!em || !em->positional) continue;
-                sv[v] = { true, em->pos };
-            } else if (vs[v].positional) sv[v] = { true, Audio_AnchorPos(vs[v].anchor, vs[v].pos) };
+            DVec3 pos;
+            if (VoiceWorldPos(v, pos)) sv[v] = { true, pos };
         }
         const float ahead[3] = { listener.forward.x, listener.forward.y, listener.forward.z }, up[3] = { listener.up.x, listener.up.y, listener.up.z };
         SteamAudio::SetSimInputs(worldScene, listener.pos, ahead, up, sv);
@@ -666,8 +896,9 @@ void Audio_Update() {
 }
 
 void Audio_SetWorld(Scene& world) {
-    // (#1293) A fresh snapshot of the ground and parts around the listener four times a second, or after 4 m.
-    if (!V2Ready() || !SteamAudio::Simulating()) return;
+    // (#1293) A fresh snapshot of the ground and parts around the listener four times a second, or after 4 m: for Steam
+    // Audio's simulation, or else our own occlusion rays (#1020).
+    if (!V2Ready()) return;
     static double lastTime = -1e9;
     static DVec3 lastPos{ 1e30, 1e30, 1e30 };
     const double now = GetTime();
@@ -676,6 +907,24 @@ void Audio_SetWorld(Scene& world) {
     lastTime = now;
     lastPos = listener.pos;
     worldScene = AudioScene_Snapshot(world, listener.pos);
+    worldAnchor = Audio_AnchorOf(listener.pos);
+}
+
+// ---- Our own occlusion (#1020) ----
+
+AudioOcclusion Audio_OcclusionFor(float amount) {
+    const float a = std::clamp(amount, 0.0f, 1.0f);
+    // The cutoff falls evenly in octaves, the gain linearly.
+    return { 1.0f - 0.65f * a, kAudioNoFilterHz * powf(1500.0f / kAudioNoFilterHz, a) };
+}
+
+bool Audio_OcclusionBlocked(const AudioScene& scene, const DVec3& originNow, const DVec3& listenerGlobal, const DVec3& src) {
+    const Vector3 from = (listenerGlobal - originNow).toFloat();
+    const Vector3 to = (src - originNow).toFloat();
+    const Vector3 d = { to.x - from.x, to.y - from.y, to.z - from.z };
+    const float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (len <= 0.0f) return false;
+    return scene.anyHit(from, { d.x / len, d.y / len, d.z / len }, 0.0f, len, &from);
 }
 
 void Audio_PlayOn(Sfx s, AudioBus bus, AudioPriority priority, float volume, float pitch) {
@@ -841,6 +1090,11 @@ const char* Audio_SpatialBackend() {
 
 void Audio_DebugLR(bool on) { debugLR.store(on); }
 
+void Audio_SetRayTimeBudget(bool on) { occlusionBudget.SetTimed(on); }
+void Audio_DebugOwnOcclusion(bool on) { SteamAudio::DebugBypassOcclusion(on); }
+
+float Audio_DebugVoiceGain(int voice) { return V2Ready() && voice >= 0 && voice < AudioMixer::kVoices ? vs[voice].gain : -1.0f; }
+
 int Audio_DebugEmitterVoice(int e) {
     const AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr;
     return em && em->voice >= 0 && mixer.voice(em->voice).active && mixer.voice(em->voice).seq == em->voiceSeq ? em->voice : -1;
@@ -855,6 +1109,68 @@ bool Audio_DebugVoiceLR(int voice, float* l, float* r, bool reset) {
     if (r) *r = sqrtf(d.dbgR.load() / (float)n);
     if (reset) d.dbgClear.store(true);
     return true;
+}
+
+// ---- Generated PCM sources (#3206) ----
+// The slot pool is static (a ring is never freed), so a voice callback still draining one after Stop cannot touch freed memory.
+
+namespace {
+    // The voice a source plays on, or -1 when it ended, was stolen by a louder sound, or was never placed.
+    int LiveSourceVoice(int src) {
+        if (src < 0 || src >= AudioMixer::kVoices || !pcmSources[src].used) return -1;
+        const int v = pcmSources[src].voice;
+        if (v >= 0 && mixer.voice(v).active && vs[v].srcSlot == src && dsp[v].ring == &pcmSources[src].ring) return v;
+        pcmSources[src].voice = -1;
+        return -1;
+    }
+}
+
+int Audio_PcmSourceCreate(AudioBus bus, AudioPriority priority, const AudioAttenuation& att, const DVec3* pos, const char* caption) {
+    if (!V2Ready()) return -1;
+    if (pos && Audio_Spatialize(listener, *pos, att).gain <= 0.0f) return -1; // out of earshot: no voice spent
+    int slot = -1;
+    for (int i = 0; i < AudioMixer::kVoices && slot < 0; ++i) if (!pcmSources[i].used) slot = i;
+    if (slot < 0) return -1;
+    const int v = BeginRingVoice(GetTime(), slot, bus, priority, pos, att);
+    if (v < 0) return -1;
+    SetAudioStreamVolume(voiceStream[v], 0.0f); // set properly right after (ApplyVoice)
+    SetAudioStreamPitch(voiceStream[v], 1.0f);
+    PlayAudioStream(voiceStream[v]);
+    ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch);
+    if (caption && caption[0]) Subtitles_Event(caption, false, pos, listener);
+    return slot;
+}
+
+int Audio_PcmSourcePush(int src, const float* samples, int n, bool endOfStream) {
+    const int v = LiveSourceVoice(src);
+    if (v < 0 || n < 0 || (!samples && n > 0)) return 0;
+    const int written = n > 0 ? pcmSources[src].ring.Push(samples, n) : 0;
+    if (endOfStream) dsp[v].ringEnded.store(true, std::memory_order_release);
+    return written;
+}
+
+uint64_t Audio_PcmSourceUnderruns(int src) {
+    if (src < 0 || src >= AudioMixer::kVoices || !pcmSources[src].used) return 0;
+    return pcmSources[src].ring.Underruns(); // not LiveSourceVoice: still readable after the stream ended
+}
+
+void Audio_PcmSourceSetPosition(int src, const DVec3& posGlobal) {
+    const int v = LiveSourceVoice(src);
+    if (v < 0) return;
+    vs[v].positional = true;
+    vs[v].pos = posGlobal;
+    vs[v].anchor = Audio_AnchorOf(posGlobal);
+}
+
+void Audio_PcmSourceStop(int src) {
+    if (src < 0 || src >= AudioMixer::kVoices || !pcmSources[src].used) return;
+    StopRingSource(src);
+}
+
+void Audio_PcmSourceDestroy(int src) {
+    if (src < 0 || src >= AudioMixer::kVoices || !pcmSources[src].used) return;
+    StopRingSource(src);
+    pcmSources[src].used = false;
 }
 
 // ---- Anchors (#1724) ----
@@ -951,5 +1267,332 @@ TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
     for (const std::string& name : names)
         EXPECT_TRUE(Audio_HasProcedural(name.c_str()) || !AudioFindAsset("resources/audio", name.c_str()).empty())
             << "unresolved sound name: " << name;
+}
+
+TEST(AudioOcclusion, MapsFreeToOpenAndBlockedToQuietAndDull) {
+    const AudioOcclusion open = Audio_OcclusionFor(0.0f), half = Audio_OcclusionFor(0.5f), shut = Audio_OcclusionFor(1.0f);
+    EXPECT_FLOAT_EQ(open.gain, 1.0f);
+    EXPECT_FLOAT_EQ(open.cutoffHz, kAudioNoFilterHz);
+    EXPECT_NEAR(shut.gain, 0.35f, 1e-6f);
+    EXPECT_NEAR(shut.cutoffHz, 1500.0f, 0.5f);
+    EXPECT_LT(half.gain, open.gain);
+    EXPECT_GT(half.gain, shut.gain);
+    EXPECT_LT(half.cutoffHz, open.cutoffHz);
+    EXPECT_GT(half.cutoffHz, shut.cutoffHz);
+    EXPECT_FLOAT_EQ(Audio_OcclusionFor(-1.0f).gain, 1.0f);
+    EXPECT_FLOAT_EQ(Audio_OcclusionFor(2.0f).gain, shut.gain);
+}
+
+TEST(AudioPcmSource, EmptyRingIsSilenceAndEndsWhenDrained) {
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    ASSERT_GT(v, -1);
+    float in[3] = { 0.5f, 0.5f, 0.5f };
+    ASSERT_EQ(3, dsp[v].ring->Push(in, 3));
+    float out[4] = {};
+    FillVoice(dsp[v], out, 4);
+    EXPECT_FLOAT_EQ(out[0], 0.5f);
+    EXPECT_FLOAT_EQ(out[1], 0.5f);
+    EXPECT_FLOAT_EQ(out[2], 0.5f);
+    EXPECT_FLOAT_EQ(out[3], 0.0f);
+    EXPECT_FALSE(dsp[v].done.load());
+    EXPECT_GE(dsp[v].ring->Underruns(), 1u);
+    dsp[v].ringEnded.store(true);
+    float o2[1] = { 9.0f };
+    FillVoice(dsp[v], o2, 1);
+    EXPECT_TRUE(dsp[v].done.load());
+    EXPECT_FLOAT_EQ(o2[0], 0.0f);
+    StopRingSource(0);
+    pcmSources[0].used = false;
+}
+TEST(AudioPcmSource, ToneThroughTheVoicePathAndPlacedLeftPansLeft) {
+    const DVec3 left{ -10, 0, 0 }, right{ 10, 0, 0 };
+    listener = AudioListener{};
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, &left, {});
+    ASSERT_GT(v, -1);
+    std::vector<float> tone(64);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * sinf(0.3f * (float)i);
+    ASSERT_EQ(64, dsp[v].ring->Push(tone.data(), 64));
+    float out[64] = {};
+    FillVoice(dsp[v], out, 64);
+    EXPECT_NEAR(out[10], tone[10], 0.1f); // one-pole smoothing at alpha 1: passes the tone
+    EXPECT_GT(VoiceSpatial(v).pan, 0.9f);  // raylib: 1 = left
+    vs[v].pos = right; vs[v].anchor = Audio_AnchorOf(right); // what Audio_PcmSourceSetPosition does
+    EXPECT_LT(VoiceSpatial(v).pan, 0.1f);
+    StopRingSource(0);
+    pcmSources[0].used = false;
+}
+
+TEST(AudioPcmSource, StopFreesTheVoiceAndTheSlot) {
+    const int v = BeginRingVoice(0.0, 1, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    ASSERT_GT(v, -1);
+    EXPECT_TRUE(mixer.voice(v).active);
+    EXPECT_EQ(v, pcmSources[1].voice);
+    StopRingSource(1);
+    EXPECT_FALSE(mixer.voice(v).active);
+    EXPECT_EQ(-1, pcmSources[1].voice);
+    EXPECT_EQ(nullptr, dsp[v].ring);
+    EXPECT_EQ(-1, vs[v].srcSlot);
+    EXPECT_EQ(0, pcmSources[1].ring.Available());
+    pcmSources[1].used = false;
+}
+
+// (#1020) The ray budget, with a clock that only the fake rays advance.
+namespace {
+    struct FakeRays {
+        double t = 0.0, cost = 0.0;
+        std::vector<int> cast;
+        AudioRayBudget budget{ [this] { return t; } };
+        std::vector<int> Frame(std::vector<AudioRayBudget::Request> due) {
+            cast.clear();
+            budget.BeginFrame();
+            budget.Run(due.data(), due.data() + due.size(), [this](int v) { cast.push_back(v); t += cost; });
+            return cast;
+        }
+    };
+    std::vector<AudioRayBudget::Request> OldVoices(int n) {
+        std::vector<AudioRayBudget::Request> r;
+        for (int v = 0; v < n; ++v) r.push_back({ v, false, (double)v });
+        return r;
+    }
+}
+
+TEST(AudioRayBudget, CheapRaysStopAtTheCap) {
+    FakeRays f;
+    f.cost = 0.00001;
+    EXPECT_EQ((int)f.Frame(OldVoices(20)).size(), AudioRayBudget::kMaxRays);
+}
+
+TEST(AudioRayBudget, StopsOnceTheTimeIsSpent) {
+    FakeRays f;
+    f.cost = 0.0002; // the third ray passes 0.5 ms
+    EXPECT_EQ(f.Frame(OldVoices(20)), (std::vector<int>{ 0, 1, 2 }));
+}
+
+TEST(AudioRayBudget, CastsAtLeastOneHoweverSlow) {
+    FakeRays f;
+    f.cost = 0.002;
+    EXPECT_EQ(f.Frame(OldVoices(3)), (std::vector<int>{ 0 }));
+    EXPECT_EQ(f.Frame(OldVoices(3)), (std::vector<int>{ 0 }));
+}
+
+TEST(AudioRayBudget, TheRestCarryOverLongestWaitingFirst) {
+    FakeRays f;
+    f.cost = 0.0003; // two a frame
+    std::vector<AudioRayBudget::Request> due = OldVoices(5);
+    for (const std::vector<int>& want : { std::vector<int>{ 0, 1 }, std::vector<int>{ 2, 3 }, std::vector<int>{ 4, 0 } }) {
+        const std::vector<int> got = f.Frame(due);
+        EXPECT_EQ(got, want);
+        for (int v : got) due[v].since += 100.0; // answered: now the latest
+    }
+}
+
+TEST(AudioRayBudget, NewSoundsGoBeforeAnyRefresh) {
+    FakeRays f;
+    f.cost = 0.002; // one a frame
+    std::vector<AudioRayBudget::Request> due = OldVoices(30);
+    due.push_back({ 31, true, 1001.0 });
+    due.push_back({ 30, true, 1000.0 });
+    EXPECT_EQ(f.Frame(due), (std::vector<int>{ 30 }));
+    due.pop_back();
+    EXPECT_EQ(f.Frame(due), (std::vector<int>{ 31 }));
+}
+
+// Every voice of a full mixer waiting and every ray slow: each is cast once in kVoices frames, in turn (533 ms at 60 fps).
+TEST(AudioRayBudget, RoundRobinAtTheVoiceCap) {
+    FakeRays f;
+    f.cost = 0.002;
+    constexpr int n = AudioMixer::kVoices;
+    std::vector<AudioRayBudget::Request> due = OldVoices(n);
+    std::vector<int> last(n, -1);
+    int longest = 0;
+    for (int frame = 0; frame < 3 * n; ++frame) {
+        const std::vector<int> got = f.Frame(due);
+        ASSERT_EQ(got.size(), 1u);
+        const int v = got[0];
+        EXPECT_EQ(v, frame % n);
+        longest = std::max(longest, frame - last[v]);
+        last[v] = frame;
+        due[v].since = 1000.0 + frame;
+    }
+    EXPECT_EQ(longest, n);
+}
+
+TEST(AudioRayBudget, UntimedCountsRaysOnly) {
+    FakeRays f;
+    f.cost = 0.002;
+    f.budget.SetTimed(false);
+    EXPECT_EQ((int)f.Frame(OldVoices(20)).size(), AudioRayBudget::kMaxRays);
+}
+
+TEST(AudioRayBudget, RaysAtPlayTimeShareTheFrame) {
+    FakeRays f;
+    f.cost = 0.0003;
+    f.budget.BeginFrame();
+    const auto ray = [&] { f.t += f.cost; };
+    EXPECT_TRUE(f.budget.TryCast(ray));
+    EXPECT_TRUE(f.budget.TryCast(ray));
+    EXPECT_FALSE(f.budget.TryCast(ray));
+    f.budget.BeginFrame();
+    EXPECT_TRUE(f.budget.TryCast(ray));
+}
+
+// (#1020) A sound that finds the frame's rays spent starts at a guess and fades to its ray's answer.
+TEST(AudioOcclusionVoice, GuessesWhenTheBudgetIsSpentThenFadesToTheRay) {
+    listener = AudioListener{};
+    worldScene = std::make_shared<AudioScene>(); // no bodies: every ray is free, nothing is under cover
+    worldAnchor = {};
+    for (OccMemory& m : occMemory) m = {};
+    occlusionBudget.SetTimed(false);
+    occlusionBudget.BeginFrame();
+    for (int i = 0; i < AudioRayBudget::kMaxRays; ++i) occlusionBudget.TryCast([] {});
+    const DVec3 at{ 10, 0, 0 };
+    RememberOcclusion(at, 1.0f, 100.0); // a sound here was blocked a moment ago
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, &at, {});
+    ASSERT_GT(v, -1);
+    EXPECT_FLOAT_EQ(VoiceOcclusion(v, 100.0), 1.0f);
+    EXPECT_FLOAT_EQ(VoiceOcclusion(v, 100.016), 1.0f); // still waiting: the value is kept
+    occlusionBudget.BeginFrame();
+    CastOcclusionRay(v, at, 100.032);
+    const float next = VoiceOcclusion(v, 100.032);
+    EXPECT_GT(next, 0.6f); // no jump
+    EXPECT_LT(next, 1.0f);
+    EXPECT_NEAR(VoiceOcclusion(v, 101.0), 0.0f, 1e-6f);
+    // Beyond its hearing range a sound casts no ray.
+    DVec3 src;
+    EXPECT_TRUE(VoiceUsesOwnRays(v, src));
+    vs[v].att.maxDistance = 5.0f;
+    EXPECT_FALSE(VoiceUsesOwnRays(v, src));
+    StopRingSource(0);
+    pcmSources[0].used = false;
+    worldScene.reset();
+    occlusionBudget.SetTimed(true);
+}
+
+// (#1020) Refreshes that spend an update's rays leave a sound played before the next update its own ray.
+TEST(AudioOcclusionVoice, ANewSoundAfterTheUpdateCastsItsOwnRay) {
+    listener = AudioListener{};
+    worldScene = std::make_shared<AudioScene>();
+    worldAnchor = {};
+    for (OccMemory& m : occMemory) m = {};
+    occlusionBudget.SetTimed(false);
+    occlusionBudget.BeginFrame();
+    constexpr int n = AudioRayBudget::kMaxRays;
+    const DVec3 at{ 10, 0, 0 };
+    int old[n];
+    for (int i = 0; i < n; ++i) {
+        old[i] = BeginRingVoice(0.0, i, AudioBus::Effects, AudioPriority::Normal, &at, {});
+        ASSERT_GT(old[i], -1);
+        CastOcclusionRay(old[i], at, 100.0);
+    }
+    UpdateVoices(101.0); // every old answer is due: the update casts all it may
+    for (int i = 0; i < n; ++i) EXPECT_DOUBLE_EQ(vs[old[i]].occTime, 101.0);
+    const int v = BeginRingVoice(0.0, n, AudioBus::Effects, AudioPriority::Normal, &at, {});
+    ASSERT_GT(v, -1);
+    VoiceOcclusion(v, 101.01);
+    EXPECT_DOUBLE_EQ(vs[v].occTime, 101.01);
+    EXPECT_FALSE(vs[v].occGuessed);
+    for (int i = 0; i <= n; ++i) {
+        StopRingSource(i);
+        pcmSources[i].used = false;
+    }
+    worldScene.reset();
+    occlusionBudget.SetTimed(true);
+    occlusionBudget.BeginFrame();
+}
+
+// (#1020) New sounds that spend every frame's rays do not hold an old sound's refresh off for good.
+TEST(AudioOcclusionVoice, AnOverdueRefreshGoesAheadOfAFloodOfNewSounds) {
+    listener = AudioListener{};
+    worldScene = std::make_shared<AudioScene>();
+    worldAnchor = {};
+    for (OccMemory& m : occMemory) m = {};
+    occlusionBudget.SetTimed(false);
+    occlusionBudget.BeginFrame();
+    constexpr int kOld = 2, kNew = AudioRayBudget::kMaxRays;
+    constexpr double dt = 0.0625, floorAge = kOcclusionPeriod + kOcclusionOverdue;
+    const DVec3 at{ 10, 0, 0 };
+    int old[kOld];
+    double last[kOld];
+    for (int i = 0; i < kOld; ++i) {
+        old[i] = BeginRingVoice(0.0, i, AudioBus::Effects, AudioPriority::Normal, &at, {});
+        ASSERT_GT(old[i], -1);
+        CastOcclusionRay(old[i], at, 100.0);
+        last[i] = 100.0;
+    }
+    occlusionBudget.BeginFrame();
+    int refreshes = 0;
+    for (int frame = 1; frame <= 64; ++frame) {
+        const double now = 100.0 + frame * dt;
+        for (int i = kOld; i < kOld + kNew; ++i) {
+            const int v = BeginRingVoice(0.0, i, AudioBus::Effects, AudioPriority::Normal, &at, {});
+            ASSERT_GT(v, -1);
+            VoiceOcclusion(v, now);
+        }
+        UpdateVoices(now);
+        int cast = 0;
+        for (int i = 0; i < kOld; ++i) {
+            EXPECT_LE(now - last[i], floorAge + kOld * dt) << "voice " << i;
+            if (vs[old[i]].occTime == last[i]) continue;
+            EXPECT_GT(now - last[i], floorAge); // the new sounds left it no other ray
+            last[i] = vs[old[i]].occTime;
+            ++cast;
+        }
+        EXPECT_LE(cast, 1) << "frame " << frame;
+        refreshes += cast;
+        for (int i = kOld; i < kOld + kNew; ++i) {
+            StopRingSource(i);
+            pcmSources[i].used = false;
+        }
+    }
+    EXPECT_GE(refreshes, 2 * kOld);
+    for (int i = 0; i < kOld; ++i) {
+        StopRingSource(i);
+        pcmSources[i].used = false;
+    }
+    worldScene.reset();
+    occlusionBudget.SetTimed(true);
+    occlusionBudget.BeginFrame();
+}
+
+TEST(AudioPcmSource, EmptyEndOfStreamPushEndsTheStream) {
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    ASSERT_GT(v, -1);
+    pcmSources[0].used = true;
+    EXPECT_EQ(0, Audio_PcmSourcePush(0, nullptr, 0, true));
+    EXPECT_TRUE(dsp[v].ringEnded.load());
+    float out[1] = { 9.0f };
+    FillVoice(dsp[v], out, 1);
+    EXPECT_TRUE(dsp[v].done.load());
+    EXPECT_EQ(0u, Audio_PcmSourceUnderruns(0));
+    StopRingSource(0);
+    pcmSources[0].used = false;
+}
+
+TEST(AudioPcmSource, UnderrunsMatchOnBothMixerPaths) {
+    const int mono = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    const int stereo = BeginRingVoice(0.0, 1, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    ASSERT_GT(mono, -1);
+    ASSERT_GT(stereo, -1);
+    float out[2 * 100] = {};
+    for (int call = 0; call < 7; ++call) { // 700 frames starved: three 256-sample blocks
+        FillVoice(dsp[mono], out, 100);
+        FillVoiceStereo(dsp[stereo], out, 100);
+    }
+    EXPECT_EQ(3u, Audio_PcmSourceUnderruns(0));
+    EXPECT_EQ(3u, Audio_PcmSourceUnderruns(1));
+    dsp[mono].ringEnded.store(true);
+    dsp[stereo].ringEnded.store(true);
+    for (int call = 0; call < 7; ++call) { // after the end of the stream silence is not an underrun
+        FillVoice(dsp[mono], out, 100);
+        FillVoiceStereo(dsp[stereo], out, 100);
+    }
+    EXPECT_EQ(3u, Audio_PcmSourceUnderruns(0));
+    EXPECT_EQ(3u, Audio_PcmSourceUnderruns(1));
+    for (int slot = 0; slot < 2; ++slot) {
+        StopRingSource(slot);
+        pcmSources[slot].used = false;
+        EXPECT_EQ(0u, Audio_PcmSourceUnderruns(slot));
+    }
+    EXPECT_EQ(0u, Audio_PcmSourceUnderruns(-1));
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -56,6 +56,7 @@ SCENARIO("farm/till-rmb") {
     s.tags = { "world", "farm" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 60.0;
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the ground the hoe aims at
     static int stage = 0;
     static float side = -6.0f;
     static int strokes0 = 0;

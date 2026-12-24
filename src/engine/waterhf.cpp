@@ -1,8 +1,10 @@
 #include "waterhf.h"
 #include "envflag.h"
 #include "fluid.h"
+#include "fluid_render.h"
 #include "gpucompute.h"
 #include "object.h"
+#include "scene.h"
 #include "waterfield.h"
 #include "worldtypes.h"
 #include "external/glad.h"
@@ -429,6 +431,7 @@ void WaterHF::DrawTiles(const Planetoid& body, const RenderContext& ctx, const f
     if (ctx.bindSunLighting) ctx.bindSunLighting(sh); // shadows on the water, as the chunks' (leaves unit 0 active)
     Fluid::BindKindUniforms(sh);
     const int locTile = rlGetLocationUniform(sh.id, "tile"), locOrigin = rlGetLocationUniform(sh.id, "tileOrigin"), locTex = rlGetLocationUniform(sh.id, "chunkTexOrigin");
+    const int locShut = rlGetLocationUniform(sh.id, "tileShut"); // (#4881)
     const int locE = rlGetLocationUniform(sh.id, "siteE"), locN = rlGetLocationUniform(sh.id, "siteN"), locU = rlGetLocationUniform(sh.id, "siteU");
     const double period = 1.0 / std::max(ctx.texScale, 1e-6f);
     const auto wrap = [period](double v) { return (float)(fmod(fmod(v, period) + period, period)); };
@@ -439,6 +442,9 @@ void WaterHF::DrawTiles(const Planetoid& body, const RenderContext& ctx, const f
         const Vector3 tex = { wrap(t.origin.x), wrap(t.origin.y), wrap(t.origin.z) };
         rlSetUniform(locTile, &t.tile, RL_SHADER_UNIFORM_INT, 1);
         rlSetUniform(locOrigin, &off, RL_SHADER_UNIFORM_VEC3, 1);
+        const Vector3 mid = Vector3Add(off, Vector3Scale(Vector3Add(t.e, t.n), 8.0f * cs)); // (#4881) one probe a tile
+        const float shut = Scene_SunShutAt(Vector3Transform(mid, model)) > 0.0f ? 1.0f : 0.0f;
+        rlSetUniform(locShut, &shut, RL_SHADER_UNIFORM_FLOAT, 1);
         rlSetUniform(locTex, &tex, RL_SHADER_UNIFORM_VEC3, 1);
         rlSetUniform(locE, &t.e, RL_SHADER_UNIFORM_VEC3, 1);
         rlSetUniform(locN, &t.n, RL_SHADER_UNIFORM_VEC3, 1);

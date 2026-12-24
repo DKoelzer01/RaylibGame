@@ -45,7 +45,7 @@ void main()
     float s = instPosScale.w;
     // #1979: no two trees alike. Sub-hashes of the instance hash give each tree its height stretch (0.85-1.2x), crown
     // width (0.92-1.08x) and a lean of up to 4 degrees, a shear that keeps the base on the ground (GUESS ranges, tuned in
-    // playtests). The cull bound pads for the stretch (trees.cpp kVariationPad).
+    // playtests). The cull bound pads for the stretch (trees.cpp CullReach).
     float sy = 1.0, sxz = 1.0;
     vec3 leanDir = vec3(0.0);
     if (treeVariationOff < 0.5) {
@@ -54,8 +54,9 @@ void main()
         float la = 6.2831853 * fract(h * 57.9 + 0.29);
         leanDir = (t0 * cos(la) + b0 * sin(la)) * 0.07 * fract(h * 389.1 + 0.53); // tan(4 deg) = 0.07
     }
+    vec3 root = vec3(matModel * vec4(instPosScale.xyz, 1.0)); // (#4858) per instance: render-space position
     // #745: far trees grow up to +70% from 300 m to 1.4 km, so far forests keep their mass as they thin out.
-    float far = farForest * smoothstep(300.0, 1400.0, length(vec3(matModel * vec4(instPosScale.xyz, 1.0)) - viewPos));
+    float far = farForest * smoothstep(300.0, 1400.0, length(root - viewPos));
     s *= 1.0 + 0.7 * far; // (stronger, user 2026-11-19: +70% by 1.4 km)
     vec3 v = vertexPosition * vec3(sxz, sy, sxz);
     // Wind on leaves: a sway growing with height. With the wind field (#650) it grows with the local wind, and strong
@@ -63,7 +64,7 @@ void main()
     float leaf = vertexColor.r;
     vec3 sway;
     if (windOn > 0.5) {
-        vec4 w = windAt(vec3(matModel * vec4(instPosScale.xyz, 1.0)));
+        vec4 w = windAt(root);
         vec3 wl = transpose(mat3(matModel)) * w.xyz; // render -> body-local directions
         wl -= up * dot(wl, up);
         float speed = length(wl);

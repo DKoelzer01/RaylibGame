@@ -11,6 +11,12 @@
 
 class Scene;
 
+// (#4294) Combat danger numbers: the same 0..1 scale and decay as creature threat.
+namespace MusicTune {
+    constexpr float kHitFullDanger = 20.0f;      // damage that alone fills combat danger to 1.0 (lastHitStrength: 20 damage = 1)
+    constexpr float kCombatDecaySeconds = 10.0f; // s for combat danger to decay to zero after the last hit
+}
+
 struct MusicTable {
     struct Piece { std::string name; std::vector<std::string> places; };
     std::vector<Piece> pieces;
@@ -25,8 +31,13 @@ double Music_FirstAt(double now, float random01);
 double Music_NextAfter(double ended, float random01);
 
 enum class MusicEvent { Discovery, Achievement };
-void Music_Event(MusicEvent e);       // a sting (at most one a minute)
+bool Music_Event(MusicEvent e);       // a sting (at most one a minute); false when it did not play
 void Music_SetDanger(float level);    // 0..1 now (creatures, combat): the danger layer follows it; a calm piece fades out
+// (#4294) Combat danger: hits taken raise the danger layer on the same curve as creature threat.
+void Music_NoteDamage(float amount); // a hit taken (health points): raises combat danger, clamped 0..1; Music_Update decays it
+float Music_CombatStep(float danger, float amount, float dt); // pure: add amount/kHitFullDanger, subtract dt/kCombatDecaySeconds, clamp 0..1
+float Music_CombatDanger();  // current combat danger, 0..1 (tests, debug)
+float Music_DangerTarget();  // the danger level fed this frame's glide (tests, debug)
 void Music_Update(Scene& world, float dt);
 void Music_PlayNow();                 // debug: start a piece now
 const char* Music_Status();           // debug: what plays, when the next one may

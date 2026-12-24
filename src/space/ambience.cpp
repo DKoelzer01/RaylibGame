@@ -1,4 +1,5 @@
 #include "ambience.h"
+#include "animclock.h"
 #include "lightlevel.h"
 #include "machinemodels.h"
 #include "multiblockmodels.h"
@@ -11,6 +12,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "profiler.h"
 #include "fluid.h"
 #include "trees.h"
 #include "menus.h"
@@ -298,13 +300,15 @@ void Ambience_GatherLights(Scene& world) {
     struct Cached { uint32_t version = 0xFFFFFFFFu; std::vector<Spot> spots; };
     static std::unordered_map<uint64_t, Cached> cache;
     static std::vector<std::pair<Int3, CellShape>> fp;
-    const float t = (float)fmod(GameClock(), 3600.0); // flicker stops behind the pause menu (#511)
+    const float t = WrappedClock(GameClock(), kSinClockPeriod); // flicker stops behind the pause menu (#511)
     for (auto& plot : body->plots->plots) {
         if (Vector3Distance(plot->toBody({ 0, 0, 0 }), cam) > 300.0f) continue;
         Cached& c = cache[(body->id * 1315423911ull) ^ plot->id];
         if (c.version != plot->version) {
             c.version = plot->version;
             c.spots.clear();
+            const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+            const double probeAmb0 = probeOn ? GetTime() : 0.0; // (#3564)
             for (size_t i = 0; i < plot->parts.size(); ++i) {
                 const Part& p = plot->parts[i];
                 int kind = -1;
@@ -321,6 +325,7 @@ void Ambience_GatherLights(Scene& world) {
                 for (auto& cell : fp) sum = Vector3Add(sum, { (cell.first.x + 0.5f) * kCellSize, (cell.first.y + 0.5f) * kCellSize, (cell.first.z + 0.5f) * kCellSize });
                 c.spots.push_back({ (int)i, Vector3Scale(sum, 1.0f / fp.size()), (uint8_t)kind });
             }
+            if (probeOn) Profiler_Sample("probe:ambience lights", (GetTime() - probeAmb0) * 1000.0); // (#3564)
         }
         for (const Spot& s : c.spots) {
             if ((s.kind == 0 || s.kind == 4) && LightLevel_On()) continue; // (#1739) lamps and torches light through the grid

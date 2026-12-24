@@ -1,0 +1,426 @@
+#include "traderpanel.h"
+#include "trader.h"
+#include "llm.h"
+#include "llm/aischema.h"
+#include "gameui.h"
+#include "inventory.h"
+#include "net.h"
+#include "netclient.h"
+#include "playerrecord.h"
+#include "survival.h"
+#include "uicues.h"
+#include "world.h"
+#include <vector>
+
+#include "imgui.h"
+#include <raylib.h>
+#include <algorithm>
+
+static TraderRecord* gRecord = nullptr; // Trader_Stock(): the record the host settles joined players' deals on too
+// (#5643) A joined player's deal at the host, until its answer comes (0: none).
+static uint32_t gPendingReq = 0, gNextReq = 0;
+static TradeDeal gPendingDeal;
+static TradeDeal gOffer; // (#5643) an offered or countered deal the player has not agreed to (side empty: none)
+static TraderTalk gTalk;
+static Trader_Conversation gConv;
+static const Scene* gWorld = nullptr;   // the Scene Update was last given; null without one
+static char gInput[256] = {};           // the line being typed; NUL-terminated
+static std::vector<std::string> gLines; // display lines: what was said, what the trader answered
+static size_t gLastLineCount = 0;       // history line count at the last Draw
+static std::string gStatus;             // the last deal or refusal, drawn under the lines
+static bool gOpen = false;
+static bool gFocus = false;             // chunk 2: the panel has the keyboard
+static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
+
+void TraderPanel_Open(const std::string& traderName) {
+    if (gOpen) return;
+    gRecord = Trader_Stock(); // loaded once per process; the name check below runs on every Open
+    if (!gRecord || gRecord->name != traderName) return; // unknown trader name: the panel stays shut, in any test order
+    gOpen = gFocus = true;
+    gInput[0] = '\0';
+    gLines.clear();
+    gLastLineCount = 0;
+    gStatus.clear();
+    gOffer = {};
+    gConv = Trader_Conversation{};
+    gTalk = TraderTalk{};
+    gPrepare = true;  // on the first step, when gWorld is known
+}
+
+void TraderPanel_Close() {
+    Llm_CancelPrepare();
+    gPrepare = false;
+    gPendingReq = 0; // (the host still settles it; MsgWallet and the inventory show what happened)
+    if (Trader_TalkBusy(gTalk)) Trader_TalkCancel(gTalk);
+    gOpen = gFocus = false;
+    gWorld = nullptr;
+    gInput[0] = '\0';
+    gLines.clear();
+    gLastLineCount = 0;
+    gStatus.clear();
+    gOffer = {};
+    gConv = Trader_Conversation{};
+}
+
+bool TraderPanel_IsOpen() { return gOpen; }
+
+// What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
+static void Send(const std::string& line) {
+    if (Trader_TalkBusy(gTalk)) return;
+    gLines.push_back(line);
+    gInput[0] = '\0';
+    gOffer = {};
+    gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
+    Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
+}
+
+void TraderPanel_TestSend(const std::string& line) { Send(line); }
+
+static NetClient* JoinedClient() {
+    return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr;
+}
+
+// (#3212) Deal status: side word (the trader's), qty, item, total, unit price. (#5643) A part sale says "3 of 10".
+static std::string DealStatusText(const TradeDeal& deal, int64_t filled) {
+    return std::string(deal.side == "sell" ? "sold " : "bought ") + std::to_string(filled) +
+           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + deal.item + " for " +
+           std::to_string(deal.price * filled) + " copper (" + std::to_string(deal.price) + " each)";
+}
+
+// (#5643) A deal the player agreed to: settled here, or sent to the host when we have joined one. Returns the status line.
+static std::string SettleDeal(const TradeDeal& deal) {
+    if (NetClient* c = JoinedClient()) {
+        gPendingDeal = deal;
+        gPendingReq = ++gNextReq;
+        NetClient_Trade(*c, gPendingReq, deal.side == "sell" ? 0 : 1, deal.item, deal.qty, deal.price);
+        return "waiting for the trader";
+    }
+    const TraderTradeResult r = Trader_Settle(*gRecord, inventory, survival.copper, deal, PlayerId_Local());
+    if (!r.ok) return r.reason;
+    UiCue_Play(UiCue::Trade); // (#5256) a settled deal only
+    return DealStatusText(deal, r.qty);
+}
+
+// (#5643) "Buy 2 egg for 300 copper": the offered deal as the player's choice.
+static std::string OfferText(const TradeDeal& deal) {
+    return std::string(deal.side == "sell" ? "Buy " : "Sell ") + std::to_string(deal.qty) + " " + deal.item + " for " +
+           std::to_string(deal.price * deal.qty) + " copper";
+}
+
+// (#5643) The reply's deal. "accept" settles it; "offer" and "counter" only quote a price, so the deal waits for the
+// player (TraderPanel_Agree): asking a price moves nothing.
+static std::string TakeDeal(const std::string& replyText, const TradeDeal& deal) {
+    if (replyText.rfind("accept ", 0) == 0) return SettleDeal(deal);
+    gOffer = deal;
+    return "not agreed yet: " + OfferText(deal) + "?";
+}
+
+void TraderPanel_Agree() {
+    if (gOffer.side.empty()) return;
+    const TradeDeal deal = gOffer;
+    gOffer = {};
+    gStatus = SettleDeal(deal);
+}
+
+// The host's answer to our deal, if it is in.
+static void PollHost() {
+    if (!gPendingReq) return;
+    NetClient* c = JoinedClient();
+    if (!c) { gPendingReq = 0; return; }
+    if (c->lastTrade.reqId != gPendingReq) return;
+    gPendingReq = 0;
+    if (c->lastTrade.applied) UiCue_Play(UiCue::Trade);
+    gStatus = c->lastTrade.applied ? DealStatusText(gPendingDeal, c->lastTrade.filled) : c->lastTrade.reason;
+}
+
+// Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
+static void Step() {
+    PollHost();
+    Trader_TalkPump(gTalk);
+    if (Trader_TalkBusy(gTalk)) return;
+    if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
+        gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
+        TradeDeal deal;
+        gStatus = gTalk.reply.usedFallback ? "the trader is busy"
+                  : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
+                  : gTalk.decided ? std::string()  // (#3087) talk or a refusal: the trader's words say it all
+                  : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
+        Trader_TalkCancel(gTalk);
+        gPrepare = true;
+    }
+    if (gPrepare && gOpen) {
+        gPrepare = false;
+        gConv.history.clear();  // as Send: the panel's prompts carry no history
+        Trader_TalkPrepare(*gRecord, gConv, gWorld);
+    }
+}
+
+void TraderPanel_Update(Scene& world) { gWorld = &world; Step(); }
+void TraderPanel_TestUpdate() { Step(); }
+
+int TraderPanel_TestLineCount() { return (int)gLines.size(); }
+std::string TraderPanel_TestStreaming() { return Trader_TalkBusy(gTalk) ? Trader_TalkSpeech(gTalk) : ""; }
+std::string TraderPanel_TestStatus() { return gStatus; }
+
+void TraderPanel_Draw() {
+    if (!gOpen) return;
+
+    const float s = GameUI_HudScale(); // (#3212) HUD's size scale, not the menus'
+    const ImGuiIO& io = ImGui::GetIO();
+
+    ImGui::SetNextWindowPos(ImVec2(20.0f * s, io.DisplaySize.y - 80.0f * s), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * s, io.DisplaySize.x - 40.0f * s), 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    ImGui::Begin("##traderpanel", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
+
+    // History child: all display lines, wrapped.
+    const float h = std::min(320.0f * s, io.DisplaySize.y * 0.5f);
+    ImGui::BeginChild("##tphistory", ImVec2(0.0f, h), true);
+    for (const auto& line : gLines) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(line.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    // Scroll to the bottom on the first open frame or when the history line count grew since the last Draw.
+    const bool grew = gLines.size() != gLastLineCount;
+    gLastLineCount = gLines.size();
+    const bool firstFrame = gFocus;
+    if (gFocus || grew) {
+        ImGui::SetScrollHereY(1.0f);
+        gFocus = false;
+    }
+    ImGui::EndChild();
+
+    // Streaming line: partial speech while the trader is responding.
+    const std::string streaming = TraderPanel_TestStreaming();
+    if (!streaming.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(streaming.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    // Status line under the history.
+    if (!gStatus.empty()) {
+        ImGui::TextDisabled("%s", gStatus.c_str());
+    }
+    if (!gOffer.side.empty() && ImGui::Button(OfferText(gOffer).c_str())) TraderPanel_Agree();
+
+    // (#5643) Both purses: ours and what the trader can still pay.
+    NetClient* joined = JoinedClient();
+    ImGui::Text("You have %lld copper. Trader has %lld copper.", (long long)(joined ? joined->wallet.copper : survival.copper),
+                (long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left));
+
+    // Focus the input on the first open frame.
+    if (firstFrame) {
+        ImGui::SetKeyboardFocusHere();
+    }
+
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::InputText("##tpinput", gInput, sizeof(gInput), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        Send(gInput);
+    }
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        TraderPanel_Close();
+    }
+
+    ImGui::End();
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "unit_helpers.h"
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <thread>
+#ifdef _WIN32
+// _putenv is the native MSVC name for clearing a variable; unsetenv comes from <stdlib.h> on POSIX.
+#include <stdlib.h>
+#endif
+
+// Same as trader.cpp's UnsetEnvVar (trader.cpp:739), which is in an anonymous namespace there: the
+// model-off lane the tests below need is unset here directly.
+static void TraderPanelUnsetLlmEnv() {
+#ifdef _WIN32
+    _putenv((std::string("RAYLIBGAME_TRADER_LLM") + "=").c_str());
+    _putenv((std::string("RAYLIBGAME_LLM_SCRIPTED_FILE") + "=").c_str());
+#else
+    unsetenv("RAYLIBGAME_TRADER_LLM");
+    unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+#endif
+}
+
+TEST(TraderPanel, FailedOpenLeavesPanelShut) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("NoSuchTrader");   // stock file loads, the name does not match
+    EXPECT_FALSE(TraderPanel_IsOpen());
+    TraderPanel_Open("SomeoneElse");    // must retry the load and still refuse
+    EXPECT_FALSE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    EXPECT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, NameCheckRunsAfterFirstLoad) {
+    // (#3212) The name check must not be skipped once the stock file is cached.
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");                  // first load: caches the stock
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+    TraderPanel_Open("NoSuchTrader");          // stock cached, name still checked
+    EXPECT_FALSE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, FallbackLineWhenLlmOff) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    // Model off: the talk settles at Send, so one update settles it into two display lines.
+    EXPECT_EQ(TraderPanel_TestLineCount(), 2);
+    EXPECT_EQ(TraderPanel_TestStreaming(), "");
+    EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
+}
+
+TEST(TraderPanel, CloseResets) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    TraderPanel_Close();
+    EXPECT_FALSE(TraderPanel_IsOpen());
+    EXPECT_EQ(TraderPanel_TestLineCount(), 0);
+}
+
+TEST(TraderPanel, EscapeClosesPanel) {
+    // Headless ImGui context (same pattern as gameui.cpp:2870-2903).
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(800.0f, 600.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.Fonts->AddFontDefault();
+
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    ASSERT_TRUE(TraderPanel_IsOpen());
+
+    // One frame with Escape pressed.
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    ImGui::NewFrame();
+    TraderPanel_Draw();
+    ImGui::Render();
+
+    EXPECT_FALSE(TraderPanel_IsOpen());
+
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
+}
+
+// The panel sends no earlier exchange: the second request is a decided talk without the first reply.
+TEST(TraderPanel, SendsNoHistory) {
+    { std::ofstream f("panel_dump.txt"); }  // truncate: the command appends the request bodies to it
+    auto setEnv = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        _putenv((std::string(name) + "=" + value).c_str());
+#else
+        if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+    };
+    // Restores the env, the panel and the dump file, also when an assert returns early.
+    struct Restore {
+        decltype(setEnv)& set;
+        std::vector<std::pair<const char*, std::string>> saved;
+        ~Restore() {
+            TraderPanel_Close();
+            for (const auto& v : saved) set(v.first, v.second);
+            std::remove("panel_dump.txt");
+        }
+    } restore{setEnv, {}};
+    for (const char* name : {"RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_SCRIPTED_FILE",
+                             "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_PLAYTEST_LLM_CMD"}) {
+        const char* v = std::getenv(name);
+        restore.saved.emplace_back(name, v ? v : "");
+    }
+    const std::string content = "warm\\na quokka crossed my mind\\n";
+#ifdef _WIN32
+    const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
+#else
+    const std::string cmd = "cat llm_body_*.json >> panel_dump.txt; printf '%s' '{\"content\":\"" + content + "\"}'";
+#endif
+    TraderPanelUnsetLlmEnv();
+    setEnv("RAYLIBGAME_TRADER_LLM", "1");
+    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", cmd);
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    for (int lines = 2; lines <= 4; lines += 2) {  // two sends, each settled into two display lines
+        TraderPanel_TestSend("Hello");
+        for (int i = 0; i < 1000 && TraderPanel_TestLineCount() < lines; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            TraderPanel_TestUpdate();
+        }
+        ASSERT_EQ(TraderPanel_TestLineCount(), lines);
+    }
+    std::ifstream dump("panel_dump.txt");
+    const std::string bodies((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
+    EXPECT_NE(bodies.find("decided: talk"), std::string::npos) << bodies;
+    EXPECT_NE(gLines[1].find("quokka"), std::string::npos) << gLines[1];  // the first reply passed the checks
+    EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
+}
+
+// (#5643) Only "accept" moves copper and goods; an offered or countered price waits for the player's agreement.
+TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const TradeDeal deal{ "sell", "egg", 2, 150 };
+    const int eggs = inventory.count("egg");
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    for (const char* act : { "offer", "counter" }) {
+        gStatus = TakeDeal(std::string(act) + " warm\nTwo eggs.\nsell egg 2 150\n", deal);
+        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 egg for 300 copper?");
+        EXPECT_EQ(survival.copper, 1000) << act;
+        EXPECT_EQ(inventory.count("egg"), eggs) << act;
+        EXPECT_EQ(Trader_Stock()->Find("egg")->stock, 32) << act;
+    }
+    TraderPanel_Agree();
+    TraderPanel_Agree(); // one agreement, one trade
+    EXPECT_EQ(survival.copper, 700);
+    EXPECT_EQ(inventory.count("egg"), eggs + 2);
+    gStatus = TakeDeal("accept glad\nDone.\nsell egg 2 150\n", deal);
+    EXPECT_EQ(survival.copper, 400);
+    EXPECT_EQ(inventory.count("egg"), eggs + 4);
+    inventory.remove("egg", 4);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, DealStatusNamesItemAndTotal) {
+    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 240 copper (120 each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 300 copper (100 each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 300 copper (100 each)"); // (#5643) a part sale
+}
+#endif

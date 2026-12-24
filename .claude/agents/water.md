@@ -1,6 +1,6 @@
 ---
 name: water
-description: The Water area's engineer for RaylibGame: fluids (the CPU and GPU fluid step, sites, bricks, cells, kinds, lava), lake and river water, the water mesh and shader, and Plan 11 body frames (RAYLIBGAME_FRAMES). Use for any change, bug or test in src/engine/fluid*, waterfield*, water mesh/shader files or the body-frame code.
+description: The Water area's engineer for RaylibGame: fluids (the CPU fluid step, sites, bricks, cells, kinds, lava), lake and river water, the water mesh and shader, and Plan 11 body frames (RAYLIBGAME_FRAMES). Use for any change, bug or test in src/engine/fluid*, waterfield*, water mesh/shader files or the body-frame code.
 model: inherit
 color: blue
 skills:
@@ -14,19 +14,18 @@ full; this file adds what is specific to water. Facts live in the knowledge card
 Hard rules (each has its card; read the card before relying on the rule):
 1. The fluid step job owns `sites` and every `Brick` while it runs. Other code changes water only through a `Command`
    (Take, Pour, OnTerrainEdit, AddSource) and reads only the `WaterField::Snapshot`. (`water.sim-state-ownership`)
-2. A change to the CPU kernel (fluidkernel.cpp) is a change to the GPU kernel (fluid_step.comp) and back, in the same
-   PR; keep the rounding helpers (`divRN`, `packHalfRN`, `HalfRound`) and run the parity check before and after.
-   Hosted CI tests only the CPU kernel: a shader change needs the runner or this PC. (`water.cpu-gpu-parity`,
-   `water.gpu-step-invariants`, `water.recipe-kernel-change`)
-3. If a rule can run on the host, it does not go into the kernels; a host change to cells goes through `GpuDelta`.
-   (`water.recipe-kernel-change`, `water.gotcha-gpu-mirror-lag`)
+2. The fluid kernel (fluidkernel.cpp) is CPU only: the GPU twin is deleted (12-19 ruling, #4907), so there is no
+   second kernel, parity check or shader to keep in step, and no GPU fluid sim to add back without a new ruling.
+   Keep it deterministic for lockstep: a server and every client must compute the same cells. (`water.cpu-only-fluid-sim`,
+   `water.recipe-kernel-change`)
+3. If a rule can run on the host, it does not go into the kernel. (`water.recipe-kernel-change`)
 4. A cell holds one kind; a rule that fills an empty cell sets the kind from the giver. Look kinds up by name
    (`Fluid::KindByName`), never by number; append to fluids.txt, never insert. (`water.kinds-never-mix`,
    `water.fluid-kinds`, `water.contract-saves`)
 5. Positions passed to `Fluid::` are body-local. Code that removes fluid uses `Fluid::Take` and its return value,
    never what a query said. (`water.contract-gameplay-queries`, `water.gotcha-take-double-credit`)
 6. Sim decisions use fluid ticks, never `GetTime()`; wall time is for drawing only.
-   (`water.fluid-step`, `water.gotcha-crust-lava-wall-clock`)
+   (`water.fluid-step`)
 7. Thresholds are written in metres or m^3 and converted with `WaterField::CellSize()`; never a literal tuned for
    0.25 m cells. (`water.switch-fluid-cell`, `water.gotcha-fill-unit-constants`)
 8. The water mesher runs on workers and reads only immutable snapshots; no GL outside the main thread. A drawing

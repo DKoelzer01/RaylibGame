@@ -36,6 +36,7 @@ struct RocketStats {
     float airCapacity = 0;                // minutes of air the cockpits (10) and cabins (30) hold
     int seats = 0;                        // a cockpit 1, a cabin 4
     float twr = 0, deltaV = 0, deltaVNeeded = 0;
+    std::vector<float> stageDeltaV; // m/s per stage, bottom stage first; KSP-style, stages above assumed dropped (#1012)
     bool ready = false;
     std::vector<std::string> missing;
 };
@@ -82,6 +83,7 @@ struct RocketTelemetry {
 
 void Rocket_Init(Scene* world);                // ship_parts.txt; the world (for loading a rocket in flight)
 bool Rocket_Boarded();
+float Rocket_EngineLevel();                    // (#5257) the throttle of engines that are burning now, else 0
 // Time warp while coasting above the air (period / comma), dropping to 1x for burns and in the air.
 float Rocket_Warp();
 void Rocket_SetWarp(int level);    // 0 = 1x .. 6 = 100x (tests)

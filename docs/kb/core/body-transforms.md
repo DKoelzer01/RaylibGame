@@ -28,7 +28,7 @@ turn with the body. The member functions that cross between spaces:
 Facts:
 - `toLocalD` subtracts `worldPos` in double, applies the transposed rotation and divides by `scale` (world.cpp).
 - `toLocalOf` returns `toLocalD(worldAbs).toFloat()` when `Frames_On()`, else the float path
-  `toLocal((worldAbs - renderOrigin).toFloat())`; frames are off by default (`water.switch-frames`).
+  `toLocal((worldAbs - renderOrigin).toFloat())`; frames are on by default since F8a (#2114) (`water.switch-frames`).
 - `localModel` is `ChunkPlacer(*this, renderOrigin).modelAt(anchorLocal)`: the same double-precision placement the
   terrain uses. A float `toWorld` 60 km out steps ~4 mm and jitters (#271, #284: comments in projectiles.cpp, flares.cpp).
 - `dirToLocal` / `dirToWorld` normalise their result: each applies `BodyRotationOf` and returns `Vector3Normalize(...)` (world.cpp), so a direction is always unit length afterwards - rescale by the input's `Vector3Length` first when the magnitude matters.

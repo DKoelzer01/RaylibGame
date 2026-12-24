@@ -20,6 +20,34 @@ if(RAYLIBGAME_FAST_BUILD AND NOT MSVC)
     add_compile_definitions(RAYLIBGAME_O1_BUILD=1) # (#2433) results.json's stamp and timing metrics say "not valid: -O1"
 endif()
 
+# (#3213) Shipping build: the weights manifest is required (llm.cpp's WeightsInstallError gate). Off in
+# normal/dev builds, where the manifest stays optional. Only the shipping build turns this ON.
+# A release test build also needs RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 in the environment: the synthetic-weights tests create no manifest or licence files.
+option(RAYLIBGAME_RELEASE_BUILD "Shipping build: weights manifest required (#3213)" OFF)
+# (#3213) Versioned weights pack ships in the build. OFF changes nothing: the option and the cache path below
+# are inert until a build turns RAYLIBGAME_BUNDLE_LLM_PACK ON.
+option(RAYLIBGAME_BUNDLE_LLM_PACK "Copy the rbm-weights pack into models/ next to game.exe at build time" OFF)
+set(RAYLIBGAME_LLM_PACK_DIR "" CACHE PATH "Weights pack dir rbm-weights/<model>-<quant>/<version>/ (RAYLIBGAME_BUNDLE_LLM_PACK only)")
+if(RAYLIBGAME_BUNDLE_LLM_PACK)
+    if(NOT IS_DIRECTORY "${RAYLIBGAME_LLM_PACK_DIR}")
+        message(FATAL_ERROR "RAYLIBGAME_BUNDLE_LLM_PACK: RAYLIBGAME_LLM_PACK_DIR (${RAYLIBGAME_LLM_PACK_DIR}) is not a directory: point it at the rbm-weights/<model>-<quant>/<version>/ pack")
+    endif()
+    set(LLM_PACK_MISSING "")
+    foreach(f manifest.txt LICENSE NOTICE PROVENANCE.txt)
+        if(NOT EXISTS "${RAYLIBGAME_LLM_PACK_DIR}/${f}")
+            list(APPEND LLM_PACK_MISSING "${f}")
+        endif()
+    endforeach()
+    file(GLOB LLM_PACK_RBM LIST_DIRECTORIES OFF "${RAYLIBGAME_LLM_PACK_DIR}/*.rbm")
+    if(NOT LLM_PACK_RBM)
+        list(APPEND LLM_PACK_MISSING "a base weights file (*.rbm)")
+    endif()
+    if(LLM_PACK_MISSING)
+        string(REPLACE ";" ", " LLM_PACK_MISSING "${LLM_PACK_MISSING}")
+        message(FATAL_ERROR "RAYLIBGAME_BUNDLE_LLM_PACK: ${RAYLIBGAME_LLM_PACK_DIR} is missing: ${LLM_PACK_MISSING}")
+    endif()
+endif()
+
 option(USE_SYSTEM_RAYLIB "Link a prebuilt raylib at RAYLIB_PATH instead of fetching raylib 5.5" OFF)
 set(RAYLIB_PATH "C:/raylib/raylib" CACHE PATH "raylib source tree containing src/libraylib.a (USE_SYSTEM_RAYLIB only)")
 option(ENABLE_TRACY "Build with the Tracy profiler client (connect with tracy-profiler v0.11.1)" OFF)
@@ -126,13 +154,31 @@ if(ENABLE_TRACY)
     FetchContent_MakeAvailable(tracy)
 endif()
 
+# Opus voice codec (#3134): official tarball, pinned by hash, fetched at configure time
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(OPUS_DRED OFF CACHE BOOL "" FORCE)
+set(OPUS_DEEP_PLC OFF CACHE BOOL "" FORCE)
+set(OPUS_OSCE OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(opus
+    URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+    URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1)
+FetchContent_MakeAvailable(opus)
+target_compile_options(opus PRIVATE -w) # opus's warnings are not ours to fix (as raylib, line 115)
+
 # ---------------------------------------------------------------------------------------------
 # Engine (shared by both games) + the two game executables
 # ---------------------------------------------------------------------------------------------
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
 add_library(engine STATIC ${ENGINE_SOURCES})
 target_include_directories(engine PUBLIC src/engine)
-target_link_libraries(engine PUBLIC raylib imgui)
+# (#5619) netproto.h includes the generated kNetProtocol (from the file names in src/engine/protocol/).
+include(cmake/net_protocol.cmake)
+raylibgame_net_protocol("${CMAKE_SOURCE_DIR}/src/engine/protocol" "${CMAKE_BINARY_DIR}/generated/net/net_protocol_gen.h")
+target_include_directories(engine PUBLIC "${CMAKE_BINARY_DIR}/generated/net")
+target_link_libraries(engine PUBLIC raylib imgui opus)
 target_compile_definitions(engine PUBLIC PLATFORM_DESKTOP)
 set(LOG_LEVELS TRACE DEBUG INFO WARN ERROR FATAL)
 list(FIND LOG_LEVELS "${RAYLIBGAME_LOG_MIN}" LOG_MIN_INDEX)
@@ -246,6 +292,12 @@ function(add_game target dir)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${STEAM_API_DLL}" "${GAME_OUTPUT_DIR}/steam_api64.dll" VERBATIM)
     endif()
+    if(RAYLIBGAME_BUNDLE_LLM_PACK) # (#3213) pack next to the exe under models/; no install() rules in the repo, so post-build copy
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_OUTPUT_DIR}/models"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${RAYLIBGAME_LLM_PACK_DIR}" "${GAME_OUTPUT_DIR}/models"
+            VERBATIM)
+    endif()
     # Assets load relative to the working directory: put the exe at the repo root.
     set_target_properties(${target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}"
@@ -303,7 +355,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     message(STATUS "game_tests: ${n_unit} source files carry unit tests")
 
     add_library(game_space STATIC $<TARGET_OBJECTS:game_objs>) # the game's objects as a library (no recompile)
-    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
     add_dependencies(game_tests game_version) # kGameVersion (menus.cpp)
     target_compile_definitions(game_tests PRIVATE RAYLIBGAME_UNIT_TESTS=1)
     target_include_directories(game_tests PRIVATE src/engine src/space tests/unit)
@@ -320,4 +372,32 @@ if(RAYLIBGAME_UNIT_TESTS)
     include(GoogleTest)
     # One CTest entry per test, found at build time; run from the repo root (resources/ and the data files).
     gtest_discover_tests(game_tests WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 30)
+    # (#5175) with the model present this test takes about 100 s: its own limit, set after discovery.
+    file(WRITE "${CMAKE_BINARY_DIR}/long_test_timeouts.cmake"
+         "set_tests_properties(LlmLlamaCppGolden.Qwen3TwinLongPromptLogitsMatch PROPERTIES TIMEOUT 300)\n")
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_BINARY_DIR}/long_test_timeouts.cmake")
+
+    # (#3526) game_tests_san: the same test sources with AddressSanitizer and UBSan, for the parser fuzz tests
+    # (`--gtest_filter='Fuzz*'`). Built only on request (`cmake --build <dir> --target game_tests_san`): only the files
+    # that carry tests are instrumented, the game's libraries are linked as they are.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MINGW)
+        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp tests/unit/crash_test_name.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+        add_dependencies(game_tests_san game_version)
+        target_compile_definitions(game_tests_san PRIVATE RAYLIBGAME_UNIT_TESTS=1)
+        target_include_directories(game_tests_san PRIVATE src/engine src/space tests/unit)
+        target_link_libraries(game_tests_san PRIVATE "$<LINK_GROUP:RESCAN,game_space,engine>" GTest::gtest_main)
+        target_compile_options(game_tests_san PRIVATE -Wall -Wno-missing-braces -ffp-contract=off -g -fno-omit-frame-pointer -fsanitize=address,undefined)
+        target_link_options(game_tests_san PRIVATE -fsanitize=address,undefined)
+        set_target_properties(game_tests_san PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
+    endif()
+endif()
+
+if(RAYLIBGAME_RELEASE_BUILD)
+    # llm.cpp is compiled once into game_objs and once into game_tests (with RAYLIBGAME_UNIT_TESTS);
+    # RAYLIBGAME_RELEASE_BUILD is applied to both so tests match the shipping build.
+    target_compile_definitions(game_objs PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
+    target_compile_definitions(game PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
+    if(RAYLIBGAME_UNIT_TESTS)
+        target_compile_definitions(game_tests PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
+    endif()
 endif()

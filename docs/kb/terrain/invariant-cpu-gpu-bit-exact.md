@@ -4,7 +4,7 @@ title: CPU and GPU density are the same bits
 kind: invariant
 area: terrain
 topics: [gpu, density, determinism]
-sources: [src/engine/terraingpu.cpp, resources/compute/terrain.glsl, resources/compute/terrain_density.comp, src/engine/voxel.cpp:PlanetField::densityNear, CMakeLists.txt, "#561"]
+sources: [src/engine/terraingpu.cpp, resources/compute/terrain.glsl, resources/compute/terrain_density.comp, src/engine/voxel.cpp:PlanetField::densityNear, CMakeLists.txt, "#561", src/engine/voxel.cpp:PondUnit, resources/compute/terrain.glsl:pondUnit]
 paths: [src/engine/voxel.cpp, src/engine/SimplexNoise.cpp, src/engine/cavekinds.h, resources/compute/terrain.glsl, resources/compute/terrain_density.comp, CMakeLists.txt]
 confidence: code-verified
 supersedes: []
@@ -27,3 +27,6 @@ difference in a block the self-check did not sample goes unseen: `RAYLIBGAME_GPU
 
 A change to `densityNear`, `caveDistance`, the noise or the island maths is made in C++ and GLSL in the same change.
 Test: `terrain.test-map-gpu-check`.
+
+Random draws count too: `PondUnit` (CPU) and `pondUnit` (GLSL) advance the hash they are given, so the twins (ponds,
+boulders, stones) must call it in the same order, the same number of times. One extra draw shifts every later value.

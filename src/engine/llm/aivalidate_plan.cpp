@@ -66,6 +66,14 @@ bool TextOk(const std::string& s) {
 }
 }  // namespace
 
+bool Ai_PlanWordOk(const std::string& s) { return WordOk(s); }
+bool Ai_PlanSlotOk(const std::string& s) { return SlotOk(s); }
+
+std::string Ai_PlanPrompt(const std::string& size, const std::string& purpose, int maxStoreys, int sizeBudget) {
+    return "Plan a " + size + " " + purpose + " building, at most " + std::to_string(maxStoreys) +
+           " storeys, budget " + std::to_string(sizeBudget) + ".";
+}
+
 bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reason) {
     if (text.empty() || text.back() != '\n') { Fail(reason, "no final newline"); return false; }
     std::string body = text.substr(0, text.size() - 1);
@@ -266,5 +274,108 @@ TEST(AiPlanClamp, DropsAndClamps) {
     EXPECT_EQ(g.budget, 0);
     EXPECT_EQ(g.wear10, -1);
     EXPECT_TRUE(g.facts.empty());
+}
+
+// Hand-written stand-in replies (#4124 slice 1): parser/clamp fixtures, eval material only, never a training target.
+
+TEST(AiPlanFixtures, GoodRepliesParse) {
+    struct Row { std::string text, purpose, size, era, building; int storeys, wear10, budget; int facts; };
+    Row rows[] = {
+        {"plan v1 building surface\nintent farm\nsize small\nstoreys 3\nera B\nwear 7\nbudget 500\nbuilding mill\nfact @pit dig here\n", "farm", "small", "B", "mill", 3, 7, 500, 1},
+        {"plan v1 building surface\nintent mill\n", "mill", "", "", "", 0, -1, 0, 0},
+        {"plan v1 building surface\nintent workshop\nsize medium\nera A\nbuilding forge\nfact @bench heat metal\nfact @door keep clear\n", "workshop", "medium", "A", "forge", 0, -1, 0, 2},
+        {"plan v1 building surface\nintent storage\nsize large\nstoreys 1\nwear 0\nbuilding vault\n", "storage", "large", "", "vault", 1, 0, 0, 0},
+        {"plan v1 building surface\nintent farm\nstoreys 99\nbudget 1\nfact @store a\nfact @pit b\nfact @door c\nfact @well d\n", "farm", "", "", "", 99, -1, 1, 4},
+    };
+    for (const Row& row : rows) {
+        PlanHints h;
+        std::string why;
+        ASSERT_TRUE(Ai_ParsePlanText(row.text, &h, &why)) << why;
+        EXPECT_EQ(h.purpose, row.purpose);
+        EXPECT_EQ(h.size, row.size);
+        EXPECT_EQ(h.era, row.era);
+        EXPECT_EQ(h.building, row.building);
+        EXPECT_EQ(h.storeys, row.storeys);
+        EXPECT_EQ(h.wear10, row.wear10);
+        EXPECT_EQ(h.budget, row.budget);
+        EXPECT_EQ(h.facts.size(), static_cast<size_t>(row.facts));
+    }
+    // Row 1 keeps the parsed fact slot and text.
+    PlanHints h;
+    std::string why;
+    ASSERT_TRUE(Ai_ParsePlanText(rows[0].text, &h, &why)) << why;
+    EXPECT_EQ(h.facts[0].first, "pit");
+    EXPECT_EQ(h.facts[0].second, "dig here");
+    // Row 5 keeps all four fact slots in parse order.
+    ASSERT_TRUE(Ai_ParsePlanText(rows[4].text, &h, &why)) << why;
+    EXPECT_EQ(h.facts[0].first, "store");
+    EXPECT_EQ(h.facts[1].first, "pit");
+    EXPECT_EQ(h.facts[2].first, "door");
+    EXPECT_EQ(h.facts[3].first, "well");
+}
+
+TEST(AiPlanFixtures, BadRepliesRejected) {
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm"), "no final newline");
+    EXPECT_EQ(ParseWhy("plan 2 building surface\nintent farm\n"), "bad header");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\npurpose farm\n"), "bad intent line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent Farm!\n"), "bad intent line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nstoreys 3\nsize small\n"), "unknown line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nsize small\nsize big\n"), "unknown line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\ncolour red\n"), "unknown line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nstoreys 03\n"), "bad storeys line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nera D\n"), "bad era line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nwear 10\n"), "bad wear line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nbudget 100000\n"), "bad budget line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nfact pit dig\n"), "bad fact line");
+}
+
+TEST(AiPlanFixtures, ClampFixtures) {
+    PlanCtx ctx;
+    ctx.purposes = {"farm", "mill"};
+    ctx.sizes = {"small", "medium"};
+    ctx.eras = {"A", "B"};
+    ctx.buildings = {"mill", "forge"};
+    ctx.slots = {"pit", "store", "door"};
+    ctx.maxStoreys = 3;
+    ctx.sizeBudget = 500;
+
+    // (a) A fully in-vocabulary reply: every field stays as parsed.
+    {
+        PlanHints h;
+        std::string why;
+        ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent mill\n", &h, &why)) << why;
+        Ai_ClampPlanHints(&h, ctx);
+        EXPECT_EQ(h.purpose, "mill");
+        EXPECT_EQ(h.size, "");
+        EXPECT_EQ(h.era, "");
+        EXPECT_EQ(h.building, "");
+        EXPECT_EQ(h.storeys, 0);
+        EXPECT_EQ(h.wear10, -1);
+        EXPECT_EQ(h.budget, 0);
+        EXPECT_EQ(h.facts.size(), 0u);
+    }
+    // (b) Out-of-vocab size is dropped, numbers clamp to the caps, the "den" fact is not a ctx slot.
+    {
+        PlanHints h;
+        std::string why;
+        ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent farm\nsize large\nstoreys 9\nbudget 900\nbuilding forge\nfact @den dig\nfact @pit keep\n", &h, &why)) << why;
+        Ai_ClampPlanHints(&h, ctx);
+        EXPECT_EQ(h.purpose, "farm");
+        EXPECT_EQ(h.size, "");          // "large" is not in ctx.sizes
+        EXPECT_EQ(h.storeys, 3);        // clamped to maxStoreys
+        EXPECT_EQ(h.budget, 500);       // lowered to sizeBudget
+        EXPECT_EQ(h.building, "forge");
+        ASSERT_EQ(h.facts.size(), 1u);  // "den" is dropped, "pit" kept
+        EXPECT_EQ(h.facts[0].first, "pit");
+        EXPECT_EQ(h.facts[0].second, "keep");
+    }
+    // (c) An out-of-vocab purpose is dropped.
+    {
+        PlanHints h;
+        std::string why;
+        ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent dragon\n", &h, &why)) << why;
+        Ai_ClampPlanHints(&h, ctx);
+        EXPECT_EQ(h.purpose, "");       // "dragon" is not in ctx.purposes
+    }
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

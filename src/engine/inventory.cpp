@@ -11,20 +11,24 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 
 ItemDB itemDB;
 int (*gFoodShelfDays)(const std::string&) = nullptr; // (#3802)
+double (*gSpoilRateScale)() = nullptr; // (#3802) see inventory.h
 // (inventory: the local PlayerSession's, src/space/playersession.cpp, #313)
 
 namespace {
 // A placeable part's item stacks as a block (256). Not shapes, the lever, or the parts only the world places (#812): a
 // meteorite and dungeon traps name the material they break into (nickel-iron ore, stone), which must stay a resource.
-// ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
-// placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
-    return !IsShape(t) && t != PartType::ValleyRoof && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
+    // (#3244 E1) Arch, Column, WindowFrame, Decor and DecorTall are material-costed build pieces outside IsShape
+    // (they draw as their material, plots.cpp PartItem): their default cost item stone_brick must stay a Resource (#3727).
+    return !IsShape(t)
+        && t != PartType::Arch && t != PartType::Column && t != PartType::WindowFrame && t != PartType::Decor && t != PartType::DecorTall
+        && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
 } // namespace
 
@@ -86,7 +90,7 @@ bool ItemDB::loadExtraText(const std::string& text) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str()); rejectedList.push_back(rl); }
     }
     // Placeable parts named here are blocks, as load() makes them (#1858 M16: the same parts skipped, or stone and nickel-iron
     // ore from the world-only parts became blocks stacking to 256).
@@ -100,6 +104,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
     itemList.clear();
     byId.clear();
     recipeList.clear();
+    rejectedList.clear();
 
     std::ifstream items(itemsPath);
     if (!items) { LOG_ERROR("Items", "Cannot open %s\n", itemsPath); return false; }
@@ -163,7 +168,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         if (eq == std::string::npos) continue;
         Recipe r;
         std::istringstream out(line.substr(0, eq));
-        out >> r.output >> r.outputCount;
+        out >> r.output >> r.outputCount >> r.variant; // (#1614) "lv_motor 1 blueprint_lv_motor = ...": a cheaper variant, known with its blueprint
         for (const std::string& in : Split(line.substr(eq + 1), ',')) {
             std::istringstream is(in);
             std::string id;
@@ -173,7 +178,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str()); rejectedList.push_back(line); }
     }
     // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
     // where recipes.txt has no recipe for that output
@@ -267,6 +272,22 @@ void Inventory::addFractional(const std::string& id, float amount) {
     if (hundredths >= 1.0) { p -= (float)(hundredths / 100.0); addAmount(id, hundredths / 100.0); }
 }
 
+double PickupFilter::allowed(const std::string& id, double held, double amount) const {
+    const auto it = keepUpTo.find(id);
+    if (it == keepUpTo.end()) return amount;
+    return std::clamp((double)it->second - held, 0.0, std::max(0.0, amount));
+}
+
+double Inventory::pickUpFractional(const std::string& id, float amount) {
+    if (amount <= 0.0f) return 0.0;
+    if (!pickup.keepUpTo.count(id)) { addFractional(id, amount); return amount; }
+    const auto it = partial.find(id); // the remainder still waiting counts toward N
+    const double room = pickup.allowed(id, this->amount(id) + countInstances(id) + (it == partial.end() ? 0.0f : it->second), amount);
+    if (room <= 0.0) return 0.0;
+    addFractional(id, room < amount ? (float)(room + 1e-6) : amount); // (the nudge: N is reached despite float remainders)
+    return room;
+}
+
 ItemGlow Item_GlowOf(const std::string& id, float heat) {
     // Constant glows (radioactive materials, #580): resources/data/item_glow.txt "id | r,g,b | strength", read once.
     static std::unordered_map<std::string, ItemGlow> table;
@@ -303,7 +324,7 @@ static float MixHeat(int64_t a, float ha, int64_t b, float hb) {
     return a + b > 0 ? (float)(((double)a * ha + (double)b * hb) / (double)(a + b)) : 0.0f;
 }
 
-static int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
+int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
     if (fa < 0) return fb;
     if (fb < 0) return fa;
     return a + b > 0 ? (int64_t)(((double)a * fa + (double)b * fb) / (double)(a + b)) : -1; }
@@ -314,11 +335,32 @@ void Inventory::cool(float dt) {
 }
 
 void Inventory::spoil(int64_t dtTicks) { // (#3802)
+    const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook
+    if (rate <= 0.0) return;
+    if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
     for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
         if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
 
+void Inventory::ageMirror(int64_t dtTicks) { // (#3906)
+    for (InvSlot& s : slots) if (s.freshLeft > 0) s.freshLeft = std::max<int64_t>(1, s.freshLeft - dtTicks);
+}
+
+int64_t Inventory::freshOf(const std::string& id) const { // (#3906)
+    int64_t centi = 0, fresh = -1;
+    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && s.id == id && s.freshLeft >= 0) { fresh = MixFresh(centi, fresh, s.centi, s.freshLeft); centi += s.centi; }
+    return fresh;
+}
+
+void Inventory::setFresh(const std::string& id, int64_t ticks) { // (#3906)
+    for (InvSlot& s : slots) if (!s.empty() && !s.hasData() && s.id == id) s.freshLeft = ticks;
+}
+
 double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit, int64_t freshIn) {
     if (amount <= 0.0 || id.empty()) return 0.0;
+    // (#3551) a corrupted record's count can arrive as ~2^63 / 100 (the slot-line read): count * 100
+    // must not overflow int64. Nothing legitimate is this large (the grid holds kCells stacks at most).
+    constexpr double kMaxCount = 1e15;
+    if (amount > kMaxCount) amount = kMaxCount;
     if (IsWildcardItem(id)) return amount; // a recipe tag (any_planks), never an item you hold (#269)
     heat = std::clamp(heat, 0.0f, 1.0f);
     const int64_t fdays = gFoodShelfDays ? gFoodShelfDays(id) : 0;
@@ -362,11 +404,95 @@ void Inventory::noteObtained(const std::string& id, double amount, const std::st
     if (!legacy.empty()) obtained[legacy] += 1.0;
 }
 
+int Inventory::openPacks(uint32_t (&out)[kActivePacks]) const {
+    if (!packs) return 0;
+    int n = 0, backpacks = 0, pouches = 0;
+    for (const InvSlot& s : slots) {
+        if (n == kActivePacks) break;
+        if (s.empty() || !s.hasData()) continue;
+        const uint32_t num = Pack_Number(s.data);
+        const auto it = num ? packs->packs.find(num) : packs->packs.end();
+        if (it == packs->packs.end() || std::find(out, out + n, num) != out + n) continue; // a copied record is the same pack
+        int& used = it->second.tier > 0 ? backpacks : pouches;
+        if (used >= (it->second.tier > 0 ? kActiveBackpacks : kActivePouches)) continue;
+        ++used; out[n++] = num;
+    }
+    return n;
+}
+
+Pack* Inventory::openPack(uint32_t n) const {
+    uint32_t open[kActivePacks];
+    const int count = openPacks(open);
+    return std::find(open, open + count, n) == open + count ? nullptr : &packs->packs.at(n);
+}
+
+int64_t Inventory::packCenti(const std::string& id) const {
+    uint32_t open[kActivePacks];
+    int64_t c = 0;
+    for (int k = openPacks(open) - 1; k >= 0; --k)
+        for (const PackCell& cell : packs->packs.at(open[k]).cells) if (!cell.id.empty() && ItemMatches(id, cell.id)) c += cell.centi;
+    return c;
+}
+
+bool Inventory::packPut(uint32_t n, int cell, double amount) {
+    Pack* p = openPack(n);
+    if (!p || cell < 0 || cell >= kCells) return false;
+    InvSlot& s = slots[cell];
+    if (s.empty() || s.hasData() || KindOf(s.id) == ItemKind::Tool) return false;
+    const int64_t want = ToCenti(amount);
+    if (want <= 0 || want > s.centi || (KindOf(s.id) != ItemKind::Resource && want % 100 != 0)) return false;
+    const int64_t cap = (int64_t)std::min(kPackCellUnits, StackLimit(s.id)) * 100;
+    int64_t space = 0;
+    for (const PackCell& c : p->cells) space += c.id.empty() ? cap : c.id == s.id ? std::max<int64_t>(0, cap - c.centi) : 0;
+    if (space < want) return false;
+    int64_t left = want;
+    for (const bool empties : { false, true }) // the item's own cells first, then empty ones
+        for (PackCell& c : p->cells) {
+            if (left <= 0) break;
+            if (empties ? !c.id.empty() : c.id != s.id) continue;
+            if (empties) c = { s.id, 0, -1 };
+            const int64_t put = std::min(left, cap - c.centi);
+            if (put <= 0) continue;
+            c.freshLeft = MixFresh(c.centi, c.freshLeft, put, s.freshLeft);
+            c.centi += put; left -= put;
+        }
+    s.centi -= want;
+    if (s.centi <= 0) s = InvSlot{};
+    return true;
+}
+
+bool Inventory::packTake(uint32_t n, int packCell, double amount) {
+    Pack* p = openPack(n);
+    if (!p || packCell < 0 || packCell >= (int)p->cells.size()) return false;
+    PackCell& c = p->cells[packCell];
+    const int64_t want = ToCenti(amount);
+    if (c.id.empty() || want <= 0 || want > c.centi || (KindOf(c.id) != ItemKind::Resource && want % 100 != 0)) return false;
+    if (room(c.id) < want) return false;
+    ++muted; // not a pickup, and not obtained again
+    addAmount(c.id, want / 100.0, 0.0f, false, c.freshLeft);
+    --muted;
+    c.centi -= want;
+    if (c.centi <= 0) c = PackCell{};
+    return true;
+}
+
+Inventory Inventory::trial(PackTable& scratch) const {
+    Inventory t = *this;
+    t.journal = false;
+    if (packs) {
+        uint32_t open[kActivePacks];
+        for (int k = openPacks(open) - 1; k >= 0; --k) scratch.packs[open[k]] = packs->packs.at(open[k]);
+        t.packs = &scratch;
+    }
+    return t;
+}
+
 bool Inventory::removeAmount(const std::string& id, double amount) {
     const int64_t want = ToCenti(amount);
     if (want <= 0) return true;
     int64_t have = 0;
     for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) have += s.centi;
+    if (packs) have += packCenti(id);
     if (have < want) return false;
     int64_t left = want;
     auto takeFrom = [&](int i) {
@@ -377,10 +503,24 @@ bool Inventory::removeAmount(const std::string& id, double amount) {
         if (s.centi <= 0) s = InvSlot{};
     };
     // The preferred cell first (the hotbar cell in hand: its tool wears, its blocks run out), then the main grid from
-    // its last stacks (so the first stay put), then the other hotbar cells, the off hand last (#165).
+    // its last stacks (so the first stay put), then the other hotbar cells, the open packs (#5638), the off hand last (#165).
     if (preferred >= 0 && preferred < kSlots) takeFrom(preferred);
     for (int i = kGrid - 1; i >= 0 && left > 0; --i) takeFrom(i);
     for (int i = kSlots - 1; i >= kGrid && left > 0; --i) takeFrom(i);
+    if (packs && left > 0) {
+        uint32_t open[kActivePacks];
+        const int count = openPacks(open);
+        for (int k = 0; k < count && left > 0; ++k) {
+            std::vector<PackCell>& cells = packs->packs.at(open[k]).cells;
+            for (int i = (int)cells.size() - 1; i >= 0 && left > 0; --i) {
+                PackCell& cell = cells[i];
+                if (cell.id.empty() || !ItemMatches(id, cell.id)) continue;
+                const int64_t take = std::min(left, cell.centi);
+                cell.centi -= take; left -= take;
+                if (cell.centi <= 0) cell = PackCell{};
+            }
+        }
+    }
     takeFrom(kOffHand);
     return true;
 }
@@ -388,12 +528,14 @@ bool Inventory::removeAmount(const std::string& id, double amount) {
 double Inventory::amount(const std::string& id) const {
     int64_t c = 0;
     for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
+    if (packs) c += packCenti(id);
     return c / 100.0;
 }
 
 int Inventory::count(const std::string& id) const {
     int64_t c = 0;
     for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && ItemMatches(id, s.id)) c += s.centi;
+    if (packs) c += packCenti(id);
     return (int)(c / 100);
 }
 
@@ -478,8 +620,8 @@ bool Inventory::canCraft(const Recipe& r) const {
         if ((head ? held(in.first) : count(in.first)) < in.second) return false;
     }
     // The output must fit (after the inputs are taken out), or crafting would destroy ingredients.
-    Inventory after = *this;
-    after.journal = false;
+    PackTable scratch;
+    Inventory after = trial(scratch);
     for (auto& in : r.inputs) {
         if (composed && Composed_IsHeadPartOf(r.output, in.first)) after.takeHeadParts(in.first, in.second);
         else after.removeAmount(in.first, in.second);
@@ -564,16 +706,39 @@ bool HasSoil(const Planetoid& p) {
     return f && !f->moon;
 }
 
-const char* OreKindOf(const Planetoid& body, Vector3 local) {
-    if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) {
-        const float d = Vector3Length(local);
-        if (d > 1.0f) {
-            const float depth = pf->radius + pf->elevation(Vector3Scale(local, 1.0f / d)) - d;
-            const int k = pf->oreKind(local, depth);
-            if (k >= 0) return PlanetField::OreKindName(k);
-        }
-        return "iron_ore"; // (ore material where oreKind finds none: only at a different detail level)
+// #1279: OreKindAt's 48 m deposit hash, but the body's ores= profile weights pick the id. Pure (no Planetoid).
+const char* WeightedOreAt(Vector3 local, unsigned int seed, const std::vector<BodyOreWeight>& profile) {
+    const int x = (int)floorf(local.x / 48.0f), y = (int)floorf(local.y / 48.0f), z = (int)floorf(local.z / 48.0f);
+    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u ^ seed * 2654435761u;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    const unsigned r = h % 100;
+    unsigned acc = 0;
+    for (const BodyOreWeight& o : profile) { acc += (unsigned)o.weight; if (r < acc) return o.id.c_str(); }
+    return profile.back().id.c_str(); // weights sum to 100: unreachable
+}
+
+const char* OreKindAtBody(Vector3 local, unsigned int seed, const std::string& bodyName) {
+    if (const std::vector<BodyOreWeight>* prof = BodyOreProfile(bodyName); prof && !prof->empty())
+        return WeightedOreAt(local, seed, *prof); // #1279
+    return OreKindAt(local, seed);
+}
+
+const char* PlanetField::oreItem(Vector3 p) const {
+    const float d = Vector3Length(p);
+    if (d > 1.0f) {
+        const float depth = radius + elevation(Vector3Scale(p, 1.0f / d)) - d;
+        const int k = oreKind(p, depth);
+        if (k >= 0) return OreKindName(k);
     }
+    return "iron_ore"; // (ore material where oreKind finds none: only at a different detail level)
+}
+
+const char* PlanetoidField::oreItem(Vector3 p) const {
+    return metalRich ? nullptr : OreKindAtBody(p, oreSeed, bodyName);
+}
+
+const char* OreKindOf(const Planetoid& body, Vector3 local) {
+    if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) return pf->oreItem(local);
     if (body.ringRock >= 0) {
         // Ring rocks (M24): metal-rich - nickel-iron most, then iron, platinum, a little iridium and copper
         // (deposits ~48 m across, as on asteroids).
@@ -583,7 +748,7 @@ const char* OreKindOf(const Planetoid& body, Vector3 local) {
         const unsigned r = h % 100;
         return r < 45 ? "nickel_iron_ore" : r < 65 ? "iron_ore" : r < 80 ? "platinum_ore" : r < 86 ? "iridium_ore" : "copper_ore";
     }
-    return OreKindAt(local, body.seed);
+    return OreKindAtBody(local, body.seed, body.name);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -640,6 +805,43 @@ TEST_F(InventoryTest, ToolsGoToTheHotbarAndNeverStack) {
     EXPECT_EQ(inv.grid()[0].id, "stone");
 }
 
+TEST_F(InventoryTest, PickupFilterCollectsByDefaultLeavesAndKeepsUpToN) { // (#5637)
+    PickupFilter f;
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 500.0, 3.0), 3.0);
+    f.leave("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 0.0, 3.0), 0.0);
+    f.keep("stone", 10);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 8.0, 3.0), 2.0);
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 0.0);
+    EXPECT_DOUBLE_EQ(f.allowed("iron_ore", 12.0, 3.0), 3.0);
+    f.collect("stone");
+    EXPECT_DOUBLE_EQ(f.allowed("stone", 12.0, 3.0), 3.0);
+}
+
+TEST_F(InventoryTest, PickupFilterLeftMaterialIsNotCreatedAndOresStillArrive) { // (#5637) 100 m3 at 2 items a m3
+    Inventory inv;
+    inv.pickup.leave("stone");
+    for (int i = 0; i < 400; ++i) { inv.pickUpFractional("stone", 0.5f); inv.pickUpFractional("iron_ore", 0.25f); }
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0);
+    EXPECT_EQ(inv.obtainedTotal("stone"), 0.0);
+    EXPECT_NEAR(inv.amount("iron_ore"), 100.0, 0.02);
+    inv.pickup.collect("stone");
+    inv.pickUpFractional("stone", 0.004f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 0.0); // nothing that was left is still waiting in the remainder
+}
+
+TEST_F(InventoryTest, PickupFilterKeepsUpToNThroughFractionalStrokes) { // (#5637)
+    Inventory inv;
+    inv.pickup.keep("stone", 200);
+    for (int i = 0; i < 700; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    inv.pickUp("stone", 5);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+    ASSERT_TRUE(inv.remove("stone", 3)); // used some: digging tops it up again
+    for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.337f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+}
+
 TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {
     Inventory inv;
     const double left = inv.addAmount("stone", 8192.0 * Inventory::kSlots + 7.0);
@@ -647,6 +849,13 @@ TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {
     EXPECT_TRUE(inv.overflowed);
     EXPECT_TRUE(inv.offHand().empty()) << "nothing goes into the off hand but by hand (#165)";
     EXPECT_DOUBLE_EQ(inv.obtained["stone"], 8192.0 * Inventory::kSlots);
+}
+
+TEST_F(InventoryTest, ACorruptedHugeCountIsClampedNotOverflowed) {
+    Inventory inv;
+    const double left = inv.addAmount("stone_pickaxe", 9.23e16);
+    EXPECT_GT(left, 0.0) << "the remainder stays positive, not wrapped negative";
+    EXPECT_EQ(inv.count("stone_pickaxe"), Inventory::kSlots) << "every cell holds its one tool";
 }
 
 TEST_F(InventoryTest, WildcardsAreTagsNotItems) {
@@ -717,25 +926,20 @@ TEST_F(InventoryTest, SortMergesTheGridAndKeepsAverageHeat) {
     EXPECT_EQ(inv.grid()[Inventory::kGrid].id, "dirt");
 }
 
-// (#1219) Weapons from recipes.txt: hafting a head makes one composed copy whose record names the head's material; every
-// weapon recipe names a head the class takes (so none crafts a plain, partless weapon). The sling and bow (#1221) are
-// plain items on purpose and are skipped by name, so a new melee weapon still has to be composed.
+// (#1219, #1723) Weapons through the assembly slots: hafting a head makes one composed copy whose record names the head's
+// material. A sword takes 2 blades and 1 handle and has no binding slot.
 TEST_F(InventoryTest, HaftingAHeadMakesAComposedWeapon) {
     ASSERT_TRUE(Composed_Load());
-    const Recipe* sword = nullptr;
-    for (const Recipe& r : itemDB.recipes()) {
-        if (r.output.rfind("weapon_", 0) != 0) continue;
-        if (r.output == "weapon_sling" || r.output == "weapon_bow") continue; // (#1221) launchers are plain items, not composed
-        std::vector<std::string> parts; for (const auto& in : r.inputs) parts.push_back(in.first);
-        const std::string d = Composed_FromParts(r.output, parts);
-        EXPECT_TRUE(Composed_Stats(r.output, d).valid) << r.output << " from " << (parts.empty() ? std::string("?") : parts[0]);
-        for (const auto& in : r.inputs) EXPECT_TRUE(itemDB.find(in.first) || IsWildcardItem(in.first)) << in.first << " is an item";
-        if (r.output == "weapon_sword" && !r.inputs.empty() && r.inputs[0].first == "bronze_blade") sword = &r;
-    }
-    ASSERT_NE(sword, nullptr) << "a bronze sword recipe";
     Inventory inv;
-    for (const auto& in : sword->inputs) inv.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
-    ASSERT_TRUE(inv.craft(*sword));
+    inv.add("bronze_blade", 2);
+    inv.add("wood_handle", 1);
+    AssemblySlots s;
+    s.head = "bronze_blade";
+    s.handle = "wood_handle";
+    InvSlot out;
+    AssemblyWhy why = AssemblyWhy::NoRoom;
+    EXPECT_TRUE(Composed_Assemble("weapon_sword", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::Ok);
     EXPECT_EQ(inv.countInstances("weapon_sword"), 1);
     EXPECT_EQ(inv.count("weapon_sword"), 0) << "no plain sword";
     EXPECT_EQ(inv.count("bronze_blade"), 0) << "the blades went into it";
@@ -743,64 +947,59 @@ TEST_F(InventoryTest, HaftingAHeadMakesAComposedWeapon) {
     EXPECT_GE(cell, 0) << "a bronze head, the default handle and binding";
 
     // (#1613) Forged blades carry their quality into the sword (2 blades: the average): the best go first, then plain ones.
-    ASSERT_EQ(sword->inputs[0].second, 2) << "a sword takes 2 blades";
-    auto give = [&](Inventory& v) { for (const auto& in : sword->inputs) if (in.first != "bronze_blade") v.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second); };
     Inventory forged;
-    give(forged);
+    forged.add("wood_handle", 1);
     forged.add("bronze_blade", 3);
     forged.addInstance("bronze_blade", "q=112");
     forged.addInstance("bronze_blade", "q=127");
     forged.addInstance("bronze_blade", "q=90");
     EXPECT_EQ(forged.held("bronze_blade"), 6);
-    ASSERT_TRUE(forged.craft(*sword));
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, forged, out, &why));
     EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 119)), 0) << "127 and 112 went first: 119";
     EXPECT_EQ(forged.countInstances("bronze_blade"), 1);
     EXPECT_EQ(forged.count("bronze_blade"), 3) << "the plain blades stay";
-    give(forged);
-    ASSERT_TRUE(forged.craft(*sword));
+    forged.add("wood_handle", 1);
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, forged, out, &why));
     EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 95)), 0) << "90 and a plain 100: 95";
-    give(forged);
-    ASSERT_TRUE(forged.craft(*sword));
+    forged.add("wood_handle", 1);
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, forged, out, &why));
     EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze")), 0) << "plain blades: 100 %";
-    give(forged);
-    EXPECT_FALSE(forged.canCraft(*sword)) << "no blades left";
+    EXPECT_FALSE(Composed_Assemble("weapon_sword", s, forged, out, &why)) << "no blades left";
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
 
     // only forged blades (no plain ones): they still count
     Inventory only;
-    give(only);
+    only.add("wood_handle", 1);
     only.addInstance("bronze_blade", "q=80");
-    EXPECT_FALSE(only.canCraft(*sword)) << "one blade is not two";
+    EXPECT_FALSE(Composed_Assemble("weapon_sword", s, only, out, &why)) << "one blade is not two";
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
     only.addInstance("bronze_blade", "q=84");
-    ASSERT_TRUE(only.craft(*sword));
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, only, out, &why));
     EXPECT_GE(only.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 82)), 0) << "Crude blades make a Crude sword";
     EXPECT_EQ(only.held("bronze_blade"), 0);
 }
 
-// (#1449 T1) Tools from recipes.txt: no recipe makes an old per-material tool any more; every tool_ recipe hafts a head the
-// class takes, and the copy counts as the old tool its head makes it for tasks ("get stone_pickaxe 1", "get bronze_pickaxe 1").
+// (#1449 T1, #1723) Tools through the assembly slots: no recipe output is an old per-material tool any more, and a copy
+// assembled from slots counts as the old tool its head makes it for tasks ("get stone_pickaxe 1", "get bronze_pickaxe 1").
 TEST_F(InventoryTest, HaftingAHeadMakesAComposedToolThatCountsAsTheOldOne) {
     ASSERT_TRUE(Composed_Load());
-    std::map<std::string, int> heads; // class -> recipes
-    const Recipe* stonePick = nullptr;
     for (const Recipe& r : itemDB.recipes()) {
         std::string cls, data;
         EXPECT_FALSE(Composed_FromLegacy(r.output, cls, data)) << r.output << ": an old tool id is never made";
-        if (r.output.rfind("tool_", 0) != 0) continue;
-        std::vector<std::string> parts; for (const auto& in : r.inputs) parts.push_back(in.first);
-        const std::string d = Composed_FromParts(r.output, parts);
-        EXPECT_TRUE(Composed_Stats(r.output, d).valid) << r.output << " from " << (parts.empty() ? std::string("?") : parts[0]);
-        for (const auto& in : r.inputs) EXPECT_TRUE(itemDB.find(in.first) || IsWildcardItem(in.first)) << in.first << " is an item";
-        ++heads[r.output];
-        if (r.output == "tool_pickaxe" && !r.inputs.empty() && r.inputs[0].first == "stone_pick_head") stonePick = &r;
     }
-    EXPECT_EQ(heads["tool_pickaxe"], 5) << "stone, iron, steel, titanium, bronze";
-    EXPECT_EQ(heads["tool_hoe"], 4);
-    ASSERT_NE(stonePick, nullptr);
     Inventory inv;
     std::string added;
     inv.onAdded = [&](const std::string& id, double) { added = id; };
-    for (const auto& in : stonePick->inputs) inv.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
-    ASSERT_TRUE(inv.craft(*stonePick));
+    inv.add("stone_pick_head", 1);
+    inv.add("wood_handle", 2);
+    inv.add("fibre_binding", 2);
+    AssemblySlots s;
+    s.head = "stone_pick_head";
+    s.handle = "wood_handle";
+    s.binding = "fibre_binding";
+    InvSlot out;
+    AssemblyWhy why = AssemblyWhy::NoRoom;
+    ASSERT_TRUE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
     EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
     EXPECT_GE(inv.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
     EXPECT_DOUBLE_EQ(inv.obtainedTotal("stone_pickaxe"), 1.0) << "the tier-0 task counts it";
@@ -810,6 +1009,28 @@ TEST_F(InventoryTest, HaftingAHeadMakesAComposedToolThatCountsAsTheOldOne) {
     EXPECT_EQ(Composed_LegacyId("tool_hoe", Composed_MakeData("bronze")), "") << "there was no bronze hoe";
     EXPECT_EQ(Composed_LegacyId("tool_pickaxe", Composed_MakeData("flint")), "");
     EXPECT_EQ(Composed_LegacyId("weapon_sword", Composed_MakeData("steel")), "");
+}
+
+// (#1723, #5530) No per-material composed recipes but the stone ones (each shows its shape's cell, which opens the assembly
+// window) and the 4 titanium tools (until a rod-haft path exists); the other weapon_ outputs are the plain sling and bow.
+// Every class has such a cell.
+TEST_F(InventoryTest, OnlyStoneAndTitaniumComposedRecipeLinesRemain) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Composed_Load());
+    int titaniumTools = 0;
+    std::set<std::string> stone;
+    for (const Recipe& r : itemDB.recipes()) {
+        if (r.output.rfind("tool_", 0) != 0 && r.output.rfind("weapon_", 0) != 0) continue;
+        if (r.output == "weapon_sling" || r.output == "weapon_bow") continue;
+        ASSERT_FALSE(r.inputs.empty()) << r.output;
+        if (r.inputs[0].first.rfind("stone_", 0) == 0) stone.insert(r.output);
+        else {
+            EXPECT_EQ(r.inputs[0].first.rfind("titanium_", 0), 0u) << r.output << " from " << r.inputs[0].first;
+            ++titaniumTools;
+        }
+    }
+    EXPECT_EQ(titaniumTools, 4);
+    EXPECT_EQ(stone.size(), 10u) << "one cell per assembly class";
 }
 
 TEST_F(InventoryTest, NoteObtainedCreditsLikeAddAmountAndACreditedStackDoesNotDoubleOnReturn) { // (#1728)
@@ -918,6 +1139,35 @@ TEST(ItemDBPartCost, BuildMaterialStaysResource) {
     EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "a build piece's cost item must not become a Block";
 }
 
+// (#3244 E1) The five material-costed decoration pieces are not placeable block items: their default cost item
+// (stone_brick) must stay a Resource, like ValleyRoof (#3727), or the chisel refund truncates to zero.
+TEST(ItemDBPartCost, DecorPiecesStayResource) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const PartType types[] = { PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall };
+    for (const PartType t : types) {
+        const char* item = PartCostItem(t);
+        ASSERT_STREQ(item, "stone_brick") << "the default cost item of a material-costed piece";
+        ASSERT_NE(db.find(item), nullptr);
+        EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "stone_brick must stay a Resource (#3727)";
+    }
+}
+
+TEST(ItemDBData, NoItemIdIsDefinedTwice) { // (#5354) two `piston` lines: the later one silently replaced the first
+    std::set<std::string> ids;
+    for (const char* path : { "resources/data/items.txt", "resources/data/magic_items.txt" }) {
+        std::ifstream file(path);
+        ASSERT_TRUE(file) << path;
+        std::string line;
+        while (std::getline(file, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#' || line.find('|') == std::string::npos) continue;
+            const std::string id = Split(line, '|')[0];
+            EXPECT_TRUE(ids.insert(id).second) << id << " defined again in " << path;
+        }
+    }
+}
+
 TEST(ItemDBData, EveryRecipeItemResolves) {
     ItemDB db;
     ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
@@ -959,6 +1209,49 @@ TEST(ItemDBData, TubeItemAndRecipeLoad) {
     for (const auto& in : r->inputs) { if (in.first == "steel_plate") steel = in.second; if (in.first == "glass") glass = in.second; }
     EXPECT_EQ(steel, 2);
     EXPECT_EQ(glass, 1);
+}
+
+TEST(ItemDBData, GateRelicItemsResolveAndAppearInLoot) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("relic_shard"), nullptr) << "(#3859) relic_shard loads";
+    ASSERT_NE(db.find("relic_dust"), nullptr) << "(#3859) relic_dust loads";
+    EXPECT_EQ(db.find("relic_shard")->kind, ItemKind::Resource);
+    std::ifstream loot("resources/data/loot.txt");
+    ASSERT_TRUE(loot.is_open());
+    std::string line;
+    bool shard = false, dust = false;
+    while (std::getline(loot, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        shard |= line.find("relic_shard") != std::string::npos;
+        dust |= line.find("relic_dust") != std::string::npos;
+    }
+    EXPECT_TRUE(shard) << "(#3859) relic_shard is in a loot table";
+    EXPECT_TRUE(dust) << "(#3859) relic_dust is in a loot table";
+}
+
+TEST(ItemDBData, ClayTextNamesMouldIds) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("clay"), nullptr) << "the clay item loads";
+    const std::string desc = db.find("clay")->description;
+    EXPECT_NE(desc.find("crucible_mold"), std::string::npos) << "clay description mentions crucible_mold: " << desc;
+    EXPECT_NE(desc.find("clay_mould"), std::string::npos) << "clay description mentions clay_mould: " << desc;
+
+    std::ifstream help("resources/data/help.txt");
+    ASSERT_TRUE(help.is_open()) << "help.txt loads";
+    std::string line;
+    bool found = false;
+    while (std::getline(help, line)) {
+        if (line.find("Your first tools are stone") == 0) {
+            found = true;
+            EXPECT_NE(line.find("stone_pick_head"), std::string::npos) << "help mentions stone_pick_head: " << line;
+            EXPECT_NE(line.find("tool_pickaxe"), std::string::npos) << "help mentions tool_pickaxe: " << line;
+            EXPECT_NE(line.find("tool_axe"), std::string::npos) << "help mentions tool_axe: " << line;
+            EXPECT_NE(line.find("tool_hoe"), std::string::npos) << "help mentions tool_hoe: " << line;
+        }
+    }
+    EXPECT_TRUE(found) << "found the 'Your first tools are stone' line in help.txt";
 }
 
 // (#1446) Items with their own data: one per cell, never merged, never taken to pay for anything.
@@ -1092,5 +1385,63 @@ TEST(ItemDBData, IvHullReplacesEvHull) {
     const ItemDef* fr = db.find("fusion_reactor");
     ASSERT_NE(fr, nullptr) << "(#3665) the fusion reactor loads";
     EXPECT_NE(fr->description.find("8192"), std::string::npos) << "(#3665) the fusion reactor is an IV (8192 V) generator";
+}
+
+// (#1279) The belt asteroids' ores= profiles and WeightedOreAt's hash: the cinder line of bodies.txt (20/40/15/10/15).
+namespace {
+std::vector<BodyOreWeight> BeltOreProfile() {
+    return { { "ice", 20 }, { "nickel_iron_ore", 40 }, { "platinum_ore", 15 }, { "iridium_ore", 10 }, { "cobalt_ore", 15 } };
+}
+}
+
+// (#1279) Same 48 m cell and same seed, twice in a row: the pick is one id (the hash is deterministic), always a profile id.
+TEST(BeltOres, WeightedOreIsDeterministicPerCell) {
+    const std::vector<BodyOreWeight> prof = BeltOreProfile();
+    std::set<std::string> allowed;
+    for (const BodyOreWeight& o : prof) allowed.insert(o.id);
+    for (int x = 0; x < 10; ++x) {
+        for (int y = 0; y < 5; ++y) {
+            const Vector3 cell = { (x + 0.5f) * 48.0f, (y + 0.5f) * 48.0f, 24.0f }; // one deposit, 48 m across
+            const std::string first = WeightedOreAt(cell, 7u, prof);
+            const std::string again = WeightedOreAt(cell, 7u, prof);
+            EXPECT_EQ(first, again) << "cell " << x << "," << y << " repeats";
+            EXPECT_TRUE(allowed.count(first) != 0) << "cell " << x << "," << y << " picked " << first;
+        }
+    }
+}
+
+// (#1279) Over 10,000 cells the picks match the profile: every ore's share is within 4 percentage points of its weight.
+TEST(BeltOres, WeightedOreSharesMatchWeights) {
+    const std::vector<BodyOreWeight> prof = BeltOreProfile();
+    std::map<std::string, int> hits;
+    for (int x = 0; x < 216; ++x) {
+        for (int y = 0; y < 47; ++y) {
+            const Vector3 cell = { (x + 0.5f) * 48.0f, (y + 0.5f) * 48.0f, 24.0f };
+            hits[WeightedOreAt(cell, 7u, prof)]++;
+        }
+    }
+    for (const BodyOreWeight& o : prof) {
+        const int count = hits[o.id];
+        EXPECT_GE(count, 1) << o.id << " never comes up";
+        EXPECT_LE(std::abs(count - o.weight * 100), 400) << o.id << " " << count << " of 10,000 cells, weight " << o.weight;
+    }
+}
+
+// (#1279) Every belt asteroid in bodies.txt carries all five ores and weights summing to 100, as WeightedOreAt assumes.
+TEST(BeltOres, BodiesFileBeltAsteroidsSumTo100) {
+    SystemDef sys;
+    ASSERT_TRUE(LoadSystemDef("resources/data/bodies.txt", sys));
+    std::set<std::string> wanted = { "ice", "nickel_iron_ore", "platinum_ore", "iridium_ore", "cobalt_ore" };
+    int withOres = 0;
+    for (const BodyDef& b : sys.bodies) {
+        if (b.ores.empty()) continue;
+        ++withOres;
+        int sum = 0;
+        std::set<std::string> ids;
+        for (const BodyOreWeight& o : b.ores) { sum += o.weight; ids.insert(o.id); }
+        EXPECT_EQ(sum, 100) << b.name << " weights sum to 100";
+        EXPECT_EQ(ids, wanted) << b.name << " carries the five belt ores";
+    }
+    EXPECT_EQ(withOres, 6) << "cinder, hollow, anvil, quarry, reach, haven";
 }
 #endif

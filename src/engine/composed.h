@@ -99,6 +99,7 @@ bool Composed_FromLegacy(const std::string& oldId, std::string& cls, std::string
 // had no old tool (flint, bone) or not a composed tool.
 std::string Composed_LegacyId(const std::string& cls, const std::string& data);
 class Inventory;
+struct InvSlot;
 // (#1449) The single conversion point for old tools: every cell holding an old per-material tool (stone_pickaxe ...) becomes its
 // class with the default parts (one item per cell). wearUsed (the old per-id wear, may be null): each id's wear moves into
 // the first copy converted, and its entry goes. Only classes the item table knows are converted. Returns how many.
@@ -107,5 +108,23 @@ int Composed_ConvertInventory(Inventory& inv, std::map<std::string, int>* wearUs
 // (the caller shows the item table's name). Its parts in a few lines (head, handle, binding, quality, sockets, wear).
 std::string Composed_DisplayName(const std::string& id, const std::string& data);
 std::string Composed_PartsText(const std::string& id, const std::string& data);
+
+// (#1723) Assembly window engine call (model only): consumes the slots' part items out of inv (counts per
+// resources/data/assembly_slots.txt; heads follow the #1613 forged-first quality rule) and adds one copy of cls
+// with Composed_MakeData's record (quality = average head q, plain heads 100), filling out with the created
+// InvSlot. False leaves inv unchanged; why: NoHead (head slot empty) / WrongPart (a slot id is not this class's
+// part or its material unknown, mods non-empty, binding given for a class without a binding slot, cls not a
+// composed class with a slots row) / NotEnough (fewer parts held than needed) / NoRoom (no empty grid cell for
+// the copy after the inputs are taken, mirroring Inventory::canCraft #1449).
+struct AssemblySlots {
+    std::string head;    // "<material>_<head part>", e.g. "bronze_pick_head"; a forged head carries q= data
+    std::string handle;  // "<material>_handle", e.g. "wood_handle"; material must be a part_materials.txt row
+    std::string binding; // optional, "<material>_binding"; empty = the class default binding
+    std::string mods;    // always empty (hidden until mods exist, #1723)
+};
+enum class AssemblyWhy { Ok, NoHead, WrongPart, NotEnough, NoRoom };
+bool Composed_Assemble(const std::string& cls, const AssemblySlots& slots, Inventory& inv, InvSlot& out, AssemblyWhy* why);
+// The parts one assembled copy of cls takes (assembly_slots.txt); false when the class has no row (armour). binding 0: no slot.
+bool Composed_SlotCounts(const std::string& cls, int& head, int& handle, int& binding);
 
 #endif

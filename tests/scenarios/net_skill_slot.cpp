@@ -4,6 +4,7 @@
 // duellist and of keen, and he hears them. Slotting with no camp, bed or bench nearby is refused; with a campfire at his
 // feet it goes through: the host slots it, its effect counts in his stat multiplier and the state comes back to him. Two
 // more requests are refused (a passive is no keystone, an unlearnt perk is not learnt) and unslotting takes the effect away.
+// Last, a retraining request (#5648) takes his manual and both ranks, on the host and on his side.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
@@ -59,8 +60,8 @@ SCENARIO("net/skill-slot") {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (!Skills_LoadText(kTable)) { c.fail("the test's skill table didn't load"); return true; } // (before bob connects: the host reads it)
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {
@@ -99,8 +100,11 @@ SCENARIO("net/skill-slot") {
             return false;
         }
         UpdateAll();
-        c.waitingFor("1.5 s for the refusal");
-        if (c.clock - S.sentAt < 1.5) return false;
+        if (Host_SkillSlotsRefused() < 1 && c.clock - S.sentAt < 8.0) { // poll for the refusal, then fall through to the checks
+            c.waitingFor("the refusal");
+            return false;
+        }
+        if (Host_SkillSlotsRefused() < 1) c.note(TextFormat("after %.1f s: %d refusals (want 1), %d slotted", c.clock - S.sentAt, Host_SkillSlotsRefused(), Host_SkillSlots()));
         c.eq("slot refused: no station", Host_SkillSlotsRefused(), 1);
         c.check("nothing slotted on the host", Host_TestSlotted(sid).empty());
         S.sentAt = -1.0;
@@ -136,8 +140,11 @@ SCENARIO("net/skill-slot") {
             return false;
         }
         UpdateAll();
-        c.waitingFor("1.5 s for the two refusals");
-        if (c.clock - S.sentAt < 1.5) return false;
+        if (Host_SkillSlotsRefused() < 3 && c.clock - S.sentAt < 8.0) { // poll for both refusals, then fall through to the checks
+            c.waitingFor("the two refusals");
+            return false;
+        }
+        if (Host_SkillSlotsRefused() < 3) c.note(TextFormat("after %.1f s: %d refusals (want 3), %d slotted", c.clock - S.sentAt, Host_SkillSlotsRefused(), Host_SkillSlots()));
         c.eq("both refused", Host_SkillSlotsRefused(), 3);
         c.eq("still one slot used", Host_SkillSlots(), 1);
         S.sentAt = -1.0;
@@ -158,6 +165,25 @@ SCENARIO("net/skill-slot") {
             return false;
         }
         c.near("effect gone on the host", Host_TestSkillStat(sid, "blade_damage"), 1.0, 1e-6);
+        S.sentAt = -1.0;
+        return true;
+    });
+    s.step("a retraining manual gives the tree back, on the host and on bob", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        const uint32_t sid = S.bob.welcome.session;
+        if (S.sentAt < 0.0) {
+            if (!c.check("a manual into bob's inventory on the host", Host_TestGive(sid, "retraining_manual", 1))) return true;
+            NetClient_SkillSpend(S.bob, std::string(kSkillRetrainPrefix) + "blades");
+            S.sentAt = c.clock;
+            return false;
+        }
+        UpdateAll();
+        c.waitingFor("bob's ranks to go");
+        if (S.bob.skills.ranks.count("duellist") || S.bob.skills.ranks.count("keen")) {
+            if (c.clock - S.sentAt > 10.0) c.fail("the retraining didn't reach bob within 10 s");
+            return false;
+        }
+        c.check("the host's ranks are gone", Host_TestSkillStat(sid, "blade_damage") == 1.0 && !Host_TestGive(sid, "retraining_manual", -1));
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob);
         Skills_Load("resources/data/skills.txt"); // (the real table back for whatever runs after this scenario)

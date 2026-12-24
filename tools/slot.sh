@@ -12,6 +12,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 #   tools/slot.sh free                               release it; with no hold, cancel your queued requests (#2880)
 #   tools/slot.sh status                             holder, quiet or not, until when, and the queue
 #   tools/slot.sh wait-quiet                         block until no one else's quiet window is on (max 30 min)
+#   tools/slot.sh quiet-mine                         exit 0 if THIS session holds a quiet slot (#2433)
 #   tools/slot.sh holds [name]                       exit 0 if name (default: this session) holds the machine
 #   tools/slot.sh holder-info                        print holder|session-id (the machine guard's lookup, #1919)
 #   tools/slot.sh quiet-other                        exit 0 (and print the holder) if someone ELSE holds a quiet slot
@@ -63,9 +64,14 @@ parse() { # minutes [quiet] what...
   [ "$1" = quiet ] && { mode=quiet; shift; }
   what="$*"
   [[ "$mins" =~ ^[0-9]+$ ]] || { echo "slot: minutes must be a number" >&2; exit 2; }
-  # 15 min at most (the test-batch limit), except the user's playtest hold (SLOT_NAME=playtest, set by the coordinator)
-  # and a full regression (SLOT_NAME=regression).
-  case "$me" in playtest|regression) ;; *) [ "$mins" -le 15 ] || { echo "slot: 15 minutes at most (the test-batch limit); split longer work" >&2; exit 2; } ;; esac
+  # 15 min at most (the test-batch limit), except the user's playtest hold (SLOT_NAME=playtest, set by the coordinator),
+  # a full regression (SLOT_NAME=regression) and the AI playtester's nightly run (SLOT_NAME=playtester, started by
+  # tools/playtest.sh, up to 180 min, #3086).
+  case "$me" in
+    playtester) [ "$mins" -le 180 ] || { echo "slot: playtester holds are 180 minutes at most (#3086)" >&2; exit 2; } ;;
+    playtest|regression) ;;
+    *) [ "$mins" -le 15 ] || { echo "slot: 15 minutes at most (the test-batch limit); split longer work" >&2; exit 2; } ;;
+  esac
 }
 
 write_hold() { echo "$me|$mode|$(( $(now) + mins*60 ))|${what//|//}|$sid" > "$LOCK"; }
@@ -126,10 +132,13 @@ case "$cmd" in
   quiet-other)
     c=$(current) || exit 1; IFS='|' read -r h m u w s <<< "$c"
     [ "$m" = quiet ] && [ "$h" != "$me" ] && { echo "$h until $(hhmm $u)"; exit 0; }; exit 1 ;;
+  quiet-mine)
+    c=$(current) || exit 1; IFS='|' read -r h m u w s <<< "$c"
+    [ "$m" = quiet ] && [ "$h" = "$me" ] ;;
   wait-quiet)
     end=$(( $(now) + 1800 ))
     while q=$("$0" quiet-other); do [ "$(now)" -gt $end ] && { echo "slot: quiet window still on after 30 min ($q)" >&2; exit 1; }; sleep 15; done ;;
   queue-rm) lockon; queue_beat; grep -v "^$1|" "$QUEUE" > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff ;;
   queue-top) lockon; queue_beat; { grep "^$1|" "$QUEUE"; grep -v "^$1|" "$QUEUE"; } > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff ;;
-  *) sed -n '2,21p' "$0"; exit 2 ;;
+  *) sed -n '2,22p' "$0"; exit 2 ;;
 esac

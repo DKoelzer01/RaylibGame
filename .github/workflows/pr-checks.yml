@@ -1,6 +1,6 @@
 # PR checks on GitHub-hosted runners (#1016): every PR (forks included) and every push to the integration branches.
 # Nothing here runs on the self-hosted runner, and nothing needs a secret. See .github/CI.md.
-# The check to make required is "CI ok" (it is always reported, also when the build jobs are skipped for docs-only changes).
+# The check to make required is "CI ok" (it is always reported, also when the build jobs are skipped for docs-only pull requests).
 name: PR checks
 
 on:
@@ -8,14 +8,20 @@ on:
     branches: [staging, develop, main]
   push:
     branches: [staging, develop]
+  # Pull requests into staging skip the Windows job (see "Windows on this run?" below); pushes to staging and
+  # this nightly (static + Windows only, the default branch = staging) cover it.
+  schedule:
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # The nightly has its own group: it must not cancel, or be cancelled by, a push run on the same ref.
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
+  # Only a newer pull request run cancels an older one: a running push run finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # w64devkit = the shipping Windows toolchain (the user's C:/raylib/w64devkit is 2.0.0, GCC 14.2.0).
@@ -37,6 +43,7 @@ jobs:
       pull-requests: read # check 7 (#2009)
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      windows_off: ${{ steps.windows.outputs.windows_off }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,13 +63,15 @@ jobs:
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "base: ${base:-none}"
-      - name: Changed files (docs-only changes skip the builds)
+      # Every push builds: a docs-only push run can be the only survivor of the queue, after replacing runs for code merges.
+      - name: Changed files (docs-only pull requests skip the builds)
         id: changes
         env:
+          EVENT: ${{ github.event_name }}
           BASE: ${{ steps.base.outputs.base }}
         run: |
           code=true
-          if [ -n "$BASE" ]; then
+          if [ "$EVENT" = pull_request ] && [ -n "$BASE" ]; then
             files="$(git diff --name-only "$BASE" HEAD)"
             echo "$files" | sed 's/^/  /'
             # Docs: Markdown anywhere, docs/, root-level images, Claude Code settings.
@@ -72,6 +81,19 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "build jobs: $code"
+      # The hosted Windows job stays off pull requests into staging. A PR that touches platform code gets a manual run on its
+      # branch before `ready`: gh workflow run pr-checks.yml -r <branch> (a dispatch builds Windows).
+      - name: Windows on this run? (pull requests into staging skip it)
+        id: windows
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          off=false
+          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = staging ]; then off=true; fi
+          echo "windows_off=$off" >> "$GITHUB_OUTPUT"
+          echo "windows_off: $off"
+          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request into staging; it runs on the push to staging and nightly. Platform code: gh workflow run pr-checks.yml -r <branch>." >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Static checks (NetMsg ids, kNetProtocol, kErosionBakeVersion, gh project)
         env:
           BASE: ${{ steps.base.outputs.base }}
@@ -82,9 +104,9 @@ jobs:
   windows:
     name: Windows build + unit tests (w64devkit)
     needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && needs.static.outputs.windows_off != 'true' }}
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 100 # a near-cold build alone took 40 min (run 51123017799)
     defaults:
       run:
         shell: bash
@@ -185,18 +207,55 @@ jobs:
         with:
           path: ${{ runner.temp }}/ci/ccache
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 # from the repo root: some tests read resources/
+        timeout-minutes: 35 # green staging runs on 12-22 took up to 20.6 min; a hang ends here, before the job limit
+        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests-xml-windows
+          path: build/ci/game_tests.xml
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 3
+      - name: Known failing unit tests (report only, #5092)
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
+      # (#5746) The exe in the playtest zip's layout, software GL: new world, save, clean exit. A failure here fails the
+      # job, so no game.exe is uploaded and tools/playtest_zip.py refuses the commit. A failed download of Mesa or Steam
+      # Audio does not fail it: the step ends green with "zip_smoke: SKIPPED (download)", and the exe it uploads was
+      # never started from the zip layout (no world, save or clean exit). Check for PASS before naming a zip.
+      - name: Start the game as the playtest zip lays it out
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/staging') || github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 12
+        run: bash tools/ci/zip_smoke.sh build/ci/bin/game.exe
+      # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes only, after every step passed; no extra build.
+      - name: Upload game.exe for a playtest zip
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-exe-windows
+          path: build/ci/bin/game.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   linux:
     name: Linux build + unit tests (headless server, GNS)
     needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60 # at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729)
     env:
       CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
@@ -256,16 +315,27 @@ jobs:
           echo "build: $((SECONDS - start)) s"
           ccache -s | tee ccache-stats.txt
           { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
-      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
-      - name: Save ccache
-        if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/ccache
-          key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#2131) No save here: ccache-warm.yml saves the Linux cache on a push to staging or develop (this workflow's push
+      # runs wait for each other, so theirs was hours old). Keep its build steps the same as these.
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 # from the repo root: some tests read resources/
+        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests-xml-linux
+          path: build/ci/game_tests.xml
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 3
+      - name: Known failing unit tests (report only, #5092)
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game
@@ -288,11 +358,16 @@ jobs:
           cp build/ci/bin/game build/nogl-bin/
           ldd build/ci/bin/game | awk '$3 ~ /^\// && $3 !~ /^\/(lib|usr)\// {print $3}' | xargs -r -I{} cp {} build/nogl-bin/
           ls -la build/nogl-bin
+          tar -C build -cf build/nogl-bin.tar nogl-bin # an artifact drops the executable bit, a tar keeps it
+      # No run attempt in the name: "re-run all jobs" overwrites it, and a re-run of failed shards alone still finds it.
       - name: Save the game for the scenario shards
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/nogl-bin
-          key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
+          name: nogl-bin
+          path: build/nogl-bin.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
 
   # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
   # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
@@ -313,14 +388,20 @@ jobs:
           persist-credentials: false
       - name: Packages
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1
-      - name: Restore the game
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's artifact (same commit) serves.
+      - name: Download the game
+        id: game
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: build/nogl-bin
-          key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
-          # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's binary (same commit) serves.
-          restore-keys: nogl-bin-${{ github.run_id }}-
-          fail-on-cache-miss: true
+          name: nogl-bin
+          path: build
+      - name: The game artifact is missing
+        if: ${{ failure() && steps.game.outcome == 'failure' }}
+        run: |
+          echo "::error::artifact expired: re-run all jobs (nogl-bin is kept 3 days; for any other cause see the download step's log)"
+          exit 1
+      - name: Unpack the game
+        run: tar -C build -xf build/nogl-bin.tar
       - name: Scenarios (null GL, sandbox world)
         timeout-minutes: 16
         run: LD_LIBRARY_PATH="$PWD/build/nogl-bin" bash tools/ci/nogl_scenarios.sh "$PWD/build/nogl-bin/game" ${{ matrix.shard }} 8 build/nogl-out
@@ -330,20 +411,40 @@ jobs:
         with:
           name: nogl-scenarios-${{ matrix.shard }}
           path: build/nogl-out
+          overwrite: true
           retention-days: 5
 
   ok:
-    name: CI ok
+    # The nightly runs only part of the jobs, so it must not look like a full "CI ok" on staging's commit.
+    # (#5559) A by-hand run does not test the PR's merge commit, so it must not satisfy the required "CI ok" either.
+    name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || github.event_name == 'workflow_dispatch' && 'CI ok (manual)' || 'CI ok' }}
     needs: [static, windows, linux, nogl-scenarios]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: All checks passed (skipped = docs-only change)
+      - name: All checks passed (a skip passes only where expected)
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+          CODE: ${{ needs.static.outputs.code }}
+          WINDOWS_OFF: ${{ needs.static.outputs.windows_off }}
+          STATIC: ${{ needs.static.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          LINUX: ${{ needs.linux.result }}
+          NOGL: ${{ needs.nogl-scenarios.result }}
         run: |
-          echo "results: $RESULTS"
-          for r in $RESULTS; do
-            case "$r" in success|skipped) ;; *) echo "a check did not pass ($r)"; exit 1 ;; esac
-          done
+          echo "event=$EVENT code=$CODE windows_off=$WINDOWS_OFF static=$STATIC windows=$WINDOWS linux=$LINUX nogl=$NOGL"
+          fail=0
+          check() { # name result skip-expected
+            if [ "$2" = success ]; then return; fi
+            if [ "$2" = skipped ] && [ "$3" = 1 ]; then return; fi
+            echo "$1 did not pass ($2)"; fail=1
+          }
+          docs=0; if [ "$CODE" = false ]; then docs=1; fi
+          win=$docs; if [ "$WINDOWS_OFF" = true ]; then win=1; fi
+          rest=$docs; if [ "$EVENT" = schedule ]; then rest=1; fi
+          check static "$STATIC" 0
+          check windows "$WINDOWS" "$win"
+          check linux "$LINUX" "$rest"
+          check nogl-scenarios "$NOGL" "$rest"
+          exit "$fail"

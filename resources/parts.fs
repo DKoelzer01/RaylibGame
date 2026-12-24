@@ -14,6 +14,7 @@ in vec3 fragLocal;
 in vec3 fragLocalNormal;
 in float fragSky;         // 1 open .. 0 buried (parts.vs; #216: parts underground took full sky light)
 in float fragSun;         // (#922) the sun's share: buried cells only (parts.vs)
+in float fragShut;        // (#4881) 1: no direct sun in Minimal (parts.vs)
 
 uniform vec3 viewPos;
 uniform vec3 sunDir;
@@ -25,7 +26,10 @@ uniform vec4 fogShell;
 // (#2581) 1 while the translucent queue draws a section's glass (plots.cpp): premultiplied alpha out, back faces lit
 // from their own side. 2: a mana field's shell (translucent ground, world.cpp SubmitTranslucentGround). 0 for the opaque pass.
 uniform int translucent;
-uniform float time; // s (the game clock mod 3600): a mana field's drift
+uniform int farSolid; // (#3564) 1: solid vertex colour rgb, no pattern (far sections past 200 m); GL default 0
+// A mana field's drift (#4843), lattice cells mod 289 per fbm octave (src/engine/manadrift.h): the inner and the outer fbm.
+uniform vec3 driftInner;
+uniform vec3 driftOuter;
 uniform float fieldFade = 1.0; // (#2775) 1 for a standing mana field, falling to 0 while an expired one dissolves
 // (#2672 batch H) The pixel tiles of the art models (#2550) for the shapes: 4 x 2 slots of 64 px, one tile a metre as on
 // the models (resources/textures/parts_tiles.png, Z:\art-sources\tiles\atlas_build.py; plots.cpp binds it). Anything
@@ -48,6 +52,8 @@ float vn(vec2 p)
     return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 float fbm(vec2 p) { return 0.5 * vn(p) + 0.3 * vn(p * 2.13 + 7.1) + 0.2 * vn(p * 4.37 + 3.3); }
+// fbm scrolled along +y by s cells per octave; vn repeats every 289 cells, so an s wrapped at 289 does not jump (#4843).
+float fbmDrift(vec2 p, vec3 s) { return 0.5 * vn(p - vec2(0.0, s.x)) + 0.3 * vn(p * 2.13 + 7.1 - vec2(0.0, s.y)) + 0.2 * vn(p * 4.37 + 3.3 - vec2(0.0, s.z)); }
 // 0 inside a groove of half-width w (m) at distance d from its centre line, 1 outside; aa = m per pixel.
 float groove(float d, float w, float aa) { return smoothstep(w, w + aa, d); }
 // Distance to the nearest edge of a running-bond block pattern (rows of height rh, blocks of length bl,
@@ -241,10 +247,19 @@ void main()
     }
     float aa = max(max(fwidth(uv.x), fwidth(uv.y)), 1e-5);
     float spec, emit;
-    vec3 albedo = surface(pat, base, uv, ln, aa, spec, emit);
-    // Detail fades past ~1 cm per pixel; a tile's mips already average it, so it holds to ~10 cm (#2672 batch H).
-    bool tiled = partTiles() && tileSlot(pat, ln) >= 0;
-    albedo = mix(albedo, base, tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0));
+    vec3 albedo;
+    if (farSolid != 0) {
+        // (#3564) Far sections: the solid vertex colour, no pattern, no tile lookup. surface()'s defaults for an
+        // untextured part (line 100): spec 0.08, emit 0.
+        albedo = base;
+        spec = 0.08;
+        emit = 0.0;
+    } else {
+        albedo = surface(pat, base, uv, ln, aa, spec, emit);
+        // Detail fades past ~1 cm per pixel; a tile's mips already average it, so it holds to ~10 cm (#2672 batch H).
+        bool tiled = partTiles() && tileSlot(pat, ln) >= 0;
+        albedo = mix(albedo, base, tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0));
+    }
 
     vec3 n = normalize(fragNormal);
     if (translucent != 0 && !gl_FrontFacing) n = -n; // the far side of a pane or field, seen through its near side
@@ -256,7 +271,7 @@ void main()
         if (b < 0.0) sunVis *= smoothstep(sunOccluder.w - max(sunOccluder.w * 0.04, -b * 0.03), sunOccluder.w + max(sunOccluder.w * 0.04, -b * 0.03), sqrt(max(c + sunOccluder.w * sunOccluder.w - b * b, 0.0)));
     }
     float ndl = max(dot(n, sunDir), 0.0);
-    float sun = sunVis * ndl * (ndl > 0.0 ? sunShadowNormal(fragPosition, n, sunDir, 4) : 0.0) * fragSun;
+    float sun = sunVis * ndl * (ndl > 0.0 ? sunShadowNormal(fragPosition, n, sunDir, 4) : 0.0) * fragSun * sunGate(1.0 - fragShut, 0.0, 1.0); // Minimal: none under a block or deep under ground (not fragSky: it holds corner occlusion)
     vec3 v = normalize(viewPos - fragPosition);
     float specular = pow(max(dot(n, normalize(sunDir + v)), 0.0), mix(16.0, 96.0, spec)) * spec * 0.6 * sun;
     vec3 color = albedo * ((hemiOn() ? hemiAmbient(ambient, n) * 1.4 : ambient * (1.4 + 0.3 * n.y)) * fragSky + vec3(1.0, 0.96, 0.88) * sunTint() * sun + lampLight(fragPosition, n)) + vec3(specular)
@@ -270,8 +285,8 @@ void main()
         // mesher stops at 2 m strides).
         vec3 tint = base;
         float fres = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 3.0);
-        vec3 q = fragLocal + vec3(0.0, -0.35 * time, 0.0);
-        float band = fbm(vec2(q.x + q.z, q.y) * 1.5 + 2.0 * fbm(vec2(q.z - q.x, q.y) * 0.5));
+        vec3 q = fragLocal;
+        float band = fbmDrift(vec2(q.x + q.z, q.y) * 1.5 + 2.0 * fbmDrift(vec2(q.z - q.x, q.y) * 0.5, driftInner), driftOuter);
         float swirl = smoothstep(0.5, 0.72, band);
         color = color * 0.35 + tint * (0.5 + 2.2 * fres + 1.1 * swirl);
         fieldAlpha = clamp(0.1 + 0.6 * fres + 0.22 * swirl, 0.0, 0.85) * (1.0 - smoothstep(100.0, 150.0, dist));

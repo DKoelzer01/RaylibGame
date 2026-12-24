@@ -4,7 +4,9 @@
 #include "gameui.h"
 #include "inventory.h"
 #include "net.h"
+#include "netproto.h"
 #include "player.h"
+#include "ranged.h"
 #include "scene.h"
 #include "voxel.h"
 #include "world.h"
@@ -16,7 +18,6 @@
 #include <cmath>
 
 namespace {
-constexpr float kThrowSpeed = 12.0f; // m/s off the hand (GUESS: a few metres' lob, ~15 m on the flat)
 constexpr float kLift = 0.25f;       // m: the light's cell is taken this far above the flare, off the floor it lies on
 
 struct Flare {
@@ -51,17 +52,19 @@ void Flares_Throw(Planetoid& body, const DVec3& from, Vector3 velocity, float bu
 bool Flares_ThrowFromPlayer(Scene& world, float burnSeconds) {
     Planetoid* body = player.nearest;
     if (!body || !body->field || inventory.count("flare") <= 0) return false;
-    if (gNetRole == NetRole::Client) { // (#2062) not replicated yet: a client's inventory is the server's
-        GameUI_Toast("Flares work in single player and on a host for now");
-        Audio_Play(Sfx::Error, 0.3f);
-        return false;
-    }
     const DVec3 eye = body->toLocalRenderD(world.camera.position, world.renderOrigin);
     const Vector3 look = body->dirToLocal(Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)));
     // A little upward lob on the view, from just in front of the eye.
     const Vector3 dir = Vector3Normalize(Vector3Add(look, Vector3Scale(UpOf(eye), 0.2f)));
+    if (gNetRole == NetRole::Client) { // (#2079) the host adjudicates; its inventory delta is the truth
+        if (!gFireRequest) return false;
+        MsgFire f;
+        f.body = body->netId; f.pos = eye + Vector3Scale(look, 0.4f); f.dir = dir; f.item = "flare";
+        gFireRequest(f);
+        return true;
+    }
     if (!inventory.remove("flare", 1)) return false;
-    Flares_Throw(*body, eye + Vector3Scale(look, 0.4f), Vector3Scale(dir, kThrowSpeed), burnSeconds);
+    Flares_Throw(*body, eye + Vector3Scale(look, 0.4f), Vector3Scale(dir, kFlareThrowSpeed), burnSeconds);
     Audio_Play(Sfx::Build, 0.4f, 1.6f);
     return true;
 }

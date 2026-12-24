@@ -46,13 +46,14 @@ struct WorldProfile {
     bool erosion = true;
     bool foliage = true;
     bool planetPalette = true;
-    // Air (#1274: declared here; rocket.cpp drag and frames.cpp's "in orbit" altitude keep their own 35 km until
-    // Plan 11 F5 moves them onto this, see #667).
+    // Air (#1274: declared here; rocket.cpp drag and frames.cpp's frame line keep their own 35 km air top
+    // until Plan 11 F5 moves them onto this, see #667; "in orbit" is kRocketOrbitAltitude, 40 km, rocket.h, #3693).
     bool hasAir = true;
     float airTop = 35000.0f, airScaleHeight = 4000.0f, airDensity = 1.2f;
     // Sky (Scene::Atmosphere): drawn when hasSky.
     bool hasSky = true;
     float skyHeight = 25000.0f, hazeHeight = 8000.0f, cloudHeight = 1500.0f;
+    float hazeViewScale = 1.0f;  // (#3713) aerial-perspective view-distance scale, worlds/<name>.txt key `aerial`
     bool allBiomes = true;
     std::vector<std::string> biomes;  // when !allBiomes
     std::vector<std::string> resources, hazards;

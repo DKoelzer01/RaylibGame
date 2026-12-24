@@ -23,7 +23,7 @@ Hard rules (each has its card; read the card before relying on the rule):
 4. Line order in bodies.txt sets seeds, body netIds and ring numbers: append, don't reorder, don't rename a body.
    A ring rock's index is its identity. (`space.invariant-bodies-file-order`, `space.invariant-ring-rock-index`,
    `space.bodies-data`)
-5. A new PartType goes directly before `Count` and takes a reserved `kNetProtocol` number: the network sends the
+5. A new PartType goes directly before `Count` and adds a `src/engine/protocol/<issue>-<slug>.txt` file: the network sends the
    enum number. Follow the recipe; it is a manual change, not a code_worker chunk. New BodyKind values go at the
    end too. (`space.recipe-add-part-type`, `space.invariant-append-only-kinds`)
 6. Rocket and station netIds are allocated once and saved; never key anything saved or sent by `Planetoid::id`.
@@ -46,8 +46,8 @@ Hard rules (each has its card; read the card before relying on the rule):
 12. Rockets and stations are not networked: a client does not see the host's rocket. Only bodies, pad parts and
     hatch toggles cross the wire. (`space.contract-multiplayer`)
 13. A scenario player on Luna or in orbit dies of vacuum after 60 s: keep it aboard, in a sealed room, or topped
-    up. Every `rocket/*` scenario and the `--test-rocket`, `-station`, `-ring` benches need this PC and the machine
-    slot; `space/*` scenarios run on the runner. (`space.gotcha-vacuum-in-scenarios`, `space.test-map-scenarios`,
+    up. Every `rocket/*` scenario and the `--test-rocket`, `-station`, `-ring` benches need a GPU: run them as a gpu-job (`gpu_job_add`; historical: PC era: "this PC and the machine
+    slot"); `space/*` scenarios run on the runner. (`space.gotcha-vacuum-in-scenarios`, `space.test-map-scenarios`,
     `space.test-map-benches`, `space.test-map-ring-bench`)
 14. Quest event names and tier ids are Progression's interface: don't rename them. "launch" also counts undocks.
     Milestones are allowed only on tiers 3 to 8. (`space.contract-progression-tiers`,

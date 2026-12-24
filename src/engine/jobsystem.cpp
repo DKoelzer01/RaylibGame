@@ -45,6 +45,10 @@ const char* JobTagName(JobTag t) {
 
 static thread_local JobTag tNextTag = JobTag::Other;
 void JobSystem::tagNext(JobTag t) { tNextTag = t; }
+static thread_local bool tBackgroundJob = false; // set per job by workerLoop
+bool JobSystem::inBackgroundJob() { return tBackgroundJob; }
+JobSystem::BackgroundScope::BackgroundScope() : was(tBackgroundJob) { tBackgroundJob = true; }
+JobSystem::BackgroundScope::~BackgroundScope() { tBackgroundJob = was; }
 
 void JobSystem::submit(float priority, std::function<void()> fn, bool background, JobTag tag) {
     if (tag == JobTag::Other) tag = tNextTag;
@@ -90,6 +94,7 @@ void JobSystem::workerLoop() {
             jobs.pop();
             active++; // under the lock, so idle() never sees queued==0 && running==0 mid-handoff
         }
+        tBackgroundJob = !fg;
         fn();
         ++finished; // before active drops: done + queued + running never dips mid-handoff
         active--;
@@ -101,6 +106,7 @@ void JobSystem::workerLoop() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <chrono>
+#include <string>
 
 // (#1671) A pool job that fans out into parts must finish with a single worker (that worker is the job itself): the old
 // submit-and-spin pattern waited forever for helpers no thread could run.
@@ -119,6 +125,42 @@ TEST(JobSystem, ParallelPartsFromInsideAJobWithOneWorker) {
 }
 
 // Helpers dropped before they start (unloadWorld's clearQueued): the caller runs their parts.
+TEST(JobSystem, ParallelPartsOfABackgroundJobStayBackground) {
+    std::atomic<int> foregroundSeen{ 0 }, parts{ 0 };
+    std::atomic<bool> done{ false };
+    { // one worker: the helpers stay queued while the job runs
+        JobSystem js(1);
+        js.submit(1.0f, [&] {
+            ParallelParts(js, 4, [&](int) { ++parts; if (!js.foregroundIdle()) ++foregroundSeen; }, 0.0f, JobTag::Other);
+            done.store(true);
+        }, true);
+        while (!done.load()) std::this_thread::yield();
+    }
+    EXPECT_EQ(parts.load(), 4);
+    EXPECT_EQ(foregroundSeen.load(), 0);
+    { // two workers, one part each: what the helper's part fans out is background too
+        JobSystem js(2);
+        std::atomic<int> arrived{ 0 };
+        done.store(false);
+        js.submit(1.0f, [&] {
+            ParallelParts(js, 2, [&](int) {
+                ++arrived;
+                while (arrived.load() < 2) std::this_thread::yield();
+                ParallelParts(js, 4, [&](int) { if (!js.foregroundIdle()) ++foregroundSeen; }, 0.0f, JobTag::Other);
+            }, 0.0f, JobTag::Other);
+            done.store(true);
+        }, true);
+        while (!done.load()) std::this_thread::yield();
+    }
+    EXPECT_EQ(foregroundSeen.load(), 0);
+    // from a thread that runs no background job the helpers are foreground, as before
+    JobSystem js(1);
+    std::atomic<bool> release{ false };
+    js.submit(1.0f, [&] { while (!release.load()) std::this_thread::yield(); }, true);
+    ParallelParts(js, 2, [&](int) { EXPECT_FALSE(js.foregroundIdle()); }, 0.0f, JobTag::Other);
+    release.store(true);
+}
+
 TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
     JobSystem js(1);
     std::atomic<bool> release{ false };
@@ -190,18 +232,25 @@ TEST(JobSystem, ParallelPartsBarrierLateNotifier) {
 }
 
 // (#4052) The machine-wide cap: 2 hardware threads leave the main/render thread the only one.
+// (#4285) Hermetic: remove the runner's RAYLIBGAME_JOB_THREADS (selfhosted_env.sh:44), which outranks the cap.
 TEST(JobSystem, CpuThreadsCapsWorkerCount) {
+    const std::string jobWas = getenv("RAYLIBGAME_JOB_THREADS") ? getenv("RAYLIBGAME_JOB_THREADS") : "";
+    const std::string cpuWas = getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : "";
 #ifdef _WIN32
+    _putenv_s("RAYLIBGAME_JOB_THREADS", ""); // an empty value removes it
     _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
 #else
+    unsetenv("RAYLIBGAME_JOB_THREADS");
     setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
 #endif
     JobSystem js(0);
     EXPECT_EQ(js.threadCount(), 1u); // cap 2 -> one worker, one thread left for main
 #ifdef _WIN32
-    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+    _putenv_s("RAYLIBGAME_JOB_THREADS", jobWas.c_str());
+    _putenv_s("RAYLIBGAME_CPU_THREADS", cpuWas.c_str());
 #else
-    unsetenv("RAYLIBGAME_CPU_THREADS");
+    if (!jobWas.empty()) setenv("RAYLIBGAME_JOB_THREADS", jobWas.c_str(), 1); else unsetenv("RAYLIBGAME_JOB_THREADS");
+    if (!cpuWas.empty()) setenv("RAYLIBGAME_CPU_THREADS", cpuWas.c_str(), 1); else unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
 }
 
@@ -215,5 +264,37 @@ TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
     EXPECT_DOUBLE_EQ(LoadBudgetScale(16), 1.0);
     EXPECT_GE(LoadBudgetScale(0), 1.0);
     EXPECT_GE(LoadBudgetScale(-4), 1.0);
+}
+
+// (#4089) The budget is counted from the screen's start, so a screen that has prepared the spawn ring keeps
+// the ring's budget after the ring completes: a ring that took longer than 20 s must not time out on its last frame.
+TEST(LoadBudgetScale, KeepsTheRingBudgetAfterTheRingCompletes) {
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(true, true, 4), 180.0);
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, true, 4), 180.0);
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, true, 16), 90.0);
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, false, 4), 40.0); // a spawn or teleport with no ring
+    EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, false, 16), 20.0);
+}
+
+// (#4089) cap-4 regression guard: the pool RAYLIBGAME_CPU_THREADS=4 makes is 3 workers and the
+// preload ring keeps more builds in flight than that, each fanning out from inside a pool job
+// and waiting at a barrier (the ParallelParts shape, #1671). A job that waits on a job needing
+// a free worker never finishes; this passes only if every barrier passes inside the bound,
+// because the caller pulls its parts itself.
+TEST(JobSystem, PreloadFanOutWithThreeWorkers) {
+    JobSystem js(3); // the worker count CpuThreads() 4 makes (the pool leaves one thread for main)
+    js.setBackgroundFrom(1e7f); // kBackgroundPriority in world.h: ring builds are background (#296)
+    constexpr int kRings = 6; // more ring builds in flight than workers
+    constexpr int kParts = 8;
+    std::atomic<int> partsDone{ 0 }, ringsDone{ 0 };
+    for (int r = 0; r < kRings; ++r)
+        js.submit(1e7f, [&] {
+            ParallelParts(js, kParts, [&](int) { partsDone.fetch_add(1); }, 1e7f, JobTag::RingCollect);
+            ringsDone.fetch_add(1);
+        }, true, JobTag::RingCollect);
+    const auto t0 = std::chrono::steady_clock::now(); // bound: trivial parts take ms; the #4089 stall ran 200-480 s
+    while (ringsDone.load() < kRings && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) std::this_thread::yield();
+    EXPECT_EQ(ringsDone.load(), kRings);
+    EXPECT_EQ(partsDone.load(), kRings * kParts); // every part ran exactly once
 }
 #endif

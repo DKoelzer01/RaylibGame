@@ -2,7 +2,8 @@
 // build; without one the scenario notes SKIP and passes) and one in-process client, "belter", joins. Near its spawn the
 // server builds factory/belts' layout (two chests, a thin belt between them) and loads 40 stone; the client gets the plot's
 // belts as a snapshot, then every belt step's events (BeltSteps), and its replica checks the server's checksum after each
-// message. Checked: (1) the replica follows the moving stone with no drift, (2) a replica made to drift (an item dropped)
+// message. (#3814) Two more chests and a tube carry 40 dirt the same way, replayed from the same messages.
+// Checked: (1) the replica follows the moving stone and dirt packets with no drift, (2) a replica made to drift (an item dropped)
 // asks for a snapshot (BeltResync) and is whole again. Belts aren't drawn yet (#2053): the camera shows the two chests.
 #include "scenario.h"
 #include "buildtool.h"
@@ -36,10 +37,13 @@ struct State {
     double t0 = 0.0;
     Plot* plot = nullptr;
     uint64_t bodyId = 0, bodyNet = 0;
-    int chestA = -1;
+    int chestA = -1, chestC = -1;
+    int maxPackets = 0;                // (#3814) the most packets the replica held in its tubes at once
+    bool namedDirt = false;
     bool skip = false, drifted = false;
     int64_t firstStep = -1;            // the replica's step when it first had the belt
     int maxItems = 0;                  // the most items the replica held on its belts at once
+    bool namedStone = false;           // (#3539) the client named an item on the replica's belt "stone" on some frame
     int snapshotsBefore = 0, resyncsBefore = 0;
     int64_t stepAtDrift = 0;
 } S;
@@ -54,6 +58,7 @@ bool ClientFrame(ScenarioCtx& c) {
 }
 void Look(ScenarioCtx& c) { if (S.plot) c.camera(S.plot->toBody({ 4.0f, 4.0f, 6.0f }), S.plot->toBody({ 4.0f, 0.5f, 0.5f }), S.plot->up); }
 int ItemsOn(const BeltReplica& r) { int n = 0; for (const BeltLine& l : r.lines()) n += (int)l.items.size(); return n; }
+int PacketsIn(const BeltReplica& r) { int n = 0; for (const TubeLine& l : r.tubes()) n += (int)l.packets.size(); return n; }
 }
 
 SCENARIO("net/belts") {
@@ -65,8 +70,8 @@ SCENARIO("net/belts") {
     s.step("join as belter", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.cl.state == NetClient::State::Idle) { NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", kPort), "belter"); S.t0 = c.clock; }
@@ -108,6 +113,14 @@ SCENARIO("net/belts") {
         while (xb > 0 && S.plot->partAt({ xb - 1, 0, 0 }) == chestB) --xb;
         ConduitRun run; run.material = "basic"; run.points = { { xa * 8 + 6, 0, 4 }, { xb * 8, 0, 4 } };
         c.check("the belt added to the plot", S.plot->addBelt(run) > 0);
+        // (#3814) The same pair again 4 cells north, joined by a tube.
+        const bool more = BuildTool_Place(*b, *S.plot, { PartType::Chest, { 0, 0, 4 }, 0 }, false)
+                       && BuildTool_Place(*b, *S.plot, { PartType::Chest, { 6, 0, 4 }, 0 }, false);
+        S.chestC = S.plot->partAt({ 0, 0, 4 });
+        if (!c.check("two more chests placed", more && S.chestC >= 0)) return true;
+        ConduitRun tube; tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2;
+        tube.points = { { xa * 8 + 6, 0, 36 }, { xb * 8, 0, 36 } };
+        c.check("the tube added to the plot", S.plot->addRun(tube) > 0);
         Factory::Sync(c.world);
         Look(c);
         return true;
@@ -120,6 +133,7 @@ SCENARIO("net/belts") {
         c.waitingFor("the factory has the plot (chest A's view)");
         if (!Factory::View(S.bodyId, S.plot->id, S.chestA).valid) return false;
         Factory::Insert(S.bodyId, S.plot->id, S.chestA, "stone", 40);
+        Factory::Insert(S.bodyId, S.plot->id, S.chestC, "dirt", 40);
         return true;
     });
     s.step("the client's replica follows the stone, no drift", 30.0, [](ScenarioCtx& c) {
@@ -132,14 +146,18 @@ SCENARIO("net/belts") {
         if (!r || r->lines().empty()) return false;
         if (S.firstStep < 0) S.firstStep = r->step();
         S.maxItems = std::max(S.maxItems, ItemsOn(*r));
+        for (const auto& line : r->lines()) for (const auto& it : line.items) if (S.cl.belts.itemName(it.item) == "stone") S.namedStone = true;
+        S.maxPackets = std::max(S.maxPackets, PacketsIn(*r));
+        for (const auto& line : r->tubes()) for (const auto& p : line.packets) if (S.cl.belts.itemName(p.item) == "dirt") S.namedDirt = true;
         if (r->needResync()) { c.fail(TextFormat("the replica drifted at step %lld", (long long)r->step())); return true; }
         if (r->step() - S.firstStep < 120) return false; // 6 s of belt steps: the stone loads (one per 3 ticks) and rides
         c.note(TextFormat("replica at step %lld (from %lld), %d snapshots, %d step messages, %d resyncs, at most %d items on the belt",
                           (long long)r->step(), (long long)S.firstStep, S.cl.belts.snapshots, S.cl.belts.stepMsgs, S.cl.belts.resyncs, S.maxItems));
         c.eq("the replica asked for no snapshot", S.cl.belts.resyncs, 0);
         c.gt("stone rode the replica's belt (most items at once)", S.maxItems, 3);
-        c.check("the client knows the stone's name", S.cl.belts.itemName(r->lines()[0].items.empty() ? -1 : r->lines()[0].items[0].item) == "stone"
-                                                       || S.maxItems > 0, "named with the snapshot or steps");
+        c.check("the client knows the stone's name", S.namedStone, "an item on the replica's belt named stone on some frame (#3539: was OR-ed with maxItems > 0, always true)");
+        c.gt("packets rode the replica's tube (most at once)", S.maxPackets, 0);
+        c.check("the client knows the dirt's name", S.namedDirt, "a packet in the replica's tube named dirt on some frame");
         c.gt("step messages heard", S.cl.belts.stepMsgs, 30);
         c.lt("the replica plays close behind the server (steps queued)", (double)(r->received() - r->step()), 2.0 * BeltReplica::kPlayout + 1.0);
         return true;
@@ -153,6 +171,7 @@ SCENARIO("net/belts") {
         if (!r) { c.fail("the replica is gone"); return true; }
         if (!S.drifted) { // the replica's own state with the front item dropped (or one added): the next checksum differs
             BeltSyncSnapshot bad; bad.epoch = r->epoch(); bad.step = r->step(); bad.runs = r->runs(); bad.lines = r->lines();
+            bad.tubeRuns = r->tubeRuns(); bad.tubes = r->tubes();
             BeltLine& l = bad.lines[0];
             if (!l.items.empty()) { const int64_t g = l.items.front().gap; l.items.pop_front(); if (!l.items.empty()) l.items.front().gap += g; }
             else Belt_TryInsert(l, 1, 0);

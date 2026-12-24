@@ -1,6 +1,8 @@
 #include "locallights.h"
 #include "lightgrid.h"
 #include "gpumem.h"
+#include "profiler.h"
+#include "uniformcache.h"
 #include "external/glad.h"
 #include <raymath.h>
 #include <rlgl.h>
@@ -35,6 +37,8 @@ namespace {
         return ((uint64_t)(bx & m)) | ((uint64_t)(by & m) << 21) | ((uint64_t)(bz & m) << 42);
     }
     int PosMod(int v, int m) { const int r = v % m; return r < 0 ? r + m : r; }
+    // Bytes the tile texture upload sends for a tx x ty grid of tiles (#4850): (kLightsPerTile + 1) ints per tile.
+    size_t TileUploadBytes(int tx, int ty) { return (size_t)tx * (kLightsPerTile + 1) * (size_t)ty * sizeof(int); }
 }
 
 static_assert(sizeof(LightCell) == 4, "the grid uploads LightCell arrays as GL_RGBA bytes");
@@ -117,6 +121,7 @@ void LocalLights_Upload(const std::vector<LocalLight>& lights, Vector3 cameraPos
     glGetIntegerv(GL_VIEWPORT, vp);
     const int w = std::max(1, (int)vp[2]), h = std::max(1, (int)vp[3]);
     const int tx = (w + kLightTileSize - 1) / kLightTileSize, ty = (h + kLightTileSize - 1) / kLightTileSize;
+    { PROFILE_SCOPE("locallights: tile rebuild");
     // The nearest lights that can reach the view.
     std::vector<std::pair<float, int>> order;
     order.reserve(lights.size());
@@ -166,6 +171,8 @@ void LocalLights_Upload(const std::vector<LocalLight>& lights, Vector3 cameraPos
                 maxPerTile = std::max(maxPerTile, t[0]);
             }
     }
+    }
+    { PROFILE_SCOPE("locallights: texture upload");
     if (!lightTex) {
         glGenTextures(1, &lightTex);
         glBindTexture(GL_TEXTURE_2D, lightTex);
@@ -189,24 +196,28 @@ void LocalLights_Upload(const std::vector<LocalLight>& lights, Vector3 cameraPos
     glBindTexture(GL_TEXTURE_2D, tileTex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tx * (kLightsPerTile + 1), ty, GL_RED_INTEGER, GL_INT, tileData.data());
+    Profiler_Counter("local-light tile bytes", (double)TileUploadBytes(tx, ty));
     glBindTexture(GL_TEXTURE_2D, 0);
     // Bound once for the frame: nothing else uses these units.
     glActiveTexture(GL_TEXTURE0 + kLightUnit); glBindTexture(GL_TEXTURE_2D, lightTex);
     glActiveTexture(GL_TEXTURE0 + kTileUnit); glBindTexture(GL_TEXTURE_2D, tileTex);
     glActiveTexture(GL_TEXTURE0);
+    }
 }
 
 void LocalLights_Bind(Shader& sh) {
     const int lu = kLightUnit, tu = kTileUnit;
     const int info[4] = { tilesX, kLightTileSize, uploaded, kLightsPerTile + 1 };
-    const int locL = GetShaderLocation(sh, "localLightTex"), locT = GetShaderLocation(sh, "localTileTex"), locI = GetShaderLocation(sh, "localTileInfo");
+    static UniformLocs<6> cache; // (#4854) this runs once per translucent item
+    const int* loc = cache.get(sh, { "localLightTex", "localTileTex", "localTileInfo", "lightGridTex", "lightGridFromRender", "lightGridInfo" });
+    const int locL = loc[0], locT = loc[1], locI = loc[2];
     if (locL >= 0) SetShaderValue(sh, locL, &lu, SHADER_UNIFORM_INT);
     if (locT >= 0) SetShaderValue(sh, locT, &tu, SHADER_UNIFORM_INT);
     if (locI >= 0) SetShaderValue(sh, locI, info, SHADER_UNIFORM_IVEC4);
     // (#1739) The light grid. Its sampler gets unit 18 even while off: two sampler types on unit 0 fail on strict drivers.
     const int gu = kGridUnit;
     const float off[4] = { 0, 0, 0, 0 };
-    const int locG = GetShaderLocation(sh, "lightGridTex"), locM = GetShaderLocation(sh, "lightGridFromRender"), locN = GetShaderLocation(sh, "lightGridInfo");
+    const int locG = loc[3], locM = loc[4], locN = loc[5];
     if (locG >= 0) SetShaderValue(sh, locG, &gu, SHADER_UNIFORM_INT);
     if (locM >= 0) glProgramUniformMatrix4fv(sh.id, locM, 1, GL_FALSE, gridMat);
     if (locN >= 0) SetShaderValue(sh, locN, gridOn ? gridInfo : off, SHADER_UNIFORM_VEC4);
@@ -214,3 +225,33 @@ void LocalLights_Bind(Shader& sh) {
 
 int LocalLights_Count() { return uploaded; }
 int LocalLights_MaxPerTile() { return maxPerTile; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+TEST(UniformLocs, OneLookupPerNamePerProgramPerFrame) {
+    // #4854: 150 translucent items sharing a program cost one lookup per name per frame, not one per item.
+    UniformLocs<2> cache;
+    int lookups = 0;
+    auto lookup = [&](const char* n) { ++lookups; return n[0] == 'a' ? 3 : 4; };
+    for (int item = 0; item < 150; ++item) {
+        const int* loc = cache.get(7u, { "a", "b" }, lookup);
+        EXPECT_EQ(loc[0], 3);
+        EXPECT_EQ(loc[1], 4);
+    }
+    EXPECT_EQ(lookups, 2);
+    cache.get(8u, { "a", "b" }, lookup); // a second program
+    cache.get(7u, { "a", "b" }, lookup); // the first is still held
+    EXPECT_EQ(lookups, 4);
+    ++gUniformFrame; // a new frame (a reload may have reused the id): fetched again
+    cache.get(7u, { "a", "b" }, lookup);
+    EXPECT_EQ(lookups, 6);
+}
+
+TEST(LocalLights, TileUploadBytes) {
+    // #4850: the tile texture upload size. 1080p viewport: tx=120, ty=68 tiles of (kLightsPerTile + 1) ints.
+    EXPECT_EQ(TileUploadBytes(120, 68), (size_t)522240); // 120 * 16 * 68 * 4 bytes
+    EXPECT_EQ(TileUploadBytes(1, 1), (size_t)(kLightsPerTile + 1) * sizeof(int));
+    EXPECT_EQ(TileUploadBytes(0, 0), (size_t)0);
+}
+#endif

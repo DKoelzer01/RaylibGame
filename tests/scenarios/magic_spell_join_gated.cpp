@@ -75,8 +75,8 @@ SCENARIO("magic/spell-join-gated") {
     s.step("bob joins a fresh team with an empty tome and is given a plain wand", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) {
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {
@@ -235,9 +235,10 @@ SCENARIO("magic/spell-join-gated") {
             S.phase = 1; S.t0 = c.clock;
             return false;
         }
-        c.waitingFor(TextFormat("bob again: %s, %d FocusSlots", NetClient_StateName(S.bob2.state), S.bob2.focusSlotMsgs));
-        if (!(Joined(S.bob2) && S.bob2.focusSlotMsgs >= 2)) {
-            if (c.clock - S.t0 > 40.0) c.fail("bob did not join again and hear both slots within 40 s");
+        c.waitingFor(TextFormat("bob again: %s, %d FocusSlots, this run's book heard %d", NetClient_StateName(S.bob2.state), S.bob2.focusSlotMsgs, (int)S.bob2.focusBooksHeard.count(S.book)));
+        // (#3050) the join sends every book bob holds, older runs' too (#3060): wait for this run's, not for any two messages.
+        if (!(Joined(S.bob2) && S.bob2.focusSlotMsgs >= 2 && S.bob2.focusBooksHeard.count(S.book) != 0)) {
+            if (c.clock - S.t0 > 40.0) c.fail("bob did not join again and hear this run's book within 40 s");
             return false;
         }
         const uint32_t again = S.bob2.welcome.session;

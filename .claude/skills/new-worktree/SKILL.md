@@ -7,7 +7,7 @@ argument-hint: "[--no-build]"
 # New worktree setup
 
 ```bash
-bash .claude/skills/new-worktree/scripts/setup.sh            # configure + build (low priority, -j 4, waits out quiet windows)
+bash .claude/skills/new-worktree/scripts/setup.sh            # configure + build (low priority, -j 4, waits out quiet windows; historical: PC era, the Windows w64devkit/MinGW configure. On the Linux hosts build and test with `~/rg-sandbox/rb.sh <pushed-branch>`; Windows is built by hosted CI)
 bash .claude/skills/new-worktree/scripts/setup.sh --no-build # configure only
 ```
 

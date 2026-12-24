@@ -25,10 +25,12 @@ enum class Act : int {
     DropItem, SwapOffHand,                            // Q, F in the game window: drop from the slot under the mouse (Ctrl: the stack), swap it with the off hand (#862)
     LockOn,                                           // middle mouse: the soft lock-on on a creature, toggled (#1216)
     Dodge,                                            // unbound by default (Alt is free look): dodge toward the held direction (#1218)
+    ShapePicker,                                          // (#3406) hold Q: the build tool's shape picker panel (build mode)
     MagicSight,                                       // Y: magic sight: a tap shows or hides it, a hold studies what you look at (#1249; RAYLIBGAME_MAGIC)
     Cast,                                             // \: cast the selected spell, the second key (right click casts while a focus is held, #2596)
     SpellPrev, SpellNext,                             // [ and ]: the held focus's previous / next spell slot (#2596; RAYLIBGAME_MAGIC)
     Ability, // (#3433) ' (apostrophe): the held weapon family's bound ability
+    NudgeLeft, NudgeRight, NudgeForward, NudgeBack,   // arrows: build mode, move free decor (#3289)
     Count
 };
 
@@ -85,6 +87,7 @@ const char* PlayerInput_ActLabel(Act a);  // what Settings shows ("Move forward"
 bool PlayerInput_ActFromId(const char* id, Act& out);
 const char* PlayerInput_KeyName(int code); // "W", "Left Shift", "Mouse 1", ...
 int PlayerInput_PressedCode();            // a key or mouse button pressed this frame (rebinding), -1 none
+int PlayerInput_FirstCode(bool (*key)(int), bool (*mouse)(int)); // PressedCode over these devices (tests)
 bool PlayerInput_BindingPressed(Act a);   // its key went down this frame, whatever the gameplay input (menus, the game window)
 
 // (#895) A held button that just broke something (a part, a plant felled, a loose stone picked up) is used up: nothing else

@@ -1,6 +1,6 @@
 ---
 id: lighting.filemap-shaders
-title: File map: shaders and what includes what
+title: "File map: shaders and what includes what"
 kind: filemap
 area: lighting
 topics: [shaders, glsl, files]
@@ -38,7 +38,7 @@ World shaders are in `resources/` (`#version 330`); compute shaders in `resource
 | `atmosphere.fs` | skyphys | sky dome |
 | `depth.vs` / `depth.fs`, `trees.vs` / `tree_depth.fs` | wind (trees.vs) | shadow pass |
 
-Compute shaders with includes: `terrain_density.comp`, `fluid_step.comp`, `terrain_test.comp`, `half_test.comp`.
+Compute shaders with includes: `terrain_density.comp`, `terrain_test.comp` (`fluid_step.comp` and `half_test.comp` went with the GPU fluid sim, #4907).
 
 Also: far-sphere (`farsphere`), ring (`ring_rocks`, `ring_band`), `ward`, `waterfall` shaders, each a `HotShader` (farsphere in scene.h, the rest in their own .cpp); `particles.vs`, `instanced.vs`, `parts.vs`, `water.vs`, `lighting.vs` have no includes. The skybox uses plain `LoadShader`.
 
@@ -46,4 +46,5 @@ Also: far-sphere (`farsphere`), ring (`ring_rocks`, `ring_band`), `ward`, `water
 - An edit to `shadow.glsl` recompiles eight shaders and can break all of them: check the log for "failed to compile" after saving.
 - A uniform declared in an include must be set for every shader that includes it, or that shader reads zero.
 - The post-process shaders (tonemap, bloom, FXAA, exposure, Hi-Z) are not here: they are strings in `src/engine/scenetarget.cpp`.
+- Ore colours and patterns (resources/data/ores.txt, `Ores_ShaderTable`) reach lighting.fs only in `Scene::applyLightingShader` (`oreColour`, `orePattern`, `oreCount`): at setup and after a shader hot reload. A runtime palette change (`UiPalette_Set`, UI roles) does not re-upload them.
 - A terrain shader change that alters vertices or the density compute can break the GPU bit-exact terrain test; colour-only changes do not (`lighting.contract-terrain`).

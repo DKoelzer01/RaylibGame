@@ -441,6 +441,18 @@ std::string SpellError_Text(SpellError e) {
     return std::string(SpellError_Name(e)) + ": " + kErrorReasons[(int)e];
 }
 
+std::string Spell_ErrorLine(const std::vector<SpellIssue>& issues) {
+    for (const SpellIssue& i : issues)
+        if (!i.warning) return i.text.empty() ? SpellError_Text(i.code) : std::string(SpellError_Name(i.code)) + ": " + i.text;
+    return std::string();
+}
+
+SpellIssue Spell_ParseIssue(const std::string& parseError) {
+    for (int e = (int)SpellError::BadFormat; e <= (int)SpellError::NoUse; ++e)
+        if (parseError == SpellError_Name((SpellError)e)) return { (SpellError)e, -1, -1, false, "" };
+    return { SpellError::BadFormat, -1, -1, false, "This spell is from another version of the game." };   // UnknownVersion
+}
+
 bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssue>& issues) {
     issues.clear();
     if (!in.graph || !in.focus) return false;
@@ -880,6 +892,21 @@ TEST(SpellCompile, EveryCodeHasNamedText) {
     }
 }
 
+TEST(SpellCompile, ErrorLineNamesTheFirstErrorAndSkipsWarnings) {
+    std::vector<SpellIssue> issues = { { SpellError::Unreachable, 1, -1, true, "Not connected to Cast." } };
+    EXPECT_EQ(Spell_ErrorLine(issues), "");
+    issues.push_back({ SpellError::NoEffect, 1, -1, false, "Touch carries no effect." });
+    EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: Touch carries no effect.");
+    issues[1].text.clear();
+    EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: A carrier carries no effect.");
+}
+
+TEST(SpellCompile, ParseErrorsAreNamedOnce) {
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("BadFormat") }), "BadFormat: This spell can't be read.");
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("UnknownToken") }), "UnknownToken: Unknown part.");
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("UnknownVersion") }), "BadFormat: This spell is from another version of the game.");
+}
+
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {
     LoadAll();
     std::ifstream f("resources/data/spelltokens.txt");
@@ -1007,6 +1034,22 @@ TEST(SpellCompile, BurstTakesNoOnHitAndABoltMayHeal) {
     const Result r = Compile("g1/rt,bo,he/0.0-1,1.0-2");
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.steps[0].costTenths, 180);
+}
+
+TEST(SpellCompile, ModifiersDoNotCrossATrigger) {   // (#3695, user 2026-12-11) each trigger starts a fresh shot state
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result r = Compile("g1/rt,pw,rg,bo,bu,oh,br,bu/0.0-1,1.0-2,2.0-3,3.0-4,3.1-5,5.0-6,6.0-7");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 2u);
+    EXPECT_EQ(std::string(SpellTokens_All()[r.plan.nodes[0].carrier].code), "bo");
+    EXPECT_EQ(r.plan.nodes[0].mods.size(), 2u) << "the bolt wears the modifiers";
+    EXPECT_EQ(r.plan.nodes[0].powerPermille, 1500);
+    EXPECT_EQ(r.plan.nodes[1].parent, 0);
+    EXPECT_EQ(std::string(SpellTokens_All()[r.plan.nodes[1].carrier].code), "br");
+    EXPECT_TRUE(r.plan.nodes[1].mods.empty()) << "the on_hit payload starts a fresh shot state";
+    EXPECT_EQ(r.plan.nodes[1].powerPermille, 1000);
+    EXPECT_EQ(r.plan.nodes[1].reachDm, 40) << "the burst keeps its own reach, unmodified";
 }
 
 // (#2820; decisions.md 2026-11-30, question 6) The shipped touch finds players, so Touch -> Heal on a friend is legal.

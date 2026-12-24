@@ -205,7 +205,7 @@ TEST(LlmKernelAvx2, DotRowsQ8_0RaggedTokens) {
                     // Overwrite f16 scale (bytes 0-1 per block) to keep them finite
                     for (uint64_t b = 0; b < nblocks; ++b) {
                         lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-                        uint16_t v = static_cast<uint16_t>(0x2000 + (static_cast<uint8_t>(lcg >> 56) % 0x400));
+                        uint16_t v = static_cast<uint16_t>(0x2000 + ((lcg >> 32) % 0x400));
                         row[b * 34] = static_cast<uint8_t>(v & 0xFF);
                         row[b * 34 + 1] = static_cast<uint8_t>(v >> 8);
                     }

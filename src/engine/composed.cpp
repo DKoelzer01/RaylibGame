@@ -179,7 +179,30 @@ std::string MaterialOf(const std::string& id, const std::string& part) { // "<ma
     const std::string m = id.substr(0, id.size() - part.size() - 1);
     return Composed_Material(m) ? m : std::string();
 }
+struct AssemblySlotDef { std::string headPart; int headCount = 0, handleCount = 0, bindingCount = 0; };
+std::unordered_map<std::string, AssemblySlotDef> gSlots;
+bool gSlotsLoaded = false;
+void EnsureSlotsLoaded() { // (#1723) assembly_slots.txt: class | head part | head | handle | binding counts
+    if (gSlotsLoaded) return;
+    gSlotsLoaded = true;
+    std::ifstream f("resources/data/assembly_slots.txt");
+    if (!f) { LOG_ERROR("Composed", "assembly_slots.txt: not found\n"); return; }
+    std::string line;
+    while (std::getline(f, line)) {
+        line = Trim(line); if (line.empty() || line[0] == '#') continue;
+        const auto p = Split(line, '|'); if (p.size() < 5) continue;
+        gSlots[p[0]] = AssemblySlotDef{ p[1], atoi(p[2].c_str()), atoi(p[3].c_str()), atoi(p[4].c_str()) };
+    }
+}
 } // namespace
+
+bool Composed_SlotCounts(const std::string& cls, int& head, int& handle, int& binding) {
+    EnsureSlotsLoaded();
+    const auto it = gSlots.find(cls);
+    if (it == gSlots.end()) return false;
+    head = it->second.headCount; handle = it->second.handleCount; binding = it->second.bindingCount;
+    return true;
+}
 
 bool Composed_IsHeadPartOf(const std::string& cls, const std::string& itemId) {
     const ComposedClass* c = Composed_Class(cls);
@@ -217,6 +240,43 @@ std::string Composed_FromParts(const std::string& cls, const std::vector<std::st
     }
     if (head.empty()) return {};
     return Composed_MakeData(head, handle, binding, qualityPct);
+}
+
+bool Composed_Assemble(const std::string& cls, const AssemblySlots& slots, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
+    auto fail = [&](AssemblyWhy w) { if (why) *why = w; return false; };
+    const ComposedClass* c = Composed_Class(cls); // EnsureLoaded runs inside
+    EnsureSlotsLoaded();
+    const auto it = gSlots.find(cls);
+    if (!c || it == gSlots.end() || c->role == "armour") return fail(AssemblyWhy::WrongPart);
+    const AssemblySlotDef& d = it->second;
+    if (!slots.mods.empty()) return fail(AssemblyWhy::WrongPart); // mods stay hidden until mods exist
+    if (slots.head.empty()) return fail(AssemblyWhy::NoHead);
+    const std::string head = MaterialOf(slots.head, HeadPartName(*c));
+    if (head.empty()) return fail(AssemblyWhy::WrongPart);
+    if (slots.handle.empty()) return fail(AssemblyWhy::NotEnough); // every class needs a handle
+    const std::string handle = MaterialOf(slots.handle, "handle");
+    if (handle.empty()) return fail(AssemblyWhy::WrongPart);
+    std::string binding;
+    if (!slots.binding.empty()) {
+        if (d.bindingCount <= 0) return fail(AssemblyWhy::WrongPart); // no binding slot for this class
+        binding = MaterialOf(slots.binding, "binding");
+        if (binding.empty()) return fail(AssemblyWhy::WrongPart);
+    }
+    PackTable scratch;
+    Inventory after = inv.trial(scratch); // availability and room first, on a copy (#1449)
+    const int q = after.takeHeadParts(slots.head, d.headCount); // (#1613) forged heads first, plain count 100
+    if (q < 0 || !after.removeAmount(slots.handle, d.handleCount) ||
+        (!binding.empty() && !after.removeAmount(slots.binding, d.bindingCount))) return fail(AssemblyWhy::NotEnough);
+    int empty = 0; for (int k = 0; k < Inventory::kGrid; ++k) empty += after.grid()[k].empty() ? 1 : 0;
+    if (empty < 1) return fail(AssemblyWhy::NoRoom); // the copy needs a cell, as canCraft requires
+    const int quality = inv.takeHeadParts(slots.head, d.headCount);
+    inv.removeAmount(slots.handle, d.handleCount);
+    if (!binding.empty()) inv.removeAmount(slots.binding, d.bindingCount);
+    const int cell = inv.addInstance(cls, Composed_MakeData(head, handle, binding, std::max(quality, kComposedQualityMin)));
+    if (cell < 0) return fail(AssemblyWhy::NoRoom); // unreachable after the room check
+    out = inv.grid()[cell];
+    if (why) *why = AssemblyWhy::Ok;
+    return true;
 }
 
 ComposedStats Composed_Stats(const std::string& id, const std::string& data) {
@@ -309,11 +369,18 @@ int Composed_ConvertInventory(Inventory& inv, std::map<std::string, int>* wearUs
             auto it = wearUsed->find(s.id);
             if (it != wearUsed->end()) { if (it->second > 0) data = ItemData::SetInt(data, "w", it->second); wearUsed->erase(it); }
         }
-        const std::string old = s.id;
-        const int64_t extra = s.centi - 100; // tools hold one a cell; any more (an odd save) become copies of their own
+        const std::string old = s.id; // (#3551) the legacy id the copies come from
+        // (#3551) a corrupted record's count can be near 2^63 (an old per-material tool with a
+        // damaged count): make at most Inventory::kCells copies - the grid cannot hold more - and
+        // stop when a copy no longer fits. Decoding only; no save-format change.
+        const int64_t copies = std::min<int64_t>(std::max<int64_t>(s.centi - 100, 0) / 100, Inventory::kCells);
         s.id = cls; s.data = data; s.centi = 100;
         ++n;
-        for (int64_t k = extra; k >= 100; k -= 100) { ++inv.muted; inv.addInstance(cls, Composed_MakeData(ItemData::Get(data, "h"))); --inv.muted; ++n; }
+        for (int64_t k = 0; k < copies; ++k) {
+            ++inv.muted; const int cell = inv.addInstance(cls, Composed_MakeData(ItemData::Get(data, "h"))); --inv.muted;
+            if (cell < 0) break; // the grid is full; any more would not fit
+            ++n;
+        }
         (void)old;
     }
     return n;
@@ -474,6 +541,20 @@ TEST(Composed, ConvertInventoryMovesOldToolsAndTheirWear) {
     EXPECT_EQ(Composed_ConvertInventory(inv, &wear), 0) << "converting again does nothing";
 }
 
+// (#3551) A fuzzed save can carry a count far beyond what the grid holds: the copies are capped, not looped.
+// The 61st cell is the off hand (Inventory::kOffHand), which a tool copy never goes into, so the cap leaves 60.
+TEST(Composed, ConvertInventoryCapsACorruptedCount) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    inv.grid()[4] = { "stone_pickaxe", 4294967295LL };
+    inv.grid()[5] = { "iron_axe", (int64_t)9e18 };
+    const int n = Composed_ConvertInventory(inv, nullptr);
+    EXPECT_LE(n, Inventory::kCells + 2);
+    EXPECT_EQ(inv.count("stone_pickaxe") + inv.count("iron_axe"), 0);
+    EXPECT_EQ(inv.countInstances("tool_pickaxe") + inv.countInstances("tool_axe"), Inventory::kCells - 1);
+}
+
 TEST(Composed, AssemblyFromPartItems) {
     ASSERT_TRUE(Composed_Load());
     const std::string d = Composed_FromParts("tool_pickaxe", { "bronze_pick_head", "oak_planks", "wood_handle", "leather_binding" });
@@ -613,5 +694,101 @@ TEST(Composed, GemRowsMoveTheCopyStats) {
     const ComposedStats obs = Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "obsidian"));
     EXPECT_EQ(obs.durability, (int)std::lround(plain.durability * 0.85f));
     EXPECT_NEAR(obs.damage, plain.damage * 1.15f, 1e-3f);
+}
+
+TEST(Composed, AssembleFromSlots) { // (#1723) plain parts: the copy's record is what the slots say
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.add("bronze_pick_head", 1); inv.add("wood_handle", 2); inv.add("leather_binding", 2);
+    AssemblySlots s; s.head = "bronze_pick_head"; s.handle = "wood_handle"; s.binding = "leather_binding";
+    InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+    EXPECT_TRUE(Composed_Assemble("tool_pickaxe", s, inv, out, &why)); // 1 head, 2 handle, 2 binding
+    EXPECT_EQ(why, AssemblyWhy::Ok);
+    EXPECT_EQ(out.id, "tool_pickaxe");
+    EXPECT_EQ(ItemData::Get(out.data, "h"), std::string("bronze"));
+    EXPECT_EQ(ItemData::Get(out.data, "g"), std::string("wood"));
+    EXPECT_EQ(ItemData::Get(out.data, "b"), std::string("leather"));
+    EXPECT_EQ(ItemData::GetInt(out.data, "q", 0), 0); // plain heads: quality 100 is not stored
+    EXPECT_EQ(inv.count("bronze_pick_head"), 0);
+    EXPECT_EQ(inv.count("wood_handle"), 0);
+    EXPECT_EQ(inv.count("leather_binding"), 0);
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
+}
+
+TEST(Composed, AssembleHammerFromMetalHeads) { // (#1723) every metal head assembles a hammer
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    struct Case { const char* head; const char* material; };
+    const Case cases[] = {
+        {"bronze_hammer_head", "bronze"},
+        {"iron_hammer_head", "iron"},
+        {"steel_hammer_head", "steel"},
+    };
+    for (const Case& c : cases) {
+        Inventory inv;
+        inv.add(c.head, 1); inv.add("wood_handle", 1); inv.add("leather_binding", 2);
+        AssemblySlots s; s.head = c.head; s.handle = "wood_handle"; s.binding = "leather_binding";
+        InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+        ASSERT_TRUE(Composed_Assemble("tool_hammer", s, inv, out, &why)) << c.head; // row: 1 head, 1 handle, 2 bindings
+        EXPECT_EQ(why, AssemblyWhy::Ok) << c.head;
+        EXPECT_EQ(out.id, "tool_hammer") << c.head;
+        EXPECT_EQ(ItemData::Get(out.data, "h"), std::string(c.material)) << c.head;
+        EXPECT_EQ(ItemData::Get(out.data, "g"), std::string("wood")) << c.head;
+        EXPECT_EQ(ItemData::Get(out.data, "b"), std::string("leather")) << c.head; // the held binding, not the class default
+        EXPECT_EQ(ItemData::GetInt(out.data, "q", 0), 0) << c.head; // plain head: quality 100 not stored
+        EXPECT_EQ(inv.count(c.head), 0) << c.head;
+        EXPECT_EQ(inv.count("wood_handle"), 0) << c.head;
+        EXPECT_EQ(inv.count("leather_binding"), 0) << c.head;
+        EXPECT_EQ(inv.countInstances("tool_hammer"), 1) << c.head;
+    }
+}
+
+TEST(Composed, AssembleCarriesForgedHeadQuality) { // (#1613) the forged head's q carries into the copy
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.addInstance("steel_blade", ItemData::SetInt(std::string(), "q", 120)); // forged, taken first
+    inv.add("steel_blade", 1); // a plain head counts 100
+    inv.add("wood_handle", 1);
+    AssemblySlots s; s.head = "steel_blade"; s.handle = "wood_handle";
+    InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+    EXPECT_TRUE(Composed_Assemble("weapon_sword", s, inv, out, &why)); // 2 blades, 1 handle, no binding slot
+    EXPECT_EQ(why, AssemblyWhy::Ok);
+    EXPECT_EQ(ItemData::Get(out.data, "h"), std::string("steel"));
+    EXPECT_EQ(ItemData::GetInt(out.data, "q", 0), 110); // (120 + 100) / 2
+    EXPECT_EQ(ItemData::Get(out.data, "b"), std::string("iron")); // steel's default binding (tier >= 3)
+    EXPECT_EQ(inv.count("steel_blade"), 0);
+    EXPECT_EQ(inv.countInstances("steel_blade"), 0);
+    EXPECT_EQ(inv.countInstances("weapon_sword"), 1);
+}
+
+TEST(Composed, AssembleReasonsForMissingParts) { // (#1723) why says what is missing; inv unchanged on failure
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.add("stone_pick_head", 1);
+    AssemblySlots s; InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why)); // the head slot is empty
+    EXPECT_EQ(why, AssemblyWhy::NoHead);
+    s.head = "oak_planks"; // not a pick head
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::WrongPart);
+    s.head = "mystery_pick_head"; // unknown material
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::WrongPart);
+    s.head = "stone_pick_head"; // right head, but no handle parts held
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
+    EXPECT_EQ(inv.count("stone_pick_head"), 1); // nothing was consumed
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 0);
+    // NoRoom: the grid is full; the parts sit in the hotbar (cells kGrid..kSlots-1)
+    for (int k = 0; k < Inventory::kGrid; ++k) { inv.grid()[k].id = "stone"; inv.grid()[k].centi = 100; }
+    inv.grid()[Inventory::kGrid].id = "stone_pick_head"; inv.grid()[Inventory::kGrid].centi = 100;
+    inv.grid()[Inventory::kGrid + 1].id = "wood_handle"; inv.grid()[Inventory::kGrid + 1].centi = 200;
+    s.handle = "wood_handle";
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::NoRoom);
+    EXPECT_EQ(inv.count("stone_pick_head"), 1); // still untouched
 }
 #endif

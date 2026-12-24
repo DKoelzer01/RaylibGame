@@ -27,6 +27,12 @@ void Translucent_Submit(float distanceSq, std::function<void()> draw) {
     gItems.push_back({ distanceSq, std::move(draw) });
 }
 
+bool Translucent_BindOnce(const std::function<void(Shader&)>& bind, Shader& sh) {
+    if (!bind || gFrontPass) return false;
+    bind(sh);
+    return true;
+}
+
 void Translucent_SortOrder(const float* distanceSq, int n, int* order) {
     std::iota(order, order + n, 0);
     std::stable_sort(order, order + n, [&](int a, int b) { return distanceSq[a] > distanceSq[b]; });
@@ -72,5 +78,17 @@ TEST(Translucent, FlushOrderIsFarToNearAndStableForTies) {
     Translucent_SortOrder(d, 5, order);
     const int want[5] = { 1, 4, 0, 2, 3 };
     for (int i = 0; i < 5; ++i) EXPECT_EQ(order[i], want[i]) << "position " << i;
+}
+TEST(Translucent, LightingBindsOncePerItemNotPerPass) { // (#4865) 2 passes per item: 1 bind, was 2
+    int binds = 0;
+    const std::function<void(Shader&)> bind = [&](Shader&) { ++binds; };
+    Shader sh{};
+    for (int item = 0; item < 3; ++item) {
+        gFrontPass = false; Translucent_BindOnce(bind, sh);
+        gFrontPass = true;  Translucent_BindOnce(bind, sh);
+    }
+    gFrontPass = false;
+    EXPECT_EQ(binds, 3);
+    EXPECT_FALSE(Translucent_BindOnce(nullptr, sh));
 }
 #endif

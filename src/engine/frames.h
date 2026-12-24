@@ -14,7 +14,7 @@
 
 class Planetoid;
 
-// The switch (RAYLIBGAME_FRAMES=1): off by default until F2's gate passes; tests may set it.
+// The switch (RAYLIBGAME_FRAMES): on by default since F8a (#2114); a value starting with 0 (RAYLIBGAME_FRAMES=0) turns it off; tests may set it.
 bool Frames_On();
 void Frames_SetOn(bool on);
 

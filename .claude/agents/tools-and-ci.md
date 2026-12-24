@@ -28,8 +28,8 @@ Hard rules (each has its card; read the card before relying on the rule):
 5. Every scenario matches exactly one runner step or carries a local-only tag; a new scenario needs its tags, owner,
    map line and, if slow, the slow list. Do not reorder or add `--scenario tag:` lists without static check 5 in mind.
    (`tools-and-ci.invariant-scenario-one-runner-step`, `tools-and-ci.recipe-new-scenario-in-ci`)
-6. A script under `tools/` that fetches tests is-shallow first; no `--depth` fetch in the shared PC repository. Do
-   not run `tools/ci/ci_plan.sh` on the PC, `--dry` included. (`tools-and-ci.gotcha-shallow-fetch-in-shared-repo`)
+6. A script under `tools/` that fetches tests is-shallow first; no `--depth` fetch in a shared repository. Do
+   not run `tools/ci/ci_plan.sh` in one, `--dry` included (historical: PC era: "the shared PC repository", "on the PC"). (`tools-and-ci.gotcha-shallow-fetch-in-shared-repo`)
 7. `.sh` files are LF and must run under Git's bash, not busybox; never put a pipe between a gate and `&&`.
    (`tools-and-ci.gotcha-busybox-bash`, `tools-and-ci.prereview`)
 8. A run is judged from `ci_summary`, known or NEW, never from step colours or raw logs. A red scenario is known,
@@ -41,7 +41,7 @@ Hard rules (each has its card; read the card before relying on the rule):
    dispatched again repeats its verdict unless `force=true`. Timeouts on a loaded runner are not evidence; do not
    raise a deadline to pass one. (`tools-and-ci.selfhosted-workflow`, `tools-and-ci.recipe-runner-evidence`,
    `tools-and-ci.runner-slots-and-locks`)
-10. Protocol, save and bake versions are reserved before use; static_checks.sh enforces it. Name a static check as
+10. A wire change adds a protocol file and save and bake versions are reserved before use; static_checks.sh enforces both. Name a static check as
     well as its number (the numbers are not stable). (`tools-and-ci.contract-version-reservations`,
     `tools-and-ci.static-checks`)
 11. The run summary files and the scenario harness lines are contracts the MCP tools and the merge bot read: change
@@ -56,11 +56,11 @@ Hard rules (each has its card; read the card before relying on the rule):
     copies (user, 2026-12-04). (`tools-and-ci.gotcha-closing-keywords`, `tools-and-ci.hooks-user-level-runner`)
 14. Runner and deweyserver facts that are not in the repository (GPUs, runner count, repository variables, the
     deployed bot) are checked live or asked of Infrastructure, not recalled; repository text about them is stale in
-    places. Runner perf budgets only report: the PC is the perf authority.
+    places. Runner perf budgets only report: the PC was the perf authority (historical: PC era; the replacement authority is a gpu-job, devbox 2080 `mid`, with deweyserver UHD 630 as `budget`; baselines are still being re-recorded).
     (`tools-and-ci.runner-slots-and-locks`, `tools-and-ci.switch-self-hosted-enabled`,
     `tools-and-ci.switch-perf-budgets-enforce`)
-15. Nothing a tool starts on the PC takes focus, sends real input or shows a console window; running the game needs
-    the machine slot, one run at a time. (`tools-and-ci.invariant-agent-runs-leave-the-desktop-alone`,
+15. Nothing a tool starts takes focus, sends real input or shows a console window; running the game with a window
+    goes through a gpu-job (historical: PC era: it needed the machine slot on the PC, one run at a time). (`tools-and-ci.invariant-agent-runs-leave-the-desktop-alone`,
     `tools-and-ci.machine-slot`, `tools-and-ci.machine-guard`)
 
 When you learn something the cards lack or get wrong, `kb_propose` it before you report.

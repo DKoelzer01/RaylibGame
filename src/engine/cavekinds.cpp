@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 
 namespace {
@@ -35,6 +36,9 @@ std::string CaveKinds_Glsl() {
     s += Array("int", "kCK_wander", [](const CaveKindDef& k) { return std::to_string(k.wander); });
     s += Array("float", "kCK_crease", [](const CaveKindDef& k) { return F(k.crease); });
     s += Array("int", "kCK_slot", [](const CaveKindDef& k) { return std::to_string(k.slot); });
+    // (#2025) the merge radius from cavekinds.h; =0 -> the old plain min.
+    const char* mw = getenv("RAYLIBGAME_CAVE_MINWALL");
+    s += std::string("const float kSminK = ") + (mw && mw[0] == '0' ? std::string("0.0") : F(kSminK)) + ";\n";
     // CaveKind_Index, as in cavekinds.h
     s += "int caveKindIndex(float k) { int i = int(k + 0.5); return k < 0.5 ? 0 : i >= kCaveKindCount ? kCaveKindCount - 1 : i; }\n";
     return s;
@@ -42,8 +46,20 @@ std::string CaveKinds_Glsl() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include <cstdlib>
+namespace {
+// (#1883) w64devkit (MinGW) has _putenv_s but no setenv/unsetenv; one helper keeps the test portable.
+void SetEnvVar(const char* name, const char* value) { // value nullptr removes the variable
+#ifdef _WIN32
+    _putenv_s(name, value ? value : ""); // an empty value removes it on Windows
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+} // namespace
 TEST(CaveKinds, TodaysKindsAndTheirIndex) {
-    ASSERT_EQ(kCaveKindCount, 8);
+    ASSERT_EQ(kCaveKindCount, 9);
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Passage].name, "passage");
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Mouth].name, "mouth");
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Solid].name, "solid");
@@ -52,6 +68,7 @@ TEST(CaveKinds, TodaysKindsAndTheirIndex) {
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Sheet].name, "sheet");
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Geode].name, "geode");
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Fissure].name, "fissure");
+    EXPECT_STREQ(kCaveKinds[(int)CaveKind::Alcove].name, "Alcove");
     // the old inline tests: mouth 0.5 < k < 1.5, solid 1.5 < k < 2.5, hall k > 2.5, else passage
     EXPECT_EQ(CaveKind_Index(0.0f), 0);
     EXPECT_EQ(CaveKind_Index(1.0f), 1);
@@ -61,15 +78,24 @@ TEST(CaveKinds, TodaysKindsAndTheirIndex) {
     EXPECT_EQ(CaveKind_Index(5.0f), 5) << "a sheet cave";
     EXPECT_EQ(CaveKind_Index(6.0f), 6) << "a geode (#1474)";
     EXPECT_EQ(CaveKind_Index(7.0f), 7) << "a fault fissure (#1076)";
-    EXPECT_EQ(CaveKind_Index(9.0f), 7) << "past the last: the last";
+    EXPECT_EQ(CaveKind_Index(8.0f), 8) << "an alcove (#2528)";
+    EXPECT_EQ(CaveKind_Index(9.0f), 8) << "past the last: the last";
     EXPECT_EQ(CaveKind_Index(-1.0f), 0);
 }
 TEST(CaveKinds, TheGlslBlockReadsBackExactly) {
     const std::string g = CaveKinds_Glsl();
-    EXPECT_NE(g.find("const float kCK_outline[8] = float[](0.200000003, 0.400000006, 0.200000003, 0.200000003, 0.200000003, 0.200000003, 0.0, 0.200000003);"), std::string::npos) << g;
-    EXPECT_NE(g.find("const float kCK_fixedLevel[8] = float[](-1.0, 0.449999988, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0);"), std::string::npos) << g;
-    EXPECT_NE(g.find("const int kCK_solid[8] = int[](0, 0, 1, 0, 0, 0, 0, 0);"), std::string::npos) << g;
-    EXPECT_NE(g.find("const float kCK_crease[8] = float[](1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0);"), std::string::npos) << g << " (#2431: chambers' crease at half weight)";
-    EXPECT_NE(g.find("const int kCK_slot[8] = int[](0, 0, 0, 0, 0, 0, 0, 1);"), std::string::npos) << g << " (#1076: only the fissure)";
+    EXPECT_NE(g.find("const float kCK_outline[9] = float[](0.200000003, 0.400000006, 0.200000003, 0.200000003, 0.200000003, 0.200000003, 0.0, 0.200000003, 0.0);"), std::string::npos) << g;
+    EXPECT_NE(g.find("const float kCK_fixedLevel[9] = float[](-1.0, 0.449999988, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0);"), std::string::npos) << g;
+    EXPECT_NE(g.find("const int kCK_solid[9] = int[](0, 0, 1, 0, 0, 0, 0, 0, 0);"), std::string::npos) << g;
+    EXPECT_NE(g.find("const float kCK_crease[9] = float[](1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 0.0);"), std::string::npos) << g << " (#2431: chambers' crease at half weight)";
+    EXPECT_NE(g.find("const int kCK_slot[9] = int[](0, 0, 0, 0, 0, 0, 0, 1, 0);"), std::string::npos) << g << " (#1076: only the fissure)";
+}
+TEST(CaveKinds, TheGlslBlockCarriesSminK) {
+    SetEnvVar("RAYLIBGAME_CAVE_MINWALL", "0");
+    const std::string off = CaveKinds_Glsl();
+    EXPECT_NE(off.find("const float kSminK = 0.0;"), std::string::npos) << off;
+    SetEnvVar("RAYLIBGAME_CAVE_MINWALL", nullptr);
+    const std::string def = CaveKinds_Glsl();
+    EXPECT_NE(def.find("const float kSminK = 5.0;"), std::string::npos) << def;
 }
 #endif

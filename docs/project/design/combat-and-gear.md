@@ -101,7 +101,8 @@ and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m
   Each piece is a composed item of plate (hide to composite: protection), lining (fibre, wool, leather, fur: blunt
   padding and heat/cold) and fittings (durability). Flat armour = slot share (head 0.15, chest 0.40, legs 0.30, feet
   0.15) x (1 + 2 x plate hardness) x quality. Resistances from per-material profiles in data (metal good vs slash, poor
-  vs blunt; hide the reverse); total capped at ~95% per type; a full hide set gives ~50-60% mitigation; later space-age
+  vs blunt; hide the reverse); materials alone capped at 75% per type, affixes,
+  perks and wards raise it to 95% (#3687); a full hide set stays at ~42% (user, 2026-12-09); later space-age
   tech stacks further. Weight sets the load class: light under 15 kg, medium under 25, heavy above (guess); load
   classes cost stamina only, no speed penalty; servo legs lift one class. A gem in armour gives the matching
   resistance (ruby +0.15 heat). Suit modules add an energy shield (MV) and plating.
@@ -157,13 +158,14 @@ site states. Every number here is GUESS. Cross-references: underground.md, endga
 - T2 (iron, the 250 m edge): crossbow hunt - the crossbow item is new (not in items.txt today; crossbow is T2 per
   "Tier placement"); targets a cave_scavenger group (#1225, squad=1) and a tunnel_lurker. Reach 250 m: the middle-band
   edge; heat starts at 250 m and the cooling vest is T3 (underground.md), so T2 reaches 250 m without heat gear
-  (GUESS). The first boss and its lair: new - no boss creature exists in code; Plan 12 step 8 ("later variants and
-  the first boss") is not started (creatures.md). See Conflicts 1.
+  (GUESS). Surface ruins: sites built with the building generator (#3563) placed in the 250 m edge band (ruling
+  2026-12-11, decisions.md 'Explore sites'); surface ruin placement is new (worldgen/structures). GUESS.
 - T3 (steel, heat gear): 400 m under the cooling vest - cooling_vest exists (items.txt; suit_modules.txt: "heat
   rating 1: the middle band (250-500 m) without harm"). A ruin cache at 250-500 m - caches.txt and cache_openers.txt
   exist (#2072; ruling 2026-11-27: opens with grid power, a part or a tool; a key comes later); ruincache.cpp already
-  rolls rewards per band. Trial rank 1 - trials are not built; endgame.md GUESS puts trial keys at T5+, so a T3 trial
-  key is new (elites.txt already has a "trial" source row).
+  rolls rewards per band. First Terra rift sighting: locate and reach a natural rift (ley-storm eye or crystal arch, #3804); repair and jumping
+  stay at T4+ (#3804 rules short-hop rifts from T4-T6), so the T3 row is find-only. Rift placement is new (worldgen).
+  GUESS.
 
 ### Keystone rows
 The keystone system is the sibling issue; each row says what its check measures; all counts GUESS.
@@ -175,13 +177,13 @@ The keystone system is the sibling issue; each row says what its check measures;
 | explore_t1_sentinel | kill a ruin_sentinel inside a shallow ruin | 1 |
 | explore_t2_crossbow | kill a cave_scavenger and a tunnel_lurker with the crossbow | 1 each |
 | explore_t2_depth250 | reach 250 m depth | 1 |
-| explore_t2_boss | kill the first boss in its lair | 1 (gated by Conflicts 1) |
+| explore_t2_surface_ruins | find and enter a surface ruin built with the building generator (#3563) | 1 |
 | explore_t3_depth400 | reach 400 m depth wearing cooling_vest | 1 |
 | explore_t3_cache | open a ruin cache in the 250-500 m band | 1 |
-| explore_t3_trial_rank1 | clear a trial rank 1 | 1 |
+| explore_t3_rift | locate and reach a natural rift (#3804); find-only, no repair | 1 |
 
 ### Site states
-Every reachable site (shallow ruin, boss lair, trial site) carries two saved states, "entered" (a player has been
+Every reachable site (shallow ruin, surface ruin, camp, rift site) carries two saved states, "entered" (a player has been
 inside) and "cleared" (guards or boss down / objective done), saved per world team-scoped like the quest book,
 checkable by the keystone system and the UI. Both are new: no site state exists today (the quest book saves tier,
 tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp).
@@ -191,16 +193,14 @@ tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp)
   (tier rows), items.txt (weapon_bow, arrows, cooling_vest, crowbar, ruin_schematic), caches.txt and
   cache_openers.txt (#2072), loot.txt (ruin_common, ruin_rare, dungeon_rare rows), elites.txt (surface, cave,
   poi_t1, poi_t3, trial source rows), structures.cpp/h (#164 sites), tiers.txt (quest-book tasks).
-- New: the crossbow item; shallow underground ruin placement (worldgen/structures); the first boss creature row and
-  its lair; trial rank 1 and the T3 trial key; the saved site states above; kill/depth counters for the keystones
-  (sibling issue).
+- New: the crossbow item; shallow underground ruin placement (worldgen/structures); surface ruin placement with the
+  building generator (#3563) and the first natural rift (#3804, find-only); the saved site states above; kill/depth
+  counters for the keystones (sibling issue).
 
 ### Conflicts (listed, never overridden)
-1. endgame.md "Build order (after the rarity/affix core and the skills framework)" puts bosses 4th, after trials and
-   keys (3rd). A simple first boss at T2 would place a boss before the rarity/affix core and the skills framework.
-   Question for the user, not decided here: keep the endgame order (explore_t2_boss waits, or T2's third keystone is
-   re-scoped), or move a simple first boss earlier? endgame.md also plans bosses on every body with #3095 adaptive
-   phases.
+1. (Resolved 2026-12-11, decisions.md 'Explore sites': no boss or trial before T5.) The T2 first-boss and T3 trial rows
+   were replaced with surface ruins and the first Terra rift (#3837). endgame.md keeps the rank-1 trial at T5 and the
+   first lair boss at T6.
 2. "No tier task asks for a weapon; combat gear is never required by research" (this file, "Tier placement";
    progression-ladder.md): these keystones are milestones, not tier tasks - tiers must stay openable without them
    (GUESS; confirm with the keystone sibling issue).
@@ -209,7 +209,6 @@ tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp)
 4. creatures.txt header: the ruin_sentinel placement is a GUESS pending user decision U1 - the shallow ruin tier
    depends on it.
 5. The #2072 cache-opener ruling (2026-11-27, decisions.md): caches open with power, a part or a tool, a key later.
-   The T3 trial key is a trial key (endgame.md), not a cache opener.
 
 ## Decisions
 - 2026-11-19 (design 13): heavy = hold LMB; dodge by double-tap and an unbound dedicated key; optional soft lock-on;
@@ -223,7 +222,7 @@ tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp)
   disassembly returns raw materials (2026-11-22, L7c).
 - 2026-11-22: anvil quality (see machines-and-logistics.md).
 - 2026-11-23 (#166): three-part armour and per-material profiles, cap ~95% (not the proposed 60%); a full hide set
-  ~50-60%; load classes cost stamina only, no speed penalty; gems in armour and 80/20 gem weapons; weakness shown after
+  ~50-60% (superseded: stays at ~42%, user, 2026-12-09 and 2026-12-22, #3687); load classes cost stamina only, no speed penalty; gems in armour and 80/20 gem weapons; weakness shown after
   the first hit; order armour + stats, load classes, gems, UI, tech modules.
 - 2026-11-23 (#1722): free look on the middle mouse button; lock-on unbound by default (stays rebindable).
 - 2026-11-24 (#1776): parry rework (RMB tap parries, hold blocks; parries negate projectiles and melee; a melee parry
@@ -244,7 +243,7 @@ Each step is a PR with an A/B switch and a test (design 11).
    armour_head/chest/legs/feet in composed_classes.txt; per-material profiles in armour_materials.txt (plate: flat,
    resist, poise, kg; lining: heat/cold padding; fittings: flat, kg); `ArmourStats(slot, plate, lining, fittings,
    quality)` (src/space/armour.h) is the one stat function (flat, resist[6], poise, weight, durability) that affixes
-   add to later; `Armour_Totals` sums the worn pieces (cap 0.95); `Combat_RefreshArmour` feeds the one damage path
+   add to later; `Armour_Totals` sums the worn pieces (materials capped at 0.75, affixes to 0.95, #3687); `Combat_RefreshArmour` feeds the one damage path
    (flat reduction plus resistances, poise 15 + 4.5 x armour + piece poise); load classes cost stamina only (x1,
    x1.25, x1.6); each landed hit wears every worn piece one point, a worn-out piece protects nothing but stays worn.
    A full hide set (leather plate) stops 42% of an 8 slash hit (user, 2026-12-09: keep it, leave room for affixes

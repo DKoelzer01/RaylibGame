@@ -5,18 +5,20 @@
 #                                         without it only the checks that need no history run
 #
 #   1. NetMsg ids (src/engine/netproto.h, enum class NetMsg) are unique, fit the uint8 wire id, and parse. Against BASE: a
-#      message added, removed or renumbered and kNetProtocol changes are listed in the job summary; a NetMsg change without
-#      a kNetProtocol bump is a warning annotation.
+#      message added, removed or renumbered and network protocol changes are listed in the job summary; a NetMsg change
+#      without an added src/engine/protocol/<issue>-<slug>.txt is an error (#5619; a revert that only removes messages
+#      removes its file instead), and a protocol file removed or renamed is a warning.
 #   2. The erosion bake (src/engine/erosion*.cpp/h) changed in code (not only comments) while kErosionBakeVersion did not:
 #      a warning annotation (stale <save>.erosion caches would load; CLAUDE.md "bump the version on ANY bake code change").
 #   3. A new `gh project` command in tools/ (forbidden by CLAUDE.md: it burns the shared GraphQL budget): an error.
 #   4. renderOrigin (the drawing-only floating origin, Plan 11 #1412) used more in a file than tools/ci/render_origin_baseline.txt
 #      records, or in a new file: a warning (simulation reads body-local doubles). --render-origin-baseline rewrites it.
-#   5. Every scenario lands in exactly one of the two runner scenario steps (or carries a local-only tag): else an error.
-#   6. kNetProtocol (src/engine/netproto.h) is reserved in tools/ci/protocol_reservations.txt (#1480): else an error, so
-#      two branches can't ship the same number for different wire formats.
+#   5. Every scenario lands in exactly one of the workflow's four `--scenario tag:...` lists (or carries a local-only tag): else an error.
+#   6. The network protocol comes only from src/engine/protocol/ (#5619): a badly named file there, a kNetProtocol literal
+#      in netproto.h or a protocol number line in tools/ci/protocol_reservations.txt is an error; kSaveVersion and a changed
+#      kErosionBakeVersion are reserved in that file (#1881, #2009): else an error.
 #   7. The integer simulation files (tools/ci/sim_integer_files.txt) use no float, double or libm (#1015): else an error.
-#   8. A kNetProtocol / kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
+#   8. A kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
 #      origin/ladder or in an open PR into them (tools/ci/reservation_clash.sh, #2009): an error against BASE.
 #   8. Every tools/ci/known_failures.txt line's note starts "[<owner>, until <date>]", at most 7 days ahead (#2122): else an
 #      error; a line past its date is a warning.
@@ -33,8 +35,25 @@
 #      or src/fantasy (by path, or a bare name that exists only there); its planted-include tests run too. An error.
 #  15. Shader text rules (tools/ci/shader_lint.sh, #3335): no plain sampler2D shadow map, no #include of a missing file, no #version above 430, no
 #      ungated #extension, no fastmath pragma, no legacy GLSL names. An error on a line added against BASE, else a warning; its own tests run too.
+#  17. The slot.sh queue heartbeat's own tests (tools/slot.tests.sh, #4012): a throwaway repo (mktemp + git init)
+#      exercises the 60+ s stale-head drop and the 5-field compatibility; every FAIL is an error. Always runs (~15 s):
+#      tools/slot.sh lives outside tools/ci, so prereview's STATIC_SKIP_SELFTESTS gate would skip it when slot.sh changes.
+#  18. docs/kb card front matter of cards added or changed against BASE (#3893, #4729): closing `---`, required fields,
+#      the whole front matter parses as YAML (python3 -I + PyYAML; skipped with one ::warning when python3 or
+#      PyYAML is missing): an error; existing cards are not scanned. Its own tests (tools/ci/test_kb_frontmatter.sh, #4729) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16 (the test runs this script itself).
+#  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
+#      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
+#      sentence the check no longer finds is a warning. Always runs (well under a second).
+#  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
+#  21. Every line of tools/ci/known_gtest_failures.txt is "Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>" with a
+#      parseable date (#5092): else an error; a date in the past is a warning. The filter script's own tests
+#      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
+#  22. The generated network protocol's own tests (tools/ci/net_protocol.tests.sh, #5619); STATIC_SKIP_SELFTESTS gates
+#      them like checks 13-16. An error.
+#  23. The Linux Configure and Build commands of pr-checks.yml match ccache-warm.yml's (tools/ci/ccache_drift_check.sh,
+#      #5649): else an error (PR builds would miss the warmed ccache).
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 14 and 15). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 and 23). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -79,7 +98,7 @@ netmsg_ids() { # reads the header on stdin
             }
         }'
 }
-protocol_of() { tr -d '\r' | sed -n 's/^[[:space:]]*constexpr[[:space:]]\{1,\}uint32_t[[:space:]]\{1,\}kNetProtocol[[:space:]]*=[[:space:]]*\([0-9]\{1,\}\).*/\1/p' | head -1; }
+PROTODIR=src/engine/protocol
 line_of() { grep -n "$2" "$1" | head -1 | cut -d: -f1; }
 
 sum "## Static checks"
@@ -112,17 +131,18 @@ else
         annot error "$NETPROTO" "${enum_line:-1}" "NetMsg ids must be 1..255 (uint8 on the wire): $(echo $big)"
         errors=$((errors + 1))
     fi
-    proto="$(protocol_of < "$NETPROTO")"
-    proto_line="$(line_of "$NETPROTO" 'constexpr uint32_t kNetProtocol')"
-    if [ -z "$proto" ]; then
-        annot error "$NETPROTO" 1 "static_checks: kNetProtocol not found in $NETPROTO"
+    if ! proto="$("$BASH" tools/ci/net_protocol.sh 2>&1)"; then
+        annot error "$PROTODIR" 1 "static_checks: $proto"
         errors=$((errors + 1))
+        proto=""
     fi
-    sum "**Network protocol:** kNetProtocol = ${proto:-?}, $count NetMsg ids, $( [ -z "$dups" ] && echo "no duplicates" || echo "**duplicates**")."
+    sum "**Network protocol:** ${proto:-?}, $count NetMsg ids, $( [ -z "$dups" ] && echo "no duplicates" || echo "**duplicates**")."
 
     if [ -n "$BASE" ] && git cat-file -e "$BASE:$NETPROTO" 2>/dev/null; then
         base_ids="$(git show "$BASE:$NETPROTO" | netmsg_ids | grep -v '^!' || true)"
-        base_proto="$(git show "$BASE:$NETPROTO" | protocol_of)"
+        base_proto="$("$BASH" tools/ci/net_protocol.sh "$BASE" 2>/dev/null)"
+        new_files="$(git diff --no-renames --diff-filter=A --name-only "$BASE" HEAD -- "$PROTODIR/*.txt")"
+        gone_files="$(git diff --no-renames --diff-filter=D --name-only "$BASE" HEAD -- "$PROTODIR/*.txt")"
         added="$(join -v2 <(printf '%s\n' "$base_ids" | sort) <(printf '%s\n' "$ids" | grep -v '^!' | sort) || true)"
         removed="$(join -v1 <(printf '%s\n' "$base_ids" | sort) <(printf '%s\n' "$ids" | grep -v '^!' | sort) || true)"
         renumbered="$(join <(printf '%s\n' "$base_ids" | sort) <(printf '%s\n' "$ids" | grep -v '^!' | sort) | awk '$2 != $3 { print $1 " " $2 " -> " $3 }' || true)"
@@ -131,12 +151,15 @@ else
         if [ -n "$removed" ]; then sum ""; sum "Removed NetMsg ids:"; while read -r n v; do sum "- \`$n = $v\`"; done <<< "$removed"; changed=1; fi
         if [ -n "$renumbered" ]; then sum ""; sum "Renumbered NetMsg ids:"; while read -r l; do sum "- \`$l\`"; done <<< "$renumbered"; changed=1; fi
         if [ -n "$proto" ] && [ -n "$base_proto" ] && [ "$proto" != "$base_proto" ]; then
-            sum ""; sum "**kNetProtocol bumped: $base_proto -> $proto**"
-            if [ "$proto" -lt "$base_proto" ]; then
-                annot warning "$NETPROTO" "${proto_line:-1}" "kNetProtocol went down ($base_proto -> $proto): clients and servers of the two builds would accept each other"
-            fi
-        elif [ "$changed" = 1 ]; then
-            annot warning "$NETPROTO" "${proto_line:-1}" "NetMsg ids changed but kNetProtocol is still $proto: bump it so mismatched builds refuse each other at the handshake"
+            sum ""; sum "**Network protocol changed: $base_proto -> $proto**"
+        fi
+        for f in $gone_files; do
+            annot warning "$PROTODIR" 1 "$f was removed or renamed: the protocol returns towards an older value, right only for a revert of that wire change"
+        done
+        # a revert: a file goes, and messages only go
+        if [ "$changed" = 1 ] && [ -z "$new_files" ] && ! { [ -n "$gone_files" ] && [ -z "$added$renumbered" ]; }; then
+            annot error "$NETPROTO" "${enum_line:-1}" "NetMsg ids changed but no file was added under $PROTODIR/: add <issue>-<slug>.txt (what changed), so mismatched builds refuse each other at the handshake (#5619)"
+            errors=$((errors + 1))
         fi
     fi
 fi
@@ -196,9 +219,10 @@ if [ -f "$RO_BASE" ]; then
     fi
 fi
 
-# 5. (#1367) Every scenario runs on the self-hosted runner exactly once: its tags match one of the workflow's two
-#    `--scenario tag:...` lists (parts 1 and 2 of the headless scenarios), not both - unless it carries a local-only tag
-#    (rendering, timing and looks belong on the PC). A new tag in neither list would silently never run there: an error.
+# 5. (#1367) Every scenario runs on the self-hosted runner exactly once: its tags match one of the workflow's four
+#    `--scenario tag:...` lists (parts 1 and 2 of the headless scenarios, the pose twins, worldgen), not more than one -
+#    unless it carries a local-only tag (rendering, timing and looks belong on the PC). A new tag in no list would
+#    silently never run there: an error.
 LOCAL_ONLY_TAGS="perf visual fx light local" # local: needs the PC's real-time rates (fluid tests the runner can't keep up with, #1447)
 WF=.github/workflows/selfhosted.yml
 part1=$(grep -o -- '--scenario tag:[a-z0-9_,:-]*' "$WF" | sed -n 1p | sed 's/--scenario //; s/tag://g; s/,/ /g')
@@ -241,29 +265,21 @@ else
     sum ""; sum "**Scenario steps (#1367):** part 1 \`$part1\`, part 2 \`$part2\`, pose twins (nightly) \`$part3\`, world generation (full tier, manual runs) \`$part4\`; local-only tags \`$LOCAL_ONLY_TAGS\`${unplaced:+; not placed:$unplaced}"
 fi
 
-# ---- 6. kNetProtocol is reserved (#1480) ----
-# Each wire-format change takes the next number from tools/ci/protocol_reservations.txt ("<n> | <branch> | <issue> | <what>",
-# reserved in the PR before the bump). A number missing there, or marked "(unused)", is an error: two branches that bumped
-# independently would both claim it, and a client of one would join a server of the other with a different format.
+# ---- 6. the network protocol has one source (#5619); kSaveVersion and kErosionBakeVersion are reserved ----
+# The protocol is generated from src/engine/protocol/ (check 1 refuses a bad name there). A branch from before #5619 that
+# merges in with a hand-written number, or a number line in the reservation list, would be silently ignored: an error.
 RES=tools/ci/protocol_reservations.txt
-proto=$(grep -oE 'kNetProtocol = [0-9]+' "$NETPROTO" | head -1 | grep -oE '[0-9]+$')
-if [ -z "$proto" ]; then
-    echo "::error file=$NETPROTO::static check 6: kNetProtocol not found"; errors=$((errors + 1))
-elif [ ! -f "$RES" ]; then
-    echo "::error file=$RES::static check 6: the protocol reservation list is missing"; errors=$((errors + 1))
-else
-    line=$(tr -d '\r' < "$RES" | grep -E "^${proto}[[:space:]]*\|" | head -1)
-    if [ -z "$line" ]; then
-        echo "::error file=$NETPROTO::kNetProtocol $proto is not reserved in $RES: add a line \"$proto | <branch> | #<issue> | <what>\" (#1480)"
-        errors=$((errors + 1))
-    elif echo "$line" | grep -q "(unused)"; then
-        echo "::error file=$NETPROTO::kNetProtocol $proto is marked (unused) in $RES: reserve the next free number instead (#1480)"
-        errors=$((errors + 1))
-    else
-        sum ""; sum "**kNetProtocol $proto** reserved: \`$(echo "$line" | sed 's/  */ /g')\`"
-    fi
+if grep -qE 'constexpr[[:space:]].*kNetProtocol[[:space:]]*=' "$NETPROTO" 2>/dev/null; then
+    echo "::error file=$NETPROTO::static check 6: kNetProtocol is generated: remove the literal and add $PROTODIR/<issue>-<slug>.txt (#5619)"
+    errors=$((errors + 1))
 fi
-# (#1881) kSaveVersion the same way: a "save <n> | ..." line in the same file, not "(unused)". Two branches that bumped the
+if [ ! -f "$RES" ]; then
+    echo "::error file=$RES::static check 6: the version reservation list is missing"; errors=$((errors + 1))
+elif tr -d '\r' < "$RES" | grep -qE '^[0-9]+[[:space:]]*\|'; then
+    echo "::error file=$RES::static check 6: protocol numbers are no longer reserved here: delete the line and add $PROTODIR/<issue>-<slug>.txt (#5619)"
+    errors=$((errors + 1))
+fi
+# (#1881) kSaveVersion: a "save <n> | ..." line in the reservation list, not "(unused)". Two branches that bumped the
 # save version independently would each write a different format under one number, and the migration chain would read
 # one of them wrongly.
 SAVEVER=src/engine/saveversion.h
@@ -466,6 +482,139 @@ if [ "$ss_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**save_summary tests (check 16):** $(printf '%s\n' "$ss_out" | grep -c '^ok') ok, $(printf '%s\n' "$ss_out" | grep -c '^FAIL') failed"
+
+# ---- 17. (#4012) the slot.sh queue heartbeat's own tests (tools/slot.tests.sh): errors fail the job ----
+# Not behind STATIC_SKIP_SELFTESTS: ~15 s, and tools/slot.sh lives outside tools/ci, where prereview's skip gate
+# looks, so gating it would skip it exactly when slot.sh changes. Throwaway repo: no machine slot, no network.
+st_out=$("$BASH" tools/slot.tests.sh 2>&1)
+st_rc=$?
+if [ "$st_rc" -ne 0 ]; then
+    printf '%s\n' "$st_out" | grep '^FAIL' | sed 's/^/::error file=tools\/slot.sh::slot test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**slot tests (check 17):** $(printf '%s\n' "$st_out" | grep -c '^ok') ok, $(printf '%s\n' "$st_out" | grep -c '^FAIL') failed"
+
+# ---- 18. (#3893, #4729) docs/kb card front matter of cards changed against BASE (diff-scoped: existing cards predate the rules) ----
+if [ -n "$BASE" ]; then
+    kb_fields="id title kind area topics sources paths confidence supersedes verified status"
+    kb_scanned=0
+    kb_yaml=0
+    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' >/dev/null 2>&1; then
+        kb_yaml=1
+    else
+        echo "::warning file=docs/kb::static check 18: YAML validation skipped: python3 or PyYAML is missing"
+    fi
+    while IFS= read -r kb_f; do
+        case "$kb_f" in */README.md|*/INDEX.md) continue ;; esac
+        [ -f "$kb_f" ] || continue # deleted against BASE
+        [ "$(head -n1 "$kb_f")" = "---" ] || continue
+        kb_scanned=$((kb_scanned + 1))
+        kb_end=$(awk 'NR > 1 && $0 == "---" { print NR; exit }' "$kb_f")
+        if [ -z "$kb_end" ]; then
+            echo "::error file=$kb_f::static check 18: $kb_f: front matter has no closing ---"
+            errors=$((errors + 1)); continue
+        fi
+        kb_fm=$(sed -n "2,$((kb_end - 1))p" "$kb_f")
+        for kb_field in $kb_fields; do
+            if ! printf '%s\n' "$kb_fm" | grep -q "^$kb_field:"; then
+                echo "::error file=$kb_f::static check 18: $kb_f: front matter is missing '$kb_field:'"
+                errors=$((errors + 1))
+            fi
+        done
+        if [ "$kb_yaml" = 1 ]; then
+            if ! printf '%s\n' "$kb_fm" | python3 -I -c 'import sys, yaml; yaml.safe_load(sys.stdin.read())' >/dev/null 2>&1; then
+                echo "::error file=$kb_f::static check 18: $kb_f: front matter is not valid YAML"
+                errors=$((errors + 1))
+            fi
+        fi
+    done < <(git diff --name-only "$BASE" -- docs/kb | grep '\.md$')
+    sum ""; sum "**kb card front matter (check 18):** $kb_scanned card(s)"
+fi
+
+# ---- 18's own tests (#4729) tools/ci/test_kb_frontmatter.sh: every FAIL is an error. ----
+# STATIC_SKIP_SELFTESTS gates it like checks 13-16: the test runs this script itself (its inner runs set
+# STATIC_SKIP_SELFTESTS=1), so with the gate on this step must be skipped or the run recurses.
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then kbt_out="ok (skipped)"; kbt_rc=0; else
+kbt_out=$("$BASH" tools/ci/test_kb_frontmatter.sh 2>&1); kbt_rc=$?
+fi
+if [ "$kbt_rc" -ne 0 ]; then
+    printf '%s\n' "$kbt_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_kb_frontmatter.sh::kb front matter test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**kb front matter tests (check 18):** $(printf '%s\n' "$kbt_out" | grep -c '^ok') ok, $(printf '%s\n' "$kbt_out" | grep -c '^FAIL') failed"
+
+# 19. the workflow's numbers agree with docs/rules/limits.json (#4510)
+if [ -f docs/rules/limits.json ]; then
+    rn_out=$("$BASH" tools/ci/check_rule_numbers.sh . 2>&1); rn_rc=$?
+    printf '%s\n' "$rn_out" | grep -E '^::(error|warning)' || true
+    [ "$rn_rc" -ne 0 ] && errors=$((errors + 1))
+    sum ""; sum "**Rule numbers (check 19):** $(printf '%s\n' "$rn_out" | tail -1)"
+fi
+
+# ---- 20. (#3213) weights-pack self-tests (bundle, fetch): errors fail the job ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then wp_out="ok (skipped)"; wp_rc=0; else
+wp_out=$("$BASH" tools/ci/test_bundle_llm_pack.sh 2>&1); wp_rc=$?
+fi
+if [ "$wp_rc" -ne 0 ]; then
+    printf '%s\n' "$wp_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_bundle_llm_pack.sh::bundle test /'
+    errors=$((errors + 1))
+fi
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then fw_out="ok (skipped)"; fw_rc=0; else
+fw_out=$("$BASH" tools/ci/test_fetch_weights.sh 2>&1); fw_rc=$?
+fi
+if [ "$fw_rc" -ne 0 ]; then
+    printf '%s\n' "$fw_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_weights.sh::fetch test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" | grep -c '^FAIL') failed"
+
+# ---- 21. (#5092) known gtest failures: "Suite.Test | #<issue> | [<owner>, until <date>] <why>", a parseable date ----
+# A past date is a warning (fix the test, drop the line or renew it), a malformed line an error. KNOWN_TODAY=<YYYY-MM-DD> overrides today.
+KG=tools/ci/known_gtest_failures.txt
+if [ -f "$KG" ]; then
+    today="${KNOWN_TODAY:-$(date -u +%F)}"
+    kg_out=$(tr -d '\r' < "$KG" | awk -F'|' -v today="$today" -v f="$KG" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            t = $1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", t)
+            if (NF < 3 || t !~ /^[A-Za-z0-9_\/]+\.[A-Za-z0-9_\/]+$/ || $2 !~ /^[[:space:]]*#[0-9]+[[:space:]]*$/ || $3 !~ /^[[:space:]]*\[[^],]*, until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\]/) {
+                printf "::error file=%s,line=%d::known gtest failure line without \"Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>\" (#5092)\n", f, NR; bad++; next
+            }
+            d = $3; sub(/^.*until /, "", d); sub(/\].*/, "", d)
+            if (d < today) { printf "::warning file=%s,line=%d::known gtest failure expired %s: fix the test, drop the line, or renew it (#5092)\n", f, NR, d; expired++ }
+            n++
+        }
+        END { printf "known gtest failures: %d, %d expired, %d bad\n", n, expired, bad; exit bad > 0 }')
+    kg_rc=$?
+    printf '%s\n' "$kg_out" | grep -E '^::'
+    sum ""; sum "**Known gtest failures (check 21):** $(printf '%s\n' "$kg_out" | grep '^known gtest failures:' | sed 's/^known gtest failures: //')"
+    [ "$kg_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then gf_out="ok (skipped)"; gf_rc=0; else
+gf_out=$("$BASH" tools/ci/gtest_filter.tests.sh 2>&1); gf_rc=$?
+fi
+if [ "$gf_rc" -ne 0 ]; then
+    printf '%s\n' "$gf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/gtest_filter.sh::gtest filter test /'
+    errors=$((errors + 1))
+fi
+
+# ---- 22. (#5619) the generated network protocol's own tests ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then np_out="ok (skipped)"; np_rc=0; else
+np_out=$("$BASH" tools/ci/net_protocol.tests.sh 2>&1); np_rc=$?
+fi
+if [ "$np_rc" -ne 0 ]; then
+    printf '%s\n' "$np_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/net_protocol.sh::net protocol test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**net protocol tests (check 22):** $(printf '%s\n' "$np_out" | grep -c '^ok') ok, $(printf '%s\n' "$np_out" | grep -c '^FAIL') failed"
+
+# ---- 23. (#5649) the PR Linux job builds as ccache-warm.yml does, or the warmed ccache stops matching ----
+if [ -f tools/ci/ccache_drift_check.sh ]; then # absent in the throwaway repos of other checks' tests
+    cd_out=$("$BASH" tools/ci/ccache_drift_check.sh 2>&1); cd_rc=$?
+    printf '%s\n' "$cd_out" | grep -E '^(::|    )'
+    [ "$cd_rc" -ne 0 ] && errors=$((errors + 1))
+    sum ""; sum "**ccache build commands (check 23):** $(printf '%s\n' "$cd_out" | grep '^ccache_drift:' | sed 's/^ccache_drift: //')"
+fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

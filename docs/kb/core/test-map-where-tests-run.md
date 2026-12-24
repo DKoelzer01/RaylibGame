@@ -1,6 +1,6 @@
 ---
 id: core.test-map-where-tests-run
-title: Where each kind of check runs: hosted CI, the runner, the sandbox, this PC
+title: "Where each kind of check runs: hosted CI, the runner, the sandbox, this PC"
 kind: test-map
 area: core
 areas: [core, tools-and-ci]
@@ -14,9 +14,9 @@ status: reviewed
 ---
 | where | what runs | how |
 |---|---|---|
-| **Hosted CI** (`pr-checks.yml`, every PR; required check "CI ok") | static checks; Windows and Linux builds + `game_tests`; a server smoke test; **null-GL scenarios** in 8 shards (sandbox-world scenarios without the tags perf, visual, light, fx, local, minus `tools/ci/nogl_exclude.txt`) | push, read `gh_ci_summary`; never rerun unit tests locally to check a PR |
+| **Hosted CI** (`pr-checks.yml`, every PR; required check "CI ok") | static checks; Linux and Windows builds (PRs into `staging` skip Windows) + `game_tests`; a server smoke test; **null-GL scenarios** in 8 shards (sandbox-world scenarios without the tags perf, visual, light, fx, local, minus `tools/ci/nogl_exclude.txt`) | push, read `gh_ci_summary`; never rerun unit tests locally to check a PR |
 | **Runner on deweyserver** (`selfhosted.yml`; GPU) | `--test-terrain-gpu` bit-exactness, headless scenarios on the GPU paths, server and join tests, the headless regression half | `gh workflow run selfhosted.yml -r <branch>`; read `ci_summary`, `scenario_history` |
-| **Sandbox on deweyserver** | your last **commit**, Linux headless, -O1, one command | `core.recipe-sandbox`; no slot |
+| **Sandbox on devbox** | your last **commit**, Linux headless, -O1, one command | `core.recipe-sandbox`; no slot |
 | **This PC** (machine slot) | rendering, UI, camera feel, captures, timing (quiet slot, -O3), the local regression half | `tools/slot.sh request <minutes> [quiet] <what>`, run, `tools/slot.sh free`; 15 minutes at most |
 
 Facts to plan a test by:
@@ -29,8 +29,8 @@ Facts to plan a test by:
 - What a runner run covers (selfhosted.yml, labels `self-hosted, linux, raylibgame-linux, gpu`): a PR's run takes only
   the scenarios `tools/ci/scenario_map.txt` maps to its changed files, minus those the null-GL shards already ran. A
   full run takes part 1 (tags fluid, frames, factory) and part 2 (craft, skills, world, caves, combat, creatures,
-  audio, net) side by side; `tag:pose`, world generation metrics and perf budgets only in the full tier (nightly,
-  integration branches). A scenario with none of those tags must be local-only (static check 5).
+  audio, net) side by side; `tag:pose` and world generation metrics only in the full tier (nightly,
+  integration branches); perf budgets only on a dispatch with `perf=true` (#3568). A scenario with none of those tags must be local-only (static check 5).
 - This is the user's home PC: a window an agent opens stays unfocused, and no real keyboard or mouse input is ever
   injected (CLAUDE.md, "The machine slot").
 - Every local batch: `timeout 900 bash -c '...'`; check it 15-45 s after starting.

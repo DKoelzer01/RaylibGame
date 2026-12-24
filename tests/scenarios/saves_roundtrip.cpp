@@ -3,16 +3,20 @@
 // two save directories (the world file, the player records, the region files) must be byte-equal. A difference is printed
 // as the file and its first differing line (text) or byte offset (binary): something the save writes that the load doesn't
 // read back, or reads back differently. Lines that legitimately move between two saves (the wall-clock save stamp) are
-// listed in kMoves with the reason.
+// listed in kMoves with the reason. A grave with its "Grave N" waypoint (#1853) and two visited bodies (#1844) must come back.
 #include "scenario.h"
+#include "combat.h"
 #include "factory.h"
+#include "navigation.h"
 #include "player.h"
 #include "plots.h"
+#include "survival.h"
 #include "world.h"
 #include <raymath.h>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -26,9 +30,11 @@ const std::vector<std::pair<std::string, std::string>> kMoves = {
     { "player_up ", "a load with player_body rebuilds 'up' from the body at the next update (zero until then)" },
     { "player_vel ", "a load with player_body starts at rest" },
     { "last_seen ", "a player record's wall-clock stamp (whole seconds): the two saves can fall either side of a second (#2045)" },
+    { "saved_at ", "the world's wall-clock save stamp (#3553): the same second boundary" },
+    { "grave_mp ", "a grave's wall-clock stamps move by the seconds since the save (Combat_LoadDone)" },
 };
 
-struct State { uint32_t plotId = 0; int chest = -1, fire = -1; fs::path a, b; long loadFrame = -1; } R;
+struct State { uint32_t plotId = 0; int chest = -1, fire = -1; std::string grave; fs::path a, b; long loadFrame = -1; } R;
 
 // The world file and what sits beside it (not backups, temporaries or the erosion cache: rebuilt from the seed).
 void CopySave(const fs::path& from, const fs::path& to) {
@@ -93,6 +99,14 @@ SCENARIO("saves/roundtrip") {
         const Vector3 dig = Vector3Scale(along, c.field->radius + c.field->elevation(along) - 0.5f);
         const TerrainEdit pit{ dig, 2.5f, -1.0f, true };
         ApplyTerrainEdits(*c.body, &pit, 1, EditCause::Test);
+        const Vector3 away = Vector3Normalize(Vector3Add(dir, Vector3Scale(side, -30.0f / c.field->radius))); // (far enough not to be picked up)
+        const float graveR = c.field->radius + c.field->elevation(away);
+        const DVec3 graveAt{ away.x * graveR, away.y * graveR, away.z * graveR };
+        Combat_TestAddGrave(c.body->name, graveAt, 0, "");
+        R.grave = Combat_GraveList().back().name;
+        Nav_AddWaypoint(c.body->name, away, R.grave, false);
+        Objectives_MarkVisitedBody(2);
+        Objectives_MarkVisitedBody(3);
         c.camera(Vector3Add(dig, Vector3Scale(dir, 6.0f)), dig, dir);
         return true;
     });
@@ -111,7 +125,38 @@ SCENARIO("saves/roundtrip") {
             if (!c.check("the second save (right after the load)", SaveWorld(c.world))) return true;
             CopySave(dir, R.b);
             R.loadFrame = c.frame;
+            return false; // second save taken; now settle the factory layouts
         }
+        if (c.frame - R.loadFrame < 20) return false; // the layouts reach the factory (as golden-load)
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        const auto got = Factory::ChestContents(c.body->id, R.plotId, R.chest);
+        bool chestOk = got.size() == 2;
+        for (const auto& [item, n] : got) chestOk &= (item == "iron_ingot" && n == 40) || (item == "copper_ingot" && n == 7);
+        c.check("the chest holds its items after the load", chestOk, std::to_string(got.size()) + " kinds");
+        Factory::View(c.body->id, R.plotId, R.fire); // first View with a new watch key is empty
+        Factory::WaitTicks(2);
+        Factory::Sync(c.world);
+        const MachineView fv = Factory::View(c.body->id, R.plotId, R.fire);
+        const std::set<int>& bodies = QuestBook_LocalState().visitedBodies;
+        c.check("the visited bodies are in the book after the load", bodies.count(2) && bodies.count(3), std::to_string(bodies.size()) + " bodies");
+        std::string label;
+        const bool linked = Combat_GraveMark(c.body->name, R.grave, label);
+        // The second save holds what the load read: the waypoint (in the player's record) under the grave's whole name.
+        bool kept = false;
+        std::string seen; // (the waypoint lines found, for a failure)
+        std::error_code scan;
+        for (const auto& e : fs::recursive_directory_iterator(R.b, scan)) {
+            if (!e.is_regular_file() || e.path().extension() != ".player") continue;
+            std::istringstream lines(ReadAll(e.path()));
+            for (std::string l; std::getline(lines, l);) {
+                if (l.rfind("nav_waypoint ", 0) != 0) continue;
+                seen += " [" + l + "]";
+                kept |= l.size() > R.grave.size() && l.compare(l.size() - R.grave.size() - 1, std::string::npos, " " + R.grave) == 0;
+            }
+        }
+        c.check("the grave's waypoint keeps its name after the load", linked && kept, R.grave + (linked ? " linked" : " no grave of that name") + seen);
+        c.check("the campfire holds its coal after the load", fv.valid && fv.fuelSlot.first == "coal" && fv.fuelSlot.second == 3);
         int files = 0, differ = 0;
         std::error_code ec;
         for (const auto& e : fs::recursive_directory_iterator(R.a, ec)) {

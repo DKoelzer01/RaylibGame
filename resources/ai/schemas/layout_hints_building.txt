@@ -3,4 +3,4 @@ id: layout_hints_building
 grammar: layout_hints_building_v1
 validator: layout_hints_building_v1
 fallback: "plan v1 building surface\nintent farm\n"
-eval_set: planner-v0
+eval_set: plan-building-v1

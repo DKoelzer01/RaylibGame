@@ -26,7 +26,12 @@ $refuse = @(
     "I'll wake the Space session and resubmit.",
     "I will rerun the bench.",
     "Holding on CI.",
-    '"I''ll start on it now"'
+    '"I''ll start on it now"',
+    # (#5315) work after or around a schedule line
+    "Next run: add ready when CI is ok",
+    "Next check: 18:00, then merge the rest",
+    "Next: fix it`nNext check: 18:00",
+    "Next check: 18:00`nI will fix it"
 )
 $allow = @(
     "Every item in my queue is done or blocked: #2414 is blocked on your OK.",
@@ -42,6 +47,11 @@ $allow = @(
     # (#2951) another session's wait, described
     "From 23:08 UI/UX was waiting on two test jobs and polled them.",
     "The jobs it is waiting for are done.",
+    # (#5315) a final wake-up schedule line
+    "Next check: 18:00",
+    "PR #12 is open.`r`n`r`nNext wake: ~06:15Z.`r`n",
+    "**Next run:** 2026-12-22 08:00 CST",
+    "Done.`nNext check: in 30 min",
     ""
 )
 foreach ($t in $refuse) { Check "refuses: $($t.Split("`n")[-1])" ((Test-StopAnnounce $t) -ne '') }
@@ -74,8 +84,10 @@ Check "after a tool call the count restarts (refusal 1 again)" ((Run-Hook $wt $a
 Check "a text-only turn after that keeps counting: stop 6 since the tool call is allowed" ((Run-Hook $wt $announce $null) -eq '')
 $script:tp = $null; Remove-Item $trf -ErrorAction SilentlyContinue
 Check "a real block message is allowed" ((Run-Hook $wt "Blocked on the user's OK." $null) -eq '')
-Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook 'C:/Users/dewey/RaylibGame-lod' $announce $null) -match 'block')
-Run-Hook 'C:/Users/dewey/RaylibGame-lod' "Blocked." $null | Out-Null
+# hermetic: a sibling under TEMP, so the real RaylibGame/build/stop-all-work on this PC (the user's pause) cannot let it through
+$sibTmp = ((Join-Path $env:TEMP "sgsib-$sid/RaylibGame-lod") -replace '\\','/')
+Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook $sibTmp $announce $null) -match 'block')
+Run-Hook $sibTmp "Blocked." $null | Out-Null
 Check "the user's own session (repo root) is not guarded" ((Run-Hook 'C:/x/RaylibGame' $announce $null) -eq '')
 Check "RAYLIBGAME_STOP_GUARD=0 turns it off" ((Run-Hook $wt $announce '0') -eq '')
 # (#2951) a fresh cw-wait file (tools/cw-wait.sh in the background) lets the session stop; a stale one does not

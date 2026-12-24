@@ -3,6 +3,9 @@
 #include "utils/logger.h"
 #include "profiler.h"
 #include "envflag.h"
+#include "riverfloor.h"
+#include "compress_safe.h"
+#include "inflate_safe.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -10,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <queue>
 #include <random>
 #include <string>
@@ -750,10 +754,12 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     }
     if (const char* e = getenv("RAYLIBGAME_CANYON_GRADE"); e && e[0] == '0') { const int ng = 0x544; mix(&ng, sizeof ng); } // #544 A/B: ungraded canyons bake their own
     if (const char* e = getenv("RAYLIBGAME_SWAMP_BAKE"); e && e[0] == '0') { const int ns = 0x2524; mix(&ns, sizeof ns); } // #2524 A/B: the swamp floor after the bake
+    if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); e && e[0] == '0') { const int nv = 0x2527; mix(&nv, sizeof nv); } // #2527 A/B: no cliff field bakes its own
+    if (RiverFloorOn()) { const int nf2 = 0x2516; const int v = 4; mix(&nf2, sizeof nf2); mix(&v, sizeof v); } // #2516 step 2 write-back; v: bump with riverfloor.h / riversolve.h (mixed only when on)
     return h;
 }
 
-void PlanetErosion::build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seedIn, const ErosionParams& p, int threads, const StrataFn& strata) {
+void PlanetErosion::build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seedIn, const ErosionParams& p, int threads, const StrataFn& strata, const std::function<bool(const PlanetErosion::Pond&)>& pondKeep) {
     gBakeProgress.store(0.0f, std::memory_order_relaxed);
     struct BakingFlag { BakingFlag() { gBaking.store(true); ++gBakes; } ~BakingFlag() { gBaking.store(false); } } baking; // the loading screen tells a bake from a cache read (#505)
     paramsKey = ErosionParamsKey(p);
@@ -1071,11 +1077,19 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     pondList.clear();
     for (const auto& fp2 : facePonds) pondList.insert(pondList.end(), fp2.begin(), fp2.end()); // face order: deterministic
     refineSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1r).count();
-    flow.clear(); filled.clear(); routeSeconds = 0.0f;
+    flow.clear(); filled.clear(); routeSeconds = 0.0f; floorProfile.clear();
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash grids: coarse %016llx fine %016llx, %d ponds\n", (unsigned long long)HashBits(coarse), (unsigned long long)HashBits(fine), (int)pondList.size());
     if (fe > 0 && !BakeRiversOld()) routeFinal(T); // #547: drainage and channels on the final terrain
+    if (hasFlow()) { // #2527: the cliff band reads the routed terrain (heights unchanged); RAYLIBGAME_CLIFF_FIELD=0 skips it (its own cache, the key above)
+        if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); !e || e[0] != '0') computeCliffBands(strata, T);
+    }
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
     computeWet(); // #1989
+    if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
+        std::vector<Pond> kept;
+        for (const Pond& q : pondList) if (pondKeep(q)) kept.push_back(q);
+        pondList.swap(kept);
+    }
     computeHash();
     buildSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     {   // #605: where the time went (wall seconds; the faces' parts are summed over the faces = thread seconds)
@@ -1087,6 +1101,7 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
         snprintf(pbuf, sizeof pbuf, "]); faces %.1f s wall, %d at a time; summed over faces: sampling %.2f, rock %.2f, simulate %.2f [", refineSeconds, kParallelFaces(T), ft4[0], ft4[1], ft4[2]); s += pbuf;
         for (int k = 0; k < 6; ++k) { snprintf(pbuf, sizeof pbuf, "%s%s %.2f", k ? ", " : "", kSimParts[k], fs.s[k]); s += pbuf; }
         snprintf(pbuf, sizeof pbuf, "], drift+ponds %.2f; final drainage %.1f s; total %.1f s", ft4[3], routeSeconds, buildSeconds); s += pbuf;
+        if (!floorProfile.empty()) s += "; river floor (#2516, inside the final drainage): " + floorProfile;
         double freeMB1 = 0.0; unsigned long long faults1 = 0; Profiler_MemoryHealth(freeMB1, faults1);
         snprintf(pbuf, sizeof pbuf, "; machine (#1914): bake thread CPU %.1f s of %.1f s in the coarse simulate, free RAM %.0f -> %.0f MB, %llu page faults", cpuSim, tSim, freeMB0, freeMB1, faults1 - faults0); s += pbuf;
         profile = s;
@@ -1259,6 +1274,7 @@ void PlanetErosion::routeFinal(int threads) {
                     if (need <= kBreach && steps < 400) {
                         t = h[o];
                         for (p = c; p >= 0 && !outlet[p] && h[p] > (t -= 1e-3f); p = recv[p]) { breachCut[p] += h[p] - t; h[p] = hf[p] = t; }
+                        LOG_DEBUG("ErosionBreach", "#4589 breach: cell %d cut %d cells (%.0f m) to the outlet under the %.0f m cap\n", o, steps, steps * side, kBreach); // (#4589) the length the measuring loop above traced: the cut loop re-traces the same path
                         hf[o] = h[o]; recv[o] = c;
                         heap.push(RadixHeap::Key(hf[o], o));
                         continue;
@@ -1337,7 +1353,7 @@ void PlanetErosion::routeFinal(int threads) {
     // where the bilinear ground stands at the four cells' mean - up to half a V valley's side over the channel, which the
     // river then cut as a slot. The lower of those two side cells is worn down to the link's middle height, so the
     // channel steps through it on 4-neighbour links (the second routing prefers those) and the bilinear ground follows.
-    const std::vector<float> h0 = h;
+    std::vector<float> h0 = h;
     {
         static const int kSideA[8] = { -1, -1, -1, -1, 0, 0, 1, 1 }, kSideB[8] = { -1, -1, -1, -1, 2, 3, 2, 3 }; // NE: E, N; SE: E, S; NW: W, N; SW: W, S
         int nb[8];
@@ -1355,10 +1371,12 @@ void PlanetErosion::routeFinal(int threads) {
     route(true, false);
     // #3850: the B faces' filled levels flood the stored surface h0 (the corner wear is not stored on B), same outlets and jitter.
     std::vector<float> hfStored(G, 0.0f);
-    if (bFace >= 0) {
+    auto floodStored = [&](const std::vector<float>& ground, const std::vector<uint8_t>* pin = nullptr, const std::vector<float>* at = nullptr) {
         RadixHeap heap;
         std::fill(seen.begin(), seen.end(), 0);
-        for (int g = 0; g < G; ++g) if (outlet[g]) { hfStored[g] = h0[g]; seen[g] = 1; heap.push(RadixHeap::Key(h0[g], g)); }
+        for (int g = 0; g < G; ++g)
+            if (outlet[g]) { hfStored[g] = ground[g]; seen[g] = 1; heap.push(RadixHeap::Key(ground[g], g)); }
+            else if (pin && (*pin)[g]) { hfStored[g] = (*at)[g]; seen[g] = 1; heap.push(RadixHeap::Key((*at)[g], g)); } // #2516: held water
         int nb[8];
         while (!heap.empty()) {
             const int c = (int)(uint32_t)heap.pop();
@@ -1367,11 +1385,98 @@ void PlanetErosion::routeFinal(int threads) {
                 const int o = nb[k];
                 if (o < 0 || seen[o]) continue;
                 seen[o] = 1;
-                hfStored[o] = std::max(h0[o], hfStored[c] + 1e-3f * (1.0f + 4.0f * Hash3(o, 0, 13, seed)));
+                hfStored[o] = std::max(ground[o], hfStored[c] + 1e-3f * (1.0f + 4.0f * Hash3(o, 0, 13, seed)));
                 heap.push(RadixHeap::Key(hfStored[o], o));
             }
         }
-    }
+    };
+    // #2516 step 2 (RAYLIBGAME_RIVER_FLOOR=1, off by default): the solved valley floor of every river written into the
+    // stored ground of the finished routing. The receivers and drainage stay as they are, so every river keeps its course;
+    // only the filled levels are flooded again. move: per flow cell, m, into the stored grids at the end.
+    const bool floorOn = RiverFloorOn() && !PlanetErosion_Aborted();
+    std::vector<float> move;
+    if (floorOn) {
+        std::vector<float> old(G), floor, oldLevel, level;
+        for (int g = 0; g < G; ++g) old[g] = isB(g) ? h0[g] : h[g]; // the stored surface
+        std::vector<float> ground = old;
+        std::vector<uint8_t> held;
+        auto flood = [&](const std::vector<float>& over, const std::vector<uint8_t>* pin, const std::vector<float>* at, std::vector<float>& out) {
+            floodStored(over, pin, at);
+            out = hfStored;
+        };
+        const riverfloor::Stats st = riverfloor::Apply(ground, area, recv, outlet, keepPond, nbs, [&](int g) { return flowDir(g); }, R, flood, floor, held, oldLevel, level);
+        hfStored = level;
+        move.resize(G);
+        float maxDown = 0.0f, maxUp = 0.0f;
+        for (int g = 0; g < G; ++g) {
+            move[g] = ground[g] - old[g];
+            maxDown = std::max(maxDown, -move[g]); maxUp = std::max(maxUp, move[g]);
+            h0[g] += move[g]; h[g] += move[g]; // both: the corner wear between them stays
+        }
+        // Lakes as the network levels them (the highest filled cell of each joined basin), before and after.
+        long lakes = 0, lakesMoved = 0;
+        {
+            std::vector<uint8_t> seenOld(G, 0), seenNew(G, 0);
+            std::vector<int> a, b;
+            int nb[8];
+            auto wasFilled = [&](int g) { return !outlet[g] && oldLevel[g] - old[g] > 0.05f; };
+            auto isFilled = [&](int g) { return !outlet[g] && hfStored[g] - ground[g] > 0.05f; };
+            auto walk = [&](std::vector<int>& cells, std::vector<uint8_t>& mark, const auto& in) {
+                for (size_t i = 0; i < cells.size(); ++i) {
+                    nbs(cells[i], nb);
+                    for (int o : nb) if (o >= 0 && !mark[o] && in(o)) { mark[o] = 1; cells.push_back(o); }
+                }
+            };
+            for (int g0 = 0; g0 < G; ++g0) {
+                if (seenOld[g0] || !wasFilled(g0)) continue;
+                a.assign(1, g0); seenOld[g0] = 1;
+                walk(a, seenOld, wasFilled);
+                float was = -1e30f, low = 1e30f, now = -1e30f;
+                for (int c : a) { was = std::max(was, oldLevel[c]); low = std::min(low, old[c]); }
+                if (was - low <= riverfloor::kLakeDepth || was <= 1.0f) continue;
+                ++lakes;
+                b.clear();
+                for (int c : a) if (isFilled(c) && !seenNew[c]) { seenNew[c] = 1; b.push_back(c); }
+                walk(b, seenNew, isFilled);
+                for (int c : b) now = std::max(now, hfStored[c]);
+                lakesMoved += std::fabs(now - was) > 0.5f;
+            }
+        }
+        // The courses: links whose bed rises downstream, and river cells standing over a neighbour off their course (water
+        // that would stand as a wall), before and after.
+        long links = 0, riseOld = 0, riseNew = 0, perchOld = 0, perchNew = 0, off5 = 0;
+        {
+            int nb[8];
+            for (int g = 0; g < G; ++g) {
+                if (std::isnan(floor[g]) || held[g]) continue;
+                off5 += std::fabs(ground[g] - floor[g]) > 5.0f;
+                const int r = recv[g];
+                if (r >= 0 && !outlet[r]) { ++links; riseOld += old[r] - old[g] > 0.5f; riseNew += ground[r] - ground[g] > 0.5f; }
+                nbs(g, nb);
+                bool wallOld = false, wallNew = false;
+                for (int o : nb) {
+                    if (o < 0 || o == r || recv[o] == g || held[o]) continue;
+                    wallOld = wallOld || old[g] - old[o] > 2.0f;
+                    wallNew = wallNew || ground[g] - ground[o] > 2.0f;
+                }
+                perchOld += wallOld; perchNew += wallNew;
+            }
+        }
+        // A pond whose ground moved is gone with it (held ponds do not move).
+        const size_t ponds = pondList.size();
+        std::vector<Pond> still;
+        for (const Pond& q : pondList) if (std::fabs(move[flowCellOf(q.dir)]) <= 0.5f) still.push_back(q);
+        pondList.swap(still);
+        auto pct = [](long a, long b) { return b ? 100.0 * a / b : 0.0; };
+        char buf[1024];
+        snprintf(buf, sizeof buf, "floor solve %.2f s, write-back %.2f s, reflood and settling %.2f s; %ld river cells, courses and drainage unchanged; %ld links cut to break loops (the routing's own); %d uphill links in the floor; %ld cells lowered, %ld raised before settling, %ld settled; at most %.1f m down %.1f m up; %.1f%% of river cells over 5 m off the floor; bed rising downstream on %.2f%% -> %.2f%% of links, river cells over 2 m above a neighbour off the course %.1f%% -> %.1f%%; %ld lake and %ld pond cells held; %ld of %ld lakes moved over 0.5 m; %ld rim cells raised above their water; %ld -> %ld water walls beside held water; %zu ponds dropped",
+                 st.solveS, st.writeS, st.floodS, st.nodes, st.cut, st.uphill, st.lowered, st.raised, st.settled, maxDown, maxUp, pct(off5, st.nodes),
+                 pct(riseOld, links), pct(riseNew, links), pct(perchOld, st.nodes), pct(perchNew, st.nodes), st.lakeCells, st.pondCells, lakesMoved, lakes, st.rimRaised, st.wallsOld, st.wallsNew, ponds - pondList.size());
+        floorProfile = buf;
+        LOG_INFO("Erosion", "river floor written back (#2516): %s\n", buf);
+        printf("river-floor: %s\n", buf); // stdout too: a GPU job's log keeps it (log.txt it does not)
+        fflush(stdout);
+    } else if (bFace >= 0) floodStored(h0);
     // Classes, the filled cells, and the incision (channel cells off the filled surface, by their drainage).
     flow.assign(G, 0);
     filled.clear();
@@ -1383,13 +1488,29 @@ void PlanetErosion::routeFinal(int threads) {
         if (outlet[g]) continue;
         cut[g] = h0[g] - h[g]; // the corners worn above
         // #3850: on the B faces the wear is not stored (cut[g] = breachCut[g]): flood the stored surface h0.
-        const float lvl = isB(g) ? hfStored[g] : hf[g], ground = isB(g) ? h0[g] : h[g];
+        const float lvl = isB(g) || floorOn ? hfStored[g] : hf[g], ground = isB(g) ? h0[g] : h[g];
         if (lvl - ground > 0.05f) filled.push_back({ g, lvl });
         else if (cls > 0) cut[g] += IncisionDepth(flowArea(g));
         // #1988: no groove on the B face. Its grid is the smooth coarse surface, where 50 m D4/D8 paths run straight, and
         // a cut along them showed as ruled lines and staircases (on A the refined valleys hide the path). Rivers keep
         // their routing and classes; the drainage mask keeps their floors smooth.
         if (isB(g)) cut[g] = breachCut[g]; // (only the breaches, #1988)
+    }
+    // #2516: the coarse grid (far chunks read it) moves by the mean of its fine cells' moves, the cut field with it.
+    if (!move.empty()) {
+        const int k = nf / n;
+        for (int f = 0; f < 6; ++f)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    float sum = 0.0f;
+                    for (int b = 0; b < k; ++b)
+                        for (int a = 0; a < k; ++a) sum += move[((size_t)f * nf + j * k + b) * nf + i * k + a];
+                    const size_t c = ((size_t)f * n + j) * n + i;
+                    if (sum == 0.0f || coarse[c] <= 0) continue;
+                    const float m = sum / (k * k);
+                    coarse[c] = Q(std::max(0.5f, coarse[c] * 0.1f + m));
+                    this->cut[c] = Q(this->cut[c] * 0.1f - m); // (the member: cut below is routeFinal's own)
+                }
     }
     // Into the stored heights: each face's own cells, and its margin cells from the cell of the face that owns them.
     for (int f = 0; f < 6; ++f) {
@@ -1403,6 +1524,10 @@ void PlanetErosion::routeFinal(int threads) {
                     const float u = -span + (i + 0.5f) * duf, v = -span + (j + 0.5f) * duf;
                     g = flowCellOf(Vector3Normalize(Vector3Add(nrm, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v)))));
                 }
+                if (!move.empty() && move[g] != 0.0f) { // #2516
+                    int16_t& q = fine[((size_t)f * fe + j) * fe + i];
+                    if (q > 0) q = Q(std::max(0.5f, q * 0.1f + move[g]));
+                }
                 if (cut[g] > 0.0f) {
                     int16_t& q = fine[((size_t)f * fe + j) * fe + i];
                     q = Q(std::max(0.5f, q * 0.1f - cut[g]));
@@ -1410,6 +1535,42 @@ void PlanetErosion::routeFinal(int threads) {
             }
     }
     routeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void PlanetErosion::computeCliffBands(const StrataFn& strata, int threads) {
+    cliff.clear();
+    if (PlanetErosion_Aborted() || nf <= 0) return;
+    const int G = 6 * nf * nf;
+    cliff.assign((size_t)G, CliffBand{ 0, 0 });
+    std::vector<float> h((size_t)G);
+    for (int g = 0; g < G; ++g) h[g] = flowHeight(g);
+    const int T = std::max(1, threads);
+    std::vector<std::thread> pool;
+    for (int t = 0; t < T; ++t) pool.emplace_back([&, t] {
+        int nb[8]; // per thread: flowNeighbours writes it (a shared array is a data race)
+        for (int g = t; g < G; g += T) { // each cell its own reads: thread order cannot change the result (#605)
+            if (flowArea(g) > 0.0f) continue; // the channel's floor is not a cliff
+            if (std::binary_search(filled.begin(), filled.end(), std::pair<int, float>{ g, 0.0f }, [](const std::pair<int, float>& a, const std::pair<int, float>& b) { return a.first < b.first; })) continue; // std::binary_search calls comp(element, value): keep this order
+            const Vector3 dv = flowDir(g);
+            float grad = 0.0f;
+            flowNeighbours(g, nb);
+            for (int k = 0; k < 8; ++k) if (nb[k] >= 0) grad = std::max(grad, (h[g] - h[nb[k]]) / (Vector3Distance(dv, flowDir(nb[k])) * R));
+            const float u = std::clamp((grad - 0.6f) / 0.6f, 0.0f, 1.0f); // PlanetField::cliffFace's ramp (voxel.cpp)
+            const float steep = u * u * (3.0f - 2.0f * u);
+            if (steep <= 0.0f || !strata) continue;
+            const float simH = h[g] / (heightScale > 0.0f ? heightScale : 1.0f); // strata are laid in simulation heights
+            const StrataColumn col = strata(dv, simH); // std::function has no operator*: call it directly
+            const StrataBed bed = Strata_BedAt(col, simH, seed);
+            cliff[g].bed = (uint16_t)bed.index;
+            if (bed.hard) cliff[g].strength = (uint8_t)lroundf(255.0f * steep * std::clamp(Strata_Hardness(Strata_RockAt(col, simH, seed)), 0.0f, 1.0f));
+        }
+    });
+    for (auto& th : pool) th.join();
+}
+
+PlanetErosion::CliffBand PlanetErosion::bandAt(Vector3 dir) const {
+    if (cliff.empty() || nf <= 0) return { 0, 0 };
+    return cliff[flowCellOf(dir)]; // nearest flow cell
 }
 
 float PlanetErosion::coarseAt(Vector3 dv) const {
@@ -1463,7 +1624,7 @@ void WritePieces(FILE* f, const std::vector<unsigned char>& raw) {
     for (int k = 0; k < kPieces; ++k) {
         const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
         len[k] = (int)(b - a);
-        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressData(raw.data() + a, len[k], &cs[k]); });
+        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressSafe(raw.data() + a, len[k], &cs[k]); });
     }
     for (auto& t : pool) t.join();
     for (int k = 0; k < kPieces; ++k) {
@@ -1478,16 +1639,14 @@ bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total) {
     size_t at = 0;
     for (int k = 0; k < kPieces; ++k) {
         int rl = 0, cs = 0;
-        if (fread(&rl, sizeof(int), 1, f) != 1 || fread(&cs, sizeof(int), 1, f) != 1 || rl < 0 || cs < 0 || at + (size_t)rl > total) return false;
+        if (fread(&rl, sizeof(int), 1, f) != 1 || fread(&cs, sizeof(int), 1, f) != 1 || !PieceSizesSane(rl, cs) || at + (size_t)rl > total) return false;
         if (cs == 0) { if (rl != 0) return false; continue; }
         std::vector<unsigned char> buf(cs);
         if (fread(buf.data(), 1, cs, f) != (size_t)cs) return false;
-        int got = 0;
-        unsigned char* d = DecompressData(buf.data(), cs, &got);
-        const bool good = d && got == rl;
-        if (good) memcpy(out.data() + at, d, (size_t)rl);
-        if (d) MemFree(d);
-        if (!good) return false;
+        std::vector<unsigned char> piece;
+        const int got = InflateChecked(buf.data(), cs, rl, piece); // #3550: bounded; a damaged stream or another size is refused
+        if (got != rl) return false;
+        memcpy(out.data() + at, piece.data(), (size_t)rl);
         at += (size_t)rl;
     }
     return at == total;
@@ -1500,6 +1659,7 @@ void PlanetErosion::computeHash() {
     for (const Pond& pd : pondList) for (float v : { pd.dir.x, pd.dir.y, pd.dir.z, pd.r, pd.level, pd.depth }) { uint32_t b; memcpy(&b, &v, 4); hv = (hv ^ b) * 1099511628211ull; }
     for (uint8_t q : flow) hv = (hv ^ q) * 1099511628211ull; // #547
     for (int16_t q : cut) hv = (hv ^ (uint16_t)q) * 1099511628211ull; // #1989
+    for (const CliffBand& q : cliff) { hv = (hv ^ q.bed) * 1099511628211ull; hv = (hv ^ q.strength) * 1099511628211ull; } // #2527: the cliff field (#2300: a cache saved without it fails its own load)
     for (const auto& fc : filled) { uint32_t b; memcpy(&b, &fc.second, 4); hv = ((hv ^ (uint32_t)fc.first) * 1099511628211ull ^ b) * 1099511628211ull; }
     hashValue = hv;
 }
@@ -1524,7 +1684,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
             rawLen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressData(raw.data() + a, rawLen[k], &compSize[k]); });
+            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressSafe(raw.data() + a, rawLen[k], &compSize[k]); });
         }
         for (auto& t : pool) t.join();
     }
@@ -1559,7 +1719,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(flow.size(), per * k), b = std::min(flow.size(), per * (k + 1));
             flen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressData(flow.data() + a, flen[k], &fcs[k]); });
+            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressSafe(flow.data() + a, flen[k], &fcs[k]); });
         }
         for (auto& t : pool) t.join();
         for (int k = 0; k < kPieces; ++k) {
@@ -1576,6 +1736,14 @@ bool PlanetErosion::save(const std::string& path) const {
         std::vector<unsigned char> cr(cut.size() * 2);
         int16_t pv = 0;
         for (size_t k = 0; k < cut.size(); ++k) { const uint16_t dq = (uint16_t)(cut[k] - pv); pv = cut[k]; cr[k] = (unsigned char)(dq & 0xFF); cr[cut.size() + k] = (unsigned char)(dq >> 8); }
+        const int total = (int)cr.size();
+        fwrite(&total, sizeof(total), 1, f);
+        WritePieces(f, cr);
+    }
+    {   // ERO10 (#2527): the cliff-band field: the bed index delta (low byte then high), then the strengths, deflated in pieces
+        std::vector<unsigned char> cr(cliff.size() * 3);
+        int32_t pv = 0;
+        for (size_t k = 0; k < cliff.size(); ++k) { const uint32_t dq = (uint32_t)(cliff[k].bed - pv); pv = cliff[k].bed; cr[k] = (unsigned char)(dq & 0xFF); cr[cliff.size() + k] = (unsigned char)((dq >> 8) & 0xFF); cr[2 * cliff.size() + k] = cliff[k].strength; }
         const int total = (int)cr.size();
         fwrite(&total, sizeof(total), 1, f);
         WritePieces(f, cr);
@@ -1598,6 +1766,17 @@ bool PlanetErosion::PeekHash(const std::string& path, uint64_t& hash) { // (#998
     return ok;
 }
 
+bool PlanetErosion::PeekKey(const std::string& path, uint64_t& key, unsigned& seed) { // (#4787) the header's bake key and seed, as load reads them
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[4];
+    const bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "ERO9", 4) == 0 &&
+                    fseek(f, 4, SEEK_SET) == 0 && fread(&key, sizeof(key), 1, f) == 1 &&
+                    fseek(f, 32, SEEK_SET) == 0 && fread(&seed, sizeof(seed), 1, f) == 1;
+    fclose(f);
+    return ok;
+}
+
 // (#2300) Which part of the last load on this thread failed ("" none): bakeErosion logs it when it bakes instead.
 static thread_local const char* tLoadWhy = "";
 const char* ErosionCacheRejectReason() { return tLoadWhy; }
@@ -1616,7 +1795,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     std::vector<int> rawLen(comp.size(), 0);
     for (size_t k = 0; ok && k < comp.size(); ++k) {
         int cs = 0;
-        ok = fread(&rawLen[k], sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && rawLen[k] >= 0 && cs >= 0;
+        ok = fread(&rawLen[k], sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && PieceSizesSane(rawLen[k], cs);
         if (ok) { comp[k].resize(cs); ok = cs == 0 || fread(comp[k].data(), 1, cs, f) == (size_t)cs; }
     }
     if (!ok && !*tLoadWhy) tLoadWhy = "the height pieces";
@@ -1632,15 +1811,14 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         size_t at = 0;
         for (int k = 0; ok && k < kPieces; ++k) {
             int rl = 0, cs = 0;
-            ok = fread(&rl, sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && rl >= 0 && cs >= 0 && at + (size_t)rl <= fl.size();
+            ok = fread(&rl, sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && PieceSizesSane(rl, cs) && at + (size_t)rl <= fl.size();
             if (!ok || cs == 0) continue;
             std::vector<unsigned char> buf(cs);
             ok = fread(buf.data(), 1, cs, f) == (size_t)cs;
-            int got = 0;
-            unsigned char* d = ok ? DecompressData(buf.data(), cs, &got) : nullptr;
-            ok = ok && d && got == rl;
-            if (ok) memcpy(fl.data() + at, d, (size_t)rl);
-            if (d) MemFree(d);
+            std::vector<unsigned char> piece;
+            const int got = ok ? InflateChecked(buf.data(), cs, rl, piece) : -1; // #3550
+            ok = ok && got == rl;
+            if (ok) memcpy(fl.data() + at, piece.data(), (size_t)rl);
             at += (size_t)rl;
         }
         int nfill = 0;
@@ -1661,9 +1839,22 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
             for (size_t k = 0; k < m; ++k) { pv = (int16_t)(pv + (int16_t)(d[k] | (d[m + k] << 8))); ct[k] = pv; }
         }
     }
+    std::vector<CliffBand> cb;                     // ERO10 (#2527)
+    if (ok) {
+        int total = 0;
+        std::vector<unsigned char> d;
+        ok = fread(&total, sizeof(total), 1, f) == 1 && total >= 0 && (total == 0 || (size_t)total == 18 * (size_t)NF * NF) && ReadPieces(f, d, (size_t)total);
+        if (ok && total > 0) {
+            const size_t m = (size_t)total / 3;
+            cb.resize(m);
+            int32_t pv = 0;
+            for (size_t k = 0; k < m; ++k) { pv += (int32_t)((uint32_t)d[k] | ((uint32_t)d[m + k] << 8)); cb[k].bed = (uint16_t)pv; cb[k].strength = d[2 * m + k]; }
+        }
+        if (!ok) tLoadWhy = "the cliff band field";
+    }
     fclose(f);
     if (!ok) return fail(*tLoadWhy ? tLoadWhy : "the cut grid");
-    flow = std::move(fl); filled = std::move(fill); cut = std::move(ct);
+    flow = std::move(fl); filled = std::move(fill); cut = std::move(ct); cliff = std::move(cb);
     const size_t nc = (size_t)6 * N * N, fe2 = NF > 0 ? (size_t)NF + 2 * FM : 0, nfine = (size_t)6 * fe2 * fe2;
     size_t rawSize = 0;
     for (int len : rawLen) rawSize += (size_t)len;
@@ -1676,10 +1867,9 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         for (size_t k = 0; k < comp.size(); ++k) {
             pool.emplace_back([&, k, at] {
                 if (rawLen[k] == 0) return;
-                int got = 0;
-                unsigned char* d = DecompressData(comp[k].data(), (int)comp[k].size(), &got);
-                if (!d || got != rawLen[k]) good = false; else memcpy(rawBuf.data() + at, d, (size_t)got);
-                if (d) MemFree(d);
+                std::vector<unsigned char> piece;
+                const int got = InflateChecked(comp[k].data(), (int)comp[k].size(), rawLen[k], piece); // #3550
+                if (got != rawLen[k]) good = false; else memcpy(rawBuf.data() + at, piece.data(), (size_t)got);
             });
             at += (size_t)rawLen[k];
         }
@@ -1697,7 +1887,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     n = N; nf = NF; fm = FM; fe = (int)fe2; fineMetres = fmet; R = r; seed = s; paramsKey = key; heightScale = hs;
     pondList = std::move(pl);
     computeHash();
-    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
+    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); cliff.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
     computeWet(); // #1989 (derived, not saved)
     return true;
 }
@@ -1915,6 +2105,7 @@ float PlanetErosion::valleyDetail(float dist, float wet, const ValleyShape& v) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include <cstring>
+#include "rivers.h"
 
 // #1905: the bake's transcendentals are within a float ulp of the C library's, and give the same bits on every platform.
 // The hash is over inputs like the bake's (drainage areas to a stream-power exponent, latitudes, wetness logs); hosted CI
@@ -1963,6 +2154,27 @@ TEST(DetMath, TrigCloseToLibmAndTheSameBitsEverywhere) {
     EXPECT_LT(worst[2], 6.0e-8) << "Tanf";
     EXPECT_LT(worst[3], 1.2e-7) << "Atanf"; // |atan| <= pi/2
     EXPECT_EQ(h, 0x5ebe982caa1a1756ull) << std::hex << "the bits differ from the other platforms': got 0x" << h;
+}
+
+// #3550: a damaged cache stream is rejected, not crashed on: a stream inflating to 0 bytes makes raylib
+// return an already-freed pointer, which ReadPieces used to MemFree (double free, abort).
+TEST(ErosionCache, ReadPiecesRejectsADamagedStream) {
+    const std::string path = "readpieces_damaged_3550.tmp";
+    {
+        FILE* f = fopen(path.c_str(), "wb");
+        ASSERT_TRUE(f != nullptr);
+        const int rl = 512, cs = 1;
+        fwrite(&rl, sizeof(int), 1, f); fwrite(&cs, sizeof(int), 1, f);
+        const unsigned char bad[1] = { 0x07 }; // BFINAL=1, BTYPE=11: inflates to 0 bytes (#3550)
+        fwrite(bad, 1, 1, f);
+        fclose(f);
+    }
+    FILE* f = fopen(path.c_str(), "rb");
+    ASSERT_TRUE(f != nullptr);
+    std::vector<unsigned char> out;
+    EXPECT_FALSE(ReadPieces(f, out, 512));
+    fclose(f);
+    std::remove(path.c_str());
 }
 
 // #1989: the bake fields the biome reads. A small planet (3 km) bakes in moments: every field in its range, filled cells
@@ -2015,6 +2227,94 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
         const PlanetErosion::BakeFields f = b.fieldsAt(d), g = c.fieldsAt(d);
         ASSERT_EQ(std::memcmp(&f, &g, sizeof f), 0) << "the fields differ after a cache load";
     }
+}
+
+TEST(ErosionBake, CliffBandMarkedOnSteepHardBeds) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    auto strata = [](Vector3, float) { StrataColumn c; c.hardShare = 255; return c; }; // every bed resistant
+    auto height = [](Vector3 d, float) { // a 200 m scarp across the x = 0 meridian; the south under the sea: outlets
+        return 80.0f + 60.0f * d.y * d.y + 30.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f
+             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    PlanetErosion b;
+    b.build(height, R, 5u, p, 2, strata);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow());
+    int marked = 0, channels = 0;
+    for (int g = 0; g < b.flowCells(); ++g) {
+        const PlanetErosion::CliffBand q = b.bandAt(b.flowDir(g));
+        if (q.strength > 0) ++marked;
+        if (b.flowArea(g) > 0.0f) { EXPECT_EQ((int)q.strength, 0) << "a channel cell carries a band"; ++channels; }
+    }
+    for (const auto& fc : b.filledCells()) EXPECT_EQ((int)b.bandAt(b.flowDir(fc.first)).strength, 0) << "a filled cell carries a band";
+    EXPECT_GT(marked, 0) << "the scarp's steep hard cells carry no band";
+    EXPECT_GT(channels, 0);
+    PlanetErosion c; // deterministic: the same bake gives the same field (#605)
+    c.build(height, R, 5u, p, 2, strata);
+    for (int g = 0; g < b.flowCells(); ++g) {
+        const auto q = b.bandAt(b.flowDir(g)), r = c.bandAt(c.flowDir(g));
+        ASSERT_EQ((int)q.bed, (int)r.bed);
+        ASSERT_EQ((int)q.strength, (int)r.strength);
+    }
+}
+
+TEST(ErosionBake, CliffBandCacheRoundTrip) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    auto strata = [](Vector3, float) { StrataColumn c; c.hardShare = 255; return c; };
+    auto height = [](Vector3 d, float) {
+        return 80.0f + 60.0f * d.y * d.y + 30.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f
+             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    PlanetErosion b;
+    b.build(height, R, 5u, p, 2, strata);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow());
+    const std::string path = ::testing::TempDir() + "test-2527.erosion";
+    ASSERT_TRUE(b.save(path));
+    PlanetErosion c;
+    ASSERT_TRUE(c.load(path, R, 5u, ErosionParamsKey(p))) << ErosionCacheRejectReason();
+    std::remove(path.c_str());
+    EXPECT_EQ(c.hash(), b.hash()); // the hash covers the field (#2300)
+    for (int g = 0; g < b.flowCells(); ++g) {
+        const auto q = b.bandAt(b.flowDir(g)), r = c.bandAt(c.flowDir(g));
+        ASSERT_EQ((int)q.bed, (int)r.bed);
+        ASSERT_EQ((int)q.strength, (int)r.strength);
+    }
+}
+
+TEST(ErosionBake, CliffBandSwitchOffBakesItsOwnCache) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    auto strata = [](Vector3, float) { StrataColumn c; c.hardShare = 255; return c; };
+    auto height = [](Vector3 d, float) {
+        return 80.0f + 60.0f * d.y * d.y + 30.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f
+             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    PlanetErosion b;
+    b.build(height, R, 5u, p, 2, strata);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow());
+    bool marked = false;
+    for (int g = 0; g < b.flowCells(); ++g) marked |= b.bandAt(b.flowDir(g)).strength > 0;
+    ASSERT_TRUE(marked) << "no band marked: the switch test proves nothing";
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CLIFF_FIELD", "0");
+#else
+    setenv("RAYLIBGAME_CLIFF_FIELD", "0", 1);
+#endif
+    const uint64_t keyOff = ErosionParamsKey(p);
+    PlanetErosion c;
+    c.build(height, R, 5u, p, 2, strata);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_CLIFF_FIELD=");
+#else
+    unsetenv("RAYLIBGAME_CLIFF_FIELD");
+#endif
+    ASSERT_TRUE(c.ready());
+    for (int g = 0; g < c.flowCells(); ++g) ASSERT_EQ((int)c.bandAt(c.flowDir(g)).strength, 0) << "the pass ran with the switch off";
+    EXPECT_NE(keyOff, ErosionParamsKey(p)) << "the switch off must mix into the params key (its own cache)";
 }
 
 TEST(ErosionBake, AbortStopsTheBakeAndWritesNoCache) {
@@ -2071,21 +2371,20 @@ TEST(ErosionBake, AbortStopsTheBakeAndWritesNoCache) {
     PlanetErosion_ResetAbort();
 }
 
-// #2300: the game trims the bake's ponds per biome after the build (keepPonds, #1990) and then saves. The hash covers the
-// ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
+// #2300: the biome pond share (#1990) is applied inside the bake (#2526) and then the bake is saved. The hash covers
+// the ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
 TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
     const float R = 3000.0f;
     const ErosionParams p;
     PlanetErosion b;
     // Bumpy land (noise ~170 m across, 80 m tall) whose small basins the refinement leaves closed, as ponds (5 of them);
     // the sea in the south gives the routing its outlets (with none it floods nothing).
-    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2);
-    ASSERT_TRUE(b.ready());
-    const size_t before = b.ponds().size();
-    ASSERT_GE(before, 2u) << "the test planet needs ponds to trim";
+    size_t seen = 0;
     int k = 0;
-    b.keepPonds([&k](const PlanetErosion::Pond&) { return (k++ & 1) == 0; });
-    ASSERT_LT(b.ponds().size(), before);
+    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2, StrataFn(), [&](const PlanetErosion::Pond&) { ++seen; return (k++ & 1) == 0; });
+    ASSERT_TRUE(b.ready());
+    ASSERT_GE(seen, 2u) << "the test planet needs ponds to trim";
+    ASSERT_LT(b.ponds().size(), seen);
     const std::string path = ::testing::TempDir() + "test-2300.erosion";
     ASSERT_TRUE(b.save(path));
     PlanetErosion c;
@@ -2094,6 +2393,36 @@ TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
     ASSERT_TRUE(loaded) << "the cache was refused: " << ErosionCacheRejectReason();
     EXPECT_EQ(c.hash(), b.hash());
     EXPECT_EQ(c.ponds().size(), b.ponds().size());
+}
+
+TEST(ErosionBake, PeekKeyReadsTheBakeKeyAndSeed) {
+    const std::string path = ::testing::TempDir() + "test-4787.erosion";
+    // Write a fake ERO9 file: magic, key (8), N+NF+FM+fineMetres+R (20 bytes), seed (4), hash (8)
+    FILE* f = fopen(path.c_str(), "wb");
+    ASSERT_NE(f, nullptr);
+    fwrite("ERO9", 1, 4, f);
+    uint64_t k = 0x0102030405060708ULL; fwrite(&k, sizeof(k), 1, f);
+    // 20 zero bytes (N, NF, FM, fineMetres, R)
+    char zeros[20] = {}; fwrite(zeros, 1, 20, f);
+    unsigned s = 2554u; fwrite(&s, sizeof(s), 1, f);
+    uint64_t h = 0xAABBULL; fwrite(&h, sizeof(h), 1, f);
+    fclose(f);
+    // PeekKey should read the key and seed
+    uint64_t key = 0; unsigned seed = 0;
+    EXPECT_TRUE(PlanetErosion::PeekKey(path, key, seed));
+    EXPECT_EQ(key, 0x0102030405060708ULL);
+    EXPECT_EQ(seed, 2554u);
+    // PeekHash should read the hash
+    uint64_t hash = 0;
+    EXPECT_TRUE(PlanetErosion::PeekHash(path, hash));
+    EXPECT_EQ(hash, 0xAABBULL);
+    // Rewrite with ERO8 magic - PeekKey should fail
+    f = fopen(path.c_str(), "wb");
+    ASSERT_NE(f, nullptr);
+    fwrite("ERO8", 1, 4, f);
+    fclose(f);
+    EXPECT_FALSE(PlanetErosion::PeekKey(path, key, seed));
+    std::remove(path.c_str());
 }
 
 // #2524: the detail a river's corridor keeps - none on the valley floor or in the water and its bank, all from the rim.
@@ -2115,6 +2444,58 @@ TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
         EXPECT_LT(PlanetErosion::valleyDetail(1.05f * 60.0f + 23.0f, 60.0f, s40), 0.6f);
         EXPECT_EQ(PlanetErosion::valleyDetail(175.0f, 60.0f, s40), 1.0f);
     }
+}
+
+// #3550: the bounded inflater reads CompressData's output: stored, Huffman and match-heavy blocks, up to large buffers.
+TEST(InflateSafe, RoundTripsCompressDataOutput) {
+    for (int size : { 1, 100, 65536, 3 << 20, 40 << 20 }) {
+        for (int kind = 0; kind < 3; ++kind) { // one byte repeated, a repeating pattern, noise (incompressible)
+            if (kind == 2 && size > 65536) continue; // raylib 5.5 CompressData overruns its own buffer on MBs of noise (sdefl_flush)
+            std::vector<unsigned char> raw((size_t)size);
+            std::mt19937 rng((unsigned)size);
+            for (size_t i = 0; i < raw.size(); ++i) raw[i] = kind == 0 ? 7 : kind == 1 ? (unsigned char)((i * 7) ^ (i >> 5)) : (unsigned char)rng();
+            int cs = 0;
+            unsigned char* c = CompressData(raw.data(), size, &cs);
+            ASSERT_NE(c, nullptr);
+            EXPECT_TRUE(PieceSizesSane(size, cs)) << size << " " << kind << " " << cs;
+            std::vector<unsigned char> back;
+            EXPECT_EQ(InflateChecked(c, cs, size, back), size) << size << " " << kind;
+            EXPECT_TRUE(back == raw) << size << " " << kind;
+            if (size > 1) { // over the cap, and cut short
+                EXPECT_EQ(InflateChecked(c, cs, size - 1, back), -1) << size << " " << kind;
+                EXPECT_EQ(InflateChecked(c, cs / 2, size, back), -1) << size << " " << kind;
+                EXPECT_TRUE(back.empty());
+            }
+            MemFree(c);
+        }
+    }
+}
+
+// ---- Fuzz (#3526): a damaged run of deflated pieces (the erosion and river caches) is refused ----
+// #3550: seed 35267 crashed raylib's DecompressData within these 2,000 inputs; InflateChecked is bounded at both ends.
+#include "fuzz_util.h"
+TEST(FuzzSaves, ErosionPieces_3550) {
+    const std::string dir = UnitTest::ScratchDir();
+    std::vector<unsigned char> raw(40000);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)((i * 7) ^ (i >> 5));
+    std::string seedBytes;
+    { FILE* f = fopen((dir + "/seed.bin").c_str(), "wb"); ASSERT_NE(f, nullptr); WritePieces(f, raw); fclose(f); }
+    if (FILE* f = fopen((dir + "/seed.bin").c_str(), "rb")) { char buf[4096]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) seedBytes.append(buf, n); fclose(f); }
+    { FILE* f = fopen((dir + "/seed.bin").c_str(), "rb"); std::vector<unsigned char> back; EXPECT_TRUE(ReadPieces(f, back, raw.size())); EXPECT_EQ(back, raw); fclose(f); }
+    Fuzz::RunFile("ReadPieces", dir, 2000, 35267, (size_t)64 << 20,
+        [&](std::mt19937& rng) {
+            std::vector<uint8_t> v(seedBytes.begin(), seedBytes.end());
+            v = Fuzz::MutateBytes(v, rng);
+            if (rng() % 4 == 0 && v.size() >= 8) { const uint32_t big[] = { 0x7FFFFFFFu, 0x40000000u, 0x10000000u }; const uint32_t x = big[rng() % 3]; memcpy(&v[(rng() & 1) ? 0 : 4], &x, 4); }
+            return std::string(v.begin(), v.end());
+        },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "rb");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            std::vector<unsigned char> out;
+            ReadPieces(f, out, raw.size());
+        });
 }
 
 // #3677: the bake's filled levels. An independent priority flood over the stored heights agrees with every filled cell
@@ -2284,5 +2665,331 @@ TEST(ErosionLakes, DryBasinFixtureStaysDryInBakeAndReference) {
     printf("ErosionLakes: dry basin: %d cells, %d filled, wet %.3f m\n", cells, filledInPit, wet);
     EXPECT_EQ(filledInPit, 0) << "bake filled the dry basin";
     EXPECT_LE(wet, 0.15f) << "reference lake in the fixture's basin";
+}
+
+// #4589: the fixture above (~5 m pit, under the 8 m cap) has its rim breached, so the bake logs the breach's
+// length in its own category: at debug level at least one ErosionBreach line must appear.
+TEST(ErosionLakes, BreachLogsItsLengthAtDebugLevel) {
+    const LogLevel was = Log_Level();
+    Log_SetLevel(LogLevel::Debug);
+    const int before = Log_LinesIn("ErosionBreach");
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    const Vector3 pit = Vector3Normalize(Vector3{ -0.72f, 0.42f, 0.55f });
+    const auto land = [&](Vector3 d, float) {
+        float h = 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u)
+                 + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u);
+        h -= 500.0f * std::max(0.0f, -0.2f - d.y);
+        h -= 5.0f * std::max(0.0f, 1.0f - Vector3Distance(d, pit) / 0.08f);
+        return h;
+    };
+    b.build(land, R, 7u, p, 2);
+    Log_SetLevel(was);
+    ASSERT_TRUE(b.ready() && b.hasFlow());
+    EXPECT_GT(Log_LinesIn("ErosionBreach") - before, 0) << "no breach length logged at debug level (#4589)";
+}
+
+// #2516 step 2: the write-back on a small grid. A river down column 20 with a 150 m step: its floor moves at most
+// kLimit, never runs uphill, the banks follow at 30 degrees and ground far off stays.
+TEST(RiverFloor, WriteBackStaysInsideItsLimitAndItsCorridor) {
+    constexpr int W = 41;
+    constexpr float R = 60000.0f;
+    std::vector<float> h(W * W), area(W * W, 0.0f);
+    std::vector<int> recv(W * W, -1);
+    std::vector<uint8_t> outlet(W * W, 0);
+    for (int y = 0; y < W; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int g = y * W + x;
+            h[g] = 10.0f + 0.5f * y + (y >= 20 ? 150.0f : 0.0f) + 1.0f * std::abs(x - 20);
+            if (y == 0) outlet[g] = 1; else recv[g] = g - W;
+            if (y > 0 && x == 20) area[g] = 2.0e6f;
+        }
+    const std::vector<float> before = h, hf = h;
+    auto nbs = [](int g, int out[8]) {
+        static const int dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+        for (int k = 0; k < 8; ++k) {
+            const int x = g % W + dx[k], y = g / W + dy[k];
+            out[k] = x >= 0 && y >= 0 && x < W && y < W ? y * W + x : -1;
+        }
+    };
+    auto dir = [](int g) { return Vector3Normalize(Vector3{ (g % W) * 50.0f / R, 1.0f, (g / W) * 50.0f / R }); };
+    std::vector<float> floor;
+    std::vector<uint8_t> held;
+    std::vector<float> keep;
+    const riverfloor::Stats st = riverfloor::WriteBack(h, hf, area, recv, outlet, {}, nbs, dir, R, floor, held, keep);
+    EXPECT_EQ(st.nodes, W - 1);
+    EXPECT_EQ(st.uphill, 0);
+    EXPECT_GT(st.lowered + st.raised, 10) << "the step must move";
+    for (int g = 0; g < W * W; ++g) EXPECT_LE(std::fabs(h[g] - before[g]), riverfloor::kLimit + 1e-3f) << g;
+    for (int y = 3; y < W; ++y) EXPECT_GE(h[y * W + 20], h[(y - 1) * W + 20] - 1e-3f) << y;
+    for (int y = 0; y < W; ++y) { EXPECT_EQ(h[y * W], before[y * W]) << y; EXPECT_EQ(h[y * W + W - 1], before[y * W + W - 1]) << y; }
+}
+
+// #2516 step 2: a straight river (150 x 5 cells of 50 m), every river cell cut 1 m but one cut 40 m. The large cut fades
+// out of its own cell; it does not run along the river into banks far from it.
+TEST(RiverFloor, ACellsMoveFadesAlongTheRiverToo) {
+    constexpr int W = 150, H = 5, G = W * H, kDeep = 100;
+    constexpr float R = 60000.0f;
+    std::vector<float> h(G), hf(G), area(G, 0.0f), floor, keep;
+    std::vector<int> recv(G, -1);
+    std::vector<uint8_t> outlet(G, 0), ponds, held;
+    for (int j = 0; j < H; ++j)
+        for (int i = 0; i < W; ++i) {
+            const int g = j * W + i;
+            const float level = 10.0f + 0.5f * i;
+            h[g] = hf[g] = level + 60.0f;
+            if (j == 2) { hf[g] = level; h[g] = level + (i == kDeep ? 40.0f : 1.0f); area[g] = 5.0e6f; recv[g] = i ? g - 1 : -1; outlet[g] = i == 0; }
+        }
+    const std::vector<float> before = h;
+    auto nbs = [](int g, int out[8]) {
+        static const int dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+        for (int k = 0; k < 8; ++k) {
+            const int x = g % W + dx[k], y = g / W + dy[k];
+            out[k] = x >= 0 && y >= 0 && x < W && y < H ? y * W + x : -1;
+        }
+    };
+    auto dir = [](int g) { return Vector3Normalize(Vector3{ 1.0f, (g / W) * 50.0f / R, (g % W) * 50.0f / R }); };
+    riverfloor::WriteBack(h, hf, area, recv, outlet, ponds, nbs, dir, R, floor, held, keep);
+    auto cut = [&](int i, int j) { return before[j * W + i] - h[j * W + i]; };
+    EXPECT_NEAR(cut(kDeep, 2), 40.0f, 0.25f); // the solved floor is not exactly the levels given
+    EXPECT_NEAR(cut(kDeep, 3), 40.0f, 0.25f) << "whole on the cells beside its own";
+    for (int i = 2; i < W; ++i) {
+        if (i != kDeep) { EXPECT_NEAR(cut(i, 2), 1.0f, 0.25f) << i; }
+        // 40 m fading at kSide per m is under 1 m by two cells off (50 m each); the cells beside the deep one take it whole.
+        if (std::abs(i - kDeep) >= 3) for (int j : { 0, 1, 3, 4 }) EXPECT_LE(cut(i, j), 1.1f) << i << "," << j;
+    }
+}
+
+// #2516 step 2: a lake and a pond beside a river that moves. Their ground and level stay, no ring ground is raised above the
+// water or cut under it, and no new water wall stands beside them.
+TEST(RiverFloor, HeldWaterKeepsItsGroundAndLevel) {
+    constexpr int W = 41;
+    constexpr float R = 60000.0f;
+    std::vector<float> ground(W * W), area(W * W, 0.0f);
+    std::vector<int> recv(W * W, -1);
+    std::vector<uint8_t> outlet(W * W, 0), ponds(W * W, 0);
+    for (int y = 0; y < W; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int g = y * W + x;
+            ground[g] = 10.0f + 0.5f * y + (y >= 20 ? 150.0f : 0.0f) + 1.0f * std::abs(x - 20);
+            if (x >= 23 && x <= 25 && y >= 25 && y <= 27) ground[g] = 168.0f; // the lake: its rim's lowest is 174 m
+            if (x == 17 && y == 30) { ground[g] -= 1.0f; ponds[g] = 1; }
+            if (y == 0) outlet[g] = 1; else recv[g] = g - W;
+            if (y > 0 && x == 20) area[g] = 2.0e6f;
+        }
+    auto nbs = [](int g, int out[8]) {
+        static const int dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+        for (int k = 0; k < 8; ++k) {
+            const int x = g % W + dx[k], y = g / W + dy[k];
+            out[k] = x >= 0 && y >= 0 && x < W && y < W ? y * W + x : -1;
+        }
+    };
+    auto dir = [](int g) { return Vector3Normalize(Vector3{ (g % W) * 50.0f / R, 1.0f, (g / W) * 50.0f / R }); };
+    auto flood = [&](const std::vector<float>& over, const std::vector<uint8_t>* pin, const std::vector<float>* at, std::vector<float>& out) {
+        std::priority_queue<std::pair<float, int>, std::vector<std::pair<float, int>>, std::greater<std::pair<float, int>>> q;
+        std::vector<uint8_t> seen(W * W, 0);
+        out.assign(W * W, 0.0f);
+        for (int g = 0; g < W * W; ++g)
+            if (outlet[g] || (pin && (*pin)[g])) { out[g] = outlet[g] ? over[g] : (*at)[g]; seen[g] = 1; q.push({ out[g], g }); }
+        int nb[8];
+        while (!q.empty()) {
+            const int c = q.top().second;
+            q.pop();
+            nbs(c, nb);
+            for (int o : nb)
+                if (o >= 0 && !seen[o]) { seen[o] = 1; out[o] = std::max(over[o], out[c] + 1e-3f); q.push({ out[o], o }); }
+        }
+    };
+    const std::vector<float> before = ground;
+    std::vector<float> floor, oldLevel, level;
+    std::vector<uint8_t> held;
+    const riverfloor::Stats st = riverfloor::Apply(ground, area, recv, outlet, ponds, nbs, dir, R, flood, floor, held, oldLevel, level);
+    ASSERT_EQ(st.lakeCells, 9);
+    EXPECT_EQ(st.pondCells, 1);
+    EXPECT_GT(st.lowered, 10) << "the river beside the lake must move";
+    EXPECT_EQ(st.rimRaised, 0);
+    EXPECT_LE(st.wallsNew, st.wallsOld);
+    int nb[8];
+    for (int g = 0; g < W * W; ++g) {
+        if (!held[g]) continue;
+        EXPECT_EQ(ground[g], before[g]) << g;
+        EXPECT_EQ(level[g], oldLevel[g]) << g;
+        nbs(g, nb);
+        for (int o : nb) {
+            if (o < 0 || held[o]) continue;
+            EXPECT_GE(ground[o], std::min(before[o], oldLevel[g]) - 1e-3f) << o;
+            EXPECT_LE(ground[o], std::max(before[o], oldLevel[g]) + 1e-3f) << o;
+        }
+    }
+}
+
+// #2516 step 2: settling fills a new hollow back to its old depth, leaves held water, and never raises ring ground above its
+// water, where a flood standing higher than the lake would.
+TEST(RiverFloor, SettlingStopsAtTheShore) {
+    // 0: a new hollow; 1: an old 1 m hollow deepened; 2: held; 3: ring ground under the water; 4: ring ground above it.
+    const std::vector<float> old = { 20, 9, 5, 9, 12 }, oldLevel = { 20, 10, 10, 9, 12 }, level = { 25, 14, 14, 14, 14 };
+    std::vector<float> ground = { 18, 6, 5, 9, 12 };
+    const std::vector<uint8_t> outlet(5, 0), held = { 0, 0, 1, 0, 0 };
+    const std::vector<float> keep = { -1e30f, -1e30f, 1e30f, 10.0f + riverfloor::kShore, 10.0f + riverfloor::kShore };
+    EXPECT_EQ(riverfloor::Settle(ground, level, old, oldLevel, outlet, held, keep), 3);
+    EXPECT_FLOAT_EQ(ground[0], 25.0f);
+    EXPECT_FLOAT_EQ(ground[1], 13.0f);
+    EXPECT_FLOAT_EQ(ground[2], 5.0f);
+    EXPECT_FLOAT_EQ(ground[3], 10.0f);
+    EXPECT_FLOAT_EQ(ground[4], 12.0f);
+}
+
+// #2516 step 2: the switch bakes its own cache; off, the key is the one without it, and nothing is logged.
+TEST(RiverFloor, SwitchBakesItsOwnCache) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    auto set = [](bool on) {
+#ifdef _WIN32
+        _putenv(on ? "RAYLIBGAME_RIVER_FLOOR=1" : "RAYLIBGAME_RIVER_FLOOR=");
+#else
+        if (on) setenv("RAYLIBGAME_RIVER_FLOOR", "1", 1); else unsetenv("RAYLIBGAME_RIVER_FLOOR");
+#endif
+    };
+    auto land = [](Vector3 d, float) {
+        float h = 80.0f + 250.0f * ValueNoise(Vector3Scale(d, 7.0f), 3u) + 40.0f * ValueNoise(Vector3Scale(d, 25.0f), 9u);
+        return h - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    set(false);
+    const uint64_t keyOff = ErosionParamsKey(p);
+    PlanetErosion off, on, on1;
+    off.build(land, R, 7u, p, 2);
+    set(true);
+    const uint64_t keyOn = ErosionParamsKey(p);
+    on.build(land, R, 7u, p, 2);
+    on1.build(land, R, 7u, p, 7); // another thread count
+    const std::string path = "riverfloor_2516.tmp";
+    const bool saved = on.save(path);
+    PlanetErosion again;
+    const bool loaded = again.load(path, R, 7u, keyOn);
+    const bool wrongKey = PlanetErosion().load(path, R, 7u, keyOff);
+    set(false);
+    remove(path.c_str());
+    ASSERT_TRUE(off.ready() && on.ready() && on.hasFlow());
+    EXPECT_NE(keyOn, keyOff);
+    EXPECT_EQ(ErosionParamsKey(p), keyOff);
+    EXPECT_TRUE(off.floorProfile.empty());
+    EXPECT_FALSE(on.floorProfile.empty());
+    EXPECT_NE(on.hash(), off.hash());
+    int otherCourse = 0; // every river keeps its course: the receivers and drainage are the switch-off ones
+    for (int g = 0; g < off.flowCells(); ++g) otherCourse += off.flowReceiver(g) != on.flowReceiver(g) || off.flowArea(g) != on.flowArea(g);
+    EXPECT_EQ(otherCourse, 0);
+    EXPECT_EQ(on.ponds().size(), off.ponds().size());
+    EXPECT_TRUE(saved && loaded) << ErosionCacheRejectReason();
+    EXPECT_EQ(again.hash(), on.hash());
+    EXPECT_EQ(on1.hash(), on.hash());
+    EXPECT_EQ(on1.filledCells(), on.filledCells());
+    // Lakes: every cell standing deep under water with the switch off (so in a lake) keeps its ground and level, and no
+    // new deep water stands anywhere.
+    std::map<int, float> was(off.filledCells().begin(), off.filledCells().end()), now(on.filledCells().begin(), on.filledCells().end());
+    int lakeCells = 0, lakeBad = 0, newDeep = 0;
+    for (const auto& [g, level] : was) {
+        if (level <= 1.25f || level - off.flowHeight(g) <= riverfloor::kLakeDepth + 0.25f) continue;
+        ++lakeCells;
+        lakeBad += !now.count(g) || std::fabs(now[g] - level) > 0.5f || std::fabs(on.flowHeight(g) - off.flowHeight(g)) > 0.15f;
+    }
+    for (const auto& [g, level] : now) newDeep += !was.count(g) && level - on.flowHeight(g) > riverfloor::kLakeDepth + 0.25f;
+    EXPECT_GT(lakeCells, 0);
+    EXPECT_EQ(lakeBad, 0);
+    EXPECT_EQ(newDeep, 0);
+    EXPECT_FALSE(wrongKey);
+    printf("%s\n", on.floorProfile.c_str());
+}
+
+// #2526 step 5c: the bake's lakes stand at their spill height - the lowest ground on their rim - so a plain flood's
+// level of a depression is that spill height, and the network (RAYLIBGAME_LAKE_SPILL=1) agrees with it. Bound = the
+// flood's jitter (at most 5e-3 m per step, erosion.cpp:1267) x the hops C from the deepest cell to an outlet, plus
+// 0.15 m of partial 0.1 m-grid residue (the dry-basin test's margin).
+TEST(ErosionLakes, BakeLakeLevelsStandAtTheReferenceSpill) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    const Vector3 bowl = Vector3Normalize(Vector3{ 0.3f, 0.75f, -0.6f });
+    const Vector3 east = Vector3Normalize(Vector3CrossProduct(Vector3{ 0.0f, 1.0f, 0.0f }, bowl));
+    const Vector3 saddle = Vector3Normalize(Vector3Add(Vector3Scale(bowl, 0.9689f), Vector3Scale(east, 0.2474f)));
+    b.build([&](Vector3 d, float) {
+        float h = 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u);
+        h -= 500.0f * std::max(0.0f, -0.2f - d.y);
+        h -= 60.0f * std::max(0.0f, 1.0f - Vector3Distance(d, bowl) / 0.25f);
+        h -= 25.0f * std::max(0.0f, 1.0f - Vector3Distance(d, saddle) / 0.06f);
+        return h;
+    }, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready() && b.hasFlow());
+
+    std::vector<float> h, refFill; std::vector<uint8_t> outlet;
+    LakeReferenceFlood(b, h, outlet, refFill);
+    // The reference's depressions: 8-neighbour components of the cells that are not outlets and stand more than 0.05 m
+    // under the reference fill - the bake's own fill threshold (erosion.cpp:1253). `comp` marks the cells of the
+    // component being walked, so a rim neighbour is ground the component does not hold.
+    const int G = b.flowCells();
+    std::vector<uint8_t> inDep(G, 0), comp(G, 0);
+    for (int g = 0; g < G; ++g) if (!outlet[g] && refFill[g] - h[g] > 0.05f) inDep[g] = 1;
+    int nb[8];
+    struct Depression { float refLevel, spill; int deepest, chain; }; // m, m, cell, hops to an outlet
+    std::vector<Depression> deps;
+    for (int g = 0; g < G; ++g) {
+        if (!inDep[g]) continue;
+        std::vector<int> stack{ g }, cells;
+        inDep[g] = 0;
+        for (size_t t = 0; t < stack.size(); ++t) {
+            const int c = stack[t];
+            cells.push_back(c);
+            b.flowNeighbours(c, nb);
+            for (int k = 0; k < 8; ++k) {
+                const int o = nb[k];
+                if (o < 0 || !inDep[o]) continue;
+                inDep[o] = 0;
+                stack.push_back(o);
+            }
+        }
+        for (const int c : cells) comp[c] = 1;
+        float lowest = 1e30f, refLevel = -1e30f, spill = 1e30f;
+        int deepest = cells[0];
+        for (const int c : cells) {
+            if (h[c] < h[deepest]) deepest = c;
+            lowest = std::min(lowest, h[c]);           // the basin's own floor, m
+            refLevel = std::max(refLevel, refFill[c]); // the water's level in a plain flood, m
+            b.flowNeighbours(c, nb);
+            for (int k = 0; k < 8; ++k) { // ground off the component: the rim it spills over
+                const int o = nb[k];
+                if (o >= 0 && !comp[o]) spill = std::min(spill, h[o]);
+            }
+        }
+        for (const int c : cells) comp[c] = 0;
+        // C: the hops from the deepest cell to an outlet along the bake's receivers.
+        int C = 0;
+        for (int c = deepest; c >= 0 && !outlet[c] && C <= G; c = b.flowReceiver(c)) ++C;
+        C = std::min(C, G);
+        // The bake's lake filter (rivers.cpp:717): deeper than params.lakeDepth (0.25 m of margin) and above 1.0 m
+        // (1.25 m of spill here: the lowest ground off the component, the rim it spills over).
+        if (spill - lowest <= RiverNetwork::Params{}.lakeDepth + 0.25f || spill <= 1.25f) continue;
+        deps.push_back(Depression{ refLevel, spill, deepest, C });
+    }
+    ASSERT_TRUE(!deps.empty()) << "no qualifying reference depression";
+    for (const auto& d : deps) {
+        // In a plain flood the water level of a depression is its spill height: the fill's 0.05 m of slack, + 0.01 m.
+        EXPECT_NEAR(d.refLevel, d.spill, 0.06f) << "cell " << d.deepest;
+    }
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
+    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
+    unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
+    for (const auto& d : deps) {
+        float level = 0.0f, outside = 0.0f; int id = -1;
+        ASSERT_TRUE(net.lakeAt(b.flowDir(d.deepest), level, outside, id)) << "the reference depression is no bake lake";
+        EXPECT_NEAR(level, d.spill, d.chain * 5e-3f + 0.15f) << "cell " << d.deepest << " bake " << level << " ref " << d.spill << " chain " << d.chain;
+    }
 }
 #endif

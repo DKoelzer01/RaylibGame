@@ -1,4 +1,5 @@
 #include "focusbooks.h"
+#include "inventory.h"
 
 #include "spellgraph.h"
 #include "utils/logger.h"
@@ -69,6 +70,7 @@ bool FocusBooks_Mirror(uint32_t book, int slot, const std::string& canonical) {
     return true;
 }
 
+void FocusBooks_Remove(uint32_t book) { Books().erase(book); Misses().erase(book); }
 void FocusBooks_Clear() { Books().clear(); Misses().clear(); NextId() = 1; }
 int FocusBooks_Count() { return (int)Books().size(); }
 std::vector<uint32_t> FocusBooks_Referenced(const std::string& text) {
@@ -214,7 +216,8 @@ bool FocusBooks_LoadLine(const char* tok, FILE* f) {
     return true;
 }
 
-uint32_t Focus_BookId(const std::string& record) {
+uint32_t Focus_BookId(const std::string& data) {
+    const std::string record = data.substr(0, data.find(';'));   // (#3675) gear keys (r, a) may follow the book
     if (record.size() < 3 || record.size() > 9 || record.compare(0, 2, "b=") != 0) return 0;
     uint64_t v = 0;
     for (size_t i = 2; i < record.size(); ++i) {
@@ -225,6 +228,14 @@ uint32_t Focus_BookId(const std::string& record) {
         if (v > 0xFFFFFFFFull) return 0;
     }
     return (uint32_t)v;
+}
+
+int Focus_FindCell(const Inventory& inv, const std::string& item, uint32_t book) {
+    if (book == 0) return -1;
+    const std::vector<InvSlot>& grid = inv.grid();
+    for (int i = 0; i < (int)grid.size(); ++i)
+        if (!grid[i].empty() && grid[i].id == item && Focus_BookId(grid[i].data) == book) return i;
+    return -1;
 }
 
 std::string Focus_Record(uint32_t book) {
@@ -310,6 +321,8 @@ TEST(FocusBooks, TheRecordIsBaseThirtySixAndShort) {
     EXPECT_EQ(Focus_BookId("b=zzzzzzz"), 0u) << "past 32 bits";
     EXPECT_EQ(Focus_BookId("b=12345678"), 0u) << "over 7 digits";
     EXPECT_EQ(Focus_BookId("b=1 "), 0u);
+    EXPECT_EQ(Focus_BookId("b=1;r=1;a=focus_delay:80"), 1u) << "(#3675) gear keys follow the book";
+    EXPECT_EQ(Focus_BookId("h=iron;b=fibre"), 0u) << "a composed item's binding is not a book";
 }
 
 TEST(FocusBooks, TextRoundTripsWithTheNextId) {

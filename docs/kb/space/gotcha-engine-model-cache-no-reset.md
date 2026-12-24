@@ -1,6 +1,6 @@
 ---
 id: space.gotcha-engine-model-cache-no-reset
-title: The llm.cpp EngineModel cache is process-wide with no reset; test declaration order pins the fixture
+title: The llm.cpp EngineModel cache is process-wide; LlmEngineResetForTests resets it between tests
 kind: gotcha
 area: space
 topics: [llm, engine-backend, testing]
@@ -8,7 +8,11 @@ sources: ["src/space/llm.cpp:LlmEngineModel", "src/space/llm.cpp:LlmEngineLoad",
 paths: [src/space/llm.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 8d1bcd14 kbcards-llm-3893-b3
+verified: 2026-12-22 dd25b264 coordinator-15 kbpilot
 status: draft
 ---
-src/space/llm.cpp caches the engine model in a function-local static (LlmEngineModel: loaded flag, file bytes, parsed RbmFile, tokenizer, LlmModel) and nothing unloads or resets it. LlmEngineLoad scans the models directory for .rbm files (scanned exactly like Llm_WeightsPresent), sorts them, takes the first, then runs Rbm_ReadFile, Rbm_Parse with verification, Tok_Load and Llm_ModelLoad; it caches only on success, and a failure is retried on the next call. Consequence for the unit tests: gtest runs them in declaration order, so the first engine test that loads (EngineModelLoadsSyntheticRbm, writing models/llm_engine_test.rbm via WriteSyntheticWeights) pins the cached model for the whole process. Later engine tests (EngineRunSyntheticTradeReply, EngineBackendRunsWhenFlagAndWeights, EngineBackendFallsBackToScriptedWithoutWeights, EngineBackendOffByDefault) can rewrite the .rbm but keep reusing the cache, so a fixture change is visible only to tests ordered before the first load.
+src/space/llm.cpp caches the engine model in a function-local static (`LlmEngineModel`: loaded flag, weights bytes and hash, parsed file, tokenizer, model, adapters, KV prefix cache) and production code never unloads it. The only reset is the test-only `LlmEngineResetForTests` (src/space/llm.cpp, declared in llm.h): under `g_engineMu` it assigns a fresh `EngineModel` and clears `g_lastEngineRunUsedPool`.
+
+`LlmEngineLoad` loads the file named by the `base` line of `models/manifest.txt` (after verifying the pack); only without such a line does it take the first sorted `models/*.rbm`. It caches only on success; a failure is retried on the next call.
+
+**Trap:** a test that does not reset may run on the model an earlier test loaded, so declaration order decides what it sees. `Llm.EngineModelLoadsSyntheticRbm`, `Llm.EngineRunSyntheticTradeReply` and `Llm.EngineBackendRunsWhenFlagAndWeights` never reset. A new engine test calls `LlmEngineResetForTests` after writing its weights and again at the end (grep it for the current callers, in src/ and tests/scenarios/).

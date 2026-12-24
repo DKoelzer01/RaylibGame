@@ -55,9 +55,40 @@ int MagicDiscovery_NodeKindsStudied(const MagicPlayerState& s) {
 #include "world.h"
 #include "worldtypes.h"
 
+bool MagicDiscovery_ReadPageFrom(Inventory& inv, MagicPlayerState& s) {
+    if (s.sight || inv.count(kFirstSightPage) <= 0) return false;
+    MagicSight_Learn(s);
+    inv.remove(kFirstSightPage, 1);
+    s.found = true;
+    return true;
+}
+
+bool MagicDiscovery_OnNode(const ManaField& f, const PlanetField& pf, Vector3 local) {
+    const float r = Vector3Length(local);
+    if (r < 1.0f) return false;
+    const Vector3 dir = Vector3Scale(local, 1.0f / r);
+    if (r - (pf.radius + pf.elevation(dir, 2.0f)) > 4.0f) return false;
+    std::vector<ManaNode> nodes;
+    f.nodesNear(dir, 40.0f, nodes);
+    for (const ManaNode& n : nodes)
+        if (Mana_Angle(dir, n.dir) * pf.radius <= 4.0f) return true;
+    return false;
+}
+
+const char* MagicDiscovery_FindLine(MagicRoute route) {
+    switch (route) {
+        case MagicRoute::Node: return "The ground hums under your feet, and a faded page lifts out of the earth: First Sight.";
+        case MagicRoute::Crystal: return "The crystal rings in your hand. Words come with the sound, and you write them down: First Sight.";
+        case MagicRoute::Loot: return "The page hums in your hand: First Sight. Hold it and right-click to read it.";
+        case MagicRoute::Creature: return "The mote settles in your palm and leaves words behind: First Sight.";
+    }
+    return "";
+}
+
 namespace {
-    constexpr const char* kPage = "first_sight_page";
-    constexpr const char* kCrystal = "resonant_crystal";
+    constexpr const char* kPage = kFirstSightPage;
+    constexpr const char* kCrystal = kResonantCrystal;
+    constexpr const char* kReadLine = "First Sight. The world is threaded with faint currents: tap Y to see them, hold Y on something to study it.";
     float moteClock = 0.0f;
 
     Planetoid* StartPlanet(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
@@ -67,17 +98,13 @@ namespace {
     }
 
     void Find(MagicRoute route) {
+        if (gNetRole == NetRole::Client) return; // (#5327) a joined player's find is the server's: its flag, page and line come back
         MagicPlayerState& s = LocalSession().magic;
         const MagicFind f = MagicDiscovery_OnFind(s, inventory.count(kPage) > 0);
         if (!f.first) return;
         QuestBook_Count("arcane_find"); // opens the Arcane line
         if (f.givePage && itemDB.find(kPage)) inventory.add(kPage, 1);
-        switch (route) {
-            case MagicRoute::Node: GameUI_Toast("The ground hums under your feet, and a faded page lifts out of the earth: First Sight."); break;
-            case MagicRoute::Crystal: GameUI_Toast("The crystal rings in your hand. Words come with the sound, and you write them down: First Sight."); break;
-            case MagicRoute::Loot: GameUI_Toast("The page hums in your hand: First Sight. Hold it and right-click to read it."); break;
-            case MagicRoute::Creature: GameUI_Toast("The mote settles in your palm and leaves words behind: First Sight."); break;
-        }
+        GameUI_Toast(MagicDiscovery_FindLine(route));
     }
 }
 
@@ -94,13 +121,15 @@ bool MagicDiscovery_ReadPage() {
     MagicPlayerState& s = LocalSession().magic;
     if (!Magic_Enabled() || inventory.count(kPage) <= 0) return false;
     if (s.sight) { GameUI_Toast("You know this page by heart: your sight is open to you (tap Y)."); return false; }
-    MagicSight_Learn(s);
-    inventory.remove(kPage, 1);
-    s.found = true;
+    MagicDiscovery_ReadPageFrom(inventory, s);
     QuestBook_Count("arcane_read");
     GrantFirstSight(); // (#1251) the team's first tome page (research's resonance tuning needs it)
-    GameUI_Toast("First Sight. The world is threaded with faint currents: tap Y to see them, hold Y on something to study it.");
+    GameUI_Toast(kReadLine);
     return true;
+}
+
+void MagicDiscovery_TookCircle(int n) {
+    if (n > 0) QuestBook_Count("arcane_transmute", n); // (#3771) the Arcane line's hand-circle step (quests.txt a15)
 }
 
 bool MagicDiscovery_LootAllowed(const Planetoid& body, Vector3 local, const std::string& item) {
@@ -159,7 +188,7 @@ void MagicDiscovery_Update(Scene& world, float dt) {
         std::vector<ManaNode> near;
         f->nodesNear(dir, 3000.0f, near);
         float best = 1e9f;
-        for (const ManaNode& n : near) if (const float d = acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f)); d < best) { best = d; watched = n; }
+        for (const ManaNode& n : near) if (const float d = Mana_Angle(dir, n.dir); d < best) { best = d; watched = n; }
         if (!near.empty()) {
             const float gn = pf->radius + std::max(pf->elevation(watched.dir, 2.0f), 0.0f);
             player.placeAt(world, *body, body->toWorld(Vector3Scale(watched.dir, gn + 1.0f)));
@@ -199,7 +228,7 @@ void MagicDiscovery_Update(Scene& world, float dt) {
     }
     // Standing on a node (within 4 m, on the ground) wakes it.
     for (const ManaNode& n : nodes) {
-        const float along = acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f)) * pf->radius;
+        const float along = Mana_Angle(dir, n.dir) * pf->radius;
         if (along > 4.0f || r - ground > 4.0f) continue;
         if (!s.found) Find(MagicRoute::Node);
         if (s.sight) QuestBook_AtLeast("arcane_node", 1.0);
@@ -237,6 +266,21 @@ TEST(MagicDiscovery, NodeKindsStudiedCountsDistinctNodeKinds) {
     EXPECT_EQ(MagicDiscovery_NodeKindsStudied(s), 2);
 }
 
+TEST(MagicDiscovery, TookCircleCountsArcaneTransmute) {
+    QuestBookState book;
+    QuestBook_Select(&book);
+    MagicDiscovery_TookCircle(3);
+    MagicDiscovery_TookCircle(2);
+    MagicDiscovery_TookCircle(0);
+    QuestBook_Select(nullptr);
+    EXPECT_DOUBLE_EQ(book.counts["arcane_transmute"], 5.0) << "0 counts nothing";
+    QuestBookState none;
+    QuestBook_Select(&none);
+    MagicDiscovery_TookCircle(-4);
+    QuestBook_Select(nullptr);
+    EXPECT_TRUE(none.counts.empty()) << "a negative count adds nothing";
+}
+
 TEST(MagicDiscovery, NearLineFindsLinesAndNotEmptyGround) {
     ASSERT_TRUE(Mana_Load());
     ManaFieldParams p; p.seed = 42; p.radius = 47000.0f;
@@ -257,5 +301,30 @@ TEST(MagicDiscovery, NearLineFindsLinesAndNotEmptyGround) {
     }
     EXPECT_GT(checked, 50) << "most of the ground is away from every line";
     EXPECT_EQ(far, checked) << "away from every line is never near one";
+}
+
+// (#5573) The 4 m limit holds on a 60 km body, where a float acos of the dot reads 0 or 21 m and nothing between.
+TEST(MagicDiscovery, OnNodeDistanceHoldsOn60kmBody) {
+    ASSERT_TRUE(Mana_Load());
+    const PlanetField pf(7u, 60000.0f, false);
+    ManaFieldParams p; p.seed = 42; p.radius = pf.radius;
+    const ManaField f(p);
+    std::vector<ManaNode> nodes;
+    f.nodesNear(Vector3Normalize({ 1.0f, 0.2f, 0.3f }), 6000.0f, nodes);
+    ASSERT_FALSE(nodes.empty());
+    const Vector3 node = nodes[0].dir;
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(node, { 0.0f, 1.0f, 0.0f })), t2 = Vector3CrossProduct(node, t1);
+    int missedInside = 0, foundOutside = 0;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 16; ++metres) {
+            if (metres > 3 && metres < 6) continue; // clear of the limit itself
+            const float a = bearing * PI / 8.0f, r = metres / pf.radius;
+            const Vector3 d = Vector3Normalize(Vector3Add(node, Vector3Add(Vector3Scale(t1, cosf(a) * r), Vector3Scale(t2, sinf(a) * r))));
+            const bool on = MagicDiscovery_OnNode(f, pf, Vector3Scale(d, pf.radius + pf.elevation(d, 2.0f)));
+            if (metres <= 3 && !on) ++missedInside;
+            if (metres >= 6 && on) ++foundOutside;
+        }
+    EXPECT_EQ(missedInside, 0);
+    EXPECT_EQ(foundOutside, 0);
 }
 #endif

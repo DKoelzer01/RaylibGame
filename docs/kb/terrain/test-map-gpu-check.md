@@ -14,7 +14,7 @@ status: reviewed
 **`--test-terrain-gpu`** (`src/space/main.cpp`; runner: `game --seed 42 --bench 3 --test-terrain-gpu`; needs a
 real GPU). Each part prints "bench: terrain gpu: ... -> PASS/FAIL"; the exit code is 0 only if all pass:
 1. Points: 1,048,576 (odd ones within 5 km of the start, the rest anywhere; footprints 0-1,024 m; the last 32,768
-   near swamp sites): `terrain_test.comp` against CPU `elevationBase`, every height within 1e-4 m.
+   near swamp sites): `terrain_test.comp` against CPU `elevationBase`, every height within 1e-4 m (1e-3 m off NVIDIA for now, #4790).
 2. Blocks: 240 blocks of (CHUNK_SIZE + 4)^3 at strides 0.25-64 m: CPU `sampleBlock` against
    `TerrainGpu_SampleBlock`, none over 1e-4.
 3. Geodes: the first 12 within 1.5 km hollow at the centre, their blocks exact.
@@ -38,3 +38,8 @@ A deliberate change to the noise terrain or the bake input changes a golden: upd
 
 At runtime: the first-batch self-check and `RAYLIBGAME_GPU_VERIFY_ALL=1` (`terrain.gpu-density`). Host against
 client: `tools/test_join.sh` (`terrain.contract-multiplayer`).
+
+**The density golden** (`Voxel.TerrainSamplesMatchOneGoldenOnEveryPlatform`) hashes, with the bake ignored, the
+elevation and `baseDensity` 2 m above and 3 m and 40 m below the ground in 24 directions. `rockFeature` and
+`stoneField` run only near the surface, so a change to them may leave the hash alone or move it through the shallow
+samples. The test prints "terrain probe hash": after a deliberate change copy that value into `kGolden`.

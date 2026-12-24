@@ -14,14 +14,21 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::Ping: return { 4, 8 };
         case NetMsg::Input: return { 130, 240 };
         case NetMsg::Chat: return { 1.5, 6 };
+        case NetMsg::VoiceChat: return { 60, 120 };  // (#3134: 50 frames a second while push-to-talk is held)
         case NetMsg::Loadout: return { 10, 20 };
         case NetMsg::EditRequest: return { 30, 60 };  // (#329 has its own stroke budget behind this)
         case NetMsg::PartRequest: return { 30, 60 };  // (#330 likewise)
         case NetMsg::SyncWant: return { 0.2, 3 };     // (#776) once a join (its bitmask: 4096 bytes is 32k entries)
+        case NetMsg::Resync: return { 0.1, 3 };       // (#3699) /resync, or the client's own timer (600 s); each costs an encode of every region
         case NetMsg::AnimalHit: return { 10, 20 };    // (#334; a swing cooldown is checked behind this)
         case NetMsg::UseItem: return { 4, 8 };        // (#337: eating, a canister, a cell)
+        case NetMsg::Study: return { 1, 3 };          // (#5327: one per 3 s hold; the server's own cooldown is behind this)
+        case NetMsg::RiftRequest: return { 2, 4 };    // (#3859: E at a rift end)
+        case NetMsg::RitualRequest: return { 2, 4 };  // (#5443: a click on Start)
+        case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
+        case NetMsg::AssembleRequest: return { 4, 10 }; // (#5589: an Assemble click)
         case NetMsg::MachineAction: return { 8, 20 };  // (#332: clicks in a machine screen, I / O, watch on open and close)
         case NetMsg::PlantAction: return { 10, 20 };   // (#335: a fell (bushes and stones fall in one swing), I / O on farmland; the fell rate is checked behind this)
         case NetMsg::DropItems: return { 6, 12 };     // (#865: Q drops one per press, a click outside the window a stack)
@@ -39,6 +46,9 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::FocusEdit: return { 2, 6 };     // (#2595: an inscription click)
         case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
         case NetMsg::CastRequest: return { 6, 12 };  // (#2597: a cast press; the client's gate sends far fewer, the deck's Busy is checked behind this)
+        case NetMsg::BarterRequest: return { 2, 6 }; // (#3781) a barter click
+        case NetMsg::TradeRequest: return { 2, 6 }; // (#4032) a trade command, as a gear bench op
+        case NetMsg::ForgeAction: return { 10, 24 }; // (#1613) a stroke a click, a few a second; the host's stroke queue and cap are checked behind this
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }
@@ -55,7 +65,8 @@ GuardVerdict NetGuard_Violation(NetGuard& g, double now) {
 }
 
 GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFormed, double now, std::string& why) {
-    const double dt = g.last < 0.0 ? 0.0 : std::max(0.0, now - g.last);
+    now = std::max(now, g.last); // (#5403: arrival times; never backwards, so no time is refilled twice)
+    const double dt = g.last < 0.0 ? 0.0 : now - g.last;
     g.violations = std::max(0.0, g.violations - dt);
     g.last = now;
     const int k = (int)kind;
@@ -111,7 +122,7 @@ bool NetGuard_Test() {
         { NetGuard sg; std::string w; check(NetGuard_Admit(sg, NetMsg::SetGem, 80, true, 0.0, w) == GuardVerdict::Accept, "a client's SetGem admitted (#2649)"); }
         check(NetGuard_Admit(g, NetMsg::Input, 40, false, 0.2, why) == GuardVerdict::Drop && why == "malformed message", "malformed dropped");
         bool kicked = false;
-        for (int i = 0; i < 200 && !kicked; ++i) kicked = NetGuard_Admit(g, NetMsg::Count, 8, false, 0.3 + i * 0.01, why) == GuardVerdict::Kick;
+        for (int i = 0; i < 200 && !kicked; ++i) kicked = NetGuard_Admit(g, (NetMsg)kGuardKinds, 8, false, 0.3 + i * 0.01, why) == GuardVerdict::Kick;
         check(kicked, "a stream of garbage is kicked");
     }
     { // violations wear off: 30 bad messages, a minute of quiet, 30 more: no kick
@@ -127,6 +138,7 @@ bool NetGuard_Test() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2597): the cast request's bucket, and the table's head-room ----
 #include <gtest/gtest.h>
+#include "machineact.h" // kCrankSendEvery
 
 TEST(NetGuardCast, ThirtyRequestsInASecondAdmitAtMostTwelveAndNeverKick) {
     NetGuard g; std::string why;
@@ -181,5 +193,27 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_LE((int)NetMsg::Count, kGuardKinds - 8);
     EXPECT_EQ((int)NetMsg::SkillSlot, 65);
     EXPECT_EQ((int)NetMsg::GearBench, 66);
+    EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
+    EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
+    EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
+}
+
+TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
+    NetGuard g; std::string why;
+    for (int i = 0; i * kCrankSendEvery < 120.0; ++i)
+        ASSERT_EQ(NetGuard_Admit(g, NetMsg::MachineAction, 24, true, i * kCrankSendEvery, why), GuardVerdict::Accept) << i << ": " << why;
+    EXPECT_EQ(g.dropped, 0u);
+}
+
+TEST(NetGuardVoice, FiftyFramesASecondPassAndAFloodIsCutThenKicked) {
+    NetGuard g; std::string why;
+    for (int i = 0; i < 500; ++i) ASSERT_EQ(NetGuard_Admit(g, NetMsg::VoiceChat, 72, true, i * 0.02, why), GuardVerdict::Accept) << i;
+    NetGuard f; int admitted = 0; bool kicked = false;
+    for (int i = 0; i < 200; ++i) {
+        const GuardVerdict v = NetGuard_Admit(f, NetMsg::VoiceChat, 410, true, 1.0, why);
+        admitted += v == GuardVerdict::Accept; kicked |= v == GuardVerdict::Kick;
+    }
+    EXPECT_EQ(admitted, 120) << "the burst";
+    EXPECT_TRUE(kicked);
 }
 #endif

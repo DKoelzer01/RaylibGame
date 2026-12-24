@@ -4,11 +4,11 @@ title: Which tests guard water and body frames
 kind: test-map
 area: water
 topics: [tests, scenarios, parity, runner]
-sources: [tests/scenarios, tools/ci/scenario_map.txt, tools/ci/scenario_owners.txt, src/space/scenario.cpp:Scenario_PrepareArgs, src/space/scenario.cpp:Matching, src/space/scenario.cpp:RunParity, src/space/scenario.h:ScenarioDef, src/space/main.cpp:main, src/engine/fluidkernel.cpp, src/engine/fluid.cpp, src/engine/waterfield.cpp, src/engine/frames.cpp, src/engine/world.cpp, src/space/watercaves.cpp]
+sources: [tests/scenarios, tools/ci/scenario_map.txt, tools/ci/scenario_owners.txt, src/space/scenario.cpp:Scenario_PrepareArgs, src/space/scenario.cpp:Matching, src/space/scenario.h:ScenarioDef, src/space/main.cpp:main, src/engine/fluidkernel.cpp, src/engine/fluid.cpp, src/engine/waterfield.cpp, src/engine/frames.cpp, src/engine/world.cpp, src/space/watercaves.cpp]
 paths: [tests/scenarios, tools/ci/scenario_map.txt, src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 dd25b264 kbpilot-w3
 status: reviewed
 ---
 Scenarios named `fluid/`, `water/` and `frames/` belong to Water (`tools/ci/scenario_owners.txt`); `perf/` is Tools'.
@@ -25,7 +25,7 @@ What each scenario asserts: `water.test-map-fluid-volume-scenarios`, `water.test
 | kernel, volume | `FluidKernel.DamBreakConservesWaterExactly`, `.IsDeterministic`, `.CellsNeverOverfill`, `.DammedWaterStaysBehindTheDam`, `.FlowScalesWithBodyGravity` |
 | kinds | `FluidKernel.ViscousKindKeepsItsVolumeUnderColumnFlow` |
 | clock, keys | `Fluid.TicksDueKeepsRealTimeWhenFramesAreLongerThanATick`, `Fluid.CellKeysStayApartPastTheBrickKeysRange` |
-| drawing | `WaterField.*` (4 tests) |
+| drawing | `WaterField.*` (6 tests) |
 | rivers, sound | `WaterCaves.RiversByTheirFlowAndADivertedRiverIsQuiet`, `.FlowLoudnessAndDrips` |
 | frames | `FramesCore.*` (5 tests, `frames.cpp`), `Frames.*` (`world.cpp`) |
 
@@ -36,11 +36,11 @@ terrain and world generation sources -> `tag:fluid` too; player, frames, bodyfra
 `tag:world`.
 
 **Must stay exact:** `FluidKernel.DamBreakConservesWaterExactly` and `.IsDeterministic`; Terra's
-`Fluid::GravityScale` is exactly 1 (`fluid/luna-pour`). **CPU against GPU:** `--scenario-parity NAME [TICKS]`
-(default 400 ticks) runs one lockstep scenario on the GPU, then with `FLUID_CPU=1`, and compares a per-tick hash of
-every brick's cells; it is not exact today (#968 (CPU and GPU diverge on a released reach), informational).
+`Fluid::GravityScale` is exactly 1 (`fluid/luna-pour`). **CPU against GPU:** gone. The GPU sim and `--scenario-parity` were removed (#4907); the hash trace
+(`RAYLIBGAME_FLUID_TRACE`) compares two CPU runs only (`water.recipe-fluid-trace-ab`).
 
-**Measuring CPU fluid cost:** the headless runner has no compute shaders, so the CPU kernel is the default there. Explicit CPU twins: `fluid/dam-break-cpu`, `fluid/u-bend-cpu`, `fluid/mass-ledger-cpu` (each sets `FLUID_CPU=1`); the trench-drain analog is `fluid/flow-meter`; there is no canal or lake-spill scenario - the lake analog is the bench `--bench-fluid-cpu-lake`, and the multi-brick CPU bench is `--bench-fluid-cpu` (`RunCpuBench`, args TICKS REPEATS BRICKS). With `gTickTiming` the benches print per-section ms (`kSecNames`: list, pack, begin, substeps, unpack, post, flush) and, with `SetPassTiming(true)`, per-pass ms. Unit rigs: the `FluidStateHash` and `FluidCpuBench` tests in the fluid.cpp unit-test block.
+**Measuring CPU fluid cost:** the CPU kernel is the only one (#4907). Explicit CPU twins: `fluid/dam-break-cpu`, `fluid/u-bend-cpu`, `fluid/mass-ledger-cpu` (named variants; the `FLUID_CPU` flag is gone
+with the GPU sim, #4907); the trench-drain analog is `fluid/flow-meter`; there is no canal or lake-spill scenario - the lake analog is the bench `--bench-fluid-cpu-lake`, and the multi-brick CPU bench is `--bench-fluid-cpu` (`RunCpuBench`, args TICKS REPEATS BRICKS). With `gTickTiming` the benches print per-section ms (`kSecNames`: list, pack, begin, substeps, unpack, post, flush) and, with `SetPassTiming(true)`, per-pass ms. Unit rigs: the `FluidStateHash` and `FluidCpuBench` tests in the fluid.cpp unit-test block.
 
 Older `--test-*` benches in `src/space/main.cpp` (`--test-dam`, `--test-flow`, `--test-water`, `--test-ride`...) still
 exist; new tests are scenarios.

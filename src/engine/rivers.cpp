@@ -1,6 +1,8 @@
 #include "rivers.h"
+#include "devriver.h"
 #include "envflag.h"
 #include "erosion.h"
+#include "riversolve.h"
 #include "detmath.h"
 #include "utils/cputhreads.h"
 #include "utils/logger.h"
@@ -57,6 +59,58 @@ namespace {
             const float graded = (L[k] + f[k] * L[p]) / (1.0f + f[k]);
             L[k] = std::min(L[k], std::max({ graded, L[k] - maxCut[k], floorL[k], L[p] }));
         }
+    }
+
+    // (#4042) Kahn topo on the parent graph (nodeParent[k]: node k drains to, -1: sea), sources first;
+    // complete=false when a cycle left nodes unordered - the caller WARNs, never a silent partial order.
+    std::vector<int> KahnTopo(int M, const std::vector<int>& nodeParent, bool& complete) {
+        std::vector<int> indeg(M, 0);
+        for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) ++indeg[nodeParent[k]];
+        std::vector<int> topo; topo.reserve(M);
+        for (int k = 0; k < M; ++k) if (indeg[k] == 0) topo.push_back(k);
+        for (size_t i = 0; i < topo.size(); ++i) { const int p = nodeParent[topo[i]]; if (p >= 0 && --indeg[p] == 0) topo.push_back(p); }
+        complete = topo.size() == (size_t)M;
+        return topo;
+    }
+
+    // (#4042) Nodes from k up the parent graph to the sea or a timed node (toSea >= 0); capped at M so a cycle terminates.
+    std::vector<int> UpToSea(int k, int M, const std::vector<int>& nodeParent, const std::vector<float>& toSea) {
+        std::vector<int> chain;
+        for (int x = k; x >= 0 && toSea[x] < 0.0f && (int)chain.size() < M; x = nodeParent[x]) chain.push_back(x);
+        return chain;
+    }
+    // (#4042) Nodes from best down the parent graph to the sea; capped at M+1 entries.
+    std::vector<int> DownToSea(int best, int M, const std::vector<int>& nodeParent) {
+        std::vector<int> chain;
+        for (int x = best; x >= 0 && (int)chain.size() <= M; x = nodeParent[x]) chain.push_back(x);
+        return chain;
+    }
+
+    // (#4042) initBackSlopes' graph: upstream nodes in CSR (first/kids) plus position (a), half length, level (la), lake flag.
+    struct BackSlopeGraph { std::vector<int> first, kids; std::vector<Vector3> a; std::vector<float> halfLen, la; std::vector<char> inLake; };
+
+    int BackSlopeWalk(int root, const Vector3& rootA, const Vector3& axis, float rootLa, float kUp, const BackSlopeGraph& g, std::vector<float>& backSlope) {
+        std::vector<char> visited(g.first.size() - 1, 0);
+        std::vector<std::pair<int, float>> stack;
+        stack.assign(1, { root, 0.0f });
+        visited[root] = 1;
+        int pops = 0;
+        const int cap = 2 * (int)g.first.size() + 8;
+        while (!stack.empty() && pops < cap) {
+            const auto [x, up] = stack.back();
+            stack.pop_back();
+            ++pops;
+            for (int e = g.first[x]; e < g.first[x + 1]; ++e) {
+                const int c = g.kids[e];
+                if (g.inLake[c]) continue;
+                const Vector3 back = Vector3Subtract(rootA, g.a[c]);
+                const float behind = std::max(Vector3DotProduct(back, axis), 0.3f * Vector3Length(back));
+                if (behind > 1.0f) backSlope[root] = std::max(backSlope[root], (g.la[c] - rootLa) / behind);
+                const float next = up + 2.0f * g.halfLen[c];
+                if (next < kUp && !visited[c]) { visited[c] = 1; stack.push_back({ c, next }); }
+            }
+        }
+        return pops;
     }
 
     float SegDist(Vector3 p, Vector3 a, Vector3 b, float& t) {
@@ -460,7 +514,7 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
         h.piece = i;
         // Less flow than its natural (#656): a lower, narrower river; none, the water at its bed (drawn as nothing: a dry bed).
         if (flowAny.load(std::memory_order_relaxed) && flowCur && !tNatural) {
-            const float f = flowCur[i].load(std::memory_order_relaxed);
+            const float f = flowCur[i].load(std::memory_order_relaxed) / 1024.0f;
             if (f < 0.999f) { h.level -= h.depth * (1.0f - det::Powf(std::max(f, 0.0f), 0.4f)) + 0.3f * (1.0f - std::min(1.0f, f * 10.0f)); h.halfWidth *= sqrtf(std::max(f, 0.0f)); h.depth *= det::Powf(std::max(f, 0.0f), 0.4f); }
         }
     };
@@ -576,17 +630,17 @@ void RiverNetwork::longestPath(float step, std::vector<Vector3>& dirs, std::vect
     if (bake) { // bake-native (#547): the node with the longest run to the sea, then its pieces node by node
         const int M = (int)nodeCell.size();
         std::vector<float> toSea(M, -1.0f);
-        std::vector<int> chain;
         for (int k = 0; k < M; ++k) {
-            chain.clear();
-            int x = k;
-            while (x >= 0 && toSea[x] < 0.0f) { chain.push_back(x); x = nodeParent[x]; }
-            float d = x >= 0 ? toSea[x] : 0.0f;
+            std::vector<int> chain = UpToSea(k, M, nodeParent, toSea);
+            // The stop node is never in chain (UpToSea stops before pushing it): seed with its cached
+            // distance, or 0 at the sea / on a capped cyclic walk — the base walk's semantics.
+            const int stop = chain.empty() ? -1 : nodeParent[chain.back()];
+            float d = stop >= 0 && toSea[stop] >= 0.0f ? toSea[stop] : 0.0f;
             for (int i = (int)chain.size() - 1; i >= 0; --i) { d += 2.0f * pieces[nodePiece[chain[i]]].halfLen; toSea[chain[i]] = d; }
         }
         int best = -1;
         for (int k = 0; k < M; ++k) if (best < 0 || toSea[k] > toSea[best]) best = k;
-        for (int x = best; x >= 0; x = nodeParent[x]) {
+        for (int x : DownToSea(best, M, nodeParent)) {
             const Piece& pc = pieces[nodePiece[x]];
             const float len = 2.0f * pc.halfLen;
             for (float s = 0.0f; s < len; s += step) {
@@ -654,6 +708,27 @@ std::vector<RiverNetwork::Fall> RiverNetwork::waterfalls() const {
         out.push_back(f);
     }
     return out;
+}
+
+void RiverNetwork::forEachFallNear(Vector3 dir, float reach, const std::function<void(const Fall&)>& fn) const {
+    // (#2528 part 1) The per-cell index, as forEachPieceNearId; the Fall fields are waterfalls()'s, same expressions.
+    const Vector3 p = Vector3Scale(dir, R);
+    for (int i : index[cellOf(dir)]) {
+        const Piece& pc = pieces[i];
+        if (pc.fallT < 0.0f) continue;
+        if (Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
+        Fall f;
+        f.lip = Vector3Normalize(Vector3Lerp(pc.a, pc.b, pc.fallT));
+        f.down = Vector3Normalize(Vector3Subtract(pc.b, pc.a));
+        f.drop = pc.la - pc.lb;
+        f.top = pc.la;
+        f.halfWidth = pc.wa + (pc.wb - pc.wa) * pc.fallT;
+        f.t = pc.fallT;
+        f.linkLen = 2.0f * pc.halfLen;
+        f.depth = pc.da + (pc.db - pc.da) * pc.fallT;
+        if (pc.site >= 0) { f.poolRadius = sites[pc.site].poolR; f.poolDepth = sites[pc.site].poolD; }
+        if (Vector3Distance(p, Vector3Scale(f.lip, R)) < reach) fn(f);
+    }
 }
 
 // (#2526 step 5c) Lake rule: level = spill height. RAYLIBGAME_LAKE_SPILL=1 on, default off; RAYLIBGAME_STILL_WATER=0
@@ -733,7 +808,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     auto headRamp = [riverA](float a) { return std::clamp((a / riverA - 1.0f) / 3.0f, 0.0f, 1.0f); };
     nodeParent.assign(M, -1);
     std::vector<float> own(M), area(M), L(M, 0.0f), floorL(M, kMinLevel);
-    std::vector<int> indeg(M, 0), seaCell(M, -1), mainChildN(M, -1);
+    std::vector<int> seaCell(M, -1), mainChildN(M, -1);
     for (int k = 0; k < M; ++k) {
         const int g = nodeCell[k];
         area[k] = ero.flowArea(g);
@@ -743,12 +818,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         own[k] = fl != fillLevel.end() ? fl->second : groundOf(g) + 0.8f * PlanetErosion::IncisionDepth(area[k]) * headRamp(area[k]);
         const int r = ero.flowReceiver(g);
         const auto it = r >= 0 ? nodeOf.find(r) : nodeOf.end();
-        if (it != nodeOf.end()) { nodeParent[k] = it->second; ++indeg[it->second]; }
+        if (it != nodeOf.end()) { nodeParent[k] = it->second; }
         else { seaCell[k] = r; ++st.mouths; }
     }
-    std::vector<int> topo; topo.reserve(M); // sources first (Kahn, in node order)
-    for (int k = 0; k < M; ++k) if (indeg[k] == 0) topo.push_back(k);
-    for (size_t i = 0; i < topo.size(); ++i) { const int p = nodeParent[topo[i]]; if (p >= 0 && --indeg[p] == 0) topo.push_back(p); }
+    bool topoComplete = true; std::vector<int> topo = KahnTopo(M, nodeParent, topoComplete);
+    if (!topoComplete) LOG_WARN("rivers", "river graph has a cycle: %d of %d nodes ordered", (int)topo.size(), M);
     for (int i = (int)topo.size() - 1; i >= 0; --i) { // downstream first: the next lake's level
         const int k = topo[i], p = nodeParent[k];
         const float below = p >= 0 ? floorL[p] : kMinLevel;
@@ -875,14 +949,14 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // grades its bed by what it runs on. One implicit stream-power step per node, outlets first (the Braun-Willett form the
     // bake uses): a node moves toward the level it drains to by f = kProfile x the bed rock's erodibility x sqrt(discharge)
     // per 50 m of link, so a soft reach settles toward its base level (in steady state it cuts f x its link's drop) and a
-    // big river grades more than a stream. A resistant bed keeps its level: a node is lowered by at most kSoftCut on the
+    // big river grades more than a stream. A resistant bed keeps its level: a node is lowered by at most params.rockCut on the
     // softest rock, fading to nothing at hardness kHoldHard (the levels only go down - water never rises over its banks -
     // and the valleys follow them, so the limit is how deep a soft reach may trench). The drop a soft reach gives up
     // gathers on the resistant bed upstream of it: a link from a resistant bed onto a bed softer by kStepContrast, dropping
     // more than kFallMin, is a waterfall, its lip where the rock changes along the link (or where the ground first falls
     // under its level, if sooner). Lakes, filled basins and mouths keep their levels. RAYLIBGAME_RIVER_PROFILE=0: off (A/B).
-    // GUESSES: kProfile 1, kSoftCut 6 m, kHoldHard 0.5 (every rock but the soft beds holds), kStepContrast 0.3.
-    constexpr float kProfile = 1.0f, kSoftCut = 6.0f, kHoldHard = 0.5f, kStepContrast = 0.3f;
+    // GUESSES: kProfile 1, rockCut 6 m (20 with RAYLIBGAME_RIVER_REACHES), kHoldHard 0.5 (every rock but the soft beds holds), kStepContrast 0.3.
+    constexpr float kProfile = 1.0f, kHoldHard = 0.5f, kStepContrast = 0.3f;
     const bool profile = params.bedRock && !(getenv("RAYLIBGAME_RIVER_PROFILE") && getenv("RAYLIBGAME_RIVER_PROFILE")[0] == '0');
     std::vector<float> rockT(M, -1.0f); // a rock step's place along its link (0..1), -1: none
     std::vector<char> softBed(M, 0);    // the bed is soft rock: its steep links are rapids the river graded, not falls
@@ -903,7 +977,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             const int p = nodeParent[k];
             if (p < 0 || fillLevel.count(nodeCell[k])) continue; // mouths, lakes and filled basins keep their levels
             f[k] = kProfile * rock[k].erodibility * sOf(k) * 50.0f / std::max(1.0f, Vector3Distance(pos[k], pos[p]) * R);
-            maxCut[k] = kSoftCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
+            maxCut[k] = params.rockCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
         }
         GradeProfile(topo, nodeParent, f, maxCut, floorL, L);
         for (int k = 0; k < M; ++k)
@@ -1420,25 +1494,19 @@ void RiverNetwork::initBackSlopes() {
     for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) ++first[nodeParent[k] + 1];
     for (int k = 0; k < M; ++k) first[k + 1] += first[k];
     { std::vector<int> at(first.begin(), first.end() - 1); for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) kids[at[nodeParent[k]]++] = k; }
-    std::vector<std::pair<int, float>> stack; // node, metres up the river from the link's start
+    BackSlopeGraph g;
+    g.first = std::move(first);
+    g.kids = std::move(kids);
+    g.a.resize(M); g.halfLen.resize(M); g.la.resize(M); g.inLake.resize(M);
+    for (int k = 0; k < M; ++k) { g.a[k] = pieces[k].a; g.halfLen[k] = pieces[k].halfLen; g.la[k] = pieces[k].la; g.inLake[k] = pieces[k].inLake ? 1 : 0; }
+    std::vector<float> backSlope(M, 0.0f);
     for (int j = 0; j < M; ++j) {
-        Piece& pc = pieces[j];
+        const Piece& pc = pieces[j];
         if (pc.inLake || pc.halfLen <= 0.0f) continue;
         const Vector3 axis = Vector3Scale(Vector3Subtract(pc.b, pc.a), 0.5f / pc.halfLen);
-        stack.assign(1, { j, 0.0f });
-        while (!stack.empty()) {
-            const auto [x, up] = stack.back();
-            stack.pop_back();
-            for (int e = first[x]; e < first[x + 1]; ++e) {
-                const Piece& c = pieces[kids[e]];
-                if (c.inLake) continue;
-                const Vector3 back = Vector3Subtract(pc.a, c.a);
-                const float behind = std::max(Vector3DotProduct(back, axis), 0.3f * Vector3Length(back));
-                if (behind > 1.0f) pc.backSlope = std::max(pc.backSlope, (c.la - pc.la) / behind);
-                if (up + 2.0f * c.halfLen < kUp) stack.push_back({ kids[e], up + 2.0f * c.halfLen });
-            }
-        }
+        BackSlopeWalk(j, pc.a, axis, pc.la, kUp, g, backSlope);
     }
+    for (int k = 0; k < M; ++k) pieces[k].backSlope = backSlope[k];
 }
 
 void RiverNetwork::forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int, float, float, float)>& fn) const {
@@ -1457,15 +1525,49 @@ int RiverNetwork::downstreamPiece(int piece) const {
     return bake && piece >= 0 && piece < (int)nodeParent.size() ? nodeParent[piece] : -1;
 }
 
-float RiverNetwork::carve(Vector3 dir, float h) const {
+void RiverNetwork::devReplace(const DevRiver& patch) {
+    if (!bake) return;
+    std::vector<unsigned char> gone(pieces.size(), 0);
+    for (int i : patch.drop)
+        if (i >= 0 && i < (int)pieces.size()) { gone[i] = 1; pieces[i].fallT = -1.0f; pieces[i].site = -1; }
+    for (Piece& pc : pieces)
+        if (pc.backFalls[0] >= 0 && pc.backFalls[0] < (int)gone.size() && gone[pc.backFalls[0]]) pc.backTop = -1e30f;
+    for (auto& v : index) v.erase(std::remove_if(v.begin(), v.end(), [&](int i) { return gone[i] != 0; }), v.end());
+    const int rings = std::max(1, (int)ceilf(reachM / cell));
+    for (const DevRiver::Link& l : patch.links) {
+        const Vector3 A = Vector3Scale(l.a, R), B = Vector3Scale(l.b, R);
+        Piece pc{ A, B, l.la, l.lb, l.wa, l.wb, l.da, l.db };
+        pc.mid = Vector3Scale(Vector3Add(A, B), 0.5f);
+        pc.halfLen = 0.5f * Vector3Distance(A, B);
+        pc.reachSlope = std::max(0.0f, l.la - l.lb) / std::max(1.0f, 2.0f * pc.halfLen);
+        pc.ca = PlanetErosion::valleyShape(l.wa, bake->valleyNoise(l.a));
+        pc.cb = PlanetErosion::valleyShape(l.wb, bake->valleyNoise(l.b));
+        std::vector<int> near(1, cellOf(Vector3Normalize(pc.mid))), frontier = near, next;
+        for (int r = 0; r < rings; ++r) {
+            next.clear();
+            for (int c : frontier) {
+                int nb[8];
+                neighbours(c, nb);
+                for (int o : nb) if (o >= 0 && std::find(near.begin(), near.end(), o) == near.end()) { near.push_back(o); next.push_back(o); }
+            }
+            frontier.swap(next);
+        }
+        for (int c : near) index[c].push_back((int)pieces.size());
+        pieces.push_back(pc);
+    }
+    initFlow();
+}
+
+float RiverNetwork::carve(Vector3 dir, float h, float fp) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
     const Vector3 p = Vector3Scale(dir, R);
     constexpr float kBank = 0.6f, kBankReach = 15.0f; // the bank's slope just beyond the channel, and how far it reaches
+    const float wide = RiverCoarseReach(fp); // (#5817)
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake) continue;
-        if (Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kBankReach) continue;
+        if (Vector3Distance(p, pc.mid) - pc.halfLen >= 45.0f + kBankReach + wide) continue;
         // (#641) The plunge pool: a bowl poolD under the lower water inside 0.7 x its radius, a gravel bar 0.3 m under it
         // out to 0.85, then up to the water at the rim and the bank beyond (the river's water reaches the rim: nearest()).
         if (pc.site >= 0 && sites[pc.site].poolR > 0.0f) {
@@ -1482,7 +1584,7 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         float d, t;
         const float level = valleyLevel(pc, p, d, t); // (#631) behind its start, the water there: no notch under a lip upstream
         const float half = pc.wa + (pc.wb - pc.wa) * t;
-        if (d >= half + kBankReach) continue;
+        if (d >= half + kBankReach + wide) continue;
         const float depth = pc.da + (pc.db - pc.da) * t;
         // light: deeper water only where the worn ground is lower (#609). At least 0.8 m (#637, the user's choice for river
         // heads): a head's 0.5 m left 7 cm over most of its narrow bed, under one fluid cell, so nothing showed; 0.8 m holds
@@ -1490,11 +1592,13 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         const float dep = std::clamp(depth, 0.8f, 1.0f);
         const float bed = d < half ? level + 0.3f - (dep + 0.3f) * (1.0f - (d / half) * (d / half)) : level + 0.3f + (d - half) * kBank;
         h = std::min(h, bed);
+        if (RiverCoarseApplies(fp)) // (#5817) under the water out to half + wide, then the bank from there
+            h = std::min(h, level - RiverCoarseDrop(fp, pc.reachSlope) + std::max(0.0f, d - half - wide) * kBank);
     }
     return h;
 }
 
-float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
+float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved, float fp) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
     const Vector3 p = Vector3Scale(dir, R);
@@ -1514,7 +1618,7 @@ float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
         }
         float t;
         const float d = SegDist(p, pc.a, pc.b, t);
-        const float edge = 1.05f * (pc.wa + (pc.wb - pc.wa) * t);
+        const float edge = 1.05f * (pc.wa + (pc.wb - pc.wa) * t) + RiverCoarseReach(fp); // (#5817: no bank in the lowered strip)
         if (d < edge) return h; // in a link's water: its bed is the carve's
         if (d >= edge + kReach) continue;
         // Round a link's upper end the water is the link's own there (not valleyLevel's rise behind the start: the links
@@ -1535,48 +1639,54 @@ float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
 
 float RiverNetwork::flowOf(int piece) const {
     if (!flowCur || piece < 0 || piece >= (int)pieces.size()) return 1.0f;
-    return flowCur[piece].load(std::memory_order_relaxed);
+    return flowCur[piece].load(std::memory_order_relaxed) / 1024.0f;
 }
 
 void RiverNetwork::setReachFlow(int piece, float share) const {
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur || piece < 0 || piece >= (int)pieces.size()) return;
-    flowSet[piece] = std::clamp(share, 0.0f, 1.5f);
+    flowSet[piece] = (int32_t)std::lroundf(std::clamp(share, 0.0f, 1.5f) * 1024.0f);
     flowAny.store(true, std::memory_order_relaxed);
 }
 
 void RiverNetwork::clearReachFlow(int piece) const {
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur || piece < 0 || piece >= (int)pieces.size()) return;
-    flowSet[piece] = -1.0f;
+    flowSet[piece] = -1;
 }
 
 bool RiverNetwork::stepFlow(float dt, std::vector<int>& changed) const {
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur || !flowAny.load(std::memory_order_relaxed)) return false;
     // Sources first: each node's target is the share of its discharge arriving - its own drainage at its natural rate plus
-    // what its tributaries carry now - unless a released reach sets it; it eases there, ~95% of the way in the time a wave takes along its link at kSpeed (so a
-    // change runs down the river at that speed). Lakes keep their level (their whole basin feeds them).
-    constexpr float kSpeed = 5.0f; // m/s: a flow wave runs ahead of the water itself
-    std::vector<float> inflow(nodeQ.size(), 0.0f);
+    // what its tributaries carry now - unless a released reach sets it; it eases there, ~95% of the way in the time a wave takes along its link at
+    // 5 m/s, a flow wave running ahead of the water itself (so a change runs down the river at that speed). Lakes keep their level (their whole
+    // basin feeds them). (#4178: Q10 integer math - a fixed sim tick, so the same dt always eases by the same amount.)
+    const int ticks = std::max(1, (int)std::lroundf(dt * 40.0f)); // sim tick 0.025 s
+    std::vector<int64_t> inflowQ(nodeQ.size(), 0);
     bool off = false;
     for (int k : nodeTopo) {
         const Piece& pc = pieces[k];
         const float q = std::max(nodeQ[k], 1.0f);
         // Against the node's own natural total (its tributaries' plus its own drainage), so an untouched node is exactly 1: a
         // node whose drainage is a little under its tributaries' sum read > 1 and drifted, and 250k links remeshed (#656).
-        const float own = std::max(0.0f, q - nodeChildQ[k]);
-        const float natural = nodeChildQ[k] + own;
-        float target = flowSet[k] >= 0.0f ? flowSet[k] : std::clamp((inflow[k] + own) / std::max(natural, 1.0f), 0.0f, 1.5f);
-        if (pc.inLake) target = 1.0f;
-        float f = flowCur[k].load(std::memory_order_relaxed);
-        f += (target - f) * std::min(1.0f, 3.0f * dt * kSpeed / std::max(1.0f, 2.0f * pc.halfLen));
-        if (fabsf(f - 1.0f) < 0.002f && flowSet[k] < 0.0f) f = 1.0f;
+        const int64_t ownQ = (int64_t)std::lroundf(std::max(0.0f, q - nodeChildQ[k]) * 1024.0f);
+        const int64_t naturalQ = (int64_t)std::lroundf((nodeChildQ[k] + std::max(0.0f, q - nodeChildQ[k])) * 1024.0f);
+        int64_t targetQ = flowSet[k] >= 0 ? flowSet[k] : (inflowQ[k] + ownQ) * 1024 / std::max<int64_t>(naturalQ, 1024);
+        if (pc.inLake) targetQ = 1024; else targetQ = std::clamp<int64_t>(targetQ, 0, 1536);
+        const int64_t eQ = std::min<int64_t>(1024, (int64_t)ticks * 384 * 1024 / std::max<int64_t>(1024, flowDen[k])); // 384 = Q10(3*0.025*5.0)
+        int32_t f = flowCur[k].load(std::memory_order_relaxed);
+        const int64_t gap = targetQ - (int64_t)f;
+        int64_t inc = gap * eQ / 1024;
+        if (gap != 0 && inc == 0) inc = gap > 0 ? 1 : -1; // truncation would freeze a short gap: the last step moves at least 1 Q10 (#4178)
+        f = (int32_t)((int64_t)f + inc);
+        // Snap to natural within 2 Q10 shares of it, unless a released reach holds it elsewhere (#656; 0.002 share before).
+        if (std::abs((int)f - 1024) < 2 && flowSet[k] < 0) f = 1024;
         flowCur[k].store(f, std::memory_order_relaxed);
-        off = off || f != 1.0f || flowSet[k] >= 0.0f;
-        if (fabsf(f - flowSent[k]) > 0.05f || (f == 1.0f && flowSent[k] != 1.0f)) { changed.push_back(k); flowSent[k] = f; }
+        off = off || f != 1024 || flowSet[k] >= 0;
+        if (std::abs(f - flowSent[k]) > 51 || (f == 1024 && flowSent[k] != 1024)) { changed.push_back(k); flowSent[k] = f; }
         const int p = nodeParent[k];
-        if (p >= 0) inflow[p] += q * f;
+        if (p >= 0) inflowQ[p] += (int64_t)std::lroundf((double)q * f);
     }
     flowAny.store(off, std::memory_order_relaxed);
     return !changed.empty();
@@ -1592,9 +1702,9 @@ void RiverNetwork::flowState(std::vector<std::pair<int, float>>& cur, std::vecto
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur) return;
     for (size_t i = 0; i < pieces.size(); ++i) {
-        const float f = flowCur[i].load(std::memory_order_relaxed);
-        if (f != 1.0f) cur.push_back({ (int)i, f });
-        if (flowSet[i] >= 0.0f) set.push_back({ (int)i, flowSet[i] });
+        const int32_t f = flowCur[i].load(std::memory_order_relaxed);
+        if (f != 1024) cur.push_back({ (int)i, f / 1024.0f });
+        if (flowSet[i] >= 0) set.push_back({ (int)i, flowSet[i] / 1024.0f });
     }
 }
 
@@ -1602,8 +1712,8 @@ void RiverNetwork::setFlowState(const std::vector<std::pair<int, float>>& cur, c
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur) return;
     bool any = false;
-    for (const auto& [i, f] : cur) if (i >= 0 && i < (int)pieces.size()) { flowCur[i].store(f, std::memory_order_relaxed); flowSent[i] = f; any = true; }
-    for (const auto& [i, f] : set) if (i >= 0 && i < (int)pieces.size()) { flowSet[i] = f; any = true; }
+    for (const auto& [i, f] : cur) if (i >= 0 && i < (int)pieces.size()) { flowCur[i].store((int32_t)std::lroundf(f * 1024.0f), std::memory_order_relaxed); flowSent[i] = (int32_t)std::lroundf(f * 1024.0f); any = true; }
+    for (const auto& [i, f] : set) if (i >= 0 && i < (int)pieces.size()) { flowSet[i] = (int32_t)std::lroundf(f * 1024.0f); any = true; }
     flowAny.store(any || flowAny.load(), std::memory_order_relaxed);
 }
 
@@ -1616,10 +1726,12 @@ int RiverNetwork::pieceBeyond(int piece, Vector3 centre, float dist) const {
 }
 
 void RiverNetwork::initFlow() {
-    flowCur.reset(new std::atomic<float>[pieces.size()]);
-    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1.0f, std::memory_order_relaxed);
-    flowSet.assign(pieces.size(), -1.0f);
-    flowSent.assign(pieces.size(), 1.0f);
+    flowCur.reset(new std::atomic<int32_t>[pieces.size()]);
+    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1024, std::memory_order_relaxed);
+    flowSet.assign(pieces.size(), -1);
+    flowSent.assign(pieces.size(), 1024);
+    flowDen.resize(pieces.size());
+    for (size_t i = 0; i < pieces.size(); ++i) flowDen[i] = std::max<int32_t>(1024, (int32_t)std::lroundf(2.0f * pieces[i].halfLen * 1024.0f));
     flowAny.store(false, std::memory_order_relaxed);
 }
 
@@ -1778,8 +1890,153 @@ std::unique_ptr<RiverNetwork> RiverNetwork::Load(const std::string& path, uint64
     return net;
 }
 
+bool RiverReachesOn() {
+    const char* e = getenv("RAYLIBGAME_RIVER_REACHES"); // read each time (asked once per build and key): tests flip it
+    return e && e[0] == '1';
+}
+
+std::vector<ReachFall> RiverReachFalls(const std::vector<ReachNode>& nodes, const std::function<float(int, float)>& hardness, float limit) {
+    constexpr float kDropMin = 5.0f, kStretch = 50.0f, kApart = 200.0f, kArea = 4.0e6f;
+    constexpr float kCapHard = 0.5f, kContrast = 0.3f, kCapShare = 0.2f, kCapMin = 2.0f, kUniform = 0.65f, kScan = 0.25f;
+    const int n = (int)nodes.size();
+    std::vector<int> down(n), mainUp(n, -1);
+    std::vector<std::vector<int>> up(n);
+    for (int k = 0; k < n; ++k) {
+        const int p = down[k] = nodes[k].down;
+        if (p < 0) continue;
+        up[p].push_back(k);
+        if (mainUp[p] < 0 || nodes[k].area > nodes[mainUp[p]].area) mainUp[p] = k;
+    }
+    bool complete = true;
+    const std::vector<int> topo = KahnTopo(n, down, complete);
+    if (!complete) return {};
+
+    auto solve = [&](const std::function<float(int)>& rock) {
+        std::vector<float> L(n), f(n, 0.0f), maxCut(n, 0.0f), floorL(n);
+        for (int k = 0; k < n; ++k) {
+            const ReachNode& v = nodes[k];
+            L[k] = v.level; floorL[k] = v.floorLevel;
+            if (v.down < 0 || v.fixed) continue;
+            const float h = rock(k);
+            f[k] = (1.6f - 1.45f * h) * v.power * 50.0f / std::max(1.0f, v.length); // (Strata_Erodibility's line)
+            maxCut[k] = limit * std::clamp((kCapHard - h) / (kCapHard - 0.1f), 0.0f, 1.0f);
+        }
+        GradeProfile(topo, down, f, maxCut, floorL, L);
+        return L;
+    };
+    const std::vector<float> Lr = solve([&](int k) { return hardness(k, nodes[k].level - nodes[k].depth); });
+    const std::vector<float> Lu = solve([](int) { return kUniform; });
+
+    // The node and the metres along its link, x m from the start of link k (up the main stream when x < 0).
+    auto walk = [&](int k, float x) {
+        while (x < 0.0f && mainUp[k] >= 0) { k = mainUp[k]; x += nodes[k].length; }
+        while (down[k] >= 0 && x > nodes[k].length) { x -= nodes[k].length; k = down[k]; }
+        return std::pair<int, float>{ k, std::clamp(x, 0.0f, nodes[k].length) };
+    };
+    auto levelAt = [&](const std::vector<float>& L, std::pair<int, float> a) {
+        const int p = down[a.first];
+        return p < 0 ? L[a.first] : L[a.first] + (L[p] - L[a.first]) * a.second / std::max(nodes[a.first].length, 0.01f);
+    };
+
+    std::vector<ReachFall> found;
+    for (int k = 0; k < n; ++k) {
+        if (down[k] < 0 || nodes[k].fixed || nodes[k].area < kArea) continue;
+        const auto a = walk(k, 0.5f * nodes[k].length - 0.5f * kStretch), b = walk(k, 0.5f * nodes[k].length + 0.5f * kStretch);
+        const float drop = levelAt(Lr, a) - levelAt(Lr, b);
+        if (!(drop > kDropMin)) continue;
+        const float extra = drop - (levelAt(Lu, a) - levelAt(Lu, b));
+        if (extra < 0.5f * drop - 1e-4f) continue;
+        // The contact, scanned down this one column from above the stretch.
+        const float hi = levelAt(Lr, a) - nodes[a.first].depth, lo = levelAt(Lr, b) - nodes[b.first].depth;
+        const float need = std::max(kCapMin, kCapShare * drop);
+        float run = 0.0f, prev = 0.0f;
+        bool contact = false;
+        for (float h = hi + 30.0f; h >= lo - 0.5f && !contact; h -= kScan) {
+            const float v = hardness(k, h);
+            contact = run >= need && v <= prev - kContrast && h <= hi && h >= lo - kScan;
+            run = v >= kCapHard ? run + kScan : 0.0f;
+            prev = v;
+        }
+        if (contact) found.push_back({ k, drop, extra });
+    }
+
+    // Largest first; each takes out all others within kApart m of flow distance.
+    std::sort(found.begin(), found.end(), [](const ReachFall& a, const ReachFall& b) { return a.drop != b.drop ? a.drop > b.drop : a.extra != b.extra ? a.extra > b.extra : a.node < b.node; });
+    std::vector<ReachFall> falls;
+    std::vector<float> dist(n, 1e30f);
+    for (const ReachFall& s : found) {
+        if (dist[s.node] <= kApart) continue;
+        falls.push_back(s);
+        std::vector<std::pair<int, float>> open{ { s.node, 0.0f } };
+        dist[s.node] = 0.0f;
+        while (!open.empty()) {
+            const auto [i, d] = open.back();
+            open.pop_back();
+            auto visit = [&](int j) {
+                const float next = d + 0.5f * (nodes[i].length + nodes[j].length);
+                if (next < dist[j] && next <= kApart) { dist[j] = next; open.push_back({ j, next }); }
+            };
+            for (int j : up[i]) visit(j);
+            if (down[i] >= 0) visit(down[i]);
+        }
+    }
+    return falls;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+
+// (#3678 step 1) A river of 40 nodes 50 m apart, falling 1 m a link to the mouth, draining 5 km^2.
+namespace {
+    std::vector<ReachNode> ReachRiver() {
+        std::vector<ReachNode> r(40);
+        for (int k = 0; k < 40; ++k) {
+            r[k].down = k < 39 ? k + 1 : -1;
+            r[k].level = 100.0f + (float)(39 - k);
+            r[k].depth = 1.0f;
+            r[k].power = 50.0f;
+            r[k].area = 5.0e6f;
+        }
+        return r;
+    }
+}
+
+TEST(RiverReaches, UniformRockHasNoFalls) {
+    std::vector<ReachNode> r = ReachRiver();
+    for (const float h : { 0.1f, 0.65f, 1.0f }) EXPECT_TRUE(RiverReachFalls(r, [h](int, float) { return h; }).empty()) << h;
+    for (int k = 0; k <= 20; ++k) r[k].level += 10.0f; // a step that is in the ground, not in the rock
+    EXPECT_TRUE(RiverReachFalls(r, [](int, float) { return 0.65f; }).empty());
+}
+
+TEST(RiverReaches, FlatHardOverSoftMakesOneFall) {
+    const std::vector<ReachNode> r = ReachRiver();
+    auto rock = [](int, float h) { return h >= 118.0f ? 0.65f : 0.1f; }; // the bed (level - 1) crosses it below node 20
+    const std::vector<ReachFall> deep = RiverReachFalls(r, rock); // the switch's 20 m cut: the same lip, more drop
+    ASSERT_EQ(deep.size(), 1u);
+    EXPECT_EQ(deep[0].node, 20);
+    EXPECT_GT(deep[0].drop, 15.0f);
+    EXPECT_LE(deep[0].drop, 1.0f + kRiverReachRockCut);
+    const std::vector<ReachFall> falls = RiverReachFalls(r, rock, kRiverRockCut);
+    ASSERT_EQ(falls.size(), 1u);
+    EXPECT_EQ(falls[0].node, 20);
+    EXPECT_NEAR(falls[0].drop, 7.0f, 0.1f);
+    EXPECT_NEAR(falls[0].extra, 6.0f, 0.1f);
+    std::vector<ReachNode> small = r; // a stream under 4 km^2
+    for (ReachNode& v : small) v.area = 3.0e6f;
+    EXPECT_TRUE(RiverReachFalls(small, rock).empty());
+}
+
+TEST(RiverReaches, CanyonOrProvinceEdgeHasNoFall) {
+    // The column changes between two nodes; neither has a contact of its own, though the profile steps there.
+    const auto edge = [](int k, float) { return k <= 20 ? 0.65f : 0.1f; };
+    EXPECT_TRUE(RiverReachFalls(ReachRiver(), edge).empty());
+}
+
+TEST(RiverReaches, SwitchIsOffUnlessSetToOne) {
+    ASSERT_EQ(getenv("RAYLIBGAME_RIVER_REACHES"), nullptr);
+    EXPECT_FALSE(RiverReachesOn());
+    EXPECT_EQ(RiverRockCut(), 6.0f);
+}
 
 // #2525: the long profile's step on one river of 8 nodes (node 0 the source, 7 the mouth) falling 4 m a link, with a
 // resistant bed at node 3 and a lake's floor under node 5. Soft nodes go down toward their receiver, by at most their
@@ -1811,6 +2068,56 @@ TEST(Rivers, LongProfileGradesSoftReachesAndHoldsResistantBeds) {
     std::vector<float> strong = before;
     GradeProfile(topo, parent, std::vector<float>(n, 50.0f), maxCut, floorL, strong);
     for (int k = 0; k < n; ++k) { EXPECT_LE(strong[k], L[k] + 1e-4f) << k; EXPECT_GE(strong[k], before[k] - maxCut[k] - 1e-4f) << k; }
+}
+
+// Step 2 (riversolve.h): the graded floor stays within its limit and never runs uphill, also where a pinned node (a lake)
+// stands lower than the ground below it could be raised to.
+TEST(Rivers, SolvedFloorKeepsItsLimitAndNeverRunsUphill) {
+    // 0 is the mouth; 0 <- 1 <- 2 <- 3 <- 4 (pinned) <- 5 <- 6, and a side arm 7 <- 8 joining at 2.
+    const float today[9] = { 0, 2, 4, 6, 8, 300, 600, 90, 700 };
+    const int down[9] = { -1, 0, 1, 2, 3, 4, 5, 2, 7 };
+    const std::vector<int> topo = { 8, 6, 7, 5, 4, 3, 2, 1, 0 };
+    std::vector<riversolve::Node> nodes(9);
+    for (int k = 0; k < 9; ++k) nodes[k] = { down[k], today[k], 50.0f, 1.0f, k == 4, k == 4 };
+    for (float limit : { 0.0f, 20.0f, 100.0f, 1000.0f }) {
+        const std::vector<float> L = riversolve::Floor(topo, nodes, limit);
+        EXPECT_FLOAT_EQ(L[0], today[0]);
+        EXPECT_FLOAT_EQ(L[4], today[4]);
+        for (int k = 0; k < 9; ++k) {
+            EXPECT_LE(std::fabs(L[k] - today[k]), limit + 1e-3f) << k << " at " << limit;
+            if (down[k] >= 0) { EXPECT_GE(L[k], L[down[k]]) << k << " at " << limit; }
+        }
+    }
+}
+
+TEST(Rivers, SolvedFloorDoesNotPerchARiverOverItsLake) {
+    // 0 mouth <- 1 <- 2 (held lake, 100 m) <- 3 <- 4 <- 5 <- 6: the river comes down 600 m in 100 m of course above the lake.
+    const std::vector<float> today = { 0, 50, 100, 105, 110, 400, 700 };
+    const int down[7] = { -1, 0, 1, 2, 3, 4, 5 };
+    const std::vector<int> topo = { 6, 5, 4, 3, 2, 1, 0 };
+    std::vector<riversolve::Node> nodes(7);
+    for (int k = 0; k < 7; ++k) nodes[k] = { down[k], today[k], 50.0f, 1.0f, k == 2, k == 2 };
+    // With today's levels as the target only the slope limit could move 3 and 4: it does not lift them, the step stays.
+    const std::vector<float> L = riversolve::Fit(topo, nodes, today, 100.0f);
+    EXPECT_FLOAT_EQ(L[2], 100.0f);
+    for (int k : { 3, 4 }) EXPECT_LE(L[k], today[k]) << k;
+    for (int k = 1; k < 7; ++k) EXPECT_GE(L[k], L[down[k]]) << k;
+    // A higher target may raise a node, but not one beside held water (`shore`).
+    const std::vector<float> G = { 0, 50, 100, 180, 190, 400, 700 };
+    EXPECT_GT(riversolve::Fit(topo, nodes, G, 100.0f)[3], today[3]);
+    nodes[3].shore = true;
+    EXPECT_LE(riversolve::Fit(topo, nodes, G, 100.0f)[3], today[3]);
+}
+
+TEST(Rivers, SolvedFloorRaisesNoMoreThanTheHeightOverItsMouth) {
+    // 0 mouth (20 m) <- 1 <- 2 <- 3: the target asks for 1 and 2 to be raised and 3 to be cut.
+    const std::vector<float> today = { 20, 25, 60, 320 };
+    const int down[4] = { -1, 0, 1, 2 };
+    const std::vector<int> topo = { 3, 2, 1, 0 };
+    std::vector<riversolve::Node> nodes(4);
+    for (int k = 0; k < 4; ++k) nodes[k] = { down[k], today[k], 1000.0f, 1.0f };
+    const std::vector<float> G = { 20, 100, 150, 240 };
+    EXPECT_EQ(riversolve::Fit(topo, nodes, G, 100.0f), (std::vector<float>{ 20, 30, 100, 240 }));
 }
 
 // #2526 step 5c: the lake stands at the spill height (the lowest ground on its rim), not the max fill.
@@ -1930,8 +2237,156 @@ TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
     EXPECT_LT(on.lakeInfo(idOn).depth, off.lakeInfo(idOff).depth) << "the overfill above the rim left the lake";
 }
 
+// (#5817) The coarse-mesh channel rule leaves the near ground (fp <= 1) as it was and stays bounded far out.
+TEST(Rivers, CoarseChannelRuleIsOffNearAndCapped) {
+    for (float fp : { 0.25f, 0.5f, 1.0f }) {
+        EXPECT_EQ(RiverCoarseReach(fp), 0.0f);
+        EXPECT_EQ(RiverCoarseDrop(fp, 0.5f), 0.0f);
+    }
+    EXPECT_GT(RiverCoarseDrop(4.0f, 0.2f), RiverCoarseDrop(4.0f, 0.0f));
+    EXPECT_EQ(RiverCoarseReach(16.0f), 0.0f);
+    EXPECT_EQ(RiverCoarseDrop(16.0f, 0.5f), 0.0f);
+    EXPECT_FLOAT_EQ(RiverCoarseDrop(8.0f, 5.0f), 4.8f); // the deepest, however steep
+    EXPECT_FLOAT_EQ(RiverCoarseDrop(2.0f, 5.0f), 2.0f); // the stride 1 chunks' skirt depth
+}
+
+// (#5817) On a network: carve and freeboard at fp 1 and 16 give the old ground, at fp 4 they lower it beside a channel.
+TEST(Rivers, CoarseChannelRuleLowersTheNetworksGroundOnlyWhenCoarse) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [](Vector3 d, float) { return 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); }; // plain; sea in the south
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+    std::vector<RiverNetwork::Link> links;
+    net.forEachLink([&](const RiverNetwork::Link& l) { if (!l.inLake) links.push_back(l); });
+    ASSERT_FALSE(links.empty()) << "no river";
+    int carved = 0, banked = 0;
+    for (size_t i = 0; i < links.size(); i += std::max<size_t>(1, links.size() / 50)) {
+        const RiverNetwork::Link& l = links[i];
+        const Vector3 mid = Vector3Normalize(Vector3Lerp(l.a, l.b, 0.5f));
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(mid, Vector3Subtract(l.b, l.a)));
+        const float level = 0.5f * (l.la + l.lb);
+        for (float off = 0.0f; off <= 12.0f; off += 1.0f) {
+            const Vector3 d = Vector3Normalize(mid + side * ((0.25f * (l.wa + l.wb) + off) / R));
+            const float high = level + 20.0f, near = net.carve(d, high, 0.0f), far = net.carve(d, high, 4.0f);
+            EXPECT_EQ(net.carve(d, high, 1.0f), near);
+            EXPECT_EQ(net.carve(d, high, 16.0f), near);
+            EXPECT_LE(far, near);
+            carved += far < near - 0.1f;
+            const float low = level - 1.0f, up = net.freeboard(d, low, low, 0.0f), upFar = net.freeboard(d, low, low, 4.0f);
+            EXPECT_EQ(net.freeboard(d, low, low, 1.0f), up);
+            EXPECT_EQ(net.freeboard(d, low, low, 16.0f), up);
+            banked += upFar < up - 0.1f; // no bank in the lowered strip (it moves out past it, so it can be higher there)
+        }
+    }
+    EXPECT_GT(carved, 0);
+    EXPECT_GT(banked, 0);
+}
+
+// RAYLIBGAME_LAKE_SPILL=1 for one test's scope. It must not outlive the test: later tests (and their death-test child
+// processes) would build other rivers, and the full suite would disagree with a test run alone (#2516).
+namespace {
+struct LakeSpillOn {
+#ifdef _WIN32
+    LakeSpillOn() { _putenv_s("RAYLIBGAME_LAKE_SPILL", "1"); }
+    ~LakeSpillOn() { _putenv_s("RAYLIBGAME_LAKE_SPILL", ""); }
+#else
+    LakeSpillOn() { setenv("RAYLIBGAME_LAKE_SPILL", "1", 1); }
+    ~LakeSpillOn() { unsetenv("RAYLIBGAME_LAKE_SPILL"); }
+#endif
+};
+}
+
+// #4178: the flow state is int32 Q10 (1024 = 1 share); a released reach quantises to the nearest share and the
+// network eases back to it, repeatably. The network is built as in LakeLevelIsTheSpillHeight, on the plain-slope
+// height (no crater).
+TEST(Rivers, FlowFixedPointQ10) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [c](Vector3 d, float) {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        const float t = Vector3Distance(d, c);
+        if (t < 0.16f) h = 10.0f;                              // floor, 80 m under the rim
+        else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+        else if (t < 0.34f) h = 90.0f;
+        else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        return h;
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    std::unordered_map<int, float> fillOf;
+    for (const auto& fc : b.filledCells()) fillOf[fc.first] = fc.second;
+    const int g0 = b.flowCellOf(c);
+    ASSERT_TRUE(fillOf.count(g0)) << "no filled cell";
+    std::unordered_map<int, int> inComp; std::vector<int> cells(1, g0); inComp[g0] = g0;
+    int nb[8];
+    for (size_t i = 0; i < cells.size(); ++i) {
+        b.flowNeighbours(cells[i], nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && fillOf.count(nb[k]) && !inComp.count(nb[k])) { inComp[nb[k]] = g0; cells.push_back(nb[k]); }
+    }
+    float spill = 1e30f, maxFill = -1e30f;
+    for (int q : cells) {
+        maxFill = std::max(maxFill, fillOf[q]);
+        b.flowNeighbours(q, nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && !fillOf.count(nb[k])) spill = std::min(spill, b.flowHeight(nb[k]));
+    }
+    ASSERT_LT(spill, 1e29f) << "no rim";
+    ASSERT_LT(spill, maxFill) << "no jitter climb";
+    const LakeSpillOn spill_on;
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+    net.setReachFlow(0, 0.5004f);
+    std::vector<std::pair<int, float>> cur, set;
+    net.flowState(cur, set);
+    ASSERT_EQ(set.size(), 1u); EXPECT_EQ(set[0].first, 0);
+    // flowOf(0) reads natural until a step carries the share down: at a source the target is its own drainage at its
+    // natural rate (a released reach holds only what leaves it), so the first step moves it onto the Q10 share.
+    std::vector<int> changed;
+    net.stepFlow(100.0f, changed);
+    EXPECT_FLOAT_EQ(net.flowOf(0), 0.5f); // the Q10 share 512 reads back as exactly 0.5
+    for (int t = 0; t < 100; ++t) net.stepFlow(100.0f, changed);
+    const float f1 = net.flowOf(0);
+    EXPECT_NEAR(f1, 0.5f, 0.02f);
+    for (int t = 0; t < 5; ++t) net.stepFlow(100.0f, changed);
+    EXPECT_FLOAT_EQ(net.flowOf(0), f1); // repeat identical
+}
+
+// #4178: the same network, but a released share and one fixed sim tick (dt 0.025 s): the easing factor there is
+// eQ <= 384 < 1024, so a whole-share target truncates the last part of the gap to zero unless a step is floored at 1 Q10.
+TEST(Rivers, FlowShareConvergesQ10) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [c](Vector3 d, float) {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        const float t = Vector3Distance(d, c);
+        if (t < 0.16f) h = 10.0f;                              // floor, 80 m under the rim
+        else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+        else if (t < 0.34f) h = 90.0f;
+        else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        return h;
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    const LakeSpillOn spill_on;
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+    net.setReachFlow(0, 0.5f); // flowSet[0] = 512 in Q10
+    std::vector<int> changed;
+    for (int t = 0; t < 2000; ++t) {
+        net.stepFlow(0.025f, changed); // one sim tick: eQ = min(1024, 384 * 1024 / flowDen[0]) <= 384 < 1024
+        if ((int)std::lroundf(net.flowOf(0) * 1024.0f) == 512) break;
+    }
+    EXPECT_EQ((int)std::lroundf(net.flowOf(0) * 1024.0f), 512) << "the share froze short of its Q10 target";
+}
+
 // #4052: RiverThreads honours the RAYLIBGAME_CPU_THREADS cap.
+// (#4285) Hermetic: save the cap, set it, restore the previous value after (not remove it).
 TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
+    const std::string cpuWas = getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : "";
 #ifdef _WIN32
     _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
 #else
@@ -1940,9 +2395,93 @@ TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
     EXPECT_GE(RiverThreads(), 1);
     EXPECT_LE(RiverThreads(), 2);
 #ifdef _WIN32
-    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+    _putenv_s("RAYLIBGAME_CPU_THREADS", cpuWas.c_str()); // an empty value removes it again
 #else
-    unsetenv("RAYLIBGAME_CPU_THREADS");
+    if (!cpuWas.empty()) setenv("RAYLIBGAME_CPU_THREADS", cpuWas.c_str(), 1); else unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
+    EXPECT_EQ(std::string(getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : ""), cpuWas.c_str());
+}
+
+TEST(Rivers, ForEachFallNearMatchesWaterfallsNearby) {
+    const float R = 1000.0f;
+    auto height = [](Vector3 d) {
+        if (d.y > 0.55f) return 150.0f;                            // plateau
+        if (d.y > 0.45f) return 50.0f + 1000.0f * (d.y - 0.45f);   // cliff
+        if (d.y > -0.45f) return 50.0f;                            // plain
+        return std::max(-100.0f, 50.0f - 200.0f * (-0.45f - d.y)); // slope to the sea south
+    };
+    RiverNetwork::Params params;
+    params.riverArea = 1.0e5f;  // below one cell: every land cell is a river
+    params.maxReach = 1.0e4f;   // rings saturate: every piece is near every cell
+    params.fineHeight = height; // levels follow the ground (#540): the cliff is a waterfall
+    RiverNetwork net(R, 7u, height, params);
+    const std::vector<RiverNetwork::Fall> all = net.waterfalls();
+    ASSERT_FALSE(all.empty()) << "the fixture produced no falls";
+    const Vector3 dir = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    const auto dOf = [&](const RiverNetwork::Fall& f) { return Vector3Distance(Vector3Scale(dir, R), Vector3Scale(f.lip, R)); };
+    const auto same = [&](const RiverNetwork::Fall& a, const RiverNetwork::Fall& b) {
+        return a.lip.x == b.lip.x && a.lip.y == b.lip.y && a.lip.z == b.lip.z && a.down.x == b.down.x
+            && a.down.y == b.down.y && a.down.z == b.down.z && a.drop == b.drop && a.top == b.top
+            && a.halfWidth == b.halfWidth && a.t == b.t && a.linkLen == b.linkLen && a.poolRadius == b.poolRadius
+            && a.poolDepth == b.poolDepth && a.depth == b.depth;
+    };
+    int n0 = 0; // (a) reach 0: no call
+    net.forEachFallNear(dir, 0.0f, [&](const RiverNetwork::Fall&) { ++n0; });
+    EXPECT_EQ(n0, 0);
+    int nb = 0; // (b) reach past every lip: every fall, same values
+    net.forEachFallNear(dir, 3.0f * R, [&](const RiverNetwork::Fall& f) {
+        ++nb;
+        bool found = false;
+        for (const RiverNetwork::Fall& a : all) if (same(a, f)) { found = true; break; }
+        EXPECT_TRUE(found) << "forEachFallNear gave a fall waterfalls() does not list";
+    });
+    EXPECT_EQ(nb, (int)all.size());
+    std::vector<float> ds; // (c) a mid reach between the nearest lip and the next
+    for (const RiverNetwork::Fall& f : all) ds.push_back(dOf(f));
+    const float dmin = *std::min_element(ds.begin(), ds.end());
+    float dnext = 1e30f;
+    for (float d : ds) if (d > dmin + 1.0f) dnext = std::min(dnext, d);
+    if (dnext < 1e29f) { // two lips > 1 m apart: only the nearer falls are within mid
+        const float mid = 0.5f * (dmin + dnext);
+        int expect = 0;
+        for (float d : ds) if (d < mid) ++expect;
+        int nm = 0;
+        net.forEachFallNear(dir, mid, [&](const RiverNetwork::Fall&) { ++nm; });
+        EXPECT_EQ(nm, expect) << "a mid reach returned " << nm << " falls, expected " << expect;
+    }
+}
+
+// (#4042) The three bounded walks on a cyclic parent graph (0<->1, 2->0, 3->4, 4 the sea) terminate within their caps.
+TEST(Rivers, CyclicParentGraphLoopsTerminateWithinCaps) {
+    const int M = 5;
+    const std::vector<int> nodeParent = { 1, 0, 0, 4, -1 };
+    // Kahn: a cycle leaves some nodes unordered (complete = false); only the acyclic tail is ordered.
+    bool complete = true;
+    std::vector<int> topo = KahnTopo(M, nodeParent, complete);
+    EXPECT_FALSE(complete);
+    EXPECT_EQ((int)topo.size(), 3);
+    // UpToSea from a cycle member walks the cycle until the M cap.
+    std::vector<int> up = UpToSea(0, M, nodeParent, std::vector<float>(M, -1.0f));
+    EXPECT_EQ((int)up.size(), M);
+    // DownToSea from a cycle member walks the cycle until the M+1 cap.
+    std::vector<int> down = DownToSea(0, M, nodeParent);
+    EXPECT_EQ((int)down.size(), M + 1);
+    // BackSlopeWalk on the same graph: zero-length link at node 1 would loop forever without a visited set.
+    BackSlopeGraph g;
+    g.first = { 0, 2, 3, 3, 3, 4 };
+    g.kids = { 1, 2, 0, 3 };
+    g.a = { { 1, 0, 0 }, { 0.9f, 0.1f, 0 }, { 0, 1, 0 }, { 0, 0.9f, 0.1f }, { 0, 0, 1 } };
+    g.halfLen = { 5.0f, 0.0f, 5.0f, 5.0f, 5.0f };
+    g.la = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f };
+    g.inLake = { 0, 0, 0, 0, 0 };
+    const Vector3 axis = Vector3Normalize(Vector3Subtract(g.a[1], g.a[0]));
+    std::vector<float> bs(M, 0.0f);
+    const int pops = BackSlopeWalk(0, g.a[0], axis, g.la[0], 175.0f, g, bs);
+    EXPECT_LE(pops, 2 * M + 8);
+    EXPECT_TRUE(std::isfinite(bs[0]));
+    // Deterministic: a second run into a fresh vector gives the same value.
+    std::vector<float> bs2(M, 0.0f);
+    BackSlopeWalk(0, g.a[0], axis, g.la[0], 175.0f, g, bs2);
+    EXPECT_TRUE(bs[0] == bs2[0]);
 }
 #endif

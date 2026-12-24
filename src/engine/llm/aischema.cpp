@@ -2,6 +2,7 @@
 #include "llm/aivalidate_plan.h"
 #include "llm/aigrammar.h"
 #include <cstdio>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -161,6 +162,7 @@ int AiSchema_CheckText(const AiSchema& s, const std::string& text, std::string* 
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "llm/aieval.h"
 
 namespace {
 // The five keys, all present: every rejection test removes or repeats one line of this.
@@ -278,5 +280,80 @@ TEST(AiSchema, LoadPlanHintsId) {
     EXPECT_EQ(s.grammar, "layout_hints_building_v1");
     std::string why;
     EXPECT_TRUE(AiSchema_FallbackValid(s, &why)) << why;
+}
+
+// resources/ai/evals/plan-building-v1.jsonl: 40 plan-hints cases; every line must survive the eval loader,
+// since the eval runner drops a case on the floor when the parse fails.
+TEST(AiSchema, PlanEvalFileLinesParse) {
+    FILE* f = fopen("resources/ai/evals/plan-building-v1.jsonl", "rb");
+    ASSERT_TRUE(f != nullptr);
+    std::string text;
+    char buf[4096];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, got);
+    fclose(f);
+
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        if (pos == text.size()) break;
+        size_t nl = text.find('\n', pos);
+        std::string line = nl == std::string::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = nl == std::string::npos ? text.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        lines.push_back(line);
+    }
+    ASSERT_EQ(lines.size(), 40u);
+
+    std::vector<std::string> ids;
+    std::string err;
+    int n = 0;
+    for (const std::string& line : lines) {
+        ++n;
+        AiJson j;
+        ASSERT_TRUE(AiJson_Parse(line, &j, &err)) << n << ": " << err;
+        ASSERT_EQ(j.kind, AiJson::Obj);
+        const AiJson* id = j.Get("id");
+        ASSERT_TRUE(id != nullptr && id->kind == AiJson::Str);
+        ASSERT_FALSE(id->s.empty()) << n;
+        ASSERT_TRUE(std::find(ids.begin(), ids.end(), id->s) == ids.end()) << n << ": " << id->s;
+        ids.push_back(id->s);
+        const AiJson* ctx = j.Get("ctx");
+        ASSERT_TRUE(ctx != nullptr && ctx->kind == AiJson::Obj) << n;
+        // the five vocabularies: each an array with at least one string element.
+        const char* const lists[] = {"purposes", "sizes", "eras", "buildings", "slots"};
+        for (const char* key : lists) {
+            const AiJson* v = ctx->Get(key);
+            ASSERT_TRUE(v != nullptr && v->kind == AiJson::Arr) << n << ": " << key;
+            ASSERT_FALSE(v->arr.empty()) << n << ": " << key;
+            for (const AiJson& e : v->arr) ASSERT_EQ(e.kind, AiJson::Str) << n << ": " << key;
+        }
+        const char* const nums[] = {"maxStoreys", "sizeBudget"};
+        for (const char* key : nums) {
+            const AiJson* v = ctx->Get(key);
+            ASSERT_TRUE(v != nullptr && v->kind == AiJson::Num) << n << ": " << key;
+            ASSERT_TRUE(v->IsInt()) << n << ": " << key;
+            ASSERT_GT(v->n, 0) << n << ": " << key;
+        }
+        const AiJson* schema = j.Get("schema");
+        ASSERT_TRUE(schema != nullptr && schema->kind == AiJson::Str) << n;
+        EXPECT_EQ(schema->s, "layout_hints_building") << n;
+        const AiJson* player = j.Get("player");
+        ASSERT_TRUE(player != nullptr && player->kind == AiJson::Str);
+        ASSERT_FALSE(player->s.empty()) << n;
+        AiEvalCase c;
+        EXPECT_TRUE(AiEval_ParseCase(line, &c, &err)) << n << ": " << err;
+    }
+    // the generation rules, at the ends of the file: i=1 -> 3 storeys/400, i=40 -> 2 storeys/300.
+    AiEvalCase first, last;
+    ASSERT_TRUE(AiEval_ParseCase(lines[0], &first, &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(lines[39], &last, &err)) << err;
+    EXPECT_EQ(first.id, "p001");
+    EXPECT_EQ(first.ctx.Get("maxStoreys")->n, 3);
+    EXPECT_EQ(first.ctx.Get("sizeBudget")->n, 400);
+    EXPECT_EQ(last.id, "p040");
+    EXPECT_EQ(last.ctx.Get("maxStoreys")->n, 2);
+    EXPECT_EQ(last.ctx.Get("sizeBudget")->n, 300);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

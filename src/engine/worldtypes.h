@@ -19,6 +19,20 @@
 #include "terrainarena.h"
 #include "terrainjournal.h"
 
+// (#4869) What the per-frame passes over Planetoid::drawList read of a chunk, in one flat array parallel to it: the chunks
+// themselves are scattered on the heap, and walking them once per shadow cascade and again for the main pass was mostly
+// cache misses. Rebuilt by syncDrawRecs after the list or its fade / clip state changes (the LOD pass, the fade erase);
+// Chunk::setMesh updates its own record (the arena slot changes there).
+struct DrawRec {
+    Vector3 mid{};        // body-local centre of the node
+    float half = 0.0f;    // half its size
+    Vector3 clip{};       // Chunk::clipLocal
+    int slot = -1;        // arena table slot (-1: nothing in the arena)
+    double fadeT0 = -1.0; // Chunk::fadeT0 / fadeOut
+    bool fadeOut = false, active = true;
+    bool ownMesh = false; // a per-chunk raylib mesh (arena off)
+};
+
 // One octree LOD node of a planetoid's surface. Its mesh is built from the planetoid's density
 // field on a worker thread and only uploaded here.
 class Chunk : public Object {
@@ -50,7 +64,10 @@ public:
     // into each other (lighting.fs). fadeT0 < 0: not fading; fadeOut: this is the one going away.
     double fadeT0 = -1.0;
     bool fadeOut = false;
-    float lodFade(double now) const;   // the arena record's clip.w (0 when not fading)
+    float lodFade(double now) const { return LodFade(fadeT0, fadeOut, now); } // the arena record's clip.w (0 when not fading)
+    static float LodFade(double fadeT0, bool fadeOut, double now);
+    int drawIndex = -1; // its place in the body's drawList / drawRecs as of the last syncDrawRecs (may be stale: checked)
+    DrawRec drawRec() const;
 
     Chunk() : Object("chunk", "chunk", {0, 0, 0}, {0, 0, 0}, WHITE, 1.0f) {}
     virtual ~Chunk();
@@ -62,13 +79,20 @@ public:
     uint64_t waterSeq = 0;
     uint64_t builtEditRev = 0; // (#3679) edit-log revision the drawn ground was built from (0: never)
     int waterHandVerts = 0; // (#3453) vertices of the water mesh flagged as a top surface the height surface draws (a second draw pass when > 0)
-    std::shared_ptr<const ChunkWaterCache> waterCache;
     bool waterDirty = false, waterBusy = false;
     double waterBuiltAt = -1e9;
     double waterDrawnAt = 0.0; // last frame it was in the draw list: undrawn nodes drop their water cache (memory)
     int waterMag = 0;          // the largest fill change marked since its last redraw (coarse levels wait for a bigger one)
     double waterDirtySince = 0.0;
     void uploadWater(const ChunkMeshData& data);
+    // The terrain sample cache a water-only rebuild reads (null: none). Set only through setWaterCache: it keeps the list
+    // of chunks holding one, which the eviction sweep walks (#4867). Main thread only, like the chunks themselves.
+    const std::shared_ptr<const ChunkWaterCache>& waterCache() const { return waterCache_; }
+    void setWaterCache(std::shared_ptr<const ChunkWaterCache> cache);
+    static size_t waterCachedCount() { return waterCached().size(); }
+    // Visits `count` listed chunks below `cursor`, downwards, and drops the cache of each one not drawn for 5 s and with no
+    // water job in flight. Returns the next cursor (0: pass done). A pass starts at waterCachedCount().
+    static size_t sweepWaterCaches(double now, size_t cursor, size_t count);
     bool hasMesh() const { return mesh.vaoId > 0 || arena.valid(); }
     Vector3 clipLocal() const { const Vector3 o = key.origin(); return { clipMax.x - o.x, clipMax.y - o.y, clipMax.z - o.z }; } // 1e30 stays "no clip"
 
@@ -84,7 +108,16 @@ public:
 
 private:
     void releaseMesh(bool keepWater = false);
+    static std::vector<Chunk*>& waterCached();
+    std::shared_ptr<const ChunkWaterCache> waterCache_;
+    size_t waterCachedAt = 0; // index in waterCached() while waterCache_ is set
     bool visible(const RenderContext& ctx, const Matrix& model) const;
+};
+
+// (#3564) The persistent per-plot grass-blocker state (main thread only), keyed by plot id in Planetoid::grassStates.
+struct GrassPlotState {
+    GrassCellSet cells, solid, full;
+    float radius = 0.0f; // grow-only bound over the plot's cells, metres; readers gate reach on it
 };
 
 class Planetoid : public Object {
@@ -114,6 +147,10 @@ public:
     double orbitHeight = 0.0;   // offset along the parent's axis (ring members spread above/below the equator)
     int ringNo = -1, ringRock = -1;   // a promoted ring rock (ring.h): saved with its ring, not as a body
     Vector3 linearVelocity = { 0, 0, 0 }; // m/s of the body itself (orbit), part of its surface velocity
+    // (#1279 part 3) A captured Belt rock: leaves the analytic orbit path, moves ballistically
+    // (CaptureStep, world.cpp). Not saved: a reload returns it to its analytic orbit.
+    bool captured = false;
+    double capturedAccum = 0.0;  // (captured) seconds not yet integrated, kept under one kCaptureStep
     std::shared_ptr<const DensityField> field;           // immutable, shared with workers
     // Flat (open-world) bodies: +Y up, constant gravity, LOD tiled around the camera within the
     // height band [minHeight, maxHeight] instead of a sphere of `radius`.
@@ -129,8 +166,12 @@ public:
     std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes;   // built or being built
     std::unordered_map<NodeKey, uint32_t> requestedVersion;      // latest request per node
     std::vector<Chunk*> drawList;                                // what is rendered this frame
+    std::vector<DrawRec> drawRecs;                               // (#4869) drawList's hot fields, same order
+    void syncDrawRecs();
+    std::vector<Chunk*> prevDrawList; // #4834: the outgoing drawList, previous LOD selection (LOD pop meter)
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
+    Vector3 hizCamLocal{};     // #4842: the body-local eye of that same frame (the Hi-Z guard grows with the step from it)
     int rootLevel = 0;                                           // level whose 2x2x2 nodes cover the body
     // UpdateLod skips work while nothing changed: the camera (in body space) stayed within 1 m of
     // where the node selection was last made and no chunk results or edits arrived.
@@ -145,6 +186,7 @@ public:
     // A body with no terrain that carries a build plot (rocket.h): no gravity, never meshed.
     Planetoid(std::string name, DVec3 worldPos, std::shared_ptr<const EmptyField> empty, float radius);
     bool vehicle = false;                                // a flying rocket: saved by the rocket code, not as a body
+    bool contraption = false;                            // (#3839) a vehicle carrying a lifted contraption: the player collides with it
     bool freeFall = false;                               // moved by other code on a free orbit (stations): its frame falls with gravity (Plan 11 F5)
     DVec3 freeFallAcc{};                                 // (freeFall) its acceleration, set by the code that moves it (stations: their Kepler orbit)
     virtual ~Planetoid();
@@ -174,6 +216,7 @@ public:
     std::unique_ptr<TreeSystem> trees;                   // planets with life: trees and bushes
     std::unique_ptr<FarSphere> farSphere;                // planets and moons: drawn as a sphere from far away
     std::unique_ptr<PlotSet> plots;                      // build plots (created on the first placed part)
+    std::unordered_map<uint32_t, GrassPlotState> grassStates;     // (#3564) the persistent per-plot grass blocker state, by plot id (main thread only)
     bool useFarSphere(const RenderContext& ctx) const;  // far enough (zoom included) and baked
 
     float densityAt(Vector3 local) const; // includes edits; main-thread helper (raycasts)
@@ -192,5 +235,10 @@ public:
     static Planetoid* findNet(uint64_t netId); // by NetId (#317); nullptr if no such body is loaded
     static std::vector<Planetoid*> All();      // every body loaded (#776: the join sync walks them)
 };
+
+// #4834 (LOD pop meter): scenario-settable. Planetoid::draw calls it with the previous selection's
+// list (prevDrawList) and this frame's RenderContext; the list it returns is drawn instead of
+// drawList (nullptr: drawList as usual). Default nullptr: off, drawing unchanged.
+inline const std::vector<Chunk*>* (*gScenarioDrawTerrain)(const std::vector<Chunk*>& prevList, const RenderContext& ctx) = nullptr;
 
 #endif

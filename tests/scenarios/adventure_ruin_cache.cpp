@@ -1,6 +1,8 @@
 // adventure/ruin-cache (#2072): sealed ruin caches opened through the real input path (E held, on foot), one per opener kind
 // (cache_openers.txt): a small cache by power (its default), a vault by a crowbar (a tool, kept) and a third by a key (a
-// part, spent). Never broken; E without what it needs opens nothing; a lock part-charged says how far; the hold takes
+// part, spent). A fourth, an uncharged vault, opens with another route's opener, two Storm jars (#3669: spent, the empty
+// jars back); a charged lock is used before a held jar.
+// Never broken; E without what it needs opens nothing; a lock part-charged says how far; the hold takes
 // kCacheHoldSeconds (half of it opens nothing); the rewards land in the inventory and the result shows; opened, it stays
 // open (once per world) and E again gives nothing. The factory's charge is Progression's: here a stand-in reports it.
 // The rewards are caches.txt's roll (#2072 slice 2).
@@ -23,7 +25,8 @@
 
 namespace {
 uint32_t plotId = 0;
-int small = -1, vault = -1, keyed = -1;
+int small = -1, vault = -1, keyed = -1, jarred = -1;
+int manaJars = 0; // held before the Storm jar is spent
 constexpr uint64_t kE = 1ull << (int)Act::Use;
 // The stand-in for the factory's lock charge (Progression's side): the small cache's charge, and whether it was spent.
 float charge = 0.0f;
@@ -34,7 +37,7 @@ constexpr const char* kKey = "iron_ingot";
 Plot* ThePlot(ScenarioCtx& c) { return c.body->plots ? c.body->plots->byId(plotId) : nullptr; }
 // The part at a cell (indices move when a part is placed again: opening re-places the cache).
 int At(Plot& p, Int3 cell) { return p.partAt(cell); }
-const Int3 kSmall{ 0, 0, 0 }, kVault{ 3, 0, 0 }, kKeyed{ 6, 0, 0 };
+const Int3 kSmall{ 0, 0, 0 }, kVault{ 3, 0, 0 }, kKeyed{ 6, 0, 0 }, kJarred{ -2, 0, 0 };
 
 Vector3 CellCentre(Plot& p, Int3 cell) { return p.toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.4f) * kCellSize, (cell.z + 0.5f) * kCellSize }); }
 // Each frame: the player's view on the cache at `cell` (the player stands; only the view turns).
@@ -86,7 +89,8 @@ SCENARIO("adventure/ruin-cache") {
         small = plot->place({ PartType::RuinCache, kSmall, 0, (uint8_t)CacheKind::Small }); // its default: power
         vault = plot->place({ PartType::RuinCache, kVault, 0, (uint8_t)((int)CacheKind::Vault | CacheOpenerBits(crowbar->index)) });
         keyed = plot->place({ PartType::RuinCache, kKeyed, 0, (uint8_t)((int)CacheKind::Small | CacheOpenerBits(kKeyOpener)) });
-        if (!c.check("three placed", small >= 0 && vault >= 0 && keyed >= 0)) return true;
+        jarred = plot->place({ PartType::RuinCache, kJarred, 0, (uint8_t)CacheKind::Vault }); // power, never charged here
+        if (!c.check("four placed", small >= 0 && vault >= 0 && keyed >= 0 && jarred >= 0)) return true;
         const CacheOpener* def = CacheOpenerOf(plot->parts[At(*plot, kSmall)]);
         c.check("a small cache opens by power by default", def && def->kind == OpenerKind::Power);
         c.check("the vault keeps its crowbar opener", CacheOpenerOf(plot->parts[At(*plot, kVault)]) == crowbar);
@@ -101,6 +105,8 @@ SCENARIO("adventure/ruin-cache") {
         player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Add(Vector3Scale(up, Vector3Length(mid) + 0.3f), Vector3Scale(out, 2.5f))));
         inventory.remove("crowbar", inventory.count("crowbar"));
         inventory.remove(kKey, inventory.count(kKey));
+        inventory.remove("jar_storm", inventory.count("jar_storm"));
+        inventory.remove("guardian_key", inventory.count("guardian_key"));
         gScenarioInput = true; // (the scripted E is used: scenarios are benches, which take no input otherwise)
         return true;
     });
@@ -129,6 +135,12 @@ SCENARIO("adventure/ruin-cache") {
         const std::string need = p ? CacheMissing(*c.body, *p, At(*p, kSmall), inventory) : "";
         c.check("the prompt reads \"Charging 40%\"", need.rfind("Charging 40%", 0) == 0, need);
         c.check("still sealed", !Opened(c, kSmall));
+        if (p) { // (#3669) holding a jar, the prompt still says how far the lock is
+            inventory.add("jar_storm", 1);
+            const std::string ready = CacheReadyText(*c.body, *p, At(*p, kSmall), inventory);
+            c.check("with a jar: the charge and what the hold uses", ready.rfind("Charging 40%", 0) == 0 && ready.find("uses up: Jar of Storm mana") != std::string::npos, ready);
+            inventory.remove("jar_storm", 1);
+        }
         return true;
     });
     s.step("charged: half the hold opens nothing", 10.0, [](ScenarioCtx& c) {
@@ -147,13 +159,18 @@ SCENARIO("adventure/ruin-cache") {
         return true;
     });
     s.step("the full hold opens it: the charge spent, the rewards in, the result shown", 12.0, [](ScenarioCtx& c) {
+        static bool jar = false; // (#3669) a jar held beside a charged lock is kept
+        if (!jar) { inventory.add("jar_storm", 1); jar = true; }
         Aim(c, kSmall);
         if (!HoldE(c, kCacheHoldSeconds + 0.4, 1.0)) return false;
         c.check("opened", Opened(c, kSmall));
         c.eq("the charge spent once", spends, 1);
+        c.eq("the held jar kept", inventory.count("jar_storm"), 1);
+        inventory.remove("jar_storm", 1);
         // (#2072 slice 2) What it holds is caches.txt's roll (unit-tested: Caches.*); a small cache holds 2 rewards plus its gear line.
         c.eq("a small cache's 2 rewards plus its gear line", (int)RuinCache_LastResult().size(), 3);
-        c.check("the gear line", RuinCache_LastResult().back() == "Rare stone sword", RuinCache_LastResult().back());
+        c.check("the gear line", !RuinCache_LastResult().empty() && RuinCache_LastResult().back() == "Rare stone sword",
+                RuinCache_LastResult().empty() ? std::string("(no result lines)") : RuinCache_LastResult().back());
         c.eq("one sword copy in the bag", inventory.countInstances("weapon_sword"), 1);
         for (const InvSlot& sl : inventory.grid())
             if (sl.id == "weapon_sword" && sl.hasData()) {
@@ -197,7 +214,7 @@ SCENARIO("adventure/ruin-cache") {
         if (!HoldE(c, kCacheHoldSeconds + 0.5, 0.5)) return false;
         Plot* p = ThePlot(c);
         const std::string need = p ? CacheMissing(*c.body, *p, At(*p, kKeyed), inventory) : "";
-        c.check("it names the key, used up", need.find("(used up)") != std::string::npos, need);
+        c.check("it names the key, used up", need.find("needs an Iron ingot (used up)") != std::string::npos, need);
         c.check("sealed", !Opened(c, kKeyed));
         return true;
     });
@@ -208,6 +225,29 @@ SCENARIO("adventure/ruin-cache") {
         if (!HoldE(c, kCacheHoldSeconds + 0.4, 1.0)) return false;
         c.check("opened", Opened(c, kKeyed));
         c.eq("one key spent", inventory.count(kKey), 1);
+        return true;
+    });
+    s.step("an uncharged vault with one jar of two: sealed, and the prompt names the jars and the key", 10.0, [](ScenarioCtx& c) {
+        static bool one = false;
+        if (!one) { inventory.add("jar_storm", 1); one = true; }
+        Aim(c, kJarred);
+        if (!HoldE(c, kCacheHoldSeconds + 0.5, 0.5)) return false;
+        Plot* p = ThePlot(c);
+        const std::string need = p ? CacheMissing(*c.body, *p, At(*p, kJarred), inventory) : "";
+        c.check("it names power and the jar", need.find(" EU at ") != std::string::npos && need.find("; or 2 x Jar of Storm mana") != std::string::npos && need.find("; or a Guardian key") != std::string::npos, need);
+        c.check("sealed", !Opened(c, kJarred));
+        return true;
+    });
+    s.step("with two Storm jars it opens: both spent, the empty ones back, no charge spent", 12.0, [](ScenarioCtx& c) {
+        static bool added = false;
+        if (!added) { inventory.add("jar_storm", 2); manaJars = inventory.count("mana_jar"); added = true; }
+        Aim(c, kJarred);
+        if (!HoldE(c, kCacheHoldSeconds + 0.4, 1.0)) return false;
+        c.check("opened", Opened(c, kJarred));
+        c.eq("two Storm jars spent", inventory.count("jar_storm"), 1);
+        c.check("at least both empty jars back", inventory.count("mana_jar") >= manaJars + 2);
+        c.eq("no lock charge spent", spends, 1);
+        c.keepCapture("the jar-opened cache's result on screen");
         gScenarioInput = false;
         Factory::InstallCachePower(); // the game's own hooks again (the factory's lock charge)
         CacheOpeners_Reset(); // the game's own catalogue again, without the test key

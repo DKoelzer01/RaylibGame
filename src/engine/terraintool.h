@@ -125,8 +125,16 @@ int TerrainTool_HitsToFell(const Plant& plant, const ToolSpec& tool);
 // Set while joined (#335): a plant that comes down is a request (body, plant id); the server removes it for everyone and
 // credits the drops (deltas), and its removal comes back (TerrainTool_PlantRemoved).
 inline std::function<void(Planetoid& p, uint64_t plantId)> gPlantRequest;
+// (#5305) Set by the game while joined: planting the sapling in hand at a body-local ground point is a request to the server.
+inline std::function<void(Planetoid& p, Vector3 localGround)> gSaplingRequest;
 // The server's removal of a plant (#335): gone here too, at its time (regrowth runs on the shared clock); `mine`: this
 // client felled it (the toast and the sound of its drops).
 void TerrainTool_PlantRemoved(Planetoid& p, uint64_t plantId, double when, bool mine);
+// (#4325 S2) Plant a sapling from `inv` on the soil at a body-local ground point (the crosshair's hit): the tile's cell gets a record
+// in gTreePlants (variant rolled from the nearby wild trees' species, planted now) and the tree grows from there. Refused (why:
+// the toast text, nothing consumed) when none is carried, the ground is not grass or dirt, the cell is built over or too close to
+// another plant, or when joined as a client (the host plants; the net message is a later slice).
+class Inventory;
+bool TerrainTool_PlantSaplingFor(Inventory& inv, Planetoid& body, Vector3 localGround, std::string* why = nullptr);
 
 #endif

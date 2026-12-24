@@ -1,5 +1,6 @@
 #include "dungeontraps.h"
 #include "audio.h"
+#include "playercues.h"
 #include "buildtool.h"
 #include "combat.h"
 #include "hostserver.h"
@@ -83,6 +84,11 @@ namespace {
         const Vector3 me = p.toPlot(b.toLocalOf(player.position, world.renderOrigin));
         return FeetInBox(me, at, horiz, below, above);
     }
+    // The sound a replicated trap effect plays on a joined client (mirrors the authority's trigger path).
+    bool TrapFxSound(uint8_t kind, Sfx& sfx, float& volume, float& pitch) {
+        if (kind == 0) { sfx = Sfx::Build; volume = 0.7f; pitch = 0.6f; return true; } // the plate's click
+        return false;
+    }
 }
 
 void DungeonTraps_Reset() { traps.clear(); falling.clear(); darts.clear(); remotes.clear(); fxQueue.clear(); rearmAt.clear(); nextScan = -1.0; stats = {}; }
@@ -93,6 +99,9 @@ void DungeonTraps_TakeFx(std::vector<MsgTrapFx>& out) { fxQueue.swap(out); }
 void DungeonTraps_NetFx(const MsgTrapFx& m) {
     Planetoid* b = Planetoid::findNet(m.body);
     if (!b) return;
+    Sfx sfx; float volume = 0.0f, pitch = 0.0f;
+    if (TrapFxSound(m.kind, sfx, volume, pitch)) Audio_Play(sfx, volume, pitch);
+    else if (m.kind == 1) PlayerCue_Play(PlayerCue::DartHiss);
     if (m.kind == 0) {
         falling.push_back({ b, m.plot, m.part, { (float)m.at.x, (float)m.at.y, (float)m.at.z }, m.top, SimTime() });
     } else if (m.kind == 1) {
@@ -181,7 +190,7 @@ void DungeonTraps_Update(Scene& world) {
             darts.push_back({ t.body, t.plot, from, to, now, near + far });
             if (Net_IsAuthority()) fxQueue.push_back(MsgTrapFx{ 1, t.body->netId, t.plot, t.part, { t.at.x, t.at.y, t.at.z }, 0.0f, { from.x, from.y, from.z }, { to.x, to.y, to.z } });
             ++stats.dartsShot;
-            Audio_Play(Sfx::Jump, 0.6f, 1.8f); // the plate's click and the dart's hiss
+            PlayerCue_Play(PlayerCue::DartHiss); // the plate's click and the dart's hiss
         }
     }
     // Blocks land kWarn after the click; whoever is under it then is hit and it breaks on them, else it stays as rubble
@@ -411,5 +420,15 @@ TEST(DungeonTraps, NetFxIgnoresUnknownBody) {
     std::vector<MsgTrapFx> fx;
     DungeonTraps_TakeFx(fx);
     EXPECT_TRUE(fx.empty()); // client animation entries are not the host's fx queue
+}
+
+TEST(DungeonTraps, TrapFxSoundMapsKinds) {
+    Sfx s = Sfx::Dig; float v = 0.0f, p = 0.0f;
+    EXPECT_TRUE(TrapFxSound(0, s, v, p));
+    EXPECT_EQ((int)s, (int)Sfx::Build);
+    EXPECT_FLOAT_EQ(v, 0.7f);
+    EXPECT_FLOAT_EQ(p, 0.6f);
+    EXPECT_FALSE(TrapFxSound(1, s, v, p)); // (#5252) the dart has its own cue
+    EXPECT_FALSE(TrapFxSound(2, s, v, p));
 }
 #endif

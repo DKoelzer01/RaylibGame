@@ -1,4 +1,5 @@
 #include "magicsight.h"
+#include "spellsounds.h"
 #include "menus.h"
 
 #include <algorithm>
@@ -61,6 +62,10 @@ std::string MagicSight_SaveText(const MagicPlayerState& s) {
         snprintf(buf, sizeof buf, "magic_burden %.3f %.3f %d\n", s.strain, s.burden, s.wardingCharm ? 1 : 0);
         out += buf;
     }
+    if (s.forbidden.taint > 0.0f) { // (#3799)
+        snprintf(buf, sizeof buf, "magic_taint %.3f\n", s.forbidden.taint);
+        out += buf;
+    }
     for (const auto& [id, v] : s.aspects) { // (#1251)
         if (v <= 0.0f || id.empty() || id.find_first_of(" \t\r\n") != std::string::npos) continue;
         snprintf(buf, sizeof buf, "magic_aspect %s %.3f\n", id.c_str(), v);
@@ -93,6 +98,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
         s.strain = std::clamp(st, 0.0f, 100.0f); s.burden = std::clamp(bu, 0.0f, 100.0f); s.wardingCharm = n != 0;
         return true;
     }
+    if (float t = 0.0f; sscanf(line, "magic_taint %f", &t) == 1) { s.forbidden.taint = std::clamp(t, 0.0f, 100.0f); return true; } // (#3799)
     if (sscanf(line, "magic_aspect %159s %f", type, &pool) == 2) { if (pool > 0.0f) s.aspects[type] = pool; return true; } // (#1251)
     return false;
 }
@@ -100,6 +106,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 // ---- The game: the local player's key, studies, pool, look and HUD ----
 
 #include "magic.h"
+#include "manafield.h"
 #include "animals.h"
 #include "envflag.h"
 #include "gameui.h"
@@ -114,6 +121,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "tome.h"           // (#1251) aspects from studies, the team's pages
 #include "burden.h"         // (#1255) strain and burden
 #include "shrine.h"         // (#2402) the ward
+#include "ritual.h"
 #include "burdensymptoms.h" // (#2403) shimmer and wisp
 #include "spellhost.h"      // (#2596) the cast host
 #include "buildtool.h"      // Focus_CastsRmb
@@ -129,6 +137,8 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "inventory.h"
 #include "netclient.h"      // (#2597) a joined client's cast
 #include "researchtab.h"    // (#2598) the HUD's spell plate: the team whose tome compiles it
+#include "research.h"       // (#3666) kInsightPerStudy
+#include "researchlabs.h"   // (#3666) a study gives research insight
 #include "spelleditor.h"    // SpellEditor_HudLine
 #include "spellfx.h"        // (#2770) the wind-up ring and the cast flash
 #include "spellicons.h"
@@ -152,13 +162,21 @@ namespace {
     uint32_t lastEventSeq = 0;
 
     // (#3911) A joined client's mirror of the host deck's step: SpellHost_Deck lives on the host, fed by seq.
+    // The last request sent. The deck takes its focus only when the host starts the wind-up: a refusal leaves the host's deck.
+    struct ClientAsk {
+        uint32_t seq = 0;
+        int slot = -1;
+        uint32_t book = 0;
+        std::string item;
+    };
     struct ClientDeck {
-        uint32_t seq = 0;         // the request it feeds on (0: none tracked, every result ignored)
+        ClientAsk ask;
+        uint32_t seq = 0;         // the accepted request it advances on (0: none yet)
         int slot = -1;            // focus identity, checked as HeldSpellLine checks the deck
         uint32_t book = 0;
         std::string item;
         int pos = 0, steps = 0;  // the host deck's step now, and the program's step count
-        bool valid = false;      // fed at least one result of the tracked request
+        bool valid = false;      // the host has accepted a request
         void Reset() { *this = ClientDeck(); }
     };
     ClientDeck gClientDeck;
@@ -168,16 +186,19 @@ namespace {
         return d.valid && d.slot == slot && d.book == book && d.item == item;
     }
 
-    // One result of the tracked request: WindupStarted names the wound-up step; Cast/Fizzle advance pos by 1,
-    // wrapping (Deck_Finish); the rest leave it unchanged.
+    // One CastResult: WindupStarted of the asked request names its focus and step; Cast/Fizzle of the accepted one
+    // advance pos by 1, wrapping (Deck_Finish); the rest leave the deck unchanged.
     void ClientDeck_Feed(ClientDeck& d, const MsgCastResult& m) {
-        if (d.seq == 0 || m.seq != d.seq) return;
         switch ((NetCastOutcome)m.outcome) {
-            case NetCastOutcome::WindupStarted: d.pos = m.pos; d.valid = true; break;
+            case NetCastOutcome::WindupStarted:
+                if (d.ask.seq == 0 || m.seq != d.ask.seq) return;
+                d.seq = m.seq; d.slot = d.ask.slot; d.book = d.ask.book; d.item = d.ask.item;
+                d.pos = m.pos; d.valid = true;
+                break;
             case NetCastOutcome::Cast:
             case NetCastOutcome::Fizzled:
+                if (d.seq == 0 || m.seq != d.seq) return;
                 if (m.steps > 0) { d.steps = m.steps; d.pos = (m.pos + 1) % (int)m.steps; }
-                d.valid = true;
                 break;
             default: break;
         }
@@ -218,6 +239,15 @@ namespace {
         return keys;
     }
 
+    // (#5254) The wind-up's sound, and the mana kind it was voiced by, which the release keeps (the deck has moved on by then).
+    int gCastSoundKind = -1;
+    void CastWindupSound(int windupMs) {
+        SpellHudLine line;
+        bool known = false;
+        gCastSoundKind = HeldSpellLine(line, known) ? SpellSound_KindOfToken(line.effect) : -1;
+        SpellSounds_Windup(gCastSoundKind, windupMs);
+    }
+
     // (#3698) named one-line cast refusals.
     const char* const kDeadLine = "Dead: you cannot cast right now.";
     const char* const kNoFocusLine = "NoFocus: no focus in hand.";
@@ -232,6 +262,17 @@ namespace {
     std::string DeckRefusalLine(DeckReason r) {
         static const char* const lines[] = { "", kDeadLine, kNoFocusLine, kEmptySlotLine, kBusyLine, kInvalidLine };
         return (int)r < 0 || (int)r > 5 ? std::string() : std::string(lines[(int)r]);
+    }
+
+    // (#3698) As DeckRefusalLine, but an Invalid spell names the compile error: the same program and tome compile here.
+    std::string CastRefusalLine(DeckReason r, int focusType, const std::string& program, const TomeState& team, bool allTokens) {
+        if (r == DeckReason::Invalid) {
+            std::vector<SpellIssue> issues;
+            SpellPlans_Get(focusType, program, team, allTokens, &issues);
+            const std::string line = Spell_ErrorLine(issues);
+            if (!line.empty()) return line;
+        }
+        return DeckRefusalLine(r);
     }
 
     // (#2597, spec 5.2) A joined client's cast: nothing is predicted. The press sends a CastRequest through the client's gate
@@ -260,26 +301,32 @@ namespace {
             castSlot = MagicSight_CycleSlot(castSlot, in.hit(Act::SpellNext) ? 1 : -1, 6, filled);
         }
         const bool press = MagicSight_CastPress(in.hit(Act::Cast), in.down(Act::Cast), settings.holdToCast) || (Focus_CastsRmb() && MagicSight_CastPress(in.hit(Act::Secondary), in.down(Act::Secondary), settings.holdToCast));
-        if (press && type >= 0) {
-            if (program(castSlot).empty()) GameUI_Toast(kEmptySlotLine);
+        if (press) {
+            if (type < 0) GameUI_Toast(kNoFocusLine); // (#3698) as the offline game says it
+            else if (program(castSlot).empty()) GameUI_Toast(kEmptySlotLine);
             else {
                 const int aimed = Animals_AimedIndex();
                 const uint32_t seq = NetClient_Cast(c, book, castSlot, aimed >= 0 ? Animals_NetId(aimed) : 0);
-                if (seq != 0) { gClientDeck.seq = seq; gClientDeck.slot = castSlot; gClientDeck.book = book; gClientDeck.item = item; } // (#3911)
+                if (seq != 0) { gClientDeck.ask = { seq, castSlot, book, item }; } // (#3911)
             }
         }
         while (!c.castResults.empty()) {
             const MsgCastResult m = c.castResults.front();
             c.castResults.pop_front();
-            if (gClientDeck.seq != 0 && m.seq == gClientDeck.seq) ClientDeck_Feed(gClientDeck, m); // (#3911)
+            ClientDeck_Feed(gClientDeck, m); // (#3911)
             switch ((NetCastOutcome)m.outcome) {
-                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
+                case NetCastOutcome::WindupStarted: CastWindupSound(m.waitMs); break;
+                case NetCastOutcome::Cast: SpellSounds_Release(gCastSoundKind); BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case NetCastOutcome::Fizzled: GameUI_Toast(kFizzledLine); BurdenSymptoms_Shoo(); break;
                 case NetCastOutcome::NoMana:
                     GameUI_Toast((m.flags & kNetCastBurden) ? kNoManaBurdenLine : kNoManaLine);
                     break;
                 case NetCastOutcome::Refused: {
-                    const std::string line = DeckRefusalLine((DeckReason)m.reason);
+                    const ClientAsk& ask = gClientDeck.ask;
+                    const int sentType = ask.seq != 0 && m.seq == ask.seq ? Foci_Find(ask.item) : -1;
+                    const std::string line = CastRefusalLine((DeckReason)m.reason, sentType,
+                        sentType >= 0 ? Focus_Program(Foci_Types()[sentType], ask.book, ask.slot) : std::string(),
+                        Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
                     if (!line.empty()) GameUI_Toast(line.c_str());
                     break;
                 }
@@ -318,8 +365,11 @@ namespace {
             const int aimed = Animals_AimedIndex();
             const uint64_t hint = aimed >= 0 ? Animals_NetId(aimed) : 0;
             const SpellCastAnswer a = SpellHost_Request(world, SimTick(), kSpellLocalCaster, castSlot, hint);
-            const std::string line = DeckRefusalLine(a.reason);
+            const InvSlot& held = LocalSession().inventory.grid()[Inventory::kGrid + LocalSession().hotbar.selected];
+            const std::string line = CastRefusalLine(a.reason, Foci_Find(held.id), SpellHost_ProgramOf(&world, kSpellLocalCaster, castSlot),
+                Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
             if (!line.empty()) GameUI_Toast(line.c_str());
+            else CastWindupSound(a.windupMs);
         }
         // What the host reports: a reset starts the count again, so a lower last seq means start over.
         const std::vector<SpellHostEvent>& events = SpellHost_Events();
@@ -332,9 +382,9 @@ namespace {
                 continue;
             }
             switch (e.outcome) {
-                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
+                case SpellCastOutcome::Cast: SpellSounds_Release(gCastSoundKind); BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case SpellCastOutcome::Fizzled: GameUI_Toast(kFizzledLine); BurdenSymptoms_Shoo(); break;
-                case SpellCastOutcome::NoMana: GameUI_Toast(kNoManaLine); break;
+                case SpellCastOutcome::NoMana: GameUI_Toast(e.burdenOnly ? kNoManaBurdenLine : kNoManaLine); break;
                 case SpellCastOutcome::Interrupted: GameUI_Toast(kInterruptedLine); break;
                 case SpellCastOutcome::NoFocus: GameUI_Toast(kNoFocusLine); break;
             }
@@ -344,29 +394,30 @@ namespace {
     }
 
     // What the crosshair is on, within the sight's range: an animal, a node's glow, or rock.
-    bool StudyTarget(Scene& world, const MagicPlayerState& s, std::string& type, std::string& name) {
+    // `claim`: what a joined client sends the server for it (#5327).
+    bool StudyTarget(Scene& world, const MagicPlayerState& s, std::string& type, std::string& name, MsgStudy& claim) {
         const float range = MagicSight_Range(s);
         const int a = Animals_AimedIndex();
         if (a >= 0) {
             const auto [id, display] = Animals_SpeciesOf(a);
-            if (!id.empty()) { type = "creature:" + id; name = display.empty() ? id : display; return true; }
+            if (!id.empty()) { type = "creature:" + id; name = display.empty() ? id : display; claim = { 0, Animals_NetId(a), {} }; return true; }
         }
         ManaNode node; float d = 0.0f;
         if (Magic_SightNodeAhead(world, range, node, d) && node.kind >= 0) {
             type = "node:" + Mana_Kind(node.kind).id;
             name = Mana_Kind(node.kind).name + " node";
+            claim = { 1, node.id, { node.dir.x, node.dir.y, node.dir.z } };
             return true;
         }
         Planetoid* body = nullptr; Vector3 local{}, normal{};
         if (TerrainTool_LastHit(body, local, normal) && body && body == StartPlanet(world)) {
             const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
             const Vector3 eye = body->toLocal(world.camera.position);
-            const float r = Vector3Length(local);
-            if (pf && r > 1.0f && Vector3Distance(eye, local) <= range) {
-                const char* rock = pf->stoneKind(Vector3Scale(local, (r - 0.5f) / r)); // just inside the face
-                if (rock && rock[0]) {
-                    type = std::string("rock:") + rock;
-                    name = rock;
+            if (pf && Vector3Distance(eye, local) <= range) {
+                type = MagicSight_RockType(*pf, local);
+                if (!type.empty()) {
+                    claim = { 2, 0, { local.x, local.y, local.z } };
+                    name = type.substr(5);
                     if (!name.empty()) name[0] = (char)toupper((unsigned char)name[0]);
                     return true;
                 }
@@ -374,6 +425,13 @@ namespace {
         }
         return false;
     }
+}
+
+std::string MagicSight_RockType(const PlanetField& pf, Vector3 local) {
+    const float r = Vector3Length(local);
+    if (r <= 1.0f) return "";
+    const char* rock = pf.stoneKind(Vector3Scale(local, (r - 0.5f) / r)); // just inside the face
+    return rock && rock[0] ? std::string("rock:") + rock : std::string();
 }
 
 int MagicSight_CastSlot() { return castSlot; }
@@ -389,6 +447,12 @@ int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled) {
     return slot;
 }
 
+float MagicSight_Flow(const ManaField& f, Vector3 local) {
+    float flow = 0.0f;
+    if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f.lineFlow(k, Vector3Normalize(local)));
+    return flow;
+}
+
 // (#2923) Does the cast key press count: the key went down this frame (`hit`), or, with hold-to-cast, it is still held (`down`).
 bool MagicSight_CastPress(bool hit, bool down, bool holdToCast) { return hit || (holdToCast && down); }
 
@@ -396,6 +460,7 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     if (!Magic_Enabled()) return;
     MagicPlayerState& s = LocalSession().magic;
     Shrine_Update(world, dt);         // (#2402) the ward and the night cure
+    Ritual_Update(world, dt); // (#1259)
     BurdenSymptoms_Update(world, dt); // (#2403) the wisp (after the ward: it pauses inside it)
     static const bool grant = EnvFlag("RAYLIBGAME_MAGIC_SIGHT"); // until discovery (#1250) teaches First Sight
     if (const int team = Teams_Of(PlayerId_Local())) Tome_ApplyEffects(Tome_Team(team), s); // (#1251) the team's pages: First Sight, range, through rock (no team yet: none)
@@ -407,12 +472,10 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     // The pool refills, faster on a ley line.
     if (const ManaField* f = Magic_Field(world)) {
         float flow = 0.0f;
-        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) {
-            const Vector3 local = p->toLocalOf(player.position, world.renderOrigin);
-            if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f->lineFlow(k, Vector3Normalize(local)));
-        }
+        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) flow = MagicSight_Flow(*f, p->toLocalOf(player.position, world.renderOrigin));
         MagicSight_Regen(s, dt * Burden_RegenFactor(s.burden), flow); // (#1255) Unsettled and up: 10% slower
         Strain_Drain(s, dt, false);
+        Forbidden_Tick(s.forbidden, dt); // (#3799) taint fades like strain: this player's, the server's state replaces a joined client's
     }
     // The key: a tap toggles the overlay, a hold studies what the crosshair is on (only while the sight is shown).
     const bool down = in.down(Act::MagicSight);
@@ -420,14 +483,23 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
         held += dt;
         if (held >= kSightTapSeconds && s.shown && !studiedThisHold) {
             std::string type, name;
-            if (StudyTarget(world, s, type, name)) {
+            MsgStudy claim;
+            if (StudyTarget(world, s, type, name, claim)) {
                 if (type != target) { target = type; targetName = name; progress = 0.0f; }
                 progress += dt;
                 if (progress >= kStudySeconds) {
-                    const float v = MagicSight_Study(s, target);
-                    QuestBook_Count("arcane_study"); // (#1250) the Arcane line
-                    QuestBook_AtLeast("arcane_kinds", MagicDiscovery_NodeKindsStudied(s));
-                    Tome_GrantStudy(s, target, v); // (#1251) its aspects
+                    // (#5327) A joined client only asks: the server counts it, and its MagicState brings the result. The copy is for the toast.
+                    const bool joined = gNetRole == NetRole::Client && gNetClient;
+                    MagicPlayerState copy = joined ? s : MagicPlayerState{};
+                    MagicPlayerState& to = joined ? copy : s;
+                    const float v = MagicSight_Study(to, target);
+                    if (joined) NetClient_Study(*gNetClient, claim);
+                    else {
+                        QuestBook_Count("arcane_study"); // (#1250) the Arcane line
+                        QuestBook_AtLeast("arcane_kinds", MagicDiscovery_NodeKindsStudied(s));
+                        ResearchInsight_Local(v * kInsightPerStudy); // (#3666) (a joined player's: Host_Study)
+                    }
+                    Tome_GrantStudy(to, target, v); // (#1251) its aspects
                     std::string gained;
                     if (const auto* asp = Aspects_Of(target))
                         for (const auto& [id, n] : *asp) { const AspectDef* a = Aspects_Find(id); gained += TextFormat("%s+%.1f %s", gained.empty() ? "" : ", ", v * n, a ? a->name.c_str() : id.c_str()); }
@@ -560,6 +632,7 @@ void MagicSight_DrawHUD(Scene& world) {
 // ---- Unit tests (#1249): range, the pool's reserve, learning and showing, studies, the record's lines ----
 #include <gtest/gtest.h>
 #include <sstream>
+#include "unit_helpers.h"
 
 TEST(MagicSight, ShownOnlyWhenKnownAndHoldsTenPercent) {
     MagicPlayerState s;
@@ -625,6 +698,41 @@ TEST(MagicSight, TheRecordKeepsItThroughSaveAndLoad) {
     EXPECT_FALSE(c.shown) << "never shown without the sight";
 }
 
+TEST(MagicSight, TheRecordKeepsForbiddenTaint) { // (#3799)
+    MagicPlayerState a;
+    EXPECT_EQ(MagicSight_SaveText(a).find("magic_taint"), std::string::npos) << "no taint, no line";
+    a.forbidden.taint = 37.5f;
+    MagicPlayerState b;
+    std::istringstream in(MagicSight_SaveText(a));
+    for (std::string line; std::getline(in, line);) EXPECT_TRUE(MagicSight_LoadLine(b, line.c_str())) << line;
+    EXPECT_NEAR(b.forbidden.taint, 37.5f, 1e-3f);
+    MagicPlayerState old; // a record from before taint: its lines leave it at 0
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_pool 50.000 100.000"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 0.0f);
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_taint 900"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 100.0f);
+}
+
+TEST(MagicSight, UpdateFadesForbiddenTaint) { // (#3799)
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false); // outlives the mana field built from it
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("taint", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const auto nearest = player.nearest;
+    player.nearest = nullptr;
+    MagicPlayerState& s = LocalSession().magic;
+    const MagicPlayerState before = s;
+    s = MagicPlayerState{};
+    s.forbidden.taint = 50.0f;
+    MagicSight_Update(world, 18.0f, PlayerInput::None()); // a full bar fades in 1800 s
+    EXPECT_NEAR(s.forbidden.taint, 49.0f, 1e-3f);
+    s = before;
+    player.nearest = nearest;
+    world.objects.clear();
+}
+
 TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
     const bool filled[6] = { true, false, false, true, false, true };
     EXPECT_EQ(MagicSight_CycleSlot(3, 1, 6, filled), 5);
@@ -645,7 +753,7 @@ TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
 
 TEST(MagicSightCast, ClientDeckMirrorTracksTheHostDeck) {
     ClientDeck d;
-    d.seq = 7; d.slot = 2; d.book = 42; d.item = "rod";
+    d.ask = { 7, 2, 42, "rod" };
     MsgCastResult m;
     m.seq = 8; m.outcome = (uint8_t)NetCastOutcome::WindupStarted;
     ClientDeck_Feed(d, m);
@@ -678,8 +786,23 @@ TEST(MagicSightCast, ClientDeckMirrorTracksTheHostDeck) {
     m.outcome = (uint8_t)NetCastOutcome::Refunded; m.reason = (uint8_t)kNetRefundMiss;
     ClientDeck_Feed(d, m);
     EXPECT_EQ(d.pos, 1) << "a refund leaves the deck";
+    // Another slot asked and refused: the host's deck stays, so the mirror does too, and the new slot shows no step.
+    d.ask = { 9, 3, 42, "rod" };
+    m.seq = 9; m.outcome = (uint8_t)NetCastOutcome::Refused; m.reason = (uint8_t)DeckReason::Busy; m.pos = 1;
+    ClientDeck_Feed(d, m);
+    EXPECT_FALSE(ClientDeck_Matches(d, 3, 42, "rod")) << "the other slot's step is not shown for this one";
+    EXPECT_TRUE(ClientDeck_Matches(d, 2, 42, "rod")); EXPECT_EQ(d.pos, 1);
+    // The accepted cast still advances while a later request is unanswered.
+    m.seq = 7; m.outcome = (uint8_t)NetCastOutcome::Cast; m.pos = 1; m.steps = 3;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 2);
+    d.ask = { 10, 3, 42, "rod" };
+    m.seq = 10; m.outcome = (uint8_t)NetCastOutcome::WindupStarted; m.pos = 0;
+    ClientDeck_Feed(d, m);
+    EXPECT_TRUE(ClientDeck_Matches(d, 3, 42, "rod")); EXPECT_EQ(d.pos, 0);
+    EXPECT_FALSE(ClientDeck_Matches(d, 2, 42, "rod"));
     d.Reset();
-    EXPECT_FALSE(d.valid); EXPECT_EQ(d.seq, 0u); EXPECT_EQ(d.pos, 0); EXPECT_EQ(d.slot, -1);
+    EXPECT_FALSE(d.valid); EXPECT_EQ(d.ask.seq, 0u); EXPECT_EQ(d.seq, 0u); EXPECT_EQ(d.pos, 0); EXPECT_EQ(d.slot, -1);
     EXPECT_FALSE(ClientDeck_Matches(d, 2, 42, "rod")) << "reset clears";
 }
 
@@ -701,5 +824,20 @@ TEST(MagicSight, EveryDeckRefusalHasNamedText) {
         EXPECT_GT(s.size(), p.size());
     }
     EXPECT_EQ(DeckRefusalLine(DeckReason::None), "");
+}
+
+TEST(MagicSight, AnInvalidSpellNamesItsCompileError) {
+    ASSERT_TRUE(SpellHost_EnsureTables());
+    ASSERT_TRUE(Tome_Load());
+    SpellPlans_Clear();
+    const TomeState none;
+    const int wand = Foci_Find("wand");
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to/0.0-1", none, false), "NoEffect: Touch carries no effect.");
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to,ch/0.0-1,1.0-2", none, false), "Locked: Chill is not in your tome yet.");
+    // Nothing to name (no program, or it compiles): the deck's own line; other reasons are unchanged.
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, -1, "", none, false), DeckRefusalLine(DeckReason::Invalid));
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to,bu/0.0-1,1.0-2", none, false), DeckRefusalLine(DeckReason::Invalid));
+    EXPECT_EQ(CastRefusalLine(DeckReason::Busy, wand, "g1/rt,to/0.0-1", none, false), DeckRefusalLine(DeckReason::Busy));
+    SpellPlans_Clear();
 }
 #endif

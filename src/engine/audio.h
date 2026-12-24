@@ -18,7 +18,7 @@ void Audio_Shutdown();
 void Audio_Update();     // once a frame: emitters, ducking, finished voices, gains, panning (v2; nothing in the old engine)
 class Scene;
 // (#1293) Once a frame, before Audio_Update: the world for occlusion (a snapshot of the ground and parts around the
-// listener, taken four times a second; nothing without Steam Audio's simulation).
+// listener, taken four times a second; Steam Audio's simulation reads it, or else our own rays, #1020).
 void Audio_SetWorld(Scene& world);
 // Plays on the effect's default bus and priority (Audio_SfxBus / Audio_SfxPriority).
 void Audio_Play(Sfx s, float volume = 1.0f, float pitch = 1.0f);
@@ -63,6 +63,13 @@ void Audio_EmitterSetPitch(int e, float pitch);
 void Audio_EmitterStats(int& count, int& voiced);
 // (#1292) How sounds are placed: "steam audio 4.8.1, HRTF", or our own panning and why (not found, off, ...).
 const char* Audio_SpatialBackend();
+// (#1020) Our own occlusion, when Steam Audio does not simulate: one ray per placed voice. `amount` 0 (free) .. 1
+// (behind something) gives the voice's gain factor and low-pass cutoff (1.0 and 20 kHz .. 0.35 and 1.5 kHz).
+struct AudioOcclusion { float gain; float cutoffHz; };
+AudioOcclusion Audio_OcclusionFor(float amount);
+// Whether solid lies between listener and source. originNow: where the snapshot's origin point is now (global).
+struct AudioScene;
+bool Audio_OcclusionBlocked(const AudioScene& scene, const DVec3& originNow, const DVec3& listenerGlobal, const DVec3& sourceGlobal);
 // (#1724) Where a placed sound is: on a body, in its local frame, so it turns and moves with the ground (a global position
 // kept as set would drift: the planet spins 100 m/s under it, the sound lagging west). Callers still pass global
 // positions; the engine anchors them (the nearest body within its field's reach + 3 km, else global: space) and
@@ -77,6 +84,23 @@ void Audio_DebugLR(bool on);
 DVec3 Audio_DebugEmitterPos(int e);   // where the emitter was last resolved to (global)
 int Audio_DebugEmitterVoice(int e);
 bool Audio_DebugVoiceLR(int voice, float* l, float* r, bool reset = true);
+float Audio_DebugVoiceGain(int voice); // the volume last handed to raylib (#1020), -1: no voice
+void Audio_SetRayTimeBudget(bool on); // (#1020) off: our own rays are limited by count only (scenarios)
+void Audio_DebugOwnOcclusion(bool on); // (#1020) our own rays occlude in place of Steam Audio's simulation
+
+// ---- Generated PCM sources (#3206, v2): mono 44100 Hz float PCM pushed into a ring, played by a
+// positional voice. endOfStream: the voice ends when the ring drains (empty alone = underrun); samples may be null
+// when n is 0, to end a stream without more PCM.
+int Audio_PcmSourceCreate(AudioBus bus, AudioPriority priority, const AudioAttenuation& att = {}, const DVec3* pos = nullptr, const char* caption = nullptr);
+int Audio_PcmSourcePush(int src, const float* samples, int n, bool endOfStream = false);
+void Audio_PcmSourceSetPosition(int src, const DVec3& posGlobal);
+void Audio_PcmSourceStop(int src);
+void Audio_PcmSourceDestroy(int src);
+// Underruns since Create: blocks of AudioPcmRing::kUnderrunBlock (256) output samples with missing PCM. The two mixer
+// paths pop at different times (Steam Audio renders a block ahead), so under live pushing their counts may differ;
+// they match only when starved throughout. Waiting for the first push counts; silence after endOfStream does not.
+// 0 for a bad or destroyed handle; Stop resets it.
+uint64_t Audio_PcmSourceUnderruns(int src);
 
 // Master volume 0..1 (applies to every sound). Default 0.35: the procedural effects are loud at full.
 void Audio_SetMasterVolume(float v);

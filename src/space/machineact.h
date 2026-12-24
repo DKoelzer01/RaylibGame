@@ -12,7 +12,7 @@
 
 // The caller has already taken `count` of `item` out of the inventory (or off the cursor), as before. Joined: it is
 // given back here and the server takes it out of the inventory it keeps (the delta then removes it here too).
-void MachineAct_Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, bool fuel = false, int centi = 0, const std::string& data = {}); // centi (#1102): a fraction more (a local chest keeps it)
+void MachineAct_Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, bool fuel = false, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // centi (#1102): a fraction more (a local chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
 void MachineAct_Extract(uint64_t bodyId, uint32_t plotId, int part);
 void MachineAct_SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit); // (#1103) light or put out a campfire. Joined: action 10.
 void MachineAct_SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode); // (#1271 L6c) an assembler: 0 assembles, 1 disassembles. Joined: action 11.
@@ -49,12 +49,23 @@ constexpr int kMachineActAssemblerMode = 15, kMachineActPickRecipe = 16;
 constexpr int kMachineActPhial = 17;
 // (#1275) A station hatch opened or shut: the host flips its open bit (the requester must be within reach) and sends the part edits.
 constexpr int kMachineActToggleHatch = 18;
+// (#3770/#3907) A milestone hand-in at a lab: the host runs it on the requester's inventory and team and sends the completed lines back as chat.
+constexpr int kMachineActHandIn = 19;
+// (#3839) E on a contraption drive: the host engages it, or releases it; its answer is a chat line.
+constexpr int kMachineActDrive = 20;
+// (#1311) A hand crank held: the host keeps it turning (the client repeats it while RMB is down).
+constexpr int kMachineActCrank = 21;
+// Seconds between a held crank's requests: under the host's 0.3 s hold, and under NetGuard's MachineAction rate (8/s).
+constexpr double kCrankSendEvery = 0.2;
+static_assert(kMachineActCrank <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
 // MsgMachineAction's reader refuses an action above kNetMachineActionMax (netproto.h): widen it with a new action.
-static_assert(kMachineActToggleHatch <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
-static_assert(kMachineActPhial == kMachineActPickRecipe + 1 && kMachineActToggleHatch == kMachineActPhial + 1, "machine action codes must not overlap");
+static_assert(kMachineActHandIn <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
+static_assert(kMachineActPhial == kMachineActPickRecipe + 1 && kMachineActToggleHatch == kMachineActPhial + 1 && kMachineActHandIn == kMachineActToggleHatch + 1, "machine action codes must not overlap");
 static_assert(kMachineActChooseAlt == kMachineActOpenCache + 1 && kMachineActAssemblerMode == kMachineActChooseAlt + 1, "machine action codes must not overlap");
 
 // Set while joined (main.cpp): body is the local Planetoid id; action as MsgMachineAction.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int action, const std::string& item, int count, int slot, int which)> gMachineRequest;
 // (#1446 2b) Inserting one item with its own record (action 1: a machine, 8: a chest slot): the server takes exactly that item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int action, const std::string& item, int slot, const std::string& data)> gMachineInsertData;
+// (#1613 slice 4) Set while joined: a smith's request at an anvil (MsgForgeAction: op 1 stroke (stroke, x, y, dx, dy), 2 finish, 3 / 4 Quick forge on / off, 5 strike).
+inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int op, int stroke, int x, int y, int dx, int dy)> gForgeRequest;

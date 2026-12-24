@@ -1,15 +1,30 @@
 #ifndef CONTRAPTION_H
 #define CONTRAPTION_H
 
-// (#3839) Contraption assembly core (C1). This chunk declares ConnectedParts only; the Contraption
-// struct and the entry points come next.
+// (#3839) Contraption assembly core, slice (a): a piston drive lifts the parts in front of it into a moving plot (a vehicle
+// body with an EmptyField), carries them 1 m along its facing and places them back under their old part indices. The registry
+// here, keyed (source body netId, plot id, drive part), owns the record. Progress is an integer advanced once per sim tick.
+// (slice c) The host (or the offline game) alone lifts, moves and lands. A joined client is told of each lift (with the moving
+// plot), its progress and rate, and its landing (NetMsg::Contraption); between messages it moves the body at that rate and
+// eases into the host's progress (Contraption_ApplyNet).
+// Slice (b): a bearing is the second drive, a consumer in the rotation network with one shaft port on its back. It turns the
+// parts in front of it at its shaft's signed speed (6 degrees a second per RPM, up to 256), loads it 4 SU per RPM whether or not
+// it carries anything and, when the shaft stops, settles
+// to the nearest quarter turn and places them back there, turned (Create's mechanical bearing, "place always").
+// (#5665) The piston is a consumer too, with a shaft through two sides (across its facing), 4 SU per RPM. It moves at RPM / 512 m
+// per 1/20 s (capped at 0.49 m), extending or retracting by the shaft's direction; a stopped shaft settles the load to the
+// nearest cell and places it (Create's mechanical piston, "place always").
 
+#include <raylib.h>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
 
+class Planetoid;
 class Plot;
 class PlotSet;
 class Scene;
@@ -19,46 +34,99 @@ class Scene;
 // face-adjacent to a cell of the other across a face perpendicular to one of the plot axes in `axes`
 // (0 = x, 1 = y, 2 = z; both signs). A neighbour is entered only when every cell of its
 // Plot::Footprint is full (CellShape::full); a part that is not full (a turning shaft, a slab, a
-// ladder) or removed (PartType::Count) stops the walk. A dead anchor gives an empty result.
+// ladder) or removed (PartType::Count) stops the walk, as does part `never`. A dead anchor gives an empty result.
 // Breadth-first over pl.partAt(); each part is visited at most once.
-std::vector<int> ConnectedParts(const Plot& pl, int anchor, std::initializer_list<int> axes);
+std::vector<int> ConnectedParts(const Plot& pl, int anchor, std::initializer_list<int> axes, int never = -1);
 
-constexpr double kPistonSpeedM = 0.5; // (#3839 C1d) piston extension speed, m/s
-constexpr double kPistonMaxM = 1.0;   // (#3839 C1d) piston extension limit, m
+constexpr int kContraptionUnit = 1024;       // progress units per plot cell
+constexpr int kPistonStroke = 2 * kContraptionUnit; // a piston's travel: 1 m
+constexpr int kPistonMilliPerUnit = 750;     // (#5665) shaft milli-RPM that move a piston 1 unit a sim tick: 1 RPM = 20/512 m/s
+constexpr int kPistonMaxMilli = 250880;      // (#5665) fastest travel, 0.49 m per 1/20 s (9.8 m/s), as the shaft speed giving it
+constexpr int kPistonSettleStep = kContraptionUnit / 24; // a stopped piston covers at most half a cell in 12 ticks (0.2 s)
+constexpr int kContraptionMaxParts = 512;
+// A bearing's progress is its angle in ten-thousandths of a degree, so one 60 Hz sim tick at 1 milli-RPM is exactly 1 unit.
+constexpr int kQuarterTurn = 900000;
+constexpr int kFullTurn = 4 * kQuarterTurn;
+constexpr int kContraptionMaxRpm = 256;        // the drive's own limit, not the network's (#5636 may raise shafts)
+constexpr int kBearingSettleStep = kQuarterTurn / 24; // a stopped bearing covers at most half a quarter in 12 ticks (0.2 s)
+constexpr int kBearingLoadGrace = 60;          // ticks a loaded turn (bearing or moving piston) waits for its shaft to report before a stop counts
+constexpr float kBearingSubstep = 0.2f;        // metres of arc at the farthest cell between two collision checks
+constexpr int kBearingSampleBudget = 2048;     // cells x substeps a tick (at least one substep): a bigger, faster body turns slower
+constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried again this many sim ticks later (4 a second)
 
-// (#3839) One assembled body: the plot it was gathered from, the driving part's index and the part
-// indices it carries. It does not move yet: C1 gathers and releases.
+// (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
+// (1 + progress / 1024 cells along a piston's facing; the next cell for a bearing), all three axes, never through the drive. False with the reason in `why`
+// when there is nothing there or something in the walk must not be moved.
+bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progress, std::vector<int>& out, const char** why = nullptr);
+
+enum ContraptionState : int { kContraptionIdle = 0, kContraptionExtending = 1, kContraptionRetracting = 2, kContraptionTurning = 3 };
+
+// (#3839) One registered drive and, while it moves, the body it carries.
 struct Contraption {
-    uint32_t plotId = 0;    // Plot::id the body was gathered from
-    uint64_t netId = 0;     // (#3839) the owning body's Planetoid::netId: plot ids repeat across bodies
-    int anchor = -1;        // the driving part's index in that plot
-    std::vector<int> parts; // the part indices it carries, sorted ascending (ConnectedParts' result)
-    bool assembled = false; // false once Disassemble has run
-    int axis = 1;           // (#3839 C1d) piston push axis (0=x, 1=y, 2=z)
-    int dir = 1;            // (#3839 C1d) sign along axis, from the orientation
-    double extension = 0.0; // (#3839 C1d) metres extended, 0..kPistonMaxM (double: planet scale)
-    bool powered = false;   // (#3839 C1d) rotation part adjacent at last Assemble/Update
+    uint32_t plotId = 0;    // Plot::id the drive stands on
+    uint64_t netId = 0;     // the owning body's Planetoid::netId: plot ids repeat across bodies
+    int anchor = -1;        // the drive's part index in that plot
+    std::vector<int> parts; // while moving: the lifted part indices, ascending; empty at rest
+    int axis = 1;           // push or turn axis (0=x, 1=y, 2=z)
+    int dir = 1;            // sign along axis, from the orientation
+    int state = kContraptionIdle;
+    int progress = 0;       // piston: distance from retracted, 0..kPistonStroke; bearing: angle since the lift, 0..kFullTurn - 1
+    int team = 0;           // (slice c) the team of who engaged the drive (0: none): it moves only onto claims that team may build on
+    uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
+    const char* said = nullptr; // runtime only: the last refusal told to the player
+    int wait = 0;               // runtime only: ticks until a refused lift is tried again
+    int settle = 0;             // runtime only: a stopped drive that was blocked settles this way (-1 or 1); a load re-derives it
+    int barred = 0;             // runtime only, with `settle`: the progress it was blocked at on the other side
+    int from = 0;               // (#5665) a moving piston's progress when it lifted the load: a whole number of cells
+    int carry = 0;              // runtime only: (#5665) milli-RPM not yet turned into a piston's travel
+    int rate = 0;               // runtime only: (slice c) the signed milli-RPM the body moved at last tick (0: held)
+    int err = 0;                // runtime only: (slice c) a joined client's progress still to be corrected towards the host's
+    double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
 
-// (#3839) Gather around `anchor`: out gets plotId, anchor and ConnectedParts(pl, anchor, axes);
-// true and registered in Contraption_All() when parts is not empty, else false, nothing registered.
-bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, std::initializer_list<int> axes, Contraption& out);
-// (#3839) Release: drop the first Contraption_All() entry with the same plotId and anchor, clear
-// out.parts, assembled false. The parts never left the grid in C1. True when an entry was dropped.
+// (#3839) Register the piston or bearing at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
+// cannot be moved. Registering an already registered drive returns it.
+bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out, const char** why = nullptr, int team = 0);
+// (#3839) Drop an idle, retracted drive's record. False when there is none, it is moving or it is extended (releasing it
+// there would strand the load).
 bool Contraption_Disassemble(Plot& pl, Contraption& c);
-// (#3839) The registered bodies, in assembly order.
-const std::vector<Contraption>& Contraption_All();
-// (#3839 C1d) Advance assembled bodies from pl: powered extends toward kPistonMaxM, unpowered
-// retracts at twice kPistonSpeedM (1.0 m/s with kPistonSpeedM 0.5); a dead anchor releases.
-void Contraption_Update(Plot& pl, uint64_t netId, float dt);
-// (#3839 C1) Step every registered body on every plot of every loaded body; main thread only.
-void Contraption_UpdateWorld(Scene& world, float dt);
-// (#3839 C1d) Save writes one "contraption ..." line per registered body; LoadLine parses one such
-// line and registers the body. The save-file wiring comes with C1e.
+const Contraption* Contraption_Find(uint64_t netId, uint32_t plotId, int anchor);
+const std::vector<Contraption>& Contraption_All(); // in key order (netId, plot, drive)
+void Contraption_Reset();                          // a new world or load
+// (#3839) One sim tick: every drive in key order lifts, moves (stopping while something is in the way: terrain, parts,
+// other bodies, the player) or lands. Main thread only.
+void Contraption_UpdateWorld(Scene& world);
+// (#3839) Every lifted body put where its parent has turned to. Main calls it each sim step once the bodies and stations
+// have moved, before the player or a drive looks at them.
+void Contraption_Pose(Scene& world);
+// (slice c) Set by a host. A lift (`landed` false) or a landing (true), called while the record still holds its parts.
+inline std::function<void(const Contraption& c, bool landed)> gContraptionEvent;
+// (slice c) Set by a host: every player's feet, in the local space of the body `netId`, that a move must not run into.
+// Unset: this machine's player.
+inline std::function<std::vector<Vector3>(uint64_t netId)> gContraptionPlayers;
+// (slice c) Set by a host: may `team`'s load, on a drive at `drive`, be at `at` (both local to the body) given the claims?
+inline std::function<bool(const Planetoid& body, Vector3 drive, Vector3 at, int team)> gContraptionMayEnter;
+// (slice c) A joined client's copy of the host's drive `host`: a lift (`moving` is the host's moving plot), progress, or a
+// landing. The parts keep their indices. Anything that does not fit this world is ignored.
+void Contraption_ApplyNet(Scene& world, const Contraption& host, bool landed, std::unique_ptr<PlotSet> moving);
+// (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
+// extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
+bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
+// (#3839) A drive's shaft speed (signed milli-RPM about the plot axis), false while unknown (a far or not yet simulated
+// plot: the drive holds). Unset: the factory's (Factory::RotationAt). Unit tests set it.
+inline std::function<bool(uint64_t netId, uint32_t plotId, int drive, int& milliRpm)> gContraptionSpeed;
+// (#3839) Where the player is told why a drive will not lift (set by the game; unset in tests).
+inline std::function<void(const char*)> gContraptionNotice;
+
+// (#3839) The "contraption ..." record lines (in the owning body's plot section).
 void Contraption_Save(FILE* f);
 bool Contraption_LoadLine(const std::string& line);
-// (#3839 C1e) The registered bodies on any plot of `set`, and their lines in Contraption_Save's format.
 int Contraption_CountFor(const PlotSet& set, uint64_t bodyNetId = 0);
 void Contraption_SaveFor(const PlotSet& set, FILE* f, uint64_t bodyNetId = 0);
+// (#3839) The lifted bodies (world extras): "contraption_body <src> <plot> <drive> <vehicle>", the moving plot set and its
+// machine contents. LoadBodyLine takes the tag already read; LoadDone adds the bodies to the world once its own are back.
+void Contraption_SaveBodies(FILE* f);
+bool Contraption_LoadBodyLine(const char* tok, FILE* f);
+void Contraption_LoadDone(Scene& world);
 
 #endif

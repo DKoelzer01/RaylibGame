@@ -159,14 +159,25 @@ const ConduitCatalog& Conduit_Materials() {
     return all;
 }
 
+// (#3587) Caps: a corrupt or hostile run must not make Conduit_Slots or the occupancy map allocate without bound.
+constexpr int kMaxRunCoord = 1 << 20;     // slots: every coordinate within +/- 1048576
+constexpr int64_t kMaxRunLength = 65536;  // slots: one run's total centreline length
+
 bool Conduit_ValidRun(const ConduitRun& run, std::string* why) {
     auto fail = [&](const std::string& m) { if (why) *why = m; return false; };
     if (run.points.size() < 2) return fail("a run needs at least 2 points");
     if (run.size < 1 || run.size > 4) return fail("size must be 1..4");
+    for (const CInt3& p : run.points) {
+        if (p.x > kMaxRunCoord || p.x < -kMaxRunCoord || p.y > kMaxRunCoord || p.y < -kMaxRunCoord
+            || p.z > kMaxRunCoord || p.z < -kMaxRunCoord) return fail("coordinate out of range");
+    }
     int prevAxis = -1, prevDir = 0;
+    int64_t len = 0;
     for (size_t i = 1; i < run.points.size(); ++i) {
         const int axis = AxisOf(run.points[i - 1], run.points[i]);
         if (axis < 0) return fail("segment " + std::to_string(i) + " is zero-length or diagonal");
+        len += (int64_t)std::abs(Get(run.points[i], axis) - Get(run.points[i - 1], axis));
+        if (len > kMaxRunLength) return fail("run length exceeds cap");
         const int dir = Get(run.points[i], axis) > Get(run.points[i - 1], axis) ? 1 : -1;
         if (axis == prevAxis && dir == -prevDir) return fail("segment " + std::to_string(i) + " reverses onto the previous one");
         prevAxis = axis;
@@ -204,7 +215,8 @@ int64_t Conduit_Length(const ConduitRun& run) {
 
 int Conduit_Cost(const ConduitRun& run, const ConduitMaterial& mat) {
     const int64_t units = mat.unitsPerItem > 0 ? mat.unitsPerItem : 1;
-    const int64_t need = run.kind == ConduitKind::Belt ? Conduit_Length(run) : Conduit_Length(run) * run.size * run.size;
+    const bool byLength = run.kind == ConduitKind::Belt || run.kind == ConduitKind::Tube; // (#1695) a cell is an item
+    const int64_t need = byLength ? Conduit_Length(run) : Conduit_Length(run) * run.size * run.size;
     return (int)((need + units - 1) / units);
 }
 
@@ -256,11 +268,13 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
     // (7 - u) across, and the E and S faces are the odd slot 7 along (#2051: the end is then slot 6, still in the cell).
     // (#2559) Across, any end whose whole belt width fits in the face's cell connects, not only the face centre: the belt
     // spans [c - 2, c + 1], so c is 2..6 within the cell.
+    // (#3997) axis == faceAxis: a vertical end (axis 1) matches no side face's normal axis.
     const int axis = AxisOf(end, next);
     const int cross = axis == 0 ? 2 : 0;
     const CInt3 cell = Conduit_CellOf(port.slot);
     const int across = Get(end, cross) - Get(cell, cross) * 8;
-    return port.face < 4 && (port.face % 2 == 1) == (axis == 0) // (E and W faces take belts running along x, N and S along z)
+    const int faceAxis = port.face % 2 == 1 ? 0 : 2; // (#3997) the face's normal axis: E and W faces take belts along x, N and S along z
+    return port.face < 4 && axis == faceAxis
         && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
         && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && across >= 2 && across <= 6;
 }
@@ -282,7 +296,9 @@ bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt&
 
 bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port) {
     if (!PortKindFits(run.kind, port.kind)) return false;
-    return run.kind == ConduitKind::Belt ? Conduit_BeltEndAtPort(end, next, port) : Conduit_PipeEndAtPort(end, next, run.size, port);
+    // (#1695) a tube is the belt's replacement: it docks with the belt-end geometry, only a pipe takes the pipe end.
+    return (run.kind == ConduitKind::Belt || run.kind == ConduitKind::Tube) ? Conduit_BeltEndAtPort(end, next, port)
+        : Conduit_PipeEndAtPort(end, next, run.size, port);
 }
 
 std::vector<ConduitJoint> Conduit_Joints(const std::vector<ConduitRun>& runs, const std::vector<ConduitPortAt>& ports) {
@@ -306,6 +322,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
     if (!Conduit_ValidRun(run, &res.why)) return res;
 
     const bool belt = run.kind == ConduitKind::Belt;
+    const bool tube = run.kind == ConduitKind::Tube;
     auto compatible = [&](int id) {
         auto it = runs.find(id);
         if (it == runs.end() || it->second.kind != run.kind) return false;
@@ -314,7 +331,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
 
     // The two ends: the point, the axis of its segment, its cap (the size x size block at the end; a belt's reaches
     // kBeltWidth / 2 slots back along the run so an end on another belt's centreline covers that belt's near half).
-    struct End { CInt3 pt; std::set<CInt3> cap; int owner = 0; bool portOk = false; CInt3 portCell; };
+    struct End { CInt3 pt; std::set<CInt3> cap, reach, low; int owner = 0; bool portOk = false; CInt3 portCell; };
     End ends[2];
     for (int e = 0; e < 2; ++e) {
         const size_t n = run.points.size();
@@ -330,6 +347,13 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
             for (int t = 0; t < reach; ++t) AddBeltBlock(Add(pt, axis, back * t), axis, cap);
         } else {
             AddBlock(pt, axis, run.size, cap);
+            // (#1695) a tube spans [c - 1, c]: from the low side an end overlaps one slot more, as a belt does (#2057).
+            // Occupancy only: the solid test keeps the cap.
+            if (tube && Get(other, axis) < Get(pt, axis)) {
+                std::vector<CInt3> more;
+                AddBlock(Add(pt, axis, -1), axis, run.size, more);
+                ends[e].low.insert(more.begin(), more.end());
+            }
         }
         ends[e].pt = pt;
         ends[e].cap.insert(cap.begin(), cap.end());
@@ -342,6 +366,13 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
             ends[e].portOk = true;
             ends[e].portCell = Conduit_CellOf(p.slot);
             res.portIdx.push_back((int)i);
+            // (#1695) a tube leaving an E or S face starts 2 slots inside the machine's cell (the end is even), one more
+            // than its cap: the next slot along the run is exempt from the solid test too, within the port's cell.
+            if (tube) {
+                std::vector<CInt3> next;
+                AddBlock(Add(pt, axis, Get(other, axis) > Get(pt, axis) ? 1 : -1), axis, run.size, next);
+                ends[e].reach.insert(next.begin(), next.end());
+            }
             break;
         }
     }
@@ -357,13 +388,18 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
         if (o != 0 && o != run.id) {
             bool meets = false;
             for (const End& e : ends)
-                if (e.owner == o && compatible(o) && e.cap.count(s)) meets = true;
+                // (#1695) a tube splits where several tubes share an end block, and a slot records one of them: an end on a
+                // tube may overlap any compatible tube within its cap.
+                if ((tube ? compatible(e.owner) : e.owner == o) && compatible(o) && (e.cap.count(s) || e.low.count(s))) meets = true;
             if (!meets) { blocked.insert(s); continue; }
         }
         const CInt3 cell = Conduit_CellOf(s);
         if (solidCell && solidCell(cell)) {
             bool exempt = false;
-            for (const End& e : ends) if (e.portOk && e.cap.count(s)) exempt = true;
+            for (const End& e : ends) if (e.portOk && (e.cap.count(s) || (e.reach.count(s) && cell == e.portCell))) exempt = true;
+            // (#1695) a tube centred on a cell floor reaches one slot into the solid cell under
+            // it (slots y -1,0 at y=0): its bottom slot grazes that cell's top layer.
+            if (!exempt && tube && s.y == cell.y * 8 + 7) exempt = true;
             if (!exempt) blocked.insert(s);
         }
         // A belt lies on something: only the cell under its lowest cell's floor layer is solid (the ground or a part's top).
@@ -493,6 +529,10 @@ std::string Conduit_SaveRuns(const std::vector<ConduitRun>& runs) {
         os << "run " << r.id << ' ' << kKindNames[(int)r.kind] << ' ' << r.material << ' ' << r.size
            << ' ' << r.points.size();
         for (const CInt3& p : r.points) os << ' ' << p.x << ' ' << p.y << ' ' << p.z;
+        if (r.kind == ConduitKind::Tube && !r.filter.empty()) { // (#1695) trailing, so older lines load unchanged
+            os << " filter";
+            for (size_t i = 0; i < r.filter.size() && i < (size_t)kTubeFilterMax; ++i) os << ' ' << r.filter[i];
+        }
         os << '\n';
     }
     return os.str();
@@ -517,10 +557,15 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
         r.material = w[3];
         if (!ParseInt(w[4], r.size)) return fail("bad size");
         if (!ParseInt(w[5], n) || n < 0) return fail("bad point count");
-        if (w.size() != 6 + (size_t)n * 3) return fail("expected " + std::to_string(n) + " points");
+        const size_t end = 6 + (size_t)n * 3;
+        if (r.kind == ConduitKind::Tube && w.size() > end + 1 && w.size() <= end + 1 + kTubeFilterMax && w[end] == "filter")
+            r.filter.assign(w.begin() + (ptrdiff_t)end + 1, w.end());
+        else if (w.size() != end) return fail("expected " + std::to_string(n) + " points");
         for (int i = 0; i < n; ++i) {
             CInt3 p;
             if (!ParseInt(w[6 + i * 3], p.x) || !ParseInt(w[7 + i * 3], p.y) || !ParseInt(w[8 + i * 3], p.z)) return fail("bad coordinate");
+            if (p.x > kMaxRunCoord || p.x < -kMaxRunCoord || p.y > kMaxRunCoord || p.y < -kMaxRunCoord
+                || p.z > kMaxRunCoord || p.z < -kMaxRunCoord) return fail("coordinate out of range");
             r.points.push_back(p);
         }
         tmp.push_back(r);
@@ -593,7 +638,7 @@ TEST(Conduit, TheGameFileParses) {
     EXPECT_EQ(cat.find("iron")->item, "pipe");
     ASSERT_NE(cat.find("tube"), nullptr) << "(#3812) the game file declares the tube material";
     EXPECT_TRUE(cat.find("tube")->kind == ConduitKind::Tube);
-    EXPECT_EQ(cat.find("tube")->speed, 4);
+    EXPECT_EQ(cat.find("tube")->speed, 8); // (#1695) tubes outrun the fastest belt (6)
 }
 
 TEST(Conduit, ParseTubeMaterial) {
@@ -637,6 +682,22 @@ TEST(Conduit, ValidRun) {
     EXPECT_FALSE(Conduit_ValidRun(Cable(1, 5, { {0, 0, 0}, {3, 0, 0} }), &why));      // size 5
     EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {5, 0, 0}, {2, 0, 0} }), &why)); // reversal
     EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {5, 0, 0}, {9, 0, 0} }), &why));  // collinear is fine
+}
+
+TEST(Conduit, ValidRunCaps) { // (#3587) the length and coordinate caps
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {65536, 0, 0} }), &why)) << why;          // the length at the cap
+    EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {65537, 0, 0} }), &why));               // one slot over
+    EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {-1048576, 0, 0}, {-1048575, 0, 0} }), &why)) << why; // the coordinate at -kMaxRunCoord
+    EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {-1048577, 0, 0}, {-1048576, 0, 0} }), &why));      // one slot past
+}
+
+TEST(Conduit, LoadRunCaps) { // (#3587) the load path rejects out-of-range coordinates before any slot is built
+    std::vector<ConduitRun> back;
+    std::string why;
+    EXPECT_TRUE(Conduit_LoadRuns("run 1 cable copper 1 2 1048576 0 0 1048575 0 0\n", back, &why)) << why;
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 cable copper 1 2 -2000000000 0 0 -1999999999 0 0\n", back, &why));
+    EXPECT_NE(why.find("coordinate out of range"), std::string::npos);
 }
 
 TEST(Conduit, Slots) {
@@ -943,6 +1004,17 @@ TEST(Conduit, BeltValidAndSlots) {
     EXPECT_EQ(Conduit_Cost(Belt(1, { {0, 0, 4}, {2, 0, 4} }), m), 1);
 }
 
+TEST(Conduit, TubeCostsOneItemPerCellLikeABelt) { // (#1695)
+    const ConduitMaterial m = *Conduit_ParseMaterials("tube t | item tube | units 8 | speed 4\n", nullptr).find("t");
+    ConduitRun run = Belt(1, { {0, 0, 4}, {16, 0, 4} });
+    run.kind = ConduitKind::Tube; run.size = 2;
+    EXPECT_EQ(Conduit_Cost(run, m), 2);
+    run.points = { {0, 0, 4}, {16, 0, 4}, {16, 0, 12} }; // a corner: 3 cells of length
+    EXPECT_EQ(Conduit_Cost(run, m), 3);
+    run.points = { {0, 0, 4}, {2, 0, 4} };
+    EXPECT_EQ(Conduit_Cost(run, m), 1);
+}
+
 TEST(Conduit, BeltLift) {
     std::string why;
     EXPECT_TRUE(Conduit_ValidRun(Belt(1, { {0, 0, 4}, {0, 8, 4} }), &why)) << why;
@@ -1078,6 +1150,15 @@ TEST(Conduit, BeltPorts) {
     EXPECT_TRUE(r.portIdx.empty()) << "slot 8 is the next cell: no port";
     r = Conduit_CheckPlace(Belt(1, { {70, 0, 4}, {44, 0, 4} }), plot.occ, plot.runs, solid, es);
     EXPECT_FALSE(r.ok) << "past the face, into the machine";
+    // (#3997) A v=0 N-face port sits on the cell floor (slot 43, 0, 0); a descending vertical belt end one cell away in
+    // z must not dock to it: axis 1 is no side face's normal axis.
+    ConduitPortDef lowDef; lowDef.face = 0; lowDef.u = 4; lowDef.v = 0; lowDef.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt lowN; lowN.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, lowDef); lowN.face = 0; lowN.kind = ConduitPortKind::ItemIn;
+    EXPECT_EQ(lowN.slot, (CInt3{ 43, 0, 0 }));
+    const std::vector<ConduitPortAt> lowPorts = { lowN };
+    r = Conduit_CheckPlace(Belt(3, { {44, 8, -8}, {44, 0, -8} }), plot.occ, plot.runs, solid, lowPorts);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_TRUE(r.portIdx.empty()) << "a vertical end never docks to a side face";
 }
 
 TEST(Conduit, PipePorts) {
@@ -1294,4 +1375,83 @@ TEST(Conduit, TubePortFitsLikeBelt) {
     EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::FluidIn));
     EXPECT_TRUE(PortKindFits(ConduitKind::Belt, ConduitPortKind::ItemIn));
 }
+
+TEST(Conduit, TubeFloorPlaceOnSolidGround) {
+    // (#1695) a tube centred at y=0 reaches slots y -1,0; the y=-1 slot lies in the solid ground cell
+    Plot plot;
+    const ConduitRun tube = MakeRun(1, ConduitKind::Tube, "tube", 2, { {0, 0, 4}, {24, 0, 4} });
+    const ConduitPlaceResult rTube = Conduit_CheckPlace(tube, plot.occ, plot.runs, kGround, {});
+    EXPECT_TRUE(rTube.ok) << rTube.why;
+    const ConduitRun pipe = Pipe(1, 2, { {0, 0, 4}, {24, 0, 4} });
+    const ConduitPlaceResult rPipe = Conduit_CheckPlace(pipe, plot.occ, plot.runs, kGround, {});
+    EXPECT_FALSE(rPipe.ok) << "the floor exemption is tube-only";
+    EXPECT_TRUE(Has(rPipe.blocked, { 5, -1, 3 }));
+}
+
+TEST(Conduit, ATubeLeavesAndEntersAMachinesFaces) { // (#1695) the machine cell (0, 0, 0) is solid, over solid ground
+    Plot plot;
+    const auto solid = [](CInt3 c) { return c.y < 0 || c == CInt3{ 0, 0, 0 } || c == CInt3{ 5, 0, 0 }; };
+    ConduitPortDef east; east.face = 1; east.kind = ConduitPortKind::ItemOut;
+    ConduitPortDef west; west.face = 3; west.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt a; a.slot = Conduit_PortSlot({ 0, 0, 0 }, 0, east); a.face = 1; a.kind = east.kind;
+    ConduitPortAt b; b.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, west); b.face = 3; b.kind = west.kind;
+    const ConduitRun out = MakeRun(1, ConduitKind::Tube, "tube", 2, { {6, 0, 4}, {40, 0, 4} });
+    ConduitPlaceResult r = Conduit_CheckPlace(out, plot.occ, plot.runs, solid, { a, b });
+    EXPECT_TRUE(r.ok) << r.why;
+    r = Conduit_CheckPlace(MakeRun(2, ConduitKind::Tube, "tube", 2, { {40, 0, 4}, {6, 0, 4} }), plot.occ, plot.runs, solid, { a, b });
+    EXPECT_TRUE(r.ok) << r.why;
+    r = Conduit_CheckPlace(MakeRun(3, ConduitKind::Tube, "tube", 2, { {4, 0, 4}, {40, 0, 4} }), plot.occ, plot.runs, solid, { a, b });
+    EXPECT_FALSE(r.ok) << "deeper in the machine is not its port";
+}
+
+TEST(Conduit, ATubeSplitsIntoTwoBranches) { // (#1695) a trunk, then two tubes from its end
+    Plot plot;
+    plot.put(MakeRun(1, ConduitKind::Tube, "tube", 2, { {0, 0, 4}, {32, 0, 4} }));
+    plot.put(MakeRun(2, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {64, 0, 4} }));
+    const ConduitRun side = MakeRun(3, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {32, 0, 44} });
+    const ConduitPlaceResult r = Conduit_CheckPlace(side, plot.occ, plot.runs, kGround, {});
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_FALSE(Conduit_CheckPlace(MakeRun(4, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {8, 0, 4} }), plot.occ, plot.runs, kGround, {}).ok)
+        << "back along the trunk is still blocked";
+    // a tube spans [c - 1, c]: a branch toward -z overlaps one slot more of the x trunk than one toward +z
+    const ConduitRun low = MakeRun(5, ConduitKind::Tube, "tube", 2, { {32, 0, 4}, {32, 0, -36} });
+    const ConduitPlaceResult rz = Conduit_CheckPlace(low, plot.occ, plot.runs, kGround, {});
+    EXPECT_TRUE(rz.ok) << "-z from an x trunk: " << rz.why;
+    EXPECT_FALSE(Conduit_CheckPlace(MakeRun(6, ConduitKind::Tube, "tube", 2, { {32, 0, 5}, {32, 0, -36} }), plot.occ, plot.runs, kGround, {}).ok)
+        << "past the centreline from -z";
+    // and toward -x of a z trunk
+    Plot along;
+    along.put(MakeRun(1, ConduitKind::Tube, "tube", 2, { {4, 0, 0}, {4, 0, 32} }));
+    along.put(MakeRun(2, ConduitKind::Tube, "tube", 2, { {4, 0, 32}, {4, 0, 64} }));
+    const ConduitRun west = MakeRun(3, ConduitKind::Tube, "tube", 2, { {4, 0, 32}, {-36, 0, 32} });
+    const ConduitPlaceResult rx = Conduit_CheckPlace(west, along.occ, along.runs, kGround, {});
+    EXPECT_TRUE(rx.ok) << "-x from a z trunk: " << rx.why;
+}
+
+TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
+    // the W-face item port of a machine in cell (5, 0, 0) at its face centre, as in BeltPorts: slot (40, 4, 4)
+    ConduitPortDef def; def.face = 3; def.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt w; w.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); w.face = 3; w.kind = ConduitPortKind::ItemIn;
+    ASSERT_EQ(w.slot, (CInt3{ 40, 4, 4 }));
+    const std::vector<CInt3> pts = { { 10, 0, 4 }, { 40, 0, 4 } };
+    ConduitRun tube; tube.id = 1; tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2; tube.points = pts;
+    ConduitRun belt = tube; belt.kind = ConduitKind::Belt; belt.size = kBeltWidth;
+    EXPECT_TRUE(Conduit_EndAtPort(belt, pts[1], pts[0], w)) << "the belt end docks";
+    EXPECT_TRUE(Conduit_EndAtPort(tube, pts[1], pts[0], w)) << "#1695: a floor-level tube end docks like a belt end";
+}
+TEST(Conduit, ATubeRunsFilterIsATrailingFieldOnItsSaveLine) { // (#1695)
+    std::vector<ConduitRun> back;
+    std::string why;
+    ASSERT_TRUE(Conduit_LoadRuns("run 1 tube tube 2 2 0 0 0 8 0 0\n", back, &why)) << why;
+    EXPECT_TRUE(back[0].filter.empty()) << "an older line has none";
+    back[0].filter = { "stone", "iron_ingot" };
+    const std::string text = Conduit_SaveRuns(back);
+    EXPECT_EQ(text, "run 1 tube tube 2 2 0 0 0 8 0 0 filter stone iron_ingot\n");
+    std::vector<ConduitRun> again;
+    ASSERT_TRUE(Conduit_LoadRuns(text, again, &why)) << why;
+    EXPECT_EQ(again[0].filter, back[0].filter);
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 belt basic 4 2 0 0 0 8 0 0 filter stone\n", again, &why)) << "tubes only";
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 tube tube 2 2 0 0 0 8 0 0 filter\n", again, &why));
+}
+
 #endif

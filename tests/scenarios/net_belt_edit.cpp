@@ -3,7 +3,8 @@
 // joins. Near its spawn the server builds two chests in a plot and gives the client conveyors. The client asks for a belt
 // between them (NetPartOp BeltAdd): the server checks it, charges the conveyors and lays it, and every client gets the
 // edit with the belt's id. A run through a chest is refused. Then the client takes the belt up (BeltRemove): refunded,
-// gone from the plot. Checked: the server's plot, the client's inventory on the server, the PlotEdits the client got
+// gone from the plot. Then the server's own player lays and takes up belts and a tube (BeltTool_Place / Remove, #5877),
+// reusing a run id: the client's replay of what it heard matches the server's plot. Checked: the server's plot, the client's inventory on the server, the PlotEdits the client got
 // (replayed into a plot of its own, as a remote client applies them: the same belt, the same id) and the client's belt
 // replica (the items' snapshot follows the new layout, #2059).
 #include "scenario.h"
@@ -67,6 +68,18 @@ const MsgPlotEdit* OwnEdit(NetPartOp op) {
     for (const MsgPlotEdit& e : S.cl.plotLog) if (e.op == op && e.session == S.cl.welcome.session && e.seq == S.seq) return &e;
     return nullptr;
 }
+// Every belt edit the client heard for the plot, replayed into an empty plot of its own, as a remote client applies them:
+// the server's runs, run for run (id, kind, material, points)?
+bool ReplayMatches() {
+    PlotSet own;
+    Plot* mine = own.createAt(S.plot->id, Vector3{ 0.0f, 100.0f, 0.0f });
+    if (!mine) return false;
+    for (const MsgPlotEdit& x : S.cl.plotLog)
+        if (x.plot == S.plot->id && (x.op == NetPartOp::BeltAdd || x.op == NetPartOp::BeltRemove || x.op == NetPartOp::TubeFilter)) NetClient_ApplyBeltEdit(*mine, x);
+    return std::equal(mine->belts.begin(), mine->belts.end(), S.plot->belts.begin(), S.plot->belts.end(), [](const ConduitRun& a, const ConduitRun& b) {
+        return a.id == b.id && a.kind == b.kind && a.material == b.material && a.points == b.points;
+    });
+}
 }
 
 SCENARIO("net/belt-edit") {
@@ -78,8 +91,8 @@ SCENARIO("net/belt-edit") {
     s.step("join as layer", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.cl.state == NetClient::State::Idle) {
@@ -184,6 +197,71 @@ SCENARIO("net/belt-edit") {
         c.check("refused (Blocked)", S.cl.partsRefused == S.refusedBefore && (S.cl.partRefusedWhy & (1u << (unsigned)NetPartRefusal::Blocked)), RefusedWhy());
         c.eq("still one belt", (double)S.plot->belts.size(), 1);
         c.near("nothing charged", Host_InventoryAmount(S.cl.welcome.session, S.item), S.stockBefore, 0.005);
+        return true;
+    });
+    s.step("the client sets a tube's filter: the server checks it and everyone hears it (#1695)", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (!ClientFrame(c)) return true;
+        Look(c);
+        static int tube = 0, refusedBefore = 0;
+        if (tube == 0) {
+            ConduitRun run; run.kind = ConduitKind::Tube; run.size = kTubeWidth; run.material = kTubeMaterial; run.points = { { 8, 0, 20 }, { 40, 0, 20 } };
+            tube = S.plot->addRun(run); // (the server lays it: this checks the filter request alone)
+            if (!c.check("the server has a tube", tube > 0)) return true;
+            S.seq = NetClient_RequestTubeFilter(S.cl, *c.body, *S.plot, tube, { "stone" });
+            return false;
+        }
+        const ConduitRun* r = nullptr;
+        for (const ConduitRun& x : S.plot->belts) if (x.id == tube) r = &x;
+        if (refusedBefore == 0) {
+            c.waitingFor(TextFormat("the TubeFilter edit (%d refused)", S.cl.partsRefused));
+            const MsgPlotEdit* e = OwnEdit(NetPartOp::TubeFilter);
+            if (!e) { if (S.cl.partsRefused > 1) { c.fail("refused (" + RefusedWhy() + ")"); return true; } return false; }
+            c.check("the server's run carries the filter", r && r->filter == std::vector<std::string>{ "stone" });
+            c.check("the edit names the run and the filter", (int)e->belt.id == tube && e->belt.filter == std::vector<std::string>{ "stone" });
+            refusedBefore = S.cl.partsRefused + 1;
+            S.seq = NetClient_RequestTubeFilter(S.cl, *c.body, *S.plot, tube, { "no_such_item" });
+            return false;
+        }
+        c.waitingFor("the refusal of an unknown item");
+        if (S.cl.partsRefused < refusedBefore) return false;
+        c.check("the filter is unchanged", r && r->filter == std::vector<std::string>{ "stone" });
+        S.plot->removeBelt(tube);
+        return true;
+    });
+    s.step("the server's own player lays and takes up a belt and a tube: the client hears each (#5877)", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (!ClientFrame(c)) return true;
+        Look(c);
+        static int belt = 0, lastId = 0;
+        if (lastId == 0) {
+            auto lay = [&](int z, int variant) { // beside the client's belt, along its x, as the hotbar's item arms the tool
+                ConduitRun run; run.points = { { S.run.points.front().x, 0, z }, { S.run.points.back().x, 0, z } };
+                const int was = buildTool.variant;
+                buildTool.variant = variant;
+                std::string why;
+                const bool ok = BeltTool_Place(*c.body, *S.plot, run, false, &why);
+                buildTool.variant = was;
+                c.check("the server's player lays a run", ok, why);
+                return ok ? S.plot->belts.back().id : 0;
+            };
+            belt = lay(12, 0);
+            const int tube = lay(20, kTubeVariant);
+            c.check("the tube is taken up", BeltTool_Remove(*c.body, *S.plot, tube, false));
+            lastId = lay(28, 0);
+            c.eq("the newest run's id is reused", (double)lastId, (double)tube);
+            c.check("two of the server's runs stay", belt > 0 && lastId > 0 && S.plot->belts.size() == 3);
+            return false;
+        }
+        int heard = 0; // the server's own edits (session 0): three laid, one taken up
+        for (const MsgPlotEdit& e : S.cl.plotLog)
+            if (e.session == 0 && e.plot == S.plot->id && (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove)) ++heard;
+        c.waitingFor(TextFormat("4 belt edits from the server's player (%d heard)", heard));
+        if (heard < 4) return false;
+        c.check("the client's replay holds the server's runs, ids and all", ReplayMatches());
+        // (leave the client's belt alone on the plot, for the last step)
+        BeltTool_Remove(*c.body, *S.plot, lastId, false);
+        BeltTool_Remove(*c.body, *S.plot, belt, false);
         return true;
     });
     s.step("the client takes the belt up: gone, refunded", 15.0, [](ScenarioCtx& c) {

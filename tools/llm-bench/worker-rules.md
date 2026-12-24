@@ -14,6 +14,7 @@ Rules for every job (the harness checks each one; a change that breaks one is re
 - Done means: the change the spec asks for is made, the tests the spec asks for are in your change, and they pass.
   The existing tests passing is not enough. If the spec names tests (TEST(Suite, Name), SCENARIO("area/name")), write
   each of them; if it asks for tests without naming them, add at least one that checks the new behaviour.
+- If a named test cannot be written, call done and say which.
 - A test must check what the change does: it should fail without your change. Never weaken, skip or delete a test
   to make it pass, and don't edit tests the spec says to leave alone.
 - Edit only the files the job lists. Make the smallest change that does what the spec says; no unrelated changes.
@@ -34,7 +35,7 @@ Rules for every job (the harness checks each one; a change that breaks one is re
 |---|---|---|---|
 | The spec's tests are in the change | `missing_tests()`: every named TEST/SCENARIO not already in the base is added; a spec asking for unnamed tests needs one added test. The agent's `test` tool reports FAIL and `done` is refused (3 times) while tests are missing | `bin/mini_agent.py` (`STRICT_TESTS`) | `tests_missing` |
 | The tests pass | the job's `test_cmd` after the agent finishes | `run.sh` → `bin/testcmd.sh final` | `tests_fail` / `build_fail` |
-| A test fails without the change | the test hunks alone on the base must fail (when the job sets `must_fail_on_base`) | `bin/mustfail.sh` | `test_passes_on_base` |
+| A test fails without the change | the test hunks alone on the base must fail (when the job sets `must_fail_on_base`); set `must_fail_on_base=false` when the tests call symbols the chunk adds | `bin/mustfail.sh` | `test_passes_on_base` |
 | Only the listed files | files changed outside `files` | `worker.sh` scope check | `out_of_scope` |
 | Small change | over `MAX_LINES` (300) changed lines | `worker.sh` | `too_large` |
 | Something changed | an empty diff | `worker.sh` | `no_change` |
@@ -48,12 +49,16 @@ Rules for every job (the harness checks each one; a change that breaks one is re
 Read this before calling `code_worker`. The model can only meet a spec it can check itself against.
 - Run the deweyserver MCP `spec_lint(spec, files, test_cmd, must_fail_on_base)` first (#2988): it checks the rules below
   that a script can check, and lists the knowledge cards (docs/kb) for the files. code_worker runs it too and returns
-  its warnings with the job; past jobs whose specs it passed as "ok" passed 80%, "warn" 60%, "fail" 43%.
+  its warnings with the job.
 - Name every test the chunk adds (`TEST(Suite, Name)`, `SCENARIO("area/name")`) with what each asserts. A chunk that
   adds behaviour and asks for no test has nothing to fail on.
-- Set `must_fail_on_base=true` for test-and-fix chunks: the new test must fail without the fix.
+- Every chunk names its tests and `test_cmd` selects only those (`--gtest_filter=Suite.Name*`). Set
+  `must_fail_on_base=true` only when the tests use existing symbols (a bug fix); `false` when they call symbols
+  the chunk adds, and say so in the chunk (docs/delegates/protocol.md rule 1).
 - Make `test_cmd` select the new tests (`--gtest_filter=Suite.NewName*`), not a whole suite that already passes.
 - Pin every value, name and input; give the function, its line range and the insertion point in files over ~1,000 lines.
-- One behaviour per chunk, 50-150 lines; split larger work into a batch.
+- One behaviour per chunk; a spec is at most 2,500 characters, a diff of about 100 lines
+  (docs/delegates/protocol.md rule 7); split larger work into a batch.
 - Read every diff before applying it: a passing job is not a correct change (bake-off #2970: 3 of 5 "passes" of the 9B
   retry skipped the tests their specs asked for).
+- Limits: docs/delegates/protocol.md rules 3 and 7 are the only place the numbers live.

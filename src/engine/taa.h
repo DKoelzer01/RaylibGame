@@ -63,6 +63,10 @@ Matrix Reprojection(const Pose& prev, const Pose& cur);
 // The history cannot be trusted: the eye jumped more than 50 m or the view turned more than 60 degrees in one frame
 // (teleport, respawn, load, warp), or the frame gap is over 0.25 s (alt-tab, a hitch). GUESS thresholds (design 3.3).
 bool IsCut(const Pose& prev, const Pose& cur, double dtSeconds);
+// (#4842) The Hi-Z guard distance around the eye: the pyramid was seen from where the eye was one frame ago, and the parallax
+// error of a hidden-looking occluder is about eyeStep / distance, so the guard grows with the step: max(base, 24 * step). A
+// teleport or respawn is a huge step, so it turns the Hi-Z test off for that frame without any extra flag. Same units as base.
+float HiZGuard(float base, float eyeStep);
 
 // (#3430, B2) The resolve's maths on the CPU, the same expressions as resources/post/taa.fs, so a unit test can pin the
 // conventions the shader relies on.
@@ -78,6 +82,12 @@ float SampleWeight(float dx, float dy, float jx, float jy);
 // that left the screen: nothing to blend with).
 constexpr float kCurrentWeight = 0.07f; // GUESS (the published scene value, design 3.4): ~14 frames to converge
 float BlendWeight(bool historyUsable);
+// (#4829) Motion factor from the reprojection matrix: 2.5 when still, falling to 1 with motion.
+// taa.fs relaxes the clip box by it; keep the GLSL mirror identical.
+float MotionFactor(const Matrix& m);
+// (#4829) Disocclusion, one-sided: true when last frame's depth at the reprojected spot (the farthest of its 3x3, reverse-Z)
+// is over 2% nearer than the depth the point should have had there. taa.fs holds the same expression.
+bool Disoccluded(float expectedDepth, float farthestPrevDepth);
 
 } // namespace Taa
 

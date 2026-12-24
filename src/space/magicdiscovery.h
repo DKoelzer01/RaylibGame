@@ -17,6 +17,8 @@
 class Scene;
 class Planetoid;
 class ManaField;
+class PlanetField;
+class Inventory;
 struct MagicPlayerState;
 #include <raylib.h>
 
@@ -32,11 +34,19 @@ bool MagicDiscovery_NearLine(const ManaField& f, Vector3 dir, float range);
 int MagicDiscovery_CrystalOdds(float flow);
 // The distinct node kinds studied (the Arcane line's last step).
 int MagicDiscovery_NodeKindsStudied(const MagicPlayerState& s);
+// Read the First Sight page in `inv`: learns the sight, takes the page, marks the find. False: none held, or already sighted.
+bool MagicDiscovery_ReadPageFrom(Inventory& inv, MagicPlayerState& s);
+// Does a body-local position on the start planet stand on a ley node (within 4 m, on the ground)? It wakes it.
+bool MagicDiscovery_OnNode(const ManaField& f, const PlanetField& pf, Vector3 local);
+const char* MagicDiscovery_FindLine(MagicRoute route); // what a first find says
+constexpr const char* kFirstSightPage = "first_sight_page";
+constexpr const char* kResonantCrystal = "resonant_crystal";
 
 // The game.
 void MagicDiscovery_Install();                    // the hooks (the crystal in rock); once, with RAYLIBGAME_MAGIC
 void MagicDiscovery_Update(Scene& world, float dt); // node motes and touch, finds by item, quest events
 bool MagicDiscovery_IsPage(const std::string& id);
 bool MagicDiscovery_ReadPage();                    // the local player reads a First Sight page: true if it taught the sight
+void MagicDiscovery_TookCircle(int n);                   // (#3771) n items taken by hand: the arcane_transmute quest event
 // May a chest at this body-local point hold this item? Magic items only near a ley line; everything else yes.
 bool MagicDiscovery_LootAllowed(const Planetoid& body, Vector3 local, const std::string& item);

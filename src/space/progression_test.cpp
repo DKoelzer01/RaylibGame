@@ -50,6 +50,10 @@ namespace {
     std::vector<PendingGive> pendingGives; // deliveries waiting for the factory to take a machine in (#372)
     int frameNo = 0, placedFrame = -100; // test frames; the last Place()
     void FlushGives();
+    // (#5162) What a machine does not take of an insert comes back on a later Factory::Sync. The bench sends its inserts
+    // tagged with the machine (`to`, 1 + its index in sentTo), so those returns reach Returned() and fail the run.
+    std::vector<std::string> sentTo;
+    bool refused = false;
     Planetoid* body = nullptr;
     const PlanetField* field = nullptr;
     Plot* plot = nullptr;
@@ -113,10 +117,22 @@ namespace {
             if (rc.inputs.size() == 1 && ItemMatches("any_log", rc.inputs[0].first) && inventory.count(rc.inputs[0].first) > 0) { const bool ok = inventory.craft(rc); pt.crafts += ok; return ok; }
         return false;
     }
-    // `head`: a composed tool's recipe by its head part (tool_pickaxe from iron_pick_head); a composed item makes `want` new
-    // copies (count() never sees items with records).
+    // `head`: a composed tool made by the assembly window from its head part (tool_pickaxe from iron_pick_head); a composed
+    // item makes `want` new copies (count() never sees items with records).
     bool Craft(const std::string& item, int want, const std::string& head = {}) {
         Stash();
+        // (#1723) Composed classes have no per-material recipe any more: the bench assembles them like the window does.
+        if (!head.empty() && Composed_Is(item)) {
+            for (int made = 0; made < want; ++made) {
+                if (inventory.count(head) == 0 && !Craft(head, 1)) return false; // head first (a forged one is already held)
+                inventory.add("wood_handle", 3);
+                AssemblySlots sl; sl.head = head; sl.handle = "wood_handle"; // binding empty: the class default, the same record the old recipe made
+                InvSlot out; AssemblyWhy why = AssemblyWhy::NotEnough;
+                if (!Composed_Assemble(item, sl, inventory, out, &why)) { printf("bench: progression: cannot assemble %s from %s\n", item.c_str(), head.c_str()); failed = 1; return false; }
+                ++pt.crafts;
+            }
+            return true;
+        }
         const Recipe* r = nullptr;
         for (const Recipe& rc : itemDB.recipes())
             if (rc.output == item && (head.empty() || std::any_of(rc.inputs.begin(), rc.inputs.end(), [&](const auto& in) { return in.first == head; }))) { r = &rc; break; }
@@ -163,13 +179,16 @@ namespace {
     }
     // (#1613) A player holding RMB on the anvil with a smith's hammer of that head in hand (the check and the wear are the
     // game's: BuildTool_StrikeAnvil); the tool held before is held again after. A refusal is said once and retried (the
-    // anvil's view lags a tick behind a new job); a lasting one times the step out.
+    // anvil's view lags a tick behind a new job); a lasting one times the step out. Like the held RMB (buildtool.cpp) a strike
+    // lands at most every 0.45 s: one a frame wore the stone hammer out before the head was finished (#5162).
     bool StrikeWith(const std::string& hammerHead) {
+        static double nextStrike = 0.0;
+        if (GetTime() < nextStrike) return true; // between strikes: the step still collects
         const std::string cls = heldClass, mat = heldMaterial;
         if (!Hold("tool_hammer", hammerHead)) return false;
         const AnvilStrike r = BuildTool_StrikeAnvil(body->id, plot->id, parts["anvil"]);
         if (!cls.empty() && cls != "tool_hammer") Hold(cls, mat);
-        if (r == AnvilStrike::Ok) return true;
+        if (r == AnvilStrike::Ok) { nextStrike = GetTime() + 0.45; return true; }
         static std::set<std::string> said;
         if (said.insert(hammerHead + (r == AnvilStrike::NoHammer ? ":none" : ":weak")).second)
             printf("bench: progression: the anvil refused a %s hammer (%s)\n", hammerHead.c_str(), r == AnvilStrike::NoHammer ? "no hammer" : "too weak");
@@ -295,6 +314,18 @@ namespace {
         placedFrame = frameNo;
         return true;
     }
+    void Send(const std::string& machine, const std::string& item, int count) {
+        if (!inventory.remove(item, count)) return;
+        size_t i = std::find(sentTo.begin(), sentTo.end(), machine) - sentTo.begin();
+        if (i == sentTo.size()) sentTo.push_back(machine);
+        Factory::Insert(body->id, plot->id, parts[machine], item, count, uint32_t(i + 1));
+    }
+    void Returned(uint32_t to, const std::string& item, double amount, float heat) {
+        inventory.addAmount(item, amount, heat, true); // as Sync does with an untagged return
+        if (to == 0 || to > sentTo.size()) return;
+        printf("bench: progression: %s refused %g of %s\n", sentTo[to - 1].c_str(), amount, item.c_str());
+        refused = true;
+    }
     void Give(const std::string& machine, const std::string& item, int count) {
         if (item.rfind("any_", 0) == 0) { // a wildcard: the real items carried, the most plentiful first
             std::vector<std::pair<int, std::string>> have;  // (fuel slots hold one kind: the biggest pile fuels best)
@@ -316,7 +347,7 @@ namespace {
         // refunded to the inventory, and the step then waited on a machine with nothing in it (#372; found by the
         // lighting session). The layout goes over with the next frame's Factory::Sync: deliveries within 3 frames of a Place() wait.
         if (frameNo - placedFrame < 3) { pendingGives.push_back({ machine, item, count }); return; }
-        if (inventory.remove(item, count)) Factory::Insert(body->id, plot->id, parts[machine], item, count);
+        Send(machine, item, count);
     }
     void FlushGives() {
         if (pendingGives.empty() || frameNo - placedFrame < 3) return;
@@ -325,7 +356,7 @@ namespace {
         for (const PendingGive& g : pendingGives) {
             if (frameNo - placedFrame < 3) { again.push_back(g); continue; }
             const int c = std::min(g.count, inventory.count(g.item));
-            if (c > 0 && inventory.remove(g.item, c)) Factory::Insert(body->id, plot->id, parts[g.machine], g.item, c);
+            if (c > 0) Send(g.machine, g.item, c);
         }
         pendingGives.swap(again);
     }
@@ -369,11 +400,10 @@ namespace {
     void Build() {
         steps.clear();
         auto add = [](const std::string& n, std::function<bool()> f) { steps.push_back({ n, std::move(f) }); };
-        // Tier 0: wood, dirt, stone; clay, a crucible, a campfire to fire it.
+        // Tier 0: wood, stone; clay, a crucible, a campfire to fire it.
         // (#1271 L6b-3) the fibre for every rope first: once 340 logs are felled the bushes near home ran out
         add("harvest bushes for 70 fibre", [] { while (inventory.count("fibre") < 70) if (!TerrainTool_HarvestNearest(*body, home, false)) { printf("bench: progression: no bush left near home (fibre %d)\n", inventory.count("fibre")); return false; } return true; });
         add("chop trees for 340 logs", [] { while (inventory.count("any_log") < 340) if (!TerrainTool_HarvestNearest(*body, home, true)) return false; return true; });
-        add("dig 84 dirt", [] { return DigFor("dirt", 84, 1.0f); });
         add("harvest bushes for fibre, pick up loose stones; craft and hold a stone pickaxe", [] {
             while (inventory.count("fibre") < 2) if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
             while (inventory.count("stone") < 4) if (!TerrainTool_HarvestNearest(*body, home, false, true)) return false;
@@ -381,13 +411,6 @@ namespace {
         });
         add("dig 90 stone (any rock, #587)", [] { return DigFor("any_stone", 90, 5.0f); });
         add("dig 44 clay (#206: found, not crafted); craft a crucible mould and a campfire", [] { return DigClay(44) && Craft("crucible_mold", 1) && Craft("campfire", 1); });
-        add("place the campfire and fire the crucible", [] {
-            static bool started = false;
-            if (!started) { started = true; if (!Place("campfire", PartType::Campfire, { 0, 0, 0 })) return false; return false; }
-            static bool fed = false;
-            if (!fed) { fed = true; Give("campfire", "crucible_mold", 1); Give("campfire", "any_log", 1); }
-            return Collect("campfire", "fired_crucible", 1);
-        });
         // Tier 1: eat; a kiln; ores; ingots; bronze.
         add("harvest bushes for berries and eat them", [] {
             while (inventory.count("berries") < 1) if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
@@ -395,7 +418,16 @@ namespace {
             return Survival_UseItem("berries") && QuestBook_CountOf("eat") >= 1.0;
         });
         add("find ore veins", [] { FindOre(); return true; });
-        add("mine 80 copper, 12 tin, 200 iron ore and 140 coal", [] { return MineOre("copper_ore", 80) && MineOre("tin_ore", 12) && MineOre("iron_ore", 200) && MineOre("coal", 140); });
+        add("mine 80 copper and 12 tin", [] { return MineOre("copper_ore", 80) && MineOre("tin_ore", 12); });
+        add("mine 33 coal for the campfire charcoal", [] { return MineOre("coal", 33); });
+        // (#4678) fired after the coal is mined, with coal as the fuel: a leftover log in the fuel slot would refuse the charcoal step's coal
+        add("place the campfire and fire the crucible", [] {
+            static bool started = false;
+            if (!started) { started = true; if (!Place("campfire", PartType::Campfire, { 0, 0, 0 })) return false; return false; }
+            static bool fed = false;
+            if (!fed) { fed = true; Give("campfire", "crucible_mold", 1); Give("campfire", "coal", 1); }
+            return Collect("campfire", "fired_crucible", 1);
+        });
         add("craft and place a kiln", [] { return Craft("kiln", 1) && Place("kiln", PartType::Kiln, { 3, 0, 0 }); });
         add("smelt copper", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "copper_ore", 80); Give("kiln", "any_log", 16); } return Collect("kiln", "copper_ingot", 80); });
         add("smelt tin", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "tin_ore", 12); Give("kiln", "any_log", 3); } return Collect("kiln", "tin_ingot", 12); });
@@ -450,6 +482,7 @@ namespace {
             return Collect("campfire", "charcoal", 198);
         });
         add("craft and place a bloomery", [] { return Craft("bloomery", 1) && Place("bloomery", PartType::Bloomery, { 3, 0, 12 }); });
+        add("mine 200 iron ore for the bloomery", [] { return MineOre("iron_ore", 200); });
         add("smelt 198 iron blooms", [] { static bool fed = false; if (!fed) { fed = true; Give("bloomery", "iron_ore", 198); Give("bloomery", "charcoal", 198); } return Collect("bloomery", "iron_bloom", 198); }); // 2 ore stay for the electric furnace
         add("hammer 16 blooms into iron at the anvil", [] {
             static bool fed = false;
@@ -480,6 +513,7 @@ namespace {
             return Craft("steam_lab", 1) && Craft("shaft", 1) && PlaceO("labshaft", PartType::Shaft, { 9, 1, 12 }, { 0, 1, 0 }) && Place("steam_lab", PartType::SteamLab, { 9, 2, 12 });
         });
         add("press 40 iron plates for steam packs", [] { static bool fed = false; if (!fed) { fed = true; Give("press", "iron_ingot", 40); } return Collect("press", "iron_plate", 40); });
+        add("mine 22 coal for the steam packs", [] { return MineOre("coal", 22); });
         add("craft 20 steam packs; the steam lab researches steam power", [] {
             static bool fed = false;
             ResearchState& rs = Research_Team(ResearchTab_Team());
@@ -498,6 +532,7 @@ namespace {
             Give("boiler", "any_log", 12);
             return true;
         });
+        add("mine 23 coal for the wire-drawing steam packs", [] { return MineOre("coal", 23); });
         add("the steam lab on the steam engine researches wire drawing (tier 3's working build)", [] {
             static bool fed = false;
             ResearchState& rs = Research_Team(ResearchTab_Team());
@@ -514,6 +549,7 @@ namespace {
         add("craft and place a coke oven and a blast furnace", [] {
             return Craft("coke_oven", 1) && Craft("blast_furnace", 1) && Place("coke_oven", PartType::CokeOven, { 9, 0, 0 }) && Place("blast_furnace", PartType::BlastFurnace, { 12, 0, 0 });
         });
+        add("mine 62 coal for the coke oven", [] { return MineOre("coal", 62); });
         add("bake 28 coke", [] { static bool fed = false; if (!fed) { fed = true; Give("coke_oven", "coal", 56); } return Collect("coke_oven", "coke", 28); });
         add("make 110 steel", [] { static bool fed = false; if (!fed) { fed = true; Give("blast_furnace", "iron_ingot", 110); Give("blast_furnace", "coke", 28); } return Collect("blast_furnace", "steel_ingot", 110); });
         add("press 96 steel plates (14 ingots stay for rods and screws, #1614)", [] { static bool fed = false; if (!fed) { fed = true; Give("press", "steel_ingot", 96); } return Collect("press", "steel_plate", 96); });
@@ -703,6 +739,8 @@ namespace {
             for (const auto& c : carried) inventory.add(c.first, c.second);
             return true;
         });
+        // (#5290) Research is not scripted for tiers 9-10 (as beyond tier 4 in the full ladder): the gate refused every Place().
+        add("research gate off (not scripted at tiers 9-10)", [] { ResearchGate_SetOn(false); return true; });
         add("place the LV row (centrifuge) and the HV row (arc furnace, precision assembler)", [] {
             if (!Place("generator", PartType::Generator, { 0, 0, 0 }) || !Place("centrifuge", PartType::Centrifuge, { 3, 0, 0 }) || !Cables(-1, 0, 4)) return false;
             if (!Place("hv_generator", PartType::HvGenerator, { 0, 0, 6 }) || !Place("arc_furnace", PartType::ArcFurnace, { 3, 0, 6 }) ||
@@ -903,6 +941,8 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         field = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
         if (!field || !body->trees) { printf("bench: --test-progression needs the planet\n"); return -1; }
         inventory.clear();
+        sentTo.clear(); refused = false;
+        gFactoryDeliver = [](uint32_t to, const std::string& item, double amount, float heat, const std::string&, int64_t) { Returned(to, item, amount, heat); };
         QuestBook_SetTier(0);
         Factory::SetSpeed(60);
         home = body->toLocalOf(player.position, world.renderOrigin);
@@ -935,7 +975,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         if (now > seen) { pt.gathered += now - seen; pt.gatherS += (now - seen) * s; }
         seen = now;
     }
-    if (stepDone) {
+    if (stepDone && !refused) {
         printf("bench: progression: [%5.1f s] %s (quest tier %d; player %.1f min: %d gathered, %d crafts, %d placed)\n", GetTime() - testStart, steps[current].name.c_str(), QuestBook_Tier(),
                pt.seconds() / 60.0, pt.gathered, pt.crafts, pt.places);
         ptByTier[QuestBook_Tier()] = pt; // the cumulative total when this step finished: the last step of a tier wins
@@ -963,7 +1003,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
                    GetTime() - testStart, QuestBook_Tier(), ok ? "PASS" : "FAIL");
             return ok ? 1 : -1;
         }
-    } else if (GetTime() - stepStart > 120.0 || failed) {
+    } else if (GetTime() - stepStart > 120.0 || failed || refused) {
         printf("bench: progression: FAIL at \"%s\" (logs %d, copper %d/%d ore/ingot, tin %d/%d, iron %d/%d, coal %d, bronze %d, steel %d/%d)\n", steps[current].name.c_str(),
                inventory.count("any_log"), inventory.count("copper_ore"), inventory.count("copper_ingot"), inventory.count("tin_ore"), inventory.count("tin_ingot"),
                inventory.count("iron_ore"), inventory.count("iron_ingot"), inventory.count("coal"), inventory.count("bronze_ingot"), inventory.count("steel_ingot"), inventory.count("steel_plate"));
