@@ -464,8 +464,7 @@ public:
     // stay closed). Once per height-map grid node (cached with the column) and for single samples in a mouth region only.
     float caveWetColumn(Vector3 dir, float elev) const;
     // (#1438) 1 in a river's channel and 3 m beyond its edge, fading to 0 by 15 m: the density's detail noise, rock features
-    // and stones (#6097)
-    // fade out there, so they don't refill the channel over its water (rivers seen as dry sand).
+    // and stones (#6097) fade out there, so they don't refill the channel over its water (rivers seen as dry sand).
     float riverChannel(Vector3 dir) const;
     // (#615 step 1) All the caves in one place: metres from p to the nearest cave wall (< 0 inside a cave; 1e9 where no cave
     // reaches). densityNear carves where it is under its meshing reach; terrain.glsl's caveDistance is the same, bit-exact.
