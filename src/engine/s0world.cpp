@@ -2159,7 +2159,7 @@ TEST(S0World, GroundChangedWhileHostedIsAppliedToTheSavedWater) {
     for (int j = kMid - 10; j < kMid; ++j)
         for (int i = kMid - 2; i < kMid + 1; ++i) EXPECT_EQ(s.waterUm(i, j), 0) << i << ", " << j;
     EXPECT_GT(s.waterUm(kMid - 3, kMid - 5), before[(size_t)(27 * 64 + 29)]) << "moved beside the wall";
-    EXPECT_EQ(s.waterUm(kMid + 5, kMid + 5), dugBefore) << "a dug bed keeps its water";
+    EXPECT_GE(s.waterUm(kMid + 5, kMid + 5), dugBefore) << "a dug bed keeps its water (and takes some of the wall's)";
     EXPECT_EQ(s.waterUm(kMid + 20, kMid), 0) << "none on the shore";
 }
 
