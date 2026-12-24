@@ -333,6 +333,9 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
             const size_t q = (size_t)j * out.nx + i;
             const Vector3 d = out.columnDir(i, j, R);
             const PlanetField::WaterSource ws = field.waterSourceAt(d);
+            // The sea has no source of its own: generated ground under sea level holds still water up to it (a lake's kind),
+            // unless a higher water stands there (#5987).
+            if ((!ws.kind || ws.level < 0.0f) && field.elevation(d, 0.0f) < 0.0f) { level[q] = 0.0f; kind[q] = 2; continue; }
             if (!ws.kind) continue; // no source: not within a river's half width either (a river's reaches 1.05 of it)
             level[q] = ws.level; kind[q] = (uint8_t)ws.kind;
             float lake, outside;
