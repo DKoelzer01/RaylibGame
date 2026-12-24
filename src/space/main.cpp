@@ -14,7 +14,6 @@
 #include <thread>
 #include <filesystem>
 #include <array>
-#include <bit>
 #include <cmath>
 #include "terrainarena.h"
 #include "caveislands.h"
@@ -685,7 +684,7 @@ static void fmaProbeGpu() {
     prog.dispatch((N + 63) / 64);
     std::vector<float> g(N * R);
     bout.download(g.data(), N * R * 4);
-    const auto same = [](float x, float y) { return std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y); };
+    const auto same = [](float x, float y) { return std::memcmp(&x, &y, 4) == 0; };
     int fmaBad = 0, fmaTwice = 0, splitBad = 0, divBad = 0, sqrtBad = 0, fused = 0, sumOther = 0, subFlushed = 0, subN = 0, rawDiv = 0, rawSqrt = 0;
     for (int k = 0; k < N; ++k) {
         const float a = in[k * 4], b = in[k * 4 + 1], c = in[k * 4 + 2];
