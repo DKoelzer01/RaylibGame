@@ -16,6 +16,7 @@
 #include "tubesim.h"
 #include "conduitnet.h"
 #include "multiblock.h"
+#include "pipetanknet.h"
 #include "deposits.h"
 #include "oreveins.h"
 #include "orefamilies.h"
@@ -571,7 +572,18 @@ static ConduitGraph CableGraph(const std::vector<Int3>& cells, const std::vector
     return Conduit_BuildGraph(runs, Conduit_Materials(), hits);
 }
 
+// (#5966) Something drawing steam through pipes (the turbine, not built yet: only tests make one). `net` is from
+// SteamNetFor (-1: none), `ask` the steam it wants a tick, `got` what the last step gave it (over the step's ticks).
+struct SteamUser { int net = -1; long long ask = 0, got = 0; };
+
 struct PlotSim {
+    // (#5966) Steam through pipes, rebuilt by BuildNets; a pipe holds nothing, so none of it is saved or hashed. steamNets:
+    // per face-joined set of pipe cells (ascending lowest cell key) the boilers (machine indices, ascending) it draws from;
+    // empty for a set that also touches a pump, outlet, essence vessel or fluid input hatch. SteamNetFor may append more.
+    std::vector<std::vector<int>> steamNets;
+    std::unordered_map<Int3, int> steamNetAt;    // pipe cell -> its set
+    std::unordered_map<Int3, int> steamBoilerAt; // a boiler's or large boiler steam hatch's cell -> the boiler
+    std::vector<SteamUser> steamUsers;
     uint64_t body = 0;
     uint32_t plot = 0, version = 0;
     bool nearPlayer = true;
@@ -772,6 +784,8 @@ struct LayoutMsg {
     std::vector<uint8_t> machineStep;                     // (#5043) per machine (may be shorter: 0): an anvil's placed step (0 bronze, 1 steel, 2 tungsten steel)
     struct Structure { int controller = -1; PartType machine = PartType::Count; int parallel = 1, tier = -1; std::vector<int> hatches; };
     std::vector<Structure> structures;
+    std::vector<Int3> pipes;    // (#5966) the plot's pipe cells
+    std::vector<Int3> steamBar; // (#5966) cells of water parts that are no machines (outlets, hand pumps): a pipe touching one carries no steam
 };
 struct ItemMsg { int kind; uint64_t body; uint32_t plot; int part; int item; int count; int amount = 0; uint32_t to = 0; int centi = 0; std::string data; int64_t fresh = -1; }; // (#1446 2b) data: one item's record (kinds 0, 9: count 1) // (#1102) centi: a fraction (hundredths) more, for a chest // (#3802) fresh: ticks the sending stack carries; -1 = untracked // amount: kind 8, how many (0 = all); kind 9, the slot // 0 insert, 1 extract, 2 seed, 3 take (one item from a chest), 4 take slot (item = slot, count: 0 input, 1 output, 2 fuel), 5 drain outputs, 6 insert into the fuel slot, 7 water (count = litres), 8 slot to the cursor, 9 insert into one chest slot (#862)
 
@@ -1147,6 +1161,64 @@ long long GeneratorStep(Machine& m, const MachineDef& def, int dt, long long nee
     return eu;
 }
 
+// (#5966) A machine that puts water or another fluid on the pipes it touches: steam never mixes with it.
+static bool BarsSteam(const Machine& m) {
+    return IsWaterPump(m.type) || m.type == PartType::Distillery || m.type == PartType::EssenceTank || m.type == PartType::Cauldron
+        || m.type == PartType::ManaMixer || m.type == PartType::InfusionCoil || (m.type == PartType::MbHatch && m.hatch == kHatchFluidIn);
+}
+
+// (#5966) The pipe sets and the boilers each draws from (ps.steamBoilerAt must be filled).
+static void BuildSteamNets(PlotSim& ps, const LayoutMsg& L) {
+    ps.steamNets.clear();
+    ps.steamNetAt.clear();
+    ps.steamUsers.clear();
+    if (L.pipes.empty()) return;
+    std::vector<CInt3> cells;
+    std::unordered_map<int64_t, Int3> cellOf;
+    for (const Int3& c : L.pipes) {
+        cells.push_back({ c.x, c.y, c.z });
+        cellOf[PipeTankNet_CellKey({ c.x, c.y, c.z })] = c;
+    }
+    std::unordered_set<Int3> bars(L.steamBar.begin(), L.steamBar.end());
+    for (const Machine& m : ps.machines)
+        if (BarsSteam(m)) bars.insert(m.cells.begin(), m.cells.end());
+    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (const PipeTankNetwork& net : PipeTankNet_BuildCells(cells)) {
+        std::set<int> boilers;
+        bool barred = false;
+        for (int64_t key : net.runIds) {
+            const Int3 c = cellOf[key];
+            ps.steamNetAt[c] = (int)ps.steamNets.size();
+            for (const Int3& d : dirs) {
+                const Int3 n = { c.x + d.x, c.y + d.y, c.z + d.z };
+                barred |= bars.count(n) > 0;
+                const auto b = ps.steamBoilerAt.find(n);
+                if (b != ps.steamBoilerAt.end()) boilers.insert(b->second);
+            }
+        }
+        if (barred) boilers.clear();
+        ps.steamNets.emplace_back(boilers.begin(), boilers.end());
+    }
+}
+
+// (#5966) The steam net a consumer on `cells` draws from, -1 for none. A boiler or steam hatch right against it is a pipe of
+// length zero (the lowest-numbered boiler, as for an engine); else the lowest-numbered touching pipe set that has a boiler.
+[[maybe_unused]] int SteamNetFor(PlotSim& ps, const std::vector<Int3>& cells) { // (the turbine's, not built yet)
+    const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    int direct = -1, net = -1;
+    for (const Int3& c : cells)
+        for (const Int3& d : dirs) {
+            const Int3 n = { c.x + d.x, c.y + d.y, c.z + d.z };
+            const auto b = ps.steamBoilerAt.find(n);
+            if (b != ps.steamBoilerAt.end() && (direct < 0 || b->second < direct)) direct = b->second;
+            const auto p = ps.steamNetAt.find(n);
+            if (p != ps.steamNetAt.end() && !ps.steamNets[p->second].empty() && (net < 0 || p->second < net)) net = p->second;
+        }
+    if (direct < 0) return net;
+    ps.steamNets.push_back({ direct });
+    return (int)ps.steamNets.size() - 1;
+}
+
 void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     ps.itemNets.clear();
     ps.powerNets.clear();
@@ -1283,6 +1355,8 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
             for (int h : ps.machines[i].mbHatches)
                 if (ps.machines[h].hatch == kHatchFluidOut)
                     for (const Int3& c : ps.machines[h].cells) { auto [it, fresh] = boilerAt.emplace(c, (int)i); if (!fresh) it->second = std::min(it->second, (int)i); }
+    ps.steamBoilerAt = boilerAt;
+    BuildSteamNets(ps, L); // (#5966)
     for (Machine& m : ps.machines) {
         m.boiler = -1;
         if (Def(m.type).power != Power::Engine) continue;
@@ -1556,7 +1630,7 @@ static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
     if (a.body != b.body || a.plot != b.plot || a.machines != b.machines || a.machineCells != b.machineCells || a.machineVariant != b.machineVariant
         || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch || a.machineStep != b.machineStep
         || a.machineDrill.size() != b.machineDrill.size() || a.belts.size() != b.belts.size() || a.rotation.size() != b.rotation.size()
-        || a.structures.size() != b.structures.size()) return false;
+        || a.structures.size() != b.structures.size() || a.pipes != b.pipes || a.steamBar != b.steamBar) return false;
     for (size_t i = 0; i < a.machineDrill.size(); ++i) {
         const LayoutMsg::Drill &x = a.machineDrill[i], &y = b.machineDrill[i];
         if (x.drill != y.drill || x.deposit != y.deposit || x.pool != y.pool || x.grade != y.grade || x.head.x != y.head.x || x.head.y != y.head.y || x.head.z != y.head.z || x.spacing != y.spacing) return false;
@@ -1854,22 +1928,66 @@ void RotationStep(PlotSim& ps, int dt) {
     std::vector<int> wanting(ps.machines.size(), 0);
     for (const Machine& m : ps.machines)
         if (Def(m.type).power == Power::Engine && m.boiler >= 0 && ps.rot.NetHasLoad(m.part)) ++wanting[m.boiler];
+    // (#2260) large boilers take water and fuel from their hatches first: what follows looks at what they hold
+    for (Machine& b : ps.machines) if (MbBoiler(b)) MbBoilerFill(ps, b);
+    // (#5966) Steam asked of each boiler: its engines' first, then each pipe net's users fill the boilers' spare output in
+    // machine order (a dry boiler has none). What is still unmet is split over the net's live boilers, so engines and users
+    // on one boiler share its steam by what each asked.
+    std::vector<long long> asked(ps.machines.size(), 0);
+    for (size_t i = 0; i < ps.machines.size(); ++i) asked[i] = (long long)wanting[i] * Rotation::kEngineSteamPerTick * dt;
+    std::vector<long long> netAsk(ps.steamNets.size(), 0);
+    for (SteamUser& u : ps.steamUsers) { u.got = 0; if (u.net >= 0) netAsk[u.net] += u.ask * dt; }
+    std::vector<std::vector<long long>> netPart(ps.steamNets.size()); // of asked, per net and boiler
+    for (size_t k = 0; k < ps.steamNets.size(); ++k) {
+        const std::vector<int>& boilers = ps.steamNets[k];
+        netPart[k].assign(boilers.size(), 0);
+        long long left = netAsk[k];
+        if (left <= 0) continue;
+        std::vector<size_t> live;
+        for (size_t j = 0; j < boilers.size(); ++j) {
+            const Machine& b = ps.machines[boilers[j]];
+            const bool mb = MbBoiler(b);
+            const MachineDef& def = Def(mb ? b.mbMachine : b.type);
+            const int n = mb ? b.mbParallel : 1, heatMax = mb ? kMbBoilerHeatMax : kHeatMax;
+            if (b.water < def.waterPerTick * n || (b.energy <= 0 && b.fuel.count <= 0)) continue;
+            live.push_back(j);
+            const long long can = (long long)def.euOut * n * dt * std::min(b.heat + dt, heatMax) / heatMax;
+            const long long take = std::min(left, std::max(0LL, can - asked[boilers[j]]));
+            netPart[k][j] = take; asked[boilers[j]] += take; left -= take;
+        }
+        for (size_t l = 0; l < live.size(); ++l) {
+            const long long more = left / (long long)live.size() + ((long long)l < left % (long long)live.size() ? 1 : 0);
+            netPart[k][live[l]] += more; asked[boilers[live[l]]] += more;
+        }
+    }
     std::vector<long long> steamOf(ps.machines.size(), 0);
     for (size_t i = 0; i < ps.machines.size(); ++i) {
         Machine& b = ps.machines[i];
-        if (MbBoiler(b)) { // (#2260) a large boiler: water and fuel from its hatches, then `parallel` boilers' step
-            MbBoilerFill(ps, b);
-            steamOf[i] = GeneratorStep(b, Def(b.mbMachine), dt, (long long)wanting[i] * Rotation::kEngineSteamPerTick * dt, b.mbParallel, kMbBoilerHeatMax);
+        if (MbBoiler(b)) { // (#2260) a large boiler: `parallel` boilers' step
+            steamOf[i] = GeneratorStep(b, Def(b.mbMachine), dt, asked[i], b.mbParallel, kMbBoilerHeatMax);
             continue;
         }
         const MachineDef& def = Def(b.type);
         if (def.power != Power::Steam) continue;
-        steamOf[i] = GeneratorStep(b, def, dt, (long long)wanting[i] * Rotation::kEngineSteamPerTick * dt);
+        steamOf[i] = GeneratorStep(b, def, dt, asked[i]);
+    }
+    // (#5966) each net's steam goes to its users in proportion to what they asked, the remainder to the first ones
+    for (size_t k = 0; k < ps.steamNets.size(); ++k) {
+        long long supply = 0;
+        for (size_t j = 0; j < ps.steamNets[k].size(); ++j) {
+            const int b = ps.steamNets[k][j];
+            if (asked[b] > 0) supply += std::min(steamOf[b], asked[b]) * netPart[k][j] / asked[b];
+        }
+        if (supply <= 0) continue;
+        long long left = supply;
+        for (SteamUser& u : ps.steamUsers) if (u.net == (int)k) { u.got = supply * (u.ask * dt) / netAsk[k]; left -= u.got; }
+        for (SteamUser& u : ps.steamUsers) if (left > 0 && u.net == (int)k && u.got < u.ask * dt) { ++u.got; --left; }
     }
     for (Machine& m : ps.machines) {
         if (Def(m.type).power != Power::Engine) continue;
         const bool wants = m.boiler >= 0 && ps.rot.NetHasLoad(m.part);
-        const long long steam = wants ? steamOf[m.boiler] / std::max(1, wanting[m.boiler]) : 0;
+        // wanting x its share of what was asked of the boiler (with no pipe users: an equal share among the engines)
+        const long long steam = wants ? steamOf[m.boiler] * (Rotation::kEngineSteamPerTick * dt) / std::max(1LL, asked[m.boiler]) : 0;
         const int rpm = (int)(steam * Rotation::kSteamEngine.rpm / std::max(1, Rotation::kEngineSteamPerTick * dt));
         ps.rot.SetSourceRpm(m.part, rpm);
         m.status = rpm > 0 ? MachineStatus::Working : m.boiler < 0 ? MachineStatus::NoFuel : !wants ? MachineStatus::NoLoad
@@ -4131,6 +4249,10 @@ void Factory::Sync(Scene& world) {
                         }
                     } else if (part.type == PartType::Conveyor) L.conveyors.push_back(part.origin);
                     else if (part.type == PartType::Cable) L.cables.push_back(part.origin);
+                    else if (part.type == PartType::Pipe || part.type == PartType::Outlet || part.type == PartType::HandPump) { // (#5966)
+                        Plot::Footprint(part, fp);
+                        for (auto& c : fp) (part.type == PartType::Pipe ? L.pipes : L.steamBar).push_back(c.first);
+                    }
                     if (RotationPartMsg rm; RotationPlot_Describe(part, (int)i, rm)) L.rotation.push_back(std::move(rm)); // (#1269)
                 }
                 L.belts = pl->belts; // (#1735 PR 3)
@@ -9587,6 +9709,221 @@ TEST(Factory, ALargeBoilerWithoutWaterCoolsAndItsEnginesStop) {
     ASSERT_TRUE(ps);
     EXPECT_FALSE(MbBoiler(M(q.ctl)));
     for (int e : q.engines) EXPECT_EQ(M(e).boiler, -1) << "no structure: no steam";
+    MbReset();
+}
+
+// (#5966) Steam through pipes. A consumer is a SteamUser (the turbine is not built yet).
+namespace {
+struct SteamRig {
+    LayoutMsg L{};
+    int part = 0;
+    SteamRig() { L.body = 7; L.plot = 92; L.version = 1; }
+    int Add(PartType t, Int3 at, uint8_t hatch = kHatchNone) { // boilers are 2x2x2 cells from `at`, the rest one cell
+        std::vector<Int3> cells;
+        if (t == PartType::Boiler) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(RotationPlot_PartAt(t, at, 0), fp);
+            for (const auto& c : fp) cells.push_back(c.first);
+        } else cells = { at };
+        L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back(""); L.machineHatch.push_back(hatch);
+        return part++;
+    }
+};
+Machine& SteamM(PlotSim& ps, int part) { return ps.machines[ps.byPart.at(part)]; }
+void SteamFire(PlotSim& ps, int boiler) { // hot, fuelled and full
+    int b = 0;
+    InsertInto(SteamM(ps, boiler), tables.item("coal"), 64, true, b);
+    SteamM(ps, boiler).water = kWaterTank;
+    SteamM(ps, boiler).heat = kHeatMax;
+}
+void SteamDraw(PlotSim& ps, Int3 at) { ps.steamUsers.push_back({ SteamNetFor(ps, { at }), Rotation::kEngineSteamPerTick, 0 }); }
+void SteamRun(PlotSim& ps, int ticks) {
+    long long made = 0; int active = 0;
+    for (int t = 0; t < ticks; ++t) TickPlot(ps, 1, made, active);
+}
+} // namespace
+
+TEST(Factory, SteamCrossesPipesAndABrokenPipeStopsIt) {
+    LoadRecipes();
+    MbReset();
+    SteamRig r;
+    const int boiler = r.Add(PartType::Boiler, { 0, 0, 0 });
+    r.L.pipes = { { 2, 0, 0 }, { 3, 0, 0 }, { 4, 0, 0 } };
+    ApplyLayout(r.L);
+    PlotSim* ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+    SteamFire(*ps, boiler);
+    SteamDraw(*ps, { 5, 0, 0 });
+    ASSERT_GE(ps->steamUsers[0].net, 0);
+    for (int t = 0; t < 40; ++t) { SteamRun(*ps, 1); ASSERT_EQ(ps->steamUsers[0].got, 8) << "tick " << t; }
+    EXPECT_EQ(SteamM(*ps, boiler).water, kWaterTank - 40) << "a litre a tick, as for an engine";
+    const long long noOps = Factory_LayoutStats().layoutNoOps;
+    ApplyLayout(r.L);
+    EXPECT_EQ(Factory_LayoutStats().layoutNoOps, noOps + 1);
+    ASSERT_EQ(ps->steamUsers.size(), 1u) << "a repeated layout changes nothing";
+
+    r.L.pipes = { { 2, 0, 0 }, { 4, 0, 0 } };
+    ++r.L.version;
+    ApplyLayout(r.L);
+    ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+    SteamDraw(*ps, { 5, 0, 0 });
+    EXPECT_EQ(ps->steamUsers[0].net, -1) << "the pipe is broken";
+    SteamRun(*ps, 5);
+    EXPECT_EQ(ps->steamUsers[0].got, 0);
+
+    ps->steamUsers.clear();
+    SteamDraw(*ps, { 2, 0, 1 }); // beside the pipe's first cell and against the boiler's side
+    SteamRun(*ps, 1);
+    EXPECT_EQ(ps->steamUsers[0].got, 8);
+    r.L.pipes.clear();
+    ++r.L.version;
+    ApplyLayout(r.L);
+    ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+    SteamDraw(*ps, { 2, 0, 0 });
+    SteamRun(*ps, 1);
+    EXPECT_EQ(ps->steamUsers[0].got, 8) << "a port against the boiler is a pipe of length zero";
+    MbReset();
+}
+
+TEST(Factory, SteamPipesSplitBoilersAmongConsumers) {
+    LoadRecipes();
+    for (const bool swapped : { false, true }) {
+        MbReset();
+        SteamRig r;
+        const int a = r.Add(PartType::Boiler, { 0, 0, swapped ? 10 : 0 });
+        const int b = r.Add(PartType::Boiler, { 0, 0, swapped ? 0 : 10 });
+        for (int z = 0; z <= 11; ++z) r.L.pipes.push_back({ 2, 0, z });
+        ApplyLayout(r.L);
+        PlotSim* ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+        SteamFire(*ps, a);
+        SteamFire(*ps, b);
+        for (const int z : { 3, 5, 7 }) SteamDraw(*ps, { 3, 0, z });
+        SteamRun(*ps, 20);
+        EXPECT_EQ(ps->steamUsers[0].got, 6) << "16 steam for 24 asked, the remainder to the first";
+        EXPECT_EQ(ps->steamUsers[1].got, 5);
+        EXPECT_EQ(ps->steamUsers[2].got, 5);
+
+        ps->steamUsers.resize(1); // one consumer: the second boiler only banks its fire
+        const int wa = SteamM(*ps, a).water, wb = SteamM(*ps, b).water;
+        SteamRun(*ps, 80);
+        EXPECT_EQ(ps->steamUsers[0].got, 8);
+        EXPECT_EQ(wa - SteamM(*ps, a).water, 80);
+        EXPECT_LE(wb - SteamM(*ps, b).water, 10);
+
+        SteamM(*ps, a).water = 0; // a dry boiler is made up by the other
+        SteamRun(*ps, 5);
+        EXPECT_EQ(ps->steamUsers[0].got, 8);
+    }
+    MbReset();
+}
+
+TEST(Factory, SteamPipesShareABoilerWithItsEngine) {
+    LoadRecipes();
+    MbReset();
+    SteamRig r;
+    const int boiler = r.Add(PartType::Boiler, { 0, 0, 0 });
+    const int xAxis = RotationPlot_OrientFor({ 1, 0, 0 });
+    auto rot = [&](PartType t, Int3 at, int orient) {
+        const Part pt = RotationPlot_PartAt(t, at, orient);
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(pt, fp);
+        if (IsMachine(t)) {
+            std::vector<Int3> cells;
+            for (const auto& c : fp) cells.push_back(c.first);
+            r.L.machines.push_back({ r.part, t }); r.L.machineCells.push_back(cells); r.L.machineVariant.push_back(""); r.L.machineHatch.push_back(kHatchNone);
+        }
+        RotationPartMsg rm;
+        if (RotationPlot_Describe(pt, r.part, rm)) r.L.rotation.push_back(rm);
+        return r.part++;
+    };
+    const int engine = rot(PartType::SteamEngine, { 2, 0, 0 }, 0);
+    rot(PartType::Shaft, { 4, 0, 0 }, xAxis);
+    const int press = rot(PartType::Press, { 5, 0, 0 }, 0);
+    r.L.pipes = { { 0, 0, 2 }, { 0, 0, 3 } };
+    ApplyLayout(r.L);
+    PlotSim* ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+    SteamFire(*ps, boiler);
+    int b = 0;
+    InsertInto(SteamM(*ps, press), tables.item("iron_ingot"), 32, false, b);
+    SteamRun(*ps, 20);
+    const int full = ps->rot.SpeedMilli(engine);
+    ASSERT_NE(full, 0);
+    SteamDraw(*ps, { 0, 0, 4 });
+    SteamRun(*ps, 5);
+    EXPECT_EQ(ps->steamUsers[0].got, 4) << "8 asked by each of two: half each";
+    EXPECT_EQ(ps->rot.SpeedMilli(engine), full / 2);
+    ps->steamUsers.clear();
+    SteamRun(*ps, 5);
+    EXPECT_EQ(ps->rot.SpeedMilli(engine), full);
+    MbReset();
+}
+
+TEST(Factory, SteamAndOtherFluidsNeverShareAPipe) {
+    LoadRecipes();
+    for (int k = 0; k < 4; ++k) {
+        MbReset();
+        SteamRig r;
+        const int boiler = r.Add(PartType::Boiler, { 0, 0, 0 });
+        r.L.pipes = { { 2, 0, 0 }, { 3, 0, 0 }, { 4, 0, 0 } };
+        const Int3 beside = { 3, 0, 1 };
+        if (k == 0) r.L.steamBar = { beside }; // an outlet or hand pump
+        else if (k == 1) r.Add(PartType::WaterPump, beside);
+        else if (k == 2) r.Add(PartType::EssenceTank, beside);
+        else r.Add(PartType::MbHatch, beside, kHatchFluidIn);
+        ApplyLayout(r.L);
+        PlotSim* ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+        SteamFire(*ps, boiler);
+        SteamDraw(*ps, { 5, 0, 0 });
+        SteamRun(*ps, 5);
+        EXPECT_EQ(ps->steamUsers[0].net, -1) << "case " << k;
+        EXPECT_EQ(ps->steamUsers[0].got, 0) << "case " << k;
+    }
+    MbReset();
+}
+
+TEST(Factory, ALargeBoilersSteamHatchesFeedSeparatePipes) {
+    LoadRecipes();
+    MbReset();
+    BoilerParts p;
+    LayoutMsg L = BoilerLayout(true, p);
+    L.pipes = { { -1, 0, 0 }, { -1, 0, 4 } };
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(7, 91); ASSERT_TRUE(ps);
+    BoilerStart(*ps, p);
+    SteamM(*ps, p.ctl).heat = kMbBoilerHeatMax;
+    SteamDraw(*ps, { -2, 0, 0 });
+    SteamDraw(*ps, { -2, 0, 4 });
+    ASSERT_GE(ps->steamUsers[0].net, 0);
+    EXPECT_NE(ps->steamUsers[0].net, ps->steamUsers[1].net);
+    SteamRun(*ps, 5); // the presses are empty: the engines ask nothing
+    EXPECT_EQ(ps->steamUsers[0].got, 8);
+    EXPECT_EQ(ps->steamUsers[1].got, 8);
+    MbReset();
+}
+
+TEST(Factory, SteamPipesResumeAfterALoad) {
+    LoadRecipes();
+    MbReset();
+    SteamRig r;
+    const int boiler = r.Add(PartType::Boiler, { 0, 0, 0 });
+    r.L.pipes = { { 2, 0, 0 } };
+    ApplyLayout(r.L);
+    PlotSim* ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+    SteamFire(*ps, boiler);
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_steam_pipes_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 7);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    MbReset();
+    Factory::LoadSaved(7, lines);
+    ApplyLayout(r.L);
+    ps = FindPlot(7, 92); ASSERT_TRUE(ps);
+    SteamDraw(*ps, { 3, 0, 0 });
+    SteamRun(*ps, 1);
+    EXPECT_EQ(ps->steamUsers[0].got, 8);
     MbReset();
 }
 
