@@ -57,8 +57,8 @@ Section Ask(const Read& read, Vector3 at, Vector3 axis, Vector3 up, float radius
     return out;
 }
 
-float Speed(const Section& s, float alongMps, float areaM2) {
-    if (s.dischargeM3s == 0.0f || !(areaM2 > 0)) return 0.0f;
+float Speed(const Section& s, float alongMps, float areaM2, float stillMps) {
+    if (s.dischargeM3s == 0.0f || !(areaM2 > 0) || fabsf(alongMps) < stillMps) return 0.0f;
     const float head = sqrtf(alongMps * alongMps + 2.0f * 9.81f * s.dropM());
     const float v = std::min(head, fabsf(s.dischargeM3s) / areaM2);
     return s.dischargeM3s > 0 ? v : -v;
@@ -93,7 +93,7 @@ int Rpm(const WheelReach::Read& read) {
     const WheelReach::Section s = WheelReach::Ask(read, { 0, 0, 0 }, kAxis, kUp, RotationSources::kWheelRadius);
     s0spot::Sample dip;
     read({ 0, 0, 0 }, dip);
-    const float v = WheelReach::Speed(s, -dip.velocity.x, RotationSources::kWheelDipArea);
+    const float v = WheelReach::Speed(s, -dip.velocity.x, RotationSources::kWheelDipArea, RotationSources::kStillMps);
     // the rim goes against axis x up's RPM sign: negated, so that positive is with the water toward -x
     return -RotationSources::WaterWheelRpm(Vector3Scale(Vector3CrossProduct(kAxis, kUp), v), kAxis, kUp);
 }
@@ -110,6 +110,7 @@ TEST(WheelReach, TheSectionsDischargeAndTheSurfacesEitherSide) {
 TEST(WheelReach, StillWaterGivesNothingEvenWithAStepInItsSurface) {
     EXPECT_EQ(Rpm(Channel(0.0f, 0.0f)), 0);
     EXPECT_EQ(Rpm(Channel(0.0f, 0.1f)), 0) << "a drop without flow";
+    EXPECT_EQ(Rpm(Channel(0.009f, 0.001f)), 0) << "a pool's creep and ripple";
 }
 
 TEST(WheelReach, AHigherDropTurnsTheSameWheelFaster) {
