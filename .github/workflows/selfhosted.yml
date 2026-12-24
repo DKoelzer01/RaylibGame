@@ -469,7 +469,8 @@ jobs:
     # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
     # (2026-12-08) +60 each while the runner's GPU is the 2080 SUPER on a PCIe Gen2 x1 riser: scenarios take ~2.4x as long
     # (caves/* ~3x); back to 210/120 with the scenario steps' 60 when the runner has an x16 slot (EPYC board, ~2 weeks).
-    timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 270 || 180 }}
+    # (#5854) +30 for the S0 report step, the job's last (not on schedule runs or in the affected tier, which skip it).
+    timeout-minutes: ${{ github.event_name == 'schedule' && (needs.plan.outputs.tier == 'full' && 270 || 180) || needs.plan.outputs.tier == 'full' && 300 || needs.plan.outputs.tier == 'affected' && 180 || 210 }}
     outputs: # (#2219) the `passed` job: a run red only on known failures still passes
       new: ${{ steps.marks.outputs.new }}
       known: ${{ steps.marks.outputs.known }}
@@ -853,6 +854,28 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
         timeout-minutes: 60
         run: bash tools/ci/compile_slot.sh -- bash tools/ci/release_build_check.sh
+      # (#5854) Report-only, until the S0 default flip: the S0 water list (tools/ci/s0_report.txt) with the switch on. Last
+      # step, so no other step waits for it. Not on schedule runs (the weekly uses this job and its shards need it).
+      - name: S0 water with the switch on (report-only, #5854)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'schedule' && env.TIER != 'affected' }}
+        continue-on-error: true
+        # The waits and limits add up to 28 min: compile slot 4, build 11, gtests 5, GPU lock 2, scenarios 6. The build's
+        # and the scenarios' limits start after their waits.
+        timeout-minutes: 30
+        env:
+          RAYLIBGAME_TIMING_GATES: "0"
+          COMPILE_SLOT_WAIT: "240"
+        run: |
+          rc=0
+          bash tools/ci/compile_slot.sh -- timeout -k 10 660 cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests || rc=$?
+          if [ "$rc" != 0 ]; then
+            why="game_tests did not build (exit $rc)"
+            [ "$rc" != 124 ] || why="the game_tests build reached its time limit (660 s)"
+            echo "S0 report (report-only): $why" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          GAME="$OUT/bin/game" TESTS="$OUT/bin/game_tests" S0_WRAP="bash $GITHUB_WORKSPACE/tools/ci/gpu_lock.sh shared 120 --" \
+            bash tools/ci/s0_report.sh
 
   perf:
     name: Perf budgets (report-only, server GPU)
