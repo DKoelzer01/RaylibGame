@@ -79,6 +79,7 @@ void Tracker::Read(const PlotSet* plots, const Place& place, int maxCells) {
         for (const Int3& c : *cells) {
             const auto ref = pl.cells.find(c);
             if (ref == pl.cells.end() || !Solid(ref->second.shape)) continue;
+            if (pl.parts[ref->second.part].type == PartType::WaterWheel) continue; // (#6008) it stands in the water it reads
             const Vector3 mid{ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize };
             int i, j;
             int64_t z, unused;
@@ -149,7 +150,6 @@ void Tracker::Clear() {
 #include <gtest/gtest.h>
 
 #include <cmath>
-#include <cstdio>
 
 namespace {
 
@@ -264,9 +264,9 @@ TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
 
 namespace {
 
-// (#6008) 48 x 16 x 8 on +Y: ground 6 m, a channel `width` m wide along x with its bed falling 1 cm a metre to the west
-// (4.00 m there), fed with 2 m^3/s at the east end and open at the west edge.
-s0spot::Inputs Channel(int width) {
+// (#6008) 48 x 16 x 8 on +Y: ground 6 m, a channel 2 m wide along x (rows 7 and 8) with its bed falling 1 cm a metre to
+// the west (4 m there), fed with 2 m^3/s near the east end and open at the west edge.
+s0spot::Inputs Channel() {
     s0spot::Inputs in = Flat();
     in.rock = swe::Terrain3(48, 16, 8);
     in.bedUm.assign(48 * 16, 6000000);
@@ -275,9 +275,9 @@ s0spot::Inputs Channel(int width) {
     for (int j = 0; j < 16; ++j)
         for (int i = 0; i < 48; ++i) {
             const size_t q = (size_t)j * 48 + i;
-            if (j >= 9 - width && j < 9) {
+            if (j == 7 || j == 8) {
                 in.bedUm[q] = 4000000 + 10000 * i;
-                if (i == 45) in.sourceMm3s[q] = 2000000000 / width;
+                if (i == 45) in.sourceMm3s[q] = 1000000000;
             }
             for (int k = 0; k < (int)(in.bedUm[q] / 1000000); ++k) in.rock.set(i, j, k, true);
         }
@@ -286,52 +286,40 @@ s0spot::Inputs Channel(int width) {
     return in;
 }
 
-// A wheel in the channel's column row 8, at x = 23..25, its axis across the flow, its bottom on the bed.
-void RunChannel(int width, bool wheel) {
+struct Race { std::vector<int64_t> waterUm; int rpm = 0; bool underwater = false; };
+
+// The channel after 150 s; with `wheel`, a water wheel in row 8, axis across the flow, its bottom on the bed.
+Race RunChannel(bool wheel) {
     Planetoid body("race", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
     body.plots = std::make_unique<PlotSet>();
-    const auto at = [](float x, float y, float z) {
-        return Vector3Scale(Vector3Normalize({ (x - 24) / kR, 1.0f, -(y - 8) / kR }), kFloor + z);
-    };
-    Plot* pl = body.plots->createAt(1, at(24.0f, 8.25f - 0.25f, 4.24f), { 0, 0, -1 });
-    ASSERT_NE(pl, nullptr);
-    if (wheel) ASSERT_GE(pl->place(Part{ PartType::WaterWheel, { -1, 0, 0 }, 0, 0 }), 0);
-    auto owned = std::make_unique<s0spot::Spot>(Channel(width));
+    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), kFloor + 4.24f); // x 24, y 8
+    Plot* pl = body.plots->createAt(1, at, { 0, 0, -1 });
+    if (wheel) EXPECT_GE(pl->place(Part{ PartType::WaterWheel, { -1, 0, 0 }, 0, 0 }), 0);
+    auto owned = std::make_unique<s0spot::Spot>(Channel());
     s0spot::Spot& spot = *owned;
     s0spot::Install(std::move(owned), body.id);
     Settle(body, spot, 6000);
-    const swe::Hybrid& w = spot.water();
-    printf("width %d m, %s\n", width, wheel ? "WHEEL" : "no wheel");
-    for (const int i : { 36, 28, 25, 24, 23, 22, 16 })
-        for (int j = 9 - width; j < 9; ++j) {
-            const s0snap::Column& c = spot.snapshot().at(i, j);
-            printf("  x %2d row %d: bed %.3f m, depth %.3f m, speed west %.3f m/s\n", i, j, c.bedM, c.depthM, -c.velX);
-        }
-    // the game's dip point of this wheel: its hub (cell 1, 1) less 0.8 of the radius
-    const Vector3 dip = pl->toBody({ 0.5f * kCellSize, 1.5f * kCellSize - 0.75f * 0.8f, 0.5f * kCellSize });
+    Race r;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 48; ++i) r.waterUm.push_back(spot.water().columnWaterUm(i, j));
+    // the game's dip point of this wheel: its hub less 0.8 of the radius
+    const Vector3 dip = pl->toBody({ 0.5f * kCellSize, 1.5f * kCellSize - 0.8f * RotationSources::kWheelRadius, 0.5f * kCellSize });
     s0spot::Sample s;
-    ASSERT_TRUE(spot.At(dip, s));
-    printf("  dip point: height %.3f, bed %.3f, surface %.3f, underwater %d, velocity x %.3f, RPM %d\n", s.heightM, s.bedM,
-           s.surfM, (int)s.underwater, s.velocity.x,
-           RotationSources::WaterWheelRpm(s.velocity, pl->north, pl->up));
+    EXPECT_TRUE(spot.At(dip, s));
+    r.underwater = s.underwater;
+    r.rpm = RotationSources::WaterWheelRpm(s.velocity, pl->north, pl->up);
     s0spot::Reset();
+    return r;
 }
 
 } // namespace
 
-TEST(S0Parts, ProbeWheelInAChannel) {
-    for (const int width : { 2, 4 })
-        for (const bool wheel : { false, true }) RunChannel(width, wheel);
-}
-
-// (#6008) which part kinds are S0 ground (and the old water's solid: the same test)
-TEST(S0Parts, ProbeWhichPartsAreSolid) {
-    for (int t = 0; t < (int)PartType::Count; ++t) {
-        std::vector<std::pair<Int3, CellShape>> fp;
-        Plot::Footprint(Part{ (PartType)t, { 0, 0, 0 }, 0, 0 }, fp);
-        int solid = 0;
-        for (const auto& c : fp) solid += s0parts::Solid(c.second);
-        printf("part %s: %d of %d cells solid\n", PartName((PartType)t), solid, (int)fp.size());
-    }
+// (#6008) A water wheel is not S0 ground: the channel it stands in flows as without it, and its dip point reads the flow.
+TEST(S0Parts, AWaterWheelDoesNotDamItsRace) {
+    const Race open = RunChannel(false), with = RunChannel(true);
+    EXPECT_EQ(with.waterUm, open.waterUm);
+    EXPECT_TRUE(with.underwater);
+    EXPECT_EQ(with.rpm, open.rpm);
+    EXPECT_NE(with.rpm, 0);
 }
 #endif
