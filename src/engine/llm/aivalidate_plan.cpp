@@ -66,6 +66,18 @@ bool TextOk(const std::string& s) {
 }
 }  // namespace
 
+const std::vector<std::string>& Ai_PlanV2Allowed(const char* field) {
+    static const std::vector<std::string> roofs = {"gable", "hip", "cone", "shed", "flat", "barrel", "dome", "pyramid", "none", "sawtooth"};
+    static const std::vector<std::string> windows = {"low", "med", "high"};
+    static const std::vector<std::string> decor = {"low", "med", "high"};
+    static const std::vector<std::string> empty;
+    if (!field) return empty;
+    if (std::string(field) == "roof") return roofs;
+    if (std::string(field) == "windows") return windows;
+    if (std::string(field) == "decor") return decor;
+    return empty;
+}
+
 bool Ai_PlanWordOk(const std::string& s) { return WordOk(s); }
 bool Ai_PlanSlotOk(const std::string& s) { return SlotOk(s); }
 
@@ -89,7 +101,7 @@ bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reas
     h.purpose = val;
 
     int lastRank = -1;
-    bool seen[6] = {false};
+    bool seen[9] = {false};
     int factCount = 0;
 
     for (size_t li = 2; li < lines.size(); ++li) {
@@ -103,11 +115,14 @@ bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reas
         else if (line.rfind("wear ", 0) == 0) rank = 3;
         else if (line.rfind("budget ", 0) == 0) rank = 4;
         else if (line.rfind("building ", 0) == 0) rank = 5;
-        else if (line.rfind("fact ", 0) == 0) rank = 6;
+        else if (line.rfind("roof ", 0) == 0) rank = 6;
+        else if (line.rfind("windows ", 0) == 0) rank = 7;
+        else if (line.rfind("decor ", 0) == 0) rank = 8;
+        else if (line.rfind("fact ", 0) == 0) rank = 9;
 
         if (rank < 0) { Fail(reason, "unknown line"); return false; }
 
-        if (rank == 6) {
+        if (rank == 9) {
             if (factCount >= 4) { Fail(reason, "unknown line"); return false; }
             std::string rest = line.substr(5);
             size_t sp = rest.find(' ');
@@ -117,7 +132,7 @@ bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reas
             if (!SlotOk(slot) || !TextOk(ftext)) { Fail(reason, "bad fact line"); return false; }
             h.facts.push_back({slot.substr(1), ftext});
             ++factCount;
-            lastRank = 6;
+            lastRank = 9;
             continue;
         }
 
@@ -151,6 +166,18 @@ bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reas
                 if (!WordOk(val)) { Fail(reason, "bad building line"); return false; }
                 h.building = val;
                 break;
+            case 6:
+                if (std::find(Ai_PlanV2Allowed("roof").begin(), Ai_PlanV2Allowed("roof").end(), val) == Ai_PlanV2Allowed("roof").end()) { Fail(reason, "bad roof line"); return false; }
+                h.roof = val;
+                break;
+            case 7:
+                if (std::find(Ai_PlanV2Allowed("windows").begin(), Ai_PlanV2Allowed("windows").end(), val) == Ai_PlanV2Allowed("windows").end()) { Fail(reason, "bad windows line"); return false; }
+                h.windows = val;
+                break;
+            case 8:
+                if (std::find(Ai_PlanV2Allowed("decor").begin(), Ai_PlanV2Allowed("decor").end(), val) == Ai_PlanV2Allowed("decor").end()) { Fail(reason, "bad decor line"); return false; }
+                h.decor = val;
+                break;
         }
     }
 
@@ -171,6 +198,9 @@ void Ai_ClampPlanHints(PlanHints* hints, const PlanCtx& ctx) {
     drop(hints->size, ctx.sizes);
     drop(hints->era, ctx.eras);
     drop(hints->building, ctx.buildings);
+    drop(hints->roof, ctx.roofs);
+    drop(hints->windows, ctx.windows);
+    drop(hints->decor, ctx.decor);
     if (hints->storeys != 0) {
         if (ctx.maxStoreys < 1) hints->storeys = 0;
         else hints->storeys = std::max(1, std::min(hints->storeys, ctx.maxStoreys));
@@ -228,6 +258,35 @@ TEST(AiPlanText, Rejects) {
     EXPECT_EQ(ParseWhy("plan v1 building surface\nintent 9farm\n"), "bad intent line");
     EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nstoreys 07\n"), "bad storeys line");
     EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nsize small\nintent mill\n"), "unknown line");
+}
+
+TEST(AiPlanText, V2FieldsParseAndReject) {
+    PlanHints h;
+    std::string why;
+    ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent farm\nbuilding mill\nroof gable\nwindows high\ndecor low\nfact @pit dig\n", &h, &why)) << why;
+    EXPECT_EQ(h.roof, "gable");
+    EXPECT_EQ(h.windows, "high");
+    EXPECT_EQ(h.decor, "low");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nbuilding mill\nroof round\n"), "bad roof line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nbuilding mill\nwindows bright\n"), "bad windows line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nbuilding mill\ndecor fancy\n"), "bad decor line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nroof gable\nbuilding mill\n"), "unknown line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nbuilding mill\nroof gable\nroof hip\n"), "unknown line");
+}
+
+TEST(AiPlanClamp, V2FieldsDrop) {
+    PlanCtx ctx;
+    ctx.roofs = {"gable"};
+    ctx.windows = {"low"};
+    ctx.decor = {};
+    PlanHints h;
+    h.roof = "gable";
+    h.windows = "high";
+    h.decor = "low";
+    Ai_ClampPlanHints(&h, ctx);
+    EXPECT_EQ(h.roof, "gable");
+    EXPECT_EQ(h.windows, "");
+    EXPECT_EQ(h.decor, "");
 }
 
 TEST(AiPlanClamp, DropsAndClamps) {
