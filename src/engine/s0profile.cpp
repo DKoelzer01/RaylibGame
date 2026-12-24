@@ -122,7 +122,18 @@ std::vector<uint16_t> RiverRoughness(const RoughIn& in) {
             const double g = std::sqrt(gx * gx + gy * gy);
             if (g < 1) continue; // under 1 um a metre
             const double ux = gx / g, uy = gy / g; // up the river
-            const double fall = 1e-6 * g;
+            // The fall above it and below it, the lesser: a pool beside a drop is not rough
+            double up = 0, upW = 0, down = 0, downW = 0;
+            for (int y = j0; y <= j1; ++y)
+                for (int x = i0; x <= i1; ++x) {
+                    const size_t n = (size_t)y * W + x;
+                    if (in.widthMm[n] <= 0 || in.levelUm[n] < 0) continue;
+                    const double s = (x - i) * ux + (y - j) * uy, l = 1e-6 * (double)(in.levelUm[n] - in.levelUm[q]);
+                    (s > 0 ? up : down) += s * l;
+                    (s > 0 ? upW : downW) += s * s;
+                }
+            const double fall = std::min(upW > 0 ? up / upW : 1e9, downW > 0 ? down / downW : 1e9);
+            if (fall <= 0) continue;
             // the cross-section, square to that
             double carry = 0;
             int64_t rate = in.rateMm3s[q];
@@ -145,6 +156,9 @@ std::vector<uint16_t> RiverRoughness(const RoughIn& in) {
                 }
             if (cut) carry *= std::max(1.0, 1e-3 * in.widthMm[q] / columns);
             if (rate <= 0) continue;
+            // The solver's friction is each axis' own (g n^2 |u| u, not |v| u), so at a slant the same n lets more through: up to
+            // 2^(1/4) times at 45 degrees
+            carry *= std::sqrt(std::abs(ux)) * std::abs(ux) + std::sqrt(std::abs(uy)) * std::abs(uy);
             out[q] = (uint16_t)std::clamp(1e4 * carry * std::sqrt(fall) / (1e-9 * (double)rate), (double)kRoughE4, (double)kMaxRoughE4);
         }
     return out;
@@ -410,7 +424,7 @@ TEST(S0Profile, TheRoughnessHoldsTheGeneratedLevel) {
                     in.carvedUm.push_back(river ? 1000000 : 0);
                 }
             const std::vector<uint16_t> n = s0sites::RiverRoughness(in);
-            const double want = std::max(0.03, 6 * std::pow(depth, 5.0 / 3) * std::sqrt(fall) / rate);
+            const double want = std::max(0.03, 6 * std::pow(depth, 5.0 / 3) * std::sqrt(fall) / rate * (std::pow(dx, 1.5) + std::pow(dy, 1.5)));
             std::printf("s0profile roughness at %.0f degrees, fall %.2f, %.2f m^3/s: n %.3f, by hand %.3f\n", deg, fall, rate, n[32 * 64 + 32] * 1e-4, want);
             EXPECT_NEAR(n[32 * 64 + 32] * 1e-4, want, 0.17 * want); // the section's width is whole columns
             EXPECT_EQ(n[5 * 64 + 40], s0sites::kRoughE4) << "off the river";
