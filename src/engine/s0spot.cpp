@@ -43,12 +43,13 @@ std::shared_ptr<Pending> gPend;
 constexpr float kEditMarginM = 2.0f;  // a stroke changes the density up to a lattice step past its radius
 std::vector<Vector4> gStrokes;        // centre, radius: noted, not yet turned into columns
 SendQueue gQueue;                     // columns to rescan and send
+std::shared_ptr<const TerrainDeltas> gBatchEdits; // the terrain the batch under way is scanned from
 std::vector<int> gShut;               // to send again at tick gShutAt
 int64_t gShutAt = 0;
 std::vector<uint8_t> gTries;          // per column: sends that left an opening shut since its last stroke
 SendStats gSend;
 
-void DropColumns() { gQueue.Clear(); gShut.clear(); gTries.clear(); }
+void DropColumns() { gQueue.Clear(); gBatchEdits.reset(); gShut.clear(); gTries.clear(); }
 s0parts::Tracker gParts; // (#5863) placed blocks and parts on their way to the water; empty without a spot
 
 double MsSince(std::chrono::steady_clock::time_point t) {
@@ -245,11 +246,14 @@ void Spot::Tick() {
     Publish();
 }
 
-int Spot::Advance(double simS) {
+int Spot::Advance(double simS, const std::function<void()>& beforeTick) {
     const double tickS = 0.025; // s0snap::kTickS, exact in double
     owedS += simS;
     int n = 0;
-    for (; owedS >= tickS - 1e-9 && n < kMaxTicksPerFrame; ++n, owedS -= tickS) Tick();
+    for (; owedS >= tickS - 1e-9 && n < kMaxTicksPerFrame; ++n, owedS -= tickS) {
+        if (beforeTick) beforeTick();
+        Tick();
+    }
     if (owedS >= tickS - 1e-9) owedS = 0; // over the cap: the backlog is dropped
     return n;
 }
@@ -368,22 +372,25 @@ bool Spot::At(Vector3 local, Sample& out) const {
 
 void SendQueue::Add(int q, size_t columns) {
     queued.resize(columns, 0);
-    if (!queued[(size_t)q]) { queued[(size_t)q] = 1; dirty.push_back(q); }
+    const uint8_t in = scanning() ? 2 : 1;
+    if (queued[(size_t)q] & in) return;
+    queued[(size_t)q] |= in;
+    (in == 2 ? later : dirty).push_back(q);
 }
 
-std::vector<swe::ColumnRock> SendQueue::Next(int maxColumns, double budgetMs, const std::function<swe::ColumnRock(int)>& scan,
-                                             const std::function<double()>& spentMs) {
+std::vector<swe::ColumnRock> SendQueue::Next(int maxColumns, const std::function<swe::ColumnRock(int)>& scan) {
     std::vector<swe::ColumnRock> out;
-    if (!scanned.empty()) { out.swap(scanned); return out; }
-    double was = spentMs(), slowest = 0;
-    while (!dirty.empty() && (int)scanned.size() < maxColumns && (scanned.empty() || was + slowest <= budgetMs)) {
+    if (dirty.empty() && !scanned.empty()) {
+        out.swap(scanned);
+        dirty.swap(later);
+        for (int q : dirty) queued[(size_t)q] = 1;
+        return out;
+    }
+    for (int n = 0; n < maxColumns && !dirty.empty(); ++n) {
         const int q = dirty.front();
         dirty.pop_front();
-        queued[(size_t)q] = 0;
+        queued[(size_t)q] &= (uint8_t)~1;
         scanned.push_back(scan(q));
-        const double now = spentMs();
-        slowest = std::max(slowest, now - was);
-        was = now;
     }
     return out;
 }
@@ -458,14 +465,17 @@ void Frame(Scene& world, double simS) {
     }
     Poll();
     if (!gSpot) return;
+    const Planetoid* body = nullptr;
     for (auto& obj : world.objects)
         if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) {
-            if (!gStrokes.empty() || gQueue.waiting() > 0 || !gShut.empty()) SendEditedColumns(*p);
+            body = p;
             SendParts(*p);
             break;
         }
     const int64_t before = gSpot->water().tickNo();
-    gSpot->Advance(simS);
+    gSpot->Advance(simS, [body] {
+        if (body && (!gStrokes.empty() || gQueue.waiting() > 0 || !gShut.empty())) SendEditedColumns(*body);
+    });
     const swe::Hybrid& h = gSpot->water();
     if (h.tickNo() / kLogTicks != before / kLogTicks)
         printf("s0: tick %lld, mass error %lld um, hash %016llx, %d 3D boxes\n", (long long)h.tickNo(),
@@ -540,11 +550,12 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
         gShut.clear();
     }
     if (gQueue.waiting() == 0) return {};
-    const auto t0 = std::chrono::steady_clock::now();
-    const std::vector<swe::ColumnRock> cols = gQueue.Next(maxColumns, kScanBudgetMs, [&](int q) {
-        return swe::ColumnRock{ q % nx, q / nx, s0terrain::ScanColumn(*field, body.edits.get(), gSpot->ColumnDir(q % nx, q / nx),
+    const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
+    if (!gQueue.scanning()) gBatchEdits = body.edits;
+    const std::vector<swe::ColumnRock> cols = gQueue.Next(maxColumns, [&](int q) {
+        return swe::ColumnRock{ q % nx, q / nx, s0terrain::ScanColumn(*field, gBatchEdits.get(), gSpot->ColumnDir(q % nx, q / nx),
                                                                       in.floorRadius - in.radius, in.rock.nz) };
-    }, [&] { return MsSince(t0); });
+    });
     if (cols.empty()) { gSend = { 0, MsSince(t0), 0 }; return {}; }
     const auto t1 = std::chrono::steady_clock::now();
     const swe::ColumnsDone done = SetColumns(body, swe::RockOf::Ground, cols);
@@ -802,8 +813,9 @@ TEST(S0Spot, ColumnsChangeUnderTheWater) {
     EXPECT_EQ(w.worstLedgerUm(), 0);
 }
 
-// (#5863) The same rock sent in slices: every column arrives, the same ground as in one call, the water's volume kept.
-TEST(S0Spot, ColumnsSentInSlicesEndAsInOneCall) {
+// (#5863, #6066) Scanned in slices, handed over whole: one send with every column, in the call after the last scan, the same
+// ground and volume as SetColumns at once.
+TEST(S0Spot, ColumnsScannedInSlicesArriveInOneSend) {
     s0spot::Spot whole(TestInputs()), sliced(TestInputs());
     auto rock = [](int q) { return swe::ColumnRock{ q % 48, q / 48, { { 0, 1000000 + (int64_t)(q % 3) * 1000000 } } }; };
     std::vector<int> qs;
@@ -813,23 +825,17 @@ TEST(S0Spot, ColumnsSentInSlicesEndAsInOneCall) {
     for (int q : qs) all.push_back(rock(q));
     const int64_t tot = whole.water().totalUm();
     whole.SetColumns(swe::RockOf::Ground, all);
-    for (const double columnMs : { 0.01, 0.4, 5.0 }) {
-        SCOPED_TRACE(columnMs);
+    for (const int perCall : { 1, 8, 100 }) {
+        SCOPED_TRACE(perCall);
         s0spot::SendQueue queue;
         for (int q : qs) { queue.Add(q, 48 * 48); queue.Add(q, 48 * 48); }
         EXPECT_EQ(queue.waiting(), qs.size());
-        double clock = 0;
-        int calls = 0, sent = 0;
-        while (queue.waiting() > 0 && ++calls < 1000) {
-            const double start = clock;
-            const auto cols = queue.Next(8, 1.0, [&](int q) { clock += columnMs; return rock(q); }, [&] { return clock - start; });
-            EXPECT_LE(clock - start, std::max(1.0, columnMs) + 1e-9);
-            EXPECT_LE((int)cols.size(), 8);
-            sent += (int)cols.size();
-            sliced.SetColumns(swe::RockOf::Ground, cols);
-        }
-        EXPECT_EQ(sent, (int)qs.size());
-        EXPECT_EQ(calls, 2 * (columnMs < 0.1 ? 5 : columnMs < 1 ? 18 : 36));
+        const int scans = ((int)qs.size() + perCall - 1) / perCall;
+        for (int n = 0; n < scans; ++n) EXPECT_TRUE(queue.Next(perCall, rock).empty());
+        const auto cols = queue.Next(perCall, rock);
+        EXPECT_EQ(cols.size(), qs.size());
+        EXPECT_EQ(queue.waiting(), 0u);
+        sliced.SetColumns(swe::RockOf::Ground, cols);
         for (int q : qs) EXPECT_EQ(sliced.water().bedUm(q % 48, q / 48), whole.water().bedUm(q % 48, q / 48));
         EXPECT_EQ(sliced.water().totalUm(), tot);
     }
@@ -841,7 +847,7 @@ TEST(S0Spot, AColumnEditedWhileWaitingSendsItsNewestRock) {
     int64_t bed = 1;
     std::vector<int> scans;
     auto next = [&] {
-        return queue.Next(8, 1.0, [&](int q) { scans.push_back(q); return swe::ColumnRock{ q, 0, { { 0, bed } } }; }, [] { return 0.0; });
+        return queue.Next(8, [&](int q) { scans.push_back(q); return swe::ColumnRock{ q, 0, { { 0, bed } } }; });
     };
     queue.Add(3, 16);
     bed = 2;
