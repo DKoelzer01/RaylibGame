@@ -8,6 +8,7 @@
 #include "factory.h"
 #include "fluid.h"
 #include "plots.h"
+#include "rotationsources.h"
 #include "rotationplot.h"
 #include "s0world.h"
 #include "terraintool.h"
@@ -15,6 +16,7 @@
 #include <raymath.h>
 #include <cmath>
 #include <memory>
+#include <string>
 
 namespace {
 Plot* plot = nullptr;
@@ -29,7 +31,7 @@ RotationView View() { return Factory::RotationAt(bodyId, plot->id, wheel); }
 
 // 32 x 32 x 8 round the wheel, east along the trench: a 3 m wide channel with its bed 2 m under the dip point and `depthM`
 // of water, open at the west end, in ground 5 m over the floor.
-void InstallBox(float depthM) {
+void InstallBox(float depthM, bool still = false) {
     const Vector3 dip = Dip();
     s0spot::Inputs in;
     in.up = Vector3Normalize(dip);
@@ -47,11 +49,18 @@ void InstallBox(float depthM) {
             if (j >= 15 && j <= 17) { in.bedUm[q] = 1000000; in.lakeUm[q] = (int32_t)(depthM * 1e6f); }
             for (int k = 0; k < (int)(in.bedUm[q] / 1000000); ++k) in.rock.set(i, j, k, true);
         }
-    in.edge[swe::West] = swe::Edge::ManningOutflow;
-    in.edgeSlopeE6[swe::West] = 20000;
+    if (!still) { // the river runs out to the west; still: walled in
+        in.edge[swe::West] = swe::Edge::ManningOutflow;
+        in.edgeSlopeE6[swe::West] = 20000;
+    }
     auto spot = std::make_unique<s0spot::Spot>(std::move(in));
     box = spot.get();
     s0spot::Install(std::move(spot), bodyId);
+}
+
+std::string Hint(ScenarioCtx& c) {
+    const char* h = RotationSources_WheelHint(c.world, *c.body, *plot, wheel);
+    return h ? h : "";
 }
 
 void NoteS0(ScenarioCtx& c) {
@@ -115,6 +124,17 @@ SCENARIO("factory/wheel-s0") {
         c.waitingFor(TextFormat("wheel %.0f RPM", w.rpm));
         if (c.t < 1.5 || w.rpm != 0) return false;
         NoteS0(c);
+        c.check("its panel says so (#6008)", Hint(c) == "Not in the water");
+        InstallBox(3.0f, true);
+        return true;
+    });
+    s.step("S0's water standing still round it: no current", 30.0, [](ScenarioCtx& c) {
+        box->Tick();
+        Factory::Sync(c.world);
+        c.waitingFor(TextFormat("wheel %.0f RPM", View().rpm));
+        if (c.t < 1.5 || View().rpm != 0) return false;
+        NoteS0(c);
+        c.check("its panel says so (#6008)", Hint(c) == "No current");
         s0spot::Reset();
         return true;
     });

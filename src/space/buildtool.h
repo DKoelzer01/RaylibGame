@@ -149,7 +149,7 @@ bool Focus_CastsRmb();
 PlayerInput Focus_StripRmb(const PlayerInput& in, bool casts);
 PlayerInput Focus_FilterRmb(const PlayerInput& in);
 bool Focus_CastsRmbRule(bool magic, bool buildMode, bool interactTakes, bool focusHeld); // the pure rule of Focus_CastsRmb (tests)
-void Machine_DrawHUD();
+void Machine_DrawHUD(Scene& world);
 // A ", "-separated item list wrapped into lines of at most maxW px, capped at maxLines ("+N more", #567).
 std::vector<std::string> WrapItemList(const char* prefix, const std::string& list, int maxW, int size, int maxLines);
 bool IsMachineItem(const std::string& id); // an item that builds a machine part (chests don't take these)

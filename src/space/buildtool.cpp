@@ -24,6 +24,7 @@
 #include "worldtypes.h"
 #include "simclock.h"
 #include "factory.h"
+#include "rotationsources.h"
 #include "alchemy.h" // (#1254) phials on vessels, the run on their panel
 #include "structures.h" // (#1641 slice 2c) breakable props
 #include "ship.h"       // (#3859) no rift outlines from the pilot seat
@@ -1800,7 +1801,7 @@ std::vector<std::string> WrapItemList(const char* prefix, const std::string& lis
     return lines;
 }
 
-void Machine_DrawHUD() {
+void Machine_DrawHUD(Scene& world) {
     if (GameUI_ContainerOpen()) return; // the open screen watches its own machine
     if (farmAim.on) { // (#1085) farmland ground or a crop
         if (Planetoid* fb = Planetoid::find(farmAim.body)) Farm_DrawAimHUD(*fb, farmAim.local);
@@ -1914,10 +1915,11 @@ void Machine_DrawHUD() {
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool crank = machineAim.type == PartType::HandCrank;
         const bool limited = rv.valid && rv.limit[0]; // (#5636)
-        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0), Fade(BLACK, 0.55f));
-        const Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) iron or wood
+        Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) iron or wood
         const Plot* aimPlot = aimBody && aimBody->plots ? aimBody->plots->byId(machineAim.plot) : nullptr;
         const bool iron = aimPlot && machineAim.part < (int)aimPlot->parts.size() && IsIronPart(aimPlot->parts[machineAim.part]);
+        const char* water = machineAim.type == PartType::WaterWheel && aimPlot ? RotationSources_WheelHint(world, *aimBody, *aimPlot, machineAim.part) : nullptr; // (#6008)
+        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0) + (water ? 20 : 0), Fade(BLACK, 0.55f));
         DrawText(iron ? TextFormat("iron %s", PartName(machineAim.type)) : PartName(machineAim.type), x, y, 20, SKYBLUE);
         if (!rv.valid) { DrawText("...", x, y + 24, 16, RAYWHITE); return; }
         const Color amber = { 255, 190, 70, 255 };
@@ -1927,6 +1929,7 @@ void Machine_DrawHUD() {
             DrawText(TextFormat("stress %d%% - running at %d%%  (%d / %d SU)", rv.stressPercent, rv.speedPercent, rv.demand, rv.capacity), x, y + 44, 16, rv.stressPercent > 100 ? amber : RAYWHITE);
         else DrawText("no load", x, y + 44, 16, RAYWHITE);
         if (limited) DrawText(TextFormat("speed limit: %s", rv.limit), x, y + 64, 16, amber);
+        if (water) DrawText(water, x, y + (limited ? 84 : 64), 16, amber);
         if (crank) DrawText(GetTime() - crankAt < 0.2 ? "turning" : "hold RMB to turn it", x, y + (limited ? 88 : 68), 16, GetTime() - crankAt < 0.2 ? Color{ 120, 200, 255, 255 } : RAYWHITE);
         return;
     }
