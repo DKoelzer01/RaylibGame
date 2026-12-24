@@ -106,6 +106,44 @@ float xsqrt(float x) {
     return res;
 }
 
+// (#5913) Most divisions need no exact quotient: each helper below returns the bits xdiv would lead to, cheaper.
+// a / (the sum of `octaves` amplitudes 1, 1/2, ..: 2 - 2^(1 - octaves)): a constant divisor, so q = a * (1 / b) plus one
+// remainder step is correctly rounded (checked on the CPU for all 2^23 mantissas of a, per divisor), no settle step.
+float xdivOctaves(float a, float b, int octaves) {
+    if (octaves == 1) return a;                // b = 1
+    if (octaves < 2 || octaves > 5) return xdiv(a, b);
+    const uint K_INV[4] = uint[4](0x3f2aaaabu, 0x3f124925u, 0x3f088889u, 0x3f042108u); // 1 / 1.5, 1.75, 1.875, 1.9375
+    float inv = uintBitsToFloat(K_INV[octaves - 2]);
+    precise float q = a * inv;
+    precise float r = xrem(a, q, b);
+    if (r == 0.0) return q;
+    precise float res = q + r * inv;
+    return res;
+}
+// min(1, a / b) for b > 0: a >= b gives a quotient >= 1 (rounding is monotonic).
+float xdivMin1(float a, float b) {
+    if (a >= b) return 1.0;
+    return xdiv(a, b);
+}
+// int(floor(a / b)) for b > 0: the fast product is within a few ulp of the quotient, so only next to an integer does the
+// floor depend on the exact one.
+int xfloorDiv(float a, float b) {
+    float q = a * (1.0 / b);
+    float n = floor(q), f = q - n, tol = abs(q) * 1e-6 + 1e-30;
+    if (f > tol && 1.0 - f > tol) return int(n);
+    return int(floor(xdiv(a, b)));
+}
+// p / d, kept for the point: terrain3D, rockFeature and stoneField all need it.
+vec4 gDirKey = vec4(0.0);
+vec3 gDir = vec3(0.0);
+vec3 pointDir(vec3 p, float d) {
+    if (vec4(p, d) != gDirKey) {
+        gDirKey = vec4(p, d);
+        gDir = vec3(xdiv(p.x, d), xdiv(p.y, d), xdiv(p.z, d));
+    }
+    return gDir;
+}
+
 int nHash(int i) { return kPerm[i & 255]; }
 int nFloor(float f) { int i = int(f); return (f < float(i)) ? i - 1 : i; }
 float nGrad(int h, float x, float y, float z) {
@@ -164,7 +202,7 @@ float fractal(int f, int octaves, float x, float y, float z) {
         frequency *= 2.0;
         amplitude *= 0.5;
     }
-    precise float r = xdiv(output_, denom);
+    precise float r = xdivOctaves(output_, denom, octaves);
     return r;
 }
 
@@ -174,8 +212,16 @@ float fractalLimited(int f, int octaves, float footprint, float x, float y, floa
     precise float frequency = p.x, amplitude = 1.0;
     for (int o = 0; o < octaves; ++o) {
         denom += amplitude;
-        precise float w = footprint > 0.0 ? xdiv(1.0, frequency * 2.0 * footprint) - 1.0 : 1.0;
-        w = w >= 1.0 ? 1.0 : (w <= 0.0 ? 0.0 : w);
+        // w = 1 / x - 1 clamped to 0..1: x <= 0.5 gives 1 and x >= 1 gives 0 without dividing.
+        precise float x2f = frequency * 2.0 * footprint;
+        precise float w = 1.0;
+        if (footprint > 0.0 && x2f > 0.5) {
+            if (x2f >= 1.0) w = 0.0;
+            else {
+                w = xdiv(1.0, x2f) - 1.0;
+                w = w >= 1.0 ? 1.0 : (w <= 0.0 ? 0.0 : w);
+            }
+        }
         if (w > 0.0) {
             precise float xs = (x + p.y) * frequency, ys = (y + p.z) * frequency, zs = (z + p.w) * frequency;
             output_ += w * amplitude * snoise(xs, ys, zs);
@@ -183,12 +229,16 @@ float fractalLimited(int f, int octaves, float footprint, float x, float y, floa
         frequency *= 2.0;
         amplitude *= 0.5;
     }
-    precise float r = xdiv(output_, denom);
+    precise float r = xdivOctaves(output_, denom, octaves);
     return r;
 }
 
 float tSmooth(float a, float b, float x) {
-    precise float t = clamp(xdiv(x - a, b - a), 0.0, 1.0);
+    precise float n = x - a, m = b - a;
+    if (m < 0.0) { n = -n; m = -m; }             // the same quotient
+    if (n <= 0.0) return 0.0;                    // outside the ramp: no division
+    if (n >= m) return 1.0;
+    precise float t = xdiv(n, m);
     precise float r = t * t * (3.0 - 2.0 * t);
     return r;
 }
@@ -217,7 +267,7 @@ Land landAt(vec3 dir, float fp) {
         h += l.ridge;
     }
     h += fractalLimited(N_HILLS, 3, fp, sx, sy, sz) * (25.0 + 60.0 * mountainMask) * genParams.z;
-    precise float valleyWeight = landMask * clamp(2.0 - xdiv(fp, 64.0), 0.0, 1.0);
+    precise float valleyWeight = landMask * clamp(2.0 - fp * 0.015625, 0.0, 1.0);
     l.valley = 1.0;
     precise float ravineWeight = landMask * clamp(2.0 - xdiv(fp, 24.0), 0.0, 1.0);
     if (ravineWeight > 0.0) {
@@ -304,6 +354,7 @@ float elevationBase(vec3 dir, float fp) {
 #define K_BOULDER_MAX 5.0
 // (#4835) Stone size classes: cell size, radius min/max, cell occupancy share, hash seed (voxel.cpp kStone*).
 const float K_STONE_CELL[4] = float[4](8.0, 16.0, 32.0, 64.0);
+const float K_STONE_ICELL[4] = float[4](0.125, 0.0625, 0.03125, 0.015625); // 1 / K_STONE_CELL, exact
 const float K_STONE_RMIN[4] = float[4](0.3, 0.8, 1.8, 3.2);
 const float K_STONE_RMAX[4] = float[4](0.8, 1.8, 3.2, 5.0);
 const float K_STONE_OCC[4] = float[4](0.22, 0.14, 0.09, 0.05);
@@ -329,7 +380,7 @@ float terrain3D(vec3 p, float d, float surface, float fp, float mask, float f) {
     if (planetMoon != 0 || d < 1e-3) return 0.0;
     precise float h = d - surface;
     if (h < -K_BAND_BELOW || h > K_BAND_ABOVE) return 0.0;
-    vec3 dir = vec3(xdiv(p.x, d), xdiv(p.y, d), xdiv(p.z, d));
+    vec3 dir = pointDir(p, d);
     if (mask <= 0.0) return 0.0;
     precise float amp = 16.0 * (0.5 + 1.5 * f), top = 20.0 + 26.0 * f;
     precise float hs = h * 0.6;
@@ -350,10 +401,18 @@ uint pondHash(int x, int y, int z, uint seed) {
 }
 float pondUnit(inout uint h) { h = h * 1664525u + 1013904223u; precise float r = float(h >> 8) * (1.0 / 16777216.0); return r; }
 
+// Whether the stone at cell point c is surely more than `lim` m across the surface from the point's direction, so the exact
+// distance below would skip it too. Fast approximations: their error is centimetres, the margin a metre.
+bool farFromPoint(vec3 c, vec3 dir, float lim) {
+    vec3 e = c * inversesqrt(dot(c, c)) - dir;
+    float l = lim + 1.0;
+    return dot(e, e) * planetRadius * planetRadius > l * l;
+}
+
 // PlanetField::rockFeature: metres inside the nearest tor or boulder (< 0 outside).
 float rockFeature(vec3 p, float d, float surface, float fp) {
     if (planetMoon != 0 || d < 1e-3) return -1e9;
-    precise float w = clamp(2.0 - xdiv(fp, 4.0), 0.0, 1.0);
+    precise float w = clamp(2.0 - fp * 0.25, 0.0, 1.0);
     precise float h = d - surface;
     if (w <= 0.0 || h > 14.0 || h < -3.0) return -1e9; // tops reach 12 m (#242)
     precise float elev = surface - planetRadius;
@@ -361,7 +420,7 @@ float rockFeature(vec3 p, float d, float surface, float fp) {
     precise float best = -1e9;
     precise float maskAt = fractal(N_ROCK_MASK, 2, p.x, p.y, p.z) + 0.2 * tSmooth(150.0, 600.0, elev);
     precise float mask = tSmooth(0.5, 0.75, maskAt);
-    vec3 dir = vec3(xdiv(p.x, d), xdiv(p.y, d), xdiv(p.z, d));
+    vec3 dir = pointDir(p, d);
     precise vec3 s = vec3(dir.x * planetRadius, dir.y * planetRadius, dir.z * planetRadius);
     if (mask > 0.0) {
         precise float n = fractal(N_ROCKS, 2, s.x, s.y, s.z);
@@ -373,9 +432,9 @@ float rockFeature(vec3 p, float d, float surface, float fp) {
         best = max(best, min(side, top - h) * w);
     }
     precise float reach = K_BOULDER_MAX * 1.3;
-    int x0 = int(floor(xdiv(s.x - reach, K_BOULDER_CELL))), x1 = int(floor(xdiv(s.x + reach, K_BOULDER_CELL)));
-    int y0 = int(floor(xdiv(s.y - reach, K_BOULDER_CELL))), y1 = int(floor(xdiv(s.y + reach, K_BOULDER_CELL)));
-    int z0 = int(floor(xdiv(s.z - reach, K_BOULDER_CELL))), z1 = int(floor(xdiv(s.z + reach, K_BOULDER_CELL)));
+    int x0 = xfloorDiv(s.x - reach, K_BOULDER_CELL), x1 = xfloorDiv(s.x + reach, K_BOULDER_CELL);
+    int y0 = xfloorDiv(s.y - reach, K_BOULDER_CELL), y1 = xfloorDiv(s.y + reach, K_BOULDER_CELL);
+    int z0 = xfloorDiv(s.z - reach, K_BOULDER_CELL), z1 = xfloorDiv(s.z + reach, K_BOULDER_CELL);
     for (int cz = z0; cz <= z1; ++cz)
         for (int cy = y0; cy <= y1; ++cy)
             for (int cx = x0; cx <= x1; ++cx) {
@@ -385,14 +444,15 @@ float rockFeature(vec3 p, float d, float surface, float fp) {
                 precise float uy = pondUnit(hh);
                 precise float uz = pondUnit(hh);
                 precise vec3 c = vec3((float(cx) + ux) * K_BOULDER_CELL, (float(cy) + uy) * K_BOULDER_CELL, (float(cz) + uz) * K_BOULDER_CELL);
+                precise float u = pondUnit(hh);
+                precise float br = 1.2 + (K_BOULDER_MAX - 1.2) * u * u;
+                if (farFromPoint(c, dir, br * 1.3)) continue;
                 precise float len = vlen(c);
                 if (!(len > 1.0)) continue;
                 precise float il = xdiv(1.0, len);
                 precise vec3 bdir = vec3(c.x * il, c.y * il, c.z * il);
                 precise vec3 q = vec3(bdir.x * planetRadius, bdir.y * planetRadius, bdir.z * planetRadius);
-                if (!(int(floor(xdiv(q.x, K_BOULDER_CELL))) == cx && int(floor(xdiv(q.y, K_BOULDER_CELL))) == cy && int(floor(xdiv(q.z, K_BOULDER_CELL))) == cz)) continue;
-                precise float u = pondUnit(hh);
-                precise float br = 1.2 + (K_BOULDER_MAX - 1.2) * u * u;
+                if (!(xfloorDiv(q.x, K_BOULDER_CELL) == cx && xfloorDiv(q.y, K_BOULDER_CELL) == cy && xfloorDiv(q.z, K_BOULDER_CELL) == cz)) continue;
                 precise float lift = br * (0.1 + 0.3 * pondUnit(hh));
                 precise vec3 dd = vec3(bdir.x - dir.x, bdir.y - dir.y, bdir.z - dir.z);
                 precise float horiz = vlen(dd) * planetRadius;
@@ -408,19 +468,20 @@ float rockFeature(vec3 p, float d, float surface, float fp) {
 // (#4835) PlanetField::stoneField: metres inside the nearest stone of the four size classes (< 0 outside).
 float stoneField(vec3 p, float d, float surface, float fp) {
     if (planetMoon != 0 || d < 1e-3) return -1e9;
-    precise float w = clamp(2.0 - xdiv(fp, 4.0), 0.0, 1.0);
+    precise float w = clamp(2.0 - fp * 0.25, 0.0, 1.0);
     precise float h = d - surface;
     if (w <= 0.0 || h > 6.0 || h < -3.0) return -1e9;
     precise float elev = surface - planetRadius;
     if (elev < 4.0) return -1e9;
     precise float best = -1e9;
-    vec3 dir = vec3(xdiv(p.x, d), xdiv(p.y, d), xdiv(p.z, d));
+    vec3 dir = pointDir(p, d);
     precise vec3 s = vec3(dir.x * planetRadius, dir.y * planetRadius, dir.z * planetRadius);
     for (int cls = 0; cls < 4; ++cls) {
         precise float cell = K_STONE_CELL[cls], reach = K_STONE_RMAX[cls] * 1.3;
-        int x0 = int(floor(xdiv(s.x - reach, cell))), x1 = int(floor(xdiv(s.x + reach, cell)));
-        int y0 = int(floor(xdiv(s.y - reach, cell))), y1 = int(floor(xdiv(s.y + reach, cell)));
-        int z0 = int(floor(xdiv(s.z - reach, cell))), z1 = int(floor(xdiv(s.z + reach, cell)));
+        float icell = K_STONE_ICELL[cls];
+        int x0 = int(floor((s.x - reach) * icell)), x1 = int(floor((s.x + reach) * icell));
+        int y0 = int(floor((s.y - reach) * icell)), y1 = int(floor((s.y + reach) * icell));
+        int z0 = int(floor((s.z - reach) * icell)), z1 = int(floor((s.z + reach) * icell));
         for (int cz = z0; cz <= z1; ++cz)
             for (int cy = y0; cy <= y1; ++cy)
                 for (int cx = x0; cx <= x1; ++cx) {
@@ -430,14 +491,15 @@ float stoneField(vec3 p, float d, float surface, float fp) {
                     precise float uy = pondUnit(hh);
                     precise float uz = pondUnit(hh);
                     precise vec3 c = vec3((float(cx) + ux) * cell, (float(cy) + uy) * cell, (float(cz) + uz) * cell);
+                    precise float u = pondUnit(hh);
+                    precise float r = K_STONE_RMIN[cls] + (K_STONE_RMAX[cls] - K_STONE_RMIN[cls]) * u * u;
+                    if (farFromPoint(c, dir, r * 1.3)) continue;
                     precise float len = vlen(c);
                     if (len < 1.0) continue;
                     precise float il = xdiv(1.0, len);
                     precise vec3 bdir = vec3(c.x * il, c.y * il, c.z * il);
                     precise vec3 q = vec3(bdir.x * planetRadius, bdir.y * planetRadius, bdir.z * planetRadius);
-                    if (int(floor(xdiv(q.x, cell))) != cx || int(floor(xdiv(q.y, cell))) != cy || int(floor(xdiv(q.z, cell))) != cz) continue;
-                    precise float u = pondUnit(hh);
-                    precise float r = K_STONE_RMIN[cls] + (K_STONE_RMAX[cls] - K_STONE_RMIN[cls]) * u * u;
+                    if (int(floor(q.x * icell)) != cx || int(floor(q.y * icell)) != cy || int(floor(q.z * icell)) != cz) continue;
                     precise float lift = r * (0.1 + 0.3 * pondUnit(hh));
                     precise vec3 dd = vec3(bdir.x - dir.x, bdir.y - dir.y, bdir.z - dir.z);
                     precise float horiz = vlen(dd) * planetRadius;
@@ -470,7 +532,7 @@ vec4 caveSegData(int i, int k); // (#615 step 2) segment i: (a, ra), (b, rb), (u
 float floatingIsland(vec3 p, float d) {
     precise float sc = xdiv(planetRadius, d);
     precise vec3 s = vec3(p.x * sc, p.y * sc, p.z * sc);
-    ivec3 cell = ivec3(int(floor(xdiv(s.x, K_ISLAND_CELL))), int(floor(xdiv(s.y, K_ISLAND_CELL))), int(floor(xdiv(s.z, K_ISLAND_CELL))));
+    ivec3 cell = ivec3(xfloorDiv(s.x, K_ISLAND_CELL), xfloorDiv(s.y, K_ISLAND_CELL), xfloorDiv(s.z, K_ISLAND_CELL));
     int found = -1;
     for (int i = 0; i < islandCount; ++i) {
         vec4 c = islandData(i, 0);
@@ -646,7 +708,7 @@ float caveGraphDistance(vec3 q, out float solid) {
 // lowlands, cwet) and caverns.
 float caveDistance(vec3 p, float d, float depth, float fp, float cwet, out float solid) {
     solid = -1e9;
-    precise float caveWeight = clamp(2.0 - xdiv(fp, 8.0), 0.0, 1.0);
+    precise float caveWeight = clamp(2.0 - fp * 0.125, 0.0, 1.0);
     if (cavesGraph == 1) { // (#615 step 2) graph tunnels (no mouths yet) and the caverns: as PlanetField::caveDistance
         precise float mg = 1e9;
         if (caveWeight > 0.0 && depth > -12.0 && d > mantleRadius + 20.0) { // (#615 step 3: up to the surface at mouths)
@@ -666,9 +728,9 @@ float caveDistance(vec3 p, float d, float depth, float fp, float cwet, out float
         precise float reach = mouth > 0.0 ? max(near_, 4.0 + 1.0 - depth) : near_;
         precise float a = abs(fractal(N_CAVES_A, 2, p.x, p.y, p.z));
         if ((a - K_TUNNEL_LEVEL) * 100.0 <= reach) {
-            precise float top = clamp(xdiv(depth - caveTop, 8.0), 0.0, 1.0);
+            precise float top = clamp((depth - caveTop) * 0.125, 0.0, 1.0);
             top = top + (1.0 - top) * mouth;
-            precise float fade = top * min(1.0, xdiv(d - mantleRadius - 20.0, 10.0));
+            precise float fade = top * xdivMin1(d - mantleRadius - 20.0, 10.0);
             precise float t = max(a, abs(fractal(N_CAVES_B, 2, p.x, p.y, p.z)));
             m = (t - K_TUNNEL_LEVEL) * 100.0 + (1.0 - fade * caveWeight) * 20.0;
             if (mouth > 0.0 && m > 0.0) {
@@ -678,7 +740,7 @@ float caveDistance(vec3 p, float d, float depth, float fp, float cwet, out float
             }
         }
         if (depth > 30.0 && d > mantleRadius + 40.0) { // (these depths mirror kDepth, src/engine/depthtable.h; --test-terrain-gpu checks)
-            precise float fade = min(1.0, xdiv(depth - 30.0, 20.0)) * min(1.0, xdiv(d - mantleRadius - 40.0, 20.0));
+            precise float fade = xdivMin1(depth - 30.0, 20.0) * xdivMin1(d - mantleRadius - 40.0, 20.0);
             precise float c = fractal(N_CAVERNS, 2, p.x, p.y * 1.4, p.z);
             m = min(m, (K_CAVERN_LEVEL - c) * 120.0 + (1.0 - fade * caveWeight) * 30.0);
         }
