@@ -351,6 +351,28 @@ int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
     return *slot;
 }
 
+void Cells::remakePorts(const std::function<void()>& make) {
+    const std::vector<Port> was = std::move(ports);
+    ports.clear();
+    exts.clear();
+    nPartBeds = 0;
+    for (auto* t : { &portW, &portE, &portS, &portN, &portD }) std::fill(t->begin(), t->end(), -1);
+    for (int j = 0; j < cfg.ny; ++j) {
+        rowPorts[j].clear();
+        rowExts[j].clear();
+        rowAll[j] = 1;
+        wakeRow(j);
+    }
+    make();
+    for (const Port& o : was) {
+        const int axis = AxisOf(o.dir);
+        const int q = portAt(axis, o.i + (o.dir == PortDir::East ? 1 : 0), o.j + (o.dir == PortDir::North ? 1 : 0), o.k);
+        if (q < 0 || ports[q].dir != o.dir) continue;
+        ports[q].u = o.u;
+        ports[q].lastIn = o.lastIn;
+    }
+}
+
 // ---- Reads ----
 
 int64_t Cells::velE9(int i, int j, int k, int axis) const {

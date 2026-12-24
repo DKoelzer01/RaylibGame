@@ -1,0 +1,292 @@
+#include "fallfoam.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace fallfoam {
+namespace {
+
+constexpr float kMaxDtS = 0.5f;    // the flow is followed this far back after a gap; the fading takes all of it
+constexpr float kMaxCells = 4.0f;  // and no further than this many columns
+constexpr int kReach = 5;          // columns foam can spread by in a step: kMaxCells and the sample beside it
+constexpr float kNone = 1.0f / 255.0f;
+
+float Finite(float v) { return std::isfinite(v) ? v : 0.0f; }
+
+} // namespace
+
+void Field::Rect::add(int i, int j) {
+    if (empty()) { *this = { i, j, i + 1, j + 1 }; return; }
+    x0 = std::min(x0, i); y0 = std::min(y0, j);
+    x1 = std::max(x1, i + 1); y1 = std::max(y1, j + 1);
+}
+
+Field::Field()
+    : cur((size_t)kSide * kSide, 0.0f), next((size_t)kSide * kSide, 0.0f), power((size_t)kSide * kSide, 0.0f),
+      out((size_t)kSide * kSide, 0) {}
+
+void Field::Clear() {
+    std::fill(cur.begin(), cur.end(), 0.0f);
+    std::fill(out.begin(), out.end(), (uint8_t)0);
+    live = {};
+    started = false;
+    cleared = true;
+}
+
+void Field::set(int i, int j, float v) {
+    const size_t q = (size_t)j * kSide + i;
+    if (v < kNone) v = 0.0f;
+    cur[q] = v;
+    out[q] = (uint8_t)(std::min(v, 1.0f) * 255.0f + 0.5f);
+    if (v > 0.0f) live.add(i, j);
+}
+
+// Column (i, j) of the new box is column (i + dx, j + dy) of the old one.
+void Field::shift(int dx, int dy, int nx, int ny) {
+    const Rect was = live;
+    std::copy(cur.begin(), cur.end(), next.begin());
+    std::fill(cur.begin(), cur.end(), 0.0f);
+    std::fill(out.begin(), out.end(), (uint8_t)0);
+    live = {};
+    for (int oj = was.y0; oj < was.y1; ++oj)
+        for (int oi = was.x0; oi < was.x1; ++oi) {
+            const int i = oi - dx, j = oj - dy;
+            if (i >= 0 && j >= 0 && i < nx && j < ny) set(i, j, next[(size_t)oj * kSide + oi]);
+        }
+}
+
+// Semi-Lagrangian: each wet column takes the foam found dt upstream of it, between the four columns round that point, so
+// no value can overshoot or alternate. Dry columns there are left out of the mean; past the box there is no foam.
+void Field::carry(const s0snap::Snapshot& s, int nx, int ny, float dt) {
+    if (live.empty()) return;
+    const Rect r{ std::max(live.x0 - kReach, 0), std::max(live.y0 - kReach, 0), std::min(live.x1 + kReach, nx),
+                  std::min(live.y1 + kReach, ny) };
+    const float back = std::min(dt, kMaxDtS) / s.cellM, fade = dt / kFadeS;
+    for (int j = r.y0; j < r.y1; ++j)
+        for (int i = r.x0; i < r.x1; ++i) {
+            const s0snap::Column& c = s.at(i, j);
+            float v = 0.0f;
+            if (c.depthM > 0.0f) {
+                const float x = (float)i - std::clamp(Finite(c.velX) * back, -kMaxCells, kMaxCells);
+                const float y = (float)j - std::clamp(Finite(c.velY) * back, -kMaxCells, kMaxCells);
+                const int x0 = (int)std::floor(x), y0 = (int)std::floor(y);
+                const float fx = x - (float)x0, fy = y - (float)y0;
+                float sum = 0.0f, weight = 0.0f;
+                for (int n = 0; n < 4; ++n) {
+                    const int a = x0 + (n & 1), b = y0 + (n >> 1);
+                    const float w = ((n & 1) ? fx : 1.0f - fx) * ((n >> 1) ? fy : 1.0f - fy);
+                    const bool in = a >= 0 && b >= 0 && a < nx && b < ny;
+                    if (in && !(s.at(a, b).depthM > 0.0f)) continue;
+                    weight += w;
+                    if (in) sum += w * cur[(size_t)b * kSide + a];
+                }
+                if (weight > 0.0f) v = std::max(sum / weight - fade, 0.0f);
+            }
+            next[(size_t)j * kSide + i] = v;
+        }
+    live = {}; // all foam was inside it, so all that is left is in r
+    for (int j = r.y0; j < r.y1; ++j)
+        for (int i = r.x0; i < r.x1; ++i) set(i, j, next[(size_t)j * kSide + i]);
+}
+
+// Every landing column gets at least kFeedMin, more with the q x drop of all the faces that land in it.
+bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
+    const auto lands = [&](const s0snap::Drop& d) { return d.li < nx && d.lj < ny; };
+    for (const s0snap::Drop& d : s.drop)
+        if (lands(d))
+            power[(size_t)d.lj * kSide + d.li] += std::max(d.q, 0.0f) * std::max(d.lipBedM + d.lipDepthM - d.landM, 0.0f);
+    bool fed = false;
+    for (const s0snap::Drop& d : s.drop) {
+        if (!lands(d)) continue;
+        const size_t q = (size_t)d.lj * kSide + d.li;
+        const float v = kFeedMin + (1.0f - kFeedMin) * std::min(power[q] / kFullPower, 1.0f);
+        set(d.li, d.lj, std::max(cur[q], v));
+        fed = true;
+    }
+    for (const s0snap::Drop& d : s.drop)
+        if (lands(d)) power[(size_t)d.lj * kSide + d.li] = 0.0f;
+    return fed;
+}
+
+bool Field::Update(const s0surface::Source& src) {
+    if (!src.snap) return false;
+    const s0snap::Snapshot& s = *src.snap;
+    const int nx = std::min(s.nx, kSide), ny = std::min(s.ny, kSide);
+    const int ox = (int)std::lround(src.originX / s.cellM), oy = (int)std::lround(src.originY / s.cellM);
+    const auto same = [](Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    // Not on every new src.generation: a move of the box changes it too.
+    if (started && (src.tick < tick || s.cellM != cellM || !same(src.east, east) || !same(src.up, up))) Clear();
+    bool changed = cleared;
+    cleared = false;
+    if (!started) {
+        started = true;
+        tick = src.tick - kStepTicks; // the first snapshot is fed at once
+    } else if (ox != originX || oy != originY || nx != boxNx || ny != boxNy) {
+        changed |= !live.empty();
+        shift(ox - originX, oy - originY, nx, ny);
+    }
+    originX = ox; originY = oy; boxNx = nx; boxNy = ny;
+    cellM = s.cellM; east = src.east; up = src.up;
+
+    if (src.tick - tick < kStepTicks) return changed;
+    const float dt = (float)(src.tick - tick) * s0snap::kTickS;
+    tick = src.tick;
+    changed |= !live.empty();
+    carry(s, nx, ny, dt);
+    changed |= feed(s, nx, ny);
+    return changed;
+}
+
+} // namespace fallfoam
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+
+// 32 x 32 columns of still water, 1 m deep.
+s0snap::Snapshot Pool() {
+    s0snap::Snapshot s;
+    s.nx = s.ny = 32;
+    s0snap::Column c;
+    c.surfM = c.depthM = 1.0f;
+    s.col.assign((size_t)32 * 32, c);
+    return s;
+}
+
+void Land(s0snap::Snapshot& s, int i, int j, float q = 1.0f) {
+    s0snap::Drop d;
+    d.li = (uint16_t)i; d.lj = (uint16_t)j;
+    d.lipBedM = 4.0f; d.lipDepthM = 0.5f; d.landM = 1.0f;
+    d.q = q;
+    s.drop.push_back(d);
+}
+
+s0surface::Source From(const s0snap::Snapshot& s) {
+    s0surface::Source src;
+    src.snap = &s;
+    src.up = { 0, 1, 0 };
+    src.east = { 1, 0, 0 };
+    return src;
+}
+
+bool Step(fallfoam::Field& f, s0surface::Source& src) {
+    src.tick += fallfoam::kStepTicks;
+    return f.Update(src);
+}
+
+} // namespace
+
+TEST(FallFoam, EveryLandingColumnShowsFoam) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    ASSERT_FALSE(s.drop.empty());
+    for (size_t n = 0; n < s.drop.size(); n += 2) s.drop[n].q = 1e-4f; // a trickle counts too
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    for (int n = 0; n < 60; ++n) {
+        Step(f, src);
+        for (const s0snap::Drop& d : s.drop) {
+            ASSERT_GE(f.at(d.li, d.lj), fallfoam::kShown) << n << ": " << d.li << "," << d.lj;
+            ASSERT_GE(f.bytes()[(size_t)d.lj * fallfoam::kSide + d.li], (int)(fallfoam::kShown * 255));
+        }
+    }
+}
+
+TEST(FallFoam, MoreWaterAndMoreFacesGiveMoreFoam) {
+    s0snap::Snapshot s = Pool();
+    Land(s, 10, 10, 0.1f); // q x drop 0.35, under kFullPower with a second face too
+    s0surface::Source src = From(s);
+    fallfoam::Field one;
+    one.Update(src);
+    EXPECT_GT(one.at(10, 10), fallfoam::kFeedMin);
+    EXPECT_LT(one.at(10, 10), 1.0f);
+    Land(s, 10, 10, 0.1f);
+    fallfoam::Field two;
+    two.Update(src);
+    EXPECT_GT(two.at(10, 10), one.at(10, 10));
+    EXPECT_LT(two.at(10, 10), 1.0f);
+}
+
+TEST(FallFoam, AnEarlierTickStartsEmpty) {
+    s0snap::Snapshot s = Pool();
+    Land(s, 10, 10);
+    s0surface::Source src = From(s);
+    src.tick = 100;
+    fallfoam::Field f;
+    f.Update(src);
+    s.drop.clear();
+    src.tick = 20;
+    EXPECT_TRUE(f.Update(src));
+    EXPECT_EQ(f.at(10, 10), 0.0f);
+    EXPECT_EQ(f.bytes()[10 * fallfoam::kSide + 10], 0);
+}
+
+TEST(FallFoam, TheFirstUpdateAfterAClearSaysUpload) {
+    s0snap::Snapshot s = Pool();
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    f.Update(src);
+    f.Clear();
+    EXPECT_FALSE(f.Update(s0surface::Source{}));
+    EXPECT_TRUE(f.Update(src));
+    EXPECT_FALSE(f.Update(src));
+}
+
+TEST(FallFoam, FadesInAboutFiveSeconds) {
+    s0snap::Snapshot s = Pool();
+    Land(s, 10, 10);
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    ASSERT_TRUE(f.Update(src));
+    EXPECT_FLOAT_EQ(f.at(10, 10), 1.0f);
+    s.drop.clear();
+    for (int n = 0; n < 35; ++n) Step(f, src); // 3.5 s
+    EXPECT_GT(f.at(10, 10), 0.2f);
+    for (int n = 0; n < 17; ++n) Step(f, src); // 5.2 s
+    for (int q = 0; q < fallfoam::kSide * fallfoam::kSide; ++q) ASSERT_EQ(f.bytes()[q], 0) << q;
+}
+
+TEST(FallFoam, GoesWithTheFlowWithoutAlternating) {
+    for (int axis = 0; axis < 2; ++axis) {
+        s0snap::Snapshot s = Pool();
+        for (s0snap::Column& c : s.col) (axis ? c.velY : c.velX) = 2.0f;
+        Land(s, axis ? 16 : 8, axis ? 8 : 16);
+        s0surface::Source src = From(s);
+        fallfoam::Field f;
+        for (int n = 0; n < 80; ++n) Step(f, src);
+        const auto along = [&](int k) { return axis ? f.at(16, k) : f.at(k, 16); };
+        EXPECT_GT(along(12), 0.3f) << axis;
+        EXPECT_EQ(along(7), 0.0f) << axis; // nothing upstream
+        for (int k = 8; k < 31; ++k) EXPECT_LE(along(k + 1), along(k)) << axis << " " << k;
+    }
+}
+
+TEST(FallFoam, AMovedBoxKeepsItsFoamInPlace) {
+    s0snap::Snapshot s = Pool();
+    Land(s, 10, 10);
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    f.Update(src);
+    s.drop.clear();
+    src.originX += 3;
+    src.originY -= 2;
+    EXPECT_TRUE(f.Update(src)); // the same tick: moved, not faded
+    EXPECT_FLOAT_EQ(f.at(7, 12), 1.0f);
+    EXPECT_EQ(f.at(10, 10), 0.0f);
+    EXPECT_EQ(f.bytes()[12 * fallfoam::kSide + 7], 255);
+    EXPECT_EQ(f.bytes()[10 * fallfoam::kSide + 10], 0);
+    src.up = { 0, 0, 1 }; // another frame
+    EXPECT_TRUE(f.Update(src));
+    EXPECT_EQ(f.at(7, 12), 0.0f);
+}
+
+TEST(FallFoam, NothingFedStaysNothing) {
+    s0snap::Snapshot s = Pool();
+    for (s0snap::Column& c : s.col) c.velX = 3.0f;
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    for (int n = 0; n < 20; ++n) EXPECT_FALSE(Step(f, src));
+    for (int q = 0; q < fallfoam::kSide * fallfoam::kSide; ++q) ASSERT_EQ(f.bytes()[q], 0) << q;
+    EXPECT_FALSE(f.Update(s0surface::Source{}));
+}
+#endif

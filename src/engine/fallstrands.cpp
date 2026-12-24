@@ -204,18 +204,6 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
     return out;
 }
 
-bool ShowsFall(const s0snap::Snapshot& s, const std::vector<Sheet>& sheets, float x, float y, float reach, float midZ) {
-    if (!(x >= 0 && y >= 0 && x < s.nx * s.cellM && y < s.ny * s.cellM)) return false;
-    for (const Sheet& sh : sheets) {
-        if (!(sh.foot.z < midZ)) continue;
-        for (int k = 0; k < sh.faces; ++k) { // row 0 lies kOverlapM behind the lip: within any reach
-            const float dx = 0.5f * (sh.v[k].x + sh.v[k + 1].x) - x, dy = 0.5f * (sh.v[k].y + sh.v[k + 1].y) - y;
-            if (dx * dx + dy * dy <= reach * reach) return true;
-        }
-    }
-    return false;
-}
-
 } // namespace fallstrands
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -422,15 +410,6 @@ TEST(FallStrands, LandedStaysOverAShortGapAndADryFallGoesAtOnce) {
     s.drop.clear(); // the lip dries
     EXPECT_TRUE(fallstrands::Build(s, {}, landed).empty());
     EXPECT_TRUE(landed.empty());
-}
-
-TEST(FallStrands, TheOldSheetGivesWayOnlyToSheetsOfThatFall) {
-    const s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // lip at x = 80, y 58..71, from 19.2 m to 12.8 m
-    const auto sheets = Fresh(s);
-    EXPECT_TRUE(fallstrands::ShowsFall(s, sheets, 80.0f, 64.5f, 8.0f, 16.0f));
-    EXPECT_FALSE(fallstrands::ShowsFall(s, sheets, 40.0f, 64.5f, 8.0f, 16.0f));   // another fall in the box
-    EXPECT_FALSE(fallstrands::ShowsFall(s, sheets, 80.0f, 64.5f, 8.0f, 12.0f));   // only a step above this fall
-    EXPECT_FALSE(fallstrands::ShowsFall(s, sheets, 130.0f, 64.5f, 80.0f, 16.0f)); // its lip outside the box
 }
 
 TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {

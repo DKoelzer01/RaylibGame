@@ -306,7 +306,7 @@ bool Haggle(const std::string& f) {
 // Asks for, offers or takes goods.
 bool Trade(const std::string& f) {
     return Has(f, { "got any", "got some", "you got", "u got", "have any", "do you have", "you have any", "can i get",
-                    "can i buy", "can i grab", "can i have", "could i get", "could i pick", "id like", "i d like",
+                    "can i buy", "can i grab", "can i have", "could i have", "may i have", "could i get", "could i pick", "id like", "i d like",
                     "i would like", "i like to buy", "ill take", "i ll take", "i will take", "i take", "i want",
                     "i need", "need", "i ll buy", "ill buy", "wtb", "wts", "sell me", "give me", "selling", "i got",
                     "ive got", "i ve got", "i have", "ive been", "sell you", "buy my", "buy it", "buy any", "buy some",
@@ -378,6 +378,62 @@ bool Proposal(const std::string& line, const std::vector<std::string>& w) {
     // A bare order that closes on an imperative: "two shears, 2 silver 40 each, take it or leave it".
     const bool counted = (w[at][0] >= '0' && w[at][0] <= '9') || UnitWord(w[at]) > 0 || TensWord(w[at]) >= 0;
     return counted && Has(rest, { "take it or leave it" });
+}
+
+// (#3087) Who a "sell" or "buy" in the line belongs to. A clause opens at the line's start, a mark or a greeting.
+bool Opens(const std::vector<std::string>& w, size_t i) {
+    return i == 0 || In(w[i - 1], { ",", ".", "?", "!", ":", ";", "ok", "okay", "hey", "hi", "so", "and", "please" });
+}
+
+// "i will sell", "i'm selling", or an order that opens with "sell". "sell me" and "do you sell" are the trader's side.
+bool PlayerSells(const std::vector<std::string>& w) {
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (w[i] != "sell" && w[i] != "selling") continue;
+        const std::string next = i + 1 < w.size() ? w[i + 1] : "";
+        if (In(next, { "me", "us", "any", "anything", "some" })) continue;
+        size_t j = i;
+        while (j > 0 && In(w[j - 1], { "will", "am", "m", "ll", "shall", "want", "wanna", "to", "would", "d", "like", "need",
+                                        "gonna", "going", "can", "could", "may", "just", "also", "now" }))
+            --j;
+        if (j > 0 && In(w[j - 1], { "i", "ill", "im", "id", "ima", "we" })) return true;
+        bool toMe = false;
+        for (size_t k = i + 1; k + 1 < w.size() && k < i + 5; ++k) toMe = toMe || (w[k] == "to" && In(w[k + 1], { "me", "us" }));
+        if (Opens(w, i) && !toMe) return true;
+    }
+    return false;
+}
+
+// Any "buy" that is not the trader's to do ("will you buy", "buy my wool", "buy these off me").
+bool PlayerBuys(const std::vector<std::string>& w, bool question) {
+    const std::string f = Flat(w);
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (!In(w[i], { "buy", "buying", "purchase" })) continue;
+        char who = 0;
+        for (size_t j = i; !who && j > 0 && i - j < 5 && !In(w[j - 1], { ",", ".", "?", "!", ":", ";" }); --j) {
+            if (In(w[j - 1], { "i", "ill", "im", "id", "ima", "we", "me" })) who = 'i';
+            else if (In(w[j - 1], { "you", "u", "ya", "youre", "youll", "yall", "anyone", "anybody" })) who = 'y';
+        }
+        if (who == 'i') return true;
+        if (who == 'y' || (i + 1 < w.size() && w[i + 1] == "my") || Has(f, { "off me", "from me" })) continue;
+        if (question && i > 0 && In(w[i - 1], { "wanna", "to", "in" })) continue;  // "wanna buy some wool?"
+        return true;
+    }
+    return false;
+}
+
+// "can i have 36 copper each for 2 wool": money for goods is asked, so the player sells.
+bool AsksMoney(const std::vector<std::string>& w, const std::vector<Price>& prices) {
+    for (size_t k = 0; k + 2 < w.size(); ++k) {
+        if (!In(w[k], { "can", "could", "may" }) || w[k + 1] != "i" || w[k + 2] != "have") continue;
+        for (const Price& p : prices) {
+            size_t i = k + 3;
+            while (i < p.from && In(w[i], { "a", "like", "just", "about", "around" })) ++i;
+            if (i != p.from) continue;
+            for (size_t j = p.to; j < w.size(); ++j)
+                if (w[j] == "for") return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace
@@ -460,17 +516,25 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         else if (!each && (r.count == 1 || (p.from > 0 && w[p.from - 1] == "at"))) r.price = p.copper;
     }
 
-    // Which way the player means it.
-    const bool sells = Has(f, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
+    // Which way the player means it. "can i have" asks for goods: its "i have" is no offer to sell, and it never moves.
+    bool asksFor = false;
+    std::string own = f;
+    for (const char* ask : { " can i have ", " could i have ", " may i have " })
+        for (size_t at; (at = own.find(ask)) != std::string::npos; asksFor = true) own.replace(at, std::string(ask).size(), " - ");
+    const bool money = AsksMoney(w, prices);
+    if (money) asksFor = false;
+    const bool bought = PlayerBuys(w, line.find('?') != std::string::npos);
+    const bool sells = money || PlayerSells(w) || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
                                 "sell you", "i got", "ive got", "i ve got", "i have", "you buy", "you buying",
-                                "youre buying", "would you buy", "off me", "for sale interested" }) &&
-                       !Has(f, { "have you got", "have i got", "you buy it" });
-    const bool buys = Has(f, { "wtb", "sell me", "ill take", "i ll take", "i want", "id like", "i d like", "i need",
+                                "youre buying", "would you buy", "off me", "for sale interested", "i want to sell", "i wanna sell",
+                                "i need to sell", "id like to sell", "i d like to sell", "i would like to sell" }) &&
+                       !Has(f, { "have you got", "have i got", "you buy it" }));
+    const bool buys = asksFor || bought || (Has(f, { "wtb", "sell me", "ill take", "i ll take", "i want", "id like", "i d like", "i need",
                                "can i buy", "can i get", "can i grab", "ill buy", "i ll buy", "give me", "you got",
-                               "u got" }) && !Has(f, { "you give me", "u give me" });
+                               "u got" }) && !Has(f, { "you give me", "u give me" }));
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
-    if (entry) r.wrongSide = (sells && !entry->wanted) || (buys && !sells && entry->wanted);
-    r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || Doubt(f);
+    if (entry) r.wrongSide = (sells && !entry->wanted) || (((buys && !sells) || bought) && entry->wanted);
+    r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || Doubt(f);
     r.proposal = Proposal(line, w);
 
     const bool priced = !prices.empty();
@@ -699,6 +763,55 @@ TEST(TraderReader, DoubtsNeverMove) {
     EXPECT_EQ(Read("2 eggs and 3 bread at 1 silver 50 each"), "counter - 2 150 talk");
     EXPECT_EQ(Read("I've got 3 eggs, 1 silver 20 each"), "counter egg 3 120 talk");  // he only sells eggs
     EXPECT_EQ(Read("sell me 2 wool at 36c each"), "counter wool 2 36 talk");         // he only buys wool
+}
+
+TEST(TraderReader, AskingToHaveIsNotSelling) {
+    EXPECT_EQ(Read("can i have 3 eggs?"), "offer egg 3 0 offer");
+    EXPECT_EQ(Read("Could I have 4 bread"), "offer bread 4 0 offer");
+    EXPECT_EQ(Read("may i have 2 ropes please"), "offer rope 2 0 offer");
+    EXPECT_EQ(Read("can i have 2 wool"), "offer wool 2 0 talk");  // he only buys wool
+    EXPECT_EQ(Read("I'll take 2 eggs at 1 silver 50 each, can i have them"), "counter egg 2 150 offer");
+    EXPECT_EQ(Read("i have 3 eggs"), "offer egg 3 0 talk");  // still selling: he only sells eggs
+    EXPECT_EQ(Read("i have 3 eggs, can i have the money"), "offer egg 3 0 talk");
+}
+
+TEST(TraderReader, WantingToSellIsSelling) {
+    EXPECT_EQ(Read("i want to sell 5 wool"), "offer wool 5 0 offer");
+    EXPECT_EQ(Read("I'd like to sell 3 hides"), "offer hide 3 0 offer");
+    EXPECT_EQ(Read("i want to sell 2 wool at 36 copper each"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("i would like to sell 2 wool at 36 copper each"), "counter wool 2 36 move");  // a full proposal, as before
+    EXPECT_EQ(Read("i wanna sell 4 wool"), "offer wool 4 0 offer");
+    EXPECT_EQ(Read("i want to sell 2 eggs"), "offer egg 2 0 talk");  // he only sells eggs
+    EXPECT_EQ(Read("i don't want to sell 5 wool at 36 copper each"), "counter wool 5 36 offer");
+}
+
+TEST(TraderReader, SayingSellNeverBuys) {
+    for (const char* line : { "i will sell 2 eggs at 1 silver 50 each", "i am selling 2 eggs at 1 silver 50 each",
+                              "i'll sell 2 eggs at 1 silver 50 each", "i'm selling 2 eggs at 1 silver 50 each",
+                              "ill sell 2 eggs at 1 silver 50 each", "sell 2 eggs at 1 silver 50 each",
+                              "ok, sell 2 eggs at 1 silver 50 each", "selling 2 eggs at 1 silver 50 each" })
+        EXPECT_EQ(Read(line), "counter egg 2 150 talk") << line;
+    EXPECT_EQ(Read("sell 2 wool at 36 copper each"), "counter wool 2 36 move");  // he buys wool
+    EXPECT_EQ(Read("sell me 2 eggs at 1 silver 50 each"), "counter egg 2 150 move");
+}
+
+TEST(TraderReader, SayingBuyNeverSells) {
+    for (const char* line : { "buy 2 wool at 36 copper each", "i'll buy 2 wool at 36 copper each",
+                              "i am buying 2 wool at 36 copper each", "ok, buying 2 wool at 36 copper each",
+                              "can i buy 2 wool at 36 copper each", "i have coin, let me buy 2 wool" }) {
+        const std::string got = Read(line);
+        EXPECT_EQ(got.substr(got.rfind(' ')), " talk") << line << " -> " << got;
+    }
+    EXPECT_EQ(Read("will you buy 2 wool at 36 copper each"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("buy my 2 wool at 36 copper each"), "counter wool 2 36 move");  // his side to buy, as before
+}
+
+TEST(TraderReader, AskingMoneyForGoodsIsSelling) {
+    EXPECT_EQ(Read("can i have 36 copper each for 2 wool"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("could i have 40 copper each for my 3 hides"), "counter hide 3 40 offer");
+    EXPECT_EQ(Read("may i have 1 silver for my 2 wool"), "counter wool 2 0 offer");
+    EXPECT_EQ(Read("can i have 1 silver 50 each for 2 eggs"), "counter egg 2 150 talk");  // he only sells eggs
+    EXPECT_EQ(Read("can i have 2 wool for 36 copper each"), "counter wool 2 36 talk");    // asks for goods
 }
 
 TEST(TraderReader, QuestionsChatAndInsults) {

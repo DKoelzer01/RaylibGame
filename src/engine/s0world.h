@@ -8,8 +8,9 @@
 //
 // Off the main thread (s0async.h): each region's Site is owned by a step runner. Step() collects the finished step (a
 // buffer swap) and submits the next: at most one a frame, at most kMaxTicksPerFrame ticks; a worker behind slows the water
-// (behind()), it never queues. The main thread reads only the published snapshot; while a window is being built the water
-// waits for it, so the result depends on the ticks, positions and commands alone, not on the pool.
+// (behind()), it never queues. The main thread reads only the published snapshot. While a window is being built the old one
+// runs on, up to the swap tick (s0sites::Config::swapTicks); a later build holds the water there. So for the same commands
+// and positions per window tick, the water at every window tick is the same, whatever the pool and the build time.
 // Takes, pours and edits are commands, applied to the live window at the start of the next step. So:
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
@@ -98,7 +99,7 @@ Anchor AnchorAt(Vector3 local, float radius);
 // The newest window as s0snapshot.h lays it out: its column (0, 0) is region column (originX, originY).
 struct View {
     const s0snap::Snapshot* now = nullptr;  // null: no window yet
-    const s0snap::Snapshot* prev = nullptr; // the tick before, same origin, for drawing to blend
+    const s0snap::Snapshot* prev = nullptr; // the tick before, same window (generation), for drawing to blend
     int originX = 0, originY = 0;
     Anchor anchor;
     int regionNx = 0, regionNy = 0;
@@ -158,8 +159,8 @@ public:
     int Step(const Planetoid& body, Vector3 local, double simS);
     // The player is over no ground: no region steps until the next Step, and queued bucket commands are cancelled.
     void Leave();
-    // Blocks until no step is in flight and no window is being built; the snapshot is then the sites' state (a test in
-    // lockstep, a save). Ticks nothing.
+    // Blocks until no step is in flight and no first window is being built; the snapshot is then the sites' state (a test
+    // in lockstep, a save). Ticks nothing.
     void Wait();
     // The save's way in: waits, applies the commands still queued, puts water held for takers back, writes refused water
     // (pours, and bucket tips not yet answered, which then count as gone in) into the nearest columns, then lends each
@@ -170,7 +171,7 @@ public:
     // Into a World with no region yet. Each region is built when the player is over it again, with its saved anchor, and
     // takes its water before its first update().
     void Restore(Saved in);
-    uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or window building
+    uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
 
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
