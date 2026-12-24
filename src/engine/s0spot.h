@@ -54,10 +54,23 @@ constexpr int kMaxTicksPerFrame = 2;
 constexpr int64_t kUmPerM3 = 1'000'000; // take and pour count column um: 1 m columns, so 1 um = 1 mL
 constexpr int64_t kNotS0 = -1;          // the old water decides this point: the caller calls Fluid:: as before
 
+// (#6033) Which faces were listed by the last call, so that a trickle goes on and off at different flows. View state of
+// the publisher, one per stream of snapshots; never saved or hashed. Empty: nothing was on.
+struct TrickleBand {
+    std::vector<uint8_t> on; // per column, bit s0snap::Face
+    int nx = 0, ny = 0, originX = 0, originY = 0;
+};
+
+// Appends s.drop and s.trickle from the columns of s (g: the faces between two 2D columns; not read for others). band
+// null: a trickle needs the on flow. originX, originY: column (0, 0) of s, in a frame that stays when the window moves.
+void ListDrops(const swe::Grid* g, s0snap::Snapshot& s, TrickleBand* band, int originX = 0, int originY = 0);
+
 // The snapshot of a whole Hybrid, nz cells up from its floor (also s0world's). Fills `out` in place, so a buffer used
 // again keeps its memory. detail false: the columns only, the same as with detail; the boxes keep their place and size
-// (Column::box) but no cells, and there is no air and no drop: for a snapshot nothing draws.
-void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool detail = true);
+// (Column::box) but no cells, and there is no air, drop or trickle: for a snapshot nothing draws. band, originX, originY:
+// ListDrops.
+void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool detail = true,
+                  TrickleBand* band = nullptr, int originX = 0, int originY = 0);
 // The columns a take at (x, y) in columns, z metres above the floor, empties, nearest first, ties by (j, i), and what each
 // can give: those with their middle within reachM whose bed is under z + reachM, water over z - reachM only.
 struct Reachable { float d2; int j, i; int64_t um; };
@@ -101,6 +114,7 @@ private:
     swe::RockColumns ground; // as built
     swe::RockEdits edits;    // and what changed since
     s0snap::Snapshot snap, prev;
+    TrickleBand band;
     double owedS = 0;
     BuildMs ms;
 };
