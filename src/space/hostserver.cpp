@@ -5434,6 +5434,52 @@ TEST(HostDefence, RemoteStaggerEndsAndPoiseRecovers) {
     remotes.erase(id);
 }
 
+// (#797) A remote stepped, then idle while the planet turns: the replicated body-local spot must not drift, and the next step
+// (short gap or long) must go on from it.
+TEST(HostServer, IdleRemoteHoldsItsBodyLocalSpot) {
+    ASSERT_TRUE(remotes.empty());
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("idle797", DVec3(0.0, 0.0, 0.0), { 0, 40, 0 }, 1.0f, 42u, 60000.0f);
+    body->rotation = { 0, 40, 0 };
+    body->spin = { 0, 0.1f, 0 }; // ~105 m/s at the surface
+    body->netId = 0x1000000000000797ull;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint32_t id = 0xF0797u;
+    for (bool grounded : { true, false }) {
+        for (int gap : { 1, 2, 6, 7, 60, 600 }) {
+            Remote& r = remotes[id];
+            if (grounded) r.player.spawnOn(world, *body, body->dirToWorld(Vector3Normalize({ 1.0f, 1.0f, 0.3f })));
+            else {
+                Player::NetState a; a.body = body->netId; a.local = { 1200.25, 60050.5, -640.125 };
+                ASSERT_TRUE(r.player.applyNetState(world, a));
+            }
+            uint32_t tick = 0;
+            auto step = [&](int ticks) {
+                MsgInput m{}; m.tick = ++tick; m.fz = 1.0f;
+                r.inputs.push_back(m);
+                r.tick = SimTick() - ticks; r.restTick -= ticks - 1;
+                StepRemotes(world);
+                ASSERT_EQ(r.lastApplied, tick);
+            };
+            for (int i = 0; i < 30; ++i) step(1);
+            const MsgPlayerState before = StateOf(world, id, r);
+            body->rotation.y += body->spin.y * (float)gap * SimDt();
+            const MsgPlayerState idle = StateOf(world, id, r);
+            const double idleMoved = (DVec3(idle.local) - DVec3(before.local)).length();
+            step(gap);
+            const MsgPlayerState after = StateOf(world, id, r);
+            const double stepMoved = (DVec3(after.local) - DVec3(before.local)).length();
+            printf("#797 %s gap %d ticks: idle moved %.6f m, next step moved %.6f m, turn %.3f m\n", grounded ? "grounded" : "airborne", gap,
+                   idleMoved, stepMoved, 0.1 * 60000.0 * gap * SimDt());
+            EXPECT_LT(idleMoved, 1e-6);
+            EXPECT_LT(stepMoved, 0.5);
+            remotes.erase(id);
+        }
+    }
+    world.objects.clear();
+}
+
 // (#5300) A remote's strain and taint fade on the server by the sim time passed, with no input from it.
 TEST(HostMagic, RemoteStrainAndTaintDrainOnTheServer) {
     ASSERT_TRUE(Magic_Enabled());
