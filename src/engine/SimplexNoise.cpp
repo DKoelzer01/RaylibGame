@@ -575,8 +575,12 @@ float SimplexNoise::fractal(size_t octaves, float x, float y, float z) const {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the SSE2 four-sample noise is bit-identical to the scalar one (--profile-density's check) ----
 #include "unit_helpers.h"
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <random>
+#include <string>
 
 TEST(SimplexNoise, Noise4IsBitIdenticalToNoise) {
     std::mt19937 rng(42);
@@ -622,4 +626,81 @@ TEST(SimplexNoise, LowerDimensionFractalsAreSeeded) {
     EXPECT_NE(a.fractal(3, 12.3f, 45.6f), b.fractal(3, 12.3f, 45.6f));
     EXPECT_EQ(a.fractal(3, 12.3f, 45.6f), a2.fractal(3, 12.3f, 45.6f));
 }
-#endif
+
+// (#5913) terrain.glsl divides a fractal's sum by its amplitude sum with a table of reciprocals (xdivOctaves) picked by
+// `octaves`, while the remainder step uses the loop's own sum. This ties both to SimplexNoise::fractal's sum: the shader
+// text mirrored below, the table's bits, and the helper's arithmetic for every mantissa. Run from the repo root.
+TEST(SimplexNoise, TerrainShaderOctaveDivisorsMatchTheAmplitudeSums) {
+    std::ifstream file("resources/compute/terrain.glsl");
+    const std::string glsl((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(glsl.empty()) << "resources/compute/terrain.glsl not readable from the repo root";
+    auto count = [&](const char* text) {
+        int n = 0;
+        for (size_t at = glsl.find(text); at != std::string::npos; at = glsl.find(text, at + 1)) ++n;
+        return n;
+    };
+    // fractal() and fractalLimited(): amplitudes 1, 1/2, .. summed over `octaves`, divided by the helper.
+    EXPECT_EQ(count("precise float frequency = p.x, amplitude = 1.0;"), 2);
+    EXPECT_EQ(count("denom += amplitude;"), 2);
+    EXPECT_EQ(count("amplitude *= 0.5;"), 2);
+    EXPECT_EQ(count("precise float r = xdivOctaves(output_, denom, octaves);"), 2);
+    // The helper, as emulated below.
+    for (const char* line : { "if (octaves == 1) return a;", "if (octaves < 2 || octaves > 5) return xdiv(a, b);",
+                              "float inv = uintBitsToFloat(K_INV[clamp(octaves - 2, 0, 3)]);", "precise float q = a * inv;",
+                              "precise float r = xrem(a, q, b);", "if (r == 0.0) return q;", "precise float res = q + r * inv;" })
+        EXPECT_EQ(count(line), 1) << line;
+    const std::string head = "const uint K_INV[4] = uint[4](";
+    size_t at = glsl.find(head);
+    ASSERT_NE(at, std::string::npos);
+    const char* text = glsl.c_str() + at + head.size();
+    float table[4];
+    for (float& inv : table) {
+        char* end = nullptr;
+        const uint32_t bits = static_cast<uint32_t>(std::strtoul(text, &end, 16));
+        ASSERT_EQ(*end, 'u');
+        memcpy(&inv, &bits, sizeof inv);
+        text = end + 2; // past "u," / "u)"
+    }
+
+    // The CPU's amplitude sum per octave count: fractal() is the octaves' sum over exactly this value.
+    const SimplexNoise field(0.013f, 1.0f, 2.0f, 0.5f, 11.0f, 22.0f, 33.0f); // as the terrain's fields: 1, 2, 0.5
+    float sum[9] = {};
+    for (int octaves = 1; octaves <= 8; ++octaves) {
+        sum[octaves] = sum[octaves - 1] + std::ldexp(1.0f, 1 - octaves);
+        std::mt19937 rng(octaves);
+        std::uniform_real_distribution<float> coord(-5000.0f, 5000.0f);
+        int differ = 0;
+        for (int k = 0; k < 2000; ++k) {
+            const float x = coord(rng), y = coord(rng), z = coord(rng);
+            float output = 0.0f, frequency = 0.013f, amplitude = 1.0f;
+            for (int o = 0; o < octaves; ++o) {
+                output += amplitude * SimplexNoise::noise((x + 11.0f) * frequency, (y + 22.0f) * frequency, (z + 33.0f) * frequency);
+                frequency *= 2.0f;
+                amplitude *= 0.5f;
+            }
+            const float want = output / sum[octaves], got = field.fractal(octaves, x, y, z);
+            if (memcmp(&want, &got, sizeof got) != 0) ++differ;
+        }
+        EXPECT_EQ(differ, 0) << "fractal(" << octaves << ") does not divide by " << sum[octaves];
+    }
+
+    EXPECT_EQ(sum[1], 1.0f); // octaves == 1 returns the sum itself
+    for (int octaves = 2; octaves <= 5; ++octaves) {
+        const float b = sum[octaves], inv = table[octaves - 2], want = 1.0f / b;
+        EXPECT_EQ(memcmp(&inv, &want, sizeof inv), 0) << "K_INV[" << octaves - 2 << "] is not 1 / " << b;
+        // Every mantissa of a (other exponents and signs only scale the same operations).
+        int differ = 0;
+        for (uint32_t m = 0; m < (1u << 23); ++m) {
+            const uint32_t bits = 0x3f800000u | m;
+            float a;
+            memcpy(&a, &bits, sizeof a);
+            const float q = a * inv;
+            const float r = std::fma(-q, b, a); // xrem: a - q * b rounded once
+            const float got = r == 0.0f ? q : q + r * inv;
+            const float exact = a / b;
+            if (memcmp(&got, &exact, sizeof got) != 0) ++differ;
+        }
+        EXPECT_EQ(differ, 0) << "octaves " << octaves;
+    }
+}
+#endif // RAYLIBGAME_UNIT_TESTS
