@@ -2392,6 +2392,7 @@ namespace {
             for (auto it = lastAnimalHit.begin(); it != lastAnimalHit.end();) // (#3433) its cooldowns go too
                 if (it->first.first == session) it = lastAnimalHit.erase(it); else ++it;
             SpellHost_Drop(session); // (#2597) its deck and wind-up; its live casts run out, a refund to it is dropped
+            if (why != NetBye::ServerClosed) for (const Session& s : sessions) if (s.id == session) SendToJoined(MsgChat{ 0, s.name + " left the game" }); // (#2359)
         }
         if (wasJoined) SendRoster(); // the others see them go
     }
@@ -2830,6 +2831,7 @@ namespace {
         SendArmourWorn(conn, remotes[s->id]); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
+        for (const auto& [c, other] : peers) if (other.joined && c != conn) SendMsg(c, MsgChat{ 0, s->name + " joined the game" }); // (#2359)
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
         StartSync(world, conn, s->id); // the world's edits so far (#776); later ones follow as live edits
         SendGravesFor(conn, world, s->id); // (#804, #3700) the graves it may see so far
