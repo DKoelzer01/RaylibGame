@@ -10,6 +10,7 @@
 #include "s0terrain.h"
 #include "s0world.h"
 #include "scene.h"
+#include "splatfall.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -267,6 +268,7 @@ namespace {
             s0Tick = src.tick;
             RebuildS0Falls(src);
         }
+        if (Splatfall_Level()) { Splatfall_Draw(world); return; } // (#6033) splats in place of these sheets and foam
         if (s0Falls.empty() || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
@@ -298,6 +300,7 @@ namespace {
 }
 
 void Waterfalls_Reset() {
+    Splatfall_Unload();
     ForgetS0Falls(); s0Held.clear(); std::fill(s0Logged, s0Logged + 3, -1);
     oldDrawn.clear(); oldSprayed.clear(); oldRoared.clear();
     cachedNet = nullptr; falls.clear(); near.clear(); nearDist.clear(); drawnLast = 0;
@@ -363,6 +366,7 @@ void Waterfalls_Update(Scene& world, float dt) {
             EmitFootSpray(*p, fr, footL);
             oldSprayed.push_back(i);
         }
+        if (!Splatfall_Level())
         for (const S0Fall& fall : s0Falls) {
             const Vector3 footL = { (float)fall.foot.x, (float)fall.foot.y, (float)fall.foot.z };
             if (Vector3Distance(footL, cam) <= kMistRange) EmitFootSpray(*p, fall.fr, footL);

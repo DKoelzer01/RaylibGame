@@ -172,9 +172,9 @@ Point Start(float q) {
     return p;
 }
 
-struct Run { float nearest = 1e9f, farthestX = -1e9f, deepest = 1e9f, atHalfX = -1e9f, seconds = 0; };
-Run Fly(Point p, const Field& f) {
-    Run r;
+struct Flight { float nearest = 1e9f, farthestX = -1e9f, deepest = 1e9f, atHalfX = -1e9f, seconds = 0; };
+Flight Fly(Point p, const Field& f) {
+    Flight r;
     float n[3];
     while (p.age >= 0 && r.seconds < 8.0f) {
         if (p.px > 0.1f && p.pz < 5.0f && p.pz > 1.0f) r.nearest = std::min(r.nearest, f.Sample(p.px, p.py, p.pz, n));
@@ -199,7 +199,7 @@ TEST(Splatfall, FieldIsTheSignedDistanceToTheRock) {
 
 TEST(Splatfall, ATrickleHoldsTheRockAndARiverLeavesIt) {
     const Field f = Cliff(Straight);
-    const Run trickle = Fly(Start(0.002f), f), river = Fly(Start(1.5f), f);
+    const Flight trickle = Fly(Start(0.002f), f), river = Fly(Start(1.5f), f);
     EXPECT_LT(trickle.farthestX, 0.2f) << "a film turns over the lip and runs down the face";
     EXPECT_GT(river.atHalfX, 1.0f) << "fast thick water flies";
     EXPECT_GT(river.seconds, 0.5f);
@@ -219,7 +219,7 @@ TEST(Splatfall, NothingFliesPastTheLimitOrIntoTheRock) {
     for (auto face : { Straight, Ledge }) {
         const Field f = Cliff(face);
         for (float q : { 0.002f, 0.05f, 0.6f, 5.0f }) {
-            const Run r = Fly(Start(q), f);
+            const Flight r = Fly(Start(q), f);
             EXPECT_LE(r.farthestX, kReachM + 1e-3f) << q;
             EXPECT_GT(r.deepest, -0.06f) << q;
         }
@@ -227,7 +227,7 @@ TEST(Splatfall, NothingFliesPastTheLimitOrIntoTheRock) {
 }
 
 TEST(Splatfall, ATrickleRunsOverALedgeAndGetsDown) {
-    const Run r = Fly(Start(0.002f), Cliff(Ledge));
+    const Flight r = Fly(Start(0.002f), Cliff(Ledge));
     EXPECT_GT(r.farthestX, 0.5f) << "out over the ledge";
     EXPECT_LT(r.seconds, kMaxAgeS) << "and not stuck on it";
 }
