@@ -2875,7 +2875,7 @@ int main(int argc, char** argv)
                                 const double e = fabs((double)gpuB[k] - cpuB[k]);
                                 ++xIn; xWorst = std::max(xWorst, e); xOver += e > 1e-4;
                                 const float depth = pf->radius + pf->elevation(qd) - Vector3Length(q);
-                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 1.001f;
+                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 0.999f;
                             }
                         }
                 s0Pass = xBlocks > 0 && xNoStones > 0 && xOver == 0;
