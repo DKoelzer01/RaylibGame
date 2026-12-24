@@ -64,10 +64,6 @@ using Landed = std::map<uint32_t, Fall>;
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed);
 
-// Whether the sheets show the river record's fall with its lip at box (x, y), so its old sheet is not drawn too: the lip
-// is over the box, and a sheet starts within reach m of it and ends below midZ, the fall's mid height.
-bool ShowsFall(const s0snap::Snapshot& s, const std::vector<Sheet>& sheets, float x, float y, float reach, float midZ);
-
 } // namespace fallstrands
 
 #endif
