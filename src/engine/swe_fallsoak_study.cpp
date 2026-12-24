@@ -148,4 +148,47 @@ TEST(SweFallSoak, DISABLED_MidLake) {
     });
     for (auto& x : th) x.join();
 }
+
+// #6010: a 10 m lake, its west half a 3D box, out through a narrow gap in the west: the surface current crosses the seam.
+TEST(SweFallSoak, DISABLED_NarrowOut) {
+    struct M { const char* name; int ny, gap, lake2; double q; };
+    const std::vector<M> ms = { { "a", 8, 2, 16, 3.3 }, { "b", 16, 2, 16, 3.3 }, { "c", 16, 4, 16, 6.0 }, { "d", 24, 4, 24, 3.3 }, { "e", 4, 2, 10, 1.6 }, { "f", 8, 4, 16, 6.0 } };
+    const char* tag = std::getenv("P_BOUND") ? std::getenv("P_BOUND") : "0";
+    std::vector<std::thread> th;
+    for (const M& m : ms) th.emplace_back([m, tag] {
+        FILE* out = std::fopen((std::string("/cache/p6010/gap-") + tag + "-" + m.name + ".txt").c_str(), "w");
+        if (!out) return;
+        std::setvbuf(out, nullptr, _IOLBF, 0);
+        const int bx = 20, nx2 = 4 + bx + m.lake2, g0 = (m.ny - m.gap) / 2;
+        Config c2; c2.nx = nx2; c2.ny = m.ny;
+        c2.edge[West] = Edge::ManningOutflow; c2.edgeSlopeE6[West] = 20000;
+        Config3 c3; c3.nx = bx; c3.ny = m.ny; c3.nz = 14;
+        Grid g(c2); Cells c(c3); Coupled s(g, c, 4, 0);
+        for (int j = 0; j < m.ny; ++j) {
+            const bool gap = j >= g0 && j < g0 + m.gap;
+            for (int i = 0; i < nx2; ++i) {
+                const bool box = i >= 4 && i < 4 + bx;
+                g.setBedUm(i, j, box ? kBlockedBedUm : i < 4 ? (gap ? 10000000 : 14000000) : 0);
+                if (i >= 4 + bx) g.setDepthUm(i, j, 10300000);
+            }
+            for (int i = 0; i < bx; ++i)
+                for (int k = 0; k < 14; ++k) {
+                    if (i < 4 && (k < 10 || !gap)) c.setSolid(i, j, k, true);
+                    else if (k < 10) c.setFillUm(i, j, k, c.capUm());
+                    else if (k == 10) c.setFillUm(i, j, k, 300000);
+                }
+            g.setSourceMm3s(nx2 - 2, j, (int64_t)(m.q / m.ny * 1e9));
+        }
+        s.autoPorts(true, false);
+        for (int t = 1; t <= 480 * 40; ++t) {
+            s.step(25000);
+            if (t % 800) continue;
+            double fast = 0; int F = 0, fill = 0;
+            for (int j = 0; j < m.ny; ++j) { const double v = std::fabs(c.velE9(bx - 1, j, 10, 0)) * 1e-9; if (c.fillUm(bx - 1, j, 10) > 10000 && v > fast) { fast = v; F = j; fill = c.fillUm(bx - 1, j, 10); } }
+            std::fprintf(out, "N t %d seam top fast %.3f j%d f %d below %.3f | 2D eta %.4f | mass %lld\n", t / 40, fast, F, fill, c.velE9(bx - 1, F, 9, 0) * 1e-9, g.surfaceUm(4 + bx, F) * 1e-6, (long long)s.massErrorUm());
+        }
+        std::fclose(out);
+    });
+    for (auto& x : th) x.join();
+}
 #endif
