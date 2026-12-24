@@ -1,4 +1,3 @@
-#include <chrono>
 #include "profiler.h"
 #include "structures.h"
 #include "yards.h"
@@ -51,8 +50,6 @@
 #include <unordered_set>
 
 namespace fs = std::filesystem;
-void Tmp2824Cells(double&, int&);
-void Tmp2824Gathers(double&, int&);
 
 namespace {
 
@@ -2251,9 +2248,7 @@ void BuildUnderground(Planetoid& body, Vector3 me) {
                 if (it == seen.end()) {
                     if (fresh++ >= kFreshCells) continue; // the rest next second (a cell's site reads the cave graph)
                     PROFILE_SCOPE("st: UndergroundSite");
-                    double c0, c1; int n0, n1; Tmp2824Cells(c0, n0); double g0, g1; int gn0, gn1; Tmp2824Gathers(g0, gn0); const auto t0 = std::chrono::steady_clock::now();
                     it = seen.emplace(key, UndergroundSites_Of(*pf, x, y, z)).first;
-                    Tmp2824Cells(c1, n1); if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 0.05) Tmp2824Gathers(g1, gn1), fprintf(stderr, "TMP2824 undersite %.0f ms, gathers %d %.0f ms, cells %d %.0f ms\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1000, gn1 - gn0, g1 - g0, n1 - n0, c1 - c0);
                 }
                 const UndergroundSite& s = it->second;
                 if (!s.exists) { done.insert(key); continue; }
@@ -3173,9 +3168,9 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
             double meshMs = -1.0;
             if (IsWindowReady()) {
                 plot->remeshAll();
-                const auto t0 = std::chrono::steady_clock::now();
+                const double t0 = GetTime();
                 plot->rebuildNow(pf);
-                meshMs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1000.0;
+                meshMs = (GetTime() - t0) * 1000.0;
             }
             int saveBytes = 0;
             for (const Part& sp : plot->parts)

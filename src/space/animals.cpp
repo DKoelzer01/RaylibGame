@@ -1,6 +1,3 @@
-#include <chrono>
-#include <ctime>
-void Tmp2824Gathers(double&, int&);
 #include "fluid.h"
 #include "factory.h"
 #include "animals.h"
@@ -680,7 +677,6 @@ bool NightHunterSpotOk(const DVec3& at, const DVec3& prey, const std::vector<DVe
     return HerdSpawnClearOfPlayers(at, players, kHerdSpawnMinPlayerDistM) && (at - prey).length() < kNightHuntRangeM;
 }
 
-} void Tmp2824Cells(double&, int&); namespace {
 void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
     if (!pf.foliage || species.empty()) return;
     auto& done = spawnedTiles[body.name];
@@ -709,10 +705,7 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             const Species& s = species[fit[(size_t)(Rand01(h) * fit.size()) % fit.size()]];
             if (s.hostile && Vector3Distance(Vector3Scale(centre, pf.radius), Vector3Scale(StartDir(body, pf), pf.radius)) < 500.0f) continue; // a safe start
             Vector3 at; float e;
-            double c0, c1; int n0, n1; Tmp2824Cells(c0, n0); const auto t0 = std::chrono::steady_clock::now();
-            const bool tmpG = Ground(body, pf, centre, at, e);
-            Tmp2824Cells(c1, n1); if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 0.05) fprintf(stderr, "TMP2824 herd ground %.0f ms, cells %d %.0f ms\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1000, n1 - n0, c1 - c0);
-            if (!tmpG || e > 900.0f) continue; // no herds at sea or above the tree line
+            if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
             if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd centred near a player
             const size_t first = animals.size();
@@ -1703,7 +1696,6 @@ void ProbeMove(const MoveReq& r, MoveRes& o) {
 }
 // Work items 0..n-1 on the main thread and up to 6 pool workers: the main thread takes items too, so it never waits on a
 // worker still busy with a chunk build, only on items already started. Late helpers find nothing left and return.
-double tmpCpu() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 template <class F> void AiParallelFor(int n, F f) {
     static const bool on = !(getenv("RAYLIBGAME_AI_THREADS") && getenv("RAYLIBGAME_AI_THREADS")[0] == '0');
     if (!on || n < 24) { for (int k = 0; k < n; ++k) f(k); return; }
@@ -1720,13 +1712,8 @@ template <class F> void AiParallelFor(int n, F f) {
     };
     const int helpers = std::min(6, n / kChunk - 1);
     for (int h = 0; h < helpers; ++h) WorldJobs().submit(-1e30f, work);
-    const auto t0 = std::chrono::steady_clock::now(); const double c0 = tmpCpu(); double g0, g1; int gn0, gn1; Tmp2824Gathers(g0, gn0);
     work();
-    const auto t1 = std::chrono::steady_clock::now(); const double c1 = tmpCpu(); Tmp2824Gathers(g1, gn1);
     while (sh->done.load() < n) std::this_thread::yield();
-    const auto t2 = std::chrono::steady_clock::now();
-    if (t2 - t0 > std::chrono::milliseconds(100)) fprintf(stderr, "TMP2824 par n %d: main work %.0f ms (cpu %.0f, gathers %d %.0f ms), wait %.0f ms\n", n,
-        std::chrono::duration<double, std::milli>(t1 - t0).count(), c1 - c0, gn1 - gn0, g1 - g0, std::chrono::duration<double, std::milli>(t2 - t1).count());
 }
 
 // An animal placed at a body-local point as it is (a cave floor), not dropped from above as Animals_Spawn does.
@@ -2948,11 +2935,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     const auto tProbe0 = std::chrono::steady_clock::now(); // (#1650)
     // (#1650 slice 3) Pass 2: the probes, in parallel.
     std::vector<MoveRes> moveRes(moveReqs.size());
-    { PROFILE_SCOPE("creatures: probes"); double g0, g1; int gn0, gn1; Tmp2824Gathers(g0, gn0); const double c0 = tmpCpu(); const auto t0 = std::chrono::steady_clock::now();
-      AiParallelFor((int)moveReqs.size(), [&](int k) { ProbeMove(moveReqs[k], moveRes[k]); });
-      const double w = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); Tmp2824Gathers(g1, gn1);
-      if (w > 100) { int cells = 0; std::vector<uint64_t> seen; for (const auto& m : moveReqs) { const uint64_t k = ((uint64_t)(int)floorf(m.curPos.x / 256) << 42) ^ ((uint64_t)((int)floorf(m.curPos.y / 256) & 0x1fffff) << 21) ^ (uint64_t)((int)floorf(m.curPos.z / 256) & 0x1fffff); if (std::find(seen.begin(), seen.end(), k) == seen.end()) { seen.push_back(k); ++cells; } }
-        int sw = 0; fprintf(stderr, "TMP2824 probes n %d in %d cells: %.0f ms, cpu %.0f, gathers %d %.0f ms\n", (int)moveReqs.size(), cells, w, tmpCpu() - c0, gn1 - gn0, g1 - g0); } }
+    { PROFILE_SCOPE("creatures: probes"); AiParallelFor((int)moveReqs.size(), [&](int k) { ProbeMove(moveReqs[k], moveRes[k]); }); }
     // Pass 3: applied in the loop's order on this thread (the path search is one shared search).
     std::unordered_map<uint64_t, int> indexOfNet;
     if (!moveReqs.empty()) { indexOfNet.reserve(animals.size()); for (size_t k = 0; k < animals.size(); ++k) indexOfNet[animals[k].netId] = (int)k; }
