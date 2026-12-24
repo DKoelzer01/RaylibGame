@@ -3053,6 +3053,13 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
     auto fuelOf = [&](int fuel) { auto it = fuelTicks.find(fuel); return it != fuelTicks.end() ? it->second : 200; };
     long long t = t0, logCrafts = 0;
     int segment = 0;
+    // (#5975) Far, only wheels and windmills turn shafts: nothing steps boilers or draws a motor's EU, so no source, no work.
+    std::vector<int> shaftParts, freePermille(nm, 0);
+    for (const Machine& m : ps.machines) if (Def(m.type).power == Power::Rotation && !m.capPerWindow.empty()) shaftParts.push_back(m.part);
+    if (!shaftParts.empty()) {
+        const std::vector<int> permille = ps.rot.FreeSourcePermille(shaftParts);
+        for (size_t k = 0; k < shaftParts.size(); ++k) freePermille[ps.byPart.at(shaftParts[k])] = permille[k];
+    }
     for (; segment < kMaxSegments && t < t1; ++segment) {
         // Stocks and rooms now: per net and item (chests), per machine and item (own slots).
         std::map<std::pair<int, int>, long long> chestStock, chestRoom;
@@ -3098,10 +3105,12 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 continue;
             }
             if (m.fire == kFireOut) continue;
+            if (def.power == Power::Rotation && !m.capPerWindow.empty() && freePermille[mi] <= 0) { ps.machines[mi].status = MachineStatus::NoPower; continue; } // (#5975)
             for (const auto& [recipe, cap] : m.capPerWindow) {
                 if (cap <= 0) continue;
                 const Recipe& r = tables.recipes[recipe];
                 SumNode n{ mi, recipe, std::min<long long>((long long)cap * kFix / kCapTicks, kFix / std::max(1, TicksOf(m, r))) };
+                if (def.power == Power::Rotation) n.rate = std::min(n.rate, (long long)freePermille[mi] * (kFix / 1000) / std::max(1, TicksOf(m, r))); // (#5975)
                 if (def.power == Power::Fuel) {
                     n.fuelItem = m.fuel.count > 0 ? m.fuel.item : -1;
                     for (int f : def.fuels) if (n.fuelItem < 0 && chestStock.count({ netOf(mi), f })) n.fuelItem = f;
