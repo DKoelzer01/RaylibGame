@@ -7,6 +7,7 @@
 #include "s0surface.h"
 #include "s0world.h"
 #include "voxel.h"
+#include "waterfalls.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -44,14 +45,30 @@ struct State {
     uint64_t generation = 0;
 } S;
 
-void SetSource() {
+// (#5985 slice 4) The channel with a step kFallX m east of the start: 1 m of water 4.5 m over the pool east of it.
+constexpr int kFallX = 40;
+struct StepChannel : s0sites::ColumnSource {
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
+                const bool wet = y >= -12 && y < 12, upper = x < kFallX;
+                s0sites::Column c;
+                c.bedUm = !wet ? 13000000 : upper ? 9000000 : 5000000;
+                c.depthUm = !wet ? 0 : upper ? 1500000 : 500000;
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+
+template <class Water = Channel> void SetSource() {
     s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
         const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
         const float floor = a.radius + pf->elevation(a.up) - 5.0f;
         if (!S.haveAnchor) S.anchor = a;
         S.haveAnchor = true;
         return [floor](s0world::Region& r, std::string&) {
-            r.source = std::make_shared<Channel>();
+            r.source = std::make_shared<Water>();
             r.cfg.regionNx = r.cfg.regionNy = kRegion;
             r.cfg.layers = 16;
             r.floorRadius = floor;
@@ -223,6 +240,47 @@ SCENARIO("world/s0-window-draw") {
         c.metric("s0 window worker build max (ms)", st.maxBuildMs, "ms");
         c.metric("s0 window upload max per frame (MB)", st.maxFrameMB, "MB");
         Cost(c, "in all");
+        s0world::SetMaker(nullptr);
+        return true;
+    });
+}
+
+SCENARIO("world/s0-window-falls") {
+    s.tags = { "world", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.timeout = 600.0;
+    s.needsRender = true;
+    // over the pool, looking back at the step, from the player's place x m east of the start
+    static const auto look = [](ScenarioCtx& c, float x) {
+        c.camera(OnGround(c, x + (float)kFallX + 18.0f, -14.0f, 12.0f), OnGround(c, x + (float)kFallX, 0.0f, 2.0f), S.anchor.up);
+    };
+    s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
+        S = State{};
+        s0surface::gNoWindowTilesForTest = false;
+        AtStart(c);
+        SetSource<StepChannel>();
+        return true;
+    });
+    s.step("the window's fall is drawn", 300.0, [](ScenarioCtx& c) {
+        if (!S.haveAnchor) { AtStart(c); return false; }
+        look(c, 0.0f);
+        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 2.0) return false;
+        c.check("a window fall is drawn", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
+        c.shot("1_window_fall", 100.0);
+        S.originX = s0world::Active()->view().originX;
+        S.generation = s0surface::Window().generation;
+        return true;
+    });
+    s.step("and after a window move", 200.0, [](ScenarioCtx& c) {
+        c.camera(OnGround(c, kStepM, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up); // the player moves east
+        const s0surface::WindowStats& st = s0surface::Window();
+        if (s0world::Active()->view().originX <= S.originX || st.generation == S.generation || c.t < 2.0) return false;
+        const s0surface::Falls f = s0surface::WindowFalls();
+        c.check("the rebuilt mesh has its sheet", f.sheets && !f.sheets->empty(), std::to_string(f.sheets ? f.sheets->size() : 0));
+        c.check("a window fall is drawn after the move", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
+        c.shot("2_after_the_move", 100.0);
         s0world::SetMaker(nullptr);
         return true;
     });

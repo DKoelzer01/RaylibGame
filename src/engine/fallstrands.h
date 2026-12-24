@@ -83,6 +83,10 @@ struct Fall {
 };
 using Landed = std::map<uint32_t, Fall>;
 
+// (#5985) The box is now di columns east and dj north of where it was (same floor), nx x ny of cellM: the falls kept in
+// `landed` move with it. Dropped: those with a lip that left the box, and those from after `tick` (another count's).
+void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t tick);
+
 // groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed);

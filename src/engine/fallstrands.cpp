@@ -49,6 +49,26 @@ Path Resample(const std::vector<Point>& line) {
 
 } // namespace
 
+void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t tick) {
+    const auto moved = [&](uint32_t key, uint32_t& to) {
+        const int i = (int)(key & 0x3fffu) - di, j = (int)(key >> 14 & 0x3fffu) - dj, face = (int)(key >> 28);
+        if (i < 0 || j < 0 || i >= nx || j >= ny) return false;
+        to = LipKey(i, j, face);
+        return true;
+    };
+    Landed out;
+    for (auto& [key, fall] : landed) {
+        uint32_t to = 0;
+        bool keep = fall.tick <= tick && moved(key, to);
+        for (uint32_t& lip : fall.lips) keep = keep && moved(lip, lip);
+        if (!keep) continue;
+        const float shift = (AlongY((uint8_t)(key >> 28)) ? di : dj) * cellM; // the path's flow is along the face's axis
+        for (Point& p : fall.path) p.flow -= shift;
+        out[to] = std::move(fall);
+    }
+    landed = std::move(out);
+}
+
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed) {
     // water is drawn as drawn ground plus depth: what that adds to a height over the solver's bed of column (i, j)
     const auto lift = [&](int i, int j) {
@@ -349,6 +369,26 @@ TEST(FallStrands, LandedStaysOverAShortGapAndADryFallGoesAtOnce) {
     s.drop.clear(); // the lip dries
     EXPECT_TRUE(fallstrands::Build(s, {}, landed).empty());
     EXPECT_TRUE(landed.empty());
+}
+
+// (#5985) The walking window moves: a held fall stays where it is on the planet, one whose lip left the box goes.
+TEST(FallStrands, AHeldFallMovesWithTheBox) {
+    s0snap::Snapshot s = TwoSteps();
+    for (int j = 0; j < 3; ++j) AddDrop(s, 8, j);
+    fallstrands::Landed landed;
+    s.tick = 100;
+    const auto was = fallstrands::Build(s, {}, landed);
+    ASSERT_EQ(was.size(), 1u);
+    fallstrands::Landed moved = landed;
+    fallstrands::Move(moved, 3, 1, s.cellM, s.nx, s.ny, 101);
+    ASSERT_EQ(moved.size(), 2u); // row 0 left the box
+    const fallstrands::Fall &a = landed.at(fallstrands::LipKey(8, 1, s0snap::kWest)), &b = moved.at(fallstrands::LipKey(5, 0, s0snap::kWest));
+    EXPECT_FLOAT_EQ(b.path[1].flow, a.path[1].flow - 3.0f * s.cellM);
+    EXPECT_FLOAT_EQ(b.path[1].z, a.path[1].z);
+    ASSERT_EQ(b.lips.size(), a.lips.size());
+    EXPECT_EQ(b.lips.front(), fallstrands::LipKey(5, 0, s0snap::kWest));
+    fallstrands::Move(moved, 0, 0, s.cellM, s.nx, s.ny, 99); // ticks restarted
+    EXPECT_TRUE(moved.empty());
 }
 
 TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {
