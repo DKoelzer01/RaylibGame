@@ -494,7 +494,7 @@ SCENARIO("world/s0-captures-dam") {
             for (int i = kI0; i < kI1; ++i) deepest = std::max(deepest, spot.snapshot().at(i, j).depthM);
         const double simS = (double)(spot.water().tickNo() - st->tick0) * 0.025; // since the wall was placed
         // 4.5 m behind the wall: before the river goes over the banks (5 m) and fills the bed again.
-        if (deepest >= 0.01f && simS < 1200.0 && c.t < 600.0 && spot.snapshot().at(kBehindI, kHalf).depthM < 4.5f) {
+        if (deepest >= 0.01f && simS < 1200.0 && c.t < 300.0 && spot.snapshot().at(kBehindI, kHalf).depthM < 4.5f) {
             for (int k = 0; k < 8; ++k) s0spot::Frame(c.world, 0.05);
             NoteBoxes(c, *st, spot);
             return false;
