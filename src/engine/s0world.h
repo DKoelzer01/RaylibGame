@@ -261,6 +261,10 @@ void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the
 // Multiplayer is old water whatever the world says (Frame: single player only), so joiners get nothing on the wire.
 inline constexpr bool kNewWorldS0 = false;
 void SetWorldSetting(bool on); // the world in play: a new one (main.cpp), a loaded one (the save's extras)
+// The switch of a world as it starts: one not read from a save gets `on`, a loaded one keeps its own
+inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
+    if (!fromSave) SetWorldSetting(on);
+}
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
 // Once per frame after the frame's sim steps; body null: no ground near. Off without Enabled() or when not single player.

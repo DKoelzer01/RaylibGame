@@ -2130,7 +2130,7 @@ int main(int argc, char** argv)
     }
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
     // (#4176) The S0 switch of a world not read from a save (a new host's too); a loaded one keeps its own.
-    if (!hostLoaded && !loadedAtStart) s0world::SetWorldSetting(s0world::kNewWorldS0);
+    s0world::StartWorldSetting(hostLoaded || loadedAtStart);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
     if (!bench) Settings_Load();
     Settings_PrintInEffect(); // (#5170)
@@ -15256,7 +15256,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
-                        s0world::SetWorldSetting(s0world::kNewWorldS0); // (#4176)
+                        s0world::StartWorldSetting(false); // (#4176)
                         World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }

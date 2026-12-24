@@ -2122,6 +2122,60 @@ TEST(S0World, ADugAndFilledPitLoadsColumnForColumn) {
     EXPECT_EQ(again.site()->massErrorUm(), 0);
 }
 
+namespace {
+
+// the lake with a wall 3 columns thick built across it, and a bed dug out of it: what a hosted session leaves in the terrain
+Column LakeWalledAndDug(int i, int j) {
+    Column c = Lake(i, j);
+    if (i >= kMid - 2 && i < kMid + 1 && j >= kMid - 10 && j < kMid) c.bedUm = 7000000; // over the water
+    if (i >= kMid + 4 && i < kMid + 7 && j >= kMid + 4 && j < kMid + 7) c.bedUm = 1000000;
+    return c;
+}
+
+} // namespace
+
+// (#6067) Saved solo, hosted (the file stays), loaded solo over changed ground: no water stands in the wall or on it.
+TEST(S0World, GroundChangedWhileHostedIsAppliedToTheSavedWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm();
+    const std::vector<int64_t> before = Columns(*w.site());
+    const int64_t dugBefore = w.site()->waterUm(kMid + 5, kMid + 5), walled = w.site()->waterUm(kMid - 1, kMid - 5);
+    ASSERT_GT(walled, 1000000);
+    s0world::World again(MakerOf(LakeWalledAndDug));
+    Reload(w, again, "s0world-hosted.s0");
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Host;
+    again.Step(a, Player(kMid), 0.0);
+    gNetRole = was;
+    ASSERT_EQ(again.site(), nullptr) << "hosted: no S0";
+    again.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(again.site(), nullptr);
+    const s0sites::Site& s = *again.site();
+    EXPECT_EQ(s.totalUm(), had);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    for (int j = kMid - 10; j < kMid; ++j)
+        for (int i = kMid - 2; i < kMid + 1; ++i) EXPECT_EQ(s.waterUm(i, j), 0) << i << ", " << j;
+    EXPECT_GT(s.waterUm(kMid - 3, kMid - 5), before[(size_t)(27 * 64 + 29)]) << "moved beside the wall";
+    EXPECT_EQ(s.waterUm(kMid + 5, kMid + 5), dugBefore) << "a dug bed keeps its water";
+    EXPECT_EQ(s.waterUm(kMid + 20, kMid), 0) << "none on the shore";
+}
+
+// (#6067) A new world gets the switch, a loaded one keeps its own.
+TEST(S0World, ANewWorldGetsTheSwitch) {
+    const bool was = s0world::WorldSetting();
+    s0world::SetWorldSetting(false);
+    s0world::StartWorldSetting(true, true);
+    EXPECT_FALSE(s0world::WorldSetting()) << "from a save";
+    s0world::StartWorldSetting(false, true);
+    EXPECT_TRUE(s0world::WorldSetting());
+    s0world::StartWorldSetting(false);
+    EXPECT_EQ(s0world::WorldSetting(), s0world::kNewWorldS0);
+    s0world::SetWorldSetting(was);
+}
+
 // (#5863) Site edits are not in the sidecar: after a load the rock comes from the source, made from the body's saved edits.
 TEST(S0World, ADigSurvivesASaveAndLoad) {
     HomeBody ta;

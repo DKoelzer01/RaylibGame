@@ -25,9 +25,12 @@
 // stand. It opens when the floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot
 // rise to meet the surface.) A mouth dug at run time stays shut in the window until the next build, which refuses or opens it.
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
-// Saving (SaveSite, below): only each column's water and the ledger. A loaded site starts with all its water at rest in the
+// Saving (SaveSite, below): only each column's water, the bed it stood on and the ledger. A loaded site starts with all its water at rest in the
 // store: momentum, 3D boxes, falling water, where water stood in a column, film drying clocks and the tick are lost.
 // Changed rock (setColumns) is not saved either: after a load its owner sends it again, before the first update().
+// A stored column whose ground has risen since its water was kept (a wall built while S0 was off, as when hosting) is loaded
+// with that much less, up to all of it, and the rest goes to the water round it (swe::Hybrid::pourAroundUm). A dug one keeps
+// its water.
 // Nothing in the game calls it yet: there is no terrain adapter and no chunk cache.
 //
 // Columns are region columns (i east, j north), heights micrometres above the region's floor, water volumes column
@@ -241,6 +244,7 @@ private:
     struct Tile {                     // 16 x 16 columns of the store
         std::array<int64_t, 256> um{};
         std::bitset<256> seen;
+        std::array<int64_t, 256> bed{}; // the true bed um was last kept over
     };
 
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
@@ -256,6 +260,8 @@ private:
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
+    // at a load: per window column, the water that leaves it and the surface it had; moved aside (empties `off`)
+    void pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
     void submit();               // pend's build, on a job
     void trySwap(int px, int py); // at pend's tick: swaps it in, or drops it
