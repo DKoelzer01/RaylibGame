@@ -1541,7 +1541,18 @@ TEST(S0World, TheViewHasTheDrawnGroundWithEdits) {
 TEST(S0World, TheViewSaysWhichColumnsAreLoaded) {
     HomeBody ta;
     Planetoid& a = ta.p;
-    s0world::World w(MakerOf(Lake));
+    s0world::World w(MakerOf([](int i, int j) { // a river flowing west: the open side beside it is walls
+        Column c;
+        const bool river = j >= kMid - 2 && j < kMid + 4;
+        c.bedUm = river ? 4000000 : 6000000;
+        if (!river) return c;
+        c.depthUm = 500000;
+        c.flow = s0sites::Flow::West;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        return c;
+    }));
     EXPECT_EQ(w.view().loaded, nullptr);
     w.Step(a, Player(kMid), 0.0);
     const s0world::View v = w.view();
@@ -1555,7 +1566,7 @@ TEST(S0World, TheViewSaysWhichColumnsAreLoaded) {
             walls += !is;
         }
     EXPECT_EQ(off, 0);
-    EXPECT_GT(walls, 0) << "the outer ring";
+    EXPECT_GT(walls, 0) << "beside the river on the open side";
 }
 
 TEST(S0World, TheViewHasTheCountedWater) {
