@@ -3397,6 +3397,7 @@ namespace {
             const Vector3 at = plot ? plot->toBody(cellCentre) : anchor; // (a new plot: the part sits on its anchor)
             if (!InBuildReach(world, rm, q.body, at, p->scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
             if (ClaimBlocks(session, p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // (#343)
+            if (const std::string mix = plot ? Alchemy_PlaceRefusal(p->id, *plot, part) : std::string(); !mix.empty()) { SendMsg(conn, MsgChat{ 0, mix }); RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3682)
             const char* item = PartItem(part);
             if (part.type == PartType::Farmland) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#1085) farmland is tilled ground now (a till edit), not a part
             const int cost = PartCostCount(part.type);
