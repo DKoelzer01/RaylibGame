@@ -79,7 +79,7 @@ void Tracker::Read(const PlotSet* plots, const Place& place, int maxCells) {
         for (const Int3& c : *cells) {
             const auto ref = pl.cells.find(c);
             if (ref == pl.cells.end() || !Solid(ref->second.shape)) continue;
-            if (pl.parts[ref->second.part].type == PartType::WaterWheel) continue; // (#6008) it stands in the water it reads
+            if (PartS0Water(pl.parts[ref->second.part].type) == S0Water::Open) continue; // (#6008) no wall there
             const Vector3 mid{ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize };
             int i, j;
             int64_t z, unused;
@@ -330,13 +330,16 @@ s0spot::Inputs Channel() {
 
 struct Race { std::vector<int64_t> waterUm; int rpm = 0; bool underwater = false; };
 
-// The channel after 150 s; with `wheel`, a water wheel in row 8, axis across the flow, its bottom on the bed.
-Race RunChannel(bool wheel) {
+// The channel after 150 s. PartType::Count: nothing in it. A water wheel stands in row 8, axis across the flow, its bottom
+// on the bed; any other kind is a line of four cells across the channel, on the bed.
+Race RunChannel(PartType type) {
     Planetoid body("race", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
     body.plots = std::make_unique<PlotSet>();
     const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), kFloor + 4.24f); // x 24, y 8
     Plot* pl = body.plots->createAt(1, at, { 0, 0, -1 });
-    if (wheel) EXPECT_GE(pl->place(Part{ PartType::WaterWheel, { -1, 0, 0 }, 0, 0 }), 0);
+    if (type == PartType::WaterWheel) EXPECT_GE(pl->place(Part{ type, { -1, 0, 0 }, 0, 0 }), 0);
+    else if (type != PartType::Count)
+        for (int k = -2; k < 2; ++k) EXPECT_GE(pl->place(Part{ type, { 0, 0, k }, 0, 0 }), 0);
     auto owned = std::make_unique<s0spot::Spot>(Channel());
     s0spot::Spot& spot = *owned;
     s0spot::Install(std::move(owned), body.id);
@@ -358,10 +361,41 @@ Race RunChannel(bool wheel) {
 
 // (#6008) A water wheel is not S0 ground: the channel it stands in flows as without it, and its dip point reads the flow.
 TEST(S0Parts, AWaterWheelDoesNotDamItsRace) {
-    const Race open = RunChannel(false), with = RunChannel(true);
+    const Race open = RunChannel(PartType::Count), with = RunChannel(PartType::WaterWheel);
     EXPECT_EQ(with.waterUm, open.waterUm);
     EXPECT_TRUE(with.underwater);
     EXPECT_EQ(with.rpm, open.rpm);
     EXPECT_NE(with.rpm, 0);
+}
+
+// (#6008) A line of pipes or shafts across the channel leaves its water as it was; a line of cubes holds some back.
+TEST(S0Parts, APipeOrAShaftDoesNotDamAChannel) {
+    const Race open = RunChannel(PartType::Count);
+    EXPECT_NE(RunChannel(PartType::Cube).waterUm, open.waterUm);
+    EXPECT_EQ(RunChannel(PartType::Pipe).waterUm, open.waterUm);
+    EXPECT_EQ(RunChannel(PartType::Shaft).waterUm, open.waterUm);
+}
+
+// (#6008) Every part kind reaches S0's rock exactly when PartS0Water does not list it as Open and a cell of it is solid.
+TEST(S0Parts, EveryPartKindHoldsWaterAsListed) {
+    const s0spot::Spot spot(Flat());
+    const s0parts::Place place = [&](Vector3 l, int& i, int& j, int64_t& z) { return spot.ColumnAt(l, i, j, z); };
+    std::vector<PartType> flatWalls; // listed as a wall, yet no cell holds its centre
+    for (int t = 0; t < (int)PartType::Count; ++t) {
+        const PartType type = (PartType)t;
+        SCOPED_TRACE(PartSaveName(type));
+        PlotSet plots;
+        Plot* pl = plots.createAt(1, Over(8.25f, 8.0f, 5.0f));
+        ASSERT_NE(pl, nullptr);
+        ASSERT_GE(pl->place(Part{ type, { 0, 0, 0 }, 0, 0 }), 0);
+        bool solid = false;
+        for (const auto& cell : pl->cells) solid = solid || s0parts::Solid(cell.second.shape);
+        s0parts::Tracker tracker;
+        tracker.Read(&plots, place, 1000);
+        const bool holds = !tracker.Next(256).empty();
+        EXPECT_EQ(holds, solid && PartS0Water(type) != S0Water::Open);
+        if (PartS0Water(type) == S0Water::Wall && !solid) flatWalls.push_back(type);
+    }
+    EXPECT_TRUE(flatWalls.empty()) << flatWalls.size() << ", first " << PartSaveName(flatWalls.front());
 }
 #endif
