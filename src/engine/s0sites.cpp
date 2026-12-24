@@ -15,6 +15,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
+#include <sys/resource.h>
 
 namespace s0sites {
 namespace {
@@ -1172,6 +1174,7 @@ void Site::swapIn(Built b) {
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
     swapMs = MsSince(start);
+    if (getenv("S0PROF")) printf("PROF SWAP %.2f ms, keep %d, whole %d, boxes %d, build %.0f ms\n", swapMs, (int)!keep.empty(), (int)b.whole, h->boxCount(), buildMs);
 }
 
 // Columns side by side share their water (a thick wall's middle one has no water next to it).
@@ -1232,8 +1235,21 @@ void Site::settle(int i, int j) {
 void Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return;
     const auto T0 = std::chrono::steady_clock::now();
+    swe::StepProf prof;
+    h->g.setProf(&prof);
+    rusage r0{}, r1{};
+    getrusage(RUSAGE_THREAD, &r0);
     PushSources(h->g, srcs, 1);
     h->tick();
+    getrusage(RUSAGE_THREAD, &r1);
+    h->g.setProf(nullptr);
+    {
+        int64_t wall = 0, busy = 0, mx = 0, lag = 0, join = 0;
+        for (int k = 0; k < 5; ++k) wall += prof.wallNs[k], busy += prof.busyNs[k], mx += prof.maxPartNs[k], lag += prof.startLagNs[k], join += prof.joinNs[k];
+        if (getenv("S0PROF")) printf("PROF grid: substeps %lld tiles %lld wall %.2f busy %.2f maxpart %.2f startlag %.2f join %.2f build %.2f ledger %.2f step %.2f ms; faults %ld csw %ld/%ld\n",
+            (long long)prof.substeps, (long long)prof.tilesProc, wall * 1e-6, busy * 1e-6, mx * 1e-6, lag * 1e-6, join * 1e-6, prof.buildNs * 1e-6, prof.ledgerNs * 1e-6, prof.stepNs * 1e-6,
+            r1.ru_minflt - r0.ru_minflt, r1.ru_nvcsw - r0.ru_nvcsw, r1.ru_nivcsw - r0.ru_nivcsw);
+    }
     const auto T1 = std::chrono::steady_clock::now();
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
