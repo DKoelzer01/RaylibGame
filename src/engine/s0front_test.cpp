@@ -33,6 +33,7 @@ constexpr double kTick = 0.025;
 // what the studies change: the depth behind the plug, Manning's n (E4) everywhere, the reference's trench walls rough too
 struct Setup { double depth = 4.0; int nE4 = 300; double wallsApart = 0; };
 thread_local Setup gSet;
+using Params = Setup;
 constexpr int64_t kM = 1000000;
 constexpr int kTicks = 240;                      // 6 s
 
@@ -363,14 +364,14 @@ Trace RunCells(const Shape& s, int r, int64_t* err) {
 }
 } // namespace
 TEST(S0Front, BoxStudy) {
-    struct Case { std::string name; Shape s; bool oneRow; Setup set; int x, mode; Trace t; int64_t err = 0; };
+    struct Case { std::string name; Shape s; bool oneRow; Params set; int x, mode; Trace t; int64_t err = 0; };
     std::vector<Case> cs;
     for (int n : { 0, 300 })
         for (int w : { 0, 3, 6, 12 }) {
             const Shape s = w ? Wide(w) : Shape(Dam);
             auto add = [&](const char* what, int x, int mode, double walls = 0) {
                 char b[128]; std::snprintf(b, sizeof b, "n %3d %s %2d | %-22s", n, w ? "trench" : "dam   ", w, what);
-                cs.push_back({ b, s, w == 0, Setup{ 4.0, n, walls }, x, mode, {}, 0 });
+                cs.push_back({ b, s, w == 0, Params{ 4.0, n, walls }, x, mode, {}, 0 });
             };
             add("reference", 0, w == 0 ? 20 : 4);
             if (w && n) add("reference rough walls", 0, 4, w);
