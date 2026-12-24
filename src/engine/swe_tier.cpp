@@ -1,5 +1,8 @@
 // (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask, its triggers and the automatic voxel box (swe_tier.h).
 #include "swe_tier.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 
 #include "jobsystem.h"
 #include "utils/logger.h"
@@ -1420,6 +1423,7 @@ void Hybrid::tick() {
             }
     }
     drops.erase(std::remove_if(drops.begin(), drops.end(), [&](const Drop& d) { return d.apply <= tickN; }), drops.end());
+    const auto T0 = std::chrono::steady_clock::now(); const int boxes0 = (int)boxes.size();
     auto check = [&]() { worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm())); };
     if (!boxes.empty()) {
         int64_t rem = 25000;
@@ -1441,8 +1445,13 @@ void Hybrid::tick() {
         check();
     }
     ++tickN;
+    const auto T1 = std::chrono::steady_clock::now(); const int64_t pr0 = nProbed, rb0 = nRebuild;
     evaluate();
+    const auto T2 = std::chrono::steady_clock::now();
     check();
+    if (getenv("S0PROF")) printf("PROF htick: step %.2f evaluate %.2f ledger %.2f ms; probed %lld, boxes %d->%d, rebuilds %lld\n",
+        std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(T2 - T1).count(),
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T2).count(), (long long)(nProbed - pr0), boxes0, (int)boxes.size(), (long long)(nRebuild - rb0));
 }
 
 Ledger3 Hybrid::ledgerSum() const {

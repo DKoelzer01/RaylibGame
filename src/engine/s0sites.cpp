@@ -1231,8 +1231,10 @@ void Site::settle(int i, int j) {
 
 void Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return;
+    const auto T0 = std::chrono::steady_clock::now();
     PushSources(h->g, srcs, 1);
     h->tick();
+    const auto T1 = std::chrono::steady_clock::now();
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
@@ -1241,6 +1243,9 @@ void Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    if (getenv("S0PROF")) printf("PROF site: tick %llu: htick %.2f settle %.2f ms, water tiles %d, awake %d, processed %zu\n", (unsigned long long)h->tickNo(),
+        std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T1).count(),
+        (int)std::count(tiles.begin(), tiles.end(), 1), h->g.awakeTiles(), (size_t)0);
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
@@ -2451,6 +2456,32 @@ TEST(S0Sites, AMovedWindowSettlesOnlyItsStrip) {
     EXPECT_LT(worst, 0.05);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+}
+
+TEST(S0Sites, ScratchFirstTick) {
+    Config c = Small();
+    c.window = 256;
+    c.moveAt = 32;
+    c.layers = 64;
+    c.settleMaxTicks = 48000;
+    c.swapTicks = 40;
+    JobSystem js(7);
+    Site s(c, std::make_shared<FnSource>(FallRiver(280)), &js);
+    while (!s.window()) { s.update(232, 140); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    for (int t = 0; t < 200; ++t) s.tick();
+    setenv("S0PROF", "1", 1);
+    for (const int to : { 296, 232, 296 }) {
+        for (int t = 0; t < 3; ++t) s.tick();
+        const int moves = s.moves();
+        std::printf("PROF move to %d\n", to);
+        while (s.moves() == moves) {
+            s.update(to, 140);
+            if (!s.overdue()) { unsetenv("S0PROF"); s.tick(); setenv("S0PROF", "1", 1); } else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::printf("PROF swapped, swap %.2f ms, build %.0f ms\n", s.lastSwapMs(), s.lastBuildMs());
+        for (int t = 0; t < 5; ++t) s.tick();
+    }
+    unsetenv("S0PROF");
 }
 
 // A dig and a wall made while the window settles: in it when it opens, no water lost.
