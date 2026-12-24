@@ -71,29 +71,30 @@ case "${1:-}" in
             echo "fetch_deps: opus cached"
         else
             rm -rf "$DIR/opus"
-            rm -f "$DIR/.opus.tar.gz.part"
+            part="$DIR/.opus.tar.gz.part.$$"
+            rm -f "$part"
             # A failed download must leave no $DIR/opus and no .ci-tag.
-            if ! curl -fL --retry 3 -o "$DIR/.opus.tar.gz.part" "$url"; then
-                rm -f "$DIR/.opus.tar.gz.part"
+            if ! curl -fL --retry 3 --retry-all-errors -o "$part" "$url"; then
+                rm -f "$part"
                 echo "fetch_deps: opus download failed"
                 exit 1
             fi
-            if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$DIR/.opus.tar.gz.part" | awk '{print $1}')"
-            else actual="$(shasum -a 256 "$DIR/.opus.tar.gz.part" | awk '{print $1}')"; fi
+            if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$part" | awk '{print $1}')"
+            else actual="$(shasum -a 256 "$part" | awk '{print $1}')"; fi
             if [ "$actual" != "$hash" ]; then
-                rm -f "$DIR/.opus.tar.gz.part"
+                rm -f "$part"
                 echo "fetch_deps: opus hash mismatch"
                 exit 1
             fi
             extract="$(mktemp -d "$DIR/.opus-extract.XXXXXX")"
-            if ! tar --force-local -xzf "$DIR/.opus.tar.gz.part" -C "$extract" --strip-components=1; then
+            if ! tar --force-local -xzf "$part" -C "$extract" --strip-components=1; then
                 rm -rf "$extract"
-                rm -f "$DIR/.opus.tar.gz.part"
+                rm -f "$part"
                 echo "fetch_deps: opus extract failed"
                 exit 1
             fi
-            rm -f "$DIR/.opus.tar.gz.part"
-            mv "$extract" "$DIR/opus"
-            echo "$url $hash" > "$DIR/opus/.ci-tag"
+            rm -f "$part"
+            echo "$url $hash" > "$extract/.ci-tag"
+            if mv -T "$extract" "$DIR/opus" 2>/dev/null; then :; else rm -rf "$extract"; [ -f "$DIR/opus/.ci-tag" ] && [ "$(cat "$DIR/opus/.ci-tag")" = "$url $hash" ] || { echo "fetch_deps: opus install race lost"; exit 1; }; fi
         fi ;;
 esac

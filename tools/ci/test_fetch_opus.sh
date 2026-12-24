@@ -85,5 +85,22 @@ else
   echo "ok   wrong-hash"
 fi
 
+# Case 4: concurrent (4 parallel fetches into fresh DIR must all succeed, no nesting)
+cases=$((cases + 1))
+rm -rf "$tmp/deps-par"
+pids=()
+for i in 1 2 3 4; do
+  FETCH_DEPS_CMAKE="$tmp/CMakeLists.txt" FETCH_DEPS_NAMES=opus bash "$SCRIPT" "$tmp/deps-par" > /dev/null 2>&1 &
+  pids+=($!)
+done
+all_ok=1
+for pid in "${pids[@]}"; do wait "$pid" || all_ok=0; done
+if [ "$all_ok" = 1 ] && [ -f "$tmp/deps-par/opus/CMakeLists.txt" ] && [ ! -e "$tmp/deps-par/opus/opus" ] && [ -f "$tmp/deps-par/opus/.ci-tag" ] && [ "$(cat "$tmp/deps-par/opus/.ci-tag")" = "$url $real_hash" ]; then
+  echo "ok   concurrent"
+else
+  echo "FAIL concurrent (exit code, nesting, or .ci-tag)"
+  fails=$((fails + 1))
+fi
+
 echo "test_fetch_opus: $cases cases, $fails failures"
 exit $fails

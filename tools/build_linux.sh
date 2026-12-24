@@ -50,6 +50,10 @@ if [ "$INSIDE" = 0 ]; then
     ARGS=(--inside --out /out --jobs "$JOBS"); [ "$GNS" = 0 ] && ARGS+=(--no-gns)
     [ "$FAST" = 1 ] && ARGS+=(--fast); [ "$FAST" = 0 ] && ARGS+=(--o3)
     # RAYLIBGAME_DL_CACHE: host download cache mounted at a fixed in-container path (unset: invocation unchanged).
+    if [ -n "${RAYLIBGAME_DL_CACHE:-}" ]; then
+        case "$RAYLIBGAME_DL_CACHE" in /*) ;; *) RAYLIBGAME_DL_CACHE="$PWD/$RAYLIBGAME_DL_CACHE" ;; esac
+        mkdir -p "$RAYLIBGAME_DL_CACHE"
+    fi
     DL_ARGS=(); [ -n "${RAYLIBGAME_DL_CACHE:-}" ] && DL_ARGS+=(-e RAYLIBGAME_DL_CACHE=/dl-cache -v "$RAYLIBGAME_DL_CACHE":/dl-cache)
     # As the calling user (files in OUT stay theirs), the source read-only.
     exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e RAYLIBGAME_VERSION="$VERSION" "${DL_ARGS[@]}" \
