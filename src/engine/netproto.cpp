@@ -3056,10 +3056,13 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
     EXPECT_FALSE(RoundTrip(a, b)) << "a negative SU is refused";
     a.view.demand = 384;
 
+    a.view.rotLimit = "steel gearbox"; // (#5966) the last of Rotation::Limited
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_STREQ(b.view.rotLimit, "steel gearbox");
     a.view.rotLimit = "wooden cogwheel"; // (#5636)
     EXPECT_TRUE(RoundTrip(a, b));
     EXPECT_STREQ(b.view.rotLimit, "wooden cogwheel");
-    a.view.rotLimit = "iron gearbox"; // the last of Rotation::Limited
+    a.view.rotLimit = "iron gearbox";
     EXPECT_TRUE(RoundTrip(a, b));
     EXPECT_STREQ(b.view.rotLimit, "iron gearbox");
 

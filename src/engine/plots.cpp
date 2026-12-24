@@ -466,22 +466,25 @@ int BuildMaterialForItem(const char* item) {
     for (int i = 0; i < BuildMaterialCount(); ++i) if (strcmp(kBuildMaterials[i].item, item) == 0) return i;
     return -1;
 }
-const char* IronPartItem(PartType t) { // (#5636)
+const char* MetalPartItem(PartType t, int material) { // (#5636, #5966)
+    if (material != 1 && material != 2) return nullptr;
+    const bool steel = material == 2;
     switch (t) {
-    case PartType::Shaft: return "iron_shaft";
-    case PartType::Cogwheel: return "iron_cogwheel";
-    case PartType::LargeCogwheel: return "iron_large_cogwheel";
-    case PartType::Gearbox: return "iron_gearbox";
+    case PartType::Shaft: return steel ? "steel_shaft" : "iron_shaft";
+    case PartType::Cogwheel: return steel ? "steel_cogwheel" : "iron_cogwheel";
+    case PartType::LargeCogwheel: return steel ? "steel_large_cogwheel" : "iron_large_cogwheel";
+    case PartType::Gearbox: return steel ? "steel_gearbox" : "iron_gearbox";
     default: return nullptr;
     }
 }
-bool IronPart_ItemType(const std::string& item, PartType& t) {
+bool MetalPart_ItemType(const std::string& item, PartType& t, int& material) {
     for (const PartType k : { PartType::Shaft, PartType::Cogwheel, PartType::LargeCogwheel, PartType::Gearbox })
-        if (item == IronPartItem(k)) { t = k; return true; }
+        for (const int m : { 1, 2 })
+            if (item == MetalPartItem(k, m)) { t = k; material = m; return true; }
     return false;
 }
 const char* PartItem(const Part& p) {
-    if (IsIronPart(p)) return IronPartItem(p.type); // (#5636)
+    if (IsMetalPart(p)) return MetalPartItem(p.type, p.material); // (#5636)
     if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
         return GetBuildMaterial(p.material).item;
     if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item; stone brick when out of range
@@ -654,7 +657,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Meteorite: return PatCoal; // dark, pitted
         case PartType::PressurePlate: return PatStone;
         case PartType::GasVent: return PatMetal;
-        case PartType::Gearbox: if (IsIronPart(p)) return PatMetal; return PatPlanks; // (#5636)
+        case PartType::Gearbox: if (IsMetalPart(p)) return PatMetal; return PatPlanks; // (#5636)
         case PartType::StressGauge: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: return PatPlanks; // (#1269) wooden frames
         case PartType::Millstone: return PatStone;
         default: return IsRocketPart(p.type) ? PatHull : PatMachine;
@@ -670,7 +673,7 @@ static Color PlotCellColor(const Part& pp) {
         const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
         color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
     }
-    if (IsIronPart(pp)) color = kIronPartColor; // (#5636)
+    if (IsMetalPart(pp)) color = IsSteelPart(pp) ? kSteelPartColor : kIronPartColor; // (#5636, #5966)
     if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
     if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
     color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
