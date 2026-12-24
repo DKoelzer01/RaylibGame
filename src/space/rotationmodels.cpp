@@ -86,6 +86,11 @@ void DrawPart(PartType t) {
         IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, kWood);
         IB_Cube({ 0.055f, 0, 0 }, { 0.03f, 0.48f, 0.03f }, kLight); // a light stripe: the turning shows
         break;
+    case PartType::GantryShaft: // (#3839) a shaft with teeth along it for the carriage
+        IB_Cylinder({ 0, -0.25f, 0 }, 0.08f, 0.08f, 0.5f, kSteel);
+        for (int k = 0; k < 4; ++k) IB_Cube({ 0, -0.1875f + 0.125f * k, 0 }, { 0.22f, 0.05f, 0.22f }, kDarkWood);
+        IB_Cube({ 0.115f, 0, 0 }, { 0.02f, 0.48f, 0.04f }, kMark); // a red stripe: the turning shows
+        break;
     case PartType::Cogwheel:
         IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, kWood);
         IB_Cylinder({ 0, -0.06f, 0 }, 0.19f, 0.19f, 0.12f, kWood);

@@ -132,6 +132,9 @@ docking_port 1 = steel_casing 2, iron_plate 4 # GUESS cost
 piston 1 = steel_plate 4, steel_gear 2, copper_wire 2
 # (#3839) bearing: a tier 2 drive (iron and rotation). GUESS cost: 4 iron plate, 2 iron rod, 1 cogwheel, tier 2
 bearing 1 = iron_plate 4, iron_rod 2, cogwheel 1
+# (#3839) gantry: GUESS costs after Create's shape (rail in batches; carriage from plates and a cogwheel)
+gantry_shaft 4 = iron_rod 2, shaft 2
+gantry_carriage 1 = iron_plate 4, cogwheel 1
 # (#1105) ladders: 4 of them climb 2 m
 ladder 4           = any_planks 2
 # Claim banners (#343): one per quest tier band; placed in multiplayer, they claim 100 / 200 / 400 / 800 m across for the team.

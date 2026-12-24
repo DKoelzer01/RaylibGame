@@ -14,6 +14,10 @@
 // (#5665) The piston is a consumer too, with a shaft through two sides (across its facing), 4 SU per RPM. It moves at RPM / 512 m
 // per 1/20 s (capped at 0.49 m), extending or retracting by the shaft's direction; a stopped shaft settles the load to the
 // nearest cell and places it (Create's mechanical piston, "place always").
+// Slice (d): the gantry. A gantry carriage stands on a side of a gantry shaft (the rail), facing away from it. The carriage and
+// what is connected to it ride along the rail at the piston's speed per RPM, the way the rail turns; a stopped shaft, the rail's
+// end or a removed rail places them on the nearest cell (Create's gantry). The carriage moves with its load, so the record's
+// `anchor` part is lifted too, and `progress` is the signed distance from where it was lifted.
 
 #include <raylib.h>
 #include <cstdint>
@@ -44,6 +48,7 @@ constexpr int kPistonMilliPerUnit = 750;     // (#5665) shaft milli-RPM that mov
 constexpr int kPistonMaxMilli = 250880;      // (#5665) fastest travel, 0.49 m per 1/20 s (9.8 m/s), as the shaft speed giving it
 constexpr int kPistonSettleStep = kContraptionUnit / 24; // a stopped piston covers at most half a cell in 12 ticks (0.2 s)
 constexpr int kContraptionMaxParts = 512;
+constexpr int kGantryReach = 1024 * kContraptionUnit; // (#3839 d) a bound on one ride's progress (512 m); the rail is the real limit
 // A bearing's progress is its angle in ten-thousandths of a degree, so one 60 Hz sim tick at 1 milli-RPM is exactly 1 unit.
 constexpr int kQuarterTurn = 900000;
 constexpr int kFullTurn = 4 * kQuarterTurn;
@@ -56,10 +61,11 @@ constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried agai
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
 // (1 + progress / 1024 cells along a piston's facing; the next cell for a bearing), all three axes, never through the drive. False with the reason in `why`
-// when there is nothing there or something in the walk must not be moved.
+// when there is nothing there or something in the walk must not be moved. A gantry carriage: itself and what is connected to
+// it, refused without a rail behind it.
 bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progress, std::vector<int>& out, const char** why = nullptr);
 
-enum ContraptionState : int { kContraptionIdle = 0, kContraptionExtending = 1, kContraptionRetracting = 2, kContraptionTurning = 3 };
+enum ContraptionState : int { kContraptionIdle = 0, kContraptionExtending = 1, kContraptionRetracting = 2, kContraptionTurning = 3, kContraptionSliding = 4 };
 
 // (#3839) One registered drive and, while it moves, the body it carries.
 struct Contraption {
@@ -70,7 +76,7 @@ struct Contraption {
     int axis = 1;           // push or turn axis (0=x, 1=y, 2=z)
     int dir = 1;            // sign along axis, from the orientation
     int state = kContraptionIdle;
-    int progress = 0;       // piston: distance from retracted, 0..kPistonStroke; bearing: angle since the lift, 0..kFullTurn - 1
+    int progress = 0;       // piston: distance from retracted, 0..kPistonStroke; bearing: angle since the lift, 0..kFullTurn - 1; gantry: signed distance since the lift
     int team = 0;           // (slice c) the team of who engaged the drive (0: none): it moves only onto claims that team may build on
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player

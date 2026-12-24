@@ -102,6 +102,7 @@ constexpr const char* kPartSaveNames[] = {
     "StationHabitat", "StationStorage", "StationPower", "DockingPort", // (#1275) appended
     "TreeFarm", // (#4325) appended
     "Bearing", // (#3839) appended
+    "GantryShaft", "GantryCarriage", // (#3839) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -206,6 +207,7 @@ const char* PartName(PartType t) {
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275)
         case PartType::Piston: return "piston"; // (#3839)
         case PartType::Bearing: return "bearing"; // (#3839)
+        case PartType::GantryShaft: return "gantry shaft"; case PartType::GantryCarriage: return "gantry carriage"; // (#3839)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -364,6 +366,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
         case PartType::Bearing: return "bearing"; // (#3839)
+        case PartType::GantryShaft: return "gantry_shaft"; case PartType::GantryCarriage: return "gantry_carriage"; // (#3839)
         case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
         case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
@@ -528,6 +531,7 @@ static Color PartColor(PartType t) {
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
         case PartType::Bearing: return { 112, 116, 128, 255 }; // (#3839) GUESS dark iron
+        case PartType::GantryShaft: return { 150, 112, 70, 255 }; case PartType::GantryCarriage: return { 132, 120, 104, 255 }; // (#3839) GUESS
         case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
         case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
@@ -628,7 +632,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
@@ -698,9 +702,10 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Bellows: case PartType::Anvil: // (#1271 L2) one cell each
         case PartType::Piston: // (#3839) one cell (1x1x1)
         case PartType::Bearing: // (#3839) one cell
+        case PartType::GantryCarriage: // (#3839) one cell
         case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat: // (#3775) one cell each
             out.push_back({ { 0, 0, 0 }, full }); break;
-        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: { // (#1269) the whole cell, but not "full":
+        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: case PartType::GantryShaft: { // (#1269) the whole cell, but not "full":
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 1.0f; // they are drawn turning, so a neighbour keeps its face
             out.push_back({ { 0, 0, 0 }, s });
             break;
@@ -3601,8 +3606,8 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
-    EXPECT_EQ((int)PartType::Bearing, (int)PartType::Count - 1); // (#3839)
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 21);
+    EXPECT_EQ((int)PartType::GantryCarriage, (int)PartType::Count - 1); // (#3839)
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 23);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
@@ -3862,10 +3867,31 @@ TEST(PartBearing, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_TRUE(cells[0].second.full);
 }
 
+TEST(PartGantry, AppendedWithSaveNamesItemsAndRecipes) {
+    EXPECT_EQ((int)PartType::GantryShaft, (int)PartType::Bearing + 1); // (#3839)
+    EXPECT_TRUE(IsContraptionDrive(PartType::GantryCarriage));
+    EXPECT_TRUE(IsRotationPart(PartType::GantryShaft));
+    UnitTest::EnsureItemDB();
+    struct Row { PartType t; const char* save; const char* item; bool full; } rows[] = {
+        { PartType::GantryShaft, "GantryShaft", "gantry_shaft", false }, { PartType::GantryCarriage, "GantryCarriage", "gantry_carriage", true } };
+    for (const Row& r : rows) {
+        EXPECT_EQ(PartFromSaveName(r.save), r.t) << r.save;
+        EXPECT_STREQ(PartCostItem(r.t), r.item);
+        EXPECT_NE(itemDB.find(r.item), nullptr) << "no item " << r.item;
+        bool rec = false;
+        for (const Recipe& rc : itemDB.recipes()) rec |= (rc.output == r.item);
+        EXPECT_TRUE(rec) << "no recipe " << r.item;
+        std::vector<std::pair<Int3, CellShape>> cells;
+        PartCells(r.t, cells); // static in this file
+        ASSERT_EQ(cells.size(), 1u);
+        EXPECT_EQ(cells[0].second.full, r.full) << "a load walks into a carriage, never into its rail: " << r.save;
+    }
+}
+
 TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
-    EXPECT_EQ((int)PartType::Bearing, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::GantryCarriage, (int)PartType::Count - 1);
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -3911,7 +3937,7 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
-    EXPECT_EQ((int)PartType::Bearing, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::GantryCarriage, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");

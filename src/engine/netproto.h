@@ -625,7 +625,7 @@ struct MsgResync {};
 // 2 retracting, 3 turning (contraption.h); `rate` the signed milli-RPM it moves at (0: held).
 constexpr size_t kNetContraptionPartsMax = 512, kNetContraptionBlobMax = 256 * 1024;
 constexpr uint32_t kNetContraptionStrokeMax = 2048, kNetContraptionTurnMax = 3600000; // progress: a piston's last, one past a bearing's
-constexpr int32_t kNetContraptionRateMax = 256000;
+constexpr int32_t kNetContraptionRateMax = 256000, kNetContraptionReachMax = 1048576; // reach: a gantry's progress, signed, sent in `progress`
 struct MsgContraption {
     uint8_t landed = 0;
     uint64_t body = 0;
