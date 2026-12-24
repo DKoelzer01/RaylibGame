@@ -279,6 +279,22 @@ def disable_auto_merge(pr):
     pr["auto_merge"] = None
 
 
+def release_auto_merge(pr, labels, state):
+    """(#5983) Turn auto-merge off again when `ready` was removed from a PR the bot turned it on for (state "automerged").
+    The API's auto_merge.enabled_by is only an account, which the bot's token may share with a person, so the bot's own
+    record decides: auto-merge a person turned on is not in it. No API call unless there is something to turn off."""
+    n, mine = pr["number"], state.setdefault("automerged", [])
+    if n not in mine:
+        return
+    if pr.get("auto_merge"):
+        if pr["draft"] or "ready" in labels:
+            return
+        log("#%s: auto-merge is on but 'ready' was removed: turning it off" % n)
+        disable_auto_merge(pr)
+    if not DRY:
+        mine.remove(n)  # off now: if someone turns it on again, that one is not the bot's
+
+
 def failing_checks(sha):
     cr = req("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (REPO, sha))["check_runs"]
     names = [c["name"] for c in cr if c["conclusion"] in ("failure", "timed_out")]
@@ -412,6 +428,7 @@ def cycle(method, state):
             if base not in MANAGED:
                 handle_stack(pr, state)
                 continue
+            release_auto_merge(pr, labels, state)  # (#5983)
             if pr["draft"] or "ready" not in labels:
                 continue
             held = manual_ci_red(sha)  # (#5559)
@@ -440,6 +457,9 @@ def cycle(method, state):
                         try:
                             gql("mutation($id:ID!,$m:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m}){clientMutationId}}",
                                 {"id": pr["node_id"], "m": method})
+                            mine = state.setdefault("automerged", [])  # (#5983)
+                            mine.append(n)
+                            del mine[:-500]
                             log("#%s: enabled auto-merge (%s) into %s" % (n, method, base))
                         except Exception as e:
                             # GitHub refuses auto-merge on a PR whose required checks already passed: "clean status",
