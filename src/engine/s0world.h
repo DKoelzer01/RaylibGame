@@ -21,7 +21,14 @@
 //
 // The old water answers (queries false, take/pour kNotS0) wherever S0 does not: no source for the planet, the first
 // window of a region not built yet, the player moved past the window (fast travel), a column outside the window or walled,
-// a window with no water, under the region's floor or over its top.
+// a window with no water, under the region's floor or over its top. Queries (not take/pour) are also the old water's
+// under a column's bed (cave water: S0 has no layers there), and that water is not moved into the window.
+//
+// Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
+// (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
+// (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
+// sent, so a window strip built later has it although its source is older.
+// The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
 //
 // The old water under the window: only once something draws S0's window (SetDrawn; without it the old water stays as it
 // is, or the ground would look dry), and only while S0 answers (CoverNow). Then:
