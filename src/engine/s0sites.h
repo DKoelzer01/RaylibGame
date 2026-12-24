@@ -277,7 +277,7 @@ private:
     // What the river's columns never visited start with: its steady profile (s0profile.h) down to `outlets` and to the water
     // that is there already. Into genUm, velX and velY
     static void StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
-                             const std::vector<int>& outlets);
+                             const std::vector<int>& outlets, swe::Config* c2);
     // Runs a copy of the built window (known: what the site knows of its columns; floor: the floors) to its steady flow, and
     // makes that the generated water of the columns never visited
     static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,

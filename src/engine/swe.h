@@ -95,6 +95,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 class JobSystem;
@@ -131,6 +132,7 @@ struct Config {
     int nx = 0, ny = 0;          // columns along x and y
     int cellMm = 1000;           // column size dx, millimetres (1 m: the S0 target)
     int tileSize = 16;           // sleep tile edge in columns
+    std::shared_ptr<const std::vector<int32_t>> roughE4; // PROTOTYPE (#6008): Manning n * 1e4 per column
     int manningE4 = 300;         // Manning n * 1e4 (0.03 s/m^(1/3): a clean earth channel); 0 = no friction
     int wetEpsUm = 1000;         // a face with less than this depth over its bed carries nothing (1 mm)
     int cflPermille = 450;       // CFL number * 1000

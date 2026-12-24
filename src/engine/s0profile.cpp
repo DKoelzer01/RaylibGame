@@ -2,6 +2,7 @@
 #include "swe.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <functional>
 #include <queue>
@@ -33,6 +34,7 @@ struct Section {
     int below = -1;               // the section it flows into
     int above = -1;               // of those that flow into it, the one with the most water
     double level = 0, crit = 0, fast = -1; // fast: the level in supercritical flow, -1: none
+    double rough = kManning, table = 0;
     bool control = false;         // passes at critical depth
 };
 
@@ -64,7 +66,7 @@ double Slope(const Section& s, double level) { // friction, m per m
     const Flow1 f = Look(s, level);
     if (f.carry < 1e-6 || f.area < 1e-6) return 1e6;
     const double narrow = std::min(1.0, kNarrowM / f.top), u = s.rate / f.area;
-    return s.rate / f.carry * (s.rate / f.carry) + kTurnLoss * s.slant * narrow * narrow * u * u / (2 * kG);
+    return s.rate / f.carry * (s.rate / f.carry) * (s.rough / kManning) * (s.rough / kManning) + kTurnLoss * s.slant * narrow * narrow * u * u / (2 * kG);
 }
 double Momentum(const Section& s, double level) {
     const Flow1 f = Look(s, level);
@@ -201,6 +203,20 @@ Profile SteadyProfile(const ProfileIn& in) {
         }, dx, dy);
         if (len2 > 0.25) s.slant = 2 * std::abs(dx * dy) / len2;
     }
+    out.roughE4.assign((size_t)N, 300);
+    if (const char* e = getenv("S0_NMAX")) {
+        for (Section& s : sec) { int n = 0; for (const int q : s.at) if (in.tableUm[(size_t)q] > 0) { s.table += 1e-6 * (double)in.tableUm[(size_t)q]; ++n; } s.table = n ? s.table / n : -1; }
+        for (Section& s : sec) {
+            const Section *a = &s, *b = &s;
+            for (int k = 0; k < 3; ++k) { if (a->above >= 0) a = &sec[(size_t)a->above]; if (b->below >= 0) b = &sec[(size_t)b->below]; }
+            if (s.table < 0 || a->table < 0 || b->table < 0 || a == b) continue;
+            const double S = (a->table - b->table) / std::max(0.5, a->way - b->way);
+            const Flow1 f = Look(s, s.table);
+            if (S <= 0 || f.area < 1e-6) continue;
+            s.rough = std::clamp(kManning * f.carry * std::sqrt(S) / s.rate, kManning, atof(e));
+        }
+        for (const Section& s : sec) for (const int q : s.at) out.roughE4[(size_t)q] = (int32_t)(s.rough * 1e4);
+    }
     auto cut = [&](const Section& s) { // the window's edge takes part of it: no measure of the channel
         return s.below >= 0 && s.above < 0 && 10 * s.at.size() < 6 * sec[(size_t)s.below].at.size();
     };
@@ -262,7 +278,7 @@ Profile SteadyProfile(const ProfileIn& in) {
             const double h = (s.fast >= 0 ? s.fast : s.level) - s.bed[k];
             if (h <= 0) continue;
             const double c = 1e-4 * swe::CbrtE4((int64_t)(h * 1e6));
-            const double v = std::min(s.rate / (f.carry * kManning) * c * c, 15.0); // Manning's share of the discharge
+            const double v = std::min(s.rate / (f.carry * kManning) * c * c /* n cancels */, 15.0); // Manning's share of the discharge
             out.velX[(size_t)s.at[k]] = (int64_t)(v * dx / len * 1e9);
             out.velY[(size_t)s.at[k]] = (int64_t)(v * dy / len * 1e9);
         }

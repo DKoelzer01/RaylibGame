@@ -382,7 +382,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
-        StartProfile(b, col, known, floor, outlets);
+        StartProfile(b, col, known, floor, outlets, &c2);
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -560,8 +560,10 @@ int64_t Site::FaceVel(const swe::Hybrid& w, int axis, int i, int j) {
 }
 
 void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
-                        const std::vector<int>& outlets) {
+                        const std::vector<int>& outlets, swe::Config* c2) {
     ProfileIn in;
+    in.tableUm.assign(col.size(), 0);
+    for (size_t q = 0; q < col.size(); ++q) if (col[q].depthUm > 0) in.tableUm[q] = col[q].bedUm + col[q].depthUm;
     in.W = (int)std::lround(std::sqrt((double)col.size()));
     in.bedUm = floor;
     in.rateMm3s.assign(col.size(), 0);
@@ -580,6 +582,7 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
     for (const int q : outlets) // the river as it is outside the window
         if (known[(size_t)q].total < 0) in.levelUm[(size_t)q] = b.trueUm[(size_t)q] + b.genUm[(size_t)q];
     Profile p = SteadyProfile(in);
+    if (getenv("S0_NMAX")) c2->roughE4 = std::make_shared<const std::vector<int32_t>>(p.roughE4);
     for (size_t q = 0; q < col.size(); ++q)
         if (known[q].total < 0 && p.levelUm[q] >= 0) b.genUm[q] = std::max<int64_t>(0, p.levelUm[q] - b.trueUm[q]);
     b.velX.assign(col.size(), 0); // from the columns' to their west and south faces
