@@ -82,6 +82,9 @@ bool BuildTool_AimingUsable();
 PartType BuildTool_AimedType();    // tests: the part type aimed at (Count: none)
 void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type); // (#1796 tests) pin the on-foot aim on a placed part until BuildTool_TestAimClear(); scenarios only
 void BuildTool_TestAimClear(); // (#1796 tests) release the pinned aim
+// (#3859 tests) The rift outlines as last updated: arches shown, their unfilled and wrong cells, the hover label, the hint.
+struct RiftOutlineStats { int arches = 0, missing = 0, wrong = 0; std::string hover; bool hint = false;  std::string whole; };
+RiftOutlineStats BuildTool_TestRiftOutlines();
 int BuildTool_TestPartsHudDraws(int& kinds); // (#1796 tests) frames a controller's parts list has drawn; kinds: its part rows in the last
 int BuildTool_AutoOrient(int partType, Int3 target); // (#196, #1578) the automatic facing: the part's front toward target
 int BuildTool_AimOrient();        // the aimed placement's orientation (0..23), -1 without an aim (#196 test)
@@ -96,7 +99,7 @@ void BuildTool_NotePlacedByPlayer(Planetoid& body, const Plot& plot, const Part&
 void BuildTool_LayFoundation(Planetoid& body, Plot& plot, const Part& part);
 // (#1167) Many parts at once (a blueprint): between Begin and End the foundations' terrain edits are gathered and applied in
 // one batch at End (each part's own batch re-dirtied the same chunks again and again: a freeze on a big blueprint).
-void BuildTool_BeginFoundationBatch();
+void BuildTool_BeginFoundationBatch(bool always = false); // always: whatever RAYLIBGAME_BLUEPRINT_BATCH says (#5621)
 void BuildTool_EndFoundationBatch(Planetoid& body);
 void BuildTool_TakeFoundationBatch(std::vector<TerrainEdit>& out); // (#1791) ends the batch, its edits appended to out (the caller folds them)
 // (#1183) Foundations queued by a placement land over the next frames: each frame applies them within budgetMs (0: all

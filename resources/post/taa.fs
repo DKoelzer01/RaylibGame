@@ -5,12 +5,17 @@
 //      this pixel's centre once the sub-pixel jitter (jitter, render pixels, +y up, the image is shifted by it) is taken off.
 //   2. The previous frame is found camera-only: the nearest depth of the 3x3 (reverse-Z: the largest) is sent through `reproj`
 //      (this frame's un-jittered clip -> the previous frame's, taa.h) and the history is read there with a 5-tap Catmull-Rom.
+//      (#4829) The history is rejected where even the farthest of last frame's 3x3 depths there is over 2% nearer than the
+//      point should be: something stood in front of it (disocclusion).
 //   3. The history is clipped toward the neighbourhood mean in YCoCg to mean +- clipK x standard deviation (variance clipping), which
 //      drops what no longer matches (disocclusion, things that move: there are no per-object motion vectors).
 //   4. result = mix(clipped history, current, curWeight). No history (reset, off screen, behind the camera): the current frame.
 uniform sampler2D cur;       // the composite, render size, jittered
 uniform sampler2D hist;      // the previous resolve, output size (#4268 B4), linear filter
 uniform sampler2D depthTex;  // this frame's resolved depth (reverse-Z: near / w, 0 at infinity)
+uniform sampler2D prevDepth; // (#4829) last frame's depthTex, drawn with prevJitter
+uniform vec2 prevJitter;     // render pixels
+uniform int depthReject;     // (#4829) 0: no depth test (RAYLIBGAME_TAA_DEPTH=0)
 uniform mat4 reproj;         // column-major (rlgl order)
 uniform vec2 jitter;         // render pixels
 uniform float curWeight;     // weight of the current frame with a valid history (Taa::kCurrentWeight)
@@ -32,6 +37,9 @@ float motionFactor(mat4 m) {
     float a = clamp((turn - 0.008726646) / 0.078539816, 0.0, 1.0);
     return 1.0 + 1.5 * (1.0 - max(s, a));
 }
+
+// (#4829) Taa::Disoccluded, the same expression. One-sided: only a history surface NEARER than expected rejects.
+bool disoccluded(float expected, float farthest) { return farthest * 0.98 > expected; }
 
 // Catmull-Rom through 5 bilinear taps (the corners' weights are dropped), as the upscale pass does.
 vec3 sampleCatmullRom(sampler2D tex, vec2 st) {
@@ -82,6 +90,14 @@ void main() {
         vec4 pc = reproj * vec4(ndc, dNear, 1.0);        // Taa::ReprojectNdc
         vec2 puv = pc.xy / pc.w * 0.5 + 0.5;
         usable = pc.w > 1e-12 && all(greaterThanEqual(puv, vec2(0.0))) && all(lessThanEqual(puv, vec2(1.0)));
+        if (usable && depthReject != 0) { // (#4829) pc.z / pc.w: the depth this point had last frame
+            ivec2 h = ivec2(floor(puv * vec2(sz) + prevJitter));
+            float farthest = 1.0;
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x)
+                    farthest = min(farthest, texelFetch(prevDepth, clamp(h + ivec2(x, y), ivec2(0), sz - 1), 0).r);
+            usable = !disoccluded(pc.z / pc.w, farthest);
+        }
         if (usable) histC = sampleCatmullRom(hist, puv);
         if (any(isnan(histC)) || any(isinf(histC))) { usable = false; histC = curC; }
     }

@@ -16,6 +16,7 @@
 #include <raylib.h>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -101,6 +102,9 @@ enum class PartType : uint8_t {
     StationHabitat, StationStorage, StationPower,                      // (#1275) sealed 1 m station module cubes (data only so far, like Cabin)
     DockingPort,                                                       // (#1275) one cell; Part::material bit 0: 1 = open dock socket, 0 = sealed cap (marker only, no logic yet)
     TreeFarm,                                                          // (#4325) LV tree farm: an ordinary recipe machine, a sapling into logs and a sapling
+    Bearing,                                                           // (#3839) a contraption drive that turns what is in front of it (appended)
+    GantryShaft,                                                       // (#3839) the gantry's rail: a shaft a carriage rides along (appended)
+    GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -109,13 +113,13 @@ inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t 
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
 inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm; }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
-// (#3839 C1) a part that drives a contraption body: the piston assembles and releases it (MachineInteract's E/RMB branch in buildtool.cpp)
-inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston; }
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft; } // (#1614, #1734, #2071, #3839)
+// (#3839 C1) a part that drives a contraption body (piston, bearing, gantry carriage): E on it assembles and releases (MachineInteract's E/RMB branch in buildtool.cpp)
+inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston || t == PartType::Bearing || t == PartType::GantryCarriage; }
 // (#3004) the pumps that push water into pipes: Alchemy_Update refuses an essence run on one, Waterworks_Update flood-fills it.
 inline bool IsWaterPump(PartType t) { return t == PartType::WaterPump || t == PartType::HandPump || t == PartType::RotaryPump; }
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
-inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
+inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill || t == PartType::GantryShaft; }
 // (#2452) Set by the game: true when an art model (.glb, models.txt "part:<save name>") draws this part type, so the
 // plot's static mesh leaves its cells out (they still collide and are hit). Null: every part is meshed (tools, tests).
 extern bool (*gPartArtModel)(PartType t);
@@ -184,6 +188,13 @@ inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartTy
 inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
 inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
+// (#5636) The rotation parts that also come in iron: Part::material 1. Anything else is wood (older worlds left the build
+// tool's last shape material in the byte).
+inline bool IsMetalRotationType(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox; }
+inline bool IsIronPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 1; }
+const char* IronPartItem(PartType t);                        // "iron_shaft", ...; nullptr: it has no iron variant
+bool IronPart_ItemType(const std::string& item, PartType& t); // the reverse
+constexpr Color kIronPartColor = { 150, 156, 168, 255 };
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
 // A cell's solid shape in cell space [0,1]^3: the cube cut by up to two half-spaces
@@ -272,6 +283,7 @@ public:
     int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
+    bool setRunFilter(int id, const std::vector<std::string>& filter); // (#1695) a tube run's filter; false: no tube with that id
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
@@ -356,7 +368,9 @@ public:
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     int microTriangles() const; // (#3405) triangles in the built micro meshes
     int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
-    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw
+    // (#5690) The sections holding a cell of a part `changed` says yes to (an art model came or went). Asks every cell's part.
+    void remeshWhere(const std::function<bool(const Part&)>& changed);
     void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
     ~Plot();
 
@@ -425,6 +439,13 @@ private:
     void updateMicro(const PlanetField* field);
 };
 
+// (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
+constexpr double kPlotMeshBudgetMs = 12.0;
+// What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
+// kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
+constexpr double kPlotMeshNoBudget = 1e30;
+inline double gPlotMeshBudgetMs = kPlotMeshBudgetMs;
+
 // All plots of one body.
 class PlotSet {
 public:
@@ -449,10 +470,17 @@ public:
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
     // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
-    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
+    // blank (#5927): write emptied plots and their dead slots too (the join blob: a joiner needs their ids and part indices)
+    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true, bool blank = false) const;
     bool load(FILE* f);
+    // (#5690) Main thread, once a frame before the plots draw: rebuild dirty sections, nearest to eye (render space)
+    // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.
+    void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
+    // (#5870) The far passes (plotfar.h) read `far` from the set itself: the cache lives and dies with its PlotSet.
+    friend void PlotSetFarDraw(const PlotSet&, const Planetoid&, const RenderContext&);
+    friend void PlotSetFarDepth(const PlotSet&, const Planetoid&, const RenderContext&);
     uint32_t nextId = 1;
     std::shared_ptr<FarTileCache> far; // (#3564 B) lazy, like Plot::microJobs
     struct FarJobState; // add PlotSet::FarJobState

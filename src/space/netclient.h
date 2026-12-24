@@ -10,6 +10,7 @@
 // client's to it (Host_TakeLocalClientMessages); otherwise the client polls the transport itself.
 
 #include "netproto.h"
+#include "voxel.h" // TerrainEdit
 #include "net.h"
 #include "playerinput.h"
 #include "skills.h"
@@ -20,6 +21,7 @@
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
+#include <future>
 #include <map>
 #include <set>
 #include <string>
@@ -28,6 +30,7 @@ class Scene;
 #include "player.h"
 #include "avatar.h"
 #include <vector>
+struct AssemblySlots; // composed.h
 
 // Movement (#327): the client predicts its own player from its inputs (the same Player physics as the server) and
 // keeps them; each authoritative state of its own player says which input the server applied last. Where the
@@ -79,6 +82,12 @@ struct NetClockFilter {
         rtt[heard++ % kWindow] = ms;
         return ms <= *std::min_element(rtt, rtt + std::min(heard, kWindow)) * 1.25 + 5.0;
     }
+};
+
+// (#3699) A resync's hashes of the terrain regions we hold, by (body, region), made on a worker.
+struct NetResyncHashes {
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> mine;
+    double ms = 0.0; // the worker's time
 };
 
 struct NetClient {
@@ -155,10 +164,16 @@ struct NetClient {
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgCaravanState lastCaravan; // (#3700) the last one, as sent
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
+    MsgWallet wallet; int wallets = 0; // (#5643) our copper and the traders' purses as the host has them; messages heard
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer
+    // (#3859) rift gates: what the server last said of each built end (RiftState, key body and end), and its answers to
+    // RiftRequest (and others' repairs nearby), not yet shown (buildtool pops them; at most 8 kept)
+    std::map<std::pair<uint64_t, uint8_t>, NetRiftEnd> riftEnds; int riftStates = 0;
+    std::deque<MsgRiftResult> riftResults; MsgRiftResult lastRift; int riftResultMsgs = 0; uint32_t riftSeq = 0;
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
+    int chargeFxMsgs = 0; MsgChargeFx lastChargeFx; // (#4235) ChargeFx heard (counted), and the latest
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
     std::set<uint32_t> focusBooksHeard; // (#3050 tests) every book id a FocusSlot has named
     int focusSlotMsgs = 0; // (#2595) FocusSlot heard: a focus book's slot as the server keeps it (mirrored into FocusBooks)
@@ -193,10 +208,22 @@ struct NetClient {
     uint32_t partRefusedWhy = 0;                 // a bit per NetPartRefusal seen
     uint32_t lastNewPlot = 0;                    // the id of the last plot the server made for us
     bool keepPlotLog = false; std::vector<MsgPlotEdit> plotLog; // tests: every plot edit received, to replay elsewhere
+    std::vector<MsgTerrainEdit> terrainLog;                     // tests (#5621): with keepPlotLog, every terrain edit received
+    uint64_t groundBody = 0; std::vector<TerrainEdit> ground;   // (#5621) TerrainEdits received in a row, not yet applied (one fold)
     uint64_t plotOrder = 14695981039346656037ull; // a hash of every plot edit in the order applied
     // Join sync (#776): from the Welcome until SyncDone the world's edits stream in; live edits wait (applied after, in
     // order). Entries whose hash matches what we hold (a cached client save) are not fetched.
     bool syncing = false;
+    bool resyncAsked = false, resyncing = false; // (#3699) /resync: asked, then comparing
+    double resyncAskedAt = 0.0;                  // an unanswered ask is forgotten after 10 s
+    bool resyncQuiet = false;                    // the running one is automatic: no chat line
+    bool resyncWanted = false;                   // its SyncWant is sent: what it fetches is chosen
+    bool resyncAgain = false;                    // /resync typed after that: a full one follows
+    int resyncDiffered = 0;                      // regions the last resync found different (each in saves/desync_dump.txt)
+    std::future<NetResyncHashes> resyncHashes;   // valid: a resync's compare waits for it
+    // (body, region) -> (ours, the server's) when last refetched: the same pair again is a difference refetching does not
+    // cure (an oil seep's basin, cut on this side only), which the automatic compare then leaves alone.
+    std::map<std::pair<uint64_t, uint64_t>, std::pair<uint64_t, uint64_t>> resyncSeen;
     bool syncAssumeEmpty = false;                // tests: ask for everything, as a client with nothing cached
     // A joining game holds the sync's messages until its world is generated (they arrive with the Welcome, before the
     // bodies exist: installing then found no body); clear it when ready and they are handled, in order.
@@ -209,6 +236,8 @@ struct NetClient {
     std::map<uint32_t, std::vector<uint8_t>> syncBuf;
     std::map<uint32_t, uint32_t> syncGot;        // bytes received per entry
     std::vector<NetMessage> syncQueue;           // live edits held during the sync
+    class Scene* scene = nullptr;                // (#3839) the world the host's lifted contraption bodies are made in
+    bool keepContraptionLog = false; std::vector<MsgContraption> contraptionLog; // tests
     int syncEntriesWanted = 0, syncEntriesDone = 0, syncHashBad = 0, syncInstalled = 0, syncCleared = 0, syncQueued = 0;
     uint64_t syncBytes = 0, syncBytesWanted = 0;
     double syncStartedAt = 0.0, syncDoneAt = -1.0;
@@ -247,6 +276,7 @@ uint32_t NetClient_RequestEdit(NetClient& c, NetEditKind kind, const class Plane
 uint32_t NetClient_RequestPart(NetClient& c, const class Planetoid& body, const class Plot* plot, Vector3 anchor, const struct Part& part, bool remove, int partIndex, Vector3 facing = {}); // facing: a new plot's heading (#5128)
 // (#1429 PR 3) Ask the server to form (the wrench) or unform a multiblock controller. Returns its seq (0: not sent). The verdict
 // comes back as a PlotEdit (op Form) to everyone, or a chat line with the problem.
+uint32_t NetClient_RequestTubeFilter(NetClient& c, const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter); // (#1695)
 uint32_t NetClient_RequestForm(NetClient& c, const class Planetoid& body, const class Plot& plot, int partIndex, bool formed);
 // (#3405) a microblock edit request (boxes of bits, or a stamp name); 0 if not joined or empty
 uint32_t NetClient_RequestMicro(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct NetMicro& m);
@@ -255,10 +285,16 @@ uint32_t NetClient_RequestMicro(NetClient& c, const class Planetoid& body, const
 uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct ConduitRun& run, int removeId);
 // A BeltAdd or BeltRemove PlotEdit applied to a plot as a client applies it (the server's belt id kept). False: nothing changed.
 bool NetClient_ApplyBeltEdit(class Plot& plot, const MsgPlotEdit& e);
+TerrainEdit NetClient_ToEdit(const MsgTerrainEdit& t); // the edit a TerrainEdit message stands for
+// (#5621) A plot made, or a structure's part whose ground comes as TerrainEdits (kPlotEditGroundSent): placed as sent.
+// False: another kind of plot edit, left to the caller.
+bool NetClient_ApplyBuilt(class Planetoid& body, const MsgPlotEdit& e);
 // Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server
 // sends the first, a client installs with the second.
-std::vector<uint8_t> Plots_Blob(const class PlotSet& plots);
+std::vector<uint8_t> Plots_Blob(const class PlotSet& plots, uint64_t bodyNetId = 0); // bodyNetId: whose contraption lines (0: by plot id)
 bool Plots_Install(class Planetoid& body, const std::vector<uint8_t>& blob);
+// (#3839) The host's word about one drive's lifted body, on this world.
+void NetClient_ApplyContraption(class Scene& world, const MsgContraption& m);
 // The terrain's fingerprint (every body's region hashes, combined): equal on a server and a synced client.
 uint64_t NetSync_TerrainFingerprint(class Scene& world);
 // The client's cache of the server's terrain edits, beside its client save (`save`: its path): loaded at a join when it
@@ -270,6 +306,8 @@ int NetClient_SaveCache(class Scene& world, const std::string& save, uint32_t se
 int NetSync_ScatterStrokes(class Scene& world, int strokes, uint32_t seed);
 // The game's client (null: not connected to a server). main.cpp draws its other players.
 extern NetClient* gNetClient;
+// (#3859) Asks the server to repair rift end `end` of the body with net id `body`, or to travel from it. False: not joined.
+bool NetClient_SendRift(NetClient& c, NetRiftOp op, uint64_t body, uint8_t end);
 // A player's state on the wire and back (#327; server and client use the same).
 MsgPlayerState NetClient_ToMsg(const Player::NetState& n);
 Player::NetState NetClient_FromMsg(const MsgPlayerState& s);
@@ -280,6 +318,9 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
 void NetClient_Disconnect(NetClient& c); // a clean Bye(quit)
 void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat line; "/command" lines go to ops' commands on the server
+// (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync";
+// NetClient_Update also does it every 10 minutes, without the chat line).
+void NetClient_Resync(NetClient& c);
 // (#3134) One Opus frame, unreliable; talk: kNetVoiceContinue, Start or End. Main thread only (the capture callback runs on
 // the device's thread: queue there). false: not joined, or len outside 1..kNetVoiceOpusMax.
 bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk = kNetVoiceContinue);
@@ -306,6 +347,7 @@ bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m);
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]); // (#800) make that bed my spawn
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
+void NetClient_Assemble(NetClient& c, const std::string& cls, const AssemblySlots& slots); // (#5589) assemble on the server
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
 void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty); // (#3781) a joined player's caravan barter click, to the host (side 0 buys, 1 sells)
 void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price); // (#4032) a joined player's accepted trade, to the host

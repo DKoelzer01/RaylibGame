@@ -18,6 +18,7 @@
 #include <vector>
 
 constexpr int64_t kTubeGap = 16;   // mirrors kBeltGap
+constexpr int kTubeRechooseTicks = 20; // (#5789) a second blocked at a junction, then another way is looked for
 
 struct TubePacket { int item = 0; int64_t gap = 0; int dest = -1; };
 enum class TubeEnd { None, Sink, Out };
@@ -34,6 +35,7 @@ struct TubeLine {
     std::vector<TubeOut> outs;    // TubeEnd::Out: fixed-order candidate outputs
     std::vector<int> filter;      // empty = any item; else only the listed item ids
     int rr = 0;                   // round-robin cursor for tied routing choices
+    int wait = 0;                 // (#5789) ticks the front packet has been held at this junction, 0 = not held; saved
     bool asleep = false;
 };
 typedef std::function<bool(int sink, int item)> TubeSinkFn;
@@ -43,12 +45,16 @@ int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest);
 int Tube_ChooseDest(std::vector<TubeLine>& lines, int from, int item, int& srcRR,
                     const std::function<bool(int dest, int item)>& canAccept, bool skipFull = true);
 bool Tube_Reaches(const std::vector<TubeLine>& lines, int from, int item, int dest); // a way from `from` to that sink
+// (#1695) The new destination of a packet on `from` whose old one the layout or a filter took away: the nearest sink that
+// takes it; else the old one, or any, filters aside. -1: no sink can be reached.
+int Tube_Redirect(std::vector<TubeLine>& lines, int from, int item, int dest);
 uint32_t Tube_Checksum(const TubeLine& line);
 uint32_t Tube_PlotChecksum(const std::vector<TubeLine>& lines);
 TubeLine Tube_MakeLine(const ConduitRun& run, int speed);
 bool Tube_TryInsert(TubeLine& line, const TubePacket& p, int64_t pos = 0);
 bool Tube_HasRoom(const TubeLine& line, int64_t pos);
 void Tube_Wake(TubeLine& line);
-void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink);
+// canAccept: whether a destination would take the item now, asked when a held packet chooses again (empty = all would)
+void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink, const TubeSinkFn& canAccept = TubeSinkFn());
 
 #endif

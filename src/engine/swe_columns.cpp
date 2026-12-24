@@ -1,0 +1,801 @@
+// (#5863) Rock that changes while the water runs: digging, dams, placed parts (Hybrid::setColumns, swe_tier.h). Integers
+// throughout, on the calling thread, in column order: the same state for any thread count.
+
+#include "swe_tier.h"
+
+#include <algorithm>
+#include <iterator>
+
+namespace swe {
+
+namespace {
+constexpr int64_t kSpreadUm = 50000;   // GUESS: water pushed out raises the columns round it by about 5 cm ...
+constexpr int kSpreadCols = 4096;      // GUESS: ... or by more, over this many
+} // namespace
+
+// ---------------- the rock ----------------
+
+int64_t GroundTopUm(std::vector<SolidSpan>& s, int nz, int64_t cellUm, size_t* used) {
+    const int64_t top = nz * cellUm;
+    for (SolidSpan& q : s) { q.z0Um = std::max<int64_t>(0, q.z0Um); q.z1Um = std::min(top, q.z1Um); }
+    s.erase(std::remove_if(s.begin(), s.end(), [](const SolidSpan& q) { return q.z1Um <= q.z0Um; }), s.end());
+    std::sort(s.begin(), s.end(), [](const SolidSpan& a, const SolidSpan& b) { return a.z0Um != b.z0Um ? a.z0Um < b.z0Um : a.z1Um < b.z1Um; });
+    int64_t bed = 0;
+    size_t n = 0;
+    for (; n < s.size() && s[n].z0Um < bed + cellUm / 4; ++n) bed = std::max(bed, s[n].z1Um);
+    if (used) *used = n;
+    return bed;
+}
+
+RockRuns RunsOf(std::vector<SolidSpan> s, int nz, int64_t cellUm) {
+    size_t n = 0;
+    const int64_t bed = std::min(SnapBedUm(GroundTopUm(s, nz, cellUm, &n), cellUm), nz * cellUm);
+    RockRuns r;
+    int kb = (int)(bed / cellUm);
+    r.share = (int32_t)(bed % cellUm);
+    if (kb > 0) r.runs = { 0, kb };
+    for (; n < s.size(); ++n) {
+        const int k0 = std::min(nz - 1, (int)((s[n].z0Um + cellUm / 2) / cellUm));
+        const int k1 = std::min(nz, std::max(k0 + 1, (int)((s[n].z1Um + cellUm / 2) / cellUm)));
+        if (k0 <= kb && r.runs.size() <= 2) {          // no layer left open between it and the ground
+            kb = std::max(kb, k1);
+            r.runs = { 0, kb };
+            r.share = 0;
+        } else if (!r.runs.empty() && k0 <= r.runs.back()) {
+            r.runs.back() = std::max(r.runs.back(), k1);
+        } else {
+            r.runs.push_back(k0);
+            r.runs.push_back(k1);
+        }
+    }
+    return r;
+}
+
+RockRuns RockColumns::column(int i, int j) const {
+    RockRuns r;
+    r.runs.assign(runs.begin() + 2 * first(i, j), runs.begin() + 2 * (first(i, j) + count(i, j)));
+    r.share = shareUm(i, j);
+    return r;
+}
+
+std::vector<SolidSpan> RockColumns::spans(int i, int j) const {
+    const RockRuns r = column(i, j);
+    std::vector<SolidSpan> s;
+    if (const int64_t bed = r.groundK() * cellUm + r.share) s.push_back({ 0, bed });
+    for (size_t q = r.groundK() > 0 ? 2 : 0; q < r.runs.size(); q += 2) s.push_back({ r.runs[q] * cellUm, r.runs[q + 1] * cellUm });
+    return s;
+}
+
+void RockColumns::replace(const std::map<size_t, RockRuns>& cols) {
+    std::vector<uint32_t> o(off.size());
+    std::vector<int32_t> n;
+    n.reserve(runs.size() + 2 * cols.size());
+    auto it = cols.begin();
+    for (size_t q = 0; q + 1 < off.size(); ++q) {
+        o[q] = (uint32_t)(n.size() / 2);
+        if (it != cols.end() && it->first == q) {
+            n.insert(n.end(), it->second.runs.begin(), it->second.runs.end());
+            ++it;
+        } else {
+            n.insert(n.end(), runs.begin() + 2 * off[q], runs.begin() + 2 * off[q + 1]);
+        }
+    }
+    o.back() = (uint32_t)(n.size() / 2);
+    off = std::move(o);
+    runs = std::move(n);
+    for (const auto& [q, r] : cols) {
+        if (r.share != 0 && share.empty()) share.assign((size_t)nx * ny, 0);
+        if (!share.empty()) share[q] = r.share;
+    }
+    if (std::all_of(share.begin(), share.end(), [](int32_t v) { return v == 0; })) share.clear();   // as a terrain without any
+}
+
+void RockEdits::set(RockOf what, const ColumnRock& c) {
+    Both& b = cols[{ c.j, c.i }];
+    if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; }
+    else b.parts = c.solid;
+    b.shutUm = 0;
+    if (!b.dug && b.parts.empty()) cols.erase({ c.j, c.i });
+}
+
+ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const {
+    const auto it = cols.find({ j, i });
+    ColumnRock c{ i, j, {} };
+    c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
+    if (it != cols.end()) c.solid.insert(c.solid.end(), it->second.parts.begin(), it->second.parts.end());
+    if (it != cols.end() && it->second.shutUm > 0) c.solid.push_back({ 0, it->second.shutUm });
+    return c;
+}
+
+// ---------------- the water ----------------
+
+int64_t Hybrid::levelUm(int i, int j) const {
+    const int b = boxAt(i, j);
+    if (b < 0) return bedUm(i, j) + g.depthUm(i, j);
+    const Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    for (int k = c.topK(cj) - 1; k >= 0; --k)
+        if (!c.solid(ci, cj, k) && c.fillUm(ci, cj, k) > 0) return c.cellFloorUm(ci, cj, k) + std::min(c.fillUm(ci, cj, k), c.openUm(ci, cj, k));
+    return bedUm(i, j);
+}
+
+void Hybrid::openBoxes(const std::vector<int>& tiles) {
+    const int S = mask.config().tileSize, TX = mask.tilesX(), nx = g.nx(), ny = g.ny();
+    if (!probes.sized(nx, ny, S)) { probes.bind(dryTables()); probes.reset(nx, ny, S); }    // before the first evaluate
+    std::vector<uint8_t> is3((size_t)mask.tileCount(), 0), src(is3);
+    for (const Src& q : srcs)
+        if (q.rate > 0) src[(size_t)mask.tileOf(q.i, q.j)] = 1;
+    std::vector<Rect> held, tr;
+    for (const Box& b : boxes) {
+        held.push_back(Rect{ b.r.x0 / S, b.r.y0 / S, (b.r.x1 - 1) / S, (b.r.y1 - 1) / S });
+        for (int y = held.back().y0; y <= held.back().y1; ++y)
+            for (int x = held.back().x0; x <= held.back().x1; ++x) is3[(size_t)y * TX + x] = 1;
+    }
+    const int64_t cap = mask.config().maxCells3;
+    for (int t : tiles) {
+        if (is3[(size_t)t]) continue;
+        std::vector<uint8_t> with = is3;
+        with[(size_t)t] = 1;
+        const std::vector<Rect> n = regionRects(with, held);
+        bool ok = cap <= 0 || regionCells(n) <= cap - cap / 10;          // as capRegion
+        for (const Rect& q : n)
+            for (int y = q.y0; y <= q.y1; ++y)
+                for (int x = q.x0; x <= q.x1; ++x) {
+                    ok = ok && !src[(size_t)y * TX + x];
+                    with[(size_t)y * TX + x] = 1;
+                }
+        if (!ok) continue;
+        is3 = std::move(with);
+        tr = n;
+    }
+    if (tr.empty()) return;
+    for (int t = 0; t < mask.tileCount(); ++t)
+        if (is3[(size_t)t]) mask.promoteNow(tickN, t);
+    std::vector<Rect> n;
+    for (const Rect& q : tr) n.push_back(Rect{ q.x0 * S, q.y0 * S, std::min(nx, (q.x1 + 1) * S), std::min(ny, (q.y1 + 1) * S) });
+    rebuild(n);
+}
+
+int64_t Hybrid::setBoxColumn(Box& b, int i, int j, const RockRuns& r, bool& edge) {
+    Cells& c = *b.c;
+    const int ci = i - b.r.x0, cj = j - b.r.y0, kb = r.groundK();
+    int64_t out = 0;
+    bool moved = false;
+    size_t q = 0;
+    for (int k = 0; k < c.nz(); ++k) {
+        while (q < r.runs.size() && k >= r.runs[q + 1]) q += 2;
+        const bool s = q < r.runs.size() && k >= r.runs[q];
+        if (c.solid(ci, cj, k) == s) continue;
+        if (s) out -= c.editFillUm(ci, cj, k, -(int64_t)c.fillUm(ci, cj, k));
+        c.setSolid(ci, cj, k, s);
+        moved = true;
+    }
+    for (int k = 0; k < c.nz(); ++k) {
+        const int32_t share = k == kb ? r.share : 0;
+        if (c.solid(ci, cj, k) || c.shareUm(ci, cj, k) == share) continue;
+        const int64_t had = c.fillUm(ci, cj, k), v[3] = { c.velE9(ci, cj, k, 0), c.velE9(ci, cj, k, 1), c.velE9(ci, cj, k, 2) };
+        c.editFillUm(ci, cj, k, -had);
+        c.setShareUm(ci, cj, k, share);                  // drops a cell's water: put back what still fits, with its speed
+        const int64_t back = c.editFillUm(ci, cj, k, std::min<int64_t>(had, c.openUm(ci, cj, k)));
+        for (int a = 0; a < 3 && back > 0; ++a) c.setVelE9(ci, cj, k, a, v[a]);
+        out += had - back;
+    }
+    b.ref.clear();                                       // not steady
+    edge = moved && (ci == 0 || cj == 0 || ci == c.nx() - 1 || cj == c.ny() - 1);
+    return out;
+}
+
+// um of water out of the columns `from` (one group of edited columns): over the wet columns round them that lie lower than
+// the water it came from, walking through wet and edited columns, nearest first; else back onto its own columns; else to
+// the nearest open column of all.
+int64_t Hybrid::spreadUm(const std::vector<size_t>& from, int64_t um, const std::vector<uint8_t>& edited, const std::map<size_t, int64_t>& levels) {
+    const int nx = g.nx(), ny = g.ny();
+    const int64_t wet = mask.config().wetUm;
+    auto pourOver = [&](const std::vector<size_t>& to) {
+        for (bool any = true; any && um > 0;) {
+            any = false;
+            const int64_t each = (um + (int64_t)to.size() - 1) / std::max<int64_t>(1, (int64_t)to.size());
+            for (size_t q : to) {
+                const int64_t put = pourUm((int)(q % nx), (int)(q / nx), std::min(um, each));
+                um -= put;
+                any = any || put > 0;
+            }
+        }
+    };
+    auto walk = [&](bool all, size_t want) {
+        std::vector<uint8_t> seen((size_t)nx * ny, 0);
+        std::vector<size_t> queue = from, to;
+        std::vector<int64_t> level;
+        for (size_t q : from) { seen[q] = 1; level.push_back(levels.at(q)); }
+        for (size_t a = 0; a < queue.size() && to.size() < want; ++a) {
+            const int i = (int)(queue[a] % nx), j = (int)(queue[a] / nx);
+            if (all || (!edited[queue[a]] && columnWaterUm(i, j) >= wet)) to.push_back(queue[a]);
+            const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 };
+            for (int s = 0; s < 4; ++s) {
+                const int i2 = i + di[s], j2 = j + dj[s];
+                if (i2 < 0 || j2 < 0 || i2 >= nx || j2 >= ny) continue;
+                const size_t q = (size_t)j2 * nx + i2;
+                if (seen[q] || !(all || edited[q] || (columnWaterUm(i2, j2) >= wet && bedOf(q) < level[a]))) continue;
+                seen[q] = 1;
+                queue.push_back(q);
+                level.push_back(level[a]);
+            }
+        }
+        return to;
+    };
+    pourOver(walk(false, (size_t)std::min<int64_t>(kSpreadCols, (um + kSpreadUm - 1) / kSpreadUm)));
+    if (um > 0) pourOver(from);
+    if (um > 0)
+        for (size_t q : walk(true, (size_t)nx * ny)) um -= pourUm((int)(q % nx), (int)(q / nx), um);
+    return um;
+}
+
+int64_t Hybrid::pourAroundUm(int i, int j, int64_t um) {
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || um <= 0) return 0;
+    const size_t q = (size_t)j * g.nx() + i;
+    std::vector<uint8_t> self((size_t)g.nx() * g.ny(), 0);
+    self[q] = 1;
+    return um - spreadUm({ q }, um, self, { { q, levelUm(i, j) } });
+}
+
+ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
+    ColumnsDone done;
+    const int nx = g.nx(), ny = g.ny(), nz = terr.nz;
+    const int64_t cell = (int64_t)c3.cellMm * 1000, wet = mask.config().wetUm;
+    std::map<size_t, RockRuns> want;                     // by column: the order of the list does not matter
+    for (const ColumnRock& c : cols)
+        if (c.i >= 0 && c.j >= 0 && c.i < nx && c.j < ny) want[(size_t)c.j * nx + c.i] = RunsOf(c.solid, nz, cell);
+    auto same = [&](size_t q, const RockRuns& r) {
+        const RockRuns o = terr.column((int)(q % nx), (int)(q / nx));
+        return o.runs == r.runs && o.share == r.share;
+    };
+    auto dropSame = [&] {
+        for (auto it = want.begin(); it != want.end();) it = same(it->first, it->second) ? want.erase(it) : std::next(it);
+    };
+    dropSame();
+    if (want.empty()) return done;
+
+    // 1. water a 2D column would not keep where it is (over the first roof of the new rock) needs a box first
+    auto overRoof = [&](size_t q, const RockRuns& r) {
+        const int i = (int)(q % nx), j = (int)(q / nx);
+        const size_t roof = r.groundK() > 0 ? 2 : 0;
+        return boxAt(i, j) < 0 && roof < r.runs.size() && g.depthUm(i, j) > 0 && bedOf(q) + g.depthUm(i, j) > r.runs[roof + 1] * cell;
+    };
+    std::vector<int> tiles;
+    for (const auto& [q, r] : want)
+        if (overRoof(q, r)) tiles.push_back(mask.tileOf((int)(q % nx), (int)(q / nx)));
+    if (!tiles.empty()) {
+        std::sort(tiles.begin(), tiles.end());
+        tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
+        openBoxes(tiles);
+        for (auto& [q, r] : want) {
+            if (!overRoof(q, r) || r.groundK() >= kb2[q]) continue;    // (a roof in the water: what is over it moves aside)
+            std::vector<SolidSpan> s{ { 0, bedOf(q) } };               // no room: the opening under the water stays shut
+            for (size_t a = 0; a < r.runs.size(); a += 2) s.push_back({ r.runs[a] * cell, r.runs[a + 1] * cell });
+            r = RunsOf(std::move(s), nz, cell);
+            ++done.shut;
+        }
+        dropSame();
+        if (want.empty()) return done;
+    }
+
+    // 2. the rock, and what is kept of it per column. A tile without a block keeps the probes it had (as setSourceMm3s)
+    std::vector<uint8_t> edited((size_t)nx * ny, 0);
+    std::map<size_t, int64_t> levels, oldBed;            // before the edit
+    bool sources = false;
+    std::vector<int> edTiles;
+    for (const auto& [q, r] : want) {
+        const int i = (int)(q % nx), j = (int)(q / nx);
+        edited[q] = 1;
+        levels[q] = levelUm(i, j);
+        oldBed[q] = bedOf(q);
+        edTiles.push_back(mask.tileOf(i, j));
+        if (const int b = boxAt(i, j); b >= 0 && kb2[q] < nz)          // a sink in a box sits on the bed's cell
+            for (const Src& s : srcs)
+                if (s.i == i && s.j == j) boxes[b].c->setSourceMm3s(i - boxes[b].r.x0, j - boxes[b].r.y0, kb2[q], 0);
+    }
+    for (const Src& s : srcs)
+        if (s.i >= 0 && s.j >= 0 && s.i < nx && s.j < ny) sources = sources || edited[(size_t)s.j * nx + s.i];
+    std::sort(edTiles.begin(), edTiles.end());
+    edTiles.erase(std::unique(edTiles.begin(), edTiles.end()), edTiles.end());
+    probes.bind(dryTables());
+    for (int t : edTiles) probes.materialize(t);
+    if (terr.share.empty()) terr.cellUm = cell;
+    terr.replace(want);
+    for (const auto& w : want) {
+        const int i = (int)(w.first % nx), j = (int)(w.first / nx);
+        kb2[w.first] = terr.groundK(i, j);
+        kl2[w.first] = terr.lidK(i, j);
+    }
+    hashBeds();
+    probes.bind(dryTables());
+    for (int t : edTiles) { probes.recount(t); reprobeT[(size_t)t] = 1; waterT[(size_t)t] = 1; }
+    spare.erase(std::remove_if(spare.begin(), spare.end(), [&](const Box& b) {      // cells made for a carry, of the old rock
+        for (const auto& w : want) if (b.r.in((int)(w.first % nx), (int)(w.first / nx))) return true;
+        return false;
+    }), spare.end());
+
+    // 3. each column: its water stays where it was, but for what the rock takes the place of
+    std::map<size_t, int64_t> out;
+    std::vector<uint8_t> redo(boxes.size(), 0);
+    for (const auto& [q, r] : want) {
+        const int i = (int)(q % nx), j = (int)(q / nx), b = boxAt(i, j);
+        int64_t um = 0;
+        if (b >= 0) {
+            bool edge = false;
+            um = setBoxColumn(boxes[(size_t)b], i, j, r, edge);
+            if (edge) redo[(size_t)b] = 1;
+        } else {
+            const int64_t had = g.depthUm(i, j), bed = bedOf(q);
+            int64_t keep = std::max<int64_t>(0, had - std::max<int64_t>(0, bed - oldBed[q]));
+            if (kl2[q] < nz) keep = std::min(keep, lidOf(q) - bed);
+            g.setBedUm(i, j, (int32_t)std::min<int64_t>(bed, kBlockedBedUm));
+            if (keep != had) g.setDepthUm(i, j, (int32_t)keep);
+            um = had - keep;
+        }
+        if (um > 0) out[q] = um;
+        done.movedUm += um;
+    }
+    // a box whose edge opened or shut: the same cells with new ports
+    std::vector<Box> old;
+    for (size_t b = boxes.size(); b-- > 0;)
+        if (redo[b]) { old.push_back(std::move(boxes[b])); boxes.erase(boxes.begin() + (long)b); }
+    for (Box& ob : old) {
+        Box nb;
+        nb.r = ob.r; nb.grownAt = ob.grownAt; nb.stillAt = ob.stillAt;
+        nb.c = boxCells(nb.r);
+        nb.c->adoptState(*ob.c, 0, 0);                   // with its ledger
+        addBox(std::move(nb));
+        boxes.back().c->adoptPorts(*ob.c, 0, 0);
+    }
+    std::sort(boxes.begin(), boxes.end(), [](const Box& p, const Box& q) { return p.r.y0 != q.r.y0 ? p.r.y0 < q.r.y0 : p.r.x0 < q.r.x0; });
+    if (sources || !old.empty()) applySources();
+
+    // 4. group by group of touching edited columns: the water pushed out, and the event
+    std::vector<uint8_t> seen((size_t)nx * ny, 0);
+    for (const auto& w : want) {
+        if (seen[w.first]) continue;
+        std::vector<size_t> group{ w.first }, from;
+        seen[w.first] = 1;
+        int x0 = nx, y0 = ny, x1 = 0, y1 = 0;
+        int64_t um = 0;
+        bool touches = false;
+        for (size_t a = 0; a < group.size(); ++a) {
+            const int i = (int)(group[a] % nx), j = (int)(group[a] / nx);
+            x0 = std::min(x0, i); x1 = std::max(x1, i); y0 = std::min(y0, j); y1 = std::max(y1, j);
+            if (const auto it = out.find(group[a]); it != out.end()) { from.push_back(group[a]); um += it->second; }
+            for (int y = std::max(0, j - 1); y <= std::min(ny - 1, j + 1); ++y)
+                for (int x = std::max(0, i - 1); x <= std::min(nx - 1, i + 1); ++x) {
+                    const size_t q = (size_t)y * nx + x;
+                    touches = touches || columnWaterUm(x, y) >= wet;
+                    if (edited[q] && !seen[q]) { seen[q] = 1; group.push_back(q); }
+                }
+        }
+        if (um > 0) {
+            std::sort(from.begin(), from.end());
+            done.lostUm += spreadUm(from, um, edited, levels);
+        }
+        if (touches || um > 0) mask.receiveEvent(tickN, x0, y0, x1, y1, 0);
+    }
+    done.changed = (int)want.size();
+    return done;
+}
+
+} // namespace swe
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "jobsystem.h"
+#include <gtest/gtest.h>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+
+namespace {
+using namespace swe;
+
+constexpr int64_t kM = 1000000;
+
+ColumnRock To(int i, int j, int64_t bedUm) { return { i, j, { { 0, bedUm } } }; }
+
+std::unique_ptr<Hybrid> World(int nx, int ny, int nz, const std::function<int64_t(int, int)>& bed, const TierConfig& tc = {},
+                              Edge east = Edge::Wall) {
+    Terrain3 t(nx, ny, nz);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) t.setBedUm(i, j, bed(i, j));
+    Config c;
+    c.nx = nx; c.ny = ny;
+    c.edge[East] = east;
+    c.edgeSlopeE6[East] = 5000;
+    return std::make_unique<Hybrid>(c, Config3{}, t, tc);
+}
+
+void FillTo(Hybrid& h, int i0, int j0, int i1, int j1, int64_t level) {
+    for (int j = j0; j < j1; ++j)
+        for (int i = i0; i < i1; ++i) h.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, level - h.bedUm(i, j)));
+    h.evaluate();
+}
+
+int64_t FastestMmS(const Hybrid& h) {
+    int64_t v = 0;
+    for (int j = 0; j < h.g.ny(); ++j)
+        for (int i = 0; i < h.g.nx(); ++i)
+            if (h.g.depthUm(i, j) >= 10000) v = std::max<int64_t>(v, h.g.speedMmS(i, j));
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const Cells& c = *h.cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i)
+                    if (c.fillUm(i, j, k) >= 10000)
+                        for (int a = 0; a < 3; ++a) v = std::max<int64_t>(v, std::llabs(c.velE9(i, j, k, a)) / 1000000);
+    }
+    return v;
+}
+
+// every table and cell agrees with the terrain, no water sits in rock, the hash caches and the ledgers hold
+void ExpectWhole(const Hybrid& h) {
+    const RockColumns& t = h.terrain();
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) {
+            ASSERT_EQ(h.bedUm(i, j), t.groundK(i, j) * kM + t.shareUm(i, j));
+            const int b = h.boxAt(i, j);
+            ASSERT_EQ(h.g.bedUm(i, j), b < 0 ? h.bedUm(i, j) : kBlockedBedUm);
+            if (b < 0) continue;
+            const Cells& c = *h.cells(b);
+            for (int k = 0; k < c.nz(); ++k) {
+                const int ci = i - h.boxX(b), cj = j - h.boxY(b);
+                ASSERT_EQ(c.solid(ci, cj, k), t.solid(i, j, k)) << i << ", " << j << ", " << k;
+                if (c.solid(ci, cj, k)) { ASSERT_EQ(c.fillUm(ci, cj, k), 0); continue; }
+                ASSERT_EQ(c.shareUm(ci, cj, k), k == t.groundK(i, j) ? t.shareUm(i, j) : 0);
+            }
+        }
+    EXPECT_EQ(h.stateHash(), h.stateHashFull());
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(h.seamErrorUm(), 0);
+}
+
+TEST(SweColumns, SpansToRuns) {
+    auto runs = [](std::vector<SolidSpan> s) { return RunsOf(std::move(s), 10, kM); };
+    using V = std::vector<int32_t>;
+    EXPECT_EQ(runs({}).runs, V{});
+    EXPECT_EQ(runs({ { 0, 3 * kM } }).runs, (V{ 0, 3 }));
+    EXPECT_EQ(runs({ { 0, 3400000 } }).share, 400000);
+    EXPECT_EQ(runs({ { 0, 3900000 } }).runs, (V{ 0, 4 }));                                    // SnapBedUm
+    EXPECT_EQ(runs({ { 0, 99 * kM } }).runs, (V{ 0, 10 }));
+    EXPECT_EQ(runs({ { 0, 3300000 }, { 3300000, 5500000 } }).share, 500000);                  // a wall on uneven ground
+    EXPECT_EQ(runs({ { 0, 3300000 }, { 3300000, 5500000 } }).runs, (V{ 0, 5 }));
+    EXPECT_EQ(runs({ { 6 * kM, 8 * kM }, { 0, 3 * kM } }).runs, (V{ 0, 3, 6, 8 }));           // any order
+    EXPECT_EQ(runs({ { 0, 3 * kM }, { 6 * kM, 6100000 } }).runs, (V{ 0, 3, 6, 7 }));          // a thin floor is a layer
+    EXPECT_EQ(runs({ { 0, 3 * kM }, { 3400000, 5 * kM } }).runs, (V{ 0, 5 }));                // no gap left under it
+    EXPECT_EQ(runs({ { 0, 3 * kM }, { 5 * kM, 6 * kM }, { 6 * kM, 7 * kM } }).runs, (V{ 0, 3, 5, 7 }));
+    EXPECT_EQ(runs({ { 6 * kM, 7 * kM } }).runs, (V{ 6, 7 }));                                // nothing under it
+}
+
+// Dry ground edited at run time is the ground it would have been from the start.
+TEST(SweColumns, EditedGroundIsTheGroundFromTheStart) {
+    auto bed = [](int i, int j) { return (int64_t)(3 + (i * 7 + j * 3) % 4) * kM + (i * 130000) % kM; };
+    auto dug = [&](int i, int j) { return i % 5 == 0 ? bed(i, j) / 2 : i % 7 == 0 ? bed(i, j) + 2300000 : bed(i, j); };
+    auto a = World(48, 48, 12, bed), b = World(48, 48, 12, dug), whole = World(48, 48, 12, bed);
+    std::vector<ColumnRock> cols, back;
+    for (int j = 47; j >= 0; --j)
+        for (int i = 0; i < 48; ++i) { cols.push_back(To(i, j, dug(i, j))); back.push_back(To(i, j, bed(i, j))); }
+    cols.push_back(To(-1, 3, kM)); cols.push_back(To(48, 3, kM));                             // outside: nothing
+    const ColumnsDone d = a->setColumns(cols);
+    EXPECT_GT(d.changed, 48 * 10);
+    EXPECT_LT(d.changed, 48 * 20);
+    EXPECT_EQ(d.movedUm, 0);
+    EXPECT_EQ(a->terrain().runs, b->terrain().runs);
+    EXPECT_EQ(a->terrain().share, b->terrain().share);
+    EXPECT_EQ(a->stateHash(), b->stateHash());
+    EXPECT_EQ(a->setColumns(cols).changed, 0) << "the same again";
+    ExpectWhole(*a);
+    a->setColumns(back);
+    EXPECT_EQ(a->stateHash(), whole->stateHash());
+}
+
+// 6 x 6 x 1.5 m of rock into a lake 2 m deep, over a box's edge, in 2D and in a box: the water goes to the lake round it at
+// once, not into a tower on the rock; exact; the lake comes to rest higher.
+TEST(SweColumns, RockIntoALakeRaisesIt) {
+    for (const bool box : { false, true }) {
+        SCOPED_TRACE(box ? "3D" : "2D");
+        auto h = World(64, 64, 12, [](int i, int j) { return i > 1 && j > 1 && i < 62 && j < 62 ? 2250000 : 9 * kM; });
+        FillTo(*h, 2, 2, 62, 62, 4250000);
+        if (box) { h->receiveDrop(24, 24, 24, 24, 0); h->tick(); }
+        ASSERT_EQ(h->boxAt(30, 30) >= 0, box);
+        const int64_t tot = h->totalUm();
+        std::vector<ColumnRock> cols;
+        for (int j = 29; j < 35; ++j)
+            for (int i = 45; i < 51; ++i) cols.push_back(To(i, j, 3750000));                  // column 47/48: a tile's edge
+        const ColumnsDone d = h->setColumns(cols);
+        EXPECT_EQ(d.changed, 36);
+        EXPECT_EQ(d.movedUm, 36ll * 1500000);
+        EXPECT_EQ(d.lostUm, 0);
+        EXPECT_EQ(h->totalUm(), tot);
+        ExpectWhole(*h);
+        int64_t top = 0;
+        for (int j = 2; j < 62; ++j)
+            for (int i = 2; i < 62; ++i) top = std::max(top, h->bedUm(i, j) + h->columnWaterUm(i, j));
+        EXPECT_LE(top, 4250000 + 60000);
+        int64_t fastest = 0;
+        for (int t = 0; t < 3000; ++t) { h->tick(); if (t < 100 || t % 20 == 0) fastest = std::max(fastest, FastestMmS(*h)); }
+        EXPECT_LT(fastest, 3000);
+        EXPECT_EQ(h->totalUm(), tot);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        const double want = 4250000 + 36.0 * 1500000 / 3600;
+        for (const std::array<int, 2>& p : std::vector<std::array<int, 2>>{ { 5, 5 }, { 47, 31 }, { 58, 40 } })
+            EXPECT_NEAR((double)(h->bedUm(p[0], p[1]) + h->columnWaterUm(p[0], p[1])), want, 30000) << p[0] << ", " << p[1];
+        ExpectWhole(*h);
+    }
+}
+
+// Rock over all of a pond: the water stands on it; over a whole walled basin up to the top layer: it goes to the nearest open column.
+TEST(SweColumns, WaterWithNoNeighboursGoesUp) {
+    auto pond = [](int i, int j) { return i >= 10 && i < 14 && j >= 10 && j < 14 ? 2 * kM : 5 * kM; };
+    auto h = World(32, 32, 10, pond);
+    FillTo(*h, 10, 10, 14, 14, 3 * kM);
+    std::vector<ColumnRock> cols;
+    for (int j = 10; j < 14; ++j)
+        for (int i = 10; i < 14; ++i) cols.push_back(To(i, j, 5 * kM));
+    EXPECT_EQ(h->setColumns(cols).movedUm, 16 * kM);
+    for (int j = 10; j < 14; ++j)
+        for (int i = 10; i < 14; ++i) EXPECT_EQ(h->columnWaterUm(i, j), kM);
+    for (ColumnRock& c : cols) c = To(c.i, c.j, 10 * kM);
+    const ColumnsDone d = h->setColumns(cols);
+    EXPECT_EQ(d.lostUm, 0);
+    EXPECT_EQ(h->columnWaterUm(11, 11), 0);
+    EXPECT_EQ(h->totalUm(), 16 * kM);
+    for (int t = 0; t < 200; ++t) h->tick();
+    EXPECT_EQ(h->massErrorUm(), 0);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+}
+
+// Gate: 1 m^3/s in a channel 6 m wide falling 1:200. A dam 2 m high across it, whole, as placed in one call; after 60 s a
+// gap is dug in it; then it goes. Held water rises behind the dam, the bed below runs dry, the gap lets it through; exact
+// mass every substep, no blow-up; one hash on 1, 4 and 8 threads and with the evaluate caches off.
+TEST(SweColumns, DamInAStream) {
+    auto bed = [](int i, int j) { return j >= 13 && j < 19 ? 3 * kM + (127 - i) * 5000 : 8 * kM; };
+    auto run = [&](JobSystem* js, bool cache, bool print) {
+        auto h = World(128, 32, 12, bed, {}, Edge::ManningOutflow);
+        h->setJobs(js);
+        h->setEvalCache(cache);
+        for (int j = 13; j < 19; ++j)
+            for (int i = 0; i < 128; ++i) h->setDepthUm(i, j, 250000);
+        h->evaluate();
+        for (int j = 13; j < 19; ++j) h->setSourceMm3s(1, j, 1000000000 / 6);
+        int64_t fastest = 0;
+        auto ticks = [&](int n) { for (int t = 0; t < n; ++t) { h->tick(); fastest = std::max(fastest, FastestMmS(*h)); } };
+        ticks(1200);
+        const int64_t flowing = h->columnWaterUm(100, 16);
+        EXPECT_GT(flowing, 100000);
+        std::vector<ColumnRock> dam, gap, none;
+        for (int j = 13; j < 19; ++j)
+            for (int i = 64; i < 66; ++i) {
+                dam.push_back(To(i, j, bed(i, j) + 2 * kM));
+                if (j == 15 || j == 16) gap.push_back(To(i, j, bed(i, j)));
+                none.push_back(To(i, j, bed(i, j)));
+            }
+        const int64_t before = h->totalUm(), edits = h->massLedger().edits;
+        const ColumnsDone d = h->setColumns(dam);
+        EXPECT_EQ(d.changed, 12);
+        EXPECT_GT(d.movedUm, 0);
+        EXPECT_EQ(h->totalUm(), before);
+        EXPECT_EQ(h->massLedger().edits, edits);
+        ticks(2400);
+        const int64_t held = h->columnWaterUm(60, 16), below = h->columnWaterUm(100, 16);
+        EXPECT_GT(held, flowing + 200000);
+        EXPECT_LT(below, flowing / 2);
+        EXPECT_EQ(h->columnWaterUm(64, 16), 0) << "nothing comes over it yet";
+        auto past = [](const Hybrid& w) {                        // the water that has come past the dam
+            int64_t um = w.massLedger().leftEdges;
+            for (int j = 13; j < 19; ++j)
+                for (int i = 66; i < 128; ++i) um += w.columnWaterUm(i, j);
+            return um;
+        };
+        const int64_t shut = past(*h);
+        ticks(400);
+        const int64_t opened = past(*h);
+        EXPECT_LT(std::llabs(opened - shut), 10000) << "a dam lets nothing through";
+        // the same water, at rest, behind a dam that has the gap from the start and behind one the gap is dug into
+        const auto depths = [&] { std::vector<int64_t> d; for (int j = 13; j < 19; ++j) for (int i = 0; i < 128; ++i) d.push_back(h->columnWaterUm(i, j)); return d; }();
+        auto fromRest = [&](bool dug) {
+            auto w = World(128, 32, 12, [&](int i, int j) {
+                const bool rock = (i == 64 || i == 65) && j >= 13 && j < 19 && (dug || (j != 15 && j != 16));
+                return bed(i, j) + (rock ? 2 * kM : 0);
+            }, {}, Edge::ManningOutflow);
+            w->setJobs(js);
+            for (int j = 13, n = 0; j < 19; ++j)
+                for (int i = 0; i < 128; ++i) w->setDepthUm(i, j, depths[n++]);
+            w->evaluate();
+            for (int j = 13; j < 19; ++j) w->setSourceMm3s(1, j, 1000000000 / 6);
+            if (dug) { EXPECT_EQ(w->setColumns(gap).changed, 4); }
+            const int64_t was = past(*w);
+            for (int t = 0; t < 1600; ++t) w->tick();
+            return past(*w) - was;
+        };
+        if (print) {
+            const int64_t built = fromRest(false), dug = fromRest(true);
+            std::printf("[ swe columns ] from rest, 40 s: %.2f m^3 through a gap from the start, %.2f through a dug one\n", built * 1e-6, dug * 1e-6);
+            EXPECT_GT(built, 0);
+            EXPECT_NEAR((double)dug, (double)built, 0.1 * (double)built) << "a dug gap passes what a built one does";
+        }
+        h->setColumns(gap);
+        ticks(1600);
+        const int64_t through = past(*h) - opened;
+        EXPECT_GT(through, 0);
+        h->setColumns(none);
+        ticks(400);
+        if (print)
+            std::printf("[ swe columns ] dam: %.2f m flowing, %.2f m held and %.3f m below after 60 s, %.1f m^3 through the gap in 40 s; fastest %.2f m/s, %d boxes, %d rebuilds\n",
+                        flowing * 1e-6, held * 1e-6, below * 1e-6, through * 1e-6, fastest * 1e-3, h->boxCount(), h->rebuilds());
+        EXPECT_LT(fastest, 12000);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        ExpectWhole(*h);
+        return h->stateHash();
+    };
+    JobSystem js1(1), js4(4), js8(8);
+    const uint64_t a = run(&js1, true, true);
+    EXPECT_EQ(run(&js4, true, false), a) << "4 threads";
+    EXPECT_EQ(run(&js8, true, false), a) << "8 threads";
+    EXPECT_EQ(run(nullptr, false, false), a) << "every column probed every tick";
+}
+
+// Digging from a dry pit into the lake beside it: the wall holds, then the water runs in and the levels meet.
+TEST(SweColumns, DiggingIntoALakeLetsItIn) {
+    auto run = [](JobSystem* js, bool settle) {
+        auto h = World(64, 48, 12, [](int i, int j) {
+            if (j < 8 || j >= 40) return 8 * kM;
+            return i >= 4 && i < 30 ? 2400000 : i >= 32 && i < 60 ? 1 * kM : 8 * kM;
+        });
+        h->setJobs(js);
+        FillTo(*h, 4, 8, 30, 40, 5 * kM);
+        const int64_t tot = h->totalUm();
+        for (int t = 0; t < 40; ++t) h->tick();
+        EXPECT_EQ(h->columnWaterUm(34, 24), 0);
+        // one block a call, from the pit's side
+        for (const int i : { 31, 30 })
+            for (int j = 14; j < 34; ++j) {
+                h->setColumns({ To(i, j, 2 * kM) });
+                h->tick();
+            }
+        for (int t = 0; t < 300; ++t) h->tick();
+        const uint64_t hash = h->stateHash();
+        ExpectWhole(*h);
+        if (!settle) return hash;
+        int64_t fastest = 0;
+        for (int t = 0; t < 6000; ++t) { h->tick(); if (t % 20 == 0) fastest = std::max(fastest, FastestMmS(*h)); }
+        EXPECT_LT(fastest, 15000);
+        EXPECT_EQ(h->totalUm() + h->massLedger().evaporated, tot);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_NEAR((double)(h->bedUm(10, 24) + h->columnWaterUm(10, 24)), (double)(h->bedUm(50, 24) + h->columnWaterUm(50, 24)), 100000);
+        ExpectWhole(*h);
+        return hash;
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr, false);
+    EXPECT_EQ(run(&js4, true), a);
+    EXPECT_EQ(run(&js8, false), a);
+}
+
+// A chamber dug under a lake's bed, rock left between: a box is made at once and the water stays on the rock. With no room for a box
+// the chamber stays shut. Then the rock between goes, and the lake fills the chamber.
+TEST(SweColumns, AChamberUnderALake) {
+    for (const bool room : { true, false }) {
+        SCOPED_TRACE(room);
+        TierConfig tc;
+        if (!room) tc.maxCells3 = 1;
+        auto h = World(48, 48, 12, [](int i, int j) { return i > 1 && j > 1 && i < 46 && j < 46 ? 7 * kM : 11 * kM; }, tc);
+        FillTo(*h, 2, 2, 46, 46, 9 * kM);
+        const int64_t tot = h->totalUm();
+        std::vector<ColumnRock> dig, open;
+        for (int j = 20; j < 24; ++j)
+            for (int i = 20; i < 24; ++i) {
+                dig.push_back({ i, j, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } });
+                open.push_back(To(i, j, 2 * kM));
+            }
+        const ColumnsDone d = h->setColumns(dig);
+        EXPECT_EQ(d.shut, room ? 0 : 16);
+        EXPECT_EQ(d.movedUm, 0);
+        EXPECT_EQ(h->boxAt(21, 21) >= 0, room);
+        EXPECT_EQ(h->bedUm(21, 21), room ? 2 * kM : 7 * kM);
+        ExpectWhole(*h);
+        for (int t = 0; t < 400; ++t) h->tick();
+        EXPECT_NEAR((double)h->columnWaterUm(21, 21), 2e6, 20000);
+        if (room) {
+            const int b = h->boxAt(21, 21);
+            ASSERT_GE(b, 0) << "2D cannot hold it: the box stays";
+            EXPECT_EQ(h->cells(b)->fillUm(21 - h->boxX(b), 21 - h->boxY(b), 2), 0) << "dry";
+        }
+        EXPECT_EQ(h->setColumns(open).changed, 16);
+        for (int t = 0; t < 2400; ++t) h->tick();
+        EXPECT_NEAR((double)h->columnWaterUm(21, 21), 7e6 - 80e6 / 1936, 100000);
+        EXPECT_EQ(h->totalUm(), tot);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        ExpectWhole(*h);
+    }
+}
+
+// A part is one more span: a wall through the lake parts it, a deck in the water leaves what is over and under it; taking the part away
+// gives the ground back, dug in the meantime or not.
+TEST(SweColumns, PartsAndGroundApart) {
+    auto h = World(48, 48, 12, [](int i, int j) { return i > 1 && j > 1 && i < 46 && j < 46 ? 2300000 : 11 * kM; });
+    FillTo(*h, 2, 2, 46, 46, 6 * kM);
+    const RockColumns ground = h->terrain();
+    const int64_t tot = h->totalUm();
+    RockEdits e;
+    auto put = [&](RockOf what, const std::vector<ColumnRock>& cols) {
+        std::vector<ColumnRock> all;
+        for (const ColumnRock& c : cols) { e.set(what, c); all.push_back(e.column(c.i, c.j, ground.spans(c.i, c.j))); }
+        return h->setColumns(all);
+    };
+    std::vector<ColumnRock> wall, gone, deck;
+    for (int j = 2; j < 46; ++j) { wall.push_back({ 24, j, { { 2300000, 8 * kM } } }); gone.push_back({ 24, j, {} }); }
+    for (int i = 8; i < 12; ++i) deck.push_back({ i, 30, { { 4 * kM, 4200000 } } });
+    EXPECT_EQ(put(RockOf::Parts, wall).changed, 44);
+    EXPECT_EQ(h->bedUm(24, 20), 8 * kM);
+    EXPECT_EQ(put(RockOf::Parts, deck).movedUm, 4 * kM) << "the deck's own layer";
+    const int b = h->boxAt(9, 30);
+    ASSERT_GE(b, 0);
+    EXPECT_GT(h->cells(b)->fillUm(9 - h->boxX(b), 30 - h->boxY(b), 5), 900000) << "the water on the deck";
+    EXPECT_EQ(put(RockOf::Ground, { To(24, 20, 1 * kM) }).changed, 1);
+    EXPECT_EQ(h->bedUm(24, 20), 1 * kM) << "a wall that starts at the old bed: dug under";
+    for (int t = 0; t < 200; ++t) h->tick();
+    EXPECT_EQ(put(RockOf::Parts, gone).changed, 44);
+    EXPECT_EQ(h->bedUm(24, 21), 2300000);
+    EXPECT_EQ(h->bedUm(24, 20), 1 * kM);
+    EXPECT_EQ(e.size(), 5u) << "the deck and the dug column";
+    for (int t = 0; t < 1200; ++t) h->tick();
+    EXPECT_EQ(h->totalUm(), tot);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    ExpectWhole(*h);
+}
+
+// Gate: 120 random edits over a stream, a lake and boxes, up and down, with roofs: exact mass after each, everything agrees with the
+// terrain, under the cap, one hash on 1, 4 and 8 threads.
+TEST(SweColumns, RandomEditsStayExact) {
+    auto run = [](JobSystem* js) {
+        TierConfig tc;
+        auto h = World(96, 64, 12, [](int i, int j) { return i > 1 && j > 1 && i < 94 && j < 62 ? 3 * kM + (int64_t)(i / 8) * 137000 : 10 * kM; }, tc);
+        h->setJobs(js);
+        FillTo(*h, 2, 2, 94, 62, 5 * kM);
+        const int64_t tot = h->totalUm();
+        uint64_t x = 12345;
+        auto rnd = [&x](int n) { x = x * 6364136223846793005ull + 1442695040888963407ull; return (int)((x >> 33) % (uint64_t)n); };
+        int64_t most = 0, shut = 0;
+        for (int e = 0; e < 120; ++e) {
+            const int ci = 2 + rnd(92), cj = 2 + rnd(60), r = rnd(4), z = rnd(9);
+            const bool roof = rnd(4) == 0;
+            std::vector<ColumnRock> cols;
+            for (int j = std::max(2, cj - r); j <= std::min(61, cj + r); ++j)
+                for (int i = std::max(2, ci - r); i <= std::min(93, ci + r); ++i) {
+                    ColumnRock c = To(i, j, 500000 + z * 700000);
+                    if (roof) c.solid.push_back({ 5 * kM + z * 200000, 7 * kM + z * 100000 });
+                    cols.push_back(c);
+                }
+            const ColumnsDone d = h->setColumns(cols);
+            shut += d.shut;
+            EXPECT_EQ(d.lostUm, 0);
+            EXPECT_EQ(h->totalUm() + h->massLedger().evaporated, tot) << "edit " << e;
+            if (e % 25 == 0) ExpectWhole(*h);
+            for (int t = 0; t < 5; ++t) h->tick();
+            most = std::max(most, h->cells3());
+        }
+        std::printf("[ swe columns ] 120 random edits: at most %lld cells, %lld openings shut, fastest at the end %.2f m/s\n", (long long)most,
+                    (long long)shut, FastestMmS(*h) * 1e-3);
+        EXPECT_GT(most, 2000) << "boxes were edited";
+        for (int t = 0; t < 200; ++t) h->tick();
+        EXPECT_LT(FastestMmS(*h), 15000);
+        EXPECT_EQ(h->totalUm() + h->massLedger().evaporated, tot);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        ExpectWhole(*h);
+        return h->stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr);
+    EXPECT_EQ(run(&js4), a);
+    EXPECT_EQ(run(&js8), a);
+}
+
+} // namespace
+#endif

@@ -19,6 +19,7 @@ namespace {
 
 const Color kWood = { 150, 112, 70, 255 }, kDarkWood = { 84, 62, 42, 255 }, kStone = { 178, 175, 168, 255 }, kLight = { 214, 182, 120, 255 }, kSteel = { 150, 154, 160, 255 };
 const Color kSail = { 226, 218, 196, 255 };
+const Color kIronDark = { 96, 100, 112, 255 }, kIronLight = { 210, 214, 222, 255 }; // (#5636)
 const Color kMark = { 200, 50, 40, 255 }; // one paddle, tooth or sail in red: which way it turns shows in a capture
 constexpr int kWindmillSailsDrawn = Rotation::kWindmillSails;
 
@@ -27,6 +28,7 @@ struct Spot {
     PartType type;
     Vector3 centre;   // plot metres: the cell centre (transmissions), or over the machine's top
     int axis;         // plot axis it turns about
+    bool iron = false; // (#5636)
 };
 struct PlotSpots { uint32_t version = 0xFFFFFFFFu; std::vector<Spot> spots; };
 std::unordered_map<uint64_t, PlotSpots> cache;          // by body id ^ plot id
@@ -50,7 +52,7 @@ void Rebuild(const Plot& plot, PlotSpots& ps) {
             hi = { std::max(hi.x, (float)c.x + 1), std::max(hi.y, (float)c.y + 1), std::max(hi.z, (float)c.z + 1) };
         }
         Spot s;
-        s.part = (int)i; s.type = p.type; s.axis = rm.geom.axis;
+        s.part = (int)i; s.type = p.type; s.axis = rm.geom.axis; s.iron = IsIronPart(p);
         s.centre = { (lo.x + hi.x) * 0.5f * kCellSize, (lo.y + hi.y) * 0.5f * kCellSize, (lo.z + hi.z) * 0.5f * kCellSize };
         if (IsMachine(p.type)) s.centre.y = hi.y * kCellSize + (p.type == PartType::Millstone ? 0.0f : p.type == PartType::Saw ? 0.12f : 0.32f); // on its top
         ps.spots.push_back(s);
@@ -80,24 +82,31 @@ void Rim(int n, float r, float h, float depth, Color c) {
 }
 
 // The part in its own frame: y = its axis, origin at its centre, already turned by its angle.
-void DrawPart(PartType t) {
+void DrawPart(PartType t, bool iron) {
+    // (#5636) iron shafts and cogs: the same shapes in metal
+    const Color body = iron ? kIronPartColor : kWood, rim = iron ? kIronDark : kDarkWood, stripe = iron ? kIronLight : kLight;
     switch (t) {
     case PartType::Shaft:
-        IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, kWood);
-        IB_Cube({ 0.055f, 0, 0 }, { 0.03f, 0.48f, 0.03f }, kLight); // a light stripe: the turning shows
+        IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, body);
+        IB_Cube({ 0.055f, 0, 0 }, { 0.03f, 0.48f, 0.03f }, stripe); // a light stripe: the turning shows
+        break;
+    case PartType::GantryShaft: // (#3839) a shaft with teeth along it for the carriage
+        IB_Cylinder({ 0, -0.25f, 0 }, 0.08f, 0.08f, 0.5f, kSteel);
+        for (int k = 0; k < 4; ++k) IB_Cube({ 0, -0.1875f + 0.125f * k, 0 }, { 0.22f, 0.05f, 0.22f }, kDarkWood);
+        IB_Cube({ 0.115f, 0, 0 }, { 0.02f, 0.48f, 0.04f }, kMark); // a red stripe: the turning shows
         break;
     case PartType::Cogwheel:
-        IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, kWood);
-        IB_Cylinder({ 0, -0.06f, 0 }, 0.19f, 0.19f, 0.12f, kWood);
-        Teeth(8, 0.21f, 0.1f, 0.06f, kDarkWood);
+        IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, body);
+        IB_Cylinder({ 0, -0.06f, 0 }, 0.19f, 0.19f, 0.12f, body);
+        Teeth(8, 0.21f, 0.1f, 0.06f, rim);
         IB_Cube({ 0.21f, 0, 0 }, { 0.07f, 0.11f, 0.07f }, kMark); // one red tooth
         break;
     case PartType::LargeCogwheel:
-        IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, kWood);
-        IB_Cylinder({ 0, -0.06f, 0 }, 0.44f, 0.44f, 0.12f, kWood);
-        IB_Cube({ 0, 0, 0 }, { 0.8f, 0.13f, 0.08f }, kDarkWood); // spokes
-        IB_Cube({ 0, 0, 0 }, { 0.08f, 0.13f, 0.8f }, kDarkWood);
-        Teeth(16, 0.47f, 0.1f, 0.06f, kDarkWood);
+        IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, body);
+        IB_Cylinder({ 0, -0.06f, 0 }, 0.44f, 0.44f, 0.12f, body);
+        IB_Cube({ 0, 0, 0 }, { 0.8f, 0.13f, 0.08f }, rim); // spokes
+        IB_Cube({ 0, 0, 0 }, { 0.08f, 0.13f, 0.8f }, rim);
+        Teeth(16, 0.47f, 0.1f, 0.06f, rim);
         IB_Cube({ 0.47f, 0, 0 }, { 0.07f, 0.11f, 0.07f }, kMark);
         break;
     case PartType::HandCrank:
@@ -217,7 +226,7 @@ void RotationModels_Draw3D(Scene& world) {
                 // The plot frame (east, up, north) is left-handed (north = up x east): a turn by +a about an axis in it is a turn by -a about
                 // that axis in the body. The speeds are signed in the body (a wheel turns the way its water goes), so draw them negated.
                 rlRotatef(-angle, 0, 1, 0);
-                DrawPart(s.type);
+                DrawPart(s.type, s.iron);
                 rlPopMatrix();
                 ++drawn;
             }

@@ -1,0 +1,3 @@
+The S0 water test spot's switch (#5827): a host with RAYLIBGAME_WATER_S0_SPOT on adds "waterS0 1" to the Welcome's worldgen
+text, and a client whose switch differs leaves at join (the switch changes the ground). The spot's switch-on ground also
+changed (no stones in its box). No message layout change.

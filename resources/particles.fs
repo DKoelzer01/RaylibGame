@@ -7,8 +7,11 @@ in vec3 fragPosition;
 in vec2 fragTexCoord;
 in vec4 fragColor;
 in float fragDay;
+in float fragSoft;
 
 uniform sampler2D texture0;
+uniform sampler2D sceneDepth; // (#4860) the opaque scene's depth so far (reverse-Z: depth = near / view distance)
+uniform int softOn;           // 0: no depth copy, puffs stay hard
 uniform vec3 viewPos;
 uniform vec3 fogColor;      // linear
 uniform float fogDensity;   // unset (0): no fog
@@ -39,5 +42,11 @@ void main()
     }
     float fog = clamp(1.0 - exp(-fogDensity * fogDist), 0.0, 1.0);
     if (fog > 0.0) shown = pow(mix(pow(shown, vec3(2.2)), SkyPhysFog(fragPosition, viewPos, fogColor), fog), vec3(1.0 / 2.2));
-    finalColor = vec4(shown, fragColor.a * sprite.a);
+    float alpha = fragColor.a * sprite.a;
+    if (softOn == 1 && fragSoft > 0.5) {
+        // (#4860) Fade over the last 0.35 m (view distance) in front of the scene. Nothing drawn there (depth 0): whole.
+        float dS = texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+        if (dS > 0.0) alpha *= clamp((gl_FragCoord.z / dS - 1.0) / gl_FragCoord.w / 0.35, 0.0, 1.0);
+    }
+    finalColor = vec4(shown, alpha);
 }

@@ -42,6 +42,8 @@
 #include <cmath>
 
 #include "buildtool.h"
+#include "belttool.h"
+#include "conduit.h"
 #include "itemicons.h"
 #include "plots.h"
 #include "machinetiers.h"
@@ -78,8 +80,11 @@ namespace {
 }
 
 bool GameUI_InventoryOpen() { return inventoryOpen; }
-void GameUI_ToggleInventory() { inventoryOpen = !inventoryOpen; if (!inventoryOpen) { container.open = false; databaseOpen = false; } }
-void GameUI_ShowScreen(GameScreen s) { inventoryOpen = true; screen = s; }
+// (#1695) The open tube filter window: it stands in for the game window while inventoryOpen.
+static struct { bool open = false; uint64_t body = 0; uint32_t plot = 0; int run = 0; std::vector<std::string> draft; double sentAt = 0.0; char search[64] = {}; } tubeFilter;
+bool GameUI_TubeFilterOpen() { return tubeFilter.open && inventoryOpen; }
+void GameUI_ToggleInventory() { tubeFilter.open = false; inventoryOpen = !inventoryOpen; if (!inventoryOpen) { container.open = false; databaseOpen = false; } }
+void GameUI_ShowScreen(GameScreen s) { tubeFilter.open = false; inventoryOpen = true; screen = s; }
 // (#826) Alt + click on an item (a cell, a slot, a recipe): its database page opens in the pop-up, instead of the click. True
 // when it opened (the caller skips its own click).
 static bool OpenIfAlt(const std::string& id) {
@@ -124,6 +129,7 @@ void GameUI_ApplyStyleScale() {
 void GameUI_OpenContainer(uint64_t body, uint32_t plot, int part, int partType) {
     container = { true, body, plot, part, (PartType)partType };
     inventoryOpen = true;
+    tubeFilter.open = false;
 }
 bool GameUI_ContainerOpen() { return container.open && inventoryOpen; }
 void GameUI_CloseContainer() { container.open = false; }
@@ -1898,8 +1904,8 @@ static void DrawSkills() {
     if (spent > 0) {
         if (manuals > 0) {
             if (ImGui::Button(TextFormat("Retrain %s (uses a retraining manual: %d points back)", d.name.c_str(), spent))) {
-                inventory.remove("retraining_manual", 1);
-                Skills_Respec(st, d.id);
+                if (gSkillSpendRequest) gSkillSpendRequest(kSkillRetrainPrefix + d.id); // (#5648: joined, the server decides)
+                else Skills_Retrain(st, inventory, d.id);
             }
         } else ImGui::TextDisabled("A retraining manual (crafted: cloth, charcoal, planks) gives back every point of this tree.");
     }
@@ -2413,12 +2419,118 @@ static bool PointerOutsideWindows() {
 }
 
 static bool tabWindowJustOpened = true, tabWindowUnsaved = false; // (#1080) place it from settings on opening; a move or resize to save
+// (#1695) The tube filter window: the run's up to 16 items (click one to take it off), then every item (click to add).
+static void DrawTubeFilter(Scene& world) {
+    Planetoid* b = Planetoid::find(tubeFilter.body);
+    Plot* pl = b && b->plots ? b->plots->byId(tubeFilter.plot) : nullptr;
+    const ConduitRun* run = nullptr;
+    if (pl) for (const ConduitRun& r : pl->belts) if (r.id == tubeFilter.run && r.kind == ConduitKind::Tube) run = &r;
+    auto close = [] { tubeFilter.open = false; inventoryOpen = false; };
+    if (!run) { close(); return; } // taken up
+    if (!TubeFilter_InReach(world, *b, *pl, *run)) { close(); GameUI_Toast("Too far from it"); return; }
+    // The run's filter is the truth; a change just asked for is shown while the host's answer is on its way.
+    if (tubeFilter.draft != run->filter && GetTime() - tubeFilter.sentAt > 1.0) tubeFilter.draft = run->filter; // wall-clock: network wait
+    std::vector<std::string> next = tubeFilter.draft;
+    const float s = GameUI_Scale(), gap = 4.0f, cell = 30.0f * s;
+    constexpr int kCols = 8;
+    const ImVec2 D = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(D.x * 0.5f, D.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.10f, 0.14f, 0.85f)); // the game window's colour
+    bool open = true;
+    if (ImGui::Begin("Tube filter", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Applies to the whole tube run.");
+        ImGui::TextDisabled("Items already inside still arrive.");
+        ImGui::TextDisabled(next.empty() ? "Empty: carries everything" : "Carries only these (click one to take it off).\nAn empty filter carries everything.");
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        auto slot = [&](const std::string& id, bool marked) {
+            const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
+            const bool clicked = ImGui::InvisibleButton("slot", ImVec2(cell, cell));
+            if (!ImGui::IsItemVisible()) return clicked;
+            const bool hover = ImGui::IsItemHovered();
+            dl->AddRectFilled(p, q, IM_COL32(30, 32, 36, 220), 4.0f);
+            if (!id.empty()) DrawItemIcon(dl, p, cell, id);
+            dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : marked ? IM_COL32(255, 230, 90, 255) : IM_COL32(70, 72, 78, 255), 4.0f, 0, marked ? 2.0f : 1.0f);
+            if (hover && !id.empty()) { const ItemDef* d = itemDB.find(id); ImGui::SetTooltip("%s", d ? d->name.c_str() : id.c_str()); }
+            return clicked;
+        };
+        for (int i = 0; i < kTubeFilterMax; ++i) {
+            if (i % kCols != 0) ImGui::SameLine(0.0f, gap);
+            ImGui::PushID(i);
+            const std::string id = i < (int)tubeFilter.draft.size() ? tubeFilter.draft[i] : std::string();
+            if (slot(id, false) && !id.empty()) next.erase(next.begin() + i);
+            ImGui::PopID();
+        }
+        if (ImGui::Button("Clear")) next.clear();
+        ImGui::SameLine();
+        if (ImGui::Button("Close")) open = false;
+        ImGui::Separator();
+        const float width = kCols * cell + (kCols - 1) * gap;
+        ImGui::SetNextItemWidth(width);
+        ImGui::InputTextWithHint("##tubesearch", "search items", tubeFilter.search, sizeof(tubeFilter.search));
+        std::string f = tubeFilter.search;
+        for (char& c : f) c = (char)tolower(c);
+        ImGui::BeginChild("tubeitems", ImVec2(width + ImGui::GetStyle().ScrollbarSize, 4.0f * (cell + ImGui::GetStyle().ItemSpacing.y)));
+        dl = ImGui::GetWindowDrawList();
+        int n = 0;
+        for (const ItemDef& d : itemDB.items()) {
+            if (IsWildcardItem(d.id)) continue;
+            std::string name = d.name;
+            for (char& c : name) c = (char)tolower(c);
+            if (!f.empty() && name.find(f) == std::string::npos && d.id.find(f) == std::string::npos) continue;
+            if (n++ % kCols != 0) ImGui::SameLine(0.0f, gap);
+            ImGui::PushID(d.id.c_str());
+            const bool in = std::find(next.begin(), next.end(), d.id) != next.end();
+            if (slot(d.id, in) && !in) {
+                if ((int)next.size() < kTubeFilterMax) next.push_back(d.id);
+                else GameUI_Toast("The filter is full");
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    if (next != tubeFilter.draft) {
+        tubeFilter.draft = next;
+        tubeFilter.sentAt = GetTime(); // wall-clock: network wait
+        TubeFilter_Request(world, *b, *pl, tubeFilter.run, next);
+    }
+    if (!open) close();
+}
+
+void GameUI_OpenTubeFilter(uint64_t body, uint32_t plot, int run) {
+    Planetoid* b = Planetoid::find(body);
+    Plot* pl = b && b->plots ? b->plots->byId(plot) : nullptr;
+    if (!pl) return;
+    tubeFilter = {};
+    for (const ConduitRun& r : pl->belts) if (r.id == run) tubeFilter.draft = r.filter;
+    tubeFilter.open = true; tubeFilter.body = body; tubeFilter.plot = plot; tubeFilter.run = run;
+    container.open = false; databaseOpen = false;
+    inventoryOpen = true;
+}
+
+// (#889 follow-up) The HUD is hidden while a window is open, but the window's own messages still show.
+static void DrawWindowToast() {
+    const ImGuiIO& io = ImGui::GetIO();
+    const float s = GameUI_Scale();
+    if (GetTime() < toastUntil) {
+        ImDrawList* fg = ImGui::GetForegroundDrawList();
+        const float fs = ImGui::GetFontSize();
+        const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, toast.c_str());
+        const float margin = 24.0f * s; // (the screen's bottom margin, as the window had before #1080)
+        const ImVec2 at((io.DisplaySize.x - sz.x) * 0.5f, io.DisplaySize.y - margin - sz.y * 0.5f);
+        fg->AddRectFilled(ImVec2(at.x - 10, at.y - 4), ImVec2(at.x + sz.x + 10, at.y + sz.y + 4), IM_COL32(10, 14, 20, 235), 4.0f);
+        fg->AddText(ImGui::GetFont(), fs, at, IM_COL32(255, 230, 90, 255), toast.c_str());
+    }
+}
+
 void GameUI_Draw(Scene& world) {
     uiWorld = &world;
     RecipeBook_Update(); // new recipes: a toast
     RunCraftQueue(); // (#824) queued crafts, window open or not
     BarterUI_Draw(); // (#3781) the caravan's barter window, open or not
-    if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
+    if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tubeFilter.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
+    if (tubeFilter.open) { DrawTubeFilter(world); DrawWindowToast(); return; } // (#1695)
     if (cursorStack.empty()) cursorCredited = false; // (#1728)
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
     CheckContainer(world);
@@ -2522,17 +2634,7 @@ void GameUI_Draw(Scene& world) {
     }
     ImGui::End();
     ImGui::PopStyleColor();
-    // (#889 follow-up) The HUD is hidden while the window is open, but the window's own messages (the bin, Deposit, crafting)
-    // still show: over the window's bottom edge, on a dark backing.
-    if (GetTime() < toastUntil) {
-        ImDrawList* fg = ImGui::GetForegroundDrawList();
-        const float fs = ImGui::GetFontSize();
-        const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, toast.c_str());
-        const float margin = 24.0f * s; // (the screen's bottom margin, as the window had before #1080)
-        const ImVec2 at((io.DisplaySize.x - sz.x) * 0.5f, io.DisplaySize.y - margin - sz.y * 0.5f);
-        fg->AddRectFilled(ImVec2(at.x - 10, at.y - 4), ImVec2(at.x + sz.x + 10, at.y + sz.y + 4), IM_COL32(10, 14, 20, 235), 4.0f);
-        fg->AddText(ImGui::GetFont(), fs, at, IM_COL32(255, 230, 90, 255), toast.c_str());
-    }
+    DrawWindowToast();
     // The database (#826): a pop-up over the game window, opened by alt-clicking an item (at its page) or the Database
     // button; browse on from there (links, search, Back). Like Factorio's Factoriopedia.
     if (databaseOpen) {
@@ -2913,13 +3015,14 @@ std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::str
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
 bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window does
+    if (GameUI_TubeFilterOpen()) { tubeFilter.open = false; inventoryOpen = false; return true; } // (#1695) Esc closes the filter window, nothing hidden behind it
     if (inventoryOpen && assemblyWinOpen && screen == GameScreen::Crafting) { assemblyWinOpen = false; return true; } // (#1723 s3) Esc closes the assembly window first
     if (inventoryOpen && recipePageOpen && screen == GameScreen::Crafting) { recipePageOpen = false; return true; }
     return inventoryOpen && screen == GameScreen::Quests && QuestTree_ClosePopout();
 }
 
 // (#826) the database pop-up from outside the window's clicks (tests; later a key or a link from quests)
-void GameUI_OpenDatabase(const std::string& id) { inventoryOpen = true; if (!id.empty()) HelpManual_OpenItem(id); databaseOpen = true; }
+void GameUI_OpenDatabase(const std::string& id) { tubeFilter.open = false; inventoryOpen = true; if (!id.empty()) HelpManual_OpenItem(id); databaseOpen = true; }
 bool GameUI_DatabaseOpen() { return inventoryOpen && databaseOpen; }
 
 // (#827) The key hints line along the bottom: from the key bindings (so a rebound key shows as it is), at the interface
@@ -3271,8 +3374,14 @@ TEST(GameUiRecipePage, AClickOpensItBesideTheRecipeCraftOneQueuesAndEscClosesItF
     EXPECT_TRUE(GameUI_InventoryOpen()) << "the window stays";
     EXPECT_FALSE(GameUI_ClosePopout()) << "Esc again: nothing open, the window closes (main.cpp toggles it)";
 
+    recipePageOpen = true; tubeFilter.open = true; // (#1695) the tube filter window over it
+    EXPECT_TRUE(GameUI_ClosePopout()) << "Esc closes the filter window, and main.cpp does nothing more";
+    EXPECT_FALSE(GameUI_TubeFilterOpen());
+    EXPECT_FALSE(GameUI_InventoryOpen());
+    EXPECT_TRUE(recipePageOpen) << "the pop-up behind it is left alone";
+    recipePageOpen = false;
+
     craftQueue.clear(); selectedRecipe = -1;
-    GameUI_ToggleInventory();
     terrainTool.creative = creative0;
 }
 #endif
@@ -3563,7 +3672,7 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 // ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
-// (#3907) `joined`: a joined client, whose part buttons ask the server and whose Assemble is greyed.
+// (#3907, #5589) `joined`: a joined client, whose part buttons and Assemble ask the server and change nothing here.
 static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // at 1280 x 720; `uiScale` is the Interface size setting
     UnitTest::EnsureItemDB(); Composed_Load();
     HeadlessImGui ui;
@@ -3655,10 +3764,12 @@ static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // 
     };
     const NetRole role0 = gNetRole;
     const auto request0 = gCraftRequest;
-    std::vector<std::string> asked;
+    const auto assemble0 = gAssembleRequest;
+    std::vector<std::string> asked, sent;
     if (joined) {
         gNetRole = NetRole::Client;
         gCraftRequest = [&](int, const std::string& output, int, bool, bool) { asked.push_back(output); };
+        gAssembleRequest = [&](const std::string& cls, const AssemblySlots& a) { sent = { cls, a.head, a.handle, a.binding }; };
     }
     ASSERT_TRUE(press("stone_pick_head (1)"));
     if (joined) {
@@ -3671,16 +3782,12 @@ static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // 
         ASSERT_TRUE(press("wood_handle (2)"));
         ASSERT_TRUE(press("fibre_binding (2)"));
         ASSERT_TRUE(press("Assemble"));
-        EXPECT_EQ(inventory.count("tool_pickaxe"), 0) << "Assemble is greyed: no item the server doesn't know";
+        EXPECT_EQ(sent, (std::vector<std::string>{ "tool_pickaxe", "stone_pick_head", "wood_handle", "fibre_binding" })) << "the server is asked to assemble";
+        EXPECT_EQ(inventory.count("tool_pickaxe"), 0) << "and no item the server doesn't know";
         EXPECT_EQ(inventory.count("stone_pick_head"), 1);
         EXPECT_EQ(inventory.count("wood_handle"), 2);
         EXPECT_EQ(inventory.count("fibre_binding"), 2);
-        const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
-        ASSERT_NE(w, nullptr);
-        EXPECT_LE(w->Pos.x + w->Size.x, 1280.0f);
-        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the reason line is on screen too";
-        EXPECT_EQ(w->ScrollMax.y, 0.0f);
-        gNetRole = role0; gCraftRequest = request0;
+        gNetRole = role0; gCraftRequest = request0; gAssembleRequest = assemble0;
     } else {
     ASSERT_TRUE(press("wood_handle")) << "none held: the button crafts them";
     ASSERT_TRUE(press("fibre_binding"));
@@ -3698,6 +3805,6 @@ static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // 
 }
 TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) { ClickAssembleAStonePickaxe(1.0f); }
 TEST(GameUiAssembly, TheSameClicksAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f); }
-TEST(GameUiAssembly, AJoinedClientCannotAssemble) { ClickAssembleAStonePickaxe(1.0f, true); }
-TEST(GameUiAssembly, AJoinedClientCannotAssembleAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f, true); }
+TEST(GameUiAssembly, AJoinedClientAsksTheServerToAssemble) { ClickAssembleAStonePickaxe(1.0f, true); }
+TEST(GameUiAssembly, AJoinedClientAsksTheServerToAssembleAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f, true); }
 #endif

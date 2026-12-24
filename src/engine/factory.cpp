@@ -240,6 +240,22 @@ std::vector<uint8_t> disassemblable;              // (#1427 L7c) by item id: the
 // (#1214) sleeping machines and networks: on unless RAYLIBGAME_FACTORY_SLEEP=0 (A/B; the unit test runs both)
 bool sleepOn = [] { const char* e = getenv("RAYLIBGAME_FACTORY_SLEEP"); return !(e && e[0] == '0'); }();
 
+// (#4876 step 0) RAYLIBGAME_FACTORY_TIMERS=1: where a factory tick's time goes, to the log. Wall clock only: the sim never
+// reads it, and it is not hashed or saved. Off (the default): one bool test per site, no clock reads.
+bool timersOn = EnvFlag("RAYLIBGAME_FACTORY_TIMERS");
+enum TickPhase { kPhLock, kPhApply, kPhCmd, kPhSummary, kPhMb, kPhRotation, kPhPower, kPhMachines, kPhWake, kPhItems, kPhBelts, kPhTubes, kPhViews, kPhases };
+using PhaseMs = std::array<float, kPhases>;
+struct Lap { // adds the time since the last lap (or since it was made) to `into`
+    std::chrono::steady_clock::time_point last;
+    Lap() { if (timersOn) last = std::chrono::steady_clock::now(); }
+    void operator()(float& into) {
+        if (!timersOn) return;
+        const auto now = std::chrono::steady_clock::now();
+        into += std::chrono::duration<float, std::milli>(now - last).count();
+        last = now;
+    }
+};
+
 static void BuildDisassemblyIndex() {
     // (#1427 L7c) The disassembly index, from the forward recipes: hand recipes, then the assembler's (one output each)
     std::vector<DisassemblyRecipe> forward;
@@ -530,6 +546,31 @@ struct PlotStats {
 // (#4876 step 1) Total order for region keys (Int3 has no operator<): x, then y, then z.
 struct RegionKeyLess { bool operator()(const Int3& a, const Int3& b) const { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); } };
 
+// (#5439) One cable network's conduit graph and what it was built from (its cable cells and the face slots of the ports on
+// them, both in sorted cell order): the next layout reuses the graph when both are equal. Never saved or sent.
+struct CablePort { CInt3 from, at; bool operator==(const CablePort& o) const { return from == o.from && at == o.at; } }; // cable cell centre, face slot
+struct CableNetGraph { std::vector<Int3> cells; std::vector<CablePort> ports; ConduitGraph graph; };
+
+// The graph of these cable cells (sorted, unique): each a centred 1x1 copper run to each neighbour and to each port slot.
+// The ports' owners are not set; portNode follows `ports`.
+static ConduitGraph CableGraph(const std::vector<Int3>& cells, const std::vector<CablePort>& ports) {
+    std::unordered_set<Int3> cableCells(cells.begin(), cells.end());
+    auto centre = [](const Int3& c) { return CInt3{ c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 }; };
+    std::vector<ConduitRun> runs;
+    auto addRun = [&](CInt3 a, CInt3 b) {
+        ConduitRun r; r.id = (int)runs.size() + 1; r.kind = ConduitKind::Cable; r.material = "copper"; r.size = 1; r.points = { a, b };
+        runs.push_back(std::move(r));
+    };
+    for (const Int3& c : cells) {
+        if (cableCells.count({ c.x + 1, c.y, c.z })) addRun(centre(c), centre({ c.x + 1, c.y, c.z }));
+        if (cableCells.count({ c.x, c.y + 1, c.z })) addRun(centre(c), centre({ c.x, c.y + 1, c.z }));
+        if (cableCells.count({ c.x, c.y, c.z + 1 })) addRun(centre(c), centre({ c.x, c.y, c.z + 1 }));
+    }
+    std::vector<ConduitPortHit> hits;
+    for (const auto& [from, at] : ports) { addRun(from, at); hits.push_back({ at, -1, 0 }); }
+    return Conduit_BuildGraph(runs, Conduit_Materials(), hits);
+}
+
 struct PlotSim {
     uint64_t body = 0;
     uint32_t plot = 0, version = 0;
@@ -542,6 +583,7 @@ struct PlotSim {
     std::vector<Net> itemNets, powerNets;
     std::unordered_map<Int3, int> cableNet; // cable cell -> its power network (#570)
     ConduitGraph powerGraph;                // (#1620 C2b) the cables as 1x1 copper runs (capacity per cable path), empty without the copper material
+    std::map<Int3, CableNetGraph, RegionKeyLess> cableGraphs; // (#5439) by each cable network's first cell; powerGraph is these in net order
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
@@ -572,6 +614,8 @@ struct PlotSim {
     uint32_t beltEpoch = 0;
     bool beltRecord = false;
     std::vector<int> beltWakes;
+    std::vector<int> tubeWakes; // (#3814) the same record carries the tubes' events
+    bool tubeSync = true, tubeSkipLogged = false; // (#3814) TubeSync_Fits of this layout; false: clients get belts only
     std::vector<std::tuple<int64_t, BeltSyncStep, uint32_t>> beltRec; // (step, events, checksum after it)
     // (#1695) Item tubes (tubesim.h): one line per tube run, tubeRuns and tubeSrcRR (the loader's destination cursor)
     // parallel to it; a line's sink and a packet's dest are PART indices (stable across layouts, unlike machine indices).
@@ -581,6 +625,7 @@ struct PlotSim {
     std::vector<std::pair<int, int>> tubeLoads;  // (line, machine), line order
     std::vector<char> tubeLoaderIdle;            // runtime only, as beltLoaderIdle
     std::vector<std::vector<int>> tubesInto;     // per machine the lines that end in it
+    PhaseMs phaseMs{};                           // (#4876 step 0) timers only: its last TickPlot's phases
 };
 
 // (#1261) The summary sim's plot states. RAYLIBGAME_FACTORY_SUMMARY=0: far plots keep today's 20-tick step (A/B).
@@ -817,6 +862,7 @@ std::unordered_set<uint64_t> remoteWorking;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteWorkingByPlot;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>> remoteAnvilsByPlot; // (#3913) a plot's anvil workpieces as the host sent them (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteStalledByPlot, remoteUnpoweredByPlot; // (#3914) a plot's stalled and unpowered parts as the host sent them (viewMutex)
+std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, float>>> remoteSpeedsByPlot; // (#1311) the host's turning parts (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<uint8_t>> remoteWorkRatesByPlot; // (#4211) working parts' rate percents, parallel to remoteWorkingByPlot (viewMutex)
 FactoryStats stats;
 // (#5118) What StatsView reads: copied by the sim thread at each 1 s RollStats (and a reset), then only swapped and shared
@@ -1168,40 +1214,49 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     for (Machine& m : ps.machines) m.powerNodes.clear();
     if (Conduit_Materials().find("copper")) {
         std::vector<Int3> cs = L.cables;
-        std::sort(cs.begin(), cs.end(), [](const Int3& a, const Int3& b) { return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z; });
-        cs.erase(std::unique(cs.begin(), cs.end(), [](const Int3& a, const Int3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }), cs.end());
-        std::unordered_set<Int3> cableCells(cs.begin(), cs.end());
-        auto centre = [](const Int3& c) { return CInt3{ c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 }; };
-        std::vector<ConduitRun> runs;
-        auto addRun = [&](CInt3 a, CInt3 b) {
-            ConduitRun r; r.id = (int)runs.size() + 1; r.kind = ConduitKind::Cable; r.material = "copper"; r.size = 1; r.points = { a, b };
-            runs.push_back(std::move(r));
-        };
-        for (const Int3& c : cs) {
-            if (cableCells.count({ c.x + 1, c.y, c.z })) addRun(centre(c), centre({ c.x + 1, c.y, c.z }));
-            if (cableCells.count({ c.x, c.y + 1, c.z })) addRun(centre(c), centre({ c.x, c.y + 1, c.z }));
-            if (cableCells.count({ c.x, c.y, c.z + 1 })) addRun(centre(c), centre({ c.x, c.y, c.z + 1 }));
-        }
-        std::vector<ConduitPortHit> hits;
+        std::sort(cs.begin(), cs.end(), RegionKeyLess{});
+        cs.erase(std::unique(cs.begin(), cs.end()), cs.end());
+        // (#5439) Each network's cells, port slots (both in sorted cell order) and the machine at each port.
+        std::vector<CableNetGraph> nets(ps.powerNets.size());
+        std::vector<std::vector<int>> portMachine(nets.size());
         for (const Int3& c : cs) {
             const auto cn = ps.cableNet.find(c);
             if (cn == ps.cableNet.end()) continue;
+            nets[cn->second].cells.push_back(c);
             for (const Int3& d : dirs) {
                 const auto mt = machineAt.find({ c.x + d.x, c.y + d.y, c.z + d.z });
                 if (mt == machineAt.end() || ps.machines[mt->second].powerNet != cn->second) continue;
-                const CInt3 cc = centre(c);
-                const CInt3 f = { cc.x + d.x * 4, cc.y + d.y * 4, cc.z + d.z * 4 };
-                addRun(cc, f);
-                hits.push_back({ f, mt->second, 0 });
+                const CInt3 cc = { c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 };
+                nets[cn->second].ports.push_back({ cc, { cc.x + d.x * 4, cc.y + d.y * 4, cc.z + d.z * 4 } });
+                portMachine[cn->second].push_back(mt->second);
             }
         }
-        ps.powerGraph = Conduit_BuildGraph(runs, Conduit_Materials(), hits);
-        for (size_t i = 0; i < hits.size(); ++i) {
-            const int n = ps.powerGraph.portNode[i];
-            if (n < 0) continue;
-            std::vector<int>& pn = ps.machines[hits[i].owner].powerNodes;
-            if (std::find(pn.begin(), pn.end(), n) == pn.end()) pn.push_back(n);
+        // A network with the same cells and ports as at the last layout keeps its graph; any other is built from nothing.
+        std::map<Int3, CableNetGraph, RegionKeyLess> kept;
+        for (size_t k = 0; k < nets.size(); ++k) {
+            CableNetGraph& net = nets[k];
+            if (net.cells.empty()) continue; // (a battery and its cache, no cable)
+            const Int3 first = net.cells.front();
+            const auto old = ps.cableGraphs.find(first);
+            if (old != ps.cableGraphs.end() && old->second.cells == net.cells && old->second.ports == net.ports) {
+                net.graph = std::move(old->second.graph);
+                ++Factory_LayoutStats().netGraphsReused;
+            } else {
+                net.graph = CableGraph(net.cells, net.ports);
+                ++Factory_LayoutStats().netGraphsBuilt;
+            }
+            const int base = (int)ps.powerGraph.nodes.size();
+            ps.powerGraph.nodes.insert(ps.powerGraph.nodes.end(), net.graph.nodes.begin(), net.graph.nodes.end());
+            for (ConduitEdge e : net.graph.edges) { e.a += base; e.b += base; ps.powerGraph.edges.push_back(e); }
+            for (size_t i = 0; i < net.ports.size(); ++i) {
+                const int n = net.graph.portNode[i];
+                if (n < 0) continue;
+                std::vector<int>& pn = ps.machines[portMachine[k][i]].powerNodes;
+                if (std::find(pn.begin(), pn.end(), base + n) == pn.end()) pn.push_back(base + n);
+            }
+            kept.emplace(first, std::move(net));
         }
+        ps.cableGraphs = std::move(kept);
         // A machine touching the cables at several places passes power inside itself.
         for (const Machine& m : ps.machines)
             for (size_t k = 1; k < m.powerNodes.size(); ++k) {
@@ -1283,7 +1338,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
         for (const BeltItem& it : line.items) { ItemOut r; r.item = it.item; r.count = 1; r.to = L.refundTo; refunds.push_back(r); }
     };
     ps.belts.clear(); ps.beltRuns.clear(); ps.beltLoads.clear(); ps.beltLoaderIdle.clear();
-    ps.beltEpoch = beltEpochNext++; ps.beltWakes.clear(); ps.beltRec.clear(); // (#1735 PR 4) new lines: clients need a snapshot
+    ps.beltEpoch = beltEpochNext++; ps.beltWakes.clear(); ps.tubeWakes.clear(); ps.beltRec.clear(); // (#1735 PR 4) new lines: clients need a snapshot (#3814: tubes too, BuildTubes follows)
     std::vector<const ConduitRun*> runs;
     for (const ConduitRun& r : L.belts) if (r.kind == ConduitKind::Belt && r.points.size() >= 2) runs.push_back(&r);
     std::stable_sort(runs.begin(), runs.end(), [](const ConduitRun* a, const ConduitRun* b) { return a->id < b->id; });
@@ -1374,12 +1429,15 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         if (o != old.end()) {
             auto& [run, was, rr] = o->second;
             line.rr = was.rr; srcRR = rr;
-            if (run.points == r->points) { line.packets = std::move(was.packets); line.tailPos = was.tailPos; }
+            if (run.points == r->points) { line.packets = std::move(was.packets); line.tailPos = was.tailPos; line.wait = was.wait; }
             else refund(was);
             old.erase(o);
         } else if (const auto pend = pendingTubes.find(key); pend != pendingTubes.end()) {
             if (pend->second.size() >= 2) { line.rr = std::max(0, atoi(pend->second[0].c_str())); srcRR = std::max(0, atoi(pend->second[1].c_str())); } // they index the ties
             read(pend->second, 2, 3);
+            // (#5789) a held junction's count follows rr as "rr:wait"
+            if (const size_t at = pend->second.empty() ? std::string::npos : pend->second[0].find(':'); at != std::string::npos && !line.packets.empty())
+                line.wait = std::clamp(atoi(pend->second[0].c_str() + at + 1), 0, kTubeRechooseTicks);
             pendingTubes.erase(pend);
         } else if (const auto belt = pendingBelts.find(key); belt != pendingBelts.end()) {
             read(belt->second, 0, 2);
@@ -1414,13 +1472,11 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         if (const int src = MachineAtEnd(ports, ps.tubeRuns[li], pts[0], pts[1]); src >= 0) { ps.tubeLoads.push_back({ (int)li, src }); ps.tubeLoaderIdle.push_back(0); }
     }
     // A packet whose destination this layout no longer reaches gets another, backed up or not: it can wait for it, and
-    // without one it could run into a dead end. (None reachable: -1, it takes the first way open.)
+    // without one it could run into a dead end. A filter never strands it (Tube_Redirect).
     for (size_t li = 0; li < ps.tubes.size(); ++li)
         for (TubePacket& p : ps.tubes[li].packets) {
             if (p.dest >= 0 && Tube_Reaches(ps.tubes, (int)li, p.item, p.dest)) continue;
-            int cursor = 0;
-            const int to = Tube_ChooseDest(ps.tubes, (int)li, p.item, cursor, [](int, int) { return true; }, false);
-            p.dest = to >= 0 ? ps.tubes[to].sink : -1;
+            p.dest = Tube_Redirect(ps.tubes, (int)li, p.item, p.dest);
         }
 }
 
@@ -1435,7 +1491,7 @@ void PublishBelts() {
         ps.beltRec.clear();
         if (!watched) {
             if (ps.beltRecord) beltRings.erase(key);
-            ps.beltRecord = false; ps.beltWakes.clear();
+            ps.beltRecord = false; ps.beltWakes.clear(); ps.tubeWakes.clear();
             continue;
         }
         ps.beltRecord = true;
@@ -1443,6 +1499,11 @@ void PublishBelts() {
         if (snap != beltSnaps.end() && !snap->second) {
             BeltSyncSnapshot s;
             s.epoch = ps.beltEpoch; s.step = ps.beltStep; s.runs = ps.beltRuns; s.lines = ps.belts;
+            if (ps.tubeSync) { s.tubeRuns = ps.tubeRuns; s.tubes = ps.tubes; } // (#3814)
+            else if (!ps.tubeSkipLogged) {
+                ps.tubeSkipLogged = true;
+                LOG_WARN("Factory", "plot %u: %zu tube lines are over the sync limits, clients get its belts only\n", ps.plot, ps.tubes.size());
+            }
             snap->second = std::move(s);
         }
     }
@@ -1519,7 +1580,7 @@ static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
         }
         for (size_t k = 0; k < x.geom.nodes.size(); ++k) {
             const Rotation::Node &p = x.geom.nodes[k], &q = y.geom.nodes[k];
-            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running) return false;
+            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running || p.limitRpm != q.limitRpm || p.limited != q.limited) return false;
         }
         for (size_t k = 0; k < x.geom.innerLinks.size(); ++k) {
             const Rotation::Link &p = x.geom.innerLinks[k], &q = y.geom.innerLinks[k];
@@ -1544,7 +1605,17 @@ void RebuildRegions(PlotSim& ps) {
     }
 }
 
+float timersApplyMs = 0; // (#4876 step 0) this tick's ApplyLayout time
+struct ApplyTimer { // (#4876 step 0) logs one ApplyLayout as it returns
+    const LayoutMsg& L;
+    Lap whole;
+    float nets = 0, belts = 0, tubes = 0;
+    bool noOp = false;
+    ~ApplyTimer();
+};
+
 void ApplyLayout(const LayoutMsg& L) {
+    ApplyTimer timer{ L };
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
     // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
@@ -1553,6 +1624,7 @@ void ApplyLayout(const LayoutMsg& L) {
         && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot) && !HasPendingFor(pendingTubes, L.body, L.plot)) {
         ps->version = L.version;
         ++Factory_LayoutStats().layoutNoOps;
+        timer.noOp = true;
         return;
     }
     ++Factory_LayoutStats().layoutApplies;
@@ -1591,7 +1663,7 @@ void ApplyLayout(const LayoutMsg& L) {
             size_t k = 0;
             auto num = [&]() { return k < s.size() ? atoi(s[k++].c_str()) : 0; };
             m.recipe = num(); m.progress = num(); m.energy = num(); m.fuelEU = num();
-            if (m.recipe < -1 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].machine != m.type) m.recipe = -1; // (#3001) a saved index out of range or another machine's recipe
+            if (m.recipe < 0 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].machine != m.type) m.recipe = -1; // (#3001) a saved index out of range or another machine's recipe
             const int nin = num();
             for (int j = 0; j < nin && k + 1 < s.size(); ++j) {
                 const std::string tok = s[k]; const size_t bar = tok.find('|'); // (#1446 2b) "name|record": one item with its own data
@@ -1627,6 +1699,7 @@ void ApplyLayout(const LayoutMsg& L) {
                     if (m.recipe < 0 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].out.empty() || tables.recipes[m.recipe].out[0].item != want) { m.recipe = -1; m.progress = 0; }
                 }
                 else if (tag == "dis") { m.disSlot = std::clamp(num(), -1, kSlots - 1); m.progress = std::max(0, num()); m.recipe = -1; } // (#1427 L7c)
+                else if (tag == "gc") m.gradeCarry = std::clamp(num(), 0, 99); // (#2071)
                 else if (tag == "drng" && k < s.size()) m.disRng = (uint32_t)strtoul(s[k++].c_str(), nullptr, 10);
                 else if (tag == "dc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.disCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, 99); k += 2; }
                 else if (tag == "cc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.chanceCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, kChanceUnit - 1); k += 2; } // (#2211)
@@ -1726,9 +1799,14 @@ void ApplyLayout(const LayoutMsg& L) {
     ForgetCacheCharges(L.body, L.plot); // (#2072) published again at its next tick
     if (!ps->nearPlayer) BeginMeasuring(*ps, tickCount.load()); // (#1261) a layout change while far measures again
     ps->byPart = std::move(byPart);
+    Lap built;
     BuildNets(*ps, L);
+    built(timer.nets);
     BuildBelts(*ps, L); // (#1735 PR 3)
+    built(timer.belts);
     BuildTubes(*ps, L); // (#1695)
+    ps->tubeSync = TubeSync_Fits(ps->beltRuns, ps->belts, ps->tubeRuns, ps->tubes); ps->tubeSkipLogged = false;
+    built(timer.tubes);
     ps->rot.Set(L.rotation); // (#1269)
     ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
 }
@@ -2282,9 +2360,10 @@ bool ItemNetPassLegacy(PlotSim& ps, Net& net);
 // (#1735 PR 3) Belts, dt ticks: each tick every loader (in line order) puts one item from its machine's outputs (a chest: its
 // contents) onto its line's start when there is room, then the lines move (Belt_Step, line order) and the front items go
 // into their sink machines. Deterministic: integer positions, fixed orders, no time.
-void StepBelts(PlotSim& ps, int dt) {
+void StepBelts(PlotSim& ps, int dt, std::vector<BeltSyncStep>& recs, std::vector<uint32_t>& sums) {
     for (int t = 0; t < dt; ++t) {
-        BeltSyncStep rec; // (#1735 PR 4) what a client replays: wakes, loads, takes
+        BeltSyncStep unused;
+        BeltSyncStep& rec = ps.beltRecord ? recs[t] : unused; // (#1735 PR 4) what a client replays: wakes, loads, takes
         if (ps.beltRecord) { rec.wakes = std::move(ps.beltWakes); ps.beltWakes.clear(); }
         for (size_t k = 0; k < ps.beltLoads.size(); ++k) {
             const auto [li, mi] = ps.beltLoads[k];
@@ -2312,8 +2391,7 @@ void StepBelts(PlotSim& ps, int dt) {
         }
         Belt_Step(ps.belts, [&ps](int sink, int item) { return sink >= 0 && sink < (int)ps.machines.size() && FeedOne(ps.machines[sink], item); },
                   ps.beltRecord ? &rec.takes : nullptr);
-        ++ps.beltStep;
-        if (ps.beltRecord) ps.beltRec.push_back({ ps.beltStep, std::move(rec), Belt_PlotChecksum(ps.belts) });
+        if (ps.beltRecord) sums[t] = Belt_PlotChecksum(ps.belts);
     }
 }
 
@@ -2328,14 +2406,16 @@ static bool CanFeed(const Machine& m, int item) {
 // (#1695) Tubes, dt ticks, as StepBelts: each loader (line order) sends one item with a destination that takes it now (the
 // nearest; round-robin among ties; never back into its source), else the item waits in the source. Then the lines move.
 // What is already on its way is not counted: a destination that fills up leaves those waiting in the tube.
-void StepTubes(PlotSim& ps, int dt) {
+void StepTubes(PlotSim& ps, int dt, std::vector<BeltSyncStep>& recs, std::vector<uint32_t>& sums) {
     auto machineOf = [&ps](int part) -> Machine* {
         const auto it = ps.byPart.find(part);
         return it == ps.byPart.end() ? nullptr : &ps.machines[it->second];
     };
     for (int t = 0; t < dt; ++t) {
+        BeltSyncStep* rec = ps.beltRecord && ps.tubeSync ? &recs[t] : nullptr; // (#3814)
+        if (rec) { rec->tubeWakes = std::move(ps.tubeWakes); ps.tubeWakes.clear(); }
         bool awake = false; // an idle loader looks again only while something in the tubes moves (or a machine changed)
-        for (const TubeLine& l : ps.tubes) if (!l.asleep && !l.packets.empty()) { awake = true; break; }
+        for (const TubeLine& l : ps.tubes) if (!l.asleep && !l.packets.empty() && l.wait == 0) { awake = true; break; } // (#5789) a held junction moves nothing
         for (size_t k = 0; k < ps.tubeLoads.size(); ++k) {
             const auto [li, mi] = ps.tubeLoads[k];
             TubeLine& line = ps.tubes[li];
@@ -2359,11 +2439,14 @@ void StepTubes(PlotSim& ps, int dt) {
                 });
                 if (to < 0 || !Tube_TryInsert(line, { item, 0, ps.tubes[to].sink }, 0)) continue;
                 ps.tubeSrcRR[li] = cursor;
+                if (rec) rec->tubeLoads.push_back({ li, item, ps.tubes[to].sink });
                 TakeItems(from, fromN, item, 1); src.dirty = true; loaded = true;
             }
             if (!loaded) ps.tubeLoaderIdle[k] = 1;
         }
-        Tube_Step(ps.tubes, [&](int part, int item) { Machine* m = machineOf(part); return m && FeedOne(*m, item); });
+        TubeSync_Step(ps.tubes, [&](int part, int item) { Machine* m = machineOf(part); return m && FeedOne(*m, item); },
+                      [&](int part, int item) { const Machine* m = machineOf(part); return m && CanFeed(*m, item); }, rec);
+        if (rec) sums[t] = BeltSync_Checksum(sums[t], ps.tubes);
     }
 }
 
@@ -2385,8 +2468,12 @@ static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines
 
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     gCount = &ps.stats; // (#1199) BurnFuel counts into this plot
+    Lap lap; // (#4876 step 0)
+    if (timersOn) ps.phaseMs = {};
     MbDemand(ps); // (#1429 PR 4) what the energy hatches ask
+    lap(ps.phaseMs[kPhMb]);
     RotationStep(ps, dt); // (#1269)
+    lap(ps.phaseMs[kPhRotation]);
     // Power: generators burn fuel into EU at their voltage; batteries buffer; consumers on a network
     // above their voltage refuse it.
     for (Net& net : ps.powerNets) {
@@ -2486,7 +2573,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (def.power == Power::Dynamo) { // (#1271 L3) EU from its shaft's speed (full at its rated speed), as much as is wanted
                 const long long can = (long long)Rotation::kDynamoEuPerTick * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
                 long long eu = std::min(can, std::max(0LL, capped + batteryRoom - supply));
-                if (m.canSend >= 0) eu = std::min(eu, m.canSend);
+                if (m.canSend >= 0) eu = std::min(eu, m.canSend + batteryRoom);
                 supply += eu;
                 if (eu > 0) ps.stats.euMade[(int)m.type].add(eu);
                 m.status = eu > 0 ? MachineStatus::Working : can > 0 ? MachineStatus::NoLoad : MachineStatus::NoPower;
@@ -2494,7 +2581,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             }
             if (def.power != Power::Generator) continue;
             long long need = std::max(0LL, capped + batteryRoom - supply);
-            if (m.canSend >= 0) need = std::min(need, m.canSend); // (#1620 C2b) it burns only for what its cables carry away
+            if (m.canSend >= 0) need = std::min(need, m.canSend + batteryRoom); // (#1620 C2b) for consumers only what its cables carry away; charging is not capped
             const long long eu = GeneratorStep(m, def, dt, need);
             supply += eu;
             if (eu > 0) ps.stats.euMade[(int)m.type].add(eu); // (#1199)
@@ -2536,9 +2623,11 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             m.status = m.energy > 0 ? MachineStatus::Working : MachineStatus::Idle;
         }
     }
+    lap(ps.phaseMs[kPhPower]);
     MbTakePower(ps); // (#1429 PR 4) the structures' share of their energy hatches'
     MbStep(ps, dt, made, active);
     if (ps.hasCaches) PublishCacheCharges(ps); // (#2072)
+    lap(ps.phaseMs[kPhMb]);
     // Machines: start recipes, progress (EU received, fuel burnt, or by themselves), finish into
     // the outputs.
     for (Machine& m : ps.machines) {
@@ -2740,6 +2829,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             m.dirty = true; // (#1214) outputs to move, inputs taken
         }
     }
+    lap(ps.phaseMs[kPhMachines]);
     // (#1199) Time per status by machine kind: every machine, every tick of this step. Counted in the same pass (#4875):
     // the wake-up below writes only nets, belts and the dirty flag, never a status.
     StatusCounter status{ ps.stats };
@@ -2755,13 +2845,14 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         for (size_t k = 0; k < ps.beltLoads.size(); ++k) // (#4877) the source changed; dirty is spent here (StepBelts runs after)
             if (ps.beltLoads[k].second == (int)mi) ps.beltLoaderIdle[k] = 0;
         if (mi < ps.tubesInto.size() && !ps.tubesInto[mi].empty()) { // (#1695) a destination changed: its lines and every loader look again
-            for (int li : ps.tubesInto[mi]) Tube_Wake(ps.tubes[li]);
+            for (int li : ps.tubesInto[mi]) { Tube_Wake(ps.tubes[li]); if (ps.beltRecord && ps.tubeSync) ps.tubeWakes.push_back(li); } // (#3814) a client replays it
             std::fill(ps.tubeLoaderIdle.begin(), ps.tubeLoaderIdle.end(), (char)0);
         }
         for (size_t k = 0; k < ps.tubeLoads.size(); ++k)
             if (ps.tubeLoads[k].second == (int)mi) ps.tubeLoaderIdle[k] = 0;
         m.dirty = false;
     }
+    lap(ps.phaseMs[kPhWake]);
     // Items: each conveyor network moves items from outputs (and chests) to machines that take them.
     for (Net& net : ps.itemNets) {
         net.credit = std::min(net.credit + kConveyorItemsPerSecond * dt, kConveyorItemsPerSecond * kTicksPerSecond * 2);
@@ -2780,8 +2871,19 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             net.credit -= kTicksPerSecond;
         }
     }
-    if (!ps.belts.empty()) StepBelts(ps, dt);
-    if (!ps.tubes.empty()) StepTubes(ps, dt); // (#1695)
+    lap(ps.phaseMs[kPhItems]);
+    // (#3814) One record a tick for belts and tubes together (MP): none unless a client watches the plot.
+    const bool anyLines = !ps.belts.empty() || !ps.tubes.empty();
+    std::vector<BeltSyncStep> recs(ps.beltRecord && anyLines ? dt : 0);
+    std::vector<uint32_t> sums(recs.size(), Belt_PlotChecksum({}));
+    if (!ps.belts.empty()) StepBelts(ps, dt, recs, sums);
+    lap(ps.phaseMs[kPhBelts]);
+    if (!ps.tubes.empty()) StepTubes(ps, dt, recs, sums); // (#1695)
+    for (int t = 0; anyLines && t < dt; ++t) {
+        ++ps.beltStep;
+        if (!recs.empty()) ps.beltRec.push_back({ ps.beltStep, std::move(recs[t]), sums[t] });
+    }
+    lap(ps.phaseMs[kPhTubes]);
 }
 
 // (#997, user decision 2026-11-21) Parallel plots: plots share no conveyors, cables or machines, so the plots due this tick
@@ -3305,8 +3407,21 @@ int AnvilPiece(const Machine& m) {
 
 void FillView(const PlotSim& ps, int part, MachineView& v) {
     v = MachineView{};
+    auto rotationLine = [&]() { // (#1269)
+        v.rotation = true;
+        v.rpm = (float)std::abs(ps.rot.SpeedMilli(part)) / 1000.0f;
+        v.rotStatus = Rotation::StatusName(ps.rot.StatusOf(part));
+        if (const Rotation::NetResult* n = ps.rot.NetOf(part)) {
+            v.speedPercent = n->ratio / 10; v.stressPercent = Rotation::StressPercent(*n);
+            v.rotLimit = Rotation::LimitedName(n->limiting); // (#5636)
+            v.rotJam = Rotation::JamName(n->jam); v.capacity = (int)n->capacity; v.demand = (int)(n->demandMilli / 1000);
+        }
+    };
     auto it = ps.byPart.find(part);
-    if (it == ps.byPart.end()) return;
+    if (it == ps.byPart.end()) { // (#1311) a shaft, cog, crank or gauge is no machine: its view is the rotation line alone
+        if (ps.rot.Has(part)) { v.valid = true; rotationLine(); }
+        return;
+    }
     const Machine& m = ps.machines[it->second];
     v.valid = true;
     v.status = m.status;
@@ -3348,12 +3463,7 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
     v.output = list(m.out, kSlots);
     for (int i = 0; i < InSlots(m); ++i) { v.inSlots.push_back({ !Empty(m.in[i]) ? tables.name(m.in[i].item) : std::string(), m.in[i].count }); v.inCenti.push_back(m.in[i].centi); v.inData.push_back(m.in[i].data); v.inFresh.push_back(m.in[i].freshLeft); } // (#1102; #1446 data; #3906 fresh)
     if (m.type != PartType::Chest) for (int i = 0; i < kSlots; ++i) { v.outSlots.push_back({ m.out[i].count > 0 ? tables.name(m.out[i].item) : std::string(), m.out[i].count }); v.outData.push_back(m.out[i].count > 0 ? m.out[i].data : std::string()); } // (#1446 2c)
-    if (Def(m.type).power == Power::Rotation) { // (#1269)
-        v.rotation = true;
-        v.rpm = (float)std::abs(ps.rot.SpeedMilli(part)) / 1000.0f;
-        v.rotStatus = Rotation::StatusName(ps.rot.StatusOf(part));
-        if (const Rotation::NetResult* n = ps.rot.NetOf(part)) { v.speedPercent = n->ratio / 10; v.stressPercent = Rotation::StressPercent(*n); }
-    }
+    if (Def(m.type).power == Power::Rotation) rotationLine();
 }
 
 // (#5118) Sim thread, under simMutex: a copy of the production statistics as of this tick. It only reads the plots.
@@ -3389,6 +3499,23 @@ void PublishRotation(bool reset) {
     }
 }
 
+// A belt's and (#1695) a tube's line for drawing.
+void BeltView(const BeltLine& b, Factory::BeltLineView& l) {
+    l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
+    l.pos = Belt_Positions(b);
+    l.items.clear();
+    for (const BeltItem& it : b.items) l.items.push_back(it.item);
+}
+void TubeView(const TubeLine& b, Factory::BeltLineView& l) {
+    l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
+    l.pos.clear(); l.items.clear();
+    int64_t pos = b.length;
+    for (const TubePacket& it : b.packets) {
+        pos -= it.gap;
+        l.pos.push_back(pos); l.items.push_back(it.item);
+    }
+}
+
 // (#2053) Each near plot's belt items as of this tick (viewMutex held), for drawing; far plots and plots without belts
 // publish none. A few thousand items at most near the player: copied whole every tick.
 void PublishBelts(bool reset, long long tick) {
@@ -3405,27 +3532,14 @@ void PublishBelts(bool reset, long long tick) {
             v.names.push_back({ item, tables.name(item) });
         };
         for (size_t i = 0; i < ps.belts.size(); ++i) {
-            const BeltLine& b = ps.belts[i];
             Factory::BeltLineView& l = v.lines[i];
-            l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
-            l.pos = Belt_Positions(b);
-            l.items.clear();
-            for (const BeltItem& it : b.items) {
-                l.items.push_back(it.item);
-                name(it.item);
-            }
+            BeltView(ps.belts[i], l);
+            for (int item : l.items) name(item);
         }
         for (size_t i = 0; i < ps.tubes.size(); ++i) { // (#1695) tube items draw as belt items do
-            const TubeLine& b = ps.tubes[i];
             Factory::BeltLineView& l = v.lines[ps.belts.size() + i];
-            l.run = b.id; l.speed = b.speed; l.asleep = b.asleep; l.length = b.length;
-            l.pos.clear(); l.items.clear();
-            int64_t pos = b.length;
-            for (const TubePacket& it : b.packets) {
-                pos -= it.gap;
-                l.pos.push_back(pos); l.items.push_back(it.item);
-                name(it.item);
-            }
+            TubeView(ps.tubes[i], l);
+            for (int item : l.items) name(item);
         }
     }
 }
@@ -3555,10 +3669,62 @@ void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
     }
 }
 
+// (#4876 step 0) The timers' log: every slow tick with its phases, a summary every 100 ticks, and the worst tick since the
+// factory was last reset (its number and biggest phase). Sim thread only.
+constexpr float kSlowTickMs = 10.0f; // a fifth of a 20 Hz tick
+constexpr int kSlowLines = 20;       // per 100-tick window; after this many, only a new worst is logged
+struct TickTimers {
+    PhaseMs sum{}, worstPhases{};
+    float total = 0, max = 0, worst = 0;
+    long long maxTick = 0, worstTick = 0;
+    int ticks = 0, slow = 0, slowLogged = 0;
+};
+
+const char* const kPhaseNames[kPhases] = { "lock", "apply", "cmd", "summary", "mb", "rotation", "power", "machines", "wake", "items", "belts", "tubes", "views" };
+int BiggestPhase(const PhaseMs& p) { return (int)(std::max_element(p.begin(), p.end()) - p.begin()); }
+// `total` less the phases is `other`; with workers the plot phases are summed thread time, so `other` can be negative
+std::string PhaseText(const PhaseMs& p, float total, float scale) {
+    std::string out;
+    float other = total;
+    for (int i = 0; i < kPhases; ++i) { char b[40]; snprintf(b, sizeof b, " %s %.2f", kPhaseNames[i], p[i] * scale); out += b; other -= p[i]; }
+    char b[40]; snprintf(b, sizeof b, " other %.2f", other * scale); out += b;
+    if (workerCount > 1) out += " (plot phases are summed thread time)";
+    return out;
+}
+
+void TimersTick(TickTimers& tt, long long tick, float total, const PhaseMs& p) {
+    const bool newWorst = total > tt.worst;
+    if (newWorst) { tt.worst = total; tt.worstTick = tick; tt.worstPhases = p; }
+    if (total > tt.max) { tt.max = total; tt.maxTick = tick; }
+    if (total >= kSlowTickMs) {
+        ++tt.slow;
+        if (tt.slowLogged < kSlowLines || newWorst) {
+            ++tt.slowLogged;
+            LOG_INFO("FactoryTimers", "slow tick #%lld: %.2f ms (biggest %s); ms:%s\n", tick, total, kPhaseNames[BiggestPhase(p)], PhaseText(p, total, 1.0f).c_str());
+        }
+    }
+    tt.total += total;
+    for (int i = 0; i < kPhases; ++i) tt.sum[i] += p[i];
+    if (++tt.ticks < 100) return;
+    LOG_INFO("FactoryTimers", "100 ticks to #%lld: mean %.3f ms, max %.2f ms at #%lld, %d ticks >= %.0f ms; mean ms:%s; worst since reset #%lld %.2f ms (biggest %s)\n",
+             tick, tt.total / tt.ticks, tt.max, tt.maxTick, tt.slow, kSlowTickMs, PhaseText(tt.sum, tt.total, 1.0f / tt.ticks).c_str(), tt.worstTick, tt.worst, kPhaseNames[BiggestPhase(tt.worstPhases)]);
+    tt.sum = {}; tt.total = tt.max = 0; tt.ticks = tt.slow = tt.slowLogged = 0;
+}
+
+ApplyTimer::~ApplyTimer() {
+    if (!timersOn) return;
+    float ms = 0;
+    whole(ms);
+    timersApplyMs += ms;
+    LOG_INFO("FactoryTimers", "apply tick #%lld plot %u: %.2f ms%s (nets %.2f, belts %.2f, tubes %.2f), %zu machines\n",
+             tickCount.load(), L.plot, ms, noOp ? " no-op" : "", nets, belts, tubes, L.machines.size());
+}
+
 void SimLoop() {
     Log_SetThreadName("factory");
     using clk = std::chrono::steady_clock;
     double emaMs = 0.0, maxMs = 0.0;
+    TickTimers timers; // (#4876 step 0)
     while (running) {
         {   // One tick per credit from the sim clock (#315).
             std::unique_lock<std::mutex> lk(creditMutex);
@@ -3571,6 +3737,8 @@ void SimLoop() {
         const auto t0 = clk::now();
         {
             std::lock_guard<std::mutex> lock(simMutex);
+            float lockMs = 0, summaryMs = 0; // (#4876 step 0)
+            if (timersOn) { lockMs = std::chrono::duration<float, std::milli>(clk::now() - t0).count(); timersApplyMs = 0; }
             // Commands.
             std::vector<LayoutMsg> layouts;
             std::vector<ItemMsg> items;
@@ -3585,7 +3753,7 @@ void SimLoop() {
                 reset = resetRequested; resetRequested = false;
                 if (lockedQueued) { lockedSim = std::unordered_set<int>(lockedQueue.begin(), lockedQueue.end()); lockedQueued = false; } // (#1271 L6b)
             }
-            if (reset) { plots.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; }
+            if (reset) { plots.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; timers = {}; }
             // Moved plots first, so the new plot's first layout finds its machines (same part indices).
             for (const MoveMsg& mv : moves)
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }
@@ -3729,7 +3897,7 @@ void SimLoop() {
                 machines += (int)ps.machines.size(); inets += (int)ps.itemNets.size(); pnets += (int)ps.powerNets.size();
                 if (ps.mode == PlotSim::Mode::Near) RotateNearBuckets(ps, t); // (#1261) the near minute
                 UpdateMode(ps, t); // (#1261) measuring done: Summary
-                if (summaryOn && ps.mode == PlotSim::Mode::Summary && !ps.nearPlayer && (t + (long long)i) % kAdvanceEvery == 0) { AdvanceSummary(ps, ps.lastAdvance, t); ps.lastAdvance = t; } // (#1261) every 10 s, staggered
+                if (summaryOn && ps.mode == PlotSim::Mode::Summary && !ps.nearPlayer && (t + (long long)i) % kAdvanceEvery == 0) { Lap lap; AdvanceSummary(ps, ps.lastAdvance, t); lap(summaryMs); ps.lastAdvance = t; } // (#1261) every 10 s, staggered
                 if (const int step = StepOf(ps, i, t)) jobs.push_back({ &ps, step });
             }
             GrantDeposits(); // (#2071) serial: the shared pools
@@ -3782,6 +3950,13 @@ void SimLoop() {
             const float viewMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
             if (tickRingClear.exchange(false)) tickRingAt = 0;
             tickRing[tickRingAt++ % kTickRing] = { cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs };
+            if (timersOn) { // (#4876 step 0) the plots' phases are summed over plots (with more than one worker: CPU time, not wall)
+                PhaseMs p{};
+                for (const PlotJob& j : jobs) for (int i = 0; i < kPhases; ++i) p[i] += j.ps->phaseMs[i];
+                p[kPhLock] = lockMs; p[kPhApply] = timersApplyMs; p[kPhCmd] = std::max(0.0f, cmdMs - lockMs - timersApplyMs);
+                p[kPhSummary] = summaryMs; p[kPhViews] = viewMs;
+                TimersTick(timers, t, cmdMs + tickMs + viewMs, p);
+            }
             if ((t + 1) % kTicksPerSecond == 0) {
                 const size_t n = std::min<size_t>(tickRingAt, kTickRing);
                 std::vector<float> all(n);
@@ -3873,6 +4048,7 @@ void Factory::Sync(Scene& world) {
                 const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
                 const double probeLayout0 = probeOn ? GetTime() : 0.0; // (#3564)
                 PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
+                Lap syncLap; // (#4876 step 0)
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
                 L.refundTo = pl->refundTo; pl->refundTo = 0; // (#854)
                 std::vector<std::pair<Int3, CellShape>> fp;
@@ -3958,6 +4134,11 @@ void Factory::Sync(Scene& world) {
                     if (RotationPartMsg rm; RotationPlot_Describe(part, (int)i, rm)) L.rotation.push_back(std::move(rm)); // (#1269)
                 }
                 L.belts = pl->belts; // (#1735 PR 3)
+                if (timersOn) {
+                    float ms = 0;
+                    syncLap(ms);
+                    LOG_INFO("FactoryTimers", "sync tick #%lld plot %u: %.2f ms (%zu parts, %zu machines)\n", tickCount.load(), pl->id, ms, pl->parts.size(), L.machines.size());
+                }
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
                 sentLedger.Record(body->id, pl->id, pl->version, formedHash);
@@ -3999,8 +4180,8 @@ void Factory::Sync(Scene& world) {
     // (#5327) The takes the sim performed, not what a view showed when they were asked: a second take of an emptied slot counts nothing.
     if (gFactoryCircleTaken) for (const std::vector<ItemOut>* out : { &back, &cur }) for (const ItemOut& o : *out) if (o.circle) gFactoryCircleTaken(o.to, tables.name(o.item & ~kHotItem), o.count);
     // kHotItem marks what came out of a heating machine's output (#580): it arrives hot, in the inventory or on the cursor.
-    for (auto& r : back) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; const double amount = r.count + r.centi / 100.0; /* (#1102) */ if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, amount, h, r.data); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, amount, h, true, r.fresh); } // (#332) a server: to that player
-    for (auto& r : cur) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, r.count, h, r.data); else if (cursorSink) cursorSink(id, r.count, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, r.count, h, true, r.fresh); }
+    for (auto& r : back) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; const double amount = r.count + r.centi / 100.0; /* (#1102) */ if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, amount, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, amount, h, true, r.fresh); } // (#332) a server: to that player
+    for (auto& r : cur) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, r.count, h, r.data, r.fresh); else if (cursorSink) cursorSink(id, r.count, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, r.count, h, true, r.fresh); }
 }
 
 void Factory::TakeSlotToCursor(uint64_t body, uint32_t plot, int part, int slot, int which, int count, uint32_t to) {
@@ -4464,6 +4645,7 @@ RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
         v.rpm = (float)p.milli / 1000.0f;
         v.status = Rotation::StatusName(p.status);
         v.jam = Rotation::JamName(p.net.jam);
+        v.limit = Rotation::LimitedName(p.net.limiting);
         v.stressPercent = Rotation::StressPercent(p.net);
         v.speedPercent = p.net.ratio / 10;
         v.capacity = (int)p.net.capacity;
@@ -4472,9 +4654,25 @@ RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
     }
     return v;
 }
+RotationView Factory::RotationLookAt(uint64_t body, uint32_t plot, int part) { // (#1311)
+    if (!Remote()) return RotationAt(body, plot, part);
+    const MachineView m = View(body, plot, part);
+    RotationView v;
+    if (!m.valid || !m.rotation) return v;
+    v.valid = true;
+    v.rpm = m.rpm; v.status = m.rotStatus; v.jam = m.rotJam; v.limit = m.rotLimit;
+    v.stressPercent = m.stressPercent; v.speedPercent = m.speedPercent;
+    v.capacity = m.capacity; v.demand = m.demand;
+    return v;
+}
 void Factory::RotationSpeeds(uint64_t body, uint32_t plot, std::vector<std::pair<int, float>>& out) {
     out.clear();
     std::lock_guard<std::mutex> l(viewMutex);
+    if (remoteMode) { // (#1311) the host's list
+        auto rit = remoteSpeedsByPlot.find({ body, plot });
+        if (rit != remoteSpeedsByPlot.end()) out = rit->second;
+        return;
+    }
     auto it = rotView.find({ body, plot });
     if (it == rotView.end()) return;
     for (const RotPub& p : it->second) out.push_back({ p.part, (float)p.milli / 1000.0f });
@@ -4485,6 +4683,17 @@ bool Factory::BeltItems(uint64_t body, uint32_t plot, BeltPlotView& out) {
     if (it == beltView.end()) { out = BeltPlotView{}; return false; }
     out = it->second;
     return true;
+}
+void Factory::ReplicaItems(const BeltReplica& rep, const BeltClient& names, BeltPlotView& out) {
+    out = BeltPlotView{};
+    out.tick = rep.step();
+    out.lines.resize(rep.lines().size() + rep.tubes().size());
+    for (size_t i = 0; i < rep.lines().size(); ++i) BeltView(rep.lines()[i], out.lines[i]);
+    for (size_t i = 0; i < rep.tubes().size(); ++i) TubeView(rep.tubes()[i], out.lines[rep.lines().size() + i]);
+    for (const BeltLineView& l : out.lines)
+        for (int item : l.items)
+            if (std::none_of(out.names.begin(), out.names.end(), [item](const auto& n) { return n.first == item; }))
+                out.names.push_back({ item, names.itemName(item) });
 }
 double Factory::TickClock() {
     const long long done = tickCount.load(), started = ticksTaken.load();
@@ -4505,6 +4714,7 @@ void Factory::AddWater(uint64_t body, uint32_t plot, int part, int litres) {
     itemQueue.push_back({ 7, body, plot, part, -1, litres });
 }
 bool Factory::TakesWater(PartType type, int material) {
+    if (type >= PartType::Count) return false; // (#5867) a removed part's slot: no row in machineDefs
     LoadRecipes();
     return Def(type).waterPerTick > 0 || (type == PartType::MbHatch && HatchOf(Multiblock_HatchKind(material)) == kHatchFluidIn);
 }
@@ -4598,6 +4808,7 @@ struct SavedMachine {
     uint32_t plot = 0;
     int part = 0, recipe = 0, progress = 0, energy = 0, fuelEU = 0, water = 0, heat = 0, fire = 0, mode = 0, disSlot = -1;
     uint32_t disRng = 0;
+    int gradeCarry = 0;
     int fuelItem = -1, fuelCount = 0, pick = -1;
     const std::string* alt = nullptr;
     const std::string* rn = nullptr; // the recipe's first output name
@@ -4622,6 +4833,7 @@ static void SnapshotMachine(uint32_t plot, const Machine& m, bool summary, std::
     SavedMachine& s = machines.emplace_back();
     s.plot = plot; s.part = m.part; s.recipe = m.recipe; s.progress = m.progress; s.energy = m.energy; s.fuelEU = m.fuelEU;
     s.water = m.water; s.heat = m.heat; s.fire = m.fire; s.mode = m.mode; s.disSlot = m.disSlot; s.disRng = m.disRng;
+    s.gradeCarry = m.gradeCarry;
     s.fuelItem = m.fuel.item; s.fuelCount = m.fuel.count; s.pick = m.pick;
     if (m.alt >= 0 && m.alt < (int)altIds.size()) s.alt = &altIds[m.alt];
     s.rn = RecipeOutName(m.recipe);
@@ -4659,6 +4871,7 @@ static void WriteSavedMachine(FILE* f, const SavedMachine& m, const std::vector<
     // (#1427 L7c) a disassembly: its job (slot, progress), the chance rolls' state, the fractions carried
     if (m.disSlot >= 0) fprintf(f, " dis %d %d", m.disSlot, m.progress);
     if (m.disRng != 0) fprintf(f, " drng %u", m.disRng);
+    if (m.gradeCarry > 0) fprintf(f, " gc %d", m.gradeCarry); // (#2071) a drill's fraction of an ore
     for (const auto& [id, c] : m.disCarry) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
     for (const auto& [id, c] : m.chanceCarry) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
     for (int i = 0; i < m.nin; ++i) if (in[i].stack.freshLeft != -1) fprintf(f, " fr %d %lld", in[i].slot, (long long)in[i].stack.freshLeft); // (#3802)
@@ -4727,7 +4940,7 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
         for (size_t i = 0; i < ps.tubes.size(); ++i) {
             const TubeLine& t = ps.tubes[i];
             if (t.packets.empty() && t.rr == 0 && ps.tubeSrcRR[i] == 0) continue;
-            std::vector<std::string> words{ std::to_string(t.rr), std::to_string(ps.tubeSrcRR[i]) };
+            std::vector<std::string> words{ std::to_string(t.rr) + (t.wait > 0 ? ":" + std::to_string(t.wait) : ""), std::to_string(ps.tubeSrcRR[i]) };
             for (const TubePacket& it : t.packets) { words.push_back(tables.name(it.item)); words.push_back(std::to_string(it.gap)); words.push_back(std::to_string(it.dest)); }
             tubeOut.push_back({ ps.plot, t.id, std::move(words) });
         }
@@ -5039,6 +5252,8 @@ void Factory::SetRemote(bool remote) {
     { std::lock_guard<std::mutex> fl(remoteForgeMutex); remoteForge.clear(); }
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
     remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
+    remoteSpeedsByPlot.clear();
+    watchKey = { 0, 0, -1 }; // (#5680) a new host gets no watch request until the key changes
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -5066,6 +5281,12 @@ void Factory::SetRemoteWorkRates(uint64_t body, uint32_t plot, const std::vector
     std::vector<uint8_t> keep;
     for (size_t i = 0; i < rates.size() && i < working.size(); ++i) keep.push_back(rates[i] > 100 ? 100 : rates[i]); // (#4211) a percent 0..100, parallel to working
     remoteWorkRatesByPlot[{ body, plot }] = std::move(keep);
+}
+void Factory::SetRemoteSpeeds(uint64_t body, uint32_t plot, const std::vector<std::pair<int32_t, int32_t>>& speeds) { // (#1311)
+    std::lock_guard<std::mutex> v(viewMutex);
+    auto& out = remoteSpeedsByPlot[{ body, plot }]; // the host's whole list replaces the plot's
+    out.clear();
+    for (const auto& [part, tenths] : speeds) out.push_back({ part, (float)tenths / 10.0f });
 }
 void (*Factory::CursorSink())(const std::string&, int, float, const std::string&, int64_t) { return cursorSink; }
 
@@ -5480,6 +5701,122 @@ TEST(Factory, ALargePlotSolvesEachCableNetworkOnItsOwnEdges) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#5439) Cable networks kept from the last layout: after random cable and machine edits (merges and splits among them)
+// the plot equals its twin that rebuilds every network's graph, and each network's part of the graph is what one graph of
+// the whole plot's cables holds.
+TEST(Factory, ReusedCableNetworksEqualAFullRebuild) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    uint32_t rng = 5439;
+    auto next = [&](int n) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (int)(rng % (uint32_t)n); };
+    constexpr int kSlotsX = 6, kMachines = kSlotsX * 2, kW = kSlotsX * 4, kD = 9;
+    std::array<bool, kMachines> present{};
+    std::set<std::pair<int, int>> cable;
+    auto inMachine = [&](int x, int z) {
+        for (int s = 0; s < kMachines; ++s)
+            if (present[s] && x >= (s % kSlotsX) * 4 && x < (s % kSlotsX) * 4 + 2 && z >= (s / kSlotsX) * 5 + 1 && z < (s / kSlotsX) * 5 + 3) return true;
+        return false;
+    };
+    for (int s = 0; s < kMachines; ++s) present[s] = true;
+    for (int i = 0; i < 90; ++i) { const int x = next(kW), z = next(kD); if (!inMachine(x, z)) cable.insert({ x, z }); }
+    auto layout = [&](uint32_t plot, uint32_t version) {
+        LayoutMsg L{};
+        L.body = 7; L.plot = plot; L.version = version;
+        for (int s = 0; s < kMachines; ++s) {
+            if (!present[s]) continue;
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ (s % kSlotsX) * 4 + dx, dy, (s / kSlotsX) * 5 + 1 + dz });
+            L.machines.push_back({ s, s % 3 == 0 ? PartType::Generator : PartType::Macerator }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        for (const auto& [x, z] : cable) L.cables.push_back({ x, 0, z });
+        return L;
+    };
+    auto same = [](const ConduitGraph& a, const ConduitGraph& b) {
+        if (a.nodes.size() != b.nodes.size() || a.edges.size() != b.edges.size() || a.component != b.component || a.netNodes != b.netNodes || a.netEdges != b.netEdges) return false;
+        for (size_t i = 0; i < a.nodes.size(); ++i) if (!(a.nodes[i].at == b.nodes[i].at)) return false;
+        for (size_t i = 0; i < a.edges.size(); ++i)
+            if (a.edges[i].a != b.edges[i].a || a.edges[i].b != b.edges[i].b || a.edges[i].capacity != b.edges[i].capacity || a.edges[i].length != b.edges[i].length) return false;
+        return true;
+    };
+    // A network's cable edges as (end slots, capacity, length) in edge order, which is what the solver's arc order follows.
+    auto parts = [](const ConduitGraph& g) {
+        std::set<std::vector<std::array<int64_t, 8>>> out;
+        for (const std::vector<int>& edges : g.netEdges) {
+            std::vector<std::array<int64_t, 8>> net;
+            for (int i : edges) {
+                const ConduitEdge& e = g.edges[i];
+                if (e.runId == 0) continue; // (inside a machine)
+                const CInt3 a = g.nodes[e.a].at, b = g.nodes[e.b].at;
+                net.push_back({ a.x, a.y, a.z, b.x, b.y, b.z, e.capacity, e.length });
+            }
+            out.insert(std::move(net));
+        }
+        return out;
+    };
+    ApplyLayout(layout(1, 1));
+    ApplyLayout(layout(2, 1));
+    const long reused0 = Factory_LayoutStats().netGraphsReused;
+    int merges = 0, splits = 0;
+    size_t lastNets = FindPlot(7, 1)->powerNets.size();
+    for (int step = 0; step < 200; ++step) {
+        if (next(5) == 0) { const int s = next(kMachines); present[s] = !present[s]; if (present[s]) for (int dz = 0; dz < 2; ++dz) for (int dx = 0; dx < 2; ++dx) cable.erase({ (s % kSlotsX) * 4 + dx, (s / kSlotsX) * 5 + 1 + dz }); }
+        else {
+            int x = next(kW), z = next(kD);
+            while (inMachine(x, z)) { x = next(kW); z = next(kD); }
+            if (!cable.erase({ x, z })) cable.insert({ x, z });
+        }
+        ApplyLayout(layout(1, 2 + step));
+        FindPlot(7, 2)->cableGraphs.clear(); // the twin: every network's graph built again
+        ApplyLayout(layout(2, 2 + step));
+        PlotSim& a = *FindPlot(7, 1);
+        PlotSim& b = *FindPlot(7, 2);
+        ASSERT_EQ(a.powerNets.size(), b.powerNets.size()) << step;
+        for (size_t n = 0; n < a.powerNets.size(); ++n) {
+            ASSERT_EQ(a.powerNets[n].machines, b.powerNets[n].machines) << step;
+            ASSERT_EQ(a.powerNets[n].voltage, b.powerNets[n].voltage) << step;
+        }
+        ASSERT_TRUE(a.cableNet == b.cableNet) << step;
+        ASSERT_TRUE(same(a.powerGraph, b.powerGraph)) << step;
+        std::vector<Int3> cells = layout(1, 0).cables;
+        std::sort(cells.begin(), cells.end(), RegionKeyLess{});
+        std::vector<CablePort> ports;
+        for (const auto& [first, net] : b.cableGraphs) ports.insert(ports.end(), net.ports.begin(), net.ports.end());
+        std::stable_sort(ports.begin(), ports.end(), [](const CablePort& p, const CablePort& q) { return std::tie(p.from.x, p.from.y, p.from.z) < std::tie(q.from.x, q.from.y, q.from.z); });
+        ASSERT_TRUE(parts(a.powerGraph) == parts(CableGraph(cells, ports))) << step;
+        long long madeA = 0, madeB = 0; int activeA = 0, activeB = 0, buckets = 0;
+        for (PlotSim* ps : { &a, &b })
+            for (Machine& m : ps->machines) {
+                ASSERT_EQ(m.powerNodes, ps == &a ? b.machines[ps->byPart.at(m.part)].powerNodes : m.powerNodes) << step;
+                InsertInto(m, tables.item(m.type == PartType::Generator ? "coal" : "stone"), 2, false, buckets);
+            }
+        for (int t = 0; t < 5; ++t) { TickPlot(a, 1, madeA, activeA); TickPlot(b, 1, madeB, activeB); }
+        ASSERT_EQ(StateHash(a), StateHash(b)) << step;
+        ASSERT_EQ(madeA, madeB) << step;
+        merges += a.powerNets.size() < lastNets; splits += a.powerNets.size() > lastNets;
+        lastNets = a.powerNets.size();
+    }
+    EXPECT_GT(merges, 5);
+    EXPECT_GT(splits, 5);
+    EXPECT_GT(Factory_LayoutStats().netGraphsReused - reused0, 200) << "unchanged networks kept their graphs";
+    plots.clear(); plotIndexDirty = true; refunds.clear();
+}
+
+// (#5439) One added cable cell on a large plot builds only the network it joins.
+TEST(Factory, AnEditBuildsOnlyTheCableNetworkItChanges) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<std::array<int, 4>> parts;
+    LayoutMsg L = TestChains(1, 200, parts);
+    ApplyLayout(L);
+    const long built = Factory_LayoutStats().netGraphsBuilt, reused = Factory_LayoutStats().netGraphsReused;
+    const size_t nets = FindPlot(7, 1)->powerNets.size();
+    L.version = 2; L.cables.push_back({ 0, 0, -2 });
+    ApplyLayout(L);
+    EXPECT_EQ(Factory_LayoutStats().netGraphsBuilt - built, 1);
+    EXPECT_EQ(Factory_LayoutStats().netGraphsReused - reused, (long)nets - 1);
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1271 L3) Steam on rotation and the bridge to LV, on one plot:
 //  - a boiler, a steam engine against it, a shaft to a mechanical press (iron ingots) and on to a dynamo cabled to an electric
 //    furnace (iron ore): the boiler warms up, the engine turns the press and the dynamo, the dynamo powers the furnace;
@@ -5548,6 +5885,61 @@ TEST(Factory, ASteamEngineDrivesAPressAndADynamoAndAMotorTurnsAShaft) {
     EXPECT_GE(CountItems(M(lathe).out, kSlots, tables.item("iron_rod")), 3) << "(#1614) the lathe on the motor's shaft turned an ingot into 3 rods";
     EXPECT_GT(CountItems(M(furnace).out, kSlots, tables.item("iron_ingot")), 0) << "the dynamo-powered furnace smelted";
     EXPECT_GT(CountItems(M(press2).out, kSlots, tables.item("iron_plate")), 0) << "the motor-driven press pressed plates";
+}
+
+// (#5636) A wooden speed limit holds near and far alike: the summary sim reads no shaft speed, its caps are the crafts the
+// plot made while measuring, so a millstone slowed by idle fast gearing on its net gets the slowed rate there too.
+TEST(Factory, AShaftSpeedLimitSlowsAFarPlotAsItDoesANearOne) {
+    LoadRecipes();
+    const bool was = summaryOn;
+    summaryOn = true;
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 91; L.version = 1;
+    int part = 0;
+    auto add = [&](PartType t, Int3 at, int orient = 0) {
+        const Part pt = RotationPlot_PartAt(t, at, orient);
+        if (IsMachine(t)) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(pt, fp);
+            std::vector<Int3> cells;
+            for (const auto& c : fp) cells.push_back(c.first);
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        RotationPartMsg rm;
+        if (RotationPlot_Describe(pt, part, rm)) L.rotation.push_back(rm);
+        return part++;
+    };
+    // A held crank (32 RPM), a gearbox, a shaft to a millstone, and an idle gear train up to 256: 128 holds the net to half.
+    const int crank = add(PartType::HandCrank, { 0, 0, 0 });
+    add(PartType::Gearbox, { 0, 0, 1 }, RotationPlot_OrientFor({ 0, 1, 0 }));
+    add(PartType::Shaft, { 1, 0, 1 }, RotationPlot_OrientFor({ 1, 0, 0 }));
+    const int mill = add(PartType::Millstone, { 2, 0, 1 });
+    for (int k = 0; k < 3; ++k) {
+        add(PartType::LargeCogwheel, { k, k, 2 + k });
+        add(PartType::Cogwheel, { k + 1, k + 1, 2 + k });
+    }
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 91);
+    Machine& m = ps.machines[ps.byPart.at(mill)];
+    int buckets = 0;
+    InsertInto(m, tables.item("stone"), 64, false, buckets);
+    long long made = 0; int active = 0;
+    auto tick = [&](long long t) { UpdateMode(ps, t); if (const int s = StepOf(ps, 0, t)) { ps.rot.Hold(crank); TickPlot(ps, s, made, active); } };
+    const int gravel = tables.item("gravel");
+    for (long long t = 0; t < kCapTicks; ++t) tick(t);
+    EXPECT_EQ(std::abs(ps.rot.SpeedMilli(mill)), 16000) << "32 nominal, the last cog at 256 nominal held to 128";
+    const int nearMade = CountItems(m.out, kSlots, gravel);
+    EXPECT_GE(nearMade, 5) << "100 ticks a craft at 32 RPM: 6 a minute at 16 (12 unlimited)";
+    EXPECT_LE(nearMade, 6);
+    SetNear(ps, false, kCapTicks);
+    for (long long t = kCapTicks; t <= kCapTicks + kMeasureTicks; ++t) tick(t);
+    ASSERT_EQ(ps.mode, PlotSim::Mode::Summary);
+    ASSERT_EQ(m.capPerWindow.size(), 1u);
+    EXPECT_GE(m.capPerWindow.begin()->second, 5);
+    EXPECT_LE(m.capPerWindow.begin()->second, 7);
+    summaryOn = was;
+    plots.clear(); plotIndexDirty = true;
 }
 
 // (#3839 C1b) Machines carried between plots: the state rides with the part, the source leaves a husk with no
@@ -6466,6 +6858,24 @@ TEST(Factory, ParallelCablesCarryMore) {
     EXPECT_LE(r.used, 64LL * kT + 64) << "but never more than the generators make: used " << r.used;
 }
 
+// (#1620 C2b) A generator on a cable charges a battery: with nothing else wanting power, and beside a working machine.
+TEST(Factory, ACabledGeneratorChargesABattery) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(2, { { PartType::Generator, 0, 0 }, { PartType::Battery, 3, 0 } }, {}, Row(0, 4, -1)));
+    ApplyLayout(OracleLayout(3, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Battery, 6, 0 } }, {}, Row(0, 7, -1)));
+    PlotSim& alone = *FindPlot(9, 2); PlotSim& busy = *FindPlot(9, 3);
+    int b = 0;
+    for (PlotSim* p : { &alone, &busy }) InsertInto(p->machines[p->byPart.at(0)], tables.item("coal"), 64, true, b);
+    InsertInto(busy.machines[busy.byPart.at(1)], tables.item("iron_ore"), 64, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 100; ++t) for (PlotSim* p : { &alone, &busy }) TickPlot(*p, 1, made, active);
+    const int euOut = Def(PartType::Generator).euOut;
+    EXPECT_EQ(alone.machines[alone.byPart.at(1)].energy, 100 * euOut) << "the whole output goes into the battery";
+    EXPECT_GT(busy.machines[busy.byPart.at(2)].energy, 0) << "what the macerator leaves goes into the battery";
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1847) A machine whose craft is done but can't get out (outputs full) draws no power: its generator stops burning.
 TEST(Factory, AMachineWithFullOutputsDrawsNoPower) {
     LoadRecipes();
@@ -6704,6 +7114,59 @@ TEST(Factory, ACachesLockChargesAtItsCapAndVoltage) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#1311) A shaft is no machine: a watched one's view carries its rotation line, and a joined client's look-at reads it.
+TEST(Factory, AJoinedClientTurnsItsShaftsAtTheHostsSpeeds) { // (#1311)
+    Factory::SetRemote(true);
+    std::vector<std::pair<int, float>> out{ { 99, 1.0f } };
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "nothing heard yet";
+    Factory::SetRemoteSpeeds(7, 2, { { 4, 325 }, { 5, -160 } });
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_EQ(out, (std::vector<std::pair<int, float>>{ { 4, 32.5f }, { 5, -16.0f } }));
+    Factory::RotationSpeeds(7, 3, out);
+    EXPECT_TRUE(out.empty()) << "another plot's speeds do not leak in";
+    Factory::SetRemoteSpeeds(7, 2, {});
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "stopped";
+    Factory::SetRemoteSpeeds(7, 2, { { 4, 325 } });
+    Factory::SetRemote(false);
+    Factory::SetRemote(true);
+    Factory::RotationSpeeds(7, 2, out);
+    EXPECT_TRUE(out.empty()) << "a new session starts empty";
+    Factory::SetRemote(false);
+}
+
+TEST(Factory, AJoinedClientReadsAShaftsSpeedFromTheHostsView) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    LayoutMsg a = OracleLayout(7, {}, {}, {});
+    const PartType types[2] = { PartType::HandCrank, PartType::Shaft };
+    for (int i = 0; i < 2; ++i) {
+        Part pt{ types[i], { i, 3, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }) };
+        RotationPartMsg rm;
+        ASSERT_TRUE(RotationPlot_Describe(pt, i, rm));
+        a.rotation.push_back(rm);
+    }
+    ApplyLayout(a);
+    PlotSim& ps = *FindPlot(9, 7);
+    long long made = 0; int active = 0;
+    ps.rot.Hold(0);
+    TickPlot(ps, 1, made, active);
+    MachineView v;
+    FillView(ps, 1, v);
+    ASSERT_TRUE(v.valid && v.rotation);
+    plots.clear(); plotIndexDirty = true;
+    Factory::SetRemote(true);
+    EXPECT_FALSE(Factory::RotationLookAt(9, 7, 1).valid) << "no view yet";
+    Factory::SetRemoteView({ 9, 7, 1 }, v);
+    const RotationView rv = Factory::RotationLookAt(9, 7, 1);
+    EXPECT_TRUE(rv.valid);
+    EXPECT_FLOAT_EQ(rv.rpm, v.rpm);
+    EXPECT_GT(rv.rpm, 0.0f);
+    EXPECT_STREQ(rv.status, v.rotStatus);
+    Factory::SetRemote(false);
+}
+
 // (#2181) A joined client simulates none of the host's plots: the cache's view carries its lock (energy of energyMax EU)
 // and the client's CacheCharged reads the host's view of it, not its own empty sim.
 TEST(Factory, AJoinedClientReadsACachesChargeFromTheHostsView) {
@@ -6730,6 +7193,23 @@ TEST(Factory, AJoinedClientReadsACachesChargeFromTheHostsView) {
     EXPECT_NEAR(Factory::CacheCharged(9, 7, 1), 50.0f * small->capEUt / small->eu, 1e-4) << "the host's charge";
     Factory::SetRemote(false);
     EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 7, 1), 0.0f) << "offline again: the local sim";
+}
+
+// (#5680) After a rejoin, looking at the machine watched before still asks the new host for it.
+TEST(Factory, ARejoinedClientAsksAgainForTheMachineItWatchedBefore) {
+    const auto was = gFactoryRemoteWatch;
+    int asked = 0;
+    gFactoryRemoteWatch = [&](uint64_t, uint32_t, int) { ++asked; };
+    Factory::SetRemote(true);
+    Factory::View(9, 7, 1);
+    Factory::View(9, 7, 1);
+    EXPECT_EQ(asked, 1) << "asked once per key";
+    Factory::SetRemote(false);
+    Factory::SetRemote(true);
+    Factory::View(9, 7, 1);
+    EXPECT_EQ(asked, 2) << "the new host was never asked";
+    Factory::SetRemote(false);
+    gFactoryRemoteWatch = was;
 }
 
 // (#3913) A joined client draws each anvil's workpiece as the host sent it for its plot; the plot's whole list is
@@ -6874,6 +7354,7 @@ TEST(Factory, DrillsShareAFiniteDepositPayItsGradeAndStopDepleted) {
     // Saved mid-way: the unmined grants go back into the pool
     depositLeft[{ 9, dep }] = 100;
     ps.machines[ps.byPart.at(1)].depBudget = 5;
+    ps.machines[ps.byPart.at(1)].gradeCarry = 50;
     const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_deposit_save_test.txt").string();
     FILE* f = fopen(path.c_str(), "w+");
     ASSERT_TRUE(f);
@@ -6887,6 +7368,7 @@ TEST(Factory, DrillsShareAFiniteDepositPayItsGradeAndStopDepleted) {
     EXPECT_EQ(depositLeft.at({ 9, dep }), 105) << "the pool and the first drill's unmined grant";
     ApplyLayout(none);
     PlotSim& ps2 = *FindPlot(9, 3);
+    EXPECT_EQ(ps2.machines[ps2.byPart.at(1)].gradeCarry, 50) << "the fraction of an ore carried survives the load";
     for (int t = 0; t < 40; ++t) { GrantDeposits(); TickPlot(ps2, 1, made, active); }
     EXPECT_EQ(ps2.machines[ps2.byPart.at(3)].status, MachineStatus::NoDeposit);
     plots.clear(); plotIndexDirty = true; depositLeft.clear();
@@ -9242,6 +9724,51 @@ TEST(Factory, ASplitTubeRoutesByFilterAndWhatNoneTakesStays) { // (#1695)
     MbReset();
 }
 
+// (#1695) A filter changed with items on their way: none is stranded or lost. Those a destination still takes go there; the
+// rest finish to where they were going. Nothing more of them is sent.
+TEST(Factory, ATubeFilterChangeStrandsNothingInFlight) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    std::vector<ConduitRun> open = SplitTubes();
+    open[1].filter.clear(); open[2].filter.clear();
+    // shut: neither branch takes stone; side: only the side branch does
+    std::vector<ConduitRun> shut = open, side = open;
+    shut[1].filter = shut[2].filter = { "coal" };
+    side[1].filter = { "coal" };
+    for (const std::vector<ConduitRun>& changed : { shut, side }) {
+        std::vector<uint32_t> sums[2];
+        for (std::vector<uint32_t>& sum : sums) {
+            MbReset();
+            ApplyLayout(BeltLayout(kThreeChests, open));
+            AddItems(FindPlot(9, 7)->machines[FindPlot(9, 7)->byPart.at(0)].in.data(), kChestSlots, stone, 40);
+            long long made = 0; int active = 0;
+            for (int t = 0; t < 30; ++t) TickPlot(*FindPlot(9, 7), 1, made, active);
+            const int flying = InTubes(*FindPlot(9, 7));
+            ASSERT_GT(flying, 1);
+            ApplyLayout(BeltLayout(kThreeChests, changed));
+            PlotSim& ps = *FindPlot(9, 7);
+            ASSERT_EQ(InTubes(ps), flying) << "the change takes nothing out";
+            auto in = [&](int part) { return CountItems(ps.machines[ps.byPart.at(part)].in.data(), kChestSlots, stone); };
+            const int b = in(1), c = in(2), onAhead = (int)ps.tubes[1].packets.size(); // already past the split, ahead
+            ASSERT_GT(onAhead, 0);
+            ASSERT_GT((int)ps.tubes[0].packets.size(), 0) << "and some still before it";
+            for (int t = 0; t < 600; ++t) { TickPlot(ps, 1, made, active); sum.push_back(Tube_PlotChecksum(ps.tubes)); }
+            EXPECT_EQ(InTubes(ps), 0) << "no item stranded";
+            EXPECT_EQ(in(0) + in(1) + in(2), 40) << "none lost or doubled";
+            if (changed[2].filter.empty()) {
+                EXPECT_EQ(in(1) - b, onAhead) << "what was on the shut branch finishes there";
+                EXPECT_EQ(in(2) - c, 40 - b - c - onAhead) << "the rest, and all sent since, to the branch that takes it";
+                EXPECT_EQ(in(0), 0);
+            } else {
+                EXPECT_EQ(in(1) - b + in(2) - c, flying) << "what was in flight finishes";
+                EXPECT_EQ(in(0), 40 - b - c - flying) << "nothing more is sent";
+            }
+        }
+        EXPECT_EQ(sums[0], sums[1]) << "deterministic";
+    }
+    MbReset();
+}
+
 TEST(Factory, ATubeTiesRoundRobinBetweenDestinations) { // (#1695) two equal ways: the loader alternates
     LoadRecipes();
     MbReset();
@@ -9360,6 +9887,21 @@ TEST(Factory, ATubeSaveNamingARunThatIsGoneGivesItsItemsBack) { // (#1695)
     EXPECT_EQ(refunds[1].item, tables.item("dirt"));
     EXPECT_EQ(refunds[0].count + refunds[1].count, 2);
     for (const std::string& s : SaveAndRead()) EXPECT_NE(s.rfind("t ", 0), 0u) << "not saved again: " << s;
+    MbReset();
+}
+
+TEST(Factory, ATubeSaveKeepsAHeldJunctionsWait) { // (#5789)
+    LoadRecipes();
+    MbReset();
+    Factory::LoadSaved(9, { "t 7 1 2:5 0 stone 0 1" });
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kTube1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(InTubes(ps), 1);
+    EXPECT_EQ(ps.tubes[0].rr, 2);
+    EXPECT_EQ(ps.tubes[0].wait, 5);
+    bool saved = false;
+    for (const std::string& s : SaveAndRead()) saved |= s.rfind("t 7 1 2:5 0 ", 0) == 0;
+    EXPECT_TRUE(saved);
     MbReset();
 }
 
@@ -9769,6 +10311,94 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     MbReset();
 }
 
+// (#3814) The same for tubes, in a plot with no belt: a split by filter, a destination that fills up (fronts wait and choose
+// again) and is emptied now and then. What the replica would draw is what the server draws.
+TEST(Factory, AClientsTubeReplicaMatchesThePlotEveryStep) {
+    LoadRecipes();
+    MbReset();
+    auto clearSync = [] { beltWatch.clear(); beltRings.clear(); beltSnaps.clear(); };
+    clearSync();
+    ApplyLayout(BeltLayout(kThreeChests, SplitTubes()));
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps->belts.empty());
+    AddItems(ps->machines[ps->byPart.at(0)].in.data(), kChestSlots, tables.item("stone"), 300);
+    AddItems(ps->machines[ps->byPart.at(0)].in.data(), kChestSlots, tables.item("dirt"), 300);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
+
+    Factory::WatchBelts({ { 9, 7 } });
+    BeltSyncSnapshot snap;
+    EXPECT_FALSE(Factory::BeltSnapshot(9, 7, snap));
+    PublishBelts();
+    ASSERT_TRUE(Factory::BeltSnapshot(9, 7, snap));
+    EXPECT_EQ(snap.step, 30) << "a plot with only tubes counts its steps";
+    ASSERT_EQ(snap.tubes.size(), 3u);
+    BeltReplica rep;
+    rep.reset(snap);
+    BeltClient names;
+    int64_t sent = snap.step;
+    int wakes = 0, loads = 0, sinks = 0, packets = 0;
+    for (int t = 0; t < 900; ++t) {
+        Machine& side = ps->machines[ps->byPart.at(2)];
+        if (t == 100) { for (Stack& s : side.in) s = Stack{ tables.item("coal"), 64 }; side.dirty = true; } // full: dirt backs up
+        if (t % 200 == 199) { for (Stack& s : side.in) s = Stack{}; side.dirty = true; }
+        TickPlot(*ps, t % 90 < 3 ? 2 : 1, made, active); // (a tick of two steps records two)
+        PublishBelts();
+        if (t % 3 != 2) continue;
+        std::vector<BeltSyncStep> steps; int64_t first = 0; uint32_t sum = 0;
+        ASSERT_TRUE(Factory::BeltSteps(9, 7, snap.epoch, sent, 64, steps, first, sum)) << "tick " << t;
+        ASSERT_GE((int)steps.size(), 3);
+        for (const BeltSyncStep& s : steps) { wakes += (int)s.tubeWakes.size(); loads += (int)s.tubeLoads.size(); sinks += (int)s.tubeSinks.size(); }
+        rep.push(snap.epoch, first, steps, sum);
+        sent = first + (int64_t)steps.size() - 1;
+        ASSERT_TRUE(rep.playAll()) << "tick " << t;
+        ASSERT_EQ(Tube_PlotChecksum(rep.tubes()), Tube_PlotChecksum(ps->tubes)) << "tick " << t;
+        Factory::BeltPlotView view;
+        Factory::ReplicaItems(rep, names, view);
+        ASSERT_EQ(view.lines.size(), ps->tubes.size());
+        for (const Factory::BeltLineView& l : view.lines) packets += (int)l.pos.size();
+    }
+    EXPECT_GT(wakes, 0);
+    EXPECT_GT(loads, 0);
+    EXPECT_GT(sinks, 0);
+    EXPECT_GT(packets, 0) << "the replica has packets to draw";
+    clearSync();
+    MbReset();
+}
+
+// (#3814) A plot with more tubes than the sync carries: its belts still replay, with no drift from the tubes left out.
+TEST(Factory, APlotOverTheTubeSyncLimitStillSyncsItsBelts) {
+    LoadRecipes();
+    MbReset();
+    auto clearSync = [] { beltWatch.clear(); beltRings.clear(); beltSnaps.clear(); };
+    clearSync();
+    std::vector<ConduitRun> runs = { kBelt1 };
+    for (int i = 0; i <= (int)kTubeSyncMaxLines; ++i) runs.push_back(TubeRun(2 + i, { { 0, 0, 40 + 4 * i }, { 8, 0, 40 + 4 * i } }));
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, runs));
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_GT(ps->tubes.size(), (size_t)kTubeSyncMaxLines);
+    AddItems(ps->machines[ps->byPart.at(0)].in.data(), kChestSlots, tables.item("stone"), 40);
+    long long made = 0; int active = 0;
+    Factory::WatchBelts({ { 9, 7 } });
+    BeltSyncSnapshot snap;
+    EXPECT_FALSE(Factory::BeltSnapshot(9, 7, snap));
+    PublishBelts();
+    ASSERT_TRUE(Factory::BeltSnapshot(9, 7, snap));
+    EXPECT_TRUE(snap.tubes.empty());
+    ASSERT_EQ(snap.lines.size(), 1u);
+    BeltReplica rep;
+    rep.reset(snap);
+    for (int t = 0; t < 60; ++t) { TickPlot(*ps, 1, made, active); PublishBelts(); }
+    std::vector<BeltSyncStep> steps; int64_t first = 0; uint32_t sum = 0;
+    ASSERT_TRUE(Factory::BeltSteps(9, 7, snap.epoch, snap.step, 64, steps, first, sum));
+    ASSERT_EQ((int)steps.size(), 60);
+    EXPECT_EQ(sum, Belt_PlotChecksum(ps->belts)) << "the tubes are not mixed in";
+    rep.push(snap.epoch, first, steps, sum);
+    EXPECT_TRUE(rep.playAll());
+    clearSync();
+    MbReset();
+}
+
 // (#3699) The per-region table: one entry per plot, sorted by (body, plot); the same layout on two plots hashes the
 // same, and a machine change moves only its own plot's entry.
 TEST(Factory, RegionHashesAreSortedPerPlotAndCatchAMachineChange) {
@@ -9951,6 +10581,26 @@ TEST(Factory, LoadedRecipeIndexIsCheckedOnLoad) {
     ApplyLayout(layout); ps = FindPlot(9, 3); ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, mac);
     plots.clear(); plotIndexDirty = true;
+}
+
+// (#5871) -1 is a saved machine with no recipe: it loads as none without reading the recipe table (game_tests_san sees the
+// read before the table).
+TEST(Factory, ASavedMachineWithNoRecipeLoadsAsNone) {
+    LoadRecipes(); plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::Macerator, 0, 0 } }, {}, {});
+    for (const int saved : { -1, -2 }) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+        Factory::LoadSaved(9, { "m 3 0 " + std::to_string(saved) + " 0 0 0 0 0" });
+        ApplyLayout(layout);
+        PlotSim* ps = FindPlot(9, 3); ASSERT_TRUE(ps);
+        EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1) << saved;
+    }
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5867) a removed part keeps its slot with type Count, and the waterworks scan asks about every slot.
+TEST(Factory, ARemovedPartsSlotTakesNoWater) {
+    EXPECT_FALSE(Factory::TakesWater(PartType::Count));
 }
 
 TEST(Factory, FractionalInsertsKeepFreshness) {

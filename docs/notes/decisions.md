@@ -1388,6 +1388,12 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   Aeronautics as their reference. The bearing's quest row stays hidden before T2.
 - **Overload keeps slowing the network (user, 2026-12-22);** it does not stop it as Create does. Shaft speed limits may
   depend on the shaft's material, with uses for thousands or tens of thousands of RPM in the mid to late game (#5636).
+- **Shaft speed limits by material (user, 2026-12-23, 19:12 CST, "Yes to all" to the Planner's proposal, #5636):** wood
+  128 RPM, with iron shafts and gears (256 RPM) shipped at the same time; existing wooden builds geared above 128 slow
+  down. Steel and faster parts come only with the first machine that uses the speed: a steam turbine with a generator.
+  Later limits are first guesses: steel 1,024, titanium 4,096, magnetic bearing 32,000.
+- **At the limit (Planner, revertible):** the whole network slows until its weakest part is at its limit, and the gauge
+  names that part. Idle fast gearing stays free. Near and distant factories must agree.
 - **A physics library is fine for vehicles (user, 2026-12-22)** if it is robust and fits our needs: trial first (#5635).
 - **Inventory and cargo (user, 2026-12-22, #5634):** items have weight, tools only a little, with no free allowance per
   material; fewer starting slots, with suit mods and upgrades adding slots; upgradable backpacks and pouches (like the
@@ -1604,6 +1610,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **#1695 (tubes):** a tube's item filter lives on the tube run (`ConduitRun` filter list, additive trailing save field,
   UI on the belt tool's tube panel). Not per machine port, not per source. Routing part 2 may take tubes out of the belt
   snapshot: joined clients stop simulating tube items until the tube protocol step that follows part 3.
+- **#1695 (tube cost, Planner):** a tube costs 1 tube item a cell, like belts (was 4 for the 2-slot tube). Removal
+  refunds the same number, so a run saved at the old price refunds less than was paid, never more. Cables and pipes
+  are unchanged.
 - **#3406 (shape picker):** a hotbar slot's shape is saved as an additive line `hotbarshape <slot> <partname>`; old saves
   load with no shape. Favourites follow the same additive pattern.
 - **#1020 (Steam Audio):** without phonon.dll there is no occlusion or muffling, only plain panning (no own-ray
@@ -2128,12 +2137,28 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Spacing of falls over 5 m after step 2 (user, 2026-12-22, 20:03 CST):** option A, a hard-over-soft share of 0.3. That
   is calculated as about one fall per 5.1 km of larger river (draining at least 4 km2) on seed 42 and one per 3.4 km on
   seed 2554, as an average; falls may still cluster. Not chosen: B, share 0.1 (one per 8.9 and 5.6 km).
+  Corrected 2026-12-23 (Planner, #2516): those counts came from a census base in which some rivers ran uphill. With the
+  base fixed, share 0.3 gives one per 5.4 km (seed 42) and 3.7 km (seed 2554). The user's choice, share 0.3, stands. The
+  figures for B come from before the fix.
+- **Step 2 is the way to go (user, 2026-12-23, 19:12 CST, "Yes to all", after pictures of a mountain and a falls valley):**
+  work on the new rivers continues, and they are switched on for new worlds once S0 is the default water, not before.
+  Known then: falls over 5 m drop from 6,734 to 4,249 on seed 42, the remaining falls still have today's shape (separate
+  work), and 18% of the ground at falls valley 22360 is cut by more than 50 m.
 
 ## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
 - The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
   wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
 - No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
 - This replaces the automatic placing of the frame.
+- User, 2026-12-23, 19:22 CST, on the first pictures of the puzzle: the final version must be much larger and needs a lot
+  of visual work; today it "just looks like a small door frame". The current arch is a stand-in for the rules, not the
+  final look. The new size, piece count and look are open: Worldgen proposes, the user picks.
+- User, 2026-12-23, 19:38 CST, on the sizes: "B for the earlier rifts, C for those on later planets". B = 14 m high, 12 m
+  wide, 7 missing pieces; C = 28 m high, 24 m wide, 9 pieces.
+- Planner, revertible: an arch's size follows the planet it stands on, B on Terra and C on the planets after it. A missing
+  piece is one crafted rift stone set into its outline, not single blocks (proposed to the user together with the sizes,
+  not answered separately). C's materials must fit the supply on the planets where it stands. A plain grey B in the game
+  comes before any art.
 
 ## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
 - Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
@@ -2197,6 +2222,23 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   world, so reloading, leaving or calling the trader again never refills it; refill 1/7 of the maximum per in-game day of
   world time; what players pay goes into the purse up to its maximum; a trader short of money buys only as many items as
   it can pay for and says so; the panel shows what it has left. Purse sizes are GUESS values in data.
+- Planner, revertible (all numbers GUESS): relationship is a small host-owned table of our own, per trader and per player,
+  saved with the world, with one read function (a faction offset may be added inside it later). One limits table
+  (`resources/data/trader_relationship.txt`) holds each tier's opening and best prices. Hostile still trades, at the worst
+  price. No player names in prompts.
+
+## Rift repair costs and the ancient relic drop (Planner, revertible, 2026-12-22, #3859, PR #5486)
+- Not a user ruling. Target: the first jump takes about 3-4 dungeons plus 10-15 other chests, at T8. All values GUESS,
+  data files, tuned in playtest.
+- Both rift ends together cost 1 ancient_relic, 2 relic_shard and 4 relic_dust, plus the blocks and the charge. The
+  ancient relic goes into the end repaired first; the far end takes shards and dust only (split: 1 shard, 2 dust each).
+- ancient_relic in the dungeon loot table: 0.15 to 0.29 (one dungeon chest per dungeon). Drop chances doubled
+  (Planner, revertible): relic_shard in the rare ruin chests 0.08 to 0.16, relic_dust in the mine chests 0.1 to 0.2
+  (GUESS, tuned in playtest).
+- Simulated (1,000 players, loot tables only, not play): dungeons to the ancient relic, median 3, 90th percentile 8
+  (the formula gives 7), so no bad-luck guard. Other chests with the doubled drops (GUESS, playtest; Planner,
+  revertible): rare ruin chests for 2 shards median 6, p90 18; mine chests for 4 dust median 8, p90 19; the two added
+  per player median 16, p90 32. The median of 16 slightly misses the 10-15 other chests target.
 
 ## Unified terrain: mandate and working limits (user, 2026-12-22, 21:31-21:33 CST, #2516, #3678)
 - The user: "Go with whatever is needed to get the terrain unified and looking sensible." The Planner decides design choices
@@ -2225,3 +2267,25 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
 - Resistance soft cap 75%; perks, affixes and wards raise it to 95%.
+
+## Saved wallet and trader purses (#5643; user, 2026-12-22, 23:47 CST for the purses)
+
+- User: a trader has a fixed amount of money, refilled slowly every day and full again after one in-game week.
+- Planner, revertible (board 7471): one saved wallet per player, a number, for every trader; kept on death. The player
+  pays 100-150% of list and receives 50-90%, enforced by the host. `/trade` works from anywhere for the stand-in trader,
+  only while the host has the trader switched on.
+- Planner, revertible (board 7801): until haggling below the opening price exists, a trader quotes the tier's best price.
+- Planner, revertible (board 7504 and 8362, #5757): the trader's "list" price is the stock file's price, flat, with no
+  scarcity for now (this replaces 7504's "scarcity-adjusted" wording; the purse and the price ranges bound the economy).
+  The model's table offers 100-150% of it for what he sells and 50-90% for what he wants (6 sells + 3 wants in
+  `trader_stock.txt`, GUESS goods).
+- Planner, revertible (board 7808): one purse per trader, shared by all players, saved with the world; a short trader
+  buys only what it can pay for. Sizes in `resources/data/trader_purse.txt` are guesses.
+- Guess, revertible (#5643): the caravan's egg costs 120, as Otto's (was 12: buy from the caravan and sell to Otto made
+  copper), and its purse is 1300.
+
+## River step 2: a floor is lifted no more than its height above the river's mouth (Planner, revertible, 2026-12-23, #2516)
+- Not a user ruling. The solved floor is raised by at most 100 m and by no more than today's level stands above its
+  river's mouth ("coast" rule, board 8340); cutting keeps 100 m. Within the user's "at most 120 m" ground change.
+- Counts at seed 42: land raised over 50 m 1.27% to 0.55%; falls over 5 m 4267 to 4249 (today 6734).
+- Step 2 stays off until the user has seen pictures.

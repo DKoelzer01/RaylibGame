@@ -173,8 +173,10 @@ struct EngineModel {
     LlmPrefixCache prefixes;    // keyed by EnginePrefixKey; LRU under the default byte cap (#3123)
     std::list<EngineConv> convs;   // most recently used first, at most kLlmConvKvLimit.conversations; cleared on load
     size_t convPrefilled = 0;      // prompt tokens the last request fed into a kept KV; 0 = it ran one-shot
+    size_t convPrepared = 0;       // tokens the last prepare job fed ahead of a turn
 };
-EngineModel& LlmEngineModel() { static EngineModel em; return em; }
+// Never destroyed: a detached request or prepare thread may still be in it while the process exits.
+EngineModel& LlmEngineModel() { static EngineModel* em = new EngineModel; return *em; }
 // #3598: whether the last LlmEngineRun used the shared pool; the test-only accessor reads it.
 bool g_lastEngineRunUsedPool = false;
 // Serializes every access to the process-wide EngineModel: LlmEngineRun, the warm-up thread's LlmEngineLoad, LlmEngineResetForTests.
@@ -222,6 +224,12 @@ ConvKv* EngineConvFor(std::list<EngineConv>& convs, unsigned id) {
     convs.front().id = id;
     return &convs.front().kv;
 }
+
+// The system-message prefix of `all`, from the cache or built into it (once per model, adapter and tokens; the map
+// lives under g_engineMu, which the caller holds). *ids gets the tokens after it: all of `all` when nothing splits
+// off. False only when the build fails.
+bool EnginePrefixFor(EngineModel& em, const LlmRequest& req, const LlmAdapter* ad, LlmPath path,
+                     const std::vector<int32_t>& all, std::shared_ptr<const LlmKvPrefix>* prefix, std::vector<int32_t>* ids);
 
 // #3598: engine pool is OPT-IN: on only when RAYLIBGAME_LLM_ENGINE_POOL=="1"; read once per process.
 // The pooled path runs kLlmPathTwin, approximate vs serial kLlmPathRef (LLM_TWIN_ERR ~1.6%, hidden-state
@@ -433,15 +441,16 @@ bool LlmEngineLoad(std::string* err) {
 }
 
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
-bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
+bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
     std::lock_guard<std::mutex> lock(g_engineMu);
-    if (req.messages.empty()) { *err = "no messages"; return false; }
-    if (req.grammar.empty()) { *err = "no grammar"; return false; }
+    if (request.messages.empty()) { *err = "no messages"; return false; }
+    if (request.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
     EngineModel& em = LlmEngineModel();
     const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
-    const auto ait = em.adapters.find(req.adapterClass);
+    const auto ait = em.adapters.find(request.adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    const LlmRequest req = Llm_AdapterVariant(request, ad != nullptr);
     LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     g_lastEngineRunUsedPool = (pool != nullptr);
@@ -453,30 +462,9 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     // Before the prefix build, which fails on an over-long prefix with a misleading cause (#5567).
     const uint32_t cap = static_cast<uint32_t>(std::min(em.model.ctx, 4096u));
     if (all.size() > cap) { *err = "prompt too long: " + std::to_string(all.size()) + " tokens > " + std::to_string(cap); return false; }
-    // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
-    // later requests; the map lives under g_engineMu, no new locking.
-    std::vector<int32_t> ids = all;
+    std::vector<int32_t> ids;
     std::shared_ptr<const LlmKvPrefix> prefix;
-    std::vector<int32_t> prefixTokens;
-    bool split = false;
-    if (EnginePrefixEnabled()) {
-        // Shared text first when the persona starts with it; any miss falls back to the persona split (#3104).
-        if (!req.sharedPrefix.empty() && req.persona.size() >= req.sharedPrefix.size() &&
-            req.persona.compare(0, req.sharedPrefix.size(), req.sharedPrefix) == 0)
-            split = EngineSplitPrefix(em.tok, req.persona, req.sharedPrefix, all, &prefixTokens, &ids);
-        if (!split) split = EngineSplitPrefix(em.tok, req.persona, req.persona, all, &prefixTokens, &ids);
-    }
-    if (split) {
-        const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, prefixTokens);
-        prefix = em.prefixes.Find(key);
-        if (!prefix) {
-            auto pre = std::make_shared<LlmKvPrefix>();
-            if (!Llm_KvPrefixBuild(em.model, path, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
-            pre->key = key;   // the cache indexes by p->key; the build's own mix lacks the weights hash (#4418)
-            prefix = pre;
-            if (prefixTokens.size() <= 1024) em.prefixes.Insert(pre);  // longer prefixes are used but never cached: memory cap
-        }
-    }
+    if (!EnginePrefixFor(em, req, ad, path, all, &prefix, &ids)) { *err = "kv prefix build failed"; return false; }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
     // #3598: the tokenizer trie is cached (GMask_TrieCached keys on the tokenizer identity) and reused
@@ -514,14 +502,83 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     return true;
 }
 
+bool EnginePrefixFor(EngineModel& em, const LlmRequest& req, const LlmAdapter* ad, LlmPath path,
+                     const std::vector<int32_t>& all, std::shared_ptr<const LlmKvPrefix>* prefix, std::vector<int32_t>* ids) {
+    *ids = all;
+    prefix->reset();
+    if (!EnginePrefixEnabled()) return true;
+    std::vector<int32_t> prefixTokens;
+    bool split = false;
+    // Shared text first when the persona starts with it; any miss falls back to the persona split (#3104).
+    if (!req.sharedPrefix.empty() && req.persona.size() >= req.sharedPrefix.size() &&
+        req.persona.compare(0, req.sharedPrefix.size(), req.sharedPrefix) == 0)
+        split = EngineSplitPrefix(em.tok, req.persona, req.sharedPrefix, all, &prefixTokens, ids);
+    if (!split) split = EngineSplitPrefix(em.tok, req.persona, req.persona, all, &prefixTokens, ids);
+    if (!split) return true;
+    const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, prefixTokens);
+    *prefix = em.prefixes.Find(key);
+    if (*prefix) return true;
+    auto pre = std::make_shared<LlmKvPrefix>();
+    if (!Llm_KvPrefixBuild(em.model, path, ad, prefixTokens, pre.get())) return false;
+    pre->key = key;   // the cache indexes by p->key; the build's own mix lacks the weights hash (#4418)
+    *prefix = pre;
+    if (prefixTokens.size() <= 1024) em.prefixes.Insert(pre);  // longer prefixes are used but never cached: memory cap
+    return true;
+}
+
+// The prepare job (#3123): feeds everything of req's prompt that is known before the player's next line (persona and
+// the turns so far, without the generation prompt) into the conversation's kept KV. req is fenced and holds no new
+// turn. It only saves work: it never loads the model, and every early return leaves the next request correct.
+void LlmEnginePrepare(const LlmRequest& request, const std::atomic<bool>& cancel) {
+    std::lock_guard<std::mutex> lock(g_engineMu);
+    EngineModel& em = LlmEngineModel();
+    em.convPrepared = 0;
+    if (cancel.load() || !em.loaded || request.conversationId == 0 || !EngineConvKvEnabled()) return;
+    const LlmAdapter* ad = nullptr;
+    const auto ait = em.adapters.find(request.adapterClass);
+    if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    const LlmRequest req = Llm_AdapterVariant(request, ad != nullptr);
+    LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
+    const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
+    std::vector<int32_t> known;
+    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), false, &known, nullptr)) return;
+    // A turn adds at least one token and its reply: what cannot be kept then is not prepared.
+    const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
+    std::vector<int32_t> ids;
+    std::shared_ptr<const LlmKvPrefix> prefix;
+    if (known.empty() || known.size() + 1 + maxNew > std::min(em.model.ctx, 4096u)) return;
+    try {
+        if (!EnginePrefixFor(em, req, ad, path, known, &prefix, &ids)) return;
+        if (!Llm_ConvKvFits(em.model, known.size() + 1, prefix ? prefix->len : 0u, maxNew) || cancel.load()) return;
+        ConvKv* conv = EngineConvFor(em.convs, req.conversationId);
+        Llm_ConvKvPrefill(em.model, path, conv, em.weightsHash, known, pool, ad, prefix, &cancel, &em.convPrepared);
+    } catch (const std::bad_alloc&) {
+        em.convs.clear();   // nothing catches above this on a detached thread
+        fprintf(stderr, "[llm] no memory to prepare a conversation's KV\n");
+    }
+}
+
+// Main thread only: the flag of the newest prepare job; the job's thread holds its own reference.
+std::shared_ptr<std::atomic<bool>> g_prepareCancel;
+
 } // namespace
 
+LlmRequest Llm_AdapterVariant(const LlmRequest& req, bool adapterLoaded) {
+    LlmRequest out = req;
+    if (adapterLoaded && !req.adapterPersona.empty()) {
+        out.persona = req.adapterPersona;
+        out.sharedPrefix = req.adapterSharedPrefix;
+    }
+    return out;
+}
+
 bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<int32_t>* ids, std::string* err) {
-    return Tok_ChatML(tok, EngineChatMessages(req.persona, req.messages), true, ids, err);
+    return Tok_ChatML(tok, EngineChatMessages(req.persona, req.messages), true, ids, err) &&
+           (!req.emptyThink || Trader_AppendEmptyThink(tok, ids, err));
 }
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
-void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
+void LlmEngineResetForTests() { Llm_CancelPrepare(); std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
 
 int LlmEngineAdapterStateForTests(const std::string& cls) {
     std::lock_guard<std::mutex> lock(g_engineMu);
@@ -533,7 +590,25 @@ int LlmEngineAdapterStateForTests(const std::string& cls) {
 
 // --- public API -----------------------------------------------------------------------
 
+bool Llm_PrepareWanted() {
+    return EngineConvKvEnabled() && EngineBackendEnabled() && DevBackendUrl().empty() && Llm_WeightsPresent();
+}
+
+void Llm_CancelPrepare() {
+    if (g_prepareCancel) g_prepareCancel->store(true);
+}
+
+void Llm_Prepare(const LlmRequest& reqIn) {
+    Llm_CancelPrepare();
+    if (reqIn.conversationId == 0 || !Llm_PrepareWanted()) return;
+    LlmRequest req = FencedRequest(reqIn);
+    req.onPartial = nullptr;
+    g_prepareCancel = std::make_shared<std::atomic<bool>>(false);
+    std::thread([req, cancel = g_prepareCancel] { LlmEnginePrepare(req, *cancel); }).detach();
+}
+
 LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
+    Llm_CancelPrepare();   // before the request thread starts, so the job gives up the engine lock to it
     // Player text is untrusted: fence it before the backend sees it (#3105).
     const LlmRequest req = FencedRequest(reqIn);
     const LlmRequestId id = ++g_nextId;
@@ -824,14 +899,15 @@ bool Llm_WeightsStatus(std::string* out) {
 // mirroring LlmEngineRun. Silent no-ops when RAYLIBGAME_LLM_PREFIX=0, the text is
 // empty or under the floor, the build fails, or no model is loaded - the request then builds inline.
 // Serializes with requests on g_engineMu: call off the game thread.
-void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapterClass) {
+void LlmEngineWarmPrefix(const std::string& baseText, const std::string& adapterClass, const std::string& adapterPrefixText) {
     std::lock_guard<std::mutex> lock(g_engineMu);
-    if (!EnginePrefixEnabled() || prefixText.empty()) return;
+    if (!EnginePrefixEnabled() || baseText.empty()) return;
     EngineModel& em = LlmEngineModel();
     if (!em.loaded) return;
     const LlmAdapter* ad = nullptr;
     const auto ait = em.adapters.find(adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    const std::string& prefixText = ad != nullptr && !adapterPrefixText.empty() ? adapterPrefixText : baseText;
     LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     std::vector<LlmChatMessage> sys;
@@ -855,7 +931,7 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
 void Llm_WarmUp() {
     if (!EngineBackendEnabled() || !Llm_WeightsPresent()) return;
     // #3598: after a successful load the same thread pre-builds the trader's shared-prefix KV entry
-    // (Trader_SharedPrefixText) so the first trade call does not replay it.
+    // (Trader_WarmPrefixText) so the first trade call does not replay it.
     std::thread([] {
         std::string status;
         Llm_WeightsStatus(&status); // #3213: log the weights status line once at warm-up
@@ -868,7 +944,7 @@ void Llm_WarmUp() {
                 return;
             }
         }
-        LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader");
+        LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader", Trader_WarmPrefixText(true));
     }).detach();
 }
 
@@ -2671,6 +2747,83 @@ TEST(Llm, EngineConvKvOverLimitRunsOneShot) {
     EXPECT_FALSE(reply.empty());
     EXPECT_TRUE(em.convs.empty());
     EXPECT_EQ(em.convPrefilled, 0u);
+    StopConvEngine();
+}
+
+// After a prepare, a turn feeds only what the player's line adds, and replies as a run without a kept KV does (#3123).
+TEST(Llm, EnginePrepareLeavesOnlyTheNewTurn) {
+    ASSERT_NO_FATAL_FAILURE(StartConvEngine());
+    EngineModel& em = LlmEngineModel();
+    LlmRequest turn = ConvRequest(1, "sell?");
+    LlmRequest ahead = turn;
+    ahead.messages.clear();
+    std::vector<LlmChatMessage> sys;
+    sys.push_back({"system", turn.persona});
+    std::vector<int32_t> known, full;
+    std::string reply, rebuilt, err;
+    ASSERT_TRUE(Tok_ChatML(em.tok, sys, false, &known, nullptr));
+    ASSERT_TRUE(Llm_PromptIds(em.tok, turn, &full, &err)) << err;
+
+    const std::atomic<bool> cancelled(true), live(false);
+    LlmEnginePrepare(ahead, cancelled);
+    EXPECT_EQ(em.convPrepared, 0u);
+    EXPECT_TRUE(em.convs.empty());
+
+    LlmEnginePrepare(ahead, live);
+    ASSERT_EQ(em.convs.size(), 1u);
+    ASSERT_NE(em.convs.front().kv.kv.prefix, nullptr);
+    EXPECT_EQ(em.convs.front().kv.ids, known);
+    EXPECT_EQ(em.convPrepared, known.size() - em.convs.front().kv.kv.prefix->len);
+    ASSERT_TRUE(LlmEngineRun(turn, &reply, &err)) << err;
+    EXPECT_EQ(em.convPrefilled, full.size() - known.size());
+
+    // after a reply: the turns so far are the known part
+    turn.messages.push_back({"assistant", reply});
+    ahead.messages = turn.messages;
+    LlmEnginePrepare(ahead, live);
+    std::vector<LlmChatMessage> soFar = EngineChatMessages(ahead.persona, ahead.messages);
+    known.clear();   // both builders append
+    full.clear();
+    ASSERT_TRUE(Tok_ChatML(em.tok, soFar, false, &known, nullptr));
+    turn.messages.push_back({"user", "and now?"});
+    ASSERT_TRUE(Llm_PromptIds(em.tok, turn, &full, &err)) << err;
+    ASSERT_TRUE(LlmEngineRun(turn, &reply, &err)) << err;
+    EXPECT_EQ(em.convPrefilled, full.size() - known.size());
+    turn.conversationId = 0;
+    ASSERT_TRUE(LlmEngineRun(turn, &rebuilt, &err)) << err;
+    EXPECT_EQ(reply, rebuilt);
+    StopConvEngine();
+}
+
+// A submitted request cancels the pending prepare job, which then touches nothing (#3123).
+TEST(Llm, EngineSubmitCancelsPrepare) {
+    ASSERT_NO_FATAL_FAILURE(StartConvEngine());
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    LlmRequest ahead = ConvRequest(1, "sell?");
+    ahead.messages.clear();
+    std::shared_ptr<std::atomic<bool>> job;
+    bool fired = false;
+    LlmRequestId id = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_engineMu);   // the job cannot start before the submit
+        Llm_Prepare(ahead);
+        job = g_prepareCancel;
+        ASSERT_TRUE(job != nullptr);
+        EXPECT_FALSE(job->load());
+        id = Llm_Submit(ConvRequest(2, "sell?"), [&](const LlmResult&) { fired = true; });
+        EXPECT_TRUE(job->load());
+    }
+    for (int i = 0; i < 1000 && !fired; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        Llm_Pump();
+    }
+    EXPECT_TRUE(fired) << id;
+    {
+        std::lock_guard<std::mutex> lock(g_engineMu);
+        EXPECT_FALSE(HasConv(1));
+        EXPECT_TRUE(HasConv(2));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
     StopConvEngine();
 }
 
