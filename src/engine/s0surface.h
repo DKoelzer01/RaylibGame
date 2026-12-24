@@ -23,7 +23,7 @@ namespace s0surface {
 
 constexpr float kMinDepthM = 0.02f; // shallower water is not drawn (as the old water's kSkin)
 constexpr float kJoinM = 0.5f;      // columns round a corner share its height if their surfaces are this near
-constexpr int kMaxColumns = 128;    // per side: the texture Floor fills
+constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)
 constexpr int kTile = 8;            // columns per side of a tile, drawn nearest first
 
 // Box frame, metres. depth, velX, velY: the water round the corner.

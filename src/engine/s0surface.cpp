@@ -337,6 +337,30 @@ int64_t gTick = -1;
 
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
+// The mesh as water.vs reads it, from the anchor, body-local.
+struct Buffers {
+    std::vector<float> pos, normal, uv;
+    std::vector<unsigned char> color;
+};
+
+Buffers Pack(const Source& src, const Mesh& m) {
+    const DVec3 anchor = Anchor(src);
+    Buffers b;
+    for (const Vertex& v : m.verts) {
+        const Vector3 p = (Local(src, v.x, v.y, v.z) - anchor).toFloat();
+        const Vector3 n = Vector3Add(Vector3Add(Vector3Scale(src.east, v.nx), Vector3Scale(src.north, v.ny)), Vector3Scale(src.up, v.nz));
+        const Vector3 flow = Vector3Add(Vector3Scale(src.east, v.velX), Vector3Scale(src.north, v.velY));
+        const float speed = Vector3Length(flow);
+        const Vector3 dir = speed > 0.01f ? Vector3Scale(flow, 1.0f / speed) : Vector3{ 0, 0, 0 };
+        b.pos.insert(b.pos.end(), { p.x, p.y, p.z });
+        b.normal.insert(b.normal.end(), { n.x, n.y, n.z });
+        b.uv.insert(b.uv.end(), { v.depth, 0.0f }); // water.vs: the depth, and kind 0 (water) without flags
+        for (float c : { dir.x, dir.y, dir.z }) b.color.push_back((unsigned char)std::lround((c * 0.5f + 0.5f) * 255.0f));
+        b.color.push_back((unsigned char)std::lround(std::min(1.0f, speed > 0.01f ? speed / 4.0f : 0.0f) * 255.0f));
+    }
+    return b;
+}
+
 void Upload(const Source& src) {
     const s0snap::Snapshot& s = *src.snap;
     const Mesh m = Build(src);
@@ -350,20 +374,7 @@ void Upload(const Source& src) {
     const DVec3 anchor = Anchor(src);
     gMiddle.clear();
     for (const Mesh::Tile& t : gTiles) gMiddle.push_back((Local(src, t.x, t.y, t.z) - anchor).toFloat());
-    std::vector<float> pos, normal, uv;
-    std::vector<unsigned char> color;
-    for (const Vertex& v : m.verts) {
-        const Vector3 p = (Local(src, v.x, v.y, v.z) - anchor).toFloat();
-        const Vector3 n = Vector3Add(Vector3Add(Vector3Scale(src.east, v.nx), Vector3Scale(src.north, v.ny)), Vector3Scale(src.up, v.nz));
-        const Vector3 flow = Vector3Add(Vector3Scale(src.east, v.velX), Vector3Scale(src.north, v.velY));
-        const float speed = Vector3Length(flow);
-        const Vector3 dir = speed > 0.01f ? Vector3Scale(flow, 1.0f / speed) : Vector3{ 0, 0, 0 };
-        pos.insert(pos.end(), { p.x, p.y, p.z });
-        normal.insert(normal.end(), { n.x, n.y, n.z });
-        uv.insert(uv.end(), { v.depth, 0.0f }); // water.vs: the depth, and kind 0 (water) without flags
-        for (float c : { dir.x, dir.y, dir.z }) color.push_back((unsigned char)std::lround((c * 0.5f + 0.5f) * 255.0f));
-        color.push_back((unsigned char)std::lround(std::min(1.0f, speed > 0.01f ? speed / 4.0f : 0.0f) * 255.0f));
-    }
+    auto [pos, normal, uv, color] = Pack(src, m);
     if (gMesh.vertexCount > gRoom) { // new buffers only when it outgrows them, with room to spare
         if (gMesh.vaoId) UnloadMesh(gMesh);
         gMesh = ::Mesh{};
@@ -438,7 +449,7 @@ void Pass::hide(const RenderContext& c, int on) const {
         const Vector3 axis[3] = { Vector3Scale(body.dirToWorld(src.east), 1.0f / body.scale),
                                   Vector3Scale(body.dirToWorld(src.north), 1.0f / body.scale),
                                   Vector3Scale(body.dirToWorld(src.up), 1.0f / body.scale) };
-        // water.fs takes the box as centred on up (originX, originY = -half its size), as the spot's is.
+        const float origin[2] = { (float)(src.originX / s.cellM), (float)(src.originY / s.cellM) };
         const float frame[4] = { src.radius / s.cellM, src.floorRadius, (float)s.nx, (float)s.ny };
         const float top = (float)s.nz;
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Anchor"), &anchor, SHADER_UNIFORM_VEC3);
@@ -447,6 +458,7 @@ void Pass::hide(const RenderContext& c, int on) const {
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Up"), &axis[2], SHADER_UNIFORM_VEC3);
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Frame"), frame, SHADER_UNIFORM_VEC4);
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Top"), &top, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Origin"), origin, SHADER_UNIFORM_VEC2);
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Floor"), &kFloorUnit, SHADER_UNIFORM_INT);
     }
 }
@@ -491,6 +503,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <chrono>
 #include <cstring>
 
 namespace {
@@ -833,6 +846,65 @@ TEST(S0Surface, TheSpotFillsASource) {
     s0spot::Install(std::make_unique<s0spot::Spot>(in), 1);
     EXPECT_NE(s0surface::SpotSource().generation, a.generation);
     s0spot::Reset();
+}
+
+// (#5985) water.fs s0Covered's arithmetic on a point Local placed: its column and its height, also well off the middle.
+TEST(S0Surface, TheLeaveOutFindsAColumnOfAnOffsetBox) {
+    s0surface::Source src;
+    src.radius = 60000;
+    src.floorRadius = 60600;
+    src.east = { 1, 0, 0 }; src.north = { 0, 0, -1 }; src.up = { 0, 1, 0 };
+    src.originX = 900;
+    src.originY = -700;
+    const DVec3 d = s0surface::Local(src, 200.5f, 30.5f, 12) - DVec3(0, src.floorRadius, 0);
+    const double qx = d.x, qy = -d.z, a = src.floorRadius + d.y;
+    EXPECT_NEAR(qx / a * src.radius - src.originX, 200.5, 1e-3);
+    EXPECT_NEAR(qy / a * src.radius - src.originY, 30.5, 1e-3);
+    EXPECT_LT(d.y, 12 - 8); // the plane's height alone is far off here
+    EXPECT_NEAR(d.y + (qx * qx + qy * qy) / (std::sqrt(qx * qx + qy * qy + a * a) + a), 12, 1e-3);
+}
+
+// The walking window's size: the floor's last column is the box's.
+TEST(S0Surface, AWindowSizedBoxFitsTheFloor) {
+    static_assert(s0surface::kMaxColumns >= 256);
+    const s0snap::Snapshot s = Flat(256);
+    const std::vector<float> floor = s0surface::Floor(s, s0surface::Build(s, {}));
+    ASSERT_EQ(floor.size(), (size_t)s0surface::kMaxColumns * s0surface::kMaxColumns);
+    EXPECT_FLOAT_EQ(floor[(size_t)255 * s0surface::kMaxColumns + 255], 0.5f);
+}
+
+// (#5985) What one upload of a 256 x 256 window costs the main thread. Prints, checks no time: an -O1 build's times are
+// not the game's.
+TEST(S0Surface, MeasureAWindowSizedUpload) {
+    s0snap::Snapshot lake = Flat(256), river = Flat(256);
+    for (int j = 0; j < 256; ++j)
+        for (int i = 0; i < 256; ++i) {
+            Fill(lake, i, j, 1, 2);
+            // a meandering river 13 to 21 columns wide, sloping east, between banks that rise from its edges
+            const float mid = 128 + 40 * std::sin(i * 0.05f), half = 8 + 2 * std::sin(i * 0.11f);
+            const float off = std::fabs(j + 0.5f - mid), level = 8 - i * 0.02f;
+            if (off < half) Fill(river, i, j, level - 0.3f - 1.5f * (1 - off / half), 0.3f + 1.5f * (1 - off / half));
+            else Dry(river, i, j, level + 0.1f + 0.25f * (off - half));
+        }
+    for (const auto& [name, snap] : { std::pair{ "all wet", &lake }, std::pair{ "river", &river } }) {
+        s0surface::Source src;
+        src.snap = snap;
+        src.radius = 60000;
+        src.floorRadius = 60600;
+        src.east = { 1, 0, 0 }; src.north = { 0, 0, -1 }; src.up = { 0, 1, 0 };
+        const auto ms = [](auto from, auto to) { return std::chrono::duration<double, std::milli>(to - from).count(); };
+        const auto t0 = std::chrono::steady_clock::now();
+        const s0surface::Mesh m = s0surface::Build(src);
+        const auto t1 = std::chrono::steady_clock::now();
+        const std::vector<float> floor = s0surface::Floor(*snap, m);
+        const auto t2 = std::chrono::steady_clock::now();
+        const s0surface::Buffers b = s0surface::Pack(src, m);
+        const auto t3 = std::chrono::steady_clock::now();
+        const size_t mesh = (b.pos.size() + b.normal.size() + b.uv.size()) * sizeof(float) + b.color.size();
+        printf("s0surface 256 %s: %zu vertices, %zu tiles, mesh %.2f MB + floor %.2f MB; build %.1f ms, floor %.1f ms, pack %.1f ms\n",
+               name, m.verts.size(), m.tiles.size(), mesh / 1e6, floor.size() * sizeof(float) / 1e6, ms(t0, t1), ms(t1, t2), ms(t2, t3));
+        EXPECT_EQ(mesh, m.verts.size() * 36);
+    }
 }
 
 // Every vertex is in exactly one tile, and each tile holds its own columns only.
