@@ -147,6 +147,7 @@ void WorldFingerprint_Warm(const Scene& world);
 // (WorldFingerprint would hold the main thread for them).
 void WorldFingerprint_ExpectWarm();
 bool WorldFingerprint_Ready();
+void WorldFingerprint_FinishWarm(); // waits for the warm-up worker; main calls it before exit() runs the statics' destructors
 // Drops the whole world (jobs, machines, water, rings, bodies and their GPU meshes): quitting to the main menu (#270).
 void unloadWorld(Scene& world);
 void BeginWorldStreaming();            // for games that add bodies themselves: WorldIdle() waits for them
