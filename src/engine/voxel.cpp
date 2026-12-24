@@ -6206,7 +6206,7 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
     if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz) {
         e.ver = ver; e.x = qx; e.y = qy; e.z = qz;
         // (#3678) Sequence columns are read at the cell's centre: the same answer whichever point filled the cell first.
-        const Vector3 at = gStrataSeq ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
+        const Vector3 at = Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }); (void)d;
         e.c = pf.rockColumn(at);
     }
     return e.c;
