@@ -260,6 +260,55 @@ void EndStep(ScenarioDef& s, const std::shared_ptr<State>& st) {
     });
 }
 
+
+// (#5863, board 9106) throwaway: the columns of the window round (s, t), heights over the bed at the wall.
+template <class F> void Columns9106(const Site& k, F&& f) {
+    s0world::Wait();
+    const s0world::World* w = s0world::Active();
+    if (!w || !w->site() || !w->site()->window() || !w->view().now) return;
+    const s0world::View v = w->view();
+    const swe::Hybrid& h = *w->site()->window();
+    for (int j = 0; j < v.window; ++j)
+        for (int i = 0; i < v.window; ++i) {
+            const int ri = v.originX + i, rj = v.originY + j;
+            const float x = (float)ri + 0.5f - 0.5f * (float)v.regionNx, y = (float)rj + 0.5f - 0.5f * (float)v.regionNy;
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(v.anchor.up, v.anchor.radius),
+                                                          Vector3Add(Vector3Scale(v.anchor.east, x), Vector3Scale(v.anchor.north, y))));
+            const float up = Vector3DotProduct(d, k.c);
+            if (up < 0.999f) continue;
+            const float s = Vector3DotProduct(d, k.down) / up * v.anchor.radius, t = Vector3DotProduct(d, k.across) / up * v.anchor.radius;
+            const float bed = v.floorRadius - v.anchor.radius + (float)h.bedUm(i, j) * 1e-6f - k.bed;
+            f(ri, rj, s, t, bed, (float)std::max<int64_t>(0, w->site()->waterUm(ri, rj)) * 1e-6f, h.boxAt(i, j) >= 0);
+        }
+}
+
+void Dump9106(const Site& k, const char* what, double at, float t0, float t1) {
+    Columns9106(k, [&](int ri, int rj, float s, float t, float bed, float depth, bool box) {
+        if (s >= -7.0f && s < 5.0f && t >= t0 && t < t1)
+            printf("D9 %s %.2f ri %d rj %d s %.2f t %.2f bed %.3f depth %.3f box %d\n", what, at, ri, rj, s, t, bed, depth, (int)box);
+    });
+    fflush(stdout);
+}
+
+// Pool (s -8..-3), the water over the wall's columns (|s| < 1.2), and the water behind.
+double Summary9106(const Site& k, const char* what, double at) {
+    double pool = 0, over = 0, crest = 0, crestMax = -9, overDepthMax = 0;
+    int np = 0, nw = 0, nwet = 0, nbox = 0;
+    Columns9106(k, [&](int, int, float s, float t, float bed, float depth, bool box) {
+        if (t < (float)k.tLo + 1.0f || t > (float)k.tHi - 1.0f) return;
+        if (s >= -8.0f && s < -3.0f && depth > 1.0f) pool += bed + depth, ++np;
+        if (std::fabs(s) < 1.2f && bed > 3.5f) {
+            ++nw; crest += bed; crestMax = std::max(crestMax, (double)bed); nbox += box;
+            if (depth > 0.001f) ++nwet, over += bed + depth, overDepthMax = std::max(overDepthMax, (double)depth);
+        }
+    });
+    const double p = np ? pool / np : 0;
+    printf("D9 sum %s %.1f pool %.3f wallcols %d crestbed mean %.3f max %.3f wet %d over-level %.3f overdepth max %.3f in3d %d behind %.1f below %.1f\n", what, at, p, nw,
+           nw ? crest / nw : 0.0, crestMax, nwet, nwet ? over / nwet : 0.0, overDepthMax, nbox, Behind(k), Below(k));
+    fflush(stdout);
+    return p;
+}
+
 } // namespace
 
 SCENARIO("world/s0-window-dam") {
@@ -622,4 +671,109 @@ SCENARIO("world/s0-window-parts-cost") {
         s0world::SetWorldSetting(false);
         return true;
     });
+}
+
+SCENARIO("world/s0-window-dam9106") {
+    Common(s);
+    auto st = std::make_shared<State>();
+    ArriveSteps(s, st, 14.0f, -12.0f, 9.0f, -4.0f, 1.0f);
+    s.step("place the wall", 60.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const Site& k = st->at;
+        const PlanetField& f = *c.field;
+        st->behind0 = Behind(k);
+        st->below0 = Below(k);
+        st->below = DepthAt(k, 3.0f);
+        st->atWall0 = DepthAt(k, -4.0f);
+        c.metric("before the wall: depth 4 m upstream of its line", st->atWall0, "m");
+        c.metric("before the wall: water behind its line", st->behind0, "m3");
+        c.metric("before the wall: water below its line (40 m)", st->below0, "m3");
+        c.metric("before the wall: depth 3 m below", st->below, "m");
+        c.check("there is a river at the site", st->below > 0.05, std::to_string(st->below));
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        const Vector3 origin = At(f, k, 0, 0, k.bed);
+        st->wall = c.body->plots->found(origin, k.down); // its x runs across the river
+        if (!c.check("a plot for the wall", st->wall != nullptr)) { c.fail("no plot"); return true; }
+        Plot& pl = *st->wall;
+        const float originAlt = Vector3Length(origin) - f.radius;
+        const float xt = Vector3DotProduct(Vector3Subtract(pl.toBody({ 1, 0, 0 }), pl.toBody({ 0, 0, 0 })), k.across);
+        const float zs = Vector3DotProduct(Vector3Subtract(pl.toBody({ 0, 0, 1 }), pl.toBody({ 0, 0, 0 })), k.down);
+        c.check("the plot's x is across the river", std::fabs(xt) > 0.95f && std::fabs(zs) > 0.95f, std::to_string(xt));
+        const float signS = zs > 0 ? 1.0f : -1.0f;
+        const float sign = xt > 0 ? 1.0f : -1.0f;
+        const int k0 = (int)std::floor((sign > 0 ? (float)k.tLo : -(float)k.tHi) / kCellSize);
+        const int k1 = (int)std::ceil((sign > 0 ? (float)k.tHi : -(float)k.tLo) / kCellSize);
+        const int top = (int)std::ceil((k.bed + 4.5f - originAlt) / kCellSize);
+        int placed = 0, refusedParts = 0;
+        for (int x = k0; x <= k1; ++x) {
+            const float t = sign * ((float)x + 0.5f) * kCellSize;
+            const float ground = Ground(f, k, 0, t);
+            const int bottom = (int)std::floor((ground - originAlt) / kCellSize) - 2;
+            std::vector<int> stack;
+            for (int y = bottom; y < std::max(top, bottom + 1); ++y) {
+                const int p = pl.place(Part{ PartType::Cube, { x, y, 0 }, 0, 0 });
+                if (p < 0) ++refusedParts;
+                else stack.push_back(p), ++placed;
+            }
+            st->stacks.push_back(stack);
+            st->cellY.push_back((int)std::floor((ground - originAlt) / kCellSize + 0.5f) - bottom);
+        }
+        c.metric("blocks in the wall across", placed, "");
+        // the side walls, upstream from the wall's two ends, only where the ground is under the wall's top
+        const int across = placed;
+        for (const int x : { k0, k1 })
+            for (int z = 1; z <= (int)(((float)k.back + kMoreSideM) / kCellSize); ++z) {
+                const float s = -((float)z + 0.5f) * kCellSize, t = sign * ((float)x + 0.5f) * kCellSize;
+                const float ground = Ground(f, k, s, t);
+                if (ground >= k.bed + 4.5f) continue;
+                const int cz = signS > 0 ? -z - 1 : z;
+                for (int y = (int)std::floor((ground - originAlt) / kCellSize) - 2; y < top; ++y) {
+                    const int p = pl.place(Part{ PartType::Cube, { x, y, cz }, 0, 0 });
+                    if (p < 0) ++refusedParts;
+                    else ++placed;
+                }
+            }
+        c.metric("blocks in the side walls", placed - across, "");
+        c.check("every block placed", refusedParts == 0, std::to_string(refusedParts));
+        printf("D9 wall top %.3f over bed; halfwidth %.2f tLo %d tHi %d originAlt-bed %.3f\n", originAlt + top * kCellSize - k.bed, k.halfWidth, k.tLo, k.tHi, originAlt - k.bed);
+        st->tick0 = Ticks();
+        return true;
+    });
+    s.step("rise over the crest", 1500.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        Hurry(c, 10);
+        const Site& k = st->at;
+        const double simS = (double)(Ticks() - st->tick0) * 0.025;
+        if (st->lastLog >= 0 && simS - st->lastLog < 4.0) return false;
+        st->lastLog = simS;
+        const double pool = Summary9106(k, "rise", simS);
+        if (pool > 4.6 && st->mark == 0) st->mark = simS;
+        if (st->mark != 0 && simS - st->mark > 1.0 && st->removed == 0) st->removed = 1, Dump9106(k, "crest", simS, -3.0f, 3.0f);
+        return (st->mark != 0 && simS - st->mark > 60.0) || simS > 500.0;
+    });
+    s.step("open a 4 m gap", 60.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const Site& k = st->at;
+        Dump9106(k, "before", 0.0, -5.0f, 5.0f);
+        Summary9106(k, "before", 0.0);
+        const int mid = (int)st->stacks.size() / 2;
+        printf("D9 gap stacks %d..%d of %d\n", mid - 4, mid + 3, (int)st->stacks.size());
+        for (int at = mid - 4; at < mid + 4; ++at)
+            if (at >= 0 && at < (int)st->stacks.size())
+                for (int p : st->stacks[at]) st->wall->remove(p);
+        st->tick0 = Ticks();
+        st->lastLog = -1.0;
+        return true;
+    });
+    s.step("water goes through", 300.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const Site& k = st->at;
+        const double simS = (double)(Ticks() - st->tick0) * 0.025;
+        if (simS - st->lastLog < 0.5) return false;
+        st->lastLog = simS;
+        Summary9106(k, "gap", simS);
+        if (simS < 1.2 || (simS > 2.9 && simS < 3.6) || (simS > 5.9 && simS < 6.6) || simS > 11.6) Dump9106(k, "gap", simS, -5.0f, 5.0f);
+        return simS > 12.0;
+    });
+    EndStep(s, st);
 }
