@@ -202,7 +202,7 @@ void Cost(ScenarioCtx& c, const PlanetField& f, const Site& site) {
 } // namespace
 
 SCENARIO("world/gorge-walls") {
-    s.tags = { "scratch" };
+    s.tags = { "local" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 800.0;
     s.record = false;
