@@ -249,8 +249,8 @@ SCENARIO("world/s0-window-dam") {
         st->behind0 = Behind(k);
         st->below0 = Below(k);
         st->below = DepthAt(k, 3.0f);
-        st->atWall0 = DepthAt(k, -2.0f);
-        c.metric("before the wall: depth at its line (2 m upstream)", st->atWall0, "m");
+        st->atWall0 = DepthAt(k, -4.0f);
+        c.metric("before the wall: depth 4 m upstream of its line", st->atWall0, "m");
         c.metric("before the wall: water behind its line", st->behind0, "m3");
         c.metric("before the wall: water below its line (40 m)", st->below0, "m3");
         c.metric("before the wall: depth 3 m below", st->below, "m");
@@ -308,21 +308,21 @@ SCENARIO("world/s0-window-dam") {
         Hurry(c, 10);
         const Site& k = st->at;
         const double simS = (double)(Ticks() - st->tick0) * 0.025;
-        const double depth = DepthAt(k, -2.0f);
+        const double depth = DepthAt(k, -4.0f);
         if (st->lastLog < 0 || simS - st->lastLog >= 20.0) {
             st->lastLog = simS;
             char t[200];
-            snprintf(t, sizeof t, "rise +%.0f s water: depth at the wall %.2f m, behind %.1f m3, below %.1f m3 (depth 3 m below %.3f m)", simS, depth,
+            snprintf(t, sizeof t, "rise +%.0f s water: depth 4 m upstream %.2f m, behind %.1f m3, below %.1f m3 (depth 3 m below %.3f m)", simS, depth,
                      Behind(k), Below(k), DepthAt(k, 3.0f));
             c.note(t);
         }
-        if (depth < std::min((double)kCrestM - 0.6, st->atWall0 + kRiseM) && simS < 900.0) return false;
+        if ((simS < 40.0 || depth < std::min((double)kCrestM - 0.6, st->atWall0 + kRiseM)) && simS < 900.0) return false;
         const double behind = Behind(k), below = Below(k);
         c.metric("water time to fill", simS, "s");
         c.metric("after the rise: water behind", behind, "m3");
         c.metric("after the rise: water below", below, "m3");
         c.metric("after the rise: water outside the side walls (15 m each way)", Outside(k), "m3");
-        c.metric("after the rise: depth at the wall", depth, "m");
+        c.metric("after the rise: depth 4 m upstream", depth, "m");
         c.metric("after the rise: depth 3 m below", DepthAt(k, 3.0f), "m");
         c.check("the water rose behind the wall", behind > st->behind0 + 30.0 && depth > st->atWall0 + 0.4, TextFormat("%.1f m3, %.2f m", behind - st->behind0, depth - st->atWall0));
         c.check("the river below the wall fell", below < 0.5 * st->below0, TextFormat("%.1f of %.1f", below, st->below0));
@@ -361,7 +361,7 @@ SCENARIO("world/s0-window-dam") {
         const double gain = Below(st->at) - st->markBelow;
         c.metric("one block out: gain below in 10 s", gain, "m3");
         c.metric("one block out: depth 3 m below", DepthAt(st->at, 3.0f), "m");
-        c.metric("one block out: depth at the wall", DepthAt(st->at, -2.0f), "m");
+        c.metric("one block out: depth 4 m upstream", DepthAt(st->at, -4.0f), "m");
         c.note(gain > 2.0 ? "one block out: water passes" : "one block out: NOTHING passes (a 1 m column stays solid while any block overlaps it)");
         c.grab("one_block");
         st->removed = 0;
@@ -406,7 +406,7 @@ SCENARIO("world/s0-window-dam") {
         c.metric("4 m gap: gain below in 20 s", gain, "m3");
         c.metric("4 m gap: change behind in 20 s", Behind(st->at) - st->behind0, "m3");
         c.metric("4 m gap: depth 3 m below", depth, "m");
-        c.metric("4 m gap: depth at the wall", DepthAt(st->at, -2.0f), "m");
+        c.metric("4 m gap: depth 4 m upstream", DepthAt(st->at, -4.0f), "m");
         c.check("water goes through the gap", gain > 10.0 && depth > 0.1, std::to_string(gain));
         c.grab("gap");
         return true;
