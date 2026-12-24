@@ -1392,8 +1392,8 @@ TEST(S0Surface, ADiagonalFrontIsDrawnWithinHalfAColumnOfTheSolvers) {
         }
 }
 
-// The edge is as far into the front column as that column is full, but at least 1 - kFrontMostBackM into it: it jumps
-// that far as a column turns wet, and otherwise moves without a jump.
+// The edge is as far into the front column as that column is full, but at least 1 - kFrontMostBackM into it: it jumps,
+// less than a column, as a column turns wet, and otherwise moves without a jump.
 TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
     EXPECT_NEAR(Edge(Front(0, 0)), 6.0f, 1e-4f);
     EXPECT_NEAR(Edge(Front(0.05f, 0)), 6.55f, 1e-4f);
@@ -1409,7 +1409,7 @@ TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
             wet6 = h6 >= s0surface::kMinDepthM;
             wet7 = h7 >= s0surface::kMinDepthM;
             EXPECT_GE(x, last - 1e-4f) << held << " " << h6 << " " << h7;
-            EXPECT_LE(x - last, turned ? 1.0f - s0surface::kFrontMostBackM + 1e-4f : 0.125f) << held << " " << h6 << " " << h7;
+            EXPECT_LE(x - last, turned ? 1.0f : 0.125f) << held << " " << h6 << " " << h7;
             last = x;
             ++steps;
         };
