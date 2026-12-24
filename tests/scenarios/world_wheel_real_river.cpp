@@ -147,6 +147,9 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
     const bool sim = Fluid::Simulated(*c.body, dip);
     Vector3 vel = in ? s.velocity : sim ? Vector3Scale(Fluid::FlowAt(*c.body, dip, 1.0f), 1.0f / RotationSources::kWheelDipArea)
                                         : RiverCurrent(c.body, c.body->toWorld(dip));
+    const Vector3 gen = c.body->dirToLocal(RiverCurrent(c.body, c.body->toWorld(dip)));
+    printf("TABLE   %s %s generated river current %.3f m/s, rpm %d\n", r.size, where, Vector3Length(RiverCurrent(c.body, c.body->toWorld(dip))),
+           RotationSources::WaterWheelRpm(Vector3Scale(gen, Vector3Length(RiverCurrent(c.body, c.body->toWorld(dip)))), w.plot->north, Vector3Normalize(dip)));
     printf("TABLE %s %s s0=%d t=%.0f rpm=%.0f valid=%d hint=\"%s\" source=%s speed=%.3f along=%.3f", r.size, where, s0 ? 1 : 0, s0Sec, v.rpm,
            v.valid ? 1 : 0, hint ? hint : "-", in ? "s0" : sim ? "sim" : "river", Vector3Length(vel),
            fabsf(Vector3DotProduct(in || sim ? vel : c.body->dirToLocal(vel), r.down)));
@@ -211,14 +214,21 @@ SCENARIO("world/wheel-real-river") {
                 River& r = rivers[k];
                 if (!r.water.plot || !r.bank.plot) return true;
                 const bool s0 = pass == 1;
+                const char* onlyPass = getenv("RL_WHEEL_PASS"); // 0: old water, 1: S0; unset: both
+                if (onlyPass && atoi(onlyPass) != pass) return true;
                 s0world::SetWorldSetting(s0);
                 Look(c, r);
                 Factory::Sync(c.world);
                 if (!s0) {
                     c.waitingForWall(TextFormat("old water settling, %.0f s", c.t));
-                    if (c.t < 20.0 && !(c.t > 3.0 && c.wall > 240.0)) return false;
-                    Row(c, r, r.water, "in-water", false, c.t);
-                    Row(c, r, r.bank, "bank", false, c.t);
+                    static const double at[] = { 1.0, 3.0, 8.0, 15.0, 30.0, 60.0 };
+                    static int next = 0;
+                    if (next < 6 && c.t >= at[next]) {
+                        ++next;
+                        Row(c, r, r.water, "in-water", false, c.t);
+                        fflush(stdout);
+                    }
+                    if (next < 6 && c.wall < 450.0) return false;
                     return true;
                 }
                 const s0world::World* w = s0world::Active();
