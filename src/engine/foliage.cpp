@@ -310,3 +310,63 @@ void Foliage_Draw(const FoliageGpu& g, Shader shader, int modelLoc, const Matrix
     }
     rlDisableVertexArray();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "unit_helpers.h"
+#include <atomic>
+#include <thread>
+
+namespace {
+struct SeaFlatField : FlatField { float seaLevelRadius() const override { return 10.0f; } };
+}
+
+// (#5960) The main thread swaps a body's blockers while workers scatter: the scatter keeps the snapshot it started with.
+TEST(GrassBlockers, ScatterKeepsItsSnapshotWhileBlockersAreSwapped) {
+    const SeaFlatField field;
+    ChunkMeshData mesh;
+    mesh.key = NodeKey{ 0, 0, 100, 0 }; // far above the sea, up = +y
+    const float size = mesh.key.size();
+    constexpr int N = 16;
+    for (int z = 0; z <= N; ++z)
+        for (int x = 0; x <= N; ++x) {
+            mesh.positions.insert(mesh.positions.end(), { x * size / N, 0.5f, z * size / N });
+            mesh.normals.insert(mesh.normals.end(), { 0.0f, 1.0f, 0.0f });
+            mesh.texcoords2.insert(mesh.texcoords2.end(), { 1.0f, 0.0f });
+            mesh.tangents.insert(mesh.tangents.end(), { 0.0f, 1.0f, 0.0f, 1.0f });
+        }
+    for (int z = 0; z < N; ++z)
+        for (int x = 0; x < N; ++x) {
+            const auto i = (unsigned short)(z * (N + 1) + x), j = (unsigned short)(i + N + 1);
+            mesh.indices.insert(mesh.indices.end(), { i, j, (unsigned short)(i + 1), (unsigned short)(i + 1), j, (unsigned short)(j + 1) });
+        }
+
+    // A plot over the chunk whose cells are all 500 m below it: every blade is looked up, none is blocked.
+    auto publish = [&] {
+        auto snap = std::make_shared<GrassBlockers>(1);
+        GrassBlockPlot& p = snap->front();
+        const Vector3 o = mesh.key.origin();
+        p.origin = DVec3{ o.x, o.y, o.z };
+        p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+        p.radius = 2.0f * size;
+        for (int k = 0; k < 2000; ++k) { p.cells.insert({ k, -1000, 0 }); p.solid.insert({ k, -1000, 0 }); }
+        Grass_SetBlockers(&field, std::move(snap));
+    };
+
+    ChunkMeshData alone = mesh;
+    ScatterGrass(field, alone);
+    ASSERT_GT(alone.grass.size(), 0u);
+
+    publish();
+    std::atomic<bool> stop{ false };
+    std::thread main([&] { while (!stop) publish(); });
+    for (int k = 0; k < 100; ++k) {
+        ChunkMeshData out = mesh;
+        ScatterGrass(field, out);
+        EXPECT_EQ(out.grass.size(), alone.grass.size());
+    }
+    stop = true;
+    main.join();
+    Grass_SetBlockers(&field, nullptr);
+}
+#endif
