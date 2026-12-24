@@ -2774,8 +2774,8 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
     // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder) and
-    // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes) and #6010 (no shear on
-    // water the 2D side sends in: a run whose box takes in 2D water changes), so it guards against later changes of the
+    // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes) and #6010 (the shear on
+    // water the 2D side sends in is bounded by its speed: a run whose box takes in 2D water changes), so it guards against later changes of the
     // state; the first pin was the state before the caches (staging adc690696).
     EXPECT_EQ(a, 0x34fe8433eb13d142ull) << std::hex << "pinned (#6010: the ports' shear); got 0x" << a;
 }
