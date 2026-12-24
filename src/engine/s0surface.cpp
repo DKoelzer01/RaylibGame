@@ -171,6 +171,17 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         out.drawn[q] = 1;
     }
 
+    // (#6025) A front is drawn at most half a column behind the solver's. The pulled side ends kSinkM under the ground,
+    // which cuts the sheet `under` of the way from there to the column's middle, so the thinner the water drawn there
+    // (smoothing with thinner water beside it thins it too), the less the side is pulled: nothing at kMinDepthM.
+    constexpr float kBehind = 0.5f * kSinkM / (kSinkM + kMinDepthM); // columns, 0.44
+    for (size_t q = 0; q < part.size(); ++q) {
+        if (!(part[q] > 0)) continue;
+        const float under = kSinkM / (kSinkM + std::max(level[q] - out.ground[q], kMinDepthM));
+        const float most = std::max(0.0f, (kBehind - 0.5f * under) / (1.0f - 0.5f * under));
+        for (float& p : pull[q]) p = std::min(p, most);
+    }
+
     // Whether the drawn ground of a dry column hides a quad at z out to its edges, but for those the water itself is at.
     const auto hidden = [&](int i, int j, float z) {
         constexpr int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 };
@@ -1308,6 +1319,88 @@ static float Edge(const s0surface::Mesh& m) {
     for (const s0surface::Vertex& v : m.verts)
         if (v.y >= 4 && v.y <= 8) x = std::max(x, v.x);
     return x;
+}
+
+// Where water that shows (2 cm or more, at or over the level bed at 1 m) starts on the line y, from the side the front runs
+// to: the smallest x (dir 1) or the largest (dir -1). +-1e9: none.
+static float Shown(const s0surface::Mesh& m, float y, int dir = 1) {
+    float best = 1e9f;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            float x[3], d[3], z[3];
+            int n = 0;
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
+                if ((a.y - y) * (b.y - y) > 0 || a.y == b.y) continue;
+                const float f = (y - a.y) / (b.y - a.y);
+                x[n] = (float)dir * (a.x + f * (b.x - a.x));
+                d[n] = a.depth + f * (b.depth - a.depth) - s0surface::kMinDepthM;
+                z[n++] = a.z + f * (b.z - a.z) - (1.0f - 1e-5f);
+            }
+            for (int u = 0; u < n; ++u)
+                for (int w = 0; w < n; ++w) {
+                    float lo = 0, hi = 1; // the part of u to w where both hold
+                    for (const float* v : { d, z }) {
+                        if (v[u] < 0 && v[w] < 0) lo = 2;
+                        else if (v[u] < 0) lo = std::max(lo, v[u] / (v[u] - v[w]));
+                        else if (v[w] < 0) hi = std::min(hi, v[u] / (v[u] - v[w]));
+                    }
+                    if (lo <= hi) best = std::min({ best, x[u] + lo * (x[w] - x[u]), x[u] + hi * (x[w] - x[u]) });
+                }
+        }
+    return (float)dir * best;
+}
+
+// No vertex with water on it is outside the wet columns.
+static void ExpectOnWetColumns(const s0snap::Snapshot& s, const s0surface::Mesh& m) {
+    for (const s0surface::Vertex& v : m.verts) {
+        if (!(v.depth > 1e-4f)) continue;
+        bool wet = false;
+        for (int j = (int)std::floor(v.y - 1e-3f); j <= (int)std::floor(v.y + 1e-3f); ++j)
+            for (int i = (int)std::floor(v.x - 1e-3f); i <= (int)std::floor(v.x + 1e-3f); ++i)
+                wet = wet || (i >= 0 && j >= 0 && i < s.nx && j < s.ny && s.at(i, j).depthM >= s0surface::kMinDepthM);
+        EXPECT_TRUE(wet) << v.x << " " << v.y << " depth " << v.depth;
+    }
+}
+
+// A wave running to smaller x on a dry level bed: the foremost wet column is i = 5 (its near edge x = 5). Its water shows
+// no more than half a column behind that edge, and never ahead of it. Straight fronts, and ragged ones with one row or
+// every other row thinner.
+TEST(S0Surface, AMovingFrontIsDrawnWithinHalfAColumnOfTheSolvers) {
+    for (const float behind : { 0.1f, 0.4f, 1.5f })
+        for (const float first : { 0.021f, 0.03f, 0.05f, 0.1f, 0.2f })
+            for (const int ragged : { 0, 1, 2 }) {
+                s0snap::Snapshot s = Flat(12);
+                for (int j = 0; j < 12; ++j) {
+                    const float h = (ragged == 1 && j != 6) || (ragged == 2 && j % 2) ? 0.021f : first;
+                    Fill(s, 5, j, 1, h);
+                    Fill(s, 6, j, 1, 0.5f * (h + behind));
+                    for (int i = 7; i < 12; ++i) Fill(s, i, j, 1, behind);
+                }
+                const s0surface::Mesh m = s0surface::Build(s, {});
+                const float front = Shown(m, 6.5f);
+                EXPECT_LE(front, 5.5f + 1e-3f) << "first " << first << " behind " << behind << " ragged " << ragged;
+                EXPECT_GE(front, 5.0f - 1e-3f) << "first " << first << " behind " << behind << " ragged " << ragged;
+                ExpectOnWetColumns(s, m);
+            }
+}
+
+// The same with a diagonal front, a staircase of columns wet at i + j >= 10, along each row.
+TEST(S0Surface, ADiagonalFrontIsDrawnWithinHalfAColumnOfTheSolvers) {
+    for (const float behind : { 0.1f, 0.4f, 1.5f })
+        for (const float first : { 0.021f, 0.03f, 0.05f, 0.1f, 0.2f }) {
+            s0snap::Snapshot s = Flat(14);
+            for (int j = 0; j < 14; ++j)
+                for (int i = std::max(0, 10 - j); i < 14; ++i)
+                    Fill(s, i, j, 1, i + j == 10 ? first : i + j == 11 ? 0.5f * (first + behind) : behind);
+            const s0surface::Mesh m = s0surface::Build(s, {});
+            for (int j = 3; j <= 7; ++j) {
+                const float gap = Shown(m, j + 0.5f) - (float)(10 - j);
+                EXPECT_LE(gap, 0.5f + 1e-3f) << "first " << first << " behind " << behind << " row " << j;
+                EXPECT_GE(gap, -1e-3f) << "first " << first << " behind " << behind << " row " << j;
+            }
+            ExpectOnWetColumns(s, m);
+        }
 }
 
 // The edge is as far into the front column as that column is full, and goes on without a jump as columns turn wet.
