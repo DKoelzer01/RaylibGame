@@ -1810,6 +1810,8 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(cmds), nullptr, GL_DYNAMIC_DRAW);
         } else {
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd);
+            // Order this rewrite after the previous cull's compute write to this (alternating) buffer.
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
         }
         {
             PROFILE_SCOPE("trees: indirect cmds");
