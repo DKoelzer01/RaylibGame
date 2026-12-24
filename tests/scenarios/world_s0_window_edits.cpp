@@ -89,7 +89,7 @@ bool FindSite(ScenarioCtx& c, Site& best) {
         for (float x = -kSearchM; x <= kSearchM; x += 3.0f) {
             const Vector3 d = Vector3Normalize(Vector3Add(frame.up, Vector3Add(Vector3Scale(frame.east, x / R), Vector3Scale(frame.north, y / R))));
             const RiverNetwork::Hit hit = net->nearest(d, 40.0f);
-            if (!hit.found || hit.dist > 1.5f || hit.halfWidth > 7.0f || hit.depth < 0.4f || hit.slope < 0.015f || hit.slope > 0.1f) continue;
+            if (!hit.found || hit.dist > 1.5f || hit.halfWidth > 7.0f || hit.depth < 0.85f || hit.slope < 0.015f || hit.slope > 0.1f) continue;
             float level, outside;
             if (net->lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin + 40.0f) continue;
             ++rivers;
@@ -164,8 +164,12 @@ double Outside(const Site& k) {
            VolumeM3(k, -(float)k.back, -0.75f, (float)k.tHi + 1.0f, (float)k.tHi + 15.0f);
 }
 double Below(const Site& k) { return VolumeM3(k, 0.75f, 40.0f, -16.0f, 16.0f); }
-// Water per square metre of a strip across the river's bed, m.
-double DepthAt(const Site& k, float s) { return VolumeM3(k, s - 1.0f, s + 1.0f, -2.0f, 2.0f) / 8.0; }
+// The deepest water on a strip 1 m long across the river, m.
+double DepthAt(const Site& k, float s) {
+    double deep = 0;
+    for (float t = -std::floor(k.halfWidth) - 1.0f; t <= k.halfWidth; t += 1.0f) deep = std::max(deep, VolumeM3(k, s - 0.5f, s + 0.5f, t, t + 1.0f));
+    return deep;
+}
 
 int64_t MassErrorUm() {
     s0world::Wait();
