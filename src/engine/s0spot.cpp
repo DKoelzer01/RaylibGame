@@ -1,0 +1,716 @@
+#include "s0spot.h"
+#include "jobsystem.h"
+#include "net.h"
+#include "s0terrain.h"
+#include "scene.h"
+#include "voxel.h"
+#include "world.h"
+
+#include <raymath.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+namespace s0spot {
+namespace {
+
+constexpr float kG = 9.81f;
+constexpr float kDropStepM = 1.0f;  // water this far under the lip's bed is a drop, not a slope
+constexpr float kDropQ = 0.05f;     // m^2/s
+constexpr int kLogTicks = 400;      // 10 s
+
+std::unique_ptr<Spot> gSpot;
+uint64_t gBody = 0;
+bool gTried = false; // one build per world
+
+// A build on its way. The job and gPend share it; a dropped one is let go of and the job's result dies with it.
+struct Pending {
+    std::unique_ptr<Spot> spot;
+    std::string why;
+    uint64_t body = 0;
+    std::atomic<bool> done{ false };
+};
+std::shared_ptr<Pending> gPend;
+
+double MsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+// One column of a 3D box: its supported water (the snapshot's Column) and, with cells, its cells and falling stretches.
+void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s0snap::Column& col,
+               s0snap::Cell* cells, int stride, std::vector<s0snap::Air>& air) {
+    float depth = 0, mx = 0, my = 0, surf = NAN;
+    bool open = false; // the stretch of falling water being built is the last of air
+    // the columns alone need no layer over the water (topK: no cell of the row at or over it holds any)
+    const int top = cells ? c.nz() : std::min(c.nz(), c.topK(cj));
+    for (int k = 0; k < top; ++k) {
+        s0snap::Cell none;
+        s0snap::Cell& e = cells ? cells[(size_t)k * stride] : none;
+        e = s0snap::Cell{}; // the buffer holds an earlier tick's
+        if (c.solid(ci, cj, k)) { e.flags = s0snap::kCellSolid; open = false; continue; }
+        e.shareM = c.shareUm(ci, cj, k) * 1e-6f;
+        e.fillM = std::max(0, std::min(c.fillUm(ci, cj, k), c.openUm(ci, cj, k))) * 1e-6f;
+        const bool sup = c.supported(ci, cj, k);
+        if (sup) e.flags = s0snap::kCellSupported;
+        if (e.fillM <= 0) { open = false; continue; }
+        e.velX = (float)(c.velE9(ci, cj, k, 0) * 1e-9);
+        e.velY = (float)(c.velE9(ci, cj, k, 1) * 1e-9);
+        e.velZ = (float)(c.velE9(ci, cj, k, 2) * 1e-9);
+        const float floor = c.cellFloorUm(ci, cj, k) * 1e-6f;
+        if (sup) {
+            open = false;
+            depth += e.fillM;
+            mx += e.fillM * e.velX;
+            my += e.fillM * e.velY;
+            surf = floor + e.fillM;
+        } else if (!cells) {
+            continue;
+        } else if (open) {
+            air.back().topM = floor + e.fillM;
+            air.back().waterM += e.fillM;
+        } else {
+            air.push_back({ (uint16_t)i, (uint16_t)j, floor + e.fillM, (float)k * cellM, e.fillM, std::max(0.0f, -e.velZ) });
+            open = true;
+        }
+    }
+    col.depthM = depth;
+    col.surfM = surf;
+    col.velX = depth > 0 ? mx / depth : 0.0f;
+    col.velY = depth > 0 ? my / depth : 0.0f;
+}
+
+// The faces with water going over a step. 2D faces take the solver's discharge; a face of a 3D box takes the lip
+// column's velocity times its depth. The foot values are computed from the heights in both (kDropFootEstimated).
+void Drops(const swe::Grid& g, s0snap::Snapshot& s) {
+    static const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 }; // s0snap::Face
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 0; i < s.nx; ++i) {
+            const s0snap::Column& a = s.at(i, j);
+            if (!(a.depthM > 0)) continue;
+            for (int f = 0; f < 4; ++f) {
+                const int li = i + di[f], lj = j + dj[f];
+                if (li < 0 || lj < 0 || li >= s.nx || lj >= s.ny) continue;
+                const s0snap::Column& b = s.at(li, lj);
+                const float land = b.depthM > 0 ? b.surfM : b.bedM;
+                if (a.bedM - land <= kDropStepM) continue;
+                const float out = (f == s0snap::kEast || f == s0snap::kNorth) ? 1.0f : -1.0f;
+                const bool alongX = f < s0snap::kSouth;
+                float q;
+                if (a.box < 0 && b.box < 0) {
+                    const int64_t e9 = alongX ? g.qxE9(std::max(i, li), j) : g.qyE9(i, std::max(j, lj));
+                    q = out * (float)(e9 * 1e-9);
+                } else q = out * (alongX ? a.velX : a.velY) * a.depthM;
+                if (q < kDropQ) continue;
+                s0snap::Drop d;
+                d.i = (uint16_t)i; d.j = (uint16_t)j; d.li = (uint16_t)li; d.lj = (uint16_t)lj;
+                d.face = (uint8_t)f;
+                d.flags = s0snap::kDropFootEstimated | (a.box >= 0 || b.box >= 0 ? s0snap::kDropFrom3D : 0) |
+                          (b.depthM > 0 ? s0snap::kDropOnWater : 0);
+                d.lipBedM = a.bedM;
+                d.lipDepthM = a.depthM;
+                d.q = q;
+                d.lipSpeed = q / a.depthM;
+                d.landM = land;
+                d.footSpeed = std::sqrt(d.lipSpeed * d.lipSpeed + 2 * kG * (a.surfM - land));
+                s.drop.push_back(d);
+            }
+        }
+}
+
+} // namespace
+
+Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
+    swe::Config c2;
+    c2.nx = in.rock.nx;
+    c2.ny = in.rock.ny;
+    c2.tileSize = 16;
+    for (int s = 0; s < 4; ++s) { c2.edge[s] = in.edge[s]; c2.edgeSlopeE6[s] = in.edgeSlopeE6[s]; }
+    // (#5334) the solver's beds are the true ones, set on the rock before the Hybrid takes its copy
+    for (int j = 0; j < c2.ny; ++j)
+        for (int i = 0; i < c2.nx; ++i) in.rock.setBedUm(i, j, in.bedUm[(size_t)j * c2.nx + i]);
+    auto t0 = std::chrono::steady_clock::now();
+    auto lap = [&t0] { const double d = MsSince(t0); t0 = std::chrono::steady_clock::now(); return d; };
+    h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, in.rock, swe::TierConfig{});
+    ground = h->terrain();
+    h->setJobs(js);
+    ms.hybrid = lap();
+    for (int j = 0; j < c2.ny; ++j)
+        for (int i = 0; i < c2.nx; ++i) {
+            const size_t q = (size_t)j * c2.nx + i;
+            // the bed kept can be up to 12.5 cm off the one given (SnapBedUm): keep the lake's LEVEL, so it starts at rest
+            if (in.lakeUm[q] > 0)
+                h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, in.bedUm[q] + in.lakeUm[q] - h->bedUm(i, j)));
+            if (in.sourceMm3s[q] != 0) h->setSourceMm3s(i, j, in.sourceMm3s[q]);
+        }
+    ms.fill = lap();
+    h->evaluate();
+    ms.evaluate = lap();
+    Publish();
+    prev = snap;
+    ms.publish = lap();
+}
+
+void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail) {
+    const swe::Grid& g = w.g;
+    s.tick = w.tickNo();
+    s.nx = g.nx();
+    s.ny = g.ny();
+    s.nz = nz;
+    s.cellM = g.config().cellMm * 1e-3f;
+    s.col.resize((size_t)s.nx * s.ny);
+    for (s0snap::Column& col : s.col) col = s0snap::Column{};
+    s.air.clear();
+    s.drop.clear();
+    s.box.resize((size_t)w.boxCount());
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
+        s0snap::Box3& box = s.box[(size_t)b];
+        box.x0 = w.boxX(b); box.y0 = w.boxY(b);
+        box.nx = c.nx(); box.ny = c.ny(); box.nz = c.nz();
+        if (detail) box.cells.resize((size_t)box.nx * box.ny * box.nz); // every cell is written below
+        else box.cells.clear();
+        for (int j = box.y0; j < box.y0 + box.ny; ++j)
+            for (int i = box.x0; i < box.x0 + box.nx; ++i) s.col[(size_t)j * s.nx + i].box = (int16_t)b;
+    }
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 0; i < s.nx; ++i) {
+            s0snap::Column& col = s.col[(size_t)j * s.nx + i];
+            col.bedM = w.bedUm(i, j) * 1e-6f;
+            const int b = col.box;
+            if (b < 0) {
+                col.depthM = g.depthUm(i, j) * 1e-6f;
+                if (col.depthM > 0) {
+                    col.surfM = col.bedM + col.depthM;
+                    col.velX = g.velXMmS(i, j) * 1e-3f;
+                    col.velY = g.velYMmS(i, j) * 1e-3f;
+                }
+                continue;
+            }
+            s0snap::Box3& box = s.box[(size_t)b];
+            const int ci = i - box.x0, cj = j - box.y0;
+            BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col,
+                      detail ? &box.cells[(size_t)cj * box.nx + ci] : nullptr, box.nx * box.ny, s.air);
+        }
+    if (detail) Drops(g, s);
+}
+
+void Spot::Publish() {
+    std::swap(prev, snap);
+    FillSnapshot(*h, in.rock.nz, snap);
+}
+
+void Spot::Tick() {
+    h->tick();
+    Publish();
+}
+
+int Spot::Advance(double simS) {
+    const double tickS = 0.025; // s0snap::kTickS, exact in double
+    owedS += simS;
+    int n = 0;
+    for (; owedS >= tickS - 1e-9 && n < kMaxTicksPerFrame; ++n, owedS -= tickS) Tick();
+    if (owedS >= tickS - 1e-9) owedS = 0; // over the cap: the backlog is dropped
+    return n;
+}
+
+bool Spot::Place(Vector3 local, float& x, float& y, float& z) const {
+    const float along = Vector3DotProduct(local, in.up);
+    if (along <= 0) return false;
+    x = Vector3DotProduct(local, in.east) / along * in.radius / snap.cellM + 0.5f * (float)snap.nx;
+    y = Vector3DotProduct(local, in.north) / along * in.radius / snap.cellM + 0.5f * (float)snap.ny;
+    if (!(x >= 0 && y >= 0 && x < (float)snap.nx && y < (float)snap.ny)) return false;
+    z = Vector3Length(local) - in.floorRadius;
+    return z >= 0;
+}
+
+void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out) {
+    out.clear();
+    if (!(reachM > 0)) return;
+    const int nx = w.g.nx(), ny = w.g.ny();
+    const float r = std::min(reachM / cellM, (float)(nx + ny)); // columns
+    const int64_t lowUm = std::llround(((double)z - reachM) * 1e6), highUm = std::llround(((double)z + reachM) * 1e6);
+    for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(ny - 1, (int)(y + r + 1)); ++j)
+        for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(nx - 1, (int)(x + r + 1)); ++i) {
+            const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y, d2 = dx * dx + dy * dy;
+            if (d2 > r * r || w.bedUm(i, j) >= highUm) continue;
+            const int64_t um = w.columnWaterAboveUm(i, j, lowUm);
+            if (um > 0) out.push_back({ d2, j, i, um });
+        }
+    std::sort(out.begin(), out.end(), [](const Reachable& a, const Reachable& b) {
+        return a.d2 != b.d2 ? a.d2 < b.d2 : a.j != b.j ? a.j < b.j : a.i < b.i;
+    });
+}
+
+bool Spot::Reach(Vector3 local, float reachM, std::vector<Reachable>& out) const {
+    out.clear();
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
+    ReachColumns(*h, x, y, z, reachM, snap.cellM, out);
+    return true;
+}
+
+int64_t Spot::Take(Vector3 local, float reachM, int64_t wantUm) {
+    std::vector<Reachable> cols;
+    if (!Reach(local, reachM, cols)) return kNotS0;
+    int64_t got = 0;
+    for (const Reachable& c : cols) got += h->takeUm(c.i, c.j, std::min(wantUm - got, c.um)); // 0 or less asked: nothing
+    return got;
+}
+
+int64_t Spot::Takeable(Vector3 local, float reachM) const {
+    std::vector<Reachable> cols;
+    if (!Reach(local, reachM, cols)) return kNotS0;
+    int64_t um = 0;
+    for (const Reachable& c : cols) um += c.um;
+    return um;
+}
+
+int64_t Spot::Pour(Vector3 local, int64_t um) {
+    float x, y, z;
+    return Place(local, x, y, z) ? h->pourUm((int)x, (int)y, um) : kNotS0;
+}
+
+swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
+    std::vector<swe::ColumnRock> all;
+    for (const swe::ColumnRock& c : cols) {
+        if (c.i < 0 || c.j < 0 || c.i >= ground.nx || c.j >= ground.ny) continue;
+        edits.set(what, c);
+        // the drawn ground follows the terrain (not the parts), at its true height as at build
+        if (what == swe::RockOf::Ground && !in.groundUm.empty()) {
+            std::vector<swe::SolidSpan> solid = c.solid;
+            in.groundUm[(size_t)c.j * ground.nx + c.i] = swe::GroundTopUm(solid, ground.nz, ground.cellUm);
+        }
+        all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
+    }
+    return h->setColumns(all);
+}
+
+bool Spot::ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const {
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
+    i = (int)x;
+    j = (int)y;
+    zUm = std::llround((double)z * 1e6);
+    return true;
+}
+
+bool Spot::At(Vector3 local, Sample& out) const {
+    float x, y, z;
+    if (!Place(local, x, y, z)) return false;
+    const s0snap::Column& c = snap.at((int)x, (int)y);
+    out = Sample{};
+    out.surfM = c.surfM;
+    out.bedM = c.bedM;
+    out.heightM = z;
+    out.underwater = c.depthM > 0 && z < c.surfM && z >= c.bedM;
+    if (out.underwater) out.velocity = Vector3Add(Vector3Scale(in.east, c.velX), Vector3Scale(in.north, c.velY));
+    return true;
+}
+
+void StartBuild(uint64_t bodyId, Maker make, JobSystem& js) {
+    gTried = true;
+    gPend = std::make_shared<Pending>();
+    gPend->body = bodyId;
+    // background: a build of many seconds must not keep WorldIdle() false (foregroundIdle)
+    js.submit(1.0f, [p = gPend, make = std::move(make)] {
+        p->spot = make(p->why);
+        p->done.store(true);
+    }, true);
+}
+
+void Poll() {
+    if (!gPend) return;
+    if (!gPend->done.load()) {
+        // a job dropped unrun (JobSystem::clearQueued) let go of its Pending: build again
+        if (gPend.use_count() == 1 && !gPend->done.load()) { gPend.reset(); gTried = false; }
+        return;
+    }
+    const std::shared_ptr<Pending> p = std::move(gPend);
+    if (!p->spot) { printf("s0: no spot: %s\n", p->why.c_str()); return; }
+    Install(std::move(p->spot), p->body);
+    printf("s0: spot in, %lld um of water\n", (long long)gSpot->water().totalUm());
+}
+
+bool Building() { return gPend != nullptr; }
+
+void Frame(Scene& world, double simS) {
+    if (!s0terrain::Enabled() || gNetRole != NetRole::Offline) return;
+    if (!gSpot && !gTried) {
+        for (auto& obj : world.objects) {
+            auto* p = dynamic_cast<Planetoid*>(obj.get());
+            if (!p) continue;
+            std::shared_ptr<const PlanetField> pf = std::dynamic_pointer_cast<const PlanetField>(p->field);
+            if (!pf || pf->terrainSeed() != s0terrain::kFieldSeed) continue;
+            // The job owns what it reads: the field (immutable, shared with the chunk workers; rivers() is call_once) and
+            // the edits snapshot of this moment (immutable; an edit makes a new one).
+            JobSystem& js = WorldJobs();
+            StartBuild(p->id, [pf, edits = p->edits, &js](std::string& why) -> std::unique_ptr<Spot> {
+                auto t0 = std::chrono::steady_clock::now();
+                pf->rivers();
+                const double riversMs = MsSince(t0);
+                t0 = std::chrono::steady_clock::now();
+                s0terrain::Spot t;
+                // half the pool at most: a helper holds its worker to the last row, and chunks still have to stream
+                const int threads = std::max(1, (int)js.threadCount() / 2);
+                if (!s0terrain::Build(*pf, edits.get(), t, &why, &js, threads)) return nullptr;
+                const double terrainMs = MsSince(t0);
+                Inputs in;
+                in.radius = pf->radius;
+                in.floorRadius = pf->radius + t.floorM;
+                in.east = t.east; in.north = t.north; in.up = t.up;
+                in.rock = std::move(t.rock);
+                in.bedUm = std::move(t.bedUm);
+                in.groundUm = std::move(t.groundUm);
+                in.lakeUm = std::move(t.lakeUm);
+                in.sourceMm3s = std::move(t.sourceMm3s);
+                for (int s = 0; s < 4; ++s) { in.edge[s] = t.edge[s]; in.edgeSlopeE6[s] = t.edgeSlopeE6[s]; }
+                auto spot = std::make_unique<Spot>(std::move(in), &js);
+                const Spot::BuildMs& b = spot->buildMs();
+                printf("s0: spot built on a worker: rivers %.0f ms, terrain %.0f ms, hybrid %.0f ms, fill %.0f ms, "
+                       "evaluate %.0f ms, snapshot %.0f ms\n",
+                       riversMs, terrainMs, b.hybrid, b.fill, b.evaluate, b.publish);
+                return spot;
+            }, js);
+            break;
+        }
+    }
+    Poll();
+    if (!gSpot) return;
+    const int64_t before = gSpot->water().tickNo();
+    gSpot->Advance(simS);
+    const swe::Hybrid& h = gSpot->water();
+    if (h.tickNo() / kLogTicks != before / kLogTicks)
+        printf("s0: tick %lld, mass error %lld um, hash %016llx, %d 3D boxes\n", (long long)h.tickNo(),
+               (long long)h.massErrorUm(), (unsigned long long)h.stateHash(), h.boxCount());
+}
+
+void Reset() {
+    gPend.reset();
+    gSpot.reset();
+    gBody = 0;
+    gTried = false;
+}
+
+void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
+    gPend.reset();
+    gSpot = std::move(spot);
+    gBody = bodyId;
+}
+
+const Spot* Active() { return gSpot.get(); }
+
+bool Query(const Planetoid& body, Vector3 local, Sample& out) {
+    return gSpot && body.id == gBody && gSpot->At(local, out);
+}
+
+int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Take(local, reachM, wantUm) : kNotS0;
+}
+
+int64_t Takeable(const Planetoid& body, Vector3 local, float reachM) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Takeable(local, reachM) : kNotS0;
+}
+
+int64_t Pour(const Planetoid& body, Vector3 local, int64_t um) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->Pour(local, um) : kNotS0;
+}
+
+swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
+    return gSpot && body.id == gBody && gNetRole == NetRole::Offline ? gSpot->SetColumns(what, cols) : swe::ColumnsDone{};
+}
+
+bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm) {
+    return gSpot && body.id == gBody && gSpot->ColumnAt(local, i, j, zUm);
+}
+
+bool Underwater(Scene& world, Vector3 renderPoint) {
+    if (!gSpot) return false;
+    Planetoid* p = NearestPlanetoid(world, renderPoint);
+    Sample s;
+    return p && Query(*p, p->toLocal(renderPoint), s) && s.underwater;
+}
+
+} // namespace s0spot
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <thread>
+
+namespace {
+constexpr float kR = 60000.0f, kFloor = 60600.0f;
+
+// 48 x 48 x 8 on the planet's +Y: ground 5 m, a basin with its bed at 1.5 m filled to 3 m (columns 4..19 x 16..31),
+// and a channel with its bed at 1 m along rows 38..40, fed at its east end and open at the west edge.
+s0spot::Inputs TestInputs() {
+    s0spot::Inputs in;
+    in.radius = kR;
+    in.floorRadius = kFloor;
+    in.east = { 1, 0, 0 }; in.north = { 0, 0, -1 }; in.up = { 0, 1, 0 };
+    in.rock = swe::Terrain3(48, 48, 8);
+    in.bedUm.assign(48 * 48, 5000000);
+    in.lakeUm.assign(48 * 48, 0);
+    in.sourceMm3s.assign(48 * 48, 0);
+    for (int j = 0; j < 48; ++j)
+        for (int i = 0; i < 48; ++i) {
+            const size_t q = (size_t)j * 48 + i;
+            if (i >= 4 && i < 20 && j >= 16 && j < 32) { in.bedUm[q] = 1500000; in.lakeUm[q] = 1500000; }
+            if (j >= 38 && j <= 40 && i <= 44) in.bedUm[q] = 1000000;
+            if (j >= 38 && j <= 40 && i == 44) in.sourceMm3s[q] = 500000000; // 0.5 m^3/s
+            for (int k = 0; k < (int)(in.bedUm[q] / 1000000); ++k) in.rock.set(i, j, k, true);
+        }
+    in.edge[swe::West] = swe::Edge::ManningOutflow;
+    in.edgeSlopeE6[swe::West] = 20000;
+    return in;
+}
+
+// the body-local point over the middle of column (i, j), z metres above the box floor
+Vector3 Over(int i, int j, float z) {
+    const Vector3 d = Vector3Normalize({ (i + 0.5f - 24) / kR, 1.0f, -(j + 0.5f - 24) / kR });
+    return Vector3Scale(d, kFloor + z);
+}
+} // namespace
+
+TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
+    s0spot::Spot spot(TestInputs());
+    for (int t = 0; t < 40; ++t) spot.Tick();
+    s0spot::Sample s;
+    ASSERT_TRUE(spot.At(Over(10, 24, 2.5f), s));
+    EXPECT_TRUE(s.underwater);
+    EXPECT_NEAR(s.surfM, 3.0f, 0.01f);
+    EXPECT_FLOAT_EQ(s.bedM, 1.5f); // the bed given, not the whole metre under it
+    EXPECT_EQ(spot.water().columnWaterUm(10, 24), 1500000);
+    ASSERT_TRUE(spot.At(Over(10, 24, 1.25f), s));
+    EXPECT_FALSE(s.underwater) << "in the ground";
+    EXPECT_NEAR(spot.snapshot().at(10, 24).surfM, s.surfM, 1e-6f);
+    ASSERT_TRUE(spot.At(Over(10, 24, 3.1f), s));
+    EXPECT_FALSE(s.underwater);
+    ASSERT_TRUE(spot.At(Over(30, 8, 5.5f), s)); // dry bank
+    EXPECT_FALSE(s.underwater);
+    EXPECT_FALSE(spot.At(Over(60, 24, 2.0f), s)); // outside the box
+    EXPECT_FALSE(spot.At(Over(10, 24, -1.0f), s)); // under its floor
+    EXPECT_EQ(spot.water().massErrorUm(), 0);
+}
+
+// SnapBedUm moves a bed that would leave under a quarter of its cell open: the lake's level stays, its depth gives.
+TEST(S0Spot, TheBedKeptNotTheBedGivenSetsTheDepth) {
+    s0spot::Inputs in = TestInputs();
+    const size_t q = (size_t)24 * 48 + 12;
+    in.bedUm[q] = 1950000;
+    in.lakeUm[q] = 1050000;
+    const int64_t kept = swe::SnapBedUm(in.bedUm[q], 1000000);
+    ASSERT_NE(kept, in.bedUm[q]);
+    s0spot::Spot spot(std::move(in));
+    EXPECT_EQ(spot.water().bedUm(12, 24), kept);
+    EXPECT_EQ(spot.water().columnWaterUm(12, 24), 3000000 - kept);
+    EXPECT_FLOAT_EQ(spot.snapshot().at(12, 24).bedM, (float)kept * 1e-6f);
+    EXPECT_NEAR(spot.snapshot().at(12, 24).surfM, 3.0f, 0.001f);
+}
+
+TEST(S0Spot, TheRiverFlowsWest) {
+    s0spot::Spot spot(TestInputs());
+    for (int t = 0; t < 400; ++t) spot.Tick();
+    s0spot::Sample s;
+    ASSERT_TRUE(spot.At(Over(30, 39, 1.001f), s));
+    EXPECT_TRUE(s.underwater);
+    EXPECT_LT(s.velocity.x, -0.05f);
+    EXPECT_EQ(spot.snapshot().tick, 400);
+    EXPECT_EQ(spot.previous().tick, 399);
+    EXPECT_EQ(spot.water().massErrorUm(), 0);
+}
+
+TEST(S0Spot, ALateFrameRunsAtMostTheCap) {
+    s0spot::Spot spot(TestInputs());
+    EXPECT_EQ(spot.Advance(0.0), 0);
+    EXPECT_EQ(spot.Advance(0.025), 1);
+    EXPECT_EQ(spot.Advance(10.0), s0spot::kMaxTicksPerFrame);
+    EXPECT_EQ(spot.Advance(0.0), 0); // the backlog is gone
+    int n = 0;
+    for (int f = 0; f < 60; ++f) n += spot.Advance(1.0 / 60);
+    EXPECT_NEAR(n, 40, 1);
+}
+
+TEST(S0Spot, TakeReachesTheNearColumnsAndNoDeeper) {
+    s0spot::Spot spot(TestInputs()); // the lake: level 3 m, columns 4..19 x 16..31
+    const swe::Hybrid& w = spot.water();
+    const int64_t tot = w.totalUm();
+    const int64_t full = w.columnWaterUm(10, 24);
+    ASSERT_GE(full, 1500000);
+    // 0.5 m over the lake with 1.2 m of reach: 5 columns within it, each giving its top 0.7 m, the middle one first
+    EXPECT_EQ(spot.Take(Over(10, 24, 3.5f), 1.2f, 100000), 100000);
+    EXPECT_EQ(w.columnWaterUm(10, 24), full - 100000);
+    EXPECT_EQ(w.columnWaterUm(10, 23), full);
+    const uint64_t hash = w.stateHash();
+    const int64_t could = spot.Takeable(Over(10, 24, 3.5f), 1.2f);
+    EXPECT_EQ(w.stateHash(), hash) << "asking removes nothing";
+    const int64_t rest = spot.Take(Over(10, 24, 3.5f), 1.2f, 100 * s0spot::kUmPerM3);
+    EXPECT_EQ(could, rest) << "what Take then removes";
+    EXPECT_EQ(spot.Takeable(Over(10, 24, 3.5f), 1.2f), 0);
+    EXPECT_EQ(spot.Takeable(Over(14, 20, 7.0f), 2.5f), 0);
+    EXPECT_EQ(spot.Takeable(Over(60, 24, 2.0f), 2.5f), s0spot::kNotS0);
+    EXPECT_NEAR((double)rest, 5 * 700000 - 100000, 5 * 10000); // floats at 60 km: 4 mm
+    EXPECT_NEAR((double)w.columnWaterUm(9, 24), (double)full - 700000, 10000);
+    EXPECT_EQ(w.columnWaterUm(9, 23), full) << "1.41 m away";
+    EXPECT_EQ(spot.Take(Over(10, 24, 3.5f), 1.2f, 1000), 0) << "nothing left in reach";
+    EXPECT_EQ(spot.Take(Over(14, 20, 7.0f), 2.5f, 1000), 0) << "a pump on a tower";
+    EXPECT_EQ(spot.Take(Over(30, 8, 5.5f), 2.5f, 1000), 0) << "dry ground is S0's, and dry";
+    EXPECT_EQ(spot.Take(Over(14, 20, 2.0f), 1.2f, -1), 0);
+    EXPECT_EQ(spot.Take(Over(60, 24, 2.0f), 2.5f, 1000), s0spot::kNotS0);
+    EXPECT_EQ(w.totalUm(), tot - 100000 - rest);
+    EXPECT_EQ(w.massErrorUm(), 0);
+}
+
+TEST(S0Spot, PourGoesUnderThePointAndTheWaterRemembers) {
+    s0spot::Spot spot(TestInputs());
+    const swe::Hybrid& w = spot.water();
+    const int64_t tot = w.totalUm();
+    EXPECT_EQ(spot.Pour(Over(30, 8, 9.0f), s0spot::kUmPerM3), s0spot::kUmPerM3); // dry ground, bed 5 m
+    EXPECT_EQ(w.columnWaterUm(30, 8), s0spot::kUmPerM3);
+    EXPECT_EQ(spot.Pour(Over(30, 8, 9.0f), 100 * s0spot::kUmPerM3), 2 * s0spot::kUmPerM3) << "full to the box's top";
+    EXPECT_EQ(spot.Pour(Over(10, 24, 3.5f), 250000), 250000);
+    EXPECT_EQ(spot.Pour(Over(60, 24, 2.0f), 1000), s0spot::kNotS0);
+    EXPECT_EQ(w.totalUm(), tot + 3250000);
+    spot.Tick();
+    s0spot::Sample s;
+    ASSERT_GE(w.boxAt(10, 24), 0) << "the 3 m heap on dry ground made a 3D box this tick, the lake in it";
+    ASSERT_TRUE(spot.At(Over(10, 24, 2.0f), s));
+    EXPECT_GT(s.surfM, 3.0f) << "seen after the tick, and a box just made has a surface";
+    EXPECT_TRUE(s.underwater);
+    for (int t = 0; t < 40; ++t) spot.Tick();
+    EXPECT_EQ(w.massErrorUm(), 0);
+    EXPECT_EQ(w.worstLedgerUm(), 0);
+}
+
+// A dam placed as a part across the channel, the ground dug beside the lake, the dam taken away.
+TEST(S0Spot, ColumnsChangeUnderTheWater) {
+    s0spot::Spot spot(TestInputs());
+    const swe::Hybrid& w = spot.water();
+    for (int t = 0; t < 200; ++t) spot.Tick();
+    int i = 0, j = 0;
+    int64_t z = 0;
+    ASSERT_TRUE(spot.ColumnAt(Over(20, 24, 5.0f), i, j, z));
+    EXPECT_EQ(i, 20);
+    EXPECT_EQ(j, 24);
+    EXPECT_NEAR((double)z, 5e6, 20000);
+    EXPECT_FALSE(spot.ColumnAt(Over(60, 24, 5.0f), i, j, z));
+    std::vector<swe::ColumnRock> dam, gone;
+    for (int r = 38; r <= 40; ++r) { dam.push_back({ 24, r, { { 1000000, 4000000 } } }); gone.push_back({ 24, r, {} }); }
+    const int64_t tot = w.totalUm();
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Parts, dam).changed, 3);
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Ground, { { 20, 24, { { 0, 1500000 } } } }).changed, 1);
+    EXPECT_EQ(w.totalUm(), tot);
+    for (int t = 0; t < 800; ++t) spot.Tick();
+    EXPECT_FLOAT_EQ(spot.snapshot().at(24, 39).bedM, 4.0f);
+    EXPECT_GT(w.columnWaterUm(28, 39), w.columnWaterUm(20, 39) + 100000);
+    EXPECT_GT(w.columnWaterUm(20, 24), 1000000) << "the lake took the dug column";
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Parts, gone).changed, 3);
+    EXPECT_EQ(w.bedUm(24, 39), 1000000);
+    for (int t = 0; t < 40; ++t) spot.Tick();
+    EXPECT_EQ(w.massErrorUm(), 0);
+    EXPECT_EQ(w.worstLedgerUm(), 0);
+}
+
+TEST(S0Spot, TheDrawnGroundFollowsADig) {
+    s0spot::Inputs in = TestInputs();
+    in.groundUm = in.bedUm;
+    for (int64_t& um : in.groundUm) um += 40000; // drawn a little off the solver's bed
+    std::vector<int64_t> want = in.groundUm;
+    s0spot::Spot spot(std::move(in));
+    const size_t q = 24 * 48 + 30;
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Ground, { { 30, 24, { { 0, 3900000 } } }, { 48, 0, {} } }).changed, 1);
+    want[q] = 3900000; // the height given, not the solver's SnapBedUm of it
+    EXPECT_EQ(spot.inputs().groundUm, want);
+    EXPECT_EQ(spot.water().bedUm(30, 24), swe::SnapBedUm(3900000, 1000000));
+    spot.SetColumns(swe::RockOf::Parts, { { 30, 24, { { 0, 6000000 } } } }); // a part is not ground
+    EXPECT_EQ(spot.inputs().groundUm, want);
+}
+
+TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
+    Planetoid a("s0a", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
+    Planetoid b("s0b", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
+    s0spot::Sample s;
+    EXPECT_FALSE(s0spot::Query(a, Over(10, 24, 2.5f), s)); // no spot
+    s0spot::Install(std::make_unique<s0spot::Spot>(TestInputs()), a.id);
+    EXPECT_TRUE(s0spot::Query(a, Over(10, 24, 2.5f), s));
+    EXPECT_TRUE(s.underwater);
+    EXPECT_FALSE(s0spot::Query(b, Over(10, 24, 2.5f), s));
+    EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), 1000);
+    EXPECT_EQ(s0spot::Pour(a, Over(10, 24, 2.5f), 1000), 1000);
+    EXPECT_EQ(s0spot::Take(b, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
+    EXPECT_EQ(s0spot::Pour(b, Over(10, 24, 2.5f), 1000), s0spot::kNotS0);
+    EXPECT_GT(s0spot::Takeable(a, Over(10, 24, 2.5f), 1.5f), 1000);
+    EXPECT_EQ(s0spot::Takeable(b, Over(10, 24, 2.5f), 1.5f), s0spot::kNotS0);
+    s0spot::Reset();
+    EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
+    EXPECT_EQ(s0spot::Pour(a, Over(10, 24, 2.5f), 1000), s0spot::kNotS0);
+    EXPECT_FALSE(s0spot::Query(a, Over(10, 24, 2.5f), s));
+}
+
+// The build on a worker: nothing is seen until Poll swaps the finished spot in.
+TEST(S0Spot, ABuildOnAWorkerIsNotSeenUntilTheSwap) {
+    Planetoid a("s0a", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
+    s0spot::Reset();
+    JobSystem js(1); // one worker, busy with the build: its parts' helpers are still queued at the check below
+    std::atomic<bool> release{ false }, built{ false };
+    s0spot::StartBuild(a.id, [&](std::string&) {
+        auto spot = std::make_unique<s0spot::Spot>(TestInputs(), &js);
+        built.store(true);
+        while (!release.load()) std::this_thread::yield();
+        return spot;
+    }, js);
+    while (!built.load()) std::this_thread::yield();
+    EXPECT_TRUE(js.foregroundIdle()) << "the world does not wait for the build";
+    s0spot::Poll();
+    s0spot::Sample s;
+    EXPECT_EQ(s0spot::Active(), nullptr);
+    EXPECT_FALSE(s0spot::Query(a, Over(10, 24, 2.5f), s)) << "the old water answers";
+    EXPECT_EQ(s0spot::Take(a, Over(10, 24, 2.5f), 1.5f, 1000), s0spot::kNotS0);
+    release.store(true);
+    while (!s0spot::Active()) s0spot::Poll();
+    EXPECT_TRUE(s0spot::Query(a, Over(10, 24, 2.5f), s));
+    EXPECT_TRUE(s.underwater);
+    // built with the pool or without it, the same water
+    EXPECT_EQ(s0spot::Active()->water().stateHash(), s0spot::Spot(TestInputs()).water().stateHash());
+    s0spot::Reset();
+}
+
+TEST(S0Spot, AResetDropsTheRunningBuild) {
+    s0spot::Reset();
+    std::atomic<bool> release{ false }, started{ false };
+    {
+        JobSystem js(1);
+        s0spot::StartBuild(7, [&](std::string&) {
+            started.store(true);
+            while (!release.load()) std::this_thread::yield();
+            return std::make_unique<s0spot::Spot>(TestInputs());
+        }, js);
+        while (!started.load()) std::this_thread::yield();
+        s0spot::Reset(); // the world goes while the job runs
+        EXPECT_FALSE(s0spot::Building());
+        release.store(true);
+    } // the pool's end waits for the job
+    s0spot::Poll();
+    EXPECT_EQ(s0spot::Active(), nullptr);
+}
+
+TEST(S0Spot, ADroppedBuildJobLeavesNoSpotWaiting) {
+    s0spot::Reset();
+    JobSystem js(1);
+    std::atomic<bool> release{ false }, started{ false };
+    js.submit(0.0f, [&] { started.store(true); while (!release.load()) std::this_thread::yield(); });
+    while (!started.load()) std::this_thread::yield();
+    bool ran = false;
+    s0spot::StartBuild(7, [&](std::string&) { ran = true; return std::unique_ptr<s0spot::Spot>(); }, js);
+    EXPECT_TRUE(s0spot::Building());
+    js.clearQueued();
+    release.store(true);
+    s0spot::Poll();
+    EXPECT_FALSE(s0spot::Building()) << "the dropped build is not waited for";
+    s0spot::StartBuild(7, [](std::string&) { return std::make_unique<s0spot::Spot>(TestInputs()); }, js);
+    while (!s0spot::Active()) s0spot::Poll();
+    EXPECT_FALSE(ran);
+    s0spot::Reset();
+}
+#endif

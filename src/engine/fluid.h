@@ -50,8 +50,10 @@ namespace Fluid {
     void Reset();
     // Main thread, once a frame: hands queued commands to the next step, starts a step job when one is
     // due and the last has finished, publishes the cells (waterfield.h: the chunks redraw their water).
-    void Update(Scene& world, float dt);
+    // localFocus: this machine's own player, as a far-skip focus (null: none, e.g. no body near); the sim holds no
+    // player of its own (#4907). Lockstep ignores it: peers would differ.
     struct Focus { uint64_t body = 0; DVec3 local{}; }; // body: Planetoid::id (Site::body); local: body-local metres
+    void Update(Scene& world, float dt, const Focus* localFocus);
     void SetFocusSource(std::function<std::vector<Focus>()> source);
     // Lockstep (RAYLIBGAME_FLUID_LOCKSTEP, scenarios) only: restart the tick grid at the current sim time, so ticks fall at fixed
     // offsets from this moment (#3427). The scenario harness calls it where a step starts: which frame that is depends on
@@ -125,6 +127,12 @@ namespace Fluid {
     float Take(Planetoid& body, Vector3 local, float m3, float radius = 1.5f, int kind = 0); // returns what will be taken
     float Pour(Planetoid& body, Vector3 local, float m3, int kind = 0);                     // returns the m^3 queued (placed on the next step)
     float PourDropped();                                                                       // m^3 pours found no room for, in all (#766)
+    // (#4176) S0 takes water over (s0world): at the next step, the plain water (kind 0) in cells that are no source or sink
+    // and whose centre `column` gives a key >= 0 is removed, and handed back per key in TakeHandedOver (main thread). The
+    // ledger counts it as taken. `column` runs on the step job: it owns all it reads.
+    struct Handed { uint64_t body = 0, tag = 0; int column = 0; Vector3 at{}; long long units = 0; }; // at: one of the cells
+    void HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3 local)> column);
+    std::vector<Handed> TakeHandedOver();
     // The mass ledger (#1885): m^3 the CPU side added or removed since the start, by cause. Not in it: the kernels' own
     // changes (source cells held at their level, sinks, kernel evaporation; RAYLIBGAME_FLUID_NOEVAP=1 turns evaporation off).
     // displaced (#3394): ground added into wet cells pushed water into the cells beside and above; this is what found no room
@@ -139,6 +147,13 @@ namespace Fluid {
     // rests (equilibrium); where the rim is lower than the head the overflow runs off as a stream.
     // Saved with the site. A source within 2 cells of an existing one replaces it.
     void AddSource(Planetoid& body, Vector3 local, int kind, float rate, float head);
+    // A periodic source (#164, geysers): a source that runs for the first onTicks of every periodTicks fluid ticks (one
+    // tick = 25 ms of simulation, 40 = 1 s) and rests for the others; offsetTicks is where in the cycle it starts. The
+    // schedule is a tick count kept in the source and saved with the site (no wall clock), so lockstep peers that register
+    // it on the same tick agree. Registering it again within 2 cells with the same periodTicks keeps its place in the
+    // cycle (safe to call every session); onTicks 0 switches it off. Ignored if periodTicks < 1, onTicks is outside
+    // [0, periodTicks] or offsetTicks < 0.
+    void AddPeriodicSource(Planetoid& body, Vector3 local, int kind, float rate, float head, int periodTicks, int onTicks, int offsetTicks = 0);
     int SourceCount();
 
     // Saves: per body, after the factory block.
@@ -166,7 +181,7 @@ namespace Fluid {
             uint32_t cpuMask[4]; std::array<uint64_t, 64> soil;
             std::vector<LostCell> lost; std::vector<int16_t> carry; std::vector<int32_t> press; std::vector<FaceFlow> faces;
         };
-        struct Spring { int ci, cj, ck, kind, rel; float perStep, head, acc, scale; };
+        struct Spring { int ci, cj, ck, kind, rel; float perStep, head, acc, scale; int period, on, phase; };
         struct Release { int ci, cj, piece, upPiece, peakBlocked; float r, natQ, share; Vector3 centre, down; double sinkUnits; };
         struct Site { uint64_t body; int index; Vector3 origin, e, n, u; std::vector<Brick> bricks; std::vector<Spring> springs; std::vector<Release> releases; };
         uint64_t body; long long stepCount; std::vector<Site> sites; std::vector<std::pair<int, float>> riverCur, riverSet;
@@ -195,7 +210,7 @@ namespace Fluid {
         long long pinnedFaces = 0;  // pond faces held as sources: their neighbour brick could not join the site (#384)
         long long filmFlips = 0;    // bricks whose thin films switched shown/hidden since the start (#660: a blink each)
         int steadyBricks = 0;             // awake in steady flow (#674: running, read back once a second)
-        long long ticks = 0, flowReads = 0; // (#1407 diagnostics) ticks started by Update, flux readbacks for watches
+        long long ticks = 0, flowReads = 0; // (#1407 diagnostics) 25 ms sim ticks run (a catch-up job counts each), flux readbacks for watches
     };
     Stats GetStats();
     void WaitIdle();            // tests: until no step job is running

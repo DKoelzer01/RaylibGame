@@ -1,11 +1,11 @@
 ---
 id: lighting.gotcha-tree-placement-live-edits
-title: Tree placement reads the live world: edits can uncover plants (#3256)
+title: "Tree placement reads the live world: edits can uncover plants (#3256)"
 kind: gotcha
 area: lighting
 topics: [trees, terrain, edits]
 sources: [src/engine/trees.cpp:TreeSystem::onEdits, src/engine/trees.cpp:Trees_CountScatter, "#3256"]
-paths: [src/engine/trees.cpp, src/engine/voxel.cpp, src/space/world.cpp]
+paths: [src/engine/trees.cpp, src/engine/voxel.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-10 92d03199 kb-review

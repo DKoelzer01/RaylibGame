@@ -1,7 +1,8 @@
 # Affixes (#3351, design/gear-rarity.md). id | kinds | group | minr | weight | live | scale | t0 lo-hi | t7 lo-hi | text
 # live=1: consumed in slice 1: dmg_pct (Composed_Stats.damage), atk_speed (Weapon_TimeScale), poise_dmg (Weapon_GemEffect),
 #   stamina_cost (Weapon_StaminaScale), flat_armour/res_*/res_all/lighter/durability (ArmourStatsOf, Composed_Stats),
-#   add_heat/add_cold/add_energy (Weapon_AddedDamage, DamageEvent second component), crit_chance/crit_dmg (Weapon_CritStats, Crit_Roll; base multiplier x1.5, crit_dmg is added to it).
+#   add_heat/add_cold/add_energy (Weapon_AddedDamage, DamageEvent second component), crit_chance/crit_dmg (Weapon_CritStats, Crit_Roll; base multiplier x1.5, crit_dmg is added to it),
+#   focus_delay/focus_recharge (a spell focus copy's wait between casts and recharge, spellhost.cpp).
 # live=0: in the table, never rolled, never applied until a later slice. Every number is a GUESS until a combat sim.
 # Ranges are raw units (fraction or flat) at tier 0 and tier 7; durability stays LAST (file order is the roll's tie-break).
 dmg_pct | weapon | - | 0 | 100 | 1 | 100 | 0.05-0.10 | 0.25-0.40 | +{v}% damage
@@ -42,6 +43,8 @@ status_res_shock | armour | status_res_shock | 0 | 20 | 0 | 100 | 0.10-0.15 | 0.
 thorns | armour | - | 0 | 30 | 0 | 1 | 1-2 | 10-15 | reflects {v} damage to melee attackers
 health_regen | armour | - | 2 | 25 | 0 | 1 | 0.10-0.15 | 0.80-1.00 | +{v} health per second
 lighter | armour | - | 0 | 40 | 1 | 100 | 0.05-0.08 | 0.15-0.20 | -{v}% weight
+# (#3668) the explore answer to gas (Survival_GasDrain): one piece is enough, no stacking. Rare+, so loot (not the bench). GUESS.
+gas_filter | armour | - | 2 | 15 | 1 | 1 | 1-1 | 1-1 | gas no longer drains your oxygen faster; you still need oxygen
 dodge_cost | legs,feet | - | 0 | 30 | 0 | 100 | 0.05-0.08 | 0.20-0.25 | -{v}% dodge stamina
 temp_comfort | head,chest | - | 0 | 30 | 0 | 1 | 2-3 | 8-10 | +{v} C comfort range
 oxygen | head | - | 0 | 30 | 0 | 100 | 0.03-0.05 | 0.10-0.12 | -{v}% oxygen use
@@ -53,4 +56,6 @@ tool_speed | tool | - | 0 | 60 | 0 | 100 | 0.05-0.08 | 0.25-0.30 | +{v}% tool sp
 yield | tool | - | 0 | 40 | 0 | 100 | 0.03-0.05 | 0.12-0.15 | {v}% chance of an extra drop
 tool_area | tool | - | 3 | 20 | 0 | 100 | 0.03-0.05 | 0.10-0.12 | +{v}% stroke radius
 skill_xp | tool | - | 2 | 20 | 0 | 100 | 0.02-0.03 | 0.08-0.10 | +{v}% skill XP
+focus_delay | focus | - | 0 | 50 | 1 | 100 | 0.05-0.10 | 0.20-0.30 | -{v}% cast delay
+focus_recharge | focus | - | 0 | 50 | 1 | 100 | 0.05-0.10 | 0.20-0.30 | -{v}% recharge
 durability | weapon,tool,armour | - | 0 | 80 | 1 | 100 | 0.10-0.20 | 0.50-0.80 | +{v}% durability

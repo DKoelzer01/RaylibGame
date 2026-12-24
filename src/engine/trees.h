@@ -97,6 +97,8 @@ constexpr float kBushDrawDistance = 300.0f;
 // Full meshes inside this, simple ones beyond. #1995 phase 4: 400 m (was 200): the swap to the few-prism far mesh shows
 // less out there, for +0.01-0.07 ms a frame at -O3 (perf/forest-view, perf/planet-view; bushes now stay full to 300 m).
 constexpr float kTreeNearDistance = 400.0f;
+inline float gTreeNearDistance = kTreeNearDistance; // (#5604) the setting (main thread)
+float Trees_NearDistance();                         // what the batches use: RAYLIBGAME_TREE_NEAR over the setting
 // Shadow casters (#204 perf): trees within these of the camera go into the far / near cascade passes (boxes +-200 m and
 // +-32 m, plus long low-sun shadows and the 40 m the camera may move between batch rebuilds).
 constexpr float kTreeShadowFarReach = 355.0f, kTreeShadowNearReach = 115.0f; // from the sun axis through the camera: box half-diagonal + 40 m drift + 30 m tree
@@ -228,6 +230,8 @@ public:
     void setRemovals(const PlantRemovals& r);  // from a save: rebuilds every tile
     // Keep an area free of plants (the start: where the player stands and the ship parks).
     void addClearing(Vector3 localCentre, float radius);
+    void removeClearing(Vector3 localCentre, float radius); // (#5697) exactly one added before; else nothing
+    const std::vector<Vector4>& clearingList() const { return *clearings; } // tests
 
     int loadedTiles() const { return (int)tiles.size(); }
     int instanceCount() const { return drawnInstances; }
@@ -259,21 +263,24 @@ private:
     DVec3 anchor{};                            // body-local origin of the batch positions
     bool batchDirty = true;
     double lastBatch = -1.0;
+    float batchNear = -1.0f;                   // (#5604) the near distance the batches were sorted with
     // Two detail levels: [0..kTreeMeshes) full meshes near the camera, then simple far meshes.
     unsigned int vao[kTreeSets][2 * kTreeMeshes] = {}, vbo[kTreeSets][2 * kTreeMeshes] = {};
     int count[kTreeSets][2 * kTreeMeshes] = {};
     int capacity[kTreeSets][2 * kTreeMeshes] = {}; // (#2133) instances each vbo has room for (kept between rebuilds)
     Vector3 shadowSunLocal = { 0, 0, 0 };     // (0: unknown, the caster sets use distance from the camera)
-    // Main-view GPU culling (#292): per slot of set 0, the visible instances (compacted) and its VAO; one command buffer.
-    unsigned int culledVao[2 * kTreeMeshes] = {}, culledVbo[2 * kTreeMeshes] = {};
-    unsigned int cmdBuf[2] = {}; int cmdCur = 0; // indirect commands, one buffer per cull (alternating); cmdCur = the last written
-    int culledCapacity[2 * kTreeMeshes] = {};
+    // GPU culling (#292): per set and slot, the visible instances (compacted) and its VAO. Set 0 culls against the view
+    // (and Hi-Z), sets 1-2 against their shadow cascade's light frustum (#5144).
+    unsigned int culledVao[kTreeSets][2 * kTreeMeshes] = {}, culledVbo[kTreeSets][2 * kTreeMeshes] = {};
+    unsigned int cmdBuf[kTreeSets][2] = {}; int cmdCur[kTreeSets] = {}; // indirect commands, per set one buffer per cull (alternating); cmdCur = the last written
+    int culledCapacity[kTreeSets][2 * kTreeMeshes] = {};
     // (#2141) The main view's placement in the frame it was drawn (the Hi-Z pyramid's frame, next frame): model and anchor.
     Matrix hizModel{};
     DVec3 hizAnchor{};
     Vector3 hizCam{};     // #4842: the eye of that frame, in the same space as ctx.cameraPos
     long long hizFrame = -1;
     Vector3 lastWantCam = { 1e30f, 0, 0 };    // tile set recomputed after the camera moves 16 m
+    double lastGrowScan = -1e30;               // world time of the last walk for tiles with saplings to rebuild
     std::vector<Vector3> interest, lastInterest; // other interest centres (#318) and where they were at the last recompute
     int drawnInstances = 0;
 

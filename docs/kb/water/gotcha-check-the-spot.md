@@ -8,7 +8,7 @@ sources: ["docs/notes/incidents.md 2026-11-22", "#1512", "#1438", "#190"]
 paths: [tests/scenarios, src/space/main.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 9d9b1628 kb-factcheck-water2
 status: reviewed
 ---
 Two incidents on 2026-11-22 (docs/notes/incidents.md):
@@ -16,7 +16,7 @@ Two incidents on 2026-11-22 (docs/notes/incidents.md):
   7 cm of water, under one fluid cell, so nothing was drawn.
 - `--test-flow-sea` had "passed" on a river mouth since #190. Its shore walk used `waterSourceAt`, which never reports
   the sea, so every sea pick stopped 2 m out; only a river in the way gave a real channel. Re-baselined at a real sea
-  spot (#1512 (--test-flow-sea re-baseline); still a known-failures line).
+  spot (#1512).
 
 What to do: before trusting a water result, print what the pick actually is: `waterSourceAt(dir).kind` and `.level`,
 the ground height, and remember the sea is "bed under `seaLevelRadius()`", not a `waterSourceAt` kind. Check a visual

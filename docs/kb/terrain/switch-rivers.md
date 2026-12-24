@@ -20,15 +20,16 @@ Default on, off with `=0`:
 - `RAYLIBGAME_FALL_POOL`, `RAYLIBGAME_RIVER_FALL_BOWL`, `RAYLIBGAME_FALL_ROCK`: plunge pools and rock at falls (#641).
 
 Default off, on with `=1`: `RAYLIBGAME_RIVER_PERCHED_OLD`, `RAYLIBGAME_RIVERS_OLD` (no final drainage pass; part of
-the bake key), `RAYLIBGAME_NO_RIVERS` (profiling: no rivers or lakes), `RAYLIBGAME_RIVER_TIMING` (prints build times),
+the bake key), `RAYLIBGAME_RIVER_COARSE` (coarse meshes keep river water over the ground, #5817; `elevation` only,
+which samples take water is unchanged), `RAYLIBGAME_NO_RIVERS` (profiling: no rivers or lakes), `RAYLIBGAME_RIVER_TIMING` (prints build times),
 `RAYLIBGAME_LAKE_SPILL` (lake level = the lowest rim ground over unfilled neighbours instead of the highest fill,
 #2526 step 5c; read per call at network build in `LakeSpillRule`, so tests setenv/unsetenv at runtime). Bake-time
 only: no fluid sim file reads it (FluidSimSwitchAudit scans only fluid.cpp, fluidkernel.cpp, fluidkernel.h), so a
 FluidCpu brick rig cannot exercise it; A/B it by building RiverNetwork twice with the env set and unset around each
 build.
 
-Seven of them are mixed into the river cache key (`RiverCacheKey`: FALL_CUT,
-PERCHED_OLD, STEPS, FALL_POOL, CORRIDOR_STORED, LEVELS_BAKE, LAKE_SPILL - raw string, "-" when unset), so those A/B runs store their own network. `RIVER_FREEBOARD` and `RIVER_DETAIL_MASK`
+Eight of them are mixed into the river cache key (`RiverCacheKey`: FALL_CUT,
+PERCHED_OLD, STEPS, FALL_POOL, CORRIDOR_STORED, LEVELS_BAKE, PROFILE, LAKE_SPILL - raw string, "-" when unset), so those A/B runs store their own network. `RIVER_FREEBOARD` and `RIVER_DETAIL_MASK`
 act in `elevation` only.
 
 On staging since #2526: `RAYLIBGAME_STILL_WATER` (default on; a leading `0` gives the old pond/lake rule; read in

@@ -137,7 +137,7 @@ static bool PtAct_ShallowSearch(const std::string& item) { return item == "clay"
 // Gravel=5 Grass=6 Snow=7 Clay=8 Granite=9 Basalt=10 Sandstone=11 Limestone=12 Marble=13).
 // Ore kinds pinned from progression_test.cpp:236; any_stone list from inventory.cpp:233.
 static std::vector<int> PtAct_MineMaterials(const std::string& item) {
-    if (item == "stone") return { 0 };
+    if (item == "stone") return { 0, 25 }; // plain rock and shale
     if (item == "dirt") return { 1, 6 }; // Regolith + Grass: grassland topsoil is a grass skin
     if (item == "sand") return { 4 };
     if (item == "gravel") return { 5 };
@@ -147,7 +147,7 @@ static std::vector<int> PtAct_MineMaterials(const std::string& item) {
     if (item == "sandstone") return { 11 };
     if (item == "limestone") return { 12 };
     if (item == "marble") return { 13 };
-    if (item == "any_stone") return { 0, 9, 10, 11, 12, 13 };
+    if (item == "any_stone") return { 0, 9, 10, 11, 12, 13, 25 };
     if (item == "coal" || item == "iron_ore" || item == "copper_ore" || item == "tin_ore"
         || item == "bauxite_ore" || item == "ilmenite_ore") return { 3 };
     return {};
@@ -966,12 +966,13 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             const bool aiming = TerrainTool_AimingPlant(&aimId);
             if (PtAct_GatherLost(gGatherLost, aiming, TerrainTool_ChopProgress(), GameFrameTime(), 1.5)) {
                 // 1.5 s with nothing aimed and nothing being cut: the target is down or unreachable, so look for another.
+                // (#3099) Looks as far as goto's first ring (400 m): the next tree can be well past 30 m, and the walk there is charged.
                 const std::string a = gAct.a;
                 const bool tree = a == "tree";
                 const bool stone = a == "stone";
                 Plant p;
-                if (!gBody->trees || !gBody->trees->nearestPlant(pl.toFloat(), 30.0f, tree, p, stone)) {
-                    gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 30 m"; return true;
+                if (!gBody->trees || !gBody->trees->nearestPlant(pl.toFloat(), 400.0f, tree, p, stone)) {
+                    gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 400 m"; return true;
                 }
                 const double d = (DVec3(p.base) - pl).length();
                 { // the new target may be another species: count its drops too
@@ -1261,7 +1262,8 @@ TEST(PtAct, MineSearchHelpers) {
     EXPECT_NEAR(o.x, 0.0f, 1e-4);
     EXPECT_NEAR(o.z, 1.0f, 1e-4);
     EXPECT_NEAR(PtAct_Offset(up, 100.0f, 4.0f, 0.0f).y, 0.0f, 1e-4); // tangent stays horizontal
-    EXPECT_EQ(PtAct_MineMaterials("any_stone"), (std::vector<int>{ 0, 9, 10, 11, 12, 13 }));
+    EXPECT_EQ(PtAct_MineMaterials("any_stone"), (std::vector<int>{ 0, 9, 10, 11, 12, 13, 25 }));
+    EXPECT_EQ(PtAct_MineMaterials("stone"), (std::vector<int>{ 0, 25 })); // (shale digs to stone, #3678)
     EXPECT_EQ(PtAct_MineMaterials("clay"), (std::vector<int>{ 8 }));
     EXPECT_EQ(PtAct_MineMaterials("coal"), (std::vector<int>{ 3 }));
     EXPECT_EQ(PtAct_MineMaterials("dirt"), (std::vector<int>{ 1, 6 }));

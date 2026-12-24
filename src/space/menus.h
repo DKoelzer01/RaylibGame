@@ -38,10 +38,12 @@ struct GameSettings {
     float busVolume[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
     bool voiceMicEnabled = false;  // (#3134) voice chat: the mic is OFF until the player enables it (user decision 2026-12-17)
     int voiceDevice = -1;          // (#3134) selected voice capture device; -1: none chosen
-    int voicePttKey = 0;           // (#3134) push-to-talk key code; 0: none bound
+    int voicePttKey = 0;           // (#3134) push-to-talk key or mouse binding code (playerinput.h); 0: none bound
+    bool voiceIncoming = true;     // (#3134) hear other players (ruling 2026-12-17: on by default)
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
     int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
     bool foliage = true;
+    bool grass = true;              // (#5170) no menu row, not in settings.txt: the minimum preset turns it off (`foliage` is the player's grass option)
     int fpsCap = 0;                 // (#1624) frames a second at most; 0: uncapped (VSync, when on, holds it to the monitor)
     bool vsync = true;              // no tearing (caps at the monitor's refresh rate)
     bool showFps = false;           // the FPS counter, on every screen (#572)
@@ -55,7 +57,12 @@ struct GameSettings {
     bool showHands = true;          // the hands and held tool (a fixed reference in view: motion sickness)
     int handBob = 0;                // 0 full, 1 reduced, 2 off
     int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
-    int shadowQuality = 2;          // (#4881) 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
+    int shadowQuality = 2;          // (#4881) -1 Minimal (no sun shadow maps, #5604), 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
+    bool ssao = true;               // (#5604) ambient occlusion in the post pass
+    bool contactShadows = true;     // (#5604)
+    bool bloom = true;              // (#5604)
+    int treeNear = 400;             // (#5604) m: full tree meshes inside, simple ones beyond (100, 200 or 400)
+    int terrainAniso = 8;           // (#5604) anisotropic filtering of the terrain textures: 1, 2, 4 or 8
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)
@@ -86,6 +93,12 @@ struct GameSettings {
     std::string playerUuid;          // (#346) this install's player id on every server (made once; a name is only what others see)
 };
 extern GameSettings settings;
+// (#5170) The minimum graphics preset, which perf runs measure: every quality option at its lowest or off. A new quality knob
+// (#4888) joins here and is applied in Settings_ApplyGraphics.
+void Settings_FillMin(GameSettings& s);
+bool Settings_MinPreset();       // RAYLIBGAME_SETTINGS=min
+void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); the preset laid over `settings`
+void Settings_PrintInEffect();   // one line: the graphics values the run draws with
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap
@@ -98,6 +111,8 @@ MenuResult Menu_Pause();
 bool Hud_ArrangeOn();
 void Hud_ArrangeSet(bool on);                    // leaving the mode saves the settings
 float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx); // a dragged anchor as a screen fraction, clamped to 0.005..0.955
+bool Menu_VoiceKeyAllowed(int code); // what push-to-talk may be bound to: not the left mouse button (every click would transmit)
+bool Menu_SettingsOpen();        // the settings page is up (nothing drawn beside it takes clicks)
 void Menu_ResetPause();          // back to the pause menu's first page when it opens
 bool Menu_TestSaves();           // --test-saves (#279): copy, rename and delete a scratch save with regions and bake
 void Menu_TestSettings(int tab, bool pause); // --shot-settings (#512): open the settings page on a tab (0 Graphics .. 3 Gameplay)

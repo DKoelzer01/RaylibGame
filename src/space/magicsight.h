@@ -12,7 +12,12 @@
 #include <map>
 #include <string>
 
+#include "forbiddenmagic.h" // ForbiddenState
+#include "raylib.h"         // Vector3
+
 class Scene;
+class ManaField;
+class PlanetField;
 struct PlayerInput;
 
 struct MagicPlayerState {
@@ -24,6 +29,7 @@ struct MagicPlayerState {
     std::map<std::string, float> aspects;  // (#1251) aspect points from studies (per player, decided); tome pages spend them
     float strain = 0.0f, burden = 0.0f;    // (#1255) 0..100 each (burden.h); dying clears neither
     bool wardingCharm = false;             // (#1255) worn: burden gains cut by 25%
+    ForbiddenState forbidden;              // (#3799) taint from forbidden casts (forbiddenmagic.h)
     float pool = 100.0f, poolMax = 100.0f; // the Aether pool (spells come in step 6, #1253)
     std::map<std::string, int> studied;    // study target type ("node:storm", "creature:deer", "rock:granite") -> times
 };
@@ -45,9 +51,13 @@ float MagicSight_Study(MagicPlayerState& s, const std::string& type);           
 // The pool refills over time, faster on ley lines (the doc: "regenerating faster on ley lines"); flow = the strongest
 // base kind's line flow here (0..2).
 void MagicSight_Regen(MagicPlayerState& s, float dt, float flow);
-// The player record's lines (magic_sight, magic_pool, magic_studied).
+float MagicSight_Flow(const ManaField& f, Vector3 local); // (#5300) the strongest ley line flow at a body-local position: Regen's `flow`
+// The player record's lines (magic_sight, magic_pool, magic_studied, magic_taint, ...).
 std::string MagicSight_SaveText(const MagicPlayerState& s);
 bool MagicSight_LoadLine(MagicPlayerState& s, const char* line);
+
+// (#5327) The study type of the rock at a body-local point ("rock:granite"), "" if none; the client and the server share it.
+std::string MagicSight_RockType(const PlanetField& pf, Vector3 local);
 
 // The game (the local player): the key, studying, the pool; the ribbons; the HUD.
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in);

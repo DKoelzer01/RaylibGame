@@ -14,7 +14,11 @@
 #include "combat.h" // (#1218) gDoubleTapDodge
 #include "subtitles.h"
 #include "uipalette.h"
+#include "uicues.h"
 #include "foliage.h"
+#include "terrainlayers.h"
+#include "trees.h"
+#include "voxel.h"
 #include "world.h"
 #include "headless.h"
 #include "bugreport.h"
@@ -73,7 +77,11 @@ namespace {
         if (hover) DrawRectangleRoundedLinesEx(r, 0.18f, 6, 2.0f, Fade(SKYBLUE, 0.8f));
         const int fs = (int)(r.height * 0.45f);
         DrawText(label, (int)(r.x + (r.width - MeasureText(label, fs)) * 0.5f), (int)(r.y + (r.height - fs) * 0.5f), fs, enabled ? kText : Fade(kText, 0.4f));
-        return hover && IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+        static UiHover arrival; // (#5256)
+        if (hover && arrival.update(((uint64_t)(uint16_t)r.x << 16) | (uint16_t)r.y, GetTime())) UiCue_Play(UiCue::Hover);
+        const bool clicked = hover && IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+        if (clicked) UiCue_Play(UiCue::Click);
+        return clicked;
     }
     // A slider row: label, bar, value text. Returns true while it changed.
     bool Slider(Rectangle r, const char* label, float& v, float lo, float hi, const char* fmt) {
@@ -88,7 +96,9 @@ namespace {
         const Rectangle hit = { bar.x - 10, r.y, bar.width + 20, r.height };
         if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), hit)) {
             const float nf = std::clamp((GetMousePosition().x - bar.x) / bar.width, 0.0f, 1.0f);
-            v = lo + nf * (hi - lo);
+            const float nv = lo + nf * (hi - lo);
+            if (nv != v) UiCue_Play(UiCue::Slider); // (#5256) while it moves, not while it is held
+            v = nv;
             return true;
         }
         return false;
@@ -127,6 +137,7 @@ namespace {
         const char* text = editing ? TextFormat("%s_", typed) : cap == 0 ? "Uncapped" : TextFormat("%d fps", cap);
         const int bfs = (int)(box.height * 0.5f);
         DrawText(text, (int)(box.x + (box.width - MeasureText(text, bfs)) * 0.5f), (int)(box.y + (box.height - bfs) * 0.5f), bfs, kText);
+        if (cap != before) UiCue_Play(UiCue::Slider); // (#5256)
         return cap != before;
     }
     bool Toggle(Rectangle r, const char* label, bool& v) {
@@ -248,6 +259,20 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         return picked;
     }
 
+    // (#5604) The post effects, one row: each button is its own switch.
+    bool EffectsRow(Rectangle r, GameSettings& s) {
+        const int fs = (int)(r.height * 0.5f);
+        DrawText("Effects", (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
+        bool* const on[] = { &s.ssao, &s.contactShadows, &s.bloom };
+        const char* const names[] = { "SSAO", "Contact", "Bloom" };
+        bool picked = false;
+        for (int k = 0; k < 3; ++k) {
+            const Rectangle b = { r.x + r.width * 0.38f + k * (r.height * 3.9f), r.y + r.height * 0.1f, r.height * 3.7f, r.height * 0.8f };
+            if (Button(b, TextFormat("%s: %s", names[k], *on[k] ? "on" : "off"))) { *on[k] = !*on[k]; picked = true; }
+        }
+        return picked;
+    }
+
     // (#575) HUD widget positions: hudpos_<name>_x|_y keys in settings.txt (screen fractions, clamped away from the edges).
     static const char* const kHudKeyNames[kHudCount] = { "hotbar", "vitals", "minimap", "toasts" };
     static bool HudPosApply(GameSettings& s, const char* key, float v) { // (#575) hudpos_<name>_x|_y keys; true when consumed
@@ -296,9 +321,23 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static const char* detail[] = { "Low", "Medium", "Balanced", "High", "Ultra" };
             changed |= Choice({ x, y, w, h }, "Terrain detail", detail, 5, settings.terrainDetail); next();
             // (#4881) Shadow quality: Low turns the wide terrain cascade off (the shadow pass costs 7-17 ms on an iGPU). Medium is High for now.
-            static const char* shadowQ[] = { "Low", "Medium", "High" };
-            changed |= Choice({ x, y, w, h }, "Shadow quality", shadowQ, 3, settings.shadowQuality); next();
-            changed |= Toggle({ x, y, w, h }, "Foliage", settings.foliage); next();
+            // (#5604) Minimal (stored as -1): no sun shadow maps.
+            static const char* shadowQ[] = { "Minimal", "Low", "Medium", "High" };
+            int sq = settings.shadowQuality + 1;
+            if (Choice({ x, y, w, h }, "Shadow quality", shadowQ, 4, sq)) { settings.shadowQuality = sq - 1; changed = true; }
+            next();
+            changed |= EffectsRow({ x, y, w, h }, settings); next(); // (#5604)
+            static const int nears[] = { 100, 200, 400 };
+            static const char* nearNames[] = { "100 m", "200 m", "400 m" };
+            int tn = 2;
+            for (int k = 0; k < 3; ++k) if (settings.treeNear == nears[k]) tn = k;
+            if (Choice({ x, y, w, h }, "Detailed trees", nearNames, 3, tn)) { settings.treeNear = nears[tn]; changed = true; }
+            next();
+            static const char* anisoNames[] = { "1x", "2x", "4x", "8x" };
+            int af = settings.terrainAniso >= 8 ? 3 : settings.terrainAniso >= 4 ? 2 : settings.terrainAniso >= 2 ? 1 : 0;
+            if (Choice({ x, y, w, h }, "Ground filtering", anisoNames, 4, af)) { settings.terrainAniso = 1 << af; changed = true; }
+            next();
+            changed |= Toggle({ x, y, w, h }, "Grass", settings.foliage); next();
             changed |= Toggle({ x, y, w, h }, "VSync (no tearing)", settings.vsync); next();
             changed |= Toggle({ x, y, w, h }, "Show FPS", settings.showFps); next(); // on every screen (#572)
             changed |= FrameCapRow({ x, y, w, h }, settings.fpsCap); next(); // (#1624) 0 = uncapped
@@ -355,7 +394,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static int waitFrames = 0; // frames it has waited (the click that started it is no binding)
             static float scroll = 0.0f;
             // (#3433) the four magic keys hide while magic is off; the ability key is always listed
-            static_assert((int)Act::MagicSight == (int)Act::Count - 5 && (int)Act::Cast == (int)Act::Count - 4 && (int)Act::SpellPrev == (int)Act::Count - 3 && (int)Act::SpellNext == (int)Act::Count - 2 && (int)Act::Ability == (int)Act::Count - 1, "the magic actions sit just before the ability key");
+            static_assert((int)Act::MagicSight == (int)Act::Count - 9 && (int)Act::Cast == (int)Act::Count - 8 && (int)Act::SpellPrev == (int)Act::Count - 7 && (int)Act::SpellNext == (int)Act::Count - 6 && (int)Act::Ability == (int)Act::Count - 5, "the magic actions sit just before the ability and nudge keys");
             std::vector<Act> acts; // (#1249, #1253, #2596, #3433) no keys for a feature that isn't there; the ability key always shows
             for (int a = 0; a < (int)Act::Count; ++a) {
                 const Act act = (Act)a;
@@ -403,7 +442,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             }
             break;
         }
-        case SettingsTab::Audio:
+        case SettingsTab::Audio: {
             changed |= Slider({ x, y, w, h }, Audio_V2() ? "Master volume" : "Volume", settings.volume, 0.0f, 1.0f, "%.2f"); next();
             if (Audio_V2()) // (#1238) the buses; the old engine has only the master volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) { changed |= Slider({ x, y, w, h }, AudioBus_Name((AudioBus)b), settings.busVolume[b], 0.0f, 1.0f, "%.2f"); next(); }
@@ -411,7 +450,26 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
                 static const char* const kSub[] = { "Off", "Important", "All" };
                 changed |= Choice({ x, y, w, h }, "Subtitles", kSub, 3, settings.subtitles); next();
             }
+            // (#3134) voice chat: what we hear, the mic (off until turned on here), and the push-to-talk key or button
+            changed |= Toggle({ x, y, w, h }, "Hear players", settings.voiceIncoming); next();
+            changed |= Toggle({ x, y, w, h }, "Microphone", settings.voiceMicEnabled); next();
+            static bool waiting = false; // for the next key or button, as on the Keys tab (Back is not drawn meanwhile)
+            const bool waited = waiting;
+            if (Button({ x, y, w, h }, waiting ? "press a key... (Esc or click keeps the old one)" : TextFormat("Push to talk: %s", PlayerInput_KeyName(settings.voicePttKey)))) waiting = true;
+            next();
+            if (waited) { // (not the frame of the click that started it)
+                const bool esc = IsKeyPressed(KEY_ESCAPE);
+                const int code = esc ? -1 : PlayerInput_PressedCode();
+                const bool bind = Menu_VoiceKeyAllowed(code);
+                if (bind) { settings.voicePttKey = code; changed = true; }
+                // A left click cancels, on its release: cancelled on the press, the release on this row would re-arm it.
+                if (esc || bind || IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) waiting = false;
+                settingsContentBottom = y;
+                if (changed) { Settings_Apply(); Settings_Save(); }
+                return false;
+            }
             break;
+        }
         case SettingsTab::Gameplay: {
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
@@ -464,6 +522,9 @@ void Settings_Load() {
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
             if (HudPosApply(settings, key, v)) continue; // (#575)
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
+            if (!strcmp(key, "voicemic")) { settings.voiceMicEnabled = v != 0.0f; continue; } // (#3134)
+            if (!strcmp(key, "voicepttkey")) { settings.voicePttKey = Menu_VoiceKeyAllowed((int)v) ? (int)v : 0; continue; } // (#3134)
+            if (!strcmp(key, "voicein")) { settings.voiceIncoming = v != 0.0f; continue; } // (#3134)
             if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
@@ -497,7 +558,12 @@ void Settings_Load() {
             else if (!strcmp(key, "xprate")) settings.xpRate = std::clamp((float)v, 0.5f, 5.0f); // (#883)
             else if (!strcmp(key, "terraindetail")) { static const int kOld[] = { 0, 1, 3, 4 }; settings.terrainDetail = kOld[std::clamp((int)v, 0, 3)]; } // (the four-level numbering, before #1610)
             else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
-            else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, 0, 2); // (#4881) a missing line stays 2 (High)
+            else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, -1, 2); // (#4881) a missing line stays 2 (High)
+            else if (!strcmp(key, "ssao")) settings.ssao = v != 0.0f; // (#5604) these five: a missing line keeps the default
+            else if (!strcmp(key, "contactshadows")) settings.contactShadows = v != 0.0f;
+            else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
+            else if (!strcmp(key, "treenear")) settings.treeNear = std::clamp((int)v, 100, 400);
+            else if (!strcmp(key, "terrainaniso")) settings.terrainAniso = std::clamp((int)v, 1, 8);
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
             else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
@@ -535,12 +601,16 @@ void Settings_Save() {
       fprintf(f, "terraindetail %d\ncamerasmoothing %d\nspeedvignette %d\n", kOld[std::clamp(settings.terrainDetail, 0, 4)], settings.cameraSmoothing, settings.speedVignette ? 1 : 0); } // (terrain detail was never saved, #297)
     fprintf(f, "terraindetail5 %d\n", settings.terrainDetail); // (#1610) the five levels; after terraindetail, so it wins on load
     fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
+    fprintf(f, "ssao %d\ncontactshadows %d\nbloom %d\ntreenear %d\nterrainaniso %d\n", settings.ssao ? 1 : 0, settings.contactShadows ? 1 : 0,
+            settings.bloom ? 1 : 0, settings.treeNear, settings.terrainAniso); // (#5604)
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
     fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
     fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
     fprintf(f, "brightness %.2f\n", settings.brightness); // (#1166)
     fprintf(f, "fireflicker %d\n", settings.fireFlicker ? 1 : 0);
     fprintf(f, "reduceflashing %d\n", settings.reduceFlashing ? 1 : 0);
+    fprintf(f, "voicemic %d\nvoicepttkey %d\n", settings.voiceMicEnabled ? 1 : 0, settings.voicePttKey); // (#3134)
+    fprintf(f, "voicein %d\n", settings.voiceIncoming ? 1 : 0); // (#3134)
     fprintf(f, "holdtocast %d\n", settings.holdToCast ? 1 : 0); // (#2923)
     fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
@@ -586,6 +656,76 @@ int Display_MonitorHz() {
     return hz > 0 ? hz : 60;
 }
 
+void Settings_FillMin(GameSettings& s) {
+    s.terrainDetail = 0;     // Low
+    s.shadowQuality = -1;    // Minimal: no sun shadow maps (#5604, user 2026-12-22)
+    s.ssao = false;
+    s.contactShadows = false;
+    s.bloom = false;
+    s.treeNear = 100;
+    s.terrainAniso = 1;
+    s.antiAliasing = 0;      // Off: no MSAA, FXAA or TAA
+    s.renderScale = 100;     // full resolution (ruling, #5170)
+    s.grass = false;         // decorative only; trees, bushes and stones are harvestable and always drawn (#5170)
+    s.cameraSmoothing = 0;   // Off
+}
+
+bool Settings_MinPreset() {
+    static const bool on = [] {
+        const char* e = getenv("RAYLIBGAME_SETTINGS");
+        if (!e || !e[0]) return false;
+        if (!strcmp(e, "min")) return true;
+        LOG_WARN("Settings", "RAYLIBGAME_SETTINGS=%s is unknown (only min): ignored", e);
+        return false;
+    }();
+    return on;
+}
+
+// (#5604) The shadow level in effect (-1 Minimal .. 2): RAYLIBGAME_SHADOW_QUALITY=N over the setting, then
+// RAYLIBGAME_SHADOWS_MINIMAL: 1 forces Minimal, 0 forces at least Low (the A/B against a setting or preset that has Minimal).
+static int ShadowLevelInEffect(int setting, const char* quality, const char* minimal) {
+    int level = quality && quality[0] ? atoi(quality) : setting;
+    if (minimal && minimal[0] == '1') return -1;
+    if (minimal && minimal[0] == '0') level = std::max(level, 0);
+    return std::clamp(level, -1, 2);
+}
+
+// The preset is laid over a copy: `settings` stays the player's, so settings.txt never holds the preset's values.
+void Settings_ApplyGraphics() {
+    GameSettings s = settings;
+    if (Settings_MinPreset()) Settings_FillMin(s);
+    grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
+    { const int level = ShadowLevelInEffect(s.shadowQuality, getenv("RAYLIBGAME_SHADOW_QUALITY"), getenv("RAYLIBGAME_SHADOWS_MINIMAL")); // (#4881)
+      Scene_SetShadowQuality(level); Scene_SetShadowsMinimal(level < 0); }
+    SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom); // (#5604) their env switches win
+    gTreeNearDistance = (float)s.treeNear;                         // (#5604) RAYLIBGAME_TREE_NEAR wins
+    TerrainLayers_SetAniso(s.terrainAniso);                        // (#5604) RAYLIBGAME_TERRAIN_ANISO wins
+    { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(s.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
+    lodSettings.preloadRadius = s.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
+    // (#1924) Low and Medium shade terrain past 150 m the cheap way (#1610 item 4; detail maps are gone by 120 m). GUESS:
+    // the 2060-class laptop's terrain pass is pixel-bound at the horizon; Balanced and up keep the full shader.
+    lodSettings.farCheapFrom = s.terrainDetail <= 1 ? 150.0f : 0.0f;
+    { static const int kCurve[] = { 5, 0, 4 }; SceneTarget_SetTonemap(kCurve[std::clamp(s.tonemap, 0, 2)]); } // (#131, #3712) Clip, Knee, ACES -> the renumbered shader modes
+    SceneTarget_SetBrightness(s.brightness); // (#1166)
+    { const int aa = s.terrainDetail == 0 ? 0 : std::clamp(s.antiAliasing, 0, 4); SceneTarget_SetAntiAliasing(aa == 3 ? 4 : aa == 2 ? 2 : 0, aa == 1, aa == 4); } // (#1610; #302: Low = off)
+    SceneTarget_SetRenderScale(std::clamp(s.renderScale, 50, 100) / 100.0f); // (#3383)
+    { const float kScale[] = { 1.0f, 0.5f, 1.0f, 2.4f }; const int k = std::clamp(s.cameraSmoothing, 0, 3); player.eyeSmoothing = k > 0; player.eyeSmoothScale = kScale[k]; } // #168
+}
+
+// Read back from what draws, so a bench (no settings.txt), the env overrides and the command line's flags show as they are.
+void Settings_PrintInEffect() {
+    int samples = 0; bool fxaa = false, taa = false; float scale = 1.0f; int tonemap = 0;
+    SceneTarget_InEffect(samples, fxaa, taa, scale, tonemap);
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d ssao=%d contact_shadows=%d bloom=%d tree_near=%g terrain_aniso=%d\n",
+           Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
+           foliageEnabled ? 1 : 0, grassEnabled ? 1 : 0, samples, fxaa ? 1 : 0, taa ? 1 : 0, (int)lroundf(scale * 100.0f),
+           player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap,
+           ssao ? 1 : 0, contact ? 1 : 0, bloom ? 1 : 0, Trees_NearDistance(), TerrainLayers_Aniso());
+    fflush(stdout);
+}
+
 void Settings_Apply() {
     player.mouseSensitivity = kDefaultMouse * settings.mouseSensitivity;
     ship.mouseSensitivity = kDefaultShipMouse * settings.mouseSensitivity;
@@ -595,13 +735,7 @@ void Settings_Apply() {
     for (int b = 1; b < (int)AudioBus::Count; ++b) Audio_SetBusVolume((AudioBus)b, settings.busVolume[b]); // (#1238)
     Subtitles_SetLevel((SubtitleLevel)std::clamp(settings.subtitles, 0, 2)); // (#1244)
     UiPalette_Set((ColorVision)std::clamp(settings.colorVision, 0, 2)); // (#1432)
-    foliageEnabled = settings.foliage;
-    { int sq = settings.shadowQuality; if (const char* e = getenv("RAYLIBGAME_SHADOW_QUALITY"); e && e[0]) sq = atoi(e); Scene_SetShadowQuality(sq); } // (#4881) the env var: A/B captures
-    { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(settings.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
-    lodSettings.preloadRadius = settings.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
-    // (#1924) Low and Medium shade terrain past 150 m the cheap way (#1610 item 4; detail maps are gone by 120 m). GUESS:
-    // the 2060-class laptop's terrain pass is pixel-bound at the horizon; Balanced and up keep the full shader.
-    lodSettings.farCheapFrom = settings.terrainDetail <= 1 ? 150.0f : 0.0f;
+    Settings_ApplyGraphics();
     if (Headless()) { FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz); } // #326: a server (hidden window) ticks at the sim rate: vsync never throttles a hidden window, so "uncapped" spun a core
     else {
     if (settings.vsync) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT);
@@ -610,13 +744,8 @@ void Settings_Apply() {
     { const int fps = EffectiveFpsCap(settings.fpsCap, gSettingsOpen);
       FramePacer_SetTarget(fps); SetFrameTarget(fps, settings.vsync ? Display_MonitorHz() : 0); } // (#545) the budget's target
     }
-    { static const int kCurve[] = { 5, 0, 4 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131, #3712) Clip, Knee, ACES -> the renumbered shader modes
-    SceneTarget_SetBrightness(settings.brightness); // (#1166)
-    { const int aa = settings.terrainDetail == 0 ? 0 : std::clamp(settings.antiAliasing, 0, 4); SceneTarget_SetAntiAliasing(aa == 3 ? 4 : aa == 2 ? 2 : 0, aa == 1, aa == 4); } // (#1610; #302: Low = off)
-    SceneTarget_SetRenderScale(std::clamp(settings.renderScale, 50, 100) / 100.0f); // (#3383)
     player.smoothMotion = settings.reduceMotion;
     gDoubleTapDodge = settings.doubleTapDodge; // (#1218)
-    { const float kScale[] = { 1.0f, 0.5f, 1.0f, 2.4f }; const int k = std::clamp(settings.cameraSmoothing, 0, 3); player.eyeSmoothing = k > 0; player.eyeSmoothScale = kScale[k]; } // #168
     player.speedVignette = settings.speedVignette;
 }
 
@@ -930,6 +1059,8 @@ MenuResult Menu_Main() {
     return r;
 }
 
+bool Menu_SettingsOpen() { return gSettingsOpen; }
+bool Menu_VoiceKeyAllowed(int code) { return code > 0 && code != kMouseBinding + MOUSE_BUTTON_LEFT; }
 void Menu_ResetPause() { pausePage = Page::Main; }
 bool Hud_ArrangeOn() { return gHudArrange; }
 void Hud_ArrangeSet(bool on) { const bool was = gHudArrange; gHudArrange = on; if (was && !on) Settings_Save(); }
@@ -977,7 +1108,80 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
+    GameSettings s; s.terrainDetail = 4; s.shadowQuality = 2; s.antiAliasing = 4; s.renderScale = 50; s.fov = 90.0f; s.volume = 0.7f; s.vsync = false;
+    Settings_FillMin(s);
+    EXPECT_EQ(s.terrainDetail, 0); EXPECT_EQ(s.shadowQuality, -1); EXPECT_EQ(s.antiAliasing, 0);
+    EXPECT_FALSE(s.ssao); EXPECT_FALSE(s.contactShadows); EXPECT_FALSE(s.bloom); // (#5604)
+    EXPECT_EQ(s.treeNear, 100); EXPECT_EQ(s.terrainAniso, 1);
+    EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
+    EXPECT_TRUE(s.foliage); // the player's option is left alone
+    EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
+}
+TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and stones follow foliageEnabled
+    const GameSettings saved = settings;
+    const auto savedLod = lodSettings;
+    const int savedShadows = Scene_ShadowQuality();
+    const bool savedGrass = grassEnabled, savedFoliage = foliageEnabled;
+    foliageEnabled = true; settings.foliage = false;
+    Settings_ApplyGraphics();
+    EXPECT_TRUE(foliageEnabled);
+    EXPECT_FALSE(grassEnabled);
+    settings = saved; Settings_ApplyGraphics();
+    lodSettings = savedLod; Scene_SetShadowQuality(savedShadows); grassEnabled = savedGrass; foliageEnabled = savedFoliage;
+}
+TEST(Settings, TheNewQualityOptionsDefaultToOn) { // (#5604) without the preset nothing changes
+    const GameSettings s;
+    EXPECT_TRUE(s.ssao); EXPECT_TRUE(s.contactShadows); EXPECT_TRUE(s.bloom);
+    EXPECT_EQ(s.treeNear, 400); EXPECT_EQ(s.terrainAniso, 8); EXPECT_EQ(s.shadowQuality, 2);
+}
+TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const bool savedFlags = gSunShutFlags; // applying Minimal below asks for the sun flags
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_5604";
+    fs::create_directories(dir);
+    fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
+    settings.shadowQuality = -1; settings.ssao = false; settings.contactShadows = true; settings.bloom = false; settings.treeNear = 200; settings.terrainAniso = 4;
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_ApplyGraphics();
+    EXPECT_EQ(settings.shadowQuality, -1); EXPECT_EQ(settings.treeNear, 200); // applying never writes back into the settings
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.shadowQuality, -1); EXPECT_FALSE(settings.ssao); EXPECT_TRUE(settings.contactShadows); EXPECT_FALSE(settings.bloom);
+    EXPECT_EQ(settings.treeNear, 200); EXPECT_EQ(settings.terrainAniso, 4);
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved; Settings_ApplyGraphics();
+    gSunShutFlags = savedFlags;
+}
+TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
+    EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);
+    EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, "0"), 0);
+    EXPECT_EQ(ShadowLevelInEffect(2, nullptr, "1"), -1);
+    EXPECT_EQ(ShadowLevelInEffect(-1, "2", nullptr), 2);
+    EXPECT_EQ(ShadowLevelInEffect(2, "-1", nullptr), -1);
+    const GameSettings saved = settings;
+    const bool savedFlags = gSunShutFlags;
+    gSunShutFlags = false;
+    const uint32_t before = gSunShutRefresh;
+    settings.shadowQuality = -1; Settings_ApplyGraphics();
+    EXPECT_TRUE(Scene_ShadowsMinimal()); EXPECT_TRUE(gSunShutFlags.load()); EXPECT_EQ(gSunShutRefresh.load(), before + 1);
+    settings.shadowQuality = 2; Settings_ApplyGraphics();
+    EXPECT_FALSE(Scene_ShadowsMinimal()); EXPECT_EQ(Scene_ShadowQuality(), 2);
+    settings.shadowQuality = -1; Settings_ApplyGraphics();
+    EXPECT_EQ(gSunShutRefresh.load(), before + 1); // the flags stay baked: no second remesh
+    settings = saved; Settings_ApplyGraphics();
+    gSunShutFlags = savedFlags;
+}
+TEST(Settings, GrassIsOnByDefault) { EXPECT_TRUE(GameSettings{}.grass); } // (#5170)
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
+TEST(Menus, PushToTalkIsNeverTheLeftMouseButton) { // (#3134)
+    EXPECT_FALSE(Menu_VoiceKeyAllowed(kMouseBinding + MOUSE_BUTTON_LEFT));
+    EXPECT_FALSE(Menu_VoiceKeyAllowed(0)); EXPECT_FALSE(Menu_VoiceKeyAllowed(-1));
+    EXPECT_TRUE(Menu_VoiceKeyAllowed(KEY_LEFT_ALT)); EXPECT_TRUE(Menu_VoiceKeyAllowed(kMouseBinding + MOUSE_BUTTON_SIDE));
+}
 TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
 TEST(Menus, HudWidgetTogglesDefaultToOn) { EXPECT_TRUE(GameSettings{}.showHotbar); EXPECT_TRUE(GameSettings{}.showVitals); EXPECT_TRUE(GameSettings{}.showMinimap); EXPECT_TRUE(GameSettings{}.showToasts); } // (#575)
 TEST(Menus, ShadowQualityDefaultsToHighAndLowDropsTheWideCascade) { // (#4881)

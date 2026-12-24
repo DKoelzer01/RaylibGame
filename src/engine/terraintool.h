@@ -72,6 +72,7 @@ bool TerrainTool_DigAt(Planetoid& p, Vector3 local);              // tests: dig 
 bool TerrainTool_HarvestNearest(Planetoid& p, Vector3 local, bool tree, bool stone = false); // tests: fell / harvest the nearest plant (or pick up stones)
 void TerrainTool_Draw3D();                                // inside BeginMode3D (Scene::onDraw3D)
 void TerrainTool_ForgetWorld();                           // drop the hit and plant pointers into a world being unloaded (#902)
+int64_t TerrainTool_OwedWaterUm();                        // (#5947) bucket water no save has taken back yet
 bool TerrainTool_TestVein(Planetoid& body, Vector3 homeDir); // --test-vein (#207): a deposit mined 93% by hand comes loose
 void TerrainTool_DrawHUD();                               // 2D, after the scene
 
@@ -125,6 +126,8 @@ int TerrainTool_HitsToFell(const Plant& plant, const ToolSpec& tool);
 // Set while joined (#335): a plant that comes down is a request (body, plant id); the server removes it for everyone and
 // credits the drops (deltas), and its removal comes back (TerrainTool_PlantRemoved).
 inline std::function<void(Planetoid& p, uint64_t plantId)> gPlantRequest;
+// (#5305) Set by the game while joined: planting the sapling in hand at a body-local ground point is a request to the server.
+inline std::function<void(Planetoid& p, Vector3 localGround)> gSaplingRequest;
 // The server's removal of a plant (#335): gone here too, at its time (regrowth runs on the shared clock); `mine`: this
 // client felled it (the toast and the sound of its drops).
 void TerrainTool_PlantRemoved(Planetoid& p, uint64_t plantId, double when, bool mine);

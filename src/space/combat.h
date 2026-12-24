@@ -43,6 +43,7 @@ struct DamageEvent {
     bool fromBehind = false;      // landed on the target's back (a slash bleeds)
     bool fromFront = false;       // (#1227) came at the target's face (a front shield can take it)
     bool crit = false; // (#3356) rolled a critical hit: amount and extraAmount are already multiplied
+    uint8_t shot = 0; // (#3907) a creature's shot: 1 stone, 2 spear, 3 dart (ProjKind + 1); 0 not a shot. Only names the caption.
 };
 
 struct DamageResult {
@@ -120,6 +121,7 @@ void Combat_DrawGraves(Scene& world);
 void Combat_Reset();                          // a new world: no graves
 void Combat_Save(FILE* f);
 bool Combat_LoadLine(const char* tok, FILE* f);
+void Combat_LoadDone(int64_t savedAt);       // (#3553) shift owned graves' decay clocks by the time since savedAt (0: unknown, none)
 
 // ---- Graves in multiplayer (#804; the user's rules, 2026-11-18 on #337) ----
 // death_drops (a server setting, --death-drops): by the world's difficulty (single player's rules, #165), keep everything,

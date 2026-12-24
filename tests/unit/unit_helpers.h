@@ -25,10 +25,10 @@ std::string ScratchDir();
 // needs elevation, so it returns NULL on the Windows dev PC (#2866). Null only if the temp dir is unwritable.
 FILE* ScratchFile();
 
-// A Scene for code that only reads its plain fields (renderOrigin, objects). Scene's constructor loads shaders and
-// meshes and needs a GL context, which Tier 1 never opens; this is zero-filled storage reinterpreted as a Scene, whose
-// constructor never ran. Use it only for functions that read renderOrigin and the like, never for anything that touches
-// GL resources, strings or containers of the scene.
+// A Scene for code that only reads its plain fields (renderOrigin, objects). Scene's normal constructor loads shaders
+// and meshes and needs a GL context, which Tier 1 never opens; this one is built with Scene::NoGpu (#3560): the members
+// have their default values and no GPU object exists. One Scene shared by the whole process, never destroyed. Never use
+// it for anything that touches GL resources.
 Scene& FieldOnlyScene();
 
 } // namespace UnitTest

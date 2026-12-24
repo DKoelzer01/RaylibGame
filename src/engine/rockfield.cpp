@@ -7,6 +7,9 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 
 namespace {
 // The same Fibonacci sphere as the existing province-field test in strata.cpp.
@@ -69,5 +72,33 @@ TEST(RockField, DepositHostFollowsProvince) {
         }
     }
     EXPECT_GT(checked, 50) << "too few checked";
+}
+
+// #3678: the strata column (province, hard share, offset, thickness) on seed 42 against one golden, so a change to the rock
+// under a place is a deliberate one (ErosionParamsKey does not hash strata code). Directions are integer points on the
+// surface of a cube, normalised (no libm in choosing them); offset and thickness are hashed in whole centimetres.
+TEST(RockField, ColumnMatchesOneGoldenOnEveryPlatform) {
+    PlanetField f(42u, 32000.0f, false);
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](int32_t v) { for (int b = 0; b < 4; ++b) h = (h ^ (((uint32_t)v >> (8 * b)) & 0xFF)) * 1099511628211ull; };
+    int seen[4] = {};
+    constexpr int N = 6;
+    for (int x = -N; x <= N; ++x)
+        for (int y = -N; y <= N; ++y)
+            for (int z = -N; z <= N; ++z) {
+                if (std::max({ std::abs(x), std::abs(y), std::abs(z) }) != N) continue;
+                const StrataColumn c = f.strataColumn(Vector3Normalize({ (float)x, (float)y, (float)z }));
+                ASSERT_LE(c.province, 3);
+                ++seen[c.province];
+                mix(c.province);
+                mix(c.hardShare);
+                mix((int32_t)std::lround(c.offset * 100.0f));
+                mix((int32_t)std::lround(c.thick * 100.0f));
+            }
+    printf("column probe hash %016llx, provinces %d %d %d %d\n", (unsigned long long)h, seen[0], seen[1], seen[2], seen[3]);
+    for (int k = 0; k < 4; ++k) EXPECT_GT(seen[k], 0) << "province " << k << " is not in the sample: the golden does not cover it";
+    constexpr uint64_t kGolden = 0xaba9d2103ea87801ull; // Linux GCC (sandbox)
+    EXPECT_EQ(h, kGolden) << "(#3678) one CI leg only: the platforms' strata column differs; both: a deliberate strata change, "
+                             "update the constant (and take a new kErosionBakeVersion)";
 }
 #endif

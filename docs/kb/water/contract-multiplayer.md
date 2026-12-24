@@ -1,37 +1,37 @@
 ---
 id: water.contract-multiplayer
-title: "Water and multiplayer: fluids are not replicated"
+title: "Water and multiplayer: lockstep is ruled, not yet wired"
 kind: contract
 area: water
 areas: [water, ui-ux]
 topics: [multiplayer, netcode, fluids, server]
-sources: [src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:GpuInit, "#333", "#654", "#968", "docs/notes/architecture.md Fluids"]
-paths: [src/engine/fluid.cpp, src/space/net.cpp, src/space/hostserver.cpp]
+sources: ["docs/notes/decisions.md:1466", src/engine/fluid.cpp:Fluid::NoteStamp, src/engine/fluid.cpp:Fluid::StepToTick, src/engine/netproto.h, src/space/hostserver.cpp:HostFluidFoci, "#333"]
+paths: [src/engine/fluid.cpp, src/engine/fluid.h, src/engine/netproto.h, src/space/netclient.cpp, src/space/hostserver.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
-status: reviewed
+verified: 2026-12-22 dd25b264 kbpilot fact-check
+status: draft
 ---
-**Today (staging):** no file under `src/space/net*` or `src/space/hostserver*` uses `Fluid::` or `WaterField::`
-(code_grep, 2026-12-04). Each process runs its own fluid simulation from its own terrain edits and inputs. A pour, a
-take or a dam on one machine is not sent as fluid state. Multiplayer fluid is #333 (multiplayer fluid simulation on the
-server), open, Backlog.
+**Today (staging):** clients do not share water. `netclient.cpp` and `hostserver.cpp` send and handle no fluid
+message; each process steps its own water. Terrain edits are replicated, and `ApplyTerrainEdits` calls
+`Fluid::OnTerrainEdit`. A pour or take on one machine is not sent.
 
-**What exists for it:**
-- The CPU kernel (#654), the only water kernel since the GPU sim was deleted (#4907), so a headless server steps the
-  same water as every client (`water.cpu-only-fluid-sim`).
-- Terrain edits are replicated by the netcode, and each side's `ApplyTerrainEdits` calls `Fluid::OnTerrainEdit`.
+**Built, not wired:** `Fluid::StateHash`; the stamp clock (`LockstepTick`, `StepToTick`, `NoteStamp`); `Capture` /
+`Restore`; messages FluidStamp, FluidMismatch, FluidResyncWant, FluidState, FluidAction and `MsgTerrainEdit.fluidTick`
+(netproto only). The host's focus source (`HostFluidFoci`) is live, for far-skip. The lockstep tick grid runs only with
+`RAYLIBGAME_FLUID_LOCKSTEP`.
 
-**What each side can rely on:**
-- Netcode: `Fluid::` calls are local and main-thread; none blocks on the network.
-- Water: nothing in the protocol depends on fluid state, so a fluid change needs no `kNetProtocol` bump today. A change
-  that starts sending fluid state does (reserve the number in `tools/ci/protocol_reservations.txt`).
+**Ruled (user 2026-12-12; decisions.md:1466-1473), the unwired part not built:**
+- deterministic lockstep, not host streaming: every machine runs the same water from the same tick-stamped actions
+  (Take, Pour, sources, pumps); input delay 4 ticks (100 ms); state hash every 40 ticks; resync from a host snapshot;
+- a machine that can't keep up is resynced up to 3 times a minute, then removed; no lite-water mode;
+- far-skip and quiet bricks stay on, with the same choices on every machine;
+- the factory stays host-run; wheel and pump effects reach water as host actions;
+- between stamps a joined client runs on its own clock and does not stall (decisions.md:1597).
 
-**Direction, not yet a plan:** #333's title gives it: the simulation runs on the server and active water is streamed
-to clients. The owner's recommendation (2026-12-04, not ruled by the user): the server is authoritative and runs the
-CPU kernel; `Take`, `Pour` and `AddSource` become requests the server answers (the amount gained comes from the
-server); clients draw streamed bricks and do not step them. Not decided: the wire format (bricks or deltas), the
-streaming radius, and how buckets, pumps and swimming read water between updates. A spec in this area starts with a
-plan comment on #333 and the user's OK.
+decisions.md:683 and the #333 title (server-authoritative, streamed bricks) are older and replaced.
 
-Do not: write a spec that assumes two clients see the same simulated water.
+**Protocol:** a change to a fluid message, or to what `StateHash` returns, needs a protocol file,
+`src/engine/protocol/<issue>-<slug>.txt` (`core.versioned-numbers`).
+
+Do not: design host-streamed water, or assume two clients see the same water today.

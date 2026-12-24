@@ -23,4 +23,4 @@ If broken: a worker calling `ArtModelFor` races the registry (a rare crash or wr
 dangles once models.txt is edited while the game runs.
 
 The plot hooks `gPartArtModel`/`gPartArtModelOf` call `ArtModelFor` on a cache miss, so they rely on plot meshing
-being main-thread: today `Plot::rebuildDirty` -> `buildSection` makes GL calls (inferred). Never move it to a worker.
+being main-thread: today `PlotSet::meshDirty` / `Plot::rebuildDirty` -> `buildSection` makes GL calls (inferred). Never move it to a worker.

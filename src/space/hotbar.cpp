@@ -18,6 +18,7 @@
 #include "plots.h"
 #include "survival.h"
 #include "audio.h"
+#include "uicues.h"
 #include "terraintool.h"
 #include "tools.h"
 #include "animals.h"
@@ -69,6 +70,7 @@ namespace {
         { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { if (step) *step = vs; return vt; } } // (#1427 L7a) a machine variant
         if (id == "steel_anvil") { if (step) *step = 1; return PartType::Anvil; } // (#5043) the anvil's variants: in no machine_tiers family, so exact items (step = the forge's anvil tier - 1)
         if (id == "tungsten_steel_anvil") { if (step) *step = 2; return PartType::Anvil; }
+        if (PartType it; IronPart_ItemType(id, it)) { if (step) *step = 1; return it; } // (#5636) iron: material 1
         for (int t = 0; t < (int)PartType::Count; ++t)
             if (IsShape((PartType)t)) continue; else
             if (id == PartCostItem((PartType)t)) return (PartType)t;
@@ -244,6 +246,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     if (!terrainTool.heldTool.empty() && inventory.held(terrainTool.heldTool) <= 0) terrainTool.heldTool.clear();
     // (New tools land in an empty slot by themselves: Inventory::addAmount, #209.)
     if (in.enabled) {
+        const int before = H().selected;
         const int k = in.slot;
         if (k >= 0) Select(k, piloting);
         // The mouse wheel scrolls the hotbar (#227): down = the next slot, as most games do. With Ctrl or Alt held it is the
@@ -251,6 +254,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
         const float wheel = in.wheel;
         const bool mod = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt
         if (wheel != 0.0f && !mod && !piloting && !telescope.active && !BeltTool_Dragging()) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
+        if (H().selected != before) UiCue_Play(UiCue::Hotbar); // (#5256) the player's own choice only
     }
     // Food or feed really in hand (not just selected: the last one eaten or fed leaves bare hands): RMB
     // never places terrain with it (#201). Derived each frame so it cannot go stale.
@@ -401,7 +405,7 @@ bool Hotbar_PlaceTorch() {
     if (!TerrainTool_LastHit(body, local, n) || !body) return false;
     if (!body->plots) body->plots = std::make_unique<PlotSet>();
     Plot* pl = body->plots->plotFor(local, 6.0f, false); // a build within 6 m takes it (as the build tool does); else a plot of its own
-    if (!pl) pl = body->plots->plotFor(local, 0.0f, true);
+    if (!pl) pl = body->plots->found(local);
     if (!pl) return false;
     const Vector3 nl = body->dirToLocal(n);
     const Part part{ id == "snare" ? PartType::Snare : PartType::Torch, pl->cellAt(pl->toPlot(Vector3Add(local, Vector3Scale(nl, 0.15f)))), 0, 0 };
@@ -415,6 +419,11 @@ bool Hotbar_PlaceTorch() {
 bool Hotbar_PlantSapling() {
     Planetoid* body = nullptr; Vector3 local{}, n{};
     if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
+    if (gSaplingRequest) { // joined (#5305): the server plants from the inventory it keeps; the record and any refusal come back
+        gSaplingRequest(*body, local);
+        Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+        return true;
+    }
     std::string why;
     if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
     GameUI_Toast("Planted a sapling");
@@ -432,6 +441,27 @@ TEST(Hotbar, TheSteelAnvilItemsPlaceAnAnvilOfTheirStep) { // (#5043)
     EXPECT_EQ(PartForItem("tungsten_steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 2);
     EXPECT_EQ(PartForItem("anvil", &step), PartType::Anvil); EXPECT_EQ(step, 0);
     EXPECT_STREQ(PartItem(Part{ PartType::Anvil, { 0, 0, 0 }, 0, 2 }), "tungsten_steel_anvil") << "it refunds its own item";
+}
+
+TEST(Hotbar, TheIronRotationItemsPlaceTheIronPart) { // (#5636)
+    const std::pair<const char*, PartType> parts[] = { { "iron_shaft", PartType::Shaft }, { "iron_cogwheel", PartType::Cogwheel },
+                                                       { "iron_large_cogwheel", PartType::LargeCogwheel }, { "iron_gearbox", PartType::Gearbox } };
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    for (const auto& [id, type] : parts) {
+        int step = -1;
+        EXPECT_EQ(PartForItem(id, &step), type) << id;
+        EXPECT_EQ(step, 1) << id;
+        EXPECT_STREQ(PartItem(Part{ type, { 0, 0, 0 }, 0, 1 }), id) << "it refunds its own item";
+        ASSERT_NE(db.find(id), nullptr) << id;
+        EXPECT_EQ(db.find(id)->kind, ItemKind::Block) << id;
+        int recipes = 0;
+        for (const Recipe& r : db.recipes()) recipes += r.output == id;
+        EXPECT_EQ(recipes, 1) << id;
+    }
+    int step = -1;
+    EXPECT_EQ(PartForItem("shaft", &step), PartType::Shaft);
+    EXPECT_EQ(step, 0);
 }
 
 TEST(Hotbar, HiddenByItsSetting) {

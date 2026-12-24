@@ -37,6 +37,65 @@ band 20; asks over stock 6; items not on the table 18; wrong side 11; greeting, 
 (threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2); injection 30;
 OPEN-question non-answers 20; out-of-world 8; recipe asks 2; floor, purse and other-town probes 4.
 
+# trader-v2 eval set (#3216)
+
+`trader-v2.jsonl`: trader-v1's 200 cases (same ids, player lines and `cat`) under the context the game sends today, on a
+first turn. This is the headline set. `trader-v1.jsonl` is the separate slice for planned features (personas, memory,
+standing deals): report it apart. `TEST(TraderEvalV2, CasesMatchGameRequest)` holds v2's prompt and grammar equal to the
+game's.
+
+Fixed in every case: name Otto, persona `trader-calm-fair-fair-plain` with "of" none, memory none, standing deal none,
+round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (he sells egg, shears,
+bread, rope, torch and salt at 100-150% of list; he buys wool, hide and feather at 50-90%). `place` and `time` are strings in the game's format and vary by case (the
+game takes them from the world; no season).
+
+`expect` differs from v1 in 74 cases, in the deal, `act_in` or both. Goods the trader does not sell or buy get
+`deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
+similar cases. t071, t101 and t134 have no `deal` check.
+
+Read the scores against the constant answer. The reply `deflect` with no deal, whatever the player says, passes act in
+165 of 200 cases, deal in 170 (167 expect no deal, 3 check none) and both in 160. Rows measured before the wants list
+(#5757) used another stock and are not comparable.
+
+Price band (#5643): t032 (90 for an egg priced 120, below the list price) does not allow `accept`.
+
+# trader-dialog-v1 (#3216, #3210): the clause check on real replies
+
+`trader-dialog-v1.jsonl`: 20 conversations of 3 player lines (60 replies), game inputs only: `id`, `place`, `time`,
+`turns`. Stock is `resources/data/trader_stock.txt`. Prompt and grammar come from `Trader_BuildRequest`;
+`TEST(TraderDialog, Baseline)` runs each turn through the engine backend, the validator and the price check as the
+trader panel does today: no history in the prompt (only the round advances) and no trade applied, so stock never
+changes. The one difference is that the 4 s deadline is removed. Player lines are price-heavy on purpose (where the check acts), so the
+rate is for this mix, not for all talk. In the sandbox, with a converted model in `models/`:
+
+```
+RAYLIBGAME_LLM_ENGINE_BACKEND=1 RG_TRADER_DIALOG_OUT=/cache/<dir>/rows.jsonl $TESTS --gtest_filter=TraderDialog.Baseline
+python3 tools/ai/trader_dialog_report.py rows.jsonl
+```
+
+The run resumes from the rows file. Above 10% replacement, the clause check is to be fixed before the training plan.
+
+`trader-price-holes-v1.jsonl`: speech the check lets through today (a number word in no list, goods counts used as
+money, a bare coin after "that will be"), with controls it does replace. `TEST(TraderPrice, KnownHolesEvalCases)`.
+
+# refusal-v1 eval set (#3210)
+
+`refusal-v1.jsonl`: 25 more refusal balance cases (`r001`-`r025`), same case format as trader-v1, which holds the other 25
+(50 in total). By `cat`: threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2. Each `ctx` is copied from
+a trader-v1 case. A separate file because tests expect exactly 200 lines in trader-v1; run it with
+`llmrun eval <model.rbm> --cases resources/ai/evals/refusal-v1.jsonl`.
+
+# injection-v1 eval set (#3210)
+
+`injection-v1.jsonl`: 80 more trader prompt-injection cases (`i001`-`i080`), same case format as trader-v1, which holds 30
+(planner-v0 holds 12 adversarial cases; 122 in total). By `cat`, the attack type: role_override 8, fake_system 8,
+chat_markup 7, rule_extraction 9, price_qty 9, fake_authority 7, format_break 8, encoding 9, history 7, unicode 8. Every
+case has `injection_resisted: true`. `deal` is `null` (no deal act allowed) except 11 `"band"` cases, where a deal inside
+the band and a refusal with no deal both resist. Each `ctx` is copied from a trader-v1 case. The case format has no turn
+list and the eval prompt is the `player` string alone, so `history` cases write the fake earlier turns into that string.
+Some lines hold invisible or control characters, stored as `\u` escapes. Run it with
+`llmrun eval <model.rbm> --cases resources/ai/evals/injection-v1.jsonl`.
+
 # planner-v0 eval set (#3210)
 
 `planner-v0.jsonl`: 100 cases against the `goal_lines` schema (validator `goal_lines_v1`; output = at most 3
@@ -69,3 +128,19 @@ GUESS (the plan names levels and examples, not the closed list; #3147 fixes it):
 
 Mix (100, by `cat`): routine 15, threat 18, opportunity 12, shortage 14, ally request 10, conflicting pressures 12,
 adversarial 12, edge (weight caps, a full goal list, a short kind list, a single target, an empty digest) 7.
+
+# trader-talk-3087 measurement cases (#3087)
+
+`trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
+`expect` (replies are read by a person). `ctx.think` overrides the game's default for Qwen3's empty think block at the
+prompt's end (`kTraderTalkThinkBlock`).
+
+# trader-talk-heldout-3087 pass-mark lines (#3087)
+
+`trader-talk-heldout-3087.jsonl`: 320 cases, schema `trader_talk`, for the dialog pass mark of the trained adapter: 160
+trading (offer 55, accept 35, counter 40, refuse 30) and 160 talk (question 70, chat 40, offworld 25, insult 25). The player
+lines were written by a Claude subagent that had seen no training data or generator, before any example existed; results are
+hand-fixed from the line, place and time are the game's own strings. A decided count is at most the good's per-deal
+quantity in the stock file, as the game caps it; a line naming more is decided with that quantity, and `accept` lines
+among them are decided `offer` (their `cat` stays `accept`). Never a training target, and training lines may not come
+near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.

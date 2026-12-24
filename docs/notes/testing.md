@@ -11,7 +11,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   - **Self-hosted on deweyserver (GPU, isolated from the LAN):** `--test-terrain-gpu` bit-exactness, headless scenarios
     (fluids, craft, skills, world), the multiplayer server and join tests, the Linux server package, and the headless
     half of the regression (`tools/regression.sh planet --only headless`, #1028; the weekly run, or add `-f regression=headless`).
-    Runs on pushes to staging/develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
+    Runs on pushes to develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
     plus the regression shards, the drawing scenarios and the pose twins); the perf budgets only on demand (`-f perf=true`, any
     tier), the GPU state sampler only with `-f gpu_state=true` (#3568); for your own branch, dispatch it: `gh workflow run
     selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests locally.
@@ -36,6 +36,8 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   never defines it). `cmake --build build/check --target game_tests` then `ctest --test-dir build/check -j 4` (or
   `build/check/bin/game_tests.exe` from the repo root); the suite stays under 30 s. Re-run `cmake build/check` after adding
   the first test block to a file. No window or GL in them (`UnitTest::FieldOnlyScene()` for code that reads only renderOrigin).
+  `IpbfBench.Cost32k`, `IpbfBench.Sleep32k` and `IpbfSleep.RestMatrixLarge` time 1 round; `RAYLIBGAME_IPBF_TIMING_ROUNDS=5`
+  restores the best of 5 (set it before quoting their ms or ratios).
 - **Scenarios (Tier 2, #870):** one file per scenario in `tests/scenarios/` (`SCENARIO("area/name") { s.step(...); }`, see
   src/space/scenario.h). `game.exe --scenario NAME` (or `tag:fluid`, `all`, `a,b`; `--scenario-list`) runs with fixed dt, lockstep
   fluids, seed 42, a scratch save dir, a heartbeat every 5 s and a low-res recording (deleted on PASS, kept on FAIL); results go
@@ -113,6 +115,11 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
 - Bench and test fixes go into the bench, not the feature (adapt the test: jump, turn, lift the camera).
 - Gate any test run on the build's exit code (`cmake --build ... > log && game.exe ...`): a failed build
   plus a stale exe runs a plain game window. Never start benches while the user playtests.
+- **Minimum preset target (Planner, revertible; 2026-12-22, board 7352, #5604).** Met when, on the budget tier at -O3 with
+  `RAYLIBGAME_SETTINGS=min` as shipped, (1) the plain mean of six rows (planet, creatures-60, horizon 2 m / 200 m / 1500 m,
+  fly) is <= 28 ms and (2) every row's mean is <= 33.3 ms. p99 is reported per row (no gate). Always the same six rows
+  (`perf/planet-view,perf/creatures-60,perf/horizon-view`, `--fps 0`), three runs, box load stated. Baseline: mean 30.46 ms
+  (planet 42.17, horizon 2 m 38.40); aim for planet <= 30.
 - Perf benches: `--bench 20 --bench-fly 60` (streaming; prints "bench: streaming:" counters, frame
   percentiles and camera drift), `--bench-walk`, `--day` (mid-morning sun; seed 42 starts at night). A
   plain planet `--bench` starts 40 m above the spawn looking along the ground (`--cam` = old offset).
@@ -166,7 +173,7 @@ Every line a session reads stays in its context and is re-read on each later tur
   the diff since merge-base(BASE, HEAD) (default BASE origin/staging), work tree included: files outside `--files`,
   the diff size, CR in `.sh` files (blocker) and mixed line endings elsewhere, debug leftovers in added lines, changes
   Claude must look at (netproto.h, save code, CMake, workflows, data, new headers) and `tools/ci/static_checks.sh`
-  (warnings only for files the diff touches). Exit 0 clean, 1 warnings, 2 blockers.
+  (warnings only for files the diff touches). A diff that removes or alters an assertion line (`EXPECT_`, `ASSERT_`, `Check(`, `expect`) in a file under `tests/` warns unless a commit message in the range has a line starting `Test-change-reason:` (#5173). Exit 0 clean, 1 warnings, 2 blockers.
 - `perl tools/usage_profile.pl [SINCE] [UNTIL]` (#1880): API-equivalent cost of the RaylibGame transcripts by main
   session vs subagent and model, calls and mean context, the context-size spread, and tool-result tokens by tool and by
   shell command type, weighted by how long they stay in context. About 1.5 min for a week.
@@ -178,9 +185,9 @@ Every line a session reads stays in its context and is re-read on each later tur
 ## CI, sandbox and agent tools
 
 - `tools/ci/quarantine_list.sh [--names]` (#2328): prints the quarantined scenarios from `tools/ci/nightly_scenarios.txt` as known-failure lines; `--names` prints only the names.
-- `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run in the deweyserver sandbox; `--dry` prints the commits and steps; a commit whose build fails is skipped.
+- `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run with `~/rg-sandbox/rb.sh` (here if executable, else over ssh on devbox); `--dry` prints the commits and steps; a commit whose build fails is skipped.
 - Self-hosted CI CPU/GPU split (#3414, `.github/CI.md`): `package`, `linux-cpu` (headless scenarios in two 45-min steps, #1367) and the regression job run on label `cpu`; `linux-gpu` (terrain bit-exactness, fluid parity) and `perf` (full tier only) run on label `gpu`; `linux-gpu` is skipped when the plan has no GPU changes (#1392).
-- GNS-skip hazard (#3435): the sandbox and code_worker builds have no GameNetworkingSockets, so a `net/*` scenario prints "SKIP: not listening" and passes: `tests_pass` on a net scenario proves nothing. Evidence for one: a hosted CI null-GL shard, a selfhosted.yml run, or a local GNS build (`tools/build_gns.sh`, `-DENABLE_GNS=ON`; card ui-ux.gotcha-net-scenario-skip-without-gns).
+- GNS-skip hazard (#3435): a plain sandbox or agent build has no GameNetworkingSockets, so a `net/*` scenario prints "SKIP: not listening" and passes. code_worker builds with GNS when `test_cmd` has `--scenario net/...` (except a unit/testwrite job built on the PC), otherwise `--no-gns`; with GNS a `tests_fail` is real and a `tests_pass` counts only if the log shows a join. Evidence for one: a hosted CI null-GL shard, a selfhosted.yml run, or a local GNS build (`tools/build_gns.sh`, `-DENABLE_GNS=ON`; card ui-ux.gotcha-net-scenario-skip-without-gns).
 - Planted-failure check (#3715): `tools/ci/planted_failures.sh GAME [OUTDIR]` runs each guarded scenario twice - clean (must PASS) and with `RAYLIBGAME_PLANT=<fault>` set (must FAIL; a scenario that still passes with its fault planted guards nothing, #3435). Faults are one-line `PlantedFault(...)` branches (`src/engine/plantedfault.h`, cold call sites only). `tools/ci/test_planted_failures.sh` tests the script with stub games. Ten guarded scenarios: combat/armour-damage, factory/drill-deposit, creatures/miner-turn, fluid/lava-water, factory/rotary-pump, saves/roundtrip, terrain/mine-fragment-yield, build/multiblock-tank-parts, ui/status-bar, fluid/mass-ledger. Runner wiring (a periodic selfhosted.yml step) is not done yet.
 - `tools/cw-wait.sh [--minutes N] <job-id>...` (#2951, default 60): waits for code_worker jobs, polling every 30 s; run it with run_in_background. Exit 0 all done, 1 deadline, 2 usage.
 - `tools/delegate.sh <envelope.md> [name]` (docs/delegates/protocol.md): runs one delegate on a Qwen4 (`DELEGATE_MODEL=auto|pc|server`, #3108); the run folder holds out/REPORT.md and delegate.log; run it with run_in_background.

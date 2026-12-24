@@ -8,7 +8,7 @@ sources: [src/engine/rotation.h, src/engine/rotationplot.h, src/engine/rotations
 paths: [src/engine/rotation.cpp, src/engine/rotation.h, src/engine/rotationparts.cpp, src/engine/rotationplot.cpp, src/engine/rotationsources.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 Mechanical power in the style of Create, solved per plot each tick (`RotationStep`, before power nets).
@@ -18,7 +18,11 @@ Mechanical power in the style of Create, solved per plot each tick (`RotationSte
 - Each source gives stress capacity, each machine asks for stress. When demand exceeds capacity the whole network slows:
   `ratio = min(1000, capacity * 1000 / demand)` permille. A machine below its minimum speed is `TooSlow` and makes no progress.
 - A network jams on a gear loop, a ratio span above `kMaxRatioSpan` (4096) or opposed directions.
-- Limits: `kMaxRpm` 256; a machine's progress is at most `kMaxProgressPermille` (4000) of its base rate.
+- Part speed limit (#5636): shafts, cogwheels and gearboxes have one, wood `kWoodLimitRpm` 128 and iron `kIronLimitRpm` 256.
+  The stress gauge has no iron variant and takes the 256 limit. Over a limit,
+  the whole network slows until its most exceeded part is at its limit, so gear ratios hold; no node is clamped alone.
+  The lower of this and the stress ratio applies, and stress counts the full nominal speed.
+- `kMaxRpm` 256 limits sources only. A machine's progress is at most `kMaxProgressPermille` (4000) of its base rate.
 - Status: Stopped, Running, Slowed, TooSlow, Idle, Jammed.
 
 **Example** (the `factory/rotation` scenario's header): a hand crank gives 256 SU at 32 RPM; a millstone asks 128 SU at
@@ -29,6 +33,10 @@ changes; the factory keeps one `RotationPlot` per plot. Sources that depend on t
 sampled on the main thread twice a second (`rotationsources.*`) and handed over as integers with
 `Factory::SetSourceRpm`. A dynamo makes `kDynamoEuPerTick` 32 EU per tick; a motor takes `kMotorEuPerTick` 16; a steam
 engine takes `kEngineSteamPerTick` 8.
+
+**Ports are derived, not saved.** `RotationPlot_Describe` computes a machine's shaft ports from its footprint cells each
+time the layout is described: every outer face along its axis, plus every outer face across it for the millstone, steam
+lab and steam assembler (#3016). Changing which faces a machine ports on needs no save or protocol change.
 
 **Machines on shafts** (`machines.txt` power `rotation`): millstone, mechanical_saw, mechanical_press, lathe, wiremill,
 trip_hammer, mixer, rotary_sieve, rotary_pump, borehole_rig, steam_lab, bellows, steam_assembler.
