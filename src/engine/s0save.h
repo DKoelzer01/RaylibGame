@@ -19,7 +19,7 @@
 
 namespace s0save {
 
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.

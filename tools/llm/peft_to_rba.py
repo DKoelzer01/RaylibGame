@@ -272,6 +272,10 @@ def main(argv=None):
         with open(args.out, "wb") as f:
             f.write(rba)
         if record is None:
+            # No probe: a stale sidecar from a previous run would bind this adapter to the wrong prompt.
+            sidecar = args.out + ".prompt.json"
+            if os.path.exists(sidecar):
+                os.remove(sidecar)
             print("peft_to_rba: no prompt_probe.json: llmrun eval will refuse this adapter without --unchecked-prompt",
                   file=sys.stderr)
         else:

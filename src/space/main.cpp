@@ -14,6 +14,7 @@
 #include <thread>
 #include <filesystem>
 #include <array>
+#include <cmath>
 #include "terrainarena.h"
 #include "caveislands.h"
 #include "underground.h"
@@ -655,11 +656,67 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
 
 int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
 
+// (#5913) resources/compute/fma_probe.comp against IEEE results, bit for bit (--test-terrain-gpu). Prints counts only:
+// the density compare below is the gate.
+static void fmaProbeGpu() {
+    ComputeProgram prog;
+    if (!prog.load("resources/compute/fma_probe.comp")) { printf("bench: fma probe: no shader\n"); return; }
+    constexpr int N = 1 << 14, R = 8;
+    std::vector<float> in(N * 4);
+    std::mt19937 rng(5913);
+    std::uniform_real_distribution<float> u(1.0f, 2.0f);
+    const auto rnd = [&]() { const float m = u(rng); return std::ldexp((rng() & 1) ? -m : m, (int)(rng() % 25) - 12); };
+    const float divisors[] = { 0.006f, 64.0f, 24.0f, 55.0f, 1000.0f, 3.0f, 0.75f, 4.0f };
+    for (int k = 0; k < N; ++k) {
+        float a = rnd(), b = (k % 4 == 1) ? divisors[(k / 4) % 8] : rnd();
+        float c = -(a * b) + std::ldexp(u(rng), -20) * (a * b);
+        if (k % 64 == 2) a = std::nextafterf(64.0f, 65.0f) * std::ldexp(1.0f, 2 * ((k / 64) % 8 - 4)); // (#1022) roots near a midpoint
+        if (k % 64 == 3) { a = std::ldexp(u(rng), -70); b = std::ldexp(u(rng), -70); c = 0.0f; }       // subnormal product
+        if (k % 64 == 4) a = 0.0f;
+        in[k * 4] = a; in[k * 4 + 1] = b; in[k * 4 + 2] = c; in[k * 4 + 3] = 0.0f;
+    }
+    ComputeBuffer bin, bout;
+    bin.create(N * 16, in.data(), false);
+    bout.create(N * R * 4, nullptr, true);
+    prog.use();
+    prog.setUint("count", (unsigned)N);
+    bin.bind(0); bout.bind(1);
+    prog.dispatch((N + 63) / 64);
+    std::vector<float> g(N * R);
+    bout.download(g.data(), N * R * 4);
+    const auto same = [](float x, float y) { return std::memcmp(&x, &y, 4) == 0; };
+    int fmaBad = 0, fmaTwice = 0, splitBad = 0, divBad = 0, sqrtBad = 0, fused = 0, sumOther = 0, subFlushed = 0, subN = 0, rawDiv = 0, rawSqrt = 0;
+    for (int k = 0; k < N; ++k) {
+        const float a = in[k * 4], b = in[k * 4 + 1], c = in[k * 4 + 2];
+        const float* r = &g[(size_t)k * R];
+        const float q = r[0]; // the GPU's own quotient: the remainder of it is what xdiv needs
+        rawDiv += !same(q, a / b);
+        const float exact = std::fma(-q, b, a);
+        volatile float qb = -q * b;
+        const float twice = qb + a;
+        if (!same(r[1], exact) && !(r[1] == 0.0f && exact == 0.0f)) { ++fmaBad; fmaTwice += same(r[1], twice); }
+        splitBad += !same(r[2], exact) && !(r[2] == 0.0f && exact == 0.0f);
+        divBad += !same(r[3], a / b);
+        sqrtBad += !same(r[4], std::sqrt(std::fabs(a)));
+        volatile float ab = a * b;
+        const float two = ab + c, one = std::fma(a, b, c);
+        const bool subnormal = ab != 0.0f && std::fabs(ab) < 1.17549435e-38f;
+        if (subnormal) { ++subN; subFlushed += r[6] == 0.0f; }
+        else if (!same(r[5], two)) { if (same(r[5], one)) ++fused; else ++sumOther; }
+        rawSqrt += !same(r[7], std::sqrt(std::fabs(a)));
+    }
+    printf("bench: fma probe: %d inputs; fma(-q,b,a) differs %d (of them equal to mul-then-add %d); split remainder differs %d; "
+           "xdiv differs %d (raw a/b %d); xsqrt differs %d (raw sqrt %d); precise a*b+c fused %d, other %d; subnormal products flushed %d of %d\n",
+           N, fmaBad, fmaTwice, splitBad, divBad, rawDiv, sqrtBad, rawSqrt, fused, sumOther, subFlushed, subN);
+    bin.destroy(); bout.destroy(); prog.unload();
+}
+
 int main(int argc, char** argv)
 {
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
+    s0world::SetMaker(s0world::PlanetMaker()); // (#4176) S0's ground is the planet; used only when s0world::Enabled()
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
     // (Line buffering is full buffering in the Windows CRT.)
@@ -1081,6 +1138,7 @@ int main(int argc, char** argv)
     if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else gTerrain3D = !gErosionPrototype; // no 3D band with erosion (the default); RAYLIBGAME_EROSION=0 keeps it
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
+    gCliffField = EnvFlag("RAYLIBGAME_CLIFF_FIELD"); // (#3678) off by default
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_DEEP")) gStrataDeep = g[0] == '1'; // #2517 A/B (underground rock field)
@@ -1089,9 +1147,9 @@ int main(int argc, char** argv)
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
     std::string steamErr; Steam_Init(steamErr); // (#323) silent failure: without Steam the game runs as before
-    // (#5170) RAYLIBGAME_SETTINGS=min, before the flags below so --lod, --preload and the like still win in benches and
+    // (#5170) RAYLIBGAME_SETTINGS=min or low (#4888), before the flags below so --lod, --preload and the like still win in benches and
     // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
-    if (Settings_MinPreset()) Settings_ApplyGraphics();
+    Settings_ApplyEnvPreset();
     PresetKnobs_ApplyEnv(); // (#4888) before the flags: --tree-dist and --grass-dist win
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
@@ -1997,6 +2055,13 @@ int main(int argc, char** argv)
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
+        // (#3678) the cliff field's switch changes the ground too
+        if (const std::string why = CliffField_JoinRefusal(gJoin.welcome.worldgen, gCliffField); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
         worldGen.seed = gJoin.welcome.seed;
         SystemDef sys;
         for (const std::string& line : gJoin.welcome.bodies) {
@@ -2120,6 +2185,7 @@ int main(int argc, char** argv)
     bool hostLoaded = false;
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
+        s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
@@ -2130,7 +2196,7 @@ int main(int argc, char** argv)
     }
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
     // (#4176) The S0 switch of a world not read from a save (a new host's too); a loaded one keeps its own.
-    if (!hostLoaded && !loadedAtStart) s0world::SetWorldSetting(s0world::kNewWorldS0);
+    s0world::StartWorldSetting(hostLoaded || loadedAtStart);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
     if (!bench) Settings_Load();
     Settings_PrintInEffect(); // (#5170)
@@ -2567,6 +2633,7 @@ int main(int argc, char** argv)
             const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
             ComputeProgram prog;
             if (!pf || !prog.load("resources/compute/terrain_test.comp")) { printf("bench: terrain gpu: no planet or shader -> FAIL\n"); return 1; }
+            fmaProbeGpu(); // (#5913) informational: which float primitive this driver rounds differently
             const int N = 1 << 20;
             std::vector<float> in(N * 4);
             std::mt19937 rng(11);
@@ -2817,7 +2884,7 @@ int main(int argc, char** argv)
                                 const double e = fabs((double)gpuB[k] - cpuB[k]);
                                 ++xIn; xWorst = std::max(xWorst, e); xOver += e > 1e-4;
                                 const float depth = pf->radius + pf->elevation(qd) - Vector3Length(q);
-                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 1.001f;
+                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 0.999f;
                             }
                         }
                 s0Pass = xBlocks > 0 && xNoStones > 0 && xOver == 0;
@@ -11665,7 +11732,7 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
-        // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
+        // (#4176) S0 water round the player, the same way. Nothing without s0world::Enabled().
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
@@ -15210,7 +15277,7 @@ int main(int argc, char** argv)
                     if (m.path.empty()) { // (#1147) a new world: the New World screen first (seed, terrain, preview), as New Game
                         if (!HostProcess_PortFree(m.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", m.port)); break; }
                         hostNewWorldReq = m; hostNewWorldPending = true;
-                        NewWorld_Open();
+                        NewWorld_Open(true);
                         gameState = 3; newWorldFrames = 0;
                         break;
                     }
@@ -15256,7 +15323,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
-                        s0world::SetWorldSetting(s0world::kNewWorldS0); // (#4176)
+                        s0world::StartWorldSetting(false, nw.s0Water); // (#4176, #6067) the New World screen's row
                         World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }
@@ -15586,6 +15653,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    s0world::Reset();     // (#4176) a window still settling is told to stop, or the join below waits for it
     WorldFingerprint_FinishWarm(); // (#2824) a quit mid-warm-up waits here: findSpawnDir's static cache is destroyed before the future
     WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }

@@ -1,7 +1,10 @@
 #include "menus.h"
+#include "gamesave.h" // (#6067)
+#include "s0world.h"
 #include "framepacer.h"
 #include "utils/logger.h"
 #include "playerinput.h"
+#include "presetknobs.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
 #include "playerrecord.h"
 #include "scene.h"
@@ -63,7 +66,7 @@ namespace {
     }
     int loggedMain = -1, loggedPause = -1;
 
-    struct SaveEntry { std::string path, name, when; fs::file_time_type time; };
+    struct SaveEntry { std::string path, name, when; fs::file_time_type time; bool s0 = false; }; // s0: (#6067) new water, and the rows are shown
     std::vector<SaveEntry> saves;
     float saveScroll = 0.0f;
 
@@ -224,6 +227,7 @@ namespace {
 bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     double deleteAsked = 0.0;
     std::string saveMessage;
+    std::string oldWaterAsk; // (#6067) the save (its name) waiting for Switch or Cancel
 
     void RefreshSaves() {
         saves.clear();
@@ -241,10 +245,33 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             char buf[64];
             std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", std::localtime(&tt));
             s.when = buf;
+            s.s0 = s0world::MenuShown() && GameSave_UsesNewWater(s.path);
             saves.push_back(s);
         }
         std::sort(saves.begin(), saves.end(), [](const SaveEntry& a, const SaveEntry& b) { return a.time > b.time; });
         saveScroll = 0.0f;
+    }
+
+    // (#6067) The Load page while a save waits to be switched back to the old water. True: the list changed.
+    bool OldWaterPage() {
+        const auto e = std::find_if(saves.begin(), saves.end(), [](const SaveEntry& v) { return v.name == oldWaterAsk; });
+        if (e == saves.end()) { oldWaterAsk.clear(); return false; }
+        const float s = Scale();
+        const int fs = (int)(26 * s);
+        const char* const lines[] = { TextFormat("Switch \"%s\" to old water?", e->name.c_str()),
+                                      "Water that moved while the new water was on may be missing or show up twice.",
+                                      "The save is backed up first." };
+        for (int i = 0; i < 3; ++i) DrawText(lines[i], (GetScreenWidth() - MeasureText(lines[i], fs)) / 2, (int)(GetScreenHeight() * 0.38f + i * 40 * s), fs, kText);
+        bool changed = false;
+        const float under = 0.38f + 130.0f * s / GetScreenHeight(); // clear of the three lines at any height
+        if (Button(Row(0, 300.0f, under), "Switch")) {
+            const std::string backup = GameSave_SetOldWater(e->path);
+            saveMessage = backup.empty() ? TextFormat("Could not switch %s: nothing was changed", e->name.c_str()) : TextFormat("%s now uses old water (backup made)", e->name.c_str());
+            changed = !backup.empty();
+            oldWaterAsk.clear();
+        }
+        if (Button(Row(1, 300.0f, under), "Cancel") || IsKeyPressed(KEY_ESCAPE)) oldWaterAsk.clear();
+        return changed;
     }
 
     // A row of choice buttons: label, then one button per option (the chosen one in brackets). True when one is picked.
@@ -670,12 +697,17 @@ void Settings_FillMin(GameSettings& s) {
     s.cameraSmoothing = 0;   // Off
 }
 
+// (#4888) Only the measured knob that is a setting; shadow map, tree and grass distance: presetknobs.h.
+void Settings_FillLow(GameSettings& s) {
+    s.bloom = false;         // user 2026-12-21
+}
+
 bool Settings_MinPreset() {
     static const bool on = [] {
         const char* e = getenv("RAYLIBGAME_SETTINGS");
         if (!e || !e[0]) return false;
         if (!strcmp(e, "min")) return true;
-        LOG_WARN("Settings", "RAYLIBGAME_SETTINGS=%s is unknown (only min): ignored", e);
+        if (strcmp(e, "low")) LOG_WARN("Settings", "RAYLIBGAME_SETTINGS=%s is unknown (only min or low): ignored", e);
         return false;
     }();
     return on;
@@ -690,10 +722,24 @@ static int ShadowLevelInEffect(int setting, const char* quality, const char* min
     return std::clamp(level, -1, 2);
 }
 
+// (#4888) Low changes only what it names: applying every GameSettings default here would also move far_cheap_from and
+// MSAA away from what a bench without the preset draws, and an A/B would credit Low with that.
+void Settings_ApplyEnvPreset() {
+    if (Settings_MinPreset()) { Settings_ApplyGraphics(); return; }
+    if (!PresetKnobs_Low()) return;
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    GameSettings s;
+    s.ssao = ssao; s.contactShadows = contact; s.bloom = bloom;
+    Settings_FillLow(s);
+    SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom);
+}
+
 // The preset is laid over a copy: `settings` stays the player's, so settings.txt never holds the preset's values.
 void Settings_ApplyGraphics() {
     GameSettings s = settings;
     if (Settings_MinPreset()) Settings_FillMin(s);
+    if (PresetKnobs_Low()) Settings_FillLow(s);
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
     { const int level = ShadowLevelInEffect(s.shadowQuality, getenv("RAYLIBGAME_SHADOW_QUALITY"), getenv("RAYLIBGAME_SHADOWS_MINIMAL")); // (#4881)
       Scene_SetShadowQuality(level); Scene_SetShadowsMinimal(level < 0); }
@@ -719,7 +765,7 @@ void Settings_PrintInEffect() {
     bool ssao = false, contact = false, bloom = false;
     SceneTarget_PostEffects(ssao, contact, bloom);
     printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d ssao=%d contact_shadows=%d bloom=%d tree_near=%g terrain_aniso=%d\n",
-           Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
+           Settings_MinPreset() ? "min" : PresetKnobs_Low() ? "low" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
            foliageEnabled ? 1 : 0, grassEnabled ? 1 : 0, samples, fxaa ? 1 : 0, taa ? 1 : 0, (int)lroundf(scale * 100.0f),
            player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap,
            ssao ? 1 : 0, contact ? 1 : 0, bloom ? 1 : 0, Trees_NearDistance(), TerrainLayers_Aniso());
@@ -1007,19 +1053,29 @@ MenuResult Menu_Main() {
         if (Button(Row(2), "Multiplayer")) mainPage = Page::Multiplayer; // (#341)
         if (Button(Row(3), "Settings")) mainPage = Page::Settings;
         if (Button(Row(4), "Exit")) r.action = MenuAction::Exit;
+    } else if (mainPage == Page::Load && !oldWaterAsk.empty()) {
+        if (OldWaterPage()) RefreshSaves();
     } else if (mainPage == Page::Load) {
         const int fs = (int)(26 * s);
         if (saves.empty()) DrawText("No saves yet", (GetScreenWidth() - MeasureText("No saves yet", fs)) / 2, (int)(GetScreenHeight() * 0.38f), fs, Fade(kText, 0.7f));
         saveScroll = std::clamp(saveScroll - GetMouseWheelMove(), 0.0f, std::max(0.0f, (float)saves.size() - 7.0f));
         const int first = (int)saveScroll;
         bool changed = false;
+        // (#6067) With a "To old water" button the rows widen: by the button, and by what the longest name and date need.
+        float oldW = 0.0f, longest = 0.0f;
+        for (const SaveEntry& v : saves) {
+            if (v.s0) oldW = (float)MeasureText("To old water", (int)(58.0f * s * 0.45f)) + 36.0f * s; // the label, its padding and the gap
+            longest = std::max(longest, (float)MeasureText(TextFormat("%s   %s", v.name.c_str(), v.when.c_str()), (int)(58.0f * s * 0.45f)));
+        }
+        const float wide = oldW > 0.0f ? oldW + std::max(0.0f, longest + (24.0f - 520.0f) * s) : 0.0f;
         for (int i = first; i < (int)saves.size() && i < first + 7; ++i) {
             const SaveEntry& e = saves[i];
             // The row: the save (click to load), then Rename, Copy and Delete (#279).
-            const Rectangle row = Row(i - first, 820.0f, 0.32f);
+            const Rectangle row = Row(i - first, 820.0f + wide / s, 0.32f);
             const float sw = 92.0f * s, gap = 8.0f * s;
-            const Rectangle main = { row.x, row.y, row.width - 3 * (sw + gap), row.height };
-            const Rectangle bRen = { main.x + main.width + gap, row.y, sw, row.height }, bCopy = { bRen.x + sw + gap, row.y, sw, row.height }, bDel = { bCopy.x + sw + gap, row.y, sw, row.height };
+            const float ow = e.s0 ? oldW : 0.0f; // (#6067)
+            const Rectangle main = { row.x, row.y, row.width - 3 * (sw + gap) - ow, row.height };
+            const Rectangle bRen = { main.x + main.width + gap + ow, row.y, sw, row.height }, bCopy = { bRen.x + sw + gap, row.y, sw, row.height }, bDel = { bCopy.x + sw + gap, row.y, sw, row.height };
             if (renaming == e.name) { // the name being typed
                 DrawRectangleRounded(main, 0.18f, 6, kHover);
                 const bool ok = SaveNameOk(renameText);
@@ -1035,6 +1091,7 @@ MenuResult Menu_Main() {
                 continue;
             }
             if (Button(main, TextFormat("%s   %s", e.name.c_str(), e.when.c_str()))) { r.action = MenuAction::LoadGame; r.path = e.path; mainPage = Page::Main; }
+            if (e.s0 && Button({ main.x + main.width + gap, row.y, ow - gap, row.height }, "To old water")) { oldWaterAsk = e.name; saveMessage.clear(); deleting.clear(); }
             if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; renameSelected = false; deleting.clear(); }
             if (Button(bCopy, "Copy")) {
                 std::string to = e.name + " copy";
@@ -1074,6 +1131,7 @@ void Menu_TestSettings(int tab, bool pause) {
 }
 void Menu_SettingsLayout(float& contentBottom, Rectangle& back) { contentBottom = settingsContentBottom; back = settingsBackRect; }
 bool Menu_TestSaves() { return TestSaveOps(); }
+void Menu_TestLoadPage(const std::string& askOldWater) { RefreshSaves(); mainPage = Page::Load; oldWaterAsk = askOldWater; saveMessage.clear(); }
 
 MenuResult Menu_Pause() {
     MenuResult r;
@@ -1117,6 +1175,59 @@ TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
     EXPECT_TRUE(s.foliage); // the player's option is left alone
     EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
+}
+TEST(Settings, TheLowPresetOnlyTurnsBloomOff) { // (#4888) its other knobs: PresetKnobs.LowPreset...
+    GameSettings s;
+    Settings_FillLow(s);
+    const GameSettings d;
+    EXPECT_FALSE(s.bloom);
+    EXPECT_EQ(s.ssao, d.ssao); EXPECT_EQ(s.contactShadows, d.contactShadows); EXPECT_EQ(s.terrainAniso, d.terrainAniso);
+    EXPECT_EQ(s.shadowQuality, d.shadowQuality); EXPECT_EQ(s.treeNear, d.treeNear); EXPECT_EQ(s.terrainDetail, d.terrainDetail);
+    EXPECT_EQ(s.antiAliasing, d.antiAliasing); EXPECT_EQ(s.renderScale, d.renderScale); EXPECT_EQ(s.grass, d.grass);
+}
+TEST(Settings, TheLowPresetTurnsBloomOffAndLeavesTheRestAlone) { // (#4888)
+    auto setEnv = [](const char* name, const char* value) { // nullptr removes the variable
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasPreset = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasBloom = getenv("RAYLIBGAME_BLOOM");
+    const std::string preset = wasPreset ? wasPreset : "", bloomEnv = wasBloom ? wasBloom : "";
+    const GameSettings saved = settings;
+    const auto savedLod = lodSettings;
+    const int savedShadows = Scene_ShadowQuality();
+    const bool savedGrass = grassEnabled, savedShutFlags = gSunShutFlags;
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    const bool savedSsao = ssao, savedContact = contact, savedBloom = bloom;
+    setEnv("RAYLIBGAME_SETTINGS", "low");
+    setEnv("RAYLIBGAME_BLOOM", nullptr);
+
+    // A bench or scenario: no settings.txt, so only Low's own change.
+    SceneTarget_SetPostEffects(true, true, true);
+    lodSettings.farCheapFrom = 0.0f;
+    Settings_ApplyEnvPreset();
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    EXPECT_FALSE(bloom); EXPECT_TRUE(ssao); EXPECT_TRUE(contact);
+    EXPECT_EQ(lodSettings.farCheapFrom, 0.0f);
+
+    // A player's run: bloom off on screen, still on in the settings that get saved.
+    settings.bloom = true;
+    SceneTarget_SetPostEffects(true, true, true);
+    Settings_ApplyGraphics();
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    EXPECT_FALSE(bloom);
+    EXPECT_TRUE(settings.bloom);
+
+    setEnv("RAYLIBGAME_SETTINGS", wasPreset ? preset.c_str() : nullptr);
+    setEnv("RAYLIBGAME_BLOOM", wasBloom ? bloomEnv.c_str() : nullptr);
+    settings = saved; Settings_ApplyGraphics();
+    SceneTarget_SetPostEffects(savedSsao, savedContact, savedBloom);
+    lodSettings = savedLod; Scene_SetShadowQuality(savedShadows); grassEnabled = savedGrass; gSunShutFlags = savedShutFlags;
 }
 TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and stones follow foliageEnabled
     const GameSettings saved = settings;

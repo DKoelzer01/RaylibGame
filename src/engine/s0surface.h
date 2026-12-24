@@ -8,7 +8,7 @@
 // column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
 // (#6025) The drawn surface is not the solved one near a front: it is smoothed over columns on level ground, so a step H there
 // is drawn as a slope, up to 5/16 H off at a column's middle. A front's edge is drawn inside its column, as far in as the
-// column's depth is of the depth behind it, so it moves with the depth and not a column at a time (per snapshot: nothing is
+// column's depth is of the depth behind it (full from kFrontFullM), so it moves with the depth and not a column at a time. Running water (kFrontStillMps) is drawn kFrontLeadM further on, on open ground: up to half a column past the solver's wet columns (per snapshot: nothing is
 // blended between two). Queries, floating, the camera's under-water test and mass are the solver's: a boat in a front sits
 // where the solved surface is, not the drawn one.
 
@@ -34,6 +34,11 @@ constexpr float kJoinM = 0.5f;      // waters this near in height are one (a ban
 constexpr float kGroundJoinM = 0.5f;
 // How far under the drawn ground the sheet ends at the water's edge on open ground.
 constexpr float kSinkM = 0.15f;
+constexpr float kFrontThinM = 0.05f; // a front column this thin is as full as its depth over the depth behind it
+constexpr float kFrontFullM = 0.25f; // one this deep is drawn to its far side, however deep the water behind
+constexpr float kFrontLeadM = 0.5f;  // a running front is drawn this much further on
+constexpr float kFloatM = 0.02f;     // a led point on a slope is at most this far over the ground
+constexpr float kFrontStillMps = 0.05f, kFrontMovingMps = 0.3f; // no lead up to the first speed, all of it from the second
 constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)
 constexpr int kTile = 8;            // columns per side of a tile, drawn nearest first
 

@@ -258,6 +258,10 @@ void SharedBake_After(const std::string& cache, const std::string& shared, bool 
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)
 int BackupsKept();
+// (#6067) Copies `save` with its player records and S0 water (and, asked for, its regions) into <save>.backups/<prefix><time>/.
+// The folder, or "" if any part could not be copied (with regions, the partial folder is then removed). `saveCopied`: the
+// world file itself got there. Prunes nothing; a "pre-" folder is never pruned.
+std::string BackupSaveAt(const std::string& save, const std::string& prefix, bool withRegions, bool* saveCopied = nullptr);
 std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;
