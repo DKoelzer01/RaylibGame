@@ -499,6 +499,8 @@ SCENARIO("world/s0-captures-dam") {
             NoteBoxes(c, *st, spot);
             return false;
         }
+        c.note(deepest < 0.01f ? "drain stopped: under 1 cm everywhere" : simS >= 1200.0 ? "drain gave up: water time limit" :
+               c.t >= 300.0 ? "drain gave up: step time limit" : "drain gave up: 4.5 m behind the wall");
         c.metric("below the wall: deepest water left before the recording", deepest, "m");
         c.metric("below the wall: water left before the recording", VolumeM3(spot, kI0, kI1, kHalf - 13, kHalf + 13), "m3");
         c.metric("below the wall: water time since the wall was placed", simS, "s");
@@ -508,6 +510,7 @@ SCENARIO("world/s0-captures-dam") {
         Hold(c, *st);
         c.waitingFor("an idle world");
         if (c.t < 2.0 || !WorldIdle()) return false;
+        s0surface::gProbeOn = true;
         c.cue();
         st->behind0 = Behind(*s0spot::Active());
         st->tick0 = s0spot::Active()->water().tickNo();
@@ -544,8 +547,17 @@ SCENARIO("world/s0-captures-dam") {
                 }
         st->behind0 = Behind(*s0spot::Active());
         st->tick0 = s0spot::Active()->water().tickNo();
+        // The bed lines the front is measured on (y -3, 0, +3), from the lip (x 18) to the wall's face (x 38), must be dry:
+        // water already standing there would leave no front to measure.
+        float wettest = 0.0f;
+        for (int y : { -3, 0, 3 })
+            for (int i = kHalf + 18; i < kHalf + 38; ++i)
+                wettest = std::max(wettest, s0spot::Active()->snapshot().at(i, kHalf + y).depthM);
+        c.metric("bed lines below the wall: deepest water at the break", wettest, "m");
+        c.check("the bed below the wall is dry at the break", wettest < 0.02f, std::to_string(wettest));
         c.metric("water behind the wall at the break", st->behind0, "m3");
         ApplyTerrainEdits(*c.body, gap.data(), gap.size());
+        s0surface::gProbeT0 = st->tick0;
         return true;
     });
     s.step("the wave passes", 90.0, [st](ScenarioCtx& c) {
@@ -562,8 +574,24 @@ SCENARIO("world/s0-captures-dam") {
                      simS, now, through, spot.snapshot().at(kHalf + 30, kHalf).depthM, spot.snapshot().at(kHalf + 18, kHalf).depthM,
                      (long long)spot.water().massErrorUm());
             c.note(t);
+            {
+                const double bed = VolumeM3(spot, 0, s0terrain::kNx, kHalf - 13, kHalf + 13);
+                const double banks = VolumeM3(spot, 0, s0terrain::kNx, 0, kHalf - 13) +
+                                     VolumeM3(spot, 0, s0terrain::kNx, kHalf + 13, s0terrain::kNy);
+                double thin = 0.0;
+                const s0snap::Snapshot& s = spot.snapshot();
+                for (int j = 0; j < s.ny; ++j)
+                    for (int i = 0; i < s.nx; ++i) {
+                        const float d = s.at(i, j).depthM;
+                        if (d > 0.0f && d < 0.02f) thin += (double)d * s.cellM * s.cellM;
+                    }
+                char v[240];
+                snprintf(v, sizeof v, "volumes +%.1f s: bed %.1f m3, banks %.1f m3, under 2 cm %.2f m3", simS, bed, banks, thin);
+                c.note(v);
+            }
         }
         if (c.t < 25.0) return false;
+        s0surface::gProbeOn = false;
         c.metric("volume through the gap (drop behind the wall + inflow)", through, "m3");
         c.check("water went through the gap", through > 30.0, std::to_string(through));
         return true;

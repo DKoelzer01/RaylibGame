@@ -750,11 +750,12 @@ bool gProbeShown = false;
 
 void Probe(const s0snap::Snapshot& s, const Mesh& m) {
     constexpr float kEnd = 38.0f; // the dam wall's downstream face; 38 means no water below it
+    constexpr float kBegin = 18.0f; // the lip: the basin below it is always wet and is not the wave
     const float cx = 0.5f * s.nx, cy = 0.5f * s.ny;
     for (int r = 0; r < 3; ++r) {
         const int y0 = (r - 1) * 3, j = s.ny / 2 + y0;
         ProbeRow p{ kEnd, kEnd, kEnd, kEnd, kEnd };
-        for (int i = 0; i < s.nx / 2 + (int)kEnd; ++i)
+        for (int i = s.nx / 2 + (int)kBegin; i < s.nx / 2 + (int)kEnd; ++i)
             if (s.at(i, j).depthM >= kMinDepthM) { p.solver = i - cx; break; }
         const float ly = y0 + 0.5f + cy; // the bed line: the middle of that row of columns
         for (size_t t = 0; t + 2 < m.verts.size(); t += 3) {
@@ -763,7 +764,7 @@ void Probe(const s0snap::Snapshot& s, const Mesh& m) {
             for (int k = 0; k < 3; ++k) {
                 const Vertex &a = m.verts[t + k], &b = m.verts[t + (k + 1) % 3];
                 const float x = a.x - cx, vy = a.y - cy;
-                if (x < kEnd && vy >= y0 - 0.5f && vy <= y0 + 1.5f) {
+                if (x >= kBegin && x < kEnd && vy >= y0 - 0.5f && vy <= y0 + 1.5f) {
                     p.vAny = std::min(p.vAny, x);
                     if (a.depth >= kMinDepthM) p.v2cm = std::min(p.v2cm, x);
                 }
@@ -775,13 +776,13 @@ void Probe(const s0snap::Snapshot& s, const Mesh& m) {
                 }
             }
             for (int u = 0; u < n; ++u) {
-                if (hx[u] >= kEnd) continue;
+                if (hx[u] >= kEnd || hx[u] < kBegin) continue;
                 p.line = std::min(p.line, hx[u]);
                 if (hd[u] >= kMinDepthM) p.line2cm = std::min(p.line2cm, hx[u]);
                 for (int w = 0; w < n; ++w)
                     if (hd[u] < kMinDepthM && hd[w] >= kMinDepthM) {
                         const float x = hx[u] + (hx[w] - hx[u]) * (kMinDepthM - hd[u]) / (hd[w] - hd[u]);
-                        if (x < kEnd) p.line2cm = std::min(p.line2cm, x);
+                        if (x >= kBegin && x < kEnd) p.line2cm = std::min(p.line2cm, x);
                     }
             }
         }
