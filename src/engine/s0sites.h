@@ -349,10 +349,12 @@ private:
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep,
                           const std::vector<uint8_t>& dead);
     static int64_t FaceVel(const swe::Hybrid& w, int axis, int i, int j); // 1e-9 m/s; in 3D the two columns' mean
+    // (#6008) The window's river bed (RiverRoughness), from the generated river. Null: the solver's own everywhere
+    static std::shared_ptr<const swe::RiverBed> Roughness(const std::vector<Column>& col);
     // What the river's columns never visited start with: its steady profile (s0profile.h) down to `outlets` and to the water
     // that is there already. Into genUm, velX and velY
     static void StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
-                             const std::vector<int>& outlets);
+                             const std::vector<int>& outlets, std::shared_ptr<const swe::RiverBed> rough);
     // Runs a copy of the built window (known: what the site knows of its columns; floor: the floors) to its steady flow, and
     // makes that the generated water of the columns never visited
     static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,
