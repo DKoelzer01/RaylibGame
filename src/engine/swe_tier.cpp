@@ -980,6 +980,7 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
 }
 
 void Hybrid::evaluate() {
+    const auto E0 = std::chrono::steady_clock::now();
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     ProbeStore& P = probes;
     P.bind(dryTables());
@@ -1051,7 +1052,10 @@ void Hybrid::evaluate() {
     });
     for (int t : probeList) { nProbed += probeN[t]; waterT[(size_t)t] = 1; }
     std::fill(reprobeT.begin(), reprobeT.end(), 0);
+    const auto E1 = std::chrono::steady_clock::now();
     TierDecision d = mask.decide(tickN, P, evalCache ? &chgT : nullptr);
+    const auto E2 = std::chrono::steady_clock::now();
+    if (getenv("S0PROF")) printf("PROF eval: probes %.2f (%zu tiles) decide %.2f ms\n", std::chrono::duration<double, std::milli>(E1 - E0).count(), probeList.size(), std::chrono::duration<double, std::milli>(E2 - E1).count());
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
     // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
     // back to 2D, a held rectangle is split there, and the region is recomputed

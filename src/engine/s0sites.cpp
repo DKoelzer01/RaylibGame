@@ -1245,7 +1245,7 @@ void Site::tick() {
     }
     if (getenv("S0PROF")) printf("PROF site: tick %llu: htick %.2f settle %.2f ms, water tiles %d, awake %d, processed %zu\n", (unsigned long long)h->tickNo(),
         std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T1).count(),
-        (int)std::count(tiles.begin(), tiles.end(), 1), h->g.awakeTiles(), (size_t)0);
+        (int)std::count(tiles.begin(), tiles.end(), 1), h->g.awakeTiles(), (size_t)h->g.awakeTiles());
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
@@ -2476,6 +2476,7 @@ TEST(S0Sites, ScratchFirstTick) {
         std::printf("PROF move to %d\n", to);
         while (s.moves() == moves) {
             s.update(to, 140);
+            if (s.moves() != moves) break;
             if (!s.overdue()) { unsetenv("S0PROF"); s.tick(); setenv("S0PROF", "1", 1); } else std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         std::printf("PROF swapped, swap %.2f ms, build %.0f ms\n", s.lastSwapMs(), s.lastBuildMs());
