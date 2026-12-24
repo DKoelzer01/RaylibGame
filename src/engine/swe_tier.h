@@ -14,7 +14,7 @@
 // - Promote (2D -> 3D), per tile; a triggering tile also promotes its 8 neighbours (halo, "refine early"):
 //     G1 roof: a wet column with freeboard under its lid < 0.5 m (and depth >= min(0.5 m, half the headroom))
 //     G2 fall: a face where the bed steps down and the water below lies > 1 m under the upwind surface, the throw u sqrt(2 db / g) > 0.5 dx and
-//        q > 0.05 m^2/s (both tiles)
+//        q > 0.05 m^2/s (both tiles), TierConfig::fallTicks in a row
 //     (K1, K2 skip faces of bed-level sources and of columns full to their lid: a head there, not a surface)
 //     K1 slope: |d eta| / dx > 0.5 on a face of wet columns, the deeper >= 0.5 m, on 3 consecutive ticks
 //     K2 jump: flow from shallow to deep with Fr1 > 3 and dh > 0.5 m
@@ -120,6 +120,9 @@ struct TierConfig {
     int roofFreeboardUm = 500000;
     int fallDropUm = 1000000;
     int throwPermilleDx = 500;
+    // (#4176) G2 in a 2D tile counts once it has lasted this many ticks. Over 1 for rivers: the trough of a wave that runs down
+    // rapids meets the rule for 3 to 8 ticks at each step, and the box it opened there held the river up for good
+    int fallTicks = 1;
     int64_t fallMinQE9 = 50000000; // q > 0.05 m^2/s (depth um * mm/s = 1e-9 m^2/s)
     int slopePermille = 500;
     int slopeTicks = 3;
@@ -279,10 +282,10 @@ private:
     TierConfig cfg;
     int nx, ny, tx, ty;
     std::vector<uint8_t> tierV, whyV, pendV;  // pend: 0 none, 1 geometric, 2 kinematic
-    std::vector<int32_t> ageV, steadyV, k1V, baseSpeedV, changesV;
+    std::vector<int32_t> ageV, steadyV, k1V, fallV, baseSpeedV, changesV;
     std::vector<int64_t> lastEventV, lastChangeV;
     // decide's scratch, applied by commit
-    std::vector<int32_t> nSteady, nK1, nBase;
+    std::vector<int32_t> nSteady, nK1, nFall, nBase;
     std::vector<uint8_t> nPend;
     std::vector<int64_t> nLastEvent;
     struct Event { int i0, j0, i1, j1, radius; int64_t receipt, apply; };

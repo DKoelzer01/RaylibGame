@@ -194,6 +194,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 leaves[s] = anyOut = true;
             }
         }
+        // A river that leaves over a corner leaves by both its sides: by one alone it had the few columns beside the corner
+        // (a wall) and stood 0.2 m high there.
+        for (int a = 0; a < 2; ++a)       // west, east
+            for (int c = 2; c < 4; ++c) { // south, north
+                const Column& k = col[at(a, c == swe::South ? 0 : W - 1, 0)];
+                if (leaves[a] == leaves[c] || !crosses(k, out[a]) || !crosses(k, out[c])) continue;
+                if (crosses(col[at(a, c == swe::South ? 1 : W - 2, 0)], out[a]) && crosses(col[at(c, a == swe::West ? 1 : W - 2, 0)], out[c]))
+                    leaves[a] = leaves[c] = true;
+            }
         // Inflow reaches: runs of river columns flowing in along a side; the discharge over the deep ones, one column in.
         // Flood guard: none when no river leaves the window.
         for (int s = 0; anyOut && s < 4; ++s)
@@ -216,14 +225,24 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     deep.push_back(col[at(s, k, 1)].flow == Flow::None && !leaves[s] ? at(s, k, 0) : at(s, k, 1));
                 }
                 int64_t area = 0; // um * 1 m, over the source columns
-                for (const size_t k : deep) area += col[k].depthUm;
-                // the reach's mean speed in, no faster than its waves
-                const int64_t wave = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
-                const int64_t v = area > 0 ? (int64_t)std::min<__int128>((__int128)rate * 1000000 / area, wave) : 0;
+                std::vector<__int128> share; // of the discharge, as Manning's law shares it: depth^(5/3)
+                __int128 all = 0;
+                for (const size_t k : deep) {
+                    const __int128 c = swe::CbrtE4(col[k].depthUm);
+                    area += col[k].depthUm;
+                    share.push_back(area > 0 ? c * c * col[k].depthUm : 0);
+                    all += share.back();
+                }
+                // no faster than the waves of the river's mean depth (PushSources takes the speed from the live depth)
+                const int64_t v = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
                 const int64_t vx = s == swe::West ? v : s == swe::East ? -v : 0, vy = s == swe::South ? v : s == swe::North ? -v : 0;
+                int64_t given = 0;
+                __int128 upTo = 0;
                 for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
-                    const int64_t part = rate / (int64_t)deep.size() + ((int64_t)k < rate % (int64_t)deep.size() ? 1 : 0);
-                    b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
+                    upTo += all > 0 ? share[k] : 1;
+                    const int64_t to = (int64_t)(rate * upTo / (all > 0 ? all : (__int128)deep.size())), part = to - given;
+                    given = to;
+                    if (part > 0) b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
                 }
                 p = q - 1;
             }
@@ -463,15 +482,29 @@ void Site::update(int px, int py) {
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
 
-void Site::PushSources(swe::Hybrid& w, const std::vector<Built::Src>& srcs) {
+// The water of a river's source arrives with the speed that carries its discharge at the depth there now (held to the waves'
+// at the river's own depth: Src::velX, velY). The face it flows on by takes that speed in, and what the solver takes from
+// that face because the one behind the source stands still: the water did not start from rest there. Without it the river
+// stood a velocity head high in the first columns (0.2 m at 2 m/s, 0.5 m at 3.3 m/s).
+void Site::PushSources(swe::Grid& g, const std::vector<Built::Src>& srcs, int64_t ticks) {
     for (const Built::Src& s : srcs) {
         if (s.velX == 0 && s.velY == 0) continue; // joins at the river's own velocity
-        const int64_t um = s.rate / 40000; // a 25 ms tick of mm^3/s on a square metre
-        if (w.boxAt(s.i, s.j) < 0) w.g.addSeamMomentum(s.i, s.j, um * s.velX, um * s.velY, um);
+        const int64_t h = g.depthUm(s.i, s.j), um = s.rate * ticks / 40000; // a tick is 25 ms
+        if (h < 10000) continue;
+        const int axis = s.velX ? 0 : 1, sign = (axis == 0 ? s.velX : s.velY) > 0 ? 1 : -1;
+        const int di = axis == 0 ? 1 : 0, dj = 1 - di, fwd = sign > 0 ? 1 : 0;
+        const int ni = s.i + sign * di, nj = s.j + sign * dj;
+        if (ni < 0 || nj < 0 || ni >= g.nx() || nj >= g.ny() || g.bedUm(ni, nj) >= g.bedUm(s.i, s.j) + h) continue;
+        const int64_t v = std::min(s.rate * 1000000 / h, std::abs(axis == 0 ? s.velX : s.velY));
+        const int fi = s.i + di * fwd, fj = s.j + dj * fwd;
+        const int64_t u = sign * g.faceVelE9(axis, fi, fj), behind = sign * g.faceVelE9(axis, s.i + di * (1 - fwd), s.j + dj * (1 - fwd));
+        const int64_t lost = u > 0 ? std::max<int64_t>(0, u - behind) : 0;
+        // the face's water: half of each column beside it
+        const int64_t du = (int64_t)((__int128)um * (2 * (v - u) + lost) / (h + g.depthUm(ni, nj)));
+        if (du) g.setFaceVelE9(axis, fi, fj, sign * (u + du));
     }
 }
 
-// Never live unsettled: the window there was stays (covers() ends with it, and the caller has the old water).
 void Site::refuse(const Built& b) {
     ++nUnsteady;
     badX = b.ox;
@@ -614,10 +647,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         int64_t sum = 0;
         for (int t = kStripTicks; t <= kStripBlock; t += kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
-            for (const Built::Src& s : srcs) {
-                const int64_t um = s.rate * kStripTicks / 40000; // PushSources
-                if (s.velX || s.velY) w.addSeamMomentum(s.i, s.j, um * s.velX, um * s.velY, um);
-            }
+            PushSources(w, srcs, kStripTicks);
             w.step(25000 * kStripTicks);
             for (const size_t q : held) {
                 const int i = (int)(q % W), j = (int)(q / W);
@@ -678,7 +708,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         int64_t sum = 0;
         for (int t = 1; t <= kSettleBlock; ++t) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
-            PushSources(w, b.srcs);
+            PushSources(w.g, b.srcs, 1);
             if (in3D) w.tick();
             else w.g.step(25000);
             if (t % kSettleStep) continue;
@@ -960,7 +990,7 @@ void Site::settle(int i, int j) {
 
 void Site::tick() {
     if (gNetRole != NetRole::Offline || !h) return;
-    PushSources(*h, srcs);
+    PushSources(h->g, srcs, 1);
     h->tick();
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
@@ -1375,6 +1405,65 @@ TEST(S0Sites, TheDischargeIsThePlacesOwn) {
     ASSERT_EQ(b.originX(), 224);
     EXPECT_NEAR((double)a.sourceRateMm3s(), (double)s0sites::RiverMm3s(13300, 1600000), 1e8);
     EXPECT_NEAR((double)b.sourceRateMm3s(), (double)s0sites::RiverMm3s(13300, 600000), 1e7);
+}
+
+// (#4176) The river comes in at its own level: 0.5 m deep at 1.5 m/s on 5 mm/m, its normal flow, right behind its source too.
+// (Its head of 0.11 m was lost at the source.)
+TEST(S0Sites, TheRiverComesInAtItsOwnLevel) {
+    for (const bool south : { false, true }) {
+        SCOPED_TRACE(south ? "south" : "west");
+        auto even = [](int i, int j) {
+            Column c = River(0, 512)(i, j);
+            c.bedUm = (c.flow == Flow::None ? 6000000 : 4000000) + i * 5000;
+            return c;
+        };
+        auto turned = [even](int i, int j) {
+            Column c = even(j, i);
+            if (c.flow == Flow::West) c.flow = Flow::South;
+            return c;
+        };
+        Site s(Small(), south ? std::make_shared<FnSource>(turned) : std::make_shared<FnSource>(even));
+        s.update(100, 100);
+        ASSERT_NE(s.window(), nullptr);
+        for (int t = 0; t < 1200; ++t) s.tick();
+        const int W = s.config().window;
+        for (int n = 1; n < 12; ++n) {
+            double d = 0;
+            for (int k = 98; k < 104; ++k) d += 1e-6 / 6 * (double)(south ? s.waterUm(k, s.originY() + W - 1 - n) : s.waterUm(s.originX() + W - 1 - n, k));
+            EXPECT_NEAR(d, 0.5, 0.03) << n << " columns in";
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+// (#4176) A river that leaves over the window's corner leaves by both sides of it and stands no higher there than above.
+TEST(S0Sites, ARiverLeavesOverACorner) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) { // from the north-east; through the corner (64, 64)
+        Column c = Ground(4000000 + (i + j) * 3500 + (std::abs(i - j) > 4 ? 2000000 : 0));
+        if (std::abs(i - j) > 4) return c;
+        c.depthUm = 500000;
+        c.flow = Flow::West;
+        c.cross = Flow::South;
+        c.widthMm = 6400;
+        c.carvedUm = 2000000;
+        c.riverMm3s = s0sites::InflowMm3s(6400, 500000, 5000);
+        return c;
+    }));
+    s.update(100, 100);
+    ASSERT_NE(s.window(), nullptr);
+    ASSERT_EQ(s.originX(), 64);
+    ASSERT_EQ(s.originY(), 64);
+    EXPECT_TRUE(s.loaded(66, 64));
+    EXPECT_TRUE(s.loaded(64, 66));
+    for (int t = 0; t < 1200; ++t) s.tick();
+    auto depth = [&](int at) { // on the river's middle columns
+        double d = 0;
+        for (int k = 0; k < 8; ++k) d += 1e-6 / 8 * (double)s.waterUm(at + k, at + k);
+        return d;
+    };
+    std::printf("s0sites corner: %.3f m deep at the corner, %.3f m above it\n", depth(65), depth(90));
+    EXPECT_LT(depth(65), depth(90) + 0.05);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {

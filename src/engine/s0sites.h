@@ -87,7 +87,10 @@ struct ColumnSource {
 };
 
 struct Config {
-    Config() { tier.plainIn2D = true; }   // rapids and steps under 1 m stay on the 2D grid
+    Config() {
+        tier.plainIn2D = true; // rapids and steps under 1 m stay on the 2D grid
+        tier.fallTicks = 40;   // so do the steps a wave passes: a fall lasts a second (GUESS; the troughs seen: 0.2 s)
+    }
     int regionNx = 4096, regionNy = 4096; // multiples of 16
     int layers = 64;                      // cells up from the region's floor, 1 m each
     int window = 256;                     // columns a side, a multiple of 16
@@ -197,8 +200,8 @@ private:
         };
         std::vector<Ground> ground;   // window * window
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
-        // a source: a window column, and the velocity (1e-9 m/s) its water arrives with: the river's. Poured in at rest it
-        // stood 0.4 m high at the edge, the head that brings it up to speed
+        // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
+        // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
         struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
         std::vector<Src> srcs;
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
@@ -239,7 +242,7 @@ private:
     void refuse(const Built& b); // a build whose river did not settle
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
     void close(int nx, int ny, const std::vector<uint8_t>& keep);
-    static void PushSources(swe::Hybrid& w, const std::vector<Built::Src>& s); // before each tick: their water's velocity
+    static void PushSources(swe::Grid& g, const std::vector<Built::Src>& s, int64_t ticks); // before each step of that many ticks: their water's velocity
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep);
     static int64_t FaceVel(const swe::Hybrid& w, int axis, int i, int j); // 1e-9 m/s; in 3D the two columns' mean
     // What the river's columns never visited start with: its steady profile (s0profile.h) down to `outlets` and to the water

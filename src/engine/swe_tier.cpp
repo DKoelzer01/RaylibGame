@@ -50,7 +50,7 @@ TierMask::TierMask(int nx_, int ny_, const TierConfig& c) : cfg(c), nx(std::max(
     ty = (ny + cfg.tileSize - 1) / cfg.tileSize;
     const size_t n = (size_t)tx * ty;
     tierV.assign(n, 0); whyV.assign(n, 0); pendV.assign(n, 0);
-    ageV.assign(n, 0); steadyV.assign(n, 0); k1V.assign(n, 0); baseSpeedV.assign(n, 0); changesV.assign(n, 0);
+    ageV.assign(n, 0); steadyV.assign(n, 0); k1V.assign(n, 0); fallV.assign(n, 0); baseSpeedV.assign(n, 0); changesV.assign(n, 0);
     lastEventV.assign(n, INT64_MIN / 2); lastChangeV.assign(n, INT64_MIN / 2);
     cWhy.assign(n, 0); cCalm.assign(n, 1); cK1.assign(n, 0); cNeed.assign(n, 0); cSpd.assign(n, 0);
 }
@@ -267,6 +267,12 @@ TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vect
         nK1[t] = k1face[t] ? k1V[t] + 1 : 0;
         if (nK1[t] >= cfg.slopeTicks) whyV[t] |= WhyK1;
     }
+    nFall.assign(T, 0);
+    for (int t = 0; t < T && cfg.fallTicks > 1; ++t) {
+        if (!(whyV[t] & WhyG2)) continue;
+        nFall[t] = std::min(fallV[t] + 1, cfg.fallTicks);
+        if (nFall[t] < cfg.fallTicks && tierV[t] == (uint8_t)Tier::D2) whyV[t] &= (uint8_t)~WhyG2;   // a wave going by, so far
+    }
 
     // ---- E1: events received by now promote at once, uncapped ----
     TierDecision d;
@@ -337,10 +343,10 @@ TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vect
 
 void TierMask::commit(int64_t tick, const TierDecision& d) {
     const int T = tx * ty;
-    if ((int)nSteady.size() != T) { nSteady = steadyV; nK1 = k1V; nPend = pendV; nBase = baseSpeedV; nLastEvent = lastEventV; }
+    if ((int)nSteady.size() != T) { nSteady = steadyV; nK1 = k1V; nFall = fallV; nPend = pendV; nBase = baseSpeedV; nLastEvent = lastEventV; }
     for (int t = 0; t < T; ++t) {
         ageV[t] = std::min(ageV[t] + 1, INT32_MAX - 1);
-        steadyV[t] = nSteady[t]; k1V[t] = nK1[t]; pendV[t] = nPend[t]; baseSpeedV[t] = nBase[t];
+        steadyV[t] = nSteady[t]; k1V[t] = nK1[t]; fallV[t] = nFall[t]; pendV[t] = nPend[t]; baseSpeedV[t] = nBase[t];
         lastEventV[t] = nLastEvent[t];
     }
     auto change = [&](int t, Tier w) {
@@ -398,7 +404,7 @@ void TierMask::copyFrom(const TierMask& o, int sx, int sy, int w, int h, int dtx
         for (int a = 0; a < w; ++a) {
             const size_t s = (size_t)(b + sy) * o.tx + a + sx, d = (size_t)(b + dty) * tx + a + dtx;
             tierV[d] = o.tierV[s]; whyV[d] = o.whyV[s]; pendV[d] = o.pendV[s];
-            ageV[d] = o.ageV[s]; steadyV[d] = o.steadyV[s]; k1V[d] = o.k1V[s]; baseSpeedV[d] = o.baseSpeedV[s];
+            ageV[d] = o.ageV[s]; steadyV[d] = o.steadyV[s]; k1V[d] = o.k1V[s]; fallV[d] = o.fallV[s]; baseSpeedV[d] = o.baseSpeedV[s];
             changesV[d] = o.changesV[s]; lastEventV[d] = o.lastEventV[s]; lastChangeV[d] = o.lastChangeV[s];
         }
     const int di = (dtx - sx) * cfg.tileSize, dj = (dty - sy) * cfg.tileSize;
@@ -420,6 +426,7 @@ uint64_t TierMask::hash() const {
         x = Mix(x, (uint64_t)(uint32_t)ageV[t] | (uint64_t)(uint32_t)steadyV[t] << 32);
         x = Mix(x, (uint64_t)(uint32_t)k1V[t] | (uint64_t)(uint32_t)baseSpeedV[t] << 32);
         x = Mix(x, (uint64_t)lastEventV[t]);
+        if (cfg.fallTicks > 1) x = Mix(x, (uint64_t)(uint32_t)fallV[t]);
     }
     for (const Event& e : events) {
         x = Mix(x, (uint64_t)(uint32_t)e.i0 | (uint64_t)(uint32_t)e.j0 << 32);
@@ -1947,6 +1954,21 @@ TEST(SweTier, TriggersOnMadeUpColumns) {
             EXPECT_EQ(d.promote.size(), u == 1500 ? 1u : 0u) << u;
             if (u == 1500) { EXPECT_EQ(d.promote[0], 1); EXPECT_TRUE(m.why(1) & WhyG2); }
         }
+    }
+    {   // G2 with fallTicks: a trough that goes by in 4 ticks opens nothing, a fall does on the 5th; a gap starts the count again
+        TierConfig k = Cfg();
+        k.fallTicks = 5;
+        TierMask m(32, 16, k);
+        Field f(32, 16);
+        f.at(20, 5).bedUm = 10000000; f.at(21, 5).depthUm = 0;
+        for (int t = 0; t < 10; ++t) {
+            f.at(20, 5).uMmS = t == 4 ? 0 : 1500;
+            const TierDecision d = Step(m, t, f);
+            EXPECT_EQ(d.promote.size(), t == 9 ? 1u : 0u) << t;
+        }
+        TierMask e(32, 16, k);                                      // an edit there does not wait
+        e.receiveEvent(0, 20, 5, 20, 5, 0);
+        EXPECT_FALSE(Step(e, 0, f).promote.empty());
     }
     {   // K1: a 0.6 slope on 1 m water takes 3 consecutive ticks; on 0.4 m water (both under 0.5 m) never
         Field f(32, 16);
