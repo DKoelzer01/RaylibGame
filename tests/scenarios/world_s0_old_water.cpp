@@ -241,6 +241,7 @@ SCENARIO("world/s0-old-water") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.timeout = 900.0;
     s.record = false;
+    s.needsRender = true; // it takes and compares pictures (#2130)
     gControl = {};
     Run(s, false);
     Run(s, true);
