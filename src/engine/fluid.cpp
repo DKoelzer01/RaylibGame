@@ -7836,8 +7836,8 @@ struct HandoverRig {
 };
 } // namespace
 
-// Control: water poured into the old sim while hosted, over a dry column S0 holds none of (the pit), comes in once.
-TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
+// The other side of the rule (#6079): a column in the save is S0's, dry or not, so a hosted pour into it (the pit) is dropped.
+TEST(S0Handover, AHostedPourIntoASavedDryColumnIsDropped) {
     HandoverRig r;
     r.HandOverNow();
     r.Print("start");
@@ -7852,16 +7852,11 @@ TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
     r.SaveLoadSolo("s0ho-a.s0");
     r.HandOverNow();
     r.Print("hosted pour, solo again");
-    std::printf("s0handover poured %.3f m3\n", poured);
-    EXPECT_NEAR(r.S0(), 4.0 + poured, 0.001);
-    const long long once = r.S0Um();
-    r.SaveLoadSolo("s0ho-a.s0");
-    r.HandOverNow();
-    EXPECT_EQ(r.S0Um(), once) << "and only once";
+    EXPECT_NEAR(r.S0(), 4.0, 0.001);
+    EXPECT_EQ(r.Old(0, 32), before) << "removed from the old sim too";
 }
 
-// The other side of the rule (#6079): where S0 holds water, its copy is the only truth, so old water there is dropped,
-// new or not (the channel has S0's water from its first tick).
+// New old water over a column S0 holds water in is dropped too (the channel has S0's water from its first tick).
 TEST(S0Handover, OldWaterOverAColumnS0HoldsIsDropped) {
     HandoverRig r;
     r.HandOverNow();
@@ -7900,6 +7895,39 @@ TEST(S0Handover, ALoadDoesNotAddTheHiddenCopyAgain) {
     r.w->Step(r.body, r.player, 0.0);
     r.HandOverNow();
     EXPECT_EQ(r.S0Um(), truth) << "covered again";
+}
+
+// (#6079) Lake and channel pumped dry in S0: the old sim's copy must not come back, by a re-cover or by a load.
+TEST(S0Handover, APumpedDryChannelStaysDry) {
+    HandoverRig r;
+    r.HandOverNow();
+    r.Play(800);
+    const double copy = r.Old(8, 12);
+    ASSERT_GT(copy, 0.0);
+    r.w->ForSave([](uint64_t, s0sites::Site& s) {
+        for (int j = 225; j < 288; ++j)
+            for (int i = 225; i < 288; ++i)
+                if (const int64_t um = s.waterUm(i, j); um > 0) s.takeUm(i, j, um);
+    });
+    r.w->Step(r.body, r.player, 0.0);
+    ASSERT_EQ(r.S0Um(), 0);
+
+    r.w->Step(r.body, { 20000.0f, HandoverRig::kR + 6.0f, 0 }, 0.0); // the window is dropped
+    uint64_t tag = 0;
+    EXPECT_FALSE(r.w->NewColumns(r.body, tag));
+    r.w->Step(r.body, r.player, 0.0);
+    r.HandOverNow();
+    r.Print("pumped dry, covered again");
+    EXPECT_EQ(r.S0Um(), 0) << "covered again";
+    EXPECT_EQ(r.Old(8, 12), 0.0);
+
+    r.Pour(2.5f, 1.0f); // back in the old sim only, then a load
+    ASSERT_GT(r.Old(8, 12), 0.5);
+    r.SaveLoadSolo("s0ho-e.s0");
+    r.HandOverNow();
+    r.Print("pumped dry, loaded");
+    EXPECT_EQ(r.S0Um(), 0) << "loaded";
+    EXPECT_EQ(r.Old(8, 12), 0.0);
 }
 
 // An S0 world's first start from old water, with water standing in the dug channel: it moves in once, loads add nothing.

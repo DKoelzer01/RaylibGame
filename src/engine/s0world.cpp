@@ -273,6 +273,7 @@ struct World::Own {
     s0parts::Tracker parts; // (#5863) placed blocks and parts on their way to the site
     bool primed = false;    // they are all in: the first window may be asked for
     uint64_t tag = 0;
+    std::vector<uint8_t> had; // (#6079) regionNx * regionNy: in the loaded save, or covered since
     double carryUm = 0; // fraction of a um of the old water not yet poured
     double owedS = 0;
     int px = 0, py = 0;
@@ -416,12 +417,14 @@ void World::Poll() {
     auto sim = std::make_unique<Sim>();
     sim->cfg = c;
     sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
+    r->had.assign((size_t)c.regionNx * c.regionNy, 0);
     if (const Stored* from = p->from.get()) { // the water before the first update()
         s0save::Io io(from->words.data(), from->words.size());
         if (c.regionNx == from->regionNx && c.regionNy == from->regionNy) sim->site->saveIo(io);
         else io.fail();
         if (io.ok() && io.remaining() == 0 && sim->site->savedTotalUm() == from->um) {
             sim->wetTiles.insert(from->wet.begin(), from->wet.end());
+            r->had = sim->site->storedColumns(); // before the first update()
         } else {
             printf("s0: a saved region does not fit, it fills as new (%lld um lost)\n", (long long)from->um);
             sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
@@ -946,12 +949,17 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
     const Shot& s = *cur->shot();
     const int W = cur->cfg.window, ox = s.ox, oy = s.oy;
     auto beds = std::make_shared<std::vector<float>>((size_t)W * W); // the true beds, edits in (Query's)
-    auto held = std::make_shared<std::vector<uint8_t>>((size_t)W * W); // (#6079) S0 has water there: the old sim's is a copy
+    auto held = std::make_shared<std::vector<uint8_t>>((size_t)W * W); // (#6079) S0's copy is the truth there
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
             (*beds)[q] = s.water.at(i, j).bedM - (float)s.counted[q] * 1e-6f;
+            const int x = ox + i, y = oy + j;
             (*held)[q] = s.water.at(i, j).depthM > 0 || s.counted[q] > 0;
+            if (x < 0 || y < 0 || x >= now.regionNx || y >= now.regionNy) continue;
+            uint8_t& had = cur->had[(size_t)y * now.regionNx + x];
+            (*held)[q] |= had;
+            if (x >= now.x0 && y >= now.y0 && x < now.x1 && y < now.y1) had = 1; // covered from here on
         }
     // the source's chunks are read where the old sim has water, and kept for the next cell
     auto chunks = std::make_shared<std::map<std::pair<int, int>, std::vector<s0sites::Column>>>();
@@ -2089,6 +2097,10 @@ TEST(S0World, BelowTheBedIsTheOldWaters) {
     EXPECT_EQ(column(Over(kMid + 20, kMid, 3.0f)), -1) << "cave water stays in the old sim";
 }
 
+namespace {
+void Reload(s0world::World& from, s0world::World& to, const char* name);
+}
+
 // The hand-over from the old water: cover only once there is a window with water round the player, the columns it asks
 // the old sim for are the covered and generated dry ones, each once, and what comes back goes in to the um.
 TEST(S0World, TheOldWaterIsCoveredOnlyWhileTheWindowAnswers) {
@@ -2130,7 +2142,9 @@ TEST(S0World, TheOldWaterIsCoveredOnlyWhileTheWindowAnswers) {
     const auto next = w.NewColumns(a, tag);
     ASSERT_TRUE(next);
     EXPECT_EQ(next(Over(kMid + 20, kMid, 5.5f)), -1) << "covered before";
-    EXPECT_GE(next(Over(w.view().originX + 61, kMid, 5.5f)), 0) << "the columns the move brought in";
+    const int brought = next(Over(w.view().originX + 61, kMid, 5.5f));
+    EXPECT_GE(brought, 0) << "the columns the move brought in";
+    EXPECT_EQ(brought & s0world::kOldCopy, 0) << "new to S0: it gets the old water";
 
     w.Step(a, Player(kMid, 20000.0f), 0.0); // dropped: the old water is back
     EXPECT_FALSE(w.Covering(a, c));
@@ -2138,9 +2152,22 @@ TEST(S0World, TheOldWaterIsCoveredOnlyWhileTheWindowAnswers) {
     w.Step(a, Player(kMid), 0.0);
     ASSERT_TRUE(w.Covering(a, c));
     const auto again = w.NewColumns(a, tag);
-    ASSERT_TRUE(again) << "covered again: what the old sim got meanwhile moves in";
-    EXPECT_GE(again(Over(kMid + 20, kMid, 5.5f)), 0);
+    ASSERT_TRUE(again) << "covered again: the old sim is asked again";
+    EXPECT_EQ(again(Over(kMid + 20, kMid, 5.5f)), key | s0world::kOldCopy) << "(#6079) covered this session: dropped";
     EXPECT_EQ(w.site()->massErrorUm(), 0);
+
+    s0world::World loaded(MakerOf(Lake)); // (#6079) a dry column in the save is S0's too; one never saved is not
+    Reload(w, loaded, "s0world-handover.s0");
+    loaded.Step(a, Player(kMid), 0.0);
+    const auto after = loaded.NewColumns(a, tag);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after(Over(kMid + 20, kMid, 5.5f)), key | s0world::kOldCopy);
+    for (int x = kMid; x <= kMid + 60; x += 4) loaded.Step(a, Player(x), 0.025);
+    const auto beyond = loaded.NewColumns(a, tag);
+    ASSERT_TRUE(beyond);
+    const int unsaved = beyond(Over(loaded.view().originX + 61, kMid, 5.5f));
+    EXPECT_GE(unsaved, 0);
+    EXPECT_EQ(unsaved & s0world::kOldCopy, 0) << "never in the save: it gets the old water";
 }
 
 // The snapshot without detail, into a buffer used tick after tick, against one built from nothing with all of it: every
