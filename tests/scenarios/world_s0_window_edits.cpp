@@ -25,8 +25,9 @@
 
 namespace {
 
-constexpr float kCrestM = 2.0f;   // the wall's top over the river bed under it
-constexpr float kFillM = 1.1f;    // water at the wall before the blocks come out
+constexpr float kCrestM = 2.8f;   // the wall's top over the river bed under it
+constexpr float kFillM = 2.0f;    // the pool ends where the bed upstream is this far over the bed at the wall
+constexpr float kRiseM = 0.8f;    // the water at the wall rises this much before the blocks come out
 constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
 constexpr float kSearchM = 1600.0f; // round the start; past 500 m the game makes a new region there
 
@@ -44,7 +45,7 @@ struct State {
     Plot* wall = nullptr;
     std::vector<std::vector<int>> stacks; // the wall's parts by cell across, bottom up
     std::vector<int> cellY;               // the first cell over the ground in each stack
-    double behind0 = 0, below0 = 0, below = 0, lastLog = -1.0;
+    double behind0 = 0, below0 = 0, below = 0, atWall0 = 0, lastLog = -1.0;
     int64_t tick0 = 0;
     int removed = 0, passedAt = 0;        // stacks taken out; how many it took for water to pass
     double mark = 0, markBelow = 0;
@@ -61,7 +62,7 @@ Vector3 At(const PlanetField& f, const Site& k, float s, float t, float alt) { r
 // that far upstream (only where the ground is under the crest) then hold a pool.
 bool Fits(const PlanetField& f, const RiverNetwork& net, Site& k, int* why) {
     const float crest = k.bed + kCrestM;
-    for (k.back = 10; k.back <= 70 && Ground(f, k, -(float)k.back, 0) < k.bed + kFillM + 0.3f; k.back += 2) {}
+    for (k.back = 10; k.back <= 70 && Ground(f, k, -(float)k.back, 0) < k.bed + kFillM; k.back += 2) {}
     if (k.back > 70) { ++why[0]; return false; }
     for (int s = 4; s <= k.back; s += 4) {
         const RiverNetwork::Hit h = net.nearest(Dir(k, f.radius, -(float)s, 0), 40.0f);
@@ -187,7 +188,7 @@ void Common(ScenarioDef& s) {
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
     s.args = { "--day", "--no-hud", "--record-on-cue" };
-    s.timeout = 900.0;
+    s.timeout = 2400.0;
     s.record = false;
     s.needsRender = true;
 }
@@ -248,6 +249,8 @@ SCENARIO("world/s0-window-dam") {
         st->behind0 = Behind(k);
         st->below0 = Below(k);
         st->below = DepthAt(k, 3.0f);
+        st->atWall0 = DepthAt(k, -2.0f);
+        c.metric("before the wall: depth at its line (2 m upstream)", st->atWall0, "m");
         c.metric("before the wall: water behind its line", st->behind0, "m3");
         c.metric("before the wall: water below its line (40 m)", st->below0, "m3");
         c.metric("before the wall: depth 3 m below", st->below, "m");
@@ -300,7 +303,7 @@ SCENARIO("world/s0-window-dam") {
         st->tick0 = Ticks();
         return true;
     });
-    s.step("the water rises", 900.0, [st](ScenarioCtx& c) {
+    s.step("the water rises", 1500.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         Hurry(c, 10);
         const Site& k = st->at;
@@ -313,7 +316,7 @@ SCENARIO("world/s0-window-dam") {
                      Behind(k), Below(k), DepthAt(k, 3.0f));
             c.note(t);
         }
-        if (depth < kFillM && simS < 600.0) return false;
+        if (depth < std::min((double)kCrestM - 0.6, st->atWall0 + kRiseM) && simS < 900.0) return false;
         const double behind = Behind(k), below = Below(k);
         c.metric("water time to fill", simS, "s");
         c.metric("after the rise: water behind", behind, "m3");
@@ -321,7 +324,7 @@ SCENARIO("world/s0-window-dam") {
         c.metric("after the rise: water outside the side walls (15 m each way)", Outside(k), "m3");
         c.metric("after the rise: depth at the wall", depth, "m");
         c.metric("after the rise: depth 3 m below", DepthAt(k, 3.0f), "m");
-        c.check("the water rose behind the wall", behind > st->behind0 + 30.0 && depth > st->below + 0.4, std::to_string(behind - st->behind0));
+        c.check("the water rose behind the wall", behind > st->behind0 + 30.0 && depth > st->atWall0 + 0.4, TextFormat("%.1f m3, %.2f m", behind - st->behind0, depth - st->atWall0));
         c.check("the river below the wall fell", below < 0.5 * st->below0, TextFormat("%.1f of %.1f", below, st->below0));
         return true;
     });
