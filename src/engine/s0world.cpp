@@ -12,6 +12,8 @@
 #include <raymath.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -19,6 +21,22 @@
 #include <utility>
 
 namespace s0world {
+
+// diagnostic (perf/s0-walk-offmain only): wall time the water waited for each window build
+static std::mutex gPauseLock;
+static std::vector<double> gPauses;
+static void DiagPause(double ms) {
+    std::printf("S0COST pause %.1f ms (window build)\n", ms);
+    std::lock_guard<std::mutex> l(gPauseLock);
+    gPauses.push_back(ms);
+}
+std::vector<double> DiagTakePauses() {
+    std::lock_guard<std::mutex> l(gPauseLock);
+    std::vector<double> out;
+    out.swap(gPauses);
+    return out;
+}
+
 namespace {
 
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
@@ -133,6 +151,9 @@ struct World::Sim {
         results.push_back(res);
     }
 
+    bool pausing = false; // diagnostic (perf/s0-walk-offmain only)
+    std::chrono::steady_clock::time_point pauseStart;
+
     void tick(JobSystem&) { // the Site has its pool already
         PROFILE_SCOPE("s0: tick");
         ticked = true;
@@ -140,8 +161,12 @@ struct World::Sim {
         update();
         if (site->building()) {
             stalled = true;
+            if (!pausing) pauseStart = std::chrono::steady_clock::now();
+            pausing = true;
             return;
         }
+        if (pausing) DiagPause(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pauseStart).count());
+        pausing = false;
         site->tick();
     }
 

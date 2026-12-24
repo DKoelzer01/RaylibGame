@@ -211,6 +211,7 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
 int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // all or nothing
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // all or nothing
 void Wait(); // World::Wait
+std::vector<double> DiagTakePauses(); // diagnostic only: ms of each window-build pause since the last call
 void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn); // World::ForSave
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
