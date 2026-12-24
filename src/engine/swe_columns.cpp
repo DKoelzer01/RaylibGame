@@ -15,7 +15,7 @@ constexpr int kSpreadCols = 4096;      // GUESS: ... or by more, over this many
 
 // ---------------- the rock ----------------
 
-RockRuns RunsOf(std::vector<SolidSpan> s, int nz, int64_t cellUm) {
+int64_t GroundTopUm(std::vector<SolidSpan>& s, int nz, int64_t cellUm, size_t* used) {
     const int64_t top = nz * cellUm;
     for (SolidSpan& q : s) { q.z0Um = std::max<int64_t>(0, q.z0Um); q.z1Um = std::min(top, q.z1Um); }
     s.erase(std::remove_if(s.begin(), s.end(), [](const SolidSpan& q) { return q.z1Um <= q.z0Um; }), s.end());
@@ -23,7 +23,13 @@ RockRuns RunsOf(std::vector<SolidSpan> s, int nz, int64_t cellUm) {
     int64_t bed = 0;
     size_t n = 0;
     for (; n < s.size() && s[n].z0Um < bed + cellUm / 4; ++n) bed = std::max(bed, s[n].z1Um);
-    bed = std::min(SnapBedUm(bed, cellUm), top);
+    if (used) *used = n;
+    return bed;
+}
+
+RockRuns RunsOf(std::vector<SolidSpan> s, int nz, int64_t cellUm) {
+    size_t n = 0;
+    const int64_t bed = std::min(SnapBedUm(GroundTopUm(s, nz, cellUm, &n), cellUm), nz * cellUm);
     RockRuns r;
     int kb = (int)(bed / cellUm);
     r.share = (int32_t)(bed % cellUm);
@@ -88,6 +94,7 @@ void RockEdits::set(RockOf what, const ColumnRock& c) {
     Both& b = cols[{ c.j, c.i }];
     if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; }
     else b.parts = c.solid;
+    b.shutUm = 0;
     if (!b.dug && b.parts.empty()) cols.erase({ c.j, c.i });
 }
 
@@ -96,6 +103,7 @@ ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const 
     ColumnRock c{ i, j, {} };
     c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
     if (it != cols.end()) c.solid.insert(c.solid.end(), it->second.parts.begin(), it->second.parts.end());
+    if (it != cols.end() && it->second.shutUm > 0) c.solid.push_back({ 0, it->second.shutUm });
     return c;
 }
 
@@ -780,6 +788,19 @@ TEST(SweColumns, AnEditOnABoxSideRemakesItsPorts) {
         for (int i = 0; i < nx; ++i) open += (y0 > 0 && !cells->solid(i, 0, k)) + (y0 + ny < 96 && !cells->solid(i, ny - 1, k));
     }
     EXPECT_EQ(cells->portCount(), open);
+    for (int t = 0; t < 40; ++t) h->tick();
+    ASSERT_EQ(h->boxAt(40, 40), b);
+    const auto before = speeds();
+    h->setColumns({ To(x0, y0 + 4, 3 * kM) }); // lowered: faces that were rock open
+    ASSERT_EQ(h->boxAt(40, 40), b) << "still a 3D box";
+    EXPECT_EQ(h->cells(b), cells);
+    int added = 0;
+    for (const auto& [face, u] : speeds()) {
+        const auto old = before.find(face);
+        added += old == before.end();
+        EXPECT_EQ(u, old == before.end() ? 0 : old->second) << "a new port starts at rest";
+    }
+    EXPECT_GT(added, 0);
     for (int t = 0; t < 200; ++t) h->tick();
     ExpectWhole(*h);
 }

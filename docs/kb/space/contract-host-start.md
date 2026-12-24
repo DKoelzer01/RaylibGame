@@ -18,7 +18,7 @@ by both --host and --server.
 Before networking it (main hooks):
 - sets the chat filter from the RAYLIBGAME_CHAT_FILTER env flag (default on, #3105);
 - registers `ConjuredField_SetSink(Host_BroadcastTerrainEdit)` (#2789);
-- sets the contraption hooks `gContraptionWatched`, `gContraptionRestored` (#5426) and the `gTreePlants` change hooks (#4325);
+- sets the contraption hooks `gContraptionEvent`, `gContraptionPlayers`, `gContraptionMayEnter` (#3839) and the `gTreePlants` change hooks (#4325);
 - sets `gFactoryCircleTaken` (#5327, the transmutation circle's strain on the taker);
 - sets `gFactoryDeliver` (#332, #1102, #1446): what a remote takes from a machine lands in that remote's inventory and reaches its
   client by deltas;

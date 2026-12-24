@@ -22,7 +22,9 @@
 #include "savemigrate.h"
 #include "net.h"
 #include "rivers.h"
+#include "s0surface.h"
 #include "s0spot.h"
+#include "s0world.h"
 #include "terraingpu.h"
 #include "gputimer.h"
 #include "scenetarget.h"
@@ -923,6 +925,48 @@ void Planetoid::draw(const RenderContext& ctx) {
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
+namespace {
+// (#4176) While it lives, both water programs leave the old water out where S0's window stands in for it on `body`
+// (water.fs s0Win). Nothing is touched where there is no cover (switch off, nothing drawing S0, another body).
+class S0HidesOldWater {
+public:
+    S0HidesOldWater(const Planetoid& body, const RenderContext& ctx) : ctx(ctx) {
+        s0world::Cover c;
+        if (!s0world::CoverNow(body, c)) return;
+        active = true;
+        const Vector3 centre = (body.toWorldD(DVec3{ 0, 0, 0 }) - ctx.renderOrigin).toFloat();
+        auto axis = [&](Vector3 local) { return Vector3Normalize(Vector3Subtract((body.toWorldD(DVec3(local)) - ctx.renderOrigin).toFloat(), centre)); };
+        const Vector3 up = axis(Vector3Scale(c.anchor.up, c.anchor.radius)), east = axis(Vector3Scale(c.anchor.east, c.anchor.radius)),
+                      north = axis(Vector3Scale(c.anchor.north, c.anchor.radius));
+        const float frame[4] = { c.anchor.radius, c.floorRadius, (float)c.layers, 0.0f };
+        const float mx = 0.5f * (float)c.regionNx, my = 0.5f * (float)c.regionNy;
+        const float rect[4] = { c.x0 - mx, c.y0 - my, c.x1 - mx, c.y1 - my };
+        each([&](Shader& s) {
+            set(s, "s0WinCentre", &centre, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinUp", &up, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinEast", &east, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinNorth", &north, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinFrame", frame, SHADER_UNIFORM_VEC4);
+            set(s, "s0WinRect", rect, SHADER_UNIFORM_VEC4);
+        });
+        on(1);
+    }
+    ~S0HidesOldWater() { if (active) on(0); }
+    S0HidesOldWater(const S0HidesOldWater&) = delete;
+    S0HidesOldWater& operator=(const S0HidesOldWater&) = delete;
+
+private:
+    template <class F> void each(F f) {
+        f(ctx.waterMaterial->shader);
+        if (ctx.waterSurfaceShader) f(*ctx.waterSurfaceShader);
+    }
+    static void set(Shader& s, const char* name, const void* v, int type) { SetShaderValue(s, GetShaderLocation(s, name), v, type); }
+    void on(int v) { each([&](Shader& s) { set(s, "s0Win", &v, SHADER_UNIFORM_INT); }); }
+    const RenderContext& ctx;
+    bool active = false;
+};
+} // namespace
+
 void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Every body with water meshes, not only those with a sea (#670: simulated water on the sandbox plane, or poured on a moon,
     // was simulated but never drawn). Chunks without water add nothing.
@@ -936,6 +980,8 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
     // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
     const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    s0surface::Pass s0(*this, ctx); // (#5756) the S0 spot's surface (off by default); declared first: resets after the batch
+    const S0HidesOldWater s0Hides(*this, ctx); // (#4176) declared first: reset after the batch
     int tiles = 0;
     if (handOver) tiles = WaterHF::Prepare(*this, ctx);
     else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
@@ -959,18 +1005,28 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     if (!c2.waterHandOver) {
-        for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+        for (auto& o : order) { s0.draw(c2, batch, o.first); o.second->drawWater(c2, placer.model(o.second->key)); }
+        s0.draw(c2, batch, 1e30f);
         return;
     }
     int next = 0; // the next tile to draw (they are sorted by their distance as the chunks are by theirs)
+    // The tiles and (#5756) S0's up to a distance, nearest first.
+    const auto drawTo = [&](float d2) {
+        for (;;) {
+            const float s0Next = s0.nextDist2();
+            int to = next;
+            while (to < tiles && WaterHF::TileDist2(to) <= std::min(d2, s0Next)) ++to;
+            if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
+            if (s0Next > d2) return;
+            s0.draw(c2, batch, next < tiles ? std::min(d2, WaterHF::TileDist2(next)) : d2);
+        }
+    };
     std::vector<Chunk*> late; // chunks that held their flagged top surface back
     for (auto& o : order) {
-        int to = next;
-        while (to < tiles && WaterHF::TileDist2(to) <= o.first) ++to;
-        if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
+        drawTo(o.first);
         if (o.second->drawWater(c2, placer.model(o.second->key))) late.push_back(o.second);
     }
-    if (next < tiles) { WaterHF::DrawTiles(*this, ctx, occluder, next, tiles); batch.rebind(); }
+    drawTo(1e30f);
     // What the grid did not claim of the flagged surface (its column stopped being simple, the tile is out of view or capacity)
     // shows from the marched mesh after all: the stencil keeps it off every pixel something drew.
     for (Chunk* ch : late) ch->drawWater(c2, placer.model(ch->key), 1);
@@ -1151,7 +1207,8 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                     }
                 }
             }
-            if (caveOk) { // (#615) else the CPU path
+            // (#5829) the shader knows no building footprints: a block whose rocks they clear is sampled on the CPU
+            if (caveOk && !pf->blockRocksCleared(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid.h)) { // (#615) else the CPU path
                 const float prepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 job.keep = field;
                 job.field = pf;
@@ -2696,6 +2753,7 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
     for (size_t i = 0; i < count; i += std::max<size_t>(1, count / 64))
         Fluid::OnTerrainEdit(p, edits[i].center, edits[i].radius, !edits[i].carve && edits[i].strength > 0.0f); // adding ground: may dam a river (#361)
     s0spot::TerrainEdited(p, edits, count); // (#5863) S0 water: every stroke, its columns are rescanned from the next frame
+    s0world::TerrainEdited(p, edits, count); // (#5863) S0 water's window: the columns are rescanned
 }
 
 void RequestRemesh(Planetoid& p, Vector3 c, float r, float strideReach) {
@@ -3036,6 +3094,8 @@ void unloadWorld(Scene& world) {
     Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
     s0spot::Reset();       // (#5655) and the S0 spot's
+    s0world::Reset();      // (#4176) and S0 round the player
+    s0save::OnWorldUnload(); // (#5739) and the S0 window's
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
     world.objects.clear(); // releases chunk meshes (and their arena ranges)
@@ -3186,7 +3246,7 @@ static bool WriteRegion(const std::string& path, const std::vector<std::pair<Ter
         const int32_t hdr[5] = { cx, cy, cz, (int32_t)(enc.size() * 2), (int32_t)(encM.size() * 2) };
         fwrite(hdr, 4, 5, f);
         fwrite(enc.data(), 2, enc.size(), f);
-        fwrite(encM.data(), 2, encM.size(), f);
+        if (!encM.empty()) fwrite(encM.data(), 2, encM.size(), f); // (#3560) no materials: data() may be null, UB for fwrite
     }
     fclose(f);
     return true;
@@ -3766,7 +3826,7 @@ void loadWorld(Scene& world) {
 Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!p || !p->field) return { 0, 0, 0 };
     const Vector3 local = p->toLocal(renderPoint);
-    if (s0spot::Sample s; s0spot::Query(*p, local, s)) { // (#5655) over the S0 spot its water answers, m/s
+    if (s0spot::Sample s; s0world::Query(*p, local, s)) { // (#5655, #4176) where S0 is, its water answers, m/s
         const float v = Vector3Length(s.velocity);
         return v > 0.0f ? Vector3Scale(p->dirToWorld(Vector3Scale(s.velocity, 1.0f / v)), v) : Vector3{ 0, 0, 0 };
     }
@@ -3792,7 +3852,7 @@ bool IsUnderwater(Scene& world, Vector3 renderPoint) {
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     if (!pf) return false;
     const Vector3 local = p->toLocal(renderPoint);
-    if (s0spot::Sample s; s0spot::Query(*p, local, s)) return s.underwater; // (#5655) one water level over the S0 spot
+    if (s0spot::Sample s; s0world::Query(*p, local, s)) return s.underwater; // (#5655, #4176) one water level where S0 is
     const float d = Vector3Length(local);
     const float sea = pf->seaLevelRadius();
     if (sea <= 0.0f || d < 1.0f) return false;

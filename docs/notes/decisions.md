@@ -1388,6 +1388,12 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   Aeronautics as their reference. The bearing's quest row stays hidden before T2.
 - **Overload keeps slowing the network (user, 2026-12-22);** it does not stop it as Create does. Shaft speed limits may
   depend on the shaft's material, with uses for thousands or tens of thousands of RPM in the mid to late game (#5636).
+- **Shaft speed limits by material (user, 2026-12-23, 19:12 CST, "Yes to all" to the Planner's proposal, #5636):** wood
+  128 RPM, with iron shafts and gears (256 RPM) shipped at the same time; existing wooden builds geared above 128 slow
+  down. Steel and faster parts come only with the first machine that uses the speed: a steam turbine with a generator.
+  Later limits are first guesses: steel 1,024, titanium 4,096, magnetic bearing 32,000.
+- **At the limit (Planner, revertible):** the whole network slows until its weakest part is at its limit, and the gauge
+  names that part. Idle fast gearing stays free. Near and distant factories must agree.
 - **A physics library is fine for vehicles (user, 2026-12-22)** if it is robust and fits our needs: trial first (#5635).
 - **Inventory and cargo (user, 2026-12-22, #5634):** items have weight, tools only a little, with no free allowance per
   material; fewer starting slots, with suit mods and upgrades adding slots; upgradable backpacks and pouches (like the
@@ -2005,6 +2011,14 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   menu row. Low turns bloom off; render scale stays a manual setting.
 - Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
 
+## Graphics preset row in the settings menu: Low and High (user, 2026-12-23, 23:38 CST, #4888)
+- The settings menu gets one preset row with Low and High. High = today's defaults. Low = shadow map 1024, trees 800 m,
+  grass 60 m, bloom off; render scale stays manual. Medium can come later, once it has been measured.
+- Picking a preset overwrites the individual settings; changing one of them afterwards shows "Custom".
+- Rejected for now: no row at all, and Low / Medium / High at once (no measurements for a Medium yet).
+- Planner's call, revertible: the minimum settings preset also draws trees to 800 m (it was 2000 m), after a picture check
+  that every tree a player can reach still draws; the perf baselines are re-measured when it lands.
+
 ## Lower presets: slower far shadows, a Minimal shadow level, 28 ms and a 30 FPS lock (user, 2026-12-21, evening, #4881, #4888)
 - **Shadows**, the user's words: "Distant shadow updates could be every other frame or every 3rd/4th frame on lower
   presets if needed; I imagine for minimum specs, a shadows "Off/Minimal" option would be best that keeps only the bare
@@ -2131,12 +2145,28 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Spacing of falls over 5 m after step 2 (user, 2026-12-22, 20:03 CST):** option A, a hard-over-soft share of 0.3. That
   is calculated as about one fall per 5.1 km of larger river (draining at least 4 km2) on seed 42 and one per 3.4 km on
   seed 2554, as an average; falls may still cluster. Not chosen: B, share 0.1 (one per 8.9 and 5.6 km).
+  Corrected 2026-12-23 (Planner, #2516): those counts came from a census base in which some rivers ran uphill. With the
+  base fixed, share 0.3 gives one per 5.4 km (seed 42) and 3.7 km (seed 2554). The user's choice, share 0.3, stands. The
+  figures for B come from before the fix.
+- **Step 2 is the way to go (user, 2026-12-23, 19:12 CST, "Yes to all", after pictures of a mountain and a falls valley):**
+  work on the new rivers continues, and they are switched on for new worlds once S0 is the default water, not before.
+  Known then: falls over 5 m drop from 6,734 to 4,249 on seed 42, the remaining falls still have today's shape (separate
+  work), and 18% of the ground at falls valley 22360 is cut by more than 50 m.
 
 ## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
 - The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
   wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
 - No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
 - This replaces the automatic placing of the frame.
+- User, 2026-12-23, 19:22 CST, on the first pictures of the puzzle: the final version must be much larger and needs a lot
+  of visual work; today it "just looks like a small door frame". The current arch is a stand-in for the rules, not the
+  final look. The new size, piece count and look are open: Worldgen proposes, the user picks.
+- User, 2026-12-23, 19:38 CST, on the sizes: "B for the earlier rifts, C for those on later planets". B = 14 m high, 12 m
+  wide, 7 missing pieces; C = 28 m high, 24 m wide, 9 pieces.
+- Planner, revertible: an arch's size follows the planet it stands on, B on Terra and C on the planets after it. A missing
+  piece is one crafted rift stone set into its outline, not single blocks (proposed to the user together with the sizes,
+  not answered separately). C's materials must fit the supply on the planets where it stands. A plain grey B in the game
+  comes before any art.
 
 ## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
 - Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
@@ -2231,11 +2261,26 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Waterfalls:** "The waterfalls can still be the old system waterfalls for now - once we switch on S0 water, it should be
   replaced with the simulated falls and particles instead." No new drawn look for falls outside S0.
 
+## Waterfalls: one simulation for every flow, likely drawn as Gaussian splats (user, 2026-12-24, 00:14 CST, #6033)
+- The user's words: "It shouldnt make a full fall if it isn't enough flow to separate from the rock it is running over", and
+  "A trickle vs a massive fall should be simulated the same way, but the rendering would likely be handled by Gaussian splats".
+- So no separate trickle, strand and fall modes: clinging to the rock and leaving it follow from flow and speed in one rule.
+- For water falls this is an exception to "splats stay out of lit-world geometry" (2026-12-20, #3834).
+- **Detail levels (user, 2026-12-24, 00:17 CST):** minimum settings may turn the splats off entirely; low settings use larger
+  splats with less detail; high is full detail.
+- Planner, revertible: with the splats off, S0's plain sheet stays as the simple fall. It must still follow the flow (a
+  trickle never draws a full sheet), because S0 has to look finished without particles (2026-12-21).
+- Planner's reading, revertible: S0 decides the amount; light points without mass carry it over the rock; the splats have
+  thickness and a normal and are shaded as the river is. A prototype has to prove look and cost first. If dense water does
+  not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 is a condition for S0 as the default.
+
 ## S0 water becomes the default early (user, 2026-12-22, 21:37 CST, #4176, #5335, #5655)
 - S0 becomes the default once (a) everything in the game that uses water works with it (digging, pumps, wheels, buckets, lava,
   saving, all rivers and lakes) and (b) its look is in (simulated falls and particles). Caves and upper floors (#5335),
   speed, stability and multiplayer continue after that. This replaces "#5335 before any wider use" (same day, 17:26 CST) and
   the order of 2026-12-21.
+- **Amended (user, 2026-12-24, 00:27 CST, #5064, #5065):** the separate particle work for splashes and shores may follow
+  after S0 is the default. The simulated falls, drawn as splats with their mist and spray (#6033), still come before it.
 - The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
   planning ahead of time". Terrain and water plan the merge now.
 - Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
@@ -2245,3 +2290,32 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
 - Resistance soft cap 75%; perks, affixes and wards raise it to 95%.
+
+## Saved wallet and trader purses (#5643; user, 2026-12-22, 23:47 CST for the purses)
+
+- User: a trader has a fixed amount of money, refilled slowly every day and full again after one in-game week.
+- Planner, revertible (board 7471): one saved wallet per player, a number, for every trader; kept on death. The player
+  pays 100-150% of list and receives 50-90%, enforced by the host. `/trade` works from anywhere for the stand-in trader,
+  only while the host has the trader switched on.
+- Planner, revertible (board 7801): until haggling below the opening price exists, a trader quotes the tier's best price.
+- Planner, revertible (board 7504 and 8362, #5757): the trader's "list" price is the stock file's price, flat, with no
+  scarcity for now (this replaces 7504's "scarcity-adjusted" wording; the purse and the price ranges bound the economy).
+  The model's table offers 100-150% of it for what he sells and 50-90% for what he wants (6 sells + 3 wants in
+  `trader_stock.txt`, GUESS goods).
+- Planner, revertible (board 7808): one purse per trader, shared by all players, saved with the world; a short trader
+  buys only what it can pay for. Sizes in `resources/data/trader_purse.txt` are guesses.
+- Guess, revertible (#5643): the caravan's egg costs 120, as Otto's (was 12: buy from the caravan and sell to Otto made
+  copper), and its purse is 1300.
+
+## River step 2: a floor is lifted no more than its height above the river's mouth (Planner, revertible, 2026-12-23, #2516)
+- Not a user ruling. The solved floor is raised by at most 100 m and by no more than today's level stands above its
+  river's mouth ("coast" rule, board 8340); cutting keeps 100 m. Within the user's "at most 120 m" ground change.
+- Counts at seed 42: land raised over 50 m 1.27% to 0.55%; falls over 5 m 4267 to 4249 (today 6734).
+- Step 2 stays off until the user has seen pictures.
+
+## AMD and NVIDIA parity is top priority (user, 2026-12-23, 23:25 CST, #5913)
+
+- User: "fixing #5913 is top priority, along with any other nvidia/amd parity issues, as that would be present in the
+  player's experience as well." (#5913: GPU terrain density differs from the CPU on AMD.)
+- Planner, revertible: the fix gives the same bits on NVIDIA, AMD and Intel, without a driver option and without a wider
+  tolerance. The search for other differences runs the drawing scenarios on devbox's MI25 (#5178, step 1).

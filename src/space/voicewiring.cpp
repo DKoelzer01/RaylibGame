@@ -1,7 +1,9 @@
 // (#3134) See voicewiring.h.
 #include "voicewiring.h"
 
+#include <map>
 #include <mutex>
+#include <set>
 
 #include "netclient.h"
 #include "worldtypes.h"
@@ -14,6 +16,7 @@ namespace {
 constexpr size_t kOutgoingMax = 32;                          // ~0.6 s; the oldest is dropped
 constexpr double kSlotReuseSeconds = kVoiceIdleSeconds + 0.5; // VoiceRuntime has freed the slot by then
 constexpr double kMouthHeightM = 1.6;
+constexpr double kSpeakingSeconds = 0.3; // bridges the gaps between 20 ms frames and late packets
 
 std::mutex g_outMutex;
 std::deque<std::vector<uint8_t>> g_out; // capture thread -> main thread
@@ -25,6 +28,9 @@ double g_clock = 0.0;
 const NetClient* g_client = nullptr; // for the position callback, set by Update
 bool g_runtime = false, g_runtimeFailed = false;
 bool g_mic = false, g_micFailed = false, g_ptt = false;
+bool g_incoming = true;
+std::set<uint32_t> g_muted; // sessions; the host gives a rejoining player the same one
+std::map<uint32_t, int> g_volume; // session -> percent; absent: 100
 
 void OnCaptured(const unsigned char* opus, int len) { // capture thread
     std::lock_guard<std::mutex> lock(g_outMutex);
@@ -52,11 +58,19 @@ int TakeSlot(uint32_t session) {
     return slot;
 }
 
+// Stops a speaker's playback now and frees their slot.
+void Drop(Speaker& s) {
+    if (s.used) VoiceRuntime_DropPlayer((int)(&s - g_speakers));
+    s = Speaker{};
+}
+
 void Stop() {
     VoiceWiring_SetMic(false, false);
     if (g_runtime) VoiceRuntime_Shutdown();
     g_runtime = g_runtimeFailed = false;
     for (Speaker& s : g_speakers) s = Speaker{};
+    g_muted.clear();
+    g_volume.clear();
     g_client = nullptr;
 }
 
@@ -66,6 +80,35 @@ int VoiceWiring_SlotOf(uint32_t session) {
     for (int i = 0; i < kVoiceMaxPlayers; ++i)
         if (g_speakers[i].used && g_speakers[i].session == session) return i;
     return -1;
+}
+
+void VoiceWiring_SetIncoming(bool on) {
+    g_incoming = on;
+    if (!on) for (Speaker& s : g_speakers) Drop(s);
+}
+
+void VoiceWiring_SetMuted(uint32_t session, bool muted) {
+    if (!muted) { g_muted.erase(session); return; }
+    g_muted.insert(session);
+    const int slot = VoiceWiring_SlotOf(session);
+    if (slot >= 0) Drop(g_speakers[slot]);
+}
+
+bool VoiceWiring_Muted(uint32_t session) { return g_muted.count(session) != 0; }
+
+int VoiceWiring_Volume(uint32_t session) {
+    const auto it = g_volume.find(session);
+    return it == g_volume.end() ? 100 : it->second;
+}
+
+void VoiceWiring_CycleVolume(uint32_t session) {
+    const int v = VoiceWiring_Volume(session);
+    g_volume[session] = v > 25 ? v - 25 : 100;
+}
+
+bool VoiceWiring_Speaking(uint32_t session) {
+    const int slot = VoiceWiring_SlotOf(session);
+    return slot >= 0 && g_clock - g_speakers[slot].heard < kSpeakingSeconds;
 }
 
 void VoiceWiring_SetMic(bool want, bool pttHeld) {
@@ -101,8 +144,11 @@ bool VoiceWiring_PopOutgoing(std::vector<uint8_t>& out) {
 
 void VoiceWiring_Receive(std::deque<MsgVoiceChat>& heard, float dt) {
     for (const MsgVoiceChat& m : heard) {
+        if (!g_incoming || VoiceWiring_Muted(m.from)) continue;
         const int slot = TakeSlot(m.from);
-        if (slot >= 0) VoiceRuntime_OnPacket(slot, m.seq, m.opus.data(), (int)m.opus.size());
+        if (slot < 0) continue;
+        VoiceRuntime_OnPacket(slot, m.seq, m.opus.data(), (int)m.opus.size());
+        VoiceRuntime_SetPlayerGain(slot, VoiceWiring_Volume(m.from) / 100.0f); // every packet: slots are reused
     }
     heard.clear();
     g_clock += dt; // after the packets: VoiceRuntime has not had this frame's dt yet, so a hitch frees no slot early
@@ -143,6 +189,7 @@ const VoiceDeviceBackend kFake = { FakeOpen, FakeClose };
 
 void Reset() {
     VoiceWiring_Shutdown();
+    VoiceWiring_SetIncoming(true);
     VoiceCapture_Reset();
     VoiceDevice_SetBackend(&kFake);
     g_opens = g_closes = 0;
@@ -227,5 +274,98 @@ TEST(VoiceWiring, SessionsGetSlotsAndSilentOnesAreReused) {
     EXPECT_EQ(-1, VoiceWiring_SlotOf(101));
     VoiceWiring_Shutdown();
     VoiceDevice_SetBackend(nullptr);
+}
+
+namespace {
+int g_sources = 0, g_destroyed = 0;
+int SrcCreate(const DVec3&) { return g_sources++; }
+float g_pushed = 0.0f; // the first sample of the last push
+int SrcPush(int, const float* s, int n) { g_pushed = s[0]; return n; }
+void SrcAim(int, const DVec3&) {}
+void SrcDestroy(int) { ++g_destroyed; }
+int SrcDecode(const unsigned char*, int, float* pcm) {
+    for (int i = 0; i < kVoiceCodecFrame; ++i) pcm[i] = 0.1f;
+    return kVoiceCodecFrame;
+}
+bool SrcPos(int, DVec3& out) { out = DVec3{ 3, 0, 0 }; return true; }
+
+// One frame from session 7, then one playback tick.
+void Hear(unsigned int seq) {
+    std::deque<MsgVoiceChat> heard;
+    heard.push_back({ 7, seq, kNetVoiceContinue, { 1 } });
+    VoiceWiring_Receive(heard, kVoiceFrameSeconds);
+    VoiceRuntime_Update(kVoiceFrameSeconds, Vector3{ 0, 0, 0 });
+}
+
+void InitPlayback() {
+    Reset();
+    g_sources = g_destroyed = 0;
+    VoiceRuntime_InitForTest({ SrcCreate, SrcPush, SrcAim, SrcDestroy }, SrcDecode);
+    VoiceRuntime_SetPositionFn(SrcPos);
+}
+
+void EndPlayback() {
+    VoiceRuntime_Shutdown();
+    VoiceWiring_Shutdown();
+    VoiceWiring_SetIncoming(true);
+    VoiceDevice_SetBackend(nullptr);
+}
+} // namespace
+
+TEST(VoiceWiring, MuteStopsPlaybackUntilUnmuted) {
+    InitPlayback();
+    Hear(1);
+    EXPECT_EQ(1, g_sources);
+    EXPECT_TRUE(VoiceWiring_Speaking(7));
+    VoiceWiring_SetMuted(7, true);
+    EXPECT_EQ(1, g_destroyed); // at once, not after the idle time
+    EXPECT_FALSE(VoiceWiring_Speaking(7));
+    Hear(2);
+    EXPECT_EQ(1, g_sources);
+    EXPECT_EQ(-1, VoiceWiring_SlotOf(7));
+    VoiceWiring_SetMuted(7, false);
+    Hear(3);
+    EXPECT_EQ(2, g_sources);
+    EndPlayback();
+}
+
+TEST(VoiceWiring, VolumeScalesOnlyThatPlayerAndResetsOnLeave) {
+    InitPlayback();
+    VoiceWiring_CycleVolume(8); // someone else's
+    Hear(1);
+    EXPECT_FLOAT_EQ(0.1f, g_pushed);
+    for (int percent : { 75, 50, 25, 100 }) {
+        VoiceWiring_CycleVolume(7);
+        EXPECT_EQ(percent, VoiceWiring_Volume(7));
+    }
+    VoiceWiring_CycleVolume(7);
+    VoiceWiring_CycleVolume(7); // 50
+    Hear(2);
+    EXPECT_FLOAT_EQ(0.05f, g_pushed);
+    VoiceWiring_Shutdown(); // leaving the server
+    EXPECT_EQ(100, VoiceWiring_Volume(7));
+    EndPlayback();
+}
+
+TEST(VoiceWiring, IncomingOffStopsEveryVoice) {
+    InitPlayback();
+    Hear(1);
+    VoiceWiring_SetIncoming(false);
+    EXPECT_EQ(1, g_destroyed);
+    Hear(2);
+    EXPECT_EQ(1, g_sources);
+    VoiceWiring_SetIncoming(true);
+    Hear(3);
+    EXPECT_EQ(2, g_sources);
+    EndPlayback();
+}
+
+TEST(VoiceWiring, SpeakingEndsShortlyAfterTheLastFrame) {
+    InitPlayback();
+    Hear(1);
+    std::deque<MsgVoiceChat> none;
+    VoiceWiring_Receive(none, 0.5f);
+    EXPECT_FALSE(VoiceWiring_Speaking(7));
+    EndPlayback();
 }
 #endif

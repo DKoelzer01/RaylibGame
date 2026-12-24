@@ -38,7 +38,7 @@ const char* MachineSound_Hum(PartType t) {
         case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery: case PartType::PrecisionAssembler: return "hum_hv";
         case PartType::FusionReactor: case PartType::MassDriver: return "hum_ev";
         // (#1269, #1270) mechanical power: transmission clatter, and each rotation machine and source its own voice
-        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox: case PartType::HandCrank: return "mech_gears";
+        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox: case PartType::HandCrank: case PartType::GantryShaft: return "mech_gears";
         case PartType::Millstone: return "mech_millstone";
         case PartType::Saw: return "mech_saw";
         case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::BoreholeRig: return "mech_press"; // (#2071) the rig's bit strokes as a press (the user confirmed, 2026-11-28)
@@ -50,7 +50,7 @@ const char* MachineSound_Hum(PartType t) {
 }
 
 bool MachineSound_IsTransmission(PartType t) {
-    return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox || t == PartType::HandCrank;
+    return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox || t == PartType::HandCrank || t == PartType::GantryShaft;
 }
 
 float MachineSound_RpmPitch(float rpm) {
@@ -203,8 +203,10 @@ namespace {
             auto moving = [&](int run) { const auto it = nearRuns.find(run); if (it != nearRuns.end()) offer(MachineLine::Belt, it->second); };
             if (gNetRole == NetRole::Client) { // a joined client runs no factory: its replica of the host's belts
                 const BeltReplica* rep = gNetClient ? gNetClient->belts.find({ p.netId, plot.id }) : nullptr;
-                if (rep && rep->valid())
+                if (rep && rep->valid()) {
                     for (const BeltLine& bl : rep->lines()) if (!bl.asleep && !bl.items.empty()) moving(bl.id);
+                    for (const TubeLine& tl : rep->tubes()) if (!tl.asleep && !tl.packets.empty()) moving(tl.id); // (#3814)
+                }
             } else {
                 static Factory::BeltPlotView view;
                 if (Factory::BeltItems(p.id, plot.id, view))

@@ -3,37 +3,35 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <queue>
 
 namespace {
 const int64_t kInf = ((int64_t)1 << 60);
+constexpr int kAnyItem = -1; // (#1695) routing with the filters aside, for a packet they would strand
 
 bool Passable(const std::vector<TubeLine>& lines, int node, int item) {
-    return node >= 0 && node < (int)lines.size() && Tube_FilterAccepts(lines[node].filter, item);
+    return node >= 0 && node < (int)lines.size() && (item == kAnyItem || Tube_FilterAccepts(lines[node].filter, item));
 }
 
 // From the end of `start` to the end of each line: a line entered at out.pos is only travelled from there.
 std::vector<int64_t> Distances(const std::vector<TubeLine>& lines, int start, int item) {
     const int n = (int)lines.size();
     std::vector<int64_t> dist(n, kInf);
-    std::vector<bool> visited(n, false);
     if (start < 0 || start >= n) return dist;
     dist[start] = 0;
-    for (int step = 0; step < n; ++step) {
-        int best = -1;
-        int64_t bestDist = kInf;
-        for (int i = 0; i < n; ++i) {
-            if (!visited[i] && dist[i] < bestDist) {
-                best = i;
-                bestDist = dist[i];
-            }
-        }
-        if (best < 0) break;
-        visited[best] = true;
-        for (const TubeOut& out : lines[best].outs) {
+    // (#3814) A heap, not a scan of every line: a client replays these searches (out.pos <= length, so no step is negative).
+    typedef std::pair<int64_t, int> At;
+    std::priority_queue<At, std::vector<At>, std::greater<At>> open;
+    open.push({ 0, start });
+    while (!open.empty()) {
+        const auto [d, i] = open.top();
+        open.pop();
+        if (d > dist[i]) continue;
+        for (const TubeOut& out : lines[i].outs) {
             const int next = out.line;
             if (!Passable(lines, next, item)) continue;
-            const int64_t alt = dist[best] + lines[next].length - out.pos;
-            if (alt < dist[next]) dist[next] = alt;
+            const int64_t alt = d + lines[next].length - out.pos;
+            if (alt < dist[next]) { dist[next] = alt; open.push({ alt, next }); }
         }
     }
     return dist;
@@ -69,7 +67,9 @@ bool Tube_FilterAccepts(const std::vector<int>& filter, int item) {
     return std::find(filter.begin(), filter.end(), item) != filter.end();
 }
 
-int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
+namespace {
+// The way out of `from` for `item` along lines whose filters take it, or -1.
+int ChooseWay(std::vector<TubeLine>& lines, int from, int item, int dest) {
     if (from < 0 || from >= (int)lines.size()) return -1;
     if (lines[from].outs.empty()) return -1;
     if (dest < 0) { // no destination: the first way whose filter takes it
@@ -96,6 +96,14 @@ int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
     if (minCost < kInf) for (int k = 0; k < (int)costs.size(); ++k) if (costs[k] == minCost) tied.push_back(k);
     return ChooseTied(tied, lines[from].rr);
 }
+} // namespace
+
+// (#1695) Filters steer what is sent; a packet already in the tubes is never stopped by one: with no way that takes it, it
+// goes on as if there were none.
+int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
+    const int way = ChooseWay(lines, from, item, dest);
+    return way >= 0 ? way : ChooseWay(lines, from, kAnyItem, dest);
+}
 
 int Tube_ChooseDest(std::vector<TubeLine>& lines, int from, int item, int& srcRR,
                     const std::function<bool(int dest, int item)>& canAccept, bool skipFull) {
@@ -117,6 +125,17 @@ int Tube_ChooseDest(std::vector<TubeLine>& lines, int from, int item, int& srcRR
 
 bool Tube_Reaches(const std::vector<TubeLine>& lines, int from, int item, int dest) {
     return DistanceToSink(lines, from, dest, item) < kInf;
+}
+
+int Tube_Redirect(std::vector<TubeLine>& lines, int from, int item, int dest) {
+    const auto all = [](int, int) { return true; };
+    int cursor = 0;
+    int to = Tube_ChooseDest(lines, from, item, cursor, all, false);
+    if (to < 0) {
+        if (dest >= 0 && Tube_Reaches(lines, from, kAnyItem, dest)) return dest;
+        to = Tube_ChooseDest(lines, from, kAnyItem, cursor, all, false);
+    }
+    return to >= 0 ? lines[to].sink : -1;
 }
 
 uint32_t Tube_Checksum(const TubeLine& line) {
@@ -499,7 +518,7 @@ TEST(TubeSim, APacketWithoutADestinationTakesTheFirstOpenWay) {
     lines[1].filter = { 8 };
     EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, -1), 1);
     lines[2].filter = { 8 };
-    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, -1), -1);
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, -1), 0) << "(#1695) none takes it: it passes, never stranded";
 }
 
 TEST(TubeSim, FilterAcceptsEmptyAndListed) {

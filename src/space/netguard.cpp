@@ -19,10 +19,11 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::EditRequest: return { 30, 60 };  // (#329 has its own stroke budget behind this)
         case NetMsg::PartRequest: return { 30, 60 };  // (#330 likewise)
         case NetMsg::SyncWant: return { 0.2, 3 };     // (#776) once a join (its bitmask: 4096 bytes is 32k entries)
-        case NetMsg::Resync: return { 0.1, 3 };       // (#3699) a player asks; each costs an encode of every region
+        case NetMsg::Resync: return { 0.1, 3 };       // (#3699) /resync, or the client's own timer (600 s); each costs an encode of every region
         case NetMsg::AnimalHit: return { 10, 20 };    // (#334; a swing cooldown is checked behind this)
         case NetMsg::UseItem: return { 4, 8 };        // (#337: eating, a canister, a cell)
         case NetMsg::Study: return { 1, 3 };          // (#5327: one per 3 s hold; the server's own cooldown is behind this)
+        case NetMsg::RiftRequest: return { 2, 4 };    // (#3859: E at a rift end)
         case NetMsg::RitualRequest: return { 2, 4 };  // (#5443: a click on Start)
         case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
@@ -194,6 +195,7 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::GearBench, 66);
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
+    EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
 }
 
 TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
