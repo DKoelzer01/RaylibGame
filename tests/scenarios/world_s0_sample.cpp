@@ -154,7 +154,21 @@ SCENARIO("world/s0-sample") {
             const TerrainEdit pit{ Vector3Scale(river.columnDir(i, 20, R), R + BedM(river, i, 20)), 3.0f, -1.0f, true };
             b.apply(pit, f);
             s0terrain::Table edited;
-            if (c.check("the edited rectangle samples", sample(spot, 128, b.finish().get(), edited), why)) {
+            const auto edits = b.finish();
+            if (c.check("the edited rectangle samples", sample(spot, 128, edits.get(), edited), why)) {
+                s0terrain::Rect r = s0terrain::Centred(spot, 128, 128);
+                r.countVoids = true;
+                // the rows on the caller alone: the same table as on the pool (SampleGround: AddRivers walls edge columns)
+                s0terrain::Table one, many;
+                const bool ok = s0terrain::SampleGround(f, edits.get(), r, one, &why, nullptr, 1)
+                                && s0terrain::SampleGround(f, edits.get(), r, many, &why);
+                int cells = 0;
+                for (int k = 0; ok && one.nz == many.nz && k < one.nz; ++k)
+                    for (int y = 0; y < one.ny; ++y)
+                        for (int x = 0; x < one.nx; ++x) cells += one.rock.solid(x, y, k) != many.rock.solid(x, y, k);
+                c.check("one thread gives the same table", ok && one.floorM == many.floorM && one.nz == many.nz && cells == 0
+                        && one.bedUm == many.bedUm && one.riverUm == many.riverUm && one.lakeUm == many.lakeUm
+                        && one.filledColumns == many.filledColumns, std::to_string(cells) + " cells differ");
                 const float roofBed = BedM(edited, i, j), pitBed = BedM(edited, i, 20), was = BedM(river, i, 20);
                 const int lid = edited.rock.lidK(i, j);
                 c.check("a built roof is not the bed", fabsf(roofBed - bed) <= 1.0f && lid < edited.nz, "bed " + std::to_string(roofBed - bed) + " m, lid layer " + std::to_string(lid));

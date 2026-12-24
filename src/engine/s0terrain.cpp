@@ -59,10 +59,21 @@ Vector3 DirOf(const Table& t, float x, float y, float radius) {
     return Vector3Normalize(Vector3Add(t.up, Vector3Add(Vector3Scale(t.east, x / radius), Vector3Scale(t.north, y / radius))));
 }
 
+// fn(j) for every row j < ny, on js (null: WorldJobs()) and the caller, on `threads` threads at most (0: all), never above 8
+// (63 threads built slower than 7). Rows must write disjoint data. Background priority: must not keep WorldIdle() false.
+void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn) {
+    JobSystem& pool = js ? *js : WorldJobs();
+    const int parts = std::min({ threads > 0 ? threads : (int)pool.threadCount() + 1, 8, ny });
+    std::atomic<int> nextRow{ 0 };
+    ParallelParts(pool, parts, [&](int) {
+        for (int j; (j = nextRow.fetch_add(1)) < ny;) fn(j);
+    }, kBackgroundPriority, JobTag::Other);
+}
+
 // Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
 // both from the ground and the water levels.
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
-          const std::vector<float>& waterLevel, bool countVoids) {
+          const std::vector<float>& waterLevel, bool countVoids, JobSystem* js, int threads) {
     const int nx = out.nx, ny = out.ny;
     const float R = field.radius;
     struct Col { float elev, top, bed; };
@@ -78,8 +89,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         return base + delta >= ISO_LEVEL;
     };
     // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
-    Vector3 lo3{ 1e9f, 1e9f, 1e9f }, hi3{ -1e9f, -1e9f, -1e9f };
-    for (int j = 0; j < ny; ++j)
+    Rows(ny, js, threads, [&](int j) {
+        const RiverNetwork::NaturalScope natural; // per thread
         for (int i = 0; i < nx; ++i) {
             const Vector3 d = out.columnDir(i, j, R);
             Col& col = cols[(size_t)j * nx + i];
@@ -93,18 +104,25 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             while (lo > col.elev - 32.0f && !ground(lo)) { hi = lo; lo -= step; }
             for (int k = 0; k < 8; ++k) { const float m = 0.5f * (lo + hi); (ground(m) ? lo : hi) = m; }
             col.top = col.bed = lo;
-            const Vector3 p = Vector3Scale(d, R + lo);
-            lo3 = Vector3Min(lo3, p); hi3 = Vector3Max(hi3, p);
         }
+    });
     // Only skips work: with no delta chunk in reach of the bed search, no column of the rectangle would be touched. What a
     // column holds must not depend on the rectangle that asks for it, so nothing else reads this.
     bool nearEdits = false;
     if (dug) {
+        Vector3 lo3{ 1e9f, 1e9f, 1e9f }, hi3{ -1e9f, -1e9f, -1e9f };
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const Vector3 p = Vector3Scale(out.columnDir(i, j, R), R + cols[(size_t)j * nx + i].top);
+                lo3 = Vector3Min(lo3, p); hi3 = Vector3Max(hi3, p);
+            }
         std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> near;
         deltas->chunksIn(Vector3SubtractValue(lo3, kDigSearchM), Vector3AddValue(hi3, kDigSearchM), near);
         nearEdits = !near.empty();
     }
-    for (int j = 0; j < ny; ++j)
+    std::atomic<int> filled{ 0 };
+    Rows(ny, js, threads, [&](int j) {
+        const RiverNetwork::NaturalScope natural;
         for (int i = 0; i < nx; ++i) {
             const Vector3 d = out.columnDir(i, j, R);
             Col& col = cols[(size_t)j * nx + i];
@@ -124,8 +142,10 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             if (!countVoids) continue;
             // A cave, shaft or undercut under the top: the field has air somewhere in the 32 m below it.
             for (float a = col.top - 1.0f; a > col.top - 32.0f; a -= 2.0f)
-                if (field.densityInColumn(Vector3Scale(d, R + a), R + a, col.elev, 0.0f, nullptr) < ISO_LEVEL) { ++out.filledColumns; break; }
+                if (field.densityInColumn(Vector3Scale(d, R + a), R + a, col.elev, 0.0f, nullptr) < ISO_LEVEL) { ++filled; break; }
         }
+    });
+    out.filledColumns += filled;
     if (nz <= 0) {
         float lowest = 1e9f, highest = -1e9f;
         for (size_t q = 0; q < cols.size(); ++q) {
@@ -147,7 +167,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
     out.riverUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
     const int64_t topUm = (int64_t)nz * 1000000;
-    for (int j = 0; j < ny; ++j)
+    Rows(ny, js, threads, [&](int j) { // one byte a rock cell: rows are disjoint
+        const RiverNetwork::NaturalScope natural;
         for (int i = 0; i < nx; ++i) {
             const size_t q = (size_t)j * nx + i;
             const Col& col = cols[q];
@@ -164,8 +185,11 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 const float alt = floorM + (float)k + 0.5f;
                 out.rock.set(i, j, k, k < ground || (k > ground && layer(alt)));
             }
-            out.rock.setBedUm(i, j, out.bedUm[q]); // last: the part of a layer is dropped by a later set() that moves the ground
         }
+    });
+    // Last: the part of a layer is dropped by a later set() that moves the ground. Serial: the first part allocates.
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) out.rock.setBedUm(i, j, out.bedUm[(size_t)j * nx + i]);
 }
 
 // The rivers crossing the edges: sources where one flows in, an open side where one flows out. The columns one in from
@@ -288,7 +312,7 @@ Rect Centred(Vector3 dir, int nx, int ny) {
     return r;
 }
 
-bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why) {
+bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why, JobSystem* js, int threads) {
     auto no = [why](const char* s) { if (why) *why = s; return false; };
     if (field.moon || field.sandbox) return no("no water on this body");
     if (rect.nx < 4 || rect.ny < 4) return no("rectangle too small");
@@ -301,12 +325,14 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     // water out to the pool's rim (the fall record's radius).
     std::vector<float> level((size_t)out.nx * out.ny, -1e9f);
     std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
-    for (int j = 0; j < out.ny; ++j)
+    Rows(out.ny, js, threads, [&](int j) {
+        const RiverNetwork::NaturalScope rows; // per thread
         for (int i = 0; i < out.nx; ++i) {
             const PlanetField::WaterSource ws = field.waterSourceAt(out.columnDir(i, j, R));
             if (ws.kind) { level[(size_t)j * out.nx + i] = ws.level; kind[(size_t)j * out.nx + i] = (uint8_t)ws.kind; }
         }
-    Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids);
+    });
+    Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids, js, threads);
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
         if (!kind[q]) continue;

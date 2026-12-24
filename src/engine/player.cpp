@@ -450,6 +450,7 @@ void Player::look(Vector2 m) {
 }
 
 Vector3 Player::groundVelocity(Scene& world) const {
+    if (flyMode) return { 0, 0, 0 }; // (#5668) the camera drives: velocity is not integrated, and read the planet's spin
     if (fxActive || grounded) return velocity;
     const Vector3 at = (position - world.renderOrigin).toFloat();
     Planetoid* body = nearest ? nearest : NearestPlanetoid(world, at);
