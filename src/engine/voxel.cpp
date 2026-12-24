@@ -19,6 +19,7 @@
 #include "canyons.h"
 #include <thread>
 #include "rivers.h"
+#include "rivercaves.h"
 #include "foliage.h"
 #include "terrainarena.h"
 #include "trees.h"
@@ -1174,7 +1175,7 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
             // (#2605) In the margin round a lake's cells, a river lower than the lake keeps its own level: the river's valley
             // cut can take the ground there under the lake's level, and the lake's water then stood over the river as a step
             // (0.7 m on seed 42's longest river, 58 m out from a lake).
-            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
+            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f, dryReaches());
             if (rh.found && rh.dist < rh.halfWidth * 1.05f) {
                 if (!inLake || rh.level < w) w = rh.level;
                 // (#5828) A higher river too, up to kLakeRiverStep over the lake (bake only: its margin ground is carved).
@@ -1198,7 +1199,7 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
     // The lattice puts a node every 4 samples: a stream narrower than that falls between them (the water at a river's head
     // was never drawn, #609). Out to half a step from the centreline, a sample whose ground stands over the water takes it.
     const float ext = 2.0f * fp + 0.5f;
-    const RiverNetwork::Hit rh = net->nearest(dir, ext + 1.0f);
+    const RiverNetwork::Hit rh = net->nearest(dir, ext + 1.0f, dryReaches());
     if (!rh.found || rh.dist >= ext || rh.dist < rh.halfWidth * 1.05f) return w;
     float lv, lo;
     if (net->lakeAt(dir, lv, lo) &&lo < 2.0f * RiverNetwork::kLakeMargin) return w; // lakes keep their own shore
@@ -1240,7 +1241,7 @@ PlanetField::WaterSource PlanetField::waterSourceAt(Vector3 dir) const {
             } else { s.kind = 2; s.level = lake; }
         }
         else {
-            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f);
+            const RiverNetwork::Hit rh = net->nearest(dir, 60.0f, dryReaches());
             if (rh.found && rh.dist < rh.halfWidth * 1.05f) { s.kind = 1; s.level = rh.level; }
         }
     }
@@ -1279,6 +1280,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     mix(has, sizeof has);
     for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off
+    if (RiverCaves_Enabled()) { mix("RIVER_CAVES", 11); mix(&kRiverCaveVersion, sizeof kRiverCaveVersion); } // (#2516) likewise
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -1380,10 +1382,12 @@ const RiverNetwork* PlanetField::rivers() const {
         const uint64_t key = storeOn && !path.empty() ? riverCacheKey() : 0;
         if (key) riverState->net = loadRivers(path, key);
         riverState->stored = riverState->net != nullptr;
+        riverState->filed = riverState->stored; // (#2516) the file holds this network
         const float loadS = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
         if (!riverState->stored) {
             riverState->net = buildRivers();
-            if (key && !riverState->net->save(path, key)) LOG_WARN("Rivers", "could not write the river network cache %s\n", path.c_str());
+            riverState->filed = key && riverState->net->save(path, key);
+            if (key && !riverState->filed) LOG_WARN("Rivers", "could not write the river network cache %s\n", path.c_str());
         }
         const float totalS = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
         const RiverNetwork::Stats st = riverState->net->stats();
@@ -1402,6 +1406,38 @@ const RiverNetwork* PlanetField::rivers() const {
     });
     return riverState->net.get();
 }
+
+const RiverCaveSet* PlanetField::riverCaves() const {
+    static const bool on = RiverCaves_Enabled();
+    if (!on) return nullptr;
+    const RiverNetwork* net = rivers(); // before cavesOnce: the network is set, and its once-flag released
+    if (!net) return nullptr;
+    // RiverCaves_Build must not reach a cave cell (CaveCell asks for this stage): it reads the network, elevation(),
+    // waterElevation() and strataColumn() only.
+    std::call_once(riverState->cavesOnce, [this, net] {
+        // Records stored after this network are loaded; else built, and appended to the file that holds it.
+        auto set = std::make_unique<RiverCaveSet>();
+        const bool file = riverState->filed && !riverState->dev;
+        if (!(file && riverState->stored && RiverCaves_Load(riverState->cachePath, *set))) {
+            *set = RiverCaves_Build(*this);
+            if (file && !RiverCaves_Store(riverState->cachePath, *set))
+                LOG_WARN("Rivers", "could not write the underground records to %s\n", riverState->cachePath.c_str());
+        }
+        riverState->cavesHash = RiverCaves_Hash(*set, net->contentHash());
+        std::vector<CaveFlowNode> flow(net->nodeCount());
+        for (int k = 0; k < net->nodeCount(); ++k) { const RiverNetwork::Node n = net->node(k); flow[k] = { n.parent, n.area, n.cell }; }
+        riverState->net->setDryFrom(RiverCaves_DryFrom(flow, *set)); // water queries reach it only after this once-flag
+        riverState->caves = std::move(set);
+        printf("rivers: underground records %zu sinks, %zu springs, %zu spring falls, hash %016llx\n", riverState->caves->sinks.size(),
+               riverState->caves->springs.size(), riverState->caves->springFalls.size(), (unsigned long long)riverState->cavesHash);
+    });
+    return riverState->caves.get();
+}
+
+uint64_t PlanetField::riverCaveHash() const { return riverCaves() ? riverState->cavesHash : 0; }
+
+// A NaturalScope (ground materials, and RiverCaves_Build, which this must not re-enter) asks for the natural river.
+bool PlanetField::dryReaches() const { return !RiverNetwork::InNaturalScope() && riverCaves() != nullptr; }
 
 bool PlanetField::wetBed(Vector3 local) const {
     const float d = Vector3Length(local);
@@ -1812,7 +1848,8 @@ constexpr int kCaveBands = 3;
 constexpr float kCaveBandSphere[kCaveBands] = { 0.0f, 375.0f, 700.0f }; // m under the sea-level radius (band middles, GUESS)
 constexpr float kCaveBandReach = 200.0f; // m: a band's segments' reach (radius, swell, wander) + the ground's relief across a box (GUESS)
 struct CaveCellKey { unsigned seed; int x, y, z; uint32_t epoch = 0; bool baked = false; int band = 0;
-    bool operator==(const CaveCellKey& o) const { return seed == o.seed && x == o.x && y == o.y && z == o.z && epoch == o.epoch && baked == o.baked && band == o.band; } };
+    uint64_t river = 0; // (#2516) riverCaveHash(); not in CaveCellHash, which also seeds the cell's numbers
+    bool operator==(const CaveCellKey& o) const { return seed == o.seed && x == o.x && y == o.y && z == o.z && epoch == o.epoch && baked == o.baked && band == o.band && river == o.river; } };
 struct CaveCellHash { size_t operator()(const CaveCellKey& k) const { return ((size_t)k.seed * 2654435761u) ^ ((size_t)k.x * 73856093u) ^ ((size_t)k.y * 19349663u) ^ ((size_t)k.z * 83492791u) ^ ((size_t)k.band * 0x632BE5ABu); } };
 struct CaveCache {
     struct Shard { std::mutex m; std::unordered_map<CaveCellKey, std::shared_ptr<const CaveCellData>, CaveCellHash> map; };
@@ -1870,7 +1907,7 @@ constexpr CaveBandWalk kCaveBandWalk[kCaveBands] = {
 // (A walk's worst straight reach, main plus a last side passage, stays about band 0's ~750 m: inside the gather's
 // kCaveCellReach cells from its start cell.)
 static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsigned seed, int cx, int cy, int cz, int band = 0) {
-    const CaveCellKey key{ seed, cx, cy, cz, f.caveEpoch, f.caveBaked(), band };
+    const CaveCellKey key{ seed, cx, cy, cz, f.caveEpoch, f.caveBaked(), band, f.riverCaveHash() }; // (#2516: the records exist first)
     CaveCache::Shard& sh = Caves().shards[CaveCellHash{}(key) % 32];
     {
         std::lock_guard<std::mutex> lock(sh.m);
@@ -5282,7 +5319,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     static const bool settledRiver = !(getenv("RAYLIBGAME_SETTLED_RIVER_FLOW") && getenv("RAYLIBGAME_SETTLED_RIVER_FLOW")[0] == '0');
                     const bool simHere = simKind && sim.covered(bp);
                     if (kind == 0 && gen.inland && rivers && (!simHere || (settledRiver && simSpeed < 0.05f))) {
-                        const RiverNetwork::Hit hr = rivers->nearest(radial, 60.0f);
+                        const RiverNetwork::Hit hr = rivers->nearest(radial, 60.0f, pf->dryReaches());
                         if (hr.found && hr.dist < hr.halfWidth + 3.0f) {
                             flow = Vector3Subtract(hr.down, Vector3Scale(radial, Vector3DotProduct(hr.down, radial))); // along the surface
                             const float fl = Vector3Length(flow);
@@ -6721,6 +6758,21 @@ TEST(Voxel, RiverReachesLeavesTheBakeAlone) {
     EXPECT_EQ(paramsOff, paramsOn);
     EXPECT_NE(riverOff, riverOn);
     EXPECT_EQ(riverOff, RiverCacheKey(RiverNetwork::Params{}, off, f.radius));
+    // (#2516) The river caves' switch: off or "0", the key (and so the stored file) is as without it.
+    auto caves = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_RIVER_CAVES", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_RIVER_CAVES", v, 1); else unsetenv("RAYLIBGAME_RIVER_CAVES");
+#endif
+    };
+    const char* was = getenv("RAYLIBGAME_RIVER_CAVES");
+    const std::string keep = was ? was : "";
+    caves("0");
+    EXPECT_EQ(riverOff, RiverCacheKey(RiverNetwork::Params{}, off, f.radius));
+    caves("1");
+    EXPECT_NE(riverOff, RiverCacheKey(RiverNetwork::Params{}, off, f.radius));
+    caves(was ? keep.c_str() : nullptr);
 }
 
 // (#1977) Biome variants over a whole 60 km planet, at a fixed 100 m elevation (no bake needed): the variant axis is
@@ -6954,6 +7006,10 @@ TEST(Voxel, CaveBandsByDepth) {
     EXPECT_EQ(CaveCellHash{}(k0), ((size_t)7u * 2654435761u) ^ ((size_t)1 * 73856093u) ^ ((size_t)2 * 19349663u) ^ ((size_t)3 * 83492791u));
     EXPECT_NE(CaveCellHash{}(k1), CaveCellHash{}(k0));
     EXPECT_FALSE(k0 == k1);
+    CaveCellKey k2 = k0;
+    k2.river = 9u; // (#2516) another river content is another cell, with the same numbers
+    EXPECT_EQ(CaveCellHash{}(k2), CaveCellHash{}(k0));
+    EXPECT_FALSE(k0 == k2);
 }
 // (#2070 step 3) The middle and deep networks: every passage point of the middle band lies 250-500 m under its own ground,
 // every one of the deep band 500 m+ under it with its radius clear of the mantle by mantleClearance; the large caverns are

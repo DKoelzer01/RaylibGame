@@ -151,7 +151,12 @@ public:
         float slope = 0.0f;          // the reach's fall per metre (its link, ~200 m: flow speed for the bed, #595)
         int piece = -1;              // the link it lies on (river flow state, #656)
     };
-    Hit nearest(Vector3 dir, float reach) const;
+    // water: a query for the water itself, not the ground: the parts setDryFrom() names are left out (none inside a
+    // NaturalScope).
+    Hit nearest(Vector3 dir, float reach, bool water = false) const;
+    // (#2516) Per piece, the fraction of its length (from a) from which it holds no water (its stream has sunk); over 1, or
+    // a piece past the end: wet. Set once, before the first nearest(.., true) on any thread; never saved.
+    void setDryFrom(std::vector<float> perPiece) { dryFrom = std::move(perPiece); }
     // Lakes: a whole filled basin of the flood (every cell of it, not only the deep ones) whose level
     // is held below the ground sampled all round it, so the shore is wherever the terrain rises past
     // the level and never a cell's straight edge. The water region is the basin's cells plus
@@ -184,6 +189,11 @@ public:
     // Every link (tests, #638): its ends (body-local m), levels, full widths and depths at each end, and whether it lies in a lake.
     struct Link { Vector3 a, b; float la, lb, wa, wb, da, db; bool inLake; };
     void forEachLink(const std::function<void(const Link&)>& fn) const;
+    // (#2516 step 5) Bake-native nodes for offline passes: node k's link a -> b is piece k; parent -1: the sea. area: the
+    // drainage (m^2, a class middle), levels m over the sea, halfWidth at a. nodeCount() is 0 for a legacy network.
+    struct Node { int parent = -1; float area = 0.0f; Vector3 a{}, b{}; float la = 0.0f, lb = 0.0f, halfWidth = 0.0f; bool inLake = false; int cell = -1; }; // cell: the reach id (contract v1.1)
+    int nodeCount() const { return bake && nodeParent.size() == pieces.size() && nodeQ.size() == pieces.size() ? (int)pieces.size() : 0; }
+    Node node(int k) const { const auto& pc = pieces[k]; return { nodeParent[k], nodeQ[k], pc.a, pc.b, pc.la, pc.lb, pc.wa, pc.inLake, k < (int)nodeCell.size() ? nodeCell[k] : -1 }; }
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
     // poolRadius/poolDepth (#641): the plunge pool at the fall's foot (m; 0: none), a bowl centred 0.6 x poolRadius past the
     // lip; the river's water reaches its edge.
@@ -210,6 +220,7 @@ public:
     int pieceBeyond(int piece, Vector3 centre, float dist) const;
     // While one lives on this thread, nearest() reports the natural river (ground materials: a dried bed keeps its stones).
     struct NaturalScope { NaturalScope(); ~NaturalScope(); bool prev; };
+    static bool InNaturalScope();
     // Advances the flow by dt seconds; appends the pieces whose water changed visibly since they were last reported.
     bool stepFlow(float dt, std::vector<int>& changed) const;
     struct PieceBounds { Vector3 mid; float radius; };
@@ -248,6 +259,7 @@ private:
     // and the valley noise there).
     struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; PlanetErosion::ValleyShape ca{}, cb{}; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f, backSlope = 0.0f; bool inLake = false; int site = -1; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
     std::vector<Piece> pieces;
+    std::vector<float> dryFrom; // per piece (setDryFrom); empty: all wet
     std::vector<std::vector<int>> index; // cell -> pieces within reach
     Stats st;
 

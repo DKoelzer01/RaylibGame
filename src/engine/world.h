@@ -140,6 +140,9 @@ void regenerateWorld(Scene& world);
 // A hash of what every machine regenerates from the seed (#316): the seed, each generated body's id, kind and size, and its
 // CPU density field sampled at fixed points (no edits). Client and server compare it at join to catch mismatched builds.
 uint64_t WorldFingerprint(const Scene& world);
+// (#2516) The baked planet's river content hash with its underground records, compared at join; 0 with no bake-native
+// network or with RAYLIBGAME_RIVER_CAVES off.
+uint64_t WorldRiverCaveHash(const Scene& world);
 // Takes the fingerprint's density samples on a worker and keeps them per field, so a join's WorldFingerprint is a hash of
 // kept numbers (#2735: the planet's 294 samples took 28-46 s on a server and held the main thread through the join).
 void WorldFingerprint_Warm(const Scene& world);

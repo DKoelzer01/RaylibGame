@@ -163,6 +163,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "storage.h"
 #include "tools.h"
 #include "rivers.h"
+#include "rivercaves.h" // (#2516) the join compare
 #include "questtree.h"
 #include "ring_test.h"
 #include "rocket.h"
@@ -1991,7 +1992,9 @@ int main(int argc, char** argv)
             return why;
         }
         // (#3678) the rock sequences' switch changes the ground: leave before generating a world that differs from the host's
-        if (const std::string why = Strata_JoinRefusal(gJoin.welcome.worldgen, gStrataSeq); !why.empty()) {
+        std::string why = Strata_JoinRefusal(gJoin.welcome.worldgen, gStrataSeq);
+        if (why.empty()) why = RiverCaves_JoinRefusal(gJoin.welcome.worldgen, RiverCaves_Enabled()); // (#2516)
+        if (!why.empty()) {
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             NetClient_Disconnect(gJoin);
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
@@ -2051,6 +2054,16 @@ int main(int argc, char** argv)
         Structures_Reset(); // (#5698) an earlier world's sites and marks would hide the server's
         world.objects.clear();
         generateWorld(world);
+        if (RiverCaves_Enabled()) { // (#2516) the records are derived, not sent: ours must be the host's
+            const uint64_t ours = WorldRiverCaveHash(world);
+            if (const std::string differ = RiverCaves_JoinRefusal(gJoin.welcome.worldgen, true, &ours); !differ.empty()) {
+                printf("join: could not join %s: %s\n", addr.c_str(), differ.c_str());
+                NetClient_Disconnect(gJoin);
+                gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+                return differ;
+            }
+            printf("join: river caves %016llx = host\n", (unsigned long long)ours);
+        }
         gNetClient = &gJoin;
         // (#776) what we held of this world last time: the sync then fetches only what changed since
         printf("join: cache: %d regions of this world\n", NetClient_LoadCache(world, WorldSavePath(), gJoin.welcome.seed, gJoin.welcome.fingerprint));

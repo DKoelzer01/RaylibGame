@@ -19,6 +19,7 @@
 #include "worldgenparams.h"
 
 struct VeinDeposit; // oreveins.h (#1467)
+struct RiverCaveSet; // rivercaves.h (#2516)
 
 extern const int CHUNK_SIZE;          // cells per chunk edge (samples per edge = CHUNK_SIZE + 1)
 // The finest terrain cell (body-local units, metres on planets): the edit lattice spacing and the
@@ -424,6 +425,16 @@ public:
     bool editable(Vector3 p) const override;
     // The river drainage network (rivers.h), built on first use; nullptr on moons.
     const RiverNetwork* rivers() const;
+    // (#2516 step 5) The second stage after rivers(): the underground records of this network, built once, under their own
+    // once-flag (the placement calls elevation(), which calls rivers(): inside rivers()'s flag it would wait on itself).
+    // Switch RAYLIBGAME_RIVER_CAVES off (default), or no network: riverCaves() is null and riverCaveHash() 0. The hash
+    // is the network's content hash continued over the records (RiverCaves_Hash): part of the cave cells' key, and compared
+    // at join. Built records are appended to the .rivers file. Terrain does not read them; water queries leave out the sunk,
+    // dry parts of reaches.
+    const RiverCaveSet* riverCaves() const;
+    uint64_t riverCaveHash() const;
+    // Whether water queries leave out the sunk, dry parts of reaches (contract v1.2 record 2): the switch on.
+    bool dryReaches() const;
     // The dev river patch (devriver.h; RAYLIBGAME_RIVER_SOLVE=<file>), loaded with rivers(); null without the switch.
     const DevRiver* devRiver() const { return riverState ? riverState->dev.get() : nullptr; }
     // (#2523) rivers() loaded the network stored beside the bake (false: built it, or not yet asked); a network built afresh
@@ -527,7 +538,7 @@ public:
     float maxElevationValue() const { return maxElevation; }
     bool isMoon() const { return moon; }
 private:
-    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; std::unique_ptr<DevRiver> dev; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
+    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; std::unique_ptr<DevRiver> dev; bool filed = false; std::once_flag cavesOnce; std::unique_ptr<RiverCaveSet> caves; uint64_t cavesHash = 0; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
     RiverNetwork::Params riverParams() const; // the network's build settings and the ground functions it samples
     // Height-grid nodes (prepareBlock) on the cube faces' global lattices, shared by the blocks that use them (#251):
     // stacked blocks of a column read the same nodes. Sharded; a shard is dropped when full.
