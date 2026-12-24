@@ -516,6 +516,7 @@ void GameSave_Register() {
             } else if (Planetoid* b = Planetoid::findNet((NetId)pf.body)) {
                 pf.p->position = b->toWorldD(pf.local);
                 pf.p->nearest = b; // (#1881) a save before the next update wrote no player_body line without it
+                pf.p->velocity = b->surfaceVelocity(b->toWorld(pf.local.toFloat())); // (#5668) with the ground, not at rest in space
 
                 if (pf.p == &player) { loadedFrameSet = true; loadedFrameBody = pf.body; loadedFrameLocal = pf.local; } // the hold's spot
             }
@@ -1046,6 +1047,26 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     EXPECT_EQ(inventory.count("iron_ingot"), 7);
     EXPECT_FLOAT_EQ(survival.health, 63.0f);
     EXPECT_FLOAT_EQ(survival.food, 41.0f);
+}
+
+// (#5668) A load leaves the player moving with the ground of a turning body, so the speed against it reads zero before any
+// update, walking or flying.
+TEST_F(SaveTest, ALoadedPlayerReadsNoSpeedOnATurningBody) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    Planetoid body("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 40, 0 }, 1.0f, 42u, 60000.0f);
+    body.spin = { 0, 0.1f, 0 }; // ~105 m/s at the surface
+    body.netId = NetId_Make(NetKind::Body, 77);
+    player.nearest = &body;
+    player.flyMode = false;
+    player.position = body.toWorldD({ 1200.25, 59950.5, -640.125 });
+    const std::string text = WriteExtras();
+    ReadExtras(text);
+    loadDoneHook();
+    EXPECT_LT(Vector3Length(player.groundVelocity(world)), 0.1f);
+    player.flyMode = true;
+    player.velocity = { 0, 0, 0 }; // as the F toggle leaves it
+    EXPECT_EQ(Vector3Length(player.groundVelocity(world)), 0.0f);
+    player = Player{};
 }
 
 // (#5643) The wallet is in the player's record; a record without the line has none.

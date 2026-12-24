@@ -2,6 +2,7 @@
 #include "gpumem.h"
 #include "locallights.h"
 #include "scene.h"
+#include "scenetarget.h"
 #include "splatfx.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -250,6 +251,10 @@ static void DrawPool(Scene& world) {
 
     // The lit path (#2087): the day light k goes to the shader in the normal (rlNormal3f normalizes, so as (k, sqrt(1-k^2), 0))
     // and the shader adds the local lights; the glow kinds (additive) keep the default shader, their colour as given.
+    // (#4860) Soft particles: the puffs (smoke, dust; marked by a negative normal y) fade where they near the opaque scene, so a
+    // billboard cuts no hard line into terrain. Debris and splashes lie on surfaces and stay whole. Off without a depth copy.
+    static const bool softOn = !(getenv("RAYLIBGAME_SOFT_PARTICLES") && getenv("RAYLIBGAME_SOFT_PARTICLES")[0] == '0');
+    const auto puff = [](const Particle& p) { return p.kind == ParticleKind::Smoke || p.kind == ParticleKind::Dust; };
     bool lit = false;
     auto quads = [&](const std::vector<Item>& items) {
         unsigned int tex = sprite.id;
@@ -287,7 +292,8 @@ static void DrawPool(Scene& world) {
             if (!kInfo[(int)p.kind].additive && p.kind != ParticleKind::Debris) k = std::max(k, 0.2f);
             k *= p.sky; // under rock the sun's angle says nothing: caves stay dark but for their lights
             if (lit) {
-                rlNormal3f(k, sqrtf(std::max(0.0f, 1.0f - k * k)), 0.0f);
+                const float ny = std::max(sqrtf(std::max(0.0f, 1.0f - k * k)), 0.001f); // never 0: its sign is the soft mark
+                rlNormal3f(k, puff(p) ? -ny : ny, 0.0f);
                 rlColor4ub(c.r, c.g, c.b, (unsigned char)std::clamp(a * c.a, 0.0f, 255.0f));
             } else {
                 rlColor4ub((unsigned char)(c.r * k), (unsigned char)(c.g * k), (unsigned char)(c.b * k), (unsigned char)std::clamp(a * c.a, 0.0f, 255.0f));
@@ -308,6 +314,9 @@ static void DrawPool(Scene& world) {
     rlDisableBackfaceCulling();
     if (!alpha.empty()) {
         if (LightOn()) { litShader.reloadIfChanged(); lit = litShader.shader.id > 0; }
+        unsigned sceneColor = 0, sceneDepth = 0; int sceneW = 0, sceneH = 0;
+        const int soft = lit && softOn && std::any_of(alpha.begin(), alpha.end(), [&](const Item& it) { return puff(*it.p); })
+                         && SceneTarget_ResolveOpaque(sceneColor, sceneDepth, sceneW, sceneH) ? 1 : 0;
         if (lit) {
             const unsigned int id = litShader.shader.id;
             BeginShaderMode(litShader.shader);
@@ -320,6 +329,10 @@ static void DrawPool(Scene& world) {
             rlSetUniform(rlGetLocationUniform(id, "fogColor"), &world.frameFog, RL_SHADER_UNIFORM_VEC3, 1); // (#4844)
             rlSetUniform(rlGetLocationUniform(id, "fogDensity"), &world.frameFogDensity, RL_SHADER_UNIFORM_FLOAT, 1);
             rlSetUniform(rlGetLocationUniform(id, "fogShell"), &world.frameFogShell, RL_SHADER_UNIFORM_VEC4, 1);
+            const int depthUnit = 17; // the water's depth-copy unit; the water binds it again each time it draws
+            rlSetUniform(rlGetLocationUniform(id, "softOn"), &soft, RL_SHADER_UNIFORM_INT, 1);
+            rlSetUniform(rlGetLocationUniform(id, "sceneDepth"), &depthUnit, RL_SHADER_UNIFORM_INT, 1);
+            if (soft) { rlActiveTextureSlot(depthUnit); rlEnableTexture(sceneDepth); }
             rlActiveTextureSlot(0);
         }
         quads(alpha);

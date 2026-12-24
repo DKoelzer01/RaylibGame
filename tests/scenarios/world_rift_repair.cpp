@@ -1,7 +1,8 @@
 // world/rift-repair (#3859): a natural rift end on Terra (seed 42) is built fallen - the posts' stumps only. E at it
-// without the pieces changes nothing; with the relic pieces and the frame's blocks, E rebuilds the whole arch on the
-// same plot and takes exactly the cost (the standing stumps are not charged).
+// places and takes nothing. The player then places the 9 pieces: the keystone too early is not placed or charged, a
+// stump does not break, and the keystone placed last repairs the end and takes the relics.
 #include "scenario.h"
+#include "buildtool.h"
 #include "inventory.h"
 #include "player.h"
 #include "playerinput.h"
@@ -14,6 +15,8 @@ namespace {
 constexpr uint64_t kE = 1ull << (int)Act::Use;
 constexpr int kStumps = 4, kWhole = 13; // rift_arch.st
 struct State { bool any = false; Vector3 at{}, start{}; } S;
+int Blocks() { return inventory.count("quartz_block") + inventory.count("amethyst_block"); }
+int Relics() { return inventory.count("ancient_relic") + inventory.count("relic_shard") + inventory.count("relic_dust"); }
 
 // Standing parts on the arch's plot (-1: no plot there); the plots at the site, in `plots`.
 int Parts(const ScenarioCtx& c, int& plots) {
@@ -71,31 +74,45 @@ SCENARIO("world/rift-repair") {
             inventory.remove(item, inventory.count(item));
         return true;
     });
-    s.step("E without the pieces: still fallen", 10.0, [](ScenarioCtx& c) {
+    s.step("E at the fallen arch: nothing happens", 10.0, [](ScenarioCtx& c) {
         if (!S.any) return true;
-        if (c.t < 0.3) { gFakeHeld |= kE; return false; }
-        gFakeHeld &= ~kE;
-        if (c.t < 1.0) return false;
-        int plots = 0;
-        c.eq("parts after E with nothing", Parts(c, plots), kStumps);
         inventory.add("ancient_relic", 1);
         inventory.add("relic_shard", 1);
         inventory.add("relic_dust", 2);
-        inventory.add("quartz_block", 20);
-        inventory.add("amethyst_block", 5);
-        return true;
-    });
-    s.step("E with the pieces and blocks: the arch is rebuilt", 10.0, [](ScenarioCtx& c) {
-        if (!S.any) return true;
         if (c.t < 0.3) { gFakeHeld |= kE; return false; }
         gFakeHeld &= ~kE;
         if (c.t < 1.0) return false;
         int plots = 0;
+        c.eq("parts after E on the fallen arch", Parts(c, plots), kStumps);
+        for (const char* item : { "ancient_relic", "relic_shard", "relic_dust" }) inventory.remove(item, inventory.count(item));
+        inventory.add("ancient_relic", 1);
+        inventory.add("relic_shard", 1);
+        inventory.add("relic_dust", 2);
+        inventory.add("quartz_block", 7);
+        inventory.add("amethyst_block", 2);
+        return true;
+    });
+    s.step("the player fills the arch, the keystone last", 10.0, [](ScenarioCtx& c) {
+        if (!S.any) return true;
+        RiftArch arch;
+        if (!c.check("the arch is there", Structures_RiftArch(*c.body, S.start, 0, arch) && arch.plot)) return true;
+        Plot* plot = c.body->plots->byId(arch.plot);
+        const Part* key = nullptr;
+        for (const RiftPiece& rp : arch.pieces) if (rp.keystone) key = &rp.part;
+        if (!c.check("it has a keystone", key)) return true;
+        for (int i = 0; i < (int)plot->parts.size(); ++i) c.check("a stump does not break", Structures_RiftStump(*c.body, *plot, i));
+        c.check("the keystone first is not placed", !BuildTool_Place(*c.body, *plot, *key, true));
+        c.eq("and not charged", Blocks(), 9);
+        for (const RiftPiece& rp : arch.pieces)
+            if (!rp.keystone && rp.state == RiftCell::Missing) c.check("a piece goes in", BuildTool_Place(*c.body, *plot, rp.part, true));
+        c.eq("relics still held", Relics(), 4);
+        c.check("the keystone goes in last", BuildTool_Place(*c.body, *plot, *key, true));
+        int plots = 0;
         c.eq("parts of the repaired arch", Parts(c, plots), kWhole);
         c.eq("plots at the rift", plots, 1);
-        c.eq("relic pieces left", inventory.count("ancient_relic") + inventory.count("relic_shard") + inventory.count("relic_dust"), 0);
-        c.eq("quartz blocks left (7 of 20 used: the stumps are not charged)", inventory.count("quartz_block"), 13);
-        c.eq("amethyst blocks left (2 of 5 used)", inventory.count("amethyst_block"), 3);
+        c.check("the end is repaired", Structures_RiftEndRepaired(c.body->name, 0));
+        c.eq("relic pieces left", Relics(), 0);
+        c.eq("blocks left", Blocks(), 0);
         return true;
     });
 }

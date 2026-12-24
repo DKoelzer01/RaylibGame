@@ -166,6 +166,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "questtree.h"
 #include "ring_test.h"
 #include "rocket.h"
+#include "s0terrain.h" // (#5827) JoinRefusal
 #include "jobsystem.h"
 #include "rocket_test.h"
 #include "blueprint.h"
@@ -176,6 +177,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "gearbenchplay.h"
 #include "fluid.h"
 #include "s0spot.h"
+#include "s0world.h"
 #include "contraption.h"
 #include "watersurface.h"
 #include "waterfield.h"
@@ -203,11 +205,11 @@ static std::vector<AvatarState> gAvatars, gBenchAvatars;
 static NetClient gJoin;
 static std::string gHostedServer; // (#341) the game we host from the menu ("on port N"; "" none): shown in the player list
 // The player list (#341: hold J in game; on the pause screen too): everyone on the server from its roster, with their
-// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): a voice mute button
-// on each other player (#3134).
+// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): voice mute and volume
+// buttons on each other player (#3134).
 static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
-    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)(380 * s);
+    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 480 : 380) * s);
     const int n = (int)c.roster.size();
     const int h = pad * 2 + rowH * (n + 1);
     const int x = GetScreenWidth() - w - (int)(24 * s), y = (int)(90 * s);
@@ -233,7 +235,13 @@ static void DrawPlayerList(const NetClient& c, bool canMute = false) {
             const char* label = muted ? "Unmute" : "Mute";
             DrawText(label, (int)(b.x + (b.width - MeasureText(label, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
             if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_SetMuted(session, !muted);
-            rx = (int)(b.x - 10 * s);
+            const Rectangle v = { b.x - 74 * s, b.y, 68 * s, b.height }; // their volume, click to cycle
+            const bool over = CheckCollisionPointRec(GetMousePosition(), v);
+            DrawRectangleRounded(v, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(over ? 255 : 160) });
+            const char* percent = TextFormat("%d%%", VoiceWiring_Volume(session));
+            DrawText(percent, (int)(v.x + (v.width - MeasureText(percent, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_CycleVolume(session);
+            rx = (int)(v.x - 10 * s);
         }
         DrawText(right, rx - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, talking ? GREEN : Fade(RAYWHITE, 0.65f));
     }
@@ -1070,7 +1078,7 @@ int main(int argc, char** argv)
     float benchTurn = 0.0f; // --bench-turn DEG_PER_S (#134): the camera yaws on the spot through the timed run (Hi-Z pop checks)
     bool benchCamGiven = false;   // --cam given: use the offset (otherwise a planet bench looks along the surface from 40 m up, #291)
     if (const char* e = getenv("RAYLIBGAME_EROSION"); e && e[0]) gErosionPrototype = e[0] != '0'; // on by default (#362, user 2026-11-15); 0: the noise terrain (A/B)
-    if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else if (gErosionPrototype) gTerrain3D = false; // no 3D band in erosion tests (RAYLIBGAME_3D=0 for baselines)
+    if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else gTerrain3D = !gErosionPrototype; // no 3D band with erosion (the default); RAYLIBGAME_EROSION=0 keeps it
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
@@ -1935,6 +1943,7 @@ int main(int argc, char** argv)
         for (;;) {
             gJoin = NetClient{};
             gJoin.syncHold = true; // (#776) the world's edits wait until we have generated the world they go into
+            gJoin.scene = &world;  // (#3839) lifted contraption bodies are made in it
             gJoin.suitColor = suit;
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
             if (const char* v = getenv("RAYLIBGAME_TEST_PROTOCOL")) gJoin.protocol = (uint32_t)atoi(v); // tests (#2824): a client of another version
@@ -1965,6 +1974,13 @@ int main(int argc, char** argv)
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
             if (gJoin.conn) NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
+        // (#5827) the S0 spot's switch changes the ground: leave before generating a world that differs from the host's
+        if (const std::string why = s0terrain::JoinRefusal(gJoin.welcome.worldgen, s0terrain::Enabled()); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
@@ -2026,6 +2042,7 @@ int main(int argc, char** argv)
         const WorldGenParams joinParams = WorldGenParams_FromText(gJoin.welcome.worldgen);
         WorldGenParams_Save(WorldSavePath(), joinParams);
         gSandboxWorld = gJoin.welcome.sandbox;
+        Structures_Reset(); // (#5698) an earlier world's sites and marks would hide the server's
         world.objects.clear();
         generateWorld(world);
         gNetClient = &gJoin;
@@ -2531,6 +2548,7 @@ int main(int argc, char** argv)
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--test-terrain-gpu") {
+            const PlanetField::RawRocks raw; // (#5829) the shader knows no building footprints
             // Plan 6 step 3 (#146): the GPU port of the height map (resources/compute/terrain.glsl) against
             // PlanetField::elevationBase over 1M points: random directions (half near the start, half anywhere)
             // and footprints 0-1024 m. Gate: every height within 1e-4 m (1e-3 m off NVIDIA for now: #4790).
@@ -2763,7 +2781,39 @@ int main(int argc, char** argv)
             const bool sPass = swampSites.empty() || (swampPts > 0 && swampOver == 0 && sBlocks > 0 && sbOver == 0);
             printf("bench: terrain gpu: swamps: %d sites; %d points pulled down, %d over %s m; %d blocks, %lld samples over 1e-4, worst %.3g -> %s\n",
                    (int)swampSites.size(), swampPts, swampOver, ptTolStr, sBlocks, sbOver, sbWorst, sPass ? "PASS" : "FAIL");
-            return over == 0 && bOver == 0 && gPass && dPass && fPass && sPass ? 0 : 1;
+            // (#5827) The S0 test spot (its switch on, its planet): the blocks above never meet its 128 m box, so blocks
+            // centred on a 4 x 4 grid of its ground, at 0.25-2 m strides (stones are built at these). Counted as in the
+            // box: samples of a fully prepared column in the stones' depth band, where the CPU and GPU leave them out.
+            bool s0Pass = true;
+            if (s0terrain::Enabled() && pf->terrainSeed() == s0terrain::kFieldSeed) {
+                int xBlocks = 0, xTotal = 0; long long xIn = 0, xNoStones = 0, xOver = 0; double xWorst = 0.0;
+                for (float y : { -48.0f, -16.0f, 16.0f, 48.0f })
+                    for (float x : { -48.0f, -16.0f, 16.0f, 48.0f })
+                        for (float stride : { 0.25f, 0.5f, 1.0f, 2.0f }) {
+                            ++xTotal;
+                            const Vector3 d = s0terrain::DirAt(x, y, pf->radius);
+                            const Vector3 o = Vector3AddValue(Vector3Scale(d, pf->radius + pf->elevation(d)), -0.5f * stride * (E - 1));
+                            const float fp = std::max(stride, 1.0f);
+                            PlanetField::BlockGrid g;
+                            if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                            pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                            if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) { printf("bench: terrain gpu: S0 box block dispatch failed -> FAIL\n"); return 1; }
+                            ++xBlocks;
+                            for (size_t k = 0; k < cpuB.size(); ++k) {
+                                const Vector3 q = Vector3Add(o, Vector3Scale({ (float)(k % E), (float)(k / E % E), (float)(k / E / E) }, stride));
+                                const Vector3 qd = Vector3Normalize(q);
+                                if (s0terrain::Prepared(qd, pf->radius) < 1.0f) continue;
+                                const double e = fabs((double)gpuB[k] - cpuB[k]);
+                                ++xIn; xWorst = std::max(xWorst, e); xOver += e > 1e-4;
+                                const float depth = pf->radius + pf->elevation(qd) - Vector3Length(q);
+                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 1.001f;
+                            }
+                        }
+                s0Pass = xBlocks > 0 && xNoStones > 0 && xOver == 0;
+                printf("bench: terrain gpu: S0 box: %d of %d blocks, %lld samples inside the box (%lld in the no-stones band), %lld over 1e-4, worst %.3g -> %s\n",
+                       xBlocks, xTotal, xIn, xNoStones, xOver, xWorst, s0Pass ? "PASS" : "FAIL");
+            }
+            return over == 0 && bOver == 0 && gPass && dPass && fPass && sPass && s0Pass ? 0 : 1;
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--profile-density") {
@@ -11599,8 +11649,10 @@ int main(int argc, char** argv)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
-        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0.
+        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
+        // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
+        if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
             // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet
@@ -11705,6 +11757,13 @@ int main(int argc, char** argv)
                 }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
                 NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
+                { // (#3916) our swing, for the others' view of our arm and their cue
+                    static HandSwing hands;
+                    const std::string& held = terrainTool.heldTool;
+                    const int kind = Ranged_RmbAims(held) ? 0 : ToolOf(held).type == ToolType::Axe ? 2 : 1;
+                    HandSwing_Step(hands, terrainTool.swings, terrainTool.swingTime, kind, frameDt);
+                    gJoin.action = hands.action; gJoin.actionPhase = hands.phase;
+                }
                 static bool cacheSaved = false; // (#776) the sync done: keep what we now hold for a rejoin, and report
                 if (!cacheSaved && gJoin.syncDoneAt > 0.0) {
                     cacheSaved = true;
@@ -12723,8 +12782,8 @@ int main(int argc, char** argv)
                 TakeScreenshot("bench_structures.png");
                 int items = 0;
                 const int full = Structures_TestCheck(*p, items);
-                const bool ok = built && full == Structures_SetCount() && items > 0;
-                printf("bench: structures: %d of %d chests hold loot (%d items): %s\n", full, Structures_SetCount(), items, ok ? "PASS" : "FAIL");
+                const bool ok = built && full == Structures_ChestSetCount() && items > 0;
+                printf("bench: structures: %d of %d chests hold loot (%d items): %s\n", full, Structures_ChestSetCount(), items, ok ? "PASS" : "FAIL");
                 // Then the world's own placement: walk up to the nearest natural site (100 m short of it) and let it build.
                 const Vector3 me = p->toLocalOf(player.position, world.renderOrigin);
                 static Vector3 siteAt{};
@@ -15005,6 +15064,7 @@ int main(int argc, char** argv)
                     NetClient_Disconnect(gJoin);
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gAssembleRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
+                Structures_Reset(); // (#5698) what we read from the server's plots must not reach a later loaded save
                 gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr;
                 gPlantRequest = nullptr; gSaplingRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
