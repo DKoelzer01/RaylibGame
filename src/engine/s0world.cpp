@@ -86,7 +86,7 @@ uint64_t Saved::stateHash() const {
 
 // Applied in this order within a step, then by `who`: the same whatever order the calls came in.
 struct World::Command {
-    enum Kind : uint8_t { Edit, Return, Receive, Pour, Tip, Scoop, Take };
+    enum Kind : uint8_t { Edit, Return, Unhand, Receive, Pour, Tip, Scoop, Take };
     Kind kind = Edit;
     uint64_t who = 0;              // Receive: the column's key
     float x = 0, y = 0, z = 0;     // region columns and metres above the floor
@@ -98,7 +98,8 @@ struct World::Command {
     std::vector<swe::ColumnRock> cols;
 };
 
-// um: Take, Scoop: what was removed; Tip: what went in (all or 0); Pour, Return, Receive: what was NOT accepted, of sent.
+// um: Take, Scoop: what was removed; Tip: what went in (all or 0); Pour, Return, Receive: what was NOT accepted, of sent
+// (Unhand: 0).
 struct World::Result {
     int kind = 0;
     uint64_t who = 0, body = 0;
@@ -119,6 +120,8 @@ struct World::Shot {
     std::vector<int64_t> counted; // window * window: um under the window's floors
     std::vector<int64_t> ground;  // window * window: Site::groundUm; empty without detail
     std::vector<Result> results;  // of the commands applied since the last snapshot
+    struct Out { int i = 0, j = 0; int64_t units = 0; float zM = NAN; }; // (#6047) zM: the true bed; NaN: outside the window
+    std::vector<Out> handed;      // the site's outbox, collected at this snapshot
 };
 
 // Runs inside the step (or on the main thread through withIdleSim). Owns all it reads.
@@ -152,6 +155,10 @@ struct World::Sim {
         const int i = (int)c.x, j = (int)c.y;
         switch (c.kind) {
         case Command::Edit: site->setColumns(c.what, c.cols); return;
+        case Command::Unhand: // (#6047) c.um is whole packets
+            site->returnHandOff({ i, j, c.um / s0sites::kHandUm * s0sites::kHandUnits });
+            res.um = 0;
+            break;
         case Command::Return:
         case Command::Receive:
         case Command::Pour: res.um = c.um - std::max<int64_t>(0, site->pourUm(i, j, c.um)); break;
@@ -226,6 +233,7 @@ struct World::Sim {
         out.has = w != nullptr;
         out.results.swap(results);
         results.clear();
+        out.handed.clear();
         if (!w) {
             out.s0 = false;
             return;
@@ -251,6 +259,11 @@ struct World::Sim {
                 out.counted[(size_t)j * W + i] = s.countedUm(seenX + i, seenY + j);
                 if (detail) out.ground[(size_t)j * W + i] = s.groundUm(seenX + i, seenY + j);
             }
+        for (const s0sites::HandOff& h : site->takeHandOff()) { // (#6047)
+            const int i = h.i - seenX, j = h.j - seenY;
+            const bool in = i >= 0 && j >= 0 && i < W && j < W && out.loaded[(size_t)j * W + i];
+            out.handed.push_back({ h.i, h.j, h.units, in ? out.water.at(i, j).bedM - (float)out.counted[(size_t)j * W + i] * 1e-6f : NAN });
+        }
     }
 };
 
@@ -273,6 +286,9 @@ struct World::Own {
     s0parts::Tracker parts; // (#5863) placed blocks and parts on their way to the site
     bool primed = false;    // they are all in: the first window may be asked for
     uint64_t tag = 0;
+    int64_t outUm = 0;  // (#6047) placed in the old sim at the window's edge and not come back
+    std::set<std::pair<int, int>> outAt; // the columns it was placed in
+    uint64_t backAt = 0; // the window tick of the next look for water that ran back
     double carryUm = 0; // fraction of a um of the old water not yet poured
     double owedS = 0;
     int px = 0, py = 0;
@@ -499,6 +515,23 @@ void World::Collect(Own& r, bool wait) {
     r.pub = r.run->latest();
     if (r.pub->stalled) ++nBehind;
     Results(r, r.pub->results);
+    std::map<std::pair<int, int>, std::vector<s0sites::Column>> chunks; // for columns outside the window
+    for (const Shot::Out& o : r.pub->handed) { // (#6047)
+        float z = o.zM;
+        if (!std::isfinite(z)) { // outside the window: the source's ground
+            std::vector<s0sites::Column>& chunk = chunks[{ o.i / s0sites::kChunk, o.j / s0sites::kChunk }];
+            if (chunk.empty()) {
+                chunk.resize((size_t)s0sites::kChunk * s0sites::kChunk);
+                r.source->chunk(o.i / s0sites::kChunk, o.j / s0sites::kChunk, chunk.data());
+            }
+            z = (float)chunk[(size_t)(o.j % s0sites::kChunk) * s0sites::kChunk + o.i % s0sites::kChunk].bedUm * 1e-6f;
+        }
+        const Anchor& a = r.anchor;
+        const Vector3 dir = Vector3Add(Vector3Scale(a.up, a.radius),
+                                       Vector3Add(Vector3Scale(a.east, (float)o.i + 0.5f - 0.5f * (float)r.cfg.regionNx),
+                                                  Vector3Scale(a.north, (float)o.j + 0.5f - 0.5f * (float)r.cfg.regionNy)));
+        flights[++lastTicket] = { r.tag, r.body, o.i, o.j, Vector3Scale(Vector3Normalize(dir), r.floorRadius + z), o.units };
+    }
     // water nobody came for goes back where it was taken
     const uint64_t now = r.pub->ran; // window ticks: a late build must not expire anything
     for (auto it = r.hands.begin(); it != r.hands.end();) {
@@ -542,6 +575,13 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
             r->queued.clear();
             Results(*r, sim.results);
             sim.results.clear();
+            // (#6047) collected from the outbox and not taken for the old sim yet: the save holds it in the outbox
+            for (auto it = flights.begin(); it != flights.end();) {
+                const Flight& f = it->second;
+                if (f.tag != r->tag || f.taken) { ++it; continue; }
+                sim.site->returnHandOff({ f.i, f.j, f.units });
+                it = flights.erase(it);
+            }
             // a refused or cancelled tip the bucket has not heard of yet: the save has the empty bucket, so the water is
             // written like a refused pour, and the bucket hears that it went in
             for (auto& [who, t] : r->tips) {
@@ -627,6 +667,7 @@ void World::Results(Own& r, const std::vector<Result>& results) {
             r.pouring -= res.sent;
             if (res.um > 0) refused.push_back({ res.body, res.at, res.um });
             break;
+        case Command::Unhand: r.pouring -= res.sent; break;
         }
     }
 }
@@ -898,6 +939,7 @@ int64_t World::heldUm() const {
     }
     for (const Refused& f : refused) um += f.um;
     for (const Saved::Back& b : kept.refused) um += b.um;
+    for (const auto& [ticket, f] : flights) um += f.units / s0sites::kHandUnits * s0sites::kHandUm;
     return um;
 }
 
@@ -943,6 +985,10 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
     if (handedTag == cur->tag && was.x0 == now.x0 && was.y0 == now.y0 && was.x1 == now.x1 && was.y1 == now.y1) return {};
     handedTag = tag = cur->tag;
     handed = now;
+    return Columns(now, was, nullptr);
+}
+
+std::function<int(Vector3)> World::Columns(const Cover& now, const Cover& was, std::shared_ptr<const std::set<int>> only) const {
     const Shot& s = *cur->shot();
     const int W = cur->cfg.window, ox = s.ox, oy = s.oy;
     auto beds = std::make_shared<std::vector<float>>((size_t)W * W); // the true beds, edits in (Query's)
@@ -951,7 +997,7 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
             (*beds)[(size_t)j * W + i] = s.water.at(i, j).bedM - (float)s.counted[(size_t)j * W + i] * 1e-6f;
     // the source's chunks are read where the old sim has water, and kept for the next cell
     auto chunks = std::make_shared<std::map<std::pair<int, int>, std::vector<s0sites::Column>>>();
-    return [now, was, chunks, beds, W, ox, oy, source = cur->source](Vector3 local) {
+    return [now, was, only, chunks, beds, W, ox, oy, source = cur->source](Vector3 local) {
         const float along = Vector3DotProduct(local, now.anchor.up);
         if (along <= 0) return -1;
         const float z = Vector3Length(local) - now.floorRadius;
@@ -960,6 +1006,7 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
         if (!(z >= 0 && z < (float)now.layers && x >= (float)now.x0 && y >= (float)now.y0 && x < (float)now.x1 && y < (float)now.y1)) return -1;
         const int i = (int)x, j = (int)y;
         if (i >= was.x0 && i < was.x1 && j >= was.y0 && j < was.y1) return -1; // covered before: handed over then
+        if (only && !only->count(j * now.regionNx + i)) return -1;
         if (z < (*beds)[(size_t)(j - oy) * W + (i - ox)] - kBedSlackM) return -1; // cave water stays: Query asks the old sim
         std::vector<s0sites::Column>& c = (*chunks)[{ i / s0sites::kChunk, j / s0sites::kChunk }];
         if (c.empty()) {
@@ -969,6 +1016,69 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
         if (c[(size_t)(j % s0sites::kChunk) * s0sites::kChunk + i % s0sites::kChunk].depthUm > 0) return -1;
         return j * now.regionNx + i;
     };
+}
+
+void World::Unhand(Own& r, const Flight& f, int64_t units) {
+    const int64_t um = units / s0sites::kHandUnits * s0sites::kHandUm;
+    if (um > 0) r.queuePour(Command::Unhand, (uint64_t)(f.j * r.cfg.regionNx + f.i), (float)f.i, (float)f.j, um);
+}
+
+std::vector<Outflow> World::TakeOutflow() {
+    std::vector<Outflow> out;
+    for (auto it = flights.begin(); it != flights.end();) {
+        Flight& f = it->second;
+        if (f.taken) { ++it; continue; }
+        Cover now;
+        const Planetoid* body = Planetoid::find(f.body);
+        if (body && Covering(*body, now) && cur->tag == f.tag && f.i >= now.x0 && f.i < now.x1 && f.j >= now.y0 && f.j < now.y1) {
+            // the window moved over it: S0's again (what it has no room for goes to the old water)
+            cur->queuePour(Command::Receive, (uint64_t)(f.j * cur->cfg.regionNx + f.i), (float)f.i, (float)f.j,
+                           f.units / s0sites::kHandUnits * s0sites::kHandUm, f.body, f.at);
+            it = flights.erase(it);
+            continue;
+        }
+        f.taken = true;
+        out.push_back({ it->first, f.body, f.at, f.units });
+        ++it;
+    }
+    return out;
+}
+
+void World::Delivered(uint64_t ticket, int64_t units) {
+    if (ticket == backTicket) { backTicket = 0; return; }
+    const auto it = flights.find(ticket);
+    if (it == flights.end()) return;
+    const Flight f = it->second;
+    flights.erase(it);
+    units = std::clamp<int64_t>(units, 0, f.units);
+    for (auto& r : all) {
+        if (r->tag != f.tag) continue;
+        Unhand(*r, f, f.units - units);
+        if (units > 0) {
+            r->outUm += units / s0sites::kHandUnits * s0sites::kHandUm;
+            r->outAt.insert({ f.i, f.j });
+        }
+    }
+}
+
+BackFlow World::NewBackFlow(const Planetoid& body) {
+    BackFlow out;
+    Cover now;
+    if (backTicket || !Covering(body, now)) return out;
+    Own& r = *cur;
+    const uint64_t ran = r.shot()->ran;
+    if (r.outUm < s0sites::kHandUm || ran < r.backAt) return out;
+    r.backAt = ran + kBackTicks;
+    auto near = std::make_shared<std::set<int>>();
+    for (const auto& [i, j] : r.outAt)
+        for (int y = std::max(now.y0, j - kBackBand); y < std::min(now.y1, j + kBackBand + 1); ++y)
+            for (int x = std::max(now.x0, i - kBackBand); x < std::min(now.x1, i + kBackBand + 1); ++x) near->insert(y * now.regionNx + x);
+    if (near->empty()) return out;
+    out.tag = r.tag;
+    out.ticket = backTicket = ++lastTicket;
+    out.units = r.outUm / s0sites::kHandUm * s0sites::kHandUnits;
+    out.column = Columns(now, Cover{}, std::move(near));
+    return out;
 }
 
 int64_t World::Receive(uint64_t tag, int key, double um, uint64_t body, Vector3 at) {
@@ -981,6 +1091,7 @@ int64_t World::Receive(uint64_t tag, int key, double um, uint64_t body, Vector3 
         const int64_t want = (int64_t)exact;
         r->carryUm = exact - (double)want;
         if (want > 0) r->queuePour(Command::Receive, (uint64_t)key, (float)i, (float)j, want, body, at);
+        r->outUm = std::max<int64_t>(0, r->outUm - want); // (#6047) old water come back, by either way
         return want;
     }
     return 0;
@@ -1006,6 +1117,16 @@ s0save::Site* SaveCurrent() {
     static Saved out;
     if (!gWorld) return nullptr;
     out = Saved{};
+    // (#6047) Fluid::Save has run: what the old sim placed or gave up is in it or queued here; what is still queued there
+    // is not, so it goes back to S0
+    for (const Fluid::Delivery& d : Fluid::CancelDeliveries()) gWorld->Delivered(d.ticket, d.units);
+    for (const Fluid::Delivery& d : Fluid::TakeDelivered()) gWorld->Delivered(d.ticket, d.units);
+    const double unitUm = (double)WaterField::CellVolume() / 255.0 * (double)s0spot::kUmPerM3;
+    for (const Fluid::Handed& h : Fluid::TakeHandedOver()) {
+        const double um = h.units * unitUm;
+        const int64_t left = std::llround(um - (double)gWorld->Receive(h.tag, h.column, um, h.body, h.at));
+        if (left > 0) gWorld->GiveBack(h.body, h.at, left);
+    }
     gWorld->Save(out);
     return out.regions.empty() && out.refused.empty() ? nullptr : &out;
 }
@@ -1026,6 +1147,15 @@ const bool gHooked = [] {
     return true;
 }();
 
+// (#6047) Flood water from the window's edge into the old sim, and the acks of what it placed.
+void Outflows() {
+    for (const Fluid::Delivery& d : Fluid::TakeDelivered()) gWorld->Delivered(d.ticket, d.units);
+    for (const s0world::Outflow& o : gWorld->TakeOutflow()) {
+        if (Planetoid::find(o.body)) Fluid::Deliver(o.body, o.ticket, o.at, o.units, (int)s0sites::kHandUnits);
+        else gWorld->Delivered(o.ticket, 0);
+    }
+}
+
 // The old sim's water into the window (s0world.h): asks for the newly covered columns, pours what came back.
 void HandOver(const Planetoid& body) {
     const double unitM3 = (double)WaterField::CellVolume() / 255.0;
@@ -1040,6 +1170,8 @@ void HandOver(const Planetoid& body) {
         const double um = h.units * unitM3 * (double)s0spot::kUmPerM3;
         giveBack(h.body, h.at, um - (double)gWorld->Receive(h.tag, h.column, um, h.body, h.at));
     }
+    if (BackFlow back = gWorld->NewBackFlow(body); back.column)
+        Fluid::HandOver(body.id, back.tag, std::move(back.column), (int)s0sites::kHandUnits, back.units, back.ticket);
     uint64_t tag = 0;
     if (auto column = gWorld->NewColumns(body, tag)) Fluid::HandOver(body.id, tag, std::move(column));
 }
@@ -1054,6 +1186,8 @@ Maker PlanetMaker() {
             const s0source::Region reg = s0source::FitRegion(*pf, a.up, kPlanetRegion, kPlanetRegion);
             out.source = s0source::Make(pf, edits, reg, &why);
             out.cfg = reg.config();
+            // (#6047) flood water at the window's edge goes to the old water; its packet is exact in 0.25 m cells only
+            out.cfg.handOff = WaterField::CellSize() == 0.25f;
             out.floorRadius = pf->radius + reg.floorM;
             return out.source != nullptr;
         };
@@ -1081,6 +1215,7 @@ void Frame(const Planetoid* body, Vector3 local, double simS) {
     }
     gWorld->SetDetail(gDrawn);
     gWorld->Step(*body, local, simS);
+    Outflows(); // before HandOver: an ack seen has its handed-over water in the queue
     if (gDrawn) HandOver(*body);
     Profiler_Counter("s0 behind", (double)gWorld->behind());
 }
@@ -2064,6 +2199,152 @@ TEST(S0World, TheViewHasTheWindowsSizeAndGeneration) {
     s0world::World other(MakerOf(Lake));
     other.Step(a, Player(kMid), 0.0);
     EXPECT_NE(other.view().generation, first) << "another world's window";
+}
+
+// (#6047) Flood water at the window's edge and the old sim, here a um counter: exact whatever it takes, saves included.
+s0world::Maker FloodMaker() {
+    return [make = MakerOf(Lake)](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        return [job = make(body, a)](s0world::Region& r, std::string& why) {
+            if (!job(r, why)) return false;
+            r.cfg.handOff = true;
+            return true;
+        };
+    };
+}
+
+int64_t UmOf(int64_t units) { return units / s0sites::kHandUnits * s0sites::kHandUm; }
+
+// pours into ten columns of the window's east ring; returns the water the sites then hold, less what evaporates after
+int64_t PourAtTheEdge(s0world::World& w) {
+    const int i = w.view().originX + 63, j = w.view().originY + 20;
+    int64_t all = 0;
+    w.ForSave([&](uint64_t, s0sites::Site& s) {
+        for (int y = j; y < j + 10; ++y) EXPECT_EQ(s.pourUm(i, y, 500000), 500000);
+        all = s.totalUm() + s.ledger().evaporated;
+    });
+    return all;
+}
+
+TEST(S0World, FloodWaterAtTheEdgeGoesToTheOldWaterExactly) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(FloodMaker());
+    w.Step(a, Player(kMid), 0.0);
+    const int edge = w.view().originX + 63;
+    const int64_t all = PourAtTheEdge(w);
+    int64_t old = 0;
+    int n = 0;
+    const auto exact = [&] {
+        EXPECT_EQ(w.site()->massErrorUm(), 0);
+        EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated + w.heldUm() + old, all);
+    };
+    for (int t = 0; t < 200; ++t) {
+        Lockstep(w, a, Player(kMid));
+        for (const s0world::Outflow& o : w.TakeOutflow()) {
+            EXPECT_EQ(o.units % s0sites::kHandUnits, 0);
+            EXPECT_EQ(o.body, a.id);
+            exact(); // on its way
+            // the old sim takes none, a part, or all
+            const int64_t placed = n % 3 == 0 ? 0 : n % 3 == 1 ? o.units / s0sites::kHandUnits / 2 * s0sites::kHandUnits : o.units;
+            ++n;
+            w.Delivered(o.ticket, placed);
+            old += UmOf(placed);
+        }
+        exact();
+    }
+    ASSERT_GT(old, 0);
+    for (int j = w.view().originY + 20; j < w.view().originY + 30; ++j) EXPECT_LT(w.site()->waterUm(edge, j), s0sites::kHandUm) << j;
+}
+
+TEST(S0World, ASaveHoldsFloodWaterNotYetInTheOldWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(FloodMaker());
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t all = PourAtTheEdge(w);
+    Lockstep(w, a, Player(kMid));
+    ASSERT_GT(w.heldUm(), 0) << "collected, not taken for the old sim";
+    s0world::Saved saved;
+    w.Save(saved);
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(saved.totalUm() + w.site()->ledger().evaporated, all);
+    EXPECT_GT(w.site()->outboxUm(), 0);
+    // loaded, it is offered again
+    const int64_t had = saved.totalUm();
+    s0world::World again(FloodMaker());
+    again.Restore(saved);
+    again.Step(a, Player(kMid), 0.0);
+    int64_t old = 0;
+    for (int t = 0; t < 3; ++t) {
+        Lockstep(again, a, Player(kMid));
+        for (const s0world::Outflow& o : again.TakeOutflow()) {
+            again.Delivered(o.ticket, o.units);
+            old += UmOf(o.units);
+        }
+    }
+    EXPECT_GT(old, 0);
+    EXPECT_EQ(again.site()->massErrorUm(), 0);
+    EXPECT_LE(again.site()->totalUm() + again.heldUm() + old, had);
+    EXPECT_GE(again.site()->totalUm() + again.heldUm() + old, had - (all - had) - 1000000) << "evaporation aside";
+}
+
+TEST(S0World, FloodWaterAWindowMoveCoversStaysS0s) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(FloodMaker());
+    w.Step(a, Player(kMid), 0.0);
+    const int edge = w.view().originX + 63;
+    const int64_t all = PourAtTheEdge(w);
+    Lockstep(w, a, Player(kMid));
+    ASSERT_GT(w.heldUm(), 0);
+    for (int x = kMid; x <= kMid + 24; x += 4) Lockstep(w, a, Player(x)); // nothing taken while the window moves over it
+    ASSERT_GT(w.site()->moves(), 0);
+    int64_t old = 0;
+    s0world::Cover c;
+    ASSERT_TRUE(w.Covering(a, c));
+    ASSERT_LT(edge, c.x1) << "the old edge is inside the window now";
+    for (const s0world::Outflow& o : w.TakeOutflow()) {
+        const Vector3 there = Over(edge, w.view().originY + 25, 5.0f);
+        EXPECT_GT(Vector3Distance(o.at, there), 5.0f) << "a covered column is not handed to the old sim";
+        w.Delivered(o.ticket, o.units);
+        old += UmOf(o.units);
+    }
+    Lockstep(w, a, Player(kMid + 24));
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated + w.heldUm() + old, all);
+}
+
+TEST(S0World, OldWaterRunningBackNearADeliveryIsTakenNoMoreThanWasDelivered) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(FloodMaker());
+    w.Step(a, Player(kMid), 0.0);
+    const int edge = w.view().originX + 63, row = w.view().originY + 20;
+    PourAtTheEdge(w);
+    EXPECT_FALSE(w.NewBackFlow(a).column) << "nothing delivered yet";
+    Lockstep(w, a, Player(kMid));
+    int64_t units = 0;
+    for (const s0world::Outflow& o : w.TakeOutflow()) {
+        w.Delivered(o.ticket, o.units);
+        units += o.units;
+    }
+    ASSERT_GT(units, 0);
+    for (int t = 0; t < 50; ++t) Lockstep(w, a, Player(kMid));
+    const s0world::BackFlow back = w.NewBackFlow(a);
+    ASSERT_TRUE((bool)back.column);
+    EXPECT_GE(back.units, units);
+    EXPECT_EQ(back.column(Over(edge - 3, row, 5.5f)), row * kRegion + edge - 3) << "covered, near the delivery";
+    EXPECT_EQ(back.column(Over(edge, row, 5.5f)), -1) << "the ring is the old sim's";
+    EXPECT_EQ(back.column(Over(edge - 30, row, 5.5f)), -1) << "far from any delivery";
+    for (int t = 0; t < 50; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_FALSE(w.NewBackFlow(a).column) << "one at a time";
+    w.Delivered(back.ticket, back.units);
+    // all of it comes back: nothing more may be taken
+    const int64_t um = UmOf(back.units);
+    EXPECT_EQ(w.Receive(back.tag, row * kRegion + edge - 3, (double)um), um);
+    for (int t = 0; t < 50; ++t) Lockstep(w, a, Player(kMid));
+    for (const s0world::Outflow& o : w.TakeOutflow()) w.Delivered(o.ticket, 0);
+    EXPECT_FALSE(w.NewBackFlow(a).column);
 }
 
 // Below S0's bed the old sim answers (its cave water), and its water there is not moved into the window.

@@ -476,7 +476,7 @@ static float FluidGravityScale(const Planetoid& b) {
 }
 std::unordered_map<uint64_t, std::shared_ptr<const PartSolid>> partSnaps; // per body (main thread): its plots' solid cells (#391)
 
-struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; int period = 0, on = 0, offset = 0; std::function<int(Vector3)> column{}; uint64_t tag = 0; }; // period/on/offset: a periodic source (#164); 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s), 4 hand water over to S0 (column, tag); fluid = the kind; seq: a take's number
+struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; int period = 0, on = 0, offset = 0; std::function<int(Vector3)> column{}; uint64_t tag = 0, ticket = 0; long long units = 0, limit = 0; int packet = 0; }; // period/on/offset: a periodic source (#164); 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s), 4 hand water over to S0 (column, tag), 5 deliver (units, ticket); fluid = the kind; seq: a take's number
 // Takes promised but not yet in the published snapshot (#1677): Take reads the snapshot, so two takes from one small pool
 // before the next publish were both credited in full (water made from nothing). Each take reserves its amount here until
 // the step that applied it has published (cmdMx).
@@ -525,6 +525,7 @@ long long dbgDown = 0, dbgSide = 0, dbgSrc = 0, dbgLevel = 0; // tests: changes 
 std::mutex cmdMx;
 std::vector<Command> commands;
 std::vector<Fluid::Handed> handedOver; // (#4176) under cmdMx
+std::vector<Fluid::Delivery> delivered; // (#6047) under cmdMx
 std::atomic<bool> running{ false };
 std::atomic<int> speed{ 1 };
 double accum = 0.0;
@@ -1267,9 +1268,17 @@ void MaybeRelease(Site& s, const BodyRef& ref, Vector3 c, float r) {
         { const int64_t ps = (int64_t)std::llround((double)(q / (float)up.size() * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps)) * 1048576.0); s.springs.push_back({ u.ci, u.cj, u.ck, 0, (int32_t)std::min<int64_t>(ps, INT32_MAX), u.head }); s.springs.back().rel = (int)s.releases.size() - 1; }
 }
 
+void Ack(uint64_t ticket, long long units) {
+    std::lock_guard<std::mutex> lock(cmdMx);
+    delivered.push_back({ ticket, units });
+}
+
 void ApplyCommand(const Command& c) {
     auto rit = refs.find(c.body);
-    if (rit == refs.end()) return;
+    if (rit == refs.end()) { // a body gone: its sender hears that nothing moved
+        if (c.kind == 5 || (c.kind == 4 && c.packet > 0)) Ack(c.ticket, 0);
+        return;
+    }
     const BodyRef& ref = rit->second;
     if (c.kind == 0) {
         // A terrain edit: refresh the bricks it reaches; start a site if it opens space by water.
@@ -1296,27 +1305,85 @@ void ApplyCommand(const Command& c) {
         for (const auto& s : sites)
             if (s->body == c.body && !s->pending.empty()) { std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; }
         std::map<int, Fluid::Handed> moved; // by column key, so the order is no hash map's
-        for (const auto& s : sites) {
-            if (s->body != c.body) continue;
-            for (const auto& kv : s->bricks) {
-                Brick& b = *kv.second;
-                if (!b.ready) continue;
-                for (int i = 0; i < B3; ++i) {
-                    if (b.fill[i] == 0 || (b.flags[i] & (kSolid | kSource | kSink)) || CellKind(b.flags[i]) != 0) continue;
-                    const Vector3 at = s->cellCentre(b.bi * B + i % B, b.bj * B + i / B % B, b.bk * B + i / (B * B));
-                    const int key = c.column(at);
-                    if (key < 0) continue;
-                    Fluid::Handed& h = moved[key];
-                    h = { c.body, c.tag, key, at, h.units + b.fill[i] };
-                    ledgerUnits[kLedgerTaken] += b.fill[i];
-                    b.fill[i] = 0;
-                    b.cpuDirty = true;
-                    Touch(&b);
+        // (#6047) whole packets per key: the first pass counts, so that each key gives a multiple of the packet
+        std::map<int, long long> left;
+        auto each = [&](auto&& fn) {
+            for (const auto& s : sites) {
+                if (s->body != c.body) continue;
+                for (const auto& kv : s->bricks) {
+                    Brick& b = *kv.second;
+                    if (!b.ready) continue;
+                    for (int i = 0; i < B3; ++i) {
+                        if (b.fill[i] == 0 || (b.flags[i] & (kSolid | kSource | kSink)) || CellKind(b.flags[i]) != 0) continue;
+                        const Vector3 at = s->cellCentre(b.bi * B + i % B, b.bj * B + i / B % B, b.bk * B + i / (B * B));
+                        const int key = c.column(at);
+                        if (key >= 0) fn(b, i, key, at);
+                    }
                 }
             }
+        };
+        if (c.packet > 0) {
+            each([&](Brick& b, int i, int key, Vector3) { left[key] += b.fill[i]; });
+            long long room = c.limit / c.packet * c.packet;
+            for (auto& [key, units] : left) {
+                units = std::min(units / c.packet * c.packet, room);
+                room -= units;
+            }
         }
+        long long total = 0;
+        each([&](Brick& b, int i, int key, Vector3 at) {
+            long long t = b.fill[i];
+            if (c.packet > 0) {
+                t = std::min(t, left[key]);
+                left[key] -= t;
+            }
+            if (t <= 0) return;
+            Fluid::Handed& h = moved[key];
+            h = { c.body, c.tag, key, at, h.units + t };
+            total += t;
+            ledgerUnits[kLedgerTaken] += t;
+            b.fill[i] = (uint8_t)(b.fill[i] - t);
+            b.cpuDirty = true;
+            Touch(&b);
+        });
         std::lock_guard<std::mutex> lock(cmdMx);
         for (const auto& kv : moved) handedOver.push_back(kv.second);
+        if (c.packet > 0) delivered.push_back({ c.ticket, total });
+        return;
+    }
+    if (c.kind == 5) {
+        // (#6047) S0's water at its window's edge into the 1 x 1 m column on c.c (4 x 4 cells of 0.25 m).
+        Site* s = SiteFor(c.body, c.c, true);
+        int ci, cj, ck;
+        s->cellOf(c.c, ci, cj, ck);
+        Brick* b; int i;
+        if (!s->cell(ci, cj, ck, b, i)) { EnsureAround(*s, c.c, 1.0f); std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; } // after classification
+        const int side = std::max(1, (int)lroundf(1.0f / WaterField::CellSize())), layers = (int)ceilf(6.0f / WaterField::CellSize());
+        auto each = [&](auto&& fn) {
+            for (int k = 0; k < layers; ++k)
+                for (int dj = -side / 2; dj < side - side / 2; ++dj)
+                    for (int di = -side / 2; di < side - side / 2; ++di) {
+                        Brick* b; int i;
+                        if (!s->cell(ci + di, cj + dj, ck + k, b, i) || (b->flags[i] & (kSolid | kSource | kSink))) continue;
+                        if (b->fill[i] > 0 && CellKind(b->flags[i]) != 0) continue;
+                        fn(b, i);
+                    }
+        };
+        long long room = 0;
+        each([&](Brick* b, int i) { room += std::max(0, Cap(b, i) - b->fill[i]); });
+        const long long placed = std::min(c.units, room) / c.packet * c.packet;
+        long long left = placed;
+        each([&](Brick* b, int i) {
+            const int add = (int)std::min<long long>(left, std::max(0, Cap(b, i) - b->fill[i]));
+            if (add <= 0) return;
+            TakeKind(b, i, 0);
+            b->fill[i] = (uint8_t)(b->fill[i] + add);
+            b->cpuDirty = true;
+            left -= add;
+            ledgerUnits[kLedgerPoured] += add;
+            Touch(b);
+        });
+        Ack(c.ticket, placed);
         return;
     }
     if (c.kind == 3) {
@@ -3477,7 +3544,7 @@ void Fluid::Reset() {
     stepCount = 0;
     // The evaporation clocks too: a new world dries at the same ticks as the one before it (#5964)
     cpuEvapTick = 0; gFilmDryTicks = 0; gDryPasses = 0; gFilmDryDue = false;
-    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); pendingTakes.clear(); handedOver.clear(); } // (#1677) no reservations into a new world
+    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); pendingTakes.clear(); handedOver.clear(); delivered.clear(); } // (#1677) no reservations into a new world
     takesApplied.clear();
     {
         std::lock_guard<std::mutex> p(pubMx);
@@ -3597,12 +3664,40 @@ float Fluid::Pour(Planetoid& body, Vector3 local, float m3, int kind) {
     return m3;
 }
 
-void Fluid::HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3)> column) {
+void Fluid::HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3)> column, int packet, long long limit, uint64_t ticket) {
     std::lock_guard<std::mutex> c(cmdMx);
     Command cmd{ 4, body, {}, 0.0f, 0.0f };
     cmd.column = std::move(column);
     cmd.tag = tag;
+    cmd.packet = packet;
+    cmd.limit = limit;
+    cmd.ticket = ticket;
     commands.push_back(std::move(cmd));
+}
+
+void Fluid::Deliver(uint64_t body, uint64_t ticket, Vector3 at, long long units, int packet) {
+    std::lock_guard<std::mutex> c(cmdMx);
+    Command cmd{ 5, body, at, 0.0f, 0.0f };
+    cmd.ticket = ticket;
+    cmd.units = units;
+    cmd.packet = std::max(1, packet);
+    commands.push_back(std::move(cmd));
+}
+
+std::vector<Fluid::Delivery> Fluid::TakeDelivered() {
+    std::lock_guard<std::mutex> c(cmdMx);
+    return std::exchange(delivered, {});
+}
+
+std::vector<Fluid::Delivery> Fluid::CancelDeliveries() {
+    std::vector<Delivery> out;
+    std::lock_guard<std::mutex> c(cmdMx);
+    commands.erase(std::remove_if(commands.begin(), commands.end(), [&](const Command& cmd) {
+        const bool ours = cmd.kind == 5 || (cmd.kind == 4 && cmd.packet > 0);
+        if (ours) out.push_back({ cmd.ticket, 0 });
+        return ours;
+    }), commands.end());
+    return out;
 }
 
 std::vector<Fluid::Handed> Fluid::TakeHandedOver() {
@@ -7702,5 +7797,67 @@ TEST(Fluid, APartialTakeReturnsWhatTheKernelRemoves) {
     refs.erase(body.id);
     sites.pop_back();
     WaterField::Clear();
+}
+
+// (#6047) S0's water at its window's edge: whole packets go into the 1 x 1 m column, what finds no room is not placed, and
+// back the old water goes in whole packets per column, at most the limit.
+TEST(Fluid, ADeliveryPlacesAndReturnsWholePackets) {
+    Planetoid body("deliver", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    auto owned = std::make_unique<Site>();
+    Site& s = *owned;
+    s.body = body.id; s.origin = { 0, 20, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    Brick* b = s.ensure(0, 0, 0);
+    ASSERT_NE(b, nullptr);
+    b->ready = true;
+    sites.push_back(std::move(owned));
+    refs[body.id] = BodyRef{};
+    const long long poured = ledgerUnits[kLedgerPoured].load(), taken = ledgerUnits[kLedgerTaken].load();
+    commands.clear(); delivered.clear(); handedOver.clear();
+    const Vector3 at{ 2.1f, 20.1f, 2.1f }; // inside cell (8, 0, 8)
+    const auto run = [&] {
+        ASSERT_EQ(commands.size(), 1u);
+        const Command cmd = commands.back();
+        commands.clear();
+        ApplyCommand(cmd);
+    };
+    const auto held = [&] {
+        long long n = 0;
+        for (int i = 0; i < B3; ++i) n += b->fill[i];
+        return n;
+    };
+    const auto ack = [&](uint64_t ticket) {
+        const std::vector<Fluid::Delivery> d = Fluid::TakeDelivered();
+        EXPECT_EQ(d.size(), 1u);
+        if (d.size() != 1) return -1ll;
+        EXPECT_EQ(d[0].ticket, ticket);
+        return d[0].units;
+    };
+    Fluid::Deliver(body.id, 7, at, 1000 * 51, 51);
+    run();
+    EXPECT_EQ(ack(7), 1000 * 51);
+    EXPECT_EQ(held(), 1000 * 51);
+    // the column's 16 x 16 cells of this brick hold 65280 units
+    Fluid::Deliver(body.id, 8, at, 2000 * 51, 51);
+    run();
+    EXPECT_EQ(ack(8), 280 * 51);
+    EXPECT_EQ(held(), 65280);
+    Fluid::HandOver(body.id, 1, [](Vector3) { return 3; }, 51, 100 * 51 + 7, 9);
+    run();
+    EXPECT_EQ(ack(9), 100 * 51);
+    const std::vector<Fluid::Handed> back = Fluid::TakeHandedOver();
+    ASSERT_EQ(back.size(), 1u);
+    EXPECT_EQ(back[0].units, 100 * 51);
+    EXPECT_EQ(held(), 65280 - 100 * 51);
+    Fluid::Deliver(body.id, 10, at, 51, 51);
+    Fluid::HandOver(body.id, 1, [](Vector3) { return 3; }, 51, 51, 11);
+    const std::vector<Fluid::Delivery> off = Fluid::CancelDeliveries();
+    ASSERT_EQ(off.size(), 2u);
+    EXPECT_EQ(off[0].ticket, 10u);
+    EXPECT_EQ(off[1].units, 0);
+    EXPECT_TRUE(commands.empty());
+    ledgerUnits[kLedgerPoured].store(poured);
+    ledgerUnits[kLedgerTaken].store(taken);
+    refs.erase(body.id);
+    sites.pop_back();
 }
 #endif

@@ -130,9 +130,22 @@ namespace Fluid {
     // (#4176) S0 takes water over (s0world): at the next step, the plain water (kind 0) in cells that are no source or sink
     // and whose centre `column` gives a key >= 0 is removed, and handed back per key in TakeHandedOver (main thread). The
     // ledger counts it as taken. `column` runs on the step job: it owns all it reads.
+    // (#6047) With `packet` > 0 each key gives whole packets of fill units only, at most `limit` units in all, and the
+    // units removed are acked under `ticket` (TakeDelivered), 0 too.
     struct Handed { uint64_t body = 0, tag = 0; int column = 0; Vector3 at{}; long long units = 0; }; // at: one of the cells
-    void HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3 local)> column);
+    void HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3 local)> column, int packet = 0, long long limit = 0,
+                  uint64_t ticket = 0);
     std::vector<Handed> TakeHandedOver();
+    // (#6047) Water S0 hands to the old sim at its window's edge: at the next step, `units` fill units go into the 1 x 1 m
+    // column standing on `at` (body-local, on the ground), lowest open cells first, up to 6 m, never into a source or sink.
+    // Whole packets only: what finds no room is not placed. TakeDelivered acks the units placed, under `ticket`. The ledger
+    // counts them as poured.
+    struct Delivery { uint64_t ticket = 0; long long units = 0; };
+    void Deliver(uint64_t body, uint64_t ticket, Vector3 at, long long units, int packet);
+    std::vector<Delivery> TakeDelivered();
+    // For a save, after Save (which waits for the step): drops every Deliver and ticketed HandOver not applied yet and
+    // returns their tickets with 0 units.
+    std::vector<Delivery> CancelDeliveries();
     // The mass ledger (#1885): m^3 the CPU side added or removed since the start, by cause. Not in it: the kernels' own
     // changes (source cells held at their level, sinks, kernel evaporation; RAYLIBGAME_FLUID_NOEVAP=1 turns evaporation off).
     // displaced (#3394): ground added into wet cells pushed water into the cells beside and above; this is what found no room

@@ -126,6 +126,14 @@ struct Cover {
 // Old water a window took over (Receive) and then had no room for, um: the caller's to put back.
 struct Refused { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
 
+// (#6047) Flood water at the window's edge, on its way to the old sim: fill units of a 0.25 m cell (whole packets of
+// s0sites::kHandUnits), for the 1 x 1 m column standing on `at` (body-local, on the ground).
+struct Outflow { uint64_t ticket = 0, body = 0; Vector3 at{}; int64_t units = 0; };
+// And back: the old water in `column`'s columns, at most `units`, in whole packets per column (Fluid::HandOver).
+struct BackFlow { uint64_t tag = 0, ticket = 0; int64_t units = 0; std::function<int(Vector3)> column; };
+constexpr int kBackBand = 8;          // columns round a delivery that old water may flow back from
+constexpr uint64_t kBackTicks = 40;   // window ticks between two looks for it
+
 // (#5739) What the sidecar file (s0save.h) holds: every region the world has, visited since the load or not. A region's
 // water is its site's store (s0sites::Site::saveIo), so the window's place is not part of it.
 struct Stored {
@@ -201,6 +209,14 @@ public:
     // caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
     int64_t Receive(uint64_t tag, int key, double um, uint64_t body = 0, Vector3 at = {});
     std::vector<Refused> TakeRefused();
+    // (#6047) What the sites' outboxes gave since the last call. The water is the World's (heldUm) until Delivered. A column
+    // the window covers by now is poured back into S0 and not returned.
+    std::vector<Outflow> TakeOutflow();
+    // The old sim placed `units` of the ticket's Outflow: the rest goes back to the outbox. Or ends a BackFlow's ticket.
+    void Delivered(uint64_t ticket, int64_t units);
+    // Old water that ran back under the window near a delivery. Empty column: nothing to do now. Never more in all than
+    // was delivered and has not come back (not saved: after a load it comes back only as a window move covers it).
+    BackFlow NewBackFlow(const Planetoid& body);
     // (#5947) Water that left the window and nobody can hold: back into the column of `at` (body-local) on `body` at the
     // next step or save. false: no region has that column, nothing taken, the caller still owes it. Waits for the step.
     bool GiveBack(uint64_t body, Vector3 at, int64_t um);
@@ -230,6 +246,7 @@ private:
     void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
     void Settle(Own& r);
+    std::function<int(Vector3)> Columns(const Cover& now, const Cover& was, std::shared_ptr<const std::set<int>> only) const;
     void Results(Own& r, const std::vector<Result>& results);
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out) const;
@@ -242,6 +259,10 @@ private:
     bool detail = true;
     uint64_t nBehind = 0;
     std::vector<Refused> refused;
+    struct Flight { uint64_t tag = 0, body = 0; int i = 0, j = 0; Vector3 at{}; int64_t units = 0; bool taken = false; };
+    std::map<uint64_t, Flight> flights; // (#6047) by ticket: collected from a site, not placed yet
+    uint64_t lastTicket = 0, backTicket = 0; // backTicket: the BackFlow not yet acked; 0: none
+    void Unhand(Own& r, const Flight& f, int64_t units);
     Saved kept; // loaded and not built yet
     struct Stroke { uint64_t body; Vector3 at; float radius; };
     std::vector<Stroke> early; // strokes made while `pend` was building
