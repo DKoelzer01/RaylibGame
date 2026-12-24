@@ -27,6 +27,9 @@ namespace {
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
 constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0terrain's smallest rectangle
 constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
+// Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
+// where the old voxel ground and the column's one bed differ, S0's.
+constexpr float kBedSlackM = 0.5f;
 
 bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site::covers for a published window
     const int W = c.window, m = W / 8;
@@ -102,10 +105,11 @@ struct World::Result {
 struct World::Shot {
     bool has = false;      // a window
     bool s0 = false;       // with water
-    bool building = false; // another one on its way: no tick until it is in
-    bool stalled = false;  // this step skipped a tick for it
+    bool building = false; // another one on its way; this one runs until its swap tick
+    bool stalled = false;  // this step skipped a tick: the build was late
     int ox = 0, oy = 0;
     uint64_t generation = 0;
+    uint64_t ran = 0;      // window ticks run so far, over every window: held water expires by these
     s0snap::Snapshot water;
     std::vector<uint8_t> loaded;  // window * window
     std::vector<int64_t> counted; // window * window: um under the window's floors
@@ -123,13 +127,15 @@ struct World::Sim {
     int px = 0, py = 0;     // the player's column
     bool near = false, detail = true;
     bool ticked = false;    // this step ran tick()
-    bool stalled = false;   // this step started a build: it ticks no more, however soon the build is done
+    bool stalled = false;   // this step reached the swap tick before the build was done
     std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
+    s0spot::TrickleBand band; // of the snapshots this publishes
     bool s0 = false;
     int builds = -1;          // the site's moves() + rebuilds() at `generation`
     uint64_t generation = 0;
+    uint64_t ran = 0;         // the window's own tickNo starts at 0 again after a move with no overlap
     std::vector<Result> results;
 
     void update() {
@@ -176,13 +182,10 @@ struct World::Sim {
     void tick(JobSystem&) { // the Site has its pool already
         PROFILE_SCOPE("s0: tick");
         ticked = true;
-        if (stalled) return;
         update();
-        if (site->building()) {
-            stalled = true;
-            return;
-        }
-        site->tick();
+        stalled |= site->overdue();
+        ran += site->window() && !site->overdue();
+        site->tick(); // none while overdue
     }
 
     // A new window is in: does it have water
@@ -211,6 +214,7 @@ struct World::Sim {
         PROFILE_SCOPE("s0: snapshot");
         if (!ticked) update(); // a step of no ticks: the first window, or the one being built
         out.stalled = stalled;
+        out.ran = ran;
         ticked = stalled = false;
         const s0sites::Site& s = *site;
         const swe::Hybrid* w = s.window();
@@ -232,7 +236,7 @@ struct World::Sim {
         out.s0 = s0;
         out.ox = seenX;
         out.oy = seenY;
-        s0spot::FillSnapshot(*w, cfg.layers, out.water, detail);
+        s0spot::FillSnapshot(*w, cfg.layers, out.water, detail, &band, seenX, seenY);
         const int W = cfg.window;
         out.loaded.resize((size_t)W * W);
         out.counted.resize((size_t)W * W);
@@ -446,7 +450,7 @@ void World::CancelBucket(const Own* keep) {
 void World::Submit(Own& r, int ticks) {
     const bool building = r.shot() && r.shot()->building;
     r.run->withIdleSim([&](Sim& sim) {
-        if (!building) { // a build on its way is waited for where it was asked from
+        if (!building) { // a build on its way stays where it was asked from: it swaps in even if left behind
             sim.px = r.px;
             sim.py = r.py;
             sim.near = r.near;
@@ -475,7 +479,7 @@ void World::Collect(Own& r, bool wait) {
     if (r.pub->stalled) ++nBehind;
     Results(r, r.pub->results);
     // water nobody came for goes back where it was taken
-    const uint64_t now = r.run->nextTick();
+    const uint64_t now = r.pub->ran; // window ticks: a late build must not expire anything
     for (auto it = r.hands.begin(); it != r.hands.end();) {
         Own::Hand& h = it->second;
         if (h.waiting || now - h.used <= kExpireTicks) { ++it; continue; }
@@ -484,10 +488,11 @@ void World::Collect(Own& r, bool wait) {
     }
 }
 
-// Waits for the step in flight and, with steps of no ticks, for the window being built.
+// Waits for the step in flight and, with steps of no ticks, for the first window. A later build is not waited for (it
+// swaps at a tick): the old window is the site's state.
 void World::Settle(Own& r) {
     Collect(r, true);
-    while (r.shot() && r.shot()->building) {
+    while (r.shot() && r.shot()->building && !r.shot()->has) {
         Submit(r, 0);
         Collect(r, true);
         std::this_thread::yield(); // the build is another job
@@ -660,12 +665,11 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
         r.owedS = std::min(r.owedS, kMaxTicksPerFrame * kTickS);
         return 0;
     }
-    // no tick before the first window or beside a build; without a pool the build is inside the tick
-    const int n = (has && !building) || !jobs ? std::min(due, kMaxTicksPerFrame) : 0;
-    if (due > 0 && has && building) ++nBehind;
+    // no tick before the first window; without a pool the build is inside the tick
+    const int n = has || !jobs ? std::min(due, kMaxTicksPerFrame) : 0;
     r.owedS -= n * kTickS;
     if (r.owedS >= kTickS - 1e-9) r.owedS = 0; // over the cap or not ticking: the backlog is dropped
-    if (n > 0 || !has || building || r.detailed != detail) {
+    if (n > 0 || !has || r.detailed != detail) {
         Submit(r, n);
         if (!jobs) Collect(r, true);
     }
@@ -695,6 +699,7 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     out = s0spot::Sample{};
     out.bedM = c.bedM - counted; // the true bed: counted water lies under the window's floor
     out.surfM = c.depthM > 0 ? c.surfM : counted > 0 ? c.bedM : NAN;
+    if (p.z < out.bedM - kBedSlackM) return false; // S0 has no layers below its bed yet
     out.heightM = p.z;
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
     if (out.underwater && p.z >= c.bedM)
@@ -710,7 +715,7 @@ int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t 
     const int64_t got = std::clamp<int64_t>(wantUm, 0, h.held);
     h.held -= got;
     h.x = p.x; h.y = p.y; h.z = p.z;
-    h.used = r->run->nextTick();
+    h.used = r->shot()->ran;
     if (!h.waiting && wantUm > h.held) {
         Command c;
         c.kind = Command::Take; c.who = who; c.x = p.x; c.y = p.y; c.z = p.z; c.reach = reachM;
@@ -735,7 +740,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
     if (!r) return s0spot::kNotS0;
     Own::Hand& h = r->hands[{ Command::Scoop, who }];
     h.x = p.x; h.y = p.y; h.z = p.z;
-    h.used = r->run->nextTick();
+    h.used = r->shot()->ran;
     h.waiting = true;
     Command c;
     c.kind = Command::Scoop; c.who = who; c.x = p.x; c.y = p.y; c.z = p.z; c.reach = reachM; c.um = um;
@@ -865,7 +870,7 @@ View World::view() const {
     const Shot& s = *cur->shot();
     const Shot* before = cur->run->previous();
     v.now = &s.water;
-    v.prev = before && before->has && before->ox == s.ox && before->oy == s.oy ? &before->water : &s.water;
+    v.prev = before && before->has && before->ox == s.ox && before->oy == s.oy && before->generation == s.generation ? &before->water : &s.water;
     v.originX = s.ox;
     v.originY = s.oy;
     v.anchor = cur->anchor;
@@ -899,9 +904,15 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
     if (handedTag == cur->tag && was.x0 == now.x0 && was.y0 == now.y0 && was.x1 == now.x1 && was.y1 == now.y1) return {};
     handedTag = tag = cur->tag;
     handed = now;
+    const Shot& s = *cur->shot();
+    const int W = cur->cfg.window, ox = s.ox, oy = s.oy;
+    auto beds = std::make_shared<std::vector<float>>((size_t)W * W); // the true beds, edits in (Query's)
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i)
+            (*beds)[(size_t)j * W + i] = s.water.at(i, j).bedM - (float)s.counted[(size_t)j * W + i] * 1e-6f;
     // the source's chunks are read where the old sim has water, and kept for the next cell
     auto chunks = std::make_shared<std::map<std::pair<int, int>, std::vector<s0sites::Column>>>();
-    return [now, was, chunks, source = cur->source](Vector3 local) {
+    return [now, was, chunks, beds, W, ox, oy, source = cur->source](Vector3 local) {
         const float along = Vector3DotProduct(local, now.anchor.up);
         if (along <= 0) return -1;
         const float z = Vector3Length(local) - now.floorRadius;
@@ -910,6 +921,7 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
         if (!(z >= 0 && z < (float)now.layers && x >= (float)now.x0 && y >= (float)now.y0 && x < (float)now.x1 && y < (float)now.y1)) return -1;
         const int i = (int)x, j = (int)y;
         if (i >= was.x0 && i < was.x1 && j >= was.y0 && j < was.y1) return -1; // covered before: handed over then
+        if (z < (*beds)[(size_t)(j - oy) * W + (i - ox)] - kBedSlackM) return -1; // cave water stays: Query asks the old sim
         std::vector<s0sites::Column>& c = (*chunks)[{ i / s0sites::kChunk, j / s0sites::kChunk }];
         if (c.empty()) {
             c.resize((size_t)s0sites::kChunk * s0sites::kChunk);
@@ -946,6 +958,7 @@ namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
 bool gDrawn = false;
+bool gWorldSetting = false; // the world in play (SetWorldSetting)
 
 // (#5739) The sidecar, s0save::gHost. A loaded file waits here for the World; without one (S0 off) the file stays.
 std::unique_ptr<Saved> gLoaded;
@@ -998,11 +1011,10 @@ void SetMaker(Maker make) {
     gWorld.reset();
 }
 
+void SetWorldSetting(bool on) { gWorldSetting = on; }
+bool WorldSetting() { return gWorldSetting; }
 // Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
-static bool Enabled() {
-    static const bool on = EnvFlag("RAYLIBGAME_WATER_S0");
-    return on;
-}
+bool Enabled() { return EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting); }
 
 void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
@@ -1106,15 +1118,16 @@ Column Lake(int i, int j) {
     return c;
 }
 
-s0world::Maker MakerOf(std::function<Column(int, int)> fn, int* made = nullptr, int layers = 16) {
-    return [fn, made, layers](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+s0world::Maker MakerOf(std::function<Column(int, int)> fn, int* made = nullptr, int layers = 16, int swapTicks = 0) {
+    return [fn, made, layers, swapTicks](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
         if (made) ++*made;
-        return [fn, layers](s0world::Region& r, std::string&) {
+        return [fn, layers, swapTicks](s0world::Region& r, std::string&) {
             r.source = std::make_shared<FnSource>(fn);
             r.cfg.regionNx = r.cfg.regionNy = kRegion;
             r.cfg.layers = layers;
             r.cfg.window = 64;
             r.cfg.moveAt = 16;
+            r.cfg.swapTicks = swapTicks; // 0: a move is in as soon as it is built
             r.floorRadius = kFloor;
             return true;
         };
@@ -1509,7 +1522,7 @@ TEST(S0World, TheResultDoesNotDependOnTheWorkerCount) {
         HomeBody ta;
         Planetoid& a = ta.p;
         JobSystem js(threads);
-        s0world::World w(MakerOf(Lake), &js);
+        s0world::World w(MakerOf(Lake, nullptr, 16, 40), &js);
         while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
         const int64_t m3 = s0spot::kUmPerM3;
         std::vector<uint64_t> hashes;
@@ -1535,6 +1548,121 @@ TEST(S0World, TheResultDoesNotDependOnTheWorkerCount) {
         ASSERT_EQ(one.size(), many.size());
         for (size_t t = 0; t < one.size(); ++t) ASSERT_EQ(one[t], many[t]) << "tick " << t << ", " << simS;
     }
+}
+
+// (#4176) A window built while the old one runs swaps at a fixed window tick: the same water at every tick with 1, 4 or 8
+// workers, and with a build so slow that the water has to wait for it.
+TEST(S0World, TheSwapDoesNotDependOnThePoolOrTheBuildTime) {
+    // a straight river west along six columns; the player walks up it, so each move settles a strip
+    const auto river = [](int i, int j) {
+        Column c;
+        c.bedUm = 9000000ll + (i - kMid) * 5000;
+        if (j < kMid - 3 || j >= kMid + 3) { c.bedUm += 2000000; return c; }
+        c.depthUm = 260000;
+        c.flow = s0sites::Flow::West;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        c.riverMm3s = s0sites::InflowMm3s(6000, 260000, 5000);
+        return c;
+    };
+    auto run = [&river](unsigned threads, int slowMs, bool moving) {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        JobSystem js(threads);
+        s0world::World w(MakerOf([slowMs, moving, river](int i, int j) {
+            if (slowMs && i % 64 == 0 && j % 64 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(slowMs));
+            return moving ? river(i, j) : Lake(i, j);
+        }, nullptr, 16, 40), &js);
+        const float z = moving ? 9.3f : 4.5f, above = moving ? 11.0f : 9.0f;
+        while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
+        const int64_t m3 = s0spot::kUmPerM3;
+        std::vector<uint64_t> hashes;
+        uint64_t seen = ~0ull;
+        const uint64_t first = w.view().now->tick; // a river's first window has its settling ticks behind it
+        while (hashes.size() < 120) {
+            const uint64_t t = w.view().now->tick - first;
+            if (t != seen) { // by the window's tick, however many steps it took
+                seen = t;
+                const s0sites::Site& s = *w.site();
+                hashes.push_back(s.window()->stateHash() ^ (s.savedHash() * 31) ^ (uint64_t)w.heldUm() ^ (uint64_t)s.originX());
+                EXPECT_EQ(s.massErrorUm(), 0) << t;
+                w.Take(a, Over(kMid, kMid, z), 1.5f, 2 * m3, 1);
+                if (t % 11 == 3) w.Pour(a, Over(kMid + 4, kMid, above), 4 * m3, 3);
+                if (t == 30) w.SetColumns(a, swe::RockOf::Ground, { { kMid + 10, moving ? kMid - 5 : kMid, { { 0, 1000000 } } } });
+            }
+            Lockstep(w, a, Player(kMid + (int)std::min<uint64_t>(t, 60)));
+            std::this_thread::yield();
+        }
+        EXPECT_GT(w.site()->moves(), 0);
+        EXPECT_EQ(w.site()->unsteadyBuilds(), 0);
+        if (moving) EXPECT_GT(w.site()->lastSettleTicks(), 0) << "the strip was settled";
+        if (slowMs) EXPECT_GT(w.behind(), 0u);
+        return hashes;
+    };
+    for (const bool moving : { false, true }) {
+        const auto one = run(1, 0, moving);
+        for (const auto& [threads, slowMs] : { std::pair<unsigned, int>{ 4, 0 }, { 8, 0 }, { 4, 200 } }) {
+            const auto other = run(threads, slowMs, moving);
+            ASSERT_EQ(one.size(), other.size());
+            for (size_t t = 0; t < one.size(); ++t)
+                ASSERT_EQ(one[t], other[t]) << (moving ? "river" : "lake") << ", tick " << t << ", " << threads << " workers, " << slowMs << " ms";
+        }
+    }
+}
+
+// Held water expires by window ticks: a late build expires nothing, nor does a move with no overlap, after which the
+// window's own tick starts at 0 again.
+TEST(S0World, HeldWaterDoesNotExpireAtAMove) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    JobSystem js(2);
+    auto hold = std::make_shared<std::atomic<bool>>(false);
+    s0world::World w(MakerOf([hold](int i, int j) {
+        while (hold->load()) std::this_thread::yield();
+        return Lake(i, j);
+    }, nullptr, 16, 40), &js);
+    while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    for (int t = 0; t < 100; ++t) Lockstep(w, a, Player(kMid));
+    w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 2 * m3, 3);
+    Lockstep(w, a, Player(kMid));
+    ASSERT_EQ(w.heldUm(), 2 * m3);
+    hold->store(true);
+    for (int t = 0; t < (int)s0world::kExpireTicks + 50; ++t) Lockstep(w, a, Player(kMid + 150));
+    EXPECT_EQ(w.site()->moves(), 0);
+    EXPECT_EQ(w.heldUm(), 2 * m3) << "a late build";
+    hold->store(false);
+    while (w.site()->moves() == 0) { Lockstep(w, a, Player(kMid + 150)); std::this_thread::yield(); }
+    Lockstep(w, a, Player(kMid + 150));
+    EXPECT_EQ(w.heldUm(), 2 * m3) << "a move with no overlap";
+    for (int t = 0; t < (int)s0world::kExpireTicks + 2; ++t) Lockstep(w, a, Player(kMid + 150));
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->totalUm(), had);
+}
+
+// A save beside a build takes the old window's water and does not wait for the swap.
+TEST(S0World, ASaveBesideABuildDoesNotWaitForTheSwap) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    JobSystem js(2);
+    auto hold = std::make_shared<std::atomic<bool>>(false);
+    s0world::World w(MakerOf([hold](int i, int j) {
+        while (hold->load()) std::this_thread::yield();
+        return Lake(i, j);
+    }, nullptr, 16, 40), &js);
+    while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
+    const int64_t had = w.site()->totalUm();
+    hold->store(true);
+    for (int t = 0; t < 60; ++t) Lockstep(w, a, Player(kMid + 20));
+    EXPECT_TRUE(w.site()->building());
+    EXPECT_EQ(w.view().now->tick, 40) << "held at the swap tick";
+    s0world::Saved out;
+    w.Save(out);
+    EXPECT_EQ(out.totalUm(), had);
+    hold->store(false);
+    while (w.site()->moves() == 0) { Lockstep(w, a, Player(kMid + 20)); std::this_thread::yield(); }
+    EXPECT_EQ(w.site()->totalUm(), had);
 }
 
 TEST(S0World, AWorkerBehindSlowsTheWaterAndQueuesNothing) {
@@ -1823,6 +1951,23 @@ TEST(S0World, TheViewHasTheWindowsSizeAndGeneration) {
     s0world::World other(MakerOf(Lake));
     other.Step(a, Player(kMid), 0.0);
     EXPECT_NE(other.view().generation, first) << "another world's window";
+}
+
+// Below S0's bed the old sim answers (its cave water), and its water there is not moved into the window.
+TEST(S0World, BelowTheBedIsTheOldWaters) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake)); // beds: 2 m in the lake, 5 m round it
+    w.Step(a, Player(kMid), 0.0);
+    s0spot::Sample s;
+    ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 1.8f), s)) << "on the bed: still S0's";
+    EXPECT_FALSE(w.Query(a, Over(kMid, kMid, 1.0f), s));
+    EXPECT_FALSE(w.Query(a, Over(kMid + 20, kMid, 3.0f), s)) << "a cave under dry land";
+    uint64_t tag = 0;
+    const auto column = w.NewColumns(a, tag);
+    ASSERT_TRUE((bool)column);
+    EXPECT_GE(column(Over(kMid + 20, kMid, 5.5f)), 0);
+    EXPECT_EQ(column(Over(kMid + 20, kMid, 3.0f)), -1) << "cave water stays in the old sim";
 }
 
 // The hand-over from the old water: cover only once there is a window with water round the player, the columns it asks
@@ -2128,5 +2273,49 @@ TEST(S0World, OfflineOnly) {
     EXPECT_FALSE(w.Query(a, Over(kMid, kMid, 3.0f), s));
     EXPECT_EQ(w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 1000, 1), s0spot::kNotS0);
     gNetRole = was;
+}
+
+TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_WATER_S0", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_WATER_S0");
+    const std::string envWas = e ? e : "";
+    const bool settingWas = s0world::WorldSetting();
+    const NetRole roleWas = gNetRole;
+    EXPECT_FALSE(s0world::kNewWorldS0) << "off until the go";
+
+    HomeBody ta;
+    int made = 0;
+    s0world::SetMaker(MakerOf(Lake, &made));
+    const auto frame = [&](NetRole role) {
+        gNetRole = role;
+        s0world::Frame(&ta.p, Player(kMid), 0.0);
+        const bool there = s0world::Active() != nullptr;
+        s0world::Reset();
+        gNetRole = roleWas;
+        return there;
+    };
+    env(nullptr);
+    s0world::SetWorldSetting(false);
+    EXPECT_FALSE(frame(NetRole::Offline));
+    s0world::SetWorldSetting(true);
+    EXPECT_TRUE(frame(NetRole::Offline));
+    EXPECT_FALSE(frame(NetRole::Host)) << "multiplayer is old water";
+    EXPECT_FALSE(frame(NetRole::Client)) << "a joiner too";
+    env("0");
+    EXPECT_FALSE(frame(NetRole::Offline)) << "the way back";
+    s0world::SetWorldSetting(false);
+    env("1");
+    EXPECT_TRUE(frame(NetRole::Offline));
+
+    env(envWas.empty() ? nullptr : envWas.c_str());
+    s0world::SetWorldSetting(settingWas);
+    s0world::SetMaker(nullptr);
 }
 #endif

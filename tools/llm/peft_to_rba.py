@@ -10,6 +10,7 @@ else (embed_tokens, lm_head, norms, biases, modules_to_save, DoRA, ...) is refus
 The checkpoint is untrusted input: every size in it is checked before use, and pickle files are never opened.
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -246,6 +247,19 @@ def convert(adapter_dir, base_path):
     return write_rba(base_hash, r, scale, collect(tensors, r, shapes))
 
 
+def prompt_record(adapter_dir, rba):
+    """The text of OUT.rba.prompt.json: the trainer's prompt_probe.json (prompt_probe.py) bound to these adapter bytes,
+    or None when the trainer wrote none. llmrun eval refuses an adapter without it."""
+    path = os.path.join(adapter_dir, "prompt_probe.json")
+    if not os.path.exists(path):
+        return None
+    probe = load_json(read_capped(path, MAX_CONFIG), "prompt_probe.json")
+    kind, digest = probe.get("kind"), probe.get("prompt_sha256")
+    need(isinstance(kind, str) and re.fullmatch(r"[a-z0-9_]+", kind), "prompt_probe.json: bad kind")
+    need(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest), "prompt_probe.json: bad prompt_sha256")
+    return json.dumps({"kind": kind, "prompt_sha256": digest, "adapter_sha256": hashlib.sha256(rba).hexdigest()}) + "\n"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="PEFT LoRA checkpoint -> .rba adapter")
     ap.add_argument("adapter_dir")
@@ -254,8 +268,15 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         rba = convert(args.adapter_dir, args.base)
+        record = prompt_record(args.adapter_dir, rba)
         with open(args.out, "wb") as f:
             f.write(rba)
+        if record is None:
+            print("peft_to_rba: no prompt_probe.json: llmrun eval will refuse this adapter without --unchecked-prompt",
+                  file=sys.stderr)
+        else:
+            with open(args.out + ".prompt.json", "w", encoding="utf-8") as f:
+                f.write(record)
     except (Refused, OSError) as e:
         print("peft_to_rba: %s" % e, file=sys.stderr)
         return 1

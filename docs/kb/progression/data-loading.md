@@ -17,7 +17,7 @@ The factory reads both once, in `LoadRecipes` (it returns at once when the table
 
 **`machines.txt`** (`LoadMachineDefs`): one machine per line,
 `name | volts | power | EU per tick produced | fuels | water per tick | ports` (at least 4 columns). Power words: none,
-fuel, eu, generator, storage, battery, rotation, steam, engine, dynamo, motor, manual; any other word silently means
+fuel, eu, generator, storage, battery, rotation, steam, engine, dynamo, motor, manual, turbine; any other word silently means
 none. The optional 7th column declares ports ("N:item_in E:item_out", `Conduit_ParsePorts`; a bad one prints to stderr
 and the machine gets the default ports). No row on staging has a 7th column. Lines `fuel <item> <burn ticks>` give burn
 times. The name is matched to a part type through `PartMachineName` (`MachineByName`).

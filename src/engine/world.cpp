@@ -275,12 +275,22 @@ std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
     // different points before the terrain was even asked.
     auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
-    std::vector<float> out;
+    std::vector<Vector3> at;
     for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
         if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
         const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
-        for (float hgt : heights) out.push_back(field->baseDensity(Vector3Scale(dir, flat ? 0.0f : hgt)));
+        for (float hgt : heights) at.push_back(Vector3Scale(dir, flat ? 0.0f : hgt));
     }
+    // (#2824) On a few threads: each sample under ground builds the cave cells round it (nearly all of the warm-up's minutes),
+    // and the directions are too far apart to share them. Each value has its own slot, so the order stays; the field takes
+    // concurrent samples (the mesh workers').
+    std::vector<float> out(at.size());
+    std::atomic<size_t> next{ 0 };
+    auto work = [&] { for (size_t i; (i = next++) < at.size();) out[i] = field->baseDensity(at[i]); };
+    std::vector<std::future<void>> helpers;
+    for (unsigned t = 1; t < std::min(4u, std::thread::hardware_concurrency() / 2); ++t) helpers.push_back(std::async(std::launch::async, work));
+    work();
+    for (std::future<void>& h : helpers) h.get();
     return out;
 }
 std::vector<float> FingerprintSamplesOf(const FieldPtr& field, bool flat) {
@@ -937,11 +947,14 @@ void Planetoid::draw(const RenderContext& ctx) {
 namespace {
 // (#4176) While it lives, both water programs leave the old water out where S0's window stands in for it on `body`
 // (water.fs s0Win). Nothing is touched where there is no cover (switch off, nothing drawing S0, another body).
+// (#5985) In the game only s0surface::Pass calls SetDrawn(true), and it then does the leave-out itself, so this path is
+// for scenarios that call SetDrawn themselves (world/s0-old-water).
 class S0HidesOldWater {
 public:
-    S0HidesOldWater(const Planetoid& body, const RenderContext& ctx) : ctx(ctx) {
+    // drawn: S0's pass draws the window and leaves the old water out itself (#5985), over the ground only: caves stay wet
+    S0HidesOldWater(const Planetoid& body, const RenderContext& ctx, bool drawn) : ctx(ctx) {
         s0world::Cover c;
-        if (!s0world::CoverNow(body, c)) return;
+        if (drawn || !s0world::CoverNow(body, c)) return;
         active = true;
         const Vector3 centre = (body.toWorldD(DVec3{ 0, 0, 0 }) - ctx.renderOrigin).toFloat();
         auto axis = [&](Vector3 local) { return Vector3Normalize(Vector3Subtract((body.toWorldD(DVec3(local)) - ctx.renderOrigin).toFloat(), centre)); };
@@ -989,8 +1002,8 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
     // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
     const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
-    s0surface::Pass s0(*this, ctx); // (#5756) the S0 spot's surface (off by default); declared first: resets after the batch
-    const S0HidesOldWater s0Hides(*this, ctx); // (#4176) declared first: reset after the batch
+    s0surface::Pass s0(*this, ctx); // (#5756) the S0 spot's surface or (#5985) window (off by default); declared first: resets after the batch
+    const S0HidesOldWater s0Hides(*this, ctx, s0.window()); // (#4176) declared first: reset after the batch
     int tiles = 0;
     if (handOver) tiles = WaterHF::Prepare(*this, ctx);
     else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
