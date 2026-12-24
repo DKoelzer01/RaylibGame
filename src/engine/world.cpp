@@ -3738,7 +3738,9 @@ bool LoadWorldSave(Scene& world) {
     // (#901: the player's record was read in the extras, before the rotation came back, and stood on the wrong ground).
     Contraption_LoadDone(world); // (#3839) lifted bodies join the world, posed on their parents' saved rotation
     if (loadDoneHook) loadDoneHook();
-    s0save::AfterWorldLoad(); // (#5739)
+    // (#5739) After every body's saved edits are attached (#5863): an S0 spot or window is built after this, from them,
+    // so saved water goes back onto the dug ground.
+    s0save::AfterWorldLoad();
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade
     return true;
