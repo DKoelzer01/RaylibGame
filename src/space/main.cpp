@@ -660,6 +660,7 @@ int main(int argc, char** argv)
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
+    s0world::SetMaker(s0world::PlanetMaker()); // (#4176) S0's ground is the planet; used only with RAYLIBGAME_WATER_S0
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
     // (Line buffering is full buffering in the Windows CRT.)
@@ -11651,7 +11652,7 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
-        // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
+        // (#4176) S0 water round the player, the same way. Nothing without RAYLIBGAME_WATER_S0.
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
@@ -15565,6 +15566,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    s0world::Reset();     // (#4176) a window still settling is told to stop, or the join below waits for it
     WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();

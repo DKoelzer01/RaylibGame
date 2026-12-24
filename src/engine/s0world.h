@@ -33,16 +33,9 @@
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
 //
-// The ground and water come from a s0sites::ColumnSource. The game has none yet, so without SetMaker nothing changes.
-// To plug the planet source in (once, at start-up):
-//
-//   s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
-//       auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);   // main thread: take what the job reads
-//       return [pf, edits = body.edits, a](s0world::Region& out, std::string& why) { // worker: owns all it reads
-//           ... out.source = std::make_shared<PlanetSource>(pf, edits, a, ...); out.cfg = ...; out.floorRadius = ...;
-//           return true;
-//       };
-//   });
+// The ground and water come from a s0sites::ColumnSource. The game's is the planet's (PlanetMaker: s0source), plugged in
+// once at start-up and kept across loads; it takes the body's field and edit snapshot when a region is made and holds
+// nothing of a world before that. Edits after that do not reach the region's columns yet. Without SetMaker nothing changes.
 //
 // Region frame: column (i, j), i east, j north, has its middle on the body-local direction of
 //   up * radius + east * (i + 0.5 - regionNx / 2) + north * (j + 0.5 - regionNy / 2)
@@ -226,7 +219,9 @@ private:
 };
 
 // ---- Game glue: the one World of the running world ----
-void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the start): no S0 round the player
+constexpr int kPlanetRegion = 1024; // columns a side of a planet region (s0source)
+Maker PlanetMaker();       // natural ground, lakes and rivers with the player's edits; an empty Job on a moon or the plane
+void SetMaker(Maker make); // kept across Reset. Empty (the start): no S0 round the player
 // Once per frame after the frame's sim steps; body null: no ground near. Off without RAYLIBGAME_WATER_S0 or when not single player.
 void Frame(const Planetoid* body, Vector3 local, double simS);
 void Reset(); // the world goes (unload, load): every region and its water with it (not saved yet)

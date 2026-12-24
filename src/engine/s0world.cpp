@@ -5,6 +5,7 @@
 #include "jobsystem.h"
 #include "net.h"
 #include "profiler.h"
+#include "s0source.h"
 #include "s0terrain.h"
 #include "utils/logger.h"
 #include "voxel.h"
@@ -479,7 +480,9 @@ void World::Wait() {
 
 void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
     for (auto& r : all) {
-        Settle(*r);
+        // a first window takes minutes to settle and holds no water yet: a save does not wait for it
+        Collect(*r, true);
+        if (r->shot() && r->shot()->has) Settle(*r);
         for (auto& [key, h] : r->hands)
             if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held);
         r->hands.clear(); // a take or scoop not applied yet is dropped: its caller asks again
@@ -887,6 +890,21 @@ void HandOver(const Planetoid& body) {
     if (auto column = gWorld->NewColumns(body, tag)) Fluid::HandOver(body.id, tag, std::move(column));
 }
 } // namespace
+
+Maker PlanetMaker() {
+    return [](const Planetoid& body, const Anchor& a) -> Job {
+        auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field); // main thread: take what the job reads
+        if (!pf || pf->moon || pf->sandbox) return {};
+        return [pf, edits = body.edits, a](Region& out, std::string& why) {
+            // the anchor's axes are s0terrain::FrameAt's (AnchorAt), which FitRegion takes from the same direction
+            const s0source::Region reg = s0source::FitRegion(*pf, a.up, kPlanetRegion, kPlanetRegion);
+            out.source = s0source::Make(pf, edits, reg, &why);
+            out.cfg = reg.config();
+            out.floorRadius = pf->radius + reg.floorM;
+            return out.source != nullptr;
+        };
+    };
+}
 
 void SetMaker(Maker make) {
     gMaker = std::move(make);
@@ -1303,6 +1321,43 @@ TEST(S0World, TheResultDoesNotDependOnTheWorkerCount) {
         ASSERT_EQ(one.size(), many.size());
         for (size_t t = 0; t < one.size(); ++t) ASSERT_EQ(one[t], many[t]) << "tick " << t << ", " << simS;
     }
+}
+
+TEST(S0World, ASaveDoesNotWaitForTheFirstWindow) {
+    struct Held : s0sites::ColumnSource {
+        mutable std::atomic<bool> hold{ true };
+        void chunk(int cx, int cy, Column* out) const override {
+            while (hold) std::this_thread::yield();
+            FnSource(Lake).chunk(cx, cy, out);
+        }
+    };
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    JobSystem js(2);
+    auto source = std::make_shared<Held>();
+    s0world::World w([source](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+        return [source](s0world::Region& r, std::string&) {
+            r.source = source;
+            r.cfg.regionNx = r.cfg.regionNy = kRegion;
+            r.cfg.layers = 16;
+            r.floorRadius = kFloor;
+            return true;
+        };
+    }, &js);
+    while (w.regions() == 0 || !w.site()) { w.Step(a, Player(kMid), 0.0); std::this_thread::yield(); }
+    // without the save going past the build, this releases it after 20 s and the expectation fails
+    std::atomic<bool> saved{ false };
+    std::thread release([&] {
+        for (int t = 0; t < 2000 && !saved; ++t) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        source->hold = false;
+    });
+    s0world::Saved out;
+    w.Save(out);
+    EXPECT_TRUE(source->hold) << "the save waited for the window";
+    saved = true;
+    release.join();
+    ASSERT_EQ(out.regions.size(), 1u) << "the region's place is kept";
+    EXPECT_EQ(out.regions[0].um, 0);
 }
 
 TEST(S0World, AWorkerBehindSlowsTheWaterAndQueuesNothing) {
