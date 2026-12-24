@@ -397,7 +397,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         const Column& c = col[q];
         b.ground[q] = { c.bedUm, c.roofK0, c.roofK1 };
         if (b.wall[q]) continue;
-        const int64_t tb = std::min(swe::SnapBedUm(std::max<int64_t>(0, c.bedUm), kCellUm), cfg.layers * kCellUm);
+        const int64_t tb = std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm); // signed: a bed below the floor stays below it, so floor - trueUm counts it
         // a floor stays under the column's roof, and leaves the top layer open
         const int64_t lid = c.roofK1 > c.roofK0 ? std::min<int64_t>(c.roofK0, cfg.layers) : cfg.layers;
         b.trueUm[q] = tb;
@@ -411,7 +411,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             lids[q] = LidUm(it->second);
         }
         const Known& kn = known[q];
-        floor[q] = SimFloorUm(b.trueUm[q], b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm);
+        floor[q] = std::max<int64_t>(0, SimFloorUm(b.trueUm[q], b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm)); // the sim floor never goes below the box floor; the counted path holds what is under it
     }
     // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
     std::vector<size_t> refused;
@@ -3472,6 +3472,18 @@ TEST(S0Sites, TheFloorRule) {
     EXPECT_EQ(floor(90 * kM - 1, 75 * kM), 65 * kM);
     EXPECT_EQ(floor(5 * kM, 75 * kM), kM);
     EXPECT_EQ(s0sites::SimFloorUm(kM, 2 * kM, 100 * kM, 2 * kM, cap), 2 * kM); // under a roof: stays
+}
+
+TEST(S0Sites, BedBelowTheFloorCountsAsCounted) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM, (int32_t)(40 * kM)); }));
+    s.update(32, 32);
+    EXPECT_EQ(s.waterUm(32, 32), 40 * kM); // the whole depth: the 10 m under the floor is not lost
+    EXPECT_EQ(s.window()->columnWaterUm(32, 32), 26 * kM); // the sim floor is 4 m over the true bed
+    EXPECT_EQ(s.countedUm(32, 32), 14 * kM); // 4 m sim floor less the -10 m true bed
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.totalUm(), (int64_t)64 * 64 * 40 * kM);
 }
 
 // A deep lake with a drop on it, 15 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals
