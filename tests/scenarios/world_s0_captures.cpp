@@ -6,6 +6,7 @@
 #include "scenario.h"
 #include "jobsystem.h"
 #include "s0spot.h"
+#include "s0surface.h"
 #include "s0terrain.h"
 #include "voxel.h"
 #include "weather.h"
@@ -128,6 +129,24 @@ void NoteStrip(ScenarioCtx& c, const s0spot::Spot& spot, const State& st, const 
     }
 }
 
+// TEMPORARY (#6025): how far the solver's water and the drawn sheet reach down the bed, box x m, at one instant.
+void NoteFront(ScenarioCtx& c, const s0spot::Spot& spot, double simS) {
+    const s0surface::Mesh m = s0surface::Build(spot.snapshot(), spot.inputs().groundUm);
+    for (const float thr : { 0.02f, 0.05f, 0.15f })
+        for (const int y : { -3, 0, 3 }) {
+            float solved = 38.0f, drawn = 38.0f;
+            for (int x = 38; x >= 16; --x)
+                if (spot.snapshot().at(kHalf + x, kHalf + y).depthM >= thr) solved = (float)x;
+            for (const s0surface::Vertex& v : m.verts) {
+                const float x = v.x - kHalf, vy = v.y - kHalf;
+                if (vy >= y && vy <= y + 1 && x >= 16 && x < 38 && v.depth >= thr) drawn = std::min(drawn, x);
+            }
+            char t[200];
+            snprintf(t, sizeof t, "front +%.2f s y %d thr %.2f: solver x %.0f, drawn x %.2f, hidden %.2f m", simS, y, thr, solved, drawn, drawn - solved);
+            c.note(t);
+        }
+}
+
 double Behind(const s0spot::Spot& spot) { return VolumeM3(spot, kBehindI, s0terrain::kNx, 0, s0terrain::kNy); }
 
 // Water surface of a column, m above sea level; the bed when dry.
@@ -152,7 +171,7 @@ void CommonSteps(ScenarioDef& s, const std::shared_ptr<State>& st, Vector3 eye, 
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_SPOT", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
     s.args = { "--no-hud", "--record-on-cue", "--gif-width", "960" };
-    s.timeout = 900.0;
+    s.timeout = 1700.0;
     s.record = false;
     s.needsRender = true;
     s.step("the spot and the camera", 200.0, [st, eye, overLookM, look, subjects](ScenarioCtx& c) {
@@ -561,7 +580,6 @@ SCENARIO("world/s0-captures-dam") {
         ApplyTerrainEdits(*c.body, gap.data(), gap.size());
         return true;
     });
-    if (true) return; // TEMPORARY (#6025): nothing after the break is needed
     s.step("the wave passes", 90.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         const s0spot::Spot& spot = *s0spot::Active();
@@ -577,7 +595,10 @@ SCENARIO("world/s0-captures-dam") {
                      (long long)spot.water().massErrorUm());
             c.note(t);
         }
-        if (c.t < 25.0) return false;
+        static int mark = 0;
+        if (simS >= 1.5 + 0.5 * mark) { NoteFront(c, spot, simS); ++mark; }
+        if (simS < 5.5) return false;
+        if (true) return true;
         c.metric("volume through the gap (drop behind the wall + inflow)", through, "m3");
         c.check("water went through the gap", through > 30.0, std::to_string(through));
         return true;
