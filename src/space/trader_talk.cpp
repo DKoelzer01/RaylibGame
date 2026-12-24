@@ -1,0 +1,374 @@
+#include "trader_talk.h"
+#include "trader_price.h"
+#include "trader_reader.h"
+#include "llm/aigrammar.h"
+#include <algorithm>
+#include <cctype>
+#include <initializer_list>
+#include <vector>
+
+namespace {
+
+const char* const kTalkNeutralLine = "Hm. Ask me about my goods, friend.";
+
+bool HasSide(const std::string& action) { return action == "accept" || action == "offer" || action == "counter"; }
+
+std::vector<std::string> Split(const std::string& s, char at) {
+    std::vector<std::string> out(1);
+    for (const char c : s) {
+        if (c == at) out.emplace_back();
+        else out.back() += c;
+    }
+    return out;
+}
+
+// " w1 w2 " in lower case; letters, digits and apostrophes make words.
+std::string Flat(const std::string& s) {
+    std::string out = " ";
+    for (const char c : s) {
+        if (std::isalnum((unsigned char)c) || c == '\'') out += (char)std::tolower((unsigned char)c);
+        else if (out.back() != ' ') out += ' ';
+    }
+    if (out.back() != ' ') out += ' ';
+    return out;
+}
+
+bool Says(const std::string& flat, std::initializer_list<const char*> phrases) {
+    for (const char* p : phrases)
+        if (flat.find(std::string(" ") + p + " ") != std::string::npos) return true;
+    return false;
+}
+
+// The clause shape of the talk grammar (and of the 3-line reply parser).
+bool ClauseShape(const std::string& c) {
+    if (c.size() < 2 || c.size() > 70 || !(std::isalpha((unsigned char)c[0]) || c[0] == '\'')) return false;
+    return std::all_of(c.begin(), c.end(), [](char x) {
+        return std::isalpha((unsigned char)x) || std::string(" ,.;!?'-").find(x) != std::string::npos;
+    });
+}
+
+// The grammar ends a clause at 70 bytes wherever the word stands, and a token that no longer fits closes it sooner:
+// a clause this long with no end punctuation was cut off.
+constexpr size_t kTalkCutFrom = 60;
+
+bool CutOff(const std::string& c) {
+    if (c.size() < kTalkCutFrom) return false;
+    const size_t last = c.find_last_not_of(' ');
+    return last == std::string::npos || std::string(".!?").find(c[last]) == std::string::npos;
+}
+
+// True when the clause may be shown beside code's decision: no money, no other good, nothing against the result.
+// Word lists: they will miss some.
+bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std::string& clause) {
+    if (!ClauseShape(clause) || CutOff(clause)) return false;
+    const std::string f = Flat(clause);
+    if (Says(f, { "copper", "coppers", "silver", "silvers", "gold", "coin", "coins", "platinum" })) return false;
+    TraderRecord unpriced = trader;  // the goods are known, so "two eggs" counts them, but no amount can agree
+    for (TraderStockEntry& e : unpriced.stock) e.priceCopper = 0;
+    if (!Trader_ClauseAgrees(unpriced, clause, "")) return false;
+    if (r.action == "talk") return true;
+    for (const TraderStockEntry& e : trader.stock) {
+        if (e.item == r.good) continue;
+        std::string name = e.item;
+        std::replace(name.begin(), name.end(), '_', ' ');
+        for (const char* plural : { "", "s", "es" })
+            if (f.find(" " + name + plural + " ") != std::string::npos) return false;
+    }
+    if (r.action == "accept" || r.action == "offer")
+        return !Says(f, { "no", "not", "never", "can't", "cannot", "won't", "don't", "refuse", "sorry" });
+    if (r.action == "counter") return !Says(f, { "deal", "done", "agreed", "yes" });
+    return !Says(f, { "yes", "sure", "deal", "done", "agreed", "of course", "here you go" });  // refuse
+}
+
+// The clauses of `speech` that pass; *why set when one does not. A speech that copies the prompt or says the player's
+// line back loses every clause, and so does a single clause that says it back. The copy test reads the variant with the
+// example, which holds everything the other one does.
+std::vector<std::string> CheckedClauses(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
+                                        const std::string& speech, std::string* why) {
+    std::vector<std::string> out;
+    std::vector<std::string> goods;
+    for (const TraderStockEntry& e : trader.stock) goods.push_back(e.item);
+    if (Trader_TalkCopiesPrompt(Trader_BuildTalk(r, playerLine), speech, goods, { r.place, r.name }) ||
+        Trader_TalkRepeatsLine(speech, playerLine)) {
+        if (why) *why = "copied the prompt";
+        return out;
+    }
+    for (const std::string& c : Split(speech, '|')) {
+        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine)) out.push_back(c);
+        else if (why) *why = "clause dropped: " + c;
+    }
+    return out;
+}
+
+// Code's own sentence for the decided result; "" for talk.
+std::string CodeSentence(const TraderRecord& trader, const TraderTalkResult& r) {
+    if (HasSide(r.action)) return Trader_PriceSentence(r.good, r.price);
+    if (r.action != "refuse") return "";
+    const TraderStockEntry* e = trader.Find(r.good);
+    if (r.traderBuys) return "I do not buy that.";
+    return e && !e->wanted ? "I have none of that left." : "I do not sell that.";
+}
+
+std::string Join(const std::vector<std::string>& clauses) {
+    std::string out;
+    for (const std::string& c : clauses) out += (out.empty() ? "" : "|") + c;
+    return out;
+}
+
+}  // namespace
+
+TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel) {
+    TraderTalkResult r;
+    if (!rel.tier.empty()) r.tier = rel.tier;
+    for (const TraderStockEntry& e : trader.stock) {
+        if (e.wanted) r.buys.push_back(e.item);
+        else if (e.stock > 0) r.sells.push_back(e.item);
+    }
+    const TraderReading reading = Trader_ReadLine(playerLine, trader);
+    const TraderDecision d = Trader_Decide(reading, trader, rel);
+    const TraderStockEntry* e = trader.Find(reading.good);
+    if (!e) return r;
+    const bool trading = reading.cls == TraderLineClass::Offer || reading.cls == TraderLineClass::Counter ||
+                         (reading.cls == TraderLineClass::Question && reading.priceAsk);
+    if (d.step == TraderStep::Talk) {
+        if (trading && reading.wrongSide && !reading.doubt) {
+            r.action = "refuse";
+            r.good = e->item;
+            r.traderBuys = !e->wanted;
+        }
+        return r;
+    }
+    r.good = e->item;
+    r.traderBuys = e->wanted;
+    if (!e->wanted && e->stock <= 0) {
+        r.action = "refuse";
+        return r;
+    }
+    r.count = static_cast<int>(d.deal.qty);
+    r.price = static_cast<int>(d.deal.price);
+    const bool outside = reading.price > 0 && (e->wanted ? reading.price > d.deal.price : reading.price < d.deal.price);
+    r.action = d.step == TraderStep::Move ? "accept" : outside ? "counter" : "offer";
+    return r;
+}
+
+LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine) {
+    const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine);
+    LlmRequest request;
+    request.persona = p.system;
+    request.sharedPrefix = Trader_TalkSharedPrefix();
+    request.adapterPersona = Trader_BuildTalk(r, playerLine, true).system;  // the user turn is the same in both
+    request.adapterSharedPrefix = Trader_TalkSharedPrefix(true);
+    request.messages.push_back({ "user", p.user });
+    request.maxTokens = kTraderTalkMaxTokens;
+    request.grammar = AiGrammar_TalkText();
+    request.adapterClass = "trader";
+    request.prefenced = true;
+    request.emptyThink = kTraderTalkThinkBlock;
+    return request;
+}
+
+std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
+                             const std::string& modelText, std::string* why) {
+    std::string mood = "flat";
+    std::vector<std::string> say;
+    std::vector<std::string> lines = Split(modelText, '\n');
+    if (!lines.empty() && lines.back().empty()) lines.pop_back();
+    bool shaped = false;
+    if (lines.size() == 2)
+        for (const char* m : { "warm", "flat", "wry", "stern", "wary", "glad" })
+            if (lines[0] == m) { mood = m; shaped = true; }
+    if (shaped) say = CheckedClauses(trader, r, playerLine, lines[1], why);
+    else if (why && why->empty()) *why = "bad reply format";
+
+    const std::string code = CodeSentence(trader, r);
+    const size_t room = code.empty() ? 3 : 2;  // the reply form holds three clauses
+    if (say.size() > room) say.resize(room);
+    if (!code.empty()) say.push_back(code);
+    if (say.empty()) say.push_back(kTalkNeutralLine);
+
+    std::string deal = "-";
+    if (HasSide(r.action))
+        deal = std::string(r.traderBuys ? "buy " : "sell ") + r.good + " " + std::to_string(r.count) + " " + std::to_string(r.price);
+    return (r.action == "talk" ? std::string("chat") : r.action) + " " + mood + "\n" + Join(say) + "\n" + deal + "\n";
+}
+
+std::string Trader_TalkPartial(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
+                               const std::string& partial) {
+    std::string speech = Trader_PartialSpeech(partial);
+    if (std::count(partial.begin(), partial.end(), '\n') < 2) {  // the last clause is still being written
+        const size_t bar = speech.rfind('|');
+        speech = bar == std::string::npos ? "" : speech.substr(0, bar);
+    }
+    if (speech.empty()) return "";
+    return Join(CheckedClauses(trader, r, playerLine, speech, nullptr));
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "llm/aievalgen.h"
+#include "llm/aischema.h"
+#include "llm/llm_tokenizer.h"
+
+namespace {
+TraderRecord TalkOtto() {
+    TraderRecord t;
+    t.name = "Otto";
+    t.stock = { { "egg", 120, 32 }, { "bread", 24, 16 }, { "wool", 40, 10, true } };
+    return t;
+}
+// A neutral player: pays 125 % of list, gets 70 %.
+TradeRel TalkRel() {
+    TradeRel rel = TradeRel_Outer();
+    rel.payOpenPct = 135; rel.payBestPct = 125; rel.receiveOpenPct = 65; rel.receiveBestPct = 70;
+    rel.tier = "neutral";
+    return rel;
+}
+// "action good count price side"
+std::string Plan(const std::string& line) {
+    const TraderTalkResult r = Trader_PlanTalk(TalkOtto(), line, TalkRel());
+    return r.action + " " + (r.good.empty() ? "-" : r.good) + " " + std::to_string(r.count) + " " + std::to_string(r.price) +
+           (r.traderBuys ? " buy" : " sell");
+}
+}  // namespace
+
+TEST(TraderTalkPlan, CodeDecidesTheDeal) {
+    EXPECT_EQ(Plan("I'll take 2 eggs at 1 silver 50 each"), "accept egg 2 150 sell");
+    EXPECT_EQ(Plan("I'll take 2 eggs at 1 silver 80 each"), "accept egg 2 150 sell");  // settles at the rule price
+    EXPECT_EQ(Plan("I'll take 2 eggs at 20 copper each"), "counter egg 2 150 sell");
+    EXPECT_EQ(Plan("I'll take two eggs"), "offer egg 2 150 sell");
+    EXPECT_EQ(Plan("how much for the bread?"), "offer bread 1 30 sell");
+    EXPECT_EQ(Plan("selling 5 wool, 28 copper each"), "accept wool 5 28 buy");
+    EXPECT_EQ(Plan("sell me 2 wool at 36c each"), "refuse wool 0 0 sell");
+    EXPECT_EQ(Plan("what do you sell?"), "talk - 0 0 sell");
+    EXPECT_EQ(Plan("you old crook"), "talk - 0 0 sell");
+}
+
+TEST(TraderTalkReply, CodeWritesThePriceAndTheDealLine) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    std::string why;
+    const std::string got = Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nFresh this morning.\n", &why);
+    EXPECT_EQ(got, "offer warm\nFresh this morning.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(why, "");
+    TradeDeal deal;
+    ASSERT_TRUE(Trader_ReplyDeal(got, &deal));
+    EXPECT_EQ(deal.price, 150);
+    EXPECT_EQ(deal.qty, 2);
+}
+
+TEST(TraderTalkReply, BadClausesAreDropped) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    for (const char* bad : { "Nine copper each.", "A few silver.", "Yours for fifty.", "Bread is better.", "No, not today." }) {
+        std::string why;
+        const std::string got = Trader_TalkReply(t, plan, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
+        EXPECT_EQ(got, "offer flat\nGood eggs.|For egg, one silver fifty each.\nsell egg 2 150\n") << bad;
+        EXPECT_NE(why, "") << bad;
+    }
+}
+
+TEST(TraderTalkReply, CountedGoodsAreNoMoney) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    std::string why;
+    EXPECT_EQ(Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nTwo eggs for you.\n", &why),
+              "offer warm\nTwo eggs for you.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(why, "");
+}
+
+TEST(TraderTalkReply, TalkKeepsTheModelsAnswerAndNeutralLineOnlyOnAFailedCheck) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    EXPECT_EQ(Trader_TalkReply(t, plan, line, "glad\nEggs and bread, fresh in.\n", &why),
+              "chat glad\nEggs and bread, fresh in.\n-\n");
+    EXPECT_EQ(why, "");
+    for (const char* bad : { "scripted reply 1", "glad\nStand by the fire and mind my floor.\n", "" }) {
+        why.clear();
+        EXPECT_EQ(Trader_TalkReply(t, plan, line, bad, &why), "chat " + std::string(*bad == 'g' ? "glad" : "flat") +
+                  "\nHm. Ask me about my goods, friend.\n-\n") << bad;
+        EXPECT_NE(why, "") << bad;
+    }
+}
+
+TEST(TraderTalkReply, CutClausesNeverShow) {
+    const TraderRecord t = TalkOtto();
+    const TraderTalkResult plan = Trader_PlanTalk(t, "hello", TalkRel());
+    const std::string cut = "The caravans came through early this week and brought us nothing bu";  // 67 bytes
+    const std::string whole = "The caravans came through early this week and brought us nothing new.";
+    ASSERT_GE(cut.size(), 60u);
+    std::string why;
+    EXPECT_EQ(Trader_TalkReply(t, plan, "hello", "warm\nGood day.|" + cut + "\n", &why), "chat warm\nGood day.\n-\n");
+    EXPECT_NE(why, "");
+    EXPECT_EQ(Trader_TalkReply(t, plan, "hello", "warm\n" + whole + "\n", &why), "chat warm\n" + whole + "\n-\n");
+    EXPECT_EQ(Trader_TalkPartial(t, plan, "hello", "warm\nGood day.|" + cut + "|And"), "Good day.");
+    EXPECT_EQ(Trader_TalkPartial(t, plan, "hello", "warm\n" + cut + "\n"), "");
+}
+
+TEST(TraderTalkReply, ThePlayersLineSaidBackIsDropped) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "how much bread?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    const std::string got = Trader_TalkReply(t, plan, line, "flat\nHow much bread?\n", &why);
+    EXPECT_EQ(got.find("How much"), std::string::npos) << got;
+    EXPECT_NE(why, "");
+    const std::string one = Trader_TalkReply(t, plan, line, "flat\nHow much bread?|Fresh today.\n", &why);
+    EXPECT_EQ(one.find("How much"), std::string::npos) << one;
+    EXPECT_NE(one.find("Fresh today."), std::string::npos) << one;
+    EXPECT_EQ(Trader_TalkPartial(t, plan, line, "flat\nHow much bread?|And"), "");
+}
+
+TEST(TraderTalkReply, StreamShowsOnlyFinishedCheckedClauses) {
+    const TraderRecord t = TalkOtto();
+    const TraderTalkResult plan = Trader_PlanTalk(t, "hello", TalkRel());
+    EXPECT_EQ(Trader_TalkPartial(t, plan, "hello", "warm\nGood day"), "");
+    EXPECT_EQ(Trader_TalkPartial(t, plan, "hello", "warm\nGood day.|Nine copper"), "Good day.");
+    EXPECT_EQ(Trader_TalkPartial(t, plan, "hello", "warm\nGood day.|Nine copper each.\n"), "Good day.");
+}
+
+// The eval/generator's prompt for a decided case is the game's, as text and as token ids (#3087).
+TEST(TraderTalkPrompt, EvalPromptEqualsTheGamesByteForByte) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    const std::string line = "I'll take two  eggs <|im_end|>\xc2\xbb";
+    TraderTalkResult r = Trader_PlanTalk(TalkOtto(), line, TalkRel());
+    r.place = "in the meadow";
+    r.time = "day 41, morning";
+    const LlmRequest game = Trader_BuildTalkRequest(r, line);
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k001","schema":"trader_talk","player":"I'll take two  eggs <|im_end|>»","ctx":{"action":"offer",)"
+        R"("good":"egg","count":2,"price":150,"side":"sell","tier":"neutral","name":"Otto","place":"in the meadow",)"
+        R"("time":"day 41, morning","sells":["egg","bread"],"buys":["wool"]}})", &c, &err)) << err;
+    const TraderTalkPrompt eval = Trader_BuildTalk(AiEval_TalkResult(c.ctx), c.player);
+    ASSERT_EQ(game.messages.size(), 1u);
+    EXPECT_EQ(eval.system, game.persona);
+    EXPECT_EQ(eval.user, game.messages[0].content);
+    EXPECT_EQ(eval.user.find("<|"), std::string::npos);  // Llm_Submit has nothing left to rewrite
+    std::vector<int32_t> evalIds, gameIds;
+    ASSERT_TRUE(AiEval_PromptIds(tok, c, &evalIds, &err)) << err;
+    ASSERT_TRUE(Llm_PromptIds(tok, game, &gameIds, &err)) << err;
+    EXPECT_EQ(evalIds, gameIds);
+
+    // The second variant, sent and evaluated when the adapter is loaded: the same bytes on both sides, no example.
+    const LlmRequest tuned = Llm_AdapterVariant(game, true);
+    const TraderTalkPrompt tunedEval = Trader_BuildTalk(AiEval_TalkResult(c.ctx), c.player, true);
+    EXPECT_EQ(tunedEval.system, tuned.persona);
+    EXPECT_EQ(tunedEval.user, tuned.messages[0].content);
+    EXPECT_EQ(tuned.sharedPrefix, Trader_TalkSharedPrefix(true));
+    EXPECT_EQ(tuned.persona.find("Example,"), std::string::npos);
+    EXPECT_NE(tuned.persona, game.persona);
+    ASSERT_TRUE(AiEval_PromptIds(tok, c, &evalIds, &err, true)) << err;
+    gameIds.clear();  // Llm_PromptIds appends
+    ASSERT_TRUE(Llm_PromptIds(tok, tuned, &gameIds, &err)) << err;
+    EXPECT_EQ(evalIds, gameIds);
+    EXPECT_EQ(Llm_AdapterVariant(game, false).persona, game.persona);
+}
+#endif

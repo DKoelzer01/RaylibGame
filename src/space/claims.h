@@ -50,6 +50,9 @@ void Claims_MoveTeam(int from, int to);          // a team emptied into another 
 void Claims_SetAlly(int team, int other, bool on);
 bool Claims_Allows(int claimTeam, int team);     // the claim's own team, or one it allies with
 std::vector<int> Claims_AlliesOf(int team);
+// (#3839) May a moving load whose drive stands at `drive`, engaged by `team` (0: none recorded), move onto `at`? Unclaimed
+// ground and claims that team may build on: yes. Else only the claim of the team whose land the drive stands on.
+bool Claims_LoadMayEnter(const std::string& body, Vector3 drive, Vector3 at, int team);
 // Decay: the teams with a member online now keep their claims fresh; claims of teams away kClaimDecaySeconds go. Returns
 // the claims removed.
 int Claims_Update(const std::vector<int>& teamsOnline, int64_t now);

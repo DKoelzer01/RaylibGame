@@ -452,7 +452,7 @@ namespace {
                 if (!p) return;
                 if (NetClient_ApplyBuilt(*p, e)) return;
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
-                if (!plot) return;
+                if (!plot) { printf("join: a plot edit (op %d) for plot %u we don't have: dropped\n", (int)e.op, e.plot); return; } // (#5927)
                 const int cue = EditCueOf(e.op, e.op == NetPartOp::Micro ? e.micro.mode == 0 : e.formed != 0, e.session, c.welcome.session);
                 DVec3 at{};
                 Vector3 local{};
@@ -1549,7 +1549,7 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots, uint64_t bodyNetId) {
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f, bodyNetId, false); // (#5422) without the founded mark: only the host reads it, and the blob's format stays
+    plots.save(f, bodyNetId, false, true); // (#5422) without the founded mark: only the host reads it. (#5927) Emptied plots too.
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
@@ -2280,6 +2280,25 @@ TEST(NetClientPlot, ANewPlotTakesTheServersHeading) {
     const Plot* want = ref.createAt(1, anchor, facing);
     EXPECT_NEAR(Vector3Distance(got->east, want->east), 0.0f, 1e-5f);
     EXPECT_NEAR(Vector3Distance(got->north, want->north), 0.0f, 1e-5f);
+}
+
+// (#5927) A plot emptied before a join is in the join blob, with its dead slots: a later part lands here at the host's index.
+TEST(NetClientPlot, AnEmptiedPlotReachesAJoinerAndKeepsItsPartIndices) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 42;
+    PlotSet host;
+    Plot* theirs = host.createAt(9, Vector3{ 30, 100, 40 }, Vector3Normalize(Vector3{ 1, 0, -1 }));
+    ASSERT_EQ(theirs->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_TRUE(theirs->remove(0));
+    ASSERT_TRUE(Plots_Install(body, Plots_Blob(host)));
+    ASSERT_NE(body.plots->byId(9), nullptr);
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgPlotEdit e; e.op = NetPartOp::Place; e.body = 42; e.plot = 9;
+    e.part = NetPart{ (uint8_t)PartType::Cube, 1, 0, 0, 0, 0 };
+    NetWriter wr; NetWrite(wr, e); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
+    ASSERT_EQ(theirs->place(Part{ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
+    EXPECT_EQ(body.plots->byId(9)->partAt({ 1, 0, 0 }), 1);
+    EXPECT_NEAR(Vector3Distance(body.plots->byId(9)->east, theirs->east), 0.0f, 1e-5f);
 }
 
 // (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).

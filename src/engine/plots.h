@@ -463,7 +463,8 @@ public:
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
     // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
-    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
+    // blank (#5927): write emptied plots and their dead slots too (the join blob: a joiner needs their ids and part indices)
+    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true, bool blank = false) const;
     bool load(FILE* f);
     // (#5690) Main thread, once a frame before the plots draw: rebuild dirty sections, nearest to eye (render space)
     // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.

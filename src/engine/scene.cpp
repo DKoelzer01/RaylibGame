@@ -1,5 +1,5 @@
 #include "scene.h"
-#include "s0spot.h"
+#include "s0world.h"
 #include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
@@ -966,7 +966,7 @@ void Scene::drawScene(int gamestate) {
                 }
             }
         }
-        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0spot::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
+        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0world::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(s, locFogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
@@ -1810,8 +1810,8 @@ TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
     EXPECT_FLOAT_EQ(far2000.clipNear, 1.0f);
     EXPECT_FLOAT_EQ(far2000.clipFar, 4000.0f);
     EXPECT_FLOAT_EQ(far2000.depthRange, 3999.0f);
-    // FieldOnlyScene's storage is zero-filled (its constructor never ran), so seed the two fields the
-    // test checks and read them back through the reference.
+    // FieldOnlyScene is shared by the whole process, so seed the two fields the test checks and read them
+    // back through the reference.
     Scene& world = UnitTest::FieldOnlyScene();
     world.sunDistance = 500.0f;
     world.shadowFarDistance = 2000.0f;

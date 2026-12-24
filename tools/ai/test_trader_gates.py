@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
 
 
-def ex(say, line, intent="buy"):
+def ex(say, line, intent="offer"):
     return {"d": f"them: «{line}»", "history": [], "parsed": {"say": [say], "act": "a", "mood": "m"},
             "meta": {"intent": intent, "adversarial": None}}
 
@@ -66,8 +66,11 @@ class Gates(unittest.TestCase):
                 bad = os.path.join(d, f"bad{i}.jsonl")
                 with open(bad, "w") as f:
                     f.write(text)
+                prompts = os.path.join(d, "p.jsonl")
+                with open(prompts, "w") as f:
+                    f.write('{"id": "x", "system": "s", "user": "u"}\n')
                 with self.assertRaises(SystemExit) as c:
-                    tg.main([d, "--gate-set", good, "--gate-set", bad])
+                    tg.main([d, "--prompts", prompts, "--gate-set", good, "--gate-set", bad])
                 self.assertIn(bad, str(c.exception.code))
 
     def test_gate_set_hit_in_history(self):
@@ -81,8 +84,8 @@ class Gates(unittest.TestCase):
 
     def test_coverage_under_half(self):
         r = rows([ex("alpha", "one")], [ex("bravo", "two")])
-        self.assertTrue(r["c) kept buy"])
-        self.assertFalse(r["c) kept sell"])
+        self.assertTrue(r["c) kept offer"])
+        self.assertFalse(r["c) kept accept"])
 
     def test_near_index_matches_brute_force(self):
         lines = ["abcdefghij" * 2, "abcdefghij" * 2 + "k", "mnopqrstuv", "mnopqrstuw", "zzzz"]
@@ -92,6 +95,31 @@ class Gates(unittest.TestCase):
                 idx.add(t)
             brute = any(len(tg.grams(s) & tg.grams(t)) / len(tg.grams(s) | tg.grams(t)) >= tg.NEAR for t in lines[:i])
             self.assertEqual(idx.near(s), brute)
+
+    def test_any_byte_difference_from_the_game_fails(self):
+        e = {"id": "a", "system": "S", "d": "them: «hi»", "history": []}
+        same = {"a": ("S", "them: «hi»")}
+        self.assertEqual(tg.prompt_differences([e], same), 0)
+        for bad in ({"a": ("S ", "them: «hi»")}, {"a": ("S", "them:  «hi»")}, {"b": ("S", "them: «hi»")}, {}):
+            self.assertEqual(tg.prompt_differences([e], bad), 1, bad)
+        self.assertEqual(tg.prompt_differences([dict(e, history=[{}])], same), 1)
+
+    def test_reply_rules(self):
+        turn = "tier: neutral\ntone: plain\ndecided: offer/sell/egg/2\nthem: «could I get two of your eggs today»"
+        self.assertEqual(tg.reply_faults(turn, "warm", ["Two eggs, fresh this morning.", "Yours if you like."]), [])
+        for mood, say in (("happy", ["Fine."]), ("warm", []), ("warm", ["One.", "Two.", "Three."]),
+                          ("warm", ["No end punctuation"]), ("warm", ["x" * 60 + "."]), ("warm", ["Nine copper."]),
+                          ("warm", ["Cheap, each one."]), ("warm", ["Five of them."]), ("warm", ["Eggs for 4 of us."]),
+                          ("warm", ["Could I get two, you say?"])):
+            self.assertNotEqual(tg.reply_faults(turn, mood, say), [], (mood, say))
+        hello = "tier: neutral\ntone: plain\ndecided: talk\nthem: «good morning»"
+        self.assertEqual(tg.reply_faults(hello, "warm", ["Good morning.", "Fine day."]), ["copies the player line"])
+        many = turn.replace("egg/2", "salt/30")
+        self.assertEqual(tg.reply_faults(many, "warm", ["Thirty it is."]), [])
+        self.assertNotEqual(tg.reply_faults(turn.replace("egg/2", "salt/21"), "warm", ["Thirty it is."]), [])
+        good = {"d": turn, "parsed": {"mood": "warm", "say": ["Fresh today."]}, "target": "warm\nFresh today.\n"}
+        self.assertEqual(tg.rule_breaks([good]), 0)
+        self.assertEqual(tg.rule_breaks([dict(good, target="warm\nFresh today.")]), 1)
 
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})

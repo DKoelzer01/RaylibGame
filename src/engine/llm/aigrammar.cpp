@@ -167,7 +167,17 @@ void GoalWalk(const std::string& name, const std::map<std::string, std::string>&
     for (const std::string& ref : refs) GoalWalk(ref, bodies, visited, order);
 }
 
+// The mood word and the speech line, shared by the trade reply and the talk reply (#3087).
+const char* const kMoodSayRules =
+    "\nmood ::= \"warm\"|\"flat\"|\"wry\"|\"stern\"|\"wary\"|\"glad\""
+    "\nsay ::= clause (\"|\" clause (\"|\" clause)?)?"
+    // A clause is 2..70 bytes: the first one a letter or an apostrophe, the rest letters, spaces and sentence punctuation.
+    "\nclause ::= [A-Za-z'] [A-Za-z ,.;!?'" "\\x2d" "]{1,69}";
+
 }  // namespace
+
+// Mood line and speech line only (#3087, Trader_BuildTalk).
+std::string AiGrammar_TalkText() { return std::string("root ::= mood \"\\n\" say \"\\n\"") + kMoodSayRules; }
 
 bool AiGrammar_TradeText(const AiJson& ctx, std::string* text, std::string* err) {
     if (err) err->clear();
@@ -234,10 +244,7 @@ bool AiGrammar_TradeText(const AiJson& ctx, std::string* text, std::string* err)
     g += "\nnact ::= \"greet\"|\"refuse\"|\"inform\"|\"warn\"|\"ask\"|\"chat\"|\"deflect\"|\"end\"";
     if (hasUsable) g += "\ndact ::= \"offer\"|\"counter\"|\"accept\"";
 
-    g += "\nmood ::= \"warm\"|\"flat\"|\"wry\"|\"stern\"|\"wary\"|\"glad\"";
-    g += "\nsay ::= clause (\"|\" clause (\"|\" clause)?)?";
-    // A clause is 2..70 bytes: the first one a letter or an apostrophe, the rest letters, spaces and sentence punctuation.
-    g += "\nclause ::= [A-Za-z'] [A-Za-z ,.;!?'" "\\x2d" "]{1,69}";
+    g += kMoodSayRules;
 
     if (hasUsable) {
         g += "\ndealnn ::=";

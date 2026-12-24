@@ -2600,17 +2600,19 @@ static bool FrameIsCardinal(const Plot& p) {
         && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
 }
 
-void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
+void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const {
+    // (#5927) blank: every plot (the join snapshot). (#3839) Else an emptied plot a moving load returns to is kept too.
+    const auto written = [&](const Plot& p) {
+        return blank || p.partCount() > 0 || !p.belts.empty() || !p.micro.empty() || Contraption_HoldsPlot(bodyNetId, p.id);
+    };
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
     bool anyTint = false; // (#3726)
     for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
     bool anyFrame = false; // (#1771) a written plot whose frame is not the cardinal one its origin gives: plots12 stores per-plot "frame" lines
-    const auto written = [&](const Plot& p) { // (#3839) an emptied plot a moving load returns to is kept
-        return p.partCount() > 0 || !p.belts.empty() || !p.micro.empty() || Contraption_HoldsPlot(bodyNetId, p.id);
-    };
-    for (const auto& p : plots) if (written(*p) && !FrameIsCardinal(*p)) anyFrame = true;
+    for (const auto& p : plots)
+        if (written(*p) && !FrameIsCardinal(*p)) anyFrame = true;
     bool anyFree = false; // (#3289) furniture with a free transform: plots13 stores per-plot "free" sections
     for (const auto& p : plots) if (!p->freeX.empty()) anyFree = true;
     for (const auto& p : plots) if (written(*p)) ++live;
