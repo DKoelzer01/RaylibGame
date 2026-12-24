@@ -4,8 +4,9 @@
 // (#5655 step 3) S0 water at one test spot, wired into the game: owns the swe::Hybrid of one box of columns, steps it on
 // the sim clock, publishes a snapshot per tick (s0snapshot.h) and answers "where is the water" from that snapshot, so
 // swimming, current, breath and drawing see ONE water level. Behind RAYLIBGAME_WATER_S0_SPOT (default off), single player;
-// inside the box only. Not saved: the spot refills on load. Old water (Fluid) is not switched off here; its answers are
-// not consulted inside the box.
+// inside the box only. The water is not saved: the spot refills on load. Its rock comes back with the terrain (#5863): the
+// build reads the edits LoadWorldSave has attached. Old water (Fluid) is not switched off here; its answers are not
+// consulted inside the box.
 // Box frame as s0snapshot.h: column (i, j), i east, j north, heights in metres above the box floor.
 
 #include "s0snapshot.h"
