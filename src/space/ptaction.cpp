@@ -966,7 +966,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             const bool aiming = TerrainTool_AimingPlant(&aimId);
             if (PtAct_GatherLost(gGatherLost, aiming, TerrainTool_ChopProgress(), GameFrameTime(), 1.5)) {
                 // 1.5 s with nothing aimed and nothing being cut: the target is down or unreachable, so look for another.
-                // (#3099) As far as goto looks: the next tree can be well past 30 m, and the walk there is charged.
+                // (#3099) Looks as far as goto's first ring (400 m): the next tree can be well past 30 m, and the walk there is charged.
                 const std::string a = gAct.a;
                 const bool tree = a == "tree";
                 const bool stone = a == "stone";
