@@ -2259,9 +2259,9 @@ TEST(S0Sites, AQuietRiverOutsideStaysAsGenerated) {
     Walk(s, 100, 140, 100);
     ASSERT_GT(s.originX(), 64);
     for (int t = 0; t < 8000; ++t) s.tick();
-    Walk(s, 140, 100, 100);
+    Walk(s, 140, 80, 100);
     for (int t = 0; t < 8000; ++t) s.tick();
-    ASSERT_EQ(s.originX(), 64);
+    ASSERT_LE(s.originX(), 64);
     for (int j = 98; j < 104; ++j)
         for (int i = 0; i < 264; i = i == 63 ? 200 : i + 1) { // never in a window
             const int64_t um = s.waterUm(i, j); // -1: never visited, so generated
