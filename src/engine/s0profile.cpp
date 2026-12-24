@@ -26,7 +26,8 @@ constexpr double kHighM = 12.0;   // no level is looked for further over a secti
 struct Section {
     std::vector<int> at;          // its columns
     std::vector<double> bed;      // and their beds, the river's fall along the section taken out
-    std::vector<double> rough;    // and their Manning n
+    std::vector<double> rough;    // and their Manning n, up to this depth of water (swe::RiverBed)
+    std::vector<double> full;
     double way = 0, low = 0, fall = 0; // the columns' mean distance, lowest bed, the bed's fall a metre
     double rate = 0;              // m^3/s
     double slant = 0;             // of its flow to the grid: 0 along it, 1 at 45 degrees
@@ -37,6 +38,15 @@ struct Section {
     bool control = false;         // passes at critical depth
 };
 
+double Pow53(double h) {
+    const double c = 1e-4 * swe::CbrtE4((int64_t)(h * 1e6));
+    return h * c * c;
+}
+double Carry(const Section& s, size_t k, double h) { // column k's conveyance, h deep: swe::RiverBed's law
+    constexpr double n0 = 1e-4 * kRoughE4;
+    const double f = s.full[k];
+    return h <= f ? Pow53(h) / s.rough[k] : Pow53(f) / s.rough[k] + (Pow53(h) - Pow53(f)) / n0;
+}
 struct Flow1 { double area = 0, carry = 0, top = 0, push = 0; }; // at a level: m^2, conveyance, m, first moment of area
 
 Flow1 Look(const Section& s, double level) {
@@ -44,9 +54,8 @@ Flow1 Look(const Section& s, double level) {
     for (size_t k = 0; k < s.bed.size(); ++k) {
         const double h = level - s.bed[k];
         if (h <= 0) continue;
-        const double c = 1e-4 * swe::CbrtE4((int64_t)(h * 1e6));
         f.area += h;
-        f.carry += h * c * c / s.rough[k];
+        f.carry += Carry(s, k, h);
         f.top += 1;
         f.push += 0.5 * h * h;
     }
@@ -113,18 +122,7 @@ std::vector<uint16_t> RiverRoughness(const RoughIn& in) {
             const double g = std::sqrt(gx * gx + gy * gy);
             if (g < 1) continue; // under 1 um a metre
             const double ux = gx / g, uy = gy / g; // up the river
-            // The fall above it and below it, the lesser: a step in the river beside it is not its own
-            double up = 0, upW = 0, down = 0, downW = 0;
-            for (int y = j0; y <= j1; ++y)
-                for (int x = i0; x <= i1; ++x) {
-                    const size_t n = (size_t)y * W + x;
-                    if (in.widthMm[n] <= 0 || in.levelUm[n] < 0) continue;
-                    const double s = (x - i) * ux + (y - j) * uy, l = 1e-6 * (double)(in.levelUm[n] - in.levelUm[q]);
-                    (s > 0 ? up : down) += s * l;
-                    (s > 0 ? upW : downW) += s * s;
-                }
-            const double fall = std::min(upW > 0 ? up / upW : 1e9, downW > 0 ? down / downW : 1e9);
-            if (fall <= 0) continue;
+            const double fall = 1e-6 * g;
             // the cross-section, square to that
             double carry = 0;
             int64_t rate = in.rateMm3s[q];
@@ -250,7 +248,8 @@ Profile SteadyProfile(const ProfileIn& in) {
         const double up = &a == &s ? 1e9 : (a.low - s.low) / std::max(0.5, a.way - s.way), down = &b == &s ? 1e9 : (s.low - b.low) / std::max(0.5, s.way - b.way);
         if (up < 1e8 || down < 1e8) s.fall = std::clamp(std::min(up, down), 0.0, 0.3); // the lesser: a step beside it is not its own
         for (const int q : s.at) {
-            s.rough.push_back(1e-4 * (in.roughE4.empty() ? kRoughE4 : in.roughE4[(size_t)q]));
+            s.rough.push_back(1e-4 * (in.rough ? in.rough->nE4[(size_t)q] : kRoughE4));
+            s.full.push_back(in.rough ? std::max(0.0, 1e-6 * (double)(in.rough->levelUm[(size_t)q] - in.bedUm[(size_t)q])) : 0.0);
             s.bed.push_back(1e-6 * (double)in.bedUm[(size_t)q] - s.fall * (0.2 * way[(size_t)q] - s.way));
         }
     }
@@ -326,8 +325,7 @@ Profile SteadyProfile(const ProfileIn& in) {
         for (size_t k = 0; k < s.at.size(); ++k) {
             const double h = (s.fast >= 0 ? s.fast : s.level) - s.bed[k];
             if (h <= 0) continue;
-            const double c = 1e-4 * swe::CbrtE4((int64_t)(h * 1e6));
-            const double v = std::min(s.rate / (f.carry * s.rough[k]) * c * c, 15.0); // Manning's share of the discharge
+            const double v = std::min(s.rate / f.carry * Carry(s, k, h) / h, 15.0); // Manning's share of the discharge
             out.velX[(size_t)s.at[k]] = (int64_t)(v * dx / len * 1e9);
             out.velY[(size_t)s.at[k]] = (int64_t)(v * dy / len * 1e9);
         }
@@ -354,6 +352,7 @@ Profile SteadyProfile(const ProfileIn& in) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <cstdio>
+#include <tuple>
 
 namespace {
 
@@ -389,6 +388,32 @@ TEST(S0Profile, AnEvenChannelRunsAtItsNormalDepth) {
     EXPECT_NEAR((double)p.velX[22 * 64 + 30] * 1e-9, -1.0 / 0.787, 0.05); // west
     EXPECT_NEAR((double)p.velY[22 * 64 + 30] * 1e-9, 0.0, 0.01);
     EXPECT_EQ(p.levelUm[10 * 64 + 30], -1);
+}
+
+// (#6008) A river 6 m wide and 0.8 m deep down 5%, along the grid and at a slant: the n that carries 2 m^3/s there. None for a
+// flat one, and none once the level is the one n = 0.03 holds by itself.
+TEST(S0Profile, TheRoughnessHoldsTheGeneratedLevel) {
+    for (const double deg : { 0.0, 30.0 })
+        for (const auto& [fall, rate, depth] : { std::tuple{ 0.05, 2.0, 0.8 }, std::tuple{ 0.0, 2.0, 0.8 }, std::tuple{ 0.05, 6 * std::pow(0.2, 5.0 / 3) * std::sqrt(0.05) / 0.03, 0.2 } }) {
+            const double dx = std::cos(deg * 0.0174532925), dy = std::sin(deg * 0.0174532925);
+            s0sites::RoughIn in;
+            in.W = 64;
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i) {
+                    const bool river = std::abs((j - 31.5) * dx - (i - 32) * dy) < 3.0;
+                    const int64_t level = (int64_t)(1e6 * (20 + fall * (i * dx + j * dy)));
+                    in.levelUm.push_back(river ? level : -1);
+                    in.bedUm.push_back(level + (river ? -(int64_t)(depth * 1e6) : 3000000));
+                    in.rateMm3s.push_back(river ? (int64_t)(rate * 1e9) : 0);
+                    in.widthMm.push_back(river ? 6000 : 0);
+                    in.carvedUm.push_back(river ? 1000000 : 0);
+                }
+            const std::vector<uint16_t> n = s0sites::RiverRoughness(in);
+            const double want = std::max(0.03, 6 * std::pow(depth, 5.0 / 3) * std::sqrt(fall) / rate);
+            std::printf("s0profile roughness at %.0f degrees, fall %.2f, %.2f m^3/s: n %.3f, by hand %.3f\n", deg, fall, rate, n[32 * 64 + 32] * 1e-4, want);
+            EXPECT_NEAR(n[32 * 64 + 32] * 1e-4, want, 0.17 * want); // the section's width is whole columns
+            EXPECT_EQ(n[5 * 64 + 40], s0sites::kRoughE4) << "off the river";
+        }
 }
 
 // An outlet's level under the critical depth, 0.467 m, holds nothing up: the river draws down to it over the critical depth, and

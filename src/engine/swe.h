@@ -154,14 +154,24 @@ struct Cut {
     bool operator==(const Cut& o) const { return topUm == o.topUm && mask == o.mask && edge == o.edge; }
 };
 
+// (#6008) A natural river's bed, per column (j * nx + i): Manning's n * 1e4 for the water up to the river's own level. What stands
+// over that runs over it at the grid's own n (Config::manningE4), so a flood or a dam's wave is not slowed: the flow is
+// h0^(5/3) / river n + (h^(5/3) - h0^(5/3)) / own n, h0 the river's own depth.
+struct RiverBed {
+    std::vector<uint16_t> nE4;
+    std::vector<int32_t> levelUm; // same datum as the beds
+    // the one n that gives that flow at hUm deep, the river's own depth fullUm
+    static int64_t MixE4(int64_t riverE4, int64_t ownE4, int64_t fullUm, int64_t hUm);
+};
+
 struct Config {
     int nx = 0, ny = 0;          // columns along x and y
     int cellMm = 1000;           // column size dx, millimetres (1 m: the S0 target)
     int tileSize = 16;           // sleep tile edge in columns
     int manningE4 = 300;         // Manning n * 1e4 (0.03 s/m^(1/3): a clean earth channel); 0 = no friction
-    // (#6008) per column (j * nx + i), or null: manningE4 everywhere. A face takes the rougher of its two columns'; an
-    // outflow edge's rating keeps manningE4. A fact of the ground, as the beds are: not in stateHash, not carried
-    std::shared_ptr<const std::vector<uint16_t>> roughE4;
+    // (#6008) the rivers' beds, or null: manningE4 everywhere. A face takes the rougher of its two columns'; an outflow
+    // edge's rating keeps manningE4. A fact of the ground, as the beds are: not in stateHash, not carried
+    std::shared_ptr<const RiverBed> river;
     int wetEpsUm = 1000;         // a face with less than this depth over its bed carries nothing (1 mm)
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds

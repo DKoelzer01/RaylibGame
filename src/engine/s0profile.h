@@ -15,7 +15,10 @@
 // Doubles, with + - * / and square roots only: the same result on every machine (no fused operations, no fast-math).
 
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+namespace swe { struct RiverBed; }
 
 namespace s0sites {
 
@@ -33,7 +36,7 @@ constexpr int kRoughE4 = 300, kMaxRoughE4 = 10000; // Manning's n * 1e4: the sol
 
 // (#6008) Manning's n * 1e4 per column with which the river carries its discharge at the generated level: n = K sqrt(S) / Q, K the
 // sum of depth^(5/3) over the cross-section through the column (square to the surface's fall), S the fall of the generated
-// surface within kSlopeReach columns of it. The generator fills a channel 0.8 to 1 m deep on any slope; at n = 0.03 a steep one drains to 0.2 m.
+// surface within kSlopeReach columns of it. It counts for the water up to that level only (swe::RiverBed). The generator fills a channel 0.8 to 1 m deep on any slope; at n = 0.03 a steep one drains to 0.2 m.
 // From the generated river alone, so the same in every window (but where the window's edge cuts the cross-section), and never
 // under kRoughE4: where the level is one that the discharge holds by itself (a generator that follows the flow), and off the
 // rivers, the bed is the solver's own.
@@ -45,7 +48,7 @@ struct ProfileIn {
     std::vector<int64_t> rateMm3s;  // the river's discharge there; 0: not a river's column, or not simulated
     std::vector<int64_t> levelUm;   // the level where it is given (the outlets', water that stands already); -1: to find
     std::vector<uint8_t> side;      // 1: ground the river may stand over where it is lower than its level; empty: none
-    std::vector<uint16_t> roughE4;  // Manning's n * 1e4 (RiverRoughness); empty: kRoughE4 everywhere
+    std::shared_ptr<const swe::RiverBed> rough; // null: kRoughE4 everywhere
     std::vector<int> outlets;       // the columns the river leaves by; without a level there, the critical depth
 };
 

@@ -377,13 +377,13 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
-    if (open) c2.roughE4 = Roughness(col);
+    if (open) c2.river = Roughness(col);
     if (open && cfg.settleMaxTicks > 0) {
         std::vector<int> outlets;
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
-        StartProfile(b, col, known, floor, outlets, c2.roughE4 ? *c2.roughE4 : std::vector<uint16_t>{});
+        StartProfile(b, col, known, floor, outlets, c2.river);
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -567,7 +567,7 @@ int64_t Site::FaceVel(const swe::Hybrid& w, int axis, int i, int j) {
     return d > 0 ? (p.depthUm * (axis == 0 ? p.uMmS : p.vMmS) + n.depthUm * (axis == 0 ? n.uMmS : n.vMmS)) / d * 1000000 : 0;
 }
 
-std::shared_ptr<const std::vector<uint16_t>> Site::Roughness(const std::vector<Column>& col) {
+std::shared_ptr<const swe::RiverBed> Site::Roughness(const std::vector<Column>& col) {
     RoughIn in;
     in.W = (int)std::lround(std::sqrt((double)col.size()));
     for (const Column& c : col) {
@@ -578,15 +578,17 @@ std::shared_ptr<const std::vector<uint16_t>> Site::Roughness(const std::vector<C
         in.widthMm.push_back(river ? std::max(c.widthMm, 1) : 0);
         in.carvedUm.push_back(c.carvedUm);
     }
-    std::vector<uint16_t> rough = RiverRoughness(in);
-    if (std::all_of(rough.begin(), rough.end(), [](uint16_t n) { return n == kRoughE4; })) return nullptr;
-    return std::make_shared<const std::vector<uint16_t>>(std::move(rough));
+    auto bed = std::make_shared<swe::RiverBed>();
+    bed->nE4 = RiverRoughness(in);
+    if (std::all_of(bed->nE4.begin(), bed->nE4.end(), [](uint16_t n) { return n == kRoughE4; })) return nullptr;
+    for (const int64_t l : in.levelUm) bed->levelUm.push_back((int32_t)std::max<int64_t>(l, 0));
+    return bed;
 }
 
 void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
-                        const std::vector<int>& outlets, const std::vector<uint16_t>& rough) {
+                        const std::vector<int>& outlets, std::shared_ptr<const swe::RiverBed> rough) {
     ProfileIn in;
-    in.roughE4 = rough;
+    in.rough = std::move(rough);
     in.W = (int)std::lround(std::sqrt((double)col.size()));
     in.bedUm = floor;
     in.rateMm3s.assign(col.size(), 0);
