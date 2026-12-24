@@ -203,6 +203,9 @@ struct World::Sim {
     bool holding = false, afterSwap = false;
     Clock::time_point holdStart;
     int heldTicks = 0, windowNo = 0; // ticks refused in this hold; windows swapped in so far
+    int holdOx = 0, holdOy = 0;
+    int64_t holdAt = 0;
+    bool holdPending = false; // the build the hold waited on, snapshotted at its start
     const swe::Hybrid* diagWin = nullptr;
     int stepTicks = 0;
     double stepMs = 0;
@@ -259,13 +262,28 @@ struct World::Sim {
             if (!holding) {
                 holdStart = t0;
                 heldTicks = 0;
+                holdPending = site->pendingBuild(holdOx, holdOy, holdAt);
             }
             holding = true;
             ++heldTicks;
         } else if (holding) {
             holding = false;
             const double held = MsSince(holdStart);
-            DiagLine("hold %.1f ms, %d ticks refused (player past the old window's edge, build not in)", held, heldTicks);
+            const s0sites::Site::BuildReport& report = site->lastBuildReport();
+            if (holdPending && report.any && report.ox == holdOx && report.oy == holdOy && report.at == holdAt) {
+                DiagLine("hold %.1f ms, %d ticks refused, build at (%d, %d) swap tick %lld: queued %.1f ms, source %.1f ms, "
+                         "settle %.1f ms, swap %.1f ms, total %.1f ms, settle ticks %d, thread %zu, awake tiles %d",
+                         held, heldTicks, holdOx, holdOy, (long long)holdAt, report.queueMs, report.sourceMs, report.settleMs,
+                         report.swapMs, report.totalMs, report.settleTicks, report.threadHash, site->awakeTiles());
+            } else {
+                int pendingOx = 0, pendingOy = 0;
+                int64_t pendingAt = 0;
+                DiagLine("hold %.1f ms, %d ticks refused, build at (%d, %d) swap tick %lld: abandoned or never reported "
+                         "(pending %s, last report %s), awake tiles %d",
+                         held, heldTicks, holdOx, holdOy, (long long)holdAt,
+                         site->pendingBuild(pendingOx, pendingOy, pendingAt) ? "yes" : "no",
+                         report.any ? "different build" : "none", site->awakeTiles());
+            }
             std::lock_guard<std::mutex> l(gDiagLock);
             gDiag.holdMs.push_back(held);
         }
