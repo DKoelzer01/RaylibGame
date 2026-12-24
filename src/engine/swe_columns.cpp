@@ -745,11 +745,11 @@ TEST(SweColumns, PartsAndGroundApart) {
 // (#5863) Rock on a box's side changes: the box keeps its cells and gets new ports, one per open cell on a side, and a port
 // that stays keeps its speed.
 TEST(SweColumns, AnEditOnABoxSideRemakesItsPorts) {
-    auto h = World(48, 48, 12, [](int i, int j) { return i > 1 && j > 1 && i < 46 && j < 46 ? 7 * kM : 11 * kM; });
-    FillTo(*h, 2, 2, 46, 46, 9 * kM);
-    h->setColumns({ { 20, 20, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } } });
+    auto h = World(96, 96, 12, [](int i, int j) { return i > 1 && j > 1 && i < 94 && j < 94 ? 7 * kM : 11 * kM; });
+    FillTo(*h, 2, 2, 94, 94, 9 * kM);
+    h->setColumns({ { 40, 40, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } } });
     for (int t = 0; t < 40; ++t) h->tick();
-    const int b = h->boxAt(20, 20);
+    const int b = h->boxAt(40, 40);
     ASSERT_GE(b, 0);
     const Cells* cells = h->cells(b);
     const int x0 = h->boxX(b), y0 = h->boxY(b), nx = cells->nx(), ny = cells->ny();
@@ -766,7 +766,7 @@ TEST(SweColumns, AnEditOnABoxSideRemakesItsPorts) {
     };
     const auto was = speeds();
     h->setColumns({ To(x0, y0 + 4, 9 * kM) }); // a west side column, 2 m up
-    ASSERT_EQ(h->boxAt(20, 20), b);
+    ASSERT_EQ(h->boxAt(40, 40), b);
     EXPECT_EQ(h->cells(b), cells) << "the same cells";
     const auto now = speeds();
     EXPECT_EQ(now.size() + 2, was.size());
@@ -776,8 +776,8 @@ TEST(SweColumns, AnEditOnABoxSideRemakesItsPorts) {
     }
     int open = 0;
     for (int k = 0; k < cells->nz(); ++k) {
-        for (int j = 0; j < ny; ++j) open += !cells->solid(0, j, k) + (x0 + nx < 48 && !cells->solid(nx - 1, j, k));
-        for (int i = 0; i < nx; ++i) open += (y0 > 0 && !cells->solid(i, 0, k)) + (y0 + ny < 48 && !cells->solid(i, ny - 1, k));
+        for (int j = 0; j < ny; ++j) open += !cells->solid(0, j, k) + (x0 + nx < 96 && !cells->solid(nx - 1, j, k));
+        for (int i = 0; i < nx; ++i) open += (y0 > 0 && !cells->solid(i, 0, k)) + (y0 + ny < 96 && !cells->solid(i, ny - 1, k));
     }
     EXPECT_EQ(cells->portCount(), open);
     for (int t = 0; t < 200; ++t) h->tick();
