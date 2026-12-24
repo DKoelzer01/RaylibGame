@@ -1514,6 +1514,32 @@ TEST(S0Openings, DISABLED_CostOf4100Blocks) {
                 "OpeningOf %.1f us a column\n", blocks, cols, cutCols, tick[0][2], tick[1][2], edit[0][2], edit[1][2], open * 1000 / cols);
 }
 
+// A window taken into a larger one where a neighbour's roof makes one roofed place of both: its dam stands whole there, at the height 3D
+// cells know, as if all had been placed in the larger one.
+TEST(S0Openings, AbsorbLooksAtTheRoofsAgain) {
+    auto grid = [](int ny) {
+        swe::Config c;
+        c.nx = 32; c.ny = ny;
+        return std::make_unique<swe::Hybrid>(c, swe::Config3{}, swe::Terrain3(32, ny, kHigh), swe::TierConfig{});
+    };
+    auto roof = [](int i, int j) { swe::ColumnRock r{ i, j, { { 6000000, 7000000 } } }; r.placed = true; return r; };
+    std::vector<swe::ColumnRock> cols{ roof(4, 4) };
+    for (int j = 0; j < 16; ++j) { cols.push_back({ 24, j, { { 0, 4900000 } } }); cols.back().placed = true; }
+    auto a = grid(16), c = grid(32);
+    a->setColumns(cols);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 24; ++i) a->setDepthUm(i, j, 2000000);
+    EXPECT_EQ(a->partTiles(), (std::vector<uint8_t>{ 0, 1 }));
+    EXPECT_EQ(a->bedUm(24, 8), 4900000);
+    c->setColumns({ roof(28, 28) });
+    ASSERT_TRUE(c->absorb(*a, 0, 0));
+    EXPECT_EQ(c->roofTiles(), (std::vector<uint8_t>{ 1, 1, 1, 1 }));
+    EXPECT_EQ(c->partTiles(), (std::vector<uint8_t>{ 0, 0, 0, 0 }));
+    EXPECT_EQ(c->bedUm(24, 8), 5000000);
+    EXPECT_EQ(c->totalUm(), a->totalUm());
+    EXPECT_EQ(c->massErrorUm(), 0);
+}
+
 // A thin wall made thicker from the wet or the dry side: the open part of its columns changes sides, the pool's water does not.
 TEST(S0Openings, AThickerWallLeaksNothing) {
     for (const double side : { -0.5, 0.5 })
