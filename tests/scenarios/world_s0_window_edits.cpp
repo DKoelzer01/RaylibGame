@@ -25,19 +25,17 @@
 
 namespace {
 
-constexpr float kCrestM = 2.5f;   // the wall's top over the river bed under it
-constexpr float kFillM = 1.4f;    // water at the wall before the blocks come out
-constexpr int kWallReach = 30;    // the wall's ends are at most this far from the river's middle
-constexpr int kPoolBack = 100;    // the river's ground holds the pool: it closes within this far upstream,
-constexpr int kPoolSide = 40;     // and this far to each side
+constexpr float kCrestM = 2.0f;   // the wall's top over the river bed under it
+constexpr float kFillM = 1.1f;    // water at the wall before the blocks come out
+constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
 constexpr float kSearchM = 380.0f; // the window stays well inside the start's region
 
 // The river's own frame at the site: s metres downstream, t metres across, altitude above sea level.
 struct Site {
     Vector3 c{}, down{}, across{}; // body-local units
     float bed = 0, halfWidth = 0, slope = 0, depth = 0;
-    int tLo = 0, tHi = 0;          // the wall's ends: the first ground at the crest's height to each side
-    int pool = 0;                  // ground cells under the crest behind the wall
+    int tLo = 0, tHi = 0;          // the wall's ends, m to each side
+    int back = 0;                  // where the bed upstream is at the fill's height: the side walls end here
     float fromSpawn = 0;
 };
 
@@ -59,39 +57,25 @@ Vector3 Dir(const Site& k, float R, float s, float t) {
 float Ground(const PlanetField& f, const Site& k, float s, float t) { return f.elevation(Dir(k, f.radius, s, t), 0.0f); }
 Vector3 At(const PlanetField& f, const Site& k, float s, float t, float alt) { return Vector3Scale(Dir(k, f.radius, s, t), f.radius + alt); }
 
-// The ground holds a pool to the crest behind a wall at s = 0, and both of the wall's ends reach the crest.
-bool Holds(const PlanetField& f, Site& k, int* why) {
+// The river runs straight up to where its bed is at the fill's height. The wall across at s = 0 and side walls from its ends
+// that far upstream (only where the ground is under the crest) then hold a pool.
+bool Fits(const PlanetField& f, const RiverNetwork& net, Site& k, int* why) {
     const float crest = k.bed + kCrestM;
-    for (k.tHi = 1; k.tHi <= kWallReach && Ground(f, k, 0, (float)k.tHi) < crest; ++k.tHi) {}
-    for (k.tLo = -1; k.tLo >= -kWallReach && Ground(f, k, 0, (float)k.tLo) < crest; --k.tLo) {}
-    if (k.tHi > kWallReach || k.tLo < -kWallReach) { ++why[0]; return false; } // no banks to end the wall in
-    constexpr int W = 2 * kPoolSide + 1;
-    std::vector<uint8_t> seen((size_t)W * (kPoolBack + 1), 0);
-    std::vector<std::pair<int, int>> todo{ { -1, 0 } };
-    seen[(size_t)1 * W + kPoolSide] = 1;
-    k.pool = 0;
-    while (!todo.empty()) {
-        const auto [s, t] = todo.back();
-        todo.pop_back();
-        ++k.pool;
-        const int next[4][2] = { { s - 1, t }, { s + 1, t }, { s, t - 1 }, { s, t + 1 } };
-        for (const auto& n : next) {
-            const int ns = n[0], nt = n[1];
-            if (ns >= 0) { // the wall's line: past its ends is a way round
-                if (nt <= k.tLo || nt >= k.tHi) { ++why[1]; return false; }
-                continue;
-            }
-            if (ns <= -kPoolBack || nt <= -kPoolSide || nt >= kPoolSide) { ++why[2]; return false; }
-            uint8_t& v = seen[(size_t)(-ns) * W + (size_t)(nt + kPoolSide)];
-            if (v || Ground(f, k, (float)ns, (float)nt) >= crest) continue;
-            v = 1;
-            todo.push_back({ ns, nt });
-        }
+    for (k.back = 10; k.back <= 70 && Ground(f, k, -(float)k.back, 0) < k.bed + kFillM + 0.3f; k.back += 2) {}
+    if (k.back > 70) { ++why[0]; return false; }
+    for (int s = 4; s <= k.back; s += 4) {
+        const RiverNetwork::Hit h = net.nearest(Dir(k, f.radius, -(float)s, 0), 40.0f);
+        if (!h.found || h.dist > 0.6f * k.halfWidth) { ++why[1]; return false; }
     }
+    const int reach = (int)std::ceil(k.halfWidth + kSideM);
+    for (k.tHi = (int)std::ceil(k.halfWidth) + 1; k.tHi < reach && Ground(f, k, 0, (float)k.tHi) < crest; ++k.tHi) {}
+    for (k.tLo = -((int)std::ceil(k.halfWidth) + 1); k.tLo > -reach && Ground(f, k, 0, (float)k.tLo) < crest; --k.tLo) {}
+    // below the wall the river goes on down: nothing dams it there already
+    if (Ground(f, k, 12.0f, 0) > k.bed + 0.2f) { ++why[2]; return false; }
     return true;
 }
 
-// The smallest natural pool behind a wall across a narrow river near the start.
+// The straight reach of a narrow natural river near the start that needs the smallest pool.
 bool FindSite(ScenarioCtx& c, Site& best) {
     const PlanetField& f = *c.field;
     const RiverNetwork* net = f.rivers();
@@ -100,12 +84,12 @@ bool FindSite(ScenarioCtx& c, Site& best) {
     const float R = f.radius;
     const s0terrain::Frame frame = s0terrain::FrameAt(c.spawnDirLocal());
     int rivers = 0, held = 0, why[3] = {};
-    best.pool = 0;
+    float area = 0;
     for (float y = -kSearchM; y <= kSearchM; y += 3.0f)
         for (float x = -kSearchM; x <= kSearchM; x += 3.0f) {
             const Vector3 d = Vector3Normalize(Vector3Add(frame.up, Vector3Add(Vector3Scale(frame.east, x / R), Vector3Scale(frame.north, y / R))));
             const RiverNetwork::Hit hit = net->nearest(d, 40.0f);
-            if (!hit.found || hit.dist > 1.5f || hit.halfWidth > 7.0f || hit.depth < 0.4f || hit.slope < 0.01f) continue;
+            if (!hit.found || hit.dist > 1.5f || hit.halfWidth > 7.0f || hit.depth < 0.4f || hit.slope < 0.015f || hit.slope > 0.1f) continue;
             float level, outside;
             if (net->lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin + 40.0f) continue;
             ++rivers;
@@ -118,17 +102,17 @@ bool FindSite(ScenarioCtx& c, Site& best) {
             k.slope = hit.slope;
             k.depth = hit.depth;
             k.fromSpawn = std::sqrt(x * x + y * y);
-            if (!Holds(f, k, why) || k.pool < 80) continue;
+            if (!Fits(f, *net, k, why)) continue;
             ++held;
-            // a river under 0.1 in slope first (a steeper one is a cascade), then the smallest pool: it fills soonest
-            const bool gentle = k.slope <= 0.1f, was = best.slope <= 0.1f;
-            if (!best.pool || (gentle && !was) || (gentle == was && k.pool < best.pool)) best = k;
+            const float a = (float)(k.back * (k.tHi - k.tLo));
+            if (!area || a < area) best = k, area = a;
         }
     char t[300];
-    snprintf(t, sizeof t, "site: %d river points, %d hold a pool (not: %d no banks for the wall, %d round its end, %d out of the pool's box); picked %.0f m from the start: half width %.1f m, carved %.2f m, slope %.3f, bed %.2f m, "
-             "wall ends t %+d / %+d, pool ground %d m2", rivers, held, why[0], why[1], why[2], best.fromSpawn, best.halfWidth, best.depth, best.slope, best.bed, best.tLo, best.tHi, best.pool);
+    snprintf(t, sizeof t, "site: %d river points, %d fit (not: %d no rise upstream, %d bends, %d ground rises below); picked %.0f m from the start: half width %.1f m, "
+             "carved %.2f m, slope %.3f, bed %.2f m, wall t %+d..%+d, side walls %d m", rivers, held, why[0], why[1], why[2], best.fromSpawn, best.halfWidth,
+             best.depth, best.slope, best.bed, best.tLo, best.tHi, best.back);
     c.note(t);
-    return best.pool > 0;
+    return area > 0;
 }
 
 // The camera where the step wants it (the player with it, near enough that the window stays), sun behind it, clear sky.
@@ -174,7 +158,11 @@ double VolumeM3(const Site& k, float s0, float s1, float t0, float t1) {
     return um * 1e-6;
 }
 
-double Behind(const Site& k) { return VolumeM3(k, -(float)kPoolBack, -0.75f, -(float)kPoolSide, (float)kPoolSide); }
+double Behind(const Site& k) { return VolumeM3(k, -(float)k.back - 4.0f, -0.75f, (float)k.tLo, (float)k.tHi); }
+double Outside(const Site& k) {
+    return VolumeM3(k, -(float)k.back, -0.75f, (float)k.tLo - 15.0f, (float)k.tLo - 1.0f) +
+           VolumeM3(k, -(float)k.back, -0.75f, (float)k.tHi + 1.0f, (float)k.tHi + 15.0f);
+}
 double Below(const Site& k) { return VolumeM3(k, 0.75f, 40.0f, -16.0f, 16.0f); }
 // Water per square metre of a strip across the river's bed, m.
 double DepthAt(const Site& k, float s) { return VolumeM3(k, s - 1.0f, s + 1.0f, -2.0f, 2.0f) / 8.0; }
@@ -248,7 +236,7 @@ void EndStep(ScenarioDef& s, const std::shared_ptr<State>& st) {
 SCENARIO("world/s0-window-dam") {
     Common(s);
     auto st = std::make_shared<State>();
-    ArriveSteps(s, st, 13.0f, -11.0f, 7.0f, -3.0f, 1.0f);
+    ArriveSteps(s, st, 14.0f, -12.0f, 9.0f, -4.0f, 1.0f);
     s.step("place the wall", 60.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         const Site& k = st->at;
@@ -267,7 +255,9 @@ SCENARIO("world/s0-window-dam") {
         Plot& pl = *st->wall;
         const float originAlt = Vector3Length(origin) - f.radius;
         const float xt = Vector3DotProduct(Vector3Subtract(pl.toBody({ 1, 0, 0 }), pl.toBody({ 0, 0, 0 })), k.across);
-        c.check("the plot's x is across the river", std::fabs(xt) > 0.95f, std::to_string(xt));
+        const float zs = Vector3DotProduct(Vector3Subtract(pl.toBody({ 0, 0, 1 }), pl.toBody({ 0, 0, 0 })), k.down);
+        c.check("the plot's x is across the river", std::fabs(xt) > 0.95f && std::fabs(zs) > 0.95f, std::to_string(xt));
+        const float signS = zs > 0 ? 1.0f : -1.0f;
         const float sign = xt > 0 ? 1.0f : -1.0f;
         const int k0 = (int)std::floor((sign > 0 ? (float)k.tLo : -(float)k.tHi) / kCellSize);
         const int k1 = (int)std::ceil((sign > 0 ? (float)k.tHi : -(float)k.tLo) / kCellSize);
@@ -286,7 +276,22 @@ SCENARIO("world/s0-window-dam") {
             st->stacks.push_back(stack);
             st->cellY.push_back((int)std::floor((ground - originAlt) / kCellSize + 0.5f) - bottom);
         }
-        c.metric("blocks in the wall", placed, "");
+        c.metric("blocks in the wall across", placed, "");
+        // the side walls, upstream from the wall's two ends, only where the ground is under the crest
+        const int across = placed;
+        for (const int x : { k0, k1 })
+            for (int z = 1; z <= (int)((float)k.back / kCellSize); ++z) {
+                const float s = -((float)z + 0.5f) * kCellSize, t = sign * ((float)x + 0.5f) * kCellSize;
+                const float ground = Ground(f, k, s, t);
+                if (ground >= k.bed + kCrestM) continue;
+                const int cz = signS > 0 ? -z - 1 : z;
+                for (int y = (int)std::floor((ground - originAlt) / kCellSize) - 2; y < top; ++y) {
+                    const int p = pl.place(Part{ PartType::Cube, { x, y, cz }, 0, 0 });
+                    if (p < 0) ++refusedParts;
+                    else ++placed;
+                }
+            }
+        c.metric("blocks in the side walls", placed - across, "");
         c.check("every block placed", refusedParts == 0, std::to_string(refusedParts));
         st->tick0 = Ticks();
         return true;
@@ -309,6 +314,7 @@ SCENARIO("world/s0-window-dam") {
         c.metric("water time to fill", simS, "s");
         c.metric("after the rise: water behind", behind, "m3");
         c.metric("after the rise: water below", below, "m3");
+        c.metric("after the rise: water outside the side walls (15 m each way)", Outside(k), "m3");
         c.metric("after the rise: depth at the wall", depth, "m");
         c.metric("after the rise: depth 3 m below", DepthAt(k, 3.0f), "m");
         c.check("the water rose behind the wall", behind > st->behind0 + 30.0 && depth > st->below + 0.4, std::to_string(behind - st->behind0));
