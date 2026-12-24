@@ -6,6 +6,7 @@
 #include "cacheopeners.h"
 #include "magicdiscovery.h" // (#1250) First Sight pages only in chests near a ley line
 #include "buildtool.h"
+#include "contraption.h" // (#3859 tests) a drive beside a stump
 #include "claims.h" // (#3861) the gate keeps out of claims
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "explosives.h"
@@ -3952,6 +3953,27 @@ TEST(Structures, RiftStumpsAreTheOnlyUnbreakableParts) {
         ASSERT_GE(put, 0);
         EXPECT_FALSE(Structures_RiftStump(b.body, b.plot(), put));
     }
+}
+
+// A drive cannot take a stump along, so it cannot be moved off and put back by RiftRestoreStumps: posts are no full
+// cells, and the walk stops at them.
+TEST(Structures, RiftStumpsAreNotPartOfAContraptionLoad) {
+    RiftBench b("riftdrive", 0);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(b.plot().parts[0], fp);
+    const Int3 s = fp.at(0).first;
+    std::vector<int> load;
+    const char* why = "";
+    const int drive = b.plot().place(Part{ PartType::Bearing, { s.x, s.y, s.z - 1 }, 0, 0 });
+    ASSERT_GE(drive, 0);
+    EXPECT_FALSE(Contraption_BodyParts(b.plot(), b.body.netId, drive, 0, load, &why));
+    EXPECT_STREQ(why, "Nothing to move");
+    ASSERT_TRUE(b.plot().remove(drive));
+    const int block = b.plot().place(Part{ PartType::Cube, { s.x, s.y, s.z - 1 }, 0, (uint8_t)BuildMaterialForItem("stone_brick") });
+    const int behind = b.plot().place(Part{ PartType::Bearing, { s.x, s.y, s.z - 2 }, 0, 0 });
+    ASSERT_TRUE(block >= 0 && behind >= 0);
+    ASSERT_TRUE(Contraption_BodyParts(b.plot(), b.body.netId, behind, 0, load, &why)) << why;
+    EXPECT_EQ(load, std::vector<int>{ block }); // the stump beside the block stays
 }
 
 // An old whole arch: E takes the relics only.

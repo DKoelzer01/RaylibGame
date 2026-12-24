@@ -229,6 +229,7 @@ SCENARIO("net/rift-puzzle") {
         c.eq("the host's relics are taken", HostRelics(), 0);
         c.eq("bob's are not", BobRelics(), 4);
         c.check("bob is told", S.bob.riftEnds[{ c.body->netId, 0 }].repaired);
+        c.check("and hears the host's repair", S.bob.riftResultMsgs == S.answers + 1 && S.bob.lastRift.code == NetRiftCode::Repaired);
         return true;
     });
     s.step("bob goes to the other end", 300.0, [](ScenarioCtx& c) {

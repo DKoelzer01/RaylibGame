@@ -861,13 +861,13 @@ namespace {
         riftSent = now;
     }
     // (#3859) The joined players within 150 m of the one who acted see and hear it too.
-    void TellRiftNear(Scene& world, uint32_t conn, const MsgRiftResult& res, const MsgPlayerState& ps) {
+    void TellRiftNear(Scene& world, uint32_t conn, const MsgRiftResult& res, const DVec3& at) { // conn: told already (0: nobody)
         for (const auto& [c, p] : peers) {
             if (c == conn || !p.joined) continue;
             const auto other = remotes.find(p.session);
             if (other == remotes.end()) continue;
             const MsgPlayerState o = StateOf(world, p.session, other->second);
-            if (o.body == res.body && (o.local - ps.local).length() < 150.0) SendMsg(c, res);
+            if (o.body == res.body && (o.local - at).length() < 150.0) SendMsg(c, res);
         }
     }
     // (#3859) A joined player's E at a rift end: judged from the host's copy of its place and inventory, one at a time
@@ -913,7 +913,7 @@ namespace {
         }
         SendRiftChanges(world); // the state first: the client reads it with the answer
         SendMsg(conn, res);
-        if (res.code == NetRiftCode::Repaired) TellRiftNear(world, conn, res, ps);
+        if (res.code == NetRiftCode::Repaired) TellRiftNear(world, conn, res, ps.local);
     }
     bool treePlantsResync = false; // (#4325) a load or reset cleared the store: resend next tick
     void SendTreePlantResync() {
@@ -3440,7 +3440,7 @@ namespace {
                 res.end = (uint8_t)end;
                 SendRiftChanges(world); // the state first
                 SendMsg(conn, res);
-                TellRiftNear(world, conn, res, ps);
+                TellRiftNear(world, conn, res, ps.local);
             }
         }
         rm.partTokens -= 1.0;
@@ -4813,6 +4813,12 @@ void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part
     out.seq = kPlotEditGroundSent; out.op = NetPartOp::Place;
     out.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     SendToJoined(out);
+}
+void Host_AnnounceRiftRepaired(const Planetoid& body, int end, const DVec3& at) { // (#3859) session 0: the host's own player did it
+    if (!listening || !hostWorld) return;
+    SendRiftChanges(*hostWorld); // the state first
+    MsgRiftResult res; res.code = NetRiftCode::Repaired; res.body = body.netId; res.end = (uint8_t)end;
+    TellRiftNear(*hostWorld, 0, res, at);
 }
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed) { // (#1429 PR 3) a host's own wrench or break: the clients hear it
     MsgPlotEdit out; out.session = 0; out.seq = 0; out.op = NetPartOp::Form; out.body = body.netId; out.plot = plot.id; out.partIndex = (uint32_t)part; out.formed = formed ? 1 : 0;

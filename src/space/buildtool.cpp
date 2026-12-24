@@ -784,7 +784,8 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     }
     BuildTool_CountArcaneTable(part);
     // (#3859) the last piece of a rift arch repairs it: the placer's relics, once
-    if (charge && Net_IsAuthority() && Structures_RiftAfterPlace(body, plot, inventory) == RiftRepairResult::Repaired) {
+    if (int end = -1; charge && Net_IsAuthority() && Structures_RiftAfterPlace(body, plot, inventory, &end) == RiftRepairResult::Repaired) {
+        if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(body, end, plot.origin);
         GameUI_Toast("Rift repaired");
         Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
     }
@@ -1496,7 +1497,9 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) start = field->findSpawnDir(body->seed);
         if (gNetRole == NetRole::Client && gNetClient) SyncRiftRepaired(*gNetClient);
         switch (Structures_InteractRift(*body, start, me, 30.0f, inventory, missing)) {
-        case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        case RiftRepairResult::Repaired:
+            if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(*body, Structures_RiftEndAt(*body, start, me, 30.0f), DVec3(me));
+            GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
             RiftTravel travel;
