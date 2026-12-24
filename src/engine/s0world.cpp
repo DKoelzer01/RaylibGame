@@ -1599,7 +1599,7 @@ TEST(S0World, TheResultDoesNotDependOnTheWorkerCount) {
         HomeBody ta;
         Planetoid& a = ta.p;
         JobSystem js(threads);
-        s0world::World w(MakerOf(Lake, nullptr, 16, 40), &js);
+        s0world::World w(MakerOf(Lake, nullptr, 16, 40, true), &js);
         while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
         const int64_t m3 = s0spot::kUmPerM3;
         std::vector<uint64_t> hashes;
