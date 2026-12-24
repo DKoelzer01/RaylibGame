@@ -13437,7 +13437,7 @@ int main(int argc, char** argv)
                 } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0 && WorldIdle()) { // (dave syncs from a settled world)
                     bytes0 = Host_SyncBytesSent();
                     dave.syncAssumeEmpty = true; // nothing cached: everything comes over
-                    NetClient_SetLoadout(bob, "stone_pickaxe", false, 0); // (his dig mid-sync must be one the server takes)
+                    NetClient_SetLoadout(bob, "", false, 0); // bare hands: his inventory has no tool
                     NetClient_Connect(dave, addr, "dave");
                     phase = 2; t0 = GetTime();
                 } else if (phase == 2 && dave.state == NetClient::State::Joined && dave.syncing && dave.syncEntriesDone > 0) {
@@ -13447,7 +13447,11 @@ int main(int argc, char** argv)
                         if (Planetoid* b = Planetoid::findNet(bid)) {
                             const Vector3 up = Vector3Normalize(feet.toFloat());
                             const Vector3 hit = Vector3Subtract(feet.toFloat(), Vector3Scale(up, 0.05f));
-                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.2f)), 0.4f, "");
+                            // (the bare hands' own radius: the server refuses a stroke its tool doesn't make, and dave holds nothing)
+                            const VoxelMaterial m = b->materialAt(hit, b->field->normal(hit, b->edits.get()));
+                            float r = DigRuleFor(ToolSpec{}, m, TerrainTool_ItemAt(*b, hit, (int)m)).radius / b->scale;
+                            if (r <= 0.0f) r = DigRuleFor(ToolSpec{}, VoxelMaterial::Regolith, nullptr).radius / b->scale;
+                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.5f * r)), r, "");
                         }
                     phase = 3;
                 } else if (phase == 3 && dave.state == NetClient::State::Joined && !dave.syncing && GetTime() - dave.syncDoneAt > 1.0) {
