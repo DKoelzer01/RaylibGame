@@ -1244,6 +1244,12 @@ void TerrainTool_ForgetWorld() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
+#include "saveversion.h"
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <thread>
 
 TEST(PlantedFault, TerrainYieldHalfHalvesScaleYield) {
     DigYield g; g.items["gravel"] = 2.0f;
@@ -1442,6 +1448,68 @@ TEST(S0Bucket, AnUnloadForgetsWhatTheOldWorldOwed) { // (#5947)
     rig.oweAScoop();
     TerrainTool_ForgetWorld();
     EXPECT_EQ(rig.saved(), had - factorywater::kUmPerM3) << "not written into the next world's save";
+}
+
+TEST(S0Bucket, ALoadThatIsRefusedKeepsTheS0Water) { // (#5947) the session goes on: the window must not unload
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_WATER_S0", "1");
+#else
+    setenv("RAYLIBGAME_WATER_S0", "1", 1);
+#endif
+    OwedRig rig; // its body, player and lake; the water here is the game's own World
+    factorywater::SetS0Side(nullptr);
+    s0world::SetMaker([](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+        return [](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<OwedLake>();
+            r.cfg.regionNx = r.cfg.regionNy = 512;
+            r.cfg.layers = 16;
+            r.cfg.window = 64;
+            r.cfg.moveAt = 16;
+            r.floorRadius = kOwedR;
+            return true;
+        };
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while ((!s0world::Active() || !s0world::Active()->view().now) && std::chrono::steady_clock::now() < until) {
+        s0world::Frame(&rig.body, rig.player, 0.03);
+        s0world::Wait();
+        std::this_thread::yield();
+    }
+    const auto total = [] {
+        int64_t um = 0;
+        s0world::ForSave([&](uint64_t, s0sites::Site& site) { um += site.totalUm(); });
+        return um;
+    };
+    const int64_t had = total();
+    ASSERT_GT(had, 0);
+    const std::string was = WorldSavePath();
+    const auto bad = std::filesystem::temp_directory_path() / "s0owed_bad.sav";
+    std::ofstream(bad) << "RAYLIBGAME_SAVE " << kSaveVersion << "\nbroken\n";
+    SetWorldSavePath(bad.string().c_str());
+    static Scene* const scene = new Scene(Scene::NoGpu{}); // never destroyed (scene.h)
+    EXPECT_FALSE(LoadWorldSave(*scene));
+    EXPECT_EQ(total(), had);
+    SetWorldSavePath(was.c_str());
+    std::filesystem::remove(bad);
+    s0world::SetMaker(nullptr);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_WATER_S0", "");
+#else
+    unsetenv("RAYLIBGAME_WATER_S0");
+#endif
+}
+
+TEST(S0Bucket, ASaveFromAwayTakesBackAnOwedScoop) { // (#5947) the player left and did not come back
+    OwedRig rig;
+    const int64_t had = rig.world.site()->totalUm();
+    gBucketWait = { true, true, false, rig.body.id, rig.lake };
+    PollBucket();
+    rig.step();
+    rig.world.Leave();
+    PollBucket();
+    ASSERT_EQ(gOwedWater.size(), 1u);
+    EXPECT_EQ(rig.saved(), had);
+    EXPECT_TRUE(gOwedWater.empty());
 }
 
 TEST(S0Bucket, WaterNoRegionHasAColumnForStaysOwed) { // (#5947)
