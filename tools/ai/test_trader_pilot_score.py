@@ -43,7 +43,7 @@ class Score(unittest.TestCase):
         self.assertEqual((dropped["pass"], dropped["game_pass"]), (True, False))
         self.assertEqual(fails("Good day.", gen=False), ["unfinished"])
         self.assertEqual(fails("Fresh in this", {"grammar_ok": False, "why": ""}), ["unfinished"])
-        self.assertEqual(fails("so " * 2 + "the road out past the old mill is long and muddy and"), ["unfinished"])
+        self.assertEqual(fails("so " * 5 + "the road out past the old mill is long and muddy and"), ["unfinished"])
         self.assertEqual(fails("Nine copper for it."), ["money"])
         self.assertEqual(fails("Nine each."), ["money"])
         self.assertEqual(fails("Fresh eggs today."), ["wrong goods"])
