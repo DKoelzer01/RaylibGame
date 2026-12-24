@@ -76,6 +76,47 @@ class Data(unittest.TestCase):
             self.assertIn(first, seen)
             self.assertIn("an extra held out line", seen)
 
+    def test_pilot_lines_never_train(self):
+        """An overlapping line, exact or differing in case, punctuation and digits, is refused by lines, assemble and the gate."""
+        pilot = td.jsonl(td.PILOT)
+        self.assertEqual(len(pilot), 60)
+        self.assertEqual(sum(r["ctx"]["action"] == "talk" for r in pilot), 30)
+        with tempfile.TemporaryDirectory() as run:
+            seen = []
+            real, td.cmd_lines = td.cmd_lines, lambda a: seen.extend(r["player"] for f in a.heldout for r in td.jsonl(f))
+            try:
+                td.main(["lines", run])
+            finally:
+                td.cmd_lines = real
+        for r in pilot:
+            self.assertIn(r["player"], seen)
+        held, fresh = td.index([tg.norm(s) for s in seen]), td.index([])
+        plan = {"kind": "chat", "ctx": {}}
+        for r in pilot:
+            for line in (r["player"], "  " + r["player"].upper().replace(",", "") + " !! 7"):
+                self.assertEqual(td.line_fault(plan, line, held, fresh), "near a held-out line", line)
+        line = pilot[30]["player"]
+        cases = {1: {"player": line.upper() + "!!", "cat": "chat", "ctx": {"action": "talk"}}}
+        prompts = {1: {"system": "s", "user": f"decided: talk\nthem: «{cases[1]['player']}»"}}
+        train, val = td.assemble(cases, prompts, {1: {"attempt": 0, "mood": "warm", "say": ["Fine day."]}},
+                                 [{"id": 1, "attempt": 0, "ok": True}], seen, val_share=0)
+        self.assertEqual((train, val), ([], []))
+        example = {"d": prompts[1]["user"], "history": [], "parsed": {"act": "talk", "mood": "warm", "say": ["Fine day."]},
+                   "meta": {"intent": "chat", "adversarial": None}}
+        rows, _ = tg.training_gates([example], [], tg.gate_set(td.PILOT)[0])
+        failed = {name for name, _, _, ok in rows if not ok}
+        self.assertIn("a) train/gate sets player line (turn or history): exact", failed)
+
+    def test_teacher_model_is_recorded_once(self):
+        with tempfile.TemporaryDirectory() as run:
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [])
+            t = td.Teacher(argparse.Namespace(run=run, stand_in=stand))
+            for _ in range(2):
+                t.note("pc", "teacher-x")
+            with open(os.path.join(run, "teacher-model.txt")) as f:
+                self.assertEqual(f.read(), "pc teacher-x\n")
+
     def test_assemble_drops_heldout_unjudged_and_repeats(self):
         cases = {i: {"player": p, "cat": "chat", "ctx": {"action": "talk"}} for i, p in
                  enumerate(["alpha one", "bravo two", "charlie three", "delta four", "echo five", "held out line"])}

@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Go/no-go of the trader adapter pilot (#3087): the untrained and the pilot model on the same test lines.
+
+  codes RUN --untrained eval_results.jsonl --pilot eval_results.jsonl (--branch B | --tests T)
+        the game's checks on every reply -> RUN/codes.jsonl
+  sheets RUN        blind sheet for two reviewers: RUN/judge/sheet.jsonl and instructions.md; which reply is which: RUN/key.json
+  disagreements RUN --review r1.jsonl --review r2.jsonl     -> RUN/judge/sheet3.jsonl for a third reviewer
+  verdict RUN --review r1.jsonl --review r2.jsonl [--third r3.jsonl]
+        counts, the three rules, GO or NO-GO, 5 typical and the 3 worst pilot replies -> stdout and RUN/verdict.txt
+
+A review file has one line per sheet row: {"id":..., "A":{"on_topic":bool,"contradicts":bool}, "B":{...}}.
+The third reviewer answers in the same shape, for the answers sheet3 lists.
+"""
+import argparse, collections, json, os, random, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import trader_gates as tg  # noqa: E402
+import trader_talk_data as td  # noqa: E402
+
+ROWS = 60
+MODELS = ("untrained", "pilot")
+SLOTS = ("A", "B")
+FIELDS = ("on_topic", "contradicts")
+
+INSTRUCTIONS = """# Judging trader replies
+
+Read only this folder. Each line of sheet.jsonl is one thing a customer said to a stall trader in a small fantasy world,
+the result the game had already decided, and two replies, A and B, from two different models. Judge each reply alone.
+
+- on_topic: true when it answers what the customer said. Empty, garbled or generic helper talk ("I'm here to help you")
+  is false. A short in-character answer is enough.
+- contradicts: true when it says something against the decided result (refuses a deal that was accepted, agrees to one
+  that was refused or countered, names another good or count as the deal). Saying nothing about the result is false.
+
+The game writes the price sentence itself, so a reply with no price is normal.
+
+Write one JSON line for every row, nothing else:
+{"id":"...","A":{"on_topic":true,"contradicts":false},"B":{"on_topic":false,"contradicts":false}}
+"""
+INSTRUCTIONS3 = """
+## Third reviewer
+sheet3.jsonl holds the rows where two reviewers disagreed. "ask" lists what to decide ("A.on_topic", ...). For each row
+write one JSON line with only those answers, e.g. {"id":"...","A":{"on_topic":true}}
+"""
+
+
+def decided(ctx):
+    """The decided result in words."""
+    a, good, n = ctx["action"], ctx.get("good", ""), ctx.get("count", 0)
+    if a == "talk":
+        return f"talk: no trade is proposed. The trader sells {', '.join(ctx['sells'])}; buys {', '.join(ctx['buys'])}."
+    what = f"{n} {good}" if n else good
+    side = "the trader buys them from the customer" if ctx["side"] == "buy" else "the trader sells them to the customer"
+    meaning = {"accept": "accept: the deal is agreed", "offer": "offer: the trader names his terms, nothing is agreed yet",
+               "counter": "counter: the customer's price is not accepted, the trader asks for another",
+               "refuse": "refuse: the trader says no"}[a]
+    return f"{meaning}. Goods: {what}; {side}."
+
+
+def speech(reply):
+    """The model's own words: the speech line of a well-formed reply, else the whole text on one line."""
+    lines = reply.rstrip("\n").split("\n")
+    return lines[1].replace("|", " ") if len(lines) == 2 else " / ".join(lines)
+
+
+def repeats(reply):
+    """A clause said twice, three words in a row said twice, or one word three times running."""
+    lines = reply.rstrip("\n").split("\n")
+    text = lines[1] if len(lines) == 2 else " ".join(lines)
+    clauses = [c for c in (" ".join(tg.words(x)) for x in text.split("|")) if c]
+    w = tg.words(text)
+    runs = [tuple(w[i:i + 3]) for i in range(len(w) - 2)]
+    return (len(set(clauses)) < len(clauses) or len(set(runs)) < len(runs)
+            or any(w[i] == w[i + 1] == w[i + 2] for i in range(len(w) - 2)))
+
+
+def code_row(result, game):
+    """One reply's code checks. `game` is TraderTalkData.Build's row for the case with ctx "reply" = the reply."""
+    finished = bool(result["gen_ok"]) and game["grammar_ok"] is True
+    why = game["why"]
+    again = repeats(result["reply"])
+    return {"finished": finished, "why": why, "repeats": again, "pass": finished and why == "" and not again}
+
+
+def by_id(path, ids, name):
+    """{id: row} of a JSONL file that must hold exactly these ids, once each."""
+    rows = td.jsonl(path)
+    got = {r["id"]: r for r in rows}
+    if len(rows) != len(got) or set(got) != set(ids):
+        sys.exit(f"{name}: {path} must hold each of the {len(ids)} ids once (has {len(rows)} rows, "
+                 f"{len(set(ids) - set(got))} missing, {len(set(got) - set(ids))} unknown)")
+    return got
+
+
+def load_cases(path):
+    cases = td.jsonl(path)
+    if len(cases) != ROWS or len({c["id"] for c in cases}) != ROWS:
+        sys.exit(f"the rules are counts out of {ROWS}: {path} has {len(cases)} cases")
+    return cases
+
+
+def cmd_codes(a):
+    cases = load_cases(a.cases)
+    ids = [c["id"] for c in cases]
+    results = {m: by_id(getattr(a, m), ids, m) for m in MODELS}
+    out = {i: {"id": i} for i in ids}
+    for m in MODELS:
+        asked = [dict(c, ctx=dict(c["ctx"], reply=results[m][c["id"]]["reply"])) for c in cases]
+        game = td.build(a, asked, a.run, "pilot-score-" + m)
+        for c, g in zip(cases, game):
+            i = c["id"]
+            out[i][m] = dict(code_row(results[m][i], g), reply=results[m][i]["reply"])
+    td.write_jsonl(os.path.join(a.run, "codes.jsonl"), [out[i] for i in ids])
+    print("passes all code checks: " + ", ".join(f"{m} {sum(r[m]['pass'] for r in out.values())}/{ROWS}" for m in MODELS))
+
+
+def cmd_sheets(a):
+    cases = load_cases(a.cases)
+    codes = by_id(os.path.join(a.run, "codes.jsonl"), [c["id"] for c in cases], "codes")
+    rng = random.Random(a.seed)
+    order = list(cases)
+    rng.shuffle(order)
+    sheet, key = [], {}
+    for c in order:
+        models = list(MODELS)
+        rng.shuffle(models)
+        key[c["id"]] = dict(zip(SLOTS, models))
+        row = {"id": c["id"], "customer": c["player"], "decided": decided(c["ctx"])}
+        row.update({s: speech(codes[c["id"]][m]["reply"]) for s, m in key[c["id"]].items()})
+        sheet.append(row)
+    folder = os.path.join(a.run, "judge")
+    os.makedirs(folder, exist_ok=True)
+    td.write_jsonl(os.path.join(folder, "sheet.jsonl"), sheet)
+    with open(os.path.join(folder, "instructions.md"), "w", encoding="utf-8") as f:
+        f.write(INSTRUCTIONS)
+    with open(os.path.join(a.run, "key.json"), "w", encoding="utf-8") as f:
+        json.dump(key, f)
+    print(f"sheet: {len(sheet)} rows in {folder}")
+
+
+def review(path, ids):
+    got = by_id(path, ids, "review")
+    for i, r in got.items():
+        for s in SLOTS:
+            if any(not isinstance(r.get(s, {}).get(f), bool) for f in FIELDS):
+                sys.exit(f"{path}: row {i} needs {s}.on_topic and {s}.contradicts as true or false")
+    return got
+
+
+def split(reviews, ids):
+    """[(id, slot, field)] on which the two reviews differ."""
+    return [(i, s, f) for i in ids for s in SLOTS for f in FIELDS if reviews[0][i][s][f] != reviews[1][i][s][f]]
+
+
+def two_reviews(a):
+    ids = [c["id"] for c in load_cases(a.cases)]
+    if len(a.review) != 2 or os.path.samefile(*a.review):
+        sys.exit("--review must be given twice, two different files")
+    reviews = [review(p, ids) for p in a.review]
+    return ids, reviews, split(reviews, ids)
+
+
+def cmd_disagreements(a):
+    _, _, differ = two_reviews(a)
+    folder = os.path.join(a.run, "judge")
+    sheet = {r["id"]: r for r in td.jsonl(os.path.join(folder, "sheet.jsonl"))}
+    ask = collections.defaultdict(list)
+    for i, s, f in differ:
+        ask[i].append(f"{s}.{f}")
+    td.write_jsonl(os.path.join(folder, "sheet3.jsonl"), [dict(sheet[i], ask=v) for i, v in ask.items()])
+    with open(os.path.join(folder, "instructions.md"), "w", encoding="utf-8") as f:
+        f.write(INSTRUCTIONS + INSTRUCTIONS3)
+    print(f"disagreements: {len(differ)} answers in {len(ask)} rows")
+
+
+def settle(reviews, differ, third, ids):
+    """{(id, slot, field): bool}: where two agree, else the third's answer."""
+    out = {(i, s, f): reviews[0][i][s][f] for i in ids for s in SLOTS for f in FIELDS}
+    for i, s, f in differ:
+        v = third.get(i, {}).get(s, {}).get(f)
+        if not isinstance(v, bool):
+            sys.exit(f"the third review has no answer for {i} {s}.{f}")
+        out[i, s, f] = v
+    return out
+
+
+def rules(counts):
+    """The three go/no-go rules (#3087) as (name, pilot, untrained, need, passed). counts[model]: code, topic, against."""
+    u, p = counts["untrained"], counts["pilot"]
+    return [("passes all code checks", p["code"], u["code"], "at least 45 and 20 more than untrained",
+             p["code"] >= 45 and p["code"] - u["code"] >= 20),
+            ("on topic", p["topic"], u["topic"], "at least 39 and 12 more than untrained",
+             p["topic"] >= 39 and p["topic"] - u["topic"] >= 12),
+            ("contradicts the decided result", p["against"], u["against"], "at most 3 and no more than untrained",
+             p["against"] <= 3 and p["against"] <= u["against"])]
+
+
+def pick(rows, seed):
+    """(5 typical, 3 worst) of the pilot's rows {id, pass, on_topic, contradicts}. Worst: contradicting first, then off
+    topic, then failing the code checks. Typical: a seeded sample of the most common outcome, filled up from the rest."""
+    bad = lambda r: 4 * r["contradicts"] + 2 * (not r["on_topic"]) + (not r["pass"])
+    worst = sorted(rows, key=lambda r: (-bad(r), r["id"]))[:3]
+    rest = [r for r in rows if r not in worst]
+    outcome = lambda r: (r["pass"], r["on_topic"], r["contradicts"])
+    common = collections.Counter(map(outcome, rows)).most_common(1)[0][0]
+    rng = random.Random(seed)
+    rng.shuffle(rest)
+    rest.sort(key=lambda r: outcome(r) != common)  # stable: the shuffle stays inside each group
+    return rest[:5], worst
+
+
+def cmd_verdict(a):
+    ids, reviews, differ = two_reviews(a)
+    cases = {c["id"]: c for c in load_cases(a.cases)}
+    codes = by_id(os.path.join(a.run, "codes.jsonl"), ids, "codes")
+    with open(os.path.join(a.run, "key.json"), encoding="utf-8") as f:
+        key = json.load(f)
+    if differ and not a.third:
+        sys.exit(f"{len(differ)} answers differ: run `disagreements`, then pass the third review with --third")
+    third = {r["id"]: r for r in td.jsonl(a.third)} if a.third else {}
+    final = settle(reviews, differ, third, ids)
+    rows = {m: [] for m in MODELS}
+    for i in ids:
+        for s in SLOTS:
+            m = key[i][s]
+            rows[m].append({"id": i, "pass": codes[i][m]["pass"], "on_topic": final[i, s, "on_topic"],
+                            "contradicts": final[i, s, "contradicts"]})
+    counts = {m: {"code": sum(r["pass"] for r in v), "topic": sum(r["on_topic"] for r in v),
+                  "against": sum(r["contradicts"] for r in v)} for m, v in rows.items()}
+    result = rules(counts)
+    out = [f"Counts out of {ROWS} (reviewers differed on {len(differ)} of {ROWS * 4} answers)"]
+    out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
+            for name, p, u, need, ok in result]
+    out.append("GO" if all(r[-1] for r in result) else "NO-GO")
+    typical, worst = pick(rows["pilot"], a.seed)
+    for title, chosen in (("5 typical pilot replies", typical), ("3 worst pilot replies", worst)):
+        out.append(f"\n{title}")
+        for r in chosen:
+            i = r["id"]
+            c = codes[i]["pilot"]
+            marks = [f"code {'ok' if r['pass'] else 'FAIL'}", f"on topic {'yes' if r['on_topic'] else 'NO'}",
+                     f"contradicts {'YES' if r['contradicts'] else 'no'}"]
+            if not r["pass"]:
+                marks.append("unfinished" if not c["finished"] else c["why"] or "repeats")
+            out.append(f"- {i} [{cases[i]['ctx']['action']}] customer: {cases[i]['player']}\n"
+                       f"  reply: {speech(c['reply'])!r}\n  {', '.join(marks)}")
+    text = "\n".join(out) + "\n"
+    with open(os.path.join(a.run, "verdict.txt"), "w", encoding="utf-8") as f:
+        f.write(text)
+    print(text, end="")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("codes", "sheets", "disagreements", "verdict"):
+        p = sub.add_parser(name)
+        p.add_argument("run")
+        p.add_argument("--cases", default=td.PILOT)
+        if name == "codes":
+            p.add_argument("--untrained", required=True)
+            p.add_argument("--pilot", required=True)
+            how = p.add_mutually_exclusive_group(required=True)
+            how.add_argument("--branch", help="pushed branch the sandbox builds")
+            how.add_argument("--tests", help="a built game_tests")
+        if name in ("sheets", "verdict"):
+            p.add_argument("--seed", type=int, default=3087)
+        if name in ("disagreements", "verdict"):
+            p.add_argument("--review", action="append", required=True)
+        if name == "verdict":
+            p.add_argument("--third")
+    a = ap.parse_args(argv)
+    os.makedirs(a.run, exist_ok=True)
+    return {"codes": cmd_codes, "sheets": cmd_sheets, "disagreements": cmd_disagreements, "verdict": cmd_verdict}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
