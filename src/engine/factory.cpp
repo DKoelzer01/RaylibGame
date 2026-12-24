@@ -6117,7 +6117,10 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
     if (kind == FarDrive::BoilerDynamo || kind == FarDrive::BoilerPress || kind == FarDrive::BoilerPump || kind == FarDrive::DynamoMotorPress) {
         boiler = add(PartType::Boiler, { 0, 0, 0 });
         add(PartType::SteamEngine, { 2, 0, 0 });
-    } else if (motor) gen = add(PartType::Generator, { 0, 0, 0 });
+    } else if (motor) {
+        if (kind == FarDrive::MotorLoop) add(PartType::Dynamo, { 6, 0, 0 }); // (first in order: it supplies before the generator does)
+        gen = add(PartType::Generator, { 0, 0, 0 });
+    }
     else if (kind == FarDrive::CrankPress) crank = add(PartType::HandCrank, { 3, 0, 0 }, xAxis);
     else mill = add(PartType::Windmill, { 3, 0, 0 }, xAxis);
     int user;
@@ -6126,7 +6129,6 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
         add(PartType::Motor, { 3, 0, 0 });
         add(PartType::Shaft, { 5, 0, 0 }, xAxis);
         if (kind == FarDrive::MotorLoop) {
-            add(PartType::Dynamo, { 6, 0, 0 });
             add(PartType::Shaft, { 8, 0, 0 }, xAxis);
             for (int x = 2; x <= 7; ++x) L.cables.push_back({ x, 0, -1 });
         }
