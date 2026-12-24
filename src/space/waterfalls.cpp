@@ -285,28 +285,6 @@ namespace {
                 RebuildS0Falls(f.src, *f.sheets);
             }
         }
-        { // TEMP PROBE
-            static int done = 0;
-            const s0surface::Falls f = s0surface::WindowFalls();
-            if (window && f.sheets && !f.sheets->empty() && done++ == 30)
-                for (const fallstrands::Sheet& sh : *f.sheets)
-                    for (int k = 0; k <= sh.faces; k += 5) {
-                        const fallstrands::Vertex& lip = sh.v[(size_t)sh.faces + 1 + k];
-                        const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
-                        const float sg = sh.face == s0snap::kEast || sh.face == s0snap::kNorth ? 1.0f : -1.0f;
-                        for (float z = 46.5f; z <= 53.01f; z += 0.5f) { // the outermost solid at height z, coming from downstream
-                            float wall = -9.0f, mesh = -9.0f;
-                            for (float at = 4.0f; at >= -1.5f; at -= 0.05f) {
-                                const DVec3 q = s0surface::Local(f.src, lip.x + (alongY ? sg * at : 0), lip.y + (alongY ? 0 : sg * at), z);
-                                if (p->densityAt(q.toFloat()) >= ISO_LEVEL) { wall = at; break; }
-                            }
-                            printf("PROBE wall k %d z %.2f flow %.2f\n", k, z, wall);
-                        }
-                        const DVec3 c = s0surface::Local(f.src, lip.x, lip.y, 49.5f);
-                        printf("PROBE cam dist %.1f\n", Vector3Distance(c.toFloat(), p->toLocal(world.camera.position)));
-                        fflush(stdout);
-                    }
-        }
         if (s0Falls.empty() || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();

@@ -142,6 +142,50 @@ Lips LipsNow(int& twice) {
     return out;
 }
 
+// (#5985) Each column edge of each window sheet: the lowest vertex seen from the lip down, that is before the first one
+// inside the drawn ground (ground: where the source's beds are the drawn ground's), against the drawn water under the
+// foot. worst: the most any edge ends over that water; 1e9 for a column without water there.
+double SheetsEndOver(ScenarioCtx& c, bool ground, int& edges) {
+    edges = 0;
+    double worst = 0;
+    const s0surface::Falls f = s0surface::WindowFalls();
+    const s0world::World* w = s0world::Active();
+    if (!f.sheets || !w || !w->view().now) return worst;
+    const s0snap::Snapshot& now = *w->view().now;
+    for (const fallstrands::Sheet& sh : *f.sheets)
+        for (int k = 0; k <= sh.faces; ++k) {
+            const auto at = [&](int r) -> const fallstrands::Vertex& { return sh.v[(size_t)r * (sh.faces + 1) + k]; };
+            const fallstrands::Vertex& foot = at(fallstrands::kRows);
+            const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
+            // an outer edge lies on a column line: take the column inside the sheet
+            const float in = k == 0 ? 0.01f : k == sh.faces ? -0.01f : 0.0f;
+            const int i = (int)std::floor((foot.x + (alongY ? 0.0f : in)) / now.cellM);
+            const int j = (int)std::floor((foot.y + (alongY ? in : 0.0f)) / now.cellM);
+            const bool wet = i >= 0 && j >= 0 && i < now.nx && j < now.ny && now.at(i, j).depthM > 0;
+            const float water = wet ? now.at(i, j).surfM : -1e9f;
+            float low = at(1).z;
+            for (int r = 2; r <= fallstrands::kRows; ++r) {
+                const fallstrands::Vertex& v = at(r);
+                if (ground && v.z > water + 0.3f &&
+                    c.body->densityAt(s0surface::Local(f.src, v.x, v.y, v.z).toFloat()) >= ISO_LEVEL)
+                    break;
+                low = v.z;
+            }
+            worst = std::max(worst, wet ? (double)(low - water) : 1e9);
+            ++edges;
+        }
+    return worst;
+}
+
+// The capture camera's fall (GPU job 1932): a real river over a 6.9 m step, with the game's own water source.
+constexpr Vector3 kFallSpawn = { -0.0217068f, 0.3338621f, 0.9423720f }, kFallToward = { -0.0222400f, 0.3338621f, 0.9423595f };
+
+void AtRealFall(ScenarioCtx& c) {
+    const Vector3 d = Vector3Normalize(kFallSpawn), t = Vector3Normalize(kFallToward);
+    const float r = c.field->radius;
+    c.camera(Vector3Scale(d, r + c.field->elevation(d) + 16.0f), Vector3Scale(t, r + c.field->elevation(t) + 1.0f), d);
+}
+
 } // namespace
 
 SCENARIO("world/s0-window-draw") {
@@ -297,6 +341,9 @@ SCENARIO("world/s0-window-falls") {
         // 10 s first: the lip's height follows the water's depth (measured: 0.16 m between here and after the move)
         if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 10.0) return false;
         c.check("a window fall is drawn", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
+        int edges = 0;
+        const double over = SheetsEndOver(c, false, edges); // this source's beds are not the ground's
+        c.check("its sheet reaches the water", edges > 0 && over <= 0.3, TextFormat("%d edges, at most %.2f m over", edges, over));
         c.shot("1_window_fall", 100.0);
         int twice = 0;
         before = LipsNow(twice);
@@ -337,5 +384,21 @@ SCENARIO("world/s0-window-falls") {
         c.shot("2_after_the_move", 100.0);
         return true;
     });
-    s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
+    s.step("the real fall's source", 30.0, [](ScenarioCtx& c) {
+        s0world::SetMaker(s0world::PlanetMaker()); // the game's own
+        S = State{};
+        AtRealFall(c);
+        return true;
+    });
+    s.step("the real fall is drawn down to the water", 300.0, [](ScenarioCtx& c) {
+        AtRealFall(c);
+        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 20.0 || !WorldIdle()) return false;
+        int edges = 0;
+        const double over = SheetsEndOver(c, true, edges);
+        c.check("a real fall is drawn", Waterfalls_WindowSheets() >= 1 && edges > 0,
+                TextFormat("%d sheets, %d edges", Waterfalls_WindowSheets(), edges));
+        c.check("no sheet ends above its water", edges > 0 && over <= 0.3, TextFormat("at most %.2f m over", over));
+        c.shot("3_real_fall", 100.0);
+        return true;
+    });
 }

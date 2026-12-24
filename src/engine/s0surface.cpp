@@ -13,7 +13,6 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
-#include <cstdio>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -886,45 +885,6 @@ Built Prepare(const Input& in) {
     // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
     out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
-    { // TEMP PROBE
-        static int probes = 0;
-        if (!out.sheets.empty() && probes++ % 40 == 0)
-            for (const fallstrands::Sheet& sh : out.sheets) {
-                const int w = sh.faces + 1, k = sh.faces / 2;
-                const int i = sh.lipColumn[k].first, j = sh.lipColumn[k].second;
-                const int si = sh.face == s0snap::kEast ? 1 : sh.face == s0snap::kWest ? -1 : 0;
-                const int sj = sh.face == s0snap::kNorth ? 1 : sh.face == s0snap::kSouth ? -1 : 0;
-                printf("PROBE tick %lld face %d faces %d lips %zu dropM %.2f lip(%d,%d) foot %.2f %.2f %.2f\n", (long long)filled.tick,
-                       (int)sh.face, sh.faces, sh.lips.size(), sh.dropM, i, j, sh.foot.x, sh.foot.y, sh.foot.z);
-                for (const s0snap::Drop& d : filled.drop)
-                    for (int n = -1; n <= 10; ++n)
-                        if (d.i == i + si * n && d.j == j + sj * n)
-                            printf("PROBE drop n %d (%d,%d) face %d q %.3f lipBed %.2f lipDepth %.3f landM %.2f land(%d,%d)\n", n, d.i,
-                                   d.j, (int)d.face, d.q, d.lipBedM, d.lipDepthM, d.landM, d.li, d.lj);
-                for (int n = -3; n <= 12; ++n) {
-                    const int a = i + si * n, b = j + sj * n;
-                    if (a < 0 || b < 0 || a >= filled.nx || b >= filled.ny) continue;
-                    const s0snap::Column& c = filled.at(a, b);
-                    const size_t q = (size_t)b * filled.nx + a;
-                    float lo = 1e9f, hi = -1e9f; // the mesh's tops in the column
-                    for (const Mesh::Tile& t : m.tiles)
-                        for (int v = t.first; v < t.first + t.top; ++v) {
-                            const Vertex& x = m.verts[v];
-                            if (x.x >= a * filled.cellM && x.x <= (a + 1) * filled.cellM && x.y >= b * filled.cellM &&
-                                x.y <= (b + 1) * filled.cellM) { lo = std::min(lo, x.z); hi = std::max(hi, x.z); }
-                        }
-                    printf("PROBE col n %d bed %.2f depth %.3f surf %.2f ground %.2f drawn %d mesh %.2f..%.2f\n", n, c.bedM, c.depthM,
-                           c.surfM, m.ground[q], (int)m.drawn[q], lo, hi);
-                }
-                for (int r = 0; r <= fallstrands::kRows; ++r) {
-                    const fallstrands::Vertex& v = sh.v[(size_t)r * w + k];
-                    printf("PROBE row %d flow %.2f z %.2f fallen %.2f soft %.2f\n", r,
-                           si ? (v.x / filled.cellM - (i + (si > 0))) * si : (v.y / filled.cellM - (j + (sj > 0))) * sj, v.z,
-                           sh.fallen[(size_t)r * w + k], std::clamp((v.z - sh.foot.z) / 0.8f, 0.0f, 1.0f));
-                }
-                fflush(stdout);
-            }
-    }
     out.merged = MergeFlat(m, filled);
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
