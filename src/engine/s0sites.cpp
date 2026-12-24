@@ -3161,9 +3161,9 @@ struct Version2 : s0save::Site {
     }
     int64_t totalUm() const override { return um[0] + um[1]; }
     uint64_t stateHash() const override {
-        uint64_t x = kHashStart;
-        for (int c = 0; c < 2; ++c) x = Mix(Mix(Mix(Mix(x, 0), (uint64_t)c), (uint64_t)um[c]), (uint64_t)bed);
-        for (const int64_t v : ledger) x = Mix(x, (uint64_t)v);
+        uint64_t x = s0sites::kHashStart;
+        for (int c = 0; c < 2; ++c) x = s0sites::Mix(s0sites::Mix(s0sites::Mix(s0sites::Mix(x, 0), (uint64_t)c), (uint64_t)um[c]), (uint64_t)bed);
+        for (const int64_t v : ledger) x = s0sites::Mix(x, (uint64_t)v);
         return x;
     }
 };
