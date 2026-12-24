@@ -731,9 +731,13 @@ void Cells::passFaces(int j) {
                 if (sf > 0 && bound != 9) {
                     const int64_t mean = s * (int64_t)(sp / sf), u2 = vRef;
                     int64_t shear = s * (p[a][ci] / fcell) - mean;
-                    if ((bound & 2) && shear > 0) shear = std::min(shear, std::max<int64_t>(0, mean - back));
+                    if (bound < 4 && (bound & 2) && shear > 0) shear = std::min(shear, std::max<int64_t>(0, mean - back));
                     vRef += shear;
-                    if ((bound & 1) && shear > 0) {
+                    if ((bound == 4 || bound == 5) && shear > 0) {   // 4: at most the speed the column sends out below (or the 2D column's); 5: and the head
+                        const int64_t v = std::max<int64_t>(std::llabs(u2), back == INT64_MAX ? 0 : -back), dh = bound == 5 ? std::max<int64_t>(0, e.head - H[ci]) : 0;
+                        const int64_t u = v / 1000;
+                        vRef = std::min(vRef, std::max(u2, dh > 0 ? 1000 * (int64_t)ISqrt((uint64_t)(u * u + 2 * 9810000ll * dh)) : v));
+                    } else if ((bound & 1) && shear > 0) {
                         const int64_t u = u2 / 1000, dh = std::max<int64_t>(0, e.head - H[ci]);  // um/s, um
                         vRef = std::min(vRef, std::max(u2, 1000 * (int64_t)ISqrt((uint64_t)(u * u + 2 * 9810000ll * dh))));
                     }

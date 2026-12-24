@@ -639,6 +639,9 @@ TEST(SweScenes, E_WaterfallIntoPool) {
     DumpPairs(*sc);
     Profile(*sc, 6);
     (void)vImpact;
+    for (int k = 3; k >= 0; --k) // STUDY
+        for (int i = 5; i < 8; ++i) std::printf("  PE k%d i%d f %d sup %d H %.4f vx %.3f vz %.3f | 2D eta %.4f u %.3f\n", k, i, sc->c.fillUm(i, 6, k), (int)sc->c.supported(i, 6, k), sc->c.headUm(i, 6, k) * 1e-6,
+            sc->c.velE9(i, 6, k, 0) * 1e-9, sc->c.velE9(i, 6, k, 2) * 1e-9, sc->g.surfaceUm(28 + i - 5, 6) * 1e-6, sc->g.velXMmS(28 + i - 5, 6) * 1e-3);
     if (std::getenv("SWE_SCENE_DEBUG"))
         for (int j = 0; j < 12; j += 3)
             for (int i = 5; i < 8; ++i)
