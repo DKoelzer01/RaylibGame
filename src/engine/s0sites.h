@@ -15,7 +15,7 @@
 // outside to the lowest connected columns (a hollow, standing water, or kBasinCols columns), no further than kEdgeReach
 // columns from the window; reaching the sea it is sunk (and the sea gives it back). On a river it is held in the store over
 // the river's own water, and only that excess comes back. Where a river leaves the window, what leaves by the window beyond
-// the river's inflow (plus 1/kExitMargin) is not booked as left: it goes into the store down the river outside. That water
+// the river's inflow is not booked as left: it goes into the store down the river outside. That water
 // outside is kept level and its level is what the ring is compared with. No waves or momentum cross. A column outside that
 // was never visited has its generated water, and is visited once its water changes.
 //
@@ -72,8 +72,9 @@ constexpr int kEdgeReach = 64, kBasinCols = 4096, kJoinsPerTick = 256;
 // No new walk downhill from the ring starts once a tick has walked this far; a started one finishes, and pour's own walks and
 // the exits' are not held back.
 constexpr int kWalkPerTick = 256;
-// What leaves by a river's exit beyond the window's inflow and 1/kExitMargin more goes into the store, kExitUm at a time.
-constexpr int64_t kExitMargin = 20, kExitUm = 200000;
+// What has left by a river's exits beyond the window's inflow goes into the store, kExitUm at a time. An outflow short of
+// the inflow is remembered up to kExitSlackUm, so the river's own ups and downs cancel.
+constexpr int64_t kExitUm = 200000, kExitSlackUm = 5000000;
 constexpr int kEdgeSlices = 4; // a tick takes every kEdgeSlices-th ring column
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward

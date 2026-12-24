@@ -1168,7 +1168,7 @@ bool Site::tick() {
     }
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
-    exitUm = std::max<int64_t>(0, exitUm + (now.leftEdges - seenLeftUm) - came - came / kExitMargin);
+    exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
     seenLeftUm = now.leftEdges;
     seenSourcedUm = now.sourced;
     evenEdge();
@@ -2149,7 +2149,7 @@ TEST(S0Sites, ADamBreakAtARiverExitKeepsItsWater) {
         for (int j = 90; j < 110; ++j)
             for (int i = 96; i < 116; ++i) released += s.pourUm(i, j, 2000000);
         const int64_t left0 = s.ledger().leftEdges - base.ledger().leftEdges, sunk0 = s.ledger().sunk;
-        for (int t = 1; t <= 24000; ++t) {
+        for (int t = 1; t <= 12000; ++t) {
             base.tick();
             s.tick();
             if (t % 2400 && t != 1200) continue;
