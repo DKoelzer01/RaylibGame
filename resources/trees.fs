@@ -34,7 +34,14 @@ uniform float foliageKind;
 uniform float foliageTexOff;
 in vec3 fragLocal;
 in vec3 fragLocalN;
-float foliageHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+// (#6038) An integer hash, the same on every GPU. Callers pass whole numbers, negative ones too.
+float foliageHash(vec3 p)
+{
+    uvec3 c = uvec3(ivec3(floor(p)));
+    uint h = c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 vec3 barkTexture(vec3 bark)
 {
     // On each prism face: its horizontal axis (u) and height (y), in mesh metres.

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <memory>
 
 namespace {
 using namespace swe;
@@ -102,6 +103,70 @@ TEST(SweCapFallback, SurfaceWaterGoesThroughACaveRoof) {
     const After beside = Scene(true, kCave0 - 4, TierConfig{}.maxCells3, 120);
     EXPECT_EQ(beside.refused, 1);
     EXPECT_GT(beside.cave, 500 * kM);
+}
+
+// (#4176, board 8889) A lake beside a dead-end tunnel in rock, bed 1 m, roof 4 m, lake level 8 m, and no 3D box: a cap of one cell
+// refuses them all. What the 2D columns hold over the roof would stand inside the rock.
+struct TunnelRun {
+    std::unique_ptr<Hybrid> h;
+    int64_t worstOver = 0;                // the most water over the roof in all tunnel columns, any tick, um
+    static constexpr int kLakeEnd = 16, kEnd = 32, kJ0 = 6, kJ1 = 9;
+    static constexpr int64_t kRoomUm = (int64_t)(kEnd - kLakeEnd) * (kJ1 - kJ0) * 3 * kM;
+    static bool tunnel(int i, int j) { return i >= kLakeEnd && i < kEnd && j >= kJ0 && j < kJ1; }
+    TunnelRun() {
+        Terrain3 t(48, 16, 10);
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 48; ++i)
+                for (int k = 0; k < 10; ++k) t.set(i, j, k, i < kLakeEnd ? k < 3 : !tunnel(i, j) || k < 1 || k >= 4);
+        TierConfig tc;
+        tc.maxCells3 = 1;
+        h = std::make_unique<Hybrid>(Config{}, Config3{}, t, tc);
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < kLakeEnd; ++i) h->setDepthUm(i, j, (int32_t)(5 * kM));
+        h->evaluate();
+    }
+    int64_t held() const {
+        int64_t um = 0;
+        for (int j = kJ0; j < kJ1; ++j)
+            for (int i = kLakeEnd; i < kEnd; ++i) um += h->columnWaterUm(i, j);
+        return um;
+    }
+    void run(int ticks) {
+        for (int n = 0; n < ticks; ++n) {
+            h->tick();
+            int64_t over = 0;
+            for (int j = kJ0; j < kJ1; ++j)
+                for (int i = kLakeEnd; i < kEnd; ++i) over += h->columnWaterAboveUm(i, j, 4 * kM);
+            worstOver = std::max(worstOver, over);
+        }
+    }
+};
+
+TEST(SweCapFallback, RoofedTunnelHoldsBedToRoof) {
+    TunnelRun t;
+    const int64_t start = t.h->totalUm();
+    t.run(40 * 60);
+    std::printf("[ roof limit ] tunnel %.3f m^3 of %.1f, at most %.3f m^3 over the roof, lake %.3f m deep, %lld 3D cells\n", t.held() * 1e-6,
+                TunnelRun::kRoomUm * 1e-6, t.worstOver * 1e-6, t.h->columnWaterUm(2, 2) * 1e-6, (long long)t.h->cells3());
+    EXPECT_EQ(t.h->cells3(), 0);
+    EXPECT_EQ(t.worstOver, 0) << "water inside the rock over the tunnel";
+    EXPECT_GT(t.held(), TunnelRun::kRoomUm * 99 / 100) << "and the tunnel fills";
+    EXPECT_EQ(t.h->totalUm(), start) << "what does not fit stays in the lake";
+    EXPECT_EQ(t.h->massErrorUm(), 0);
+    // the roof over one column at the lake dug away: that one rises to the lake, the others stay under theirs. Means over 40 s: the
+    // lake still sloshes by 0.2 m
+    t.h->setColumns({ { TunnelRun::kLakeEnd, 7, { { 0, kM } } } });
+    double dug = 0, lake = 0;
+    for (int n = 0; n < 2400; ++n) {
+        t.h->tick();
+        if (n < 800) continue;
+        dug += (double)(t.h->bedUm(TunnelRun::kLakeEnd, 7) + t.h->columnWaterUm(TunnelRun::kLakeEnd, 7)) / 1600;
+        lake += (double)(t.h->bedUm(TunnelRun::kLakeEnd - 1, 7) + t.h->columnWaterUm(TunnelRun::kLakeEnd - 1, 7)) / 1600;
+    }
+    std::printf("[ roof limit ] roof dug away: %.3f m, the lake beside it %.3f m (mean surfaces)\n", dug * 1e-6, lake * 1e-6);
+    EXPECT_NEAR(dug, lake, 0.05 * kM);
+    EXPECT_EQ(t.h->columnWaterAboveUm(TunnelRun::kLakeEnd + 1, 7, 4 * kM), 0);
+    EXPECT_EQ(t.h->totalUm(), start);
 }
 
 }  // namespace

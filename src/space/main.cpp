@@ -660,6 +660,7 @@ int main(int argc, char** argv)
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
+    s0world::SetMaker(s0world::PlanetMaker()); // (#4176) S0's ground is the planet; used only when s0world::Enabled()
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
     // (Line buffering is full buffering in the Windows CRT.)
@@ -2130,7 +2131,7 @@ int main(int argc, char** argv)
     }
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
     // (#4176) The S0 switch of a world not read from a save (a new host's too); a loaded one keeps its own.
-    if (!hostLoaded && !loadedAtStart) s0world::SetWorldSetting(s0world::kNewWorldS0);
+    s0world::StartWorldSetting(hostLoaded || loadedAtStart);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
     if (!bench) Settings_Load();
     Settings_PrintInEffect(); // (#5170)
@@ -11665,7 +11666,7 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
-        // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
+        // (#4176) S0 water round the player, the same way. Nothing without s0world::Enabled().
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
@@ -15256,7 +15257,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
-                        s0world::SetWorldSetting(s0world::kNewWorldS0); // (#4176)
+                        s0world::StartWorldSetting(false); // (#4176)
                         World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }
@@ -15586,6 +15587,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    s0world::Reset();     // (#4176) a window still settling is told to stop, or the join below waits for it
     WorldFingerprint_FinishWarm(); // (#2824) a quit mid-warm-up waits here: findSpawnDir's static cache is destroyed before the future
     WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
