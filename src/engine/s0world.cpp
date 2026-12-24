@@ -1099,7 +1099,7 @@ bool WorldSetting() { return gWorldSetting; }
 // Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
 bool Enabled() { return Only() || EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting); }
 
-bool Only() { return EnvFlag("RAYLIBGAME_WATER_S0_ONLY"); }
+bool Only() { return EnvFlagOr("RAYLIBGAME_WATER_S0_ONLY", EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting)); }
 bool Owns(const Planetoid& body) {
     if (!Only() || gHosting || gNetRole != NetRole::Offline) return false;
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());

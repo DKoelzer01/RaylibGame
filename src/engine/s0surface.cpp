@@ -513,8 +513,8 @@ WindowStats gStats;
 bool gWindowDrawn = false; // in this frame
 
 bool On() {
-    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW") || s0world::Only(); // (#4176) S0 only draws its window
-    return on;
+    static const bool falls = EnvFlag("RAYLIBGAME_FALLS_DRAW"); // only this read stays cached; Only() must re-read the env/world setting
+    return falls || s0world::Only(); // (#4176) S0 only draws its window
 }
 
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
