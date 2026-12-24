@@ -214,6 +214,7 @@ SCENARIO("world/s0-source") {
         JobSystem js;
         s0sites::Config walking = reg.config();
         walking.settleMaxTicks = 0;
+        walking.swapTicks = 0; // move() waits for the build without ticking
         s0sites::Site settled(reg.config(), src, &js), walker(walking, src, &js);
         s0sites::Site* now = &settled;
         auto move = [&](int x, int y) {

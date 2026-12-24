@@ -102,6 +102,8 @@ struct Config {
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
                                           // window is not used. 0: no settling, they start with the generated water
+    int swapTicks = 40;                   // a window built while another is in swaps exactly this many ticks after the build
+                                          // began (1 s), whenever the job ended; not done by then: no tick until it is
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
@@ -136,7 +138,8 @@ public:
     // The player's column, once per frame: swaps in a finished window and starts a build when the player has walked far
     // enough. Without a job system the build runs here and swaps at once. Does nothing unless NetRole::Offline.
     void update(int px, int py);
-    void tick(); // one 25 ms tick of the window (NetRole::Offline only)
+    void tick(); // one 25 ms tick of the window (NetRole::Offline only); none while overdue()
+    bool overdue() const; // the window has reached its swap tick and the new one is not in (update() swaps a built one)
     // swe::Hybrid::receiveDrop over region columns [i0, i1] x [j0, j1]. -1, nothing done: a column is not loaded, or a
     // built window is waiting for earlier drops to land (try again). The window does not move before a drop has landed.
     int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
@@ -216,7 +219,19 @@ private:
         bool steady = true, stopped = false; // stopped: given up, the player had gone
         double ms = 0;                // the build's wall time (not sim state)
     };
-    struct Pending { Built b; int ox = 0, oy = 0; std::atomic<bool> done{ false }, stop{ false }; }; // stop: do not settle on
+    // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
+    // faces' velocity.
+    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; };
+    struct Pending {                  // the build's inputs as they were at the request, kept for a job dropped unrun
+        Built b;
+        int ox = 0, oy = 0;
+        int64_t at = 0;               // the live window's tick to swap at
+        bool left = false;            // the player left it behind: dropped at `at`
+        std::vector<Known> known;
+        swe::RockEdits edits;
+        std::vector<std::array<int, 4>> cut;
+        std::atomic<bool> done{ false }, stop{ false }; // stop: do not settle on
+    };
     struct Tile {                     // 16 x 16 columns of the store
         std::array<int64_t, 256> um{};
         std::bitset<256> seen;
@@ -225,9 +240,6 @@ private:
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
     std::map<uint32_t, Tile> savedTiles() const;
     Ledger savedLedger() const;
-    // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
-    // faces' velocity.
-    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; };
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
     static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const swe::RockEdits& edits,
                        const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
@@ -239,6 +251,8 @@ private:
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
+    void submit();               // pend's build, on a job
+    void trySwap(int px, int py); // at pend's tick: swaps it in, or drops it
     void swapIn(Built b);
     void refuse(const Built& b); // a build whose river did not settle
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
