@@ -1055,6 +1055,26 @@ struct HomeBody {
 
 } // namespace
 
+TEST(S0World, ThePlanetMakerGivesTheRegionItsFitAndNothingOnAMoon) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const s0world::Maker make = s0world::PlanetMaker();
+    const s0world::Anchor at = s0world::AnchorAt(Vector3{ 0, kR, 0 }, kR);
+    const s0world::Job job = make(a, at);
+    ASSERT_TRUE((bool)job);
+    s0world::Region got;
+    std::string why;
+    ASSERT_TRUE(job(got, why)) << why;
+    const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+    const s0source::Region fit = s0source::FitRegion(*pf, at.up, s0world::kPlanetRegion, s0world::kPlanetRegion);
+    EXPECT_EQ(got.cfg.regionNx, s0world::kPlanetRegion);
+    EXPECT_EQ(got.cfg.layers, fit.layers);
+    EXPECT_FLOAT_EQ(got.floorRadius, pf->radius + fit.floorM);
+
+    a.field = std::make_shared<PlanetField>(42u, kR, true);
+    EXPECT_FALSE((bool)make(a, at)) << "a moon";
+}
+
 // The planet's source (s0source) lays its columns out on s0terrain's axes; other axes here would mirror its ground.
 TEST(S0World, TheAnchorsAxesAreTheSources) {
     const Vector3 dirs[] = { { 0, 1, 0 }, { 0, -1, 0 }, { 1, 0, 0 }, { 0, 0, -1 }, { 0.3f, 0.5f, 0.8f }, { 0.3f, 0.93f, -0.2f } };
