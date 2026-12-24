@@ -1098,8 +1098,8 @@ bool NetProto_Test() {
         MsgMachineAction ma{ 0x2000000000000003ull, 4, 17, 5, "", 0, 2, 1 }, mb; std::vector<uint8_t> s10;
         check(RoundTrip(ma, mb, &s10) && mb.body == ma.body && mb.plot == 4 && mb.part == 17 && mb.action == 5 && mb.slot == 2 && mb.which == 1, "machine action"); samples.push_back(s10);
         { // #862: into one chest slot
-            MsgMachineAction a{ 7, 4, 17, 8, "stone", 12, 31, 0 }, b; std::vector<uint8_t> s;
-            check(RoundTrip(a, b, &s) && b.action == 8 && b.item == "stone" && b.count == 12 && b.slot == 31, "machine action: into a slot"); samples.push_back(s);
+            MsgMachineAction a{ 7, 4, 17, 8, "stone", 12, 31, 0, "", 40 }, b; std::vector<uint8_t> s;
+            check(RoundTrip(a, b, &s) && b.action == 8 && b.item == "stone" && b.count == 12 && b.slot == 31 && b.centi == 40, "machine action: into a slot"); samples.push_back(s);
         }
         { // (#1446 2b) a composed item into a chest slot carries its record
             MsgMachineAction a{ 7, 4, 17, 8, "tool_pickaxe", 1, 3, 0, "head=bronze;handle=wood;binding=leather;q=100;w=12" }, b; std::vector<uint8_t> s;
@@ -1597,9 +1597,11 @@ bool NetRead(NetReader& r, MsgCreativeGive& m) { m.item = r.str(64); m.count = (
 // ---- Machines on the server (#332) ----
 void NetWrite(NetWriter& w, const MsgMachineAction& m) {
     Id(w, NetMsg::MachineAction); w.varu(m.body); w.u32(m.plot); w.vari(m.part); w.u8(m.action); w.str(m.item.substr(0, 64)); w.u16(m.count); w.u8(m.slot); w.u8(m.which); w.str(m.data.substr(0, 255)); // (#1446 2b) data
+    w.u8(m.centi); // (#1324)
 }
 bool NetRead(NetReader& r, MsgMachineAction& m) {
-    m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8(); m.data = r.str(255);
+    m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8(); m.data = r.str(255); m.centi = r.u8();
+    if (m.centi > 99) r.ok = false; // (#1324)
     if (!ItemData::Valid(m.data)) r.ok = false; // (#1446 2b)
     if (part < 0 || part > 1000000 || m.action < 1 || m.action > kNetMachineActionMax || m.which > 2) r.ok = false; // (#1365, #2326: machineact.h asserts the actions fit)
     m.part = (int32_t)part;
@@ -1655,6 +1657,11 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     uint8_t limit = 0; // (#5636) Rotation::Limited
     for (uint8_t i = 1; i < (uint8_t)Rotation::Limited::Count; ++i) if (std::strcmp(v.rotLimit, Rotation::LimitedName((Rotation::Limited)i)) == 0) limit = i;
     w.u8(limit);
+    { // (#1324) the input slots' fractions (a chest's), sparse: how many, then slot and hundredths each
+        size_t n = 0; for (size_t i = 0; i < v.inCenti.size() && i < kMaxViewSlots; ++i) n += v.inCenti[i] > 0 ? 1 : 0;
+        w.varu(n);
+        for (size_t i = 0; i < v.inCenti.size() && i < kMaxViewSlots; ++i) if (v.inCenti[i] > 0) { w.varu(i); w.u8((uint8_t)v.inCenti[i]); }
+    }
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
