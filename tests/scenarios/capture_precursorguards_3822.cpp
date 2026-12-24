@@ -1,6 +1,7 @@
 // Capture only (#3822), not for merging: a naturally built precursor ruin site and its sentinels (seed 42, the site
 // count forced on). The player is set down 60 m off so the world placement builds it, then six close views of the
 // sentinels (in turn), one recorded frame each, each checked for a clear line of sight: a view without one fails the run.
+// "before" branch: the sentinels are spawned as usual (the views aim at them) but never drawn (animals.cpp ViewOf).
 // Run with --record NAME --record-on-cue --record-continue --record-every 30 --frames 6 (without --record-continue the
 // recorder ends the game at its sixth frame, before the last step is done). After the cue the recorder waits for an
 // idle world, so the views only advance with the frames it really takes (job 1375 moved them on a frame count: 0 frames).

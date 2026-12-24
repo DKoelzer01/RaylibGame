@@ -3377,6 +3377,7 @@ static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string
     auto bit = bodies.find(a.body);
     Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
     if (!body) return false;
+    if (species[a.species].name == "ruin_sentinel") return false; // CAPTURE ONLY ("before"): spawned, never drawn
     // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
     DVec3 at = a.pos;
     float heading = a.heading;
