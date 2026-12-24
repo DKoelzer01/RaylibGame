@@ -264,11 +264,10 @@ void DigScenario(ScenarioDef& s, float tx, bool strokes) {
 // world/s0-tunnel (#5863), numbers only: a roofed tunnel dug from under the lake's water into the dry north bank. Does it
 // fill, stay dry or lose water? Per column: what the terrain has after the dig (ScanColumn) against what the solver took.
 // A column whose solver bed stays over the scanned floor is "shut". -raised: the same with a larger 3D cell limit.
-void TunnelScenario(ScenarioDef& s, int64_t maxCells3) {
+void TunnelScenario(ScenarioDef& s, float kX, float underLakeM, int64_t maxCells3) {
     constexpr float kR = 1.5f;                                 // the carve's radius
-    constexpr float kAxisM = s0terrain::kLakeLevelM - 2.5f;    // so floor about 4 m and ceiling 1 m under the lake
-    constexpr int kTi = kHalf - 2;                             // the column at box x -1.5 (through the basin's middle)
-    constexpr float kX = -1.5f;
+    const float kAxisM = s0terrain::kLakeLevelM - underLakeM;  // floor and ceiling: kR under and over this
+    const int kTi = kHalf + (int)std::floor(kX);               // the tunnel's middle column, box x kX
     struct T {
         State st;
         int yIn = 0, yShore = 0, yOut = 0;                     // columns j - kHalf
@@ -302,7 +301,7 @@ void TunnelScenario(ScenarioDef& s, int64_t maxCells3) {
         c.waitingFor("an idle world");
         return s0spot::Active()->snapshot().tick >= 400 && c.t >= 3.0 && WorldIdle();
     });
-    s.step("dig the tunnel", 30.0, [t](ScenarioCtx& c) {
+    s.step("dig the tunnel", 30.0, [t, kX, kTi, kAxisM](ScenarioCtx& c) {
         const s0spot::Spot& spot = *s0spot::Active();
         const float R = c.field->radius, L = s0terrain::kLakeLevelM;
         const auto ground = [&](int y) { return GroundM(t->st, kX, (float)y + 0.5f); };
@@ -338,7 +337,7 @@ void TunnelScenario(ScenarioDef& s, int64_t maxCells3) {
         ApplyTerrainEdits(*c.body, dig.data(), dig.size());
         return true;
     });
-    s.step("90 s of water", 500.0, [t](ScenarioCtx& c) {
+    s.step("90 s of water", 500.0, [t, kTi](ScenarioCtx& c) {
         for (int k = 0; k < 8; ++k) s0spot::Frame(c.world, 0.05);
         const s0spot::Spot& spot = *s0spot::Active();
         const double simS = (double)(spot.water().tickNo() - t->tick0) * 0.025;
@@ -356,7 +355,7 @@ void TunnelScenario(ScenarioDef& s, int64_t maxCells3) {
         }
         return simS >= 90.0 && s0spot::WaitingColumns() == 0;
     });
-    s.step("the columns", 30.0, [t](ScenarioCtx& c) {
+    s.step("the columns", 30.0, [t, kTi](ScenarioCtx& c) {
         const s0spot::Spot& spot = *s0spot::Active();
         const float floorM = t->st.sp.floorM;
         int roofed = 0, opened = 0, shut = 0, shutAll = 0;
@@ -397,9 +396,13 @@ void TunnelScenario(ScenarioDef& s, int64_t maxCells3) {
 
 } // namespace
 
-SCENARIO("world/s0-tunnel") { TunnelScenario(s, 0); }
+// Beside the fall (x +3.5, outside the fall's 3D box), ceiling 3 m under the lake: the bank's wet columns keep rock over it.
+SCENARIO("world/s0-tunnel") { TunnelScenario(s, 3.5f, 4.5f, 0); }
 
-SCENARIO("world/s0-tunnel-raised") { TunnelScenario(s, 200000); }
+SCENARIO("world/s0-tunnel-raised") { TunnelScenario(s, 3.5f, 4.5f, 200000); }
+
+// Ceiling 1 m under the lake, through the fall's box: no wet column keeps a roof.
+SCENARIO("world/s0-tunnel-shallow") { TunnelScenario(s, -1.5f, 2.5f, 0); }
 
 SCENARIO("world/s0-captures-dig") { DigScenario(s, kTrenchX, false); }
 
