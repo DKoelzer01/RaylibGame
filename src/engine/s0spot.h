@@ -130,6 +130,11 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
 // The box's column over a body-local point and the point's height over the box floor, um. False: not over the box.
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm);
+// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
+// kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
+constexpr int kPartCellsPerFrame = 2000;
+constexpr int kPartColumnsPerFrame = 8;
+swe::ColumnsDone SendParts(const Planetoid& body);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
 } // namespace s0spot
