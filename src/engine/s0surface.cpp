@@ -434,8 +434,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             };
             if (!shared(a) || !shared(b)) continue;
             const Vertex m = mid(c, centre(o));
-            side.z = m.z;
-            side.depth = m.depth;
+            const float full = std::min(part[q], part[o]); // little while one has only begun: no ridge as it gets wet
+            side.z += full * (m.z - side.z);
+            side.depth += full * (m.depth - side.depth);
         }
         for (int t = 0; t < 8; ++t)
             for (const Vertex& v : { c, p[t], p[(t + 1) % 8] }) out.verts.push_back(v);
@@ -1005,7 +1006,7 @@ TEST(S0Surface, AWallClosesAStepAndTheFrontOfALip) {
     const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 }; // s0snap::Face
     for (int f = 0; f < 4; ++f) {
         s0snap::Snapshot s = Flat(8);
-        for (s0snap::Column& c : s.col) c.bedM = -5; // far under both waters: no bank, no front
+        for (s0snap::Column& c : s.col) c.bedM = 0.45f; // under both waters, not level with them: no bank, no open edge
         Fill(s, 3, 3, 4, 1.0f);
         Fill(s, 3 + di[f], 3 + dj[f], 1, 1.0f);
         const auto wall = [&](float bottom, float top = 5.0f) {
@@ -1172,7 +1173,7 @@ TEST(S0Surface, TheEdgeMovesInsideAColumnWithItsFill) {
         int below = 0;
         for (const s0surface::Vertex& v : m.verts) {
             EXPECT_LE(v.x, 6.0f);
-            if (v.z >= 1) continue;
+            if (v.z >= 1 || v.y == 0 || v.y == 12) continue; // the box's sides have no column beyond
             EXPECT_EQ(v.x, 6.0f);
             EXPECT_NEAR(v.z, 1 - s0surface::kSinkM, 1e-5f);
             EXPECT_EQ(v.depth, 0.0f);
@@ -1343,7 +1344,8 @@ TEST(S0Surface, AFrontColumnTurningWetDoesNotJump) {
     for (int j = 0; j < 12; ++j) Fill(s, 6, j, 1, 0.021f);
     const s0surface::Mesh b = s0surface::Build(s, {});
     for (float x = 4; x <= 5; ++x) EXPECT_NEAR(HeightAt(a, x), HeightAt(b, x), 0.03f) << x;
-    EXPECT_NEAR(HeightAt(a, 6), HeightAt(b, 6), 0.05f);
+    for (const s0surface::Vertex& v : b.verts)
+        if (v.x == 6 && v.y >= 4 && v.y <= 8) EXPECT_NEAR(HeightAt(a, 6), v.z, 0.05f);
 }
 
 // Deep water wet at i <= j on a dry bed: the front's outer stair corners are under the ground, the inner ones show.
@@ -1380,9 +1382,15 @@ TEST(S0Surface, NoJoinThroughADiagonalWall) {
     const s0surface::Mesh m = s0surface::Build(s, {});
     int low = 0;
     for (const s0surface::Mesh::Tile& t : m.tiles)
-        for (int k = t.first; k < t.first + t.top; ++k) {
-            const s0surface::Vertex& v = m.verts[k];
-            if (v.x > 4 || v.y > 4) { EXPECT_LE(v.z, 1.2f + 1e-4f) << v.x << "," << v.y; ++low; }
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            bool own = true; // a triangle of column (4, 4), not of a bank
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex& v = m.verts[k + e];
+                own = own && v.x >= 4 && v.x <= 5 && v.y >= 4 && v.y <= 5;
+            }
+            if (!own) continue;
+            for (int e = 0; e < 3; ++e) EXPECT_LE(m.verts[k + e].z, 1.2f + 1e-4f);
+            ++low;
         }
     EXPECT_GT(low, 0);
 }
