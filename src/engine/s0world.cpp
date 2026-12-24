@@ -799,7 +799,8 @@ int World::waitingBlocks() const {
     return n;
 }
 
-// The player's region first. The scan is on this thread, so which tick gets it does not depend on the pool.
+// The player's region first. One block a Step, also while a step is in flight: a slow worker then gets more blocks in one
+// tick, so which tick gets a block can depend on the pool (single player only).
 void World::ScanEdited(const Planetoid& body, const PlanetField& field) {
     Own* r = cur && cur->body == body.id && !cur->dirty.empty() ? cur : nullptr;
     for (auto& o : all)
