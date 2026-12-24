@@ -42,7 +42,7 @@ void main() {
     int x = int(i) % S, y = (int(i) / S) % S, z = int(i) / (S * S);
     precise vec3 p = vec3(B.o.x + float(x) * stride, B.o.y + float(y) * stride, B.o.z + float(z) * stride);
     precise float d = vlen(p);
-    if (d > outerR + 4.0) { density[outI] = ISO_LEVEL + DENSITY_GRADIENT * (outerR - d); return; }
+    if (d > outerR + 4.0) { precise float air = ISO_LEVEL + DENSITY_GRADIENT * (outerR - d); density[outI] = air; return; }
     precise float surface = innerR;
     precise float cmask = 0.0, cf = 0.0, cwet = 0.0, criver = 0.0;
     if (d >= innerR - 4.0) {
