@@ -159,8 +159,10 @@ double SheetsEndOver(ScenarioCtx& c, bool ground, int& edges) {
             const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
             // an outer edge lies on a column line: take the column inside the sheet
             const float in = k == 0 ? 0.01f : k == sh.faces ? -0.01f : 0.0f;
-            const int i = (int)std::floor((foot.x + (alongY ? 0.0f : in)) / now.cellM);
-            const int j = (int)std::floor((foot.y + (alongY ? in : 0.0f)) / now.cellM);
+            // a foot on the far line of its landing column: that column's water
+            const float back = sh.face == s0snap::kEast || sh.face == s0snap::kNorth ? -0.01f : 0.01f;
+            const int i = (int)std::floor((foot.x + (alongY ? back : in)) / now.cellM);
+            const int j = (int)std::floor((foot.y + (alongY ? in : back)) / now.cellM);
             const bool wet = i >= 0 && j >= 0 && i < now.nx && j < now.ny && now.at(i, j).depthM > 0;
             const float water = wet ? now.at(i, j).surfM : -1e9f;
             float low = at(1).z;
