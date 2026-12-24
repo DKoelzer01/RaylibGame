@@ -27,7 +27,7 @@ constexpr int kCx[4] = { 0, 1, 0, 1 }, kCy[4] = { 0, 0, 1, 1 };
 
 } // namespace
 
-Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
+Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only) {
     const int nx = s.nx, ny = s.ny;
     Mesh out;
     out.drawn.assign((size_t)nx * ny, 0);
@@ -260,6 +260,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
             };
             int columns = 0; // with a top
             each([&](int i, int j, size_t q) {
+                if (only && !(*only)[q]) return; // its neighbours' edges are still cut as beside its water
                 const size_t before = out.verts.size();
                 if (out.drawn[q]) addTop(i, j);
                 else if (!film[q]) addEdge(i, j);
@@ -271,7 +272,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
             });
             if (!columns) continue;
             t.top = (int)out.verts.size() - t.first;
-            each([&](int i, int j, size_t q) { if (out.drawn[q]) t.walls += addWalls(i, j); });
+            each([&](int i, int j, size_t q) { if (out.drawn[q] && (!only || (*only)[q])) t.walls += addWalls(i, j); });
             t.x /= columns; t.y /= columns; t.z /= columns;
             out.walls += t.walls;
             out.tiles.push_back(t);
@@ -281,7 +282,17 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
 
 Mesh Build(const Source& src) {
     static const std::vector<int64_t> none;
-    return Build(*src.snap, src.groundUm ? *src.groundUm : none);
+    return Build(*src.snap, src.groundUm ? *src.groundUm : none, src.loaded);
+}
+
+std::vector<uint8_t> Covered(const std::vector<uint8_t>* loaded, int nx, int ny) {
+    std::vector<uint8_t> out((size_t)nx * ny, 0);
+    for (int j = 1; j < ny - 1; ++j)
+        for (int i = 1; i < nx - 1; ++i) {
+            const size_t q = (size_t)j * nx + i;
+            out[q] = !loaded || (*loaded)[q];
+        }
+    return out;
 }
 
 Source SpotSource() {
@@ -335,6 +346,7 @@ Source WindowSource() {
     static uint64_t generation = 0;
     static int64_t tick = -1;
     static bool detail = false;
+    static std::vector<uint8_t> covered; // the window's s0world::Cover, less its walled columns
     Source src;
     const s0world::World* w = s0world::Active();
     if (!w) return src;
@@ -343,13 +355,14 @@ Source WindowSource() {
     const bool ground = v.groundUm && v.groundUm->size() == v.now->col.size();
     if (v.generation != generation || v.now->tick != tick || ground != detail) {
         FillWindow(v, copy);
+        covered = Covered(v.loaded, copy.nx, copy.ny);
         generation = v.generation;
         tick = v.now->tick;
         detail = ground;
     }
     src.snap = &copy;
     src.groundUm = ground ? v.groundUm : nullptr;
-    src.loaded = v.loaded;
+    src.loaded = &covered;
     src.radius = v.anchor.radius;
     src.floorRadius = v.floorRadius;
     src.east = v.anchor.east; src.north = v.anchor.north; src.up = v.anchor.up;
@@ -432,12 +445,13 @@ void Upload(const Source& src) {
     gTiles = m.tiles;
     gMesh.vertexCount = (int)m.verts.size();
     gMesh.triangleCount = gMesh.vertexCount / 3;
-    if (m.verts.empty()) return;
+    gMiddle.clear();
+    // before the empty mesh's return: a window pumped dry still leaves the old water out
     const std::vector<float> floor = Floor(s, m, src.loaded);
     if (!gFloor) gFloor = rlLoadTexture(floor.data(), kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(gFloor, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, floor.data());
+    if (m.verts.empty()) return;
     const DVec3 anchor = Anchor(src);
-    gMiddle.clear();
     for (const Mesh::Tile& t : gTiles) gMiddle.push_back((Local(src, t.x, t.y, t.z) - anchor).toFloat());
     auto [pos, normal, uv, color] = Pack(src, m);
     if (gMesh.vertexCount > gRoom) { // new buffers only when it outgrows them, with room to spare
@@ -501,19 +515,20 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
             gStats.totalMs += gStats.lastMs;
             gStats.maxMs = std::max(gStats.maxMs, gStats.lastMs);
             gStats.vertices = (size_t)gMesh.vertexCount;
-            gStats.lastMB = gMesh.vertexCount ? (gMesh.vertexCount * 36.0 + 4.0 * kMaxColumns * kMaxColumns) / 1e6 : 0.0;
+            gStats.lastMB = (gMesh.vertexCount * 36.0 + 4.0 * kMaxColumns * kMaxColumns) / 1e6;
             gStats.totalMB += gStats.lastMB;
             gStats.generation = src.generation;
             ++gStats.uploads;
         }
     }
-    const bool any = fits && gMesh.vertexCount > 0;
+    // A window with nothing wet in it is drawn too: S0 answers "dry" there, so the old water stays left out.
+    const bool shown = fits && (isWindow || gMesh.vertexCount > 0);
     if (isWindow) { // before the old water's leave-out asks (world.cpp): on only while the window is on screen
-        s0world::SetDrawn(any);
-        gWindowDrawn |= any;
-        gStats.missed += !any;
+        s0world::SetDrawn(shown);
+        gWindowDrawn |= shown;
+        gStats.missed += !shown;
     }
-    if (!any) return;
+    if (!shown) return;
     active = true;
     model = body.localModel(Anchor(src), ctx.renderOrigin);
     for (size_t t = 0; t < gTiles.size(); ++t)
@@ -591,6 +606,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         };
         walls(true);
         batch.drawPart(gMesh, model, t.first, t.top);
+        if (isWindow) ++gStats.tiles;
         walls(false);
         if (c.drawCalls) *c.drawCalls += t.walls ? 3 : 1;
     }
@@ -1031,6 +1047,24 @@ TEST(S0Surface, TheWindowsWalledAndCountedColumns) {
     const std::vector<float> floor = s0surface::Floor(out, s0surface::Build(out, ground), &loaded);
     EXPECT_FLOAT_EQ(floor[s0surface::kMaxColumns + 1], 14.5f);
     EXPECT_EQ(floor[s0surface::kMaxColumns + 2], 1e9f); // S0 draws nothing there
+}
+
+// (#5985) The window's outer ring is not in s0world::Cover: no surface there, and the old water stays.
+TEST(S0Surface, TheWindowsOuterRingKeepsTheOldWater) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) Fill(s, i, j, 1, 2);
+    const std::vector<uint8_t> covered = s0surface::Covered(nullptr, 8, 8);
+    s0surface::Source src;
+    src.snap = &s;
+    src.loaded = &covered;
+    const s0surface::Mesh m = s0surface::Build(src);
+    ASSERT_EQ(m.verts.size(), 36u * 6); // no cut corners towards the ring's water
+    for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(v.x >= 1 && v.x <= 7 && v.y >= 1 && v.y <= 7) << v.x << "," << v.y;
+    const std::vector<float> floor = s0surface::Floor(s, m, src.loaded);
+    EXPECT_EQ(floor[0], 1e9f);
+    EXPECT_EQ(floor[(size_t)3 * s0surface::kMaxColumns + 7], 1e9f);
+    EXPECT_FLOAT_EQ(floor[(size_t)3 * s0surface::kMaxColumns + 6], 0.5f);
 }
 
 // Every vertex is in exactly one tile, and each tile holds its own columns only.

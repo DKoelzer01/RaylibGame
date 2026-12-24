@@ -37,9 +37,9 @@ struct Channel : s0sites::ColumnSource {
 struct State {
     s0world::Anchor anchor;
     bool haveAnchor = false;
-    Image dry{}, hidden{};
+    Image on{}, dry{}, hidden{}; // with the surface; without it; without it over the old sim's water
     bool poured = false;
-    long frames = 0, blank = 0, missed = 0;
+    long frames = 0, tiles = 0, blank = 0, missed = 0;
     int originX = 0;
     uint64_t generation = 0;
 } S;
@@ -127,10 +127,12 @@ SCENARIO("world/s0-window-draw") {
         const s0surface::WindowStats& st = s0surface::Window();
         s0world::Cover cover;
         c.check("S0 covers and is drawn", s0world::CoverNow(*c.body, cover));
+        c.check("draw() issued its tiles", st.tiles > 0, std::to_string(st.tiles));
         c.check("the mesh has the channel", st.vertices >= 24u * 200u * 6u, std::to_string(st.vertices));
         c.check("an upload has a size", st.lastMB > 0.0, std::to_string(st.lastMB));
         Cost(c, "standing");
         c.shot("1_window", 100.0);
+        S.on = LoadImageFromScreen();
         s0surface::gNoWindowTilesForTest = true; // for the next step: the leave-out alone
         return true;
     });
@@ -158,12 +160,15 @@ SCENARIO("world/s0-window-draw") {
         const long frames = s0surface::Window().frames;
         if (c.t < 2.0) { S.frames = frames; return false; }
         const Image back = LoadImageFromScreen();
-        const double hidden = Changed(S.dry, S.hidden), shown = Changed(S.dry, back);
+        const double hidden = Changed(S.dry, S.hidden), shown = Changed(S.dry, back), surface = Changed(S.on, S.dry);
+        c.check("the window's surface was on screen", surface > 2.0 && surface > 2.0 * hidden,
+                TextFormat("surface %.2f, noise %.2f", surface, hidden));
         c.check("nothing draws the window", frames == S.frames, std::to_string(frames - S.frames));
         c.check("the old water was not on screen under the window", shown > 2.0 && shown > 2.0 * hidden,
                 TextFormat("left out %.2f, shown %.2f", hidden, shown));
         c.shot("3_old_water", 100.0);
         UnloadImage(back);
+        UnloadImage(S.on);
         UnloadImage(S.dry);
         UnloadImage(S.hidden);
         s0surface::gNoWindowTilesForTest = false;
@@ -176,6 +181,7 @@ SCENARIO("world/s0-window-draw") {
         s0world::Cover cover;
         if (!Drawing() || !s0world::CoverNow(*c.body, cover) || c.t < 3.0) return false;
         S.frames = st.frames;
+        S.tiles = st.tiles;
         S.missed = st.missed;
         S.originX = s0world::Active()->view().originX;
         S.generation = st.generation;
@@ -184,14 +190,16 @@ SCENARIO("world/s0-window-draw") {
     for (int move = 1; move <= 3; ++move) {
         s.step("window move " + std::to_string(move), 200.0, [move](ScenarioCtx& c) {
             const s0surface::WindowStats& st = s0surface::Window();
-            S.blank += st.frames == S.frames; // the frame since the last call drew no window
+            S.blank += st.frames == S.frames || st.tiles == S.tiles; // the frame since the last call drew no window
             S.frames = st.frames;
+            S.tiles = st.tiles;
             Look(c, kStepM * (float)move);
             const s0world::World* w = s0world::Active();
             if (w->view().originX <= S.originX || st.generation == S.generation || c.t < 3.0) return false;
             s0world::Cover cover;
             const std::string n = "move " + std::to_string(move) + ": ";
-            c.check(n + "the window moved and was rebuilt", true, std::to_string(w->view().originX - S.originX));
+            c.check(n + "the rebuilt mesh has the channel", st.vertices >= 24u * 200u * 6u,
+                    TextFormat("%zu vertices, moved %d columns", st.vertices, w->view().originX - S.originX));
             c.check(n + "covered", s0world::CoverNow(*c.body, cover));
             c.check(n + "no frame without it", S.blank == 0 && st.missed == S.missed,
                     TextFormat("%ld frames, %ld passes", S.blank, st.missed - S.missed));

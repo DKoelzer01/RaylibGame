@@ -45,7 +45,7 @@ struct Source {
     double originX = 0, originY = 0;                  // the box's column (0, 0) corner, m east and north of up's direction
     int64_t tick = 0;                                 // the snapshot's
     uint64_t generation = 0;                          // changes when the filler's data is another one's (ticks then restart)
-    const std::vector<uint8_t>* loaded = nullptr;     // nx * ny, 0: not the filler's column, the old water stays; null: all are
+    const std::vector<uint8_t>* loaded = nullptr;     // nx * ny, 0: not the filler's column, no surface, the old water stays; null: all are
 };
 
 // The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
@@ -54,6 +54,9 @@ Source SpotSource();
 // (#5985) The walking window's published snapshot (s0world::View) as the pass draws it, into `out`: a column the window does
 // not simulate is dry on its ground, and the water counted under the window's floor is part of its column's depth.
 void FillWindow(const s0world::View& v, s0snap::Snapshot& out);
+// The columns of an nx x ny window the pass stands in for (Source::loaded): s0world::Cover's, the window less its outer
+// ring, and of those the loaded ones (null: all).
+std::vector<uint8_t> Covered(const std::vector<uint8_t>* loaded, int nx, int ny);
 // The window's (s0world::Active); snap null without one. Its generation has the top bit, so it is never the spot's. Main
 // thread.
 Source WindowSource();
@@ -61,7 +64,8 @@ Source WindowSource();
 // (#5985) What the pass did with the window, for scenarios.
 struct WindowStats {
     long frames = 0;                  // frames that drew it (EndFrame)
-    long missed = 0;                  // passes where S0 answered for the body and nothing of the window was drawn
+    long missed = 0;                  // passes where S0 answered for the body and the window could not be drawn
+    long tiles = 0;                   // tiles of it that Pass::draw issued
     long uploads = 0;                 // rebuilds of its mesh, on the main thread
     double lastMs = 0, totalMs = 0, maxMs = 0; // copy, build, pack and upload of one rebuild
     double lastMB = 0, totalMB = 0;   // sent to the GPU: the vertices drawn and the floor texture
@@ -93,7 +97,8 @@ struct Mesh { // not raylib's
 };
 
 // groundUm as fallstrands::Build's: water is drawn on the drawn ground, so the surface meets a fall's sheet at its lip.
-Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm);
+// only: as Source::loaded, the columns that get geometry.
+Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only = nullptr);
 Mesh Build(const Source& src); // src.snap not null
 
 // water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
