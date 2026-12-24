@@ -72,11 +72,6 @@ void main() {
         float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
         edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
         alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn * mix(0.35, 1.0, flow);
-    } else if (fragColor.r < 0.5) {
-        // (#6033) S0's foam along a sheet's foot: fragUV.x metres along it, .y -1 (on the sheet) to 1 (out on the pool).
-        float churn = noise(fragUV * vec2(2.0, 1.5) + vec2(time * 0.7, -time * 0.5)) * 0.6 + noise(fragUV * vec2(6.0, 4.0) - time * 1.3) * 0.4;
-        col = foam;
-        alpha = (1.0 - smoothstep(0.2, 1.0, abs(fragUV.y) + 0.6 * (churn - 0.5))) * (0.7 + 0.3 * churn) * (1.0 - step(1.0, abs(fragUV.y)));
     } else {
         // The foam where it lands: churning rings fading out from the middle.
         vec2 c = fragUV - 0.5;

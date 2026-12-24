@@ -1,6 +1,7 @@
 #include "s0surface.h"
 
 #include "envflag.h"
+#include "fallfoam.h"
 #include "fallstrands.h"
 #include "object.h"
 #include "s0spot.h"
@@ -13,6 +14,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <set>
 #include <tuple>
@@ -519,6 +521,36 @@ bool On() {
 
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
+// (#6014) The foam where S0's falls land (fallfoam.h), a texture beside s0Floor that water.fs samples. Its own function:
+// the field moves on S0's ticks and uploads only when it changed.
+constexpr int kFoamUnit = 20;
+unsigned int gFoam = 0;
+
+void UpdateFoam(const Source& src) {
+    static fallfoam::Field field;
+    static int logged[2] = { -1, -1 }; // landing faces, of them with foam
+    const bool changed = field.Update(src);
+    if (!gFoam) {
+        gFoam = rlLoadTexture(field.bytes(), fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1);
+        rlTextureParameters(gFoam, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        rlTextureParameters(gFoam, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        rlTextureParameters(gFoam, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
+        rlTextureParameters(gFoam, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
+    } else if (changed) {
+        rlUpdateTexture(gFoam, 0, 0, fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, field.bytes());
+    }
+    if (!changed) return;
+    int now[2] = { 0, 0 };
+    for (const s0snap::Drop& d : src.snap->drop) {
+        if (d.li >= std::min(src.snap->nx, fallfoam::kSide) || d.lj >= std::min(src.snap->ny, fallfoam::kSide)) continue;
+        ++now[0];
+        now[1] += field.at(d.li, d.lj) >= fallfoam::kShown;
+    }
+    if (now[0] == logged[0] && now[1] == logged[1]) return;
+    std::copy(now, now + 2, logged);
+    printf("s0foam: landing faces %d, with foam %d\n", now[0], now[1]);
+}
+
 // The mesh as water.vs reads it, from the anchor, body-local.
 struct Buffers {
     std::vector<float> pos, normal, uv;
@@ -643,6 +675,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         gStats.missed += !shown;
     }
     if (!shown) return;
+    UpdateFoam(src);
     active = true;
     model = body.localModel(Anchor(src), ctx.renderOrigin);
     for (size_t t = 0; t < gTiles.size(); ++t)
@@ -650,6 +683,8 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     std::sort(order.begin(), order.end());
     rlActiveTextureSlot(kFloorUnit);
     rlEnableTexture(gFloor);
+    rlActiveTextureSlot(kFoamUnit);
+    rlEnableTexture(gFoam);
     rlActiveTextureSlot(0);
     hide(ctx, 1);
 }
@@ -658,6 +693,8 @@ Pass::~Pass() {
     if (!active) return;
     hide(ctx, 0);
     rlActiveTextureSlot(kFloorUnit);
+    rlDisableTexture();
+    rlActiveTextureSlot(kFoamUnit);
     rlDisableTexture();
     rlActiveTextureSlot(0);
     rlDisableShader(); // SetShaderValue leaves a program bound
@@ -686,6 +723,7 @@ void Pass::hide(const RenderContext& c, int on) const {
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Top"), &top, SHADER_UNIFORM_FLOAT);
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Origin"), origin, SHADER_UNIFORM_VEC2);
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Floor"), &kFloorUnit, SHADER_UNIFORM_INT);
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Foam"), &kFoamUnit, SHADER_UNIFORM_INT);
     }
 }
 
@@ -703,6 +741,8 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     const bool rightHanded = Vector3DotProduct(Vector3CrossProduct(src.east, src.north), src.up) > 0;
     const int loc = GetShaderLocation(c.waterMaterial->shader, "s0Hide");
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
+    const int foamLoc = GetShaderLocation(c.waterMaterial->shader, "s0FoamOn");
+    batch.setUniform(foamLoc, &on, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
@@ -725,6 +765,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         if (c.drawCalls) *c.drawCalls += t.walls ? 3 : 1;
     }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
+    batch.setUniform(foamLoc, &own, SHADER_UNIFORM_INT);
 }
 
 } // namespace s0surface
