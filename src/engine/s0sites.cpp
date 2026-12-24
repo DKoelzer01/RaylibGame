@@ -1890,6 +1890,7 @@ TEST(S0Sites, ADigInAChannelHoldsNoWaterUp) {
         for (int i = 144; i < 176; ++i) { // upstream of the box, over a tile from the source
             if (w.boxAt(i - dug.originX(), 100 - dug.originY()) >= 0) continue;
             last = MeanDepthM(dug, i) - MeanDepthM(same, i);
+            if (std::abs(last) > worst) std::printf("  DIG t %d i %d off %+.3f\n", t, i, last); // STUDY
             worst = std::max(worst, std::abs(last));
         }
     }

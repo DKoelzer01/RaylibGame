@@ -736,6 +736,13 @@ void Cells::passFaces(int j) {
                     if (bound == 12 && u2 > 0) shear = 0;        // the 2D water comes at the box: it has no shear to bring
                     if (bound == 13 && mean > 0) shear = 0;      // the same by the box column's mean
                     if (bound == 14 && (u2 > 0 || mean > 0)) shear = 0;
+                    if (bound >= 15 && bound <= 19 && u2 > 0) {  // the 2D water comes at the box with speed u2: the shear is
+                        if (bound == 15) shear = std::max(-u2, std::min(shear, u2));              // within a profile with no return flow
+                        if (bound == 16) shear = std::min(shear, u2);                             // the same, upper side only
+                        if (bound == 17 && back < 0) shear = 0;                                   // none if the box column has a return flow
+                        if (bound == 18) { const int64_t m = Clamp64(mean, 0, u2); shear = std::max(-m, std::min(shear, m)); }
+                        if (bound == 19) shear = std::max(-u2 / 2, std::min(shear, u2 / 2));
+                    }
                     vRef += shear;
                     if ((bound == 6 || bound == 7) && shear > 0) {   // the layer's wave speed: 6 the port's layer, 7 the cell's
                         const int64_t h = bound == 6 ? wetOut : std::min(fcell, cc);
