@@ -56,9 +56,9 @@
 // - Friction (Manning, Config3::manningE4, default n = 0.03 as the 2D grid): supported water touching walls slows
 //   semi-implicitly, v / (1 + g dt n^2 |v| / R^(4/3)), R = wet volume / wetted wall area of the cell (a slab on a floor:
 //   R = depth, the 2D law; a full 1 m pipe cell walled on four sides: 0.25 m). Unit test against the analytic decay.
-// - Damping: full supported neighbours, and sideways any two supported wet cells (slabs too), exchange 1/16 of their
-//   velocity difference per substep, whatever its length (conservative; damps the odd-even velocity mode cell-centred momentum cannot see
-//   through face-mean forces: undamped on slabs it drove a self-sustained slosh in a steady river, #4176 pass 4). Optional linear drag on
+// - Damping: full supported cells one on the other exchange 1/16 of their velocity difference per substep, and sideways any
+//   two supported wet cells a biharmonic share of theirs (zero on a linear profile; beside rock 1/16), whatever its length (conservative;
+//   damps the odd-even velocity mode cell-centred momentum cannot see through face-mean forces: undamped on slabs it drove a self-sustained slosh in a steady river, #4176 pass 4). Optional linear drag on
 //   supported water (dragPermilleS, default 0, A/Bs only). Free fall is never damped.
 //
 // Cells with a solid bottom share (#5334: the bed at its true height, not on whole cells)

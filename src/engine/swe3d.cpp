@@ -20,8 +20,8 @@ constexpr int64_t kFilmUm = 1000;    // donors thinner than 1 mm round their tra
                                      // droplet whose transfer is under half a micrometre never moves)
 // The two shares below are per substep, whatever its length: finer steps brake the water more (known, #5365). Don't scale them with
 // dt: with less mixing per substep, lakes over cells with a bottom share blow up (#5363; numbers at passLimit's mix).
-constexpr int kFullMixShift = 4;     // full supported neighbours exchange 1/16 of their velocity difference per substep
-constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) (passLimit)
+constexpr int kFullMixShift = 4;     // full supported cells one on the other, and any beside rock: 1/16 of their velocity difference
+constexpr int kSlabMixShift = 6;     // sideways, full or not: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) (passLimit)
 
 // n / d rounded half away from zero (d > 0): mirror symmetric, so a mirrored scene gives a mirrored state.
 inline int64_t RoundDiv(i128 n, i128 d) {
@@ -1008,15 +1008,16 @@ void Cells::passLimit(int j) {
         if (have > 0)
             for (int q = 0; q < 3; ++q) m[q] = (int64_t)DivI128((i128)T * pN[q][g], have);
     };
-    // Between two full, supported cells (enclosed or deep water), and sideways between any two supported wet cells
-    // (slabs too): a conservative exchange of 1/16 of their velocity difference per substep, weighted by the smaller
-    // fill. Cell-centred momentum cannot see an odd-even (checkerboard) velocity mode through the face-mean forces;
+    // Between two full, supported cells one on the other, and sideways between any two supported wet cells: a conservative
+    // exchange of velocity (up and down 1/16 of the difference per substep), weighted by the smaller fill.
+    // Cell-centred momentum cannot see an odd-even (checkerboard) velocity mode through the face-mean forces;
     // this damps it, and stands in for friction in pipes and tunnels. Without it on slabs (pass 4, #4176) a steady
     // 0.28 m river in a 3D-only channel ran a self-sustained odd-even slosh of 8 cm rms in its levels and 0.46 m/s in its
     // velocities (Swe3Channel.SlabFlowSmooth), and scene F's seam stood 13.8 mm high. Vertically only full cells mix (a
     // slab over falling water or air must not be dragged).
     //
-    // Pass d (#4176): the sideways mix of slabs (not both full) is biharmonic, not the Laplacian above. The Laplacian
+    // Sideways the mix is biharmonic, not that Laplacian: of slabs since pass d (#4176), of full cells since S0Front: with the
+    // Laplacian between full cells a 4 m deep lake ran out through a 3 m trench with a front 24% late at 20 m. The Laplacian
     // (1/16 per substep at 1 m cells and 25 ms substeps: a viscosity of 2.5 m^2/s) damped smooth velocity gradients
     // too, and so the real flow: scene F's chamber filled at 268 s (197 s without it; a weir estimate for the 2 x 2 m
     // sinkhole, 0.3 m of head over its 8 m rim, gives 2.2 m^3/s of capacity, so it should swallow the whole 1 m^3/s
