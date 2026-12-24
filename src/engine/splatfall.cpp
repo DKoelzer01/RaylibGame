@@ -180,7 +180,7 @@ struct Flight { float nearest = 1e9f, farthestX = -1e9f, deepest = 1e9f, atHalfX
 Flight Fly(Point p, const Field& f) {
     Flight r;
     float n[3];
-    while (p.age >= 0 && r.seconds < 8.0f) {
+    while (p.age >= 0 && r.seconds < 14.0f) {
         if (p.px > 0.1f && p.pz < 5.0f && p.pz > 1.0f) r.nearest = std::min(r.nearest, f.Sample(p.px, p.py, p.pz, n));
         r.deepest = std::min(r.deepest, f.Sample(p.px, p.py, p.pz, n));
         r.farthestX = std::max(r.farthestX, p.px);

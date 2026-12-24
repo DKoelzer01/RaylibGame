@@ -14,7 +14,7 @@ uniform float uDt;   // one step, s
 uniform int uSteps;
 
 const float kGravity = 9.81, kSkinM = 0.03, kWetM = 0.15, kAdhere = 0.2, kFriction = 0.08, kMinFilmM = 0.005,
-            kMaxFrictionRate = 12.0, kBreak = 0.12, kReachM = 1.5, kMaxAgeS = 6.0, kFarM = 0.5;
+            kMaxFrictionRate = 12.0, kBreak = 0.12, kReachM = 1.5, kMaxAgeS = 12.0, kFarM = 0.5;
 
 float at(ivec3 c) { return sd[(c.z * uSize.y + c.y) * uSize.x + c.x]; }
 

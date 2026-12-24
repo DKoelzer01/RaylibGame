@@ -24,7 +24,7 @@ constexpr float kMinFilmM = 0.005f, kMaxFrictionRate = 12.0f;
 constexpr float kBreak = 0.12f;    // GUESS: sideways noise, per metre fallen and m/s
 constexpr float kReachM = 1.5f;    // the first limit on how far out of the lip face a point flies (user ruling)
 constexpr float kBehindM = 0.3f;   // points start this far behind the lip face, on the river
-constexpr float kMaxAgeS = 6.0f;
+constexpr float kMaxAgeS = 12.0f;
 constexpr float kStepS = 1.0f / 120.0f;
 constexpr float kFarM = 0.5f;      // the rock field is clamped to this distance
 
