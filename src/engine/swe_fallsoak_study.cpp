@@ -1,0 +1,109 @@
+// STUDY (not for merge, #4176): the S0 test spot's basin and fall rebuilt without the world: which 3D cells speed up first.
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "swe_tier.h"
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+using namespace swe;
+namespace {
+struct Var { std::string name; int cflp = 400, dt = 25000, ten = 50; bool seamMom = true, share = false; double q = 3.3258, level = 12.8, deep = 10.0; };
+double BedM(double x, double y, const Var& v) {          // m over the box floor (611 m)
+    if (x > 16.0) return 21.46 + 0.17 * std::fabs(y);
+    const double r = std::hypot(x + 2.0, y), west = 9.1 + 0.08 * (x + 64.0) + 0.1 * std::max(0.0, std::fabs(y) - 4.0);
+    const double cap = r >= 18.0 ? 12.8 + 0.5 * (r - 18.0) : 12.8 - v.deep * (1.0 - (r / 18.0) * (r / 18.0));
+    return std::min(west, cap);
+}
+void RunVar(const Var& v, double minutes) {
+    FILE* out = std::fopen(("/cache/soak4176/syn-" + v.name + ".txt").c_str(), "w");
+    if (!out) return;
+    std::setvbuf(out, nullptr, _IOLBF, 0);
+    constexpr int n = 128;
+    Terrain3 t(n, n, 32);
+    std::vector<double> bed((size_t)n * n);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const double b = BedM(i + 0.5 - 64, j + 0.5 - 64, v);
+            bed[(size_t)j * n + i] = b;
+            for (int k = 0; k < std::min(32, (int)b); ++k) t.set(i, j, k, true);
+            if (v.share) t.setBedUm(i, j, (int64_t)(b * 1e6));
+        }
+    Config c2; c2.nx = c2.ny = n;
+    c2.edge[West] = Edge::ManningOutflow; c2.edgeSlopeE6[West] = 20000;
+    Config3 c3; c3.cflPressurePermille = v.cflp; c3.maxSubstepUs = v.dt; c3.tensionPermille = v.ten; c3.seamMomentum = v.seamMom;
+    Hybrid h(c2, c3, t, TierConfig{});
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const double x = i + 0.5 - 64, y = j + 0.5 - 64;
+            if (std::hypot(x + 2, y) < 18.0 && x < 16 && bed[(size_t)j * n + i] < v.level)
+                h.setDepthUm(i, j, (int32_t)((v.level - bed[(size_t)j * n + i]) * 1e6));
+            if (i == 126 && std::fabs(y) < 4) h.setSourceMm3s(i, j, (int64_t)(v.q * 1e9 / 8));
+        }
+    h.evaluate();
+    int re = -1, crossed = 0; double worst = 0;
+    for (int64_t s = 1; s <= (int64_t)(minutes * 2400); ++s) {
+        h.tick();
+        if (h.rebuilds() != re) {
+            re = h.rebuilds();
+            for (int b = 0; b < h.boxCount(); ++b) std::fprintf(out, "BOX t %.3f re %d b%d x%+d y%+d %d %d %d\n", s / 40.0, re, b, h.boxX(b) - 64, h.boxY(b) - 64, h.cells(b)->nx(), h.cells(b)->ny(), h.cells(b)->nz());
+        }
+        if (s % 4) continue;
+        double fa = 0, fs = 0, ke = 0, kz = 0, over = 0, under = 0, gap = 0; int A[4] = {}, S[4] = {};
+        for (int b = 0; b < h.boxCount(); ++b) {
+            const Cells& q = *h.cells(b);
+            for (int k = 0; k < q.nz(); ++k) for (int j = 0; j < q.ny(); ++j) for (int i = 0; i < q.nx(); ++i) {
+                const double f = q.fillUm(i, j, k) * 1e-6;
+                if (f < 0.01) continue;
+                double w[3]; for (int a = 0; a < 3; ++a) w[a] = q.velE9(i, j, k, a) * 1e-9;
+                const double sp = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                if (sp > fa) { fa = sp; A[0] = b; A[1] = i; A[2] = j; A[3] = k; }
+                if (k < 12 && !q.supported(i, j, k)) gap += f;       // unsupported water below the lake's level
+                if (!q.supported(i, j, k)) continue;
+                ke += 0.5 * f * sp * sp; kz += 0.5 * f * w[2] * w[2];
+                if (sp > fs) { fs = sp; S[0] = b; S[1] = i; S[2] = j; S[3] = k; }
+                if (k + 1 < q.nz() && q.fillUm(i, j, k + 1) > 0) { over = std::max(over, f - q.openUm(i, j, k) * 1e-6); under = std::min(under, f - q.openUm(i, j, k) * 1e-6); }
+            }
+        }
+        const bool cross = h.boxCount() && fa > worst + 1.0 && fa > 5.0 && s > 1200 && crossed < 8;
+        if (h.boxCount() && (s % 400 == 0 || cross))
+            std::fprintf(out, "P t %.1f fast %.2f x%+d y%+d k%d f %d | sup %.2f x%+d y%+d k%d f %d | KE %.2f z %.2f over %.4f under %.4f air %.2f | cfl %lld vol3 %.2f 2D %.2f mass %lld\n", s / 40.0, fa,
+                h.boxX(A[0]) + A[1] - 64, h.boxY(A[0]) + A[2] - 64, A[3], h.cells(A[0])->fillUm(A[1], A[2], A[3]), fs, h.boxX(S[0]) + S[1] - 64, h.boxY(S[0]) + S[2] - 64, S[3], h.cells(S[0])->fillUm(S[1], S[2], S[3]),
+                ke, kz, over, under, gap, (long long)h.cells(0)->cflLimitUs(), h.cells(0)->totalUm() * 1e-6, h.g.totalUm() * 1e-6, (long long)h.massErrorUm());
+        if (cross || (s % 2400 == 0 && h.boxCount())) {
+            if (cross) { ++crossed; worst = fa; }
+            const Cells& q = *h.cells(cross ? A[0] : 0);
+            const int bi = cross ? A[0] : 0, ci = cross ? A[1] : 62 - h.boxX(0), cj = cross ? A[2] : 64 - h.boxY(0);
+            for (int d = 0; d < 5; ++d) {
+                const int i = ci + (d == 1) - (d == 2), j = cj + (d == 3) - (d == 4);
+                if (i < 0 || j < 0 || i >= q.nx() || j >= q.ny()) continue;
+                for (int k = q.nz() - 1; k >= 0; --k)
+                    if (q.fillUm(i, j, k) > 0)
+                        std::fprintf(out, "  C%d x%+d y%+d k%d f %d sup %d H %.3f v %.3f %.3f %.3f\n", d, h.boxX(bi) + i - 64, h.boxY(bi) + j - 64, k, q.fillUm(i, j, k), (int)q.supported(i, j, k), q.headUm(i, j, k) * 1e-6,
+                            q.velE9(i, j, k, 0) * 1e-9, q.velE9(i, j, k, 1) * 1e-9, q.velE9(i, j, k, 2) * 1e-9);
+                if (!cross) break;
+            }
+        }
+    }
+    std::fprintf(out, "END\n");
+    std::fclose(out);
+}
+} // namespace
+TEST(SweFallSoak, DISABLED_Study) {
+    const double m = std::getenv("SOAK_MIN") ? std::atof(std::getenv("SOAK_MIN")) : 7.0;
+    std::vector<Var> vs(6);
+    vs[0].name = "base";
+    vs[1].name = "cflp200"; vs[1].cflp = 200;
+    vs[2].name = "noseammom"; vs[2].seamMom = false;
+    vs[3].name = "nofall"; vs[3].q = 0;
+    vs[4].name = "share"; vs[4].share = true;
+    vs[5].name = "deep5"; vs[5].deep = 5.0;
+    std::vector<std::thread> th;
+    for (const Var& v : vs) th.emplace_back([&v, m] { RunVar(v, m); });
+    for (auto& x : th) x.join();
+}
+#endif
