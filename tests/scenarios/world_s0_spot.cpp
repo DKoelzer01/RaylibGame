@@ -93,7 +93,7 @@ void DumpColumn(ScenarioCtx& c, const swe::Hybrid& h, int b, int i, int j, const
     char l[300];
     for (int k = q.nz() - 1; k >= 0; --k) {
         if (q.solid(i, j, k) || (!q.fillUm(i, j, k) && k > 1 && !q.fillUm(i, j, k - 1))) continue;
-        snprintf(l, sizeof l, "PCOL %s x%+d y%+d k%d fill %d share %d sup %d head %.3f v %.3f %.3f %.3f tx %d ty %d tz %d", tag, h.boxX(b) + i - 80, h.boxY(b) + j - 80, k, q.fillUm(i, j, k),
+        snprintf(l, sizeof l, "PCOL %s x%+d y%+d k%d fill %d share %d sup %d head %.3f v %.3f %.3f %.3f tx %d ty %d tz %d", tag, h.boxX(b) + i - 64, h.boxY(b) + j - 64, k, q.fillUm(i, j, k),
                  q.shareUm(i, j, k), (int)q.supported(i, j, k), (double)q.headUm(i, j, k) * 1e-6, q.velE9(i, j, k, 0) * 1e-9, q.velE9(i, j, k, 1) * 1e-9, q.velE9(i, j, k, 2) * 1e-9,
                  q.transferXUm(i, j, k), q.transferYUm(i, j, k), q.transferZUm(i, j, k));
         c.note(l);
@@ -106,7 +106,7 @@ void Probe(ScenarioCtx& c, Run& r) {
     if (h.rebuilds() != lastRe) {
         lastRe = h.rebuilds();
         for (int b = 0; b < h.boxCount(); ++b) {
-            snprintf(l, sizeof l, "PBOX t %.3f rebuild %d box %d x%+d y%+d size %d %d %d", r.ticks / 40.0, lastRe, b, h.boxX(b) - 80, h.boxY(b) - 80, h.cells(b)->nx(), h.cells(b)->ny(), h.cells(b)->nz());
+            snprintf(l, sizeof l, "PBOX t %.3f rebuild %d box %d x%+d y%+d size %d %d %d", r.ticks / 40.0, lastRe, b, h.boxX(b) - 64, h.boxY(b) - 64, h.cells(b)->nx(), h.cells(b)->ny(), h.cells(b)->nz());
             c.note(l);
         }
     }
@@ -130,8 +130,8 @@ void Probe(ScenarioCtx& c, Run& r) {
     if (r.ticks % 400 == 0 || cross) {
         const int64_t sub = h.boxCount() ? h.cells(0)->substeps() : 0;
         snprintf(l, sizeof l, "PROBE t %.3f fast %.2f at x%+d y%+d k%d fill %d sup %d | sup %.2f at x%+d y%+d k%d fill %d | KE %.2f KEz %.2f full %d over %lld under %lld | cfl us %lld subs %lld share %.4f g2 %.2f", r.ticks / 40.0, fa,
-                 h.boxX(A[0]) + A[1] - 80, h.boxY(A[0]) + A[2] - 80, A[3], h.cells(A[0])->fillUm(A[1], A[2], A[3]), (int)h.cells(A[0])->supported(A[1], A[2], A[3]),
-                 fs, h.boxX(S[0]) + S[1] - 80, h.boxY(S[0]) + S[2] - 80, S[3], h.cells(S[0])->fillUm(S[1], S[2], S[3]), ke, kz, full, (long long)over, (long long)under,
+                 h.boxX(A[0]) + A[1] - 64, h.boxY(A[0]) + A[2] - 64, A[3], h.cells(A[0])->fillUm(A[1], A[2], A[3]), (int)h.cells(A[0])->supported(A[1], A[2], A[3]),
+                 fs, h.boxX(S[0]) + S[1] - 64, h.boxY(S[0]) + S[2] - 64, S[3], h.cells(S[0])->fillUm(S[1], S[2], S[3]), ke, kz, full, (long long)over, (long long)under,
                  (long long)h.cells(0)->cflLimitUs(), (long long)(sub - sub0), LakeShare(r), r.fast2);
         c.note(l); sub0 = sub;
     }
@@ -145,7 +145,7 @@ void Probe(ScenarioCtx& c, Run& r) {
         }
     }
     if (r.ticks % 1200 == 0 && h.boxCount()) {
-        const int i = 80 - 4 - h.boxX(0), j = 80 - h.boxY(0);
+        const int i = 64 - 4 - h.boxX(0), j = 64 - h.boxY(0);
         if (i >= 0 && j >= 0 && i < h.cells(0)->nx() && j < h.cells(0)->ny()) DumpColumn(c, h, 0, i, j, "deep");
     }
 }
