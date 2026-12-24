@@ -6,6 +6,16 @@
 in vec3 fragPosition;
 uniform vec3 viewPos;   // the main camera (render space), not the light's
 uniform float fadeEnd;  // the draw distance of this variant (0: no fade)
+in float fragCard;
+in vec3 fragLocal;
+// (#6038) An integer hash, the same on every GPU. As trees.fs.
+float foliageHash(vec3 p)
+{
+    uvec3 c = uvec3(ivec3(floor(p)));
+    uint h = c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 void main()
 {
     if (fadeEnd > 0.0) {
@@ -15,4 +25,5 @@ void main()
         vec2 cell = floor(gl_FragCoord.xy);
         if (fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715)))) > fade) discard; // (#4860) as trees.fs
     }
+    if (fragCard > 0.5 && foliageHash(floor(fragLocal * 5.0) + vec3(11.0)) < 0.35) discard; // leaf-card holes, as trees.fs:115
 }
