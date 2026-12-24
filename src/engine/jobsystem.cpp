@@ -254,8 +254,6 @@ TEST(JobSystem, CpuThreadsCapsWorkerCount) {
 #endif
 }
 
-// (#4089 follow-up) The play loading budget scale is pure: pin the values main.cpp multiplies into
-// the 20 s / 90 s budgets.
 TEST(CpuThreads, ReadsACgroupCpuQuota) { // (#2824)
     EXPECT_EQ(CpuQuotaCpus("600000 100000\n"), 6);
     EXPECT_EQ(CpuQuotaCpus("150000 100000"), 2) << "a part of a CPU rounds up";
@@ -264,6 +262,8 @@ TEST(CpuThreads, ReadsACgroupCpuQuota) { // (#2824)
     EXPECT_EQ(CpuQuotaCpus(""), 0) << "no cgroup file";
 }
 
+// (#4089 follow-up) The play loading budget scale is pure: pin the values main.cpp multiplies into
+// the 20 s / 90 s budgets.
 TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
     EXPECT_DOUBLE_EQ(LoadBudgetScale(1), 8.0);
     EXPECT_DOUBLE_EQ(LoadBudgetScale(2), 4.0);
