@@ -60,6 +60,8 @@ void Step(Point& p, const Field& f, float dt) {
     if (p.age < 0) return;
     float n[3];
     float d = f.Sample(p.px, p.py, p.pz, n);
+    // Standing on something (a ledge's top just below): that holds the water, not the face behind it, so a corner lets go.
+    if (float below[3]; f.Sample(p.px, p.py, p.pz - kWetM, below) < kSkinM && below[2] > 0.7f) std::copy(below, below + 3, n);
     const float h = std::max(p.filmM, kMinFilmM);
     const float w = std::clamp(1.0f - (d - kSkinM) / (kWetM - kSkinM), 0.0f, 1.0f);
     // Only where gravity would pull the water off: on rock facing up it lies anyway, and a pull there would pin it in a corner.

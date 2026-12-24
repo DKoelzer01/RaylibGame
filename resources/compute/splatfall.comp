@@ -46,6 +46,8 @@ void main() {
     for (int s = 0; s < uSteps; ++s) {
         vec3 n;
         float d = rock(p, n);
+        vec3 nb;
+        if (rock(p - vec3(0.0, 0.0, kWetM), nb) < kSkinM && nb.z > 0.7) n = nb; // standing on a ledge: a corner lets go
         float w = clamp(1.0 - (d - kSkinM) / (kWetM - kSkinM), 0.0, 1.0);
         float steep = 1.0 - max(n.z, 0.0);
         v -= n * (kAdhere / h * w * steep * steep * uDt);
