@@ -258,7 +258,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         const float s = Scale();
         const int fs = (int)(26 * s);
         const char* const lines[] = { TextFormat("Switch \"%s\" to old water?", e->name.c_str()),
-                                      "Water that moved while new water was on may be missing, or be there twice.",
+                                      "Water that moved while the new water was on may be missing or show up twice.",
                                       "The save is backed up first." };
         for (int i = 0; i < 3; ++i) DrawText(lines[i], (GetScreenWidth() - MeasureText(lines[i], fs)) / 2, (int)(GetScreenHeight() * 0.38f + i * 40 * s), fs, kText);
         bool changed = false;
@@ -1041,12 +1041,19 @@ MenuResult Menu_Main() {
         saveScroll = std::clamp(saveScroll - GetMouseWheelMove(), 0.0f, std::max(0.0f, (float)saves.size() - 7.0f));
         const int first = (int)saveScroll;
         bool changed = false;
+        // (#6067) With an "Old water" button the rows widen: by the button, and by what the longest name and date need.
+        float oldW = 0.0f, longest = 0.0f;
+        for (const SaveEntry& v : saves) {
+            if (v.s0) oldW = 158.0f * s;
+            longest = std::max(longest, (float)MeasureText(TextFormat("%s   %s", v.name.c_str(), v.when.c_str()), (int)(58.0f * s * 0.45f)));
+        }
+        const float wide = oldW > 0.0f ? oldW + std::max(0.0f, longest + (24.0f - 520.0f) * s) : 0.0f;
         for (int i = first; i < (int)saves.size() && i < first + 7; ++i) {
             const SaveEntry& e = saves[i];
             // The row: the save (click to load), then Rename, Copy and Delete (#279).
-            const Rectangle row = Row(i - first, 820.0f, 0.32f);
+            const Rectangle row = Row(i - first, 820.0f + wide / s, 0.32f);
             const float sw = 92.0f * s, gap = 8.0f * s;
-            const float ow = e.s0 ? 150.0f * s + gap : 0.0f; // (#6067)
+            const float ow = e.s0 ? oldW : 0.0f; // (#6067)
             const Rectangle main = { row.x, row.y, row.width - 3 * (sw + gap) - ow, row.height };
             const Rectangle bRen = { main.x + main.width + gap + ow, row.y, sw, row.height }, bCopy = { bRen.x + sw + gap, row.y, sw, row.height }, bDel = { bCopy.x + sw + gap, row.y, sw, row.height };
             if (renaming == e.name) { // the name being typed

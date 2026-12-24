@@ -13,7 +13,8 @@ extern int gameState; // main.cpp: 0 the main menu, 3 the New World screen
 
 namespace {
 const char* const kName = "zz s0 menu";
-std::string SavePath() { return std::string("saves/") + kName + ".sav"; }
+const char* const kLongName = "zz s0 menu with the longest name allowed"; // 40 characters: the row has to widen for it
+std::string SavePath(const char* name = kName) { return std::string("saves/") + name + ".sav"; }
 struct St { long at = -1; } st;
 bool Settled(ScenarioCtx& c, long frames) {
     if (st.at < 0) st.at = c.frame;
@@ -46,7 +47,8 @@ SCENARIO("ui/s0-menu") {
         gameState = 0;
         std::error_code ec;
         std::filesystem::create_directories("saves", ec);
-        if (FILE* f = fopen(SavePath().c_str(), "w")) { fputs("RAYLIBGAME_SAVE 13\nwater_s0 1\n", f); fclose(f); }
+        for (const char* n : { kName, kLongName })
+            if (FILE* f = fopen(SavePath(n).c_str(), "w")) { fputs("RAYLIBGAME_SAVE 13\nwater_s0 1\n", f); fclose(f); }
         Menu_TestLoadPage("");
         return true;
     });
@@ -60,7 +62,7 @@ SCENARIO("ui/s0-menu") {
         if (!Settled(c, 10)) return false;
         c.shot("load-confirm", 100.0);
         std::error_code ec;
-        std::filesystem::remove(SavePath(), ec);
+        for (const char* n : { kName, kLongName }) std::filesystem::remove(SavePath(n), ec);
         return true;
     });
 }
