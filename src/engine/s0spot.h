@@ -21,6 +21,7 @@
 class JobSystem;
 class Planetoid;
 class Scene;
+struct TerrainEdit;
 
 namespace s0spot {
 
@@ -74,6 +75,10 @@ public:
     // the glue's SetColumns and ColumnAt below for this box
     swe::ColumnsDone SetColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     bool ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const;
+    // the columns (j * nx + i) with their middle within reachM of local, seen along up; none when the sphere is wholly
+    // over the box's top or under its floor
+    void ColumnsNear(Vector3 local, float reachM, std::vector<int>& out) const;
+    Vector3 ColumnDir(int i, int j) const; // body-local unit direction of the column's middle
     const s0snap::Snapshot& snapshot() const { return snap; }
     const s0snap::Snapshot& previous() const { return prev; } // the tick before, for drawing to blend
     const Inputs& inputs() const { return in; }
@@ -130,6 +135,19 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
 // The box's column over a body-local point and the point's height over the box floor, um. False: not over the box.
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm);
+// (#5863) Terrain edits reach the water here. TerrainEdited only notes the strokes (AfterTerrainEdits calls it);
+// SendEditedColumns, called by Frame, rescans the columns they can have changed from the body's edits as they are now
+// (s0terrain::ScanColumn) and gives them to SetColumns, at most maxColumns a call, the longest waiting first. Columns of a
+// call that left an opening shut are sent again after kShutRetryTicks, the wait doubling, kShutRetries times; then not
+// until another stroke there. Without a spot or a build on this body, nothing.
+constexpr int kColumnsPerFrame = 8; // a scan is about 0.15 ms a column (-O1, loaded sandbox)
+constexpr int kShutRetryTicks = 40;
+constexpr int kShutRetries = 5;
+struct SendStats { int columns = 0; double scanMs = 0, setMs = 0; }; // the last call that sent any
+SendStats LastSend();
+void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
+swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns = kColumnsPerFrame);
+int WaitingColumns(); // noted and not yet sent
 // (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
 // kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
 constexpr int kPartCellsPerFrame = 2000;
