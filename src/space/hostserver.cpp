@@ -4583,6 +4583,21 @@ bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, fl
     CreditKill(session, netId, drops, gear);
     return true;
 }
+// (#3675) A joined player's spell on a creature: it lands, and its Arcane XP events go to their SkillState.
+void Host_SpellHitCreature(uint32_t session, uint64_t netId, const DamageEvent& e) {
+    const int creature = Animals_FindNet(netId);
+    if (creature < 0) return;
+    // (#3355) read before the hit: after a kill the creature is gone.
+    const std::string speciesId = Animals_SpeciesOf(creature).first;
+    const bool elite = Animals_EliteOf(creature) != 0;
+    const float hpBefore = Animals_HealthOf(creature); double paid = Animals_XpPaidOf(creature);
+    float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
+    Animals_SpeciesStats(speciesId, maxHp, walk, run);
+    float dealt = 0.0f;
+    const bool killed = Host_HitCreature(session, netId, e, &dealt);
+    for (const SkillXpEvent& ev : SkillPlay_SpellHitEvents(e.type, maxHp, killed, speciesId, elite, dealt, hpBefore, &paid)) RemoteXp(session, ev.event.c_str(), ev.n);
+    if (!killed) Animals_SetXpPaid(creature, paid);
+}
 // (#3433) A joined player's shot on a creature (gRemoteShotHit): their shot perks scale the hit, then it lands and its XP events
 // go to their SkillState.
 void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage) {
