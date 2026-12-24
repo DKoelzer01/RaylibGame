@@ -90,6 +90,8 @@ const WindowStats& Window();
 void EndFrame();
 inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
 
+inline bool gProbeOn = false;   // TEMPORARY (#6025): set by the dam capture scenario
+inline int64_t gProbeT0 = -1;   // tick at the break; -1: not yet
 // Box metres to body-local (s0spot::Spot::At's inverse for the spot's).
 DVec3 Local(const Source& src, float bx, float by, float bz);
 

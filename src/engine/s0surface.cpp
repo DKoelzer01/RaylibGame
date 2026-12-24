@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <set>
@@ -741,6 +742,54 @@ Buffers Pack(const Source& src, const Mesh& m) {
     return b;
 }
 
+// TEMPORARY (#6025): front of the solver's water and of the mesh built from the same snapshot, box m, flow towards -x.
+struct ProbeRow { float solver, vAny, v2cm, line, line2cm; };
+ProbeRow gProbe[3];
+int64_t gProbeMeshTick = -1;
+bool gProbeShown = false;
+
+void Probe(const s0snap::Snapshot& s, const Mesh& m) {
+    constexpr float kEnd = 38.0f; // the dam wall's downstream face; 38 means no water below it
+    const float cx = 0.5f * s.nx, cy = 0.5f * s.ny;
+    for (int r = 0; r < 3; ++r) {
+        const int y0 = (r - 1) * 3, j = s.ny / 2 + y0;
+        ProbeRow p{ kEnd, kEnd, kEnd, kEnd, kEnd };
+        for (int i = 0; i < s.nx / 2 + (int)kEnd; ++i)
+            if (s.at(i, j).depthM >= kMinDepthM) { p.solver = i - cx; break; }
+        const float ly = y0 + 0.5f + cy; // the bed line: the middle of that row of columns
+        for (size_t t = 0; t + 2 < m.verts.size(); t += 3) {
+            float hx[3], hd[3];
+            int n = 0;
+            for (int k = 0; k < 3; ++k) {
+                const Vertex &a = m.verts[t + k], &b = m.verts[t + (k + 1) % 3];
+                const float x = a.x - cx, vy = a.y - cy;
+                if (x < kEnd && vy >= y0 - 0.5f && vy <= y0 + 1.5f) {
+                    p.vAny = std::min(p.vAny, x);
+                    if (a.depth >= kMinDepthM) p.v2cm = std::min(p.v2cm, x);
+                }
+                if ((a.y - ly) * (b.y - ly) <= 0 && a.y != b.y) {
+                    const float f = (ly - a.y) / (b.y - a.y);
+                    hx[n] = a.x + f * (b.x - a.x) - cx;
+                    hd[n] = a.depth + f * (b.depth - a.depth);
+                    ++n;
+                }
+            }
+            for (int u = 0; u < n; ++u) {
+                if (hx[u] >= kEnd) continue;
+                p.line = std::min(p.line, hx[u]);
+                if (hd[u] >= kMinDepthM) p.line2cm = std::min(p.line2cm, hx[u]);
+                for (int w = 0; w < n; ++w)
+                    if (hd[u] < kMinDepthM && hd[w] >= kMinDepthM) {
+                        const float x = hx[u] + (hx[w] - hx[u]) * (kMinDepthM - hd[u]) / (hd[w] - hd[u]);
+                        if (x < kEnd) p.line2cm = std::min(p.line2cm, x);
+                    }
+            }
+        }
+        gProbe[r] = p;
+    }
+    gProbeMeshTick = s.tick;
+}
+
 void Upload(const Source& src, bool isWindow) {
     const s0snap::Snapshot& s = *src.snap;
     // (#6014) The falls' sheets as space/waterfalls.cpp builds them, with their hold over short gaps. It draws them for
@@ -753,6 +802,7 @@ void Upload(const Source& src, bool isWindow) {
     std::vector<fallstrands::Sheet> sheets;
     if (!isWindow) sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed);
     const Mesh m = Build(src, &sheets);
+    if (!isWindow) Probe(s, m);
     gTiles = m.tiles;
     gMesh.vertexCount = (int)m.verts.size();
     gMesh.triangleCount = gMesh.vertexCount / 3;
@@ -798,6 +848,19 @@ const WindowStats& Window() { return gStats; }
 
 void EndFrame() {
     if (!On()) return; // nothing draws: s0world is left alone
+    if (gProbeOn) { // TEMPORARY (#6025): one line per drawn frame
+        static long frame = 0;
+        const s0spot::Spot* spot = s0spot::Active();
+        const int64_t now = spot ? spot->snapshot().tick : -1;
+        const ProbeRow &a = gProbe[1], &l = gProbe[0], &r = gProbe[2];
+        fprintf(stderr, "FRONT %ld %s drawn %d snapTick %lld meshTick %lld lag %lld sinceBreak %.3f solver %.3f vAny %.3f v2cm %.3f line %.3f line2cm %.3f "
+                "gapAny %.3f gap2cm %.3f gapLine %.3f gapLine2cm %.3f | y-3 %.3f %.3f %.3f | y+3 %.3f %.3f %.3f\n",
+                ++frame, gProbeT0 < 0 ? "hold" : "wave", (int)gProbeShown, (long long)now, (long long)gProbeMeshTick, (long long)(now - gProbeMeshTick),
+                gProbeT0 < 0 ? -1.0 : (double)(now - gProbeT0) * 0.025, a.solver, a.vAny, a.v2cm, a.line, a.line2cm,
+                a.vAny - a.solver, a.v2cm - a.solver, a.line - a.solver, a.line2cm - a.solver,
+                l.solver, l.vAny - l.solver, l.v2cm - l.solver, r.solver, r.vAny - r.solver, r.v2cm - r.solver);
+        gProbeShown = false;
+    }
     s0world::SetDrawn(gWindowDrawn);
     gStats.frames += gWindowDrawn;
     gWindowDrawn = false;
@@ -839,6 +902,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         gWindowDrawn |= shown;
         gStats.missed += !shown;
     }
+    gProbeShown |= shown && !isWindow;
     if (!shown) return;
     active = true;
     model = body.localModel(Anchor(src), ctx.renderOrigin);
