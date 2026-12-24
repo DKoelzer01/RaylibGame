@@ -80,6 +80,75 @@ uint64_t SpotHash(const s0terrain::Spot& sp) {
     add(sp.edge, sizeof sp.edge); add(sp.edgeSlopeE6, sizeof sp.edgeSlopeE6);
     return h;
 }
+
+// STUDY (not for merge): what the 3D water does before it speeds up.
+double envD(const char* n, double d) { const char* e = getenv(n); return e ? atof(e) : d; }
+double CellSpeed(const swe::Cells& c, int i, int j, int k) {
+    double v2 = 0.0;
+    for (int a = 0; a < 3; ++a) { const double v = (double)c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+    return std::sqrt(v2);
+}
+void DumpColumn(ScenarioCtx& c, const swe::Hybrid& h, int b, int i, int j, const char* tag) {
+    const swe::Cells& q = *h.cells(b);
+    char l[300];
+    for (int k = q.nz() - 1; k >= 0; --k) {
+        if (q.solid(i, j, k) || (!q.fillUm(i, j, k) && k > 1 && !q.fillUm(i, j, k - 1))) continue;
+        snprintf(l, sizeof l, "PCOL %s x%+d y%+d k%d fill %d share %d sup %d head %.3f v %.3f %.3f %.3f tx %d ty %d tz %d", tag, h.boxX(b) + i - 64, h.boxY(b) + j - 64, k, q.fillUm(i, j, k),
+                 q.shareUm(i, j, k), (int)q.supported(i, j, k), (double)q.headUm(i, j, k) * 1e-6, q.velE9(i, j, k, 0) * 1e-9, q.velE9(i, j, k, 1) * 1e-9, q.velE9(i, j, k, 2) * 1e-9,
+                 q.transferXUm(i, j, k), q.transferYUm(i, j, k), q.transferZUm(i, j, k));
+        c.note(l);
+    }
+}
+void Probe(ScenarioCtx& c, Run& r) {
+    static int lastRe = -1; static double worst = 0.0; static int crossed = 0; static int64_t sub0 = 0;
+    const swe::Hybrid& h = *r.h;
+    char l[400];
+    if (h.rebuilds() != lastRe) {
+        lastRe = h.rebuilds();
+        for (int b = 0; b < h.boxCount(); ++b) {
+            snprintf(l, sizeof l, "PBOX t %.3f rebuild %d box %d x%+d y%+d size %d %d %d", r.ticks / 40.0, lastRe, b, h.boxX(b) - 64, h.boxY(b) - 64, h.cells(b)->nx(), h.cells(b)->ny(), h.cells(b)->nz());
+            c.note(l);
+        }
+    }
+    double fa = 0.0, fs = 0.0; int A[4] = {}, S[4] = {};
+    double ke = 0.0, kz = 0.0; int full = 0; int64_t over = 0, under = 0;
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const swe::Cells& q = *h.cells(b);
+        for (int k = 0; k < q.nz(); ++k) for (int j = 0; j < q.ny(); ++j) for (int i = 0; i < q.nx(); ++i) {
+            if (q.fillUm(i, j, k) < kWetUm) continue;
+            const double v = CellSpeed(q, i, j, k);
+            if (v > fa) { fa = v; A[0] = b; A[1] = i; A[2] = j; A[3] = k; }
+            if (!q.supported(i, j, k)) continue;
+            const double w = q.velE9(i, j, k, 2) * 1e-9, m = q.fillUm(i, j, k) * 1e-6;
+            ke += 0.5 * m * v * v; kz += 0.5 * m * w * w;
+            if (v > fs) { fs = v; S[0] = b; S[1] = i; S[2] = j; S[3] = k; }
+            const int64_t d = q.fillUm(i, j, k) - q.openUm(i, j, k);
+            if (k + 1 < q.nz() && q.fillUm(i, j, k + 1) > 0) { ++full; over = std::max(over, d); under = std::min(under, d); }
+        }
+    }
+    const bool cross = fa > worst + 1.0 && fa > 5.0 && crossed < 8;
+    if (r.ticks % 400 == 0 || cross) {
+        const int64_t sub = h.boxCount() ? h.cells(0)->substeps() : 0;
+        snprintf(l, sizeof l, "PROBE t %.3f fast %.2f at x%+d y%+d k%d fill %d sup %d | sup %.2f at x%+d y%+d k%d fill %d | KE %.2f KEz %.2f full %d over %lld under %lld | cfl us %lld subs %lld share %.4f g2 %.2f", r.ticks / 40.0, fa,
+                 h.boxX(A[0]) + A[1] - 64, h.boxY(A[0]) + A[2] - 64, A[3], h.cells(A[0])->fillUm(A[1], A[2], A[3]), (int)h.cells(A[0])->supported(A[1], A[2], A[3]),
+                 fs, h.boxX(S[0]) + S[1] - 64, h.boxY(S[0]) + S[2] - 64, S[3], h.cells(S[0])->fillUm(S[1], S[2], S[3]), ke, kz, full, (long long)over, (long long)under,
+                 (long long)h.cells(0)->cflLimitUs(), (long long)(sub - sub0), LakeShare(r), r.fast2);
+        c.note(l); sub0 = sub;
+    }
+    if (cross) {
+        ++crossed; worst = fa;
+        const swe::Cells& q = *h.cells(A[0]);
+        DumpColumn(c, h, A[0], A[1], A[2], "fast");
+        for (int d = 0; d < 4; ++d) {
+            const int a = A[1] + (d == 0) - (d == 1), b = A[2] + (d == 2) - (d == 3);
+            if (a >= 0 && b >= 0 && a < q.nx() && b < q.ny()) DumpColumn(c, h, A[0], a, b, "near");
+        }
+    }
+    if (r.ticks % 1200 == 0 && h.boxCount()) {
+        const int i = 64 - 4 - h.boxX(0), j = 64 - h.boxY(0);
+        if (i >= 0 && j >= 0 && i < h.cells(0)->nx() && j < h.cells(0)->ny()) DumpColumn(c, h, 0, i, j, "deep");
+    }
+}
 } // namespace
 
 SCENARIO("world/s0-spot") {
@@ -260,7 +329,15 @@ SCENARIO("world/s0-spot") {
         swe::Config c2;
         c2.nx = nx; c2.ny = ny;
         for (int k = 0; k < 4; ++k) { c2.edge[k] = sp.edge[k]; c2.edgeSlopeE6[k] = sp.edgeSlopeE6[k]; }
-        run.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, sp.rock, swe::TierConfig{});
+        run.h = std::make_unique<swe::Hybrid>(c2, [] {
+            swe::Config3 q;
+            q.cflPressurePermille = (int)envD("P_CFLP", q.cflPressurePermille);
+            q.maxSubstepUs = (int)envD("P_DT", q.maxSubstepUs);
+            q.tensionPermille = (int)envD("P_TEN", q.tensionPermille);
+            q.fallFix = envD("P_FIX", 0) != 0;
+            q.seamMomentum = envD("P_SEAMMOM", 1) != 0;
+            return q;
+        }(), sp.rock, swe::TierConfig{});
         swe::Hybrid& h = *run.h;
         run.js = std::make_unique<JobSystem>();
         h.setJobs(run.js.get());
@@ -282,6 +359,7 @@ SCENARIO("world/s0-spot") {
         for (int t = 0; t < 40 && r.ticks < r.want; ++t) {
             r.h->tick();
             ++r.ticks;
+            if (r.ticks % 4 == 0) Probe(c, r);
             if (r.ticks % 8 == 0 || r.ticks == r.want) { Speeds(r); r.worstMassUm = std::max(r.worstMassUm, std::abs(r.h->massErrorUm())); }
         }
         if (r.ticks % 2400 == 0 || r.ticks == r.want) {

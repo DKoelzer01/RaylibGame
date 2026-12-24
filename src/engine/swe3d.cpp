@@ -720,13 +720,24 @@ void Cells::passFaces(int j) {
             int64_t vRef = (int64_t)s * e.vel[a];
             if (fcell > 0 && sup[ci]) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
-                i128 sp = 0; int64_t sf = 0;
+                static const int bound = std::getenv("P_BOUND") ? std::atoi(std::getenv("P_BOUND")) : 0; // STUDY: 1 energy, 2 return flow, 3 both, 9 no shear
+                i128 sp = 0; int64_t sf = 0, back = INT64_MAX;                   // back: the slowest inward speed in the column
                 for (int kk = k0; kk < k1; ++kk) {
                     const size_t q = c0 + (size_t)kk * lay;
                     if (sol[q] || f[q] <= 0) continue;
                     sp += p[a][q]; sf += f[q];
+                    if (sup[q]) back = std::min<int64_t>(back, s * (p[a][q] / f[q]));
                 }
-                if (sf > 0) vRef += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+                if (sf > 0 && bound != 9) {
+                    const int64_t mean = s * (int64_t)(sp / sf), u2 = vRef;
+                    int64_t shear = s * (p[a][ci] / fcell) - mean;
+                    if ((bound & 2) && shear > 0) shear = std::min(shear, std::max<int64_t>(0, mean - back));
+                    vRef += shear;
+                    if ((bound & 1) && shear > 0) {
+                        const int64_t u = u2 / 1000, dh = std::max<int64_t>(0, e.head - H[ci]);  // um/s, um
+                        vRef = std::min(vRef, std::max(u2, 1000 * (int64_t)ISqrt((uint64_t)(u * u + 2 * 9810000ll * dh))));
+                    }
+                }
             }
             cIn = (int64_t)DivI128((i128)cIn * D + L * vRef, D + L);
         }
