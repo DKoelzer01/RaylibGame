@@ -228,6 +228,13 @@ public:
     int64_t worstMoveErrorUm() const { return worstErr; } // largest |massErrorUm| seen right after a swap
 
 private:
+    // (#6047) One place a river leaves by: side, the middle of its columns along it, and every open column of that side
+    // nearest to it (window column, generated depth). What left beyond the river's flow is credited by what each passed.
+    struct Exit {
+        int side = 0, p = 0;
+        std::vector<std::pair<int32_t, int64_t>> cols;
+        uint64_t passed = 0, over = 0; // sums of Rating over ticks: all, and over the generated depth's
+    };
     struct Built {
         int ox = 0, oy = 0;
         std::unique_ptr<swe::Hybrid> h;
@@ -249,7 +256,7 @@ private:
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
-        std::vector<std::array<int, 2>> exits; // (#6047) side and place along it: where a river leaves
+        std::vector<Exit> exits;      // (#6047) where rivers leave
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
         struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
@@ -371,7 +378,7 @@ private:
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
     std::vector<uint8_t> river;                  // window * window, with wall
-    std::vector<std::array<int, 2>> exits;       // see Built
+    std::vector<Exit> exits;                     // see Built
     // (#6047) the window ledger's left and sourced at the last tick, and what left by the exits beyond the river's flow
     int64_t seenLeftUm = 0, seenSourcedUm = 0, exitUm = 0;
     std::vector<Built::Land> land;               // (#6047) see Built
