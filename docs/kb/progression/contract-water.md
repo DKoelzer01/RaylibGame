@@ -52,8 +52,8 @@ persistent-slot tick (`RAYLIBGAME_CPU_SLOTS`, off by default) keeps no readout, 
 (no `Fluid::Pour` yet; `Alchemy_EssenceKind` is reserved).
 
 **Steam in pipes** (#5966, `BuildSteamNets` in `factory.cpp`): the factory reuses the same pipe cells. A face-joined set
-touching a water pump, outlet, essence vessel or fluid input hatch carries no steam. Steam is not stored or saved. The
-only consumer is the `SteamUser` interface (`SteamNetFor`); no part in the game makes one yet, and engines draw by contact.
+touching a water pump, outlet, essence vessel, mana mixer, infusion coil or fluid input hatch carries no steam. Steam
+is not stored or saved. The only consumer is the `SteamUser` interface (`SteamNetFor`); no part in the game makes one yet, and engines draw by contact.
 
 **Promises.** Progression: main thread only, `Take`'s return value, integers to the sim. Water: `Take` returns what
 will be taken; a `Pour` is queued for a later step (`water.contract-gameplay-queries`).
