@@ -1417,18 +1417,18 @@ struct TreeSystem::BatchWork {
     Vector3 sun{};
     struct Tile { std::shared_ptr<const TreeTileInstances> draw; Vector3 centre; };
     std::vector<Tile> tiles;
-    std::vector<float> bufs[kTreeMeshes][kTreeSets][2]; // keep their capacity between rebuilds
+    std::vector<float> bufs[kTreeMeshes][kTreeSets][kTreeLods]; // keep their capacity between rebuilds
 };
 
 TreeSystem::~TreeSystem() {
     shared->alive = false;
     for (int s = 0; s < kTreeSets; ++s)
-        for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+        for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) {
             if (vao[s][slot]) rlUnloadVertexArray(vao[s][slot]);
             if (vbo[s][slot]) rlUnloadVertexBuffer(vbo[s][slot]);
         }
     for (int s = 0; s < kTreeSets; ++s) {
-        for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+        for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) {
             if (culledVao[s][slot]) rlUnloadVertexArray(culledVao[s][slot]);
             if (culledVbo[s][slot]) rlUnloadVertexBuffer(culledVbo[s][slot]);
         }
@@ -1648,7 +1648,7 @@ float Trees_NearDistance() {
 // Sorts every instance into its mesh's, detail level's and shadow set's buffer. A job: reads only `w`.
 static void SortBatch(TreeSystem::BatchWork& w) {
     PROFILE_SCOPE("trees: batch sort");
-    for (auto& m : w.bufs) for (auto& s : m) { s[0].clear(); s[1].clear(); }
+    for (auto& m : w.bufs) for (auto& s : m) for (int lod = 0; lod < kTreeLods; ++lod) s[lod].clear();
     // Set 0: everything drawn (to the draw distance). Sets 1 and 2: the shadow casters for the far (+-200 m) and
     // near (+-32 m) cascades, only the trees within reach of their boxes (with room for long low-sun shadows and
     // the 40 m the camera may move before the next rebuild): the shadow passes drew the whole 2 km forest twice,
@@ -1670,7 +1670,7 @@ static void SortBatch(TreeSystem::BatchWork& w) {
                 const float x = (float)(in[k] - w.anchor.x), y = (float)(in[k + 1] - w.anchor.y), z = (float)(in[k + 2] - w.anchor.z);
                 const float d2 = x * x + y * y + z * z;
                 if (d2 > reach * reach) continue;
-                const int lod = d2 < nearD * nearD ? 0 : 1;
+                const int lod = TreeLodForDistance(d2, nearD);
                 const float inst[8] = { x, y, z, in[k + 3], in[k + 4], in[k + 5], in[k + 6], in[k + 7] };
                 // Casters: near the sun axis through the camera (the cascades' boxes are centred there and run along it);
                 // without a sun direction yet, by distance from the camera.
@@ -1746,7 +1746,7 @@ void TreeSystem::finishBatch() {
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
         const auto& buf = bufs[mesh];
         for (int s = 0; s < kTreeSets; ++s)
-            for (int lod = 0; lod < 2; ++lod) {
+            for (int lod = 0; lod < kTreeLods; ++lod) {
                 const int slot = mesh + lod * kTreeMeshes;
                 const int n = (int)(buf[s][lod].size() / 8);
                 count[s][slot] = n;
@@ -1786,12 +1786,12 @@ namespace {
 
 int TreeSystem::visibleInstances() const {
     if (!cmdBuf[0][cmdCur[0]]) return -1;
-    GLuint cmds[2 * kTreeMeshes][4];
+    GLuint cmds[kTreeLods * kTreeMeshes][4];
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[0][cmdCur[0]]); // the slot the view's last cull wrote
     glGetBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     int n = 0;
-    for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) if (count[0][slot]) n += (int)cmds[slot][1];
+    for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) if (count[0][slot]) n += (int)cmds[slot][1];
     return n;
 }
 
@@ -1810,7 +1810,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
     // #292: the main view culls on the GPU first (all slots), then draws each slot's visible instances indirectly.
     const bool gpuCull = ctx.frustum && TreeCullReady() && (set == 0 || TreeShadowCullOn());
     if (gpuCull) {
-        constexpr int kCmds = 2 * kTreeMeshes;
+        constexpr int kCmds = kTreeLods * kTreeMeshes;
         GLuint cmds[kCmds][4];
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;
@@ -1877,7 +1877,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         if (hiz) { glActiveTexture(GL_TEXTURE0 + kHizUnit); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0); }
         glUseProgram(ctx.treeShader->id);
     }
-    for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+    for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) {
         if (!count[set][slot]) continue;
         const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes, v = VariantOfTreeMesh(mesh);
         if (onlyLod >= 0 && lod != onlyLod) continue;
