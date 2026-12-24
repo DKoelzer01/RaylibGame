@@ -59,7 +59,7 @@ SCENARIO("world/ruin-gate") {
         c.check("the site query finds it", Structures_NearestSite(*c.body, S.g.at, 100.0f, at, set) && set == S.g.name, set);
         Inventory inv;
         std::string missing;
-        c.check("repair does nothing at it", Structures_InteractRift(c.world, *c.body, S.g.start, S.g.at, 30.0f, inv, missing) == RiftRepairResult::NotNear);
+        c.check("repair does nothing at it", Structures_InteractRift(*c.body, S.g.start, S.g.at, 30.0f, inv, missing) == RiftRepairResult::NotNear);
         RiftTravel travel;
         c.check("travel does nothing at it", Structures_TravelRift(*c.body, S.g.start, S.g.at, 30.0f, inv, travel) == RiftTravelResult::NotNear);
         return true;

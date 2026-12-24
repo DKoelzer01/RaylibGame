@@ -497,11 +497,14 @@ void DrawShapeGhost(const Scene& world, const Planetoid& body, const Plot& p, co
 // (#3859 slice 1) The rift arch's outlines: within kRiftOutline of an unrepaired end that stands, each cell not filled
 // shows its piece's shape, faint in its material's colour; a wrong block there is red with crosses (not by colour alone).
 constexpr float kRiftOutline = 30.0f; // m: the reach of E at a rift end
+constexpr const char* kRiftKeystoneFalls = "The keystone falls: fill the rest of the arch first";
+constexpr const char* kRiftUnfilled = "The arch is not complete";
 constexpr const char* kRiftHint = "Quartz and amethyst line pockets in solid rock, 8 m down or more; amethyst in limestone, sandstone or basalt.";
 struct RiftOutline { uint64_t body = 0; RiftArch arch; };
 std::vector<RiftOutline> riftOutlines; // as of the last UpdateRiftOutlines
 std::string riftHover;                 // the outline under the crosshair: "Post: Quartz block"
 bool riftHint = false;                 // the player lacks blocks for a shown arch
+std::string riftWhole;                 // a filled, unlit arch: what to do, or the relics lacking
 
 // (#3859) A joined client's copy of the built rift ends, as the server last sent them: read before a press or an answer is
 // handled and for the outlines (applied here, not on receipt, so a test's client in a host's process changes nothing of the host's).
@@ -533,6 +536,7 @@ void UpdateRiftOutlines(Scene& world) {
     riftOutlines.clear();
     riftHover.clear();
     riftHint = false;
+    riftWhole.clear();
     if (gNetRole == NetRole::Client && gNetClient) SyncRiftRepaired(*gNetClient);
     Planetoid* body = player.nearest;
     if (!body || ship.piloted) return;
@@ -550,6 +554,10 @@ void UpdateRiftOutlines(Scene& world) {
         if (Structures_RiftArch(*body, start, k, o.arch)) {
             for (const RiftPiece& rp : o.arch.pieces)
                 if (rp.state != RiftCell::Right && rp.part.material < BuildMaterialCount()) ++missing[GetBuildMaterial(rp.part.material).item];
+            if (std::all_of(o.arch.pieces.begin(), o.arch.pieces.end(), [](const RiftPiece& rp) { return rp.state == RiftCell::Right; })) {
+                const std::string lack = Structures_RiftMissing(*body, start, k, inventory);
+                riftWhole = lack.empty() ? "The arch is whole: press E" : "The arch is whole. You need: " + lack;
+            }
             riftOutlines.push_back(std::move(o));
         }
     }
@@ -578,7 +586,7 @@ void UpdateRiftOutlines(Scene& world) {
                 best = rc.distance;
                 const std::string item = rp.part.material < BuildMaterialCount() ? GetBuildMaterial(rp.part.material).item : "";
                 const ItemDef* def = itemDB.find(item);
-                riftHover = TextFormat("%s: %s", PartName(rp.part.type), def ? def->name.c_str() : item.c_str());
+                riftHover = TextFormat("%s: %s", rp.keystone ? "keystone (place last)" : PartName(rp.part.type), def ? def->name.c_str() : item.c_str());
                 if (!riftHover.empty()) riftHover[0] = (char)toupper((unsigned char)riftHover[0]); // part names are lower case
             }
         }
@@ -608,6 +616,7 @@ void DrawRiftOutlines(Scene& world) {
 void DrawRiftHUD() {
     const int cx = GetScreenWidth() / 2;
     if (!riftHover.empty()) DrawText(riftHover.c_str(), cx - MeasureText(riftHover.c_str(), 20) / 2, GetScreenHeight() / 2 + 34, 20, RAYWHITE);
+    if (!riftWhole.empty()) DrawText(riftWhole.c_str(), cx - MeasureText(riftWhole.c_str(), 18) / 2, GetScreenHeight() - 208, 18, RAYWHITE);
     if (riftHint) DrawText(kRiftHint, cx - MeasureText(kRiftHint, 18) / 2, GetScreenHeight() - 184, 18, SKYBLUE);
 }
 } // namespace
@@ -742,6 +751,12 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         Audio_Play(Sfx::Error, 0.5f);
         return false;
     }
+    // (#3859) The rift arch's keystone falls while the rest is not right: not placed, not charged.
+    if (charge && Net_IsAuthority() && Structures_RiftKeystoneEarly(body, plot, part)) {
+        GameUI_Toast(kRiftKeystoneFalls);
+        Audio_Play(Sfx::Dig, 0.6f, 0.6f);
+        return false;
+    }
     const char* item = PartItem(part);
     // (#900) A claim banner claims its ground for the placer's team here too, as a server does for a joined player (or it
     // is refused, nothing spent: over the budget, or over another team's claim).
@@ -768,6 +783,12 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
     BuildTool_CountArcaneTable(part);
+    // (#3859) the last piece of a rift arch repairs it: the placer's relics, once
+    if (int end = -1; charge && Net_IsAuthority() && Structures_RiftAfterPlace(body, plot, inventory, &end) == RiftRepairResult::Repaired) {
+        if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(body, end, plot.origin);
+        GameUI_Toast("Rift repaired");
+        Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+    }
     if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
     if (IsMachine(part.type) && part.material > 0) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
     return true;
@@ -865,6 +886,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (!gPrimaryLatch.allows(in.down(Act::Primary))) { breakHeld = std::min(breakHeld, 0.0f); breakPart = -1; return; } // (#895: not after a break, until pressed again)
     if (const Contraption* drive = Contraption_Find(body->netId, hitPlot->id, part); drive && drive->state != kContraptionIdle) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The drive is holding a moving load"); return; } // (#3839)
     if (PartUnbreakable(hitPlot->parts[part])) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast(GateLocked(hitPlot->parts[part]) ? "Locked: it needs a dungeon key" : hitPlot->parts[part].type == PartType::Lever ? "The lever will not come loose" : "The portcullis is too heavy to break: look for a lever"); return; } // (#1641) a vault door, a portcullis or a lever: not broken
+    if (Structures_RiftStump(*body, *hitPlot, part)) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The old stone will not come loose"); return; } // (#3859)
     if (hitPlot != breakPlot || part != breakPart) { breakPlot = hitPlot; breakPart = part; breakHeld = std::max(breakHeld, 0.0f); }
     breakHeld += GameFrameTime();
     if (breakHeld < BreakHold()) return;
@@ -892,6 +914,15 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
             if (!drops.empty()) GameUI_Toast(("It breaks open: " + what).c_str());
         }
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
+        // (#3859) a filled, unlit rift arch that lost a piece drops its keystone, back to the breaker
+        if (const int key = gNetRole != NetRole::Client ? Structures_RiftKeystoneLoose(*body, *hitPlot) : -1; key >= 0) {
+            const Part stone = hitPlot->parts[key];
+            if (hitPlot->remove(key)) {
+                if (!terrainTool.creative) inventory.add(PartItem(stone), PartCostCount(stone.type));
+                GameUI_Toast("The keystone falls");
+                Audio_Play(Sfx::Dig, 0.6f, 0.6f);
+            }
+        }
     }
     breakPart = -1;
     breakHeld = -0.15f;
@@ -1329,6 +1360,7 @@ RiftOutlineStats BuildTool_TestRiftOutlines() {
     }
     st.hover = riftHover;
     st.hint = riftHint;
+    st.whole = riftWhole;
     return st;
 }
 int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
@@ -1402,15 +1434,16 @@ static void ShowRiftResults(Scene& world) {
             std::string missing;
             if (Planetoid* body = Planetoid::findNet(m.body)) if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) {
                 SyncRiftRepaired(*gNetClient);
-                missing = Structures_RiftMissing(world, *body, field->findSpawnDir(body->seed), m.end, inventory);
+                missing = Structures_RiftMissing(*body, field->findSpawnDir(body->seed), m.end, inventory);
             }
             GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
         }
         case NetRiftCode::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
         case NetRiftCode::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
         case NetRiftCode::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
-        case NetRiftCode::Unfilled: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
-        default: Audio_Play(Sfx::Error, 0.5f); break; // (NotNear; KeystoneDropped comes with the puzzle)
+        case NetRiftCode::Unfilled: GameUI_Toast(kRiftUnfilled); Audio_Play(Sfx::Error, 0.5f); break;
+        case NetRiftCode::KeystoneDropped: if (own) GameUI_Toast(kRiftKeystoneFalls); Audio_Play(Sfx::Dig, 0.6f, 0.6f); break;
+        default: Audio_Play(Sfx::Error, 0.5f); break; // (NotNear)
         }
     }
 }
@@ -1463,8 +1496,10 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Vector3 start{ 0, 1, 0 }; // the body's start, as StartOf caches it in game
         if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) start = field->findSpawnDir(body->seed);
         if (gNetRole == NetRole::Client && gNetClient) SyncRiftRepaired(*gNetClient);
-        switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
-        case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        switch (Structures_InteractRift(*body, start, me, 30.0f, inventory, missing)) {
+        case RiftRepairResult::Repaired:
+            if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(*body, Structures_RiftEndAt(*body, start, me, 30.0f), DVec3(me));
+            GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
             RiftTravel travel;
@@ -1484,7 +1519,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             }
             break;
         }
-        case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::Unfilled: GameUI_Toast(kRiftUnfilled); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::HostOnly: { // a joined client: the server decides, RiftResult answers
             const int end = Structures_RiftEndAt(*body, start, me, 30.0f);
             const NetRiftOp op = Structures_RiftEndRepaired(body->name, end) ? NetRiftOp::Travel : NetRiftOp::Complete;
