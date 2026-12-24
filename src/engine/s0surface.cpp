@@ -132,7 +132,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             else if (surf[ahead] < surf[q]) open = 1.0f - fill[ahead];
             const float back = (1.0f - fillOf(q, onSlope(q, behind))) * open;
             cover = std::min(cover, 1.0f - back);
-            pull[q][f] = back * (2.0f - fill[behind]); // and what the column behind has not yet covered
+            // TRIAL: no further back than keeps 2 cm of water within half a column of the near edge.
+            const float r = std::min(1.0f, kMinDepthM / s.col[q].depthM);
+            pull[q][f] = std::min(back * (2.0f - fill[behind]), (1.0f - r) / (2.0f - r));
         }
         part[q] = std::max(cover, 1e-3f);
     }
