@@ -13,7 +13,9 @@
 // The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring with no river
 // evens its surface with the water outside, both ways, at most to level. What leaves goes downhill from the column just
 // outside to the lowest connected columns (a hollow, standing water, or kBasinCols columns), no further than kEdgeReach
-// columns from the window; reaching a generated river or the sea it is sunk (and the sea gives it back). That water
+// columns from the window; reaching the sea it is sunk (and the sea gives it back). On a river it is held in the store over
+// the river's own water, and only that excess comes back. Where a river leaves the window, what leaves by the window beyond
+// the river's inflow (plus 1/kExitMargin) is not booked as left: it goes into the store down the river outside. That water
 // outside is kept level and its level is what the ring is compared with. No waves or momentum cross. A column outside that
 // was never visited has its generated water, and is visited once its water changes.
 //
@@ -66,7 +68,12 @@ constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds f
 // (#6047) The window's edge (GUESSES): water moves once the surfaces differ by this; how far from the window it goes and how
 // many columns one level water outside holds; and what one tick may add to those and walk downhill, so no step is long.
 constexpr int64_t kEvenUm = 20000;
-constexpr int kEdgeReach = 64, kBasinCols = 4096, kJoinsPerTick = 256, kWalkPerTick = 256;
+constexpr int kEdgeReach = 64, kBasinCols = 4096, kJoinsPerTick = 256;
+// No new walk downhill from the ring starts once a tick has walked this far; a started one finishes, and pour's own walks and
+// the exits' are not held back.
+constexpr int kWalkPerTick = 256;
+// What leaves by a river's exit beyond the window's inflow and 1/kExitMargin more goes into the store, kExitUm at a time.
+constexpr int64_t kExitMargin = 20, kExitUm = 200000;
 constexpr int kEdgeSlices = 4; // a tick takes every kEdgeSlices-th ring column
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
@@ -241,6 +248,7 @@ private:
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
+        std::vector<std::array<int, 2>> exits; // (#6047) side and place along it: where a river leaves
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
         struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
@@ -296,7 +304,7 @@ private:
     };
     struct Basin {
         int64_t level = 0;
-        bool river = false, sea = false; // a sink: no columns of its own
+        bool sea = false;                // a sink: no columns of its own
         std::vector<int32_t> cells;
         std::vector<int64_t*> um;        // each cell's water in the store; null until it first changes
         std::vector<int64_t> at;         // the level each cell's water is written up to (flush)
@@ -362,6 +370,9 @@ private:
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
     std::vector<uint8_t> river;                  // window * window, with wall
+    std::vector<std::array<int, 2>> exits;       // see Built
+    // (#6047) the window ledger's left and sourced at the last tick, and what left by the exits beyond the river's flow
+    int64_t seenLeftUm = 0, seenSourcedUm = 0, exitUm = 0;
     std::vector<Built::Land> land;               // (#6047) see Built
     // The water outside, found again after anything else changed it (a cache of the store: not saved).
     std::vector<std::unique_ptr<Basin>> basins;  // null: given up
