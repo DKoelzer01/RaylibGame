@@ -1,4 +1,6 @@
 #include <chrono>
+#include <ctime>
+void Tmp2824Gathers(double&, int&);
 #include "fluid.h"
 #include "factory.h"
 #include "animals.h"
@@ -1701,6 +1703,7 @@ void ProbeMove(const MoveReq& r, MoveRes& o) {
 }
 // Work items 0..n-1 on the main thread and up to 6 pool workers: the main thread takes items too, so it never waits on a
 // worker still busy with a chunk build, only on items already started. Late helpers find nothing left and return.
+double tmpCpu() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 template <class F> void AiParallelFor(int n, F f) {
     static const bool on = !(getenv("RAYLIBGAME_AI_THREADS") && getenv("RAYLIBGAME_AI_THREADS")[0] == '0');
     if (!on || n < 24) { for (int k = 0; k < n; ++k) f(k); return; }
@@ -1717,8 +1720,13 @@ template <class F> void AiParallelFor(int n, F f) {
     };
     const int helpers = std::min(6, n / kChunk - 1);
     for (int h = 0; h < helpers; ++h) WorldJobs().submit(-1e30f, work);
+    const auto t0 = std::chrono::steady_clock::now(); const double c0 = tmpCpu(); double g0, g1; int gn0, gn1; Tmp2824Gathers(g0, gn0);
     work();
+    const auto t1 = std::chrono::steady_clock::now(); const double c1 = tmpCpu(); Tmp2824Gathers(g1, gn1);
     while (sh->done.load() < n) std::this_thread::yield();
+    const auto t2 = std::chrono::steady_clock::now();
+    if (t2 - t0 > std::chrono::milliseconds(100)) fprintf(stderr, "TMP2824 par n %d: main work %.0f ms (cpu %.0f, gathers %d %.0f ms), wait %.0f ms\n", n,
+        std::chrono::duration<double, std::milli>(t1 - t0).count(), c1 - c0, gn1 - gn0, g1 - g0, std::chrono::duration<double, std::milli>(t2 - t1).count());
 }
 
 // An animal placed at a body-local point as it is (a cave floor), not dropped from above as Animals_Spawn does.

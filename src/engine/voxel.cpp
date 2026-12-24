@@ -1781,6 +1781,7 @@ bool PlanetField::CavesGraph() {
 }
 namespace {
 constexpr float kCaveCell = 256.0f;
+thread_local long long tmpGatherNs = 0; thread_local int tmpGathers = 0;
 constexpr int kCaveCellReach = 3;      // a passage and its branches run at most ~700 m: cells within 3 of a point can reach it
 constexpr float kCavernShare = 0.006f;  // (#1465) the share of deep (100 m+) main-passage vertices with a large cavern (GUESS)
 constexpr float kSheetShare = 0.03f;    // (#1465) the share of main-passage vertices 30-120 m down (in layered rock) with a sheet cave (GUESS)
@@ -1870,6 +1871,7 @@ constexpr CaveBandWalk kCaveBandWalk[kCaveBands] = {
 // (A walk's worst straight reach, main plus a last side passage, stays about band 0's ~750 m: inside the gather's
 // kCaveCellReach cells from its start cell.)
 thread_local long long tmpCellNs = 0; thread_local int tmpCells = 0, tmpDepth = 0;
+void Tmp2824Gathers(double& ms, int& n) { ms = tmpGatherNs / 1e6; n = tmpGathers; }
 void Tmp2824Cells(double& ms, int& n) { ms = tmpCellNs / 1e6; n = tmpCells; }
 struct TmpCellTimer { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); TmpCellTimer() { ++tmpDepth; ++tmpCells; } ~TmpCellTimer() { if (--tmpDepth == 0) tmpCellNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count(); } };
 static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsigned seed, int cx, int cy, int cz, int band = 0) {
@@ -3093,6 +3095,7 @@ static bool AlcoveSegRecord(const RiverNetwork::Fall& f, float roofBase, float p
 
 static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vector3 hi, float reach, std::vector<float>& out) {
     out.clear();
+    struct G { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~G() { tmpGatherNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count(); ++tmpGathers; } } tmpG;
     // The box's radial range: the nearest point of the box to the centre (it never holds the centre) and the farthest corner.
     const Vector3 near = { std::clamp(0.0f, lo.x, hi.x), std::clamp(0.0f, lo.y, hi.y), std::clamp(0.0f, lo.z, hi.z) };
     const float boxRlo = Vector3Length(near);
