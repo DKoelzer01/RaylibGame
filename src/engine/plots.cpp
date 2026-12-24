@@ -103,6 +103,7 @@ constexpr const char* kPartSaveNames[] = {
     "TreeFarm", // (#4325) appended
     "Bearing", // (#3839) appended
     "GantryShaft", "GantryCarriage", // (#3839) appended
+    "SawHead", // (#6060) appended
     "SteamTurbine", "Alternator", // (#5966) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
@@ -209,6 +210,7 @@ const char* PartName(PartType t) {
         case PartType::Piston: return "piston"; // (#3839)
         case PartType::Bearing: return "bearing"; // (#3839)
         case PartType::GantryShaft: return "gantry shaft"; case PartType::GantryCarriage: return "gantry carriage"; // (#3839)
+        case PartType::SawHead: return "saw head"; // (#6060)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -370,6 +372,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Piston: return "piston"; // (#3839)
         case PartType::Bearing: return "bearing"; // (#3839)
         case PartType::GantryShaft: return "gantry_shaft"; case PartType::GantryCarriage: return "gantry_carriage"; // (#3839)
+        case PartType::SawHead: return "saw_head"; // (#6060)
         case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
         case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
@@ -553,6 +556,7 @@ static Color PartColor(PartType t) {
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
         case PartType::Bearing: return { 112, 116, 128, 255 }; // (#3839) GUESS dark iron
         case PartType::GantryShaft: return { 150, 112, 70, 255 }; case PartType::GantryCarriage: return { 132, 120, 104, 255 }; // (#3839) GUESS
+        case PartType::SawHead: return { 188, 192, 200, 255 }; // (#6060) GUESS bright steel
         case PartType::SteamTurbine: return { 98, 108, 134, 255 }; case PartType::Alternator: return { 176, 112, 72, 255 }; // (#5966) GUESS steel blue; copper
         case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
@@ -654,7 +658,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::SawHead: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
         case PartType::SteamTurbine: case PartType::Alternator: return PatMetal; // (#5966)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
@@ -728,6 +732,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Piston: // (#3839) one cell (1x1x1)
         case PartType::Bearing: // (#3839) one cell
         case PartType::GantryCarriage: // (#3839) one cell
+        case PartType::SawHead: // (#6060) one full cell: the load walks into it
         case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat: // (#3775) one cell each
             out.push_back({ { 0, 0, 0 }, full }); break;
         case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: case PartType::GantryShaft: { // (#1269) the whole cell, but not "full":
@@ -3637,7 +3642,7 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
     EXPECT_EQ((int)PartType::Alternator, (int)PartType::Count - 1); // (#5966)
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 25);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 26);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {

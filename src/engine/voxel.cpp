@@ -4108,7 +4108,15 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
     float bestScore = -1e30f;
     std::vector<Vector3> spots;
     spots.reserve(12);
-    for (int attempt = 0; attempt < 4000; ++attempt) {
+    // (#2824) A kept pick skips the search too: the search alone held a join's frame 1.5 s on the main thread (-O1, loaded).
+    static std::mutex m; static std::map<std::pair<uint64_t, unsigned int>, Vector3> cache;
+    const auto key = std::make_pair(cacheVer(), seed);
+    bool kept = false;
+    if (scoreOn) {
+        std::lock_guard<std::mutex> lock(m);
+        if (const auto it = cache.find(key); it != cache.end()) { best = it->second; kept = true; }
+    }
+    for (int attempt = 0; !kept && attempt < 4000; ++attempt) {
         // Temperate band: 25-45 degrees north or south.
         const float lat = (25.0f + 20.0f * unit(rng)) * DEG2RAD * (unit(rng) < 0.5f ? 1.0f : -1.0f);
         const float lon = unit(rng) * 2.0f * PI;
@@ -4141,9 +4149,7 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         if (!scoreOn && slope < 0.01f && temperate) break;
     }
     if (scoreOn && !spots.empty()) {
-        static std::mutex m; static std::map<std::pair<uint64_t, unsigned int>, Vector3> cache;
         std::lock_guard<std::mutex> lock(m);
-        const auto key = std::make_pair(cacheVer(), seed);
         auto it = cache.find(key);
         if (it == cache.end()) {
             Vector3 pick = spots.front();
