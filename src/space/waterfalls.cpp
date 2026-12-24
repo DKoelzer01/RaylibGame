@@ -174,7 +174,6 @@ namespace {
     std::vector<int> s0Held;              // falls (indices into `falls`) S0 holds now, for the log
 
     constexpr float kPoolRiseM = 2.0f;  // water further over the foot than this is not the pool it lands in (GUESS)
-    bool s0Diag = true;
 
     // (#6014) Spray and mist off one landing face, anywhere along its metre: more with its q x drop (and fewer puffs
     // from a narrow strip, #6033). Rates GUESSED.
@@ -275,9 +274,6 @@ namespace {
                     const int j = (int)std::floor((y + (alongY ? 0.0f : out)) / snap.cellM);
                     if (i < 0 || j < 0 || i >= snap.nx || j >= snap.ny) continue;
                     const s0snap::Column& c = snap.at(i, j);
-                    if (s0Diag && k == n / 2)
-                        printf("s0foot: foot z %.2f, %d m out: column %d,%d surf %.2f depth %.2f bed %.2f\n", 0.5f * (a.z + b.z), m, i, j,
-                               c.surfM, c.depthM, c.bedM);
                     if (c.depthM > 0 && c.surfM < 0.5f * (a.z + b.z) + kPoolRiseM) level = std::max(level, c.surfM);
                 }
                 pool[k] = level;
@@ -288,7 +284,6 @@ namespace {
                 const float drop = std::max(lip.surfM - level, 0.0f);
                 s0Feet.push_back({ fr, s0surface::Local(src, x, y, level), std::min(q * drop / fallfoam::kFullPower, 1.0f), sh.share });
             }
-            s0Diag = false;
             auto put = [&](int r, int k) {
                 const size_t q = (size_t)r * (n + 1) + k;
                 // the sheet fades out into the foam instead of being cut by the water's plane
