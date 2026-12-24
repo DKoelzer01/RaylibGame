@@ -127,6 +127,7 @@ struct World::Sim {
     std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
+    s0spot::TrickleBand band; // of the snapshots this publishes
     bool s0 = false;
     int builds = -1;          // the site's moves() + rebuilds() at `generation`
     uint64_t generation = 0;
@@ -232,7 +233,7 @@ struct World::Sim {
         out.s0 = s0;
         out.ox = seenX;
         out.oy = seenY;
-        s0spot::FillSnapshot(*w, cfg.layers, out.water, detail);
+        s0spot::FillSnapshot(*w, cfg.layers, out.water, detail, &band, seenX, seenY);
         const int W = cfg.window;
         out.loaded.resize((size_t)W * W);
         out.counted.resize((size_t)W * W);
