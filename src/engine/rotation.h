@@ -27,7 +27,8 @@ namespace Rotation {
 
 // ---- Tuning (the doc's guesses, as named constants; tuned by playtest) ----
 constexpr int kMaxRpm = 256;              // no source turns faster; transmission parts carry their own limit (Node::limitRpm)
-constexpr int kWoodLimitRpm = 128;        // (#5636) wooden shafts, cogs, gearboxes and the stress gauge
+constexpr int kWoodLimitRpm = 128;        // (#5636) wooden shafts, cogs and gearboxes
+constexpr int kIronLimitRpm = 256;        // (#5636) iron ones, and the stress gauge (GUESS: it has no iron variant)
 constexpr int kMaxRatioSpan = 4096;       // fastest / slowest node of one net; beyond it the net jams (a runaway gear chain)
 constexpr int kMaxProgressPermille = 4000; // a consumer above its rated speed works faster, up to 4x
 
@@ -60,7 +61,7 @@ constexpr int kEngineSteamPerTick = 8;           // a boiler's full output (mach
 // ---- The graph (the factory rebuilds it when a plot's layout changes; per tick it updates the sources and `running`) ----
 enum class NodeKind : uint8_t { Transmission, Source, Consumer };
 // (#5636) A part with a speed limit, as the gauge names it (LimitedName). Sent over the network: append only, before Count.
-enum class Limited : uint8_t { None, WoodShaft, WoodCog, WoodLargeCog, WoodGearbox, StressGauge, Count };
+enum class Limited : uint8_t { None, WoodShaft, WoodCog, WoodLargeCog, WoodGearbox, StressGauge, IronShaft, IronCog, IronLargeCog, IronGearbox, Count };
 const char* LimitedName(Limited l); // "", "wooden shaft", ...
 struct Node {
     NodeKind kind = NodeKind::Transmission;

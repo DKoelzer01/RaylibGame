@@ -186,6 +186,13 @@ inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartTy
 inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
 inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
+// (#5636) The rotation parts that also come in iron: Part::material 1. Anything else is wood (older worlds left the build
+// tool's last shape material in the byte).
+inline bool IsMetalRotationType(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox; }
+inline bool IsIronPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 1; }
+const char* IronPartItem(PartType t);                        // "iron_shaft", ...; nullptr: it has no iron variant
+bool IronPart_ItemType(const std::string& item, PartType& t); // the reverse
+constexpr Color kIronPartColor = { 150, 156, 168, 255 };
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
 // A cell's solid shape in cell space [0,1]^3: the cube cut by up to two half-spaces

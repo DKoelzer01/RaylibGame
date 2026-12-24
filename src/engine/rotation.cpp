@@ -56,6 +56,10 @@ const char* LimitedName(Limited l) {
     case Limited::WoodLargeCog: return "wooden large cogwheel";
     case Limited::WoodGearbox: return "wooden gearbox";
     case Limited::StressGauge: return "stress gauge";
+    case Limited::IronShaft: return "iron shaft";
+    case Limited::IronCog: return "iron cogwheel";
+    case Limited::IronLargeCog: return "iron large cogwheel";
+    case Limited::IronGearbox: return "iron gearbox";
     default: return "";
     }
 }

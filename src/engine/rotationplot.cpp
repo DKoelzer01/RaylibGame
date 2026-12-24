@@ -104,16 +104,18 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
     }
     // (#5636) the speed limit of the parts that carry rotation; sources, machines and drives have none
     Rotation::Limited limited = Rotation::Limited::None;
+    const bool iron = IsIronPart(part);
     switch (part.type) {
-    case PartType::Shaft: limited = Rotation::Limited::WoodShaft; break;
-    case PartType::Cogwheel: limited = Rotation::Limited::WoodCog; break;
-    case PartType::LargeCogwheel: limited = Rotation::Limited::WoodLargeCog; break;
-    case PartType::Gearbox: limited = Rotation::Limited::WoodGearbox; break;
+    case PartType::Shaft: limited = iron ? Rotation::Limited::IronShaft : Rotation::Limited::WoodShaft; break;
+    case PartType::Cogwheel: limited = iron ? Rotation::Limited::IronCog : Rotation::Limited::WoodCog; break;
+    case PartType::LargeCogwheel: limited = iron ? Rotation::Limited::IronLargeCog : Rotation::Limited::WoodLargeCog; break;
+    case PartType::Gearbox: limited = iron ? Rotation::Limited::IronGearbox : Rotation::Limited::WoodGearbox; break;
     case PartType::StressGauge: limited = Rotation::Limited::StressGauge; break;
     default: break;
     }
+    const int rpm = iron || part.type == PartType::StressGauge ? Rotation::kIronLimitRpm : Rotation::kWoodLimitRpm;
     if (limited != Rotation::Limited::None)
-        for (Node& n : out.geom.nodes) { n.limitRpm = Rotation::kWoodLimitRpm; n.limited = limited; }
+        for (Node& n : out.geom.nodes) { n.limitRpm = rpm; n.limited = limited; }
     return true;
 }
 
@@ -258,6 +260,22 @@ TEST(RotationPlot, ATurnedPartLandsOnTheCellAskedFor) {
         ASSERT_EQ(m.geom.cells.size(), 1u);
         EXPECT_TRUE(m.geom.cells[0] == (Rotation::Cell{ 4, 5, 6 })) << "orientation " << o;
     }
+}
+
+// (#5636) Iron is material 1; any other byte (old worlds hold the build tool's last shape material) is wood.
+TEST(RotationPlot, APartsMaterialSetsItsSpeedLimit) {
+    const PartType types[] = { PartType::Shaft, PartType::Cogwheel, PartType::LargeCogwheel, PartType::Gearbox };
+    for (const PartType t : types)
+        for (const uint8_t material : { 0, 1, 2, 7 }) {
+            Part p = RotationPlot_PartAt(t, { 0, 0, 0 }, 0);
+            p.material = material;
+            RotationPartMsg m;
+            ASSERT_TRUE(RotationPlot_Describe(p, 0, m));
+            EXPECT_EQ(m.geom.nodes[0].limitRpm, material == 1 ? 256 : 128) << PartName(t) << " material " << (int)material;
+            EXPECT_EQ(std::string(Rotation::LimitedName(m.geom.nodes[0].limited)).substr(0, 4), material == 1 ? "iron" : "wood");
+        }
+    EXPECT_EQ(Describe(PartType::StressGauge, { 0, 0, 0 }).geom.nodes[0].limitRpm, 256);
+    EXPECT_EQ(Describe(PartType::Millstone, { 0, 0, 0 }).geom.nodes[0].limitRpm, 0) << "machines have none";
 }
 
 TEST(RotationPlot, PartsLieOnTheirTurnedAxis) {

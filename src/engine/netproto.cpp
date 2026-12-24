@@ -3053,6 +3053,9 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
     a.view.rotLimit = "wooden cogwheel"; // (#5636)
     EXPECT_TRUE(RoundTrip(a, b));
     EXPECT_STREQ(b.view.rotLimit, "wooden cogwheel");
+    a.view.rotLimit = "iron gearbox"; // the last of Rotation::Limited
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_STREQ(b.view.rotLimit, "iron gearbox");
 
     a.view.stressPercent = 10000;
     EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";
