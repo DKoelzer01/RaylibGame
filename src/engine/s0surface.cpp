@@ -2199,10 +2199,13 @@ TEST(S0Surface, MergedFlatTilesLeaveNoCrack) {
     EXPECT_EQ(Cracks(m, 40), 0);
     for (float y = 0.3f; y < 40; y += 0.71f) // no hole
         for (float x = 0.3f; x < 35; x += 0.67f) EXPECT_TRUE(Shows(m, x, y)) << x << "," << y;
-    // no side of a top ends inside another's side (a T-junction) along the merged tiles' grid lines
+    // no point of the mesh lies inside a side of a merged tile (a T-junction)
     std::set<std::pair<long, long>> points;
     for (const s0surface::Vertex& v : m.verts) points.insert({ std::lround(v.x * 1000), std::lround(v.y * 1000) });
-    for (const s0surface::Mesh::Tile& t : m.tiles)
+    ASSERT_EQ(m.tiles.size(), was.tiles.size());
+    for (size_t n = 0; n < m.tiles.size(); ++n) {
+        const s0surface::Mesh::Tile& t = m.tiles[n];
+        if (t.top == was.tiles[n].top) continue; // not merged: its soft columns' middles are as before
         for (int k = t.first; k < t.first + t.top; k += 3)
             for (int e = 0; e < 3; ++e) {
                 const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
@@ -2215,6 +2218,7 @@ TEST(S0Surface, MergedFlatTilesLeaveNoCrack) {
                     EXPECT_FALSE(within) << ax << "," << ay << " - " << bx << "," << by << " has " << px << "," << py;
                 }
             }
+    }
 }
 
 // Every vertex is in exactly one tile, and each tile holds its own columns only.
