@@ -376,7 +376,10 @@ void main()
     // the real shore. Clamped at 0 it covered whole triangles past the shore, and the foam ran in their 0.5-1 m stairs.
     if (fragGen > 0.5 && fragKind == 0) {
         float shore = 1.0 - smoothstep(0.03, 0.4, fragDepth);
-        float lace = wNoise(p.xz * 1.7 + vec2(time * 0.25, -time * 0.18), 34.0);
+        // (#4847) In the plane of the face's dominant axis (as waveHeight): p.xz alone streaked on the x and z cube faces.
+        vec3 an = abs(cross(dpx, dpy));
+        vec2 uv = an.x > an.y && an.x > an.z ? p.yz : (an.y > an.z ? p.xz : p.xy);
+        float lace = wNoise(uv * 1.7 + vec2(time * 0.25, -time * 0.18), 34.0);
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
