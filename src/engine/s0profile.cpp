@@ -356,6 +356,27 @@ TEST(S0Profile, AStepHoldsTheCriticalDepth) {
     EXPECT_NEAR(DepthM(p, 3.0, 10), 1.0, 0.05);
 }
 
+// Backwater behind a sill 1 m high on 2 mm/m. Over its edge the critical depth (q^2 / g)^(1/3) = 0.467 m; before it the slow depth
+// with the same energy; from there up the river the depth falls to the normal one, 0.787 m, as the equation of gradually varied
+// flow says, dy/dx = (S - n^2 q^2 / y^(10/3)) / (1 - q^2 / (g y^3)), integrated here in steps of 1 cm.
+TEST(S0Profile, BackwaterBehindASill) {
+    constexpr double S = 0.002, q = 1.0, g = 9.81, n = 0.03;
+    constexpr int kSill = 8;                                     // columns 6 and 7 are the sill
+    auto ground = [](int i) { return 3.0 + S * i; };
+    auto bed = [&](int i) { return ground(i) + (i >= 6 && i < kSill ? 1.0 : 0.0); };
+    const Profile p = Channel(bed, 3.6);
+    const double crit = std::cbrt(q * q / g), head = 1.0 + 1.5 * crit;   // over the ground before the sill
+    double y = head;
+    for (int k = 0; k < 50; ++k) y = head - q * q / (2 * g * y * y);
+    double x = kSill, worst = 0;
+    for (int i = kSill + 2; i < 62; ++i) {
+        for (; x < i; x += 0.01) y -= 0.01 * (S - n * n * q * q / std::pow(y, 10.0 / 3)) / (1 - q * q / (g * y * y * y));
+        worst = std::max(worst, std::abs(DepthM(p, bed(i), i) - y));
+        if (i % 13 == 0) std::printf("s0profile sill: %d m up, %.3f m deep, %.3f computed\n", i - kSill, DepthM(p, bed(i), i), y);
+    }
+    EXPECT_LT(worst, 0.04);
+}
+
 // 8% down to a flat pool: fast flow at (q n / sqrt(S))^(3/5) = 0.260 m, and a jump to the pool's level.
 TEST(S0Profile, ASteepReachRunsFastIntoAJump) {
     auto bed = [](int i) { return 3.0 + 0.08 * std::max(0, i - 20); };
