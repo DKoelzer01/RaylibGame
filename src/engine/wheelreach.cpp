@@ -122,8 +122,8 @@ TEST(WheelReach, AHigherDropTurnsTheSameWheelFaster) {
 }
 
 TEST(WheelReach, ATrickleTurnsItNoFasterThanItsFlow) {
-    const int river = Rpm(Channel(0.6f, 0.04f)), trickle = Rpm(Channel(0.6f, 0.04f, 0.3f, 0.4f));
-    EXPECT_LT(trickle, river); // 0.18 m^3/s through 0.75 m^2: 0.24 m/s
+    const int river = Rpm(Channel(0.6f, 0.04f)), trickle = Rpm(Channel(0.6f, 0.04f, 0.6f, 0.4f));
+    EXPECT_LT(trickle, river); // 0.36 m^3/s through 0.75 m^2: 0.48 m/s
     EXPECT_GT(trickle, 0);
 }
 
