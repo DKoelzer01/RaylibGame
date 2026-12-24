@@ -30,6 +30,7 @@ void Field::Clear() {
     std::fill(out.begin(), out.end(), (uint8_t)0);
     live = {};
     started = false;
+    cleared = true;
 }
 
 void Field::set(int i, int j, float v) {
@@ -113,11 +114,10 @@ bool Field::Update(const s0surface::Source& src) {
     const int nx = std::min(s.nx, kSide), ny = std::min(s.ny, kSide);
     const int ox = (int)std::lround(src.originX / s.cellM), oy = (int)std::lround(src.originY / s.cellM);
     const auto same = [](Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
-    bool changed = false;
-    if (started && (s.cellM != cellM || !same(src.east, east) || !same(src.up, up))) {
-        changed = !live.empty();
-        Clear();
-    }
+    // Not on every new src.generation: a move of the box changes it too.
+    if (started && (src.tick < tick || s.cellM != cellM || !same(src.east, east) || !same(src.up, up))) Clear();
+    bool changed = cleared;
+    cleared = false;
     if (!started) {
         started = true;
         tick = src.tick - kStepTicks; // the first snapshot is fed at once
@@ -128,7 +128,6 @@ bool Field::Update(const s0surface::Source& src) {
     originX = ox; originY = oy; boxNx = nx; boxNy = ny;
     cellM = s.cellM; east = src.east; up = src.up;
 
-    if (src.tick < tick) tick = src.tick - kStepTicks; // the ticks restarted
     if (src.tick - tick < kStepTicks) return changed;
     const float dt = (float)(src.tick - tick) * s0snap::kTickS;
     tick = src.tick;
@@ -191,6 +190,46 @@ TEST(FallFoam, EveryLandingColumnShowsFoam) {
             ASSERT_GE(f.bytes()[(size_t)d.lj * fallfoam::kSide + d.li], (int)(fallfoam::kShown * 255));
         }
     }
+}
+
+TEST(FallFoam, MoreWaterAndMoreFacesGiveMoreFoam) {
+    s0snap::Snapshot s = Pool();
+    Land(s, 10, 10, 0.1f); // q x drop 0.35, under kFullPower with a second face too
+    s0surface::Source src = From(s);
+    fallfoam::Field one;
+    one.Update(src);
+    EXPECT_GT(one.at(10, 10), fallfoam::kFeedMin);
+    EXPECT_LT(one.at(10, 10), 1.0f);
+    Land(s, 10, 10, 0.1f);
+    fallfoam::Field two;
+    two.Update(src);
+    EXPECT_GT(two.at(10, 10), one.at(10, 10));
+    EXPECT_LT(two.at(10, 10), 1.0f);
+}
+
+TEST(FallFoam, AnEarlierTickStartsEmpty) {
+    s0snap::Snapshot s = Pool();
+    Land(s, 10, 10);
+    s0surface::Source src = From(s);
+    src.tick = 100;
+    fallfoam::Field f;
+    f.Update(src);
+    s.drop.clear();
+    src.tick = 20;
+    EXPECT_TRUE(f.Update(src));
+    EXPECT_EQ(f.at(10, 10), 0.0f);
+    EXPECT_EQ(f.bytes()[10 * fallfoam::kSide + 10], 0);
+}
+
+TEST(FallFoam, TheFirstUpdateAfterAClearSaysUpload) {
+    s0snap::Snapshot s = Pool();
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    f.Update(src);
+    f.Clear();
+    EXPECT_FALSE(f.Update(s0surface::Source{}));
+    EXPECT_TRUE(f.Update(src));
+    EXPECT_FALSE(f.Update(src));
 }
 
 TEST(FallFoam, FadesInAboutFiveSeconds) {

@@ -24,7 +24,8 @@ public:
     Field(); // all the memory it will use
 
     // Takes the source's snapshot and tick. Columns are matched across a move of the box by src.originX, originY; another
-    // frame (up, east, cellM) starts empty. True: bytes() changed, upload it. A source without a snapshot changes nothing.
+    // frame (up, east, cellM) or an earlier tick (another filler's data) starts empty. True: upload bytes(), also the
+    // first time after a Clear(). A source without a snapshot changes nothing.
     bool Update(const s0surface::Source& src);
     void Clear();
 
@@ -47,6 +48,7 @@ private:
     std::vector<uint8_t> out;
     Rect live; // holds every column with foam
     bool started = false;
+    bool cleared = false; // by Clear(), not yet told to the caller
     int originX = 0, originY = 0, boxNx = 0, boxNy = 0;
     float cellM = 1;
     Vector3 east{}, up{};
