@@ -7704,3 +7704,15 @@ TEST(Fluid, APartialTakeReturnsWhatTheKernelRemoves) {
     WaterField::Clear();
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(S0Parts, ProbeOldWaterCountsAWheel) { // (#6008) temporary
+    Plot pl;
+    pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, -1 };
+    ASSERT_GE(pl.place(Part{ PartType::WaterWheel, { 0, 0, 0 }, 0, 0 }), 0);
+    const PlotSnap ps = BuildPlotSnap(pl);
+    int n = 0;
+    for (const Int3& c : *ps.solid) { (void)c; ++n; }
+    printf("old water: %d solid cells for a wheel\n", n);
+}
+#endif
