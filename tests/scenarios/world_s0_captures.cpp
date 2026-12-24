@@ -359,6 +359,7 @@ void TunnelScenario(ScenarioDef& s, float kX, float underLakeM, int64_t maxCells
         const s0spot::Spot& spot = *s0spot::Active();
         const float floorM = t->st.sp.floorM;
         int roofed = 0, opened = 0, shut = 0, shutAll = 0;
+        double inRock = 0.0, underLid = 0.0; // water of 2D columns over and under their lid, m3
         for (int y = t->yIn; y <= t->yOut; ++y)
             for (int i = kTi - 1; i <= kTi + 1; ++i) {
                 const int j = kHalf + y;
@@ -368,8 +369,21 @@ void TunnelScenario(ScenarioDef& s, float kX, float underLakeM, int64_t maxCells
                 const swe::RockColumns& rock = spot.water().terrain();
                 const bool isShut = rock.groundK(i, j) > scanned.groundK();
                 shutAll += isShut;
-                if (i != kTi) continue;
                 const int lid = rock.lidK(i, j);
+                const double water = (double)spot.water().columnWaterUm(i, j) * 1e-6;
+                if (y >= t->yShore && spot.water().boxAt(i, j) < 0 && lid < rock.nz) {
+                    const double room = lid - (double)spot.water().bedUm(i, j) * 1e-6;
+                    inRock += std::max(0.0, water - room);
+                    underLid += std::min(water, room);
+                }
+                if (i != kTi) { // the side columns, by the shore: is there a way round the shut ones?
+                    if (y > t->yShore + 1 || y < t->yShore - 5) continue;
+                    char l[240];
+                    snprintf(l, sizeof l, "side column x %+d y %+d: solver bed %.2f, lid %.2f%s, water %.3f m", i - kTi, y,
+                             floorM + (double)spot.water().bedUm(i, j) * 1e-6, lid < rock.nz ? (double)floorM + lid : -1.0, isShut ? " SHUT" : "", water);
+                    c.note(l);
+                    continue;
+                }
                 const bool roof = solid.size() > 1;
                 const bool open = (float)((double)solid[0].z1Um * 1e-6) + floorM < t->ground0[(size_t)(y - t->yIn)] - 0.5f;
                 roofed += roof && open;
@@ -383,6 +397,8 @@ void TunnelScenario(ScenarioDef& s, float kX, float underLakeM, int64_t maxCells
                          (double)spot.water().columnWaterUm(i, j) * 1e-6, SurfM(spot, t->st, i, j));
                 c.note(l);
             }
+        c.metric("under dry ground: 2D water below the lid", underLid, "m3");
+        c.metric("under dry ground: 2D water above the lid, in rock", inRock, "m3");
         c.metric("middle columns with an opening", opened, "");
         c.metric("middle columns with an opening under a roof", roofed, "");
         c.metric("middle columns shut", shut, "");
