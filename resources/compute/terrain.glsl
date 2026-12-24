@@ -228,7 +228,9 @@ Land landAt(vec3 dir, float fp) {
         }
     }
     l.detail = fractalLimited(N_DETAIL, 2, fp, sx, sy, sz) * 2.5 * genParams.z;
-    precise float iceCap = tSmooth(0.86, 0.92, abs(dir.y) + 0.03 * fractalLimited(N_CLIMATE, 2, fp, sx, sy, sz));
+    // (#5913) a * b + c handed to a function sits in a precise variable first (else it may be fused into an FMA).
+    precise float iceAt = abs(dir.y) + 0.03 * fractalLimited(N_CLIMATE, 2, fp, sx, sy, sz);
+    precise float iceCap = tSmooth(0.86, 0.92, iceAt);
     precise float hd = h + l.detail;
     if (iceCap > 0.0 && hd < 2.0) { hd += (2.0 - hd) * iceCap; h = hd - l.detail; }
     l.h = h;
@@ -264,7 +266,8 @@ float biomeShape(vec3 dir, float h, float fp) {
     precise float dh = 0.0;
     if (desert > 0.0 && fp < 48.0) {
         precise float warp = 2.2 * fractal(N_BIOME_JITTER, 2, x * 0.25, y * 0.25, z * 0.25);
-        precise float u = xdiv(x * 0.8 + z * 0.6, 55.0) + warp;
+        precise float along = x * 0.8 + z * 0.6;
+        precise float u = xdiv(along, 55.0) + warp;
         precise float fu = u - floor(u), tri = 1.0 - abs(2.0 * fu - 1.0), sm = tri * tri * (3.0 - 2.0 * tri);
         precise float crest = sm * sm;
         precise float swell = 0.55 + 0.45 * fractal(N_MOIST, 1, x * 6.0, y * 6.0, z * 6.0);
@@ -356,14 +359,16 @@ float rockFeature(vec3 p, float d, float surface, float fp) {
     precise float elev = surface - planetRadius;
     if (elev < 4.0) return -1e9;
     precise float best = -1e9;
-    precise float mask = tSmooth(0.5, 0.75, fractal(N_ROCK_MASK, 2, p.x, p.y, p.z) + 0.2 * tSmooth(150.0, 600.0, elev));
+    precise float maskAt = fractal(N_ROCK_MASK, 2, p.x, p.y, p.z) + 0.2 * tSmooth(150.0, 600.0, elev);
+    precise float mask = tSmooth(0.5, 0.75, maskAt);
     vec3 dir = vec3(xdiv(p.x, d), xdiv(p.y, d), xdiv(p.z, d));
     precise vec3 s = vec3(dir.x * planetRadius, dir.y * planetRadius, dir.z * planetRadius);
     if (mask > 0.0) {
         precise float n = fractal(N_ROCKS, 2, s.x, s.y, s.z);
         precise float top = (3.0 + 9.0 * mask) * (0.6 + 0.4 * snoise(s.x * 0.01, s.y * 0.01, s.z * 0.01));
         precise float ff = clamp(xdiv(h, max(top, 0.5)), 0.0, 1.0);
-        precise float thr = 0.3 - 0.06 * ff * ff + 0.04 * waveSin(h * 2.1 + n * 9.0) * (1.0 - tSmooth(0.35, 0.7, ff));
+        precise float phase = h * 2.1 + n * 9.0;
+        precise float thr = 0.3 - 0.06 * ff * ff + 0.04 * waveSin(phase) * (1.0 - tSmooth(0.35, 0.7, ff));
         precise float side = (n - thr) * 14.0;
         best = max(best, min(side, top - h) * w);
     }
@@ -482,7 +487,8 @@ float floatingIsland(vec3 p, float d) {
     precise float lateral = vlen(lat3);
     if (lateral > ir * 1.5) return -1e9;
     precise float wobble = 0.35 * fractal(N_DETAIL, 2, p.x * 0.8, p.y * 0.8, p.z * 0.8) + 0.1 * fractal(N_DETAIL, 2, p.x * 2.5, p.y * 2.5, p.z * 2.5);
-    precise float lump = fractal(N_DETAIL, 2, p.x * 2.0 + 31.0, p.y * 2.0, p.z * 2.0);
+    precise float lumpX = p.x * 2.0 + 31.0;
+    precise float lump = fractal(N_DETAIL, 2, lumpX, p.y * 2.0, p.z * 2.0);
     precise float rr = ir * (1.0 + wobble), q = clamp(xdiv(lateral, rr), 0.0, 1.0);
     precise float top = islandTop(p, q);
     precise float oq = 1.0 - q;

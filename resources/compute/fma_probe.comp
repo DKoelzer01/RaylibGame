@@ -10,20 +10,6 @@ uniform uint count;
 vec4 islandData(int i, int k) { return vec4(0.0); }
 vec4 caveSegData(int i, int k) { return vec4(0.0); }
 #define PROBE_N 8
-float splitRem(float c, float a, float b) {   // c - a * b, rounded once, for c near a * b
-    precise float p = a * b;
-    precise float ca = 4097.0 * a, cb = 4097.0 * b;
-    precise float ta = ca - a, tb = cb - b;
-    precise float ah = ca - ta, bh = cb - tb;
-    precise float al = a - ah, bl = b - bh;
-    precise float e1 = ah * bh - p;
-    precise float e2 = e1 + ah * bl;
-    precise float e3 = e2 + al * bh;
-    precise float e = e3 + al * bl;
-    precise float d = c - p;
-    precise float r = d - e;
-    return r;
-}
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= count) return;
@@ -36,7 +22,7 @@ void main() {
     uint o = i * PROBE_N;
     res[o] = q;
     res[o + 1u] = viaFma;
-    res[o + 2u] = splitRem(a, q, b);
+    res[o + 2u] = xrem(a, q, b);
     res[o + 3u] = xdiv(a, b);
     res[o + 4u] = xsqrt(abs(a));
     res[o + 5u] = sum;
