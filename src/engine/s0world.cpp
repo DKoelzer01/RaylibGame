@@ -2299,6 +2299,42 @@ void Reload(s0world::World& from, s0world::World& to, const char* name) {
     to.Restore(std::move(in));
 }
 
+// (#6047) Saved and loaded in the middle of a flood that is going into the columns outside the window, through the sidecar
+// file: every um is there, and the flood goes on exactly.
+TEST(S0World, AFloodAtTheWindowsEdgeSurvivesASaveAndALoad) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    // ground at 5 m with 3 m of water piled over the columns up to the window's east edge
+    const auto pile = [](int i, int j) {
+        Column c;
+        c.bedUm = 5000000;
+        if (i >= kMid + 16 && i < kMid + 32 && j >= kMid - 8 && j < kMid + 8) c.depthUm = 3000000;
+        return c;
+    };
+    s0world::World w(MakerOf(pile));
+    Lockstep(w, a, Player(kMid));
+    ASSERT_NE(w.site(), nullptr);
+    ASSERT_EQ(w.site()->originX() + 64, kMid + 32 - 8) << "the edge this test floods over";
+    const int edge = w.site()->originX() + 64; // the column just outside
+    for (int t = 0; t < 100; ++t) Lockstep(w, a, Player(kMid));
+    const s0sites::Site& site = *w.site();
+    ASSERT_GT(site.waterUm(edge, kMid), 0);
+    const int64_t all = site.totalUm() + site.ledger().evaporated;
+    EXPECT_EQ(site.massErrorUm(), 0);
+
+    s0world::World second(MakerOf(pile));
+    Reload(w, second, "s0world-edge.s0");
+    Lockstep(second, a, Player(kMid));
+    ASSERT_NE(second.site(), nullptr);
+    for (int t = 0; t < 100; ++t) Lockstep(second, a, Player(kMid));
+    EXPECT_EQ(second.site()->massErrorUm(), 0);
+    EXPECT_EQ(second.site()->totalUm() + second.site()->ledger().evaporated, all);
+    for (int t = 0; t < 100; ++t) Lockstep(second, a, Player(kMid + 20)); // the window moves over the flooded columns
+    EXPECT_GT(second.site()->originX() + 64, edge);
+    EXPECT_EQ(second.site()->massErrorUm(), 0);
+    EXPECT_EQ(second.site()->totalUm() + second.site()->ledger().evaporated, all);
+}
+
 // the lake, and a pit dug beside it (the source shows it after a load, as body->edits do)
 Column LakeAndPit(int i, int j) {
     Column c = Lake(i, j);

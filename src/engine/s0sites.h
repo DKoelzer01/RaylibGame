@@ -10,6 +10,11 @@
 // the job before the swap: the whole window when it is the first, else only the strip that came in (SettleStrip).
 // Water volume is exact. Single player only (NetRole::Offline).
 //
+// The window's edge (#6047): the store does not flow, but after each tick a column of the window's outer ring with no river
+// evens its surface with the column just outside, both ways, at most to level: flood water goes into the store's columns
+// and comes back from them. No waves or momentum cross, and the water goes no further than that one column until the window
+// moves. A column outside that was never visited has its generated water, and is visited once water moves.
+//
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
 // column's water; the rest is COUNTED, an integer per column (a stored column's total includes it). The simulated column
 // stands on a FLOOR of rock raised to a whole metre, about capUm - kRoomUm under the surface: the counted water is what
@@ -55,6 +60,9 @@ constexpr int kChunk = 64; // columns a side of a ColumnSource chunk
 constexpr int64_t kRoomUm = 4000000;   // a floor is set this far under the cap: room for drops and waves
 constexpr int64_t kSlackUm = 10000000; // and lowered once the water over it is this much less than it was set for
 constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds for new floors: waves cross the thresholds
+// (#6047) The surfaces across the window's edge differ by at least this before water moves (GUESSES): beside a column
+// generated dry, and beside generated water, where waves stand.
+constexpr int64_t kEvenDryUm = 20000, kEvenWetUm = 100000;
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 
@@ -180,6 +188,7 @@ public:
     int lastSettleTicks() const { return settleT; }     // the ticks the last swapped-in window was settled for
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
+    double lastEdgeMs() const { return edgeMs; }        // (#6047) the last tick's exchange over the edge (the step's thread)
     int64_t sourceRateMm3s() const { return srcRate; }   // the window's inflow
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
@@ -217,6 +226,14 @@ private:
             std::vector<swe::SolidSpan> spans() const;
         };
         std::vector<Ground> ground;   // window * window
+        // (#6047) a column just outside the window (region i, j), beside the ring column (x, y) of the window
+        struct Rim {
+            int i = 0, j = 0, x = 0, y = 0;
+            Ground ground;            // the source's, as for a window column
+            int32_t depthUm = 0;      // its generated water
+            bool river = false;
+        };
+        std::vector<Rim> rim;         // by side, then along it; none beyond the region
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
@@ -266,6 +283,7 @@ private:
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
+    void evenEdge(); // (#6047) see the top
     // at a load: per window column, the water that leaves it and the surface it had; moved aside (empties `off`)
     void pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
@@ -308,6 +326,8 @@ private:
     bool refloor = false;     // a floor no longer fits: build again
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
+    std::vector<Built::Rim> rim;                 // (#6047) the columns round the window
+    std::vector<uint8_t> river;                  // window * window, with wall
     std::vector<std::array<int, 2>> sinceBuild;  // changed while `pend` was building: it does not have them
     int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<Built::Src> srcs; // the window's
@@ -321,7 +341,7 @@ private:
     int64_t srcRate = 0;
     int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
     int badX = -1, badY = -1; // the last origin whose river did not settle: not tried again before another
-    double buildMs = 0, swapMs = 0;
+    double buildMs = 0, swapMs = 0, edgeMs = 0;
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;
