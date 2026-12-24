@@ -1669,6 +1669,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
   distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
   water site of the planet-wide version, not a separate stage.
+- Planner, revertible, 2026-12-24 (changes the line above for springs): with the old water off (user, 2026-12-24, 12:14 CST) a
+  spring under S0 is simply missing, so natural springs now hold the default in a simple version: same place and rate as
+  before, exact mass. A pump far from the player that draws and pours S0 water (#5991) and a step over about 5 cm at a window
+  move (#6058) hold it too.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
