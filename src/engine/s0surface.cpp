@@ -136,23 +136,86 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
         const float dy = (c[2].z + c[3].z - c[0].z - c[1].z) / (2 * s.cellM);
         quad[q] = Vector3Normalize({ -dx, -dy, 1.0f });
     }
-    const auto addQuad = [&](int i, int j) {
-            const size_t q = (size_t)j * nx + i;
-            Vertex v[4];
-            for (int k = 0; k < 4; ++k) {
-                v[k] = corner[q * 4 + k];
-                const int cx = i + kCx[k], cy = j + kCy[k];
-                Vector3 n{};
-                for (int m = 0; m < 4; ++m) {
-                    const int a = cx - kCx[m], b = cy - kCy[m];
-                    if (!inside(a, b)) continue;
-                    const size_t o = (size_t)b * nx + a;
-                    if (out.drawn[o] && std::fabs(corner[o * 4 + m].z - v[k].z) < 1e-3f) n = Vector3Add(n, quad[o]);
-                }
-                n = Vector3Normalize(n);
-                v[k].nx = n.x; v[k].ny = n.y; v[k].nz = n.z;
+    const auto vertex = [&](size_t q, int k) { // corner k of column q, with its normal
+        Vertex v = corner[q * 4 + k];
+        const int cx = (int)(q % nx) + kCx[k], cy = (int)(q / nx) + kCy[k];
+        Vector3 n{};
+        for (int m = 0; m < 4; ++m) {
+            const int a = cx - kCx[m], b = cy - kCy[m];
+            if (!inside(a, b)) continue;
+            const size_t o = (size_t)b * nx + a;
+            if (out.drawn[o] && std::fabs(corner[o * 4 + m].z - v.z) < 1e-3f) n = Vector3Add(n, quad[o]);
+        }
+        n = Vector3Normalize(n);
+        v.nx = n.x; v.ny = n.y; v.nz = n.z;
+        return v;
+    };
+
+    // The water's edge against dry ground, as marching squares cuts it: at a corner point (cx, cy) where the water stands over
+    // the ground beside it, the drawn columns round it (bit m: column (cx - kCx[m], cy - kCy[m])). One: its corner is cut off.
+    // Three, or two across: each other column gets the corner of its square. So a staircase of columns has a straight edge.
+    // 0: leave the corner square (the box's edge, a cliff's face, a step, or no ground under the water there).
+    const auto edge = [&](int cx, int cy) {
+        int mask = 0;
+        float lo = 1e9f, hi = -1e9f, low = 1e9f, high = -1e9f; // of the water's levels, and of the dry ground
+        for (int m = 0; m < 4; ++m) {
+            const int a = cx - kCx[m], b = cy - kCy[m];
+            if (!inside(a, b)) return 0;
+            const size_t o = (size_t)b * nx + a;
+            if (out.drawn[o]) {
+                mask |= 1 << m;
+                lo = std::min(lo, level[o]);
+                hi = std::max(hi, level[o]);
+            } else {
+                if (film[o]) return 0;
+                low = std::min(low, out.ground[o]);
+                high = std::max(high, out.ground[o]);
             }
-            for (int k : { 0, 1, 3, 0, 3, 2 }) out.verts.push_back(v[k]);
+        }
+        return mask && high < lo && hi - low <= kJoinM ? mask : 0;
+    };
+    const auto single = [](int mask) { return mask && !(mask & (mask - 1)); };
+    const auto mid = [](Vertex a, const Vertex& b) {
+        for (auto f : { &Vertex::x, &Vertex::y, &Vertex::z, &Vertex::nx, &Vertex::ny, &Vertex::nz, &Vertex::depth, &Vertex::velX,
+                        &Vertex::velY })
+            a.*f = 0.5f * (a.*f + b.*f);
+        return a;
+    };
+
+    // A drawn column's square, less the corners cut off it.
+    const auto addTop = [&](int i, int j) {
+        constexpr int ring[4] = { 0, 1, 3, 2 };
+        const size_t q = (size_t)j * nx + i;
+        std::vector<Vertex> p;
+        const auto put = [&](const Vertex& v) { // two cut corners meet in the middle of their side
+            if (p.empty() || p.back().x != v.x || p.back().y != v.y) p.push_back(v);
+        };
+        for (int r = 0; r < 4; ++r) {
+            const int k = ring[r];
+            const Vertex v = vertex(q, k);
+            if (!single(edge(i + kCx[k], j + kCy[k]))) { put(v); continue; }
+            put(mid(v, vertex(q, ring[(r + 3) % 4])));
+            put(mid(v, vertex(q, ring[(r + 1) % 4])));
+        }
+        if (p.front().x == p.back().x && p.front().y == p.back().y) p.pop_back();
+        for (size_t t = 2; t < p.size(); ++t)
+            for (const Vertex& v : { p[0], p[t - 1], p[t] }) out.verts.push_back(v);
+    };
+    // The corners of a dry column's square that the water beside it reaches into, each along that water's own edges.
+    const auto addEdge = [&](int i, int j) {
+        for (int k = 0; k < 4; ++k) {
+            const int cx = i + kCx[k], cy = j + kCy[k], mask = edge(cx, cy);
+            if (!mask || (mask & (1 << k)) || single(mask)) continue;
+            if (!(mask & (1 << (k ^ 1))) || !(mask & (1 << (k ^ 2)))) continue;
+            const auto at = [&](int m) { return (size_t)(cy - kCy[m]) * nx + cx - kCx[m]; };
+            const int ka = k ^ 1, kb = k ^ 2; // the columns across this one's sides along y and along x
+            const Vertex a = vertex(at(ka), ka), b = vertex(at(kb), kb);
+            const Vertex ma = mid(a, vertex(at(ka), ka ^ 2)), mb = mid(b, vertex(at(kb), kb ^ 1));
+            const bool turn = k == 1 || k == 2;
+            for (const Vertex& v : { a, turn ? ma : mb, turn ? mb : ma }) out.verts.push_back(v);
+            if (std::fabs(a.z - b.z) > 1e-3f) // the two differ at the corner: close the slit
+                for (const Vertex& v : { a, mb, b }) out.verts.push_back(v);
+        }
     };
 
     // Walls: neighbours average different columns round a shared corner, so their edges can part there, not only at a step.
@@ -192,19 +255,23 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
             t.first = (int)out.verts.size();
             const auto each = [&](const auto& add) {
                 for (int j = tj; j < std::min(ny, tj + kTile); ++j)
-                    for (int i = ti; i < std::min(nx, ti + kTile); ++i)
-                        if (out.drawn[(size_t)j * nx + i]) add(i, j);
+                    for (int i = ti; i < std::min(nx, ti + kTile); ++i) add(i, j, (size_t)j * nx + i);
             };
-            each([&](int i, int j) {
-                addQuad(i, j);
-                ++t.quads;
+            int columns = 0; // with a top
+            each([&](int i, int j, size_t q) {
+                const size_t before = out.verts.size();
+                if (out.drawn[q]) addTop(i, j);
+                else if (!film[q]) addEdge(i, j);
+                if (out.verts.size() == before) return;
+                ++columns;
                 t.x += (i + 0.5f) * s.cellM;
                 t.y += (j + 0.5f) * s.cellM;
-                t.z += level[(size_t)j * nx + i];
+                t.z += out.drawn[q] ? level[q] : out.verts.back().z;
             });
-            if (!t.quads) continue;
-            each([&](int i, int j) { t.walls += addWalls(i, j); });
-            t.x /= t.quads; t.y /= t.quads; t.z /= t.quads;
+            if (!columns) continue;
+            t.top = (int)out.verts.size() - t.first;
+            each([&](int i, int j, size_t q) { if (out.drawn[q]) t.walls += addWalls(i, j); });
+            t.x /= columns; t.y /= columns; t.z /= columns;
             out.walls += t.walls;
             out.tiles.push_back(t);
         }
@@ -389,12 +456,12 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
             if (!t.walls) return;
             rlEnableBackfaceCulling();
             rlSetCullFace(facing == rightHanded ? RL_CULL_FACE_BACK : RL_CULL_FACE_FRONT);
-            batch.drawPart(gMesh, model, t.first + t.quads * 6, t.walls * 6);
+            batch.drawPart(gMesh, model, t.first + t.top, t.walls * 6);
             rlSetCullFace(RL_CULL_FACE_BACK);
             rlDisableBackfaceCulling(); // as the water pass has it
         };
         walls(true);
-        batch.drawPart(gMesh, model, t.first, t.quads * 6);
+        batch.drawPart(gMesh, model, t.first, t.top);
         walls(false);
         if (c.drawCalls) *c.drawCalls += t.walls ? 3 : 1;
     }
@@ -494,7 +561,7 @@ TEST(S0Surface, AWallClosesAStepAndTheFrontOfALip) {
             ASSERT_EQ(m.walls, 1) << f;
             ASSERT_EQ(m.verts.size(), 18u) << f;
             ASSERT_EQ(m.tiles.size(), 1u);
-            EXPECT_EQ(m.tiles[0].quads, 2);
+            EXPECT_EQ(m.tiles[0].top, 2 * 6);
             const s0surface::Vertex* w = &m.verts[12];
             float lo = 1e9f, hi = -1e9f;
             for (int k = 0; k < 6; ++k) { lo = std::min(lo, w[k].z); hi = std::max(hi, w[k].z); }
@@ -531,7 +598,7 @@ TEST(S0Surface, NothingLevelOnACliffsFace) {
         EXPECT_FLOAT_EQ(floor[(size_t)j * s0surface::kMaxColumns + 4], 16.77f);
         int front = 0; // the lip's water is closed towards the cliff though no drop is listed
         for (const s0surface::Mesh::Tile& t : m.tiles)
-            for (int k = t.first + t.quads * 6; k < t.first + (t.quads + t.walls) * 6; k += 6)
+            for (int k = t.first + t.top; k < t.first + t.top + t.walls * 6; k += 6)
                 front += m.verts[k].nx == -1 && m.verts[k].x == 5 && std::min(m.verts[k].y, m.verts[k + 1].y) == j;
         EXPECT_EQ(front, 1) << j;
     }
@@ -573,7 +640,7 @@ TEST(S0Surface, NoOpenSlitBetweenColumns) {
         if (std::fabs(a - b) < 2e-3f) return true;
         bool lo = false, hi = false;
         for (const s0surface::Mesh::Tile& t : m.tiles)
-            for (int v = t.first + t.quads * 6; v < t.first + (t.quads + t.walls) * 6; ++v) {
+            for (int v = t.first + t.top; v < t.first + t.top + t.walls * 6; ++v) {
                 if (m.verts[v].x != x || m.verts[v].y != y) continue;
                 lo = lo || std::fabs(m.verts[v].z - std::min(a, b)) < 2e-3f;
                 hi = hi || std::fabs(m.verts[v].z - std::max(a, b)) < 2e-3f;
@@ -591,6 +658,49 @@ TEST(S0Surface, NoOpenSlitBetweenColumns) {
                 EXPECT_TRUE(closed(i + 1, j + 1, z(i, j, 3), z(i, j + 1, 1))) << i << "," << j;
             }
         }
+}
+
+// Whether a top triangle of the mesh lies over (x, y).
+bool Covers(const s0surface::Mesh& m, float x, float y) {
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            int left = 0;
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
+                left += (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) > 0;
+            }
+            if (left == 0 || left == 3) return true;
+        }
+    return false;
+}
+
+// Columns wet at i <= j, on flat dry ground: the edge is the straight line y = x - 0.5, across a tile seam, not stairs.
+TEST(S0Surface, AStaircaseOfThinWaterHasAStraightEdge) {
+    s0snap::Snapshot s = Flat(12);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i <= j; ++i) Fill(s, i, j, 1, 0.2f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    EXPECT_EQ(m.walls, 0);
+    for (float x = 1.13f; x < 11; x += 0.19f)
+        for (float y = 1.07f; y < 11; y += 0.23f)
+            if (std::fabs(y - x + 0.5f) > 1e-3f) EXPECT_EQ(Covers(m, x, y), y > x - 0.5f) << x << "," << y;
+}
+
+// A lone thin column is a diamond; beside a diagonal neighbour the two join. Deep water keeps its square.
+TEST(S0Surface, CornersOfThinWaterAreCutAndDiagonalColumnsJoin) {
+    s0snap::Snapshot s = Flat(8);
+    Fill(s, 3, 3, 1, 0.2f);
+    s0surface::Mesh m = s0surface::Build(s, {});
+    EXPECT_EQ(m.verts.size(), 6u);
+    EXPECT_TRUE(Covers(m, 3.5f, 3.5f));
+    EXPECT_FALSE(Covers(m, 3.1f, 3.1f));
+    Fill(s, 4, 4, 1, 0.2f);
+    m = s0surface::Build(s, {});
+    EXPECT_TRUE(Covers(m, 4.05f, 3.95f));
+    EXPECT_TRUE(Covers(m, 3.95f, 4.05f));
+    Fill(s, 3, 3, 1, 1.0f);
+    Dry(s, 4, 4, 1);
+    EXPECT_TRUE(Covers(s0surface::Build(s, {}), 3.1f, 3.1f));
 }
 
 // Thin water lies on the drawn ground; deep water keeps the solver's level, so a lake over an uneven bed is flat.
@@ -646,7 +756,7 @@ TEST(S0Surface, TilesShareOutTheVertices) {
     int at = 0;
     for (const s0surface::Mesh::Tile& t : m.tiles) {
         EXPECT_EQ(t.first, at);
-        at += (t.quads + t.walls) * 6;
+        at += t.top + t.walls * 6;
         const float x0 = std::floor(t.x / 8) * 8, y0 = std::floor(t.y / 8) * 8;
         for (int k = t.first; k < at; ++k) {
             EXPECT_TRUE(m.verts[k].x >= x0 && m.verts[k].x <= x0 + 8 && m.verts[k].y >= y0 && m.verts[k].y <= y0 + 8);

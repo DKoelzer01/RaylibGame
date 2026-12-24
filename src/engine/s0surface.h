@@ -2,7 +2,7 @@
 #define S0SURFACE_H
 
 // (#5756) The S0 spot's water surface, from its snapshot: one quad per wet 1 m column (plus the dry bank columns beside
-// them, whose ground hides it) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs),
+// them, whose ground hides it; thin water's edge over lower dry ground cuts across the corners) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs),
 // which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
 // RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
 // column only: no second layer under an overhang, no falling water (fallstrands.h).
@@ -35,14 +35,15 @@ struct Vertex {
 struct Mesh { // not raylib's
     std::vector<uint8_t> drawn; // nx * ny: 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it)
     std::vector<float> ground;  // nx * ny: the drawn ground, m above the floor of the box
-    // Triangles by tile (of kTile x kTile columns, by row): six vertices per drawn column, by j, then i, then six per wall.
+    // Triangles by tile (of kTile x kTile columns, by row): the tops, by column (j, then i), six vertices for a whole square,
+    // then six per wall. At the water's edge a drawn column's corner may be cut off and a dry column may hold a corner.
     // Walls close each step between two neighbours' edges down to the lower one. Where a drop falls they end at the lip's
     // bed: the front of the lip's water, over which its sheet (fallstrands.h) hangs once it has landed.
     std::vector<Vertex> verts;
     int walls = 0;
     struct Tile {
-        int first = 0, quads = 0, walls = 0; // verts[first ..]: quads * 6, then walls * 6
-        float x = 0, y = 0, z = 0;           // the middle of its drawn columns
+        int first = 0, top = 0, walls = 0;    // verts[first ..]: top vertices, then walls * 6
+        float x = 0, y = 0, z = 0;           // the middle of the columns with a top
     };
     std::vector<Tile> tiles; // with something in them
 };
