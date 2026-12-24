@@ -4,7 +4,7 @@ title: "The job system: one shared worker pool with priorities"
 kind: subsystem
 area: core
 topics: [threads, jobs, workers]
-sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts, src/engine/jobsystem.h:JobTag, src/engine/jobsystem.cpp, src/engine/world.h:WorldJobs, src/engine/worldtypes.h:Planetoid, "#387", "#296", "#1671", "#747", "#4089"]
+sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts, src/engine/jobsystem.h:JobTag, src/engine/jobsystem.cpp, src/engine/world.h:WorldJobs, src/engine/worldtypes.h:Planetoid, "#387", "#296", "#1671", "#747", "#4089", "#5872"]
 paths: [src/engine/jobsystem.h, src/engine/jobsystem.cpp, src/engine/world.h]
 confidence: code-verified
 supersedes: []
@@ -23,6 +23,12 @@ status: reviewed
 - Foreground and background: a job is background when `background` is set or its priority is at or above
   `setBackgroundFrom(p)` (the preload ring, #296). `foregroundIdle()` is true when no foreground job is queued or
   running; `idle()` when nothing at all is.
+- The background class follows `ParallelParts`, not plain `submit`: called from a background job
+  (`JobSystem::inBackgroundJob`, or a `BackgroundScope`), `ParallelParts` submits its helpers as background, so they
+  keep neither `foregroundIdle()` nor `WorldIdle()` false, whatever their priority. A plain `submit` from inside a
+  background job does not inherit: pass `background = true` yourself. Submit a long build job itself with
+  `background = true` or a priority at or above `kBackgroundPriority` (as `s0spot::StartBuild` and
+  `s0sites::Site::update` pass `true`).
 - `clearQueued()` discards jobs that have not started. The destructor drops queued jobs and waits for running ones.
 - `ParallelParts(js, parts, fn, priority, tag)`: runs `fn(0..parts-1)` over the pool **and the calling thread**, returns
   when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker; the caller and helper jobs pull parts from one counter, so the caller runs whatever no worker picks up, e.g. with the only worker busy running the caller, or after `clearQueued` dropped the helpers). Parts must write
