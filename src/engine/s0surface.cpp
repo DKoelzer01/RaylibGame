@@ -5,6 +5,7 @@
 #include "object.h"
 #include "s0spot.h"
 #include "s0terrain.h"
+#include "splatfall.h"
 #include "s0world.h"
 #include "voxel.h"
 #include "world.h"
@@ -547,14 +548,14 @@ Buffers Pack(const Source& src, const Mesh& m) {
 void Upload(const Source& src, bool isWindow) {
     const s0snap::Snapshot& s = *src.snap;
     // (#6014) The falls' sheets as space/waterfalls.cpp builds them, with their hold over short gaps. It draws them for
-    // the spot only, so the window keeps its front walls (window sheets: slice 4).
+    // the spot only, so the window keeps its front walls (window sheets: slice 4). (#6033) None with splat falls on.
     static fallstrands::Landed landed;
     static uint64_t landedOf = 0;
     if (landedOf != src.generation) landed.clear();
     landedOf = src.generation;
     static const std::vector<int64_t> none;
     std::vector<fallstrands::Sheet> sheets;
-    if (!isWindow) sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed);
+    if (!isWindow && !Splatfall_Level()) sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed);
     const Mesh m = Build(src, &sheets);
     gTiles = m.tiles;
     gMesh.vertexCount = (int)m.verts.size();
