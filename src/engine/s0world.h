@@ -9,8 +9,9 @@
 // Off the main thread (s0async.h): each region's Site is owned by a step runner. Step() collects the finished step (a
 // buffer swap) and submits the next: at most one a frame, at most kMaxTicksPerFrame ticks; a worker behind slows the water
 // (behind()), it never queues. The main thread reads only the published snapshot. While a window is being built the old one
-// runs on, up to the swap tick (s0sites::Config::swapTicks); a later build holds the water there. So for the same commands
-// and positions per window tick, the water at every window tick is the same, whatever the pool and the build time.
+// runs on, past the swap tick (s0sites::Config::swapTicks) if the build is late; it holds only while the player is past its
+// edge. With Config::pinSwap a late build holds the water at the swap tick instead, and for the same commands and positions
+// per window tick the water at every window tick is the same, whatever the pool and the build time.
 // Takes, pours and edits are commands, applied to the live window at the start of the next step. So:
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
@@ -55,6 +56,7 @@
 //   up * radius + east * (i + 0.5 - regionNx / 2) + north * (j + 0.5 - regionNy / 2)
 // and Column::bedUm and the layers count from floorRadius (metres from the body's centre).
 
+#include "envflag.h"
 #include "s0async.h"
 #include "s0save.h"
 #include "s0sites.h"
@@ -270,6 +272,10 @@ inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
 }
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
+// (#6067) The menu rows that set it (New World's "Water", the Load page's "To old water") stay hidden until the go.
+// RAYLIBGAME_S0_MENU=1 shows them (screenshots).
+inline constexpr bool kS0MenuShown = false;
+inline bool MenuShown() { return EnvFlagOr("RAYLIBGAME_S0_MENU", kS0MenuShown); }
 // Once per frame after the frame's sim steps; body null: no ground near. Off without Enabled() or when not single player.
 void Frame(const Planetoid* body, Vector3 local, double simS);
 // Terrain strokes of `body` (AfterTerrainEdits calls it); till strokes change no ground. Nothing without a World.

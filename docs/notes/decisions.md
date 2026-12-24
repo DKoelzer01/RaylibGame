@@ -2083,6 +2083,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   2026-12-15 ruling; the 2026-12-13 rejection of caves as layered columns no longer applies.
 - **S0 keeps 1 m cells.** Before the old water (0.25 m cells) is removed, a half-metre ditch and a small channel are
   tested and shown to the user.
+  Added 2026-12-24 (user, 10:19 CST, #6092): small gaps and pinholes are solved without finer cells, see "Water passes
+  small gaps and pinholes".
 
 ## Station air comes from a canister-fed reserve first (user, 2026-12-21, 23:02 CST, #1275)
 - A station has an air reserve filled with oxygen canisters; holes and airlock use drain it, repairs stop the loss.
@@ -2329,3 +2331,21 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   player's experience as well." (#5913: GPU terrain density differs from the CPU on AMD.)
 - Planner, revertible: the fix gives the same bits on NVIDIA, AMD and Intel, without a driver option and without a wider
   tolerance. The search for other differences runs the drawing scenarios on devbox's MI25 (#5178, step 1).
+
+## Water passes small gaps and pinholes (user, 2026-12-24, 10:19 CST, #6092)
+
+- User chose A + B: (A) an S0 column face lets water through by its open share, so gaps and block channels narrower than a
+  column work; (B) a small hole is a link between the water on its two sides, with flow by hole size and depth.
+- Finer columns near the player are not built for now. They stay an option if small ditches look too coarse in the
+  half-metre ditch test, which is still owed to the user.
+- Open: whether A, or A and B, must be in before S0 becomes the default.
+
+## Rift arch: 14 m, look approved (user, 2026-12-24, 10:19 CST, #3859, #3804)
+
+- The large arch stays 14 m. Its look may be built as proposed: limestone brick, 45-degree slopes, amethyst glow on
+  keystone and runes, the repair beam last.
+
+## Trader training: a pilot first (user, 2026-12-24, 10:19 CST, #3087)
+
+- 1,000 example conversations in the new format and a short training on them. The full data set and full training come
+  back to the user with the pilot's result.
