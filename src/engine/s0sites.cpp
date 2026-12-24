@@ -1834,7 +1834,7 @@ TEST(S0Sites, TheSwapIsAtItsTick) {
 
 // (#4176) The surface at the swap on a flowing river, walking upstream: the columns both windows hold, and the step over the
 // seam to the strip that came in (settled from the window as it was a second before), against the step beside it, then for
-// 3 s after the swap. A quiet river shows no step. A wave made beside the seam during the build (a 2 m^3 pour; a dam of
+// 3 s after the swap. A quiet river shows no step, at the swap or after, also flowing east (mirrored). A wave made beside the seam during the build (a 2 m^3 pour; a dam of
 // 36 m^3 opened) has not reached the strip yet: the pour's step dies out, the dam's is only printed (board 8671).
 TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
     Config c = Small();
@@ -1842,11 +1842,17 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
     c.moveAt = 32;
     c.settleMaxTicks = 48000;
     c.swapTicks = 40;
-    enum Wave { Quiet, Pour, Dam };
-    for (const Wave wave : { Quiet, Pour, Dam }) {
-        const char* name = wave == Quiet ? "quiet" : wave == Pour ? "pour" : "dam";
-        Site s(c, std::make_shared<FnSource>(FallRiver(280)));
-        s.update(232, 100);
+    enum Wave { Quiet, East, Pour, Dam };
+    for (const Wave wave : { Quiet, East, Pour, Dam }) {
+        const char* name = wave == Quiet ? "quiet" : wave == East ? "quiet, flowing east" : wave == Pour ? "pour" : "dam";
+        const bool east = wave == East, quiet = wave == Quiet || east;
+        auto river = [east, f = FallRiver(280)](int i, int j) {
+            Column col = f(east ? 511 - i : i, j);
+            if (east && col.flow == Flow::West) col.flow = Flow::East;
+            return col;
+        };
+        Site s(c, std::make_shared<FnSource>(river));
+        s.update(east ? 279 : 232, 100);
         ASSERT_NE(s.window(), nullptr);
         for (int t = 0; t < 400; ++t) s.tick();
         auto dam = [&](int64_t overBedUm) { // columns 296 and 297 across the channel, that much over its bed
@@ -1861,13 +1867,15 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
                 for (int j = 98; j < 104; ++j) ASSERT_EQ(s.pourUm(i, j, 1000000), 1000000);
             for (int t = 0; t < 200; ++t) s.tick();
         }
-        s.update(296, 100);
+        const int px = east ? 215 : 296;
+        const int seam = east ? s.originX() : s.originX() + 128; // the old window's edge toward the strip
+        const int x0 = east ? seam : s.originX() + 64;           // x0 .. x0 + 63: in both windows
+        s.update(px, 100);
         ASSERT_TRUE(s.building());
         if (wave == Pour) ASSERT_EQ(s.pourUm(300, 100, 2000000), 2000000);
         if (wave == Dam) dam(0);
         for (int t = 0; t < 40; ++t) s.tick();
         ASSERT_TRUE(s.overdue());
-        const int seam = s.originX() + 128, x0 = s.originX() + 64; // the first column that comes in
         auto surf = [&](int i, int j) { return (s.window()->bedUm(i - s.originX(), j - s.originY()) + s.window()->columnWaterUm(i - s.originX(), j - s.originY()) + s.countedUm(i, j)) * 1e-6; };
         auto stepNow = [&] { // the seam's step against the mean of the steps 1 to 4 columns either side
             double step = 0;
@@ -1879,23 +1887,22 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
             return step;
         };
         std::vector<double> before;
-        for (int i = x0; i < seam; ++i)
+        for (int i = x0; i < x0 + 64; ++i)
             for (int j = 98; j < 104; ++j) before.push_back(surf(i, j));
-        s.update(296, 100);
+        s.update(px, 100);
         ASSERT_EQ(s.moves(), 1);
         double overlap = 0;
         size_t k = 0;
-        for (int i = x0; i < seam; ++i)
+        for (int i = x0; i < x0 + 64; ++i)
             for (int j = 98; j < 104; ++j) overlap = std::max(overlap, std::abs(surf(i, j) - before[k++]));
         const double first = stepNow();
         std::printf("s0sites swap on a river, %s: surface jump in the overlap %.4f m, step at the seam %.4f m over the river's own\n", name, overlap, first);
         EXPECT_EQ(overlap, 0);
-        if (wave == Quiet) EXPECT_LT(first, 0.01);
         double most = first;
         int lastOver = first < 0.01 ? -1 : 0, boxed = 0; // ticks after the swap
         for (int t = 1; t <= 120; ++t) {
             s.tick();
-            s.update(296, 100);
+            s.update(px, 100);
             const double step = stepNow();
             most = std::max(most, step);
             if (step >= 0.01) lastOver = t;
@@ -1906,6 +1913,7 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
             if (t % 4 == 0) std::printf("s0sites seam step, %s, %.1f s after the swap: %.4f m%s\n", name, t * 0.025, step, box ? ", 3D box" : "");
         }
         std::printf("s0sites seam step, %s: most %.4f m, last tick at 1 cm or more %d, ticks with a 3D box at the seam %d\n", name, most, lastOver, boxed);
+        if (quiet) EXPECT_LT(most, 0.01);
         if (wave == Pour) {
             EXPECT_LT(lastOver, 80) << "under 1 cm within 2 s";
             EXPECT_LE(most, first + 0.001) << "never grows";
