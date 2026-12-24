@@ -79,7 +79,7 @@ std::string PackFacts() {
     return f.str();
 }
 
-struct Built { uint32_t plotId = 0; int chest = -1, fire = -1, piston = -1, carried = -1; Vector3 dig{}; } B;
+struct Built { uint64_t netId = 0; uint32_t plotId = 0; int chest = -1, fire = -1, piston = -1, carried = -1; Vector3 dig{}; } B;
 
 // (#3839) The chest a moving drive carries: on the moving body's one plot, under its old part index.
 std::vector<std::pair<std::string, int>> CarriedChest(int part) {
@@ -102,6 +102,7 @@ SCENARIO("saves/golden-write") {
         const float ground = c.field->radius + c.field->elevation(dir);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         Plot* plot = c.body->plots->found(Vector3Scale(dir, ground + 1.0f)); // (#5422) a player's plot: it carries a founding number
+        B.netId = c.body->netId;
         B.plotId = plot->id;
         B.chest = plot->place({ PartType::Chest, { 0, 0, 0 }, 0 });
         B.fire = plot->place({ PartType::Campfire, { 4, 0, 0 }, 0 });
@@ -134,13 +135,21 @@ SCENARIO("saves/golden-write") {
         return true;
     });
     s.step("the powered piston takes its chest", 30.0, [](ScenarioCtx& c) {
+        // (#5665) The shaft's speed, given to the drive directly (contraption/piston covers the rotation network).
+        gContraptionSpeed = [](uint64_t, uint32_t, int drive, int& milli) {
+            const Planetoid* b = Planetoid::findNet(B.netId);
+            const Plot* p = b && b->plots ? b->plots->byId(B.plotId) : nullptr;
+            RotationPartMsg m;
+            if (!p || !RotationPlot_Describe(p->parts[drive], drive, m)) return false;
+            milli = 12750 * m.axisSign;
+            return true;
+        };
         c.waitingFor("the chest to be held mid-move");
         Plot* plot = c.body->plots->byId(B.plotId);
         if (Contraption_All().empty()) {
             Contraption drive;
             const char* why = nullptr;
             if (!c.check("the drive registers", Contraption_Assemble(*plot, c.body->netId, B.piston, drive, &why), why ? why : "")) return true;
-            c.check("the shaft placed", plot->place({ PartType::Shaft, { 0, 2, 7 }, 0, 0 }) >= 0);
         }
         if (c.t < 4.0) return false;
         const Contraption& r = Contraption_All()[0];
@@ -173,6 +182,7 @@ SCENARIO("saves/golden-write") {
         f << "plot " << B.plotId << " chest " << B.chest << " fire " << B.fire << "\n";
         for (const auto& [item, n] : Factory::ChestContents(c.body->id, B.plotId, B.chest)) f << "chest_item " << item << " " << n << "\n";
         f << "fire_coal " << FuelOf(c, c.body->id, B.plotId, B.fire) << "\n";
+        gContraptionSpeed = nullptr;
         const Contraption& r = Contraption_All()[0];
         f << "drive " << r.state << " " << r.progress << " " << B.carried << "\n";
         for (const auto& [item, n] : CarriedChest(B.carried)) f << "drive_chest " << item << " " << n << "\n";
@@ -241,10 +251,20 @@ SCENARIO("saves/golden-load") {
             Planetoid* b = Body(c);
             if (c.check(name + ": the player_local fact has 3 values", (bool)(in >> want.x >> want.y >> want.z)) && b)
                 c.near(name + ": the player's spot", (b->toLocalD(player.position) - want).length(), 0.0, 0.05);
+            if (L.facts.count("drive")) { // (#3839, from v16) a drive saved mid-move: as the file has it, before a tick
+                std::istringstream df(L.facts["drive"]);
+                int state = 0, progress = 0;
+                if (c.check(name + ": one drive", (bool)(df >> state >> progress) && Contraption_All().size() == 1)) {
+                    c.eq(name + ": the drive's state", Contraption_All()[0].state, state);
+                    c.eq(name + ": the drive's progress", Contraption_All()[0].progress, progress);
+                }
+            }
             L.phase = 1; L.f0 = c.frame;
             return false;
         }
         if (c.frame - L.f0 < 20) return false; // the layouts reach the factory
+        // (#5665) These saves power the piston with a shaft its new ports do not take: it counts as stopped and sets the load down.
+        if (L.facts.count("drive") && Contraption_All().size() == 1 && Contraption_All()[0].state != kContraptionIdle && c.frame - L.f0 < 600) return false;
         Factory::Sync(c.world);
         Factory::WaitTicks(5);
         Planetoid* body = Body(c);
@@ -276,13 +296,13 @@ SCENARIO("saves/golden-load") {
         for (const auto& [item, n] : Factory::ChestContents(body->id, plotId, chest)) got[item] += n;
         c.check(name + ": the chest's items", got == want, std::to_string(got.size()) + " kinds, wanted " + std::to_string(want.size()));
         c.eq(name + ": the campfire's coal", FuelOf(c, body->id, plotId, fire), std::atof(L.facts["fire_coal"].c_str()));
-        if (L.facts.count("drive")) { // (#3839, from v16) a drive saved mid-move with a filled chest
+        if (L.facts.count("drive")) { // the drive's chest: down on the nearest cell, under its old index, nothing lost
             const std::vector<double> d = vals("drive");
-            if (c.check(name + ": one drive", d.size() == 3 && Contraption_All().size() == 1)) {
-                c.eq(name + ": the drive's state", Contraption_All()[0].state, d[0]);
-                c.eq(name + ": the drive's progress", Contraption_All()[0].progress, d[1]);
+            if (c.check(name + ": still one drive", d.size() == 3 && Contraption_All().size() == 1)) {
+                c.eq(name + ": the drive came to rest", Contraption_All()[0].state, kContraptionIdle);
+                c.eq(name + ": on the nearest cell", Contraption_All()[0].progress, ((int)d[1] + kContraptionUnit / 2) / kContraptionUnit * kContraptionUnit);
                 std::map<std::string, int> carried;
-                for (const auto& [item, n] : CarriedChest((int)d[2])) carried[item] += n;
+                for (const auto& [item, n] : Factory::ChestContents(body->id, plotId, (int)d[2])) carried[item] += n;
                 c.check(name + ": the carried chest's items", carried == wantCarried && !carried.empty(), std::to_string(carried.size()) + " kinds, wanted " + std::to_string(wantCarried.size()));
             }
         }

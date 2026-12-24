@@ -4,7 +4,7 @@ goods stone 4 20
 goods dirt 4 20
 goods sand 4 18
 goods gravel 4 18
-goods egg 12 16
+goods egg 120 16
 goods roots 8 16
 goods bitterroot 10 12
 

@@ -84,13 +84,12 @@ SCENARIO("trader/talk-seam") {
         unsetenv("RAYLIBGAME_TRADER_LLM");
         unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
 #endif
-        c.check("scripted -> Failed", (int)t2.state == (int)TraderTalkState::Failed);
+        // (#3087) "just one line" is no talk reply: the talk ends Done with code's neutral line.
+        c.check("scripted -> Done", (int)t2.state == (int)TraderTalkState::Done);
         c.check("failed -> not busy", !Trader_TalkBusy(t2));
-        c.check("failed used fallback", t2.reply.usedFallback);
-        c.check("failed fallback text", t2.reply.text == F);
+        c.check("failed neutral line", t2.reply.text == "chat flat\nHm. Ask me about my goods, friend.\n-\n", t2.reply.text);
         c.check("failed has reason", !t2.reply.reason.empty());
         c.check("failed no trade", !t2.trade.ok);
-        c.check("failed trade refused", t2.trade.reason == "trader refused");
         c.check("failed copper unchanged", copper == 5000);
         c.check("failed items unchanged", items["egg"] == 2);
         c.check("failed stock unchanged", rec.Find("egg")->stock == 32);
@@ -148,7 +147,7 @@ SCENARIO("trader/talk-dev-fixture") {
 
         if (phase == 0) {
             // Step 1-2: write fixture, set env.
-            PtLlm_WriteFile("trader_talk_dev_fixture.json", "{\"content\":\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"}");
+            PtLlm_WriteFile("trader_talk_dev_fixture.json", "{\"content\":\"warm\\nTwo eggs for you.\\n\"}");
 #ifdef _WIN32
             _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
             _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
@@ -162,7 +161,7 @@ SCENARIO("trader/talk-dev-fixture") {
 #endif
             // Step 3: begin the talk, verify it started.
             Trader_TalkSetDeadlineForTests(60.0); // slow frames outlive 4.0 s; step limit 60 s
-            Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
+            Trader_TalkBegin(t, rec, "I'll take two eggs at 1 silver 50 copper each", &conv, &copper, &items);
             c.check("dev backend -> Waiting", (int)t.state == (int)TraderTalkState::Waiting);
             c.check("dev backend -> busy", Trader_TalkBusy(t));
             phase = 1;
@@ -190,7 +189,7 @@ SCENARIO("trader/talk-dev-fixture") {
         c.check("dev backend -> not fallback", !t.reply.usedFallback);
         c.check("dev backend -> no reason", t.reply.reason.empty());
         c.check("dev backend -> trade ok", t.trade.ok, t.trade.reason);
-        c.check("dev backend -> copper 4676", copper == 4676); // neutral rule price 162
+        c.check("dev backend -> copper 4700", copper == 4700); // neutral rule price 150
         c.check("dev backend -> egg 4", items["egg"] == 4);
         c.check("dev backend -> egg stock 30", rec.Find("egg")->stock == 30);
         c.check("dev backend -> history 1", conv.history.size() == 1u);

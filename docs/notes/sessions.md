@@ -278,6 +278,8 @@ through). Every other rule here applies. A local model knows less and guesses mo
   run yourself. CI red or conflicts on a `ready` PR reach the board inbox once per head SHA; fix and push. It also
   retargets a stacked PR after its base merges. The coordinator keeps staging -> develop -> main (the user's OK after a
   playtest).
+- **Holding a PR (#5983):** convert it to draft (`gh pr ready --undo <n>`; a draft cannot merge). Taking `ready` off is
+  not enough: auto-merge already turned on stays on, and the PR merges when "CI ok" passes.
 - **A "PR checks" run of yours with jobs queued but never starting (#5754):** not a plain `gh run cancel` ("CI ok" has
   `if: always()` and queues again). `gh run cancel <run> --force`, then `gh run rerun <run> --failed`; on a superseded
   head only the force-cancel. Your own runs only.

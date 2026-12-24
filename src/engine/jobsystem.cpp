@@ -47,6 +47,8 @@ static thread_local JobTag tNextTag = JobTag::Other;
 void JobSystem::tagNext(JobTag t) { tNextTag = t; }
 static thread_local bool tBackgroundJob = false; // set per job by workerLoop
 bool JobSystem::inBackgroundJob() { return tBackgroundJob; }
+JobSystem::BackgroundScope::BackgroundScope() : was(tBackgroundJob) { tBackgroundJob = true; }
+JobSystem::BackgroundScope::~BackgroundScope() { tBackgroundJob = was; }
 
 void JobSystem::submit(float priority, std::function<void()> fn, bool background, JobTag tag) {
     if (tag == JobTag::Other) tag = tNextTag;

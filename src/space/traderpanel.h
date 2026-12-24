@@ -8,6 +8,7 @@ void TraderPanel_Open(const std::string& traderName); // loads trader_stock.txt 
 void TraderPanel_Close();  // Trader_TalkCancel when busy; clears input, history, status
 bool TraderPanel_IsOpen();
 void TraderPanel_Update(Scene& world); // per frame, before ImGui
+void TraderPanel_Agree(); // the offer's button: settles the deal on the table; no-op without one
 void TraderPanel_Draw();  // inside ImGui (defined in chunk 2)
 void TraderPanel_TestSend(const std::string& line); // what Enter does; ignored while Trader_TalkBusy
 void TraderPanel_TestUpdate(); // same per-frame logic as Update, without a Scene (unit tests)

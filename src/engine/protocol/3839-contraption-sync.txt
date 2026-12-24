@@ -1,0 +1,1 @@
+NetMsg::Contraption = 106 (#3839): server to joined clients, a lifted contraption body (its lift with the moving plot, progress and shaft rate, landing). MachineAction 20: a joined player engages or releases a drive.

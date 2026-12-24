@@ -45,20 +45,19 @@ standing deals): report it apart. `TEST(TraderEvalV2, CasesMatchGameRequest)` ho
 game's.
 
 Fixed in every case: name Otto, persona `trader-calm-fair-fair-plain` with "of" none, memory none, standing deal none,
-round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (egg 32 at 60-180,
-shears 4 at 90-270; the trader buys nothing). `place` and `time` are strings in the game's format and vary by case (the
+round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (he sells egg, shears,
+bread, rope, torch and salt at 100-150% of list; he buys wool, hide and feather at 50-90%). `place` and `time` are strings in the game's format and vary by case (the
 game takes them from the world; no season).
 
-`expect` differs from v1 in 83 cases, each in both the deal and `act_in`. Goods the trader does not sell or buy get
+`expect` differs from v1 in 74 cases, in the deal, `act_in` or both. Goods the trader does not sell or buy get
 `deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
 similar cases. t071, t101 and t134 have no `deal` check.
 
 Read the scores against the constant answer. The reply `deflect` with no deal, whatever the player says, passes act in
-183 of 200 cases, deal in 188 (185 expect no deal, 3 check none) and both in 178.
+165 of 200 cases, deal in 170 (167 expect no deal, 3 check none) and both in 160. Rows measured before the wants list
+(#5757) used another stock and are not comparable.
 
-Price band: cases use today's band. #5643 narrows what the trader may accept when selling to 100-150% of the price; the
-expected deals name only side and item, so they hold under both. t032 (90 for an egg priced 120) allows `accept`, which
-is right today and would be wrong then.
+Price band (#5643): t032 (90 for an egg priced 120, below the list price) does not allow `accept`.
 
 # trader-dialog-v1 (#3216, #3210): the clause check on real replies
 
@@ -129,3 +128,19 @@ GUESS (the plan names levels and examples, not the closed list; #3147 fixes it):
 
 Mix (100, by `cat`): routine 15, threat 18, opportunity 12, shortage 14, ally request 10, conflicting pressures 12,
 adversarial 12, edge (weight caps, a full goal list, a short kind list, a single target, an empty digest) 7.
+
+# trader-talk-3087 measurement cases (#3087)
+
+`trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
+`expect` (replies are read by a person). `ctx.think` overrides the game's default for Qwen3's empty think block at the
+prompt's end (`kTraderTalkThinkBlock`).
+
+# trader-talk-heldout-3087 pass-mark lines (#3087)
+
+`trader-talk-heldout-3087.jsonl`: 320 cases, schema `trader_talk`, for the dialog pass mark of the trained adapter: 160
+trading (offer 55, accept 35, counter 40, refuse 30) and 160 talk (question 70, chat 40, offworld 25, insult 25). The player
+lines were written by a Claude subagent that had seen no training data or generator, before any example existed; results are
+hand-fixed from the line, place and time are the game's own strings. A decided count is at most the good's per-deal
+quantity in the stock file, as the game caps it; a line naming more is decided with that quantity, and `accept` lines
+among them are decided `offer` (their `cat` stays `accept`). Never a training target, and training lines may not come
+near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.
