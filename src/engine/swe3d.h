@@ -323,6 +323,7 @@ private:
         int i, j, k; PortDir dir; int ext;
         int64_t u = 0;       // own velocity, + into the box, 1e-9 m/s
         int64_t lastIn = 0;  // last substep's transfer, + into the box
+        int64_t lent = 0;    // STUDY: inward speed over the 2D column's that the shear gave this substep's inflow
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };

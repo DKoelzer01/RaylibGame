@@ -604,8 +604,13 @@ TEST(SweScenes, E_WaterfallIntoPool) {
     Frames fr(sc->name);
     int64_t tot0 = 0, out0 = 0, src0 = 0;
     double vImpact = 0;
-    RunScene(*sc, 240, 210, [&](int t) {
-        if (t == 210 * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; tot0 = sc->c.totalUm(); }
+    const double pl = std::getenv("P_LONG") ? std::atof(std::getenv("P_LONG")) : 240; // STUDY
+    RunScene(*sc, pl, pl - 30, [&](int t) {
+        if (t % 800 == 0) {
+            int64_t st = 0; for (int j = 0; j < 12; ++j) st = std::max<int64_t>(st, std::llabs(sc->g.surfaceUm(28, j) - BoxVolumeLevel(sc->c, 7, j)));
+            std::printf("  ET %d s: step %.1f mm eta28 %.4f eta29 %.4f vtop %.3f %.3f %.3f vbot %.3f\n", t / 40, st * 1e-3, sc->g.surfaceUm(28, 6) * 1e-6, sc->g.surfaceUm(29, 6) * 1e-6, sc->c.velE9(7, 1, 1, 0) * 1e-9, sc->c.velE9(7, 6, 1, 0) * 1e-9, sc->c.velE9(7, 9, 1, 0) * 1e-9, sc->c.velE9(7, 6, 0, 0) * 1e-9);
+        }
+        if (t == (int)(pl - 30) * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; tot0 = sc->c.totalUm(); }
     }, &fr);
     for (int j = 0; j < 12; ++j)                                 // impact: the fastest downward water in layer 0-1
         for (int i = 3; i < 8; ++i)

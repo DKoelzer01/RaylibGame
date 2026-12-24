@@ -686,7 +686,7 @@ void Cells::passFaces(int j) {
         const External& e = exts[pt.ext];
         const int s = InSign(pt.dir), a = AxisOf(pt.dir);
         const int64_t z = floorUm(k) + shareAt(ci), cc = capAt(ci), top = floorUm(k) + cap;   // (#5334) the cell's own floor
-        T = 0; A = 0;
+        T = 0; A = 0; pt.lent = 0;
         // the face is open from its bottom to the cell top; a Down port needs the 2D bed below the box floor
         int64_t bottom = pt.dir == PortDir::Down ? z : std::max(z, e.bed);
         if (bottom >= top || (pt.dir == PortDir::Down && e.bed >= z)) { pt.u = 0; return; }
@@ -720,7 +720,8 @@ void Cells::passFaces(int j) {
             int64_t vRef = (int64_t)s * e.vel[a];
             if (fcell > 0 && sup[ci]) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
-                static const int bound = std::getenv("P_BOUND") ? std::atoi(std::getenv("P_BOUND")) : 0; // STUDY: 1 energy, 2 return flow, 3 both, 9 no shear
+                static const int bound = std::getenv("P_BOUND") ? std::atoi(std::getenv("P_BOUND")) : 0; // STUDY: 1 energy, 2 return flow, 3 both, 9 no shear; + 100: the 2D column pays
+                static const bool pays = std::getenv("P_PAYS") != nullptr;
                 i128 sp = 0; int64_t sf = 0, back = INT64_MAX;                   // back: the slowest inward speed in the column
                 for (int kk = k0; kk < k1; ++kk) {
                     const size_t q = c0 + (size_t)kk * lay;
@@ -744,6 +745,7 @@ void Cells::passFaces(int j) {
                         const int64_t u = u2 / 1000, dh = std::max<int64_t>(0, e.head - H[ci]);  // um/s, um
                         vRef = std::min(vRef, std::max(u2, 1000 * (int64_t)ISqrt((uint64_t)(u * u + 2 * 9810000ll * dh))));
                     }
+                    if (pays) pt.lent = vRef - u2;
                 }
             }
             cIn = (int64_t)DivI128((i128)cIn * D + L * vRef, D + L);
@@ -1144,6 +1146,7 @@ void Cells::serialPortTotals() {
         e.total += pt.lastIn;
         led.ports += pt.lastIn;
         if (pt.lastIn != 0 || pt.u != 0) wakeRow(pt.j);
+        if (pt.lastIn > 0 && pt.lent != 0 && a < 2) e.mOut[a] -= s * pt.lastIn * pt.lent; // STUDY
         if (pt.lastIn < 0) {
             // the face's momentum flux (+axis) is T * v of the donor cell; what left the box is minus its inward part
             const std::vector<int64_t>* m = a == 0 ? mx : a == 1 ? my : mz;
