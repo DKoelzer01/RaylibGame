@@ -827,11 +827,12 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
 }
 
 PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
-    struct Entry { int x, y, z; const PlanetField* f; Pond p; };
+    struct Entry { int x, y, z; uint64_t ver; Pond p; };
     thread_local Entry cache[512];
     const uint32_t slot = PondHash(cx, cy, cz, 77u) & 511u;
     Entry& e = cache[slot];
-    if (e.f == this && e.x == cx && e.y == cy && e.z == cz) return e.p;
+    const uint64_t ver = cacheVer();
+    if (e.ver == ver && e.x == cx && e.y == cy && e.z == cz) return e.p;
     Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
     uint32_t h = PondHash(cx, cy, cz, (uint32_t)(radius * 7.0f) ^ 0x9e37u);
     if (const PlanetErosion* ero = moon ? nullptr : erosion()) {
@@ -850,7 +851,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         });
         const auto it = erosionState->pondByCell.find(PondId(cx, cy, cz));
         if (it != erosionState->pondByCell.end()) { int reason = 0; p = bakePond(it->second, reason); }
-        e = { cx, cy, cz, this, p };
+        e = { cx, cy, cz, ver, p };
         return p;
     }
     if (!moon && !StillWater() && PondUnit(h) < 0.4f) { // (#2526 5c): noise ponds retired under the still-water rule; =0 (A/B) keeps them
@@ -882,7 +883,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
             }
         }
     }
-    e = { cx, cy, cz, this, p };
+    e = { cx, cy, cz, ver, p };
     return p;
 }
 
@@ -1492,10 +1493,11 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
     for (int cz = z0; cz <= z1; ++cz)
         for (int cy = y0; cy <= y1; ++cy)
             for (int cx = x0; cx <= x1; ++cx) {
-                struct Entry { int x, y, z; const PlanetField* f; Boulder b; };
+                struct Entry { int x, y, z; uint64_t ver; Boulder b; };
                 thread_local Entry cache[1024];
                 Entry& e = cache[PondHash(cx, cy, cz, 91u) & 1023u];
-                if (!(e.f == this && e.x == cx && e.y == cy && e.z == cz)) {
+                const uint64_t ver = cacheVer();
+                if (!(e.ver == ver && e.x == cx && e.y == cy && e.z == cz)) {
                     Boulder b{ false, { 0, 0, 0 }, 0, 0 };
                     uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(radius * 3.0f) ^ 0xb01du);
                     if (PondUnit(hh) < 0.16f) {
@@ -1512,7 +1514,7 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
                             }
                         }
                     }
-                    e = { cx, cy, cz, this, b };
+                    e = { cx, cy, cz, ver, b };
                 }
                 const Boulder& b = e.b;
                 if (!b.exists) continue;
@@ -1690,8 +1692,8 @@ static bool IslandInCell(const PlanetField& pf, int cx, int cy, int cz, IslandIn
     struct Slot { int64_t key; IslandInfo info; };
     constexpr int kSlots = 4096;
     thread_local Slot cache[kSlots];
-    thread_local const PlanetField* cacheOwner = nullptr;
-    if (cacheOwner != &pf) { for (Slot& s : cache) s.key = -1; cacheOwner = &pf; } // one field's cells (#180: the seed was XORed into the cell bits)
+    thread_local uint64_t cacheOwner = 0;
+    if (const uint64_t ver = pf.cacheVer(); cacheOwner != ver) { for (Slot& s : cache) s.key = -1; cacheOwner = ver; } // one field's cells (#180: the seed was XORed into the cell bits; #5842)
     const int64_t key = ((int64_t)(cx + 32768) << 32) | ((int64_t)(uint16_t)(cy + 32768) << 16) | (int64_t)(uint16_t)(cz + 32768);
     Slot& slot = cache[(uint32_t)((uint64_t)key * 0x9e3779b97f4a7c15ull >> 52) & (kSlots - 1)];
     if (slot.key != key) {
@@ -4140,9 +4142,9 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         if (!scoreOn && slope < 0.01f && temperate) break;
     }
     if (scoreOn && !spots.empty()) {
-        static std::mutex m; static std::map<std::pair<const PlanetField*, unsigned int>, Vector3> cache;
+        static std::mutex m; static std::map<std::pair<uint64_t, unsigned int>, Vector3> cache;
         std::lock_guard<std::mutex> lock(m);
-        const auto key = std::make_pair(this, seed);
+        const auto key = std::make_pair(cacheVer(), seed);
         auto it = cache.find(key);
         if (it == cache.end()) {
             Vector3 pick = spots.front();
@@ -4156,9 +4158,9 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         best = it->second;
     }
     if (gSpawnPond && !moon) { // bench override: the rim of the nearest pond within 6 km (cached per field)
-        static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
+        static std::mutex m; static std::unordered_map<uint64_t, Vector3> cache; // (by cacheVer)
         std::lock_guard<std::mutex> lock(m);
-        auto it = cache.find(this);
+        auto it = cache.find(cacheVer());
         if (it == cache.end()) {
             const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(best, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, best);
             float bestDist = 1e30f; Vector3 rim = best;
@@ -4174,23 +4176,23 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
                     const Vector3 out = Vector3Normalize(Vector3CrossProduct(ws.pondDir, { 0, 1, 0 }));
                     rim = getenv("RAYLIBGAME_POND_CENTRE") ? ws.pondDir : Vector3Normalize(Vector3Add(ws.pondDir, Vector3Scale(out, ws.pondR / radius))); // (centre: #367 checks)
                 }
-            it = cache.emplace(this, rim).first;
+            it = cache.emplace(cacheVer(), rim).first;
         }
         return it->second;
     }
     if (gSpawnBiome >= 0 && gSpawnBiome < (int)Biome::Count) { // bench override: start in that biome (cached per field)
-        static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
+        static std::mutex m; static std::unordered_map<uint64_t, Vector3> cache; // (by cacheVer)
         std::lock_guard<std::mutex> lock(m);
-        auto it = cache.find(this);
-        if (it == cache.end()) it = cache.emplace(this, nearestBiomeDir(best, (Biome)gSpawnBiome)).first;
+        auto it = cache.find(cacheVer());
+        if (it == cache.end()) it = cache.emplace(cacheVer(), nearestBiomeDir(best, (Biome)gSpawnBiome)).first;
         return it->second;
     }
     if (gSpawnVariant >= 0) { // ...or that biome variant (#1977)
-        static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
+        static std::mutex m; static std::unordered_map<uint64_t, Vector3> cache; // (by cacheVer)
         std::lock_guard<std::mutex> lock(m);
-        auto it = cache.find(this);
+        auto it = cache.find(cacheVer());
         if (it == cache.end()) {
-            it = cache.emplace(this, nearestVariantDir(best, gSpawnVariant)).first;
+            it = cache.emplace(cacheVer(), nearestVariantDir(best, gSpawnVariant)).first;
             const Vector3 d = it->second;
             printf("bench: --bench-biome: start in %s, %.1f km from the default start%s\n", BiomeVariantName(variantAt(d, elevation(d))),
                    acosf(std::clamp(Vector3DotProduct(d, best), -1.0f, 1.0f)) * radius / 1000.0f, variantAt(d, elevation(d)) == gSpawnVariant ? "" : " (none found: the default start)");
@@ -5942,15 +5944,15 @@ constexpr float kGemFormationChance = 0.12f;
 
 VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
     // (the seed tells the layers apart in one cache: the gem layer's is the ore seed with kGemSeedSalt)
-    struct Key { const PlanetField* f; uint32_t seed; int x, y, z; bool operator==(const Key& o) const { return f == o.f && seed == o.seed && x == o.x && y == o.y && z == o.z; } };
-    struct KeyHash { size_t operator()(const Key& k) const { return (size_t)OreVeins_Hash(k.x, k.y, k.z, k.seed ^ (uint32_t)(uintptr_t)k.f); } };
+    struct Key { uint64_t ver; uint32_t seed; int x, y, z; bool operator==(const Key& o) const { return ver == o.ver && seed == o.seed && x == o.x && y == o.y && z == o.z; } };
+    struct KeyHash { size_t operator()(const Key& k) const { return (size_t)OreVeins_Hash(k.x, k.y, k.z, k.seed ^ (uint32_t)k.ver); } };
     // (#1802) Never destroyed: a thread_local with a destructor crashed at thread exit under MinGW (#485), and its
     // __cxa_thread_atexit pulls a second __imp__assert into the link (w64devkit: logger.cpp's override then collides).
     thread_local std::unordered_map<Key, VeinDeposit, KeyHash>* cacheP = nullptr;
     if (!cacheP) cacheP = new std::unordered_map<Key, VeinDeposit, KeyHash>();
     auto& cache = *cacheP;
     const uint32_t seed = gem ? oreSeed ^ kGemSeedSalt : oreSeed;
-    const Key key{ this, seed, cx, cy, cz };
+    const Key key{ cacheVer(), seed, cx, cy, cz };
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     if (cache.size() > 65536) cache.clear();
     VeinDeposit d = OreVeins_Make(cx, cy, cz, OreHash(cx, cy, cz, seed), [&](Vector3 c) {
@@ -6197,12 +6199,12 @@ float PlanetField::canyonFault(float sx, float sy, float sz) const {
 // The strata column at a body-local point: it varies over kilometres, so it is cached per thread on a 16 m grid (the
 // mesher asks for every rock vertex, land() for every fine sample on steep rock).
 static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d) {
-    struct Entry { const PlanetField* f = nullptr; int32_t x = 0, y = 0, z = 0; RockColumn c; };
+    struct Entry { uint64_t ver = 0; int32_t x = 0, y = 0, z = 0; RockColumn c; };
     thread_local Entry cache[1024];
     const int32_t qx = (int32_t)floorf(p.x / 16.0f), qy = (int32_t)floorf(p.y / 16.0f), qz = (int32_t)floorf(p.z / 16.0f);
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u) & 1023u];
-    if (e.f != &pf || e.x != qx || e.y != qy || e.z != qz) {
-        e.f = &pf; e.x = qx; e.y = qy; e.z = qz;
+    if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz) {
+        e.ver = ver; e.x = qx; e.y = qy; e.z = qz;
         // (#3678) Sequence columns are read at the cell's centre: the same answer whichever point filled the cell first.
         const Vector3 at = gStrataSeq ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
         e.c = pf.rockColumn(at);
@@ -6621,9 +6623,8 @@ static void HashBakedGround(const PlanetField& f, uint64_t& h, size_t& places) {
 // cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
 // elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
 // its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
-// Measured in a fresh process (a threadsafe death test): the ground and the rivers read differently after other planets
-// have lived in the same process (per-thread caches keyed by the field's address, among others), so in-process values
-// depend on which tests ran before. The constants are what a fresh process gets, as a game does at start.
+// Measured in a fresh process (a threadsafe death test): the constants are what a fresh process gets, as a game does at
+// start, whatever globals earlier tests left set. (#5842: a second planet in one process has its own test below.)
 static void CheckBakedGroundGolden() {
     PlanetField f(42u, 6000.0f, false);
     f.bakeErosion("");

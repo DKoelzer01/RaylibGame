@@ -229,6 +229,9 @@ public:
     float minElevation, maxElevation; // the surface stays inside [radius + min, radius + max]
     WorldGenParams gen;           // the world's generation parameters (#504): defaults = the terrain as before
     uint32_t caveEpoch = 0;       // #1055: unique per field and land (renewed by setGenParams / setSandbox): part of the cave cells' key
+    // (#5842) The key of every cache of this field's land kept outside it (never 0). Not the field's address: the next
+    // world's field can land on a freed one's, and read its entries.
+    uint64_t cacheVer() const { return (uint64_t)caveEpoch * 2u + (caveBaked() ? 1u : 0u); }
     bool caveBaked() const;       // #1055: whether the erosion bake is visible here (part of the cave cells' key)
     uint64_t erosionHash() const; // #1882: the bake's hash (PlanetErosion::hash), 0 without a bake (worldgen/metrics)
     float strataHeightScale() const; // #587: metres per simulation height (PlanetErosion::heightScale), 1.0 without a bake (strata walks at final heights)
