@@ -1255,10 +1255,8 @@ struct TiltSite {
                 if (feet[q].empty()) continue;
                 const s0parts::Opening o = s0parts::OpeningOf(feet[q], (int)(q % NX), (int)(q / NX), kBed);
                 swe::ColumnRock c{ (int)(q % NX), (int)(q / NX), { { 0, kBed } } };
-                if (!whole[q].empty()) {
-                    c.whole = c.solid;
-                    c.whole.insert(c.whole.end(), whole[q].begin(), whole[q].end());
-                }
+                c.whole = c.solid;
+                c.whole.insert(c.whole.end(), whole[q].begin(), whole[q].end());
                 c.solid.insert(c.solid.end(), o.solid.begin(), o.solid.end());
                 c.placed = o.isCut || !o.solid.empty();
                 c.cut = o.cut;
@@ -1394,7 +1392,7 @@ TEST(S0Openings, AnOpenDamTileBesideARoofedOne) {
         for (const double level : { 3.7, 5.6 }) {
             TiltSite s(deg);
             s.box(0, -36, 0.5, 36, 0, 5);
-            s.box(-6, -2, -2, 2, level < 5 ? 4 : 6, level < 5 ? 4.5 : 6.5);
+            s.box(-7, -2, -3, 2, level < 5 ? 4 : 6, level < 5 ? 4.5 : 6.5);
             s.stand();
             const std::vector<swe::ColumnRock> cols = s.rock(true);
             swe::Hybrid& h = *s.h;

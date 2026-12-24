@@ -353,7 +353,9 @@ struct ColumnRock {
     bool placed = false;
     Cut cut;                      // (#6092) what the parts leave open of it (s0parts::OpeningOf); `solid` is then the ground and roofs
     // (#6092) The ground and every part over its whole square (s0parts::Tracker::Column), as without #6092: how the column stands at
-    // a roofed place, where water is 3D (Hybrid::partTiles). Empty: `solid`, and rock up to the cut's top
+    // a roofed place, where water is 3D (Hybrid::partTiles). Empty: `solid`, and rock up to the cut's top. A caller that has the parts'
+    // spans gives at least the ground here ({ 0, 0 } if none): a part that just reaches into a column can cut it and be in no span.
+    // To RockEdits (RockOf::Parts) the parts alone, always with a cut
     std::vector<SolidSpan> whole;
 };
 

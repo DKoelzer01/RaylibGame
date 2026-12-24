@@ -106,8 +106,9 @@ ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const 
     c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
     if (it == cols.end()) return c;
     const Both& b = it->second;
-    if (!b.whole.empty()) {
+    if (!b.whole.empty() || !(b.cut == Cut{})) {       // a cut whose parts Tracker::Column does not see: ground alone, not empty
         c.whole = c.solid;
+        if (c.whole.empty()) c.whole.push_back({ 0, 0 });
         c.whole.insert(c.whole.end(), b.whole.begin(), b.whole.end());
         if (b.shutUm > 0) c.whole.push_back({ 0, b.shutUm });
     }
