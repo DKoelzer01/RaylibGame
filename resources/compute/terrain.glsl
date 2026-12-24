@@ -51,23 +51,52 @@ const int kPerm[256] = int[256](
     138, 236, 205, 93, 222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180);
 
 // Division and square root as IEEE (correctly rounded) like the CPU: GPUs use faster approximations (a few
-// ulp), so the quotient / root gets one FMA refinement step.
+// ulp), so the quotient / root gets a refinement step and is then settled exactly. No fma() here (#5913): Mesa
+// radeonsi on GFX9 (AMD Vega) lowers it to mul + add, which rounds twice and turns the remainder into noise.
+// xrem = c - a * b rounded once, for c near a * b (what fma(-a, b, c) gives where it is fused): Dekker's exact
+// product (Veltkamp split) from precise mul and add only; c - p is exact (Sterbenz).
+float xrem(float c, float a, float b) {
+    precise float p = a * b;
+    precise float ca = 4097.0 * a, cb = 4097.0 * b;
+    precise float ta = ca - a, tb = cb - b;
+    precise float ah = ca - ta, bh = cb - tb;
+    precise float al = a - ah, bl = b - bh;
+    precise float e1 = ah * bh - p;
+    precise float e2 = e1 + ah * bl;
+    precise float e3 = e2 + al * bh;
+    precise float e = e3 + al * bl;
+    precise float d = c - p;
+    precise float r = d - e;
+    return r;
+}
 float xdiv(float a, float b) {
     precise float q = a / b;
-    precise float r = fma(-q, b, a);
-    precise float res = fma(r, 1.0 / b, q);
+    precise float r = xrem(a, q, b);
+    if (r == 0.0) return q;                    // exact already (keeps the sign of a zero quotient)
+    precise float res = q + r * (1.0 / b);
+    // Settle it: e = a - res * b is exact, and a / b lies above the midpoint res + u/2 iff e/b > u/2 (u = the step to
+    // the next float up; b * u is exact, u a power of two), below res - d/2 iff e/b < -d/2.
+    precise float e = xrem(a, res, b);
+    uint bits = floatBitsToUint(res);
+    precise float up = uintBitsToFloat(res > 0.0 ? bits + 1u : bits - 1u);
+    precise float dn = uintBitsToFloat(res > 0.0 ? bits - 1u : bits + 1u);
+    precise float u = up - res, d = res - dn;
+    precise float es = b < 0.0 ? -e : e;
+    precise float two = 2.0 * es, hi = abs(b) * u, lo = abs(b) * d;
+    if (two > hi) return up;
+    if (two < -lo) return dn;
     return res;
 }
 float xsqrt(float x) {
     if (x <= 0.0) return 0.0;
     precise float s = sqrt(x);
-    precise float r = fma(-s, s, x);
-    precise float res = fma(r, 0.5 / s, s);
+    precise float r = xrem(x, s, s);
+    precise float res = s + r * (0.5 / s);
     // (#1022) One Newton step can round the wrong way when the root lies near a midpoint between two floats (l2 = 64 + 1 ulp:
-    // the CPU's sqrtf gives 8, this gave 8 + 1 ulp). Settle it exactly: e = x - res^2 is exact (fma), and x lies above the
+    // the CPU's sqrtf gives 8, this gave 8 + 1 ulp). Settle it exactly: e = x - res^2 is exact (xrem), and x lies above the
     // midpoint res + u/2 iff e - res*u > 0 (every term is a multiple of u^2, so these compare exactly; u = the ulp up), below
     // res - d/2 iff e + res*d <= 0 (d = the ulp down).
-    precise float e = fma(-res, res, x);
+    precise float e = xrem(x, res, res);
     precise float up = uintBitsToFloat(floatBitsToUint(res) + 1u);
     precise float dn = uintBitsToFloat(floatBitsToUint(res) - 1u);
     precise float u = up - res, d = res - dn;
