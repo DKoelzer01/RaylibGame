@@ -73,7 +73,7 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
 // Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
 // both from the ground and the water levels.
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
-          const std::vector<float>& waterLevel, bool countVoids, JobSystem* js, int threads) {
+          const std::vector<float>& waterLevel, const std::vector<float>& elev, bool countVoids, JobSystem* js, int threads) {
     const int nx = out.nx, ny = out.ny;
     const float R = field.radius;
     struct Col { float elev, top, bed; };
@@ -94,7 +94,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         for (int i = 0; i < nx; ++i) {
             const Vector3 d = out.columnDir(i, j, R);
             Col& col = cols[(size_t)j * nx + i];
-            col.elev = field.elevation(d, 0.0f);
+            col.elev = elev[(size_t)j * nx + i];
             PlanetField::Column3D c3 = field.terrain3DColumn(d, col.elev);
             c3.river = field.riverChannel(d);
             auto ground = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, &c3) >= ISO_LEVEL; };
@@ -325,6 +325,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     // water out to the pool's rim (the fall record's radius).
     std::vector<float> level((size_t)out.nx * out.ny, -1e9f);
     std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
+    std::vector<float> elev(level.size()); // the generated surface, for the sea here and the ground in Fill
     out.river.assign(level.size(), RiverColumn{});
     const RiverNetwork* net = field.rivers();
     Rows(out.ny, js, threads, [&](int j) {
@@ -332,7 +333,11 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
         for (int i = 0; i < out.nx; ++i) {
             const size_t q = (size_t)j * out.nx + i;
             const Vector3 d = out.columnDir(i, j, R);
+            elev[q] = field.elevation(d, 0.0f);
             const PlanetField::WaterSource ws = field.waterSourceAt(d);
+            // The sea has no source of its own: generated ground under sea level holds still water up to it (a lake's kind),
+            // unless a higher water stands there (#5987).
+            if ((!ws.kind || ws.level < 0.0f) && elev[q] < 0.0f) { level[q] = 0.0f; kind[q] = 2; continue; }
             if (!ws.kind) continue; // no source: not within a river's half width either (a river's reaches 1.05 of it)
             level[q] = ws.level; kind[q] = (uint8_t)ws.kind;
             float lake, outside;
@@ -342,7 +347,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
             out.river[q] = { Vector3DotProduct(hit.down, out.east), Vector3DotProduct(hit.down, out.north), 2.0f * hit.halfWidth, hit.depth, hit.slope };
         }
     });
-    Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids, js, threads);
+    Fill(field, deltas, out, rect.floorM, rect.nz, level, elev, rect.countVoids, js, threads);
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
         if (!kind[q]) continue;
@@ -411,6 +416,34 @@ Vector3 Table::columnDir(int i, int j, float radius) const {
     return DirOf(*this, (float)(i0 + i) + 0.5f, (float)(j0 + j) + 0.5f, radius);
 }
 
+std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 d, float floorM, int nz) {
+    const float R = field.radius;
+    const bool edited = deltas && !deltas->empty();
+    const float elev = field.elevation(d, 0.0f);
+    auto solidAt = [&](float alt) {
+        const Vector3 p = Vector3Scale(d, R + alt);
+        const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
+    };
+    // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
+    // elevation()) first opens going up, from under the generated surface.
+    float lo = std::max(floorM, elev - 8.0f);
+    // A tunnel dug wholly below that: the lowest opening an edit made, looked for a metre apart down to the box floor.
+    // Only edited points are asked for their density, so an unedited column costs a few delta lookups.
+    if (edited)
+        for (float a = floorM + 0.5f; a < lo; a += 1.0f)
+            if (deltas->sample(Vector3Scale(d, R + a)) != 0.0f && !solidAt(a)) { lo = std::max(floorM, a - 1.0f); break; }
+    while (lo > floorM && !solidAt(lo)) lo = std::max(floorM, lo - 2.0f);
+    float hi = lo;
+    while (hi < floorM + (float)nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
+    for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
+    const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
+    std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
+    for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k)
+        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back({ (int64_t)k * 1000000, (int64_t)(k + 1) * 1000000 });
+    return solid;
+}
+
 bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std::string* why, JobSystem* js, int threads) {
     auto no = [why](const char* s) { if (why) *why = s; return false; };
     if (field.terrainSeed() != kFieldSeed || field.moon || field.sandbox) return no("not the spot's planet");
@@ -440,32 +473,14 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
     out.riverUm.assign((size_t)nx * ny, 0);
-    const bool edited = deltas && !deltas->empty();
-    const int64_t topUm = (int64_t)out.nz * 1000000;
     // One column. It writes only its own bed, ground and rock bytes, so rows can run in any order on any thread.
     auto column = [&](int i, int j) {
-        const Vector3 d = out.columnDir(i, j, R);
-        const float elev = field.elevation(d, 0.0f);
-        auto solidAt = [&](float alt) {
-            const Vector3 p = Vector3Scale(d, R + alt);
-            const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
-            return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
-        };
-        // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
-        // elevation()) first opens going up, from under the generated surface.
-        float lo = std::max(out.floorM, elev - 8.0f);
-        while (lo > out.floorM && !solidAt(lo)) lo = std::max(out.floorM, lo - 2.0f);
-        float hi = lo;
-        while (hi < out.floorM + (float)out.nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
-        for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
-        const float bed = lo;
-        const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
+        const std::vector<swe::SolidSpan> solid = ScanColumn(field, deltas, out.columnDir(i, j, R), out.floorM, out.nz);
         const size_t q = (size_t)j * nx + i;
-        out.groundUm[q] = um;
-        out.bedUm[q] = swe::SnapBedUm(um, 1000000);
-        const int ground = (int)(out.bedUm[q] / 1000000);
-        for (int k = 0; k < out.nz; ++k)
-            out.rock.set(i, j, k, k < ground || (k > ground && solidAt(out.floorM + (float)k + 0.5f)));
+        out.groundUm[q] = solid[0].z1Um;
+        out.bedUm[q] = swe::SnapBedUm(solid[0].z1Um, 1000000);
+        for (int k = 0; k < (int)(out.bedUm[q] / 1000000); ++k) out.rock.set(i, j, k, true);
+        for (size_t s = 1; s < solid.size(); ++s) out.rock.set(i, j, (int)(solid[s].z0Um / 1000000), true);
     };
     JobSystem& pool = js ? *js : WorldJobs();
     std::atomic<int> nextRow{ 0 };
@@ -495,6 +510,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
 
     // The river in, spread over the channel's columns near the east edge; out through the west edge.
     const int si = (int)std::floor(kSourceX) + nx / 2;
+    const int64_t topUm = (int64_t)out.nz * 1000000;
     int64_t low = topUm;
     for (int j = ny / 2 - 10; j < ny / 2 + 10; ++j) low = std::min(low, out.bedUm[(size_t)j * nx + si]);
     std::vector<size_t> channel;
@@ -539,6 +555,26 @@ TEST(S0Terrain, GroundOnlyLowersAndOnlyAtTheSpot) {
     EXPECT_EQ(s0terrain::Ground(Vector3{ 0.0f, -1.0f, 0.0f }, R, H), H);
 }
 
+
+TEST(S0Terrain, ScanColumnGivesTheUnsnappedGround) {
+    PlanetField f(42u, 16000.0f, false);
+    int snapMoves = 0;
+    for (int n = 0; n < 64; ++n) {
+        const Vector3 d = s0terrain::DirAt(3.0f * (float)(n % 8), 3.0f * (float)(n / 8), f.radius);
+        const float elev = f.elevation(d, 0.0f), floorM = std::floor(elev) - 12.0f;
+        const std::vector<swe::SolidSpan> solid = s0terrain::ScanColumn(f, nullptr, d, floorM, 32);
+        const int64_t um = solid[0].z1Um;
+        if (um <= 0 || um >= 32000000) continue;
+        snapMoves += swe::SnapBedUm(um, 1000000) != um;
+        const float top = floorM + (float)((double)um * 1e-6);
+        auto solidAt = [&](float alt) {
+            return f.densityInColumn(Vector3Scale(d, f.radius + alt), f.radius + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
+        };
+        EXPECT_TRUE(solidAt(top - 0.02f)) << n;
+        EXPECT_FALSE(solidAt(top + 0.02f)) << n;
+    }
+    EXPECT_GT(snapMoves, 0) << "no column where snapping would move the height";
+}
 
 TEST(S0Terrain, JoinRefusedWhenTheSwitchesDiffer) {
     const std::string off = "ocean 0\nmountains 1\n", on = off + s0terrain::kJoinLine;

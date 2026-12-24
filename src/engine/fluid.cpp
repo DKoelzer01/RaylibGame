@@ -5,6 +5,7 @@
 #include "object.h"
 #include "plots.h"
 #include "rivers.h"
+#include "s0world.h"
 #include "terraindeltas.h"
 #include "tools.h"
 #include "voxel.h"
@@ -4385,7 +4386,22 @@ int Fluid::KindAt(const Planetoid& body, Vector3 local, float radius) {
 }
 
 
+// (#5990) Where S0 answers it owns the water: its columns decide there, and the old cells over them do not count.
 bool Fluid::StandingWaterNear(const Planetoid& body, Vector3 local, float range) {
+    constexpr float kBelow = 3.0f, kAbove = 1.0f, kWet = 0.0625f; // m; kWet: the old sim's f >= 64 of a 0.25 m cell
+    constexpr float kStep = 0.5f; // under S0's 1 m columns, so a turned grid misses none
+    const Vector3 up = Vector3Normalize(local);
+    const Vector3 east = Vector3Normalize(Vector3CrossProduct(fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, up));
+    const Vector3 north = Vector3CrossProduct(up, east);
+    const int n = (int)ceilf(range / kStep);
+    for (int j = -n; j <= n; ++j)
+        for (int i = -n; i <= n; ++i) {
+            s0spot::Sample s;
+            const Vector3 q = Vector3Add(local, Vector3Add(Vector3Scale(east, i * kStep), Vector3Scale(north, j * kStep)));
+            // (a dry column's surfM is NaN: the first test is false)
+            if (s0world::Query(body, q, s) && s.surfM - s.bedM >= kWet && s.surfM >= s.heightM - kBelow && s.bedM <= s.heightM + kAbove) return true;
+        }
+    const float radius = Vector3Length(local);
     const WaterField::SnapshotPtr snapNow = WaterField::Current();
     for (const WaterField::Site& s : snapNow->sites) {
         if (s.body != body.id) continue;
@@ -4398,7 +4414,8 @@ bool Fluid::StandingWaterNear(const Planetoid& body, Vector3 local, float range)
                 for (int di = -R; di <= R; di += 1) {
                     const Vector3 q = Vector3Add(local, Vector3Add(Vector3Add(Vector3Scale(s.e, di * WaterField::CellSize()), Vector3Scale(s.n, dj * WaterField::CellSize())), Vector3Scale(s.u, dk * WaterField::CellSize())));
                     uint8_t f, fl;
-                    if (PubCell(s, q, 0, f, fl) && f >= 64 && !(fl & kSolid)) return true;
+                    s0spot::Sample smp; // asked at the point's own height: S0's floor may lie over the cell
+                    if (PubCell(s, q, 0, f, fl) && f >= 64 && !(fl & kSolid) && !s0world::Query(body, Vector3Scale(Vector3Normalize(q), radius), smp)) return true;
                 }
     }
     return false;
