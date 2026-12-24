@@ -8,7 +8,7 @@
 #include <cstdlib>
 
 namespace swe {
-
+thread_local int gX = 0;  // STUDY knobs
 namespace {
 
 using i128 = __int128;
@@ -649,7 +649,7 @@ void Cells::passFaces(int j) {
     // water that dipped under its suction limit for a moment: that one still flows sideways)
     const size_t layer = (size_t)nx * ny;
     auto airborne = [&](size_t d, int k) {
-        if (sup[d] || k == 0) return false;
+        if (sup[d] || k == 0 || (gX & 1)) return false;
         const size_t u = d - layer;
         return sol[u] == 0 && (!sup[u] || f[u] < capAt(u) / 2);
     };
@@ -840,7 +840,7 @@ void Cells::passFaces(int j) {
             // supported water in a partial cell lies on the cell's floor: it cannot rise through the cell's roof until
             // the cell is full (it rises by filling). Donor-cell would otherwise spray a rising slab's water into the
             // empty cell above, where it fell back and pulled the slab down with it (#4176: the U-bend circulation).
-            if ((T > 0 || (T == 0 && left > 0)) && sup[b] && f[b] < capAt(b) && !(f[t] > 0 && sup[t])) T = 0, left = 0;
+            if ((T > 0 || (T == 0 && left > 0)) && !(gX & 16) && sup[b] && f[b] < capAt(b) && !(f[t] > 0 && sup[t])) T = 0, left = 0;
             keep(rz[fi]);
             // a partial slab lies on its cell's floor: with nothing above it, this face's neighbourhood holds no water
             // and pushes on nothing (the surface of a lake at rest)
@@ -1039,7 +1039,8 @@ void Cells::passLimit(int j) {
             w = std::min(share[b] + fb, share[c] + fc) - std::max(share[b], share[c]);
             if (w <= 0) return;
         }
-        if (fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
+        if (!sideways && (gX & 4)) return;
+        if (!(sideways && (gX & 2)) && fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;
@@ -1053,7 +1054,7 @@ void Cells::passLimit(int j) {
         }
         // A slab against rock or the box edge (a window, a door, a passage's end) keeps the Laplacian: with the
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
-        if (ra || rd) {
+        if ((ra || rd) && !(gX & 8)) {
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;

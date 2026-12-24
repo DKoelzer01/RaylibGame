@@ -18,6 +18,11 @@
 #include <cstdio>
 #include <functional>
 #include <vector>
+#include <atomic>
+#include <string>
+#include <thread>
+#include <mutex>
+namespace swe { extern thread_local int gX; }
 
 namespace {
 
@@ -26,7 +31,8 @@ constexpr int kGate = 52, kX0 = 4, kX1 = 120;    // the plug's column; the open 
 constexpr int kMidJ = 64;
 constexpr double kTick = 0.025;
 // what the studies change: the depth behind the plug, Manning's n (E4) everywhere, the reference's trench walls rough too
-struct Setup { double depth = 4.0; int nE4 = 300; double wallsApart = 0; } gSet;
+struct Setup { double depth = 4.0; int nE4 = 300; double wallsApart = 0; };
+thread_local Setup gSet;
 constexpr int64_t kM = 1000000;
 constexpr int kTicks = 240;                      // 6 s
 
@@ -324,6 +330,82 @@ TEST(S0Front, LagStudy) {
     gSet = { 4.0, 300, 3.0 };
     line("trench, rough walls in the reference", Trench, false);
     gSet = {};
+}
+
+namespace {
+Shape Wide(int w) { return [w](int i, int j) { return Lake(i, j) || (InX(i) && i >= kGate && j >= 64 - w / 2 && j < 64 - w / 2 + w); }; }
+// one box of 3D cells over everything, no 2D grid, no ports; r cells a metre
+Trace RunCells(const Shape& s, int r, int64_t* err) {
+    const int j0 = 38, nj = 52, nz = 6;
+    swe::Config3 c3; c3.nx = 124 * r; c3.ny = nj * r; c3.nz = nz * r; c3.cellMm = 1000 / r; c3.manningE4 = gSet.nE4;
+    swe::Cells c(c3);
+    auto each = [&](const std::function<void(int, int, int, int, int)>& f) {
+        for (int k = 0; k < c3.nz; ++k) for (int j = 0; j < c3.ny; ++j) for (int i = 0; i < c3.nx; ++i) f(i, j, k, i / r, j0 + j / r);
+    };
+    each([&](int i, int j, int k, int I, int J) { if (!s(I, J) || I == kGate) c.setSolid(i, j, k, true); });
+    each([&](int i, int j, int k, int I, int J) { if (s(I, J) && I < kGate && (k + 1) <= gSet.depth * r + 0.01) c.setFillUm(i, j, k, c.capUm()); });
+    for (int n = 0; n < 40; ++n) c.step(25000);
+    each([&](int i, int j, int k, int I, int J) { if (I == kGate && s(I, J)) c.setSolid(i, j, k, false); });
+    Trace t;
+    auto row = [&] {
+        std::vector<double> h;
+        for (int I = kGate + 1; I < kX1; ++I) {
+            double sum = 0;
+            for (int k = 0; k < c3.nz; ++k) for (int a = 0; a < r; ++a) for (int b = 0; b < r; ++b) sum += c.fillUm(I * r + a, (kMidJ - j0) * r + b, k) * 1e-6;
+            h.push_back(sum / (r * r));
+        }
+        return h;
+    };
+    t.h.push_back(row());
+    for (int n = 0; n < kTicks; ++n) { c.step(25000); t.h.push_back(row()); }
+    *err = c.massErrorUm();
+    return t;
+}
+} // namespace
+TEST(S0Front, BoxStudy) {
+    struct Case { std::string name; Shape s; bool oneRow; Setup set; int x, mode; Trace t; int64_t err = 0; };
+    std::vector<Case> cs;
+    for (int n : { 0, 300 })
+        for (int w : { 0, 3, 6, 12 }) {
+            const Shape s = w ? Wide(w) : Shape(Dam);
+            auto add = [&](const char* what, int x, int mode, double walls = 0) {
+                char b[128]; std::snprintf(b, sizeof b, "n %3d %s %2d | %-22s", n, w ? "trench" : "dam   ", w, what);
+                cs.push_back({ b, s, w == 0, Setup{ 4.0, n, walls }, x, mode, {}, 0 });
+            };
+            add("reference", 0, w == 0 ? 20 : 4);
+            if (w && n) add("reference rough walls", 0, 4, w);
+            add("2D", 0, 100);
+            add("tier box", 0, 101);
+            add("cells 1 m", 0, 201);
+            add("cells 0.5 m", 0, 202);
+            if (w == 12) continue;
+            add("cells airborne off", 1, 201);
+            add("cells no full side mix", 2, 201);
+            add("cells no vert mix", 4, 201);
+            add("cells no mix", 6, 201);
+            add("cells no rock Laplace", 8, 201);
+            add("cells roof rule off", 16, 201);
+            add("cells all", 31, 201);
+        }
+    std::atomic<size_t> next{ 0 };
+    std::vector<std::thread> ts;
+    for (int q = 0; q < 6; ++q) ts.emplace_back([&] {
+        for (size_t i; (i = next++) < cs.size();) {
+            Case& c = cs[i]; gSet = c.set; swe::gX = c.x;
+            if (c.mode < 100) c.t = RunRef(c.s, c.mode, c.oneRow);
+            else if (c.mode < 200) { swe::TierConfig t = s0sites::Config().tier; if (c.mode == 100) t.maxCells3 = 1; Break b = RunHybrid(c.s, t, true); c.t = b.t; c.err = b.massErr; }
+            else c.t = RunCells(c.s, c.mode - 200, &c.err);
+        }
+    });
+    for (auto& t : ts) t.join();
+    double r[3] = {}; 
+    for (Case& c : cs) {
+        double a[3]; const int d[3] = { 5, 10, 20 };
+        for (int q = 0; q < 3; ++q) a[q] = Arrival(c.t, d[q], 0.1);
+        if (c.mode < 100) for (int q = 0; q < 3; ++q) r[q] = a[q];
+        std::printf("[ study ] %s %.3f %.3f %.3f | lag %+.3f %+.3f %+.3f | 5-20 %+.1f%% | h5 at 4 s %.2f mass %lld\n", c.name.c_str(), a[0], a[1], a[2], a[0] - r[0], a[1] - r[1], a[2] - r[2],
+                    100 * ((a[2] - a[0]) / (r[2] - r[0]) - 1), c.t.h[160][5], (long long)c.err);
+    }
 }
 
 // ---- The other delay: ticks from a terrain stroke until the water's rock has changed ----
