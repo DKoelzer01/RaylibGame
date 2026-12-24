@@ -27,7 +27,7 @@ namespace RotationSources {
 constexpr float kWheelRadius = 0.75f;   // m: 3 cells across
 constexpr float kWheelSlip = 0.8f;      // the rim turns at 80% of the water's speed
 constexpr float kWheelDipArea = 0.75f;  // m^2 dipped (1.5 m wide x 0.5 m deep): simulated flow (m^3/s) to speed (m/s)
-constexpr float kStillMps = 0.05f;      // water slower than this turns no wheel (under half an RPM)
+constexpr float kStillMps = 0.5f * 2.0f * 3.14159265f / 60.0f * kWheelRadius / kWheelSlip; // water under this (0.049 m/s) rounds to 0 RPM
 constexpr float kWindCutInMps = 1.5f;   // under this a windmill stands
 constexpr float kWindFullMps = 8.0f;    // at and over this it turns at full speed
 constexpr double kSampleSeconds = 0.5;
