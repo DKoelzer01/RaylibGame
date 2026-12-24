@@ -132,7 +132,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             else if (surf[ahead] < surf[q]) open = 1.0f - fill[ahead];
             const float back = (1.0f - fillOf(q, onSlope(q, behind))) * open;
             cover = std::min(cover, 1.0f - back);
-            pull[q][f] = back * (2.0f - fill[behind]); // and what the column behind has not yet covered
+            // TRIAL: no front pull-back in plan.
         }
         part[q] = std::max(cover, 1e-3f);
     }
