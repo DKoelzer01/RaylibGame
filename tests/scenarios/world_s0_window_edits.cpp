@@ -514,17 +514,15 @@ SCENARIO("world/s0-window-dig") {
         st->sends0 = s0world::Active()->editSends().sends;
         return true;
     });
-    // (#6066) every frame, so that the count of ticks is to the frame: at most 4 more than the tick
+    // (#6066) every frame, so that the metric is to the frame. S0World.ADigReachesTheWindowWholeAtAFixedTick checks the tick
     s.step("the trench reaches the water", 30.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         const s0world::World* w = s0world::Active();
         if (w->waitingBlocks() > 0) return false;
         const s0world::World::EditSends e = w->editSends();
-        c.metric("dig: ticks from the edit to the water", e.ticks, "ticks");
-        c.metric("dig: ticks until seen by a frame", (double)(Ticks() - st->tick0), "ticks");
+        c.metric("dig: window ticks from the edit until the batch was sent", (double)(Ticks() - st->tick0), "ticks");
         c.metric("dig: sends", e.sends - st->sends0, "");
         c.metric("dig: columns sent", e.columns, "");
-        c.check("within 10 ticks", e.ticks <= 10, std::to_string(e.ticks));
         c.check("in one send", e.sends - st->sends0 == 1, std::to_string(e.sends - st->sends0));
         return true;
     });

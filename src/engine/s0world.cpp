@@ -524,8 +524,8 @@ void World::Submit(Own& r, int ticks) {
             c.what = swe::RockOf::Ground;
             c.cols = r.batches.front().second->Take();
             r.batches.pop_front();
-            sent = { sent.sends + 1, (int)c.cols.size(), (int)(std::max(due, at) + kEditTicks + 1 - due) };
-            printf("s0: a terrain edit, %d columns in one send, %d ticks after it\n", sent.columns, sent.ticks);
+            sent = { sent.sends + 1, (int)c.cols.size() };
+            printf("s0: a terrain edit, %d columns in one send\n", sent.columns);
             cmds.push_back({ due, std::move(c) });
         }
     }
@@ -1695,31 +1695,40 @@ TEST(S0World, ADigReachesTheWindowWholeAtAFixedTick) {
         auto frame = [&] {
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
             const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
-            w.Step(a, start, 0.025);
+            const int n = w.Step(a, start, 0.025);
             worstMs = std::max(worstMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             w.Wait();
+            return n;
         };
-        for (int tick = 1; tick <= s0world::kEditTicks; ++tick) {
-            frame();
-            ASSERT_EQ(beds(), was) << tick;
-        }
-        frame();
-        printf("s0 dig: %d columns, %d ticks from the edit, worst Step %.2f ms\n", w.editSends().columns, w.editSends().ticks, worstMs);
+        int ticks = 0; // from the edit to the first tick whose snapshot has a lower bed
+        while (ticks < 40 && beds() == was) ticks += frame();
+        printf("s0 dig: %d columns, %d ticks from the edit, worst Step %.2f ms\n", w.editSends().columns, ticks, worstMs);
+        EXPECT_EQ(ticks, s0world::kEditTicks + 1);
         int lowered = 0;
         const std::vector<float> is = beds();
         for (size_t k = 0; k < is.size(); ++k) lowered += is[k] < was[k] - 0.5f;
         EXPECT_GT(lowered, 4); // more than one 4 x 4 block
         EXPECT_EQ(w.waitingBlocks(), 0);
         EXPECT_EQ(w.editSends().sends, 1);
-        EXPECT_EQ(w.editSends().ticks, s0world::kEditTicks + 1);
         EXPECT_EQ(w.site()->massErrorUm(), 0);
-        // a save before the batch's tick has it
+        // a save before the batch's tick has it, and so has the world loaded from it
+        const int64_t wasUm = w.site()->groundUm(kMid - 8, kMid);
+        const float wasM = Bed(w, kMid - 8, kMid);
         Dig(a, Ground(a, kMid - 8, kMid), 3.0f);
         w.TerrainEdited(a, Ground(a, kMid - 8, kMid), 3.0f);
         Lockstep(w, a, start);
         ASSERT_GT(w.waitingBlocks(), 0);
-        w.ForSave([](uint64_t, s0sites::Site&) {});
+        ASSERT_EQ(w.site()->groundUm(kMid - 8, kMid), wasUm);
+        s0world::Saved saved;
+        w.Save(saved);
         EXPECT_EQ(w.waitingBlocks(), 0);
+        EXPECT_LT(w.site()->groundUm(kMid - 8, kMid), wasUm - 500000);
+        s0world::World loaded(PlanetMaker(), &js);
+        loaded.Restore(std::move(saved));
+        while (!loaded.view().now) { Lockstep(loaded, a, start, 0.0); std::this_thread::yield(); }
+        Lockstep(loaded, a, start);
+        EXPECT_LT(Bed(loaded, kMid - 8, kMid), wasM - 0.5f);
+        EXPECT_LT(Bed(loaded, kMid + 8, kMid), was[6] - 0.5f);
     }
 }
 

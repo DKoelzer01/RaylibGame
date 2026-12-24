@@ -199,9 +199,8 @@ public:
     // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
     void TerrainEdited(const Planetoid& body, Vector3 local, float radius);
     int waitingBlocks() const; // marked or in a batch, not yet sent (one in two batches counts twice)
-    // (#6066) The terrain batches sent to a site, and the last one: its columns and the ticks from its edit to the first
-    // tick with it (kEditTicks + 1).
-    struct EditSends { int sends = 0, columns = 0, ticks = 0; };
+    // (#6066) The terrain batches sent to a site, and the last one's columns.
+    struct EditSends { int sends = 0, columns = 0; };
     EditSends editSends() const { return sent; }
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
 
