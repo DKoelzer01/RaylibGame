@@ -213,7 +213,7 @@ Profile SteadyProfile(const ProfileIn& in) {
             const double S = (a->table - b->table) / std::max(0.5, a->way - b->way);
             const Flow1 f = Look(s, s.table);
             if (S <= 0 || f.area < 1e-6) continue;
-            s.rough = std::clamp(kManning * f.carry * std::sqrt(S) / s.rate, kManning, atof(e));
+            s.rough = std::clamp(kManning * f.carry * std::sqrt(S) / s.rate, getenv("S0_NMIN") ? atof(getenv("S0_NMIN")) : kManning, atof(e));
         }
         for (const Section& s : sec) for (const int q : s.at) out.roughE4[(size_t)q] = (int32_t)(s.rough * 1e4);
     }
