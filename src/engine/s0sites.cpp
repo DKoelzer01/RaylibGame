@@ -522,7 +522,7 @@ void Site::refuse(const Built& b) {
 
 // Is a river's water steady? Its mean over a block of time against the two blocks before: the changes shrink by a factor, and
 // what is still to come if they go on so (a geometric series) is under 1 part in 200. Twice in a row.
-constexpr int kSettleStep = 40; // ticks: 1 s
+constexpr int kSettleBlock = 1200, kSettleStep = 40; // ticks: 30 s, 1 s
 struct Steady {
     int64_t last = -1, change = -1;
     int calm = 0;
@@ -578,7 +578,8 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
     }
 }
 
-// The settling's blocks, ticks (10 s); the tiles round a strip that run with it. The 2D grid steps two ticks at a time where the waves allow it.
+// A strip's blocks, ticks (10 s); the tiles round it that run with it. The 2D grid steps two ticks at a time where the waves
+// allow it. (A whole window needs its 30 s blocks: by 10 s ones a pool that drains slowly passes for steady.)
 constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
 
 void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
@@ -727,7 +728,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
         int64_t sum = 0;
-        for (int t = in3D ? 1 : kStripTicks; t <= kStripBlock; t += in3D ? 1 : kStripTicks) {
+        for (int t = in3D ? 1 : kStripTicks; t <= kSettleBlock; t += in3D ? 1 : kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
             if (in3D) {
                 PushSources(w.g, b.srcs, 1);
@@ -737,11 +738,12 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
                 flat.step(25000 * kStripTicks);
             }
             if (t % kSettleStep) continue;
+            // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) stays the 2D one
+            if (in3D && t == 2 * kSettleStep && !w.hasBox() && w.mask.promotions() == 0) b.steady = true;
+            if (b.steady) break;
             for (const size_t q : river) sum += in3D ? w.columnWaterUm((int)(q % W), (int)(q / W)) : flat.depthUm((int)(q % W), (int)(q / W));
         }
-        b.settleTicks += kStripBlock;
-        // a flow that has asked for no box in a whole block (longer than TierConfig::fallTicks) stays the 2D one
-        if (in3D && !w.hasBox() && w.mask.promotions() == 0) b.steady = true;
+        b.settleTicks += b.steady ? 2 * kSettleStep : kSettleBlock;
         if (b.steady || !steady.add(sum)) continue;
         b.steady = in3D;
         if (in3D) break;
