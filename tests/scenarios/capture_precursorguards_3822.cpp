@@ -1,9 +1,11 @@
 // Capture only (#3822), not for merging: a naturally built precursor ruin site and its sentinels (seed 42, the site
 // count forced on). The player is set down 60 m off so the world placement builds it, then six close views of the
 // sentinels (in turn), one recorded frame each, each checked for a clear line of sight: a view without one fails the run.
-// "before" branch: the sentinels are spawned as usual (the views aim at them) but never drawn (animals.cpp ViewOf).
-// Run with --record NAME --record-on-cue --record-continue --record-every 30 --frames 6 (without --record-continue the
-// recorder ends the game at its sixth frame, before the last step is done). After the cue the recorder waits for an
+// "before" branch: each view is recorded twice from one camera: even frames with the sentinels drawn ("after"), odd
+// frames with them not drawn ("before", animals.cpp ViewOf). One run for both, as a second run picks other bearings
+// (job 1716 against 1710: the nearest sentinel rests a little elsewhere, so another bearing is the first clear one).
+// Run with --record NAME --record-on-cue --record-continue --record-every 30 --frames 12 (without --record-continue the
+// recorder ends the game at its last frame, before the last step is done). After the cue the recorder waits for an
 // idle world, so the views only advance with the frames it really takes (job 1375 moved them on a frame count: 0 frames).
 #include "scenario.h"
 #include "animals.h"
@@ -17,6 +19,8 @@
 #include <algorithm>
 #include <vector>
 #include <string>
+
+extern bool gCaptureHideSentinel; // animals.cpp
 
 namespace {
 constexpr int kViews = 6;
@@ -122,13 +126,13 @@ SCENARIO("capture/precursorguards") {
         }
         return true;
     });
-    s.step("six close views of the sentinels, one recorded frame each", 400.0, [](ScenarioCtx& c) {
-        if (shot >= kViews) {
+    s.step("six close views of the sentinels, each with and without them", 400.0, [](ScenarioCtx& c) {
+        if (shot >= 2 * kViews) {
             c.check("six views taken", true);
             return true;
         }
-        if (view != shot) { // moved the frame after a recorded one: the other 29 frames of --record-every to stream in
-            view = shot;
+        if (view != shot / 2) { // moved the frame after a recorded pair: the other 29 frames of --record-every to stream in
+            view = shot / 2;
             if (!PickView(c, view, eye, target)) { c.fail(TextFormat("view %d: no sentinel in clear sight", view)); return true; }
         }
         c.camera(eye, target, Vector3Normalize(target));
@@ -147,9 +151,10 @@ SCENARIO("capture/precursorguards") {
             c.waitingFor(TextFormat("recorded frame %d (the recorder starts on an idle world)", shot));
             return false;
         }
-        c.check(TextFormat("view %d has a sentinel in sight", view), off < 0.5f && Sees(*c.body, eye, target),
+        c.check(TextFormat("frame %d (view %d%s) aims at a sentinel in sight", shot, view, shot % 2 ? ", hidden" : ""), off < 0.5f && Sees(*c.body, eye, target),
                 TextFormat("%.1f m away, %.1f m off the aim", Vector3Distance(eye, target), off));
         ++shot;
+        gCaptureHideSentinel = shot % 2 == 1; // the next frame, same camera
         return false;
     });
 }

@@ -3373,11 +3373,12 @@ int Animals_DrawnCount() { return drawnLast; }
 // An animal's frame this frame (render space): its feet, axes (r, u, f; right-handed, f its heading) and size factor.
 // False when it isn't drawn: no body, over 160 m away or out of view.
 struct AnimalView { DVec3 at; Vector3 base, r, u, f; float k; Vector3 lr, lu, lf; }; // at: body-local, interpolated; lr, lu, lf: the axes body-local (#3088)
+bool gCaptureHideSentinel = false; // CAPTURE ONLY (#3822): set by capture/precursorguards
 static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string, Planetoid*>& bodies, AnimalView& v) {
     auto bit = bodies.find(a.body);
     Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
     if (!body) return false;
-    if (species[a.species].name == "ruin_sentinel") return false; // CAPTURE ONLY ("before"): spawned, never drawn
+    if (gCaptureHideSentinel && species[a.species].id == "ruin_sentinel") return false; // CAPTURE ONLY: the "before" frame
     // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
     DVec3 at = a.pos;
     float heading = a.heading;
