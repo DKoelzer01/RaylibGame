@@ -20,7 +20,8 @@
 //
 // The old water answers (queries false, take/pour kNotS0) wherever S0 does not: no source for the planet, the first
 // window of a region not built yet, the player moved past the window (fast travel), a column outside the window or walled,
-// a window with no water, under the region's floor or over its top.
+// a window with no water, under the region's floor or over its top. Queries (not take/pour) are also the old water's
+// under a column's bed (cave water: S0 has no layers there), and that water is not moved into the window.
 //
 // The old water under the window: only once something draws S0's window (SetDrawn; without it the old water stays as it
 // is, or the ground would look dry), and only while S0 answers (CoverNow). Then:
