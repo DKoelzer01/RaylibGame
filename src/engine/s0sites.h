@@ -56,7 +56,7 @@ constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds f
 // exact in both.
 constexpr int64_t kHandUm = 3125;
 constexpr int64_t kHandUnits = 51;
-constexpr int64_t kHandWetUm = 100000; // a generated-wet column hands over only from this much above its water (GUESS)
+constexpr int64_t kHandWetUm = 100000; // a generated-wet column hands over only from this much above its level (GUESS)
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 
@@ -108,7 +108,7 @@ struct Config {
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
                                           // window is not used. 0: no settling, they start with the generated water
     // (#4176) Flood water at the window's edge: after each tick a column of the window's outer ring with no river gives what
-    // it holds above its generated water, in whole kHandUm, to the outbox (takeHandOff). Off: nothing delivers it yet.
+    // it holds above its generated level, in whole kHandUm, to the outbox (takeHandOff). Off: nothing delivers it yet.
     bool handOff = false;
 };
 // Water for the old sim from region column (i, j): units fill units, units / kHandUnits * kHandUm of the column.
@@ -215,7 +215,9 @@ private:
         std::vector<int64_t> genUm;   // window * window: the generated water over the true bed
         std::vector<int64_t> trueUm;  // window * window: the true bed, as the solver would snap it
         std::vector<int64_t> topUm;   // window * window: the highest floor the column can have
-        std::vector<int32_t> baseUm;  // window * window: the source's water of a column with no river, -1: a river's
+        std::vector<int64_t> baseUm;  // window * window: the generated level of a column with no river, -1: none
+        std::vector<uint8_t> genWet;  // window * window: generated with water
+        std::vector<uint8_t> bank;    // window * window: first visit, settled over the source's level
         struct Ground {               // the source's column, as spans() gives it to RockEdits
             int64_t bedUm = 0;
             int16_t roofK0 = 0, roofK1 = 0;
@@ -292,7 +294,9 @@ private:
     int ox = 0, oy = 0;
     std::vector<uint8_t> wall;
     std::vector<int64_t> counted, trueUm, topUm; // window * window, with wall
-    std::vector<int32_t> baseUm;                 // window * window, with wall
+    std::vector<int64_t> baseUm;                 // window * window, with wall
+    std::vector<uint8_t> genWet;                 // window * window, with wall
+    std::map<std::pair<int, int>, int64_t> bankUm; // (#4176) by region (j, i): a settled column's generated level
     std::map<std::pair<int, int>, int64_t> outbox; // (#4176) by region (j, i): um, over 0
     int64_t countedSum = 0;
     bool refloor = false;     // a floor no longer fits: build again

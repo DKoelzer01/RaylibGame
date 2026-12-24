@@ -255,9 +255,6 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // the river does not leave by is a wall.
     const bool open = !b.srcs.empty();
     b.wall.assign((size_t)W * W, 0);
-    b.baseUm.resize((size_t)W * W);
-    for (size_t q = 0; q < b.baseUm.size(); ++q)
-        b.baseUm[q] = col[q].flow == Flow::None && col[q].riverMm3s == 0 ? col[q].depthUm : -1;
     swe::Config c2;
     c2.nx = c2.ny = W;
     c2.tileSize = 16;
@@ -417,6 +414,19 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (r.rate > 0) b.sections.push_back({ r.axis == 0 ? r.a : r.p, r.axis == 0 ? r.p : r.a, r.n, r.axis, sign, r.rate });
     }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
+    // (#4176) the generated level catchRing measures from: over the generated bed, the settled water where there is any
+    b.baseUm.assign((size_t)W * W, -1);
+    b.genWet.assign((size_t)W * W, 0);
+    b.bank.assign((size_t)W * W, 0);
+    for (size_t q = 0; q < col.size(); ++q) {
+        const Column& c = col[q];
+        if (b.wall[q] || c.flow != Flow::None || c.riverMm3s != 0) continue;
+        const int64_t tb = std::min(swe::SnapBedUm(std::max<int64_t>(0, c.bedUm), kCellUm), cfg.layers * kCellUm);
+        const int64_t src = c.depthUm > 0 ? std::max(tb, c.bedUm + c.depthUm) : tb;
+        b.baseUm[q] = tb + b.genUm[q];
+        b.genWet[q] = b.genUm[q] > 0;
+        b.bank[q] = known[q].total < 0 && b.baseUm[q] >= src + kHandUm;
+    }
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
@@ -943,6 +953,7 @@ void Site::swapIn(Built b) {
     trueUm = std::move(b.trueUm);
     topUm = std::move(b.topUm);
     baseUm = std::move(b.baseUm);
+    genWet = std::move(b.genWet);
     ground = std::move(b.ground);
     refloor = again;
     loadedUm = 0;
@@ -967,6 +978,7 @@ void Site::swapIn(Built b) {
                     const bool seen = t && t->seen[c];
                     const int64_t um = seen ? t->um[c] : b.genUm[q];
                     if (!seen) past.generated += um;
+                    if (!seen && b.bank[q]) bankUm[{ oy + j, ox + i }] = baseUm[q];
                     if (b.whole) {
                         counted[q] = um - h->columnWaterUm(i, j);
                         countedSum += counted[q];
@@ -983,6 +995,13 @@ void Site::swapIn(Built b) {
                 }
         }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
+    // a later build knows only the source's level: the settled one of the first visit stays
+    for (const auto& [at, level] : bankUm) {
+        const int x = at.second - ox, y = at.first - oy;
+        if (x < 0 || y < 0 || x >= W || y >= W || baseUm[(size_t)y * W + x] < 0) continue;
+        baseUm[(size_t)y * W + x] = level;
+        genWet[(size_t)y * W + x] = 1;
+    }
     if (b.whole) { // what the settling run was given and what flowed through it is not this window's
         const swe::Ledger l = h->massLedger();
         loadedUm = l.edits;
@@ -1061,8 +1080,10 @@ void Site::catchRing() {
         for (int x = 0; x < W; x += (y == 0 || y == W - 1) ? 1 : W - 1) {
             const size_t q = (size_t)y * W + x;
             if (wall[q] || baseUm[q] < 0) continue;
-            const int64_t over = waterUm(ox + x, oy + y) - baseUm[q];
-            if (over < (baseUm[q] > 0 ? kHandWetUm : kHandUm)) continue;
+            const int64_t water = waterUm(ox + x, oy + y);
+            // levels, not volumes: a pit in a lake bed holds more water at the same level
+            const int64_t over = std::min(water, trueUm[q] + water - baseUm[q]);
+            if (over < (genWet[q] ? kHandWetUm : kHandUm)) continue;
             const int64_t got = takeUm(ox + x, oy + y, over / kHandUm * kHandUm);
             if (got <= 0) continue;
             past.edits += got; // moved to the outbox: not unmade
@@ -1253,7 +1274,8 @@ uint64_t Site::savedHash() const {
             if (t.seen[c]) x = Mix(Mix(Mix(x, key), (uint64_t)c), (uint64_t)t.um[c]);
     const Ledger l = savedLedger();
     for (const int64_t v : { l.generated, l.sourced, l.sunk, l.leftEdges, l.evaporated, l.edits, l.handed }) x = Mix(x, (uint64_t)v);
-    for (const auto& [at, um] : outbox) x = Mix(Mix(Mix(x, (uint64_t)at.first), (uint64_t)at.second), (uint64_t)um);
+    for (const auto* map : { &outbox, &bankUm })
+        for (const auto& [at, um] : *map) x = Mix(Mix(Mix(x, (uint64_t)at.first), (uint64_t)at.second), (uint64_t)um);
     return x;
 }
 
@@ -1264,23 +1286,28 @@ void Site::saveIo(s0save::Io& io) {
     std::map<uint32_t, Tile> tiles = io.saving() ? savedTiles() : std::map<uint32_t, Tile>{};
     Ledger l = io.saving() ? savedLedger() : Ledger{};
     for (int64_t* v : { &l.generated, &l.sourced, &l.sunk, &l.leftEdges, &l.evaporated, &l.edits, &l.handed }) io.value(*v);
-    const size_t owed = io.count(outbox.size(), 2 * sizeof(int32_t) + sizeof(int64_t));
-    auto at = outbox.begin();
-    for (size_t k = 0; k < owed && io.ok(); ++k) {
-        int32_t i = 0, j = 0;
-        int64_t um = 0;
-        if (io.saving()) {
-            j = at->first.first;
-            i = at->first.second;
-            um = (at++)->second;
+    // outbox and bankUm: um over 0 by region column
+    auto columns = [&](std::map<std::pair<int, int>, int64_t>& map) {
+        const size_t count = io.count(map.size(), 2 * sizeof(int32_t) + sizeof(int64_t));
+        auto at = map.begin();
+        for (size_t k = 0; k < count && io.ok(); ++k) {
+            int32_t i = 0, j = 0;
+            int64_t um = 0;
+            if (io.saving()) {
+                j = at->first.first;
+                i = at->first.second;
+                um = (at++)->second;
+            }
+            io.value(j);
+            io.value(i);
+            io.value(um);
+            if (io.saving()) continue;
+            if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy || um <= 0 || !map.emplace(std::pair<int, int>(j, i), um).second)
+                return io.fail();
         }
-        io.value(j);
-        io.value(i);
-        io.value(um);
-        if (io.saving()) continue;
-        if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy || um <= 0 || !outbox.emplace(std::pair<int, int>(j, i), um).second)
-            return io.fail();
-    }
+    };
+    columns(outbox);
+    columns(bankUm);
     const size_t n = io.count(tiles.size(), sizeof(uint32_t) + 4 * sizeof(uint64_t));
     auto it = tiles.begin();
     int64_t prev = -1;
@@ -1453,6 +1480,27 @@ TEST(S0Sites, AnUncollectedHandOffIsSaved) {
     EXPECT_EQ(t.outboxUm(), s.outboxUm());
     EXPECT_EQ(t.savedHash(), s.savedHash());
     EXPECT_EQ(t.massErrorUm(), 0);
+}
+
+// a 2 m lake over the whole region, its bed snapped down 110 mm: more water than the source's, at the source's level
+Column Lake(int, int) { return Ground(2860000, 2000000); }
+
+TEST(S0Sites, ARestingLakeHandsNothingOffEvenWithAPitAtTheEdge) {
+    Config c = Small();
+    c.handOff = true;
+    Site s(c, std::make_shared<FnSource>(Lake));
+    s.update(100, 100);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.ledger().handed, 0);
+    EXPECT_EQ(s.outboxUm(), 0);
+    const int i = s.originX() + c.window - 1, j = s.originY() + 32;
+    const int64_t before = s.waterUm(i, j);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { i, j, { { 0, 1000000 } } } }).changed, 1);
+    for (int t = 0; t < 1000; ++t) s.tick();
+    EXPECT_GT(s.waterUm(i, j), before + s0sites::kHandWetUm); // the pit filled to the lake's level
+    EXPECT_EQ(s.ledger().handed, 0);
+    EXPECT_EQ(s.outboxUm(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 TEST(S0Sites, WalkOutAndBackKeepsTheLake) {
