@@ -167,8 +167,8 @@ void LastStep(ScenarioDef& s, const std::shared_ptr<State>& st) {
 
 SCENARIO("world/s0-captures-dig") {
     auto st = std::make_shared<State>();
-    // From over the lake's west side, looking north-east down on the north bank. eye.z, look.z: m over the ground there.
-    CommonSteps(s, st, { -18.0f, 2.0f, 4.0f }, 17.0f, { kTrenchX, 21.0f, 0.0f },
+    // From over the lake, south of the mouth, looking north along the trench so the water at its bottom is seen. eye.z, look.z: m over the ground there.
+    CommonSteps(s, st, { -6.0f, -6.0f, 4.0f }, 22.0f, { kTrenchX, 21.0f, 0.0f },
             { { kTrenchX, 16.0f, 0.0f }, { kTrenchX, kTrenchY1, 0.0f }, { kTrenchX, 8.0f, 10.0f } });
     s.step("world idle, record", 200.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
