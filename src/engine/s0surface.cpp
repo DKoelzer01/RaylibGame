@@ -233,7 +233,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     // Where each corner point is drawn, in columns off its place: back with the front sides that meet there. One place
     // whichever column asks, so the outline stays closed. A lip's points stay, for its sheet.
     std::vector<Vector2> shift((size_t)(nx + 1) * (ny + 1), Vector2{ 0, 0 });
-    std::vector<float> fall((size_t)(nx + 1) * (ny + 1), 0.0f); // how far the ground goes down to where a led point is drawn
+    // For a led point: how far the ground goes down to where it is drawn (under 0), and the ground's height there.
+    std::vector<float> fall((size_t)(nx + 1) * (ny + 1), 0.0f), under((size_t)(nx + 1) * (ny + 1), 0.0f);
     for (int cy = 0; cy <= ny; ++cy)
         for (int cx = 0; cx <= nx; ++cx) {
             float sum[4] = {}, weight[4] = {};
@@ -279,12 +280,16 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             }
             shift[(size_t)cy * (nx + 1) + cx] = d;
             // The ground's slope at the point, from the pairs of columns across it that are open ground or water.
+            float ground = 0;
+            int grounds = 0;
             const auto slope = [&](int ax, int ay, int bx, int by, float& sum2, int& n) {
                 if (!inside(ax, ay) || !inside(bx, by)) return;
                 const size_t a = (size_t)ay * nx + ax, b = (size_t)by * nx + bx;
                 if (!levelGround(a, b) || film[a] || film[b] || (!(part[a] > 0) && !(part[b] > 0))) return;
                 sum2 += out.ground[b] - out.ground[a];
                 ++n;
+                ground += out.ground[a] + out.ground[b];
+                grounds += 2;
             };
             float gx = 0, gy = 0;
             int ngx = 0, ngy = 0;
@@ -292,7 +297,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 slope(cx - 1, cy - r, cx, cy - r, gx, ngx);
                 slope(cx - r, cy - 1, cx - r, cy, gy, ngy);
             }
-            fall[(size_t)cy * (nx + 1) + cx] = std::min(0.0f, (ngx ? d.x * gx / ngx : 0.0f) + (ngy ? d.y * gy / ngy : 0.0f));
+            const float down = std::min(0.0f, (ngx ? d.x * gx / ngx : 0.0f) + (ngy ? d.y * gy / ngy : 0.0f));
+            fall[(size_t)cy * (nx + 1) + cx] = down;
+            if (grounds) under[(size_t)cy * (nx + 1) + cx] = ground / grounds + down;
         }
 
     // Corner k of column (i, j). The columns round a corner point that are one water share its height, whichever of them
@@ -373,10 +380,17 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         v.x = (cx + shift[(size_t)cy * (nx + 1) + cx].x) * s.cellM;
         v.y = (cy + shift[(size_t)cy * (nx + 1) + cx].y) * s.cellM;
         v.z = level[q];
-        const float down = fall[(size_t)cy * (nx + 1) + cx]; // a led point goes down with the ground
+        // A led point goes down with the ground, and on a slope no higher than kFloatM over it: an inner stair corner, which
+        // stays up over its own columns, would float where it is drawn. Comes in with the fall, so nothing jumps.
+        const size_t at = (size_t)cy * (nx + 1) + cx;
+        const auto follow = [&](Vertex& w) {
+            if (!(fall[at] < 0)) return;
+            w.z += fall[at];
+            w.z -= std::min(1.0f, -fall[at] / kFloatM) * std::max(0.0f, w.z - under[at] - 0.5f * kFloatM);
+        };
         if (part[q] > 0) {
             Vertex w = water(label[k], v, sunk);
-            w.z += down;
+            follow(w);
             return w;
         }
         uint8_t bank = 0; // a bank's own square is never a fan
@@ -385,7 +399,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         for (int m = 0; m < 4; ++m) {
             if (label[m] != m) continue; // each water once
             Vertex w = water(m, v, bank);
-            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); w.z += down; best = w; }
+            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); follow(w); best = w; }
         }
         return best;
     };
@@ -1497,7 +1511,7 @@ TEST(S0Surface, NoLeadOverADiagonalOrFromTheRowBeside) {
     };
     const auto inside = [](const s0surface::Mesh& m) { // vertices over the column diagonal to the corner
         int n = 0;
-        for (const s0surface::Vertex& v : m.verts) n += v.depth > 1e-4f && v.x > 6.001f && v.y > 6.001f && v.x < 7 && v.y < 7;
+        for (const s0surface::Vertex& v : m.verts) n += v.x > 6.001f && v.y > 6.001f && v.x < 6.9f && v.y < 6.9f;
         return n;
     };
     EXPECT_GT(inside(corner(1.0f)), 0); // open ground: the corner is led there
@@ -1532,7 +1546,7 @@ TEST(S0Surface, ALedEdgeDoesNotFloatDownASlope) {
                 float most = -1e9f, far = 0;
                 for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts) {
                     if (v.y < 3 || v.y > 8) continue;
-                    const float front = 10.0f - (float)slant * std::floor(v.y);
+                    const float front = 10.0f - (float)slant * std::floor(v.y - 1e-3f); // on a row's edge: the longer row
                     if (v.x <= front + 1e-3f) continue;
                     far = std::max(far, v.x - front);
                     most = std::max(most, v.z - groundAt(v.x));
