@@ -537,6 +537,7 @@ void Site::refuse(const Built& b) {
     ++nUnsteady;
     badX = b.ox;
     badY = b.oy;
+    changedAt(sinceBuild); // what changed while it was building was not in it
     LOG_WARN("Water", "S0: the river at window (%d, %d) did not settle in %d ticks (%.0f ms): the old water stays there\n", b.ox, b.oy, b.settleTicks, b.ms);
 }
 
@@ -907,6 +908,13 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     return done;
 }
 
+// (#6102) The same build would not settle again, so a refused origin waits for something it reads to change: another window's
+// water, or rock inside it.
+void Site::changedAt(const std::vector<std::array<int, 2>>& cols) {
+    for (const auto& [i, j] : cols)
+        if (i >= badX && j >= badY && i < badX + cfg.window && j < badY + cfg.window) badX = badY = -1;
+}
+
 swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
     if (gNetRole != NetRole::Offline) return {};
     std::vector<std::array<int, 2>> at;
@@ -918,6 +926,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
     std::sort(at.begin(), at.end());
     at.erase(std::unique(at.begin(), at.end()), at.end());
     if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
+    changedAt(at);
     return h ? applyEdits(at) : swe::ColumnsDone{};
 }
 
@@ -1056,6 +1065,7 @@ void Site::swapIn(Built b) {
         applyEdits(late);
     }
     builtAt = h->tickNo();
+    badX = badY = -1; // (#6102) the water has moved on since the refusal
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
