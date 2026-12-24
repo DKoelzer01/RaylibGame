@@ -28,9 +28,14 @@ Jobs, in order:
   needs a successful `windows`; each part runs on its own VM with that job's `game_tests.exe`
   (`tools/ci/windows_unit_tests.sh`: two suite lists and their complement, with a check that the listed counts add up).
   `fail-fast: false`. XML artifacts `game-tests-xml-windows-1` / `-2` / `-3` (3 days).
-- **Linux build + unit tests (headless server, GNS)** (`linux`, ubuntu-24.04, 60 min): the same, plus a dedicated
-  server smoke test and a sandbox-world join test on the null GL. The join test step is `continue-on-error`: it only
-  reports until #2708 is fixed. It stages the game binary for the shards.
+- **Linux build (headless server, GNS)** (`linux`, ubuntu-24.04, 60 min): builds, smoke-tests and stages the game
+  (no unit tests). Plus a dedicated server smoke test and a sandbox-world join test on the null GL. The join test
+  step is `continue-on-error`: it only reports until #2708 is fixed. It stages the game binary for the shards.
+- **Linux unit tests 1/3 .. 3/3** (`linux-tests`, ubuntu-24.04, 30 min each; the unit test step 25 min; #6126):
+  needs a successful `linux`; each part runs on its own VM with that job's `game_tests`
+  (`tools/ci/windows_unit_tests.sh`: two suite lists and their complement, with a check that the listed counts add
+  up). `fail-fast: false`. XML artifacts `game-tests-xml-linux-1` / `-2` / `-3` (3 days). Part 3 also runs the
+  known-failure tests (report only).
 - **Null-GL scenarios 1/8 .. 8/8** (`nogl-scenarios`, 20 min each): see `tools-and-ci.nogl-shards`.
 - **CI ok** (`ok`, `if: always()`): passes when every job above ended `success`, or `skipped` where a skip is expected
   (docs-only PR; `windows` and `windows-tests` on a PR into `staging`; Linux and the shards on the nightly). It is the one required check and
