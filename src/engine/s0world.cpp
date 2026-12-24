@@ -1669,6 +1669,7 @@ Column FallRiver(int i, int j) {
     c.widthMm = 6000;
     c.carvedUm = 2000000;
     c.slopeE6 = 5000;
+    c.riverMm3s = s0sites::InflowMm3s(6000, 260000, 5000);
     return c;
 }
 
