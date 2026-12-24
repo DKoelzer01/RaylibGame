@@ -14,6 +14,8 @@
 #include <raymath.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -22,6 +24,17 @@
 #include <utility>
 
 namespace s0world {
+
+// diagnostic (diag/s0-walk-window-5655 only): wall times of the steps since the last DiagTake, written on the worker
+static std::mutex gDiagLock;
+static Diag gDiag;
+Diag DiagTake() {
+    std::lock_guard<std::mutex> l(gDiagLock);
+    Diag out;
+    std::swap(out, gDiag);
+    return out;
+}
+
 namespace {
 
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
@@ -175,13 +188,37 @@ struct World::Sim {
         results.push_back(res);
     }
 
+    // diagnostic (diag/s0-walk-window-5655 only)
+    using Clock = std::chrono::steady_clock;
+    static double MsSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+    bool holding = false;
+    Clock::time_point holdStart;
+    int stepTicks = 0;
+    double stepMs = 0;
+
     void tick(JobSystem&) { // the Site has its pool already
         PROFILE_SCOPE("s0: tick");
+        const Clock::time_point t0 = Clock::now();
+        const bool wasBuilding = site->building();
         ticked = true;
         update();
         stalled |= site->overdue();
-        ran += site->window() && !site->overdue();
+        const bool runs = site->window() && !site->overdue();
+        ran += runs;
         site->tick(); // none while overdue
+        const double ms = MsSince(t0);
+        stepMs += ms;
+        ++stepTicks;
+        std::lock_guard<std::mutex> l(gDiagLock);
+        if (site->overdue()) {
+            if (!holding) holdStart = t0;
+            holding = true;
+        } else if (holding) {
+            holding = false;
+            gDiag.holdMs.push_back(MsSince(holdStart));
+            std::printf("S0COST hold %.1f ms (window late at its swap tick)\n", gDiag.holdMs.back());
+        }
+        if (runs) (wasBuilding || site->building() ? gDiag.buildTickMs : gDiag.otherTickMs).push_back(ms);
     }
 
     // A new window is in: does it have water
@@ -211,6 +248,13 @@ struct World::Sim {
         if (!ticked) update(); // a step of no ticks: the first window, or the one being built
         out.stalled = stalled;
         out.ran = ran;
+        if (stepTicks) { // diagnostic
+            std::lock_guard<std::mutex> l(gDiagLock);
+            gDiag.maxStepTicks = std::max(gDiag.maxStepTicks, stepTicks);
+            gDiag.maxStepMs = std::max(gDiag.maxStepMs, stepMs);
+            stepTicks = 0;
+            stepMs = 0;
+        }
         ticked = stalled = false;
         const s0sites::Site& s = *site;
         const swe::Hybrid* w = s.window();

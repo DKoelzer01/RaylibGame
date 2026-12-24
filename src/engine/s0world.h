@@ -273,6 +273,13 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
 int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // all or nothing
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // all or nothing
 void Wait(); // World::Wait
+struct Diag { // diagnostic only (diag/s0-walk-window-5655): wall ms since the last DiagTake
+    std::vector<double> buildTickMs, otherTickMs; // ticks run with a window being built (or swapped in), and the rest
+    std::vector<double> holdMs;                   // each wait for a late window at its swap tick
+    int maxStepTicks = 0;                         // most ticks one step ran to catch up
+    double maxStepMs = 0;                         // longest step's ticks together
+};
+Diag DiagTake();
 void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn); // World::ForSave
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
