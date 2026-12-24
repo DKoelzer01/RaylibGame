@@ -605,6 +605,9 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     for (const Built::Src& s : b.srcs)
         if (away[(size_t)tileOf((size_t)s.j * W + s.i)] <= kNear) { srcs.push_back(s); w.setSourceMm3s(s.i, s.j, s.rate); }
     w.setJobs(js);
+    int64_t rest = 0; // the window's other river water: steady is judged on the whole window's, as in Settle
+    for (size_t q = 0; q < col.size(); ++q)
+        if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -625,7 +628,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             for (const size_t q : fresh) sum += w.depthUm((int)(q % W), (int)(q / W));
         }
         b.settleTicks += kStripBlock;
-        b.steady = steady.add(sum);
+        b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
     for (size_t q = 0; q < col.size(); ++q) {
         if (b.wall[q] || away[(size_t)tileOf(q)] > kNear) continue;
