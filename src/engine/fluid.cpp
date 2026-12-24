@@ -457,6 +457,7 @@ struct BodyRef {
     const PlanetField* pf = nullptr;
     std::shared_ptr<const PartSolid> parts; // build parts (#391), or null
     float gScale = 1.0f; // the kernels' g over Terra's (#1942): FluidGravityScale
+    bool s0Only = false; // (#4176) s0world::Owns: no generated water, no river release
 };
 // Fluids flow by their body's gravity (#1942, user 2026-11-26): the kernels' g (9.81, tuned on Terra) times the body's
 // surface gravity over the home planet's (the planet that orbits nothing; else the first planet). Exactly 1 on Terra and
@@ -628,6 +629,8 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
             int kind = 0;                               // 1 river, 2 lake, 4 sea: infinite; 5 a pond: finite
             if (pf) {
                 bed = pf->radius + pf->elevation(dir);
+            }
+            if (pf && !ref.s0Only) {
                 if (bed < sea) { level = sea; kind = 4; } // the sea
                 // Inside a released reach the natural river (#656): the reach is the simulated river there, and a cut
                 // further up must not classify it dry (no sink: its outflow could never be measured again).
@@ -1144,7 +1147,7 @@ Site* SiteFor(uint64_t body, Vector3 c, bool create) {
 
 // Static water (any kind) within reach of a point: a site is worth starting.
 bool StaticWaterNear(const BodyRef& ref, Vector3 c, float r) {
-    if (!ref.pf) return false;
+    if (!ref.pf || ref.s0Only) return false;
     const float sea = ref.pf->seaLevelRadius();
     const Vector3 up = Vector3Normalize(c);
     const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -1203,7 +1206,7 @@ void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true, bool disp
 constexpr float kReleaseMetres = 40.0f;
 void MaybeRelease(Site& s, const BodyRef& ref, Vector3 c, float r) {
     const PlanetField* pf = ref.pf;
-    if (!pf || !pf->rivers()) return;
+    if (!pf || !pf->rivers() || ref.s0Only) return;
     const float cl = Vector3Length(c);
     if (cl < 1.0f) return;
     const Vector3 dir = Vector3Scale(c, 1.0f / cl);
@@ -3536,6 +3539,7 @@ void Fluid::OnTerrainEdit(Planetoid& body, Vector3 localCentre, float radius, bo
 }
 
 Vector3 Fluid::FlowAt(const Planetoid& body, Vector3 local, float radius) {
+    if (s0world::Owns(body)) s0world::Miss(s0world::Missing::Flow); // (#4176) S0 only: it sees other fluids alone
     std::lock_guard<std::mutex> lk(flowMx);
     const double now = GetTime();
     radius = std::max(0.5f, radius); // as stored: a smaller radius matched no watch and added one every call (#392 review)
@@ -3574,6 +3578,7 @@ float Fluid::ReleasedNaturalFlow() {
 }
 
 float Fluid::Take(Planetoid& body, Vector3 local, float m3, float radius, int kind) {
+    if (!kind && s0world::Owns(body)) { s0world::Miss(s0world::Missing::Take); return 0.0f; } // (#4176) S0 only
     float have = kind ? FluidAt(body, local, radius, kind) : WaterAt(body, local, radius);
     std::lock_guard<std::mutex> c(cmdMx);
     const double unit = (double)WaterField::CellVolume() / 255.0; // m^3 a fill unit
@@ -3593,6 +3598,7 @@ float Fluid::Take(Planetoid& body, Vector3 local, float m3, float radius, int ki
 
 float Fluid::Pour(Planetoid& body, Vector3 local, float m3, int kind) {
     if (!dynamic_cast<const PlanetField*>(body.field.get())) return 0.0f;
+    if (!kind && s0world::Owns(body)) { s0world::Miss(s0world::Missing::Pour); return 0.0f; } // (#4176) S0 only
     std::lock_guard<std::mutex> c(cmdMx);
     commands.push_back({ 2, body.id, local, 1.0f, m3, kind });
     return m3;
@@ -3624,6 +3630,7 @@ Fluid::Ledger Fluid::GetLedger() {
 
 void Fluid::AddSource(Planetoid& body, Vector3 local, int kind, float rate, float head) {
     if (!dynamic_cast<const PlanetField*>(body.field.get()) || rate <= 0.0f) return;
+    if (!kind && s0world::Owns(body)) { s0world::Miss(s0world::Missing::Source); return; } // (#4176) S0 only
     std::lock_guard<std::mutex> c(cmdMx);
     Command cm{ 3, body.id, local, rate, 0.0f, kind };
     cm.head = head;
@@ -3633,6 +3640,7 @@ void Fluid::AddSource(Planetoid& body, Vector3 local, int kind, float rate, floa
 void Fluid::AddPeriodicSource(Planetoid& body, Vector3 local, int kind, float rate, float head, int periodTicks, int onTicks, int offsetTicks) {
     if (!dynamic_cast<const PlanetField*>(body.field.get()) || rate <= 0.0f) return;
     if (periodTicks < 1 || onTicks < 0 || onTicks > periodTicks || offsetTicks < 0) return;
+    if (!kind && s0world::Owns(body)) { s0world::Miss(s0world::Missing::Source); return; } // (#4176) S0 only
     std::lock_guard<std::mutex> c(cmdMx);
     Command cm{ 3, body.id, local, rate, 0.0f, kind };
     cm.head = head;
@@ -4119,7 +4127,7 @@ void Fluid::Update(Scene& world, float dt, const Focus* localFocus) {
         for (uint64_t id : ids)
             if (Planetoid* p = Planetoid::find(id)) {
                 auto ps = partSnaps.find(id);
-                refs[id] = { p->field, p->edits, dynamic_cast<const PlanetField*>(p->field.get()), ps != partSnaps.end() ? ps->second : nullptr, FluidGravityScale(*p) };
+                refs[id] = { p->field, p->edits, dynamic_cast<const PlanetField*>(p->field.get()), ps != partSnaps.end() ? ps->second : nullptr, FluidGravityScale(*p), s0world::Owns(*p) };
             }
     }
     // (#3757) Focus: main thread, before the job. (#333) Lockstep reads the focus source only
@@ -4204,6 +4212,7 @@ float Fluid::PressureAt(const Planetoid& body, Vector3 local) {
         if (level < -1e8f) level = top; // sealed (or past the search): its top
         return std::max(0.0f, level - fz) * WaterField::CellSize() * kRhoG;
     }
+    if (s0world::Owns(body)) { s0world::Miss(s0world::Missing::Pressure); return 0.0f; } // (#4176) S0 only
     // Generated water: the sea, or a river, lake or pond over it (as IsUnderwater).
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     const float dl = Vector3Length(local);
@@ -4232,6 +4241,7 @@ bool Fluid::Wet(const Planetoid& body, Vector3 local) {
 }
 
 float Fluid::SurfaceAbove(const Planetoid& body, Vector3 local, float reach) {
+    if (s0world::Owns(body)) s0world::Miss(s0world::Missing::Surface); // (#4176) S0 only: it sees other fluids alone
     const WaterField::SnapshotPtr snapNow = WaterField::Current();
     for (const WaterField::Site& s : snapNow->sites) {
         if (s.body != body.id) continue;
@@ -4318,6 +4328,7 @@ namespace {
 }
 
 bool Fluid::AnyWaterNear(const Planetoid& body, Vector3 local, float radius, float minVolume) {
+    if (s0world::Owns(body)) { s0world::Miss(s0world::Missing::Volume); return false; } // (#4176) S0 only
     // (#1736) WaterAt's cube is (2 * radius / 0.25 m)^3 cells per site (2 M at 16 m): too slow for a yes/no every 0.5 s.
     // Here: only the bricks the cube touches (a handful of hash lookups), only those the solver says hold water (kinds
     // bit 0), and at most kCellBudget cell reads in all. A budget that runs out with a wet brick in reach answers yes
@@ -4363,6 +4374,7 @@ bool Fluid::AnyWaterNear(const Planetoid& body, Vector3 local, float radius, flo
 }
 
 float Fluid::WaterAt(const Planetoid& body, Vector3 local, float radius) {
+    if (s0world::Owns(body)) { s0world::Miss(s0world::Missing::Volume); return 0.0f; } // (#4176) S0 only
     float total = 0.0f;
     {
         const WaterField::SnapshotPtr snapNow = WaterField::Current();
@@ -4415,13 +4427,17 @@ bool Fluid::StandingWaterNear(const Planetoid& body, Vector3 local, float range)
     const Vector3 east = Vector3Normalize(Vector3CrossProduct(fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, up));
     const Vector3 north = Vector3CrossProduct(up, east);
     const int n = (int)ceilf(range / kStep);
+    bool answered = false; // S0 had an answer anywhere in range
     for (int j = -n; j <= n; ++j)
         for (int i = -n; i <= n; ++i) {
             s0spot::Sample s;
             const Vector3 q = Vector3Add(local, Vector3Add(Vector3Scale(east, i * kStep), Vector3Scale(north, j * kStep)));
             // (a dry column's surfM is NaN: the first test is false)
-            if (s0world::Query(body, q, s) && s.surfM - s.bedM >= kWet && s.surfM >= s.heightM - kBelow && s.bedM <= s.heightM + kAbove) return true;
+            if (!s0world::Query(body, q, s)) continue;
+            answered = true;
+            if (s.surfM - s.bedM >= kWet && s.surfM >= s.heightM - kBelow && s.bedM <= s.heightM + kAbove) return true;
         }
+    if (!answered && s0world::Owns(body)) s0world::Miss(s0world::Missing::Standing); // (#4176) S0 only
     const float radius = Vector3Length(local);
     const WaterField::SnapshotPtr snapNow = WaterField::Current();
     for (const WaterField::Site& s : snapNow->sites) {
@@ -4754,6 +4770,18 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
                 }
             }
             if (b) { b->keepFill = true; b->cpuDirty = true; b->hashDirty = true; }
+        }
+        // (#4176) S0 only: the save's old water does not come back (lava and oil do); a save made now is without it.
+        if (const Planetoid* p = Planetoid::find(bodyId); p && s0world::Owns(*p)) {
+            long long dropped = 0;
+            for (auto& kv : s->bricks) {
+                Brick& b = *kv.second;
+                for (int i = 0; i < B3; ++i)
+                    if (CellKind(b.flags[i]) == 0) { dropped += b.fill[i]; b.fill[i] = 0; }
+            }
+            s->springs.erase(std::remove_if(s->springs.begin(), s->springs.end(), [](const Site::Spring& sp) { return sp.kind == 0; }), s->springs.end());
+            s->releases.clear();
+            if (dropped) s0world::Miss(s0world::Missing::SavedUnits, dropped);
         }
         if (keep) sites.push_back(std::move(s));
     }

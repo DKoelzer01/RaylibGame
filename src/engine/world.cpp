@@ -10,6 +10,7 @@
 #include "ring.h"
 #include "player.h"
 #include "jobsystem.h"
+#include "utils/cputhreads.h"
 #include "utils/logger.h"
 #include "startphases.h"
 #include "worldtypes.h"
@@ -288,7 +289,7 @@ std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     std::atomic<size_t> next{ 0 };
     auto work = [&] { for (size_t i; (i = next++) < at.size();) out[i] = field->baseDensity(at[i]); };
     std::vector<std::future<void>> helpers;
-    for (unsigned t = 1; t < std::min(4u, std::thread::hardware_concurrency() / 2); ++t) helpers.push_back(std::async(std::launch::async, work));
+    for (unsigned t = 1; t < std::min(4u, (unsigned)(CpuThreads() / 2)); ++t) helpers.push_back(std::async(std::launch::async, work));
     work();
     for (std::future<void>& h : helpers) h.get();
     return out;
@@ -3875,6 +3876,10 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!net) return { 0, 0, 0 };
     const float d = Vector3Length(local);
     if (d < 1.0f || Fluid::Simulated(*p, local)) return { 0, 0, 0 };
+    if (s0world::Owns(*p) && s0world::GapAt(*p, local) != s0world::World::Gap::Beyond) { // S0 only: no stand-in here
+        s0world::Miss(s0world::Missing::Current);
+        return { 0, 0, 0 };
+    }
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
     if (pf->waterSourceAt(dir).kind != 1) return { 0, 0, 0 };   // rivers only
     const RiverNetwork::Hit h = net->nearest(dir, 60.0f);
@@ -3909,8 +3914,15 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
         const float w = pf->waterElevation(dir);
         if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
     }
-    if (d >= surface) return false;
-    return d > pf->radius + pf->elevation(dir); // above the bed
+    if (d >= surface || d <= pf->radius + pf->elevation(dir)) return false; // over the surface or under the bed
+    if (s0world::Owns(*p)) { // S0 only: generated water answers beyond the window, nowhere S0 should
+        const s0world::World::Gap gap = s0world::GapAt(*p, local);
+        if (gap != s0world::World::Gap::Beyond) {
+            s0world::Miss(gap == s0world::World::Gap::UnderBed ? s0world::Missing::Cave : s0world::Missing::Underwater);
+            return false;
+        }
+    }
+    return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

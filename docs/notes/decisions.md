@@ -2324,6 +2324,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner's reading, revertible: S0 goes first, planned terrain second. Trees, the rift arch look and the land's new look
   (#6049) count as planned terrain. Fixes for a red staging or for a bug that blocks S0 are always allowed. New ground
   shapes stay behind switches until S0 is the default.
+- User, 15:00: the model side of structure planning (#4124, #5216) is a second exception to that pause: "Let the local
+  llm work continue since it will likely require training, which takes time". The In-game LLM lane goes on with scoring,
+  the v2 hint format and the training preparation; the Building lane's part (generator v2 using the hints) stays paused.
 
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 

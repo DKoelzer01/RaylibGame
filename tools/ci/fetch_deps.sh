@@ -8,11 +8,12 @@
 #   tools/ci/fetch_deps.sh --cmake DIR  prints the -DFETCHCONTENT_SOURCE_DIR_... arguments for DIR
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-NAMES="raylib googletest" # tracy is optional (ENABLE_TRACY) and not built in CI
+CMAKE_FILE="${FETCH_DEPS_CMAKE:-$REPO/CMakeLists.txt}"
+NAMES="${FETCH_DEPS_NAMES:-raylib googletest}" # tracy is optional (ENABLE_TRACY) and not built in CI
 
 # "name repo tag" for the first FetchContent_Declare of each name.
 decls() {
-    tr -d '\r' < "$REPO/CMakeLists.txt" | awk '
+    tr -d '\r' < "$CMAKE_FILE" | awk '
         /FetchContent_Declare\(/ { s = $0; sub(/.*FetchContent_Declare\(/, "", s); split(s, w, /[ \t)]/); cur = w[1]; next }
         cur != "" && /GIT_REPOSITORY/ { if (!(cur in repo)) repo[cur] = $2 }
         cur != "" && /GIT_TAG/ { if (!(cur in tag)) tag[cur] = $2 }
@@ -20,19 +21,37 @@ decls() {
         END { for (n in repo) print n, repo[n], tag[n] }'
 }
 
+# "url hash" for the opus FetchContent_Declare (URL / URL_HASH, unlike the git entries).
+opus_decl() {
+    local out
+    out="$(tr -d '\r' < "$CMAKE_FILE" | awk '
+        /FetchContent_Declare\(/ { s = $0; sub(/.*FetchContent_Declare\(/, "", s); split(s, w, /[ \t)]/); cur = w[1]; next }
+        cur == "opus" && /URL / { if (url == "") { url = $2; sub(/\)$/, "", url) } }
+        cur == "opus" && /URL_HASH/ { h = $2; sub(/^SHA256=/, "", h); sub(/\)$/, "", h); if (hash == "") hash = h }
+        /\)/ { cur = "" }
+        END { if (url != "" && hash != "") print url, hash }')"
+    [ -n "$out" ] || { echo "fetch_deps: no FetchContent_Declare(opus ...) with URL/URL_HASH in CMakeLists.txt"; exit 1; }
+    echo "$out"
+}
+
 case "${1:-}" in
     --key)
         out=""
         for n in $NAMES; do t="$(decls | awk -v n="$n" '$1 == n { print $3 }')"; out="$out $n@$t"; done
+        read -r opus_url opus_hash < <(opus_decl) || true
+        [ -n "${opus_url:-}" ] && [ -n "${opus_hash:-}" ] || { echo "fetch_deps: no FetchContent_Declare(opus ...) with URL/URL_HASH in CMakeLists.txt"; exit 1; }
+        out="$out opus@$opus_hash"
         echo "${out# }" ;;
     --cmake)
         DIR="$2"
         for n in $NAMES; do printf -- '-DFETCHCONTENT_SOURCE_DIR_%s=%s/%s ' "$(echo "$n" | tr a-z A-Z)" "$DIR" "$n"; done
+        printf -- '-DFETCHCONTENT_SOURCE_DIR_OPUS=%s/opus ' "$DIR"
         echo ;;
     ""|-h|--help) sed -n '2,9p' "$0" ;;
     *)
         DIR="$1"; mkdir -p "$DIR"
         for n in $NAMES; do
+            [ "$n" = "opus" ] && continue # tarball, fetched after the git loop
             read -r _ url tag < <(decls | awk -v n="$n" '$1 == n')
             [ -n "${url:-}" ] && [ -n "${tag:-}" ] || { echo "fetch_deps: no FetchContent_Declare($n ...) with GIT_REPOSITORY/GIT_TAG in CMakeLists.txt"; exit 1; }
             if [ -f "$DIR/$n/.ci-tag" ] && [ "$(cat "$DIR/$n/.ci-tag")" = "$url $tag" ]; then
@@ -44,5 +63,38 @@ case "${1:-}" in
             git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "$url" "$DIR/$n"
             rm -rf "$DIR/$n/.git"
             echo "$url $tag" > "$DIR/$n/.ci-tag"
-        done ;;
+        done
+        # opus is a tarball, not a git clone: hash-check the download and cache by "url hash".
+        read -r url hash < <(opus_decl) || true
+        [ -n "${url:-}" ] && [ -n "${hash:-}" ] || { echo "fetch_deps: no FetchContent_Declare(opus ...) with URL/URL_HASH in CMakeLists.txt"; exit 1; }
+        if [ -f "$DIR/opus/CMakeLists.txt" ] && [ -f "$DIR/opus/.ci-tag" ] && [ "$(cat "$DIR/opus/.ci-tag")" = "$url $hash" ]; then
+            echo "fetch_deps: opus cached"
+        else
+            rm -rf "$DIR/opus"
+            part="$DIR/.opus.tar.gz.part.$$"
+            rm -f "$part"
+            # A failed download must leave no $DIR/opus and no .ci-tag.
+            if ! curl -fL --retry 3 --retry-all-errors -o "$part" "$url"; then
+                rm -f "$part"
+                echo "fetch_deps: opus download failed"
+                exit 1
+            fi
+            if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$part" | awk '{print $1}')"
+            else actual="$(shasum -a 256 "$part" | awk '{print $1}')"; fi
+            if [ "$actual" != "$hash" ]; then
+                rm -f "$part"
+                echo "fetch_deps: opus hash mismatch"
+                exit 1
+            fi
+            extract="$(mktemp -d "$DIR/.opus-extract.XXXXXX")"
+            if ! tar --force-local -xzf "$part" -C "$extract" --strip-components=1; then
+                rm -rf "$extract"
+                rm -f "$part"
+                echo "fetch_deps: opus extract failed"
+                exit 1
+            fi
+            rm -f "$part"
+            echo "$url $hash" > "$extract/.ci-tag"
+            if mv -T "$extract" "$DIR/opus" 2>/dev/null; then :; else rm -rf "$extract"; [ -f "$DIR/opus/.ci-tag" ] && [ "$(cat "$DIR/opus/.ci-tag")" = "$url $hash" ] || { echo "fetch_deps: opus install race lost"; exit 1; }; fi
+        fi ;;
 esac
