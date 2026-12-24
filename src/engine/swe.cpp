@@ -1623,55 +1623,118 @@ TEST(SweRiverBed, TheRoughnessIsForTheRiversOwnWater) {
     EXPECT_NEAR((double)RiverBed::MixE4(5000, 300, 800000, 1600000), 1e4 * all / (low / 0.5 + (all - low) / 0.03), 2);
 }
 
-// (#6008) A steep river that its bed's roughness holds at its level (3 cm a metre, 0.8 m deep, n 0.5: 0.24 m^2/s) keeps it, and a
-// dam's wave runs down it as down the same water over n = 0.03: the front (0.3 m over the river) within 10% of its time.
-TEST(SweRiverBed, ADamBreaksWaveIsNotSlowed) {
-    constexpr int nx = 400, kDam = 60;
-    constexpr double S = 0.03, h0 = 0.8, n = 0.5;
-    const double u0 = std::pow(h0, 2.0 / 3) * std::sqrt(S) / n;
-    auto run = [&](bool rough, double start, double overM, double (&at)[3], double& still) {
-        Config c = Cfg(nx, 1, 1000, 300);
+// (#6008) A river `fall` a metre that its bed (n) holds 0.8 m deep, 1 m columns; over its level the n of Froude 1.5
+// (s0sites::RiverRoughness: 0.2 sqrt(fall)). `overM` more water in the first 60 m; rough false: n = 0.03 for all of it.
+Grid HeldRiver(int nx, double fall, double n, bool rough, double overM) {
+    constexpr double h0 = 0.8;
+    const double u0 = std::pow(h0, 2.0 / 3) * std::sqrt(fall) / n;
+    Config c = Cfg(nx, 1, 1000, 300);
+    c.edge[East] = Edge::ManningOutflow;
+    c.edgeSlopeE6[East] = (int)(1e6 * fall);
+    auto bedOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * fall); };
+    if (rough) {
+        auto river = std::make_shared<swe::RiverBed>();
+        for (int i = 0; i < nx; ++i) {
+            river->nE4.push_back((uint16_t)(n * 1e4));
+            river->overE4.push_back((uint16_t)(2000 * std::sqrt(fall)));
+            river->levelUm.push_back(bedOf(i) + (int32_t)(h0 * 1e6));
+        }
+        c.river = river;
+    }
+    Grid g(c);
+    for (int i = 0; i < nx; ++i) {
+        g.setBedUm(i, 0, bedOf(i));
+        g.setDepthUm(i, 0, (int32_t)(1e6 * (h0 + (i < 60 ? overM : 0))));
+        if (i > 0) g.setFaceVelE9(0, i, 0, (int64_t)(1e9 * u0));
+    }
+    g.setSourceMm3s(0, 0, (int64_t)(1e9 * u0 * h0));
+    return g;
+}
+
+// (#6008) Ruling 2026-12-24: in a natural river's bed a wave may come up to 20% later than over the same water on n = 0.03 (the
+// front: 0.3 m over the river). At 3 cm a metre; on steeper ones that n is over Froude 2, no river's flow.
+TEST(SweRiverBed, AWaveInARiversBedIsAtMostAFifthLate) {
+    const int where[3] = { 100, 160, 260 };
+    for (const double over : { 1.0, 2.5 }) {
+        double at[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
+        for (const bool rough : { false, true }) {
+            Grid g = HeldRiver(400, 0.03, 0.5, rough, over);
+            for (int t = 1; t <= 4800 && at[rough][2] < 0; ++t) {
+                g.step(25000);
+                for (int k = 0; k < 3; ++k)
+                    if (at[rough][k] < 0 && HOf(g, where[k]) > 0.8 + 0.3) at[rough][k] = t * 0.025;
+            }
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
+        for (int k = 0; k < 3; ++k) {
+            std::printf("[ swe ] a dam's wave %.1f m over a river: %.2f s, on n = 0.03 %.2f s (%+.1f%%)\n", over, at[1][k], at[0][k], 100 * (at[1][k] / at[0][k] - 1));
+            ASSERT_GT(at[1][k], 0);
+            EXPECT_LT(std::fabs(at[1][k] / at[0][k] - 1), 0.20) << over << " m, place " << k;
+        }
+    }
+}
+
+// (#6008) and everywhere else within 10%: a dam's wave down a valley floor 24 m wide, the river 4 m of it in a bed 0.8 m deep. The
+// river stands at its level; the wave (0.3 m on the floor) on the floor 8 m from the river, against the same with no river's bed.
+TEST(SweRiverBed, AWaveOnTheValleyFloorIsNotSlowed) {
+    constexpr int nx = 300, ny = 24, kR0 = 10, kR1 = 14;
+    constexpr double fall = 0.03;
+    const int where[3] = { 100, 160, 260 };
+    double at[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
+    for (const bool rough : { false, true }) {
+        Config c = Cfg(nx, ny, 1000, 300);
         c.edge[East] = Edge::ManningOutflow;
         c.edgeSlopeE6[East] = 30000;
-        auto bedOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * S); };
+        auto floorOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * fall) + 800000; };
         if (rough) {
             auto river = std::make_shared<swe::RiverBed>();
-            for (int i = 0; i < nx; ++i) { river->nE4.push_back((uint16_t)(n * 1e4)); river->levelUm.push_back(bedOf(i) + (int32_t)(h0 * 1e6)); }
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) {
+                    const bool in = j >= kR0 && j < kR1;
+                    river->nE4.push_back(in ? 5000 : 300);
+                    river->overE4.push_back(in ? 346 : 300);
+                    river->levelUm.push_back(in ? floorOf(i) : 0);
+                }
             c.river = river;
         }
         Grid g(c);
-        for (int i = 0; i < nx; ++i) {
-            g.setBedUm(i, 0, bedOf(i));
-            g.setDepthUm(i, 0, (int32_t)(1e6 * (start + (i < kDam ? overM : 0))));
-            if (i > 0) g.setFaceVelE9(0, i, 0, (int64_t)(1e9 * u0 * h0 / start));
-        }
-        g.setSourceMm3s(0, 0, (int64_t)(1e9 * u0 * h0));
-        const int where[3] = { 100, 160, 260 };
-        for (double& t : at) t = -1;
-        for (int t = 1; t <= 4800; ++t) {
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const bool in = j >= kR0 && j < kR1;
+                g.setBedUm(i, j, floorOf(i) - (in ? 800000 : 0));
+                g.setDepthUm(i, j, (in ? 800000 : 0) + (i < 60 ? 2500000 : 0));
+            }
+        for (int t = 1; t <= 4000 && at[rough][2] < 0; ++t) {
             g.step(25000);
             for (int k = 0; k < 3; ++k)
-                if (at[k] < 0 && HOf(g, where[k]) > start + 0.3) at[k] = t * 0.025;
+                if (at[rough][k] < 0 && g.depthUm(where[k], 2) > 300000) at[rough][k] = t * 0.025;
         }
-        still = HOf(g, 200) - h0;
         EXPECT_EQ(g.massErrorUm(), 0);
-    };
-    double river[3], smooth[3], drained[3], off = 0, none;
-    run(true, h0, 0, river, off);
-    std::printf("[ swe ] a river held by its bed: %+.3f m after 2 min\n", off);
-    EXPECT_LT(std::fabs(off), 0.02);
-    for (const double t : river) EXPECT_LT(t, 0);
-    for (const double over : { 1.0, 2.5 }) {
-        run(true, h0, over, river, none);
-        run(false, h0, over, smooth, none);
-        run(false, std::pow(u0 * h0 * 0.03 / std::sqrt(S), 0.6), over, drained, none); // the river n = 0.03 has there with that discharge
-        for (int k = 0; k < 3; ++k) {
-            std::printf("[ swe ] a dam's wave %.1f m over a river: %.2f s, on n = 0.03 %.2f s (%+.1f%%), over the shallow river n = 0.03 leaves %.2f s\n",
-                        over, river[k], smooth[k], 100 * (river[k] / smooth[k] - 1), drained[k]);
-            ASSERT_GT(river[k], 0);
-            EXPECT_LT(std::fabs(river[k] / smooth[k] - 1), 0.10) << over << " m, place " << k;
-        }
     }
+    for (int k = 0; k < 3; ++k) {
+        std::printf("[ swe ] a dam's wave on a valley floor beside a river: %.2f s, without its bed %.2f s (%+.1f%%)\n", at[1][k], at[0][k], 100 * (at[1][k] / at[0][k] - 1));
+        ASSERT_GT(at[0][k], 0);
+        ASSERT_GT(at[1][k], 0);
+        EXPECT_LT(std::fabs(at[1][k] / at[0][k] - 1), 0.10) << "place " << k;
+    }
+}
+
+// (#6008) A river nobody touches has no surges, however steep: 5 minutes, the last of them within 10 cm of its level. (With
+// n = 0.03 over the level, 8% made waves up to 0.85 m high.) A step in its discharge can still start some: feed x1.2 did at 5%.
+TEST(SweRiverBed, ASteepRiverIsCalm) {
+    for (const double fall : { 0.03, 0.05, 0.08, 0.12 })
+        for (const double n : { 0.5, 0.2 }) {
+            Grid g = HeldRiver(400, fall, n, true, 0);
+            double lo = 0, hi = 0;
+            for (int t = 1; t <= 12000; ++t) {
+                g.step(25000);
+                for (int i = 100; t > 9600 && i < 300; ++i) { lo = std::min(lo, HOf(g, i) - 0.8); hi = std::max(hi, HOf(g, i) - 0.8); }
+            }
+            std::printf("[ swe ] a river down %.0f%%, n %.1f: %+.3f..%+.3f m off its level\n", 100 * fall, n, lo, hi);
+            EXPECT_GT(lo, -0.10) << fall << ", " << n;
+            EXPECT_LT(hi, 0.10) << fall << ", " << n;
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
 }
 
 // Gate: Manning normal depth within 2%. A 300 m channel of 1 m columns at slope 1e-3, n = 0.03, 1 m^3/s per metre

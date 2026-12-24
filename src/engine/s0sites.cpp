@@ -638,7 +638,9 @@ std::shared_ptr<const swe::RiverBed> Site::Roughness(const std::vector<Column>& 
         in.carvedUm.push_back(c.carvedUm);
     }
     auto bed = std::make_shared<swe::RiverBed>();
-    bed->nE4 = RiverRoughness(in);
+    Rough n = RiverRoughness(in);
+    bed->nE4 = std::move(n.nE4);
+    bed->overE4 = std::move(n.overE4);
     if (std::all_of(bed->nE4.begin(), bed->nE4.end(), [](uint16_t n) { return n == kRoughE4; })) return nullptr;
     for (const int64_t l : in.levelUm) bed->levelUm.push_back((int32_t)std::max<int64_t>(l, 0));
     return bed;

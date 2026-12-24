@@ -1342,6 +1342,7 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
         for (int j = r.y0; j < r.y1; ++j)
             for (int i = r.x0; i < r.x1; ++i) {
                 own->nE4.push_back(river->nE4[(size_t)j * terr.nx + i]);
+                if (!river->overE4.empty()) own->overE4.push_back(river->overE4[(size_t)j * terr.nx + i]);
                 own->levelUm.push_back(river->levelUm[(size_t)j * terr.nx + i]);
             }
         k3.river = std::move(own);

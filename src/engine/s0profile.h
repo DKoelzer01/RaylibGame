@@ -40,7 +40,14 @@ constexpr int kRoughE4 = 300, kMaxRoughE4 = 10000; // Manning's n * 1e4: the sol
 // From the generated river alone, so the same in every window (but where the window's edge cuts the cross-section), and never
 // under kRoughE4: where the level is one that the discharge holds by itself (a generator that follows the flow), and off the
 // rivers, the bed is the solver's own.
-std::vector<uint16_t> RiverRoughness(const RoughIn& in);
+//
+// Over that level a wave runs at the solver's own n, but on a bed that falls more than about 2 cm a metre that is a flow over
+// Froude 1.5, which breaks up into roll waves by itself (0.45 m high at 8%, on a river nobody touched). So there the water over
+// the level has at least the n of that limit, kRollN sqrt(S), S the generated fall over kSlopeReach columns each way: 0.035 at
+// 3%, 0.057 at 8%. Never more than the river's own n. From the ground too: nothing switches while water runs.
+constexpr double kRollN = 0.2; // d^(1/6) / (1.5 sqrt(g)), d 0.8 m
+struct Rough { std::vector<uint16_t> nE4, overE4; }; // swe::RiverBed's
+Rough RiverRoughness(const RoughIn& in);
 
 struct ProfileIn {
     int W = 0;                      // columns a side, row by row

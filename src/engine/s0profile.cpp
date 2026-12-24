@@ -27,7 +27,7 @@ struct Section {
     std::vector<int> at;          // its columns
     std::vector<double> bed;      // and their beds, the river's fall along the section taken out
     std::vector<double> rough;    // and their Manning n, up to this depth of water (swe::RiverBed)
-    std::vector<double> full;
+    std::vector<double> full, over; // over: the n of what stands over that
     double way = 0, low = 0, fall = 0; // the columns' mean distance, lowest bed, the bed's fall a metre
     double rate = 0;              // m^3/s
     double slant = 0;             // of its flow to the grid: 0 along it, 1 at 45 degrees
@@ -43,8 +43,7 @@ double Pow53(double h) {
     return h * c * c;
 }
 double Carry(const Section& s, size_t k, double h) { // column k's conveyance, h deep: swe::RiverBed's law
-    constexpr double n0 = 1e-4 * kRoughE4;
-    const double f = s.full[k];
+    const double f = s.full[k], n0 = s.over[k];
     return h <= f ? Pow53(h) / s.rough[k] : Pow53(f) / s.rough[k] + (Pow53(h) - Pow53(f)) / n0;
 }
 struct Flow1 { double area = 0, carry = 0, top = 0, push = 0; }; // at a level: m^2, conveyance, m, first moment of area
@@ -99,9 +98,11 @@ constexpr int kSlopeReach = 8, kHalfMax = 64; // columns: the surface's fall is 
 
 } // namespace
 
-std::vector<uint16_t> RiverRoughness(const RoughIn& in) {
+Rough RiverRoughness(const RoughIn& in) {
     const int W = in.W, R = kSlopeReach;
-    std::vector<uint16_t> out((size_t)W * W, (uint16_t)kRoughE4);
+    Rough out;
+    out.nE4.assign((size_t)W * W, (uint16_t)kRoughE4);
+    out.overE4 = out.nE4;
     auto wet = [&](size_t q) { return in.widthMm[q] > 0 && in.levelUm[q] > in.bedUm[q]; };
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
@@ -159,7 +160,8 @@ std::vector<uint16_t> RiverRoughness(const RoughIn& in) {
             // The solver's friction is each axis' own (g n^2 |u| u, not |v| u), so at a slant the same n lets more through: up to
             // 2^(1/4) times at 45 degrees
             carry *= std::sqrt(std::abs(ux)) * std::abs(ux) + std::sqrt(std::abs(uy)) * std::abs(uy);
-            out[q] = (uint16_t)std::clamp(1e4 * carry * std::sqrt(fall) / (1e-9 * (double)rate), (double)kRoughE4, (double)kMaxRoughE4);
+            out.nE4[q] = (uint16_t)std::clamp(1e4 * carry * std::sqrt(fall) / (1e-9 * (double)rate), (double)kRoughE4, (double)kMaxRoughE4);
+            out.overE4[q] = (uint16_t)std::clamp(1e4 * kRollN * std::sqrt(1e-6 * g), (double)kRoughE4, (double)out.nE4[q]);
         }
     return out;
 }
@@ -264,6 +266,7 @@ Profile SteadyProfile(const ProfileIn& in) {
         if (up < 1e8 || down < 1e8) s.fall = std::clamp(std::min(up, down), 0.0, 0.3); // the lesser: a step beside it is not its own
         for (const int q : s.at) {
             s.rough.push_back(1e-4 * (in.rough ? in.rough->nE4[(size_t)q] : kRoughE4));
+            s.over.push_back(1e-4 * (double)(in.rough ? in.rough->over((size_t)q, kRoughE4) : kRoughE4));
             s.full.push_back(in.rough ? std::max(0.0, 1e-6 * (double)(in.rough->levelUm[(size_t)q] - in.bedUm[(size_t)q])) : 0.0);
             s.bed.push_back(1e-6 * (double)in.bedUm[(size_t)q] - s.fall * (0.2 * way[(size_t)q] - s.way));
         }
@@ -423,11 +426,13 @@ TEST(S0Profile, TheRoughnessHoldsTheGeneratedLevel) {
                     in.widthMm.push_back(river ? 6000 : 0);
                     in.carvedUm.push_back(river ? 1000000 : 0);
                 }
-            const std::vector<uint16_t> n = s0sites::RiverRoughness(in);
+            const auto [n, over] = s0sites::RiverRoughness(in);
             const double want = std::max(0.03, 6 * std::pow(depth, 5.0 / 3) * std::sqrt(fall) / rate * (std::pow(dx, 1.5) + std::pow(dy, 1.5)));
             std::printf("s0profile roughness at %.0f degrees, fall %.2f, %.2f m^3/s: n %.3f, by hand %.3f\n", deg, fall, rate, n[32 * 64 + 32] * 1e-4, want);
             EXPECT_NEAR(n[32 * 64 + 32] * 1e-4, want, 0.17 * want); // the section's width is whole columns
             EXPECT_EQ(n[5 * 64 + 40], s0sites::kRoughE4) << "off the river";
+            EXPECT_NEAR(over[32 * 64 + 32] * 1e-4, std::min(n[32 * 64 + 32] * 1e-4, std::max(0.03, 0.2 * std::sqrt(fall))), 0.002) << "over its level: Froude 1.5";
+            EXPECT_EQ(over[5 * 64 + 40], s0sites::kRoughE4);
         }
 }
 

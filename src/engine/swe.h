@@ -155,7 +155,7 @@ struct Cut {
 };
 
 // (#6008) A natural river's bed, per column (j * nx + i): Manning's n * 1e4 for the water up to the river's own level. What stands
-// over that runs over it at the grid's own n (Config::manningE4), so a flood or a dam's wave is not slowed: the flow is
+// over that runs over it at the grid's own n (Config::manningE4; overE4 where it falls steeply), so a flood or a dam's wave is not slowed: the flow is
 // h0^(5/3) / river n + (h^(5/3) - h0^(5/3)) / own n, h0 the river's own depth.
 struct RiverBed {
     std::vector<uint16_t> nE4;
