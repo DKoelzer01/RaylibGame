@@ -1,6 +1,29 @@
 #ifndef SWE_TIER_H
 #define SWE_TIER_H
 
+// diagnostic (diag/s0-walk-swapwait-5655 only): the first-tick timers. Lines go to `out` of this thread (null: off, so the
+// settle ticks of a build print nothing). The site sets it around its live tick and swap. S0PROF=0 turns them off.
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+namespace s0prof {
+inline thread_local std::string* out = nullptr;
+inline bool Enabled() {
+    static const bool on = [] { const char* e = std::getenv("S0PROF"); return !(e && e[0] == '0'); }();
+    return on;
+}
+inline void Line(const char* fmt, ...) {
+    if (!out) return;
+    char buf[360];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    *out += buf;
+}
+} // namespace s0prof
+
 // (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask and its triggers on the existing S0 voxel cells (no
 // particles). Design: Z:\claude-media\notes\water\2026-12-15-hybrid-2d3d-switching-design.md (sections 1, 2.1, 6 S-A),
 // with the user's answers of board 2495 (promote at receipt and apply 4 ticks later; caves layered 2D by default).

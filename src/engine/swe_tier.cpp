@@ -1055,7 +1055,7 @@ void Hybrid::evaluate() {
     const auto E1 = std::chrono::steady_clock::now();
     TierDecision d = mask.decide(tickN, P, evalCache ? &chgT : nullptr);
     const auto E2 = std::chrono::steady_clock::now();
-    if (getenv("S0PROF")) printf("PROF eval: probes %.2f (%zu tiles) decide %.2f ms\n", std::chrono::duration<double, std::milli>(E1 - E0).count(), probeList.size(), std::chrono::duration<double, std::milli>(E2 - E1).count());
+    s0prof::Line("PROF eval: probes %.2f (%zu tiles) decide %.2f ms\n", std::chrono::duration<double, std::milli>(E1 - E0).count(), probeList.size(), std::chrono::duration<double, std::milli>(E2 - E1).count());
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
     // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
     // back to 2D, a held rectangle is split there, and the region is recomputed
@@ -1453,7 +1453,7 @@ void Hybrid::tick() {
     evaluate();
     const auto T2 = std::chrono::steady_clock::now();
     check();
-    if (getenv("S0PROF")) printf("PROF htick: step %.2f evaluate %.2f ledger %.2f ms; probed %lld, boxes %d->%d, rebuilds %lld\n",
+    s0prof::Line("PROF htick: step %.2f evaluate %.2f ledger %.2f ms; probed %lld, boxes %d->%d, rebuilds %lld\n",
         std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(T2 - T1).count(),
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T2).count(), (long long)(nProbed - pr0), boxes0, (int)boxes.size(), (long long)(nRebuild - rb0));
 }

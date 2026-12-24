@@ -183,6 +183,7 @@ public:
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
     const std::vector<std::string>& lastBuildDiag() const { return buildDiag; } // diagnostic (diag/s0-walk-window-5655 only)
+    long long lastLateTicks() const { return lateTicks; } // diagnostic: ticks the window ran past its swap tick
     int64_t sourceRateMm3s() const { return srcRate; }   // the window's inflow
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
@@ -325,6 +326,8 @@ private:
     int badX = -1, badY = -1; // the last origin whose river did not settle: not tried again before another
     double buildMs = 0, swapMs = 0;
     std::vector<std::string> buildDiag; // diagnostic
+    long long lateTicks = 0;            // diagnostic
+    int ticksSinceSwap = 1000;          // diagnostic
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;

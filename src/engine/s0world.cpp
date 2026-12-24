@@ -223,8 +223,8 @@ struct World::Sim {
         if (!w || w == diagWin) return false;
         diagWin = w;
         afterSwap = true;
-        DiagLine("window build %d: %.1f ms, swap %.1f ms, %d ticks late at the swap", ++windowNo, site->lastBuildMs(),
-                 site->lastSwapMs(), holding ? heldTicks : 0);
+        DiagLine("window build %d: %.1f ms, swap %.1f ms, %lld ticks past its swap tick (the water ran on), %d ticks held",
+                 ++windowNo, site->lastBuildMs(), site->lastSwapMs(), site->lastLateTicks(), holding ? heldTicks : 0);
         for (const std::string& l : site->lastBuildDiag()) DiagLine("window build %d: %s", windowNo, l.c_str());
         return true;
     }
@@ -239,7 +239,7 @@ struct World::Sim {
         const bool swappedNow = noteSwap();
         const bool requested = site->building() && (!wasBuilding || swappedNow);
         const bool running = wasRunning || site->buildRunning();
-        // refused: the window is at its swap tick and update() could not swap, the build is not done
+        // refused = a hold: the old window really stops (past its swap tick, build not done, the player past its edge)
         const bool refused = site->overdue();
         stalled |= refused;
         const bool runs = site->window() && !refused;
@@ -265,7 +265,7 @@ struct World::Sim {
         } else if (holding) {
             holding = false;
             const double held = MsSince(holdStart);
-            DiagLine("hold %.1f ms, %d ticks refused (window late at its swap tick)", held, heldTicks);
+            DiagLine("hold %.1f ms, %d ticks refused (player past the old window's edge, build not in)", held, heldTicks);
             std::lock_guard<std::mutex> l(gDiagLock);
             gDiag.holdMs.push_back(held);
         }

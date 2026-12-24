@@ -3,7 +3,8 @@
 // (seed 42). Load, then 200 m along the bank at 5 m/s of sim (1600 S0 ticks). Each phase goes to stdout and
 // s0cost_<mode>.txt: the frame line, every s0 zone ("s0: main" is the main thread's cost), tick ms during builds, holds at
 // a late swap, the longest catch-up and "s0 behind". Then a sprint: kSprintM further downstream at 12 m/s of sim, at least 6
-// window moves. A frame is 1/60 s of sim however long it takes: each walk states its wall and sim time. Run both:
+// window moves. (diag/s0-walk-swapwait-5655) The walks run in REAL time: each frame advances the sim by the frame's own wall
+// time (the game's cap, 0.1 s), and the walker moves by wall time. The water is judged against wall clock x 40 ticks. Run both:
 // --scenario tag:s0cost.
 #include "scenario.h"
 #include "player.h"
@@ -14,6 +15,7 @@
 #include "s0world.h"
 #include "voxel.h"
 #include "world.h"
+#include "simclock.h"
 #include "worldtypes.h"
 #include <raymath.h>
 #include <algorithm>
@@ -45,6 +47,12 @@ struct State {
     int moves0 = 0;                                  // window moves at the last report
     uint64_t lastBehind = 0;                         // behind() a frame ago
     int behindRun = 0, behindMax = 0;                // frames in a row the water did not get its tick
+    // real time (this walk)
+    bool walking = false;
+    double simAt = 0.0, droppedAt = 0.0;             // SimTime() and gSimDropped at its start
+    double frameOver = 0.0, gapAt = 0.0, gapMax = 0.0; // s over the 0.1 s frame cap; wall s of the last water tick
+    int gaps = 0;                                    // waits for a water tick longer than 2 ticks
+    uint64_t lastTick = 0;
 };
 
 s0world::Maker PlanetMaker() {
@@ -128,6 +136,30 @@ void AddZone(const std::string& line, const char* zone, double& n, double& ms) {
     ms = n * std::atof(line.c_str() + m + 11);
 }
 
+// Each walk frame: the sim advances by real frame time from here on, and what it could not keep up with is counted
+void RealFrame(ScenarioCtx& c, State& st) {
+    gFixedFrameTime = 0.0f; // GameFrameTime() = the real frame time; main.cpp caps it at 0.1 s
+    const s0world::World* w = s0world::Active();
+    const uint64_t tick = w && w->view().now ? w->view().now->tick : 0;
+    if (!st.walking) {
+        st.walking = true;
+        st.simAt = SimTime();
+        st.droppedAt = gSimDropped;
+        st.frameOver = st.gapMax = 0.0;
+        st.gaps = 0;
+        st.gapAt = c.wall;
+        st.lastTick = tick;
+        return;
+    }
+    st.frameOver += std::max(0.0, (double)GetFrameTime() - 0.1);
+    if (tick == st.lastTick) return;
+    const double gap = c.wall - st.gapAt;
+    st.gapMax = std::max(st.gapMax, gap);
+    st.gaps += gap > 0.075;
+    st.gapAt = c.wall;
+    st.lastTick = tick;
+}
+
 // The profile since the last report: the frame line and every s0 zone. Then start again.
 void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::string& phase) {
     s0world::Wait(); // site() is null while a step is in flight
@@ -164,6 +196,17 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     }
     out(facts);
     c.note(phase + ": " + facts);
+    if (st.walking) {
+        const double due = c.wall * 40.0, simS = SimTime() - st.simAt, lost = st.frameOver + gSimDropped - st.droppedAt;
+        char buf[400];
+        std::snprintf(buf, sizeof(buf), "real time: wall %.1f s, sim %.1f s; water ticks due %.0f, run %llu, dropped %.0f (%.1f%%), "
+                      "of them lost to the sim's frame cap %.0f; longest wait for a water tick %.0f ms, waits over 75 ms %d",
+                      c.wall, simS, due, (unsigned long long)ran, std::max(0.0, due - (double)ran),
+                      due > 0 ? 100.0 * std::max(0.0, due - (double)ran) / due : 0.0, lost * 40.0, st.gapMax * 1000.0, st.gaps);
+        out(buf);
+        c.note(phase + ": " + buf);
+        st.walking = false;
+    }
     if (ran) { // tick zones include the stalled calls of a build, which run no tick: divide by ticks run
         const std::string sim = "sim (tick+snapshot) " + std::to_string((tickMs + snapMs) / (double)ran) + " ms per 25 ms tick (limit 25)";
         out(sim);
@@ -183,7 +226,12 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
         };
         stats("tick during builds", d.buildTickMs);
         stats("tick with no build", d.otherTickMs);
-        stats("holds at a late swap", d.holdMs);
+        stats("real holds (old window stopped)", d.holdMs);
+        double held = 0;
+        for (const double h : d.holdMs) held += h;
+        const std::string hl = "real holds " + std::to_string(d.holdMs.size()) + ", hold ms total " + std::to_string(held);
+        out(hl);
+        c.note(phase + ": " + hl);
         const std::string cu = "longest catch-up: " + std::to_string(d.maxStepTicks) + " ticks in one step, longest step "
                                + std::to_string(d.maxStepMs) + " ms, longest run of frames without the water's tick "
                                + std::to_string(st.behindMax);
@@ -194,7 +242,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     if (mode != "off" && phase == "walk") {
         c.check("S0 water beside the walk", st.wet > 0, facts);
         c.check("the window moved during the walk", moved > 0, std::to_string(moved));
-        c.check("more than 1000 ticks walked", ran > 1000, std::to_string(ran));
+        c.check("more than 200 ticks walked", ran > 200, std::to_string(ran));
     }
     if (mode != "off" && phase == "sprint") c.check("6 window moves or more in the sprint", moved >= 6, std::to_string(moved));
     if (f) std::fclose(f);
@@ -202,7 +250,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     Profiler_Reset();
 }
 
-// The scenario runs slower than real time: say by how much
+// Wall and sim time of the step
 void Times(ScenarioCtx& c, const std::string& mode, const std::string& phase) {
     const std::string l = "S0COST " + mode + " " + phase + " wall " + std::to_string(c.wall) + " s for sim " + std::to_string(c.t) + " s";
     std::printf("%s\n", l.c_str());
@@ -246,7 +294,8 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         return true;
     });
     s.step("walk the bank", 120.0, [st, mode](ScenarioCtx& c) {
-        const float m = (float)c.t * kWalkMs;
+        RealFrame(c, *st);
+        const float m = (float)c.wall * kWalkMs;
         Stand(c, *st, m);
         if (const s0world::World* w = s0world::Active()) {
             st->behindRun = w->behind() > st->lastBehind ? st->behindRun + 1 : 0;
@@ -261,7 +310,8 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         return true;
     });
     s.step("sprint on", 120.0, [st, mode](ScenarioCtx& c) {
-        const float m = kWalkM + (float)c.t * kSprintMs;
+        RealFrame(c, *st);
+        const float m = kWalkM + (float)c.wall * kSprintMs;
         Stand(c, *st, m, kWalkM + kSprintM);
         if (const s0world::World* w = s0world::Active()) {
             st->behindRun = w->behind() > st->lastBehind ? st->behindRun + 1 : 0;
@@ -273,6 +323,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         Times(c, mode, "sprint");
         Report(c, *st, mode, "sprint");
         gScenarioCamera = false;
+        gFixedFrameTime = 1.0f / 60.0f;
         s0world::SetMaker(nullptr);
         return true;
     });

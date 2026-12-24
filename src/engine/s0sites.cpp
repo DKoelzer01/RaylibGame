@@ -513,7 +513,10 @@ void Site::trySwap(int px, int py) {
     if (!pend->done.load()) return;
     if (pend->left || pend->b.stopped) ++nStale;
     else if (!pend->b.steady) refuse(pend->b);
-    else swapIn(std::move(pend->b));
+    else {
+        lateTicks = h ? h->tickNo() - pend->at : 0; // diagnostic
+        swapIn(std::move(pend->b));
+    }
     pend.reset();
 }
 
@@ -1160,7 +1163,11 @@ void Site::swapIn(Built b) {
     }
     srcs = std::move(b.srcs);
     h->setJobs(jobs);
+    std::string evalProf; // diagnostic
+    if (s0prof::Enabled()) s0prof::out = &evalProf;
     if (keep.empty() && !b.whole) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
+    s0prof::out = nullptr;
+    std::fputs(evalProf.c_str(), stdout);
     if (!off.empty()) pourOff(off);
     if (!late.empty()) {
         std::sort(late.begin(), late.end());
@@ -1174,7 +1181,8 @@ void Site::swapIn(Built b) {
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
     swapMs = MsSince(start);
-    if (getenv("S0PROF")) printf("PROF SWAP %.2f ms, keep %d, whole %d, boxes %d, build %.0f ms\n", swapMs, (int)!keep.empty(), (int)b.whole, h->boxCount(), buildMs);
+    ticksSinceSwap = 0;
+    if (s0prof::Enabled()) printf("PROF SWAP %.2f ms, keep %d, whole %d, boxes %d, build %.0f ms\n", swapMs, (int)!keep.empty(), (int)b.whole, h->boxCount(), buildMs);
 }
 
 // Columns side by side share their water (a thick wall's middle one has no water next to it).
@@ -1235,6 +1243,8 @@ void Site::settle(int i, int j) {
 void Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return;
     const auto T0 = std::chrono::steady_clock::now();
+    std::string lines; // printed only for the first ticks after a swap and for slow ticks
+    if (s0prof::Enabled()) s0prof::out = &lines;
     swe::StepProf prof;
     h->g.setProf(&prof);
     rusage r0{}, r1{};
@@ -1246,7 +1256,7 @@ void Site::tick() {
     {
         int64_t wall = 0, busy = 0, mx = 0, lag = 0, join = 0;
         for (int k = 0; k < 5; ++k) wall += prof.wallNs[k], busy += prof.busyNs[k], mx += prof.maxPartNs[k], lag += prof.startLagNs[k], join += prof.joinNs[k];
-        if (getenv("S0PROF")) printf("PROF grid: substeps %lld tiles %lld wall %.2f busy %.2f maxpart %.2f startlag %.2f join %.2f build %.2f ledger %.2f step %.2f ms; faults %ld csw %ld/%ld\n",
+        s0prof::Line("PROF grid: substeps %lld tiles %lld wall %.2f busy %.2f maxpart %.2f startlag %.2f join %.2f build %.2f ledger %.2f step %.2f ms; faults %ld csw %ld/%ld\n",
             (long long)prof.substeps, (long long)prof.tilesProc, wall * 1e-6, busy * 1e-6, mx * 1e-6, lag * 1e-6, join * 1e-6, prof.buildNs * 1e-6, prof.ledgerNs * 1e-6, prof.stepNs * 1e-6,
             r1.ru_minflt - r0.ru_minflt, r1.ru_nvcsw - r0.ru_nvcsw, r1.ru_nivcsw - r0.ru_nivcsw);
     }
@@ -1259,9 +1269,12 @@ void Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
-    if (getenv("S0PROF")) printf("PROF site: tick %llu: htick %.2f settle %.2f ms, water tiles %d, awake %d, processed %zu\n", (unsigned long long)h->tickNo(),
+    s0prof::Line("PROF site: tick %llu: htick %.2f settle %.2f ms, water tiles %d, awake %d, processed %zu\n", (unsigned long long)h->tickNo(),
         std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T1).count(),
         (int)std::count(tiles.begin(), tiles.end(), 1), h->g.awakeTiles(), (size_t)h->g.awakeTiles());
+    s0prof::out = nullptr;
+    if (ticksSinceSwap < 4 || MsSince(T0) > 25.0) std::fputs(lines.c_str(), stdout);
+    ++ticksSinceSwap;
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
@@ -2472,33 +2485,6 @@ TEST(S0Sites, AMovedWindowSettlesOnlyItsStrip) {
     EXPECT_LT(worst, 0.05);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
-}
-
-TEST(S0Sites, ScratchFirstTick) {
-    Config c = Small();
-    c.window = 256;
-    c.moveAt = 32;
-    c.layers = 64;
-    c.settleMaxTicks = 48000;
-    c.swapTicks = 40;
-    JobSystem js(7);
-    Site s(c, std::make_shared<FnSource>(FallRiver(280)), &js);
-    while (!s.window()) { s.update(232, 140); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
-    for (int t = 0; t < 200; ++t) s.tick();
-    setenv("S0PROF", "1", 1);
-    for (const int to : { 296, 232, 296 }) {
-        for (int t = 0; t < 3; ++t) s.tick();
-        const int moves = s.moves();
-        std::printf("PROF move to %d\n", to);
-        while (s.moves() == moves) {
-            s.update(to, 140);
-            if (s.moves() != moves) break;
-            if (!s.overdue()) { unsetenv("S0PROF"); s.tick(); setenv("S0PROF", "1", 1); } else std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        std::printf("PROF swapped, swap %.2f ms, build %.0f ms\n", s.lastSwapMs(), s.lastBuildMs());
-        for (int t = 0; t < 5; ++t) s.tick();
-    }
-    unsetenv("S0PROF");
 }
 
 // A dig and a wall made while the window settles: in it when it opens, no water lost.
