@@ -6,6 +6,7 @@
 #include "net.h"
 #include "profiler.h"
 #include "s0terrain.h"
+#include "terraindeltas.h"
 #include "utils/logger.h"
 #include "voxel.h"
 #include "world.h"
@@ -15,6 +16,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <map>
 #include <thread>
 #include <utility>
@@ -23,6 +25,8 @@ namespace s0world {
 namespace {
 
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
+constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0terrain's smallest rectangle
+constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
 
 bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site::covers for a published window
     const int W = c.window, m = W / 8;
@@ -252,6 +256,7 @@ struct World::Own {
     int px = 0, py = 0;
     bool near = false, inflight = false, detailed = true;
     std::vector<Command> edits;
+    std::deque<std::pair<int, int>> dirty; // (#5863) blocks to rescan, oldest first: (column / kBlock) east, north
     std::map<std::pair<int, uint64_t>, Command> queued; // one a kind and `who`
     std::map<std::pair<int, uint64_t>, Hand> hands;     // (Command::Take or Scoop, who)
     std::map<uint64_t, Back> returned;                  // refused pours, by who
@@ -335,6 +340,7 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
     if (pend || !make) return;
     if (failed && failedBody == body.id && Vector3Distance(local, failedAt) < kRetryM) return;
     auto p = std::make_shared<Pending>();
+    early.clear(); // the job reads the edits of this moment
     const int k = Kept(body, local, radius);
     if (k >= 0) p->from = std::make_unique<Stored>(kept.regions[(size_t)k]);
     p->anchor = p->from ? p->from->anchor : AnchorAt(local, radius);
@@ -405,6 +411,9 @@ void World::Poll() {
         if (!cur) cur = r.get(); // it stays the player's up to its edge, as before the save; one taken meanwhile keeps them
     }
     r->run = std::make_unique<s0async::StepRunner<Sim>>(jobs ? *jobs : *own, std::move(sim));
+    for (const Stroke& s : early)
+        if (s.body == r->body) Mark(*r, s.at, s.radius);
+    early.clear();
     all.push_back(std::move(r));
     failed = false;
 }
@@ -613,6 +622,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     }
     const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
     if (!pf) { Leave(); return 0; }
+    ScanEdited(body, *pf);
     const bool near = Vector3Length(local) < pf->radius + pf->maxElevation + kCeilingM;
     if (!Choose(body, local, pf->radius)) {
         CancelBucket(nullptr);
@@ -760,6 +770,66 @@ void World::SetColumns(const Planetoid& body, swe::RockOf what, const std::vecto
     c.what = what;
     c.cols = cols;
     cur->edits.push_back(std::move(c));
+}
+
+void World::Mark(Own& r, Vector3 local, float radius) {
+    Point p;
+    const float reach = radius + kEditMarginM;
+    if (!Place(r, local, p) || p.z - reach > (float)r.cfg.layers || p.z + reach < 0) return;
+    const int nx = r.cfg.regionNx / kBlock, ny = r.cfg.regionNy / kBlock;
+    auto block = [](float v) { return (int)std::floor(v / (float)kBlock); };
+    if (!(p.x + reach >= 0 && p.y + reach >= 0 && p.x - reach < (float)r.cfg.regionNx && p.y - reach < (float)r.cfg.regionNy)) return;
+    for (int by = std::max(0, block(p.y - reach)); by <= std::min(ny - 1, block(p.y + reach)); ++by)
+        for (int bx = std::max(0, block(p.x - reach)); bx <= std::min(nx - 1, block(p.x + reach)); ++bx) {
+            const std::pair<int, int> b{ bx, by };
+            if (std::find(r.dirty.begin(), r.dirty.end(), b) == r.dirty.end()) r.dirty.push_back(b);
+        }
+}
+
+void World::TerrainEdited(const Planetoid& body, Vector3 local, float radius) {
+    if (gNetRole != NetRole::Offline) return;
+    for (auto& r : all)
+        if (r->body == body.id) Mark(*r, local, radius);
+    if (pend && pend->body == body.id) early.push_back({ body.id, local, radius });
+}
+
+int World::waitingBlocks() const {
+    int n = 0;
+    for (const auto& r : all) n += (int)r->dirty.size();
+    return n;
+}
+
+// The player's region first. The scan is on this thread, so which tick gets it does not depend on the pool.
+void World::ScanEdited(const Planetoid& body, const PlanetField& field) {
+    Own* r = cur && cur->body == body.id && !cur->dirty.empty() ? cur : nullptr;
+    for (auto& o : all)
+        if (!r && o->body == body.id && !o->dirty.empty()) r = o.get();
+    if (!r) return;
+    PROFILE_SCOPE("s0: edited columns");
+    const auto [bx, by] = r->dirty.front();
+    r->dirty.pop_front();
+    s0terrain::Rect rect;
+    rect.frame = { r->anchor.up, r->anchor.east, r->anchor.north };
+    rect.i0 = bx * kBlock - r->cfg.regionNx / 2;
+    rect.j0 = by * kBlock - r->cfg.regionNy / 2;
+    rect.nx = rect.ny = kBlock;
+    rect.floorM = r->floorRadius - field.radius;
+    rect.nz = r->cfg.layers;
+    s0terrain::Table t;
+    std::string why;
+    if (!s0terrain::SampleGround(field, body.edits.get(), rect, t, &why, nullptr, 1)) return;
+    constexpr int64_t kLayerUm = 1000000;
+    Command c;
+    c.what = swe::RockOf::Ground;
+    for (int j = 0; j < kBlock; ++j)
+        for (int i = 0; i < kBlock; ++i) {
+            const int64_t bed = t.bedUm[(size_t)j * kBlock + i];
+            swe::ColumnRock col{ bx * kBlock + i, by * kBlock + j, { { 0, bed } } };
+            for (int k = (int)(bed / kLayerUm) + 1; k < t.nz; ++k)
+                if (t.rock.solid(i, j, k)) col.solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
+            c.cols.push_back(std::move(col));
+        }
+    r->edits.push_back(std::move(c));
 }
 
 int64_t World::heldUm() const {
@@ -928,6 +998,12 @@ void Frame(const Planetoid* body, Vector3 local, double simS) {
     gWorld->Step(*body, local, simS);
     if (gDrawn) HandOver(*body);
     Profiler_Counter("s0 behind", (double)gWorld->behind());
+}
+
+void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count) {
+    if (!gWorld) return; // switch off or no source
+    for (size_t e = 0; e < count; ++e)
+        if (!edits[e].till) gWorld->TerrainEdited(body, edits[e].center, edits[e].radius);
 }
 
 void Reset() { gWorld.reset(); }
@@ -1285,6 +1361,127 @@ TEST(S0World, ASaveSettlesAPendingTip) {
         EXPECT_EQ(w.heldUm(), 0) << how;
         EXPECT_EQ(w.Tip(a, at, m3, 1), m3) << how; // the bucket stays empty
     }
+}
+
+namespace {
+
+// (#5863) The planet's own ground, as s0source reads it: SampleGround over the region's frame, with the edits given here.
+struct PlanetSource : s0sites::ColumnSource {
+    std::shared_ptr<const PlanetField> field;
+    std::shared_ptr<const TerrainDeltas> deltas;
+    s0terrain::Rect rect;
+    void chunk(int cx, int cy, Column* out) const override {
+        s0terrain::Rect r = rect;
+        r.i0 = cx * s0sites::kChunk - kRegion / 2;
+        r.j0 = cy * s0sites::kChunk - kRegion / 2;
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(*field, deltas.get(), r, t, &why, nullptr, 1)) << why;
+        for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
+            out[q] = Column{};
+            out[q].bedUm = t.bedUm[(size_t)q];
+        }
+    }
+};
+
+s0world::Maker PlanetMaker() {
+    return [](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        auto src = std::make_shared<PlanetSource>();
+        src->field = std::dynamic_pointer_cast<const PlanetField>(body.field);
+        src->deltas = body.edits;
+        src->rect.frame = { a.up, a.east, a.north };
+        src->rect.nx = src->rect.ny = s0sites::kChunk;
+        src->rect.floorM = std::floor(src->field->elevation(a.up, 0.0f) - 32.0f);
+        src->rect.nz = 64;
+        return [src](s0world::Region& r, std::string&) {
+            r.source = src;
+            r.cfg.regionNx = r.cfg.regionNy = kRegion;
+            r.cfg.layers = src->rect.nz;
+            r.cfg.window = 64;
+            r.cfg.moveAt = 16;
+            r.floorRadius = src->field->radius + src->rect.floorM;
+            return true;
+        };
+    };
+}
+
+// the body-local point on the generated surface over column (i, j)
+Vector3 Ground(const Planetoid& a, int i, int j) {
+    const Vector3 d = Vector3Normalize(Over(i, j, 0));
+    const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+    return Vector3Scale(d, pf->radius + pf->elevation(d, 0.0f));
+}
+
+void Dig(Planetoid& a, Vector3 at, float radius) {
+    TerrainDeltasBuilder b(a.edits ? *a.edits : TerrainDeltas{});
+    TerrainEdit e{ at, radius, 0.0f };
+    e.carve = true;
+    b.apply(e, *a.field);
+    a.edits = b.finish();
+}
+
+float Bed(const s0world::World& w, int i, int j) {
+    const s0world::View v = w.view();
+    return v.now->at(i - v.originX, j - v.originY).bedM;
+}
+
+} // namespace
+
+// (#5863) A dig reaches the live window, and a part of the region the window has not been over yet, whose source was made
+// before the dig.
+TEST(S0World, ADigReachesTheWindowAndTheStripsBuiltLater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(PlanetMaker());
+    const Vector3 start = Player(kMid, 32.0f);
+    w.Step(a, start, 0.0);
+    Lockstep(w, a, start);
+    ASSERT_NE(w.view().now, nullptr);
+    const int near = kMid + 8, far = kMid + 80;
+    ASSERT_LT(near - w.view().originX, 64);
+    ASSERT_GE(far - w.view().originX, 64);
+    const float was = Bed(w, near, kMid);
+    Dig(a, Ground(a, near, kMid), 3.0f);
+    w.TerrainEdited(a, Ground(a, near, kMid), 3.0f);
+    Dig(a, Ground(a, far, kMid), 3.0f);
+    w.TerrainEdited(a, Ground(a, far, kMid), 3.0f);
+    EXPECT_GT(w.waitingBlocks(), 0);
+    for (int n = 0; n < 200 && w.waitingBlocks() > 0; ++n) Lockstep(w, a, start);
+    ASSERT_EQ(w.waitingBlocks(), 0);
+    Lockstep(w, a, start);
+    EXPECT_LT(Bed(w, near, kMid), was - 1.5f);
+    const Vector3 there = Player(kMid + 64, 32.0f);
+    for (int n = 0; n < 200 && far - w.view().originX >= 56; ++n) Lockstep(w, a, there);
+    ASSERT_LT(far - w.view().originX, 64);
+    s0world::World old(PlanetMaker()); // made after both digs: what the ground is now
+    old.Step(a, start, 0.0);
+    for (int n = 0; n < 200 && (!old.view().now || far - old.view().originX >= 56); ++n) Lockstep(old, a, there);
+    EXPECT_NEAR(Bed(w, far, kMid), Bed(old, far, kMid), 0.01f);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// (#5863) A stroke made while the region is still being built is in it once it is.
+TEST(S0World, ADigDuringTheBuildIsNotLost) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    JobSystem js(1);
+    s0world::World w(PlanetMaker(), &js);
+    const Vector3 start = Player(kMid, 32.0f);
+    w.Step(a, start, 0.0);
+    ASSERT_TRUE(w.making());
+    Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
+    w.TerrainEdited(a, Ground(a, kMid + 8, kMid), 3.0f);
+    for (int n = 0; n < 4000 && (!w.view().now || w.waitingBlocks() > 0); ++n) {
+        Lockstep(w, a, start);
+        std::this_thread::yield();
+    }
+    ASSERT_NE(w.view().now, nullptr);
+    ASSERT_EQ(w.waitingBlocks(), 0);
+    Lockstep(w, a, start);
+    const Vector3 d = Vector3Normalize(Over(kMid + 8, kMid, 0));
+    const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+    const float floorM = std::floor(pf->elevation(s0world::AnchorAt(start, kR).up, 0.0f) - 32.0f);
+    EXPECT_LT(Bed(w, kMid + 8, kMid), pf->elevation(d, 0.0f) - floorM - 1.5f);
 }
 
 // The same ticks, positions and calls: the same water, with one worker or many, through window builds and moves.
