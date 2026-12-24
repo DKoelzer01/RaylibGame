@@ -441,11 +441,15 @@ TEST(S0Front, TicksFromAStrokeUntilTheGroundOpens) {
             in.bedUm.assign(48 * 48, 20 * kM);
             in.lakeUm.assign(48 * 48, 0);
             in.sourceMm3s.assign(48 * 48, 0);
-            s0spot::Install(std::make_unique<s0spot::Spot>(std::move(in)), b.p.id);
+            auto own = std::make_unique<s0spot::Spot>(std::move(in));
+            s0spot::Spot& spot = *own;
+            s0spot::Install(std::move(own), b.p.id);
             const TerrainEdit e = b.dig(radius);
             s0spot::TerrainEdited(b.p, &e, 1);
-            for (int n = 1; n <= 400 && (n == 1 || s0spot::WaitingColumns() > 0); ++n)
-                if (s0spot::SendEditedColumns(b.p).changed > 0) { if (spotFirst < 0) spotFirst = n; spotLast = n; } // once a tick
+            for (int n = 1; n <= 400 && (n == 1 || s0spot::WaitingColumns() > 0); ++n) {
+                if (s0spot::SendEditedColumns(b.p).changed > 0) { if (spotFirst < 0) spotFirst = n; spotLast = n; }
+                spot.Tick(); // the send counts the water's ticks (kEditTicks)
+            }
             s0spot::Reset();
         }
         {
