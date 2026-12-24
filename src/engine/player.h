@@ -187,6 +187,7 @@ private:
     int interpSpawns = -1;
     DVec3 groundLocal{};              // feet in the ground body's local space, double (follows its spin exactly)
     Planetoid* groundBody = nullptr;
+    Planetoid* groundContact = nullptr; // body actually grounded on in the last resolveCollisions (may be a non-nearest body)
     uint64_t groundId = 0;            // validates groundBody (bodies can be destroyed, e.g. world regen)
 
     void updateFrame(Scene& world);

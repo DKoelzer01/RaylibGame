@@ -79,6 +79,7 @@ static bool FeltIsRelative(Vector3 feet, const Planetoid* nearest) {
 static Vector3 ContactFrameVelocity(const Planetoid& other, const Planetoid& nearest, Vector3 at, Vector3 nearestFrameVel) {
     return Vector3Subtract(other.surfaceVelocity(at), Vector3Subtract(nearest.surfaceVelocity(at), nearestFrameVel));
 }
+static Vector3 LiftOffCarry(const Planetoid& from, Vector3 feet, Vector3 up) { const Vector3 sv = from.surfaceVelocity(feet); return from.contraption ? Vector3Scale(up, Vector3DotProduct(sv, up)) : sv; }
 static Vector3 FeltGravity(Scene& world, Vector3 feet, Planetoid* nearest) {
     const Vector3 g = GravityAt(world, feet);
     if (!FeltIsRelative(feet, nearest)) return g;
@@ -352,11 +353,11 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     for (int i = 0; i < steps; ++i) { stepPhysics(world, sdt, wish, jetUp, jetDown); }
 
     feet = (position - world.renderOrigin).toFloat();
-    if (grounded && nearest) {
-        groundBody = nearest;
-        groundId = nearest->id;
-        groundLocal = nearest->toLocalD(position);
-        groundRotPrev = nearest->rotationQuat();
+    if (grounded && groundContact) {
+        groundBody = groundContact;
+        groundId = groundContact->id;
+        groundLocal = groundContact->toLocalD(position);
+        groundRotPrev = groundContact->rotationQuat();
     } else {
         groundBody = nullptr;
     }
@@ -699,7 +700,7 @@ void Player::stepPhysics(Scene& world, float dt, Vector3 wish, bool jetUp, bool 
     }
     if (wasGrounded && !grounded && !fxActive) { // (F2b: lifting off keeps the frame velocity as it is)
         Planetoid* from = (groundBody && Planetoid::find(groundId) == groundBody) ? groundBody : nearest;
-        if (from) velocity = Vector3Add(velocity, from->surfaceVelocity(feet));
+        if (from) velocity = Vector3Add(velocity, LiftOffCarry(*from, feet, up));
     }
     position = world.renderOrigin + feet;
     jumpBuffer = std::max(0.0f, jumpBuffer - dt);
@@ -821,6 +822,7 @@ bool Player::collideBody(Planetoid& p, const float* offsets, int kSamples, Vecto
 }
 
 bool Player::resolveCollisions(Scene& world, Vector3& feet) {
+    groundContact = nullptr;
     if (!nearest) return false;
     Planetoid& p = *nearest;
     bool onGround = false;
@@ -847,7 +849,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
     static const bool useCache = !(getenv("RAYLIBGAME_COLLIDE_CACHE") && atoi(getenv("RAYLIBGAME_COLLIDE_CACHE")) == 0);
     CollideCache& cc = collideCache;
     if (cc.body != &p || cc.edits != p.edits.get()) { for (bool& v : cc.valid) v = false; cc.body = &p; cc.edits = p.edits.get(); }
-    onGround = collideBody(p, offsets, kSamples, feet, collideFrameVel, pushBudget, useCache ? &cc : nullptr, world.renderOrigin) || onGround;
+    if (collideBody(p, offsets, kSamples, feet, collideFrameVel, pushBudget, useCache ? &cc : nullptr, world.renderOrigin)) { onGround = true; groundContact = &p; }
     // (Plan 11 F6, #1698) Every other body the capsule reaches, not only the nearest: two promoted ring rocks side by side, a
     // rock beside a station - the player went through the one that wasn't nearest. Each with its own surface motion for
     // the impact; the sphere cache stays the nearest body's (#768). A body is in reach when the capsule touches its bounding
@@ -857,7 +859,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
         auto* other = dynamic_cast<Planetoid*>(obj.get());
         if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall && !other->contraption)) continue; // not a flying rocket (as frames.cpp); (#3839) a moving contraption is solid
         if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
-        onGround = collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin) || onGround;
+        if (collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin)) { onGround = true; groundContact = other; }
     }
     if (p.plots) {
         // Standing on a part: a probe just below the feet sphere.
@@ -892,6 +894,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
             groundNormal = up;
         }
     }
+    if (onGround && !groundContact) groundContact = &p; // plots/ground probes only concern p
     return onGround;
 }
 
@@ -1341,6 +1344,14 @@ TEST(PlayerContact, OtherBodyMotionIsInThePlayersTerms) {
     EXPECT_LT(Vector3Distance(rel, Vector3{ 0, 0.5f, 1.0f }), 1e-3f) << rel.x << " " << rel.y << " " << rel.z;
     const Vector3 world = ContactFrameVelocity(b, a, at, a.surfaceVelocity(at)); // world-frame (airborne, frames off)
     EXPECT_LT(Vector3Distance(world, b.surfaceVelocity(at)), 1e-3f);
+}
+
+TEST(PlayerContact, ContraptionLiftOffKeepsOnlyTheVerticalPart) {
+    Planetoid b("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f);
+    b.contraption = true; b.linearVelocity = {2.0f, 3.0f, 0.0f}; b.spin = {0,0,0};
+    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {0,3,0}), 1e-4f);
+    b.contraption = false;
+    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {2,3,0}), 1e-4f);
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {
