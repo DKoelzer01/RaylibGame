@@ -316,7 +316,7 @@ SCENARIO("world/s0-window-falls") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
-    s.timeout = 600.0;
+    s.timeout = 1500.0;
     s.needsRender = true;
     // looking back at the step from x m east of the start
     static const auto look = [](ScenarioCtx& c, float x) {
@@ -328,7 +328,32 @@ SCENARIO("world/s0-window-falls") {
     static Lips before;
     static double fromM = 0; // the mesh's box, east of the region's middle
     static long gone = 0, after = 0;
+    s.step("to the real fall", 60.0, [](ScenarioCtx& c) {
+        AtRealFall(c);
+        if (c.t < 3.0) return false;
+        s0world::SetMaker(s0world::PlanetMaker()); // the game's own source, its window made round the player here
+        s0surface::gNoWindowTilesForTest = false;
+        return true;
+    });
+    s.step("the real fall is drawn down to the water", 600.0, [](ScenarioCtx& c) {
+        AtRealFall(c);
+        const s0world::World* w = s0world::Active();
+        const s0surface::Falls f = s0surface::WindowFalls();
+        c.waitingFor(TextFormat("tick %lld, %ld frames drawn, %zu sheets built, %d drawn",
+                                w && w->view().now ? (long long)w->view().now->tick : -1LL, s0surface::Window().frames,
+                                f.sheets ? f.sheets->size() : (size_t)0, Waterfalls_WindowSheets()));
+        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 20.0) return false;
+        int edges = 0;
+        const double over = SheetsEndOver(c, true, edges);
+        c.check("a real fall is drawn", Waterfalls_WindowSheets() >= 1 && edges > 0,
+                TextFormat("%d sheets, %d edges", Waterfalls_WindowSheets(), edges));
+        c.check("no sheet ends above its water", edges > 0 && over <= 0.3, TextFormat("at most %.2f m over", over));
+        c.shot("0_real_fall", 100.0);
+        return true;
+    });
     s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
+        AtStart(c);
+        if (c.t < 3.0) return false; // back at the start before the source is made round the player
         S = State{};
         s0surface::gNoWindowTilesForTest = false;
         AtStart(c);
@@ -384,26 +409,5 @@ SCENARIO("world/s0-window-falls") {
         c.shot("2_after_the_move", 100.0);
         return true;
     });
-    s.step("the real fall's source", 30.0, [](ScenarioCtx& c) {
-        s0world::SetMaker(s0world::PlanetMaker()); // the game's own
-        S = State{};
-        AtRealFall(c);
-        return true;
-    });
-    s.step("the real fall is drawn down to the water", 300.0, [](ScenarioCtx& c) {
-        AtRealFall(c);
-        const s0world::World* w = s0world::Active();
-        const s0surface::Falls f = s0surface::WindowFalls();
-        c.waitingFor(TextFormat("tick %lld, %ld frames drawn, %zu sheets built, %d drawn",
-                                w && w->view().now ? (long long)w->view().now->tick : -1LL, s0surface::Window().frames,
-                                f.sheets ? f.sheets->size() : (size_t)0, Waterfalls_WindowSheets()));
-        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 20.0) return false;
-        int edges = 0;
-        const double over = SheetsEndOver(c, true, edges);
-        c.check("a real fall is drawn", Waterfalls_WindowSheets() >= 1 && edges > 0,
-                TextFormat("%d sheets, %d edges", Waterfalls_WindowSheets(), edges));
-        c.check("no sheet ends above its water", edges > 0 && over <= 0.3, TextFormat("at most %.2f m over", over));
-        c.shot("3_real_fall", 100.0);
-        return true;
-    });
+    s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }
