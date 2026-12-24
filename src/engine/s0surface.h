@@ -36,7 +36,6 @@ constexpr float kGroundJoinM = 0.5f;
 constexpr float kSinkM = 0.15f;
 constexpr float kFrontThinM = 0.05f; // a front column this thin is as full as its depth over the depth behind it
 constexpr float kFrontFullM = 0.25f; // one this deep is drawn to its far side, however deep the water behind
-constexpr float kTrickleM = 0.15f;   // a one column wide trickle shallower than this is not drawn
 constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)
 constexpr int kTile = 8;            // columns per side of a tile, drawn nearest first
 
