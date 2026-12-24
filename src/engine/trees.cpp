@@ -2281,6 +2281,22 @@ TEST(Trees, FormsAndSizeClasses) {
     }
 }
 
+// (#4838) Every mesh has all three LODs built: lod 1 (middle) and lod 2 (far) are non-empty and their
+// pos/nrm/col arrays agree with vertexCount.
+TEST(Trees, MiddleAndFarLodsBuilt) {
+    for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
+        EXPECT_GT(Variant(mesh, 0).vertexCount, 0) << mesh;
+        EXPECT_GT(Variant(mesh, 1).vertexCount, 0) << mesh;
+        EXPECT_GT(Variant(mesh, 2).vertexCount, 0) << mesh;
+        for (int lod = 0; lod < kTreeLods; ++lod) {
+            const VariantMesh& m = Variant(mesh, lod);
+            EXPECT_EQ(m.vertexCount, (int)(m.pos.size() / 3)) << "mesh " << mesh << " lod " << lod;
+            EXPECT_EQ(m.pos.size(), m.nrm.size()) << "mesh " << mesh << " lod " << lod;
+            EXPECT_EQ(m.col.size(), (size_t)m.vertexCount * 4) << "mesh " << mesh << " lod " << lod;
+        }
+    }
+}
+
 // (#1995 phase 4) Every far mesh stands in for its full mesh: cheap (at most 180 vertices, and no more than the
 // full mesh), as tall as it (top within 15%), and no wider (reach within 115%: fronds and lathes overshoot the 90th
 // percentile a little).
