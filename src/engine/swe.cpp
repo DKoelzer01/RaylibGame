@@ -183,6 +183,15 @@ int Throat(const Cut& c, int s) {
 // w (0.7 + 0.3 w) for w = n / 16, of 4096. GUESS, fitted in the model of #6092 to gaps of 0.5 to 2 m
 constexpr int Contracted(int n) { return n * (112 + 3 * n) * 8 / 5; }
 static_assert(Contracted(kCutN) == 4096);
+// The normal of the parts' side over the open part, from the samples along it: |x| and |y|, any scale; 0, 0: none
+void Normal(const Cut& c, int64_t n[2]) {
+    int64_t x = 0, y = 0;
+    for (int k = 0; k < kCutN; ++k) {
+        x += (c.mask[k] >> (kCutN - 1) & 1) - (c.mask[k] & 1);
+        y += (c.mask[kCutN - 1] >> k & 1) - (c.mask[0] >> k & 1);
+    }
+    n[0] = Abs64(x); n[1] = Abs64(y);
+}
 int OwnWidth(const Cut& c, int s) { return std::min(__builtin_popcount(c.edge[s]), Throat(c, s)); }
 } // namespace
 
@@ -226,6 +235,15 @@ void Grid::cutWidths(int i, int j) {
         const int wa = ha ? OwnWidth(a->second, sa) : kCutN, wc = hc ? OwnWidth(c->second, sc) : kCutN;
         w.one = (uint16_t)Contracted(!hc || (ha && a->second.topUm >= c->second.topUm) ? wa : wc);
         w.both = w.one;
+        int64_t part = 0, of = 0;
+        for (const auto& it : { a, c }) {
+            if (it == cuts.end()) continue;
+            int64_t m[2];
+            Normal(it->second, m);
+            const int64_t len = (int64_t)ISqrt((uint64_t)(m[0] * m[0] + m[1] * m[1]) << 20);     // 1024 times the length
+            if (len > 0) { part += m[sa == East ? 0 : 1] * 1024 * 4096 / len; ++of; }
+        }
+        if (of > 0) w.crest = (uint16_t)std::max<int64_t>(1, std::min<int64_t>(4096, part / of));
         if (ha && hc) w.both = (uint16_t)Contracted(std::min({ wa, wc, __builtin_popcount(a->second.edge[sa] & c->second.edge[sc]) }));
     };
     const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j);
@@ -237,12 +255,20 @@ void Grid::cutWidths(int i, int j) {
 
 bool Grid::cutFace(const FaceWidth& w, size_t a, size_t c, CutFace& f) const {
     if (!isCut(a) && !isCut(c)) return false;
-    f = { std::max(b[a], b[c]), std::min(cutTop[a], cutTop[c]), std::max(cutTop[a], cutTop[c]), w.both, w.one, 0 };
+    f = { std::max(b[a], b[c]), std::min(cutTop[a], cutTop[c]), std::max(cutTop[a], cutTop[c]), w.both, w.one, 0, 0 };
+    const int64_t ground = f.bed;
     if (f.w0 == 0) f.bed = std::max(f.bed, f.t0);
     if (f.w1 == 0) f.bed = std::max(f.bed, f.t1);
+    if (f.bed > ground) f.crest = w.crest;
     const int s = std::min(cutShare[a], cutShare[c]);
     f.same = (256 + s - 1) / s;
     return true;
+}
+
+int64_t Grid::CutFace::capped(int64_t q, int64_t level) const {
+    if (crest == 0) return q;
+    const int64_t H = std::max<int64_t>(0, level - bed), most = 17 * H * (int64_t)ISqrt((uint64_t)H * 1000000) / 10000 / 4096 * crest;
+    return std::max(-most, std::min(most, q));
 }
 
 int64_t Grid::waveUmS(size_t k, int64_t d) const {
@@ -730,7 +756,7 @@ void Grid::passVelocity(int t) {
         CutFace f;
         if (!cutFace(w, a, c, f)) return false;
         const int64_t la = levelUm(a), lc = levelUm(c), up = u > 0 ? la : u < 0 ? lc : std::max(la, lc);
-        q = up - f.bed > eps ? (int64_t)DivI128((i128)u * f.areaUm(up), 1000000) : 0;
+        q = up - f.bed > eps ? f.capped((int64_t)DivI128((i128)u * f.areaUm(up), 1000000), up) : 0;
         return true;
     };
     for (int j = y0; j < y1; ++j)
@@ -815,7 +841,10 @@ void Grid::passMomentum(int t) {
             u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         uNew = std::max(-umax, std::min(umax, u));
-        q = (int64_t)DivI128((i128)uNew * f.areaUm(uNew > 0 ? la : lc), 1000000);
+        const int64_t up = uNew > 0 ? la : lc, area = f.areaUm(up);
+        const int64_t free = (int64_t)DivI128((i128)uNew * area, 1000000);
+        q = f.capped(free, up);
+        if (q != free) uNew = area > 0 ? (int64_t)DivI128((i128)q * 1000000, area) : 0;    // the speed goes with it
         return true;
     };
     // A boundary face: d is the inside column's depth, inner the velocity of the face next to it, outwardSign -1 on

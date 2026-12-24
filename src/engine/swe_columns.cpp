@@ -366,9 +366,12 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
             const size_t q = (size_t)c.j * nx + c.i;
             std::vector<SolidSpan> s = c.solid;
             const int64_t top = GroundTopUm(s, nz, cell);
-            const bool cut = c.cut.topUm > top;
-            cutOf[q] = cut ? c.cut : Cut{};
-            if (cut || c.placed) placed[q] = Placed{ top, cut };
+            cutOf[q] = c.cut.topUm > top ? c.cut : Cut{};
+            // a cut without a shut sample only has a part on its edge: nothing stands in the column, and the next one is the wall
+            bool full = c.cut.topUm > top;
+            for (const uint16_t row : c.cut.mask) full = full && row == 0xffff;
+            const bool cut = c.cut.topUm > top && !full;
+            if (cut || (c.placed && !full)) placed[q] = Placed{ top, cut };
             else placed.erase(q);
         }
         partT = partTilesOf(placed, [&](size_t q) {

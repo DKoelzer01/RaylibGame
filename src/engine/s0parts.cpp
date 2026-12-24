@@ -861,6 +861,7 @@ constexpr int kLen = 64, kWide = 16, kHigh = 14;
 struct DamSite { // flat ground at 0, open at the east end; the wall's middle at about x 40, y 8
     std::unique_ptr<swe::Hybrid> h;
     WallPlan wall;
+    std::vector<double> mid;   // per column the middle of what is open of it, m along u from the wall's near side
     explicit DamSite(double deg, double ox = 0.25, double oy = 0, bool drain = true) {
         swe::Config c;
         c.nx = kLen; c.ny = kWide;
@@ -873,12 +874,19 @@ struct DamSite { // flat ground at 0, open at the east end; the wall's middle at
     void height(double m) { for (Footprint& f : wall.cells) if (f.z0 == 0) f.z1 = std::llround(m * 1e6); }
     swe::ColumnsDone send(bool placed = true) { // every column as the parts are now
         std::vector<swe::ColumnRock> cols;
+        mid.clear();
         for (int j = 0; j < kWide; ++j)
             for (int i = 0; i < kLen; ++i) {
                 const s0parts::Opening o = wall.at(i, j);
                 swe::ColumnRock c{ i, j, o.solid };
                 c.placed = placed && (o.isCut || !o.solid.empty());
                 if (o.isCut) c.cut = o.cut;
+                double x = 0, y = 0; int n = 0;
+                for (int a = 0; a < 256 && o.isCut; ++a)
+                    if (o.cut.mask[a / 16] >> (a % 16) & 1) { x += (a % 16 + 0.5) / 16; y += (a / 16 + 0.5) / 16; ++n; }
+                double at, along;
+                wall.toWall(i + (n ? x / n : 0.5), j + (n ? y / n : 0.5), at, along);
+                mid.push_back(at);
                 cols.push_back(c);
             }
         return h->setColumns(cols);
@@ -889,13 +897,13 @@ struct DamSite { // flat ground at 0, open at the east end; the wall's middle at
     void fill(double z) {
         for (int j = 0; j < kWide; ++j)
             for (int i = 0; i < kLen; ++i)
-                if (u(i, j) < 0) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, h->g.volumeAtUm(i, j, std::llround(z * 1e6))));
+                if (mid[(size_t)j * kLen + i] < 0.25) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, h->g.volumeAtUm(i, j, std::llround(z * 1e6))));
     }
     double before() const { // m3 on the pool's side
         double um = 0;
         for (int j = 0; j < kWide; ++j)
             for (int i = 0; i < kLen; ++i)
-                if (u(i, j) < 0) um += (double)h->columnWaterUm(i, j);
+                if (mid[(size_t)j * kLen + i] < 0.25) um += (double)h->columnWaterUm(i, j);
         return um * 1e-6;
     }
     double pool() const { // its level 6 to 10 columns before the wall
@@ -945,7 +953,7 @@ Breached Breach(double deg, double gapM, double ox, double oy, bool print) {
     Breached r;
     for (int t = 0; t < 80; ++t) d.h->tick();                    // 2 s to set in, then 6 s
     double was = d.before();
-    int n = 0;
+    double n = 0;
     for (int k = 0; k < 12; ++k) {
         for (int t = 0; t < 20; ++t) d.h->tick();
         const double now = d.before(), h = d.pool();
@@ -953,7 +961,10 @@ Breached Breach(double deg, double gapM, double ox, double oy, bool print) {
         was = now;
         for (int j = 0; j < kWide; ++j)
             for (int i = 0; i < kLen; ++i)
-                if (std::fabs(d.u(i, j) - 0.25) < 0.5 && std::fabs(d.v(i, j)) < gapM / 2 - 0.5) { r.inGap += d.level(i, j) / h; ++n; }
+                if (std::fabs(d.v(i, j)) < gapM / 2 - 0.5) { // at the wall's middle, between the columns on both sides of it
+                    const double w = std::max(0.0, 1 - std::fabs(d.u(i, j) - 0.25));
+                    r.inGap += w * d.level(i, j) / h; n += w;
+                }
     }
     r.inGap /= n;
     EXPECT_EQ(d.h->massErrorUm(), 0);
@@ -1022,18 +1033,20 @@ TEST(S0Openings, ABreachInAHybridNeverShuts) {
             d.send();
             d.fill(4);
             const std::vector<uint8_t> tiles = d.h->partTiles();
-            double was = d.before();
+            bool flowed = false;
             int stops = 0, begun = -1, boxed = 0;
             for (int t = 0; t < 2400; ++t) {
                 d.h->tick();
-                const double now = d.before();
-                if (now < was && begun < 0) begun = t;
-                stops += begun >= 0 && now >= was;
-                was = now;
+                int64_t got = 0;                                               // what came through is taken away
+                for (int j = 0; j < kWide; ++j)
+                    for (int i = 0; i < kLen; ++i)
+                        if (d.u(i, j) > 2) got += d.h->takeUm(i, j, d.h->columnWaterUm(i, j));
+                if (got > 0 && begun < 0) begun = t;
+                stops += flowed && got == 0;
+                flowed = got > 0;
                 boxed += d.boxedNearWall() > 0;
                 for (int j = 0; j < kWide; ++j)                                // the far end is kept full
                     d.h->pourUm(0, j, std::max<int64_t>(0, 4000000 - d.h->columnWaterUm(0, j)));
-                was = d.before();
             }
             EXPECT_GE(begun, 0) << deck << " m, " << deg;
             EXPECT_EQ(stops, 0) << deck << " m, " << deg;

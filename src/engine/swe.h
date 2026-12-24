@@ -54,7 +54,7 @@
 // - A face passes water over the width where the two open parts touch, or over the narrowest place in either column on the way to
 //   the face if that is less, times 0.7 + 0.3 * width for the contraction of the jet. By height: that width up to the lower of the two
 //   tops, the higher column's own up to the higher, the full metre above. Where the lowest band is shut the face's bed is the
-//   top of it, so a closed wall is a weir at its top. One velocity a face; q is per metre of the whole face, as anywhere.
+//   top of it, so a closed wall is a weir at its top, and passes at most a free weir's flow. One velocity a face; q is per metre of the whole face, as anywhere.
 // - The share is at least half the column's widest side and a quarter, or the CFL limit would not hold; the wave speed in
 //   a cut column counts sqrt(2) times.
 // - One um of water moves the level of a cut column by up to 4 um, so levels that close count as equal at its faces (a
@@ -367,7 +367,8 @@ private:
     // (#6073) what still fits under column k's lid, um (0 when it is over it); only while lid is not empty
     int64_t roomUm(size_t k) const { return lid[k] == kNoLidUm ? INT64_MAX : std::max<int64_t>(0, volumeAt(k, lid[k]) - h[k]); }
     // (#6092) cut columns; all empty until a column gets one
-    struct FaceWidth { uint16_t both = 4096, one = 4096; };   // of 4096: up to the lower of the two tops, up to the higher
+    struct FaceWidth { uint16_t both = 4096, one = 4096;      // of 4096: up to the lower of the two tops, up to the higher
+                       uint16_t crest = 4096; };              // where the lowest band is shut: |the wall's normal along the face's axis|
     std::map<size_t, Cut> cuts;         // set-up and reads only; the passes use the arrays
     std::vector<int32_t> cutTop;        // per column: Cut::topUm (INT32_MIN: whole)
     std::vector<uint16_t> cutShare;     // per column: the stored share, of 256
@@ -387,6 +388,10 @@ private:
     struct CutFace {                    // a face with a cut column: its bed and the open width above it
         int64_t bed, t0, t1, w0, w1;    // width w0 / 4096 up to t0, w1 up to t1, then whole
         int64_t same;                   // levels this close are equal, um
+        int64_t crest;                  // > 0: a wall's top is the bed here, FaceWidth::crest
+        // at most what a free weir passes: 1.7 H^1.5 for H um over its top, 1e-9 m^2/s. The stairs of faces along a slanted wall are longer
+        // than the wall; with crest they add up to its length
+        int64_t capped(int64_t q, int64_t level) const;
         int64_t areaUm(int64_t level) const {   // um of depth times width: the wetted area over the column width
             const int64_t a = std::max<int64_t>(0, std::min(level, t0) - bed), c = std::max<int64_t>(0, std::min(level, t1) - std::max(bed, t0));
             return (a * w0 + c * w1) / 4096 + std::max<int64_t>(0, level - std::max(bed, t1));
