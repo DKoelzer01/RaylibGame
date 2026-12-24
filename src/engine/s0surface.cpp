@@ -78,30 +78,14 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         const int back = bi < ai ? s0snap::kEast : bi > ai ? s0snap::kWest : bj < aj ? s0snap::kNorth : s0snap::kSouth;
         return (lips[a] & (1 << f)) != 0 || (lips[b] & (1 << back)) != 0;
     };
-    // (#6025) The water that is drawn. A trickle is not, so a drained bed looks dry: under kTrickleM, one column wide (in no
-    // wet 2 x 2 block) and no deeper water in the eight columns round it. A lip's water stays, for its sheet.
-    std::vector<uint8_t> shows((size_t)nx * ny, 0);
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) {
-            const size_t q = (size_t)j * nx + i;
-            if (!Wet(s.col[q])) continue;
-            bool shown = s.col[q].depthM >= kTrickleM || lips[q];
-            for (int b = -1; !shown && b <= 1; ++b)
-                for (int a = -1; !shown && a <= 1; ++a)
-                    shown = inside(i + a, j + b) && s.at(i + a, j + b).depthM >= kTrickleM;
-            for (int b = -1; !shown && b <= 1; b += 2)
-                for (int a = -1; !shown && a <= 1; a += 2)
-                    shown = inside(i + a, j + b) && Wet(s.at(i + a, j)) && Wet(s.at(i, j + b)) && Wet(s.at(i + a, j + b));
-            shows[q] = shown;
-        }
     const auto joined = [&](size_t a, size_t b) {
         if (lipBetween(a, b)) return false;
         // Diagonal columns are one water through the column between them, or directly only if the two waters are level:
         // else water would climb a diagonal wall.
         if (a % nx != b % nx && a / nx != b / nx)
-            return shows[a] && shows[b] && levelGround(a, b) && std::fabs(surf[a] - surf[b]) <= kJoinM;
+            return Wet(s.col[a]) && Wet(s.col[b]) && levelGround(a, b) && std::fabs(surf[a] - surf[b]) <= kJoinM;
         if (levelGround(a, b)) return true;
-        if (!shows[a] || !shows[b]) return false;
+        if (!Wet(s.col[a]) || !Wet(s.col[b])) return false;
         return std::fabs(surf[a] - surf[b]) <= kJoinM ||
                std::min(surf[a], surf[b]) - std::max(out.ground[a], out.ground[b]) >= kJoinM;
     };
@@ -129,22 +113,22 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     std::vector<float> fill((size_t)nx * ny, 1.0f), part((size_t)nx * ny, 0.0f);
     std::vector<std::array<float, 4>> pull((size_t)nx * ny, std::array<float, 4>{});
     for (size_t q = 0; q < fill.size(); ++q) {
-        if (!shows[q] || film[q]) continue;
+        if (!Wet(s.col[q]) || film[q]) continue;
         float top = surf[q];
         size_t o;
         for (int f = 0; f < 4; ++f)
-            if (next(q, f, o) && shows[o]) top = std::max(top, onSlope(q, o));
+            if (next(q, f, o) && Wet(s.col[o])) top = std::max(top, onSlope(q, o));
         fill[q] = fillOf(q, top);
     }
     for (size_t q = 0; q < part.size(); ++q) {
-        if (!shows[q] || film[q]) continue;
+        if (!Wet(s.col[q]) || film[q]) continue;
         float cover = 1;
         for (int f = 0; f < 4; ++f) {
             size_t ahead, behind;
-            if (!next(q, f ^ 1, behind) || !shows[behind] || !(surf[behind] > surf[q]) || !next(q, f, ahead)) continue;
+            if (!next(q, f ^ 1, behind) || !Wet(s.col[behind]) || !(surf[behind] > surf[q]) || !next(q, f, ahead)) continue;
             // Open ahead: dry ground, or less so water there that has itself only begun, so nothing jumps as it gets wet.
             float open = 0;
-            if (!shows[ahead]) open = !only || (*only)[ahead] ? 1.0f : 0.0f;
+            if (!Wet(s.col[ahead])) open = !only || (*only)[ahead] ? 1.0f : 0.0f;
             else if (surf[ahead] < surf[q]) open = 1.0f - fill[ahead];
             const float back = (1.0f - fillOf(q, onSlope(q, behind))) * open;
             cover = std::min(cover, 1.0f - back);
@@ -156,7 +140,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     // Each drawn column's level. Water: its surface, smoothed over the columns it is one water with ([1 2 1] / 4 along x,
     // then along y), so a front slopes over a few columns. A lip's own column keeps its surface, where its sheet starts.
     std::vector<float> level((size_t)nx * ny, 0.0f), pass;
-    for (size_t q = 0; q < level.size(); ++q) level[q] = shows[q] ? surf[q] : out.ground[q];
+    for (size_t q = 0; q < level.size(); ++q) level[q] = Wet(s.col[q]) ? surf[q] : out.ground[q];
     for (const int step2 : { 1, nx }) {
         pass = level;
         for (int j = 0; j < ny; ++j)
@@ -172,7 +156,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             }
     }
     for (size_t q = 0; q < level.size(); ++q) {
-        if (!(part[q] > 0)) { if (shows[q]) level[q] = surf[q]; continue; }
+        if (!(part[q] > 0)) { if (Wet(s.col[q])) level[q] = surf[q]; continue; }
         level[q] = std::max(level[q], std::min(surf[q], out.ground[q] + kMinDepthM));
         // Raised only by deeper water round it: a film down a slope is not lifted off the ground by the film above it.
         float more = 0;
@@ -193,7 +177,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         for (int f = 0; f < 4; ++f) {
             if (!inside(i + di[f], j + dj[f])) continue;
             const size_t o = (size_t)(j + dj[f]) * nx + i + di[f];
-            if (shows[o] && std::fabs(level[o] - z) <= kJoinM) continue;
+            if (Wet(s.col[o]) && std::fabs(level[o] - z) <= kJoinM) continue;
             if (0.5f * (out.ground[(size_t)j * nx + i] + out.ground[o]) < z - kJoinM) return false;
         }
         return true;
@@ -212,7 +196,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 for (int di = -1; di <= 1; ++di) {
                     if (!inside(i + di, j + dj)) continue;
                     const size_t o = (size_t)(j + dj) * nx + i + di;
-                    if (shows[o] && !film[o] && level[o] <= out.ground[q]) beside[n++] = level[o];
+                    if (Wet(s.col[o]) && !film[o] && level[o] <= out.ground[q]) beside[n++] = level[o];
                 }
             std::sort(beside, beside + n, std::greater<float>());
             for (int a = 0, b = 0; a < n; a = b) {
@@ -302,7 +286,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 if (!in[m]) continue;
                 const size_t o = col[m];
                 const bool mine = label[m] == l;
-                bool run = !shows[o] && !film[o] && (!only || (*only)[o]) &&
+                bool run = !Wet(s.col[o]) && !film[o] && (!only || (*only)[o]) &&
                            std::fabs(out.ground[o] - ground) <= kGroundJoinM && out.ground[o] < v.z;
                 for (int w = 0; run && w < 4; ++w)
                     if (label[w] == l && lipBetween(o, col[w])) run = false;
@@ -1362,19 +1346,12 @@ TEST(S0Surface, ADeepRiversFrontIsNotDrawnBehindItsWater) {
     EXPECT_NEAR(Edge(s0surface::Build(s, {})), 8.0f, 1e-4f);
 }
 
-// A drained bed's leftover, thin and one column wide, is not drawn; wider, deeper, or beside deeper water it is.
-TEST(S0Surface, AThinTrickleInADryBedIsNotDrawn) {
+// Every wet column is drawn, so a small dug stream shows: one column wide, a few cm deep, in a dry bed.
+TEST(S0Surface, AThinStreamOneColumnWideIsDrawn) {
     s0snap::Snapshot s = Flat(12);
-    for (int i = 0; i < 12; ++i) Fill(s, i, 5, 1, 0.08f);
-    EXPECT_TRUE(s0surface::Build(s, {}).verts.empty());
-    for (int i = 0; i < 12; ++i) Fill(s, i, 6, 1, 0.08f); // two wide: a sheet
-    EXPECT_TRUE(Shows(s0surface::Build(s, {}), 4.5f, 6.0f));
-    for (int i = 0; i < 12; ++i) Dry(s, i, 6, 1);
-    Fill(s, 3, 5, 1, 0.3f); // deeper water and the thin next to it
+    for (int i = 0; i < 12; ++i) Fill(s, i, 5, 1, 0.03f);
     const s0surface::Mesh m = s0surface::Build(s, {});
-    EXPECT_EQ(m.drawn[5 * 12 + 3], 1);
-    EXPECT_EQ(m.drawn[5 * 12 + 4], 1);
-    EXPECT_EQ(m.drawn[5 * 12 + 8], 0);
+    for (int i = 0; i < 12; ++i) EXPECT_EQ(m.drawn[5 * 12 + i], 1) << i;
 }
 
 // Nor does the height jump when the next column turns wet.
