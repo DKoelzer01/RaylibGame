@@ -4,7 +4,9 @@
 // (#3839) Contraption assembly core, slice (a): a piston drive lifts the parts in front of it into a moving plot (a vehicle
 // body with an EmptyField), carries them 1 m along its facing and places them back under their old part indices. The registry
 // here, keyed (source body netId, plot id, drive part), owns the record. Progress is an integer advanced once per sim tick.
-// Offline only until slice (c): no net message.
+// (slice c) The host (or the offline game) alone lifts, moves and lands. A joined client is told of each lift (with the moving
+// plot), its progress and rate, and its landing (NetMsg::Contraption); between messages it moves the body at that rate and
+// eases into the host's progress (Contraption_ApplyNet).
 // Slice (b): a bearing is the second drive, a consumer in the rotation network with one shaft port on its back. It turns the
 // parts in front of it at its shaft's signed speed (6 degrees a second per RPM, up to 256), loads it 4 SU per RPM whether or not
 // it carries anything and, when the shaft stops, settles
@@ -13,10 +15,12 @@
 // per 1/20 s (capped at 0.49 m), extending or retracting by the shaft's direction; a stopped shaft settles the load to the
 // nearest cell and places it (Create's mechanical piston, "place always").
 
+#include <raylib.h>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -67,7 +71,7 @@ struct Contraption {
     int dir = 1;            // sign along axis, from the orientation
     int state = kContraptionIdle;
     int progress = 0;       // piston: distance from retracted, 0..kPistonStroke; bearing: angle since the lift, 0..kFullTurn - 1
-    int team = 0;           // (slice c) claims
+    int team = 0;           // (slice c) the team of who engaged the drive (0: none): it moves only onto claims that team may build on
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
     int wait = 0;               // runtime only: ticks until a refused lift is tried again
@@ -75,12 +79,14 @@ struct Contraption {
     int barred = 0;             // runtime only, with `settle`: the progress it was blocked at on the other side
     int from = 0;               // (#5665) a moving piston's progress when it lifted the load: a whole number of cells
     int carry = 0;              // runtime only: (#5665) milli-RPM not yet turned into a piston's travel
+    int rate = 0;               // runtime only: (slice c) the signed milli-RPM the body moved at last tick (0: held)
+    int err = 0;                // runtime only: (slice c) a joined client's progress still to be corrected towards the host's
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
 
 // (#3839) Register the piston or bearing at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
 // cannot be moved. Registering an already registered drive returns it.
-bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out, const char** why = nullptr);
+bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out, const char** why = nullptr, int team = 0);
 // (#3839) Drop an idle, retracted drive's record. False when there is none, it is moving or it is extended (releasing it
 // there would strand the load).
 bool Contraption_Disassemble(Plot& pl, Contraption& c);
@@ -93,14 +99,16 @@ void Contraption_UpdateWorld(Scene& world);
 // (#3839) Every lifted body put where its parent has turned to. Main calls it each sim step once the bodies and stations
 // have moved, before the player or a drive looks at them.
 void Contraption_Pose(Scene& world);
-// (#3839) Offline only until slice (c): while hosting or joined, put every lifted body back where it was lifted, without
-// moving it (a body whose cells were filled meanwhile stays lifted and is retried). Nothing otherwise. The host calls it
-// before a joining client is sent anything; UpdateWorld and a load call it too.
-void Contraption_PutBack(Scene& world);
-// (#5426) Set by a host. A load put back while `watched` says a client holds the world without it goes on the end of the
-// part list, where the clients' copies will place it too (a plot edit carries no index), and `restored` tells them.
-inline std::function<bool()> gContraptionWatched;
-inline std::function<void(const Planetoid& body, const Plot& pl, const std::vector<int>& placed)> gContraptionRestored;
+// (slice c) Set by a host. A lift (`landed` false) or a landing (true), called while the record still holds its parts.
+inline std::function<void(const Contraption& c, bool landed)> gContraptionEvent;
+// (slice c) Set by a host: every player's feet, in the local space of the body `netId`, that a move must not run into.
+// Unset: this machine's player.
+inline std::function<std::vector<Vector3>(uint64_t netId)> gContraptionPlayers;
+// (slice c) Set by a host: may `team`'s load, on a drive at `drive`, be at `at` (both local to the body) given the claims?
+inline std::function<bool(const Planetoid& body, Vector3 drive, Vector3 at, int team)> gContraptionMayEnter;
+// (slice c) A joined client's copy of the host's drive `host`: a lift (`moving` is the host's moving plot), progress, or a
+// landing. The parts keep their indices. Anything that does not fit this world is ignored.
+void Contraption_ApplyNet(Scene& world, const Contraption& host, bool landed, std::unique_ptr<PlotSet> moving);
 // (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
 // extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
