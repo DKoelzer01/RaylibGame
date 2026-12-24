@@ -79,6 +79,7 @@ void Tracker::Read(const PlotSet* plots, const Place& place, int maxCells) {
         for (const Int3& c : *cells) {
             const auto ref = pl.cells.find(c);
             if (ref == pl.cells.end() || !Solid(ref->second.shape)) continue;
+            if (pl.parts[ref->second.part].type == PartType::WaterWheel) continue; // (#6008) it stands in the water it reads
             const Vector3 mid{ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize };
             int i, j;
             int64_t z, unused;
@@ -142,6 +143,7 @@ void Tracker::Clear() {
 } // namespace s0parts
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "rotationsources.h"
 #include "s0spot.h"
 #include "world.h"
 
@@ -168,8 +170,8 @@ s0spot::Inputs Flat() { // 16 x 16 x 8 on +Y, flat dry ground 5 m over the floor
     return in;
 }
 
-Vector3 Over(float x, float y, float z) { // column coordinates, m above the floor
-    return Vector3Scale(Vector3Normalize({ (x - 8) / kR, 1.0f, -(y - 8) / kR }), kFloor + z);
+Vector3 Over(float x, float y, float z, float floor = kFloor) { // column coordinates, m above the floor
+    return Vector3Scale(Vector3Normalize({ (x - 8) / kR, 1.0f, -(y - 8) / kR }), floor + z);
 }
 
 // A wall of one 0.5 m block across the whole box at x = 8.25, on the ground.
@@ -223,6 +225,48 @@ TEST(S0Parts, ABlockWallHoldsWaterAndRemovingItReleasesIt) {
     s0spot::Reset();
 }
 
+// (#5863) The narrowest opening in a block wall that passes water depends on where its edges fall among the 1 m columns:
+// 2 blocks (1 m) pass only with the edges on column lines, 3 blocks (1.5 m) fail a quarter column past a line, 4 (2 m)
+// always pass.
+TEST(S0Parts, AnOpeningInABlockWallNeedsAWholeColumnClear) {
+    s0spot::Inputs flat = Flat();
+    flat.floorRadius = kR; // Flat()'s floor is 1% further out than its columns' radius: 1 m of plot would be 0.99 column
+    for (const bool wallNorth : { true, false })        // the wall runs north (water goes east) or east (water goes north)
+        for (int quarter = 0; quarter < 4; ++quarter)   // the opening's first edge, quarters of a column past a line
+            for (const int gap : { 2, 3, 4 }) {
+                SCOPED_TRACE(testing::Message() << (wallNorth ? "north" : "east") << " wall, " << gap << " blocks out, "
+                                                << quarter << "/4 past a line");
+                Planetoid body("gap", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+                body.plots = std::make_unique<PlotSet>();
+                const float along = 8.0f + 0.25f * (float)(quarter % 2);
+                const int first = quarter / 2; // the first block out: half a column further on
+                Plot* pl = body.plots->createAt(1, wallNorth ? Over(8.25f, along, 5.0f, kR) : Over(along, 8.25f, 5.0f, kR));
+                ASSERT_NE(pl, nullptr);
+                for (int k = -18; k < 18; ++k) {
+                    if (k >= first && k < first + gap) continue;
+                    ASSERT_GE(pl->place(Part{ PartType::Cube, wallNorth ? Int3{ 0, 0, k } : Int3{ k, 0, 0 }, 0, 0 }), 0);
+                }
+                auto owned = std::make_unique<s0spot::Spot>(flat);
+                s0spot::Spot& spot = *owned;
+                s0spot::Install(std::move(owned), body.id);
+                Settle(body, spot, 40);
+                for (int a = 0; a < 16; ++a)
+                    for (int b = 0; b < 8; ++b) {
+                        const Vector3 at = wallNorth ? Over(b + 0.5f, a + 0.5f, 6.0f, kR) : Over(a + 0.5f, b + 0.5f, 6.0f, kR);
+                        ASSERT_EQ(s0spot::Pour(body, at, 250'000), 250'000);
+                    }
+                Settle(body, spot, 400);
+                int64_t past = 0;
+                for (int a = 0; a < 16; ++a)
+                    for (int b = 9; b < 16; ++b) past += spot.water().columnWaterUm(wallNorth ? b : a, wallNorth ? a : b);
+                const bool passes = gap == 4 || (gap == 3 && quarter != 1) || (gap == 2 && quarter == 0);
+                if (passes) EXPECT_GT(past, 1'000'000);
+                else EXPECT_EQ(past, 0);
+                EXPECT_EQ(spot.water().massErrorUm(), 0);
+                s0spot::Reset();
+            }
+}
+
 // (#5863) What a loaded save holds arrives like a placement, sliced; a plot that goes leaves its columns empty.
 TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
     PlotSet plots;
@@ -258,5 +302,66 @@ TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
     for (auto cols = t.Next(8); !cols.empty(); cols = t.Next(8))
         for (const swe::ColumnRock& c : cols) { EXPECT_TRUE(c.solid.empty()); ++cleared; }
     EXPECT_EQ(cleared, sent);
+}
+
+namespace {
+
+// (#6008) 48 x 16 x 8 on +Y: ground 6 m, a channel 2 m wide along x (rows 7 and 8) with its bed falling 1 cm a metre to
+// the west (4 m there), fed with 2 m^3/s near the east end and open at the west edge.
+s0spot::Inputs Channel() {
+    s0spot::Inputs in = Flat();
+    in.rock = swe::Terrain3(48, 16, 8);
+    in.bedUm.assign(48 * 16, 6000000);
+    in.lakeUm.assign(48 * 16, 0);
+    in.sourceMm3s.assign(48 * 16, 0);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 48; ++i) {
+            const size_t q = (size_t)j * 48 + i;
+            if (j == 7 || j == 8) {
+                in.bedUm[q] = 4000000 + 10000 * i;
+                if (i == 45) in.sourceMm3s[q] = 1000000000;
+            }
+            for (int k = 0; k < (int)(in.bedUm[q] / 1000000); ++k) in.rock.set(i, j, k, true);
+        }
+    in.edge[swe::West] = swe::Edge::ManningOutflow;
+    in.edgeSlopeE6[swe::West] = 10000;
+    return in;
+}
+
+struct Race { std::vector<int64_t> waterUm; int rpm = 0; bool underwater = false; };
+
+// The channel after 150 s; with `wheel`, a water wheel in row 8, axis across the flow, its bottom on the bed.
+Race RunChannel(bool wheel) {
+    Planetoid body("race", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+    body.plots = std::make_unique<PlotSet>();
+    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), kFloor + 4.24f); // x 24, y 8
+    Plot* pl = body.plots->createAt(1, at, { 0, 0, -1 });
+    if (wheel) EXPECT_GE(pl->place(Part{ PartType::WaterWheel, { -1, 0, 0 }, 0, 0 }), 0);
+    auto owned = std::make_unique<s0spot::Spot>(Channel());
+    s0spot::Spot& spot = *owned;
+    s0spot::Install(std::move(owned), body.id);
+    Settle(body, spot, 6000);
+    Race r;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 48; ++i) r.waterUm.push_back(spot.water().columnWaterUm(i, j));
+    // the game's dip point of this wheel: its hub less 0.8 of the radius
+    const Vector3 dip = pl->toBody({ 0.5f * kCellSize, 1.5f * kCellSize - 0.8f * RotationSources::kWheelRadius, 0.5f * kCellSize });
+    s0spot::Sample s;
+    EXPECT_TRUE(spot.At(dip, s));
+    r.underwater = s.underwater;
+    r.rpm = RotationSources::WaterWheelRpm(s.velocity, pl->north, pl->up);
+    s0spot::Reset();
+    return r;
+}
+
+} // namespace
+
+// (#6008) A water wheel is not S0 ground: the channel it stands in flows as without it, and its dip point reads the flow.
+TEST(S0Parts, AWaterWheelDoesNotDamItsRace) {
+    const Race open = RunChannel(false), with = RunChannel(true);
+    EXPECT_EQ(with.waterUm, open.waterUm);
+    EXPECT_TRUE(with.underwater);
+    EXPECT_EQ(with.rpm, open.rpm);
+    EXPECT_NE(with.rpm, 0);
 }
 #endif

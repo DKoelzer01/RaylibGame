@@ -2325,4 +2325,51 @@ TEST(TraderTalkData, Build) {
     ASSERT_TRUE(rows.good());
     std::cout << "TRADERTALKDATA rows " << n << std::endl;
 }
+
+// RG_TALK_DECIDE=<eval cases.jsonl>: each case's hand-fixed ctx must be what the game decides for its line under the
+// ctx's tier, with a full stall. For checking a new eval set (#3087); not run on committed sets, which a price rule
+// change may outdate.
+TEST(TraderTalkData, Decide) {
+    const char* in = std::getenv("RG_TALK_DECIDE");
+    if (!in) GTEST_SKIP() << "RG_TALK_DECIDE not set";
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    std::vector<TradeRelTier> tiers;
+    ASSERT_TRUE(TradeRel_LoadTable("resources/data/trader_relationship.txt", &tiers, &err)) << err;
+    std::ifstream cases(in);
+    ASSERT_TRUE(cases.is_open()) << in;
+    size_t n = 0, wrong = 0;
+    for (std::string line; std::getline(cases, line);) {
+        if (line.empty()) continue;
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << err << ": " << line;
+        const TraderTalkResult file = AiEval_TalkResult(c.ctx);
+        TradeRel rel;
+        for (const TradeRelTier& t : tiers)
+            if (t.name == file.tier)
+                rel = {t.minPoints, t.name, t.payOpenPct, t.payBestPct, t.receiveOpenPct, t.receiveBestPct};
+        ASSERT_EQ(rel.tier, file.tier) << c.id;
+        const TraderTalkResult game = Trader_PlanTalk(trader, Trader_SanitizePlayerLine(c.player), rel);
+        const auto text = [](const TraderTalkResult& r) {
+            std::string s = r.action;
+            if (r.action != "talk")
+                s += " " + r.good + " x" + std::to_string(r.count) + " @" + std::to_string(r.price) + (r.traderBuys ? " buy" : " sell");
+            else {
+                for (const std::string& g : r.sells) s += " +" + g;
+                for (const std::string& g : r.buys) s += " -" + g;
+            }
+            return s;
+        };
+        ++n;
+        const bool here = TraderGamePlaces().count(file.place) && TraderGameTime(file.time);
+        if (text(file) != text(game) || file.name != trader.name || !here) {
+            ++wrong;
+            std::cout << "DECIDE " << c.id << ": file " << text(file) << " | game " << text(game)
+                      << (here ? "" : " | place or time is not the game's") << std::endl;
+        }
+    }
+    std::cout << "TRADERTALKDECIDE rows " << n << " wrong " << wrong << std::endl;
+    EXPECT_EQ(wrong, 0u);
+}
 #endif
