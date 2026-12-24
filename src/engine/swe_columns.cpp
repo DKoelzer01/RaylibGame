@@ -328,20 +328,19 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (um > 0) out[q] = um;
         done.movedUm += um;
     }
-    // a box whose edge opened or shut: the same cells with new ports
-    std::vector<Box> old;
-    for (size_t b = boxes.size(); b-- > 0;)
-        if (redo[b]) { old.push_back(std::move(boxes[b])); boxes.erase(boxes.begin() + (long)b); }
-    for (Box& ob : old) {
-        Box nb;
-        nb.r = ob.r; nb.grownAt = ob.grownAt; nb.stillAt = ob.stillAt;
-        nb.c = boxCells(nb.r);
-        nb.c->adoptState(*ob.c, 0, 0);                   // with its ledger
-        addBox(std::move(nb));
-        boxes.back().c->adoptPorts(*ob.c, 0, 0);
+    // a box whose edge opened or shut: new ports on the same cells (a new box took 10 to 20 ms for 48 x 48 x 32)
+    bool ported = false;
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        if (!redo[b]) continue;
+        Box& box = boxes[b];
+        box.c->remakePorts([&] {
+            box.s = std::make_unique<Coupled>(g, *box.c, box.r.x0, box.r.y0);
+            box.s->autoPorts(true, false);
+            box.s->setJobs(jobs);
+        });
+        ported = true;
     }
-    std::sort(boxes.begin(), boxes.end(), [](const Box& p, const Box& q) { return p.r.y0 != q.r.y0 ? p.r.y0 < q.r.y0 : p.r.x0 < q.r.x0; });
-    if (sources || !old.empty()) applySources();
+    if (sources || ported) applySources();
 
     // 4. group by group of touching edited columns: the water pushed out, and the event
     std::vector<uint8_t> seen((size_t)nx * ny, 0);

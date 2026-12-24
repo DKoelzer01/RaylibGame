@@ -472,14 +472,17 @@ swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
         const int q = gDirty.front();
         gDirty.pop_front();
         gQueued[(size_t)q] = 0;
+        const auto tc = std::chrono::steady_clock::now();
         cols.push_back({ q % nx, q / nx, s0terrain::ScanColumn(*field, body.edits.get(), gSpot->ColumnDir(q % nx, q / nx),
                                                                in.floorRadius - in.radius, in.rock.nz) });
+        if (MsSince(tc) > 0.5) printf("SCCOL %d,%d %.2f ms spans=%zu\n", q % nx, q / nx, MsSince(tc), cols.back().solid.size());
     }
     if (cols.empty()) return {};
     const double scanMs = MsSince(t0);
     const auto t1 = std::chrono::steady_clock::now();
     const swe::ColumnsDone done = SetColumns(body, swe::RockOf::Ground, cols);
     gSend = { (int)cols.size(), scanMs, MsSince(t1) };
+    printf("SCCALL n=%zu scan=%.2f set=%.2f\n", cols.size(), scanMs, gSend.setMs);
     if (done.shut > 0) { // which ones is not said: all of them again
         int given = 0;
         for (const swe::ColumnRock& c : cols) {

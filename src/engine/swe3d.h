@@ -123,6 +123,7 @@
 
 #include "swe.h"
 
+#include <functional>
 #include <cstdint>
 #include <vector>
 
@@ -224,6 +225,9 @@ public:
     void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9 = 0, int64_t velYE9 = 0);
     // A port on the given face of cell (i, j, k), which must be on the box boundary on that side (k == 0 for Down).
     int addPort(int i, int j, int k, PortDir dir, int ext);
+    // (#5863) The ports and externals made anew, after the rock on the box's sides changed: make adds them (Coupled::autoPorts),
+    // and a port on a face that had one keeps its velocity and last transfer. The cells are left as they are.
+    void remakePorts(const std::function<void()>& make);
     int portCount() const { return (int)ports.size(); }
     int externalCount() const { return (int)exts.size(); }
     int64_t portTransferUm(int port) const { return ports[port].lastIn; } // last substep, + into the box
