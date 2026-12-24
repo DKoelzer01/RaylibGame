@@ -8,8 +8,9 @@
 //
 // Off the main thread (s0async.h): each region's Site is owned by a step runner. Step() collects the finished step (a
 // buffer swap) and submits the next: at most one a frame, at most kMaxTicksPerFrame ticks; a worker behind slows the water
-// (behind()), it never queues. The main thread reads only the published snapshot; while a window is being built the water
-// waits for it, so the result depends on the ticks, positions and commands alone, not on the pool.
+// (behind()), it never queues. The main thread reads only the published snapshot. While a window is being built the old one
+// runs on, up to the swap tick (s0sites::Config::swapTicks); a later build holds the water there. So for the same commands
+// and positions per window tick, the water at every window tick is the same, whatever the pool and the build time.
 // Takes, pours and edits are commands, applied to the live window at the start of the next step. So:
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
@@ -32,6 +33,12 @@
 //   own copy, and the old one is what shows again when the window is dropped. Water moved in stays in the region's store.
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
+//
+// Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
+// (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
+// (s0terrain::SampleGround, what the planet's source is made of) and sends it as SetColumns does. The site keeps what it is
+// sent, so a window strip built later has it although its source is older.
+// The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
 //
 // The ground and water come from a s0sites::ColumnSource. The game has none yet, so without SetMaker nothing changes.
 // To plug the planet source in (once, at start-up):
@@ -64,7 +71,9 @@
 
 class JobSystem;
 class Planetoid;
+class PlanetField;
 class Scene;
+struct TerrainEdit;
 
 namespace s0world {
 
@@ -90,11 +99,18 @@ Anchor AnchorAt(Vector3 local, float radius);
 // The newest window as s0snapshot.h lays it out: its column (0, 0) is region column (originX, originY).
 struct View {
     const s0snap::Snapshot* now = nullptr;  // null: no window yet
-    const s0snap::Snapshot* prev = nullptr; // the tick before, same origin, for drawing to blend
+    const s0snap::Snapshot* prev = nullptr; // the tick before, same window (generation), for drawing to blend
     int originX = 0, originY = 0;
     Anchor anchor;
     int regionNx = 0, regionNy = 0;
     float floorRadius = 0;
+    // (#5985) Of `now`, and null or 0 with it. The arrays are window * window, indexed as now->col.
+    int window = 0, layers = 0;                    // columns a side; cells up from the floor
+    uint64_t generation = 0;                       // another one: a window built anew (another region, a move, new floors)
+    const std::vector<uint8_t>* loaded = nullptr;  // 1: the window simulates this column
+    const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
+    // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
+    const std::vector<int64_t>* groundUm = nullptr;
 };
 
 // Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
@@ -143,8 +159,8 @@ public:
     int Step(const Planetoid& body, Vector3 local, double simS);
     // The player is over no ground: no region steps until the next Step, and queued bucket commands are cancelled.
     void Leave();
-    // Blocks until no step is in flight and no window is being built; the snapshot is then the sites' state (a test in
-    // lockstep, a save). Ticks nothing.
+    // Blocks until no step is in flight and no first window is being built; the snapshot is then the sites' state (a test
+    // in lockstep, a save). Ticks nothing.
     void Wait();
     // The save's way in: waits, applies the commands still queued, puts water held for takers back, writes refused water
     // (pours, and bucket tips not yet answered, which then count as gone in) into the nearest columns, then lends each
@@ -155,7 +171,7 @@ public:
     // Into a World with no region yet. Each region is built when the player is over it again, with its saved anchor, and
     // takes its water before its first update().
     void Restore(Saved in);
-    uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or window building
+    uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
 
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
@@ -166,11 +182,14 @@ public:
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
     // Terrain edits of region columns of the player's region (s0sites::Site::setColumns), at the next step.
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
+    // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
+    void TerrainEdited(const Planetoid& body, Vector3 local, float radius);
+    int waitingBlocks() const; // marked and not yet rescanned
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
 
     View view() const;
-    // Whether view()'s snapshots also hold the boxes' cells, the falling water and the drops, for a drawer (on unless
-    // switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
+    // Whether view()'s snapshots also hold the boxes' cells, the falling water, the drops and the drawn ground, for a drawer
+    // (on unless switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
     void SetDetail(bool on) { detail = on; }
     // Where S0 stands in for the old water on `body`; false: nowhere (no window, or one with no water or past the player).
     bool Covering(const Planetoid& body, Cover& out) const;
@@ -203,6 +222,8 @@ private:
     int Kept(const Planetoid& body, Vector3 local, float radius) const; // the saved region to build here; -1: none
     void Flush(const std::function<void(Own&, Sim&)>& fn);
     void Poll();
+    static void Mark(Own& r, Vector3 local, float radius);
+    void ScanEdited(const Planetoid& body, const PlanetField& field); // one block
     void Submit(Own& r, int ticks);
     void CancelBucket(const Own* keep); // queued scoops and tips of every other region answer 0
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
@@ -220,6 +241,8 @@ private:
     uint64_t nBehind = 0;
     std::vector<Refused> refused;
     Saved kept; // loaded and not built yet
+    struct Stroke { uint64_t body; Vector3 at; float radius; };
+    std::vector<Stroke> early; // strokes made while `pend` was building
     uint64_t handedTag = 0;  // the last NewColumns: its region and cover (0: nothing was covered)
     Cover handed;
     std::shared_ptr<Pending> pend;
@@ -235,6 +258,8 @@ inline void (*gOwedWater)(World&) = nullptr;
 void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the start): no S0 round the player
 // Once per frame after the frame's sim steps; body null: no ground near. Off without RAYLIBGAME_WATER_S0 or when not single player.
 void Frame(const Planetoid* body, Vector3 local, double simS);
+// Terrain strokes of `body` (AfterTerrainEdits calls it); till strokes change no ground. Nothing without a World.
+void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
 void Reset(); // the world goes (unload, load): every region and its water with it (not saved yet)
 const World* Active(); // null: none
 void SetDrawn(bool on); // something draws the window (off at the start): the old water under it is switched off

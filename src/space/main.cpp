@@ -1816,6 +1816,10 @@ int main(int argc, char** argv)
         if (gNetClient || logItem.empty()) return; // a server's client: the server drops it (its pile reaches us like any drop)
         Combat_DropFor(body.name, DVec3(root), InvSlot{ logItem, 100 }, std::string());
     };
+    gContraptionFelled = [](const Planetoid& body, const Plant& p) { // (#6060) a saw head's tree: what chopping it gives, in a pile at the stump
+        for (const auto& [item, n] : TerrainTool_PlantDrops(body, p).items)
+            Combat_DropFor(body.name, DVec3(p.base), InvSlot{ item, n * 100 }, std::string());
+    };
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
@@ -2081,6 +2085,9 @@ int main(int argc, char** argv)
         };
         gMachineInsertData = [](uint64_t bodyId, uint32_t plot, int part, int action, const std::string& item, int slot, const std::string& data) { // (#1446 2b)
             if (Planetoid* b = Planetoid::find(bodyId)) NetClient_MachineAction(gJoin, b->netId, plot, part, action, item, 1, slot, 0, data);
+        };
+        gMachineInsertFraction = [](uint64_t bodyId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int centi) { // (#1324)
+            if (Planetoid* b = Planetoid::find(bodyId)) NetClient_MachineAction(gJoin, b->netId, plot, part, action, item, count, slot, 0, {}, centi);
         };
         gForgeRequest = [](uint64_t bodyId, uint32_t plot, int part, int op, int stroke, int x, int y, int dx, int dy) { // (#1613 slice 4)
             if (Planetoid* b = Planetoid::find(bodyId)) NetClient_ForgeAction(gJoin, b->netId, plot, part, op, stroke, x, y, dx, dy);
@@ -3016,6 +3023,9 @@ int main(int argc, char** argv)
         std::string status;
         Host_SetAutosaveMinutes(autosaveMinutes);
         printf("host: autosave %s\n", autosaveMinutes > 0.0 ? TextFormat("every %g minutes, and on shutdown", autosaveMinutes) : "off (still on shutdown)");
+        // (#2824) A bench's clients join this process: take the samples before it listens, not inline in the first Hello
+        // (47-75 s of main thread at -O1, which timed the clients out).
+        if (bench) WorldFingerprint(world);
         Host_Start(hostPort, status);
         printf("host: %s\n", status.c_str());
         Events_SetLocalPlayerTimer(false); // (#2716) this process's own player is a stand-in at the spawn: no meteor showers
@@ -13377,7 +13387,9 @@ int main(int argc, char** argv)
         // bob digs once more mid-sync, and erin joins after him holding the same world (fetching nothing). Checks: dave got
         // every entry, each with its hash right; the transfer kept to the byte rate (RAYLIBGAME_SYNC_KBPS); bob's live dig
         // reached dave only after his sync was done (held, then applied); erin wanted nothing.
-        if (benchNetSync && gameState == 1 && !loading && WorldIdle()) {
+        // The clients live in this process: once one is connecting they are pumped every frame, idle world or not (the
+        // 3000 strokes remesh for over a minute, and a client that isn't pumped never says Hello and is dropped).
+        if (benchNetSync && gameState == 1 && !loading) {
             static NetClient bob, dave, erin;
             static Player bobSelf;
             static bool synced = false;
@@ -13388,7 +13400,7 @@ int main(int argc, char** argv)
             static double worstFrame = 0.0; // the server's longest frame while dave syncs (the index, compressing, installing)
             static int strokes = 0;
             if (!Host_Listening()) { printf("bench: net sync: needs --host with ENABLE_GNS -> SKIP\n"); benchNetSync = false; }
-            else {
+            else if (phase > 0 || WorldIdle()) {
                 const char* addr = TextFormat("127.0.0.1:%d", hostPort);
                 NetClient_Update(bob); NetClient_Update(dave); NetClient_Update(erin);
                 if (!synced && bob.state == NetClient::State::Joined && bob.haveOwn)
@@ -13398,7 +13410,7 @@ int main(int argc, char** argv)
                         synced = true; stepped = SimTick(); syncedAt = GetTime();
                     }
                 if (synced) for (; stepped < SimTick(); ++stepped) { PlayerInput idle; NetClient_Step(bob, world, bobSelf, idle); }
-                if (phase == 2 || phase == 3) worstFrame = std::max(worstFrame, (double)GetFrameTime());
+                if ((phase == 2 || phase == 3) && WorldIdle()) worstFrame = std::max(worstFrame, (double)GetFrameTime());
                 if (phase == 0) {
                     // The world's edits: strokes scattered over 600 m around the start (every few regions), and a plot.
                     Planetoid* p = nullptr;
@@ -13426,10 +13438,10 @@ int main(int argc, char** argv)
                         NetClient_Connect(bob, addr, "bob");
                         phase = 1; t0 = GetTime();
                     }
-                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0) {
+                } else if (phase == 1 && synced && !bob.syncing && GetTime() - syncedAt > 1.0 && WorldIdle()) { // (dave syncs from a settled world)
                     bytes0 = Host_SyncBytesSent();
                     dave.syncAssumeEmpty = true; // nothing cached: everything comes over
-                    NetClient_SetLoadout(bob, "stone_pickaxe", false, 0); // (his dig mid-sync must be one the server takes)
+                    NetClient_SetLoadout(bob, "", false, 0); // bare hands: his inventory has no tool
                     NetClient_Connect(dave, addr, "dave");
                     phase = 2; t0 = GetTime();
                 } else if (phase == 2 && dave.state == NetClient::State::Joined && dave.syncing && dave.syncEntriesDone > 0) {
@@ -13439,7 +13451,11 @@ int main(int argc, char** argv)
                         if (Planetoid* b = Planetoid::findNet(bid)) {
                             const Vector3 up = Vector3Normalize(feet.toFloat());
                             const Vector3 hit = Vector3Subtract(feet.toFloat(), Vector3Scale(up, 0.05f));
-                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.2f)), 0.4f, "");
+                            // (the bare hands' own radius: the server refuses a stroke its tool doesn't make, and dave holds nothing)
+                            const VoxelMaterial m = b->materialAt(hit, b->field->normal(hit, b->edits.get()));
+                            float r = DigRuleFor(ToolSpec{}, m, TerrainTool_ItemAt(*b, hit, (int)m)).radius / b->scale;
+                            if (r <= 0.0f) r = DigRuleFor(ToolSpec{}, VoxelMaterial::Regolith, nullptr).radius / b->scale;
+                            NetClient_RequestEdit(bob, NetEditKind::Dig, *b, hit, Vector3Subtract(hit, Vector3Scale(up, 0.5f * r)), r, "");
                         }
                     phase = 3;
                 } else if (phase == 3 && dave.state == NetClient::State::Joined && !dave.syncing && GetTime() - dave.syncDoneAt > 1.0) {
@@ -13466,7 +13482,7 @@ int main(int argc, char** argv)
                     Net_SetFakeConditions(0, 0.0f);
                     benchNetSync = false;
                 }
-                if (phase >= 1 && phase < 4 && GetTime() - t0 > 90.0) {
+                if (phase >= 1 && phase < 4 && GetTime() - t0 > (phase == 1 ? 600.0 : 90.0)) { // (phase 1 includes the remesh)
                     printf("bench: net sync: stuck in phase %d (dave %s, syncing %d, %d of %d entries) -> FAIL\n", phase, NetClient_StateName(dave.state), (int)dave.syncing, dave.syncEntriesDone, dave.syncEntriesWanted);
                     benchNetSync = false;
                 }
@@ -15065,7 +15081,7 @@ int main(int argc, char** argv)
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gAssembleRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
                 Structures_Reset(); // (#5698) what we read from the server's plots must not reach a later loaded save
-                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr;
+                gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gMachineInsertFraction = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr;
                 gPlantRequest = nullptr; gSaplingRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
             };
@@ -15565,6 +15581,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    WorldFingerprint_FinishWarm(); // (#2824) a quit mid-warm-up waits here: findSpawnDir's static cache is destroyed before the future
     WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();

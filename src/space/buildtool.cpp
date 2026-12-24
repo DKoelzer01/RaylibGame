@@ -24,6 +24,7 @@
 #include "worldtypes.h"
 #include "simclock.h"
 #include "factory.h"
+#include "rotationsources.h"
 #include "alchemy.h" // (#1254) phials on vessels, the run on their panel
 #include "structures.h" // (#1641 slice 2c) breakable props
 #include "ship.h"       // (#3859) no rift outlines from the pilot seat
@@ -739,6 +740,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     if (IsMetalRotationType(part.type)) part.material = IsIronPart(part) ? 1 : 0; // (#5636)
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
+    if (const std::string mix = Alchemy_PlaceRefusal(body.id, plot, part); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return false; } // (#3682)
     const PartType t = part.type;
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), t)) { // (#1271 L6b: a player's placing; creative and scripted placements are free)
         const ResearchNode* n = ResearchGate_NodeForPart(t);
@@ -1170,6 +1172,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
+        if (const std::string mix = aim.plot ? Alchemy_PlaceRefusal(body->id, *aim.plot, aim.part) : std::string(); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return; } // (#3682)
         gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
@@ -1912,10 +1915,11 @@ void Machine_DrawHUD() {
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool crank = machineAim.type == PartType::HandCrank;
         const bool limited = rv.valid && rv.limit[0]; // (#5636)
-        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0), Fade(BLACK, 0.55f));
-        const Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) iron or wood
+        Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) iron or wood
         const Plot* aimPlot = aimBody && aimBody->plots ? aimBody->plots->byId(machineAim.plot) : nullptr;
         const bool iron = aimPlot && machineAim.part < (int)aimPlot->parts.size() && IsIronPart(aimPlot->parts[machineAim.part]);
+        const char* water = machineAim.type == PartType::WaterWheel && aimPlot && rv.rpm == 0.0f ? RotationSources_WheelHint(*aimBody, *aimPlot, machineAim.part) : nullptr; // (#6008)
+        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0) + (water ? 20 : 0), Fade(BLACK, 0.55f));
         DrawText(iron ? TextFormat("iron %s", PartName(machineAim.type)) : PartName(machineAim.type), x, y, 20, SKYBLUE);
         if (!rv.valid) { DrawText("...", x, y + 24, 16, RAYWHITE); return; }
         const Color amber = { 255, 190, 70, 255 };
@@ -1925,6 +1929,7 @@ void Machine_DrawHUD() {
             DrawText(TextFormat("stress %d%% - running at %d%%  (%d / %d SU)", rv.stressPercent, rv.speedPercent, rv.demand, rv.capacity), x, y + 44, 16, rv.stressPercent > 100 ? amber : RAYWHITE);
         else DrawText("no load", x, y + 44, 16, RAYWHITE);
         if (limited) DrawText(TextFormat("speed limit: %s", rv.limit), x, y + 64, 16, amber);
+        if (water) DrawText(water, x, y + (limited ? 84 : 64), 16, amber);
         if (crank) DrawText(GetTime() - crankAt < 0.2 ? "turning" : "hold RMB to turn it", x, y + (limited ? 88 : 68), 16, GetTime() - crankAt < 0.2 ? Color{ 120, 200, 255, 255 } : RAYWHITE);
         return;
     }

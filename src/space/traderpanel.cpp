@@ -15,6 +15,7 @@
 #include "imgui.h"
 #include <raylib.h>
 #include <algorithm>
+#include <cctype>
 
 static TraderRecord* gRecord = nullptr; // Trader_Stock(): the record the host settles joined players' deals on too
 // (#5643) A joined player's deal at the host, until its answer comes (0: none).
@@ -64,11 +65,27 @@ void TraderPanel_Close() {
 
 bool TraderPanel_IsOpen() { return gOpen; }
 
+// (#3087) A whole line that takes the standing offer. Case, spaces, apostrophes and , . ! do not count; anything else
+// does not match ("no deal", "deal?"). A bare "yes" is left out: it may answer something else the trader said.
+static bool TakesOffer(const std::string& line) {
+    std::string s;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const unsigned char c = (unsigned char)line[i];
+        if (line.compare(i, 3, "\xe2\x80\x99") == 0) { i += 2; continue; }  // typographic apostrophe
+        if (c == '\'') continue;
+        if (c == ' ' || c == ',' || c == '.' || c == '!') { if (!s.empty() && s.back() != ' ') s += ' '; }
+        else s += (char)std::tolower(c);
+    }
+    if (!s.empty() && s.back() == ' ') s.pop_back();
+    return s == "deal" || s == "ok deal" || s == "yes deal" || s == "ill take it";
+}
+
 // What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
 static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
     gLines.push_back(line);
     gInput[0] = '\0';
+    if (!gOffer.side.empty() && TakesOffer(line)) return TraderPanel_Agree(); // (#3087) no model call
     gOffer = {};
     gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
     Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
@@ -411,6 +428,57 @@ TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
     EXPECT_EQ(survival.copper, 400);
     EXPECT_EQ(inventory.count("egg"), eggs + 4);
     inventory.remove("egg", 4);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+// (#3087) A whole typed "deal" is the offer's button; without a standing offer it moves nothing.
+TEST(TraderPanel, TypedDealTakesTheStandingOffer) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const int eggs = inventory.count("egg"), bread = inventory.count("bread");
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    auto offer = [](const char* item, int64_t price) {
+        TakeDeal(std::string("offer warm\nHere.\nsell ") + item + " 1 " + std::to_string(price) + "\n",
+                 TradeDeal{ "sell", item, 1, price });
+    };
+    auto send = [](const char* line) { TraderPanel_TestSend(line); TraderPanel_TestUpdate(); };
+    for (const char* line : { "deal", "i'll take it" }) send(line);  // nothing on the table
+    EXPECT_EQ(survival.copper, 1000);
+    for (const char* line : { "no deal", "what a deal", "deal?", "yes", "ok", "not a deal", "deal or no deal" }) {
+        offer("egg", 150);
+        send(line);
+        EXPECT_EQ(survival.copper, 1000) << line;
+        send("deal");  // the line above cleared the offer
+        EXPECT_EQ(survival.copper, 1000) << line;
+    }
+    EXPECT_EQ(inventory.count("egg"), eggs);
+    int64_t paid = 0;
+    for (const char* line : { "deal", "OK, deal!", "Yes deal.", "I'll take it", "i\xe2\x80\x99ll take it", " ill take it " }) {
+        offer("egg", 150);
+        send(line);
+        send("deal");  // one agreement, one trade
+        paid += 150;
+        EXPECT_EQ(survival.copper, 1000 - paid) << line;
+    }
+    EXPECT_EQ(inventory.count("egg"), eggs + 6);
+    offer("egg", 150);
+    offer("bread", 30);  // the newer offer replaces the older one
+    send("deal");
+    EXPECT_EQ(survival.copper, 1000 - paid - 30);
+    EXPECT_EQ(inventory.count("egg"), eggs + 6);
+    EXPECT_EQ(inventory.count("bread"), bread + 1);
+    inventory.remove("egg", 6);
+    inventory.remove("bread", 1);
     survival.copper = copper;
     TradePurse_Reset();
     Trader_StockReset();
