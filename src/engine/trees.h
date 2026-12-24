@@ -97,6 +97,10 @@ constexpr float kBushDrawDistance = 300.0f;
 // Full meshes inside this, simple ones beyond. #1995 phase 4: 400 m (was 200): the swap to the few-prism far mesh shows
 // less out there, for +0.01-0.07 ms a frame at -O3 (perf/forest-view, perf/planet-view; bushes now stay full to 300 m).
 constexpr float kTreeNearDistance = 400.0f;
+constexpr int kTreeLods = 3; // 0 near, 1 middle, 2 far
+constexpr float kTreeProtoNearDistance = 150.0f;
+inline bool TreeProtoVariant(int v) { return v == 2 || v == 14; } // Oak class 2 (0*4+2), Pine class 2 (3*4+2)
+inline int TreeLodForDistance(float d2, float nearD) { const float n = std::min(kTreeProtoNearDistance, nearD); if (d2 < n * n) return 0; if (d2 < nearD * nearD) return 1; return 2; }
 inline float gTreeNearDistance = kTreeNearDistance; // (#5604) the setting (main thread)
 float Trees_NearDistance();                         // what the batches use: RAYLIBGAME_TREE_NEAR over the setting
 // Shadow casters (#204 perf): trees within these of the camera go into the far / near cascade passes (boxes +-200 m and

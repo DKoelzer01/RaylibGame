@@ -7,6 +7,7 @@
 #include "scenetarget.h"
 #include "worldtypes.h"
 #include "world.h"
+#include "treeproto.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -109,7 +110,7 @@ struct VariantMesh {
     float boundRadius = 0.0f;         // max vertex distance from the base (m at scale 1): the GPU view cull (#292)
     float windReach = 0.0f;           // (#5144) as boundRadius, but over every shape and wind lean trees.vs can give it
 };
-VariantMesh gVariants[2][kTreeMeshes]; // [0] full, [1] far (a few prisms)
+VariantMesh gVariants[kTreeLods][kTreeMeshes]; // [0] near, [1] middle, [2] far (a few prisms)
 unsigned char gStoneFlag = 0; // set while building the loose-stone mesh: its vertices draw grey (colour b)
 std::once_flag gVariantsOnce;
 
@@ -279,6 +280,8 @@ void Conifer(VariantMesh& m, unsigned int seed, ConiferShape sh = {}) {
 
 } // namespace
 bool TreeFormsOn() { static const bool on = !(getenv("RAYLIBGAME_TREE_FORMS") && !EnvFlag("RAYLIBGAME_TREE_FORMS")); return on; }
+bool TreeProtoOn() { static const bool on = EnvFlag("RAYLIBGAME_TREE_PROTO"); return on; }
+void FromProto(VariantMesh& out, const TreeProtoMesh& p) { out.pos = p.pos; out.nrm = p.nrm; out.col = p.col; out.trunkRadius = p.trunkRadius; out.trunkHeight = p.trunkHeight; out.vboPos = out.vboNrm = out.vboCol = 0; out.vertexCount = (int)(p.pos.size() / 3); }
 namespace {
 // ---- #1995: shapes by species and by age, three seeded forms each (RAYLIBGAME_TREE_FORMS=0: the shapes above) ----
 // Every species has its own structure (oak spreading and heavy, birch a slender column, maple round and full; pine tall
@@ -845,11 +848,26 @@ void BuildVariants() {
             }
         }
         m.vertexCount = (int)(m.pos.size() / 3);
-        if (IsStoneVariant(v)) gVariants[1][mesh] = m; // already a few prisms (and no crown for FarFrom to fit)
-        else FarFrom(m, v, gVariants[1][mesh]);
-        gVariants[1][mesh].vertexCount = (int)(gVariants[1][mesh].pos.size() / 3);
-        BakeFoliageAo(gVariants[0][mesh], IsStoneVariant(v));
-        BakeFoliageAo(gVariants[1][mesh], IsStoneVariant(v));
+        if (TreeProtoOn() && TreeProtoVariant(v)) {
+            const float oldTrunkRadius = m.trunkRadius, oldTrunkHeight = m.trunkHeight;
+            const unsigned int seed = (v == (int)WoodSpecies::Pine ? 2000u : 1000u) + v * 7919u + (unsigned)form * 104729u;
+            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
+            TreeProtoMesh pm; ProtoNear(pm, seed, conifer); FromProto(m, pm);
+            m.trunkRadius = oldTrunkRadius; m.trunkHeight = oldTrunkHeight; // plant records read lod 0; chopping/collision unchanged
+        }
+        if (IsStoneVariant(v)) { gVariants[1][mesh] = m; gVariants[2][mesh] = m; } // already a few prisms (and no crown for FarFrom to fit)
+        else if (TreeProtoOn() && TreeProtoVariant(v)) {
+            const unsigned int seed = (v == (int)WoodSpecies::Pine ? 2000u : 1000u) + v * 7919u + (unsigned)form * 104729u;
+            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
+            TreeProtoMesh pm; ProtoMid(pm, seed, conifer); FromProto(gVariants[1][mesh], pm);
+            FarFrom(m, v, gVariants[2][mesh]);
+        }
+        else { FarFrom(m, v, gVariants[1][mesh]); gVariants[2][mesh] = gVariants[1][mesh]; }
+        for (int lod = 1; lod < kTreeLods; ++lod) {
+            gVariants[lod][mesh].vertexCount = (int)(gVariants[lod][mesh].pos.size() / 3);
+            gVariants[lod][mesh].vboPos = gVariants[lod][mesh].vboNrm = gVariants[lod][mesh].vboCol = 0;
+        }
+        for (int lod = 0; lod < kTreeLods; ++lod) BakeFoliageAo(gVariants[lod][mesh], IsStoneVariant(v));
     }
 }
 // By mesh id (TreeMeshOf, #1995).
@@ -899,7 +917,7 @@ void MeasureCullBounds(VariantMesh& m) {
 float CullReach(const VariantMesh& m) { return std::max(m.boundRadius * 1.25f, m.windReach); }
 
 void EnsureVariantGpu() {
-    for (int lod = 0; lod < 2; ++lod)
+    for (int lod = 0; lod < kTreeLods; ++lod)
         for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
             VariantMesh& m = const_cast<VariantMesh&>(Variant(mesh, lod));
             if (m.vboPos) continue;
