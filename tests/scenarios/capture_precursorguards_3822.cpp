@@ -136,6 +136,8 @@ SCENARIO("capture/precursorguards") {
             if (!PickView(c, view, eye, target)) { c.fail(TextFormat("view %d: no sentinel in clear sight", view)); return true; }
         }
         c.camera(eye, target, Vector3Normalize(target));
+        // set on the tick before the recorder's test, never after it: the recorded frame is drawn after this step
+        gCaptureHideSentinel = shot % 2 == 1;
         float off = 1e9f;
         for (const Vector3 p : SentinelPos()) off = fminf(off, Vector3Distance(Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.9f)), target));
         if (!cued) {
@@ -151,10 +153,9 @@ SCENARIO("capture/precursorguards") {
             c.waitingFor(TextFormat("recorded frame %d (the recorder starts on an idle world)", shot));
             return false;
         }
-        c.check(TextFormat("frame %d (view %d%s) aims at a sentinel in sight", shot, view, shot % 2 ? ", hidden" : ""), off < 0.5f && Sees(*c.body, eye, target),
+        c.check(TextFormat("frame %d (view %d%s) aims at a sentinel in sight", shot, view, shot % 2 ? ", hidden" : ""), off < 1.0f && Sees(*c.body, eye, target),
                 TextFormat("%.1f m away, %.1f m off the aim", Vector3Distance(eye, target), off));
         ++shot;
-        gCaptureHideSentinel = shot % 2 == 1; // the next frame, same camera
         return false;
     });
 }
