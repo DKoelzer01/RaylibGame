@@ -435,7 +435,7 @@ TEST(FarmWater, S0DecidesIrrigationWhereItAnswersElseTheOldWater) { // (#5990)
     s0.Tick();
     EXPECT_TRUE(wet(field)) << "poured S0 water, 2 m off";
     EXPECT_FALSE(wet(over(3, 8, 5.0f))) << "7 m off";
-    EXPECT_FALSE(wet(over(8, 8, 7.5f))) << "more than 3 m under the field";
+    EXPECT_FALSE(wet(over(8, 8, 7.95f))) << "more than 3 m under the field";
     EXPECT_GT(s0spot::Take(body, pit, 1000.0f, 800000), 0);
     s0.Tick();
     EXPECT_FALSE(wet(field)) << "drained";
