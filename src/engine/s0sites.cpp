@@ -1379,22 +1379,47 @@ int64_t Site::drain(int id, int64_t um) {
     if (b.sea) return um;
     if (b.river) return 0;
     flush(id);
-    // water standing level with it is the same water
-    while ((int)b.cells.size() < kBasinCols && joins < kJoinsPerTick && !b.next.empty() && b.next.top().first == b.level) {
+    // Water standing level with it is the same water. A basin found again starts at one column and may have been lowered
+    // before it had all of its pond: connected water standing higher comes down to the level, and that is given first.
+    std::vector<std::pair<int64_t, int32_t>> aside; // not this water's: back in the queue
+    int64_t got = 0;
+    while ((int)b.cells.size() < kBasinCols && joins < kJoinsPerTick && !b.next.empty() && (got < um || b.next.top().first <= b.level + kEvenUm)) {
         const auto [s, k] = b.next.top();
         b.next.pop();
         const int has = owner[(size_t)k];
         if (has == id) continue;
         const Outside o = outside(k);
-        if (o.blocked || o.river || o.sea || o.surface() != s || o.um == 0) continue;
-        if (has < 0) join(id, k);
-        else if (basins[(size_t)has]->level == b.level) merge(id, has);
+        const int64_t over = o.surface() - b.level;
+        const bool same = over >= -kEvenUm && over <= kEvenUm;
+        if (o.blocked || o.river || o.sea || o.um == 0 || o.bed >= b.level || over < -kEvenUm || (has >= 0 && !same)) {
+            aside.push_back({ s, k });
+            continue;
+        }
+        if (has >= 0) {
+            merge(id, has);
+            continue;
+        }
+        join(id, k);
+        if (over > kEvenUm) {
+            write(id, b.cells.size() - 1, -over);
+            got += over;
+        }
     }
+    for (const auto& a : aside) b.next.push(a);
+    if (got >= um) {
+        if (got > um) {
+            pour(id, got - um);
+            flush(id);
+        }
+        return um;
+    }
+    um -= got;
+    const int64_t higher = got;
+    got = 0;
     std::vector<std::pair<size_t, int64_t>> wet;
     for (size_t n = 0; n < b.cells.size(); ++n)
         if (const int64_t w = b.um[n] ? *b.um[n] : outside(b.cells[n]).um; w > 0) wet.push_back({ n, w });
-    if (wet.empty()) return 0;
-    int64_t got = 0;
+    if (wet.empty()) return higher;
     const int64_t each = (um + (int64_t)wet.size() - 1) / (int64_t)wet.size();
     bool dried = false;
     for (const auto& [n, w] : wet) {
@@ -1410,7 +1435,7 @@ int64_t Site::drain(int id, int64_t um) {
         for (const int32_t k : b.cells) owner[(size_t)k] = -1;
         basins[(size_t)id].reset();
     }
-    return got;
+    return higher + got;
 }
 
 void Site::dropBasins() {
