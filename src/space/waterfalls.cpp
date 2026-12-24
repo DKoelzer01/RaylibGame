@@ -285,6 +285,24 @@ namespace {
                 RebuildS0Falls(f.src, *f.sheets);
             }
         }
+        { // TEMP PROBE
+            static int done = 0;
+            const s0surface::Falls f = s0surface::WindowFalls();
+            if (window && f.sheets && !f.sheets->empty() && done++ == 30)
+                for (const fallstrands::Sheet& sh : *f.sheets)
+                    for (int k = 0; k <= sh.faces; k += 5) {
+                        const fallstrands::Vertex& lip = sh.v[(size_t)sh.faces + 1 + k];
+                        const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
+                        const float sg = sh.face == s0snap::kEast || sh.face == s0snap::kNorth ? 1.0f : -1.0f;
+                        for (float at = -1.5f; at <= 6.01f; at += 0.25f) {
+                            const DVec3 q = s0surface::Local(f.src, lip.x + (alongY ? sg * at : 0), lip.y + (alongY ? 0 : sg * at), 0);
+                            const Vector3 d = Vector3Normalize(q.toFloat());
+                            printf("PROBE ter k %d flow %.2f h0 %.2f h1 %.2f\n", k, at, pf->radius + pf->elevation(d, 0.0f) - f.src.floorRadius,
+                                   pf->radius + pf->elevation(d, 1.0f) - f.src.floorRadius);
+                        }
+                        fflush(stdout);
+                    }
+        }
         if (s0Falls.empty() || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
