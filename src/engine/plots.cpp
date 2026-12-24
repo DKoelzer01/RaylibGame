@@ -104,6 +104,7 @@ constexpr const char* kPartSaveNames[] = {
     "Bearing", // (#3839) appended
     "GantryShaft", "GantryCarriage", // (#3839) appended
     "SawHead", // (#6060) appended
+    "SteamTurbine", "Alternator", // (#5966) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -257,6 +258,7 @@ const char* PartName(PartType t) {
         case PartType::SteamEngine: return "steam engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric motor";
+        case PartType::SteamTurbine: return "steam turbine"; case PartType::Alternator: return "alternator"; // (#5966)
         case PartType::Slab2: return "Slab 2x2";
         case PartType::Slope2: return "Slope 2x2";
         case PartType::Corner2: return "Corner 2x2";
@@ -335,6 +337,7 @@ const char* PartMachineName(PartType t) {
         case PartType::SteamEngine: return "steam_engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric_motor";
+        case PartType::SteamTurbine: return "steam_turbine"; case PartType::Alternator: return "alternator"; // (#5966)
         case PartType::ManaMixer: return "mana_mixer"; case PartType::InfusionCoil: return "infusion_coil"; // (#2393)
         case PartType::TransmutationCircle: return "transmutation_circle"; // (#2391)
         case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
@@ -469,22 +472,25 @@ int BuildMaterialForItem(const char* item) {
     for (int i = 0; i < BuildMaterialCount(); ++i) if (strcmp(kBuildMaterials[i].item, item) == 0) return i;
     return -1;
 }
-const char* IronPartItem(PartType t) { // (#5636)
+const char* MetalPartItem(PartType t, int material) { // (#5636, #5966)
+    if (material != 1 && material != 2) return nullptr;
+    const bool steel = material == 2;
     switch (t) {
-    case PartType::Shaft: return "iron_shaft";
-    case PartType::Cogwheel: return "iron_cogwheel";
-    case PartType::LargeCogwheel: return "iron_large_cogwheel";
-    case PartType::Gearbox: return "iron_gearbox";
+    case PartType::Shaft: return steel ? "steel_shaft" : "iron_shaft";
+    case PartType::Cogwheel: return steel ? "steel_cogwheel" : "iron_cogwheel";
+    case PartType::LargeCogwheel: return steel ? "steel_large_cogwheel" : "iron_large_cogwheel";
+    case PartType::Gearbox: return steel ? "steel_gearbox" : "iron_gearbox";
     default: return nullptr;
     }
 }
-bool IronPart_ItemType(const std::string& item, PartType& t) {
+bool MetalPart_ItemType(const std::string& item, PartType& t, int& material) {
     for (const PartType k : { PartType::Shaft, PartType::Cogwheel, PartType::LargeCogwheel, PartType::Gearbox })
-        if (item == IronPartItem(k)) { t = k; return true; }
+        for (const int m : { 1, 2 })
+            if (item == MetalPartItem(k, m)) { t = k; material = m; return true; }
     return false;
 }
 const char* PartItem(const Part& p) {
-    if (IsIronPart(p)) return IronPartItem(p.type); // (#5636)
+    if (IsMetalPart(p)) return MetalPartItem(p.type, p.material); // (#5636)
     if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
         return GetBuildMaterial(p.material).item;
     if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item; stone brick when out of range
@@ -551,6 +557,7 @@ static Color PartColor(PartType t) {
         case PartType::Bearing: return { 112, 116, 128, 255 }; // (#3839) GUESS dark iron
         case PartType::GantryShaft: return { 150, 112, 70, 255 }; case PartType::GantryCarriage: return { 132, 120, 104, 255 }; // (#3839) GUESS
         case PartType::SawHead: return { 188, 192, 200, 255 }; // (#6060) GUESS bright steel
+        case PartType::SteamTurbine: return { 98, 108, 134, 255 }; case PartType::Alternator: return { 176, 112, 72, 255 }; // (#5966) GUESS steel blue; copper
         case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
         case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
@@ -652,13 +659,14 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
         case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::SawHead: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
+        case PartType::SteamTurbine: case PartType::Alternator: return PatMetal; // (#5966)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
         case PartType::PressurePlate: return PatStone;
         case PartType::GasVent: return PatMetal;
-        case PartType::Gearbox: if (IsIronPart(p)) return PatMetal; return PatPlanks; // (#5636)
+        case PartType::Gearbox: if (IsMetalPart(p)) return PatMetal; return PatPlanks; // (#5636)
         case PartType::StressGauge: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: return PatPlanks; // (#1269) wooden frames
         case PartType::Millstone: return PatStone;
         default: return IsRocketPart(p.type) ? PatHull : PatMachine;
@@ -674,7 +682,7 @@ static Color PlotCellColor(const Part& pp) {
         const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
         color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
     }
-    if (IsIronPart(pp)) color = kIronPartColor; // (#5636)
+    if (IsMetalPart(pp)) color = IsSteelPart(pp) ? kSteelPartColor : kIronPartColor; // (#5636, #5966)
     if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
     if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
     color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
@@ -763,6 +771,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::BoreholeRig: case PartType::LvBoreholeRig: // (#2071)
         case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
+        case PartType::SteamTurbine: case PartType::Alternator: // (#5966)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
         case PartType::Campfire: { // #552: a 1 m square ash bed 12 cm deep (it was a 1 m brick cube); machinemodels draws the stones and logs
@@ -3632,8 +3641,8 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
-    EXPECT_EQ((int)PartType::SawHead, (int)PartType::Count - 1); // (#3839)
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 24);
+    EXPECT_EQ((int)PartType::Alternator, (int)PartType::Count - 1); // (#5966)
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 26);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
@@ -3917,7 +3926,7 @@ TEST(PartGantry, AppendedWithSaveNamesItemsAndRecipes) {
 TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
-    EXPECT_EQ((int)PartType::SawHead, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Alternator, (int)PartType::Count - 1); // (#5966)
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -3963,7 +3972,7 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
-    EXPECT_EQ((int)PartType::SawHead, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Alternator, (int)PartType::Count - 1); // (#5966)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");

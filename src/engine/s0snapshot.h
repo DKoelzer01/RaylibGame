@@ -89,6 +89,7 @@ struct Snapshot {
     std::vector<Box3> box;
     std::vector<Air> air;       // by j, then i
     std::vector<Drop> drop;     // by j, then i, then face
+    std::vector<Drop> trickle;  // (#6033) the lips under drop's flow limit, never one of drop's; same order and fields
     const Column& at(int i, int j) const { return col[(size_t)j * nx + i]; }
 };
 

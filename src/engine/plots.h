@@ -106,15 +106,16 @@ enum class PartType : uint8_t {
     GantryShaft,                                                       // (#3839) the gantry's rail: a shaft a carriage rides along (appended)
     GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
     SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
+    SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm; }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator; }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft; } // (#1614, #1734, #2071, #3839)
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft || t == PartType::SteamTurbine || t == PartType::Alternator; } // (#1614, #1734, #2071, #3839, #5966)
 // (#3839 C1) a part that drives a contraption body (piston, bearing, gantry carriage): E on it assembles and releases (MachineInteract's E/RMB branch in buildtool.cpp)
 inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston || t == PartType::Bearing || t == PartType::GantryCarriage; }
 // (#3004) the pumps that push water into pipes: Alchemy_Update refuses an essence run on one, Waterworks_Update flood-fills it.
@@ -189,13 +190,16 @@ inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartTy
 inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
 inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
-// (#5636) The rotation parts that also come in iron: Part::material 1. Anything else is wood (older worlds left the build
-// tool's last shape material in the byte).
+// (#5636, #5966) The rotation parts that also come in metal: Part::material 1 iron, 2 steel. Anything else is wood (older
+// worlds left the build tool's last shape material in the byte).
 inline bool IsMetalRotationType(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox; }
 inline bool IsIronPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 1; }
-const char* IronPartItem(PartType t);                        // "iron_shaft", ...; nullptr: it has no iron variant
-bool IronPart_ItemType(const std::string& item, PartType& t); // the reverse
+inline bool IsSteelPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 2; }
+inline bool IsMetalPart(const Part& p) { return IsIronPart(p) || IsSteelPart(p); }
+const char* MetalPartItem(PartType t, int material);          // "iron_shaft", "steel_shaft", ...; nullptr: no such variant
+bool MetalPart_ItemType(const std::string& item, PartType& t, int& material); // the reverse
 constexpr Color kIronPartColor = { 150, 156, 168, 255 };
+constexpr Color kSteelPartColor = { 112, 122, 148, 255 };     // (#5966) a darker blue-grey than iron (GUESS)
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
 // A cell's solid shape in cell space [0,1]^3: the cube cut by up to two half-spaces

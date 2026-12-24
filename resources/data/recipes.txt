@@ -251,6 +251,11 @@ shaft 4            = any_planks 2
 cogwheel 1         = shaft 1, any_planks 1
 large_cogwheel 1   = shaft 1, any_planks 2
 gearbox 1          = cogwheel 2, any_planks 4
+# (#5966) steel: up to 1024 RPM (GUESS costs)
+steel_shaft 4      = steel_rod 2
+steel_cogwheel 1   = steel_shaft 1, steel_plate 1
+steel_large_cogwheel 1 = steel_shaft 1, steel_plate 2
+steel_gearbox 1    = steel_cogwheel 2, steel_plate 4
 # (#5636) iron: up to 256 RPM where wood stops at 128 (GUESS costs)
 iron_shaft 4       = iron_rod 2
 iron_cogwheel 1    = iron_shaft 1, iron_plate 1
@@ -266,6 +271,9 @@ windmill 1         = any_planks 12, rope 8, shaft 1
 # --- (#1271 L3) Steam on rotation, and the bridge to LV ---
 steam_engine 1     = iron_plate 4, bronze_piston 2, valve 1, mechanism 1
 dynamo 1           = iron_plate 4, copper_wire 8, shaft 1
+# (#5966) GUESS costs
+steam_turbine 1    = steel_casing 1, steel_rod 4, bronze_plate 6, mechanism 2
+alternator 1       = mv_hull 1, copper_wire 8, steel_rod 2
 electric_motor 1   = lv_motor 1, shaft 1, iron_plate 2, basic_circuit 1
 # (#1271 L6) the first lab, on a shaft: the tier 2 milestone hands over its recipe (once gating is on)
 steam_lab 1        = iron_plate 4, glass 2, cogwheel 2, any_planks 8

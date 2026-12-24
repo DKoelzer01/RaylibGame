@@ -26,7 +26,7 @@ MapKind MapKindOf(PartType t) {
             return MapKind::Storage;
         case PartType::Generator: case PartType::MvGenerator: case PartType::HvGenerator: case PartType::Battery:
         case PartType::Boiler: case PartType::WaterWheel: case PartType::Windmill: case PartType::FusionReactor:
-        case PartType::ManaDynamo: case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor:
+        case PartType::ManaDynamo: case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: case PartType::SteamTurbine: case PartType::Alternator:
             return MapKind::Power;
         case PartType::Farmland: case PartType::Snare:
             return MapKind::Farm;
