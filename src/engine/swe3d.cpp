@@ -716,9 +716,13 @@ void Cells::passFaces(int j) {
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
             // Falling water in the cell has no shear: it is this port's own inflow, so v_ref ran ahead of the port's speed
             // and a fall over the box's edge sped up without end (SweSeam.FallAtTheBoxEdgeKeepsItsSpeed).
+            // (#6010) The shear counts only where the 2D water does not come at the box: the column's profile is advected from
+            // upwind too. Where it leaves, that is the box's own (scene E's pool: water out below, back in at the surface).
+            // Where it comes in, the 2D side knows no shear, and the cell's is again this port's own inflow: at the test spot
+            // the surface water at a seam in mid-lake went from 4 m/s to the 40 m/s cap in 90 s.
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
             int64_t vRef = (int64_t)s * e.vel[a];
-            if (fcell > 0 && sup[ci]) {
+            if (vRef <= 0 && fcell > 0 && sup[ci]) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = k0; kk < k1; ++kk) {
