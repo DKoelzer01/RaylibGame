@@ -95,6 +95,13 @@ struct View {
     Anchor anchor;
     int regionNx = 0, regionNy = 0;
     float floorRadius = 0;
+    // (#5985) Of `now`, and null or 0 with it. The arrays are window * window, indexed as now->col.
+    int window = 0, layers = 0;                    // columns a side; cells up from the floor
+    uint64_t generation = 0;                       // another one: a window built anew (another region, a move, new floors)
+    const std::vector<uint8_t>* loaded = nullptr;  // 1: the window simulates this column
+    const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
+    // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
+    const std::vector<int64_t>* groundUm = nullptr;
 };
 
 // Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
@@ -169,8 +176,8 @@ public:
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
 
     View view() const;
-    // Whether view()'s snapshots also hold the boxes' cells, the falling water and the drops, for a drawer (on unless
-    // switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
+    // Whether view()'s snapshots also hold the boxes' cells, the falling water, the drops and the drawn ground, for a drawer
+    // (on unless switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
     void SetDetail(bool on) { detail = on; }
     // Where S0 stands in for the old water on `body`; false: nowhere (no window, or one with no water or past the player).
     bool Covering(const Planetoid& body, Cover& out) const;

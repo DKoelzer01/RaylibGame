@@ -390,6 +390,11 @@ public:
     void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
     // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
     ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
+    // the ground set for column (i, j), no parts; null: none was
+    const std::vector<SolidSpan>* dug(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && it->second.dug ? &it->second.ground : nullptr;
+    }
     // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
     template <class F> void each(int x0, int y0, int x1, int y1, F&& fn) const {
         for (auto it = cols.lower_bound({ y0, x0 }); it != cols.end() && it->first.first < y1; ++it)
