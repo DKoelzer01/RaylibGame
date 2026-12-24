@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-import os, sys, unittest
+import contextlib, io, json, os, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import plan_data as pd
 import trader_gates as tg
+import trader_talk_data as td
 
 
 def _idx(lines):
@@ -91,6 +92,90 @@ class PlanData(unittest.TestCase):
         with_budget = {"purpose": "house", "budget": 100}
         self.assertEqual(pd.check(with_budget, "two storeys please", empty, empty), "")
         self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
+
+
+def _sentence(case):
+    # States exactly the set fields, plus an asked_unoffered word; passes pd.check.
+    parts = []
+    for f in pd.SET_FIELDS:
+        if f in case:
+            # check() forbids numbers unless storeys or budget is set.
+            if isinstance(case[f], int) and "storeys" not in case and "budget" not in case:
+                parts.append(f)
+            else:
+                parts.append(f"{f} {case[f]}")
+    if "asked_unoffered" in case:
+        parts.append(case["asked_unoffered"])
+    tag = ["alpha", "bravo", "charlie", "delta"][int(case["id"][1:]) % 4]
+    return f"I want {tag} " + ", ".join(parts) + " please, " + tag + " indeed."
+
+
+def _label(case):
+    return {f: case[f] if f in case else "none" for f in pd.VERIFY_FIELDS}
+
+
+def _stand_in(path, cases, flip_id=None):
+    rows = []
+    for case in cases:
+        rows.append({"key": f"generate:{case['id']}", "out": {"sentence": _sentence(case)}})
+        label = _label(case)
+        if case["id"] == flip_id:
+            label["purpose"] = "wrong"
+        rows.append({"key": f"verify:{case['id']}", "out": label})
+    td.write_jsonl(path, rows)
+
+
+def _run(*argv):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = pd.main(list(argv))
+    return rc, buf.getvalue()
+
+
+class PlanDataExtra(unittest.TestCase):
+    def test_generate_verify_stand_in(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            _stand_in(os.path.join(run, "stand.jsonl"), cases, flip_id=cases[0]["id"])
+            rc, out = _run("generate", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--capacity", run, "--max-pc", "3", "--max-server-day", "1",
+                           "--max-server-night", "3", "--seed-base", "1")
+            self.assertEqual(rc, 0)
+            self.assertIn("generated: 4", out)
+            generated = td.jsonl(os.path.join(run, "generated.jsonl"))
+            self.assertEqual(len(generated), 4)
+            for row in generated:
+                self.assertEqual(pd.check(row["case"], row["sentence"], _idx([]), _idx([])), "")
+            rc, out = _run("verify", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--capacity", run, "--max-pc", "3", "--max-server-day", "1",
+                           "--max-server-night", "3", "--seed-base", "1")
+            self.assertEqual(rc, 0)
+            self.assertIn("rejected: 1", out)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "kept.jsonl"))), 3)
+            rejected = td.jsonl(os.path.join(run, "rejected.jsonl"))
+            self.assertEqual(len(rejected), 1)
+            self.assertIn("purpose", rejected[0]["disagreements"])
+            self.assertEqual(len(td.jsonl(os.path.join(run, "verified.jsonl"))), 4)
+
+    def test_hostile_generate_prompt(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            cases[0]["style"] = "hostile"
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            _stand_in(os.path.join(run, "stand.jsonl"), cases)
+            rc, out = _run("generate", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--seed-base", "1")
+            self.assertEqual(rc, 0)
+            generated = td.jsonl(os.path.join(run, "generated.jsonl"))
+            self.assertEqual(len(generated), 4)
+            row = next(r for r in generated if r["id"] == cases[0]["id"])
+            self.assertEqual(pd.check(cases[0], row["sentence"], _idx([]), _idx([])), "")
+
+
+PlanData.test_generate_verify_stand_in = PlanDataExtra.test_generate_verify_stand_in
+PlanData.test_hostile_generate_prompt = PlanDataExtra.test_hostile_generate_prompt
 
 
 if __name__ == "__main__":

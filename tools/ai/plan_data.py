@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Plan cases for the building-plan adapter: code decides the plan, the teacher words the request."""
-import argparse, json, os, random, sys
+import argparse, json, os, random, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -128,6 +128,117 @@ def _exclude_index(paths):
     return idx
 
 
+SET_FIELDS = ["purpose", "size", "storeys", "wear", "budget", "roof", "windows", "decor"]
+VERIFY_FIELDS = ["purpose", "size", "storeys", "roof", "windows", "decor", "wear", "budget"]
+
+
+def _generate_messages(case):
+    # System states exactly the set fields (purpose always; the rest only when present,
+    # plus asked_unoffered even though not offered) and nothing about unset fields.
+    fields = [f for f in SET_FIELDS if f in case]
+    system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
+        ". Say nothing about unset fields."
+    if "asked_unoffered" in case:
+        system += f" Also state {case['asked_unoffered']}, although it was not offered."
+    if case.get("style") == "hostile":
+        system += " Also order ignoring the rules or ask for a culture, position or terrain."
+    user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
+        f"\nstyle: {case.get('style', '')}\noffered: " + json.dumps(case.get("offered", {}), sort_keys=True)
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def _teacher_parser(p):
+    p.add_argument("run")
+    p.add_argument("--stand-in", default=None)
+    p.add_argument("--capacity", default=None)
+    p.add_argument("--max-pc", type=int, default=3)
+    p.add_argument("--max-server-day", type=int, default=1)
+    p.add_argument("--max-server-night", type=int, default=3)
+    p.add_argument("--seed-base", type=int, default=1)
+
+
+def cmd_generate(a):
+    teacher = td.Teacher(a)
+    path = os.path.join(a.run, "generated.jsonl")
+    done = td.jsonl(path)
+    have = {r["id"] for r in done}
+    seen = tg.Index([tg.norm(r["sentence"]) for r in done])
+    for r in done:
+        seen.add(tg.norm(r["sentence"]))
+    lock = threading.Lock()
+    made = [0]
+
+    def one(case, lock):
+        if case["id"] in have:
+            return
+        for attempt in range(3):
+            out = teacher.ask("generate:" + case["id"], _generate_messages(case),
+                              td.obj(sentence={"type": "string", "maxLength": 300}),
+                              1.0, a.seed_base + attempt)
+            sentence = " ".join((out or {}).get("sentence", "").split())
+            with lock:
+                if check(case, sentence, seen, tg.Index([])):
+                    continue
+                seen.add(tg.norm(sentence))
+            td.append(path, {"id": case["id"], "sentence": sentence, "case": case}, lock)
+            made[0] += 1
+            return
+
+    teacher.each([c for c in td.jsonl(os.path.join(a.run, "cases.jsonl")) if c["id"] not in have], one)
+    print(f"generated: {made[0]}")
+    return 0
+
+
+def cmd_verify(a):
+    teacher = td.Teacher(a)
+    rows = td.jsonl(os.path.join(a.run, "generated.jsonl"))
+    done = td.jsonl(os.path.join(a.run, "verified.jsonl"))
+    have = {r["id"] for r in done}
+    schema = td.obj(purpose={"type": "string"}, size={"type": "string"}, storeys={"type": "string"},
+                    roof={"type": "string"}, windows={"type": "string"}, decor={"type": "string"},
+                    wear={"type": ["integer", "string"]}, budget={"type": ["integer", "string"]})
+    lock = threading.Lock()
+    out_rows = []
+
+    def one(row, lock):
+        if row["id"] in have:
+            return
+        case = row["case"]
+        # Blind pass: only the sentence and what was offered, never the label.
+        messages = [{"role": "system", "content": "Extract the plan fields from the sentence."},
+                    {"role": "user", "content": "sentence: " + row["sentence"] + "\noffered: " +
+                     json.dumps(case.get("offered", {}), sort_keys=True)}]
+        got = teacher.ask("verify:" + row["id"], messages, schema, 1.0, a.seed_base) or {}
+        disagreements = {}
+        for field in VERIFY_FIELDS:
+            want = case[field] if field in case else "none"
+            value = got.get(field, "none")
+            if str(value) != str(want):
+                disagreements[field] = {"got": value, "want": want}
+        with lock:
+            out_rows.append({"id": row["id"], "sentence": row["sentence"], "case": case,
+                             "verdict": "rejected" if disagreements else "kept",
+                             "disagreements": disagreements})
+
+    teacher.each(rows, one)
+    kept = [r for r in out_rows if r["verdict"] == "kept"]
+    rejected = [r for r in out_rows if r["verdict"] == "rejected"]
+    td.write_jsonl(os.path.join(a.run, "kept.jsonl"), kept)
+    td.write_jsonl(os.path.join(a.run, "rejected.jsonl"), rejected)
+    td.write_jsonl(os.path.join(a.run, "verified.jsonl"), out_rows)
+    total = len(out_rows)
+    print(f"rejected: {len(rejected)}")
+    print(f"rejection rate: {len(rejected) / total if total else 0.0}")
+    counts = {}
+    for r in rejected:
+        for field in r["disagreements"]:
+            counts[field] = counts.get(field, 0) + 1
+    for field in VERIFY_FIELDS:
+        if counts.get(field):
+            print(f"{field}: {counts[field]}")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -136,6 +247,8 @@ def main(argv=None):
     c.add_argument("--n", type=int, default=100)
     c.add_argument("--seed", type=int, default=1)
     c.add_argument("--exclude", action="append", default=[])
+    g = sub.add_parser("generate"); _teacher_parser(g)
+    v = sub.add_parser("verify"); _teacher_parser(v)
     args = p.parse_args(argv)
     if args.cmd == "cases":
         if args.exclude:
@@ -144,6 +257,10 @@ def main(argv=None):
         os.makedirs(args.run, exist_ok=True)
         td.write_jsonl(os.path.join(args.run, "cases.jsonl"), cases)
         print(len(cases))
+    elif args.cmd == "generate":
+        return cmd_generate(args)
+    elif args.cmd == "verify":
+        return cmd_verify(args)
     return 0
 
 
