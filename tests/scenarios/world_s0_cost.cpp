@@ -172,16 +172,57 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
         if (f) std::fprintf(f, "%s\n", l.c_str());
     };
     double tickN = 0, tickMs = 0, snapN = 0, snapMs = 0;
+    // Frame-split: p50/p99 (ms) for the frame and each named zone, from the same JSON; missing = n/a.
+    struct Split { bool hasP50 = false, hasP99 = false; double p50 = 0, p99 = 0; };
+    std::vector<std::pair<std::string, Split>> splits;
+    bool frameFound = false;
+    Split frameSplit;
+    auto pctOf = [](const std::string& line, const char* key, double& v) {
+        const std::string pat = std::string("\"") + key + "\": ";
+        const size_t p = line.find(pat);
+        if (p == std::string::npos) return false;
+        v = std::atof(line.c_str() + p + pat.size());
+        return true;
+    };
     for (size_t a = 0; a < j.size();) {
         size_t b = j.find('\n', a);
         if (b == std::string::npos) b = j.size();
         const std::string line = j.substr(a, b - a);
         AddZone(line, "s0: tick", tickN, tickMs);
         AddZone(line, "s0: snapshot", snapN, snapMs);
+        if (line.find("\"frame\": {") != std::string::npos) {
+            frameFound = true;
+            frameSplit.hasP50 = pctOf(line, "p50_ms", frameSplit.p50);
+            frameSplit.hasP99 = pctOf(line, "p99_ms", frameSplit.p99);
+        } else if (const size_t n = line.find("\"name\": \""); n != std::string::npos) {
+            const size_t e = line.find('"', n + 9);
+            if (e != std::string::npos) {
+                Split s;
+                s.hasP50 = pctOf(line, "p50_ms", s.p50);
+                s.hasP99 = pctOf(line, "p99_ms", s.p99);
+                splits.push_back({ line.substr(n + 9, e - n - 9), s });
+            }
+        }
         if (line.find("\"frame\": {") != std::string::npos || line.find("s0") != std::string::npos)
             out(line.substr(line.find_first_not_of(' ')));
         a = b + 1;
     }
+    auto one = [&](const char* label, const Split& s) {
+        char buf[128];
+        if (s.hasP50 && s.hasP99) std::snprintf(buf, sizeof(buf), "%s p50 %.2f p99 %.2f", label, s.p50, s.p99);
+        else if (s.hasP50) std::snprintf(buf, sizeof(buf), "%s p50 %.2f p99 n/a", label, s.p50);
+        else if (s.hasP99) std::snprintf(buf, sizeof(buf), "%s p50 n/a p99 %.2f", label, s.p99);
+        else std::snprintf(buf, sizeof(buf), "%s p50 n/a p99 n/a", label);
+        return std::string(buf);
+    };
+    auto zoneSplit = [&](const char* zone) {
+        for (const auto& kv : splits) if (kv.first == zone) return kv.second;
+        return Split{};
+    };
+    out("frame-split " + one("frame", frameSplit) + " | " + one("update", zoneSplit("cpu:game-update")) + " | " +
+        one("render", zoneSplit("cpu:draw-submit")) + " | " + one("gpu", zoneSplit("gpu:frame")) + " | " +
+        one("job-wait", zoneSplit("job-wait")));
+    c.check("frame-split reported", frameFound, "no frame object in profile");
     int moved = 0;
     std::string facts = "river points S0 calls wet " + std::to_string(st.wet) + " of " + std::to_string(st.samples);
     uint64_t ran = 0;
