@@ -7,9 +7,10 @@
 // RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
 // column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
 // (#6025) The drawn surface is not the solved one near a front: it is smoothed over columns on level ground, so a step H there
-// is drawn as a slope, up to 5/16 H off at a column's middle, and reaches up to 1 column past deep water onto dry ground.
-// Every drawn height is between the lowest and highest of the surfaces and grounds within 2 columns, less up to kSinkM.
-// Queries, floating and mass are the solver's: a boat in a front sits where the solved surface is, not the drawn one.
+// is drawn as a slope, up to 5/16 H off at a column's middle. A front's edge is drawn inside its column, as far in as the
+// column's depth is of the depth behind it, so it moves with the depth and not a column at a time (per snapshot: nothing is
+// blended between two). Queries, floating, the camera's under-water test and mass are the solver's: a boat in a front sits
+// where the solved surface is, not the drawn one.
 
 #include "dvec3.h"
 #include "s0snapshot.h"
@@ -31,8 +32,6 @@ constexpr float kMinDepthM = 0.02f; // shallower water is not drawn (as the old 
 constexpr float kJoinM = 0.5f;      // waters this near in height are one (a bank's level, a bend, a step's two waters)
 // (#6025) Drawing only, all GUESS. Columns round a corner are one water across ground this level (s0surface.cpp joined).
 constexpr float kGroundJoinM = 0.5f;
-// Water this deep runs a drawn front one dry column ahead of itself (full at twice this), which tapers to the ground.
-constexpr float kFrontM = 0.25f;
 // How far under the drawn ground the sheet ends at the water's edge on open ground.
 constexpr float kSinkM = 0.15f;
 constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)
