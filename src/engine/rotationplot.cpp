@@ -21,6 +21,7 @@ Rotation::ConsumerSpec RotationPlot_Consumer(PartType t) {
     case PartType::Bearing: return Rotation::kBearing; // (#3839)
     case PartType::Piston: return Rotation::kPiston; // (#5665)
     case PartType::Dynamo: return Rotation::kDynamo; // (#1271 L3)
+    case PartType::Alternator: return Rotation::kAlternator; // (#5966)
     case PartType::SteamLab: return Rotation::kSteamLab; // (#1271 L6)
     case PartType::Bellows: return Rotation::kBellows; // (#1271 L2)
     case PartType::SteamAssembler: return Rotation::kSteamAssembler; // (#1271 L6b-2)
@@ -52,7 +53,7 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
     std::vector<Cell> cells;
     for (const auto& c : fp) cells.push_back({ c.first.x, c.first.y, c.first.z });
     // The local axis, turned by the part's orientation (row-major 3x3).
-    const Int3 local = (part.type == PartType::Millstone || part.type == PartType::SteamLab || part.type == PartType::SteamAssembler) ? Int3{ 0, 1, 0 } : (part.type == PartType::Saw || part.type == PartType::Press || part.type == PartType::Lathe || part.type == PartType::Wiremill || part.type == PartType::TripHammer || part.type == PartType::Mixer || part.type == PartType::RotarySieve || part.type == PartType::RotaryPump || part.type == PartType::BoreholeRig || part.type == PartType::SteamEngine || part.type == PartType::Dynamo || part.type == PartType::Motor || part.type == PartType::Piston) ? Int3{ 1, 0, 0 } : Int3{ 0, 0, 1 };
+    const Int3 local = (part.type == PartType::Millstone || part.type == PartType::SteamLab || part.type == PartType::SteamAssembler) ? Int3{ 0, 1, 0 } : (part.type == PartType::Saw || part.type == PartType::Press || part.type == PartType::Lathe || part.type == PartType::Wiremill || part.type == PartType::TripHammer || part.type == PartType::Mixer || part.type == PartType::RotarySieve || part.type == PartType::RotaryPump || part.type == PartType::BoreholeRig || part.type == PartType::SteamEngine || part.type == PartType::Dynamo || part.type == PartType::Motor || part.type == PartType::Piston || part.type == PartType::SteamTurbine || part.type == PartType::Alternator) ? Int3{ 1, 0, 0 } : Int3{ 0, 0, 1 };
     const int* M = Orientation(part.orient);
     const int w[3] = { M[0] * local.x + M[1] * local.y + M[2] * local.z, M[3] * local.x + M[4] * local.y + M[5] * local.z, M[6] * local.x + M[7] * local.y + M[8] * local.z };
     const int axis = w[0] != 0 ? 0 : w[1] != 0 ? 1 : 2;
@@ -98,6 +99,7 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
                     }
                 }
         if (part.type == PartType::SteamEngine) out.geom = MakeSource(cells, axis, ports, Rotation::kSteamEngine, 0); // (#1271 L3) its speed from its boiler's steam
+        else if (part.type == PartType::SteamTurbine) out.geom = MakeSource(cells, axis, ports, Rotation::kSteamTurbine, 0); // (#5966) likewise, from piped steam
         else if (part.type == PartType::Motor) out.geom = MakeSource(cells, axis, ports, Rotation::kMotor, 0); // its speed from the EU it gets
         else out.geom = MakeConsumer(cells, axis, ports, RotationPlot_Consumer(part.type), false);
         break;
@@ -105,16 +107,17 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
     }
     // (#5636) the speed limit of the parts that carry rotation; sources, machines and drives have none
     Rotation::Limited limited = Rotation::Limited::None;
-    const bool iron = IsIronPart(part);
+    const int metal = IsSteelPart(part) ? 2 : IsIronPart(part) ? 1 : 0; // (#5966)
+    const auto of = [metal](Rotation::Limited wood, Rotation::Limited iron, Rotation::Limited steel) { return metal == 2 ? steel : metal == 1 ? iron : wood; };
     switch (part.type) {
-    case PartType::Shaft: limited = iron ? Rotation::Limited::IronShaft : Rotation::Limited::WoodShaft; break;
-    case PartType::Cogwheel: limited = iron ? Rotation::Limited::IronCog : Rotation::Limited::WoodCog; break;
-    case PartType::LargeCogwheel: limited = iron ? Rotation::Limited::IronLargeCog : Rotation::Limited::WoodLargeCog; break;
-    case PartType::Gearbox: limited = iron ? Rotation::Limited::IronGearbox : Rotation::Limited::WoodGearbox; break;
+    case PartType::Shaft: limited = of(Rotation::Limited::WoodShaft, Rotation::Limited::IronShaft, Rotation::Limited::SteelShaft); break;
+    case PartType::Cogwheel: limited = of(Rotation::Limited::WoodCog, Rotation::Limited::IronCog, Rotation::Limited::SteelCog); break;
+    case PartType::LargeCogwheel: limited = of(Rotation::Limited::WoodLargeCog, Rotation::Limited::IronLargeCog, Rotation::Limited::SteelLargeCog); break;
+    case PartType::Gearbox: limited = of(Rotation::Limited::WoodGearbox, Rotation::Limited::IronGearbox, Rotation::Limited::SteelGearbox); break;
     case PartType::StressGauge: limited = Rotation::Limited::StressGauge; break;
     default: break;
     }
-    const int rpm = iron || part.type == PartType::StressGauge ? Rotation::kIronLimitRpm : Rotation::kWoodLimitRpm;
+    const int rpm = metal == 2 || part.type == PartType::StressGauge ? Rotation::kSteelLimitRpm : metal == 1 ? Rotation::kIronLimitRpm : Rotation::kWoodLimitRpm;
     if (limited != Rotation::Limited::None)
         for (Node& n : out.geom.nodes) { n.limitRpm = rpm; n.limited = limited; }
     return true;
@@ -179,7 +182,7 @@ void RotationPlot::SetSourceRpm(int part, int rpm) {
     if (it == byPart.end()) return;
     const PartType t = parts[it->second].type;
     if (!RotationPlot_FedSource(t)) return;
-    const int cap = t == PartType::WaterWheel ? Rotation::kWaterWheel.rpm : t == PartType::Windmill ? Rotation::kWindmill.rpm : t == PartType::SteamEngine ? Rotation::kSteamEngine.rpm : Rotation::kMotor.rpm;
+    const int cap = t == PartType::WaterWheel ? Rotation::kWaterWheel.rpm : t == PartType::Windmill ? Rotation::kWindmill.rpm : t == PartType::SteamEngine ? Rotation::kSteamEngine.rpm : t == PartType::SteamTurbine ? Rotation::kSteamTurbine.rpm : Rotation::kMotor.rpm;
     sourceRpm[it->second] = std::clamp(rpm, -cap, cap);
 }
 
@@ -243,8 +246,8 @@ std::vector<int> RotationPlot::FreeSourcePermille(const std::vector<int>& loadin
     for (size_t i = 0; i < parts.size(); ++i) {
         const PartType t = parts[i].type;
         if (t == PartType::WaterWheel || t == PartType::Windmill) g.nodes[NodeOf(*this, (int)i)].sourceRpm = sourceRpm[i];
-        else if (t == PartType::HandCrank || t == PartType::SteamEngine || t == PartType::Motor) g.nodes[NodeOf(*this, (int)i)].sourceRpm = 0;
-        else if (t == PartType::Dynamo) g.nodes[NodeOf(*this, (int)i)].running = false; // last tick's flag: only `loading` loads
+        else if (t == PartType::HandCrank || t == PartType::SteamEngine || t == PartType::SteamTurbine || t == PartType::Motor) g.nodes[NodeOf(*this, (int)i)].sourceRpm = 0;
+        else if (t == PartType::Dynamo || t == PartType::Alternator) g.nodes[NodeOf(*this, (int)i)].running = false; // last tick's flag: only `loading` loads
     }
     for (const auto& [part, rpm] : fed)
         if (auto it = byPart.find(part); it != byPart.end()) g.nodes[NodeOf(*this, it->second)].sourceRpm = rpm;
@@ -296,19 +299,21 @@ TEST(RotationPlot, ATurnedPartLandsOnTheCellAskedFor) {
     }
 }
 
-// (#5636) Iron is material 1; any other byte (old worlds hold the build tool's last shape material) is wood.
+// (#5636, #5966) Iron is material 1, steel 2; any other byte (old worlds hold the build tool's last shape material) is wood.
 TEST(RotationPlot, APartsMaterialSetsItsSpeedLimit) {
     const PartType types[] = { PartType::Shaft, PartType::Cogwheel, PartType::LargeCogwheel, PartType::Gearbox };
     for (const PartType t : types)
-        for (const uint8_t material : { 0, 1, 2, 7 }) {
+        for (const uint8_t material : { 0, 1, 2, 3, 7 }) {
             Part p = RotationPlot_PartAt(t, { 0, 0, 0 }, 0);
             p.material = material;
             RotationPartMsg m;
             ASSERT_TRUE(RotationPlot_Describe(p, 0, m));
-            EXPECT_EQ(m.geom.nodes[0].limitRpm, material == 1 ? 256 : 128) << PartName(t) << " material " << (int)material;
-            EXPECT_EQ(std::string(Rotation::LimitedName(m.geom.nodes[0].limited)).substr(0, 4), material == 1 ? "iron" : "wood");
+            EXPECT_EQ(m.geom.nodes[0].limitRpm, material == 2 ? 1024 : material == 1 ? 256 : 128) << PartName(t) << " material " << (int)material;
+            const std::string name = Rotation::LimitedName(m.geom.nodes[0].limited);
+            const std::string prefix = material == 2 ? "steel " : material == 1 ? "iron " : "wooden ";
+            EXPECT_EQ(name.substr(0, prefix.size()), prefix);
         }
-    EXPECT_EQ(Describe(PartType::StressGauge, { 0, 0, 0 }).geom.nodes[0].limitRpm, 256);
+    EXPECT_EQ(Describe(PartType::StressGauge, { 0, 0, 0 }).geom.nodes[0].limitRpm, 1024);
     EXPECT_EQ(Describe(PartType::Millstone, { 0, 0, 0 }).geom.nodes[0].limitRpm, 0) << "machines have none";
 }
 

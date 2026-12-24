@@ -175,7 +175,7 @@ PartType MachineByName(const std::string& n) {
 }
 
 // machines.txt: how each machine is powered.
-enum class Power : uint8_t { None, Fuel, Eu, Generator, Storage, Battery, Rotation, Steam, Engine, Dynamo, Motor, Manual }; // Rotation (#1269): at its shaft's speed; Steam..Motor (#1271 L3): a boiler for engines, a steam engine, a dynamo, an electric motor; Manual (#1271 L2): worked by a player's strikes (the anvil)
+enum class Power : uint8_t { None, Fuel, Eu, Generator, Storage, Battery, Rotation, Steam, Engine, Dynamo, Motor, Manual, Turbine }; // Rotation (#1269): at its shaft's speed; Steam..Motor (#1271 L3): a boiler for engines, a steam engine, a dynamo, an electric motor; Manual (#1271 L2): worked by a player's strikes (the anvil); Turbine (#5966): fed steam through pipes
 struct MachineDef {
     int volts = 0;
     Power power = Power::None;
@@ -217,7 +217,7 @@ void LoadMachineDefs() {
         const std::string& p = cols[2];
         d.power = p == "fuel" ? Power::Fuel : p == "eu" ? Power::Eu : p == "generator" ? Power::Generator
                 : p == "storage" ? Power::Storage : p == "battery" ? Power::Battery : p == "rotation" ? Power::Rotation
-                : p == "steam" ? Power::Steam : p == "engine" ? Power::Engine : p == "dynamo" ? Power::Dynamo : p == "motor" ? Power::Motor : p == "manual" ? Power::Manual : Power::None;
+                : p == "steam" ? Power::Steam : p == "engine" ? Power::Engine : p == "dynamo" ? Power::Dynamo : p == "motor" ? Power::Motor : p == "manual" ? Power::Manual : p == "turbine" ? Power::Turbine : Power::None;
         d.euOut = atoi(cols[3].c_str());
         if (cols.size() > 4) { std::stringstream fs(cols[4]); std::string fuel; while (fs >> fuel) d.fuels.push_back(tables.item(fuel)); }
         if (cols.size() > 5) d.waterPerTick = std::max(0, atoi(cols[5].c_str()));
@@ -576,9 +576,9 @@ static ConduitGraph CableGraph(const std::vector<Int3>& cells, const std::vector
 // touching it, and its ports on that cable network (cable cell, side). Never saved, sent or hashed.
 struct NetLinks { std::vector<Int3> cells; int item = -1, power = -1; std::vector<std::pair<Int3, uint8_t>> ports; };
 
-// (#5966) Something drawing steam through pipes (the turbine, not built yet: only tests make one). `net` is from
+// (#5966) Something drawing steam through pipes: a steam turbine (`machine`; -1: a unit test's own). `net` is from
 // SteamNetFor (-1: none), `ask` the steam it wants a tick, `got` what the last step gave it (over the step's ticks).
-struct SteamUser { int net = -1; long long ask = 0, got = 0; };
+struct SteamUser { int net = -1; long long ask = 0, got = 0; int machine = -1; };
 
 struct PlotSim {
     // (#5966) Steam through pipes, rebuilt by BuildNets; a pipe holds nothing, so none of it is saved or hashed. steamNets:
@@ -1231,7 +1231,7 @@ static void BuildSteamNets(PlotSim& ps, const LayoutMsg& L) {
 
 // (#5966) The steam net a consumer on `cells` draws from, -1 for none. A boiler or steam hatch right against it is a pipe of
 // length zero (the lowest-numbered boiler, as for an engine); else the lowest-numbered touching pipe set that has a boiler.
-[[maybe_unused]] int SteamNetFor(PlotSim& ps, const std::vector<Int3>& cells) { // (the turbine's, not built yet)
+int SteamNetFor(PlotSim& ps, const std::vector<Int3>& cells) {
     const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     int direct = -1, net = -1;
     for (const Int3& c : cells)
@@ -1317,6 +1317,8 @@ static void FinishNets(PlotSim& ps, const LayoutMsg& L) {
                     for (const Int3& c : ps.machines[h].cells) { auto [it, fresh] = boilerAt.emplace(c, (int)i); if (!fresh) it->second = std::min(it->second, (int)i); }
     ps.steamBoilerAt = boilerAt;
     BuildSteamNets(ps, L); // (#5966)
+    for (size_t i = 0; i < ps.machines.size(); ++i)
+        if (Def(ps.machines[i].type).power == Power::Turbine) ps.steamUsers.push_back({ SteamNetFor(ps, ps.machines[i].cells), 0, 0, (int)i });
     for (Machine& m : ps.machines) {
         m.boiler = -1;
         if (Def(m.type).power != Power::Engine) continue;
@@ -2132,7 +2134,11 @@ void RotationStep(PlotSim& ps, int dt) {
     std::vector<long long> asked(ps.machines.size(), 0);
     for (size_t i = 0; i < ps.machines.size(); ++i) asked[i] = (long long)wanting[i] * Rotation::kEngineSteamPerTick * dt;
     std::vector<long long> netAsk(ps.steamNets.size(), 0);
-    for (SteamUser& u : ps.steamUsers) { u.got = 0; if (u.net >= 0) netAsk[u.net] += u.ask * dt; }
+    for (SteamUser& u : ps.steamUsers) {
+        if (u.machine >= 0) u.ask = ps.rot.NetHasLoad(ps.machines[u.machine].part) ? Def(ps.machines[u.machine].type).euOut : 0; // a turbine: only for work, as an engine
+        u.got = 0;
+        if (u.net >= 0) netAsk[u.net] += u.ask * dt;
+    }
     std::vector<std::vector<long long>> netPart(ps.steamNets.size()); // of asked, per net and boiler
     std::vector<std::vector<size_t>> live(ps.steamNets.size());       // per net, its boilers that can burn
     std::vector<long long> spare(ps.machines.size(), 0);
@@ -2191,6 +2197,16 @@ void RotationStep(PlotSim& ps, int dt) {
         ps.rot.SetSourceRpm(m.part, rpm);
         m.status = rpm > 0 ? MachineStatus::Working : m.boiler < 0 ? MachineStatus::NoFuel : !wants ? MachineStatus::NoLoad
                  : ps.machines[m.boiler].status == MachineStatus::NoWater ? MachineStatus::NoWater : MachineStatus::NoFuel;
+    }
+    for (const SteamUser& u : ps.steamUsers) { // (#5966) a turbine's speed is its share of the steam it asks for at full
+        if (u.machine < 0) continue;
+        Machine& m = ps.machines[u.machine];
+        const int rpm = (int)(u.got * Rotation::kSteamTurbine.rpm / std::max(1, Def(m.type).euOut * dt));
+        ps.rot.SetSourceRpm(m.part, rpm);
+        bool dry = false;
+        if (u.net >= 0) for (int b : ps.steamNets[u.net]) dry |= ps.machines[b].status == MachineStatus::NoWater;
+        m.status = rpm > 0 ? MachineStatus::Working : u.net < 0 ? MachineStatus::NoFuel : u.ask <= 0 ? MachineStatus::NoLoad
+                 : dry ? MachineStatus::NoWater : MachineStatus::NoFuel;
     }
     if (ps.rot.empty()) return;
     for (const Machine& m : ps.machines) {
@@ -2830,7 +2846,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                     sources.push_back({ node, empty ? 0LL : (long long)def.euOut * dt }); srcMachine.push_back(mi);
                 }
                 else if (def.power == Power::Dynamo) {
-                    const long long can = (long long)Rotation::kDynamoEuPerTick * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
+                    const long long can = (long long)def.euOut * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
                     sources.push_back({ node, can }); srcMachine.push_back(mi);
                 } else if (def.power == Power::Battery) sources.push_back({ node, (long long)std::min(m.energy, kBatteryRate * dt) }), srcMachine.push_back(-1);
                 else if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) { sinks.push_back({ node, (long long)JobEu(m) * dt }); sinkMachine.push_back(mi); }
@@ -2888,7 +2904,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             Machine& m = ps.machines[mi];
             const MachineDef& def = Def(m.type);
             if (def.power == Power::Dynamo) { // (#1271 L3) EU from its shaft's speed (full at its rated speed), as much as is wanted
-                const long long can = (long long)Rotation::kDynamoEuPerTick * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
+                const long long can = (long long)def.euOut * dt * std::min(1000, ps.rot.ProgressPermille(m.part)) / 1000;
                 long long eu = std::min(can, std::max(0LL, capped + batteryRoom - supply));
                 if (m.canSend >= 0) eu = std::min(eu, m.canSend + batteryRoom);
                 supply += eu;
@@ -2968,7 +2984,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (def.power == Power::Generator && m.status == MachineStatus::Working) ++active;
             continue;
         }
-        if (def.power == Power::Steam || def.power == Power::Engine || def.power == Power::Dynamo) { // (#1271 L3) stepped above
+        if (def.power == Power::Steam || def.power == Power::Engine || def.power == Power::Turbine || def.power == Power::Dynamo) { // (#1271 L3) stepped above
             if (m.status == MachineStatus::Working) ++active;
             continue;
         }
@@ -3371,8 +3387,8 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
     auto fuelOf = [&](int fuel) { auto it = fuelTicks.find(fuel); return it != fuelTicks.end() ? it->second : 200; };
     long long t = t0, logCrafts = 0;
     int segment = 0;
-    // (#5975) Far, shafts turn from water wheels, windmills and the steam engines of a boiler that still has fuel and water
-    // (motors and cranks give nothing). The loads: shaft machines with caps, and dynamos whose cable net has EU machines with caps.
+    // (#5975) Far, shafts turn from water wheels, windmills and the steam engines and turbines (#5966) of a boiler that still
+    // has fuel and water (motors and cranks give nothing). The loads: shaft machines with caps, and dynamos whose cable net has EU machines with caps.
     std::vector<int> loadParts, freePermille(nm, 0), loadedPermille;
     // (#6009) Motors with a measured shaft machine on their net draw from their cables and turn it. Never on a shaft that
     // also loads a dynamo (near that breaks even at best), so far no motor -> dynamo cycle exists.
@@ -3394,12 +3410,19 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
         if (power == Power::Dynamo && m.euCap > 0) for (const SumMotor& mo : motors) load |= ps.machines[mo.mi].powerNet == m.powerNet;
         if (load) loadParts.push_back(m.part);
     }
-    // The steam engines on a loaded net, each with its boiler (a large boiler gives nothing far).
+    // The steam engines and turbines on a loaded net, each with its boiler (a large boiler gives nothing far). (#5966) A
+    // turbine takes the first boiler of its steam net: with more boilers on that net it gets less far than near, never more.
     std::vector<std::pair<int, int>> engines, fed, solved; // (engine part, boiler), (engine part, rpm)
-    for (const Machine& m : ps.machines) {
-        if (Def(m.type).power != Power::Engine || m.boiler < 0 || Def(ps.machines[m.boiler].type).power != Power::Steam) continue;
-        const int net = ps.rot.NetId(m.part);
-        for (int part : loadParts) if (net >= 0 && ps.rot.NetId(part) == net) { engines.push_back({ m.part, m.boiler }); break; }
+    auto addEngine = [&](int part, int boiler) {
+        const int net = ps.rot.NetId(part);
+        for (int load : loadParts) if (net >= 0 && ps.rot.NetId(load) == net) { engines.push_back({ part, boiler }); break; }
+    };
+    for (const Machine& m : ps.machines)
+        if (Def(m.type).power == Power::Engine && m.boiler >= 0 && Def(ps.machines[m.boiler].type).power == Power::Steam) addEngine(m.part, m.boiler);
+    for (const SteamUser& u : ps.steamUsers) {
+        if (u.machine < 0 || u.net < 0) continue;
+        for (int b : ps.steamNets[u.net])
+            if (Def(ps.machines[b].type).power == Power::Steam) { addEngine(ps.machines[u.machine].part, b); break; }
     }
     std::vector<int> wanting(nm, 0), boilers;
     for (const auto& [part, b] : engines) if (wanting[b]++ == 0) boilers.push_back(b);
@@ -3443,7 +3466,8 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             if (mo.on) fed.push_back({ ps.machines[mo.mi].part, Rotation::kMotor.rpm });
         }
         for (const auto& [part, b] : engines)
-            if (ps.machines[b].heat >= kHeatMax && std::binary_search(firing.begin(), firing.end(), b)) fed.push_back({ part, Rotation::kSteamEngine.rpm / wanting[b] });
+            if (ps.machines[b].heat >= kHeatMax && std::binary_search(firing.begin(), firing.end(), b)) // (each asks a boiler's full output)
+                fed.push_back({ part, (ps.machines[ps.byPart.at(part)].type == PartType::SteamTurbine ? Rotation::kSteamTurbine.rpm : Rotation::kSteamEngine.rpm) / wanting[b] });
         if (!loadParts.empty() && (segment == 0 || fed != solved)) {
             solved = fed;
             loadedPermille = ps.rot.FreeSourcePermille(loadParts, fed);
@@ -3484,7 +3508,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             const Machine& m = ps.machines[mi];
             const MachineDef& def = Def(m.type);
             if (def.power == Power::Dynamo) { // (#5975) no fuel of its own: what was measured, at most what its shaft turns now
-                if (m.euCap > 0 && freePermille[mi] > 0) gens.push_back({ mi, std::min(m.euCap * kFix / kCapTicks, (long long)Rotation::kDynamoEuPerTick * freePermille[mi] * (kFix / 1000)) });
+                if (m.euCap > 0 && freePermille[mi] > 0) gens.push_back({ mi, std::min(m.euCap * kFix / kCapTicks, (long long)def.euOut * freePermille[mi] * (kFix / 1000)) });
                 continue;
             }
             if (def.power == Power::Generator) {
@@ -6262,7 +6286,7 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
     auto next = [&](int n) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (int)(rng % (uint32_t)n); };
     constexpr int kSlotsX = 8, kSlots4 = kSlotsX * 3, kW = 20, kD = 13;
     const PartType kinds[] = { PartType::Generator, PartType::Macerator, PartType::Chest, PartType::Boiler, PartType::SteamEngine,
-                               PartType::Bellows, PartType::Bloomery, PartType::Battery, PartType::RuinCache };
+                               PartType::Bellows, PartType::Bloomery, PartType::Battery, PartType::SteamTurbine, PartType::Alternator, PartType::RuinCache };
     struct Slot { bool present = false; int part = 0, turn = 0; PartType type = PartType::Chest; };
     std::array<Slot, kSlots4> slots{};
     int nextPart = 10;
@@ -6272,7 +6296,7 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
     auto place = [&](int s) {
         Slot& sl = slots[s];
         sl.present = true; sl.part = next(3) == 0 && sl.part ? sl.part : nextPart++; sl.turn = next(3);
-        sl.type = kinds[next(next(12) == 0 ? 9 : 8)];
+        sl.type = kinds[next(next(12) == 0 ? 11 : 10)];
     };
     for (int s = 0; s < kSlots4; ++s) if (next(4) != 0) place(s);
     std::set<std::pair<int, int>> cable, conveyor;
@@ -6313,7 +6337,7 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
     ApplyLayout(layout(1, 1));
     netsAlwaysFull = true; ApplyLayout(layout(2, 1)); netsAlwaysFull = false;
     const long patched0 = Factory_LayoutStats().netsPatched;
-    long long items = 0, powered = 0, fed = 0, nodes = 0;
+    long long items = 0, powered = 0, fed = 0, nodes = 0, piped = 0;
     int gaveUp = 0, resumed = 0;
     bool overlapGaveUp = false;
     for (int step = 0; step < 600; ++step) {
@@ -6365,6 +6389,11 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
             ASSERT_TRUE(x.a == y.a && x.b == y.b && x.capacity == y.capacity && x.length == y.length) << step;
         }
         ASSERT_EQ(a.machines.size(), b.machines.size()) << step;
+        ASSERT_EQ(a.steamUsers.size(), b.steamUsers.size()) << step; // (#5966) turbines
+        for (size_t i = 0; i < a.steamUsers.size(); ++i) {
+            ASSERT_TRUE(a.steamUsers[i].machine == b.steamUsers[i].machine && a.steamUsers[i].net == b.steamUsers[i].net) << step;
+            piped += a.steamUsers[i].net >= 0;
+        }
         nodes += (long long)a.powerGraph.nodes.size();
         int buckets = 0;
         for (size_t i = 0; i < a.machines.size(); ++i) {
@@ -6392,7 +6421,7 @@ TEST(Factory, PatchedNetworksEqualAFullRebuild) {
     }
     EXPECT_GT(Factory_LayoutStats().netsPatched - patched0, 300) << "most edits keep the cables and conveyors";
     EXPECT_GT(items, 1000); EXPECT_GT(powered, 1000); EXPECT_GT(fed, 50); EXPECT_GT(nodes, 1000);
-    EXPECT_GT(gaveUp, 5); EXPECT_GT(resumed, 5);
+    EXPECT_GT(gaveUp, 5); EXPECT_GT(resumed, 5); EXPECT_GT(piped, 10);
     plots.clear(); plotIndexDirty = true; refunds.clear();
 }
 
@@ -6699,7 +6728,7 @@ TEST(Factory, AShaftSpeedLimitSlowsAFarPlotAsItDoesANearOne) {
 // (#5975) Shaft and boiler power far from every player: a plot measured near, then advanced by rates, may not make
 // anything its source could not. kind: what drives the machine.
 namespace {
-enum class FarDrive { BoilerDynamo, BoilerPress, CrankPress, WindmillPress, BoilerPump, MotorPress, DynamoMotorPress, MotorLoop, MotorMills };
+enum class FarDrive { BoilerDynamo, BoilerPress, CrankPress, WindmillPress, BoilerPump, TurbinePress, MotorPress, DynamoMotorPress, MotorLoop, MotorMills };
 // Supplied: pipes top the tank up every 10 s. FuelGone / WaterGone: taken away before going far. OneCoal: one item of fuel
 // left. NoPipes: the tank alone. (#6009) MotorPress and MotorLoop have a generator, not a boiler: FuelGone takes its coal.
 enum class FarCase { Supplied, FuelGone, WaterGone, OneCoal, NoPipes };
@@ -6734,6 +6763,9 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full, int supplyEu = -1) {
     if (kind == FarDrive::BoilerDynamo || kind == FarDrive::BoilerPress || kind == FarDrive::BoilerPump || kind == FarDrive::DynamoMotorPress) {
         boiler = add(PartType::Boiler, { 0, 0, 0 });
         add(PartType::SteamEngine, { 2, 0, 0 });
+    } else if (kind == FarDrive::TurbinePress) {
+        boiler = add(PartType::Boiler, { 0, 0, 0 });
+        add(PartType::SteamTurbine, { 2, 0, 0 }); // (against the boiler: a pipe of length zero)
     } else if (motor) gen = add(PartType::Generator, { 0, 0, 0 });
     else if (kind == FarDrive::CrankPress) crank = add(PartType::HandCrank, { 3, 0, 0 }, xAxis);
     else mill = add(PartType::Windmill, { 3, 0, 0 }, xAxis);
@@ -6836,7 +6868,7 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full, int supplyEu = -1) {
 }
 
 TEST(Factory, AFarBoilerDrivesAShaftAndADynamoNoMoreThanTheFullSim) {
-    for (const FarDrive kind : { FarDrive::BoilerDynamo, FarDrive::BoilerPress }) {
+    for (const FarDrive kind : { FarDrive::BoilerDynamo, FarDrive::BoilerPress, FarDrive::TurbinePress }) {
         const FarRun full = RunFarDrive(kind, FarCase::Supplied, true), far = RunFarDrive(kind, FarCase::Supplied, false);
         EXPECT_GT(full.made, 0);
         EXPECT_LE(far.made, full.made);
@@ -6848,7 +6880,7 @@ TEST(Factory, AFarBoilerDrivesAShaftAndADynamoNoMoreThanTheFullSim) {
 }
 
 TEST(Factory, AFarBoilerWithoutFuelOrWaterGivesNothing) {
-    for (const FarDrive kind : { FarDrive::BoilerDynamo, FarDrive::BoilerPress }) {
+    for (const FarDrive kind : { FarDrive::BoilerDynamo, FarDrive::BoilerPress, FarDrive::TurbinePress }) {
         for (const FarCase fc : { FarCase::FuelGone, FarCase::WaterGone }) {
             const FarRun far = RunFarDrive(kind, fc, false);
             EXPECT_EQ(far.made, 0);
@@ -10680,7 +10712,7 @@ TEST(Factory, ALargeBoilerWithoutWaterCoolsAndItsEnginesStop) {
     MbReset();
 }
 
-// (#5966) Steam through pipes. A consumer is a SteamUser (the turbine is not built yet).
+// (#5966) Steam through pipes. These consumers are a test's own SteamUser (no machine).
 namespace {
 struct SteamRig {
     LayoutMsg L{};
@@ -10944,6 +10976,70 @@ TEST(Factory, SteamPipesResumeAfterALoad) {
     SteamDraw(*ps, { 3, 0, 0 });
     SteamRun(*ps, 1);
     EXPECT_EQ(ps->steamUsers[0].got, 8);
+    MbReset();
+}
+
+// (#5966) The turbine and alternator: boiler, pipes, turbine, alternator face to face, cables, two MV electrolyzers (64 EU a
+// tick each). An engine against the same boiler, at work, halves the turbine's steam: 512 RPM and half the EU.
+TEST(Factory, APipedTurbineDrivesAnAlternatorAtMvAndSharesItsBoiler) {
+    LoadRecipes();
+    MbReset();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 93; L.version = 1;
+    int part = 0;
+    auto add = [&](PartType t, Int3 at) {
+        const Part pt = RotationPlot_PartAt(t, at, 0);
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(pt, fp);
+        std::vector<Int3> cells;
+        for (const auto& c : fp) cells.push_back(c.first);
+        L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        RotationPartMsg rm;
+        if (RotationPlot_Describe(pt, part, rm)) L.rotation.push_back(rm);
+        return part++;
+    };
+    const int boiler = add(PartType::Boiler, { 0, 0, 0 });
+    const int turbine = add(PartType::SteamTurbine, { 4, 0, 0 }), alternator = add(PartType::Alternator, { 6, 0, 0 });
+    const int a = add(PartType::Electrolyzer, { 9, 0, 0 }), b = add(PartType::Electrolyzer, { 8, 0, 2 });
+    L.pipes = { { 2, 0, 0 }, { 3, 0, 0 } };
+    // (a cable path carries 32 EU a tick: four cells on the alternator's face)
+    L.cables = { { 8, 0, 0 }, { 8, 1, 0 }, { 8, 0, 1 }, { 8, 1, 1 } };
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(7, 93); ASSERT_TRUE(ps);
+    auto M = [&](int p) -> Machine& { return ps->machines[ps->byPart.at(p)]; };
+    SteamFire(*ps, boiler);
+    int buckets = 0;
+    for (const int e : { a, b }) InsertInto(M(e), tables.item("bauxite_dust"), 64, false, buckets);
+    SteamRun(*ps, 20);
+    ASSERT_EQ(ps->powerNets.size(), 1u);
+    EXPECT_EQ(ps->powerNets[0].voltage, 128);
+    EXPECT_EQ(std::abs(ps->rot.SpeedMilli(turbine)), 1024000);
+    EXPECT_EQ(ps->rot.ProgressPermille(alternator), 1000);
+    EXPECT_EQ(ps->powerNets[0].supply, 128) << "the alternator's rated EU a tick";
+    EXPECT_EQ(M(turbine).status, MachineStatus::Working);
+    const int water = M(boiler).water;
+    SteamRun(*ps, 10);
+    EXPECT_EQ(M(boiler).water, water - 10) << "one boiler's whole output";
+
+    // an engine on the boiler's far side, with a press to work: the steam is split by what each asks
+    const int engine = add(PartType::SteamEngine, { 0, 0, 2 }), press = add(PartType::Press, { 2, 0, 2 });
+    ++L.version;
+    ApplyLayout(L);
+    ps = FindPlot(7, 93); ASSERT_TRUE(ps);
+    InsertInto(M(press), tables.item("iron_ingot"), 64, false, buckets);
+    SteamRun(*ps, 20);
+    EXPECT_EQ(std::abs(ps->rot.SpeedMilli(engine)), 32000);
+    EXPECT_EQ(std::abs(ps->rot.SpeedMilli(turbine)), 512000);
+    EXPECT_EQ(ps->powerNets[0].supply, 64) << "linear below the rated speed";
+
+    L.pipes = { { 2, 0, 0 } }; // the turbine's line is broken
+    ++L.version;
+    ApplyLayout(L);
+    ps = FindPlot(7, 93); ASSERT_TRUE(ps);
+    SteamRun(*ps, 5);
+    EXPECT_EQ(ps->rot.SpeedMilli(turbine), 0);
+    EXPECT_EQ(M(turbine).status, MachineStatus::NoFuel);
+    EXPECT_EQ(ps->powerNets[0].supply, 0);
     MbReset();
 }
 
