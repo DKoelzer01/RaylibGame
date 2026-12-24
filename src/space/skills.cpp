@@ -464,6 +464,42 @@ double Skills_InfiniteBonus(double maxBonus, int rank) {
     return rank <= 0 ? 0.0 : maxBonus * (1.0 - std::pow(0.97, (double)rank));
 }
 
+std::string Skills_RankText(const PerkDef& p, int rank) {
+    if (p.kind != PerkKind::Infinite) return "rank " + std::to_string(rank) + "/" + std::to_string(p.ranks);
+    std::string out = "rank " + std::to_string(rank);
+    char buf[32];
+    for (size_t i = 0; i < p.effects.size(); ++i) {
+        snprintf(buf, sizeof(buf), "%s%+.1f%%", i == 0 ? "  " : ", ", 100.0 * Skills_InfiniteBonus(p.effects[i].second, rank));
+        out += buf;
+    }
+    return out;
+}
+
+std::string Skills_CostText(const PerkDef& p) {
+    const std::string cost = std::to_string(p.cost) + (p.cost == 1 ? " point a rank, " : " points a rank, ");
+    if (p.kind == PerkKind::Infinite) return cost + "no rank cap";
+    return cost + std::to_string(p.ranks) + (p.ranks == 1 ? " rank" : " ranks");
+}
+
+std::vector<std::string> Skills_SlotCandidates(const SkillState& s, const std::string& skill, Loadout l) {
+    std::vector<std::string> out;
+    if (Skills_LoadoutOf(skill) != l) return out;
+    for (const PerkDef& p : Skills_Perks()) {
+        auto it = s.ranks.find(p.id);
+        if (p.skill == skill && p.kind == PerkKind::Keystone && it != s.ranks.end() && it->second > 0 && !Skills_IsSlotted(s, p.id)) out.push_back(p.id);
+    }
+    return out;
+}
+
+float Skills_NodeHeight(float fontPx, float descPx, int footerRows) { // pad 0.4, name line 1.25, footer rows 0.8 * 1.15, pad 0.4 (font heights)
+    return std::max(5.0f * fontPx, (0.4f + 1.25f + (float)footerRows * 0.8f * 1.15f + 0.4f) * fontPx + descPx);
+}
+
+SkillsFooter Skills_Footer(float fontPx, float innerW, float statusW, float rankW) {
+    const bool stacked = statusW + 0.4f * fontPx + rankW > innerW;
+    return { stacked ? 2 : 1, stacked ? 0.8f * 1.15f * fontPx : 0.0f, std::max(0.0f, innerW - rankW) };
+}
+
 bool Skills_SynergyActive(const SkillState& s, const SynergyDef& y) {
     return Skills_Level(s, y.skill[0]) >= y.level && Skills_Level(s, y.skill[1]) >= y.level;
 }
@@ -1038,6 +1074,65 @@ kind keen passive
 effect keen dmg 0.1
 )";
 struct SkillsLoadoutTest : ::testing::Test { void SetUp() override { ASSERT_TRUE(Skills_LoadText(kTestLoadouts)); } };
+}
+
+TEST_F(SkillsLoadoutTest, SlotCandidatesSitUnderTheirOwnLoadout) { // (#3379)
+    SkillState s;
+    s.ranks["duellist"] = 1; s.ranks["reaver"] = 1; s.ranks["vein"] = 1;
+    EXPECT_EQ(Skills_SlotCandidates(s, "blades", Loadout::Combat), (std::vector<std::string>{ "duellist", "reaver" }));
+    EXPECT_TRUE(Skills_SlotCandidates(s, "blades", Loadout::Work).empty()) << "a combat keystone is never a Work candidate";
+    EXPECT_EQ(Skills_SlotCandidates(s, "mining", Loadout::Work), (std::vector<std::string>{ "vein" }));
+    EXPECT_TRUE(Skills_SlotCandidates(s, "mining", Loadout::Combat).empty());
+    ASSERT_TRUE(Skills_Slot(s, "duellist"));
+    EXPECT_EQ(Skills_SlotCandidates(s, "blades", Loadout::Combat), (std::vector<std::string>{ "reaver" }));
+    s.ranks.erase("reaver");
+    EXPECT_TRUE(Skills_SlotCandidates(s, "blades", Loadout::Combat).empty()) << "not learnt";
+}
+
+TEST(SkillsText, InfinitePerksShowRankAndBonusNotACap) { // (#3379)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk keen blades 1 1 3 "Keen" "x"
+perk inf blades 6 1 1 "Inf" "x"
+kind inf infinite
+effect inf blade_dmg 0.15
+perk infw blades 6 2 1 "InfW" "x"
+kind infw infinite
+effect infw wear -0.15
+)"));
+    EXPECT_EQ(Skills_RankText(*Skills_FindPerk("keen"), 2), "rank 2/3");
+    EXPECT_EQ(Skills_RankText(*Skills_FindPerk("inf"), 0), "rank 0  +0.0%");
+    EXPECT_EQ(Skills_RankText(*Skills_FindPerk("inf"), 10), "rank 10  +3.9%");
+    EXPECT_EQ(Skills_RankText(*Skills_FindPerk("infw"), 10), "rank 10  -3.9%");
+    EXPECT_EQ(Skills_CostText(*Skills_FindPerk("keen")), "1 point a rank, 3 ranks");
+    EXPECT_EQ(Skills_CostText(*Skills_FindPerk("inf")), "1 point a rank, no rank cap");
+    EXPECT_EQ(Skills_CostText(*Skills_FindPerk("infw")), "2 points a rank, no rank cap");
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+}
+
+TEST(SkillsText, NodeHeightFitsTheWholeDescription) { // (#3379) tiles grew from a fixed 5 font heights, which clipped a third line
+    const float fh = 20.0f, line = 0.85f * fh;
+    EXPECT_FLOAT_EQ(Skills_NodeHeight(fh, line), 100.0f) << "short text: the old height";
+    for (int lines = 1; lines <= 6; ++lines) {
+        const float h = Skills_NodeHeight(fh, lines * line);
+        const float room = h - (0.4f + 0.8f * 1.15f) * fh - (0.4f + 1.25f) * fh; // the clip bottom less the text's top, as gameui draws
+        EXPECT_GE(room + 1e-3f, lines * line) << lines << " lines";
+    }
+}
+
+TEST(SkillsText, FooterStateAndRankNeverOverlap) { // (#3379) "locked" was cut to "loc" by the rank text
+    const float fh = 20.0f, inner = 150.0f;
+    for (float statusW : { 0.0f, 40.0f, 80.0f, 140.0f }) {
+        for (float rankW : { 30.0f, 60.0f, 110.0f }) {
+            const SkillsFooter f = Skills_Footer(fh, inner, statusW, rankW);
+            EXPECT_FLOAT_EQ(f.rankX + rankW, inner) << "right-aligned";
+            if (f.rows == 1) EXPECT_LT(statusW, f.rankX) << statusW << " " << rankW;
+            else EXPECT_GE(f.statusUp, 0.8f * fh) << "a whole text line above the rank";
+        }
+    }
+    EXPECT_EQ(Skills_Footer(fh, inner, 40.0f, 60.0f).rows, 1);
+    EXPECT_EQ(Skills_Footer(fh, inner, 80.0f, 110.0f).rows, 2);
+    EXPECT_NEAR(Skills_NodeHeight(fh, 80.0f, 2) - Skills_NodeHeight(fh, 80.0f, 1), 0.8f * 1.15f * fh, 1e-3f) << "the second row has its own room";
 }
 
 TEST_F(SkillsLoadoutTest, SlotCountsAndRules) {
