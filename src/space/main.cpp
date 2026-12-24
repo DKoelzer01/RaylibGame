@@ -2177,6 +2177,7 @@ int main(int argc, char** argv)
     bool hostLoaded = false;
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
+        s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
