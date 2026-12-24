@@ -1039,7 +1039,7 @@ void Cells::passLimit(int j) {
             w = std::min(share[b] + fb, share[c] + fc) - std::max(share[b], share[c]);
             if (w <= 0) return;
         }
-        if (fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
+        if (!sideways && fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;
