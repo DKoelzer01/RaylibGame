@@ -473,7 +473,6 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             v.x += 0.25f * corner[q * 4 + k].x;
             v.y += 0.25f * corner[q * 4 + k].y;
         }
-        const float running = movingAt(std::hypot(c.velX, c.velY));
         const float running = onward[q] * onward[q]; // squared: at part speed its corners are only part of the way too
         v.x += running * (((float)(q % nx) + 0.5f) * s.cellM - v.x);
         v.y += running * (((float)(q / nx) + 0.5f) * s.cellM - v.y);
