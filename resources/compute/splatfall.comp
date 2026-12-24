@@ -47,7 +47,8 @@ void main() {
         vec3 n;
         float d = rock(p, n);
         float w = clamp(1.0 - (d - kSkinM) / (kWetM - kSkinM), 0.0, 1.0);
-        v -= n * (kAdhere / h * w * uDt);
+        float steep = 1.0 - max(n.z, 0.0);
+        v -= n * (kAdhere / h * w * steep * steep * uDt);
         v.z -= kGravity * uDt;
         float rate = w * min(kFriction / h, kMaxFrictionRate);
         if (rate > 0.0) {

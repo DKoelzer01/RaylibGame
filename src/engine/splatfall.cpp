@@ -62,7 +62,9 @@ void Step(Point& p, const Field& f, float dt) {
     float d = f.Sample(p.px, p.py, p.pz, n);
     const float h = std::max(p.filmM, kMinFilmM);
     const float w = std::clamp(1.0f - (d - kSkinM) / (kWetM - kSkinM), 0.0f, 1.0f);
-    const float adhere = kAdhere / h * w;
+    // Only where gravity would pull the water off: on rock facing up it lies anyway, and a pull there would pin it in a corner.
+    const float steep = 1.0f - std::max(n[2], 0.0f);
+    const float adhere = kAdhere / h * w * steep * steep;
     p.vx -= n[0] * adhere * dt;
     p.vy -= n[1] * adhere * dt;
     p.vz -= (kGravity + n[2] * adhere) * dt;
