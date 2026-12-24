@@ -105,6 +105,7 @@ enum class PartType : uint8_t {
     Bearing,                                                           // (#3839) a contraption drive that turns what is in front of it (appended)
     GantryShaft,                                                       // (#3839) the gantry's rail: a shaft a carriage rides along (appended)
     GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
+    SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }

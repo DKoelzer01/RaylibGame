@@ -1254,12 +1254,13 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             if (cleared) continue;
             const uint64_t id = PlantId(key, ci * kCells + cj);
             out.builtAt = now;
+            bool young = false; // (#6060) regrowing
             if (auto it = removed.find(id); it != removed.end()) {
                 // Chopped / harvested: gone for kRegrowDelay, then a sapling growing to full size.
                 const double age = now - it->second - kRegrowDelay;
                 if (age < 0.0) { out.regrowing = true; continue; }
                 const float growth = (float)std::clamp(age / kRegrowTime, 0.15, 1.0);
-                if (growth < 1.0f) out.regrowing = true;
+                if (growth < 1.0f) out.regrowing = young = true;
                 scale *= growth;
             }
             // Sink the base a little; (#1995 phase 3) stones by their size: 0.15 m buried pebbles whole, a boulder sits deeper.
@@ -1277,7 +1278,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             const VariantMesh& vm = Variant(mesh);
             if (vm.trunkRadius > 0.0f) {
                 out.trunks.push_back({ p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale });
-                out.plants.push_back({ id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, v });
+                out.plants.push_back({ id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, v, young });
             } else {
                 // Bushes and stones: height and radius from the class's mesh (#1995 phase 3: a pebble to a 3 m thicket).
                 const VariantBounds& vb = BoundsOf(v);
@@ -1317,7 +1318,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             di->ids[mesh].push_back(pt.id);
             const VariantMesh& vm = Variant(mesh);
             out.trunks.push_back({ p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale });
-            out.plants.push_back({ pt.id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, v });
+            out.plants.push_back({ pt.id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, v, growth < 1.0f });
         }
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh)
         if (!di->inst[mesh].empty()) di->meshes.push_back((uint16_t)mesh);
