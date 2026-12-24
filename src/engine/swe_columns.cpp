@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <chrono>
+#include <cstdio>
 
 namespace swe {
 
@@ -232,6 +234,10 @@ int64_t Hybrid::pourAroundUm(int i, int j, int64_t um) {
 
 ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     ColumnsDone done;
+    const auto T0 = std::chrono::steady_clock::now();
+    double mk[6] = {0,0,0,0,0,0};
+    auto ms = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count(); };
+    const uint64_t rb0 = nRebuild;
     const int nx = g.nx(), ny = g.ny(), nz = terr.nz;
     const int64_t cell = (int64_t)c3.cellMm * 1000, wet = mask.config().wetUm;
     std::map<size_t, RockRuns> want;                     // by column: the order of the list does not matter
@@ -271,6 +277,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (want.empty()) return done;
     }
 
+    mk[0] = ms();
     // 2. the rock, and what is kept of it per column. A tile without a block keeps the probes it had (as setSourceMm3s)
     std::vector<uint8_t> edited((size_t)nx * ny, 0);
     std::map<size_t, int64_t> levels, oldBed;            // before the edit
@@ -307,6 +314,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         return false;
     }), spare.end());
 
+    mk[1] = ms();
     // 3. each column: its water stays where it was, but for what the rock takes the place of
     std::map<size_t, int64_t> out;
     std::vector<uint8_t> redo(boxes.size(), 0);
@@ -328,6 +336,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (um > 0) out[q] = um;
         done.movedUm += um;
     }
+    mk[2] = ms();
     // a box whose edge opened or shut: the same cells with new ports
     std::vector<Box> old;
     for (size_t b = boxes.size(); b-- > 0;)
@@ -343,6 +352,8 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     std::sort(boxes.begin(), boxes.end(), [](const Box& p, const Box& q) { return p.r.y0 != q.r.y0 ? p.r.y0 < q.r.y0 : p.r.x0 < q.r.x0; });
     if (sources || !old.empty()) applySources();
 
+    mk[3] = ms();
+    const size_t nOld = old.size();
     // 4. group by group of touching edited columns: the water pushed out, and the event
     std::vector<uint8_t> seen((size_t)nx * ny, 0);
     for (const auto& w : want) {
@@ -370,6 +381,8 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (touches || um > 0) mask.receiveEvent(tickN, x0, y0, x1, y1, 0);
     }
     done.changed = (int)want.size();
+    mk[4] = ms();
+    if (mk[4] > 1.0 || nOld) printf("SCPROF n=%zu shut=%d tiles=%zu rebuilds=%d redo=%zu boxes=%zu pre=%.2f rock=%.2f cols=%.2f redoT=%.2f spread=%.2f total=%.2f\n", want.size(), done.shut, tiles.size(), (int)(nRebuild - rb0), nOld, boxes.size(), mk[0], mk[1]-mk[0], mk[2]-mk[1], mk[3]-mk[2], mk[4]-mk[3], mk[4]);
     return done;
 }
 
