@@ -238,7 +238,10 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 int32_t carved = 0;
                 for (; q < W - 1 && crosses(col[at(s, q, 0)], in[s]); ++q) {
                     comes |= goes(col[at(s, q, 0)], in[s]);
-                    dry = dry && !fed[at(s, q, 0)];
+                    dry = dry && !fed[at(s, q, 0)] && std::none_of(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& o) { // nor where one came in
+                        const int k = (int)at(s, q, 0);
+                        return std::max(std::abs(o.i - k % W), std::abs(o.j - k / W)) <= W / 8;
+                    });
                     rate = std::max(rate, col[at(s, q, 0)].riverMm3s);
                     carved = std::max(carved, col[at(s, q, 0)].carvedUm);
                 }
@@ -1724,6 +1727,18 @@ TEST(S0Sites, ASecondRiverAtASlantHasItsInflow) {
     s.update(96, 96);
     ASSERT_NE(s.window(), nullptr);
     EXPECT_NEAR((double)s.sourceRateMm3s(), 2.0 * (double)s0sites::InflowMm3s(6000, 500000, 5000), 1e7);
+    Site one(Small(), std::make_shared<FnSource>([](int i, int j) { // one river alone, at a slant to both sides it crosses: one source
+        Column c = Ground(6000000);
+        if (std::abs(2 * j + i - 256) > 7) return c;
+        c = River(0, 512)(0, 100);
+        c.bedUm += (512 - i) * 5000;
+        c.flow = Flow::East;
+        c.cross = Flow::South;
+        return c;
+    }));
+    one.update(96, 96);
+    ASSERT_NE(one.window(), nullptr);
+    EXPECT_NEAR((double)one.sourceRateMm3s(), (double)s0sites::InflowMm3s(6000, 500000, 5000), 1e7);
 }
 
 TEST(S0Sites, NoOutletWithoutAnInflow) {
