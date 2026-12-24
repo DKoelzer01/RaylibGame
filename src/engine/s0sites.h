@@ -10,10 +10,12 @@
 // the job before the swap: the whole window when it is the first, else only the strip that came in (SettleStrip).
 // Water volume is exact. Single player only (NetRole::Offline).
 //
-// The window's edge (#6047): the store does not flow, but after each tick a column of the window's outer ring with no river
-// evens its surface with the column just outside, both ways, at most to level: flood water goes into the store's columns
-// and comes back from them. No waves or momentum cross, and the water goes no further than that one column until the window
-// moves. A column outside that was never visited has its generated water, and is visited once water moves.
+// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring with no river
+// evens its surface with the water outside, both ways, at most to level. What leaves goes downhill from the column just
+// outside to the lowest connected columns (a hollow, standing water, or kBasinCols columns), no further than kEdgeReach
+// columns from the window; reaching a generated river or the sea it is sunk (and the sea gives it back). That water
+// outside is kept level and its level is what the ring is compared with. No waves or momentum cross. A column outside that
+// was never visited has its generated water, and is visited once its water changes.
 //
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
 // column's water; the rest is COUNTED, an integer per column (a stored column's total includes it). The simulated column
@@ -50,6 +52,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <queue>
 #include <vector>
 
 class JobSystem;
@@ -60,9 +63,10 @@ constexpr int kChunk = 64; // columns a side of a ColumnSource chunk
 constexpr int64_t kRoomUm = 4000000;   // a floor is set this far under the cap: room for drops and waves
 constexpr int64_t kSlackUm = 10000000; // and lowered once the water over it is this much less than it was set for
 constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds for new floors: waves cross the thresholds
-// (#6047) The surfaces across the window's edge differ by at least this before water moves (GUESSES): beside a column
-// generated dry, and beside generated water, where waves stand.
-constexpr int64_t kEvenDryUm = 20000, kEvenWetUm = 100000;
+// (#6047) The window's edge (GUESSES): water moves once the surfaces differ by this; how far from the window it goes and how
+// many columns one level water outside holds; and what one tick may add to those and walk downhill, so no step is long.
+constexpr int64_t kEvenUm = 20000;
+constexpr int kEdgeReach = 64, kBasinCols = 4096, kJoinsPerTick = 256, kWalkPerTick = 1024;
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 
@@ -110,6 +114,7 @@ struct Config {
                                           // ends 96 m out: 64 m to build in, 10.7 s at a walk (6 m/s), 5.3 s at a run
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
+    int64_t seaUm = INT64_MIN;            // (#6047) the sea's surface; generated water standing at it is the sea
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
                                           // window is not used. 0: no settling, they start with the generated water
@@ -226,14 +231,13 @@ private:
             std::vector<swe::SolidSpan> spans() const;
         };
         std::vector<Ground> ground;   // window * window
-        // (#6047) a column just outside the window (region i, j), beside the ring column (x, y) of the window
-        struct Rim {
-            int i = 0, j = 0, x = 0, y = 0;
+        // (#6047) the window and kEdgeReach columns round it, (window + 2 kEdgeReach) a side from (ox, oy) - kEdgeReach
+        struct Land {
             Ground ground;            // the source's, as for a window column
             int32_t depthUm = 0;      // its generated water
             bool river = false;
         };
-        std::vector<Rim> rim;         // by side, then along it; none beyond the region
+        std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
@@ -283,7 +287,33 @@ private:
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
-    void evenEdge(); // (#6047) see the top
+    // (#6047) see the top. A column outside is its index k in `land`; a Basin is level water outside the window.
+    struct Outside {
+        int64_t bed = 0, um = 0, generated = 0;
+        bool blocked = true, river = false, sea = false;
+        int64_t surface() const { return bed + um; }
+    };
+    struct Basin {
+        int64_t level = 0;
+        bool river = false, sea = false; // a sink: no columns of its own
+        std::vector<int32_t> cells;
+        std::vector<int64_t*> um;        // each cell's water in the store; null until it first changes
+        std::priority_queue<std::pair<int64_t, int32_t>, std::vector<std::pair<int64_t, int32_t>>, std::greater<>> next; // round it, by surface
+        int64_t in = 0;                  // this tick's water from the ring
+        std::vector<std::pair<std::array<int, 2>, int64_t>> want; // ring columns it gives water back to
+    };
+    void evenEdge();
+    Outside outside(int k) const;
+    int neighbour(int k, int side) const; // -1: off `land`
+    int walkDown(int k);
+    Basin& basinAt(int k);
+    void join(int id, int k);
+    void around(int id, int k);
+    void merge(int into, int from);
+    void write(int id, size_t n, int64_t um);
+    void pour(int id, int64_t um);
+    int64_t drain(int id, int64_t um);
+    void dropBasins();
     // at a load: per window column, the water that leaves it and the surface it had; moved aside (empties `off`)
     void pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
@@ -326,8 +356,14 @@ private:
     bool refloor = false;     // a floor no longer fits: build again
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
-    std::vector<Built::Rim> rim;                 // (#6047) the columns round the window
     std::vector<uint8_t> river;                  // window * window, with wall
+    std::vector<Built::Land> land;               // (#6047) see Built
+    // The water outside, found again after anything else changed it (a cache of the store: not saved).
+    std::vector<std::unique_ptr<Basin>> basins;  // null: given up
+    std::vector<int32_t> owner;                  // by column of `land`: its basin, -1: none
+    std::vector<int32_t> target;                 // by ring column (side * window + along): where it drains to, -1: not found yet
+    bool basinsStale = true;
+    int joins = 0, walked = 0;                   // this tick
     std::vector<std::array<int, 2>> sinceBuild;  // changed while `pend` was building: it does not have them
     int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<Built::Src> srcs; // the window's

@@ -1070,6 +1070,7 @@ Maker PlanetMaker() {
             const s0source::Region reg = s0source::FitRegion(*pf, a.up, kPlanetRegion, kPlanetRegion);
             out.source = s0source::Make(pf, edits, reg, &why);
             out.cfg = reg.config();
+            out.cfg.seaUm = -(int64_t)std::llround((double)reg.floorM * 1e6); // (#6047) elevation 0
             out.floorRadius = pf->radius + reg.floorM;
             return out.source != nullptr;
         };

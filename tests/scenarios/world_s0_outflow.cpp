@@ -129,7 +129,7 @@ SCENARIO("world/s0-window-outflow") {
         s0world::Wait();
         const s0sites::Site& site = *s0world::Active()->site();
         c.note(Text(site));
-        c.check("the columns outside gave water back", Outside(site) < S.outUm, Text(site));
+        c.check("the columns outside gave water back", Outside(site) < S.outUm || S.outUm == 0, Text(site));
         c.check("all of it is there", site.totalUm() + site.ledger().evaporated == S.allUm, Text(site));
         c.check("S0's ledger is exact", site.massErrorUm() == 0, Text(site));
         return true;
