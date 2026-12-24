@@ -287,7 +287,7 @@ jobs:
           ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$only"
 
   linux:
-    name: Linux build + unit tests (headless server, GNS)
+    name: Linux build (headless server, GNS)
     needs: static
     if: ${{ !cancelled() && needs.static.outputs.code == 'true' && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
@@ -418,6 +418,8 @@ jobs:
         with:
           name: game-tests-linux
           path: build/ci/bin
+      - name: Restore the executable bit
+        run: chmod +x build/ci/bin/game_tests # download-artifact drops it (cf. the nogl-bin tar comment in job linux)
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
         timeout-minutes: 25 # a third of the whole run's 35 min on a slow host is about 12; a hang ends here
