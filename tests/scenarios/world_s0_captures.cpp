@@ -4,6 +4,7 @@
 // reach the water by the game loop's s0spot::Frame, the game's own path. Only the unrecorded waits call Frame extra
 // times, to run the water faster.
 #include "scenario.h"
+#include "jobsystem.h"
 #include "s0spot.h"
 #include "s0terrain.h"
 #include "voxel.h"
@@ -260,7 +261,145 @@ void DigScenario(ScenarioDef& s, float tx, bool strokes) {
     LastStep(s, st);
 }
 
+// world/s0-tunnel (#5863), numbers only: a roofed tunnel dug from under the lake's water into the dry north bank. Does it
+// fill, stay dry or lose water? Per column: what the terrain has after the dig (ScanColumn) against what the solver took.
+// A column whose solver bed stays over the scanned floor is "shut". -raised: the same with a larger 3D cell limit.
+void TunnelScenario(ScenarioDef& s, int64_t maxCells3) {
+    constexpr float kR = 1.5f;                                 // the carve's radius
+    constexpr float kAxisM = s0terrain::kLakeLevelM - 2.5f;    // so floor about 4 m and ceiling 1 m under the lake
+    constexpr int kTi = kHalf - 2;                             // the column at box x -1.5 (through the basin's middle)
+    constexpr float kX = -1.5f;
+    struct T {
+        State st;
+        int yIn = 0, yShore = 0, yOut = 0;                     // columns j - kHalf
+        int64_t tick0 = -1;
+        double total0 = 0.0, lake0 = 0.0, nextLogS = 0.0;
+        std::vector<float> ground0;                            // by y - yIn
+    };
+    auto t = std::make_shared<T>();
+    s.tags = { "world", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_SPOT", "1" } };
+    s.timeout = 800.0;
+    s.record = false;
+    s.step("the spot", 300.0, [t, maxCells3](ScenarioCtx& c) {
+        const s0spot::Spot* spot = s0spot::Active();
+        if (!spot) { c.waitingFor("the S0 spot"); return false; }
+        std::string why;
+        if (!c.check("the spot's ground builds", s0terrain::Build(*c.field, c.body->edits.get(), t->st.sp, &why), why)) {
+            c.fail(why);
+            return true;
+        }
+        if (maxCells3 > 0) { // the test seam: the same inputs, a larger limit
+            s0spot::Inputs in = spot->inputs();
+            in.tier.maxCells3 = maxCells3;
+            s0spot::Install(std::make_unique<s0spot::Spot>(std::move(in), &WorldJobs()), c.body->id);
+        }
+        return true;
+    });
+    s.step("10 s of S0 and an idle world", 300.0, [t](ScenarioCtx& c) {
+        for (int k = 0; k < 4; ++k) s0spot::Frame(c.world, 0.05);
+        c.waitingFor("an idle world");
+        return s0spot::Active()->snapshot().tick >= 400 && c.t >= 3.0 && WorldIdle();
+    });
+    s.step("dig the tunnel", 30.0, [t](ScenarioCtx& c) {
+        const s0spot::Spot& spot = *s0spot::Active();
+        const float R = c.field->radius, L = s0terrain::kLakeLevelM;
+        const auto ground = [&](int y) { return GroundM(t->st, kX, (float)y + 0.5f); };
+        int y = 0;
+        while (y < 40 && ground(y) < kAxisM - 2.0f) ++y; // the mouth: in water deeper than the tunnel
+        t->yIn = y;
+        while (y < 50 && ground(y) <= L) ++y;
+        t->yShore = y;
+        t->yOut = std::min(y + 14, kHalf - 4);
+        std::vector<TerrainEdit> dig;
+        for (int q = t->yIn; q <= t->yOut; ++q) {
+            TerrainEdit e{};
+            e.center = Vector3Scale(s0terrain::DirAt(kX, (float)q + 0.5f, R), R + kAxisM);
+            e.radius = kR;
+            e.carve = true;
+            dig.push_back(e);
+        }
+        for (int q = t->yIn; q <= t->yOut; ++q) t->ground0.push_back(ground(q));
+        for (int b = 0; b < spot.water().boxCount(); ++b) {
+            char l[160];
+            snprintf(l, sizeof l, "before the dig: 3D box %d: x %+d..%+d y %+d..%+d", b, spot.water().boxX(b) - kHalf,
+                     spot.water().boxX(b) - kHalf + spot.water().cells(b)->nx(), spot.water().boxY(b) - kHalf,
+                     spot.water().boxY(b) - kHalf + spot.water().cells(b)->ny());
+            c.note(l);
+        }
+        char l[240];
+        snprintf(l, sizeof l, "tunnel: column x %+.1f, y %+d..%+d, shore (first ground over the lake's %.1f) y %+d, floor about %.1f, ceiling about %.1f, 3D cells %lld",
+                 kX, t->yIn, t->yOut, L, t->yShore, kAxisM - kR, kAxisM + kR, (long long)spot.water().cells3());
+        c.note(l);
+        t->tick0 = spot.water().tickNo();
+        t->total0 = (double)spot.water().totalUm() * 1e-6;
+        t->lake0 = SurfM(spot, t->st, kTi, kHalf);
+        ApplyTerrainEdits(*c.body, dig.data(), dig.size());
+        return true;
+    });
+    s.step("90 s of water", 500.0, [t](ScenarioCtx& c) {
+        for (int k = 0; k < 8; ++k) s0spot::Frame(c.world, 0.05);
+        const s0spot::Spot& spot = *s0spot::Active();
+        const double simS = (double)(spot.water().tickNo() - t->tick0) * 0.025;
+        if (simS >= t->nextLogS || simS >= 90.0) {
+            t->nextLogS = simS < 5.0 ? t->nextLogS + 1.0 : t->nextLogS + 10.0;
+            const double dry = VolumeM3(spot, kTi - 1, kTi + 2, kHalf + t->yShore, kHalf + t->yOut + 1);
+            int boxed = 0;
+            for (int y = t->yIn; y <= t->yOut; ++y) boxed += spot.water().boxAt(kTi, kHalf + y) >= 0;
+            char l[300];
+            snprintf(l, sizeof l, "water +%.1f s: under dry ground (x 3 columns, y %+d..%+d) %.2f m3; lake surface %.3f (before %.3f); box total %.1f m3 (before %.1f); tunnel columns in a 3D box %d of %d, 3D cells %lld, edits refused by the cell limit %lld, mass error %lld um",
+                     simS, t->yShore, t->yOut, dry, SurfM(spot, t->st, kTi, kHalf), t->lake0, (double)spot.water().totalUm() * 1e-6, t->total0,
+                     boxed, t->yOut - t->yIn + 1, (long long)spot.water().cells3(), (long long)spot.water().capRefusedEdits(),
+                     (long long)spot.water().massErrorUm());
+            c.note(l);
+        }
+        return simS >= 90.0 && s0spot::WaitingColumns() == 0;
+    });
+    s.step("the columns", 30.0, [t](ScenarioCtx& c) {
+        const s0spot::Spot& spot = *s0spot::Active();
+        const float floorM = t->st.sp.floorM;
+        int roofed = 0, opened = 0, shut = 0, shutAll = 0;
+        for (int y = t->yIn; y <= t->yOut; ++y)
+            for (int i = kTi - 1; i <= kTi + 1; ++i) {
+                const int j = kHalf + y;
+                const std::vector<swe::SolidSpan> solid = s0terrain::ScanColumn(*c.field, c.body->edits.get(), spot.ColumnDir(i, j),
+                                                                              spot.inputs().floorRadius - spot.inputs().radius, spot.inputs().rock.nz);
+                const swe::RockRuns scanned = swe::RunsOf(solid, spot.inputs().rock.nz, 1000000);
+                const swe::RockColumns& rock = spot.water().terrain();
+                const bool isShut = rock.groundK(i, j) > scanned.groundK();
+                shutAll += isShut;
+                if (i != kTi) continue;
+                const int lid = rock.lidK(i, j);
+                const bool roof = solid.size() > 1;
+                const bool open = (float)((double)solid[0].z1Um * 1e-6) + floorM < t->ground0[(size_t)(y - t->yIn)] - 0.5f;
+                roofed += roof && open;
+                opened += open;
+                shut += isShut;
+                char l[320];
+                snprintf(l, sizeof l, "column y %+d: ground before %.2f; terrain now: floor %.2f, roof from %.2f; solver: bed %.2f, lid %.2f%s; 3D box %d, water %.3f m, surface %.2f",
+                         y, t->ground0[(size_t)(y - t->yIn)], floorM + (double)solid[0].z1Um * 1e-6,
+                         roof ? floorM + (double)solid[1].z0Um * 1e-6 : -1.0, floorM + (double)spot.water().bedUm(i, j) * 1e-6,
+                         lid < rock.nz ? (double)floorM + lid : -1.0, isShut ? " SHUT" : "", spot.water().boxAt(i, j),
+                         (double)spot.water().columnWaterUm(i, j) * 1e-6, SurfM(spot, t->st, i, j));
+                c.note(l);
+            }
+        c.metric("middle columns with an opening", opened, "");
+        c.metric("middle columns with an opening under a roof", roofed, "");
+        c.metric("middle columns shut", shut, "");
+        c.metric("columns shut, 3 wide", shutAll, "");
+        c.metric("edits refused by the cell limit", (double)spot.water().capRefusedEdits(), "");
+        c.check("the dig leaves a roofed opening", roofed > 0, std::to_string(roofed));
+        c.check("exact mass", spot.water().massErrorUm() == 0, std::to_string(spot.water().massErrorUm()));
+        return true;
+    });
+}
+
 } // namespace
+
+SCENARIO("world/s0-tunnel") { TunnelScenario(s, 0); }
+
+SCENARIO("world/s0-tunnel-raised") { TunnelScenario(s, 200000); }
 
 SCENARIO("world/s0-captures-dig") { DigScenario(s, kTrenchX, false); }
 
