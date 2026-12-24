@@ -2418,7 +2418,7 @@ TEST(S0Sites, ARefusedWindowIsBuiltAgainWhenItsGroundChanges) {
 TEST(S0Sites, ARefusedWindowIsBuiltAgainAfterAnotherWentLive) {
     Config c = Small();
     c.settleMaxTicks = 1200;
-    Site s(c, std::make_shared<FnSource>(River(200, 512))); // none in the first window
+    Site s(c, std::make_shared<FnSource>(River(160, 512))); // none in the first window
     s.update(100, 100);
     ASSERT_NE(s.window(), nullptr);
     s.update(200, 100);
