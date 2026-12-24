@@ -174,6 +174,56 @@ class PlanDataExtra(unittest.TestCase):
             self.assertEqual(pd.check(cases[0], row["sentence"], _idx([]), _idx([])), "")
 
 
+    def test_assemble_row_format(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = pd.make_cases(5, 1)
+            kept = [{"id": case["id"], "sentence": f"build me a {case['purpose']}",
+                     "case": case, "verdict": "kept", "disagreements": {}} for case in cases]
+            td.write_jsonl(os.path.join(run, "kept.jsonl"), kept)
+            td.write_jsonl(os.path.join(run, "rejected.jsonl"),
+                           [{"id": "r00000", "sentence": "build me a house",
+                             "case": cases[0], "verdict": "rejected",
+                             "disagreements": {"purpose": {"got": "wrong", "want": cases[0]["purpose"]}}}])
+            rc, out = _run("assemble", run, "--val", "2")
+            self.assertEqual(rc, 0)
+            train = td.jsonl(os.path.join(run, "train.jsonl"))
+            val = td.jsonl(os.path.join(run, "val.jsonl"))
+            self.assertEqual(len(train), 3)
+            self.assertEqual(len(val), 2)
+            by_id = {r["id"]: r for r in kept}
+            for rows, split in ((train, "train"), (val, "val")):
+                for row in rows:
+                    src = by_id[row["id"]]
+                    self.assertEqual(row["d"], pd.prompt(src["case"]["offered"], src["sentence"]))
+                    self.assertEqual(row["target"], pd.render(src["case"]))
+                    self.assertEqual(row["history"], [])
+                    self.assertEqual(row["split"], split)
+
+    def test_sample(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = pd.make_cases(5, 1)
+            kept = [{"id": case["id"], "sentence": f"build me a {case['purpose']}",
+                     "case": case, "verdict": "kept", "disagreements": {}} for case in cases]
+            td.write_jsonl(os.path.join(run, "kept.jsonl"), kept)
+            td.write_jsonl(os.path.join(run, "rejected.jsonl"),
+                           [{"id": "r00000", "sentence": "build me a house",
+                             "case": cases[0], "verdict": "rejected",
+                             "disagreements": {"purpose": {"got": "wrong", "want": cases[0]["purpose"]}}}])
+            rc, out = _run("sample", run, "--n", "2")
+            self.assertEqual(rc, 0)
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 2)
+            for line in lines:
+                self.assertIn("case", json.loads(line))
+            rc, out = _run("sample", run, "--n", "20", "--rejected")
+            self.assertEqual(rc, 0)
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(json.loads(lines[0])["id"], "r00000")
+
+
+PlanData.test_assemble_row_format = PlanDataExtra.test_assemble_row_format
+PlanData.test_sample = PlanDataExtra.test_sample
 PlanData.test_generate_verify_stand_in = PlanDataExtra.test_generate_verify_stand_in
 PlanData.test_hostile_generate_prompt = PlanDataExtra.test_hostile_generate_prompt
 

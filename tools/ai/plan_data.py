@@ -239,6 +239,37 @@ def cmd_verify(a):
     return 0
 
 
+def cmd_assemble(a):
+    rows = td.jsonl(os.path.join(a.run, "kept.jsonl"))
+    shuffled = list(rows)
+    random.Random(1).shuffle(shuffled)
+    out = []
+    for row in shuffled:
+        case = row["case"]
+        out.append({"id": row["id"], "system": INSTRUCTION, "history": [],
+                    "d": prompt(case["offered"], row["sentence"]), "target": render(case),
+                    "parsed": {field: case[field] for field in ("purpose",) + tuple(FIELD_ORDER) if field in case},
+                    "meta": {"intent": case["purpose"], "adversarial": case.get("style") == "hostile"},
+                    "split": ""})
+    n_val = min(a.val, len(out))
+    for row in out[:n_val]:
+        row["split"] = "val"
+    for row in out[n_val:]:
+        row["split"] = "train"
+    td.write_jsonl(os.path.join(a.run, "train.jsonl"), out[n_val:])
+    td.write_jsonl(os.path.join(a.run, "val.jsonl"), out[:n_val])
+    print(f"train {len(out) - n_val}, val {n_val}")
+    return 0
+
+
+def cmd_sample(a):
+    rows = td.jsonl(os.path.join(a.run, "rejected.jsonl" if a.rejected else "kept.jsonl"))
+    picked = random.Random(1234).sample(rows, min(a.n, len(rows)))
+    for row in picked:
+        print(json.dumps(row, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -249,6 +280,13 @@ def main(argv=None):
     c.add_argument("--exclude", action="append", default=[])
     g = sub.add_parser("generate"); _teacher_parser(g)
     v = sub.add_parser("verify"); _teacher_parser(v)
+    a_ = sub.add_parser("assemble")
+    a_.add_argument("run")
+    a_.add_argument("--val", type=int, default=300)
+    s = sub.add_parser("sample")
+    s.add_argument("run")
+    s.add_argument("--n", type=int, default=20)
+    s.add_argument("--rejected", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "cases":
         if args.exclude:
@@ -261,6 +299,10 @@ def main(argv=None):
         return cmd_generate(args)
     elif args.cmd == "verify":
         return cmd_verify(args)
+    elif args.cmd == "assemble":
+        return cmd_assemble(args)
+    elif args.cmd == "sample":
+        return cmd_sample(args)
     return 0
 
 
