@@ -809,15 +809,20 @@ bool resetRequested = false;
 std::vector<int> lockedQueue; bool lockedQueued = false;
 std::unordered_set<int> lockedSim;
 bool RecipeLocked(const Recipe& r) { if (lockedSim.empty()) return false; for (const Stack& s : r.out) if (lockedSim.count(s.item)) return true; return false; }
-// (#6043) Research unlocked these outputs: a machine asleep with nothing to make (#1214) of a kind that makes one looks
-// again. A far plot with such a machine measures again: the summary sim runs only the recipes it has measured.
+// (#6043) Research unlocked these outputs: an idle machine of a kind that makes one looks again (#1214). A far plot with
+// such a machine measures again: the summary sim runs only the recipes it has measured. A busy one does not count (a
+// measurement while it is momentarily blocked would cap it at 0); between crafts it has no recipe but is still Working.
 void WakeUnlocked(const std::unordered_set<int>& freed, long long t) {
     if (freed.empty()) return;
     std::array<bool, 256> makes{};
     for (const Recipe& r : tables.recipes) for (const Stack& s : r.out) if (freed.count(s.item)) makes[(int)r.machine] = true;
     for (PlotSim& ps : plots) {
         bool any = false;
-        for (Machine& m : ps.machines) if (makes[(int)(m.type == PartType::MbController ? m.mbMachine : m.type)]) { m.asleep = false; any = true; }
+        for (Machine& m : ps.machines) {
+            const bool mb = m.type == PartType::MbController;
+            const bool idle = m.status != MachineStatus::Working && (mb ? m.jobs.empty() : m.recipe < 0 && m.disSlot < 0);
+            if (idle && makes[(int)(mb ? m.mbMachine : m.type)]) { m.asleep = false; any = true; }
+        }
         if (any && !ps.nearPlayer) BeginMeasuring(ps, t);
     }
 }
@@ -7815,6 +7820,29 @@ TEST(Factory, AResearchUnlockWakesAMachineThatFoundNothingToMake) {
             std::lock_guard<std::mutex> s(simMutex);
             EXPECT_EQ(FindPlot(9, 1)->mode, PlotSim::Mode::Summary) << "nothing to measure again";
         }
+        // A busy macerator, mid-craft or between two crafts, is no reason to measure again
+        for (const bool midCraft : { true, false }) {
+            if (!far) break;
+            SCOPED_TRACE(midCraft ? "mid-craft" : "between crafts");
+            Factory::SetLockedOutputs({ "sand", "iron_ingot" });
+            Factory::WaitTicks(2);
+            int recipe = -1;
+            MachineStatus status = MachineStatus::Idle;
+            {
+                std::lock_guard<std::mutex> s(simMutex);
+                Machine& m = FindPlot(9, 1)->machines[FindPlot(9, 1)->byPart.at(1)];
+                recipe = m.recipe; status = m.status;
+                m.recipe = midCraft ? recipesOf[(int)PartType::Macerator].front() : -1;
+                m.status = MachineStatus::Working;
+            }
+            Factory::SetLockedOutputs({});
+            Factory::WaitTicks(2);
+            std::lock_guard<std::mutex> s(simMutex);
+            EXPECT_EQ(FindPlot(9, 1)->mode, PlotSim::Mode::Summary);
+            Machine& m = FindPlot(9, 1)->machines[FindPlot(9, 1)->byPart.at(1)];
+            m.recipe = recipe; m.status = status;
+        }
+        if (far) { Factory::SetLockedOutputs({ "sand", "iron_ingot" }); Factory::WaitTicks(2); } // locked again for the idle one
         Factory::SetLockedOutputs({});
         Factory::WaitTicks(3 * kTicksPerSecond);
         {
