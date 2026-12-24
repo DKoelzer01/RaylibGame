@@ -18,6 +18,8 @@
 #include "rotationplot.h"
 #include "scene.h"
 #include "simclock.h"
+#include "terraintool.h"
+#include "trees.h"
 #include "voxel.h"
 #include "worldtypes.h"
 
@@ -564,7 +566,70 @@ void Predict(Scene& world, Contraption& c, const Planetoid& parent, const Plot& 
     Pose(world, c, parent, own, v);
 }
 
+// (#6060) The cells of the load's saw heads, as lifted (the moving plot keeps the own plot's coordinates).
+std::vector<Int3> SawCells(const Plot& moving, const std::vector<int>& parts) {
+    std::vector<int> heads;
+    for (int i : parts)
+        if (i >= 0 && i < (int)moving.parts.size() && moving.parts[i].type == PartType::SawHead) heads.push_back(i);
+    return heads.empty() ? std::vector<Int3>{} : CellsOf(moving, heads);
+}
+
+// The centre of the cell `q` with the load at `progress`, in own-plot metres.
+Vector3 CellAt(const Plot& own, const Contraption& c, const Int3& q, int progress) {
+    const Vector3 mid = { (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize };
+    if (c.state != kContraptionTurning) return Vector3Add(mid, AxisVec(c.axis, (float)Offset(c, progress) / kContraptionUnit * kCellSize));
+    const Vector3 pivot = Pivot(own, c.anchor);
+    return Vector3Add(pivot, Turn(Vector3Subtract(mid, pivot), c.axis, Angle(progress)));
+}
+
+// (#6060) The saw heads cut what they swept this tick. Trees exist only in loaded tiles, so a machine far from every player
+// cuts nothing. A tree on a claim the drive's team may not build on is left.
+void Saw(Planetoid& parent, const Plot& own, const Plot& moving, const Contraption& c, int from, int by) {
+    if (by == 0 || !parent.trees) return;
+    const std::vector<Int3> cells = SawCells(moving, c.parts);
+    if (cells.empty()) return;
+    const Vector3 first = CellAt(own, c, cells[0], from);
+    float range = 0.0f;
+    for (const Int3& q : cells)
+        range = std::max({ range, Vector3Distance(first, CellAt(own, c, q, from)), Vector3Distance(first, CellAt(own, c, q, from + by)) });
+    std::vector<Plant> plants;
+    parent.trees->plantsNear(own.toBody(first), range + 10.0f, plants); // (a tree's base: up to ~8 m under the arm) GUESS
+    for (uint64_t id : Contraption_SawCuts(own, moving, c, from, by, plants)) {
+        const auto it = std::find_if(plants.begin(), plants.end(), [id](const Plant& p) { return p.id == id; });
+        if (gContraptionMayEnter && !gContraptionMayEnter(parent, own.toBody(Pivot(own, c.anchor)), it->base, c.team)) continue;
+        const Plant felled = *it;
+        TerrainTool_PlantRemoved(parent, id, -1.0, false);
+        if (gContraptionFelled) gContraptionFelled(parent, felled);
+    }
+}
+
 } // namespace
+
+std::vector<uint64_t> Contraption_SawCuts(const Plot& own, const Plot& moving, const Contraption& c, int from, int by, const std::vector<Plant>& plants) {
+    std::vector<uint64_t> cut;
+    const std::vector<Int3> cells = SawCells(moving, c.parts);
+    for (const Int3& q : cells) {
+        float travel = std::abs(by) / (float)kContraptionUnit * kCellSize;
+        if (c.state == kContraptionTurning) {
+            Vector3 rel = Vector3Subtract({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize }, Pivot(own, c.anchor));
+            (c.axis == 0 ? rel.x : (c.axis == 1 ? rel.y : rel.z)) = 0.0f;
+            travel = Vector3Length(rel) * std::fabs(Angle(by));
+        }
+        const int steps = std::max(1, (int)std::ceil(travel / (0.5f * kCellSize)));
+        for (int k = 0; k <= steps; ++k) {
+            const Vector3 head = own.toBody(CellAt(own, c, q, from + (int)((long long)by * k / steps)));
+            for (const Plant& p : plants) {
+                if (!p.tree() || p.young) continue;
+                const float along = std::clamp(Vector3DotProduct(Vector3Subtract(head, p.base), p.up), 0.0f, p.height);
+                const float reach = p.radius + 0.5f * kCellSize; // GUESS: the head's half width past the bark
+                if (Vector3Distance(head, Vector3Add(p.base, Vector3Scale(p.up, along))) < reach) cut.push_back(p.id);
+            }
+        }
+    }
+    std::sort(cut.begin(), cut.end());
+    cut.erase(std::unique(cut.begin(), cut.end()), cut.end());
+    return cut;
+}
 
 bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progress, std::vector<int>& out, const char** why) {
     out.clear();
@@ -769,6 +834,7 @@ void Contraption_UpdateWorld(Scene& world) {
                 const std::vector<Int3> cells = CellsOf(*v->plots->plots[0], c.parts);
                 const auto sweep = [&](int from, int by) { return SweepTurn(world, c, *parent, *own, cells, {}, v->netId, from, by); };
                 const int made = stopped ? Settle(c, kQuarterTurn, kBearingSettleStep, sweep) : sweep(c.progress, speed);
+                Saw(*parent, *own, *v->plots->plots[0], c, c.progress, made); // (#6060)
                 c.progress = (c.progress + made + kFullTurn) % kFullTurn;
                 c.rate = made; // a unit a tick is a milli-RPM
                 Pose(world, c, *parent, *own, *v);
@@ -788,6 +854,7 @@ void Contraption_UpdateWorld(Scene& world) {
                     if (sliding) by = RailTravel(*own, moving, c, from, by);
                     return PistonTravel(world, c, *parent, *own, cells, v->netId, from, by);
                 };
+                const int was = c.progress;
                 if (stopped) {
                     const int made = Settle(c, kContraptionUnit, kPistonSettleStep, travel);
                     c.progress += made;
@@ -800,6 +867,7 @@ void Contraption_UpdateWorld(Scene& world) {
                     c.progress += made;
                     c.rate = made == by ? speed : 0;
                 }
+                Saw(*parent, *own, moving, c, was, c.progress - was); // (#6060)
                 Pose(world, c, *parent, *own, *v);
                 const bool atEnd = sliding ? speed != 0 && RailTravel(*own, moving, c, c.progress, speed > 0 ? 1 : -1) == 0
                                            : (speed > 0 && c.progress == kPistonStroke) || (speed < 0 && c.progress == 0);
@@ -1004,6 +1072,31 @@ std::string Describe(Rig& r) {
     return s;
 }
 } // namespace
+
+TEST(Contraption, ASawHeadCutsTheGrownTreesItSweeps) { // (#6060)
+    Rig r; // a plot; its piston stands in for the drive cell at the origin
+    Plot moving;
+    moving.putAt(1, { PartType::SawHead, { 3, 0, 0 }, 0, 0 }); // 1.5 m from the drive cell's axis
+    Contraption c;
+    c.anchor = 0; c.axis = 1; c.parts = { 1 }; c.state = kContraptionTurning;
+    const Vector3 up = Vector3Normalize(Vector3Subtract(r.plot->toBody({ 0.25f, 1.0f, 0.25f }), r.plot->toBody({ 0.25f, 0.0f, 0.25f })));
+    auto tree = [&](uint64_t id, float x, float z) { // metres from the axis
+        return Plant{ id, r.plot->toBody({ 0.25f + x, -1.0f, 0.25f + z }), up, 4.0f, 0.3f, 1.0f, 0 };
+    };
+    const float d = 1.5f * 0.70710678f;
+    std::vector<Plant> plants = { tree(4, -1.5f, 0.0f), tree(2, d, d), tree(3, d, -d), tree(5, 4.0f, 0.0f), tree(6, 0.0f, 0.3f) };
+    plants.push_back(tree(7, -d, d));  plants.back().young = true;
+    plants.push_back(tree(8, -d, -d)); plants.back().variant = kFirstBush;
+    EXPECT_EQ(Contraption_SawCuts(*r.plot, moving, c, 0, kFullTurn, plants), (std::vector<uint64_t>{ 2, 3, 4 })) << "the ring, not inside or past it";
+    const std::vector<uint64_t> quarter = Contraption_SawCuts(*r.plot, moving, c, 0, kQuarterTurn, plants);
+    ASSERT_EQ(quarter.size(), 1u) << "a quarter turn in one step passes one of the two 45 degree trees, and not between samples";
+    EXPECT_TRUE(quarter[0] == 2 || quarter[0] == 3);
+    EXPECT_NE(Contraption_SawCuts(*r.plot, moving, c, 0, -kQuarterTurn, plants), quarter) << "the other way, the other tree";
+    c.state = kContraptionSliding; c.axis = 0; c.dir = 1; // a gantry's load along x: the head from 1.5 m to 4.5 m
+    EXPECT_EQ(Contraption_SawCuts(*r.plot, moving, c, 0, 6 * kContraptionUnit, plants), (std::vector<uint64_t>{ 5 }));
+    moving.parts[1].type = PartType::Cube;
+    EXPECT_TRUE(Contraption_SawCuts(*r.plot, moving, c, 0, 6 * kContraptionUnit, plants).empty()) << "no saw head, nothing cut";
+}
 
 TEST(Contraption, ConnectedPartsWalksFacesStopsAndDeadAnchors) {
     Plot pl;

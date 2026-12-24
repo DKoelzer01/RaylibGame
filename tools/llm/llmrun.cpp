@@ -38,9 +38,11 @@ void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
     std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
     // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
+    // --adapter is refused unless <a.rba>.prompt.json matches the prompt this binary builds (#3216); --unchecked-prompt
+    // runs one without a record. --prompt-check changes nothing: a binary too old to check rejects it.
     // cases may carry a "schema" key per line; the first non-empty value wins, default trade_reply.
     // prints the summary JSON (AiEval_SummaryJson) to stdout; --threads > 1: p50/p95 are not generation times.
-    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N]\n");
+    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N] [--prompt-check] [--unchecked-prompt]\n");
     std::fprintf(stderr, "       llmrun train --model <model.rbm> --data <file.jsonl> --out <adapter.rba> [--rank N=8] [--epochs N=1] [--lr F=1e-4] [--seed N=1] [--max-examples N=0] [--max-seq N=0] [--scale F=0]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
@@ -202,7 +204,7 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
 }
 
 int Eval(const std::string& modelPath, const std::string* adapterPath, const std::string& casesPath,
-         size_t limit, const std::string& outDir, int threads) {
+         size_t limit, const std::string& outDir, int threads, bool uncheckedPrompt) {
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
@@ -240,6 +242,21 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
     if (cases.empty()) {
         std::fprintf(stderr, "llmrun: no cases in %s\n", casesPath.c_str());
         return 1;
+    }
+
+    {
+        const auto slurp = [](const std::string& path, std::string* out) {
+            std::ifstream in(path, std::ios::binary);
+            if (in) out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            return static_cast<bool>(in);
+        };
+        std::string probes, record, line;
+        slurp(kAiEvalProbePath, &probes);
+        const bool recorded = adapterPath != nullptr && slurp(*adapterPath + ".prompt.json", &record);
+        const bool ok = AiEval_CheckPrompt(eng.tok, cases, probes, adapterPath != nullptr ? &adiaData : nullptr,
+                                           recorded ? &record : nullptr, uncheckedPrompt, &line);
+        std::fprintf(stderr, "llmrun: prompt check: %s\n", line.c_str());
+        if (!ok) return 1;
     }
 
     // Schema per case file: the first case that names one wins; trader-v1.jsonl names none (trade_reply).
@@ -1608,11 +1625,17 @@ int main(int argc, char** argv) {
         size_t limit = 0;
         std::string outDir = ".";
         int threads = 1;
+        bool uncheckedPrompt = false;
 
         int i = 3;
         while (i < argc) {
             const std::string arg = argv[i];
-            if (arg == "--adapter") {
+            if (arg == "--prompt-check") {
+                i += 1;
+            } else if (arg == "--unchecked-prompt") {
+                uncheckedPrompt = true;
+                i += 1;
+            } else if (arg == "--adapter") {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 adapterStore = argv[i + 1];
                 adapterPath = &adapterStore;
@@ -1641,7 +1664,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads);
+        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads, uncheckedPrompt);
     }
     Usage();
     return 2;

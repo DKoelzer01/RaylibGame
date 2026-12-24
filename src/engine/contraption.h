@@ -32,6 +32,7 @@ class Planetoid;
 class Plot;
 class PlotSet;
 class Scene;
+struct Plant;
 
 // (#3839) The part indices connected to `anchor`, sorted ascending; `anchor` is in the result when it
 // is live (in range, not removed) and is always expanded. Two parts connect when a cell of one is
@@ -89,6 +90,12 @@ struct Contraption {
     int err = 0;                // runtime only: (slice c) a joined client's progress still to be corrected towards the host's
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
+
+// (#6060) The grown trees among `plants` whose trunk a saw head of the moving load reaches while its progress goes from
+// `from` by `by` (the path is sampled at most 0.25 m apart): their ids, ascending. Empty without a saw head in the load.
+std::vector<uint64_t> Contraption_SawCuts(const Plot& own, const Plot& moving, const Contraption& c, int from, int by, const std::vector<Plant>& plants);
+// (#6060) Set by the game: a saw head has felled `plant` (its removal is made; this drops what it gives). Host or offline only.
+inline std::function<void(const Planetoid& body, const Plant& plant)> gContraptionFelled;
 
 // (#3839) Register the piston or bearing at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
 // cannot be moved. Registering an already registered drive returns it.
