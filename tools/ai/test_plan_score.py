@@ -112,5 +112,155 @@ class PlanScoreCases(unittest.TestCase):
                 self.assertEqual(case["schema"], "layout_hints_building")
 
 
+def _expected(**overrides):
+    base = {
+        "purpose": "barn",
+        "size": "small",
+        "storeys": 2,
+        "wear10": 5,
+        "budget": 100,
+        "roof": "flat",
+        "windows": "none",
+        "decor": "plain",
+    }
+    base.update(overrides)
+    return base
+
+
+def _reply(**overrides):
+    lines = [
+        "plan v1 building surface",
+        "intent barn",
+        "size small",
+        "storeys 2",
+        "wear 5",
+        "budget 100",
+        "roof flat",
+        "windows none",
+        "decor plain",
+    ]
+    lines.extend(overrides.pop("extra", []))
+    return "\n".join(lines) + "\n"
+
+
+class PlanScoreParse(unittest.TestCase):
+    def test_parse_reply(self):
+        reply = (
+            "plan v1 building surface\n"
+            "intent barn\n"
+            "size small\n"
+            "storeys many\n"
+            "wear 5\n"
+            "budget 100\n"
+            "roof flat\n"
+            "windows none\n"
+            "decor plain\n"
+            "era B\n"
+            "fact @pit dig here\n"
+            "intent forge\n"
+            "size large"
+        )
+        self.assertEqual(
+            plan_score.parse_reply(reply),
+            {
+                "purpose": "barn",
+                "size": "small",
+                "storeys": "many",
+                "wear10": 5,
+                "budget": 100,
+                "roof": "flat",
+                "windows": "none",
+                "decor": "plain",
+            },
+        )
+        # Wrong header: all None.
+        self.assertEqual(
+            plan_score.parse_reply("plan v2 building surface\nintent barn\n"),
+            {name: None for name in plan_score.FIELDS},
+        )
+
+
+class PlanScoreScore(unittest.TestCase):
+    def test_score_counts(self):
+        heldout = [
+            {"id": "ok", "expected": _expected()},
+            {"id": "wrong-one", "expected": _expected()},
+            {"id": "invented", "expected": _expected(size="", roof="", windows="", decor="")},
+            {"id": "gone", "expected": _expected()},
+        ]
+        results = [
+            {"id": "ok", "reply": _reply()},
+            {"id": "wrong-one", "reply": _reply(extra=["size large"])},
+            {"id": "invented", "reply": _reply()},
+        ]
+        # "wrong-one" reply: duplicate size line is ignored, so size stays
+        # "small" -- use a distinct reply instead.
+        results[1] = {
+            "id": "wrong-one",
+            "reply": _reply().replace("size small", "size large"),
+        }
+        report = plan_score.score_rows(heldout, results)
+        self.assertEqual(
+            report["fields"],
+            {
+                "purpose": (3, 4),
+                "size": (1, 3),
+                "storeys": (3, 4),
+                "wear10": (3, 4),
+                "budget": (3, 4),
+                "roof": (2, 3),
+                "windows": (2, 3),
+                "decor": (2, 3),
+            },
+        )
+        self.assertEqual(report["all_fields"], (1, 4))
+        self.assertEqual(report["invented"], (4, 4))
+        self.assertEqual(report["omitted"], (8, 28))
+        self.assertEqual(report["wrong"], (1, 28))
+        self.assertEqual(report["missing"], ["gone"])
+        self.assertEqual(
+            plan_score.render_score(report),
+            "purpose: 3/4\n"
+            "size: 1/3\n"
+            "storeys: 3/4\n"
+            "wear10: 3/4\n"
+            "budget: 3/4\n"
+            "roof: 2/3\n"
+            "windows: 2/3\n"
+            "decor: 2/3\n"
+            "all-fields: 1/4\n"
+            "invented: 4/4\n"
+            "omitted: 8/28\n"
+            "wrong: 1/28\n"
+            "missing: gone\n",
+        )
+
+    def test_special_expected(self):
+        heldout = [
+            {"id": "range-hit", "expected": _expected(wear10=[3, 6])},
+            {"id": "range-miss", "expected": _expected(wear10=[3, 4])},
+            {"id": "purpose-list", "expected": _expected(purpose=["barn", "forge"])},
+            {"id": "no-equiv", "expected": _expected(purpose="NO_EQUIV:barn")},
+            {"id": "wear-zero", "expected": _expected(wear10=0)},
+        ]
+        results = [
+            {"id": "range-hit", "reply": _reply()},
+            {"id": "range-miss", "reply": _reply()},
+            {"id": "purpose-list", "reply": _reply().replace("intent barn", "intent forge")},
+            {"id": "no-equiv", "reply": _reply()},
+            {"id": "wear-zero", "reply": _reply().replace("wear 5", "wear 0")},
+            # Duplicate id: first wins, so the second (bad) reply is ignored.
+            {"id": "range-hit", "reply": "bad\n"},
+        ]
+        report = plan_score.score_rows(heldout, results)
+        self.assertEqual(report["fields"]["purpose"], (4, 4))
+        self.assertEqual(report["fields"]["wear10"], (4, 5))
+        self.assertEqual(report["all_fields"], (4, 5))
+        self.assertEqual(report["invented"], (0, 0))
+        self.assertEqual(report["omitted"], (0, 39))
+        self.assertEqual(report["wrong"], (1, 39))
+        self.assertEqual(report["missing"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
