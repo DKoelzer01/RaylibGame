@@ -23,7 +23,7 @@ integration="${INTEGRATION:-staging}"
 branch="${REF#refs/heads/}"
 nightlyCron="0 5 * * *"
 weeklyCron="0 5 * * 4" # (#3902) the weekly run: Thursday 05:00 UTC, the nightly plus the slow jobs
-tier="" skip=false regression=false why="" kind=""
+tier="" skip=false regression=false why="" kind="" fifth="" batch_affected=""
 case "${EVENT:-workflow_dispatch}" in
     schedule)
         # (user, 2026-11-28) the nightly always runs, so a release candidate is tested even on a quiet day
@@ -50,12 +50,12 @@ esac
 # see the same one. A run that failed, was cancelled or is still going covers nothing, so the next batch runs it again.
 repo="${GITHUB_REPOSITORY:-DKoelzer01/RaylibGame}"
 head=$(git rev-parse "${HEAD_SHA:-HEAD}" 2>/dev/null || echo "")
+ctx="self-hosted/passed"
+marked() { # does commit $1 carry the status? (exit 2: the API can't be read)
+    local n; n=$(gh api "repos/$repo/commits/$1/statuses?per_page=100" --jq "[.[] | select(.context == \"$ctx\")] | length" 2>/dev/null) || return 2
+    [ "${n:-0}" -gt 0 ]
+}
 if [ -n "$kind" ]; then # the timed batch: skipped when its commit already has a passing batch or full run
-    ctx="self-hosted/passed"
-    marked() { # does commit $1 carry the status? (exit 2: the API can't be read)
-        local n; n=$(gh api "repos/$repo/commits/$1/statuses?per_page=100" --jq "[.[] | select(.context == \"$ctx\")] | length" 2>/dev/null) || return 2
-        [ "${n:-0}" -gt 0 ]
-    }
     marked "$head"; rc=$?
     if [ -n "$head" ] && [ $rc = 0 ]; then
         skip=true; why="$branch at ${head:0:8} already has a passing batch or full run"
@@ -85,6 +85,57 @@ if [ "$tier" = affected ] && [ "${FORCE:-false}" != true ] && [ -n "$head" ]; th
     fi
 fi
 
+map_files_to_scenarios() { # globals in: files, baseSha; out: scenarios, server
+    local map; map="$(dirname "$0")/scenario_map.txt"
+    local -A want=()
+    local all=0 unmatched=0
+    add() { local t; IFS=',' read -ra ts <<< "$1"; for t in "${ts[@]}"; do t="${t// /}"; [ -z "$t" ] && continue
+            case "$t" in
+                ALL) all=1 ;; SERVER) server=true ;;
+                MAIN) # (#2361) main.cpp: everything when a changed line touches the argv loop, the window and config startup
+                      # or the scenario harness hooks, else the join and frame paths its sections serve
+                      if git diff -U0 "$baseSha" "${HEAD_SHA:-HEAD}" -- src/space/main.cpp 2>/dev/null | grep -E '^[+-][^+-]' |
+                              grep -Eq 'argv|argc|InitWindow|SetConfigFlags|SetTargetFPS|Scenario[A-Za-z_]*\(|gameState *=[^=]'; then
+                          all=1; why="$why; main.cpp touches argv or startup"
+                      else server=true; want["tag:world"]=1; want["tag:frames"]=1; fi ;;
+                *) want["$t"]=1 ;;
+            esac; done; }
+    local mapText; mapText=$(tr -d '\015' < "$map") # a Windows checkout has CRLF
+    # (#2859) the nightly list's timing lines (its names minus the quarantined ones)
+    local nightlySlow; nightlySlow=$(tr -d '\015' < "$(dirname "$0")/nightly_scenarios.txt" | sed -e '/^[[:space:]]*#/d' -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' |
+                  grep -vxFf <(bash "$(dirname "$0")/quarantine_list.sh" --names) 2> /dev/null || true)
+    local default; default=$(grep -E '^DEFAULT \| ' <<< "$mapText" | head -1); default="${default##* | }"
+    local f hit line re tg n
+    while read -r f; do
+        [ -z "$f" ] && continue
+        hit=0
+        # the scenarios in a changed scenario file, unless they are local-only (static check 5's list: they need the PC)
+        if [[ "$f" == tests/scenarios/*.cpp ]] && [ -f "$f" ] && ! grep -o 's.tags = {[^}]*}' "$f" | grep -qE '"(perf|visual|fx|light|local)"'; then
+            for n in $(grep -o 'SCENARIO("[^"]*")' "$f" | sed 's/SCENARIO("\(.*\)")/\1/'); do
+                # (#2859) A slow nightly-listed scenario (world/surface-views, ~1,400 s) is not run by name for a change to its
+                # file: it timed out the step and reddened every PR touching it. The full tier still runs it; a scenario_map.txt
+                # line that names it does too. A quarantined one stays: its fix PR needs the evidence.
+                if grep -qxF "$n" <<< "$nightlySlow"; then why="$why; $n is nightly-only"; hit=1; continue; fi
+                add "$n"; hit=1
+            done
+        fi
+        while IFS= read -r line; do
+            case "$line" in ""|"#"*|"DEFAULT | "*) continue ;; esac
+            re="${line% | *}" tg="${line##* | }"
+            printf '%s\n' "$f" | grep -Eq "$re" && { add "$tg"; hit=1; }
+        done <<< "$mapText"
+        [ $hit = 0 ] && case "$f" in src/*|resources/*) unmatched=1 ;; esac
+    done <<< "$files"
+    [ $unmatched = 1 ] && add "$default"
+    # A mapped name this branch doesn't have (the map serves staging and ladder) is dropped: the game exits 2 when a
+    # --scenario list matches nothing, and a list with one unknown name among others would hide it.
+    for n in "${!want[@]}"; do
+        case "$n" in tag:*) continue ;; esac
+        grep -rqF "SCENARIO(\"$n\"" tests/scenarios 2>/dev/null || { unset "want[$n]"; why="$why; $n is not on this branch"; }
+    done
+    if [ $all = 1 ]; then scenarios=ALL; server=true
+    else scenarios=$(printf '%s\n' "${!want[@]}" | sort | paste -sd, -); fi
+}
 scenarios="" server=false
 if [ "$tier" = affected ]; then
     # The changed paths against the nearer base (the integration branch or ladder: a PR targets one of them).
@@ -98,57 +149,30 @@ if [ "$tier" = affected ]; then
     if [ -z "$base" ]; then
         scenarios=ALL; server=true; why="$why; no merge base with $integration or ladder: everything"
     else
-        map="$(dirname "$0")/scenario_map.txt"
-        declare -A want=()
-        all=0 unmatched=0
-        add() { local t; IFS=',' read -ra ts <<< "$1"; for t in "${ts[@]}"; do t="${t// /}"; [ -z "$t" ] && continue
-                case "$t" in
-                    ALL) all=1 ;; SERVER) server=true ;;
-                    MAIN) # (#2361) main.cpp: everything when a changed line touches the argv loop, the window and config startup
-                          # or the scenario harness hooks, else the join and frame paths its sections serve
-                          if git diff -U0 "$baseSha" "${HEAD_SHA:-HEAD}" -- src/space/main.cpp 2>/dev/null | grep -E '^[+-][^+-]' |
-                                  grep -Eq 'argv|argc|InitWindow|SetConfigFlags|SetTargetFPS|Scenario[A-Za-z_]*\(|gameState *=[^=]'; then
-                              all=1; why="$why; main.cpp touches argv or startup"
-                          else server=true; want["tag:world"]=1; want["tag:frames"]=1; fi ;;
-                    *) want["$t"]=1 ;;
-                esac; done; }
-        mapText=$(tr -d '\015' < "$map") # a Windows checkout has CRLF
-        # (#2859) the nightly list's timing lines (its names minus the quarantined ones)
-        nightlySlow=$(tr -d '\015' < "$(dirname "$0")/nightly_scenarios.txt" | sed -e '/^[[:space:]]*#/d' -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' |
-                      grep -vxFf <(bash "$(dirname "$0")/quarantine_list.sh" --names) 2> /dev/null || true)
-        default=$(grep -E '^DEFAULT \| ' <<< "$mapText" | head -1); default="${default##* | }"
-        while read -r f; do
-            [ -z "$f" ] && continue
-            hit=0
-            # the scenarios in a changed scenario file, unless they are local-only (static check 5's list: they need the PC)
-            if [[ "$f" == tests/scenarios/*.cpp ]] && [ -f "$f" ] && ! grep -o 's.tags = {[^}]*}' "$f" | grep -qE '"(perf|visual|fx|light|local)"'; then
-                for n in $(grep -o 'SCENARIO("[^"]*")' "$f" | sed 's/SCENARIO("\(.*\)")/\1/'); do
-                    # (#2859) A slow nightly-listed scenario (world/surface-views, ~1,400 s) is not run by name for a change to its
-                    # file: it timed out the step and reddened every PR touching it. The full tier still runs it; a scenario_map.txt
-                    # line that names it does too. A quarantined one stays: its fix PR needs the evidence.
-                    if grep -qxF "$n" <<< "$nightlySlow"; then why="$why; $n is nightly-only"; hit=1; continue; fi
-                    add "$n"; hit=1
-                done
-            fi
-            while IFS= read -r line; do
-                case "$line" in ""|"#"*|"DEFAULT | "*) continue ;; esac
-                re="${line% | *}" tg="${line##* | }"
-                printf '%s\n' "$f" | grep -Eq "$re" && { add "$tg"; hit=1; }
-            done <<< "$mapText"
-            [ $hit = 0 ] && case "$f" in src/*|resources/*) unmatched=1 ;; esac
-        done <<< "$files"
-        [ $unmatched = 1 ] && add "$default"
-        # A mapped name this branch doesn't have (the map serves staging and ladder) is dropped: the game exits 2 when a
-        # --scenario list matches nothing, and a list with one unknown name among others would hide it.
-        for n in "${!want[@]}"; do
-            case "$n" in tag:*) continue ;; esac
-            grep -rqF "SCENARIO(\"$n\"" tests/scenarios 2>/dev/null || { unset "want[$n]"; why="$why; $n is not on this branch"; }
-        done
-        if [ $all = 1 ]; then scenarios=ALL; server=true
-        else scenarios=$(printf '%s\n' "${!want[@]}" | sort | paste -sd, -); fi
+        map_files_to_scenarios
         why="$why; $(printf '%s\n' "$files" | grep -c .) files changed against $base"
     fi
 else
+    scenarios=ALL; server=true
+fi
+if [ "$tier" = batch ]; then
+    k=$(bash "$(dirname "$0")/fifth_baseline.sh" next 2>/dev/null) || k=""
+    if [[ "$k" =~ ^[0-4]$ ]]; then fifth="$k"; else k=$(( $(date -u +%s) / 86400 % 5 )); fifth="$k"; fi
+    last=""
+    if [ -n "$head" ]; then
+        for c in $(git rev-list --first-parent -n 20 "$head^" 2>/dev/null); do
+            if marked "$c"; then last="$c"; break; fi
+        done
+    fi
+    if [ -n "$last" ] && [ "$last" != "$head" ]; then
+        files=$(git diff --name-only "$last" "${HEAD_SHA:-HEAD}")
+        baseSha="$last"
+        map_files_to_scenarios
+        batch_affected="$scenarios"
+    else
+        batch_affected=""
+        why="$why; no passing batch/full run found: affected set unknown"
+    fi
     scenarios=ALL; server=true
 fi
 # (#2706) A PR's run needs the GPU job only for the GPU check (shader, terrain, fluid, render or build changes:
@@ -169,6 +193,8 @@ fi
     echo "regression=$regression"
     echo "sha=$head" # (the `passed` job posts self-hosted/passed on it)
     echo "base=${baseSha:-}" # (the affected tier: the merge base, so the GPU check is gated on the PR's own changes)
+    echo "fifth=$fifth"
+    echo "batch_affected=$batch_affected"
 } >> "$out"
 line="CI tier: **$tier**$([ $skip = true ] && echo ' (skipped)') - $why. Scenarios: ${scenarios:-none}; server and join tests: $server; GPU check: $gpu; regression: $regression"
 echo "$line"
