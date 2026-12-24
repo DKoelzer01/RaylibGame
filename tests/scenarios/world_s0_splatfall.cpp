@@ -1,6 +1,6 @@
 // world/s0-splatfall (#6033): the splat falls at the S0 test spot's fall, every lip face's flow overridden to rise smoothly
-// from 0.002 to 1.5 m^2/s, once seen from the front and once from the side. With RAYLIBGAME_SLIDE_SHOTS=<dir> it writes a
-// frame each quarter second for the clip.
+// from 0.002 to 1.5 m^2/s, seen from the front and from the side in turn. With RAYLIBGAME_SLIDE_SHOTS=<dir> it writes a frame of
+// each every half second for the clip.
 #include "scenario.h"
 #include "rivers.h"
 #include "s0spot.h"
@@ -27,16 +27,26 @@ void Look(ScenarioCtx& c, float yawDeg, float away) {
     c.camera(Vector3Add(mid, Vector3Add(Vector3Scale(out, away), Vector3Scale(up, 1.5f))), mid, up);
 }
 
-bool Ramp(ScenarioCtx& c, const char* view, float yawDeg, float away) {
-    Look(c, yawDeg, away);
+// One rise of the flow seen from two places: the camera changes every few frames, the points are the same ones.
+bool Ramp(ScenarioCtx& c) {
+    static int frame = 0;
+    constexpr int kHold = 6; // frames a view is held before it is grabbed
+    const int phase = frame / kHold % 2; // 0 front, 1 side
+    Look(c, phase ? 65.0f : 0.0f, phase ? 10.0f : 11.0f);
     const float t = std::max(0.0f, (float)c.t - 3.0f); // 3 s at the lowest flow first
-    const float q = kQ0 * std::pow(kQ1 / kQ0, std::min(t / kRampS, 1.0f));
-    Splatfall_SetQ(q);
-    if (c.t >= 3.0) {
-        char name[32];
-        std::snprintf(name, sizeof(name), "%s%03d", view, (int)(t * 4.0f));
-        c.grab(name);
+    Splatfall_SetQ(kQ0 * std::pow(kQ1 / kQ0, std::min(t / kRampS, 1.0f)));
+    // the frame on screen was drawn from this view: grab it on the hold's last frame, one pair each half second
+    if (c.t >= 2.0 && frame % kHold == kHold - 1) {
+        static int last[2] = { -1, -1 };
+        const int at = (int)(c.t * 2.0);
+        if (at != last[phase]) {
+            last[phase] = at;
+            char name[32];
+            std::snprintf(name, sizeof(name), "%s%03d", phase ? "side" : "front", at);
+            c.grab(name);
+        }
     }
+    ++frame;
     return t >= kRampS + 2.0f;
 }
 }
@@ -59,12 +69,11 @@ SCENARIO("world/s0-splatfall") {
         Splatfall_SetQ(kQ0);
         return Splatfall_Stats().faces > 0;
     });
-    s.step("the world settles", 60.0, [](ScenarioCtx& c) {
+    s.step("the world settles", 30.0, [](ScenarioCtx& c) {
         Look(c, 0.0f, 11.0f);
-        return c.t > 8.0;
+        return c.t > 3.0;
     });
-    s.step("front: 0.002 to 1.5", 60.0, [](ScenarioCtx& c) { return Ramp(c, "front", 0.0f, 11.0f); });
-    s.step("side: 0.002 to 1.5", 60.0, [](ScenarioCtx& c) { return Ramp(c, "side", 70.0f, 11.0f); });
+    s.step("0.002 to 1.5, front and side", 60.0, [](ScenarioCtx& c) { return Ramp(c); });
     s.step("points were sent", 5.0, [](ScenarioCtx& c) {
         const SplatfallStats st = Splatfall_Stats();
         c.gt("lip faces", st.faces, 0);
