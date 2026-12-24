@@ -48,6 +48,7 @@ namespace {
         uint32_t version = 0xFFFFFFFFu; // the plot version the scan was built from
         uint64_t mix = 0;               // body id and plot id mixed; used only for pruning
         std::vector<PumpRoute> routes; // one per pump, in part order
+        std::vector<PipeTankNetwork> nets; // (#3682) the networks built from the last scan's pipeCells (membership only)
     };
     std::map<std::pair<uint64_t, uint32_t>, PlotScan> plotScans; // key (body id, plot id): neither is reused in a process
     // (#3682) What each network's tank keeps between passes (under a litre per sink tank plus a fill unit; not saved).
@@ -163,6 +164,20 @@ void Waterworks_Update(Scene& world, float dt) {
             live.insert(mix);
             PlotScan& sc = plotScans[{ body->id, pl->id }];
             if (sc.version != pl->version) {
+                // (#3682) Carry the last scan's held water into the new layout, so a split or merge does not orphan it.
+                std::vector<PipeTankNetwork> oldNets;
+                const bool haveOldNets = !sc.nets.empty();
+                if (haveOldNets) {
+                    for (const PipeTankNetwork& net : sc.nets) {
+                        if (net.runIds.empty()) continue;
+                        PipeTankNetwork old = net; // membership only; the held water comes from netTanks
+                        if (auto it = netTanks.find({ body->id, pl->id, net.runIds.front() }); it != netTanks.end()) {
+                            old.tank = it->second.tank;
+                            old.residue = it->second.residue;
+                        }
+                        oldNets.push_back(old);
+                    }
+                }
                 sc.routes.clear();
                 std::vector<CInt3> pipeCells;
                 std::unordered_map<int64_t, int> outlets, tanks; // cell -> part index
@@ -182,6 +197,25 @@ void Waterworks_Update(Scene& world, float dt) {
                     }
                 }
                 RouteNetworks(*pl, sc.routes, pipeCells, outlets, tanks);
+                if (haveOldNets) {
+                    const std::vector<PipeTankNetwork> carried = PipeTankNet_RebuildCells(oldNets, pipeCells);
+                    for (auto it = netTanks.begin(); it != netTanks.end();) {
+                        if (std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id) it = netTanks.erase(it);
+                        else ++it;
+                    }
+                    for (const PipeTankNetwork& net : carried) {
+                        if (net.runIds.empty()) continue;
+                        if (net.tank.amount > 0 || net.residue > 0) {
+                            NetTank carriedTank; carriedTank.tank = net.tank; carriedTank.residue = net.residue;
+                            netTanks[{ body->id, pl->id, net.runIds.front() }] = carriedTank;
+                        }
+                    }
+                    sc.nets = carried;
+                } else {
+                    sc.nets = PipeTankNet_BuildCells(pipeCells); // first scan: no carry, no erase
+                    for (const PipeTankNetwork& net : sc.nets) // pre-register each network's tank, empty until a pass fills it
+                        if (!net.runIds.empty()) netTanks.try_emplace({ body->id, pl->id, net.runIds.front() }, NetTank{});
+                }
                 sc.version = pl->version;
                 sc.mix = mix;
             }
@@ -382,6 +416,7 @@ namespace {
         uint64_t body = 0;
         uint32_t plot = 0;
         std::vector<int> pumps;
+        std::vector<int> pipes; // (#3682) each placed pipe's part index, in placement order
         explicit PumpRig(int count) {
             world.objects.clear();
             auto b = std::make_unique<Planetoid>("s0pump", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
@@ -390,7 +425,7 @@ namespace {
             for (int i = 0; i < count; ++i) {
                 const int x = i * 8;
                 pumps.push_back(pl->place({ PartType::HandPump, { x, 0, 0 }, 0, 0 }));
-                pl->place({ PartType::Pipe, { x + 2, 0, 0 }, 0, 0 });
+                pipes.push_back(pl->place({ PartType::Pipe, { x + 2, 0, 0 }, 0, 0 }));
                 pl->place({ PartType::Outlet, { x + 3, 0, 0 }, 0, 0 });
                 pl->place({ PartType::Outlet, { x + 2, 0, 1 }, 0, 0 });
             }
@@ -540,5 +575,26 @@ TEST(Waterworks, PumpReachesItsPipeNetworksOnly) {
     EXPECT_EQ(Waterworks_Stats().outlets, 3);
     accum = 0.0;
     world.objects = std::move(saved);
+}
+TEST(Waterworks, TankCarriesThroughLayoutChange) { // (#3682)
+    PumpRig rig(1);
+    fake.s0LeftUm = 1000000;
+    for (int i = 0; i < 3; ++i) rig.Step();
+    Plot* pl = dynamic_cast<Planetoid*>(rig.world.objects[0].get())->plots->plots[0].get();
+    ASSERT_TRUE(pl->remove(rig.pipes[0]));
+    Waterworks_Update(rig.world, 0.5f);
+    int count = 0;
+    for (const auto& [key, n] : netTanks) if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) ++count;
+    ASSERT_EQ(count, 0);
+    ASSERT_GE(pl->place({ PartType::Pipe, { 2, 0, 0 }, 0, 0 }), 0);
+    Waterworks_Update(rig.world, 0.5f);
+    count = 0;
+    for (const auto& [key, n] : netTanks) if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) ++count;
+    ASSERT_EQ(count, 1);
+    const int64_t baseline = Held();
+    for (int i = 0; i < 2; ++i) {
+        rig.Step();
+        ASSERT_EQ(Held(), baseline);
+    }
 }
 #endif
