@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "water_look_matrix.h"
 
 namespace {
 
@@ -109,6 +110,7 @@ float SurfM(const s0spot::Spot& spot, const State& st, int i, int j) {
 }
 
 // Says when the number of 3D boxes changes: a picture that jumps there is that.
+std::shared_ptr<State> gDamState; // (#6036 experiment)
 void NoteBoxes(ScenarioCtx& c, State& st, const s0spot::Spot& spot) {
     const int n = spot.water().boxCount();
     if (n == st.boxes) return;
@@ -177,8 +179,8 @@ void NoteBudget(ScenarioCtx& c, const s0spot::Spot& spot, int i) {
 
 // A trench from the lake's north bank at box x `tx`. strokes: dug as a player would, one place every half second from the
 // dry end towards the lake, so the lake is opened last; else all at once.
-void DigScenario(ScenarioDef& s, float tx, bool strokes) {
-    auto st = std::make_shared<State>();
+void DigScenario(ScenarioDef& s, float tx, bool strokes, std::shared_ptr<State> st = nullptr) {
+    if (!st) st = std::make_shared<State>();
     const int ti = kHalf + (int)std::floor(tx);
     // From over the lake, south of the mouth, looking north along the trench so the water at its bottom is seen.
     CommonSteps(s, st, { tx - 4.0f, -6.0f, 4.0f }, 22.0f, { tx, 21.0f, 0.0f },
@@ -268,8 +270,10 @@ SCENARIO("world/s0-captures-dig-strokes") { DigScenario(s, kTrenchX, true); }
 
 SCENARIO("world/s0-captures-dig-west") { DigScenario(s, kWestX, false); }
 
-SCENARIO("world/s0-captures-dam") {
+namespace {
+void DamScenario(ScenarioDef& s) {
     auto st = std::make_shared<State>();
+    gDamState = st;
     // Downstream of the wall and south of the river, looking north-east. eye.z, look.z: m over the ground there.
     CommonSteps(s, st, { 16.0f, -22.0f, 4.0f }, 19.0f, { (float)kDamX - 3.0f, 0.0f, 2.0f },
             { { (float)kDamX, 0.0f, 4.0f }, { 48.0f, 0.0f, 1.0f }, { 26.0f, 0.0f, 0.5f } });
@@ -389,4 +393,50 @@ SCENARIO("world/s0-captures-dam") {
         return true;
     });
     LastStep(s, st);
+}
+
+// (#6036 experiment) the scene's camera ("clip"), then eye height and above; focus, eyeAt: m east, m north of the box's middle
+void Pictures(ScenarioDef& s, const std::shared_ptr<State>& st, const char* scene, Vector3 focus, Vector3 eyeAt) {
+    s.record = false;
+    s.args = { "--no-hud", "--window", "1280", "720", "--native-window" };
+    s.timeout = 850.0;
+    auto m = std::make_shared<wl::Matrix>();
+    m->scene = scene;
+    s.step("pictures", 800.0, [st, m, focus, eyeAt](ScenarioCtx& c) {
+        if (m->cams.empty()) {
+            const float R = c.field->radius;
+            const s0spot::Spot& spot = *s0spot::Active();
+            auto surf = [&](Vector3 p) { return SurfM(spot, *st, kHalf + (int)std::floor(p.x), kHalf + (int)std::floor(p.y)); };
+            const float level = surf(focus);
+            const Vector3 look = Local(R, { focus.x, focus.y, level });
+            const float floor = std::max(GroundM(*st, eyeAt.x, eyeAt.y), surf(eyeAt));
+            const Vector3 up = s0terrain::DirAt(focus.x, focus.y, R);
+            m->cams.push_back({ "clip", Local(R, st->eye), Local(R, st->look), up });
+            m->cams.push_back({ "eye", Local(R, { eyeAt.x, eyeAt.y, floor + 1.7f }), look, up });
+            m->cams.push_back({ "above", Local(R, { (focus.x + eyeAt.x) * 0.5f, (focus.y + eyeAt.y) * 0.5f, level + 22.0f }), look, up });
+        }
+        return wl::Step(c, *m);
+    });
+}
+} // namespace
+
+SCENARIO("world/s0-captures-dam") { DamScenario(s); }
+
+SCENARIO("world/look-dig") {
+    auto st = std::make_shared<State>();
+    DigScenario(s, kTrenchX, false, st);
+    s.steps.pop_back(); // "the end"
+    Pictures(s, st, "dig", { kTrenchX, 18.0f, 0.0f }, { kTrenchX - 5.0f, 5.0f, 0.0f });
+}
+
+SCENARIO("world/look-dam") {
+    DamScenario(s);
+    for (size_t i = 0; i < s.steps.size(); ++i)
+        if (s.steps[i].name == "the wave passes") {
+            auto st = gDamState;
+            s.steps[i].run = [st](ScenarioCtx& c) { Hold(c, *st); return c.t >= 4.0; };
+            s.steps.resize(i + 1);
+            break;
+        }
+    Pictures(s, gDamState, "dam", { (float)kDamX - 8.0f, 0.0f, 0.0f }, { (float)kDamX - 18.0f, -9.0f, 0.0f });
 }

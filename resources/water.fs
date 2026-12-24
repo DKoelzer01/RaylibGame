@@ -26,6 +26,9 @@ uniform float time;
 uniform vec4 fluidColors[8];   // per kind (Fluid::BindKindUniforms): sRGB colour, opacity (a > 0: not water)
 uniform float fluidGlows[8];   // per kind: emissive strength (lava)
 uniform int fluidDebug;         // #695: 1 = water coloured by its speed, stripes running along the current
+// (#6036 experiment) 0: today's look, exactly; 1: the issue's causes 1-3 (no sky wash on deep water, depth opacity with a
+// refracted bed, reflection ripples kept farther); 2: also 4-5 (stronger small waves, foam with relief and a gradual start).
+uniform int look;
 
 #include "shadow.glsl"
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
@@ -159,20 +162,64 @@ const float kWetFresnel = 0.12;    // GUESS: least share of the sky reflection o
 
 // (#1164) Small waves: value noise on a 2D plane of the body-aligned position, periodic with the 20 m wrap (so chunks meet
 // without a seam), two octaves drifting at different speeds and directions. A height in metres.
-float wHash(vec2 c) { return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453); }
+uint iHash(uvec2 c) {
+    uint h = c.x * 73856093u ^ c.y * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+float wHash(vec2 c) {
+    if (look > 0) return float(iHash(uvec2(ivec2(c))) & 0xFFFFu) / 65535.0; // (#6038)
+    return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453);
+}
 float wNoise(vec2 uv, float per) {
     vec2 i = floor(uv), f = fract(uv);
     f = f * f * (3.0 - 2.0 * f);
     vec2 i0 = mod(i, per), i1 = mod(i + 1.0, per);
     return mix(mix(wHash(i0), wHash(vec2(i1.x, i0.y)), f.x), mix(wHash(vec2(i0.x, i1.y)), wHash(i1), f.x), f.y);
 }
-float waveHeight(vec3 p, vec3 nb, float t) {
+float waveHeight(vec3 p, vec3 nb, float t, float amp, float fineFade) {
     vec3 an = abs(nb);
     vec2 uv = an.x > an.y && an.x > an.z ? p.yz : (an.y > an.z ? p.zx : p.xy);
     // 1.25 m and 0.5 m features (16 and 40 cells across the 20 m wrap), ~2.5 cm and ~1 cm high.
     float a = wNoise(uv * 0.8 + vec2(t * 0.35, t * 0.21), 16.0);
     float b = wNoise(uv * 2.0 + vec2(-t * 0.6, t * 0.45) + 17.0, 40.0);
-    return 0.025 * a + 0.01 * b;
+    if (look < 2) return 0.025 * a + 0.01 * b;
+    // (#6036, cause 4; all amounts GUESS) higher, plus 0.22 m wind ripples; amp: by the kind of water
+    float c = wNoise(uv * 4.5 + vec2(t * 1.1, t * 0.8) + 5.0, 90.0);
+    return (0.04 * a + 0.018 * b + 0.007 * c * fineFade) * amp;
+}
+// (#6036) The surface tilted by a height field's screen-space gradient (the surface gradient, as for the waves).
+vec3 tiltByHeight(vec3 n, float h) {
+    vec3 dwx = dFdx(fragPosition), dwy = dFdy(fragPosition);
+    vec3 r1 = cross(dwy, n), r2 = cross(n, dwx);
+    float det = dot(dwx, r1);
+    if (abs(det) <= 1e-10) return n;
+    return normalize(n - sign(det) * (dFdx(h) * r1 + dFdy(h) * r2) / abs(det));
+}
+// (#6036, causes 1-2) What lies under the surface: the opaque copy, looked up where the ripples bend the view ray, absorbed
+// over the water it passes; what is absorbed turns into the water's own dark body. false: no copy (then the old blending).
+bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float turbid, out vec3 under) {
+    if (ssrOn == 0) return false;
+    vec4 clip = ssrViewProj * vec4(fragPosition, 1.0);
+    if (clip.w <= 0.05) return false;
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    float dist = length(viewPos - fragPosition);
+    float ray = rayThickness(dist);
+    if (ray < 0.0) return false;
+    float len = min(ray, 2.5);
+    vec3 bend = refract(-v, n, 0.752) - refract(-v, nFlat, 0.752); // a flat surface stays undistorted
+    vec4 c2 = ssrViewProj * vec4(fragPosition - v * len + bend * len * 1.5, 1.0); // 1.5: GUESS, to show at play distance
+    if (c2.w > 0.05) {
+        vec2 uv2 = c2.xy / c2.w * 0.5 + 0.5;
+        float d2 = texture(ssrDepth, uv2).r;
+        // (only what lies behind the surface: never a rock standing in front of it)
+        if (all(greaterThan(uv2, vec2(0.0))) && all(lessThan(uv2, vec2(1.0))) && (d2 <= 0.0 || (c2.z / c2.w) * c2.w / d2 > clip.w)) uv = uv2;
+    }
+    vec3 bed = pow(max(texture(ssrColor, uv).rgb, vec3(0.0)), vec3(2.2));
+    float path = tintDepth + 0.3 * min(ray, 12.0) + turbid;
+    vec3 T = exp(-path * vec3(0.8, 0.33, 0.25));
+    under = bed * T * 0.85 + scatter * (1.0 - T);
+    return true;
 }
 
 uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
@@ -193,7 +240,9 @@ float causticEdge(vec2 p, float t) {
         for (int i = -1; i <= 1; i++) {
             vec2 g = vec2(float(i), float(j));
             vec2 cell = ip + g;
-            vec2 o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
+            vec2 o;
+            if (look > 0) { uint h = iHash(uvec2(ivec2(cell))); o = vec2(float(h & 0xFFFFu), float(h >> 16u)) / 65535.0; }
+            else o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
             o = 0.5 + 0.35 * sin(t * vec2(0.6, 0.83) + 6.2831853 * o);
             vec2 r = g + o - fp;
             float d = dot(r, r);
@@ -283,7 +332,7 @@ void main()
     // tilt is in world space (fragFlowW): the body-aligned direction added to a world normal tilted it the wrong way
     // on a turned body. Projected into the surface, so steps and falls show it too (the mesher points their current
     // down the surface).
-    float foam = 0.0, streak = 0.0, flowAmt = 0.0;
+    float foam = 0.0, streak = 0.0, flowAmt = 0.0, torn = 0.5;
     if (speed > 0.01) {
         vec3 fd = normalize(fdir);
         vec3 fw = fragFlowW - n * dot(fragFlowW, n);
@@ -303,6 +352,12 @@ void main()
         bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
+        if (look == 2) { // (#6036, cause 5) thin torn foam from 0.4 m/s, the same streaks' high parts
+            vec3 t0 = (p - fd * vspeed * q0 * TF) * 3.0, t1 = (p - fd * vspeed * q1 * TF) * 3.0 + vec3(3.7, 1.9, 8.3);
+            torn = mix(valueNoise(t0), valueNoise(t1), abs(q0 * 2.0 - 1.0));
+            float thinFoam = smoothstep(0.06, 0.2, streak + 0.25 * (torn - 0.5)) * 0.3 * smoothstep(0.4, 1.4, speed) * (1.0 - film);
+            foam = max(foam * mix(0.75, 1.25, torn), thinFoam);
+        }
     }
     bump *= rippleFade * (1.0 - film);
     n = normalize(n + bump - n * dot(bump, n));
@@ -312,7 +367,8 @@ void main()
     float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? (1.0 - smoothstep(40.0, 80.0, dist)) * (1.0 - film) : 0.0;
     if (waveFade > 0.0) {
         vec3 nb = normalize(cross(dpx, dpy));
-        float hw = waveHeight(p, nb, time) * waveFade;
+        float amp = (fragGen > 0.5 ? 1.25 : 0.75) + 0.8 * flowAmt; // (#6036) open water / pond / flowing
+        float hw = waveHeight(p, nb, time, amp, 1.0 - smoothstep(10.0, 30.0, dist)) * waveFade;
         vec3 dwx = dFdx(fragPosition), dwy = dFdy(fragPosition);
         vec3 r1 = cross(dwy, n), r2 = cross(n, dwx);
         float det = dot(dwx, r1);
@@ -345,7 +401,7 @@ void main()
     // reflection along each one's own normal only shimmers: the reflection (sky and SSR) takes the calmer normal from 15 m,
     // all of it from 60 m (GUESS). The tilt of the surface itself (the mesh normal n0) stays.
     // RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: the rippled normal everywhere and the fixed glint, as before (A/B).
-    vec3 nRefl = farCalm != 0 ? normalize(mix(n, n0, smoothstep(15.0, 60.0, dist))) : n;
+    vec3 nRefl = farCalm != 0 ? normalize(mix(n, n0, look > 0 ? smoothstep(60.0, 220.0, dist) : smoothstep(15.0, 60.0, dist))) : n;
     vec3 rdir = reflect(-v, nRefl);
     vec3 refl = SkyPhysToward(rdir, skyColor);
     if (ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > 0.0 && dist < 400.0) { // (#1164 part 3) from above, water only
@@ -374,6 +430,17 @@ void main()
     // blends one water layer per pixel, so overlapping LOD copies don't double up.
     float alpha = below ? 0.8 : clamp(max(mix(1.0, 0.5, clarity), fresnel) + glint, 0.0, 1.0); // (#1164: 0.3 -> 0.5: less see-through)
     alpha = max(alpha, kWetAlpha * wet) * thin; // (#3446) a floor on any wet pixel (the water darkens the ground under it), none at a film's very edge
+    // (#6036, causes 1-2) Deeper than a film: the surface is composed here over the refracted bed, the sky's share is the
+    // true Fresnel (moving water keeps today's floor, so the flow pattern reads as before); films keep today's rules.
+    if (look > 0 && fragKind == 0 && !below && thickOn != 0) {
+        vec3 under;
+        if (waterUnder(v, n, n0, tintDepth, mix(deep, shallow, Tr), 2.0 * flowAmt, under)) {
+            vec3 c = mix(under, refl, max(fresnel, kWetFresnel * flowAmt));
+            c += bedCaustics(v, dist, below, tintDepth, clarity, film) + vec3(1.0, 0.95, 0.85) * glint;
+            color = mix(c, color, film);
+            alpha = mix(thin, alpha, film);
+        }
+    }
     // The current's streaks also shade the water itself (lighter and darker bands), so they show under an overcast sky
     // where the reflection is flat; foam is lit, pale and mostly opaque.
     color *= 1.0 + streak * 0.8 * flowAmt;
@@ -390,7 +457,12 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
-    color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
+    float foamLight = light;
+    if (look == 2) { // (#6036) relief: the foam has a height (GUESS 5 cm) and is lit by its own slope
+        vec3 nf = tiltByHeight(n, foam * (0.6 + 0.8 * torn) * 0.07 * (1.0 - smoothstep(40.0, 90.0, dist)));
+        foamLight = sunVis * max(dot(nf, sunDir), 0.0);
+    }
+    color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(foamLight, 0.3 * sunVis)) + skyColor * 0.1, foam);
     alpha = mix(alpha, 0.9, foam);
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
     float fluidGlow = fluidGlows[clamp(fragKind, 0, 7)];
