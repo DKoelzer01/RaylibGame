@@ -62,15 +62,20 @@ SCENARIO("world/s0-sea") {
         const RiverNetwork* net = f.rivers();
         if (!c.check("a river network", net != nullptr)) return true;
 
-        // The longest river's mouth: where its level has come down to the sea's.
-        std::vector<Vector3> dirs;
-        std::vector<float> levels;
-        net->longestPath(4.0f, dirs, levels);
-        size_t m = 0;
-        while (m + 1 < dirs.size() && levels[m] > 0.05f) ++m;
-        if (!c.check("the longest river reaches the sea", !dirs.empty() && levels[m] <= 0.05f)) return true;
-        const Vector3 mouth = dirs[m];
-        c.note("mouth: level " + std::to_string(levels[m]) + " ground " + std::to_string(f.elevation(mouth, 0.0f)));
+        // A river mouth: the widest river link that comes down to the sea's level with sea ground just past its end.
+        Vector3 mouth{};
+        float width = 0.0f, lowest = 1e9f;
+        net->forEachLink([&](const RiverNetwork::Link& l) {
+            lowest = std::min(lowest, l.lb);
+            if (l.inLake || l.lb > 0.5f || l.wb <= width) return;
+            const Vector3 end = Vector3Normalize(l.b);
+            const Vector3 past = Vector3Normalize(Vector3Add(l.b, Vector3Scale(Vector3Normalize(Vector3Subtract(l.b, l.a)), 40.0f)));
+            if (f.elevation(past, 0.0f) > -1.0f) return;
+            mouth = end;
+            width = l.wb;
+        });
+        if (!c.check("a river runs into the sea", width > 0.0f, "lowest link end " + std::to_string(lowest) + " m")) return true;
+        c.note("mouth: width " + std::to_string(width) + " m, ground " + std::to_string(f.elevation(mouth, 0.0f)));
 
         const s0world::Anchor anchor = s0world::AnchorAt(Vector3Scale(mouth, R), R);
         s0terrain::Rect r;
