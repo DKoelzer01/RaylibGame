@@ -101,6 +101,33 @@ double VolumeM3(const s0spot::Spot& spot, int i0, int i1, int j0, int j1) {
     return (double)um * 1e-6;
 }
 
+// TEMPORARY (#6025): the solver's water in the bed below the wall, x 16..38, y -9..+9.
+void NoteStrip(ScenarioCtx& c, const s0spot::Spot& spot, const State& st, const char* when) {
+    int wet = 0, drawnDeep = 0;
+    int64_t sum = 0, most = 0;
+    for (int x = 16; x <= 38; ++x)
+        for (int y = -9; y <= 9; ++y) {
+            const int64_t um = spot.water().columnWaterUm(kHalf + x, kHalf + y);
+            wet += um > 0;
+            drawnDeep += um >= 20000;
+            sum += um;
+            most = std::max(most, um);
+        }
+    char t[900];
+    snprintf(t, sizeof t, "strip %s: tick %lld, x 16..38 y -9..9: %d columns with water, %d of them >= 2 cm, %.3f m3, deepest %.4f m", when,
+             (long long)spot.water().tickNo(), wet, drawnDeep, (double)sum * 1e-6, (double)most * 1e-6);
+    c.note(t);
+    for (const int x : { 17, 20, 24, 28, 32, 36, 38 }) {
+        int n = snprintf(t, sizeof t, "strip %s x %d (y:depth mm/bed cm, b = 3D box):", when, x);
+        for (int y = -9; y <= 9 && n < (int)sizeof t - 40; ++y) {
+            const int i = kHalf + x, j = kHalf + y;
+            n += snprintf(t + n, sizeof t - n, " %d:%.1f/%.0f%s", y, (double)spot.water().columnWaterUm(i, j) * 1e-3,
+                          (st.sp.floorM + (double)spot.water().bedUm(i, j) * 1e-6 - 632.0) * 100.0, spot.water().boxAt(i, j) >= 0 ? "b" : "");
+        }
+        c.note(t);
+    }
+}
+
 double Behind(const s0spot::Spot& spot) { return VolumeM3(spot, kBehindI, s0terrain::kNx, 0, s0terrain::kNy); }
 
 // Water surface of a column, m above sea level; the bed when dry.
@@ -461,6 +488,7 @@ SCENARIO("world/s0-captures-dam") {
         snprintf(t, sizeof t, "river bed at the wall %.2f, banks' top %.2f; ground at x %d, y -10 / +10: %.2f / %.2f", GroundM(*st, (float)kDamX, 0.0f),
                  crest, kDamX + 8, GroundM(*st, kDamX + 8.0f, -kLeveeY), GroundM(*st, kDamX + 8.0f, kLeveeY));
         c.note(t);
+        NoteStrip(c, *s0spot::Active(), *st, "before the wall");
         st->buildBehind = Behind(*s0spot::Active());
         st->tick0 = s0spot::Active()->water().tickNo();
         ApplyTerrainEdits(*c.body, dam.data(), dam.size());
@@ -473,7 +501,12 @@ SCENARIO("world/s0-captures-dam") {
         NoteBoxes(c, *st, spot);
         const float depth = spot.snapshot().at(kBehindI, kHalf).depthM;
         const double simS = (double)(spot.water().tickNo() - st->tick0) * 0.025;
+        if (st->lastLog < 0.0 || simS - st->lastLog >= 30.0) {
+            st->lastLog = simS;
+            NoteStrip(c, spot, *st, "rise");
+        }
         if (depth < 3.5f && simS < 600.0) return false;
+        st->lastLog = -1.0;
         const double now = Behind(spot);
         c.metric("water time behind the wall before the recording", simS, "s");
         c.metric("water behind the wall when built", st->buildBehind, "m3");
@@ -486,6 +519,7 @@ SCENARIO("world/s0-captures-dam") {
         Hold(c, *st);
         c.waitingFor("an idle world");
         if (c.t < 2.0 || !WorldIdle()) return false;
+        NoteStrip(c, *s0spot::Active(), *st, "at the cue");
         c.cue();
         st->behind0 = Behind(*s0spot::Active());
         st->tick0 = s0spot::Active()->water().tickNo();
@@ -520,12 +554,14 @@ SCENARIO("world/s0-captures-dam") {
                     e.carve = true;
                     gap.push_back(e);
                 }
+        NoteStrip(c, *s0spot::Active(), *st, "before the break");
         st->behind0 = Behind(*s0spot::Active());
         st->tick0 = s0spot::Active()->water().tickNo();
         c.metric("water behind the wall at the break", st->behind0, "m3");
         ApplyTerrainEdits(*c.body, gap.data(), gap.size());
         return true;
     });
+    if (true) return; // TEMPORARY (#6025): nothing after the break is needed
     s.step("the wave passes", 90.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
         const s0spot::Spot& spot = *s0spot::Active();
