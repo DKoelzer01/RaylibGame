@@ -7763,6 +7763,57 @@ TEST(Factory, APlotSavedInTheSummaryGoesOnInItWhenLoadedFar) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#6043) A research unlock wakes a machine that was stocked first and found nothing to make, and a far plot in the summary
+// sim measures again for it; an unlock no machine there can use leaves the plot as it is. Through the factory thread.
+TEST(Factory, AResearchUnlockWakesAMachineThatFoundNothingToMake) {
+    LoadRecipes();
+    const bool wasSleep = sleepOn, wasSummary = summaryOn;
+    sleepOn = summaryOn = true;
+    for (const bool far : { false, true }) {
+        SCOPED_TRACE(far ? "a far plot in the summary sim" : "a plot that ticks");
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        Factory::Start();
+        Factory::SetLockedOutputs({ "sand", "iron_ingot" });
+        {
+            std::lock_guard<std::mutex> q(queueMutex);
+            layoutQueue.push_back(OracleLayout(1, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 } }, {}, Row(0, 4, -1)));
+        }
+        Factory::WaitTicks(2);
+        Factory::InsertFuel(9, 1, 0, "coal", 64, 0);
+        Factory::Insert(9, 1, 1, "stone", 8, 0, 0);
+        Factory::WaitTicks(2 * kTicksPerSecond);
+        {
+            std::lock_guard<std::mutex> s(simMutex);
+            PlotSim* ps = FindPlot(9, 1);
+            ASSERT_TRUE(ps);
+            const Machine& m = ps->machines[ps->byPart.at(1)];
+            ASSERT_LT(m.recipe, 0) << "sand is locked";
+            ASSERT_TRUE(m.asleep) << "it found nothing to make";
+            if (far) { ps->mode = PlotSim::Mode::Summary; ps->lastAdvance = tickCount.load(); }
+        }
+        if (far) {
+            Factory::SetLockedOutputs({ "sand" }); // a furnace's: nothing here makes it
+            Factory::WaitTicks(2);
+            std::lock_guard<std::mutex> s(simMutex);
+            EXPECT_EQ(FindPlot(9, 1)->mode, PlotSim::Mode::Summary) << "nothing to measure again";
+        }
+        Factory::SetLockedOutputs({});
+        Factory::WaitTicks(3 * kTicksPerSecond);
+        {
+            std::lock_guard<std::mutex> s(simMutex);
+            PlotSim* ps = FindPlot(9, 1);
+            const Machine& m = ps->machines[ps->byPart.at(1)];
+            EXPECT_GE(m.recipe, 0) << "the unlock woke it";
+            EXPECT_GT(m.progress, 0);
+            if (far) { EXPECT_EQ(ps->mode, PlotSim::Mode::Measuring) << "the summary sim has no rate for it yet"; }
+        }
+        Factory::Stop();
+        lockedSim.clear(); lockedQueued = false;
+    }
+    sleepOn = wasSleep; summaryOn = wasSummary;
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1102) A chest keeps fractions as the player inventory does: 2.5 + 0.4 dirt is 2.9 in its slot; a slot holding only a
 // fraction is not overwritten; a machine takes whole units and gives the fraction back; taking the chest's contents gives
 // the fractions back. Through the factory thread's messages, as the game sends them.
