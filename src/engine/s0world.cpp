@@ -450,7 +450,7 @@ void World::Collect(Own& r, bool wait) {
     if (r.pub->stalled) ++nBehind;
     Results(r, r.pub->results);
     // water nobody came for goes back where it was taken
-    const uint64_t now = r.run->nextTick();
+    const uint64_t now = r.pub->water.tick; // the window's: a late build must not expire anything
     for (auto it = r.hands.begin(); it != r.hands.end();) {
         Own::Hand& h = it->second;
         if (h.waiting || now - h.used <= kExpireTicks) { ++it; continue; }
@@ -668,7 +668,7 @@ int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t 
     const int64_t got = std::clamp<int64_t>(wantUm, 0, h.held);
     h.held -= got;
     h.x = p.x; h.y = p.y; h.z = p.z;
-    h.used = r->run->nextTick();
+    h.used = r->shot()->water.tick;
     if (!h.waiting && wantUm > h.held) {
         Command c;
         c.kind = Command::Take; c.who = who; c.x = p.x; c.y = p.y; c.z = p.z; c.reach = reachM;
@@ -693,7 +693,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
     if (!r) return s0spot::kNotS0;
     Own::Hand& h = r->hands[{ Command::Scoop, who }];
     h.x = p.x; h.y = p.y; h.z = p.z;
-    h.used = r->run->nextTick();
+    h.used = r->shot()->water.tick;
     h.waiting = true;
     Command c;
     c.kind = Command::Scoop; c.who = who; c.x = p.x; c.y = p.y; c.z = p.z; c.reach = reachM; c.um = um;
@@ -1274,7 +1274,7 @@ TEST(S0World, TheResultDoesNotDependOnTheWorkerCount) {
         HomeBody ta;
         Planetoid& a = ta.p;
         JobSystem js(threads);
-        s0world::World w(MakerOf(Lake), &js);
+        s0world::World w(MakerOf(Lake, nullptr, 40), &js);
         while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
         const int64_t m3 = s0spot::kUmPerM3;
         std::vector<uint64_t> hashes;

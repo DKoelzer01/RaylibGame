@@ -485,6 +485,10 @@ void Site::update(int px, int py) {
         nx = ox;
         ny = oy;
     }
+    if (!jobs && h && h->tickNo() <= dropTick) { // built here and now: not before the drop has landed
+        swapWaits = true;
+        return;
+    }
     pend = std::make_shared<Pending>();
     pend->ox = nx;
     pend->oy = ny;
@@ -1583,7 +1587,9 @@ TEST(S0Sites, FloodGuardNoSourceWithoutAnOutflow) {
 TEST(S0Sites, TheOldWindowRunsWhileTheNewOneBuilds) {
     auto src = std::make_shared<FnSource>(Block);
     JobSystem js(2);
-    Site s(Small(), src, &js);
+    Config c = Small();
+    c.swapTicks = 40;
+    Site s(c, src, &js);
     auto waitFor = [&](int x, const std::function<bool()>& done) {
         while (!done()) {
             s.update(x, 100);

@@ -103,7 +103,8 @@ struct Config {
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
                                           // window is not used. 0: no settling, they start with the generated water
     int swapTicks = 40;                   // a window built while another is in swaps exactly this many ticks after the build
-                                          // began (1 s), whenever the job ended; not done by then: no tick until it is
+                                          // began (1 s), whenever the job ended; not done by then: no tick until it is.
+                                          // 0: as soon as it is built, which depends on the pool (tests)
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
