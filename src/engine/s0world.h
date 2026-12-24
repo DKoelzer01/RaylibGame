@@ -260,7 +260,7 @@ void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the
 // is turning S0 on. A save without the line has the old water. RAYLIBGAME_WATER_S0 overrides it (=1 on, =0 old water).
 // Multiplayer is old water whatever the world says (Frame: single player only), so joiners get nothing on the wire.
 inline constexpr bool kNewWorldS0 = false;
-void SetWorldSetting(bool on); // the world in play: a new one (StartNewWorld), a loaded one (the save's extras)
+void SetWorldSetting(bool on); // the world in play: a new one (main.cpp), a loaded one (the save's extras)
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
 // Once per frame after the frame's sim steps; body null: no ground near. Off without Enabled() or when not single player.

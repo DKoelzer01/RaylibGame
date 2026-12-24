@@ -999,9 +999,9 @@ void SetMaker(Maker make) {
     gWorld.reset();
 }
 
-// Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
 void SetWorldSetting(bool on) { gWorldSetting = on; }
 bool WorldSetting() { return gWorldSetting; }
+// Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
 bool Enabled() { return EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting); }
 
 void Frame(const Planetoid* body, Vector3 local, double simS) {
