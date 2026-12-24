@@ -5,6 +5,7 @@
 #include "jobsystem.h"
 #include "net.h"
 #include "profiler.h"
+#include "s0parts.h"
 #include "s0terrain.h"
 #include "terraindeltas.h"
 #include "utils/logger.h"
@@ -27,6 +28,8 @@ namespace {
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
 constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0terrain's smallest rectangle
 constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
+constexpr int kPartCells = 2000, kPartColumns = 8; // (#5863) a Step's budget for placed parts, as the spot's
+constexpr int kPartColumnsFirst = 2000;            // before a region's first window: nothing there to push water in
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
 // where the old voxel ground and the column's one bed differ, S0's.
 constexpr float kBedSlackM = 0.5f;
@@ -266,6 +269,8 @@ struct World::Own {
     s0sites::Config cfg;
     std::shared_ptr<const s0sites::ColumnSource> source;
     std::unique_ptr<s0async::StepRunner<Sim>> run;
+    s0parts::Tracker parts; // (#5863) placed blocks and parts on their way to the site
+    bool primed = false;    // they are all in: the first window may be asked for
     uint64_t tag = 0;
     double carryUm = 0; // fraction of a um of the old water not yet poured
     double owedS = 0;
@@ -432,6 +437,21 @@ void World::Poll() {
     early.clear();
     all.push_back(std::move(r));
     failed = false;
+}
+
+// (#5863) What was placed or removed since the last call, as this region's columns: at most maxColumns of them.
+std::vector<swe::ColumnRock> World::PartColumns(const Planetoid& body, Own& r, int maxColumns) {
+    PROFILE_SCOPE("s0: placed parts");
+    r.parts.Read(body.plots.get(), [&r](Vector3 l, int& i, int& j, int64_t& zUm) {
+        Point p;
+        if (!Place(r, l, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)r.cfg.regionNx && p.y < (float)r.cfg.regionNy &&
+                                 p.z >= 0 && p.z < (float)r.cfg.layers)) return false;
+        i = (int)p.x;
+        j = (int)p.y;
+        zUm = std::llround((double)p.z * 1e6);
+        return true;
+    }, kPartCells);
+    return r.parts.Next(maxColumns);
 }
 
 void World::CancelBucket(const Own* keep) {
@@ -655,6 +675,13 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     r.px = (int)std::floor(p.x);
     r.py = (int)std::floor(p.y);
     r.near = near;
+    // Before the first window: the site has every part when the source's ground, or a loaded save's water, arrives in it.
+    if (!r.primed) {
+        const std::vector<swe::ColumnRock> cols = PartColumns(body, r, kPartColumnsFirst);
+        if (!cols.empty()) r.run->withIdleSim([&](Sim& sim) { sim.site->setColumns(swe::RockOf::Parts, cols); });
+        if (!r.parts.Idle()) return 0;
+        r.primed = true;
+    }
 
     const Shot* s = r.shot();
     const bool has = s && s->has, building = s && s->building;
@@ -670,6 +697,15 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     r.owedS -= n * kTickS;
     if (r.owedS >= kTickS - 1e-9) r.owedS = 0; // over the cap or not ticking: the backlog is dropped
     if (n > 0 || !has || r.detailed != detail) {
+        if (n > 0) { // commands go in with a tick
+            std::vector<swe::ColumnRock> cols = PartColumns(body, r, kPartColumns);
+            if (!cols.empty()) {
+                Command c;
+                c.what = swe::RockOf::Parts;
+                c.cols = std::move(cols);
+                r.edits.push_back(std::move(c));
+            }
+        }
         Submit(r, n);
         if (!jobs) Collect(r, true);
     }
@@ -2255,6 +2291,92 @@ TEST(S0World, ALateRestoredRegionLeavesThePlayersOne) {
     again.Step(a, edge, 0.0);
     EXPECT_FALSE(again.making()) << "no third region over the first";
     EXPECT_EQ(again.regions(), 2);
+}
+
+namespace {
+
+// (#5863) A basin 16 m square, bed at 2 m, in ground at 5 m, with 2 m of water generated in its western half.
+Column HalfBasin(int i, int j) {
+    Column c;
+    const bool in = i >= kMid - 8 && i < kMid + 8 && j >= kMid - 8 && j < kMid + 8;
+    c.bedUm = in ? 2000000 : 5000000;
+    c.depthUm = in && i < kMid ? 2000000 : 0;
+    return c;
+}
+
+// A wall of blocks one cell thick across the basin, along column kMid, 3 m high.
+std::vector<int> Dam(Planetoid& body) {
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, Over(kMid, kMid, 2.0f));
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    const bool alongX = std::fabs(Vector3DotProduct(pl->east, a.north)) > std::fabs(Vector3DotProduct(pl->north, a.north));
+    std::vector<int> parts;
+    for (int y = 0; y < 6; ++y)
+        for (int k = -18; k < 18; ++k)
+            parts.push_back(pl->place(Part{ PartType::Cube, alongX ? Int3{ k, y, 0 } : Int3{ 0, y, k }, 0, 0 }));
+    return parts;
+}
+
+int64_t EastOfDamUm(const s0world::World& w) {
+    int64_t um = 0;
+    for (int j = kMid - 8; j < kMid + 8; ++j)
+        for (int i = kMid + 1; i < kMid + 8; ++i) um += w.site()->waterUm(i, j);
+    return um;
+}
+
+constexpr int64_t kHalfBasinUm = 8 * 16 * 2000000LL;
+
+} // namespace
+
+// (#5863) A wall that stands before the first window holds the window's water; taken away, it lets it through; exact.
+TEST(S0World, APlacedWallHoldsWaterAndRemovingItReleasesIt) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const std::vector<int> dam = Dam(a);
+    for (int p : dam) ASSERT_GE(p, 0);
+    s0world::World w(MakerOf(HalfBasin));
+    for (int t = 0; t < 200; ++t) Lockstep(w, a, Player(kMid));
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(EastOfDamUm(w), 0);
+    const int64_t total = w.site()->totalUm();
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    Plot& pl = *a.plots->plots.front();
+    for (int p : dam) ASSERT_TRUE(pl.remove(p));
+    for (int t = 0; t < 400; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_GT(EastOfDamUm(w), kHalfBasinUm / 4);
+    EXPECT_EQ(w.site()->totalUm(), total);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// (#5863) A wall built while S0 did not run (a hosted session) is in before the saved water loads.
+TEST(S0World, AWallBuiltBeforeALoadHoldsTheSavedWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::Saved saved;
+    int64_t total = 0;
+    {
+        s0world::World w(MakerOf(HalfBasin));
+        w.Step(a, Player(kMid), 0.0); // the generated water, at rest in the west
+        ASSERT_NE(w.site(), nullptr);
+        total = w.site()->totalUm();
+        w.Save(saved);
+    }
+    Dam(a);
+    // more than one Step's cells of parts elsewhere: the window waits for all of them
+    Plot* pile = a.plots->createAt(2, Over(kMid, kMid + 20, 5.0f));
+    ASSERT_NE(pile, nullptr);
+    for (int y = 0; y < 6; ++y)
+        for (int x = 0; x < 24; ++x)
+            for (int z = 0; z < 16; ++z) ASSERT_GE(pile->place(Part{ PartType::Cube, { x, y, z }, 0, 0 }), 0);
+    s0world::World w(MakerOf(HalfBasin));
+    w.Restore(saved);
+    w.Step(a, Player(kMid), 0.0);
+    EXPECT_EQ(w.view().now, nullptr) << "a window before the parts were in";
+    for (int t = 0; t < 200; ++t) Lockstep(w, a, Player(kMid));
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(EastOfDamUm(w), 0);
+    EXPECT_EQ(w.site()->totalUm(), total);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
 TEST(S0World, OfflineOnly) {
