@@ -17,7 +17,7 @@
 #              frozen crystal flooded fungal; absent: any region)
 #   loot=item:n,...  (on top of animals.txt's drops)
 #   mind=beast|instinct|cunning1|cunning2|intelligent (#3280): what the picker may sense and remember: beast none, instinct fight memory and own-hit efficacy, cunning1 + phase/guard/winded/reach, cunning2 and intelligent all senses. Caps cunning (0, 0, 0.6, 1, 1). No key: cunning>0 is cunning2, else beast. The same on every difficulty (no mind@hard=).
-#   The placement of every row below is a GUESS (advisor note 2026-12-09, user decision U1 pending): thornback, lost_miner, mineral_ooze, ruin_sentinel, shade beast; dusk_stalker, tunnel_lurker instinct; cave_scavenger cunning2.
+#   The placement of every row below is a GUESS (advisor note 2026-12-09, user decision U1 pending): thornback, lost_miner, mineral_ooze, ruin_sentinel, shade beast; dusk_stalker, tunnel_lurker instinct; cave_scavenger cunning2. ruin_sentinel as the static guard of precursor ruins is decided (user 2026-12-11, #3822; structures/precursor/*.st); its other placements stay open.
 #   sound_idle= sound_alert= sound_telegraph= sound_hurt= sound_death=  (names the audio side maps, #1246; a telegraph named
 #   creature_telegraph_<x> gets a subtitle caption with a direction arrow, #1346)
 #

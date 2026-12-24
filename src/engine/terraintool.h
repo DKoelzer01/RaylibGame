@@ -72,6 +72,7 @@ bool TerrainTool_DigAt(Planetoid& p, Vector3 local);              // tests: dig 
 bool TerrainTool_HarvestNearest(Planetoid& p, Vector3 local, bool tree, bool stone = false); // tests: fell / harvest the nearest plant (or pick up stones)
 void TerrainTool_Draw3D();                                // inside BeginMode3D (Scene::onDraw3D)
 void TerrainTool_ForgetWorld();                           // drop the hit and plant pointers into a world being unloaded (#902)
+int64_t TerrainTool_OwedWaterUm();                        // (#5947) bucket water no save has taken back yet
 bool TerrainTool_TestVein(Planetoid& body, Vector3 homeDir); // --test-vein (#207): a deposit mined 93% by hand comes loose
 void TerrainTool_DrawHUD();                               // 2D, after the scene
 

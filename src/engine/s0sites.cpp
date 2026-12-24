@@ -1129,6 +1129,16 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
+int64_t Site::groundUm(int i, int j) const {
+    const int W = cfg.window;
+    if (!h || i < ox || j < oy || i >= ox + W || j >= oy + W) return -1;
+    if (const std::vector<swe::SolidSpan>* dug = edits.dug(i, j)) {
+        std::vector<swe::SolidSpan> s = *dug;
+        return swe::GroundTopUm(s, cfg.layers, kCellUm);
+    }
+    return std::max<int64_t>(0, ground[(size_t)(j - oy) * W + (i - ox)].bedUm);
+}
+
 int64_t Site::countedUm(int i, int j) const {
     return loaded(i, j) ? counted[(size_t)(j - oy) * cfg.window + (i - ox)] : 0;
 }
