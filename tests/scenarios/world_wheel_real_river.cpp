@@ -1,7 +1,8 @@
 // world/wheel-real-river (#6008): water wheels on three real rivers of seed 42 (small, normal, large by width), one with
 // its bottom in the water and one on the bank at each, first on the old water, then the same wheels with the world's S0
 // setting on. A measurement: it prints a "TABLE" line per wheel (RPM, the aim panel's hint, the water at the dip point)
-// and checks only that it could measure. It judges no speed.
+// and checks only that it could measure. It judges no speed. A frame near a river is slow on the headless build, so
+// RL_WHEEL_RIVER=0|1|2 measures one river a run (unset: all three, which does not fit the sandbox's 15 minutes).
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -138,6 +140,7 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
            fabsf(Vector3DotProduct(in || sim ? vel : c.body->dirToLocal(vel), r.down)));
     if (in) printf(" underwater=%d dipUnderSurface=%.2f columnDepth=%.2f dipOverBed=%.2f\n", s.underwater ? 1 : 0, s.surfM - s.heightM, s.surfM - s.bedM, s.heightM - s.bedM);
     else printf(" genDipUnderSurface=%.2f\n", genW == PlanetField::kNoWater ? -99.0f : genW - elev);
+    fflush(stdout);
     // the water in the dip point's column, whether or not the point is in it
     if (s0) {
         const Vector3 up = Vector3Scale(dip, 1.0f / len);
@@ -145,6 +148,7 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
             s0spot::Sample p;
             if (!s0world::Query(*c.body, Vector3Add(dip, Vector3Scale(up, z)), p) || !p.underwater) continue;
             printf("TABLE   %s %s column: surface %.2f m over the dip point, depth %.2f, speed %.3f\n", r.size, where, p.surfM - p.heightM + z, p.surfM - p.bedM, Vector3Length(p.velocity));
+            fflush(stdout);
             return;
         }
         printf("TABLE   %s %s column: no S0 water from 4 m over to 6 m under the dip point\n", r.size, where);
@@ -155,7 +159,7 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
 SCENARIO("world/wheel-real-river") {
     s.tags = { "slow" };
     s.world = ScenarioWorld::Planet;
-    s.timeout = 850.0;
+    s.timeout = 780.0;
     s.args = { "--day" };
     s.record = false;
     s.step("three rivers and their wheels", 120.0, [](ScenarioCtx& c) {
@@ -163,7 +167,9 @@ SCENARIO("world/wheel-real-river") {
         if (c.T < 1.0 || !WorldIdle()) return false;
         terrainTool.creative = true;
         if (!c.check("three rivers found", Pick(c))) return true;
+        const char* only = getenv("RL_WHEEL_RIVER");
         for (River& r : rivers) {
+            if (only && atoi(only) != (int)(&r - rivers)) continue;
             printf("TABLE river %s: width %.1f m, depth at the wheel %.2f m, slope %.4f, level %.1f m, dir %.6f,%.6f,%.6f\n",
                    r.size, r.width, r.depth, r.slope, r.level, r.dir.x, r.dir.y, r.dir.z);
             c.check(std::string(r.size) + ": both wheels placed", Build(c, r));
@@ -181,7 +187,7 @@ SCENARIO("world/wheel-real-river") {
                 Look(c, r);
                 Factory::Sync(c.world);
                 if (!s0) {
-                    if (c.t < 20.0 || !WorldIdle()) return false;
+                    if (c.t < 3.0) return false;
                     Row(c, r, r.water, "in-water", false, 0);
                     Row(c, r, r.bank, "bank", false, 0);
                     return true;
@@ -200,14 +206,14 @@ SCENARIO("world/wheel-real-river") {
                 }
                 if (!w || !w->view().now) return false;
                 const uint64_t ticks = w->view().now->tick - startTick;
-                const uint64_t marks[] = { 400, 1600, 4800, 9600 }; // 10, 40, 120, 240 s of S0 (40 ticks/s)
+                const uint64_t marks[] = { 200, 400, 800, 1600, 3200, 4800, 9600 }; // 5 .. 240 s of S0 (40 ticks/s)
                 c.waitingForWall(TextFormat("S0 %llu ticks", (unsigned long long)ticks));
-                if (lastMark < 4 && ticks >= marks[lastMark]) {
+                if (lastMark < 7 && ticks >= marks[lastMark]) {
                     Row(c, r, r.water, "in-water", true, ticks / 40.0);
                     Row(c, r, r.bank, "bank", true, ticks / 40.0);
                     ++lastMark;
                 }
-                if (lastMark < 4) return false;
+                if (lastMark < 7) return false;
                 covered = false;
                 return true;
             });
