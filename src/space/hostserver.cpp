@@ -1417,12 +1417,14 @@ namespace {
                 const std::vector<std::string> fuels = a.action == 3 ? Factory::FuelsOf(type) : std::vector<std::string>{};
                 // (#1427 L7c) an assembler may be set to disassemble: the factory checks its mode and gives back what it refuses
                 const bool takes = a.action == 3 ? std::find(fuels.begin(), fuels.end(), a.item) != fuels.end() : Factory::Accepts(type, a.item) || Factory::Accepts(type, a.item, 1);
-                if (n <= 0 || !takes) { refuse("It doesn't take that"); return; }
+                // (#1324) a fraction more, into a chest only, and only if the player has it
+                const int centi = a.action != 3 && type == PartType::Chest && llround(inv.amount(a.item) * 100.0) >= n * 100LL + a.centi ? a.centi : 0;
+                if ((n <= 0 && centi <= 0) || !takes) { refuse("It doesn't take that"); return; }
                 const int64_t fresh = inv.freshOf(a.item); // (#3906) a chest keeps it
-                inv.remove(a.item, n);
+                inv.removeAmount(a.item, n + centi / 100.0);
                 if (a.action == 3) Factory::InsertFuel(b->id, plot->id, a.part, a.item, n, session);
-                else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session, 0, {}, fresh);
-                else Factory::Insert(b->id, plot->id, a.part, a.item, n, session, 0, {}, fresh);
+                else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session, centi, {}, fresh);
+                else Factory::Insert(b->id, plot->id, a.part, a.item, n, session, centi, {}, fresh);
                 if (a.action != 3) handFed();
                 break;
             }

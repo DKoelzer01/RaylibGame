@@ -103,6 +103,8 @@ enum class PartType : uint8_t {
     DockingPort,                                                       // (#1275) one cell; Part::material bit 0: 1 = open dock socket, 0 = sealed cap (marker only, no logic yet)
     TreeFarm,                                                          // (#4325) LV tree farm: an ordinary recipe machine, a sapling into logs and a sapling
     Bearing,                                                           // (#3839) a contraption drive that turns what is in front of it (appended)
+    GantryShaft,                                                       // (#3839) the gantry's rail: a shaft a carriage rides along (appended)
+    GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -111,13 +113,13 @@ inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t 
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
 inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm; }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
-// (#3839 C1) a part that drives a contraption body (piston, bearing): E on it assembles and releases (MachineInteract's E/RMB branch in buildtool.cpp)
-inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston || t == PartType::Bearing; }
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft; } // (#1614, #1734, #2071, #3839)
+// (#3839 C1) a part that drives a contraption body (piston, bearing, gantry carriage): E on it assembles and releases (MachineInteract's E/RMB branch in buildtool.cpp)
+inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston || t == PartType::Bearing || t == PartType::GantryCarriage; }
 // (#3004) the pumps that push water into pipes: Alchemy_Update refuses an essence run on one, Waterworks_Update flood-fills it.
 inline bool IsWaterPump(PartType t) { return t == PartType::WaterPump || t == PartType::HandPump || t == PartType::RotaryPump; }
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
-inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
+inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill || t == PartType::GantryShaft; }
 // (#2452) Set by the game: true when an art model (.glb, models.txt "part:<save name>") draws this part type, so the
 // plot's static mesh leaves its cells out (they still collide and are hit). Null: every part is meshed (tools, tests).
 extern bool (*gPartArtModel)(PartType t);

@@ -8,6 +8,7 @@
 // - Water wheel (1.5 m across): the water's speed across its rim at the bottom. Generated rivers: RiverCurrent (from the
 //   bake, valid anywhere). Simulated water (a dug channel, a dammed or diverted river, a pond's outflow): Fluid::FlowAt,
 //   which wins wherever a simulated cell decides (so a dammed river's wheel slows). Still water: nothing.
+//   Where S0 water answers (s0world::Query, #5989) it wins over both, and a wheel whose bottom is out of it stands.
 // - Windmill: the wind's speed at its hub (Wind_At: the mean wind x the daily cycle x the terrain's exposure x height;
 //   gusts only near the player), from the cut-in speed up to full speed at kWindFullMps. Calm: it stops.
 // - Far plots (decided, 2.9): the sampled speed is what the full simulation would see at most: a wheel on simulated water

@@ -1584,7 +1584,7 @@ bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
 }
 
 void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
-    static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000);
+    static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000 && kNetContraptionReachMax == kGantryReach);
     Contraption c;
     c.netId = m.body; c.plotId = m.plot; c.anchor = (int)m.anchor; c.axis = m.axis; c.dir = m.forward ? 1 : -1;
     c.state = m.state; c.progress = (int)m.progress; c.from = (int)m.from; c.rate = m.rate; c.vehicleNetId = m.vehicle;
@@ -1765,9 +1765,9 @@ void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& 
     MsgSetGem q; q.item = item; q.data = data; q.gem = gem;
     SendMsg(c, q);
 }
-void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which, const std::string& data) { // (#332; #1446 data)
+void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which, const std::string& data, int centi) { // (#332; #1446 data)
     if (c.state != NetClient::State::Joined || part < 0) return;
-    MsgMachineAction a; a.body = bodyNetId; a.plot = plot; a.part = part; a.action = (uint8_t)action; a.item = item; a.data = data;
+    MsgMachineAction a; a.body = bodyNetId; a.plot = plot; a.part = part; a.action = (uint8_t)action; a.item = item; a.data = data; a.centi = (uint8_t)std::clamp(centi, 0, 99);
     a.count = (uint16_t)std::clamp(count, 0, 65535); a.slot = (uint8_t)std::clamp(slot, 0, 255); a.which = (uint8_t)std::clamp(which, 0, 2);
     SendMsg(c, a);
 }

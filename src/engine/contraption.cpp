@@ -1,4 +1,4 @@
-// (#3839) Contraption core: what a drive lifts, the move itself (piston or bearing), and its save records.
+// (#3839) Contraption core: what a drive lifts, the move itself (piston, bearing or gantry), and its save records.
 #include "contraption.h"
 
 #include <algorithm>
@@ -59,12 +59,19 @@ bool DriveSpeed(const Planetoid& parent, const Plot& own, int drive, int& milli)
     return true;
 }
 
+// (#3839 d) The same for a gantry's rail, capped at the piston's limit: positive carries along the plot axis, whichever way
+// each segment faces (segments of one rail may face either way).
+bool RailSpeed(const Planetoid& parent, const Plot& own, int rail, int& milli) {
+    if (!DriveSpeed(parent, own, rail, milli)) return false;
+    milli = std::clamp(milli, -kPistonMaxMilli, kPistonMaxMilli);
+    return true;
+}
+
 // (#5665) The same for a piston: positive extends, which is a positive turn about the drive's own shaft axis (local +x).
 bool PistonSpeed(const Planetoid& parent, const Plot& own, int drive, int& milli) {
-    if (!DriveSpeed(parent, own, drive, milli)) return false;
+    if (!RailSpeed(parent, own, drive, milli)) return false;
     RotationPartMsg m;
     if (RotationPlot_Describe(own.parts[drive], drive, m)) milli *= m.axisSign;
-    milli = std::clamp(milli, -kPistonMaxMilli, kPistonMaxMilli);
     return true;
 }
 
@@ -191,6 +198,48 @@ Int3 DriveCell(const Plot& own, int drive) {
 
 // A loaded record can name an index the plot does not have.
 bool HasDriveSlot(const Plot& own, int drive) { return drive >= 0 && drive < (int)own.parts.size(); }
+
+int FloorCell(int units) { return units >= 0 ? units / kContraptionUnit : -((-units + kContraptionUnit - 1) / kContraptionUnit); }
+
+bool IsCarriage(const Plot& at, int i) { return HasDriveSlot(at, i) && at.parts[i].type == PartType::GantryCarriage; }
+
+// (#3839 d) The gantry shaft of `own` behind the carriage `carriage` of `at` (the plot before the lift, the moving plot after:
+// both hold it on the cell it started from), `k` cells along `axis`. Its part index, or -1. `axis` -1: any axis the carriage
+// can ride (not its facing), written back.
+int RailUnder(const Plot& own, const Plot& at, int carriage, int& axis, int k) {
+    if (!IsCarriage(at, carriage)) return -1;
+    int faceAxis = 1, faceDir = 1;
+    DriveFacing(at.parts[carriage], faceAxis, faceDir);
+    const Int3 c = DriveCell(at, carriage), back = AxisStep(faceAxis, -faceDir), on = AxisStep(axis < 0 ? 0 : axis, axis < 0 ? 0 : k);
+    const int n = own.partAt({ c.x + back.x + on.x, c.y + back.y + on.y, c.z + back.z + on.z });
+    if (n < 0 || own.parts[n].type != PartType::GantryShaft) return -1;
+    int railAxis = 1, railDir = 1;
+    DriveFacing(own.parts[n], railAxis, railDir);
+    if (railAxis == faceAxis || (axis >= 0 && railAxis != axis)) return -1;
+    axis = railAxis;
+    return n;
+}
+
+// The rail segment a moving carriage takes its speed from: the nearer of those it overlaps, -1 when one of them is gone.
+int RailNear(const Plot& own, const Plot& moving, const Contraption& c) {
+    int axis = c.axis;
+    const int low = FloorCell(c.progress);
+    const int a = RailUnder(own, moving, c.anchor, axis, low), b = RailUnder(own, moving, c.anchor, axis, FloorCell(c.progress + kContraptionUnit - 1));
+    return a < 0 || b < 0 ? -1 : (c.progress - low * kContraptionUnit < kContraptionUnit / 2 ? a : b);
+}
+
+// How much of the step `by` (under a cell) from `from` the rail allows: the carriage never enters, or goes further into, a
+// cell with no rail under it (unless it has none at all left, when it goes either way to be placed).
+int RailTravel(const Plot& own, const Plot& at, const Contraption& c, int from, int by) {
+    by = std::clamp(from + by, -kGantryReach, kGantryReach) - from;
+    if (by == 0) return 0;
+    const int low = FloorCell(from), high = FloorCell(from + kContraptionUnit - 1);
+    const int cell = by > 0 ? high : low, edge = cell * kContraptionUnit;
+    const auto rail = [&](int k) { int axis = c.axis; return RailUnder(own, at, c.anchor, axis, k) >= 0; };
+    if (low != high && !rail(cell) && rail(by > 0 ? low : high)) return 0;
+    if (by > 0 ? from + by <= edge : from + by >= edge) return by;
+    return rail(cell + (by > 0 ? 1 : -1)) ? by : edge - from;
+}
 
 // The point of the bearing's axis the body turns about, in plot metres.
 Vector3 Pivot(const Plot& own, int drive) {
@@ -375,7 +424,7 @@ int PistonTravel(Scene& world, const Contraption& c, const Planetoid& parent, co
     if (by == 0) return 0;
     const int sign = by > 0 ? c.dir : -c.dir;
     if (!Blocked(world, parent, own, cells, {}, self, c, Offset(c, at + by), sign)) return by;
-    const int edge = (by > 0 ? at / kContraptionUnit + 1 : (at - 1) / kContraptionUnit) * kContraptionUnit;
+    const int edge = (by > 0 ? FloorCell(at) + 1 : FloorCell(at - 1)) * kContraptionUnit;
     if (std::abs(edge - at) < std::abs(by) && !Blocked(world, parent, own, cells, {}, self, c, Offset(c, edge), sign)) return edge - at;
     return 0;
 }
@@ -384,10 +433,10 @@ int PistonTravel(Scene& world, const Contraption& c, const Planetoid& parent, co
 // if the way there is blocked, at most `step` a tick. `sweep(at, by)` gives how much of `by` the body can make from `at`.
 template <class Sweep> int Settle(Contraption& c, int unit, int step, const Sweep& sweep) {
     const auto toward = [&](int at, int way) { // way: -1 back, 1 on
-        const int past = at % unit;
+        const int past = (at % unit + unit) % unit;
         return past == 0 ? 0 : way * std::min(way < 0 ? past : unit - past, step);
     };
-    const int delta = toward(c.progress, c.settle ? c.settle : (c.progress % unit < unit / 2 ? -1 : 1));
+    const int delta = toward(c.progress, c.settle ? c.settle : ((c.progress % unit + unit) % unit < unit / 2 ? -1 : 1));
     if (delta == 0) { c.settle = 0; return 0; }
     const int made = sweep(c.progress, delta), back = delta < 0 ? 1 : -1;
     // Blocked: turn round, but only once what stopped it on that side is gone, so it never rocks between two.
@@ -404,7 +453,7 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
     std::vector<char> ignore(own.parts.size(), 0);
     for (int i : parts) ignore[i] = 1;
     c.state = state;
-    if (state == kContraptionTurning) c.progress = 0; // the angle counts from the lift: a loaded record's may be stale
+    if (state == kContraptionTurning || state == kContraptionSliding) c.progress = 0; // counted from the lift: a loaded record's may be stale
     c.from = state == kContraptionTurning ? 0 : c.progress;
     c.settle = c.carry = 0;
     bool blocked;
@@ -412,8 +461,9 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
         blocked = SweepTurn(world, c, parent, own, CellsOf(own, parts), ignore, 0, 0, speed) == 0;
     } else {
         const int first = std::max(1, std::abs(speed) / kPistonMilliPerUnit);
-        const int next = std::clamp(c.progress + (speed > 0 ? first : -first), 0, kPistonStroke);
-        const int sign = state == kContraptionExtending ? c.dir : -c.dir;
+        const bool sliding = state == kContraptionSliding;
+        const int next = sliding ? (speed > 0 ? first : -first) : std::clamp(c.progress + (speed > 0 ? first : -first), 0, kPistonStroke);
+        const int sign = (sliding ? speed > 0 : state == kContraptionExtending) ? c.dir : -c.dir;
         blocked = Blocked(world, parent, own, CellsOf(own, parts), ignore, 0, c, Offset(c, next), sign);
     }
     if (blocked) { c.state = kContraptionIdle; Tell(c, "Something is in the way"); return; }
@@ -482,7 +532,7 @@ void PutParts(Scene& world, Contraption& c, Plot& own, const Plot& moving, const
     c.vehicleNetId = 0;
     c.state = kContraptionIdle;
     c.rate = c.err = 0;
-    if (turning) c.progress = 0; // the parts now stand turned: the next lift starts from here
+    if (turning || IsCarriage(own, c.anchor)) c.progress = 0; // the parts now stand turned, or further along: the next lift starts here
 }
 
 // Put the parts back where the body stands now. False (stay lifted, retry) when there is no room.
@@ -506,6 +556,7 @@ void Predict(Scene& world, Contraption& c, const Planetoid& parent, const Plot& 
     const int fix = c.err / 8 != 0 ? c.err / 8 : (c.err > 0) - (c.err < 0);
     c.err -= fix;
     if (c.state == kContraptionTurning) c.progress = (int)(((long long)c.progress + c.rate + fix + 2LL * kFullTurn) % kFullTurn);
+    else if (c.state == kContraptionSliding) c.progress += RailTravel(own, *v.plots->plots[0], c, c.progress, PistonStep(c, c.rate) + fix);
     else c.progress = std::clamp(c.progress + PistonStep(c, c.rate) + fix, 0, kPistonStroke);
     Pose(world, c, parent, own, v);
 }
@@ -516,15 +567,16 @@ bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progre
     out.clear();
     auto refuse = [&](const char* text) { if (why) *why = text; out.clear(); return false; };
     if (drive < 0 || drive >= (int)pl.parts.size() || !IsContraptionDrive(pl.parts[drive].type)) return refuse("No drive there");
-    const bool bearing = pl.parts[drive].type == PartType::Bearing;
-    int axis = 1, dir = 1;
+    const bool bearing = pl.parts[drive].type == PartType::Bearing, gantry = pl.parts[drive].type == PartType::GantryCarriage;
+    int axis = 1, dir = 1, rail = -1;
     DriveFacing(pl.parts[drive], axis, dir);
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(pl.parts[drive], fp);
     const Int3 at = fp[0].first, step = AxisStep(axis, dir * (1 + (bearing ? 0 : progress / kContraptionUnit)));
-    const int front = pl.partAt({ at.x + step.x, at.y + step.y, at.z + step.z });
-    if (front < 0 || front == drive || !Conducts(pl.parts[front])) return refuse("Nothing to move");
-    out = ConnectedParts(pl, front, { 0, 1, 2 }, drive);
+    const int front = gantry ? drive : pl.partAt({ at.x + step.x, at.y + step.y, at.z + step.z });
+    if (gantry && RailUnder(pl, pl, drive, rail, 0) < 0) return refuse("The carriage needs a gantry shaft behind it");
+    if (!gantry && (front < 0 || front == drive || !Conducts(pl.parts[front]))) return refuse("Nothing to move");
+    out = ConnectedParts(pl, front, { 0, 1, 2 }, gantry ? -1 : drive); // (the carriage rides; a rail is no full cell, so it stays)
     if ((int)out.size() > kContraptionMaxParts) return refuse("Too big to move (over 512 parts)");
 
     std::vector<Int3> formed;
@@ -537,7 +589,7 @@ bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progre
         if (PartUnbreakable(p)) return refuse("Part of it cannot be moved at all");
         if (p.type == PartType::MbController || p.type == PartType::MbHatch) return refuse("A multiblock cannot be moved");
         if (const char* name = PartMachineName(p.type); name && Deposits_Drill(Deposits_All(), name)) return refuse("A drill cannot be moved");
-        if (IsContraptionDrive(p.type) && Contraption_Find(netId, pl.id, i)) return refuse("Another drive is in the load");
+        if (i != drive && IsContraptionDrive(p.type) && Contraption_Find(netId, pl.id, i)) return refuse("Another drive is in the load");
         // Free-placed furniture has a sub-cell offset and yaw in the plot's frame, which a turn would not carry.
         if (bearing && pl.freeX.count(i)) return refuse("Free-placed furniture cannot be turned");
     }
@@ -576,6 +628,10 @@ bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out
     out.netId = netId;
     out.anchor = anchor;
     DriveFacing(pl.parts[anchor], out.axis, out.dir);
+    if (pl.parts[anchor].type == PartType::GantryCarriage) { // it moves along the rail, not its facing
+        out.axis = -1; out.dir = 1;
+        RailUnder(pl, pl, anchor, out.axis, 0); // (found above)
+    }
     out.team = team;
     Insert(out);
     return true;
@@ -675,6 +731,13 @@ void Contraption_UpdateWorld(Scene& world) {
             if (own->parts[c.anchor].type == PartType::Bearing) {
                 c.progress = 0; // at rest a bearing has no angle: a loaded one must not keep it from being released
                 if (DriveSpeed(*parent, *own, c.anchor, speed) && speed != 0) go = kContraptionTurning;
+            } else if (own->parts[c.anchor].type == PartType::GantryCarriage) {
+                c.progress = 0;
+                int axis = -1;
+                const int rail = RailUnder(*own, *own, c.anchor, axis, 0);
+                if (rail >= 0) c.axis = axis, c.dir = 1; // (the rail may have been laid anew)
+                if (rail >= 0 && RailSpeed(*parent, *own, rail, speed) && speed != 0
+                    && RailTravel(*own, *own, c, 0, speed > 0 ? 1 : -1) != 0) go = kContraptionSliding; // (at the rail's end: quiet)
             } else {
                 // (#5665) At rest a piston stands on a whole cell.
                 c.progress = std::min(kPistonStroke, (c.progress + kContraptionUnit / 2) / kContraptionUnit * kContraptionUnit);
@@ -707,27 +770,36 @@ void Contraption_UpdateWorld(Scene& world) {
                 c.rate = made; // a unit a tick is a milli-RPM
                 Pose(world, c, *parent, *own, *v);
                 if (stopped && c.progress % kQuarterTurn == 0) TryLand(world, c, *parent, *own, *v);
-            } else if (v && v->plots && !v->plots->plots.empty()) {
+            } else if (v && v->plots && !v->plots->plots.empty()) { // a piston or a gantry
+                const bool sliding = c.state == kContraptionSliding;
+                const Plot& moving = *v->plots->plots[0];
+                // The part the speed is read at: the piston, or the rail under the carriage (which is in the load itself).
+                const int shaft = sliding ? RailNear(*own, moving, c) : (alive ? c.anchor : -1);
                 int speed = 0;
-                const bool known = !alive || PistonSpeed(*parent, *own, c.anchor, speed); // a mined drive is a stopped one
+                const bool known = shaft < 0 || (sliding ? RailSpeed : PistonSpeed)(*parent, *own, shaft, speed); // a mined drive or rail is a stopped one
                 if (c.wait > 0) c.wait = known && speed != 0 ? 0 : c.wait - 1;
                 const bool stopped = known && speed == 0 && c.wait == 0;
-                if (speed != 0) c.state = speed > 0 ? kContraptionExtending : kContraptionRetracting; // the shaft may reverse it
-                const std::vector<Int3> cells = CellsOf(*v->plots->plots[0], c.parts);
-                const auto travel = [&](int from, int by) { return PistonTravel(world, c, *parent, *own, cells, v->netId, from, by); };
+                if (speed != 0 && !sliding) c.state = speed > 0 ? kContraptionExtending : kContraptionRetracting; // the shaft may reverse it
+                const std::vector<Int3> cells = CellsOf(moving, c.parts);
+                const auto travel = [&](int from, int by) {
+                    if (sliding) by = RailTravel(*own, moving, c, from, by);
+                    return PistonTravel(world, c, *parent, *own, cells, v->netId, from, by);
+                };
                 if (stopped) {
                     const int made = Settle(c, kContraptionUnit, kPistonSettleStep, travel);
                     c.progress += made;
                     c.rate = made * kPistonMilliPerUnit;
                 } else {
                     c.settle = 0;
-                    const int by = std::clamp(c.progress + PistonStep(c, speed), 0, kPistonStroke) - c.progress;
+                    int by = PistonStep(c, speed);
+                    if (!sliding) by = std::clamp(c.progress + by, 0, kPistonStroke) - c.progress;
                     const int made = travel(c.progress, by);
                     c.progress += made;
                     c.rate = made == by ? speed : 0;
                 }
                 Pose(world, c, *parent, *own, *v);
-                const bool atEnd = (speed > 0 && c.progress == kPistonStroke) || (speed < 0 && c.progress == 0);
+                const bool atEnd = sliding ? speed != 0 && RailTravel(*own, moving, c, c.progress, speed > 0 ? 1 : -1) == 0
+                                           : (speed > 0 && c.progress == kPistonStroke) || (speed < 0 && c.progress == 0);
                 if ((stopped || atEnd) && c.progress % kContraptionUnit == 0) TryLand(world, c, *parent, *own, *v);
             }
         }
@@ -759,6 +831,11 @@ int Contraption_CountFor(const PlotSet& set, uint64_t bodyNetId) {
     for (const Contraption& c : gContraptions) if (OwnedBy(set, c, bodyNetId)) ++n;
     return n;
 }
+bool Contraption_HoldsPlot(uint64_t bodyNetId, uint32_t plotId) {
+    for (const Contraption& c : gContraptions)
+        if (c.state != kContraptionIdle && c.plotId == plotId && (bodyNetId == 0 || c.netId == bodyNetId)) return true;
+    return false;
+}
 void Contraption_SaveFor(const PlotSet& set, FILE* f, uint64_t bodyNetId) {
     for (const Contraption& c : gContraptions) if (OwnedBy(set, c, bodyNetId)) Contraption_SaveLine(f, c);
 }
@@ -783,8 +860,9 @@ bool Contraption_LoadLine(const std::string& line) {
     c.parts.assign((size_t)n, 0);
     for (int i = 0; i < n; ++i) if (!(is >> c.parts[(size_t)i]) || c.parts[(size_t)i] < 0) return false;
     if (is >> c.state >> c.progress >> c.team >> vid) {
-        if (c.state < kContraptionIdle || c.state > kContraptionTurning) return false;
-        c.progress = std::clamp(c.progress, 0, c.state == kContraptionTurning ? kFullTurn - 1 : kPistonStroke);
+        if (c.state < kContraptionIdle || c.state > kContraptionSliding) return false;
+        c.progress = c.state == kContraptionSliding ? std::clamp(c.progress, -kGantryReach, kGantryReach)
+                                                    : std::clamp(c.progress, 0, c.state == kContraptionTurning ? kFullTurn - 1 : kPistonStroke);
         if (c.state != kContraptionIdle) c.wait = kBearingLoadGrace; // its shaft has not reported yet
         c.vehicleNetId = vid;
         if (!(is >> c.from)) c.from = ImpliedFrom(c.state);
@@ -837,6 +915,13 @@ void Contraption_LoadDone(Scene& world) {
             return !moving || i >= (int)moving->parts.size() || moving->parts[i].type == PartType::Count;
         }), c.parts.end());
         if (c.parts.empty()) c.state = kContraptionIdle, c.progress = 0, c.vehicleNetId = 0;
+        // (#3839 d) A save keeps no place for a lifted part's slot, and a gantry's claim check measures from the carriage's.
+        if (c.state == kContraptionSliding && IsCarriage(*moving, c.anchor))
+            if (Planetoid* p = BodyOf(world, c.netId); p && p->plots)
+                if (Plot* own = p->plots->byId(c.plotId); own && HasDriveSlot(*own, c.anchor) && own->parts[c.anchor].type == PartType::Count) {
+                    own->parts[c.anchor] = moving->parts[c.anchor];
+                    own->parts[c.anchor].type = PartType::Count;
+                }
     }
     for (auto& v : gPendingBodies) {
         if (std::none_of(gContraptions.begin(), gContraptions.end(), [&](const Contraption& c) { return c.vehicleNetId == v->netId; })) continue;
@@ -1911,6 +1996,190 @@ TEST(Contraption, PistonIsARotationConsumerWithAShaftThroughItsSides) {
     EXPECT_EQ(rp.SpeedMilli(4), 0) << "nor behind";
     for (int i = 0; i <= kCrankHoldTicks; ++i) rp.Step(1);
     EXPECT_EQ(rp.NetOf(1)->demandMilli, 0) << "a stopped shaft loads nothing";
+}
+
+namespace {
+// (#3839 d) A rail along +x from cell 0 to `end`, a carriage on top of cell `at` facing up (0) and a cube on it (1).
+struct GantryRig : Rig {
+    int carriage = 0, cube = 1;
+    explicit GantryRig(int end = 6, int at = 0) {
+        plot->remove(0); plot->remove(1); plot->remove(2);
+        plot->parts.clear();
+        carriage = plot->place(RotationPlot_PartAt(PartType::GantryCarriage, { at, 1, 0 }, RotationPlot_OrientFor({ 0, 1, 0 })));
+        cube = plot->place({ PartType::Cube, { at, 2, 0 }, 0, 1, 3 });
+        for (int x = 0; x <= end; ++x) rail(x);
+        gContraptionSpeed = [this](uint64_t, uint32_t, int, int& out) { out = milli; return true; };
+    }
+    int rail(int x) { return plot->place(RotationPlot_PartAt(PartType::GantryShaft, { x, 0, 0 }, RotationPlot_OrientFor({ 1, 0, 0 }))); }
+    bool engage(const char** why = nullptr) { Contraption c; return Contraption_Assemble(*plot, kBody, carriage, c, why); }
+    bool loadAt(int x) const { return plot->partAt({ x, 1, 0 }) == carriage && plot->partAt({ x, 2, 0 }) == cube; }
+};
+} // namespace
+
+TEST(Contraption, GantryRidesToTheRailsEndAndBack) {
+    GantryRig r;
+    r.plot->damage[r.cube] = 0.25f;
+    ASSERT_TRUE(r.engage());
+    r.run(30);
+    EXPECT_EQ(r.record().state, kContraptionSliding);
+    EXPECT_EQ(r.record().progress, 30 * 17) << "the piston's speed per RPM";
+    EXPECT_EQ(r.record().parts, (std::vector<int>{ r.carriage, r.cube })) << "the carriage rides, the rail stays";
+    r.run(600);
+    EXPECT_EQ(r.record().state, kContraptionIdle) << "the shaft still turns: the rail's end places it";
+    EXPECT_EQ(r.record().progress, 0);
+    EXPECT_EQ(r.world.objects.size(), 1u);
+    ASSERT_TRUE(r.loadAt(6));
+    EXPECT_EQ(r.plot->parts[r.cube].tint, 3);
+    EXPECT_FLOAT_EQ(r.plot->damage.at(r.cube), 0.25f);
+    r.milli = -2 * kRigSpeed;
+    r.run(600);
+    EXPECT_TRUE(r.loadAt(0));
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+}
+
+TEST(Contraption, GantryPlacesOnTheNearestCellWhenTheShaftStopsOrTheRailGoes) {
+    for (const bool mined : { false, true }) {
+        GantryRig r;
+        ASSERT_TRUE(r.engage());
+        r.run(100); // 1700 units: 1.66 cells
+        if (mined) for (int x = 2; x <= 6; ++x) r.plot->remove(r.plot->partAt({ x, 0, 0 }));
+        else r.milli = 0;
+        r.run(200);
+        EXPECT_EQ(r.record().state, kContraptionIdle) << mined;
+        EXPECT_TRUE(r.loadAt(mined ? 1 : 2)) << mined << ": never past the last rail";
+    }
+}
+
+TEST(Contraption, GantryHoldsAtAPartAndRefusesWithoutARail) {
+    {
+        GantryRig r;
+        ASSERT_TRUE(r.engage());
+        const int wall = r.plot->place({ PartType::Cube, { 4, 2, 0 }, 0, 0 });
+        r.run(600);
+        EXPECT_EQ(r.record().state, kContraptionSliding);
+        EXPECT_EQ(r.record().progress, 3 * kContraptionUnit) << "flush against it";
+        r.plot->remove(wall);
+        r.run(600);
+        EXPECT_TRUE(r.loadAt(6));
+    }
+    GantryRig r;
+    for (int x = 0; x <= 6; ++x) r.plot->remove(r.plot->partAt({ x, 0, 0 }));
+    const char* why = nullptr;
+    EXPECT_FALSE(r.engage(&why));
+    EXPECT_STREQ(why, "The carriage needs a gantry shaft behind it");
+}
+
+TEST(Contraption, GantrySavedMidRideTheOtherWayLoadsAndFinishes) {
+    GantryRig r(6, 6);
+    r.milli = -kRigSpeed;
+    ASSERT_TRUE(r.engage());
+    r.run(100);
+    ASSERT_EQ(r.record().progress, -100 * 17);
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Contraption_SaveBodies(f);
+    r.body->plots->save(f, kBody);
+    const std::string line = SavedLines();
+    fflush(f);
+    rewind(f);
+    Contraption_Reset();
+    r.world.objects.resize(1);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    ASSERT_TRUE(Contraption_LoadBodyLine(tok, f));
+    auto plots = std::make_unique<PlotSet>();
+    ASSERT_TRUE(plots->load(f));
+    fclose(f);
+    r.body->plots = std::move(plots);
+    r.plot = r.body->plots->byId(7u);
+    ASSERT_NE(r.plot, nullptr);
+    r.plot->up = { 0, 1, 0 }; r.plot->east = { 1, 0, 0 }; r.plot->north = { 0, 0, 1 };
+    ASSERT_TRUE(Contraption_LoadLine(line)); // (the plot section's line)
+    Contraption_LoadDone(r.world);
+    ASSERT_EQ(r.world.objects.size(), 2u);
+    EXPECT_EQ(r.record().state, kContraptionSliding);
+    EXPECT_EQ(r.record().progress, -100 * 17);
+    r.run(600);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_TRUE(r.loadAt(0));
+}
+
+TEST(Contraption, GantryRidesARailWhoseSegmentsFaceBothWays) {
+    GantryRig r;
+    for (int x = 1; x <= 6; x += 2) {
+        r.plot->remove(r.plot->partAt({ x, 0, 0 }));
+        ASSERT_GE(r.plot->place(RotationPlot_PartAt(PartType::GantryShaft, { x, 0, 0 }, RotationPlot_OrientFor({ -1, 0, 0 }))), 0);
+    }
+    ASSERT_TRUE(r.engage());
+    for (int tick = 1; tick <= 200; ++tick) {
+        r.run(1);
+        ASSERT_EQ(r.record().progress, tick * 17) << "one way all the ride";
+    }
+    r.run(600);
+    ASSERT_TRUE(r.loadAt(6));
+    r.milli = -kRigSpeed;
+    r.run(600);
+    EXPECT_TRUE(r.loadAt(0));
+}
+
+TEST(Contraption, GantryWhosePlotIsEmptiedMidRideIsSavedAndLands) {
+    GantryRig r;
+    ASSERT_TRUE(r.engage());
+    r.run(100);
+    for (int x = 0; x <= 6; ++x) r.plot->remove(r.plot->partAt({ x, 0, 0 }));
+    ASSERT_EQ(r.plot->partCount(), 0);
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Contraption_SaveBodies(f);
+    r.body->plots->save(f, kBody);
+    fflush(f);
+    rewind(f);
+    Contraption_Reset();
+    r.world.objects.resize(1);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    ASSERT_TRUE(Contraption_LoadBodyLine(tok, f));
+    auto plots = std::make_unique<PlotSet>();
+    ASSERT_TRUE(plots->load(f));
+    fclose(f);
+    r.body->plots = std::move(plots);
+    r.plot = r.body->plots->byId(7u);
+    ASSERT_NE(r.plot, nullptr) << "the record's plot is saved though nothing is left on it";
+    r.plot->up = { 0, 1, 0 }; r.plot->east = { 1, 0, 0 }; r.plot->north = { 0, 0, 1 };
+    Contraption_LoadDone(r.world);
+    r.run(600);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_TRUE(r.loadAt(2)) << "the nearest cell";
+}
+
+TEST(Contraption, AClientsCopyOfAGantryFollowsAndLandsAsTheHosts) {
+    Hosting host;
+    {
+        GantryRig r;
+        ASSERT_TRUE(r.engage());
+        r.run(600);
+        ASSERT_TRUE(r.loadAt(6));
+    }
+    ASSERT_EQ(host.sent.size(), 2u);
+    GantryRig r;
+    gNetRole = NetRole::Client;
+    Contraption lift = host.sent[0].c;
+    lift.rate = kRigSpeed;
+    Contraption_ApplyNet(r.world, lift, false, std::move(host.sent[0].moving));
+    r.run(30);
+    EXPECT_EQ(r.record().progress, lift.progress + 30 * 17);
+    r.run(600);
+    EXPECT_EQ(r.record().progress, 6 * kContraptionUnit) << "a client never predicts past the rail";
+    Contraption_ApplyNet(r.world, host.sent[1].c, true, nullptr);
+    EXPECT_TRUE(r.loadAt(6));
+    EXPECT_EQ(r.record().progress, 0);
+}
+
+TEST(Contraption, GantryShaftIsAShaftAndTheCarriageIsNotInTheRotationGraph) {
+    RotationPartMsg m;
+    ASSERT_TRUE(RotationPlot_Describe(RotationPlot_PartAt(PartType::GantryShaft, { 0, 0, 0 }, RotationPlot_OrientFor({ 1, 0, 0 })), 0, m));
+    EXPECT_EQ(m.geom.axis, 0);
+    EXPECT_FALSE(RotationPlot_Describe(RotationPlot_PartAt(PartType::GantryCarriage, { 0, 1, 0 }, 0), 1, m));
 }
 
 TEST(PlotSetSave, ContraptionSectionFiltersByBodyNetId) {
