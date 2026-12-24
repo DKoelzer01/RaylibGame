@@ -192,6 +192,43 @@ TEST(RotationSources, AWheelTurnsWithTheWaterAcrossItsAxis) {
     EXPECT_EQ(RotationSources::WaterWheelRpm({ 0, 0, 0 }, axisZ, up), 0) << "still water";
 }
 
+// (#6008) Under S0 the wheel is given flow and drop (wheelreach.h), not the velocity at its dip point.
+TEST(RotationSources, UnderS0ASlopedRiverTurnsAWheelFasterThanItsSurfaceSpeed) {
+    constexpr float kR = 60000.0f, kFloor = 60600.0f;
+    s0spot::Inputs in; // 48 x 48 x 8 on +Y: a walled 3 m channel, its bed at 1 m, deeper in its east half: it runs west
+    in.radius = kR;
+    in.floorRadius = kFloor;
+    in.east = { 1, 0, 0 }; in.north = { 0, 0, -1 }; in.up = { 0, 1, 0 };
+    in.rock = swe::Terrain3(48, 48, 8);
+    in.bedUm.assign(48 * 48, 5000000);
+    in.lakeUm.assign(48 * 48, 0);
+    in.sourceMm3s.assign(48 * 48, 0);
+    for (int j = 0; j < 48; ++j)
+        for (int i = 0; i < 48; ++i) {
+            const size_t q = (size_t)j * 48 + i;
+            if (j >= 23 && j <= 25) { in.bedUm[q] = 1000000; in.lakeUm[q] = i > 24 ? 1600000 : 1200000; }
+            for (int k = 0; k < (int)(in.bedUm[q] / 1000000); ++k) in.rock.set(i, j, k, true);
+        }
+    Planetoid body("s0wheel", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
+    auto spot = std::make_unique<s0spot::Spot>(std::move(in));
+    for (int n = 0; n < 20; ++n) spot->Tick();
+    s0spot::Install(std::move(spot), body.id);
+
+    // the dip point over the middle of column (24, 24), under both surfaces; the axle north, so the wheel's plane is east
+    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.5f / kR, 1.0f, -0.5f / kR }), kFloor + 1.9f);
+    const Vector3 up = { 0, 1, 0 }, axis = { 0, 0, -1 };
+    s0spot::Sample dip;
+    const bool answered = s0world::Query(body, at, dip);
+    bool live = false;
+    const Vector3 v = WheelWater(body, at, axis, up, live);
+    s0spot::Reset();
+
+    ASSERT_TRUE(answered && dip.underwater);
+    const int surface = RotationSources::WaterWheelRpm(dip.velocity, axis, up);
+    ASSERT_NE(surface, 0);
+    EXPECT_GT(std::abs(RotationSources::WaterWheelRpm(v, axis, up)), std::abs(surface));
+}
+
 TEST(RotationSources, AWindmillNeedsTheCutInAndTopsOutAtFullWind) {
     EXPECT_EQ(RotationSources::WindmillRpm(0.0f), 0);
     EXPECT_EQ(RotationSources::WindmillRpm(1.4f), 0);
