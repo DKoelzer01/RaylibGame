@@ -155,7 +155,7 @@ namespace {
     constexpr float kFoamReach = 1.5f;  // its foam disc over the old sheet's size, which looked small on S0's pool (capture job 1659)
     constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
     struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, depth; }; // n: body-local
-    struct S0Fall { Frame fr; DVec3 foot; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
+    struct S0Fall { Frame fr; DVec3 foot; size_t end; float share; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
     uint64_t s0Generation = 0;            // of the s0surface::Source whose tick s0Verts holds; 0: none
@@ -223,7 +223,7 @@ namespace {
                     put(r, k); put(r, k + 1); put(r + 1, k + 1);
                     put(r, k); put(r + 1, k + 1); put(r + 1, k);
                 }
-            s0Falls.push_back({ fr, local(foot), s0Verts.size() });
+            s0Falls.push_back({ fr, local(foot), s0Verts.size(), sh.share });
         }
         const int now[3] = { (int)snap.drop.size(), (int)s0Sheets.size(), (int)s0Verts.size() / 3 };
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
@@ -255,17 +255,19 @@ namespace {
         rlBegin(RL_TRIANGLES);
         size_t at = 0;
         for (const S0Fall& fall : s0Falls) {
+            // (#6033) alpha: over half marks the sheet (the foam disc: 0), the rest its share of the flow
+            const unsigned char a8 = (unsigned char)(128.0f + 127.0f * fall.share);
             for (; at < fall.end; ++at) {
                 const S0Vertex& v = s0Verts[at];
                 const Vector3 n = p->dirToWorld(v.n);
                 const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
                 // r the fraction fallen and g opacity, as the old sheet; b: the lip's depth, 255 = 1 m or more (s0Sheet)
-                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.depth), 255);
+                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.depth), a8);
                 rlNormal3f(n.x, n.y, n.z);
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
             }
-            PutFoam(world, *p, fall.fr, fall.foot, 255, 255, kFoamReach);
+            PutFoam(world, *p, fall.fr, fall.foot, (unsigned char)(255.0f * (0.35f + 0.65f * fall.share)), 255, kFoamReach);
             ++drawnLast;
         }
         rlEnd();
@@ -331,7 +333,9 @@ void Waterfalls_Update(Scene& world, float dt) {
         }
         for (const S0Fall& fall : s0Falls) {
             const Vector3 footL = { (float)fall.foot.x, (float)fall.foot.y, (float)fall.foot.z };
-            if (Vector3Distance(footL, cam) <= kMistRange) EmitFootSpray(*p, fall.fr, footL);
+            // (#6033) less flow, fewer puffs
+            if (Vector3Distance(footL, cam) <= kMistRange && GetRandomValue(0, 99) < (int)(100.0f * fall.share))
+                EmitFootSpray(*p, fall.fr, footL);
         }
     }
     // (#1242) The roar of the nearest falls (audio v2): at the pool, as loud as the fall is powerful, deeper the bigger.

@@ -24,6 +24,7 @@ struct Chain {
     int i = 0, j = 0; // the top lip's column, and its water
     float depth = 0, velX = 0, velY = 0;
     std::vector<uint32_t> lips{};
+    float share = 1;
 };
 
 // The polyline with the metres fallen: its first point, then kRows even steps of its length from its second point (the lip).
@@ -93,6 +94,13 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
         if (lower.count(key)) continue;
         const int sign = Sign(top->face);
         const bool alongY = AlongY(top->face);
+        const auto was = landed.find(key);
+        float q = top->q; // (#6033) smoothed; a face seen for the first time starts at its flow
+        if (was != landed.end()) {
+            const float dt = std::max<int64_t>(0, s.tick - was->second.qTick) * s0snap::kTickS;
+            q = was->second.q + (top->q - was->second.q) * (1 - std::exp(-dt / kSmoothS));
+        }
+        const float share = Share(q);
         std::vector<Point> line;
         const s0snap::Drop* d = top;
         const s0snap::Drop* last = top;
@@ -109,19 +117,20 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             line.push_back({ faceAt, edgeZ });
             for (int a = 1; a <= kArc; ++a) {
                 const float fall = (edgeZ - footZ) * a / kArc;
-                const float lean = std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
+                const float lean = share * std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
                 line.push_back({ faceAt + sign * lean, edgeZ - fall });
             }
             last = d;
         }
-        const auto was = landed.find(key);
         if (AtBottom(*last)) now[key] = { s.tick, Resample(line), lips };
         else if (was != landed.end() && s.tick - was->second.tick <= kHoldTicks) now[key] = was->second;
         else continue;
+        now[key].q = q;
+        now[key].qTick = s.tick;
         const Path& path = now[key].path;
         const s0snap::Column& water = s.at(top->i, top->j);
         chains.push_back({ top->face, alongY ? top->j : top->i, alongY ? top->i : top->j, path[0].z, path,
-                           top->i, top->j, top->lipDepthM, water.velX, water.velY, now[key].lips });
+                           top->i, top->j, top->lipDepthM, water.velX, water.velY, now[key].lips, share });
     }
     landed = std::move(now);
 
@@ -132,7 +141,8 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
     for (const Chain& c : chains) {
         const auto joins = [&](const std::vector<const Chain*>& run) {
             const Chain& a = *run.back();
-            return a.face == c.face && c.along == a.along + 1 && std::abs(c.across - a.across) <= 1 &&
+            return a.share >= 1 && c.share >= 1 && // (#6033) narrow strips stand apart
+                   a.face == c.face && c.along == a.along + 1 && std::abs(c.across - a.across) <= 1 &&
                    std::fabs(c.lipZ - a.lipZ) <= kRunM;
         };
         const auto it = std::find_if(runs.begin(), runs.end(), joins);
@@ -147,13 +157,17 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
         Sheet sh;
         sh.face = run[0]->face;
         sh.faces = n;
-        sh.widthM = n * s.cellM;
+        sh.share = run[0]->share;
+        sh.widthM = n * s.cellM * sh.share;
+        // (#6033) a narrow strip stands somewhere within its face, the same place every time
+        const uint32_t key = LipKey(run[0]->i, run[0]->j, sh.face);
+        const float place = (1 - sh.share) * ((key * 2654435761u >> 24) / 255.0f);
         for (int r = 0; r <= kRows; ++r)
             for (int k = 0; k <= n; ++k) {
                 // the edge between two faces takes their mean; the sheet's own edges are its outer faces'
                 const Point& a = run[std::max(0, k - 1)]->path[r];
                 const Point& b = run[std::min(n - 1, k)]->path[r];
-                const float along = (run[0]->along + k) * s.cellM, flow = 0.5f * (a.flow + b.flow), z = 0.5f * (a.z + b.z);
+                const float along = (run[0]->along + place + k * sh.share) * s.cellM, flow = 0.5f * (a.flow + b.flow), z = 0.5f * (a.z + b.z);
                 sh.v.push_back(alongY ? Vertex{ flow, along, z } : Vertex{ along, flow, z });
                 sh.fallen.push_back(0.5f * (a.fallen + b.fallen));
             }
@@ -265,12 +279,59 @@ TEST(FallStrands, OneSheetPerRunOfWetFaces) {
     EXPECT_FLOAT_EQ(sheets[1].v[0].y, (float)s.drop[3].j + 1);
 }
 
-TEST(FallStrands, WidthIsTheWetFacesWhateverTheFlow) {
+TEST(FallStrands, WidthAndShareGrowWithTheFlow) {
     s0snap::Snapshot s = s0snap::BuildMockSnapshot();
-    for (s0snap::Drop& d : s.drop) d.q = 0.001f;
-    EXPECT_FLOAT_EQ(Fresh(s).at(0).widthM, 13.0f);
-    for (s0snap::Drop& d : s.drop) d.q = 3.0f;
-    EXPECT_FLOAT_EQ(Fresh(s).at(0).widthM, 13.0f);
+    float wasWidth = 0, wasShare = 0;
+    for (float q : { 0.002f, 0.01f, 0.05f, 0.1f, 0.2f, 0.6f, 1.5f }) {
+        for (s0snap::Drop& d : s.drop) d.q = q;
+        float width = 0;
+        const auto sheets = Fresh(s);
+        for (const fallstrands::Sheet& sh : sheets) width += sh.widthM;
+        const float share = sheets.at(0).share;
+        if (q < fallstrands::kFullQ) {
+            EXPECT_GT(width, wasWidth) << q;
+            EXPECT_GT(share, wasShare) << q;
+            EXPECT_EQ(sheets.size(), 13u) << q; // strips apart, not one sheet
+        } else {
+            EXPECT_FLOAT_EQ(width, 13.0f) << q;
+            EXPECT_EQ(sheets.size(), 1u) << q;
+        }
+        wasWidth = width;
+        wasShare = share;
+    }
+}
+
+TEST(FallStrands, ATrickleIsANarrowStreakInsideItsFace) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    for (s0snap::Drop& d : s.drop) d.q = 0.002f;
+    const auto sheets = Fresh(s);
+    ASSERT_EQ(sheets.size(), 13u);
+    for (const fallstrands::Sheet& sh : sheets) {
+        const float face = (float)sh.lipColumn.at(0).second; // flowing west: the lip runs along y
+        for (int r = 0; r <= fallstrands::kRows; ++r) {
+            EXPECT_GE(sh.v[r * 2].y, face);
+            EXPECT_LE(sh.v[r * 2 + 1].y, face + 1);
+            EXPECT_LT(sh.v[r * 2 + 1].y - sh.v[r * 2].y, 0.1f);
+        }
+    }
+    for (s0snap::Drop& d : s.drop) d.q = 0; // no water: nothing
+    EXPECT_TRUE(Fresh(s).empty());
+}
+
+TEST(FallStrands, TheFlowIsSmoothedOverTime) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    for (s0snap::Drop& d : s.drop) d.q = 0.01f;
+    fallstrands::Landed landed;
+    s.tick = 100;
+    const float low = fallstrands::Build(s, {}, landed).at(0).share;
+    for (s0snap::Drop& d : s.drop) d.q = 0.2f;
+    s.tick = 104; // 0.1 s
+    const float soon = fallstrands::Build(s, {}, landed).at(0).share;
+    EXPECT_GT(soon, low);
+    EXPECT_LT(soon, 1.0f);
+    EXPECT_FLOAT_EQ(fallstrands::Build(s, {}, landed).at(0).share, soon); // the same tick again: no step
+    s.tick = 1000;
+    EXPECT_NEAR(fallstrands::Build(s, {}, landed).at(0).share, 1.0f, 1e-4f);
 }
 
 TEST(FallStrands, TheSheetStartsBehindTheLipAndEndsOnThePool) {
