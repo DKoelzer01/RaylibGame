@@ -416,6 +416,11 @@ Vector3 Table::columnDir(int i, int j, float radius) const {
     return DirOf(*this, (float)(i0 + i) + 0.5f, (float)(j0 + j) + 0.5f, radius);
 }
 
+swe::SolidSpan RoofSpan(int k, int64_t um) {
+    // a span under a quarter cell over the ground would be merged into it (swe::GroundTopUm): the opening stays
+    return { std::max((int64_t)k * 1000000, um + 250000), (int64_t)(k + 1) * 1000000 };
+}
+
 std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 d, float floorM, int nz) {
     const float R = field.radius;
     const bool edited = deltas && !deltas->empty();
@@ -440,7 +445,7 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
     std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
     for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k)
-        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back({ (int64_t)k * 1000000, (int64_t)(k + 1) * 1000000 });
+        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back(RoofSpan(k, um));
     return solid;
 }
 
@@ -574,6 +579,16 @@ TEST(S0Terrain, ScanColumnGivesTheUnsnappedGround) {
         EXPECT_FALSE(solidAt(top + 0.02f)) << n;
     }
     EXPECT_GT(snapMoves, 0) << "no column where snapping would move the height";
+}
+
+TEST(S0Terrain, RoofCloseOverTheGroundKeepsTheOpening) {
+    const int64_t um = 2800000; // snaps to a bed of 2.75 m: the roof layer at 3 starts under a quarter cell over um
+    const std::vector<swe::SolidSpan> solid{ { 0, um }, s0terrain::RoofSpan(3, um) };
+    const swe::RockRuns r = swe::RunsOf(solid, 32, 1000000);
+    EXPECT_EQ(r.runs, (std::vector<int32_t>{ 0, 2, 3, 4 }));
+    EXPECT_EQ(r.share, 750000);
+    std::vector<swe::SolidSpan> drawn = solid;
+    EXPECT_EQ(swe::GroundTopUm(drawn, 32, 1000000), um);
 }
 
 TEST(S0Terrain, JoinRefusedWhenTheSwitchesDiffer) {
