@@ -29,8 +29,11 @@
 // is, or the ground would look dry), and only while S0 answers (CoverNow). Then:
 // - its surface is not drawn over the window's columns (water.fs s0Win), from the frame the window is in until the frame
 //   it is dropped (the player out of it, another body, Reset);
-// - plain water the old sim holds where the window's generated water is dry (poured, sprung, flooded) is moved into the
-//   window, once, as a column is covered (Fluid::HandOver);
+// - plain water the old sim holds where the window's generated water is dry (poured, sprung, flooded) is taken out of
+//   the old sim as a column is covered (Fluid::HandOver). A column new to the window (not in the loaded save, not covered
+//   since, no water) gets it, once. In any other, S0's copy is the only truth (#6079), wet or pumped dry: the old sim's is
+//   its own copy of the same water (a lake run into a dug channel) and is removed, not added. So new old-sim water over
+//   such a column is dropped too;
 // - generated water (and the old sim's cells over a column that is generated wet) stays in the old sim, hidden: S0 holds its
 //   own copy, and the old one is what shows again when the window is dropped. Water moved in stays in the region's store.
 //
@@ -84,6 +87,8 @@ constexpr float kCeilingM = 1000.0f;  // over the planet's highest ground: no ne
 constexpr float kRetryM = 500.0f;     // a region that could not be made is tried again this far from there
 constexpr int64_t kPending = -2;      // Scoop and Tip: the step has not decided yet, ask again
 constexpr uint64_t kExpireTicks = 400; // water taken for someone who does not collect it goes back after 10 s
+// (#6079) In a NewColumns key: S0 has its own copy of the column (see the top), so Receive drops what the old sim holds there.
+constexpr int kOldCopy = 1 << 30;
 
 struct Anchor { // the tangent frame of a new region, at the player
     Vector3 up{}, east{}, north{}; // body-local unit vectors
@@ -204,10 +209,11 @@ public:
     // Where S0 stands in for the old water on `body`; false: nowhere (no window, or one with no water or past the player).
     bool Covering(const Planetoid& body, Cover& out) const;
     // The old sim's water to move in: columns covered now and not at the last call, and generated dry. Returns a function
-    // (body-local point -> column key, -1: stays), usable on a worker; empty: nothing new. tag names the region.
+    // (body-local point -> column key, with kOldCopy where S0 has a copy, -1: stays), usable on a worker; empty: nothing
+    // new. tag names the region.
     std::function<int(Vector3)> NewColumns(const Planetoid& body, uint64_t& tag);
-    // um of the old water into column `key` of region `tag`, at the next step. Returns what was taken on; the rest is the
-    // caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
+    // um of the old water into column `key` of region `tag`, at the next step (a kOldCopy key: dropped). Returns what was
+    // taken on; the rest is the caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
     int64_t Receive(uint64_t tag, int key, double um, uint64_t body = 0, Vector3 at = {});
     std::vector<Refused> TakeRefused();
     // (#6047) What the sites' outboxes gave since the last call. The water is the World's (heldUm) until Delivered. A column
