@@ -82,7 +82,7 @@ SCENARIO("world/rift-arch-b-view") {
                 lo = { std::min(lo.x, o.x), std::min(lo.y, o.y), std::min(lo.z, o.z) };
                 hi = { std::max(hi.x, o.x), std::max(hi.y, o.y), std::max(hi.z, o.z) };
             }
-            c.eq("cubes standing", right, 744);
+            c.eq("pieces standing", right, (int)S.arch.pieces.size());
             const bool alongX = hi.x - lo.x >= hi.z - lo.z;
             const Vector3 mid{ (lo.x + hi.x + 1) * 0.5f * kCellSize, (lo.y + hi.y + 1) * 0.5f * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize };
             S.middle = plot->toBody(mid);
