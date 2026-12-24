@@ -2016,6 +2016,28 @@ TEST(S0Sites, AWindowOpensSettled) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#4176) Where a river leaves a window it stands at its own level, not the river table's: 0.742 m^2/s on 5 mm/m runs at a
+// normal depth of 0.5 m, (q n / sqrt(S))^(3/5), and the table says 0.2 m. The level is found from the ground past the window.
+TEST(S0Sites, TheOutletStandsAtTheRiversOwnLevel) {
+    Config c = Small();
+    c.settleMaxTicks = 48000;
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        Column col = River(0, 512)(i, j);
+        if (col.flow == Flow::None) return Ground(2000000 + i * 5000 + 2000000);
+        col.bedUm = 2000000 + i * 5000;
+        col.depthUm = 200000;
+        return col;
+    }));
+    s.update(200, 100);
+    ASSERT_NE(s.window(), nullptr);
+    for (int t = 0; t < 2400; ++t) s.tick();
+    double worst = 0;
+    for (int i = s.originX() + 1; i < s.originX() + 48; ++i) worst = std::max(worst, std::abs(MeanDepthM(s, i) - 0.5));
+    std::printf("s0sites outlet: %.3f m deep at the edge, off the normal depth by at most %.3f m\n", MeanDepthM(s, s.originX() + 1), worst);
+    EXPECT_LT(worst, 0.03);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // The same water wherever a window opens: two of them, half a window apart, on one river.
 TEST(S0Sites, WindowsHalfAWindowApartAgree) {
     Config c = Small();
