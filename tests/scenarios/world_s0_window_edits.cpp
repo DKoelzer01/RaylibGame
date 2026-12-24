@@ -660,6 +660,7 @@ namespace {
 constexpr float kWalkMs = 6.0f;                  // the walk downstream
 constexpr float kPastM = 40.0f;                  // it ends this far past the old edge: the edge is inside the window then
 constexpr float kBandM = 8.0f, kReachM = 64.0f;  // the strips at the old edge; the river watched down from it (kEdgeReach)
+// The strips are as wide as the path's widest half width (33 to 46 m seen), so their "mean river depth" takes in shallow sides.
 constexpr float kHoldM = 3.5f;                   // the pool this deep 4 m upstream of the wall, then it breaks
 constexpr double kFloodS = 60.0;                 // water time after the break before the player sets off
 
@@ -826,7 +827,7 @@ void EdgeShots(ScenarioDef& s, const std::shared_ptr<State>& st, const std::shar
 } // namespace
 
 // (#6047) The dam breaks inside the window, the water goes past its edge into the store, the player walks after it and the
-// river past the old edge is S0's and carries it. Moved by the scenario's camera, not by walking physics; the window goes
+// river past the old edge is simulated by S0, wet and moving. Moved by the scenario's camera, not by walking physics; the window goes
 // with the camera, so the pictures of the old edge are of where it was (before the wall, and after the walk).
 SCENARIO("world/s0-dam-walk") {
     Common(s);
@@ -936,8 +937,10 @@ SCENARIO("world/s0-dam-walk") {
         const Reading& r = w->after;
         c.check("the window simulates both sides of the old edge", r.loaded == (int)(w->in.size() + w->out.size()),
                 TextFormat("%d of %zu", r.loaded, w->in.size() + w->out.size()));
-        // simulated now, so against the simulated river of the start (inside the edge), not the generated depth outside
-        c.check("the river past the old edge has its water", r.outside > 0.5 * w->natural.inside,
+        // simulated now, so against the simulated river of the start (inside the edge, not the same place), not the generated
+        // depth outside. This and the current below show wet, moving water only: stored water still draining would pass them
+        // too, so neither shows that the river there is supplied from upstream.
+        c.check("the river past the old edge is wet", r.outside > 0.5 * w->natural.inside,
                 TextFormat("%.3f m, simulated at the start %.3f", r.outside, w->natural.inside));
         // the current down the river past the old edge, at the columns' middle just over their bed
         double speed = 0;
@@ -953,7 +956,7 @@ SCENARIO("world/s0-dam-walk") {
                 }
         }
         c.metric("after the walk: current down the river past the old edge", wet ? speed / wet : 0.0, "m/s");
-        c.check("the river there carries the water", wet >= 5 && speed / wet > 0.1, TextFormat("%d wet points, %.2f m/s", wet, wet ? speed / wet : 0.0));
+        c.check("water moves down the river there", wet >= 5 && speed / wet > 0.1, TextFormat("%d wet points, %.2f m/s", wet, wet ? speed / wet : 0.0));
         return true;
     });
     EdgeShots(s, st, w, "after");
