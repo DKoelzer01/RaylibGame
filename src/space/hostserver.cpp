@@ -1030,6 +1030,7 @@ namespace {
     std::map<uint32_t, ForgeSent> forgeSent;
     void SendForgeState(uint32_t conn, uint32_t session, Planetoid& b, uint32_t plotId, int part); // (below)
     std::string ClaimRefusal(const Planetoid* b, Vector3 local);
+    void OnDriveAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part); // (#3839, below)
     std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> ChestsNear(uint32_t session, const Remote& r) { // (#343: not another team's claimed chests)
         std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> out;
         Planetoid* b = r.player.nearest;
