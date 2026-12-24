@@ -1272,7 +1272,9 @@ void Site::tick() {
     h->g.setProf(&prof);
     rusage r0{}, r1{};
     getrusage(RUSAGE_THREAD, &r0);
+    const auto TS = std::chrono::steady_clock::now();
     PushSources(h->g, srcs, 1);
+    const auto TH = std::chrono::steady_clock::now();
     h->tick();
     getrusage(RUSAGE_THREAD, &r1);
     h->g.setProf(nullptr);
@@ -1292,9 +1294,21 @@ void Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    const auto now = std::chrono::steady_clock::now();
     s0prof::Line("PROF site: tick %llu: htick %.2f settle %.2f ms, water tiles %d, awake %d, processed %zu\n", (unsigned long long)h->tickNo(),
-        std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T1).count(),
+        std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(now - T1).count(),
         (int)std::count(tiles.begin(), tiles.end(), 1), h->g.awakeTiles(), (size_t)h->g.awakeTiles());
+    if (ticksSinceSwap == 0 && MsSince(T0) > 50.0) {
+        const auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const auto& st = h->tickStages();
+        const double sources = ms(TS, TH), htick = ms(TH, T1), settleMs = ms(T1, now);
+        const double total = MsSince(T0);
+        const double other = std::max(0.0, total - sources - htick - settleMs);
+        s0prof::Line("PROF first-tick: sources %.2f htick %.2f (drops %.2f step %.2f evaluate %.2f [probes %.2f decide %.2f rest %.2f rebuild %.2f (alloc %.2f fill %.2f)] ledger %.2f) settle %.2f other %.2f total %.2f ms\n",
+            sources, htick, st.drops, st.step, st.evaluate, st.probes, st.decide, st.rest, st.rebuild, st.alloc, st.fill, st.ledger, settleMs, other, total);
+    }
     s0prof::out = nullptr;
     if (ticksSinceSwap < 4 || MsSince(T0) > 25.0) std::fputs(lines.c_str(), stdout);
     ++ticksSinceSwap;
