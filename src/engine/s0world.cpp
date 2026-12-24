@@ -1835,7 +1835,7 @@ TEST(S0World, AWorkerBehindSlowsTheWaterAndQueuesNothing) {
     w.Wait();
     EXPECT_EQ(w.Step(a, Player(kMid), 0.0), s0world::kMaxTicksPerFrame) << "the rest of the backlog is gone";
     w.Wait();
-    EXPECT_EQ(w.view().now->tick, 3);
+    EXPECT_EQ(w.view().now->tick, 1 + s0world::kMaxTicksPerFrame);
     EXPECT_EQ(w.site()->totalUm(), had);
 }
 
@@ -1848,8 +1848,19 @@ TEST(S0World, ALateFrameRunsAtMostTheCapAndPublishesEveryTick) {
     EXPECT_EQ(w.Step(a, Player(kMid), 0.025), 1);
     EXPECT_EQ(w.Step(a, Player(kMid), 10.0), s0world::kMaxTicksPerFrame);
     EXPECT_EQ(w.Step(a, Player(kMid), 0.0), 0); // the backlog is gone
-    EXPECT_EQ(w.view().now->tick, 3);
+    EXPECT_EQ(w.view().now->tick, 1 + s0world::kMaxTicksPerFrame);
     EXPECT_EQ(w.view().prev->tick, 1) << "the snapshot before: one a step";
+}
+
+TEST(S0World, SlowFramesDropNothing) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    int ran = 0;
+    for (int f = 0; f < 20; ++f) ran += w.Step(a, Player(kMid), 0.055); // 1.1 s
+    EXPECT_EQ(ran, 44);
+    EXPECT_EQ(w.view().now->tick, 44);
 }
 
 TEST(S0World, TheWindowFollowsThePlayerAndADrainedLakeStaysS0s) {
