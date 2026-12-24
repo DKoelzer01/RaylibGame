@@ -27,7 +27,7 @@ const std::vector<std::string> kReplies = {
     "goto tree", "gather tree 5", "goto bush", "gather bush 2", "goto stone", "gather stone 4",
     "craft stone_pick_head", "craft maple_planks 2", "craft stone_pickaxe", "equip stone_pickaxe",
     "mine any_stone 16", "mine clay 4", "craft crucible_mold", "craft campfire", "goto home", "place campfire",
-    "insert campfire crucible_mold", "insert campfire any_log fuel", "wait 300 campfire", "take campfire",
+    "insert campfire crucible_mold", "insert campfire any_planks fuel 2", "wait 300 campfire", "take campfire",
 };
 std::unique_ptr<PtPolicy_Llm> gPolicy;
 PtRunLog gLog;

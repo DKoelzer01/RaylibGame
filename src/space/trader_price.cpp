@@ -215,8 +215,7 @@ std::string Template(const TraderRecord& trader, const std::string& clause, cons
     if (!price) price = ScopePrice(trader, Split(context), &item);
     // Small() words stop at ninety-nine gold.
     if (!price || price >= 1000000) return "We can talk price over the goods.";
-    std::replace(item.begin(), item.end(), '_', ' ');
-    return "For " + item + ", " + Amount(price) + " each.";
+    return Trader_PriceSentence(item, price);
 }
 
 Words Clauses(const std::string& speech) {
@@ -228,6 +227,11 @@ Words Clauses(const std::string& speech) {
     return out;
 }
 }  // namespace
+
+std::string Trader_PriceSentence(std::string item, int64_t copper) {
+    std::replace(item.begin(), item.end(), '_', ' ');
+    return "For " + item + ", " + Amount(copper) + " each.";
+}
 
 bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, const std::string& context,
                          int64_t dealQty) {
@@ -425,6 +429,10 @@ TEST(TraderPrice, OrdinaryLinesMostlyPass) {
     }
     std::cout << "ordinary lines replaced: " << replaced << " of " << lines << "\n";
     EXPECT_LE(replaced, 10);
+}
+
+TEST(TraderPrice, PriceSentenceForTheTalkPrompt) {
+    EXPECT_EQ(Trader_PriceSentence("bread", 30), "For bread, thirty copper each.");
 }
 
 TEST(TraderPrice, TemplateNamesCopperUnlessSilverPrecedes) {

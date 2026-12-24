@@ -255,16 +255,18 @@ bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, st
         if (why) *why = "not a valid belt";
         return false;
     }
+    Host_BroadcastBelt(body, plot, plot.belts.back(), false); // (#5877) a host's own player: the clients hear it
     return true;
 }
 
 bool BeltTool_Remove(Planetoid& body, Plot& plot, int id, bool refund) {
-    (void)body;
     const auto it = std::find_if(plot.belts.begin(), plot.belts.end(), [id](const ConduitRun& b) { return b.id == id; });
     if (it == plot.belts.end()) return false;
     const int cost = BeltTool_Cost(*it);
     const std::string item = BeltTool_Item(*it);
+    const ConduitRun gone = *it;
     if (!plot.removeBelt(id)) return false;
+    Host_BroadcastBelt(body, plot, gone, true); // (#5877)
     // The items riding it come back through the factory's refunds (a removed run's items go to the plot's refundTo).
     if (refund && !terrainTool.creative) inventory.add(item, cost);
     return true;

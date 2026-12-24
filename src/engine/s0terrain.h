@@ -2,7 +2,8 @@
 #define S0TERRAIN_H
 
 // (#5655 step 2) The terrain side of the S0 water test spot: one river fall on the home planet of seed 42 (census link
-// 331417), with a lake basin cut at its foot. Behind RAYLIBGAME_WATER_S0=1; without it the ground is unchanged.
+// 331417), with a lake basin cut at its foot. Behind RAYLIBGAME_WATER_S0_SPOT=1, its own switch: without it the ground is
+// unchanged, so the main S0 water switch (RAYLIBGAME_WATER_S0) runs on natural ground.
 // The interface's table (rock, beds, lake fill, sources, outflow) is filled by Build; the S0 glue (s0spot, the game
 // loop) owns the swe::Hybrid and feeds it from the Spot.
 // Box axes: column (i, j) has i growing east and j growing north (tangent plane at the box centre), k growing up.
@@ -31,7 +32,13 @@ constexpr float kHalfM = 64.0f;        // m: the box's half width
 constexpr int kNz = 32;                // the box's height, 1 m layers
 constexpr float kPrepFadeM = 12.0f;    // m outside the box over which the crags and boulders come back
 
-bool Enabled(); // RAYLIBGAME_WATER_S0, read once
+bool Enabled(); // the test spot: RAYLIBGAME_WATER_S0_SPOT, read once
+
+// (#5827) The switch changes the ground, so host and client must match: a host with it on adds this line to the Welcome's
+// worldgen text (WorldGenParams_FromText skips it).
+constexpr const char* kJoinLine = "waterS0 1\n";
+// What a joining player reads when the host's text and this game's switch differ; "" when they agree.
+std::string JoinRefusal(const std::string& worldgen, bool on);
 
 // The ground (m above sea level) at dir with the basin cut into h: never higher than h, h itself away from the spot.
 // PlanetField::elevation calls it when Enabled(). Pure: needs no switch.
@@ -39,8 +46,16 @@ float Ground(Vector3 dir, float radius, float h);
 
 // How prepared the ground at dir is: 1 over the box, fading to 0 by kPrepFadeM outside it. When Enabled(),
 // PlanetField::riverChannel is at least this, so the density's crags and boulders are left out there as in a river's
-// channel (CPU and GPU read that one column weight). Pure: needs no switch.
+// channel (CPU and GPU read that one column weight). Where it is 1 the column weight is 2, which leaves out the stones
+// too (#5827). Only outside the box does a river channel keep its stones. Pure: needs no switch.
 float Prepared(Vector3 dir, float radius);
+
+// The natural river at a column within its half width (RiverNetwork::nearest under NaturalScope; none on lake water):
+// the flow direction in the frame's axes (the downstream unit vector's east and north parts), the channel's width,
+// natural depth (not the carved ground's) and slope. widthM 0: no river there, all else 0. In a fall's plunge pool
+// widthM is not the channel's width but the pool-rim width nearest() reports (twice the distance from the river out to
+// the rim through that column).
+struct RiverColumn { float east = 0.0f, north = 0.0f, widthM = 0.0f, depthM = 0.0f, slope = 0.0f; };
 
 // A river's channel where it crosses a rectangle's edge, and the rule that gives its flow (coordinator-5's: the one
 // here is a placeholder). depthM is the carved channel (the water level over the lowest carved ground), not the stored depth.
@@ -86,6 +101,7 @@ struct Table {
     swe::Terrain3 rock;             // solid: every layer wholly under the bed, and any generated or placed rock above it
                                     // (SampleGround also sets the true bed in it, setBedUm; Build does not)
     std::vector<int64_t> bedUm;     // nx * ny: the true bed, um above the floor, through SnapBedUm
+    std::vector<int64_t> groundUm;  // nx * ny: the drawn surface (bedUm before SnapBedUm), um above the floor
     std::vector<int32_t> lakeUm;    // nx * ny: the lake's starting depth, um (setDepthUm)
     std::vector<int64_t> sourceMm3s; // nx * ny: the river in (setSourceMm3s)
     int64_t dischargeMm3s = 0;      // their sum
@@ -94,6 +110,7 @@ struct Table {
 
     int i0 = 0, j0 = 0;              // the frame column of column (0, 0)
     std::vector<int32_t> riverUm;    // nx * ny: the generated river's starting depth, um (its level over the carved bed)
+    std::vector<RiverColumn> river;  // nx * ny (SampleGround; Build does not). A column with facts may start dry.
     std::vector<Reach> reaches;      // AddRivers only
     int filledColumns = 0;           // columns where generator voids (caves, shafts, undercuts) were filled as rock
     int walledColumns = 0;           // edge columns of an opened side raised to the top so only the river leaves
@@ -108,10 +125,12 @@ Vector3 DirAt(float x, float y, float radius);
 // Both calls below read the generated water (RiverNetwork::NaturalScope), not the live flow under a dam or a release, so
 // chunks sampled at different ticks match.
 // The ground of any rectangle: rock (the generator's voids below the top ground filled, in this input only; player
-// edits stay as they are), true bed, lakes and ponds, the rivers' starting depth. False (with why) on a moon or the
+// edits stay as they are), true bed, lakes and ponds, the rivers' starting depth and facts. False (with why) on a moon or the
 // sandbox plane, or a rectangle under 4 x 4. deltas may be null. Only reads the field and the deltas snapshot, so it
-// runs on a job while the caller keeps the snapshot alive.
-bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why);
+// runs on a job while the caller keeps the snapshot alive. The rows run on js and the caller as Build's columns do (js,
+// threads: see there); the Table is the same whatever their number.
+bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why,
+                  JobSystem* js = nullptr, int threads = 0);
 // Once per window: the rivers crossing its edges become sources (by rule; null: PlaceholderDischarge) and outlets.
 void AddRivers(const PlanetField& field, const SourceRule& rule, Table& window);
 // Both.

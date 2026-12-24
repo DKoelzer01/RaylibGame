@@ -8,7 +8,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
-#include <new>
 
 namespace UnitTest {
 
@@ -47,8 +46,8 @@ std::string ScratchDir() {
 FILE* ScratchFile() { return fopen((ScratchDir() + "/scratch.tmp").c_str(), "w+b"); }
 
 Scene& FieldOnlyScene() {
-    alignas(Scene) static unsigned char storage[sizeof(Scene)] = {};
-    return *std::launder(reinterpret_cast<Scene*>(storage));
+    static Scene* const scene = new Scene(Scene::NoGpu{}); // never destroyed: ~Scene unloads GPU objects
+    return *scene;
 }
 
 } // namespace UnitTest

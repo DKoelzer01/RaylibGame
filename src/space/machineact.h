@@ -51,7 +51,9 @@ constexpr int kMachineActPhial = 17;
 constexpr int kMachineActToggleHatch = 18;
 // (#3770/#3907) A milestone hand-in at a lab: the host runs it on the requester's inventory and team and sends the completed lines back as chat.
 constexpr int kMachineActHandIn = 19;
-// (#1311) A hand crank held: the host keeps it turning (the client repeats it while RMB is down). 20 is contraption sync's (#3839).
+// (#3839) E on a contraption drive: the host engages it, or releases it; its answer is a chat line.
+constexpr int kMachineActDrive = 20;
+// (#1311) A hand crank held: the host keeps it turning (the client repeats it while RMB is down).
 constexpr int kMachineActCrank = 21;
 // Seconds between a held crank's requests: under the host's 0.3 s hold, and under NetGuard's MachineAction rate (8/s).
 constexpr double kCrankSendEvery = 0.2;

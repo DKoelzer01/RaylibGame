@@ -26,6 +26,7 @@
 #include "factory.h"
 #include "alchemy.h" // (#1254) phials on vessels, the run on their panel
 #include "structures.h" // (#1641 slice 2c) breakable props
+#include "ship.h"       // (#3859) no rift outlines from the pilot seat
 #include "blueprint.h"
 #include <deque>
 #include "claims.h"
@@ -434,6 +435,190 @@ void DrawStructureGhosts(Scene& world) {
         Translucent_Submit(Vector3DistanceSqr(centre, { iv.m12, iv.m13, iv.m14 }), std::move(draw));
     }
 }
+// The part's real shape (#197): each footprint cell's faces (slopes, corners, beams as they will be), translucent
+// green (or red: can't place) with their edges, inflated 2 cm about the cell centre so they stand off the blocks
+// around them (#199), both sides drawn.
+// cross: can't place - each face also gets its diagonals, a cue that doesn't depend on telling the colours apart (#1432).
+// (#2581) In the translucent queue, sorted with the glass: drawn here, before the glass, a ghost in front of a glass
+// wall was painted over by it. The queue culls each pass (the far faces, then the near ones), blends premultiplied
+// and draws the lines in the front pass only. RAYLIBGAME_TRANSLUCENT=0: drawn here, both sides at once, as before.
+void DrawShapeGhost(const Scene& world, const Planetoid& body, const Plot& p, const std::vector<std::pair<Int3, CellShape>>& cells, Color fill, Color edge, bool cross, const FreeXform* pose = nullptr) {
+    const Matrix model = p.cellModel(body, world.renderOrigin);
+    const bool queued = Translucent_Enabled();
+    const bool turned = pose != nullptr; // (#3289) free decor: shifted by ox/oz, turned by yaw10 about its cell's centre
+    const Vector2 shift = turned ? Vector2{ pose->ox * kCellSize / 16.0f, pose->oz * kCellSize / 16.0f } : Vector2{ 0, 0 };
+    const float yaw = turned ? pose->yaw10 * 0.1f * DEG2RAD : 0.0f, sn = sinf(yaw), cs = cosf(yaw);
+    auto draw = [model, cells, fill, edge, cross, queued, turned, shift, sn, cs]() {
+        const bool lines = !queued || Translucent_FrontPass();
+        auto pm = [queued](Color c) { return queued ? Color{ (unsigned char)(c.r * c.a / 255), (unsigned char)(c.g * c.a / 255), (unsigned char)(c.b * c.a / 255), c.a } : c; };
+        const Color f = pm(fill), e = pm(edge);
+        std::vector<std::vector<Vector3>> faces;
+        rlDrawRenderBatchActive();
+        rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(model));
+        if (!queued) { rlDisableBackfaceCulling(); rlDisableDepthMask(); }
+        constexpr float kGrow = 1.0f + 0.04f / kCellSize; // 2 cm each side
+        for (const auto& c : cells) {
+            CellShapeFaces(c.second, faces);
+            const Vector3 lo = { (float)c.first.x, (float)c.first.y, (float)c.first.z };
+            auto toPlot = [&](Vector3 v) { // cell units -> plot metres, grown about the cell centre
+                const Vector3 g = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), kGrow), { 0.5f, 0.5f, 0.5f });
+                const Vector3 w = Vector3Scale(Vector3Add(lo, g), kCellSize);
+                if (!turned) return w;
+                const float px = (lo.x + 0.5f) * kCellSize, pz = (lo.z + 0.5f) * kCellSize, x = w.x - px, z = w.z - pz;
+                return Vector3{ px + x * cs + z * sn + shift.x, w.y, pz - x * sn + z * cs + shift.y };
+            };
+            if (turned && lines) { // a line from the top's middle out past the front, so the turn reads on a square box
+                const Vector3 top = toPlot({ 0.5f, 1.0f, 0.5f });
+                DrawLine3D(top, Vector3Add(top, Vector3{ sn * 0.75f * kCellSize, 0.0f, cs * 0.75f * kCellSize }), e);
+            }
+            for (const auto& poly : faces) {
+                for (size_t i = 1; i + 1 < poly.size(); ++i) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[i]), toPlot(poly[i + 1]), f);
+                if (!lines) continue;
+                for (size_t i = 0; i < poly.size(); ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[(i + 1) % poly.size()]), e);
+                if (cross && poly.size() >= 3) { // corner to the opposite corner (a triangle: each corner to the far edge's middle)
+                    const size_t n = poly.size();
+                    if (n >= 4) for (size_t i = 0; i < n / 2; ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[i + n / 2]), e);
+                    else for (size_t i = 0; i < 3; ++i) DrawLine3D(toPlot(poly[i]), toPlot(Vector3Scale(Vector3Add(poly[(i + 1) % 3], poly[(i + 2) % 3]), 0.5f)), e);
+                }
+            }
+        }
+        rlDrawRenderBatchActive();
+        if (!queued) { rlEnableDepthMask(); rlEnableBackfaceCulling(); }
+        rlPopMatrix();
+    };
+    if (!queued || cells.empty()) { draw(); return; }
+    const Int3 c0 = cells.front().first;
+    const Vector3 centre = Vector3Transform({ (c0.x + 0.5f) * kCellSize, (c0.y + 0.5f) * kCellSize, (c0.z + 0.5f) * kCellSize }, model);
+    const Matrix iv = MatrixInvert(rlGetMatrixModelview());
+    Translucent_Submit(Vector3DistanceSqr(centre, { iv.m12, iv.m13, iv.m14 }), draw);
+}
+
+// (#3859 slice 1) The rift arch's outlines: within kRiftOutline of an unrepaired end that stands, each cell not filled
+// shows its piece's shape, faint in its material's colour; a wrong block there is red with crosses (not by colour alone).
+constexpr float kRiftOutline = 30.0f; // m: the reach of E at a rift end
+constexpr const char* kRiftKeystoneFalls = "The keystone falls: fill the rest of the arch first";
+constexpr const char* kRiftUnfilled = "The arch is not complete";
+constexpr const char* kRiftHint = "Quartz and amethyst line pockets in solid rock, 8 m down or more; amethyst in limestone, sandstone or basalt.";
+struct RiftOutline { uint64_t body = 0; RiftArch arch; };
+std::vector<RiftOutline> riftOutlines; // as of the last UpdateRiftOutlines
+std::string riftHover;                 // the outline under the crosshair: "Post: Quartz block"
+bool riftHint = false;                 // the player lacks blocks for a shown arch
+std::string riftWhole;                 // a filled, unlit arch: what to do, or the relics lacking
+
+// (#3859) A joined client's copy of the built rift ends, as the server last sent them: read before a press or an answer is
+// handled and for the outlines (applied here, not on receipt, so a test's client in a host's process changes nothing of the host's).
+void SyncRiftRepaired(const NetClient& c) {
+    Structures_ClearRiftRepaired();
+    for (const auto& [key, e] : c.riftEnds)
+        if (const Planetoid* b = Planetoid::findNet(e.body)) {
+            Structures_SetRiftEndRepaired(b->name, e.end, e.repaired);
+            const Plot* plot = e.plot && b->plots ? b->plots->byId(e.plot) : nullptr;
+            Structures_SetRiftHostEnd(b->name, e.end, plot ? Vector3Normalize(plot->origin.toFloat()) : Vector3{ 0, 0, 0 });
+        }
+}
+
+// The plot an arch is laid out on: its own, or (the stumps gone and the empty plot with them) one as it would be made.
+const Plot* RiftFrame(const Planetoid& body, const RiftArch& arch, PlotSet& spare) {
+    if (arch.plot && body.plots) return body.plots->byId(arch.plot);
+    return spare.createAt(1, arch.ground);
+}
+
+// The blocks of `item` the player has, or can polish from what they carry (recipes.txt).
+int RiftBlocksHeld(const std::string& item) {
+    int n = inventory.count(item);
+    if (item == "quartz_block") n += inventory.count("quartz") / 4;
+    else if (item == "amethyst_block") n += inventory.count("amethyst") / 4;
+    return n;
+}
+
+void UpdateRiftOutlines(Scene& world) {
+    riftOutlines.clear();
+    riftHover.clear();
+    riftHint = false;
+    riftWhole.clear();
+    if (gNetRole == NetRole::Client && gNetClient) SyncRiftRepaired(*gNetClient);
+    Planetoid* body = player.nearest;
+    if (!body || ship.piloted) return;
+    const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
+    if (!pf) return;
+    const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
+    auto open = [&](int k) { return Structures_RiftEndBuilt(body->name, k) && !Structures_RiftEndRepaired(body->name, k); };
+    if (!open(0) && !open(1)) return;
+    const Vector3 start = Structures_BodyStart(*body);
+    std::map<std::string, int> missing;
+    // the distance first: the arch is laid out only by an end (they are kilometres apart)
+    if (const int k = Structures_RiftEndAt(*body, start, me, kRiftOutline); k >= 0 && open(k)) {
+        RiftOutline o;
+        o.body = body->id;
+        if (Structures_RiftArch(*body, start, k, o.arch)) {
+            for (const RiftPiece& rp : o.arch.pieces)
+                if (rp.state != RiftCell::Right && rp.part.material < BuildMaterialCount()) ++missing[GetBuildMaterial(rp.part.material).item];
+            if (std::all_of(o.arch.pieces.begin(), o.arch.pieces.end(), [](const RiftPiece& rp) { return rp.state == RiftCell::Right; })) {
+                const std::string lack = Structures_RiftMissing(*body, start, k, inventory);
+                riftWhole = lack.empty() ? "The arch is whole: press E" : "The arch is whole. You need: " + lack;
+            }
+            riftOutlines.push_back(std::move(o));
+        }
+    }
+    for (const auto& [item, n] : missing) riftHint = riftHint || RiftBlocksHeld(item) < n;
+    if (riftOutlines.empty()) return;
+    // The nearest unfilled cell under the crosshair, unless the arch's own blocks stand before it.
+    Vector3 dir, ld; DVec3 lo;
+    player.aimRay(world, *body, lo, ld, dir);
+    float best = kRiftOutline;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const RiftOutline& o : riftOutlines) {
+        PlotSet spare;
+        const Plot* plot = RiftFrame(*body, o.arch, spare);
+        if (!plot) continue;
+        const Vector3 po = plot->toPlot(lo);
+        const Vector3 pd = { Vector3DotProduct(ld, plot->east), Vector3DotProduct(ld, plot->up), Vector3DotProduct(ld, plot->north) };
+        Int3 hitCell, face; float solid = 0.0f;
+        const bool blocked = plot->raycast(lo, ld, kRiftOutline, hitCell, face, solid);
+        for (const RiftPiece& rp : o.arch.pieces) {
+            if (rp.state == RiftCell::Right) continue;
+            Plot::Footprint(rp.part, fp);
+            for (const auto& c : fp) {
+                const Vector3 mn = { c.first.x * kCellSize, c.first.y * kCellSize, c.first.z * kCellSize };
+                const RayCollision rc = GetRayCollisionBox(Ray{ po, pd }, BoundingBox{ mn, Vector3Add(mn, { kCellSize, kCellSize, kCellSize }) });
+                if (!rc.hit || rc.distance >= best || (blocked && solid < rc.distance - 0.05f)) continue;
+                best = rc.distance;
+                const std::string item = rp.part.material < BuildMaterialCount() ? GetBuildMaterial(rp.part.material).item : "";
+                const ItemDef* def = itemDB.find(item);
+                riftHover = TextFormat("%s: %s", rp.keystone ? "keystone (place last)" : PartName(rp.part.type), def ? def->name.c_str() : item.c_str());
+                if (!riftHover.empty()) riftHover[0] = (char)toupper((unsigned char)riftHover[0]); // part names are lower case
+            }
+        }
+    }
+}
+
+void DrawRiftOutlines(Scene& world) {
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const RiftOutline& o : riftOutlines) {
+        Planetoid* body = Planetoid::find(o.body);
+        if (!body) continue;
+        PlotSet spare;
+        const Plot* plot = RiftFrame(*body, o.arch, spare);
+        if (!plot) continue;
+        for (const RiftPiece& rp : o.arch.pieces) {
+            if (rp.state == RiftCell::Right) continue;
+            Plot::Footprint(rp.part, fp);
+            const bool wrong = rp.state == RiftCell::Wrong;
+            if (wrong) for (auto& c : fp) c.second = CellShape{}; // the whole cell: the piece's own shape would hide inside the block there
+            const ItemDef* def = rp.part.material < BuildMaterialCount() ? itemDB.find(GetBuildMaterial(rp.part.material).item) : nullptr;
+            const Color tint = wrong ? Ui().bad : def ? def->color : Ui().good;
+            DrawShapeGhost(world, *body, *plot, fp, Fade(tint, wrong ? 0.30f : 0.20f), Fade(tint, 0.95f), wrong);
+        }
+    }
+}
+
+void DrawRiftHUD() {
+    const int cx = GetScreenWidth() / 2;
+    if (!riftHover.empty()) DrawText(riftHover.c_str(), cx - MeasureText(riftHover.c_str(), 20) / 2, GetScreenHeight() / 2 + 34, 20, RAYWHITE);
+    if (!riftWhole.empty()) DrawText(riftWhole.c_str(), cx - MeasureText(riftWhole.c_str(), 18) / 2, GetScreenHeight() - 208, 18, RAYWHITE);
+    if (riftHint) DrawText(kRiftHint, cx - MeasureText(kRiftHint, 18) / 2, GetScreenHeight() - 184, 18, SKYBLUE);
+}
 } // namespace
 
 bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part) {
@@ -551,6 +736,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     Part part = placed;
     if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, part.type == PartType::Anvil ? 2 : MachineTiers_MaxStep(part.type)); // (#5043) the anvil has steel (1) and tungsten steel (2) steps outside any tier family
     if (part.type == PartType::DockingPort) part.material = 1; // (#1275) placed as an open socket: the held shape material must not seal it
+    if (IsMetalRotationType(part.type)) part.material = IsIronPart(part) ? 1 : 0; // (#5636)
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
     const PartType t = part.type;
@@ -564,6 +750,12 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         const TomePage* pg = Tome_PageFor(std::string("machine:") + PartItem(part));
         GameUI_Toast(TextFormat("Write %s in the Tome first", pg ? pg->name.c_str() : "its page"));
         Audio_Play(Sfx::Error, 0.5f);
+        return false;
+    }
+    // (#3859) The rift arch's keystone falls while the rest is not right: not placed, not charged.
+    if (charge && Net_IsAuthority() && Structures_RiftKeystoneEarly(body, plot, part)) {
+        GameUI_Toast(kRiftKeystoneFalls);
+        Audio_Play(Sfx::Dig, 0.6f, 0.6f);
         return false;
     }
     const char* item = PartItem(part);
@@ -592,8 +784,14 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
     BuildTool_CountArcaneTable(part);
+    // (#3859) the last piece of a rift arch repairs it: the placer's relics, once
+    if (int end = -1; charge && Net_IsAuthority() && Structures_RiftAfterPlace(body, plot, inventory, &end) == RiftRepairResult::Repaired) {
+        if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(body, end, plot.origin);
+        GameUI_Toast("Rift repaired");
+        Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+    }
     if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
-    if (IsMachine(part.type) && part.material > 0) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
+    if ((IsMachine(part.type) && part.material > 0) || IsIronPart(part)) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
     return true;
 }
 
@@ -689,6 +887,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (!gPrimaryLatch.allows(in.down(Act::Primary))) { breakHeld = std::min(breakHeld, 0.0f); breakPart = -1; return; } // (#895: not after a break, until pressed again)
     if (const Contraption* drive = Contraption_Find(body->netId, hitPlot->id, part); drive && drive->state != kContraptionIdle) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The drive is holding a moving load"); return; } // (#3839)
     if (PartUnbreakable(hitPlot->parts[part])) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast(GateLocked(hitPlot->parts[part]) ? "Locked: it needs a dungeon key" : hitPlot->parts[part].type == PartType::Lever ? "The lever will not come loose" : "The portcullis is too heavy to break: look for a lever"); return; } // (#1641) a vault door, a portcullis or a lever: not broken
+    if (Structures_RiftStump(*body, *hitPlot, part)) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The old stone will not come loose"); return; } // (#3859)
     if (hitPlot != breakPlot || part != breakPart) { breakPlot = hitPlot; breakPart = part; breakHeld = std::max(breakHeld, 0.0f); }
     breakHeld += GameFrameTime();
     if (breakHeld < BreakHold()) return;
@@ -716,6 +915,15 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
             if (!drops.empty()) GameUI_Toast(("It breaks open: " + what).c_str());
         }
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
+        // (#3859) a filled, unlit rift arch that lost a piece drops its keystone, back to the breaker
+        if (const int key = gNetRole != NetRole::Client ? Structures_RiftKeystoneLoose(*body, *hitPlot) : -1; key >= 0) {
+            const Part stone = hitPlot->parts[key];
+            if (hitPlot->remove(key)) {
+                if (!terrainTool.creative) inventory.add(PartItem(stone), PartCostCount(stone.type));
+                GameUI_Toast("The keystone falls");
+                Audio_Play(Sfx::Dig, 0.6f, 0.6f);
+            }
+        }
     }
     breakPart = -1;
     breakHeld = -0.15f;
@@ -802,7 +1010,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     Vector3 dir, ld; DVec3 lo;
     player.aimRay(world, *body, lo, ld, dir); // (F4, #1412: the eye in double with the frame path; the camera before)
     aim.body = body;
-    aim.part = { (PartType)buildTool.part, { 0, 0, 0 }, (uint8_t)buildTool.orient, (uint8_t)(IsMachine((PartType)buildTool.part) || IsMultiblockPart((PartType)buildTool.part) ? buildTool.variant : buildTool.material) }; // (#1427: a machine's variant; #1429: a multiblock part's list index)
+    aim.part = { (PartType)buildTool.part, { 0, 0, 0 }, (uint8_t)buildTool.orient, (uint8_t)(IsMachine((PartType)buildTool.part) || IsMultiblockPart((PartType)buildTool.part) || IsMetalRotationType((PartType)buildTool.part) ? buildTool.variant : buildTool.material) }; // (#1427: a machine's variant; #1429: a multiblock part's list index)
 
     // Nearest part face along the ray, and the terrain.
     float bestPart = buildTool.reach;
@@ -1004,6 +1212,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
 
 void BuildTool_Draw3D(Scene& world) {
     DrawStructureGhosts(world); // (#1429 PR 5) in build mode or out: the parts go in with the build tool
+    DrawRiftOutlines(world);    // (#3859)
     BeltTool_Draw3D(world);     // (#2054) the conveyor in build mode: the belts laid and the run being dragged
     if (buildTool.active) Settlement_DrawRoomOutlines(world); // (#3775) aimed at anything or not, conveyor or not
     if (BeltTool_On()) return;
@@ -1033,63 +1242,8 @@ void BuildTool_Draw3D(Scene& world) {
         for (auto& ed : e) DrawLine3D(v[ed[0]], v[ed[1]], col);
         rlPopMatrix();
     };
-    // The part's real shape (#197): each footprint cell's faces (slopes, corners, beams as they will be), translucent
-    // green (or red: can't place) with their edges, inflated 2 cm about the cell centre so they stand off the blocks
-    // around them (#199), both sides drawn.
-    // cross: can't place - each face also gets its diagonals, a cue that doesn't depend on telling the colours apart (#1432).
-    // (#2581) In the translucent queue, sorted with the glass: drawn here, before the glass, a ghost in front of a glass
-    // wall was painted over by it. The queue culls each pass (the far faces, then the near ones), blends premultiplied
-    // and draws the lines in the front pass only. RAYLIBGAME_TRANSLUCENT=0: drawn here, both sides at once, as before.
     auto ghost = [&](const Plot& p, const std::vector<std::pair<Int3, CellShape>>& cells, Color fill, Color edge, bool cross, const FreeXform* pose = nullptr) {
-        const Matrix model = p.cellModel(body, world.renderOrigin);
-        const bool queued = Translucent_Enabled();
-        const bool turned = pose != nullptr; // (#3289) free decor: shifted by ox/oz, turned by yaw10 about its cell's centre
-        const Vector2 shift = turned ? Vector2{ pose->ox * kCellSize / 16.0f, pose->oz * kCellSize / 16.0f } : Vector2{ 0, 0 };
-        const float yaw = turned ? pose->yaw10 * 0.1f * DEG2RAD : 0.0f, sn = sinf(yaw), cs = cosf(yaw);
-        auto draw = [model, cells, fill, edge, cross, queued, turned, shift, sn, cs]() {
-            const bool lines = !queued || Translucent_FrontPass();
-            auto pm = [queued](Color c) { return queued ? Color{ (unsigned char)(c.r * c.a / 255), (unsigned char)(c.g * c.a / 255), (unsigned char)(c.b * c.a / 255), c.a } : c; };
-            const Color f = pm(fill), e = pm(edge);
-            std::vector<std::vector<Vector3>> faces;
-            rlDrawRenderBatchActive();
-            rlPushMatrix();
-            rlMultMatrixf(MatrixToFloat(model));
-            if (!queued) { rlDisableBackfaceCulling(); rlDisableDepthMask(); }
-            constexpr float kGrow = 1.0f + 0.04f / kCellSize; // 2 cm each side
-            for (const auto& c : cells) {
-                CellShapeFaces(c.second, faces);
-                const Vector3 lo = { (float)c.first.x, (float)c.first.y, (float)c.first.z };
-                auto toPlot = [&](Vector3 v) { // cell units -> plot metres, grown about the cell centre
-                    const Vector3 g = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), kGrow), { 0.5f, 0.5f, 0.5f });
-                    const Vector3 w = Vector3Scale(Vector3Add(lo, g), kCellSize);
-                    if (!turned) return w;
-                    const float px = (lo.x + 0.5f) * kCellSize, pz = (lo.z + 0.5f) * kCellSize, x = w.x - px, z = w.z - pz;
-                    return Vector3{ px + x * cs + z * sn + shift.x, w.y, pz - x * sn + z * cs + shift.y };
-                };
-                if (turned && lines) { // a line from the top's middle out past the front, so the turn reads on a square box
-                    const Vector3 top = toPlot({ 0.5f, 1.0f, 0.5f });
-                    DrawLine3D(top, Vector3Add(top, Vector3{ sn * 0.75f * kCellSize, 0.0f, cs * 0.75f * kCellSize }), e);
-                }
-                for (const auto& poly : faces) {
-                    for (size_t i = 1; i + 1 < poly.size(); ++i) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[i]), toPlot(poly[i + 1]), f);
-                    if (!lines) continue;
-                    for (size_t i = 0; i < poly.size(); ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[(i + 1) % poly.size()]), e);
-                    if (cross && poly.size() >= 3) { // corner to the opposite corner (a triangle: each corner to the far edge's middle)
-                        const size_t n = poly.size();
-                        if (n >= 4) for (size_t i = 0; i < n / 2; ++i) DrawLine3D(toPlot(poly[i]), toPlot(poly[i + n / 2]), e);
-                        else for (size_t i = 0; i < 3; ++i) DrawLine3D(toPlot(poly[i]), toPlot(Vector3Scale(Vector3Add(poly[(i + 1) % 3], poly[(i + 2) % 3]), 0.5f)), e);
-                    }
-                }
-            }
-            rlDrawRenderBatchActive();
-            if (!queued) { rlEnableDepthMask(); rlEnableBackfaceCulling(); }
-            rlPopMatrix();
-        };
-        if (!queued || cells.empty()) { draw(); return; }
-        const Int3 c0 = cells.front().first;
-        const Vector3 centre = Vector3Transform({ (c0.x + 0.5f) * kCellSize, (c0.y + 0.5f) * kCellSize, (c0.z + 0.5f) * kCellSize }, model);
-        const Matrix iv = MatrixInvert(rlGetMatrixModelview());
-        Translucent_Submit(Vector3DistanceSqr(centre, { iv.m12, iv.m13, iv.m14 }), draw);
+        DrawShapeGhost(world, body, p, cells, fill, edge, cross, pose);
     };
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(aim.part, fp);
@@ -1112,6 +1266,7 @@ void BuildTool_DrawHUD() {
             else DrawRectangle(bx, by, (int)(bw * (1.0f - cd)), 4, Fade(RAYWHITE, 0.85f));
         }
     }
+    DrawRiftHUD(); // (#3859)
     if (!buildTool.active) return;
     Blueprint_DrawHUD();
     const PartType t = (PartType)buildTool.part;
@@ -1119,9 +1274,9 @@ void BuildTool_DrawHUD() {
     DrawLine(cx - 8, cy, cx + 8, cy, RAYWHITE);
     DrawLine(cx, cy - 8, cx, cy + 8, RAYWHITE);
     if (BeltTool_On()) { BeltTool_DrawHUD(); return; } // (#2054)
-    const Part p{ t, { 0, 0, 0 }, 0, (uint8_t)(IsMachine(t) || IsMultiblockPart(t) ? buildTool.variant : buildTool.material) };
+    const Part p{ t, { 0, 0, 0 }, 0, (uint8_t)(IsMachine(t) || IsMultiblockPart(t) || IsMetalRotationType(t) ? buildTool.variant : buildTool.material) };
     const char* item = PartItem(p);
-    const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : PartName(t);
+    const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : IsIronPart(p) ? TextFormat("iron %s", PartName(t)) : PartName(t);
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
     if (IsFreePlaceable(t)) // (#3289)
@@ -1198,6 +1353,17 @@ void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { 
     farmAim = FarmAim{}; // (a farm aim would draw its HUD instead)
 }
 void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
+RiftOutlineStats BuildTool_TestRiftOutlines() {
+    RiftOutlineStats st;
+    for (const RiftOutline& o : riftOutlines) {
+        ++st.arches;
+        for (const RiftPiece& rp : o.arch.pieces) { st.missing += rp.state == RiftCell::Missing; st.wrong += rp.state == RiftCell::Wrong; }
+    }
+    st.hover = riftHover;
+    st.hint = riftHint;
+    st.whole = riftWhole;
+    return st;
+}
 int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
 
 namespace {
@@ -1240,6 +1406,7 @@ PlayerInput Focus_FilterRmb(const PlayerInput& in) { return Focus_StripRmb(in, F
 void Machine_Update(Scene& world, const PlayerInput& in) {
     if (!gContraptionNotice) gContraptionNotice = [](const char* text) { GameUI_Toast(text); }; // (#3839)
     MachineInteract(world, in);
+    UpdateRiftOutlines(world); // (#3859)
     // (#1429 PR 5) The wrench's ghost: the controller last aimed at with the wrench held, until the wrench is put away.
     if (Hotbar_Slot(Hotbar_Selected()) != "wrench") wrenchGhostOn = false;
     else if (machineAim.part >= 0 && machineAim.type == PartType::MbController) {
@@ -1254,14 +1421,6 @@ void Machine_Update(Scene& world, const PlayerInput& in) {
 }
 
 namespace {
-// (#3859) A joined client's copy of which rift ends are repaired, as the server last sent it: read before a press or an
-// answer is handled (applied here, not on receipt, so a test's client in a host's process changes nothing of the host's).
-static void SyncRiftRepaired(const NetClient& c) {
-    Structures_ClearRiftRepaired();
-    for (const auto& [key, e] : c.riftEnds)
-        if (const Planetoid* b = Planetoid::findNet(e.body)) Structures_SetRiftEndRepaired(b->name, e.end, e.repaired);
-}
-
 // (#3859) The server's answers about rift gates: the toasts and sounds the host's own player gets for the same outcome.
 static void ShowRiftResults(Scene& world) {
     if (gNetRole != NetRole::Client || !gNetClient) return;
@@ -1276,15 +1435,16 @@ static void ShowRiftResults(Scene& world) {
             std::string missing;
             if (Planetoid* body = Planetoid::findNet(m.body)) if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) {
                 SyncRiftRepaired(*gNetClient);
-                missing = Structures_RiftMissing(world, *body, field->findSpawnDir(body->seed), m.end, inventory);
+                missing = Structures_RiftMissing(*body, field->findSpawnDir(body->seed), m.end, inventory);
             }
             GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
         }
         case NetRiftCode::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
         case NetRiftCode::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
         case NetRiftCode::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
-        case NetRiftCode::Unfilled: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
-        default: Audio_Play(Sfx::Error, 0.5f); break; // (NotNear; KeystoneDropped comes with the puzzle)
+        case NetRiftCode::Unfilled: GameUI_Toast(kRiftUnfilled); Audio_Play(Sfx::Error, 0.5f); break;
+        case NetRiftCode::KeystoneDropped: if (own) GameUI_Toast(kRiftKeystoneFalls); Audio_Play(Sfx::Dig, 0.6f, 0.6f); break;
+        default: Audio_Play(Sfx::Error, 0.5f); break; // (NotNear)
         }
     }
 }
@@ -1337,8 +1497,10 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Vector3 start{ 0, 1, 0 }; // the body's start, as StartOf caches it in game
         if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) start = field->findSpawnDir(body->seed);
         if (gNetRole == NetRole::Client && gNetClient) SyncRiftRepaired(*gNetClient);
-        switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
-        case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        switch (Structures_InteractRift(*body, start, me, 30.0f, inventory, missing)) {
+        case RiftRepairResult::Repaired:
+            if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(*body, Structures_RiftEndAt(*body, start, me, 30.0f), DVec3(me));
+            GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
             RiftTravel travel;
@@ -1358,7 +1520,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             }
             break;
         }
-        case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::Unfilled: GameUI_Toast(kRiftUnfilled); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::HostOnly: { // a joined client: the server decides, RiftResult answers
             const int end = Structures_RiftEndAt(*body, start, me, 30.0f);
             const NetRiftOp op = Structures_RiftEndRepaired(body->name, end) ? NetRiftOp::Travel : NetRiftOp::Complete;
@@ -1438,11 +1600,12 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         SpaceSound_Play(open ? SpaceCue::HatchOpen : SpaceCue::HatchShut);
         return;
     }
-    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston or bearing: E or RMB (outside build mode) registers it as a drive, or releases it. Joined: the host does it
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* pb = Planetoid::find(machineAim.body);
         Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
-        if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
+        if (!pp || machineAim.part >= (int)pp->parts.size() || !IsContraptionDrive(pp->parts[machineAim.part].type)) return;
+        if (MachineAct_Remote()) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActDrive, std::string(), 0, 0, 0); return; }
         if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
             if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
             if (reg->progress != 0) { GameUI_Toast("The drive is extended: cut its power and let it come back first"); return; }
@@ -1451,11 +1614,10 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             GameUI_Toast("Released");
             return;
         }
-        if (gNetRole != NetRole::Offline) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
         if (pb->vehicle || pb->ringRock >= 0) { GameUI_Toast("The ground here is too loose for a drive"); return; }
         Contraption c;
         const char* why = nullptr;
-        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why)) GameUI_Toast("Drive engaged: power moves the load");
+        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why, gNetRole == NetRole::Host ? LocalTeam() : 0)) GameUI_Toast("Drive engaged: power moves the load");
         else GameUI_Toast(why ? why : "Nothing to move");
         return;
     }
@@ -1749,8 +1911,12 @@ void Machine_DrawHUD() {
         const RotationView rv = Factory::RotationLookAt(machineAim.body, machineAim.plot, machineAim.part);
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool crank = machineAim.type == PartType::HandCrank;
-        DrawRectangle(x - 8, y - 6, 420, crank ? 100 : 76, Fade(BLACK, 0.55f));
-        DrawText(PartName(machineAim.type), x, y, 20, SKYBLUE);
+        const bool limited = rv.valid && rv.limit[0]; // (#5636)
+        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0), Fade(BLACK, 0.55f));
+        const Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) iron or wood
+        const Plot* aimPlot = aimBody && aimBody->plots ? aimBody->plots->byId(machineAim.plot) : nullptr;
+        const bool iron = aimPlot && machineAim.part < (int)aimPlot->parts.size() && IsIronPart(aimPlot->parts[machineAim.part]);
+        DrawText(iron ? TextFormat("iron %s", PartName(machineAim.type)) : PartName(machineAim.type), x, y, 20, SKYBLUE);
         if (!rv.valid) { DrawText("...", x, y + 24, 16, RAYWHITE); return; }
         const Color amber = { 255, 190, 70, 255 };
         if (rv.jam[0]) DrawText(TextFormat("jammed: %s", rv.jam), x, y + 24, 16, Color{ 255, 110, 90, 255 });
@@ -1758,7 +1924,8 @@ void Machine_DrawHUD() {
         if (rv.demand > 0 || rv.capacity > 0)
             DrawText(TextFormat("stress %d%% - running at %d%%  (%d / %d SU)", rv.stressPercent, rv.speedPercent, rv.demand, rv.capacity), x, y + 44, 16, rv.stressPercent > 100 ? amber : RAYWHITE);
         else DrawText("no load", x, y + 44, 16, RAYWHITE);
-        if (crank) DrawText(GetTime() - crankAt < 0.2 ? "turning" : "hold RMB to turn it", x, y + 68, 16, GetTime() - crankAt < 0.2 ? Color{ 120, 200, 255, 255 } : RAYWHITE);
+        if (limited) DrawText(TextFormat("speed limit: %s", rv.limit), x, y + 64, 16, amber);
+        if (crank) DrawText(GetTime() - crankAt < 0.2 ? "turning" : "hold RMB to turn it", x, y + (limited ? 88 : 68), 16, GetTime() - crankAt < 0.2 ? Color{ 120, 200, 255, 255 } : RAYWHITE);
         return;
     }
     if (machineAim.type == PartType::Cable) { // its power network (#570): what feeds it and what flowed in the last tick
@@ -1806,12 +1973,17 @@ void Machine_DrawHUD() {
         bottom += 22;
         DrawText(TextFormat("%.1f RPM (%s), stress %d%% - running at %d%%", v.rpm, v.rotStatus, v.stressPercent, v.speedPercent), x, y + 68 + 20 * lines, 16,
                  v.stressPercent > 100 ? Color{ 255, 190, 70, 255 } : RAYWHITE);
+        if (v.rotLimit[0]) { // (#5636)
+            DrawRectangle(x - 8, y + 88 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
+            DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
+        }
     }
     { // (#1271 L6b) recipes of this machine the research has not unlocked, and what unlocks them
         static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
         if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
         if (!note.empty()) {
-            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0);
+            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });

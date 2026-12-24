@@ -350,6 +350,9 @@ struct RockRuns {
     int32_t share = 0;
     int groundK() const { return !runs.empty() && runs[0] == 0 ? runs[1] : 0; }
 };
+// Clips the spans to [0, nz * cellUm], drops the empty ones, sorts them, and gives the ground's height as given, before
+// SnapBedUm: what is drawn. used (if asked): the ground is the first `used` of the sorted spans.
+int64_t GroundTopUm(std::vector<SolidSpan>& solid, int nz, int64_t cellUm, size_t* used = nullptr);
 // The runs of these spans. The ground (the spans that reach down to z = 0) keeps its height as Terrain3::setBedUm does. A
 // span over it is rounded to whole layers, at least one. A gap under it of less than a quarter cell, or that rounds away,
 // is shut.
@@ -383,6 +386,8 @@ struct RockColumns {
 class RockEdits {
 public:
     void set(RockOf what, const ColumnRock& c);
+    // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
+    void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
     // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
     ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
     // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
@@ -392,7 +397,7 @@ public:
     }
     size_t size() const { return cols.size(); }
 private:
-    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; };
+    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; int64_t shutUm = 0; };
     std::map<std::pair<int, int>, Both> cols;               // by (j, i)
 };
 

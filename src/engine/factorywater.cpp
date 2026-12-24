@@ -1,12 +1,17 @@
 #include "factorywater.h"
 #include "pipetanknet.h"
 #include "s0spot.h"
+#include "s0world.h"
 
 namespace factorywater {
 namespace {
-    static_assert(kNotS0 == s0spot::kNotS0 && kUmPerM3 == s0spot::kUmPerM3);
+    static_assert(kNotS0 == s0spot::kNotS0 && kUmPerM3 == s0spot::kUmPerM3 && kPending == s0world::kPending);
 
-    constexpr S0Side kSpot = { s0spot::Take, s0spot::Pour, s0spot::Takeable };
+    constexpr uint64_t kBucket = 1; // the local player's
+    int64_t BucketScoop(const Planetoid& body, Vector3 local) { return s0world::Scoop(body, local, kBucketReachM, kUmPerM3, kBucket); }
+    int64_t BucketTip(const Planetoid& body, Vector3 local) { return s0world::Tip(body, local, kUmPerM3, kBucket); }
+    // the test spot, then the window
+    constexpr S0Side kSpot = { s0world::Take, s0world::Pour, nullptr, BucketScoop, BucketTip };
     S0Side s0 = kSpot;
     // Taking back a short pour: all the depth, nearest first, so the column just poured into gives it back.
     constexpr float kUndoReachM = 1000.0f;
@@ -15,23 +20,25 @@ namespace {
 
 void SetS0Side(const S0Side* side) { s0 = side ? *side : kSpot; }
 
-int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm) {
-    return Answer(s0.take(body, local, reachM, wantUm));
+int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who) {
+    return Answer(s0.take(body, local, reachM, wantUm, who));
 }
 
-int64_t Pour(const Planetoid& body, Vector3 local, int64_t um) { return Answer(s0.pour(body, local, um)); }
+int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) { return Answer(s0.pour(body, local, um, who)); }
 
 int64_t Scoop(const Planetoid& body, Vector3 local) {
+    if (s0.scoop) return s0.scoop(body, local);
     // Decided before taking: a short take could not go back where it came from (one column, maybe full or roofed).
     const int64_t could = s0.takeable(body, local, kBucketReachM);
     if (could == kNotS0) return kNotS0;
-    return could < kUmPerM3 ? 0 : Take(body, local, kBucketReachM, kUmPerM3);
+    return could < kUmPerM3 ? 0 : Take(body, local, kBucketReachM, kUmPerM3, 0);
 }
 
 int64_t Tip(const Planetoid& body, Vector3 local) {
-    const int64_t added = Pour(body, local, kUmPerM3);
+    if (s0.tip) return s0.tip(body, local);
+    const int64_t added = Pour(body, local, kUmPerM3, 0);
     if (added == kNotS0 || added >= kUmPerM3) return added;
-    if (added > 0) Take(body, local, kUndoReachM, added);
+    if (added > 0) Take(body, local, kUndoReachM, added, 0);
     return 0;
 }
 
@@ -50,13 +57,13 @@ int64_t UmFromUnits(int64_t units, int64_t& carry) {
 
 namespace {
     int64_t columnUm = 0, pouredBackUm = 0; // the fake: one finite column
-    int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want) {
+    int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want, uint64_t) {
         const int64_t got = want < columnUm ? want : columnUm;
         columnUm -= got;
         return got;
     }
     int64_t roomUm = INT64_MAX;             // what pours can still add
-    int64_t FakePour(const Planetoid&, Vector3, int64_t um) {
+    int64_t FakePour(const Planetoid&, Vector3, int64_t um, uint64_t) {
         const int64_t added = um < roomUm ? um : roomUm;
         roomUm -= added;
         columnUm += added;
@@ -70,8 +77,8 @@ namespace {
 TEST(FactoryWater, NoSpotLeavesEveryPointToTheOldWater) { // (#5768)
     Planetoid body("stub", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
     factorywater::SetS0Side(nullptr);
-    EXPECT_EQ(factorywater::Take(body, {}, 2.5f, 1000), factorywater::kNotS0);
-    EXPECT_EQ(factorywater::Pour(body, {}, 1000), factorywater::kNotS0);
+    EXPECT_EQ(factorywater::Take(body, {}, 2.5f, 1000, 7), factorywater::kNotS0);
+    EXPECT_EQ(factorywater::Pour(body, {}, 1000, 7), factorywater::kNotS0);
     EXPECT_EQ(factorywater::Scoop(body, {}), factorywater::kNotS0);
 }
 

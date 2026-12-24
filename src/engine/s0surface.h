@@ -1,0 +1,83 @@
+#ifndef S0SURFACE_H
+#define S0SURFACE_H
+
+// (#5756) The S0 spot's water surface, from its snapshot: one quad per wet 1 m column (plus the dry bank columns beside
+// them, whose ground hides it; thin water's edge over lower dry ground cuts across the corners) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs),
+// which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
+// RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
+// column only: no second layer under an overhang, no falling water (fallstrands.h).
+
+#include "s0snapshot.h"
+
+#include <raylib.h>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+class ChunkBatch;
+class Planetoid;
+struct RenderContext;
+
+namespace s0surface {
+
+constexpr float kMinDepthM = 0.02f; // shallower water is not drawn (as the old water's kSkin)
+constexpr float kJoinM = 0.5f;      // columns round a corner share its height if their surfaces are this near
+constexpr int kMaxColumns = 128;    // per side: the texture Floor fills
+constexpr int kTile = 8;            // columns per side of a tile, drawn nearest first
+
+// Box frame, metres. depth, velX, velY: the water round the corner.
+struct Vertex {
+    float x = 0, y = 0, z = 0;
+    float nx = 0, ny = 0, nz = 1;
+    float depth = 0, velX = 0, velY = 0;
+};
+
+struct Mesh { // not raylib's
+    std::vector<uint8_t> drawn; // nx * ny: 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it)
+    std::vector<float> ground;  // nx * ny: the drawn ground, m above the floor of the box
+    // Triangles by tile (of kTile x kTile columns, by row): the tops, by column (j, then i), six vertices for a whole square,
+    // then six per wall. At the water's edge a drawn column's corner may be cut off and a dry column may hold a corner.
+    // Walls close each step between two neighbours' edges down to the lower one. Where a drop falls they end at the lip's
+    // bed: the front of the lip's water, over which its sheet (fallstrands.h) hangs once it has landed.
+    std::vector<Vertex> verts;
+    int walls = 0;
+    struct Tile {
+        int first = 0, top = 0, walls = 0;    // verts[first ..]: top vertices, then walls * 6
+        float x = 0, y = 0, z = 0;           // the middle of the columns with a top
+    };
+    std::vector<Tile> tiles; // with something in them
+};
+
+// groundUm as fallstrands::Build's: water is drawn on the drawn ground, so the surface meets a fall's sheet at its lip.
+Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm);
+
+// water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
+// decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
+std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m);
+
+// The part of one water pass of one body that is S0's. While it lives the water programs leave the old water out over the
+// whole box; nothing is touched when there is nothing to draw (switch off, no spot, another body, a dry box).
+class Pass {
+public:
+    Pass(const Planetoid& body, const RenderContext& ctx);
+    ~Pass();
+    Pass(const Pass&) = delete;
+    Pass& operator=(const Pass&) = delete;
+    // With the water material's program bound by batch: the tiles not drawn yet whose middle is within sqrt(d2) of the camera
+    // (render space), nearest first. The stencil gives a pixel to the first water drawn there.
+    void draw(const RenderContext& ctx, ChunkBatch& batch, float d2);
+    float nextDist2() const { return next < order.size() ? order[next].first : 3e38f; } // of the next tile; 3e38: none left
+
+private:
+    void hide(const RenderContext& ctx, int on) const;
+    const Planetoid& body;
+    const RenderContext& ctx;
+    bool active = false;
+    std::vector<std::pair<float, int>> order; // distance^2, tile; from next on not drawn yet
+    size_t next = 0;
+    Matrix model{};
+};
+
+} // namespace s0surface
+
+#endif
