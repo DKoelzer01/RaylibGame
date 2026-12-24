@@ -5,7 +5,7 @@
 // them, whose ground hides it; thin water's edge over lower dry ground cuts across the corners) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs),
 // which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
 // RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
-// column only: no second layer under an overhang, no falling water (fallstrands.h).
+// column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
 
 #include "dvec3.h"
 #include "s0snapshot.h"
@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+namespace fallstrands { struct Sheet; }
 class ChunkBatch;
 class Planetoid;
 struct RenderContext;
@@ -32,6 +33,7 @@ struct Vertex {
     float x = 0, y = 0, z = 0;
     float nx = 0, ny = 0, nz = 1;
     float depth = 0, velX = 0, velY = 0;
+    float velZ = 0; // only on the water hanging from a lip
 };
 
 // (#5985) What the surface pass and the falls (space/waterfalls.cpp) draw from: one published snapshot (bed, depth,
@@ -98,8 +100,11 @@ struct Mesh { // not raylib's
 
 // groundUm as fallstrands::Build's: water is drawn on the drawn ground, so the surface meets a fall's sheet at its lip.
 // only: as Source::loaded, the columns that get geometry.
-Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only = nullptr);
-Mesh Build(const Source& src); // src.snap not null
+// (#6014) The surface bends down to each lip (fallstrands::LipBend). sheets (fallstrands::Build's of s), if given: the
+// water goes on down each of them, so water.fs draws the fall's start as the river's, and their lips get no front wall.
+Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only = nullptr,
+           const std::vector<fallstrands::Sheet>* sheets = nullptr);
+Mesh Build(const Source& src, const std::vector<fallstrands::Sheet>* sheets = nullptr); // src.snap not null
 
 // water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
 // decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.

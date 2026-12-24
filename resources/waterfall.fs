@@ -12,6 +12,9 @@ uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec3 viewPos;
 uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the whole distance)
+// (#6014) 1: S0's sheets, which lie over water that water.fs draws as the river's (s0surface.h): they fade in and turn
+// white with the metres fallen, sooner where thin. Then fragColor.b is the lip's depth (1 = 1 m), not the animation.
+uniform int s0Sheet;
 
 #include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
 
@@ -42,14 +45,24 @@ void main() {
         float fallen = max(fragUV.y, 0.0), s = fragColor.r;
         const float v0 = 2.2, g = 9.8;
         float tFall = (sqrt(v0 * v0 + 2.0 * g * fallen) - v0) / g; // s
-        float phase = tFall - time * fragColor.b; // b: animated near, a static sheet far away (#612)
+        float anim = s0Sheet != 0 ? 1.0 : fragColor.b;
+        float phase = tFall - time * anim; // b: animated near, a static sheet far away (#612)
         float streak = noise(vec2(fragUV.x * 22.0, phase * 3.0));
         float fine = noise(vec2(fragUV.x * 61.0, phase * 9.0));
-        float white = clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s) + 0.3 * (1.0 - smoothstep(0.0, 0.12, s)), 0.0, 1.0);
+        float white, fadeIn;
+        if (s0Sheet != 0) {
+            float turnM = mix(0.8, 2.5, smoothstep(0.05, 0.6, fragColor.b)); // GUESS: metres fallen until fully there
+            float turned = smoothstep(0.0, turnM, fallen);
+            white = turned * clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
+            fadeIn = turned;
+        } else {
+            white = clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s) + 0.3 * (1.0 - smoothstep(0.0, 0.12, s)), 0.0, 1.0);
+            fadeIn = smoothstep(0.0, 0.03, s + 0.03);
+        }
         col = mix(water, foam, white);
         float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
         edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
-        alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * smoothstep(0.0, 0.03, s + 0.03);
+        alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn;
     } else {
         // The foam where it lands: churning rings fading out from the middle.
         vec2 c = fragUV - 0.5;

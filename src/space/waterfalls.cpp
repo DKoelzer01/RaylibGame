@@ -42,7 +42,7 @@ namespace {
     int drawnLast = 0;
     HotShader shader{ "resources/waterfall.vs", "resources/waterfall.fs" };
     bool shaderReady = false;
-    int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1;
+    int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1, locS0Sheet = -1;
 
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
@@ -130,6 +130,7 @@ namespace {
             locFogDensity = GetShaderLocation(shader.shader, "fogDensity");
             locView = GetShaderLocation(shader.shader, "viewPos");
             locFogShell = GetShaderLocation(shader.shader, "fogShell");
+            locS0Sheet = GetShaderLocation(shader.shader, "s0Sheet");
         }
         if (!shaderReady) return false;
         const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
@@ -140,17 +141,20 @@ namespace {
         SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
         SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
         SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
+        const int s0 = 0;
+        SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
         if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
         return true;
     }
 }
 
-// (#5756) The S0 spot's falls: the old sheet's material (waterfall.fs) on the geometry of its snapshot (fallstrands), lit
-// as the old sheets are, with the foam disc and spray at each foot. RAYLIBGAME_FALLS_DRAW=1, off by default.
+// (#5756) The S0 spot's falls: the old sheet's material (waterfall.fs) on the geometry of its snapshot (fallstrands), with
+// (#6014) the river's water under it (s0surface.h), so it only fades in white as it falls; with the foam disc and spray at each foot. RAYLIBGAME_FALLS_DRAW=1, off by default.
 namespace {
     constexpr float kFootFadeM = 0.8f;  // the sheet's opacity goes to 0 over this height down to the pool
     constexpr float kFoamReach = 1.5f;  // its foam disc over the old sheet's size, which looked small on S0's pool (capture job 1659)
-    struct S0Vertex { DVec3 pos; float u, v, frac, soft; };
+    constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
+    struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, depth; }; // n: body-local
     struct S0Fall { Frame fr; DVec3 foot; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
@@ -208,7 +212,11 @@ namespace {
                 const size_t q = (size_t)r * (n + 1) + k;
                 // the sheet fades out into the foam instead of being cut by the water's plane
                 const float soft = std::clamp((sh.v[q].z - foot.z) / kFootFadeM, 0.0f, 1.0f);
-                s0Verts.push_back({ local(sh.v[q]), (float)k / n, sh.fallen[q], std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft });
+                const Vector3 out = Vector3Add(Vector3Add(Vector3Scale(src.east, sh.n[q].x), Vector3Scale(src.north, sh.n[q].y)),
+                                               Vector3Scale(src.up, sh.n[q].z));
+                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, (float)k / n, sh.fallen[q],
+                                    std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
+                                    std::clamp(sh.depth[k], 0.0f, 1.0f) });
             };
             for (int r = 0; r < fallstrands::kRows; ++r)
                 for (int k = 0; k < n; ++k) {
@@ -241,15 +249,18 @@ namespace {
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask(); // translucent: tested against the ground, writes no depth
+        const int s0 = 1;
+        SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
         BeginShaderMode(shader.shader);
         rlBegin(RL_TRIANGLES);
         size_t at = 0;
         for (const S0Fall& fall : s0Falls) {
-            const Vector3 n = p->dirToWorld(fall.fr.down);
             for (; at < fall.end; ++at) {
                 const S0Vertex& v = s0Verts[at];
+                const Vector3 n = p->dirToWorld(v.n);
                 const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
-                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), 255, 255); // as the old sheet: r the fraction fallen, g opacity
+                // r the fraction fallen and g opacity, as the old sheet; b: the lip's depth, 255 = 1 m or more (s0Sheet)
+                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.depth), 255);
                 rlNormal3f(n.x, n.y, n.z);
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
