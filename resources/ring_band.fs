@@ -17,7 +17,13 @@ uniform float seed;
 
 out vec4 finalColor;
 
-float hash(float x) { return fract(sin(x * 127.1 + seed * 311.7) * 43758.5453); }
+// (#6038) An integer hash, the same on every GPU. x and seed are whole numbers.
+float hash(float x)
+{
+    uint h = uint(int(floor(x))) * 73856093u ^ uint(int(seed)) * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float vnoise(float x) { return mix(hash(floor(x)), hash(floor(x) + 1.0), smoothstep(0.0, 1.0, fract(x))); }
 
 void main()

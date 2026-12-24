@@ -451,6 +451,8 @@ public:
     // Pours um of water that something under column (i, j) pushed out: over the wet columns round it, as setColumns does. Counted in
     // edits; returns the um poured
     int64_t pourAroundUm(int i, int j, int64_t um);
+    // The same for a group of columns (j * nx + i) sharing um, each with the surface the water had there
+    int64_t pourAroundUm(const std::map<size_t, int64_t>& levels, int64_t um);
     void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
     void tick();       // one 25 ms tick: due edits, the step (substeps checking the ledgers), evaluate
     // reads
