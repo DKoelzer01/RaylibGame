@@ -63,7 +63,10 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
     out.axisSign = w[axis] < 0 ? -1 : 1;
     const Cell c0 = cells[0];
     switch (part.type) {
-    case PartType::Shaft: case PartType::StressGauge: case PartType::GantryShaft: out.geom = MakeShaft(c0, axis); break;
+    case PartType::Shaft: case PartType::StressGauge: out.geom = MakeShaft(c0, axis); break;
+    case PartType::GantryShaft: // (#3839) a rotation consumer at the piston's per-RPM load, not a plain shaft: the contraption turns it on only while the carriage moves
+        out.geom = MakeConsumer({ c0 }, axis, { { c0, FaceOf(axis, +1) }, { c0, FaceOf(axis, -1) } }, Rotation::kPiston, false);
+        break;
     case PartType::Cogwheel: out.geom = MakeCog(c0, axis, false); break;
     case PartType::LargeCogwheel: out.geom = MakeCog(c0, axis, true); break;
     case PartType::Gearbox: out.geom = MakeGearbox(c0, axis); break;
@@ -477,5 +480,41 @@ TEST(RotationPlot, CachedStepMatchesAFullSolveEveryTickAndSkipsUnchangedOnes) {
     EXPECT_GT(cached.skips, 20) << "most ticks change nothing";
     EXPECT_LT(cached.solves, full.solves);
     EXPECT_EQ(cached.solves + cached.skips, full.solves) << "every tick is either a solve or a skip";
+}
+
+// (#3839) A GantryShaft loads only while running, at the piston's 4 SU/RPM; three on one crank overstress the net.
+TEST(RotationPlot, AGantryShaftLoadsOnlyWhileRunningAndSlowsAnOverstressedNet) {
+    const int x = OrientFor({ 1, 0, 0 });
+    std::vector<RotationPartMsg> msgs = {
+        Describe(PartType::HandCrank, { -1, 0, 0 }, x, 0),
+        Describe(PartType::GantryShaft, { 0, 0, 0 }, x, 1),
+        Describe(PartType::GantryShaft, { 1, 0, 0 }, x, 2),
+        Describe(PartType::GantryShaft, { 2, 0, 0 }, x, 3),
+    };
+    RotationPlot rp;
+    rp.Set(msgs);
+    rp.Hold(0);
+    rp.Step(1);
+    ASSERT_NE(rp.NetOf(1), nullptr);
+    EXPECT_EQ(rp.NetOf(1)->demandMilli, 0) << "not running yet";
+    rp.SetRunning(1, true);
+    rp.Hold(0);
+    rp.Step(1);
+    EXPECT_EQ(rp.NetOf(1)->demandMilli, 4 * 32000) << "4 SU/RPM x 32000 milli-RPM";
+    EXPECT_EQ(std::abs(rp.SpeedMilli(1)), 32000);
+    rp.SetRunning(2, true);
+    rp.SetRunning(3, true);
+    rp.Hold(0);
+    rp.Step(1);
+    EXPECT_EQ(rp.NetOf(1)->demandMilli, 3 * 4 * 32000);
+    EXPECT_EQ(rp.NetOf(1)->ratio, 666);
+    EXPECT_EQ(std::abs(rp.SpeedMilli(1)), 21312); // 32000 x ratio 666 / 1000
+    EXPECT_EQ(rp.StatusOf(1), Status::Slowed);
+    rp.SetRunning(1, false);
+    rp.SetRunning(2, false);
+    rp.SetRunning(3, false);
+    rp.Hold(0);
+    rp.Step(1);
+    EXPECT_EQ(rp.NetOf(1)->demandMilli, 0);
 }
 #endif
