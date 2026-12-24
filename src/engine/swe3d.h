@@ -157,6 +157,7 @@ struct Config3 {
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
                                  // off: it arrives at rest (an A/B)
     bool fallFix = false;        // STUDY
+    bool noShear = false;        // STUDY
     bool sleep = true;           // skip rows of cells where nothing can change (exact; off only for tests)
 };
 

@@ -103,4 +103,49 @@ TEST(SweFallSoak, DISABLED_Study) {
     for (const Var& v : vs) th.emplace_back([&v, m] { RunVar(v, m); });
     for (auto& x : th) x.join();
 }
+// A 10 m lake, its west half a 3D box, the river into the 2D half, out over a sill in the west: the seam is in mid-lake.
+TEST(SweFallSoak, DISABLED_MidLake) {
+    struct M { const char* name; bool fix, noShear, mom; double q; };
+    const std::vector<M> ms = { { "base", false, false, true, 0.42 }, { "fallfix", true, false, true, 0.42 }, { "noshear", false, true, true, 0.42 },
+                                { "nomom", false, false, false, 0.42 }, { "base-q1", false, false, true, 1.0 }, { "noshear-q1", false, true, true, 1.0 } };
+    std::vector<std::thread> th;
+    for (const M& m : ms) th.emplace_back([m] {
+        FILE* out = std::fopen((std::string("/cache/soak4176/mid-") + m.name + ".txt").c_str(), "w");
+        if (!out) return;
+        std::setvbuf(out, nullptr, _IOLBF, 0);
+        Config c2; c2.nx = 40; c2.ny = 8;
+        c2.edge[West] = Edge::ManningOutflow; c2.edgeSlopeE6[West] = 20000;
+        Config3 c3; c3.nx = 20; c3.ny = 8; c3.nz = 14; c3.fallFix = m.fix; c3.noShear = m.noShear; c3.seamMomentum = m.mom;
+        Grid g(c2); Cells c(c3); Coupled s(g, c, 4, 0);
+        for (int j = 0; j < 8; ++j) {
+            for (int i = 0; i < 40; ++i) {
+                const bool box = i >= 4 && i < 24;
+                g.setBedUm(i, j, box ? kBlockedBedUm : i < 8 ? 10000000 : 0);
+                if (!box && i >= 24) g.setDepthUm(i, j, 10200000);
+            }
+            for (int i = 0; i < 20; ++i)
+                for (int k = 0; k < 14; ++k) {
+                    if (i < 4 && k < 10) c.setSolid(i, j, k, true);
+                    else if (k < 10) c.setFillUm(i, j, k, c.capUm());
+                    else if (k == 10) c.setFillUm(i, j, k, 200000);
+                }
+            g.setSourceMm3s(38, j, (int64_t)(m.q * 1e9));
+        }
+        s.autoPorts(true, false);
+        for (int t = 1; t <= 600 * 40; ++t) {
+            s.step(25000);
+            if (t % 800) continue;
+            double fast = 0, ke = 0; int F[3] = {};
+            for (int k = 0; k < 14; ++k) for (int j = 0; j < 8; ++j) for (int i = 0; i < 20; ++i) {
+                const double f = c.fillUm(i, j, k) * 1e-6; if (f < 0.01) continue;
+                double v2 = 0; for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                ke += 0.5 * f * v2; if (v2 > fast * fast) { fast = std::sqrt(v2); F[0] = i; F[1] = j; F[2] = k; }
+            }
+            std::fprintf(out, "M t %d fast %.2f at %d %d %d KE %.2f | seam top v %.3f f %d 2D depth %.4f | mass %lld seam %lld\n", t / 40, fast, F[0], F[1], F[2], ke, c.velE9(19, 4, 10, 0) * 1e-9, c.fillUm(19, 4, 10),
+                g.depthUm(24, 4) * 1e-6, (long long)s.massErrorUm(), (long long)s.seamErrorUm());
+        }
+        std::fclose(out);
+    });
+    for (auto& x : th) x.join();
+}
 #endif
