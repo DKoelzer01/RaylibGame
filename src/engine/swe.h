@@ -104,13 +104,14 @@
 //   3 m/s flow CFL 0.45 allows 45 ms at 1 m, so one substep per tick; at 0.25 m columns it is three.
 //
 // Not in S0 (later stages): weir law at free overfalls (the reconstruction above already lets water fall off a step,
-// pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow. The 3D cell model and the seam to
+// pushed by g h^2 / 2), flux holding for steady throughflow. The 3D cell model and the seam to
 // it are in swe3d.h.
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
 
 class JobSystem;
@@ -158,6 +159,9 @@ struct Config {
     int cellMm = 1000;           // column size dx, millimetres (1 m: the S0 target)
     int tileSize = 16;           // sleep tile edge in columns
     int manningE4 = 300;         // Manning n * 1e4 (0.03 s/m^(1/3): a clean earth channel); 0 = no friction
+    // (#6008) per column (j * nx + i), or null: manningE4 everywhere. A face takes the rougher of its two columns'; an
+    // outflow edge's rating keeps manningE4. A fact of the ground, as the beds are: not in stateHash, not carried
+    std::shared_ptr<const std::vector<uint16_t>> roughE4;
     int wetEpsUm = 1000;         // a face with less than this depth over its bed carries nothing (1 mm)
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds

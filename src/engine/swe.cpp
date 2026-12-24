@@ -803,7 +803,14 @@ void Grid::passMomentum(int t) {
     // advection; hydrostatic reconstruction for the pressure). hA/hC: reconstructed depths behind/ahead (+ direction),
     // u0 old velocity, adv: the upwind advection sum s * du (s = twice the mean discharge of the upwind cell or corner).
     // Returns the discharge h_up * u for the transfer; the velocity goes to uNew.
-    auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv) -> int64_t {
+    // (#6008) the friction numerator of the face between columns a and c
+    const uint16_t* const rough = cfg.roughE4 ? cfg.roughE4->data() : nullptr;
+    auto fric = [&](size_t a, size_t c) -> int64_t {
+        if (!rough) return kFric;
+        const int64_t m = std::max(rough[a], rough[c]);
+        return 981ll * curDtUs * m * m;
+    };
+    auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv, size_t ca, size_t cc) -> int64_t {
         uNew = 0;
         if (std::max(hA, hC) <= eps) return 0;
         int64_t u = u0 - RoundShift(kPress * (hC - hA));                        // -g d(h*)/dx dt
@@ -812,7 +819,7 @@ void Grid::passMomentum(int t) {
         int64_t hup = u > 0 ? hA : hC;
         if (hup <= eps) return 0;           // nothing can leave a side with no water above the face bed
         if (n > 0 && u0 != 0) {
-            i128 ds = DivI128((i128)kFric * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
+            i128 ds = DivI128((i128)fric(ca, cc) * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
             u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         u = std::max(-umax, std::min(umax, u));
@@ -823,11 +830,11 @@ void Grid::passMomentum(int t) {
     // advection over the wetted areas (each at least a quarter of the face, or a sliver would take a push it cannot hold).
     // False: neither column is cut.
     const bool cutHere = !cutT.empty() && cutT[t];
-    auto cutUpdate = [&](const FaceWidth& w, size_t a, size_t c, int64_t u0, i128 adv, int64_t& q) {
+    auto cutUpdate = [&](const FaceWidth& w, size_t ca, size_t cc, int64_t u0, i128 adv, int64_t& q) {
         CutFace f;
-        if (!cutFace(w, a, c, f)) return false;
+        if (!cutFace(w, ca, cc, f)) return false;
         uNew = q = 0;
-        const int64_t la = levelUm(a), lc = levelUm(c);
+        const int64_t la = levelUm(ca), lc = levelUm(cc);
         const int64_t hA = std::max<int64_t>(0, la - f.bed), hC = std::max<int64_t>(0, lc - f.bed);
         if (std::max(hA, hC) <= eps) return true;
         int64_t u = u0;
@@ -837,7 +844,7 @@ void Grid::passMomentum(int t) {
         const int64_t hup = u > 0 ? hA : hC;
         if (hup <= eps) return true;
         if (n > 0 && u0 != 0) {
-            const i128 ds = DivI128((i128)kFric * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000);
+            const i128 ds = DivI128((i128)fric(ca, cc) * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000);
             u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         uNew = std::max(-umax, std::min(umax, u));
@@ -899,7 +906,7 @@ void Grid::passMomentum(int t) {
                 int64_t pS = QY(i - 1, j) + QY(i, j), pN = QY(i - 1, j + 1) + QY(i, j + 1);
                 if (j > 0) adv += (i128)std::max<int64_t>(pS, 0) * (u - UX(i, j - 1));
                 if (j + 1 < ny) adv += (i128)std::min<int64_t>(pN, 0) * (UX(i, j + 1) - u);
-                if (!cutHere || !cutUpdate(cutX[f], w, e, u, adv, q)) q = update(hW, hE, u, adv);
+                if (!cutHere || !cutUpdate(cutX[f], w, e, u, adv, q)) q = update(hW, hE, u, adv, w, e);
             }
             fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
             tx[f] = whole(q, rx[f]);
@@ -923,7 +930,7 @@ void Grid::passMomentum(int t) {
                 int64_t pW = QX(i, j - 1) + QX(i, j), pE = QX(i + 1, j - 1) + QX(i + 1, j);
                 if (i > 0) adv += (i128)std::max<int64_t>(pW, 0) * (v - UY(i - 1, j));
                 if (i + 1 < nx) adv += (i128)std::min<int64_t>(pE, 0) * (UY(i + 1, j) - v);
-                if (!cutHere || !cutUpdate(cutY[f], s, c, v, adv, q)) q = update(hS, hN, v, adv);
+                if (!cutHere || !cutUpdate(cutY[f], s, c, v, adv, q)) q = update(hS, hN, v, adv, s, c);
             }
             fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
             ty[f] = whole(q, ry[f]);

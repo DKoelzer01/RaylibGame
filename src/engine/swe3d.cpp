@@ -867,7 +867,7 @@ void Cells::serialExternalLimits() {
 void Cells::passImpulse(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
-    const int64_t kFric = 981ll * cfg.manningE4 * cfg.manningE4;   // g n^2 * 1e10 (g 981e-2, n^2 * 1e8)
+    const uint16_t* const rough = cfg.roughE4 ? cfg.roughE4->data() + (size_t)j * nx : nullptr;
     // Is the face of cell (i, jj, k) on side dir (-1 behind, +1 ahead) along axis a a wall: a solid neighbour, or the
     // box boundary without a port?
     auto wall = [&](int a, int i, int jj, int k, int dir) {
@@ -936,6 +936,7 @@ void Cells::passImpulse(int j) {
             // 2D law (R = depth); a full 1 m pipe cell walled on four sides R = 0.25 m. Water away from walls and free
             // fall feel none. ds = g dt n^2 |v| / R^(4/3) * 1e9; |v| is the old speed (um/s, max over the axes).
             int64_t ds = 0;
+            const int64_t n = rough ? rough[i] : cfg.manningE4, kFric = 981 * n * n;   // g n^2 * 1e10 (g 981e-2, n^2 * 1e8)
             if (kFric > 0 && sup[c]) {
                 int64_t aw = 0;                                          // wetted wall area, um over the footprint
                 aw += wall(2, i, j, k, -1) ? cap : 0;

@@ -11,7 +11,7 @@ namespace {
 
 constexpr int kStep = 10;         // a section's length, in 1/5 m of way (a step to a side neighbour 5, to a corner one 7)
 constexpr double kLen = 2.0;      // the same, m
-constexpr double kG = 9.81, kManning = 0.03;
+constexpr double kG = 9.81;
 constexpr double kFallM = 1.0;    // GUESS: a drop between two sections that ends fast flow (the plunge takes its energy)
 // The grid's own resistance: a narrow channel at a slant turns a corner in every column. Velocity heads lost a metre, at 45
 // degrees and up to kNarrowM wide, falling as the width squared; measured on settled windows of three rivers (2 to 10 m wide:
@@ -26,6 +26,7 @@ constexpr double kHighM = 12.0;   // no level is looked for further over a secti
 struct Section {
     std::vector<int> at;          // its columns
     std::vector<double> bed;      // and their beds, the river's fall along the section taken out
+    std::vector<double> rough;    // and their Manning n
     double way = 0, low = 0, fall = 0; // the columns' mean distance, lowest bed, the bed's fall a metre
     double rate = 0;              // m^3/s
     double slant = 0;             // of its flow to the grid: 0 along it, 1 at 45 degrees
@@ -40,17 +41,17 @@ struct Flow1 { double area = 0, carry = 0, top = 0, push = 0; }; // at a level: 
 
 Flow1 Look(const Section& s, double level) {
     Flow1 f;
-    for (const double b : s.bed) {
-        const double h = level - b;
+    for (size_t k = 0; k < s.bed.size(); ++k) {
+        const double h = level - s.bed[k];
         if (h <= 0) continue;
         const double c = 1e-4 * swe::CbrtE4((int64_t)(h * 1e6));
         f.area += h;
-        f.carry += h * c * c;
+        f.carry += h * c * c / s.rough[k];
         f.top += 1;
         f.push += 0.5 * h * h;
     }
     f.area /= kLen;
-    f.carry /= kLen * kManning;
+    f.carry /= kLen;
     f.top /= kLen;
     f.push /= kLen;
     return f;
@@ -85,7 +86,70 @@ double Critical(const Section& s) {
     });
 }
 
+constexpr int kSlopeReach = 8, kHalfMax = 64; // columns: the surface's fall is taken over; the most half a cross-section has
+
 } // namespace
+
+std::vector<uint16_t> RiverRoughness(const RoughIn& in) {
+    const int W = in.W, R = kSlopeReach;
+    std::vector<uint16_t> out((size_t)W * W, (uint16_t)kRoughE4);
+    auto wet = [&](size_t q) { return in.widthMm[q] > 0 && in.levelUm[q] > in.bedUm[q]; };
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            if (in.widthMm[q] <= 0 || in.levelUm[q] < 0) continue;
+            // the way the surface falls: least squares over the river round it, whole numbers up to the solving
+            int64_t xx = 0, xy = 0, yy = 0, xl = 0, yl = 0;
+            const int i0 = std::max(0, i - R), i1 = std::min(W - 1, i + R), j0 = std::max(0, j - R), j1 = std::min(W - 1, j + R);
+            for (int y = j0; y <= j1; ++y)
+                for (int x = i0; x <= i1; ++x) {
+                    const size_t n = (size_t)y * W + x;
+                    if (in.widthMm[n] <= 0 || in.levelUm[n] < 0) continue;
+                    const int64_t dx = x - i, dy = y - j, l = in.levelUm[n] - in.levelUm[q];
+                    xx += dx * dx; xy += dx * dy; yy += dy * dy; xl += dx * l; yl += dy * l;
+                }
+            const double a = (double)xx + 1, b = (double)xy, c = (double)yy + 1; // + 1: a channel one column wide has a fall across it too, 0
+            const double gx = (c * (double)xl - b * (double)yl) / (a * c - b * b), gy = (a * (double)yl - b * (double)xl) / (a * c - b * b);
+            const double g = std::sqrt(gx * gx + gy * gy);
+            if (g < 1) continue; // under 1 um a metre
+            const double ux = gx / g, uy = gy / g; // up the river
+            // The fall above it and below it, the lesser: a step in the river beside it is not its own
+            double up = 0, upW = 0, down = 0, downW = 0;
+            for (int y = j0; y <= j1; ++y)
+                for (int x = i0; x <= i1; ++x) {
+                    const size_t n = (size_t)y * W + x;
+                    if (in.widthMm[n] <= 0 || in.levelUm[n] < 0) continue;
+                    const double s = (x - i) * ux + (y - j) * uy, l = 1e-6 * (double)(in.levelUm[n] - in.levelUm[q]);
+                    (s > 0 ? up : down) += s * l;
+                    (s > 0 ? upW : downW) += s * s;
+                }
+            const double fall = std::min(upW > 0 ? up / upW : 1e9, downW > 0 ? down / downW : 1e9);
+            if (fall <= 0) continue;
+            // the cross-section, square to that
+            double carry = 0;
+            int64_t rate = in.rateMm3s[q];
+            int columns = 0;
+            bool cut = false;
+            for (const int side : { 1, -1 })
+                for (int t = side > 0 ? 0 : 1; t <= kHalfMax; ++t) {
+                    const int x = (int)std::floor(i + 0.5 - side * t * uy), y = (int)std::floor(j + 0.5 + side * t * ux);
+                    if (x < 0 || y < 0 || x >= W || y >= W) { cut = true; break; }
+                    const size_t n = (size_t)y * W + x;
+                    if (in.widthMm[n] <= 0) break;
+                    ++columns;
+                    rate = std::max(rate, in.rateMm3s[n]);
+                    if (!wet(n)) continue;
+                    // no deeper than its channel: a hole dug in the bed is not the river's
+                    const int64_t um = std::min<int64_t>(in.levelUm[n] - in.bedUm[n], in.carvedUm[n]);
+                    const double c3 = 1e-4 * swe::CbrtE4(um);
+                    carry += 1e-6 * (double)um * c3 * c3;
+                }
+            if (cut) carry *= std::max(1.0, 1e-3 * in.widthMm[q] / columns);
+            if (rate <= 0) continue;
+            out[q] = (uint16_t)std::clamp(1e4 * carry * std::sqrt(fall) / (1e-9 * (double)rate), (double)kRoughE4, (double)kMaxRoughE4);
+        }
+    return out;
+}
 
 Profile SteadyProfile(const ProfileIn& in) {
     const int W = in.W, N = W * W;
@@ -186,6 +250,7 @@ Profile SteadyProfile(const ProfileIn& in) {
         const double up = &a == &s ? 1e9 : (a.low - s.low) / std::max(0.5, a.way - s.way), down = &b == &s ? 1e9 : (s.low - b.low) / std::max(0.5, s.way - b.way);
         if (up < 1e8 || down < 1e8) s.fall = std::clamp(std::min(up, down), 0.0, 0.3); // the lesser: a step beside it is not its own
         for (const int q : s.at) {
+            s.rough.push_back(1e-4 * (in.roughE4.empty() ? kRoughE4 : in.roughE4[(size_t)q]));
             s.bed.push_back(1e-6 * (double)in.bedUm[(size_t)q] - s.fall * (0.2 * way[(size_t)q] - s.way));
         }
     }
@@ -262,7 +327,7 @@ Profile SteadyProfile(const ProfileIn& in) {
             const double h = (s.fast >= 0 ? s.fast : s.level) - s.bed[k];
             if (h <= 0) continue;
             const double c = 1e-4 * swe::CbrtE4((int64_t)(h * 1e6));
-            const double v = std::min(s.rate / (f.carry * kManning) * c * c, 15.0); // Manning's share of the discharge
+            const double v = std::min(s.rate / (f.carry * s.rough[k]) * c * c, 15.0); // Manning's share of the discharge
             out.velX[(size_t)s.at[k]] = (int64_t)(v * dx / len * 1e9);
             out.velY[(size_t)s.at[k]] = (int64_t)(v * dy / len * 1e9);
         }
