@@ -1631,7 +1631,7 @@ TEST(SweRiverBed, ADamBreaksWaveIsNotSlowed) {
         Config c = Cfg(nx, 1, 1000, 300);
         c.edge[East] = Edge::ManningOutflow;
         c.edgeSlopeE6[East] = 30000;
-        auto bedOf = [](int i) { return (int32_t)((nx - i) * 1000000 * S); };
+        auto bedOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * S); };
         if (rough) {
             auto river = std::make_shared<swe::RiverBed>();
             for (int i = 0; i < nx; ++i) { river->nE4.push_back((uint16_t)(n * 1e4)); river->levelUm.push_back(bedOf(i) + (int32_t)(h0 * 1e6)); }

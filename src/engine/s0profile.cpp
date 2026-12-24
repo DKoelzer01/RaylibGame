@@ -137,8 +137,9 @@ std::vector<uint16_t> RiverRoughness(const RoughIn& in) {
                     ++columns;
                     rate = std::max(rate, in.rateMm3s[n]);
                     if (!wet(n)) continue;
-                    // no deeper than its channel: a hole dug in the bed is not the river's
-                    const int64_t um = std::min<int64_t>(in.levelUm[n] - in.bedUm[n], in.carvedUm[n]);
+                    // no deeper than its channel (a head's is up to a metre, however little it is carved): a hole dug in the bed
+                    // is not the river's
+                    const int64_t um = std::min<int64_t>(in.levelUm[n] - in.bedUm[n], std::max(in.carvedUm[n], 1000000));
                     const double c3 = 1e-4 * swe::CbrtE4(um);
                     carry += 1e-6 * (double)um * c3 * c3;
                 }
