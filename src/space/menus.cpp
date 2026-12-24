@@ -1362,6 +1362,8 @@ TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
 TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
     namespace fs = std::filesystem;
     const GameSettings saved = settings;
+    const float savedTreeDist = kTreeDrawDistance;
+    const float savedGrassDist = kGrassDrawDistance;
     const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_quality_preset";
     fs::create_directories(dir);
     fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
@@ -1374,7 +1376,8 @@ TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
     EXPECT_EQ(Settings_QualityPresetOf(settings), 0);
     fs::current_path(old);
     fs::remove_all(dir);
-    settings = saved;
+    settings = saved; Settings_ApplyGraphics();
+    kTreeDrawDistance = savedTreeDist; kGrassDrawDistance = savedGrassDist;
 }
 TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
     EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);
