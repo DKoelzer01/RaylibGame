@@ -76,6 +76,13 @@ SCENARIO("magic/alchemy") {
         c.check("the run carries Life", Alchemy_PanelLine(c.body->id, plot->id, tank).find("Life") != std::string::npos, Alchemy_PanelLine(c.body->id, plot->id, tank));
         c.check("essence never leaves as an item", !Factory::Accepts(PartType::Chest, "essence_life"));
         c.metric("tank Life after the run filled it", life, "measures", false);
+        // (#3682) A pipe that would join a Fire tank to the Life run is refused at build time.
+        if (!c.check("a tank off the run", BuildTool_Place(*c.body, *plot, { PartType::EssenceTank, { 3, 0, 2 }, 0 }, false))) return true;
+        Factory::Sync(c.world);
+        Factory::WaitTicks(2);
+        Factory::FluidMove apart; apart.hasTo = true; apart.to = Key(c, PartAt({ 3, 0, 2 })); apart.toWhich = 0; apart.item = "essence_fire"; apart.count = 5;
+        c.check("fire poured into it", Factory::MoveFluids({ apart })[0] == 5);
+        c.check("the joining pipe is refused", !BuildTool_Place(*c.body, *plot, { PartType::Pipe, { 3, 0, 1 }, 0 }, false) && PartAt({ 3, 0, 1 }) < 0);
         // A second tank holding Fire on the same run: the run is refused.
         if (!c.check("a second tank on the first run", BuildTool_Place(*c.body, *plot, { PartType::EssenceTank, { 2, 0, -2 }, 0 }, false))) return true;
         tank2 = PartAt({ 2, 0, -2 });

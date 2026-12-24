@@ -351,6 +351,28 @@ int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
     return *slot;
 }
 
+void Cells::remakePorts(const std::function<void()>& make) {
+    const std::vector<Port> was = std::move(ports);
+    ports.clear();
+    exts.clear();
+    nPartBeds = 0;
+    for (auto* t : { &portW, &portE, &portS, &portN, &portD }) std::fill(t->begin(), t->end(), -1);
+    for (int j = 0; j < cfg.ny; ++j) {
+        rowPorts[j].clear();
+        rowExts[j].clear();
+        rowAll[j] = 1;
+        wakeRow(j);
+    }
+    make();
+    for (const Port& o : was) {
+        const int axis = AxisOf(o.dir);
+        const int q = portAt(axis, o.i + (o.dir == PortDir::East ? 1 : 0), o.j + (o.dir == PortDir::North ? 1 : 0), o.k);
+        if (q < 0 || ports[q].dir != o.dir) continue;
+        ports[q].u = o.u;
+        ports[q].lastIn = o.lastIn;
+    }
+}
+
 // ---- Reads ----
 
 int64_t Cells::velE9(int i, int j, int k, int axis) const {
@@ -714,9 +736,11 @@ void Cells::passFaces(int j) {
             // own circulation, not 2D water accelerated from rest). Without it the memory gathered the face force with
             // no advection, so 2D water at rest entered at full speed with no Bernoulli cost: a loop in at the surface,
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
+            // Falling water in the cell has no shear: it is this port's own inflow, so v_ref ran ahead of the port's speed
+            // and a fall over the box's edge sped up without end (SweSeam.FallAtTheBoxEdgeKeepsItsSpeed).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
             int64_t vRef = (int64_t)s * e.vel[a];
-            if (fcell > 0) {
+            if (fcell > 0 && sup[ci]) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = k0; kk < k1; ++kk) {
@@ -2620,6 +2644,46 @@ TEST(SweSeam, WaterfallIntoPool) {
     EXPECT_EQ(sc.s.massErrorUm(), 0);
     EXPECT_EQ(sc.s.seamErrorUm(), 0);
     EXPECT_GT(sc.g.ledger().seam, 0);
+}
+
+// A 2D stream (0.4 m^2/s) pours over a ledge at the box's west side into a pool 8 m below: no water runs faster than the
+// drop from the stream's energy level to the pool's bed gives.
+TEST(SweSeam, FallAtTheBoxEdgeKeepsItsSpeed) {
+    Config c2 = Cfg2(18, 4, 1000);
+    c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 20000;
+    SeamScene sc(6, 0, c2, C3(6, 4, 12));
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 6; ++i) sc.g.setBedUm(i, j, 9000000);
+        for (int i = 12; i < 18; ++i) sc.g.setBedUm(i, j, 1000000);
+        for (int i = 0; i < 6; ++i) sc.c.setFillUm(i, j, 0, sc.c.capUm());   // the pool, up to the sill east of it
+        sc.g.setSourceMm3s(0, j, 400000000);
+    }
+    BlockOut(sc.g, 6, 0, 6, 4);
+    sc.s.autoPorts(true, false);
+    double fastest = 0, stream = 0;
+    for (int n = 0; n < 120 * 40; ++n) {
+        sc.s.step(25000);
+        if (n < 60 * 40) continue;                    // the stream's front over the dry ledge is past
+        for (int k = 0; k < 12; ++k)
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 6; ++i) {
+                    if (sc.c.fillUm(i, j, k) < 10000) continue;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = sc.c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    fastest = std::max(fastest, std::sqrt(v2));
+                }
+        for (int i = 1; i < 6; ++i)
+            if (const double d = sc.g.depthUm(i, 1) * 1e-6; d > 0.01) {
+                const double u = sc.g.speedMmS(i, 1) * 1e-3;
+                stream = std::max(stream, 9.0 + d + u * u / (2 * kGd));   // its energy level over the pool's bed, m
+            }
+    }
+    const double most = std::sqrt(2 * kGd * stream);
+    std::printf("[ swe3 ] fall at the box's edge, 60-120 s: fastest %.2f m/s, at most %.2f from an energy level of %.2f m\n", fastest, most, stream);
+    EXPECT_GT(fastest, 8.0) << "the stream falls";
+    EXPECT_LT(fastest, most);
+    EXPECT_EQ(sc.s.massErrorUm(), 0);
+    EXPECT_EQ(sc.s.seamErrorUm(), 0);
 }
 
 // Momentum across the seam: a dam break inside the box (4 m of water in its west half) surges east out through the
