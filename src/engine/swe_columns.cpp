@@ -119,38 +119,67 @@ int64_t Hybrid::levelUm(int i, int j) const {
     return bedUm(i, j);
 }
 
-void Hybrid::openBoxes(const std::vector<int>& tiles) {
+void Hybrid::openBoxes(const std::vector<int>& tiles, const std::vector<int>& keep) {
     const int S = mask.config().tileSize, TX = mask.tilesX(), nx = g.nx(), ny = g.ny();
     if (!probes.sized(nx, ny, S)) { probes.bind(dryTables()); probes.reset(nx, ny, S); }    // before the first evaluate
     std::vector<uint8_t> is3((size_t)mask.tileCount(), 0), src(is3);
     for (const Src& q : srcs)
         if (q.rate > 0) src[(size_t)mask.tileOf(q.i, q.j)] = 1;
-    std::vector<Rect> held, tr;
-    for (const Box& b : boxes) {
-        held.push_back(Rect{ b.r.x0 / S, b.r.y0 / S, (b.r.x1 - 1) / S, (b.r.y1 - 1) / S });
-        for (int y = held.back().y0; y <= held.back().y1; ++y)
-            for (int x = held.back().x0; x <= held.back().x1; ++x) is3[(size_t)y * TX + x] = 1;
+    auto tilesOf = [&](const Rect& r) { return Rect{ r.x0 / S, r.y0 / S, (r.x1 - 1) / S, (r.y1 - 1) / S }; };
+    auto mark = [&](std::vector<uint8_t>& m, const Rect& q, uint8_t v) {
+        for (int y = q.y0; y <= q.y1; ++y)
+            for (int x = q.x0; x <= q.x1; ++x) m[(size_t)y * TX + x] = v;
+    };
+    for (const Box& b : boxes) mark(is3, tilesOf(b.r), 1);
+    // the boxes that may close for room, the longest without a trigger first. The water is read here, not the last
+    // evaluate's needs3D: a box may be newer than that
+    std::vector<size_t> may;
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        const Rect& r = boxes[b].r;
+        bool ok = true;
+        for (int t : keep) ok = ok && !r.in((t % TX) * S, (t / TX) * S);
+        for (int j = r.y0; j < r.y1 && ok; ++j)
+            for (int i = r.x0; i < r.x1 && ok; ++i) {
+                const ColumnProbe p = probe(i, j);
+                ok = !p.hidden && !(p.depthUm > 0 && p.lidUm != INT64_MAX && p.lidUm - p.surfUm() <= mask.config().demoteFreeboardUm);
+            }
+        if (ok) may.push_back(b);
     }
+    std::stable_sort(may.begin(), may.end(), [&](size_t a, size_t b) { return boxes[a].grownAt < boxes[b].grownAt; });
+    std::vector<uint8_t> closed(boxes.size(), 0);
+    std::vector<Rect> tr;
     const int64_t cap = mask.config().maxCells3;
     for (int t : tiles) {
         if (is3[(size_t)t]) continue;
-        std::vector<uint8_t> with = is3;
+        std::vector<uint8_t> with = is3, shut = closed;
         with[(size_t)t] = 1;
-        const std::vector<Rect> n = regionRects(with, held);
-        bool ok = cap <= 0 || regionCells(n) <= cap - cap / 10;          // as capRegion
-        for (const Rect& q : n)
-            for (int y = q.y0; y <= q.y1; ++y)
-                for (int x = q.x0; x <= q.x1; ++x) {
-                    ok = ok && !src[(size_t)y * TX + x];
-                    with[(size_t)y * TX + x] = 1;
-                }
-        if (!ok) continue;
-        is3 = std::move(with);
-        tr = n;
+        for (size_t next = 0;; ++next) {
+            std::vector<Rect> stay;
+            for (size_t b = 0; b < boxes.size(); ++b)
+                if (!shut[b]) stay.push_back(tilesOf(boxes[b].r));
+            const std::vector<Rect> n = regionRects(with, stay);
+            std::vector<uint8_t> all = with;
+            for (const Rect& q : n) mark(all, q, 1);
+            bool sources = false;
+            for (size_t u = 0; u < all.size(); ++u) sources = sources || (all[u] && src[u]);
+            if (!sources && (cap <= 0 || regionCells(n) <= cap)) {
+                is3 = std::move(all);
+                closed = shut;
+                tr = n;
+                break;
+            }
+            while (next < may.size() && shut[may[next]]) ++next;
+            if (next >= may.size()) break;
+            shut[may[next]] = 1;
+            mark(with, tilesOf(boxes[may[next]].r), 0);
+        }
     }
     if (tr.empty()) return;
-    for (int t = 0; t < mask.tileCount(); ++t)
+    for (size_t b = 0; b < boxes.size(); ++b) nCapClosed += closed[b];
+    for (int t = 0; t < mask.tileCount(); ++t) {
         if (is3[(size_t)t]) mask.promoteNow(tickN, t);
+        else mask.demoteNow(tickN, t);
+    }
     std::vector<Rect> n;
     for (const Rect& q : tr) n.push_back(Rect{ q.x0 * S, q.y0 * S, std::min(nx, (q.x1 + 1) * S), std::min(ny, (q.y1 + 1) * S) });
     rebuild(n);
@@ -267,7 +296,9 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     if (!tiles.empty()) {
         std::sort(tiles.begin(), tiles.end());
         tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
-        openBoxes(tiles);
+        std::vector<int> keep;                                // no box over an edited column closes
+        for (const auto& [q, r] : want) keep.push_back(mask.tileOf((int)(q % nx), (int)(q / nx)));
+        openBoxes(tiles, keep);
         for (auto& [q, r] : want) {
             if (!overRoof(q, r) || r.groundK() >= kb2[q]) continue;    // (a roof in the water: what is over it moves aside)
             std::vector<SolidSpan> s{ { 0, bedOf(q) } };               // no room: the opening under the water stays shut
@@ -710,6 +741,45 @@ TEST(SweColumns, AChamberUnderALake) {
         for (int t = 0; t < 2400; ++t) h->tick();
         EXPECT_NEAR((double)h->columnWaterUm(21, 21), 7e6 - 80e6 / 1936, 100000);
         EXPECT_EQ(h->totalUm(), tot);
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        ExpectWhole(*h);
+    }
+}
+
+// (#4176, #6066) With a fall's box holding nearly all the cap, a tunnel dug from under a lake still gets 3D cells and
+// fills: beside the fall's box where it fits, else that box closes for it.
+TEST(SweColumns, ATunnelUnderALakeWithAFallOpen) {
+    auto bed = [](int i, int j) {
+        if (j < 2 || j >= 46 || i < 2 || i >= 126) return 11 * kM;
+        if (i < 46) return 7 * kM;       // the lake's
+        if (i < 80) return 11 * kM;
+        return i < 96 ? 8 * kM : 3 * kM; // a pool over a 5 m step
+    };
+    int64_t fall = 0;                    // cells of the fall's box, from the first run
+    for (const int pass : { 0, 1, 2 }) { // no cap, room beside the fall, no room beside it
+        SCOPED_TRACE(pass);
+        TierConfig tc;
+        tc.maxCells3 = pass == 0 ? 0 : pass == 1 ? fall * 10 / 9 + 8000 : fall * 10 / 9 + 16;
+        auto h = World(128, 48, 12, bed, tc);
+        FillTo(*h, 2, 2, 46, 46, 9 * kM);
+        FillTo(*h, 80, 2, 96, 46, 10 * kM);
+        for (int t = 0; t < 200 && !h->hasBox(); ++t) h->tick();
+        for (int t = 0; t < 20; ++t) h->tick();
+        ASSERT_GE(h->boxAt(96, 24), 0) << "the fall's box";
+        if (pass == 0) { fall = h->cells3(); continue; }
+        const int64_t tot = h->totalUm();
+        std::vector<ColumnRock> dig{ To(19, 20, 2 * kM) };
+        for (int i = 20; i < 24; ++i) dig.push_back({ i, 20, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } });
+        const ColumnsDone d = h->setColumns(dig);
+        std::printf("[ edit box ] pass %d: fall %lld cells, cap %lld, after the dig %lld\n", pass, (long long)fall,
+                    (long long)tc.maxCells3, (long long)h->cells3());
+        EXPECT_EQ(d.shut, 0);
+        EXPECT_GE(h->boxAt(22, 20), 0);
+        EXPECT_EQ(h->boxAt(96, 24) >= 0, pass == 1);
+        EXPECT_LE(h->cells3(), tc.maxCells3);
+        for (int t = 0; t < 400; ++t) { h->tick(); ASSERT_LE(h->cells3(), tc.maxCells3) << t; }
+        EXPECT_GT(h->columnWaterUm(23, 20), kM) << "water entered";
+        EXPECT_EQ(h->totalUm() + h->massLedger().evaporated, tot);
         EXPECT_EQ(h->worstLedgerUm(), 0);
         ExpectWhole(*h);
     }

@@ -372,6 +372,15 @@ void TierMask::promoteNow(int64_t tick, int t) {
     ++nProm;
 }
 
+void TierMask::demoteNow(int64_t tick, int t) {
+    if (tierV[t] != (uint8_t)Tier::D3) return;
+    tierV[t] = (uint8_t)Tier::D2;
+    ageV[t] = 0; steadyV[t] = 0; baseSpeedV[t] = 0; pendV[t] = 0;
+    ++changesV[t];
+    lastChangeV[t] = tick;
+    ++nDem;
+}
+
 bool TierMask::absorb(const TierMask& o, int dtx, int dty) {
     if (o.cfg.tileSize != cfg.tileSize || dtx < 0 || dty < 0 || dtx + o.tx > tx || dty + o.ty > ty) return false;
     copyFrom(o, 0, 0, o.tx, o.ty, dtx, dty);
