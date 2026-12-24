@@ -718,7 +718,7 @@ void Cells::passFaces(int j) {
             // and a fall over the box's edge sped up without end (SweSeam.FallAtTheBoxEdgeKeepsItsSpeed).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
             int64_t vRef = (int64_t)s * e.vel[a];
-            if (fcell > 0 && sup[ci]) {
+            if (fcell > 0) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = k0; kk < k1; ++kk) {
