@@ -25,15 +25,24 @@ constexpr int kRegion = 1024, kMid = kRegion / 2;
 // evaporation itself takes there, so a drop that moved water would show.
 constexpr double kSameM3 = 0.005;
 
-// ground 5 m over the floor and a generated lake 20 x 20 columns round the anchor
+// The real ground (below it is the old sim's, so a made-up flat bed would leave old water on lower ground where it is),
+// 5 m over the floor at the anchor, and a generated flat lake 20 x 20 columns round the anchor
 struct OneLake : s0sites::ColumnSource {
+    std::shared_ptr<const PlanetField> field;
+    s0world::Anchor a;
+    float floor = 0;
+    OneLake(std::shared_ptr<const PlanetField> f, const s0world::Anchor& anchor, float floorRadius) : field(std::move(f)), a(anchor), floor(floorRadius) {}
     void chunk(int cx, int cy, s0sites::Column* out) const override {
         for (int j = 0; j < s0sites::kChunk; ++j)
             for (int i = 0; i < s0sites::kChunk; ++i) {
                 const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
                 const bool lake = y >= -10 && y < 10 && x >= -10 && x < 10;
                 s0sites::Column c;
-                c.bedUm = lake ? 2000000 : 5000000;
+                const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(a.up, a.radius),
+                                                              Vector3Add(Vector3Scale(a.east, x + 0.5f), Vector3Scale(a.north, y + 0.5f))));
+                // kept inside the region's 16 layers
+                const float ground = std::fmin(std::fmax(a.radius + field->elevation(d) - floor, 0.0f), 15.0f);
+                c.bedUm = lake ? 2000000 : (int64_t)std::llround((double)ground * 1e6);
                 c.depthUm = lake ? 2000000 : 0;
                 out[j * s0sites::kChunk + i] = c;
             }
@@ -101,8 +110,8 @@ void Run(ScenarioDef& s, bool drop) {
             const float floor = a.radius + pf->elevation(a.up) - 5.0f;
             S.anchor = a;
             S.floor = floor;
-            return [floor](s0world::Region& r, std::string&) {
-                r.source = std::make_shared<OneLake>();
+            return [pf, a, floor](s0world::Region& r, std::string&) {
+                r.source = std::make_shared<OneLake>(pf, a, floor);
                 r.cfg.regionNx = r.cfg.regionNy = kRegion;
                 r.cfg.layers = 16;
                 r.floorRadius = floor;
