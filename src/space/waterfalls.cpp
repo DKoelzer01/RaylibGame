@@ -8,6 +8,7 @@
 #include "rivers.h"
 #include "s0surface.h"
 #include "s0terrain.h"
+#include "s0world.h"
 #include "scene.h"
 #include "voxel.h"
 #include "world.h"
@@ -40,6 +41,9 @@ namespace {
     std::vector<float> nearDist;             // their distances at the last pick (m)
     double nextPick = 0.0, nextMist = 0.0;
     int drawnLast = 0;
+    float cachedRadius = 0.0f; // the planet's
+    // (#6029) The old falls that played lately (Waterfalls_Old): sheets last frame, sprays at the last mist, roars picked.
+    std::vector<int> oldDrawn, oldSprayed, oldRoared;
     HotShader shader{ "resources/waterfall.vs", "resources/waterfall.fs" };
     bool shaderReady = false;
     int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1, locS0Sheet = -1;
@@ -163,32 +167,51 @@ namespace {
     int s0Logged[3] = { -1, -1, -1 };     // drops, sheets, triangles last logged
     std::vector<fallstrands::Sheet> s0Sheets;
     fallstrands::Landed s0Landed;
-    std::vector<int> s0Shown;             // falls (indices into `falls`) now taken over from the old sheet
+    std::vector<int> s0Held;              // falls (indices into `falls`) S0 holds now, for the log
 
-    void ForgetS0Falls() {
-        s0Generation = 0; s0Tick = -1; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear(); s0Shown.clear();
+    bool FallsDrawOn() {
+        static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
+        return on;
     }
 
-    // True: S0 draws this fall now, so its old sheet, foam disc and spray are not.
-    bool S0ShowsFall(int i, const PlanetField& pf) {
-        const s0surface::Source src = s0surface::SpotSource();
-        if (!src.snap || src.generation != s0Generation) return false;
-        const s0snap::Snapshot& snap = *src.snap;
+    void ForgetS0Falls() {
+        s0Generation = 0; s0Tick = -1; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
+    }
+
+    // (#6029) True: S0 holds the water at this fall's lip, in the test spot's box (while S0's falls are drawn) or in the
+    // walking window while it stands in for the old water (s0world::CoverNow). Then none of the old fall plays (sheet, foam
+    // disc, spray, mist, roar), whether S0 has water there or not. DrawS0Falls draws S0's sheets in the spot's box only: the
+    // window has no fall sheets yet.
+    bool S0HoldsFall(int i, const Planetoid& body, const PlanetField& pf) {
         const RiverNetwork::Fall& f = falls[i];
-        const float along = Vector3DotProduct(f.lip, src.up);
-        if (along <= 0) return false;
-        // Box metres, as s0surface::Local backwards; the record's lip lies within 8 m of the ground's (s0terrain::Build).
-        const float x = Vector3DotProduct(f.lip, src.east) / along * src.radius - (float)src.originX;
-        const float y = Vector3DotProduct(f.lip, src.north) / along * src.radius - (float)src.originY;
-        const float midZ = pf.radius + f.top - 0.5f * f.drop - src.floorRadius;
-        const bool shows = fallstrands::ShowsFall(snap, s0Sheets, x, y, f.halfWidth + 8.0f, midZ);
-        const auto was = std::find(s0Shown.begin(), s0Shown.end(), i);
-        if (shows != (was != s0Shown.end())) {
-            if (shows) s0Shown.push_back(i);
-            else s0Shown.erase(was);
-            printf("s0falls: old sheet %s for fall %d (drop %.1f m), tick %lld\n", shows ? "off" : "back", i, f.drop, (long long)snap.tick);
+        // The lip on a frame's tangent plane, m from (originX, originY), and m over its floor; false: not over the floor.
+        auto lip = [&](Vector3 up, Vector3 east, Vector3 north, float radius, float floorRadius, float originX, float originY, Vector3& out) {
+            const float along = Vector3DotProduct(f.lip, up);
+            if (along <= 0) return false;
+            out = { Vector3DotProduct(f.lip, east) / along * radius - originX, Vector3DotProduct(f.lip, north) / along * radius - originY,
+                    pf.radius + f.top - floorRadius };
+            return out.z >= 0;
+        };
+        Vector3 q{};
+        bool holds = false;
+        const s0surface::Source src = s0surface::SpotSource();
+        if (FallsDrawOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed) {
+            const s0snap::Snapshot& snap = *src.snap;
+            holds = lip(src.up, src.east, src.north, src.radius, src.floorRadius, (float)src.originX, (float)src.originY, q) &&
+                    q.x >= 0 && q.x < (float)snap.nx * snap.cellM && q.y >= 0 && q.y < (float)snap.ny * snap.cellM &&
+                    q.z < (float)snap.nz * snap.cellM;
         }
-        return shows;
+        if (s0world::Cover c; !holds && s0world::CoverNow(body, c)) // region columns: the region is centred on up
+            holds = lip(c.anchor.up, c.anchor.east, c.anchor.north, c.anchor.radius, c.floorRadius, -0.5f * (float)c.regionNx,
+                        -0.5f * (float)c.regionNy, q) &&
+                    q.x >= (float)c.x0 && q.x < (float)c.x1 && q.y >= (float)c.y0 && q.y < (float)c.y1 && q.z < (float)c.layers;
+        const auto was = std::find(s0Held.begin(), s0Held.end(), i);
+        if (holds != (was != s0Held.end())) {
+            if (holds) s0Held.push_back(i);
+            else s0Held.erase(was);
+            printf("s0falls: old sheet %s for fall %d (drop %.1f m)\n", holds ? "off" : "back", i, f.drop);
+        }
+        return holds;
     }
 
     void RebuildS0Falls(const s0surface::Source& src) {
@@ -233,14 +256,13 @@ namespace {
     }
 
     void DrawS0Falls(Scene& world) {
-        static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
-        if (!on) return;
+        if (!FallsDrawOn()) return;
         const s0surface::Source src = s0surface::SpotSource();
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
         if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { ForgetS0Falls(); return; }
         if (src.generation != s0Generation || src.tick != s0Tick) {
-            if (src.generation != s0Generation) { s0Landed.clear(); s0Shown.clear(); }
+            if (src.generation != s0Generation) s0Landed.clear();
             s0Generation = src.generation;
             s0Tick = src.tick;
             RebuildS0Falls(src);
@@ -276,11 +298,20 @@ namespace {
 }
 
 void Waterfalls_Reset() {
-    ForgetS0Falls(); std::fill(s0Logged, s0Logged + 3, -1);
+    ForgetS0Falls(); s0Held.clear(); std::fill(s0Logged, s0Logged + 3, -1);
+    oldDrawn.clear(); oldSprayed.clear(); oldRoared.clear();
     cachedNet = nullptr; falls.clear(); near.clear(); nearDist.clear(); drawnLast = 0;
     for (int& e : soundEm) { Audio_EmitterDestroy(e); e = -1; }
 }
 int Waterfalls_Visible() { return drawnLast; }
+
+WaterfallOld Waterfalls_Old(Vector3 dir, float reachM) {
+    const Vector3 at = Vector3Normalize(dir);
+    auto count = [&](const std::vector<int>& v) {
+        return (int)std::count_if(v.begin(), v.end(), [&](int i) { return Vector3Distance(falls[i].lip, at) * cachedRadius <= reachM; });
+    };
+    return { count(oldDrawn), count(oldSprayed), count(oldRoared) };
+}
 
 void Waterfalls_Update(Scene& world, float dt) {
     (void)dt;
@@ -290,7 +321,8 @@ void Waterfalls_Update(Scene& world, float dt) {
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
     const RiverNetwork* net = pf ? pf->rivers() : nullptr;
     if (!net) { near.clear(); return; }
-    if (net != cachedNet) { cachedNet = net; falls = net->waterfalls(); s0Shown.clear(); nextPick = 0.0; }
+    if (net != cachedNet) { cachedNet = net; falls = net->waterfalls(); s0Held.clear(); oldDrawn.clear(); oldSprayed.clear(); oldRoared.clear(); nextPick = 0.0; }
+    cachedRadius = pf->radius;
     const Vector3 cam = p->toLocal(world.camera.position);
     const float camR = Vector3Length(cam);
     if (camR < 1.0f) return;
@@ -318,16 +350,18 @@ void Waterfalls_Update(Scene& world, float dt) {
     // Mist rising from the pool and spray thrown off it, at the falls close by.
     if (now >= nextMist) {
         nextMist = now + 0.12;
+        oldSprayed.clear();
         for (size_t k = 0; k < near.size(); ++k) {
             if (nearDist[k] > kMistRange + 60.0f) continue;
             const int i = near[k];
-            if (S0ShowsFall(i, *pf)) continue;
+            if (S0HoldsFall(i, *p, *pf)) continue;
             const RiverNetwork::Fall& f = falls[i];
             const Frame fr = FrameOf(*pf, f);
             const DVec3 foot = SheetPoint(fr, 1.0f, 0.0f);
             const Vector3 footL = { (float)foot.x, (float)foot.y, (float)foot.z };
             if (Vector3Distance(footL, cam) > kMistRange) continue;
             EmitFootSpray(*p, fr, footL);
+            oldSprayed.push_back(i);
         }
         for (const S0Fall& fall : s0Falls) {
             const Vector3 footL = { (float)fall.foot.x, (float)fall.foot.y, (float)fall.foot.z };
@@ -335,14 +369,18 @@ void Waterfalls_Update(Scene& world, float dt) {
         }
     }
     // (#1242) The roar of the nearest falls (audio v2): at the pool, as loud as the fall is powerful, deeper the bigger.
+    // (#6029) Of those S0 does not hold.
+    oldRoared.clear();
+    for (size_t k = 0; k < near.size() && (int)oldRoared.size() < kSounding; ++k)
+        if (nearDist[k] < 220.0f && !S0HoldsFall(near[k], *p, *pf)) oldRoared.push_back(near[k]);
     if (Audio_V2()) {
         int* em = soundEm;
         static int snd = -2;
         if (snd == -2) snd = Audio_Sound("bed_waterfall");
         for (int k = 0; k < kSounding && snd >= 0; ++k) {
-            const bool have = k < (int)near.size() && nearDist[k] < 220.0f;
+            const bool have = k < (int)oldRoared.size();
             if (!have) { if (em[k] >= 0) Audio_EmitterSetPlaying(em[k], false); continue; }
-            const Frame fr = FrameOf(*pf, falls[near[k]]);
+            const Frame fr = FrameOf(*pf, falls[oldRoared[k]]);
             const float power = PowerOf(fr);
             if (em[k] < 0) {
                 AudioAttenuation att;
@@ -363,6 +401,7 @@ void Waterfalls_Update(Scene& world, float dt) {
 void Waterfalls_Draw3D(Scene& world) {
     drawnLast = 0;
     s0surface::EndFrame(); // (#5985) after the water passes; here because it runs every drawn frame
+    oldDrawn.clear();
     DrawS0Falls(world); // (#5756) its own switch; before the old sheet's early returns
     Planetoid* p = StartBody(world);
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
@@ -382,7 +421,7 @@ void Waterfalls_Draw3D(Scene& world) {
         const Frame fr = FrameOf(*pf, f);
         const DVec3 mid = SheetPoint(fr, 0.5f, 0.0f);
         const float dist = Vector3Distance({ (float)mid.x, (float)mid.y, (float)mid.z }, camL);
-        if (dist >= kFarRange || S0ShowsFall(i, *pf)) continue;
+        if (dist >= kFarRange || S0HoldsFall(i, *p, *pf)) continue;
         // (#2140) Out of view: the sheet (it spreads to 1.25 x its width and arcs out as it falls) and the foam disc at its foot.
         if (!world.inView(toRender(mid), (0.75f * fr.drop + 1.25f * fr.width + 2.0f) * p->scale)) continue;
         // Colour g: the sheet's opacity (fading in from kFarRange, #612); b: how animated it is (none beyond kStaticRange).
@@ -411,6 +450,7 @@ void Waterfalls_Draw3D(Scene& world) {
                 }
             }
         ++drawnLast;
+        oldDrawn.push_back(i);
         if (!full) continue;
         PutFoam(world, *p, fr, SheetPoint(fr, 1.0f, 0.0f), g8, b8);
     }
