@@ -167,6 +167,7 @@ public:
     int originX() const { return ox; }
     int originY() const { return oy; }
     bool building() const { return pend != nullptr; }
+    bool buildRunning() const { return pend && !pend->done.load(); } // diagnostic (diag/s0-walk-window-5655 only)
     int moves() const { return nMoves; }
     int staleBuilds() const { return nStale; }          // built windows dropped: the player had left them
     int unsteadyBuilds() const { return nUnsteady; }    // built windows dropped: their river did not settle in time

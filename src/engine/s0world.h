@@ -278,6 +278,7 @@ struct Diag { // diagnostic only (diag/s0-walk-window-5655): wall ms since the l
     std::vector<double> holdMs;                   // each wait for a late window at its swap tick
     int maxStepTicks = 0;                         // most ticks one step ran to catch up
     double maxStepMs = 0;                         // longest step's ticks together
+    std::vector<std::string> lines;               // every window build, hold and tick over 50 ms
 };
 Diag DiagTake();
 void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn); // World::ForSave

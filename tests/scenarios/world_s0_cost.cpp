@@ -2,7 +2,9 @@
 // (#5997: the old window runs while the new one builds). The same path along the natural river of census link 331417
 // (seed 42). Load, then 200 m along the bank at 5 m/s of sim (1600 S0 ticks). Each phase goes to stdout and
 // s0cost_<mode>.txt: the frame line, every s0 zone ("s0: main" is the main thread's cost), tick ms during builds, holds at
-// a late swap, the longest catch-up and "s0 behind". Run both: --scenario tag:s0cost.
+// a late swap, the longest catch-up and "s0 behind". Then a sprint: kSprintM further downstream at 12 m/s of sim, at least 6
+// window moves. A frame is 1/60 s of sim however long it takes: each walk states its wall and sim time. Run both:
+// --scenario tag:s0cost.
 #include "scenario.h"
 #include "player.h"
 #include "profiler.h"
@@ -25,6 +27,7 @@
 namespace {
 
 constexpr float kBackM = 60.0f, kWalkM = 200.0f, kWalkMs = 5.0f; // the path starts kBackM upstream of the fall
+constexpr float kSprintM = 360.0f, kSprintMs = 12.0f;         // on past the walk's end
 constexpr float kBankM = 3.0f;                                   // the walker's distance from the river's edge
 
 // S0COST_WALK_M=20: a short walk, to get to the dig quickly on a slow build.
@@ -77,7 +80,7 @@ void MakePath(const ScenarioCtx& c, State& st) {
         return h;
     };
     for (int m = 0; m < (int)kBackM; ++m) step(-1.0f);
-    for (int m = 0; m <= (int)kWalkM; ++m) {
+    for (int m = 0; m <= (int)(kWalkM + kSprintM); ++m) {
         const RiverNetwork::Hit h = net->nearest(at, 60.0f);
         Point p;
         p.dir = at;
@@ -90,14 +93,15 @@ void MakePath(const ScenarioCtx& c, State& st) {
 }
 
 // The walker stands on the bank at path metre s, the camera behind and above it.
-void Stand(ScenarioCtx& c, const State& st, float s) {
+void Stand(ScenarioCtx& c, const State& st, float s, float end = kWalkM) {
     const Point& p = At(st, s);
     const Vector3 feet = Beside(c, p, p.half + kBankM, 0.5f);
     player.flyMode = true;
     player.position = c.body->toWorldD(DVec3(feet));
     player.velocity = c.body->surfaceVelocity(c.body->toWorld(feet));
     const Vector3 up = Vector3Normalize(feet);
-    const Vector3 ahead = Beside(c, At(st, s + 6.0f), At(st, s + 6.0f).half, 0.0f);
+    const Point& on = At(st, std::min(s + 6.0f, end));
+    const Vector3 ahead = Beside(c, on, on.half, 0.0f);
     const Vector3 eye = Vector3Add(Beside(c, At(st, s - 4.0f), p.half + kBankM, 0.0f), Vector3Scale(up, 4.0f));
     c.world.camera.position = c.body->toWorld(eye);
     c.world.camera.target = c.body->toWorld(ahead);
@@ -167,6 +171,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     }
     if (mode != "off") {
         s0world::Diag d = s0world::DiagTake();
+        for (const std::string& line : d.lines) out(line);
         auto stats = [&](const std::string& what, std::vector<double> v) {
             std::sort(v.begin(), v.end());
             auto pct = [&](double p) { return v.empty() ? 0.0 : v[(size_t)(p * (double)(v.size() - 1) + 0.5)]; };
@@ -191,9 +196,21 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
         c.check("the window moved during the walk", moved > 0, std::to_string(moved));
         c.check("more than 1000 ticks walked", ran > 1000, std::to_string(ran));
     }
+    if (mode != "off" && phase == "sprint") c.check("6 window moves or more in the sprint", moved >= 6, std::to_string(moved));
     if (f) std::fclose(f);
     st.samples = st.wet = 0;
     Profiler_Reset();
+}
+
+// The scenario runs slower than real time: say by how much
+void Times(ScenarioCtx& c, const std::string& mode, const std::string& phase) {
+    const std::string l = "S0COST " + mode + " " + phase + " wall " + std::to_string(c.wall) + " s for sim " + std::to_string(c.t) + " s";
+    std::printf("%s\n", l.c_str());
+    if (FILE* f = std::fopen(("s0cost_" + mode + ".txt").c_str(), "a")) {
+        std::fprintf(f, "%s\n", l.c_str());
+        std::fclose(f);
+    }
+    c.note(l);
 }
 
 bool Ready(const std::string& mode) {
@@ -238,7 +255,23 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         }
         if (c.frame % 30 == 0) Sample(c, *st, m);
         if (m < WalkM()) return false;
+        Times(c, mode, "walk");
         Report(c, *st, mode, "walk");
+        if (const s0world::World* w = s0world::Active()) st->lastBehind = w->behind();
+        return true;
+    });
+    s.step("sprint on", 120.0, [st, mode](ScenarioCtx& c) {
+        const float m = kWalkM + (float)c.t * kSprintMs;
+        Stand(c, *st, m, kWalkM + kSprintM);
+        if (const s0world::World* w = s0world::Active()) {
+            st->behindRun = w->behind() > st->lastBehind ? st->behindRun + 1 : 0;
+            st->behindMax = std::max(st->behindMax, st->behindRun);
+            st->lastBehind = w->behind();
+        }
+        if (c.frame % 30 == 0) Sample(c, *st, m);
+        if (m < kWalkM + kSprintM) return false;
+        Times(c, mode, "sprint");
+        Report(c, *st, mode, "sprint");
         gScenarioCamera = false;
         s0world::SetMaker(nullptr);
         return true;
