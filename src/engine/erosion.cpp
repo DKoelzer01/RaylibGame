@@ -1573,39 +1573,6 @@ PlanetErosion::CliffBand PlanetErosion::bandAt(Vector3 dir) const {
     return cliff[flowCellOf(dir)]; // nearest flow cell
 }
 
-PlanetErosion::BandTaps PlanetErosion::bandTaps(Vector3 dv) const {
-    const int f = FaceOf(dv);
-    Vector3 nrm, t1, t2; FaceAxes(f, nrm, t1, t2);
-    const float s = Vector3DotProduct(dv, nrm), duf = 2.0f / nf;
-    const float x = (Vector3DotProduct(dv, t1) / s + 1.0f) / duf - 0.5f, y = (Vector3DotProduct(dv, t2) / s + 1.0f) / duf - 0.5f;
-    const int i0 = (int)floorf(x), j0 = (int)floorf(y);
-    float fx = x - i0, fy = y - j0;
-    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
-    // A tap off this face is the neighbouring face's cell (as in flowNeighbours): no step at a cube edge.
-    auto cell = [&](int i, int j) {
-        if (i >= 0 && j >= 0 && i < nf && j < nf) return (f * nf + j) * nf + i;
-        const float u = -1.0f + (i + 0.5f) * duf, v = -1.0f + (j + 0.5f) * duf;
-        return flowCellOf(Vector3Normalize(Vector3Add(nrm, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v)))));
-    };
-    return { { cell(i0, j0), cell(i0 + 1, j0), cell(i0, j0 + 1), cell(i0 + 1, j0 + 1) },
-             { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy } };
-}
-
-float PlanetErosion::bandStrength(Vector3 dir, int bed) const {
-    if (cliff.empty() || nf <= 0) return 0.0f;
-    const BandTaps t = bandTaps(dir);
-    float sum = 0.0f;
-    for (int k = 0; k < 4; ++k)
-        if (cliff[t.g[k]].bed == (uint16_t)bed) sum += t.w[k] * (cliff[t.g[k]].strength / 255.0f);
-    return sum;
-}
-
-bool PlanetErosion::bandNear(Vector3 dir) const {
-    if (cliff.empty() || nf <= 0) return false;
-    const BandTaps t = bandTaps(dir);
-    return cliff[t.g[0]].strength || cliff[t.g[1]].strength || cliff[t.g[2]].strength || cliff[t.g[3]].strength;
-}
-
 float PlanetErosion::coarseAt(Vector3 dv) const {
     const int f = FaceOf(dv);
     Vector3 nrm, t1, t2; FaceAxes(f, nrm, t1, t2);
@@ -2290,43 +2257,6 @@ TEST(ErosionBake, CliffBandMarkedOnSteepHardBeds) {
         ASSERT_EQ((int)q.bed, (int)r.bed);
         ASSERT_EQ((int)q.strength, (int)r.strength);
     }
-}
-
-// #3678: the strength cliffFace reads has no step between cells or across a cube edge, and another bed reads zero.
-TEST(ErosionBake, CliffBandStrengthIsContinuous) {
-    const float R = 3000.0f;
-    const ErosionParams p;
-    auto strata = [](Vector3, float) { StrataColumn c; c.hardShare = 255; return c; };
-    auto height = [](Vector3 d, float) { // the scarp of CliffBandMarkedOnSteepHardBeds; it crosses cube edges
-        return 80.0f + 60.0f * d.y * d.y + 30.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f
-             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
-    };
-    PlanetErosion b;
-    b.build(height, R, 5u, p, 2, strata);
-    ASSERT_TRUE(b.hasCliffField());
-    int marked = 0;
-    float most = 0.0f;
-    for (int g = 0; g < b.flowCells(); ++g) {
-        const PlanetErosion::CliffBand q = b.bandAt(b.flowDir(g));
-        if (q.strength == 0) continue;
-        ++marked;
-        EXPECT_EQ(b.bandStrength(b.flowDir(g), q.bed + 1000), 0.0f);
-        EXPECT_NEAR(b.bandStrength(b.flowDir(g), q.bed), q.strength / 255.0f, 0.02f); // at a cell's centre, its own
-    }
-    ASSERT_GT(marked, 0);
-    // Great circles through every face and edge, 1 m steps, for the bed under each step's start.
-    for (int axis = 0; axis < 3; ++axis) {
-        auto at = [&](float a) {
-            const float c = cosf(a), s = sinf(a), o = 0.13f;
-            return Vector3Normalize(axis == 0 ? Vector3{ c, s, o } : axis == 1 ? Vector3{ o, c, s } : Vector3{ s, o, c });
-        };
-        for (float a = 0.0f; a < 6.2831853f; a += 1.0f / R) {
-            const int bed = b.bandAt(at(a)).bed;
-            const float here = b.bandStrength(at(a), bed), next = b.bandStrength(at(a + 1.0f / R), bed);
-            most = std::max(most, fabsf(next - here));
-        }
-    }
-    EXPECT_LT(most, 0.1f) << "a step in the band strength over 1 m"; // (smoothstep over 50 m: 0.03 at most)
 }
 
 TEST(ErosionBake, CliffBandCacheRoundTrip) {

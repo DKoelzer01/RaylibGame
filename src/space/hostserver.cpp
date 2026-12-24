@@ -2824,7 +2824,6 @@ namespace {
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
         if (s0terrain::Enabled()) w.worldgen += s0terrain::kJoinLine; // (#5827)
         if (gStrataSeq) w.worldgen += kRockSeqJoinLine; // (#3678)
-        if (gCliffField) w.worldgen += kCliffFieldJoinLine; // (#3678)
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, kDifficultyMax); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
         BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking

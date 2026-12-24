@@ -131,11 +131,6 @@ public:
     // empty, the cell is a channel or filled, or the bed is soft. Nearest cell.
     struct CliffBand { uint16_t bed; uint8_t strength; };
     CliffBand bandAt(Vector3 dir) const;
-    // #3678: the field for geometry, continuous (the four cells around, over cube edges too): the strength of `bed`
-    // (0..1; a cell cropping another bed counts as zero), and whether any of the four carries a band at all.
-    bool hasCliffField() const { return !cliff.empty(); }
-    float bandStrength(Vector3 dir, int bed) const;
-    bool bandNear(Vector3 dir) const;
 
     // #1989: what the bake says about a place, for the biome choice (the bake shapes the biome; interface agreed with
     // Lighting on the issue). Each one continuous (smoothstep-bilinear over its grid), deterministic, from the cache:
@@ -154,8 +149,6 @@ private:
     void computeWet();
     std::vector<CliffBand> cliff; // #2527 (ERO10): per flow cell (derived: computeCliffBands)
     void computeCliffBands(const StrataFn& strata, int threads);
-    struct BandTaps { int g[4]; float w[4]; };
-    BandTaps bandTaps(Vector3 dir) const;
     float flowBilinear(Vector3 dir, float (PlanetErosion::*cell)(int) const) const; // drainageAt's sampling, any per-cell value
     float wetOf(int g) const { return wet[g] / 255.0f; }
     float drainOf(int g) const;
