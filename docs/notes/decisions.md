@@ -2131,6 +2131,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Spacing of falls over 5 m after step 2 (user, 2026-12-22, 20:03 CST):** option A, a hard-over-soft share of 0.3. That
   is calculated as about one fall per 5.1 km of larger river (draining at least 4 km2) on seed 42 and one per 3.4 km on
   seed 2554, as an average; falls may still cluster. Not chosen: B, share 0.1 (one per 8.9 and 5.6 km).
+  Corrected 2026-12-23 (Planner, #2516): those counts came from a census base in which some rivers ran uphill. With the
+  base fixed, share 0.3 gives one per 5.4 km (seed 42) and 3.7 km (seed 2554). The user's choice, share 0.3, stands. The
+  figures for B come from before the fix.
 
 ## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
 - The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A

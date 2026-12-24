@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "contraption.h" // (#3839)
 #include "composed.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
@@ -284,7 +285,7 @@ namespace {
                 listed[e.body].insert(e.key);
                 if (held) { const auto it = held->mine.find({ e.body, e.key }); if (it != held->mine.end()) mine = it->second; }
                 else if (p && p->edits && !c.syncAssumeEmpty) { const std::vector<uint8_t> b = Region_Encode(*p->edits, e.key); if (b.size() > 8) mine = Region_Hash(b); }
-            } else if (p && p->plots && !c.syncAssumeEmpty) mine = Region_Hash(Plots_Blob(*p->plots));
+            } else if (p && p->plots && !c.syncAssumeEmpty) mine = Region_Hash(Plots_Blob(*p->plots, p->netId));
             if (mine == e.hash) continue;
             if (held) {
                 if (p && ResyncKnown(c, e.body, e.key, mine, e.hash)) continue; // (no body: nothing to refetch into yet)
@@ -428,6 +429,14 @@ namespace {
                 ++c.inventoryDeltas;
                 if (c.inventory) ApplyInventoryDelta(*c.inventory, d);
                 else c.pendingInventory.push_back(d); // (#803) before the game attached its inventory: kept for then
+                return;
+            }
+            case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
+                MsgContraption x;
+                if (c.state != NetClient::State::Joined || !NetRead(r, x)) return;
+                if (c.syncing) { c.syncQueue.push_back(m); ++c.syncQueued; return; } // (#776) after the join snapshot
+                if (c.keepContraptionLog) c.contraptionLog.push_back(x);
+                if (!Host_Listening() && c.scene) NetClient_ApplyContraption(*c.scene, x);
                 return;
             }
             case NetMsg::PlotEdit: { // (#330) in the server's order; a host in this process already changed the world
@@ -1533,14 +1542,14 @@ bool NetClient_ApplyBuilt(Planetoid& body, const MsgPlotEdit& e) {
 // ---- Join sync (#776) helpers ----
 
 // A body's plots as the save writes them (text; the same file mode both ways, so equal plots give equal bytes).
-std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
+std::vector<uint8_t> Plots_Blob(const PlotSet& plots, uint64_t bodyNetId) {
     static const std::string kTempS = "saves/.netsync_plots." + std::to_string(_getpid()) + ".tmp"; // (#837) per process: a host and clients share the folder
     const char* kTemp = kTempS.c_str();
     if (!DirectoryExists("saves")) MakeDirectory("saves");
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f, 0, false, true); // (#5422) without the founded mark: only the host reads it. (#5927) Emptied plots too.
+    plots.save(f, bodyNetId, false, true); // (#5422) without the founded mark: only the host reads it. (#5927) Emptied plots too.
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
@@ -1552,20 +1561,38 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
     return out;
 }
 
-bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
+static std::unique_ptr<PlotSet> Plots_Parse(const std::vector<uint8_t>& blob) {
     static const std::string kTempS = "saves/.netsync_plots_in." + std::to_string(_getpid()) + ".tmp"; // (#837) per process
     const char* kTemp = kTempS.c_str();
     if (!DirectoryExists("saves")) MakeDirectory("saves");
     FILE* f = fopen(kTemp, "wb");
-    if (!f) return false;
+    if (!f) return nullptr;
     fwrite(blob.data(), 1, blob.size(), f);
     fclose(f);
     auto set = std::make_unique<PlotSet>();
     bool ok = false;
     if ((f = fopen(kTemp, "r"))) { ok = set->load(f); fclose(f); }
     std::remove(kTemp);
-    if (ok) body.plots = std::move(set);
-    return ok;
+    return ok ? std::move(set) : nullptr;
+}
+
+bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
+    auto set = Plots_Parse(blob);
+    if (!set) return false;
+    body.plots = std::move(set);
+    return true;
+}
+
+void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
+    static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000);
+    Contraption c;
+    c.netId = m.body; c.plotId = m.plot; c.anchor = (int)m.anchor; c.axis = m.axis; c.dir = m.forward ? 1 : -1;
+    c.state = m.state; c.progress = (int)m.progress; c.from = (int)m.from; c.rate = m.rate; c.vehicleNetId = m.vehicle;
+    c.parts.assign(m.parts.begin(), m.parts.end());
+    if (c.parts.empty()) // a progress or landing message: the parts are the lift's
+        if (const Contraption* have = Contraption_Find(c.netId, c.plotId, c.anchor); have && have->vehicleNetId == c.vehicleNetId) c.parts = have->parts;
+    if (c.parts.empty()) return;
+    Contraption_ApplyNet(world, c, m.landed != 0, m.blob.empty() ? nullptr : Plots_Parse(m.blob));
 }
 
 uint64_t NetSync_TerrainFingerprint(Scene& world) {
@@ -2294,5 +2321,107 @@ TEST(NetClockFilter, SkipsAStallAndFollowsASlowerLink) {
     EXPECT_TRUE(f.Use(32.0));
     for (int i = 0; i < NetClockFilter::kWindow - 1; ++i) EXPECT_FALSE(f.Use(570.0)) << i;
     EXPECT_TRUE(f.Use(570.0));
+}
+
+// ---- (#3839) what a joined player does with the host's contraption messages ----
+#include "rotationplot.h"
+
+namespace {
+constexpr uint64_t kDriveBody = 900;
+// A body with one plot 60 m over the pole: a piston facing +x (part 0) with a cube in front of it (part 1).
+Plot* DrivePlot(Scene& world) {
+    Contraption_Reset();
+    world.objects.clear();
+    auto* b = new Planetoid("unit", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    b->field = field;
+    b->netId = kDriveBody;
+    b->plots = std::make_unique<PlotSet>();
+    Plot* plot = b->plots->createAt(7u, { 0.0f, field->radius + field->elevation({ 0, 1, 0 }) + 60.0f, 0.0f });
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    plot->place({ PartType::Piston, { 0, 0, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+    plot->place({ PartType::Cube, { 1, 0, 0 }, 0, 1, 3 });
+    return plot;
+}
+// As the host's ContraptionMsg fills it.
+MsgContraption DriveMsg(const Contraption& c, bool landed, bool full) {
+    MsgContraption m;
+    m.landed = landed ? 1 : 0; m.body = c.netId; m.plot = c.plotId; m.anchor = (uint32_t)c.anchor;
+    m.axis = (uint8_t)c.axis; m.forward = c.dir > 0 ? 1 : 0; m.state = (uint8_t)c.state;
+    m.progress = (uint32_t)c.progress; m.from = (uint32_t)c.from; m.rate = c.rate; m.vehicle = c.vehicleNetId;
+    if (full)
+        if (const Planetoid* v = Planetoid::findNet(c.vehicleNetId); v && v->plots) {
+            m.parts.assign(c.parts.begin(), c.parts.end());
+            m.blob = Plots_Blob(*v->plots, v->netId);
+        }
+    return m;
+}
+} // namespace
+
+TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
+    const NetRole was = gNetRole;
+    const DVec3 playerWas = player.position;
+    player.position = DVec3(0.0, -5000.0, 0.0);
+    Scene& world = UnitTest::FieldOnlyScene();
+
+    // The host's messages: the lift, one in mid-move (without and with the moving plot), the landing.
+    Plot* plot = DrivePlot(world);
+    std::vector<MsgContraption> sent;
+    gNetRole = NetRole::Host;
+    gContraptionEvent = [&](const Contraption& c, bool landed) { sent.push_back(DriveMsg(c, landed, !landed)); };
+    gContraptionSpeed = [&](uint64_t, uint32_t, int drive, int& milli) {
+        RotationPartMsg r;
+        if (!RotationPlot_Describe(plot->parts[drive], drive, r)) return false;
+        milli = 17 * kPistonMilliPerUnit * r.axisSign;
+        return true;
+    };
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*plot, kDriveBody, 0, c));
+    for (int i = 0; i < 30; ++i) Contraption_UpdateWorld(world);
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    MsgContraption progress = DriveMsg(Contraption_All()[0], false, false);
+    const MsgContraption join = DriveMsg(Contraption_All()[0], false, true);
+    for (int i = 0; i < 200; ++i) Contraption_UpdateWorld(world);
+    gContraptionEvent = nullptr; gContraptionSpeed = nullptr;
+    ASSERT_EQ(sent.size(), 2u);
+    ASSERT_TRUE(sent[1].landed);
+    ASSERT_GT(progress.progress, sent[0].progress);
+    ASSERT_TRUE(progress.parts.empty());
+    progress.rate = 0; // no prediction past it
+    gNetRole = NetRole::Client;
+
+    plot = DrivePlot(world);
+    NetClient_ApplyContraption(world, progress); // of a lift never heard of
+    EXPECT_EQ(world.objects.size(), 1u);
+    EXPECT_TRUE(Contraption_All().empty());
+    NetClient_ApplyContraption(world, sent[0]);
+    ASSERT_EQ(world.objects.size(), 2u);
+    EXPECT_EQ(plot->parts[1].type, PartType::Count);
+    NetClient_ApplyContraption(world, progress);
+    for (int i = 0; i < 60; ++i) Contraption_UpdateWorld(world);
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    EXPECT_EQ(Contraption_All()[0].progress, (int)progress.progress);
+    EXPECT_EQ(Contraption_All()[0].parts, (std::vector<int>{ 1 })) << "the lift's parts are kept";
+    NetClient_ApplyContraption(world, sent[1]);
+    EXPECT_EQ(world.objects.size(), 1u);
+    EXPECT_EQ(plot->partAt({ 3, 0, 0 }), 1);
+
+    // A late join: the synced plot already has the load off it.
+    plot = DrivePlot(world);
+    plot->remove(1);
+    NetClient_ApplyContraption(world, join);
+    ASSERT_EQ(world.objects.size(), 2u);
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    EXPECT_EQ(Contraption_All()[0].progress, (int)join.progress);
+    NetClient_ApplyContraption(world, sent[1]);
+    EXPECT_EQ(world.objects.size(), 1u);
+    EXPECT_EQ(plot->partAt({ 3, 0, 0 }), 1);
+    EXPECT_EQ(plot->parts[1].tint, 3);
+
+    Contraption_Reset();
+    world.objects.clear();
+    player.position = playerWas;
+    gNetRole = was;
 }
 #endif

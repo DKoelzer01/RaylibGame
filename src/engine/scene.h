@@ -210,6 +210,10 @@ class Scene {
         Object rootObject;
 
         Scene(std::string name, bool isActive = false);
+        // (#3560) For unit tests: the members' own initializers only, no shaders, meshes or GL. Never destroy such a
+        // Scene: ~Scene unloads GPU objects.
+        struct NoGpu {};
+        explicit Scene(NoGpu) : isActive(false), rootObject("root", "root", {}, {}, WHITE, 1.0f) {}
         virtual ~Scene();
         // Loads the planetoid textures (only the world scene needs them).
         void loadTerrainTextures();

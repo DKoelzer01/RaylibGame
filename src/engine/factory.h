@@ -249,6 +249,8 @@ namespace Factory {
     };
     // False (out emptied) when the plot is far, has no belts, or the factory hasn't ticked it yet.
     bool BeltItems(uint64_t bodyId, uint32_t plotId, BeltPlotView& out);
+    // (#3814) A joined client's replica as BeltItems gives a plot (belts, then tubes); tick is the replica's step.
+    void ReplicaItems(const BeltReplica& rep, const BeltClient& names, BeltPlotView& out);
     // (#2053) Main thread: the factory's sim-time clock in ticks: the ticks done, granted and not yet done, and the fraction
     // of the next one the game's sim time has reached. TickClock() - view.tick is how far to carry a view on (deterministic
     // under --fixed-dt; above 1 while the factory thread is a tick behind).

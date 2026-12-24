@@ -177,6 +177,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "gearbenchplay.h"
 #include "fluid.h"
 #include "s0spot.h"
+#include "s0world.h"
 #include "contraption.h"
 #include "watersurface.h"
 #include "waterfield.h"
@@ -1942,6 +1943,7 @@ int main(int argc, char** argv)
         for (;;) {
             gJoin = NetClient{};
             gJoin.syncHold = true; // (#776) the world's edits wait until we have generated the world they go into
+            gJoin.scene = &world;  // (#3839) lifted contraption bodies are made in it
             gJoin.suitColor = suit;
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
             if (const char* v = getenv("RAYLIBGAME_TEST_PROTOCOL")) gJoin.protocol = (uint32_t)atoi(v); // tests (#2824): a client of another version
@@ -11649,6 +11651,8 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
+        // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
+        if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
             // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet

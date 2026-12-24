@@ -23,6 +23,7 @@
 #include "net.h"
 #include "rivers.h"
 #include "s0spot.h"
+#include "s0world.h"
 #include "terraingpu.h"
 #include "gputimer.h"
 #include "scenetarget.h"
@@ -923,6 +924,48 @@ void Planetoid::draw(const RenderContext& ctx) {
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
+namespace {
+// (#4176) While it lives, both water programs leave the old water out where S0's window stands in for it on `body`
+// (water.fs s0Win). Nothing is touched where there is no cover (switch off, nothing drawing S0, another body).
+class S0HidesOldWater {
+public:
+    S0HidesOldWater(const Planetoid& body, const RenderContext& ctx) : ctx(ctx) {
+        s0world::Cover c;
+        if (!s0world::CoverNow(body, c)) return;
+        active = true;
+        const Vector3 centre = (body.toWorldD(DVec3{ 0, 0, 0 }) - ctx.renderOrigin).toFloat();
+        auto axis = [&](Vector3 local) { return Vector3Normalize(Vector3Subtract((body.toWorldD(DVec3(local)) - ctx.renderOrigin).toFloat(), centre)); };
+        const Vector3 up = axis(Vector3Scale(c.anchor.up, c.anchor.radius)), east = axis(Vector3Scale(c.anchor.east, c.anchor.radius)),
+                      north = axis(Vector3Scale(c.anchor.north, c.anchor.radius));
+        const float frame[4] = { c.anchor.radius, c.floorRadius, (float)c.layers, 0.0f };
+        const float mx = 0.5f * (float)c.regionNx, my = 0.5f * (float)c.regionNy;
+        const float rect[4] = { c.x0 - mx, c.y0 - my, c.x1 - mx, c.y1 - my };
+        each([&](Shader& s) {
+            set(s, "s0WinCentre", &centre, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinUp", &up, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinEast", &east, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinNorth", &north, SHADER_UNIFORM_VEC3);
+            set(s, "s0WinFrame", frame, SHADER_UNIFORM_VEC4);
+            set(s, "s0WinRect", rect, SHADER_UNIFORM_VEC4);
+        });
+        on(1);
+    }
+    ~S0HidesOldWater() { if (active) on(0); }
+    S0HidesOldWater(const S0HidesOldWater&) = delete;
+    S0HidesOldWater& operator=(const S0HidesOldWater&) = delete;
+
+private:
+    template <class F> void each(F f) {
+        f(ctx.waterMaterial->shader);
+        if (ctx.waterSurfaceShader) f(*ctx.waterSurfaceShader);
+    }
+    static void set(Shader& s, const char* name, const void* v, int type) { SetShaderValue(s, GetShaderLocation(s, name), v, type); }
+    void on(int v) { each([&](Shader& s) { set(s, "s0Win", &v, SHADER_UNIFORM_INT); }); }
+    const RenderContext& ctx;
+    bool active = false;
+};
+} // namespace
+
 void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Every body with water meshes, not only those with a sea (#670: simulated water on the sandbox plane, or poured on a moon,
     // was simulated but never drawn). Chunks without water add nothing.
@@ -936,6 +979,7 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
     // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
     const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    const S0HidesOldWater s0Hides(*this, ctx); // (#4176) declared first: reset after the batch
     int tiles = 0;
     if (handOver) tiles = WaterHF::Prepare(*this, ctx);
     else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
@@ -3036,6 +3080,7 @@ void unloadWorld(Scene& world) {
     Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
     s0spot::Reset();       // (#5655) and the S0 spot's
+    s0world::Reset();      // (#4176) and S0 round the player
     s0save::OnWorldUnload(); // (#5739) and the S0 window's
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
@@ -3187,7 +3232,7 @@ static bool WriteRegion(const std::string& path, const std::vector<std::pair<Ter
         const int32_t hdr[5] = { cx, cy, cz, (int32_t)(enc.size() * 2), (int32_t)(encM.size() * 2) };
         fwrite(hdr, 4, 5, f);
         fwrite(enc.data(), 2, enc.size(), f);
-        fwrite(encM.data(), 2, encM.size(), f);
+        if (!encM.empty()) fwrite(encM.data(), 2, encM.size(), f); // (#3560) no materials: data() may be null, UB for fwrite
     }
     fclose(f);
     return true;
@@ -3533,6 +3578,7 @@ bool LoadWorldSave(Scene& world) {
     Save_SetLoadingVersion(version);
     Fluid::Reset(); // the save carries its own water
     s0spot::Reset(); // (#5655) not saved: the spot refills
+    s0world::Reset(); // (#4176) not saved yet
     unsigned int seed = 0;
     SystemDef sys;
     double c[6];
@@ -3767,7 +3813,7 @@ void loadWorld(Scene& world) {
 Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!p || !p->field) return { 0, 0, 0 };
     const Vector3 local = p->toLocal(renderPoint);
-    if (s0spot::Sample s; s0spot::Query(*p, local, s)) { // (#5655) over the S0 spot its water answers, m/s
+    if (s0spot::Sample s; s0world::Query(*p, local, s)) { // (#5655, #4176) where S0 is, its water answers, m/s
         const float v = Vector3Length(s.velocity);
         return v > 0.0f ? Vector3Scale(p->dirToWorld(Vector3Scale(s.velocity, 1.0f / v)), v) : Vector3{ 0, 0, 0 };
     }
@@ -3793,7 +3839,7 @@ bool IsUnderwater(Scene& world, Vector3 renderPoint) {
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     if (!pf) return false;
     const Vector3 local = p->toLocal(renderPoint);
-    if (s0spot::Sample s; s0spot::Query(*p, local, s)) return s.underwater; // (#5655) one water level over the S0 spot
+    if (s0spot::Sample s; s0world::Query(*p, local, s)) return s.underwater; // (#5655, #4176) one water level where S0 is
     const float d = Vector3Length(local);
     const float sea = pf->seaLevelRadius();
     if (sea <= 0.0f || d < 1.0f) return false;

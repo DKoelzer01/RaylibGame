@@ -50,6 +50,13 @@ float Ground(Vector3 dir, float radius, float h);
 // too (#5827). Only outside the box does a river channel keep its stones. Pure: needs no switch.
 float Prepared(Vector3 dir, float radius);
 
+// The natural river at a column within its half width (RiverNetwork::nearest under NaturalScope; none on lake water):
+// the flow direction in the frame's axes (the downstream unit vector's east and north parts), the channel's width,
+// natural depth (not the carved ground's) and slope. widthM 0: no river there, all else 0. In a fall's plunge pool
+// widthM is not the channel's width but the pool-rim width nearest() reports (twice the distance from the river out to
+// the rim through that column).
+struct RiverColumn { float east = 0.0f, north = 0.0f, widthM = 0.0f, depthM = 0.0f, slope = 0.0f; };
+
 // A river's channel where it crosses a rectangle's edge, and the rule that gives its flow (coordinator-5's: the one
 // here is a placeholder). depthM is the carved channel (the water level over the lowest carved ground), not the stored depth.
 struct Channel { float widthM = 0.0f, depthM = 0.0f, slope = 0.0f; };
@@ -103,6 +110,7 @@ struct Table {
 
     int i0 = 0, j0 = 0;              // the frame column of column (0, 0)
     std::vector<int32_t> riverUm;    // nx * ny: the generated river's starting depth, um (its level over the carved bed)
+    std::vector<RiverColumn> river;  // nx * ny (SampleGround; Build does not). A column with facts may start dry.
     std::vector<Reach> reaches;      // AddRivers only
     int filledColumns = 0;           // columns where generator voids (caves, shafts, undercuts) were filled as rock
     int walledColumns = 0;           // edge columns of an opened side raised to the top so only the river leaves
@@ -117,10 +125,12 @@ Vector3 DirAt(float x, float y, float radius);
 // Both calls below read the generated water (RiverNetwork::NaturalScope), not the live flow under a dam or a release, so
 // chunks sampled at different ticks match.
 // The ground of any rectangle: rock (the generator's voids below the top ground filled, in this input only; player
-// edits stay as they are), true bed, lakes and ponds, the rivers' starting depth. False (with why) on a moon or the
+// edits stay as they are), true bed, lakes and ponds, the rivers' starting depth and facts. False (with why) on a moon or the
 // sandbox plane, or a rectangle under 4 x 4. deltas may be null. Only reads the field and the deltas snapshot, so it
-// runs on a job while the caller keeps the snapshot alive.
-bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why);
+// runs on a job while the caller keeps the snapshot alive. The rows run on js and the caller as Build's columns do (js,
+// threads: see there); the Table is the same whatever their number.
+bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why,
+                  JobSystem* js = nullptr, int threads = 0);
 // Once per window: the rivers crossing its edges become sources (by rule; null: PlaceholderDischarge) and outlets.
 void AddRivers(const PlanetField& field, const SourceRule& rule, Table& window);
 // Both.
