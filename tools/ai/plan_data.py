@@ -210,25 +210,30 @@ def cmd_verify(a):
         messages = [{"role": "system", "content": "Extract the plan fields from the sentence."},
                     {"role": "user", "content": "sentence: " + row["sentence"] + "\noffered: " +
                      json.dumps(case.get("offered", {}), sort_keys=True)}]
-        got = teacher.ask("verify:" + row["id"], messages, schema, 1.0, a.seed_base) or {}
+        got = teacher.ask("verify:" + row["id"], messages, schema, 1.0, a.seed_base)
+        if got is None:  # failed/timed-out call: leave un-verified for the next run
+            return
         disagreements = {}
         for field in VERIFY_FIELDS:
             want = case[field] if field in case else "none"
             value = got.get(field, "none")
             if str(value) != str(want):
                 disagreements[field] = {"got": value, "want": want}
+        out_row = {"id": row["id"], "sentence": row["sentence"], "case": case,
+                   "verdict": "rejected" if disagreements else "kept",
+                   "disagreements": disagreements}
         with lock:
-            out_rows.append({"id": row["id"], "sentence": row["sentence"], "case": case,
-                             "verdict": "rejected" if disagreements else "kept",
-                             "disagreements": disagreements})
+            out_rows.append(out_row)
+        td.append(os.path.join(a.run, "verified.jsonl"), out_row, lock)
 
     teacher.each(rows, one)
-    kept = [r for r in out_rows if r["verdict"] == "kept"]
-    rejected = [r for r in out_rows if r["verdict"] == "rejected"]
+    merged = done + out_rows
+    kept = [r for r in merged if r["verdict"] == "kept"]
+    rejected = [r for r in merged if r["verdict"] == "rejected"]
     td.write_jsonl(os.path.join(a.run, "kept.jsonl"), kept)
     td.write_jsonl(os.path.join(a.run, "rejected.jsonl"), rejected)
-    td.write_jsonl(os.path.join(a.run, "verified.jsonl"), out_rows)
-    total = len(out_rows)
+    td.write_jsonl(os.path.join(a.run, "verified.jsonl"), merged)
+    total = len(merged)
     print(f"rejected: {len(rejected)}")
     print(f"rejection rate: {len(rejected) / total if total else 0.0}")
     counts = {}

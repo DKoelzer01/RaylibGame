@@ -112,6 +112,50 @@ class PlanData(unittest.TestCase):
             path = os.path.join(run, "generated.jsonl")
             self.assertTrue(not os.path.exists(path) or os.path.getsize(path) == 0)
 
+    def test_verify_second_run_keeps_rows(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            _stand_in(os.path.join(run, "stand.jsonl"), cases, flip_id=cases[0]["id"])
+            argv = ["--stand-in", os.path.join(run, "stand.jsonl"), "--capacity", run,
+                    "--max-pc", "3", "--max-server-day", "1", "--max-server-night", "3", "--seed-base", "1"]
+            rc, out = _run("generate", run, *argv)
+            self.assertEqual(rc, 0)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            self.assertIn("rejected: 1", out)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "kept.jsonl"))), 3)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "rejected.jsonl"))), 1)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "verified.jsonl"))), 4)
+
+    def test_verify_none_is_retried(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            rows = []
+            for case in cases:
+                rows.append({"key": f"generate:{case['id']}", "out": {"sentence": _sentence(case)}})
+                if case is not cases[0]:
+                    rows.append({"key": f"verify:{case['id']}", "out": _label(case)})
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, rows)
+            argv = ["--stand-in", stand, "--capacity", run, "--max-pc", "3",
+                    "--max-server-day", "1", "--max-server-night", "3", "--seed-base", "1"]
+            rc, out = _run("generate", run, *argv)
+            self.assertEqual(rc, 0)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            verified = td.jsonl(os.path.join(run, "verified.jsonl"))
+            self.assertEqual(len(verified), 3)
+            self.assertNotIn(cases[0]["id"], {r["id"] for r in verified})
+            _stand_in(stand, cases)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "verified.jsonl"))), 4)
+            self.assertIn(cases[0]["id"], {r["id"] for r in td.jsonl(os.path.join(run, "kept.jsonl"))})
+
     def test_assemble_exclude_and_system_empty(self):
         with tempfile.TemporaryDirectory() as run:
             cases = pd.make_cases(3, 1)
