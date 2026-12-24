@@ -132,7 +132,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             else if (surf[ahead] < surf[q]) open = 1.0f - fill[ahead];
             const float back = (1.0f - fillOf(q, onSlope(q, behind))) * open;
             cover = std::min(cover, 1.0f - back);
-            pull[q][f] = back * (2.0f - fill[behind]); // and what the column behind has not yet covered
+            // And what the column behind has not yet covered, but never more than kFrontMostBackM.
+            pull[q][f] = std::min(back * (2.0f - fill[behind]), kFrontMostBackM / s.cellM);
         }
         part[q] = std::max(cover, 1e-3f);
     }
@@ -169,17 +170,6 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             }
         level[q] = std::min(level[q], surf[q] + more);
         out.drawn[q] = 1;
-    }
-
-    // (#6025) A front is drawn at most half a column behind the solver's. The pulled side ends kSinkM under the ground,
-    // which cuts the sheet `under` of the way from there to the column's middle, so the thinner the water drawn there
-    // (smoothing with thinner water beside it thins it too), the less the side is pulled: nothing at kMinDepthM.
-    constexpr float kBehind = 0.5f * kSinkM / (kSinkM + kMinDepthM); // columns, 0.44
-    for (size_t q = 0; q < part.size(); ++q) {
-        if (!(part[q] > 0)) continue;
-        const float under = kSinkM / (kSinkM + std::max(level[q] - out.ground[q], kMinDepthM));
-        const float most = std::max(0.0f, (kBehind - 0.5f * under) / (1.0f - 0.5f * under));
-        for (float& p : pull[q]) p = std::min(p, most);
     }
 
     // Whether the drawn ground of a dry column hides a quad at z out to its edges, but for those the water itself is at.
@@ -407,14 +397,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             a.*f = 0.5f * (a.*f + b.*f);
         return a;
     };
-    // The middle of a soft column (always a wet one): its own water, in the middle of its corners.
+    // The middle of a soft column (always a wet one): its own water, at the column's middle, not the middle of its corners:
+    // far corners drawn back by the columns behind would take a thin front's 2 cm line past half a column (#6025).
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
-        for (int k = 0; k < 4; ++k) {
-            v.x += 0.25f * corner[q * 4 + k].x;
-            v.y += 0.25f * corner[q * 4 + k].y;
-        }
+        v.x = ((float)(q % nx) + 0.5f) * s.cellM;
+        v.y = ((float)(q / nx) + 0.5f) * s.cellM;
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
@@ -1403,19 +1392,24 @@ TEST(S0Surface, ADiagonalFrontIsDrawnWithinHalfAColumnOfTheSolvers) {
         }
 }
 
-// The edge is as far into the front column as that column is full, and goes on without a jump as columns turn wet.
+// The edge is as far into the front column as that column is full, but at least 1 - kFrontMostBackM into it: it jumps
+// that far as a column turns wet, and otherwise moves without a jump.
 TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
     EXPECT_NEAR(Edge(Front(0, 0)), 6.0f, 1e-4f);
-    EXPECT_NEAR(Edge(Front(0.05f, 0)), 6.05f, 1e-4f);
+    EXPECT_NEAR(Edge(Front(0.05f, 0)), 6.55f, 1e-4f);
     EXPECT_NEAR(Edge(Front(0.15f, 0)), 6.575f, 1e-4f);
     EXPECT_NEAR(Edge(Front(0.25f, 0)), 7.0f, 1e-4f);
     for (const float held : { 1.0f, 0.2f }) { // column 6 full, or not yet, when column 7 gets wet
         float last = 6;
         int steps = 0;
+        bool wet7 = false, wet6 = false;
         const auto step = [&](float h6, float h7) {
             const float x = Edge(Front(h6, h7));
+            const bool turned = (h6 >= s0surface::kMinDepthM && !wet6) || (h7 >= s0surface::kMinDepthM && !wet7);
+            wet6 = h6 >= s0surface::kMinDepthM;
+            wet7 = h7 >= s0surface::kMinDepthM;
             EXPECT_GE(x, last - 1e-4f) << held << " " << h6 << " " << h7;
-            EXPECT_LE(x - last, 0.125f) << held << " " << h6 << " " << h7;
+            EXPECT_LE(x - last, turned ? 1.0f - s0surface::kFrontMostBackM + 1e-4f : 0.125f) << held << " " << h6 << " " << h7;
             last = x;
             ++steps;
         };
@@ -1530,10 +1524,10 @@ TEST(S0Surface, AFrontRowsSharedCornerDoesNotJump) {
         }
         float x = 0, off = 1e9f; // of the drawn edge's point nearest (6.25, 6), the corner while `beside` is dry
         for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts)
-            if (std::hypot(v.x - 6.05f, v.y - 6) < off) { off = std::hypot(v.x - 6.05f, v.y - 6); x = v.x; }
+            if (std::hypot(v.x - 6.55f, v.y - 6) < off) { off = std::hypot(v.x - 6.55f, v.y - 6); x = v.x; }
         return x;
     };
-    EXPECT_NEAR(corner(0), 6.05f, 1e-4f);
+    EXPECT_NEAR(corner(0), 6.55f, 1e-4f);
     EXPECT_NEAR(corner(0.021f), corner(0), 0.02f);
 }
 
