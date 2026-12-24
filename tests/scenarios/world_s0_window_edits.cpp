@@ -649,6 +649,7 @@ struct Reading {
     double store = 0;                // all the water outside the window (the window of the start only), m^3
     double left = 0, sourced = 0;    // the site's ledger, m^3
     int loaded = 0;                  // columns of the two strips the window simulates
+    bool moved = false;              // the window is not where it was at the start
 };
 
 struct Walk {
@@ -772,6 +773,10 @@ Reading Read(ScenarioCtx& c, const Walk& w, const std::string& when) {
     r.store = (double)um * 1e-6;
     r.left = (double)site.ledger().leftEdges * 1e-6;
     r.sourced = (double)site.ledger().sourced * 1e-6;
+    const s0world::View v = s0world::Active()->view();
+    c.metric(when + ": window moved east", v.originX - w.x0, "columns");
+    c.metric(when + ": window moved north", v.originY - w.y0, "columns");
+    r.moved = v.originX != w.x0 || v.originY != w.y0;
     c.metric(when + ": river depth inside the old edge", r.inside, "m");
     c.metric(when + ": river depth outside the old edge", r.outside, "m");
     c.metric(when + ": water over the generated, down from the old edge", r.down, "m3");
@@ -780,11 +785,12 @@ Reading Read(ScenarioCtx& c, const Walk& w, const std::string& when) {
 
 // The camera by the old edge, `from` metres down the path from it (negative: upstream), looking across it. The player, and
 // so the window, stays where `stay` is.
-void EdgeView(ScenarioCtx& c, State& st, const Walk& w, float from, const Vector3* stay) {
+void EdgeView(ScenarioCtx& c, const Walk& w, float from, const Vector3* stay) {
     const PlanetField& f = *c.field;
-    st.eye = OnPath(f, w, w.edgeS + from, 14.0f);
-    st.look = OnPath(f, w, w.edgeS - 0.25f * from, 0.0f);
-    Hold(c, st);
+    State view; // not the scenario's: its eye is where the other steps hold the player
+    view.eye = OnPath(f, w, w.edgeS + from, 14.0f);
+    view.look = OnPath(f, w, w.edgeS - 0.25f * from, 0.0f);
+    Hold(c, view);
     if (stay) player.position = c.world.renderOrigin + c.body->toWorld(*stay);
 }
 
@@ -792,8 +798,7 @@ void EdgeView(ScenarioCtx& c, State& st, const Walk& w, float from, const Vector
 void EdgeShots(ScenarioDef& s, const std::shared_ptr<State>& st, const std::shared_ptr<Walk>& w, const std::string& when, bool stayAtWall) {
     for (const bool back : { false, true })
         s.step(when + (back ? ": the old edge from downstream" : ": the old edge from upstream"), 200.0, [st, w, when, back, stayAtWall](ScenarioCtx& c) {
-            const Vector3 wall = At(*c.field, st->at, 14.0f, -12.0f, st->at.bed + 14.0f);
-            EdgeView(c, *st, *w, back ? 22.0f : -22.0f, stayAtWall ? &wall : nullptr);
+            EdgeView(c, *w, back ? 22.0f : -22.0f, stayAtWall ? &st->eye : nullptr);
             c.waitingFor("an idle world");
             if (c.t < 2.0 || !WorldIdle()) return false;
             c.grab(when + (back ? "_from_downstream" : "_from_upstream"));
@@ -843,6 +848,7 @@ SCENARIO("world/s0-dam-walk") {
     s.step("the dam breaks", 30.0, [st, w](ScenarioCtx& c) {
         Hold(c, *st);
         w->held = Read(c, *w, "held");
+        c.check("the window has not moved while the pool filled", !w->held.moved);
         int out = 0;
         for (const std::vector<int>& stack : st->stacks)
             for (int p : stack) out += st->wall->remove(p);
@@ -855,10 +861,8 @@ SCENARIO("world/s0-dam-walk") {
         Hurry(c, 10);
         const double simS = (double)(Ticks() - w->tick0) * 0.025;
         if (simS < kFloodS) return false;
-        s0world::Wait();
-        const s0world::View v = s0world::Active()->view();
-        c.check("the window has not moved", v.originX == w->x0 && v.originY == w->y0);
         w->flood = Read(c, *w, "flood");
+        c.check("the window has not moved in the flood", !w->flood.moved);
         const Reading& a = w->held;
         const Reading& b = w->flood;
         // what went out of the window: what left for good at the river's exit and what the store outside gained
@@ -892,9 +896,7 @@ SCENARIO("world/s0-dam-walk") {
         if (c.t < 2.0) return false;
         w->after = Read(c, *w, "after the walk");
         const s0world::World* world = s0world::Active();
-        const s0world::View v = world->view();
-        c.metric("after the walk: window moved east", v.originX - w->x0, "columns");
-        c.metric("after the walk: window moved north", v.originY - w->y0, "columns");
+        c.check("the window moved with the walk", w->after.moved);
         const Reading& r = w->after;
         c.check("the window simulates both sides of the old edge", r.loaded == (int)(w->in.size() + w->out.size()),
                 TextFormat("%d of %zu", r.loaded, w->in.size() + w->out.size()));
