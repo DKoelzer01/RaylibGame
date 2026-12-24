@@ -455,7 +455,7 @@ public:
     // own site search, GPU comparisons).
     struct RawRocks { RawRocks() { ++tRawRocks; } ~RawRocks() { --tRawRocks; } };
     // 3D terrain: metres the surface is raised (+) or carved (-) here by the 3D noise band (0 outside it).
-    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0 (2 in the S0 spot's box, #5827); // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
+    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
     // With the height-map elevation and 3D-band column at p already known (gridSurface, from the chunk's block grid):
     // chunk meshing (#148) skips re-evaluating the height map at every vertex (~80% of the per-vertex cost).
     VoxelMaterial materialSkyHinted(Vector3 p, float base, float footprint, Vector3 normal, float& sky, const float* elevHint, const Column3D* colHint) const;
@@ -463,7 +463,8 @@ public:
     // (#971) 0..1: a wet lowland (swamp, or a river's floodplain), where cave roofs never collapse into trenches (#549's mouths
     // stay closed). Once per height-map grid node (cached with the column) and for single samples in a mouth region only.
     float caveWetColumn(Vector3 dir, float elev) const;
-    // (#1438) 1 in a river's channel and 3 m beyond its edge, fading to 0 by 15 m: the density's detail noise and rock features
+    // (#1438) 1 in a river's channel and 3 m beyond its edge, fading to 0 by 15 m: the density's detail noise, rock features
+    // and stones (#6097)
     // fade out there, so they don't refill the channel over its water (rivers seen as dry sand).
     float riverChannel(Vector3 dir) const;
     // (#615 step 1) All the caves in one place: metres from p to the nearest cave wall (< 0 inside a cave; 1e9 where no cave
