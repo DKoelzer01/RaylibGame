@@ -1,3 +1,4 @@
+#include <chrono>
 #include "fluid.h"
 #include "factory.h"
 #include "animals.h"
@@ -677,6 +678,7 @@ bool NightHunterSpotOk(const DVec3& at, const DVec3& prey, const std::vector<DVe
     return HerdSpawnClearOfPlayers(at, players, kHerdSpawnMinPlayerDistM) && (at - prey).length() < kNightHuntRangeM;
 }
 
+} void Tmp2824Cells(double&, int&); namespace {
 void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
     if (!pf.foliage || species.empty()) return;
     auto& done = spawnedTiles[body.name];
@@ -705,7 +707,10 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             const Species& s = species[fit[(size_t)(Rand01(h) * fit.size()) % fit.size()]];
             if (s.hostile && Vector3Distance(Vector3Scale(centre, pf.radius), Vector3Scale(StartDir(body, pf), pf.radius)) < 500.0f) continue; // a safe start
             Vector3 at; float e;
-            if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
+            double c0, c1; int n0, n1; Tmp2824Cells(c0, n0); const auto t0 = std::chrono::steady_clock::now();
+            const bool tmpG = Ground(body, pf, centre, at, e);
+            Tmp2824Cells(c1, n1); if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 0.05) fprintf(stderr, "TMP2824 herd ground %.0f ms, cells %d %.0f ms\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1000, n1 - n0, c1 - c0);
+            if (!tmpG || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
             if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd centred near a player
             const size_t first = animals.size();

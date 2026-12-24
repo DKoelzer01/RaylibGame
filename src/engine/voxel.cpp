@@ -1869,6 +1869,9 @@ constexpr CaveBandWalk kCaveBandWalk[kCaveBands] = {
 // about the 2 seed 42 had near the start; #1553 wants them rare.)
 // (A walk's worst straight reach, main plus a last side passage, stays about band 0's ~750 m: inside the gather's
 // kCaveCellReach cells from its start cell.)
+thread_local long long tmpCellNs = 0; thread_local int tmpCells = 0, tmpDepth = 0;
+void Tmp2824Cells(double& ms, int& n) { ms = tmpCellNs / 1e6; n = tmpCells; }
+struct TmpCellTimer { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); TmpCellTimer() { ++tmpDepth; ++tmpCells; } ~TmpCellTimer() { if (--tmpDepth == 0) tmpCellNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count(); } };
 static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsigned seed, int cx, int cy, int cz, int band = 0) {
     const CaveCellKey key{ seed, cx, cy, cz, f.caveEpoch, f.caveBaked(), band };
     CaveCache::Shard& sh = Caves().shards[CaveCellHash{}(key) % 32];
@@ -1876,6 +1879,7 @@ static std::shared_ptr<const CaveCellData> CaveCell(const PlanetField& f, unsign
         std::lock_guard<std::mutex> lock(sh.m);
         if (auto it = sh.map.find(key); it != sh.map.end()) return it->second;
     }
+    TmpCellTimer tmpTimer;
     auto data = std::make_shared<CaveCellData>();
     std::vector<CaveSeg>* segs = &data->segs;
     std::mt19937 rng((unsigned)(CaveCellHash{}(key) ^ 0x9E3779B9u));
