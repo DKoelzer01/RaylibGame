@@ -1691,11 +1691,20 @@ TEST(S0World, ADigReachesTheWindowWholeAtAFixedTick) {
         Dig(a, Ground(a, kMid + 8, kMid), 6.0f);
         w.TerrainEdited(a, Ground(a, kMid + 8, kMid), 6.0f);
         ASSERT_GT(w.waitingBlocks(), 4);
+        double worstMs = 0; // of the main thread's Step, a frame apart as in the game: printed, not checked
+        auto frame = [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
+            w.Step(a, start, 0.025);
+            worstMs = std::max(worstMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            w.Wait();
+        };
         for (int tick = 1; tick <= s0world::kEditTicks; ++tick) {
-            Lockstep(w, a, start);
+            frame();
             ASSERT_EQ(beds(), was) << tick;
         }
-        Lockstep(w, a, start);
+        frame();
+        printf("s0 dig: %d columns, %d ticks from the edit, worst Step %.2f ms\n", w.editSends().columns, w.editSends().ticks, worstMs);
         int lowered = 0;
         const std::vector<float> is = beds();
         for (size_t k = 0; k < is.size(); ++k) lowered += is[k] < was[k] - 0.5f;
