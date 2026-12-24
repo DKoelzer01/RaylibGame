@@ -691,11 +691,10 @@ Site FindGateSite(const PlanetField& pf, Vector3 start, const std::string& body)
 }
 Site GateSite(const PlanetField& pf, Vector3 start, const std::string& body) {
     if (body != "terra" || sets.empty()) return Site{};
-    static std::unordered_map<uint64_t, Site> cache; // every tile's check asks for it
-    const uint64_t key = ((uint64_t)pf.terrainSeed() * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)(uint32_t)(int32_t)(start.x * 1e6f) * 31 + (uint64_t)(uint32_t)(int32_t)(start.z * 1e6f));
-    auto it = cache.find(key);
-    if (it == cache.end()) it = cache.emplace(key, FindGateSite(pf, start, body)).first;
-    return AsBuilt(it->second, body, kGateTile);
+    // Every tile's check asks for it. Per field, land and bake (#5842: a later world with the same seed and start read
+    // the first one's site), as RiftPairSites.
+    static std::map<std::tuple<uint32_t, bool, float, float, float>, Site> cache;
+    return AsBuilt(SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), start.x, start.y, start.z), [&] { return FindGateSite(pf, start, body); }), body, kGateTile);
 }
 // (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
 // is "ruin", on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
