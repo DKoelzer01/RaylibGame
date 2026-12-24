@@ -25,6 +25,7 @@
 #include <map>
 #include <unordered_map>
 #include <string>
+#include <vector>
 
 
 // (terrainTool: the local PlayerSession's, src/space/playersession.cpp, #313)
@@ -150,19 +151,30 @@ static bool PartInFront(Scene& world, Vector3 dir, const TerrainHit& h) {
 
 // The bucket in hand (Plan 4, F5): empty, it scoops 1 m^3 from the first water along the view within
 // reach (static or flowing); full, it pours where you look. Uses the aim of the last TerrainTool_Update.
-// (#836) The off hand's bucket, used where the player aims (the off-hand key) while the main hand holds something else.
-// Its own bucket is the one used: other stacks of it are set aside for the action. What it turns into (a water bucket,
-// an empty bucket, another fluid's bucket) goes back into the off hand.
-bool TerrainTool_BucketFromOffHand(Scene& world) {
+// (#4176) The S0 window decides a scoop or a pour in its next step: what the bucket is waiting for.
+struct BucketWait {
+    bool waiting = false, scoop = false, offHand = false;
+    uint64_t body = 0;
+    Vector3 at{};
+};
+static BucketWait gBucketWait;
+static bool gOffHandUse = false; // the bucket in use is the off hand's
+// Water the bucket still owes: refused pours that go back into an empty bucket, and cancelled scoops that go back to
+// where they were taken. Kept until that works (the bucket may have been moved, the player may be away). Not saved.
+struct OwedWater { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
+static int gOwedBuckets = 0;
+static bool gOwedOffHand = false;
+static std::vector<OwedWater> gOwedWater;
+
+// Runs act with the off hand's `off` as the bucket in hand.
+template <class Act> static bool WithOffHand(const std::string& off, Act act) {
     auto& g = inventory.grid();
-    const std::string off = g[Inventory::kOffHand].id;
-    if (off != "bucket" && Fluid::BucketKind(off) < 0) return false;
     std::vector<std::pair<int, InvSlot>> aside;
     for (int i = 0; i < Inventory::kCells; ++i) if (i != Inventory::kOffHand && g[i].id == off) { aside.push_back({ i, g[i] }); g[i] = InvSlot{}; }
     const auto before = inventory.all();
     const std::string held = terrainTool.heldTool;
     terrainTool.heldTool = off;
-    const bool used = TerrainTool_Bucket(world);
+    const bool used = act();
     terrainTool.heldTool = held;
     // What it turned into: the item that grew (into a free cell): back to the off hand, if that is empty now.
     std::string result;
@@ -174,9 +186,79 @@ bool TerrainTool_BucketFromOffHand(Scene& world) {
     return used;
 }
 
+// (#836) The off hand's bucket, used where the player aims (the off-hand key) while the main hand holds something else.
+// Its own bucket is the one used: other stacks of it are set aside for the action. What it turns into (a water bucket,
+// an empty bucket, another fluid's bucket) goes back into the off hand.
+bool TerrainTool_BucketFromOffHand(Scene& world) {
+    const std::string off = inventory.grid()[Inventory::kOffHand].id;
+    if (off != "bucket" && Fluid::BucketKind(off) < 0) return false;
+    gOffHandUse = true;
+    const bool used = WithOffHand(off, [&] { return TerrainTool_Bucket(world); });
+    gOffHandUse = false;
+    return used;
+}
+
+static bool ScoopDone(bool got) { // true: a bucket took the water
+    const bool filled = got && inventory.remove("bucket", 1);
+    if (filled) {
+        inventory.add("water_bucket", 1);
+        terrainTool.heldTool = "water_bucket";
+        PlayerCue_Play(PlayerCue::WaterScoop);
+        Toast("Bucket filled (1 m^3): RMB pours it");
+        if (terrainTool.swapHeld) terrainTool.swapHeld("bucket", "water_bucket", "scoop");
+    } else Toast("Not enough water here");
+    return filled;
+}
+
+// An empty bucket takes back a refused pour. false: none to be had (or no room for the full one).
+static bool RefillBucket() {
+    if (!inventory.remove("bucket", 1)) return false;
+    if (inventory.addAmount("water_bucket", 1) > 0) { inventory.add("bucket", 1); return false; }
+    if (terrainTool.heldTool == "bucket") terrainTool.heldTool = "water_bucket";
+    if (terrainTool.swapHeld) terrainTool.swapHeld("bucket", "water_bucket", "scoop");
+    return true;
+}
+
+static void PayOwed() {
+    if (gOwedBuckets > 0) {
+        const bool off = gOwedOffHand && inventory.grid()[Inventory::kOffHand].id == "bucket";
+        if (off ? WithOffHand("bucket", RefillBucket) : RefillBucket()) --gOwedBuckets;
+    }
+    for (OwedWater& w : gOwedWater) {
+        Planetoid* body = Planetoid::find(w.body);
+        if (!body) continue;
+        const int64_t added = factorywater::Pour(*body, w.at, w.um, 1);
+        if (added != factorywater::kNotS0) w.um -= added;
+    }
+    gOwedWater.erase(std::remove_if(gOwedWater.begin(), gOwedWater.end(), [](const OwedWater& w) { return w.um <= 0; }), gOwedWater.end());
+}
+
+// Once a frame: the window's answer to a scoop or a pour, and what is still owed.
+static void PollBucket() {
+    PayOwed();
+    if (!gBucketWait.waiting) return;
+    Planetoid* body = Planetoid::find(gBucketWait.body);
+    if (!body) { gBucketWait.waiting = false; return; }
+    const int64_t um = gBucketWait.scoop ? factorywater::Scoop(*body, gBucketWait.at) : factorywater::Tip(*body, gBucketWait.at);
+    if (um == factorywater::kPending) return;
+    gBucketWait.waiting = false;
+    if (gBucketWait.scoop) {
+        auto finish = [&] { return ScoopDone(um > 0 && inventory.count("bucket") > 0); };
+        const bool off = gBucketWait.offHand && inventory.grid()[Inventory::kOffHand].id == "bucket"; // still there
+        // no bucket to put it in any more: the water goes back
+        if (!(off ? WithOffHand("bucket", finish) : finish()) && um > 0) gOwedWater.push_back({ body->id, gBucketWait.at, um });
+    } else if (um == 0) { // refused: the water is still the player's
+        Toast("No room to pour here");
+        ++gOwedBuckets;
+        gOwedOffHand = gBucketWait.offHand;
+    }
+    PayOwed();
+}
+
 bool TerrainTool_Bucket(Scene& world) {
     Planetoid* bodyP = player.nearest ? player.nearest : (hasHit ? hit.planetoid : nullptr); // nearest is set by the next update after a teleport
     if (!bodyP || (terrainTool.heldTool != "bucket" && Fluid::BucketKind(terrainTool.heldTool) < 0)) return false;
+    if (gBucketWait.waiting) return true;
     const Vector3 dir = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
     {
     Planetoid& body = *bodyP;
@@ -211,14 +293,8 @@ bool TerrainTool_Bucket(Scene& world) {
             found = true;
             const Vector3 at = body.toLocal(q);
             const int64_t um = factorywater::Scoop(body, at); // (#5768) S0's water first
-            const bool got = um == factorywater::kNotS0 ? Fluid::Take(body, at, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0;
-            if (got && inventory.remove("bucket", 1)) {
-                inventory.add("water_bucket", 1);
-                terrainTool.heldTool = "water_bucket";
-                PlayerCue_Play(PlayerCue::WaterScoop);
-                Toast("Bucket filled (1 m^3): RMB pours it");
-                if (terrainTool.swapHeld) terrainTool.swapHeld(from, "water_bucket", "scoop");
-            } else Toast("Not enough water here");
+            if (um == factorywater::kPending) gBucketWait = { true, true, gOffHandUse, body.id, at };
+            else ScoopDone(um == factorywater::kNotS0 ? Fluid::Take(body, at, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0);
         }
         if (!found) Toast("No water within reach");
     } else if (!hasHit) {
@@ -230,6 +306,8 @@ bool TerrainTool_Bucket(Scene& world) {
         // (#5768) S0 takes water only; other kinds stay in the old sim.
         const int64_t um = poured == 0 ? factorywater::Tip(*hit.planetoid, at) : factorywater::kNotS0;
         if (um == 0) { Toast("No room to pour here"); return true; }
+        // pending: poured as far as the player sees; PollBucket gives it back if the window refuses it
+        if (um == factorywater::kPending) gBucketWait = { true, false, gOffHandUse, hit.planetoid->id, at };
         if (um == factorywater::kNotS0) Fluid::Pour(*hit.planetoid, at, 1.0f, poured);
         ParticleBurst splash;
         splash.kind = ParticleKind::Splash; splash.color = poured > 0 ? Color{ 255, 140, 40, 230 } : Color{ 150, 190, 235, 220 };
@@ -250,6 +328,7 @@ static bool HitOre();
 static void SetToolSphere(const Scene& world); // (#1089) below
 void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     PROFILE_FUNCTION();
+    PollBucket();
     const Vector3 dir = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
     // (#1573, user) A weapon in hand (knife, sword, greatsword, spear, mace: weapon_*) is for fighting only: no aim at the
     // ground, so no dig / place / till / chop and no preview; LMB / RMB are combat's. Tools (the axe included) keep theirs.
@@ -1149,6 +1228,9 @@ bool TerrainTool_TestFillOffHand() {
 void TerrainTool_ForgetWorld() {
     hit = TerrainHit{}; hasHit = false; digging = adding = false; gToolSphere = ToolSphereHint{}; // (#1089: never a freed body)
     hasPlant = false; plantHit = PlantHit{}; plantBody = nullptr; chopId = 0; chopWork = 0.0f;
+    gBucketWait = {};
+    gOwedBuckets = 0;
+    gOwedWater.clear();
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1188,5 +1270,64 @@ TEST(PlantDrops, FelledWildTreeDropsExactlyOneSapling) {
     }
     EXPECT_EQ(saplings, 1);
     EXPECT_EQ(logs, 3); // the log drop is unchanged
+}
+
+namespace {
+    int64_t gFakeBucket = 0, gFakePoured = 0; // what the window answers, and what it took back
+    bool gFakeAway = false;
+    int64_t BucketFakePour(const Planetoid&, Vector3, int64_t um, uint64_t) {
+        if (gFakeAway) return factorywater::kNotS0;
+        gFakePoured += um;
+        return um;
+    }
+    int64_t BucketFakeAnswer(const Planetoid&, Vector3) { return gFakeBucket; }
+    const factorywater::S0Side kBucketFake = { nullptr, BucketFakePour, nullptr, BucketFakeAnswer, BucketFakeAnswer };
+
+    struct BucketRig {
+        Planetoid body{ "bucket", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f };
+        BucketRig() {
+            TerrainTool_ForgetWorld();
+            inventory.clear();
+            factorywater::SetS0Side(&kBucketFake);
+            gFakeBucket = factorywater::kPending;
+            gFakePoured = 0;
+            gFakeAway = false;
+        }
+        ~BucketRig() {
+            factorywater::SetS0Side(nullptr);
+            TerrainTool_ForgetWorld();
+            inventory.clear();
+        }
+    };
+}
+
+TEST(S0Bucket, ARefusedPourAfterTheBucketMovedMakesNoWater) { // (#4176)
+    BucketRig rig;
+    gBucketWait = { true, false, false, rig.body.id, {} }; // the pour is pending and the empty bucket has been put away
+    PollBucket();
+    gFakeBucket = 0; // refused
+    PollBucket();
+    PollBucket();
+    EXPECT_EQ(inventory.count("water_bucket"), 0) << "no bucket to put it in";
+    inventory.add("bucket", 1);
+    PollBucket();
+    PollBucket();
+    EXPECT_EQ(inventory.count("water_bucket"), 1);
+    EXPECT_EQ(inventory.count("bucket"), 0);
+}
+
+TEST(S0Bucket, ACancelledScoopWaitsUntilTheWindowTakesItsWaterBack) { // (#4176)
+    BucketRig rig;
+    gBucketWait = { true, true, false, rig.body.id, {} }; // no bucket any more
+    gFakeBucket = factorywater::kUmPerM3;
+    gFakeAway = true; // the player left the window
+    PollBucket();
+    PollBucket();
+    EXPECT_EQ(gFakePoured, 0);
+    gFakeAway = false;
+    PollBucket();
+    PollBucket();
+    EXPECT_EQ(gFakePoured, factorywater::kUmPerM3);
+    EXPECT_EQ(inventory.count("water_bucket"), 0);
 }
 #endif

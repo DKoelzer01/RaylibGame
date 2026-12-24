@@ -474,7 +474,7 @@ static float FluidGravityScale(const Planetoid& b) {
 }
 std::unordered_map<uint64_t, std::shared_ptr<const PartSolid>> partSnaps; // per body (main thread): its plots' solid cells (#391)
 
-struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; int period = 0, on = 0, offset = 0; }; // period/on/offset: a periodic source (#164); 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s); fluid = the kind; seq: a take's number
+struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; int period = 0, on = 0, offset = 0; std::function<int(Vector3)> column{}; uint64_t tag = 0; }; // period/on/offset: a periodic source (#164); 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s), 4 hand water over to S0 (column, tag); fluid = the kind; seq: a take's number
 // Takes promised but not yet in the published snapshot (#1677): Take reads the snapshot, so two takes from one small pool
 // before the next publish were both credited in full (water made from nothing). Each take reserves its amount here until
 // the step that applied it has published (cmdMx).
@@ -522,6 +522,7 @@ long long dbgDown = 0, dbgSide = 0, dbgSrc = 0, dbgLevel = 0; // tests: changes 
 // Main thread <-> job.
 std::mutex cmdMx;
 std::vector<Command> commands;
+std::vector<Fluid::Handed> handedOver; // (#4176) under cmdMx
 std::atomic<bool> running{ false };
 std::atomic<int> speed{ 1 };
 double accum = 0.0;
@@ -1286,6 +1287,34 @@ void ApplyCommand(const Command& c) {
                     for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
                         if (Brick* b = s->find(bi, bj, bk); b && b->ready) { b->ready = false; b->hashDirty = true; b->keepFill = true; b->displace = b->displace || c.m3 > 0.0f; s->pending.push_front(b); }
         }
+        return;
+    }
+    if (c.kind == 4) {
+        // (#4176) Hand-over to S0: once every brick of the body is classified (as a pour waits).
+        for (const auto& s : sites)
+            if (s->body == c.body && !s->pending.empty()) { std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; }
+        std::map<int, Fluid::Handed> moved; // by column key, so the order is no hash map's
+        for (const auto& s : sites) {
+            if (s->body != c.body) continue;
+            for (const auto& kv : s->bricks) {
+                Brick& b = *kv.second;
+                if (!b.ready) continue;
+                for (int i = 0; i < B3; ++i) {
+                    if (b.fill[i] == 0 || (b.flags[i] & (kSolid | kSource | kSink)) || CellKind(b.flags[i]) != 0) continue;
+                    const Vector3 at = s->cellCentre(b.bi * B + i % B, b.bj * B + i / B % B, b.bk * B + i / (B * B));
+                    const int key = c.column(at);
+                    if (key < 0) continue;
+                    Fluid::Handed& h = moved[key];
+                    h = { c.body, c.tag, key, at, h.units + b.fill[i] };
+                    ledgerUnits[kLedgerTaken] += b.fill[i];
+                    b.fill[i] = 0;
+                    b.cpuDirty = true;
+                    Touch(&b);
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(cmdMx);
+        for (const auto& kv : moved) handedOver.push_back(kv.second);
         return;
     }
     if (c.kind == 3) {
@@ -3444,7 +3473,7 @@ void Fluid::Reset() {
     sites.clear();
     refs.clear();
     stepCount = 0;
-    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); pendingTakes.clear(); } // (#1677) no reservations into a new world
+    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); pendingTakes.clear(); handedOver.clear(); } // (#1677) no reservations into a new world
     takesApplied.clear();
     {
         std::lock_guard<std::mutex> p(pubMx);
@@ -3562,6 +3591,19 @@ float Fluid::Pour(Planetoid& body, Vector3 local, float m3, int kind) {
     std::lock_guard<std::mutex> c(cmdMx);
     commands.push_back({ 2, body.id, local, 1.0f, m3, kind });
     return m3;
+}
+
+void Fluid::HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3)> column) {
+    std::lock_guard<std::mutex> c(cmdMx);
+    Command cmd{ 4, body, {}, 0.0f, 0.0f };
+    cmd.column = std::move(column);
+    cmd.tag = tag;
+    commands.push_back(std::move(cmd));
+}
+
+std::vector<Fluid::Handed> Fluid::TakeHandedOver() {
+    std::lock_guard<std::mutex> c(cmdMx);
+    return std::exchange(handedOver, {});
 }
 
 float Fluid::PourDropped() { return (float)(pourDroppedUnits.load() * (double)WaterField::CellVolume() / 255.0); }
