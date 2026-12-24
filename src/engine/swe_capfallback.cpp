@@ -153,6 +153,12 @@ TEST(SweCapFallback, RoofedTunnelHoldsBedToRoof) {
     EXPECT_GT(t.held(), TunnelRun::kRoomUm * 99 / 100) << "and the tunnel fills";
     EXPECT_EQ(t.h->totalUm(), start) << "what does not fit stays in the lake";
     EXPECT_EQ(t.h->massErrorUm(), 0);
+    // the roof over one column at the lake dug away: that one rises to the lake, the others stay under theirs
+    t.h->setColumns({ { TunnelRun::kLakeEnd, 7, { { 0, kM } } } });
+    for (int n = 0; n < 40 * 60; ++n) t.h->tick();
+    EXPECT_NEAR((double)t.h->columnWaterUm(TunnelRun::kLakeEnd, 7), (double)(t.h->columnWaterUm(2, 2) + 2 * kM), 0.05 * kM);
+    EXPECT_EQ(t.h->columnWaterAboveUm(TunnelRun::kLakeEnd + 1, 7, 4 * kM), 0);
+    EXPECT_EQ(t.h->totalUm(), start);
 }
 
 }  // namespace

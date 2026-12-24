@@ -538,6 +538,7 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
             kb2[q] = terr.groundK(i, j);
             kl2[q] = terr.lidK(i, j);
             g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
+            g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(q), kNoLidUm));
         }
     hashBeds();
 }

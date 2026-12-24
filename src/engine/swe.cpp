@@ -149,6 +149,19 @@ void Grid::setBedUm(int i, int j, int32_t bedUm) {
     wake(i, j);
 }
 
+void Grid::setLidUm(int i, int j, int32_t lidUm) {
+    if (lidUm == this->lidUm(i, j)) return;
+    if (lid.empty()) {
+        lid.assign(h.size(), kNoLidUm);
+        inSum.assign(h.size(), 0);
+        roofT.assign(active.size(), 0);
+    }
+    lid[idx(i, j)] = lidUm;
+    // the faces of the column: its tile's, and its east and north neighbours' tiles own two of them
+    roofT[tileOf(i, j)] = roofT[tileOf(std::min(i + 1, cfg.nx - 1), j)] = roofT[tileOf(i, std::min(j + 1, cfg.ny - 1))] = 1;
+    wake(i, j);
+}
+
 void Grid::setDepthUm(int i, int j, int32_t depthUm) {
     if (depthUm < 0) depthUm = 0;
     size_t k = idx(i, j);
@@ -259,6 +272,7 @@ void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj)
             const size_t k = idx(i + di, j + dj), a = o.idx(i + si, j + sj);
             b[k] = o.b[a];
             h[k] = o.h[a];
+            setLidUm(i + di, j + dj, o.lid.empty() ? kNoLidUm : o.lid[a]);
             wake(i + di, j + dj);
             fed[k] = o.fed[a];                     // (#4903) a copy feeds nothing
         }
@@ -767,11 +781,13 @@ void Grid::passOutflow(int t) {
     SWE_TILE_BOUNDS(t);
     (void)fx1; (void)fy1;
     const size_t sx = (size_t)cfg.nx + 1;
+    const bool roofs = !roofT.empty() && roofT[t];
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < x1; ++i) {
             int64_t w = tx[(size_t)j * sx + i], e = tx[(size_t)j * sx + i + 1];
             int64_t s = ty[(size_t)j * cfg.nx + i], nn = ty[(size_t)(j + 1) * cfg.nx + i];
             outSum[idx(i, j)] = (w < 0 ? -w : 0) + (e > 0 ? e : 0) + (s < 0 ? -s : 0) + (nn > 0 ? nn : 0);
+            if (roofs) inSum[idx(i, j)] = (w > 0 ? w : 0) + (e < 0 ? -e : 0) + (s > 0 ? s : 0) + (nn < 0 ? -nn : 0);
         }
 }
 
@@ -796,6 +812,26 @@ void Grid::passTransfer(int t) {
             r = 0;
         }
     };
+    // (#6073) the same for a taker with a lid: what flows in is scaled to the room under it, whatever its giver had to spare (the
+    // smaller of the two transfers counts). A full column's faces carry nothing inward, not even a speed. was: the face's
+    // velocity before this substep. A face that stops here keeps its tile awake once more: from rest it may turn the other way.
+    const bool roofs = !roofT.empty() && roofT[t];
+    auto fit = [&](const FaceNew& raw, int32_t rawT, int64_t& q, int64_t& u, int32_t& T, int16_t& r, size_t taker, int64_t was) {
+        if (raw.u == 0) return;
+        const int64_t room = roomUm(taker), want = inSum[taker];
+        if (room > 0) {
+            if (want <= room || rawT == 0) return;
+            const int32_t fits = (int32_t)DivI128((i128)rawT * room, want);
+            if (Abs64(fits) >= Abs64(T)) return;
+            T = fits;
+            q = (int64_t)DivI128((i128)raw.q * room, want);
+            u = (int64_t)DivI128((i128)raw.u * room, want);
+        } else T = 0;
+        r = 0;
+        if (T != 0) return;
+        q = u = 0;
+        any |= was != 0;
+    };
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < fx1; ++i) {
             size_t f = (size_t)j * sx + i;
@@ -804,7 +840,10 @@ void Grid::passTransfer(int t) {
             int32_t T = tx[f];
             if (i == 0) { if (T != 0) limit(q, u, T, rx[f], idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
             else if (i == nx) { if (T != 0) limit(q, u, T, rx[f], idx(nx - 1, j)); left += T > 0 ? T : 0; }
-            else if (T != 0) limit(q, u, T, rx[f], T > 0 ? idx(i - 1, j) : idx(i, j));
+            else {
+                if (T != 0) limit(q, u, T, rx[f], T > 0 ? idx(i - 1, j) : idx(i, j));
+                if (roofs) fit(r, tx[f], q, u, T, rx[f], r.u > 0 ? idx(i, j) : idx(i - 1, j), ux[f]);
+            }
             qx[f] = q;
             ux[f] = u;
             tx[f] = T;
@@ -818,7 +857,10 @@ void Grid::passTransfer(int t) {
             int32_t T = ty[f];
             if (j == 0) { if (T != 0) limit(q, u, T, ry[f], idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
             else if (j == ny) { if (T != 0) limit(q, u, T, ry[f], idx(i, ny - 1)); left += T > 0 ? T : 0; }
-            else if (T != 0) limit(q, u, T, ry[f], T > 0 ? idx(i, j - 1) : idx(i, j));
+            else {
+                if (T != 0) limit(q, u, T, ry[f], T > 0 ? idx(i, j - 1) : idx(i, j));
+                if (roofs) fit(r, ty[f], q, u, T, ry[f], r.u > 0 ? idx(i, j) : idx(i, j - 1), uy[f]);
+            }
             qy[f] = q;
             uy[f] = u;
             ty[f] = T;
@@ -918,6 +960,7 @@ void Grid::applySponge() {
         int64_t dh = MulQ32(s.hRef - d * 65536, fQ) / 65536;
         if (dh < -d) dh = -d;
         if (d + dh > INT32_MAX) dh = INT32_MAX - d;
+        if (dh > 0 && !lid.empty()) dh = std::min(dh, roomUm(k));
         if (dh != 0) {
             d += dh;
             h[k] = (int32_t)d;
@@ -952,6 +995,10 @@ void Grid::applySources() {
         int64_t dh = s.accMm3Us / unit;
         s.accMm3Us -= dh * unit;
         int32_t& d = h[(size_t)s.col];
+        if (dh > 0 && !lid.empty() && dh > roomUm((size_t)s.col)) {   // (#6073) under a lid: no more than fits, and none is owed
+            dh = roomUm((size_t)s.col);
+            s.accMm3Us = 0;
+        }
         if (dh >= 0) {
             d = (int32_t)std::min<int64_t>(INT32_MAX, d + dh);
             led.sourced += dh;
@@ -1466,6 +1513,85 @@ TEST(SweThreads, HashIndependentOfThreadsTilesAndSleep) {
     EXPECT_EQ(ThreadScene(&js, 16, false, nullptr), ref) << "sleep off";
     std::printf("[ swe ] thread scene: hash %016llx, %d of %d tiles awake at the end\n", (unsigned long long)ref, awake,
                 ((96 + 15) / 16) * ((80 + 15) / 16));
+}
+
+// ---- (#6073) columns with a lid ----
+// Random beds, lids over a third of the columns, lakes, a source and a sink: no lidded column over its lid after any substep, mass
+// exact, and the same state for any tile size, thread count and with sleep off.
+struct RoofRun { uint64_t hash = 0; int64_t over = 0, mass = 0, full = 0; };
+RoofRun RunRoofs(int tile, bool sleep, JobSystem* js) {
+    Config c = Cfg(70, 53, 1000);
+    c.tileSize = tile; c.sleep = sleep;
+    Grid g(c);
+    g.setJobs(js);
+    RandomBed(g, 6073, 0, 3000000);
+    Lcg r(77);
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) {
+            const bool roofed = r.range(0, 2) == 0;
+            const int32_t head = r.range(0, 1500000);
+            if (roofed) g.setLidUm(i, j, g.bedUm(i, j) + head);
+            else if (i < 35) g.setDepthUm(i, j, std::max(0, 5000000 - g.bedUm(i, j)));
+        }
+    g.setSourceMm3s(50, 20, 2000000000);
+    g.setSourceMm3s(10, 40, -1000000000);
+    RoofRun out;
+    for (int n = 0; n < 2400; ++n) {
+        g.step(25000);
+        out.mass = std::max<int64_t>(out.mass, std::llabs(g.massErrorUm()));
+        out.full = 0;
+        for (int j = 0; j < g.ny(); ++j)
+            for (int i = 0; i < g.nx(); ++i) {
+                if (g.lidUm(i, j) == kNoLidUm) continue;
+                out.over = std::max(out.over, g.surfaceUm(i, j) - g.lidUm(i, j));
+                out.full += g.surfaceUm(i, j) == g.lidUm(i, j);
+            }
+    }
+    out.hash = g.stateHash();
+    return out;
+}
+
+TEST(SweRoof, NeverOverTheLidAnySplit) {
+    const RoofRun a = RunRoofs(16, true, nullptr);
+    EXPECT_EQ(a.over, 0);
+    EXPECT_EQ(a.mass, 0);
+    EXPECT_GT(a.full, 100) << "the lids are reached";
+    JobSystem js(3);
+    EXPECT_EQ(RunRoofs(16, false, nullptr).hash, a.hash) << "sleep off";
+    EXPECT_EQ(RunRoofs(8, true, nullptr).hash, a.hash) << "tile 8";
+    EXPECT_EQ(RunRoofs(16, true, &js).hash, a.hash) << "4 threads";
+}
+
+// A row of columns: a lake, a full tunnel, and at its far end a lower pool or rock. Water goes through to the pool; at a dead end
+// everything comes to rest and sleeps, the tunnel full to its lid and the lake above it. Taking the lids off lets it rise.
+TEST(SweRoof, FullTunnelPassesWaterOrSleeps) {
+    for (const bool pool : { true, false }) {
+        Grid g(Cfg(48, 1, 1000));
+        for (int i = 0; i < 48; ++i) {
+            const bool tun = i >= 16 && i < 32;
+            g.setBedUm(i, 0, i >= 32 && !pool ? 9000000 : 0);
+            if (tun) g.setLidUm(i, 0, 1000000);
+            g.setDepthUm(i, 0, i < 16 ? 4000000 : tun ? 1000000 : 0);
+        }
+        const int64_t start = g.totalUm();
+        for (int n = 0; n < 40 * 600; ++n) {
+            g.step(25000);
+            for (int i = 16; i < 32; ++i) ASSERT_LE(g.depthUm(i, 0), 1000000) << "step " << n << " column " << i;
+        }
+        EXPECT_EQ(g.totalUm(), start);
+        std::printf("[ roof ] %s: lake %.3f m, tunnel end %.3f m, past it %.3f m, %d tiles awake\n", pool ? "pool" : "dead end",
+                    HOf(g, 2), HOf(g, 31), HOf(g, 40), g.awakeTiles());
+        if (pool) {
+            EXPECT_GT(g.depthUm(40, 0), 1000000) << "the pool fills through the tunnel";
+            continue;
+        }
+        EXPECT_EQ(g.awakeTiles(), 0);
+        for (int i = 16; i < 32; ++i) EXPECT_EQ(g.depthUm(i, 0), 1000000);
+        for (int i = 16; i < 32; ++i) g.setLidUm(i, 0, kNoLidUm);
+        for (int n = 0; n < 40 * 600; ++n) g.step(25000);
+        EXPECT_NEAR(HOf(g, 31), 2.5, 0.05);
+        EXPECT_EQ(g.totalUm(), start);
+    }
 }
 
 // Sleep: a local disturbance in a big lake at rest wakes only the tiles the wave has reached.
