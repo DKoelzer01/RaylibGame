@@ -206,7 +206,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
         if (up.depthUm < cfg.wetUm || uu <= 0) return;
         const int64_t db = up.surfUm() - dn.surfUm();      // the fall: to the water (or bed) below, over a ledge
         // G2: x = u sqrt(2 db / g) > throw dx  <=>  u^2 2 db 100 > 981 throw^2 dx^2 (u mm/s, db um, dx mm, throw o/oo)
-        if (db > cfg.fallDropUm && dn.bedUm < up.bedUm && (int64_t)up.depthUm * uu > cfg.fallMinQE9 &&
+        if (db > cfg.fallDropUm && up.depthUm >= cfg.fallMinDepthUm && dn.bedUm < up.bedUm && (int64_t)up.depthUm * uu > cfg.fallMinQE9 &&
             (__int128)uu * uu * 2 * db * 100 > (__int128)981 * cfg.throwPermilleDx * cfg.throwPermilleDx * cfg.cellMm * cfg.cellMm) {
             why |= WhyG2;
         }
@@ -1966,6 +1966,9 @@ TEST(SweTier, TriggersOnMadeUpColumns) {
             const TierDecision d = Step(m, t, f);
             EXPECT_EQ(d.promote.size(), t == 9 ? 1u : 0u) << t;
         }
+        k.fallMinDepthUm = 250000;                                  // 0.2 m at the lip is too thin now
+        TierMask thin(32, 16, k);
+        for (int t = 0; t < 10; ++t) EXPECT_TRUE(Step(thin, t, f).promote.empty()) << t;
         TierMask e(32, 16, k);                                      // an edit there does not wait
         e.receiveEvent(0, 20, 5, 20, 5, 0);
         EXPECT_FALSE(Step(e, 0, f).promote.empty());

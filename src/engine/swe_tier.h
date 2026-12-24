@@ -14,7 +14,7 @@
 // - Promote (2D -> 3D), per tile; a triggering tile also promotes its 8 neighbours (halo, "refine early"):
 //     G1 roof: a wet column with freeboard under its lid < 0.5 m (and depth >= min(0.5 m, half the headroom))
 //     G2 fall: a face where the bed steps down and the water below lies > 1 m under the upwind surface, the throw u sqrt(2 db / g) > 0.5 dx and
-//        q > 0.05 m^2/s (both tiles), TierConfig::fallTicks in a row
+//        q > 0.05 m^2/s (both tiles), TierConfig::fallTicks in a row, from fallMinDepthUm of water
 //     (K1, K2 skip faces of bed-level sources and of columns full to their lid: a head there, not a surface)
 //     K1 slope: |d eta| / dx > 0.5 on a face of wet columns, the deeper >= 0.5 m, on 3 consecutive ticks
 //     K2 jump: flow from shallow to deep with Fr1 > 3 and dh > 0.5 m
@@ -123,6 +123,7 @@ struct TierConfig {
     // (#4176) G2 in a 2D tile counts once it has lasted this many ticks. Over 1 for rivers: the trough of a wave that runs down
     // rapids meets the rule for 3 to 8 ticks at each step, and the box it opened there held the river up for good
     int fallTicks = 1;
+    int fallMinDepthUm = 0; // and only from water this deep at the lip
     int64_t fallMinQE9 = 50000000; // q > 0.05 m^2/s (depth um * mm/s = 1e-9 m^2/s)
     int slopePermille = 500;
     int slopeTicks = 3;

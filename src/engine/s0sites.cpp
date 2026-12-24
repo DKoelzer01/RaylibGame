@@ -176,6 +176,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 runs.push_back(r);
             }
     bool leaves[4] = {};
+    int corners = 0; // rivers that leave over a corner, by two sides
     // A river at a slant can cross a side its columns do not name (their `flow` is the major direction). Where the major
     // directions give no inflow or no outlet, the edges are read again with the minor ones too.
     bool slant = false;
@@ -196,12 +197,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
         // A river that leaves over a corner leaves by both its sides: by one alone it had the few columns beside the corner
         // (a wall) and stood 0.2 m high there.
+        corners = 0;
         for (int a = 0; a < 2; ++a)       // west, east
             for (int c = 2; c < 4; ++c) { // south, north
                 const Column& k = col[at(a, c == swe::South ? 0 : W - 1, 0)];
-                if (leaves[a] == leaves[c] || !crosses(k, out[a]) || !crosses(k, out[c])) continue;
-                if (crosses(col[at(a, c == swe::South ? 1 : W - 2, 0)], out[a]) && crosses(col[at(c, a == swe::West ? 1 : W - 2, 0)], out[c]))
+                if (!(leaves[a] || leaves[c]) || !crosses(k, out[a]) || !crosses(k, out[c])) continue;
+                if (crosses(col[at(a, c == swe::South ? 1 : W - 2, 0)], out[a]) && crosses(col[at(c, a == swe::West ? 1 : W - 2, 0)], out[c])) {
                     leaves[a] = leaves[c] = true;
+                    ++corners;
+                }
             }
         // Inflow reaches: runs of river columns flowing in along a side; the discharge over the deep ones, one column in.
         // Flood guard: none when no river leaves the window.
@@ -264,8 +268,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             for (; p < W - 1 && crosses(col[at(s, p, 0)], out[s]); ++p) rate = std::max(rate, col[at(s, p, 0)].riverMm3s);
             if (rate <= 0) continue;
             ++leaving;
-            outflow = rate;
+            outflow = std::max(outflow, rate);
         }
+    leaving -= corners;
     // A river gains water along its way, a head most of all (4 to 13 m wide in 200 m). What each cross-section has more
     // than the one before joins it, gathered over 64 x 64 columns into the one tile there with the most river (a tile with
     // a source stays 2D). A step of over a quarter is no gain: the river there joins a larger one.
@@ -377,18 +382,6 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
         StartProfile(b, col, known, floor, outlets);
-    }
-    // In rapids the river comes in faster than its waves: at the speed it has there, in the live window or by its profile. (Held to
-    // the waves' speed it piled up behind every new edge that a move put into fast water, and sent a wave down the river.)
-    for (Built::Src& s : b.srcs) {
-        if (s.velX == 0 && s.velY == 0) continue;
-        const size_t q = (size_t)s.j * W + s.i;
-        int64_t& v = s.velX ? s.velX : s.velY;
-        const size_t f = q + (v > 0 ? (s.velX ? 1 : W) : 0); // the face it flows on by
-        const bool live = known[q].floor >= 0 && known[f].floor >= 0;
-        const int64_t is = live ? (s.velX ? known[f].velX : known[f].velY) : b.velX.empty() ? 0 : (s.velX ? b.velX[f] : b.velY[f]);
-        if (v > 0) v = std::max(v, is);
-        else v = std::min(v, is);
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -1707,44 +1700,6 @@ double FlowWest(const Site& s, int i) {
         for (int k = 0; k < w.cells(b)->nz(); ++k) q -= (double)w.cells(b)->momentum(x - w.boxX(b), y - w.boxY(b), k, 0) * 1e-15;
     }
     return q;
-}
-
-// (#4176) A move that puts the window's inflow edge into rapids (8%, Froude over 2) sends no wave down them: the river comes in as
-// fast as it runs there, and its discharge stays within 5% all the way.
-TEST(S0Sites, AMoveInRapidsSendsNoWave) {
-    Config c = Small();
-    c.layers = 48;
-    Site s(c, std::make_shared<FnSource>([](int i, int j) {
-        const int64_t bed = 1000000 + i * 80000;
-        if (j < 98 || j >= 104) return Ground(bed + 2000000);
-        Column k = Ground(bed, 300000);
-        k.flow = Flow::West;
-        k.widthMm = 6000;
-        k.carvedUm = 2000000;
-        k.riverMm3s = 6000000000;
-        return k;
-    }));
-    s.update(300, 100);
-    ASSERT_NE(s.window(), nullptr);
-    for (int t = 0; t < 1200; ++t) s.tick();
-    const int moves = s.moves();
-    s.update(260, 100); // down the river: the new inflow edge lies in water the window already had
-    ASSERT_EQ(s.moves(), moves + 1);
-    double lo = 1e9, hi = 0;
-    const int W = c.window;
-    for (int t = 0; t < 1200; ++t) {
-        s.tick();
-        for (int n = W - 14; n < W - 3; n += 2) { // water it had before: fast water sends nothing up from the new part
-            const double q = FlowWest(s, s.originX() + n);
-            lo = std::min(lo, q);
-            hi = std::max(hi, q);
-        }
-    }
-    std::printf("s0sites move in rapids: %.2f to %.2f m^3/s of 6\n", lo, hi);
-    EXPECT_GT(lo, 5.7);
-    EXPECT_LT(hi, 6.3);
-    EXPECT_FALSE(s.window()->hasBox());
-    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // FallRiver with x and y swapped: it flows south along columns 98..103

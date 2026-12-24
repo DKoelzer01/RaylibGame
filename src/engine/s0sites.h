@@ -90,6 +90,7 @@ struct Config {
     Config() {
         tier.plainIn2D = true; // rapids and steps under 1 m stay on the 2D grid
         tier.fallTicks = 40;   // so do the steps a wave passes: a fall lasts a second (GUESS; the troughs seen: 0.2 s)
+        tier.fallMinDepthUm = 100000; // nor does a film a few cm thin on a bank's step make a river 3D (GUESS: a tenth of a cell)
     }
     int regionNx = 4096, regionNy = 4096; // multiples of 16
     int layers = 64;                      // cells up from the region's floor, 1 m each
