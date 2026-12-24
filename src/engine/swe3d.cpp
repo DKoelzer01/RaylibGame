@@ -1066,6 +1066,11 @@ void Cells::passLimit(int j) {
             int64_t e = 3 * (vb - vc) - (va - vd);
             if (full && SX() > 0) { const int64_t lim = 4000000ll * SX(); e += Clamp64(4 * (vb - vc) - e, -lim, lim); }
             if (full && SX() == -2 && (vb - vc) * ((va - vb) + (vc - vd)) < 0) e = 4 * (vb - vc);
+            if (full && SX() <= -3) {
+                const bool normal = q == (c - b == 1 ? 0 : 1), z = q == 2;
+                const bool lap = SX() == -3 ? z : SX() == -4 ? !normal : SX() == -5 ? normal : SX() == -6 ? !z && !normal : SX() == -7 ? normal || z : false;
+                if (lap) e = 4 * (vb - vc);
+            }
             m[q] += (int64_t)DivI128((i128)e * w, 1 << kSlabMixShift);
         }
     };

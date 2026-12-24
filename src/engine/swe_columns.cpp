@@ -776,7 +776,7 @@ TEST(SweColumns, AChamberUnderALake) {
             if (b >= 0) { const Cells* c = h->cells(b);
                 for (int k = 0; k < c->nz(); ++k) for (int j = 0; j < c->ny(); ++j) for (int i = 0; i < c->nx(); ++i)
                     if (c->fillUm(i, j, k) > 10000) for (int a = 0; a < 3; ++a) vm = std::max(vm, std::abs(c->velE9(i, j, k, a) * 1e-9)); }
-            std::printf(" | %d s %.3f..%.3f v %.2f", 65 + 5 * w, lo, hi, vm);
+            if (w % 6 == 5) std::printf(" | %d s %.3f..%.3f v %.2f", 65 + 5 * w, lo, hi, vm);
         }
         std::printf("\n");
         EXPECT_NEAR((double)h->columnWaterUm(21, 21), 7e6 - 80e6 / 1936, 100000);
