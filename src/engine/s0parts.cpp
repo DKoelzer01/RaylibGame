@@ -316,7 +316,9 @@ void Tracker::Clear() {
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace {
 
@@ -993,6 +995,35 @@ TEST(S0Openings, AWallIsAWeirAtItsTrueHeight) {
             }
 }
 
+// Under 2 m of water a wall of 1 m, 3 degrees off the grid, lets the flow along it by: a crest's cap is for free weirs. Such a wall
+// changes columns every 19 m, at a face it stands nearly square to: the cap there was a twentieth of a weir's flow.
+TEST(S0Openings, ADrownedTiltedWallStopsNoFlowAlongIt) {
+    constexpr int N = WallPlan::kSide;
+    WallPlan s;
+    s.deg = 3; s.ox = 0.02; s.oy = 0;                     // from column 6 to 7 near the middle
+    s.wall(0);
+    for (Footprint& f : s.cells) f.z1 = 1000000;
+    swe::Config c;
+    c.nx = c.ny = N;
+    swe::Grid g(c);
+    for (int j = 0; j < N; ++j)
+        for (int i = 0; i < N; ++i) {
+            const s0parts::Opening o = s.at(i, j);
+            if (o.isCut) g.setCut(i, j, o.cut);
+            if (Shut(o)) g.setBedUm(i, j, 1000000);
+            g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, 3000000));
+        }
+    for (int j = 1; j < N; ++j)
+        for (int i = 0; i < N; ++i) g.setFaceVelE9(1, i, j, 1000000000);
+    for (int t = 0; t < 4; ++t) g.step(25000);
+    double least = 1e9;
+    for (int j = 4; j < 11; ++j)
+        for (int i = 5; i < 10; ++i) least = std::min(least, (double)g.qyE9(i, j) / g.qyE9(2, j));
+    std::printf("[ dam ] along a drowned wall 3 degrees off the grid: the least face passes %.2f of an open one\n", least);
+    EXPECT_GT(least, 0.4);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
 // 9106, 1: water passes from 3 cm of head on, and none does at 1 cm under the crest.
 TEST(S0Openings, ThreeCentimetresOverACrestPass) {
     for (const double deg : { 0.0, 30.0, 45.0 })
@@ -1022,38 +1053,37 @@ TEST(S0Openings, AFourMetreBreach) {
         }
 }
 
-// Coordinator-5's condition (board 9069), now with the boxes: a breached dam, open and under a deck, 60 s, never stops or goes 3D.
+// Coordinator-5's condition (board 9069), now with the boxes: a breached dam, 60 s, never stops or goes 3D. Under a
+// deck the tile is a roofed place: whole columns as before #6092, known limit (board 9362).
 TEST(S0Openings, ABreachInAHybridNeverShuts) {
-    for (const double deck : { 0.0, 5.0, 3.0 })
-        for (const double deg : kDegs) {
-            DamSite d(deg, 0.37, 0.61);
-            d.wall.wall(1);
-            d.height(5);
-            if (deck > 0) d.wall.deck(deck);
-            d.send();
-            d.fill(4);
-            const std::vector<uint8_t> tiles = d.h->partTiles();
-            bool flowed = false;
-            int stops = 0, begun = -1, boxed = 0;
-            for (int t = 0; t < 2400; ++t) {
-                d.h->tick();
-                int64_t got = 0;                                               // what came through is taken away
-                for (int j = 0; j < kWide; ++j)
-                    for (int i = 0; i < kLen; ++i)
-                        if (d.u(i, j) > 2) got += d.h->takeUm(i, j, d.h->columnWaterUm(i, j));
-                if (got > 0 && begun < 0) begun = t;
-                stops += flowed && got == 0;
-                flowed = got > 0;
-                boxed += d.boxedNearWall() > 0;
-                for (int j = 0; j < kWide; ++j)                                // the far end is kept full
-                    d.h->pourUm(0, j, std::max<int64_t>(0, 4000000 - d.h->columnWaterUm(0, j)));
-            }
-            EXPECT_GE(begun, 0) << deck << " m, " << deg;
-            EXPECT_EQ(stops, 0) << deck << " m, " << deg;
-            EXPECT_EQ(boxed, 0) << deck << " m, " << deg;
-            EXPECT_EQ(d.h->partTiles(), tiles);
-            EXPECT_EQ(d.h->massErrorUm(), 0);
+    for (const double deg : kDegs) {
+        DamSite d(deg, 0.37, 0.61);
+        d.wall.wall(1);
+        d.height(5);
+        d.send();
+        d.fill(4);
+        const std::vector<uint8_t> tiles = d.h->partTiles();
+        bool flowed = false;
+        int stops = 0, begun = -1, boxed = 0;
+        for (int t = 0; t < 2400; ++t) {
+            d.h->tick();
+            int64_t got = 0;                                               // what came through is taken away
+            for (int j = 0; j < kWide; ++j)
+                for (int i = 0; i < kLen; ++i)
+                    if (d.u(i, j) > 2) got += d.h->takeUm(i, j, d.h->columnWaterUm(i, j));
+            if (got > 0 && begun < 0) begun = t;
+            stops += flowed && got == 0;
+            flowed = got > 0;
+            boxed += d.boxedNearWall() > 0;
+            for (int j = 0; j < kWide; ++j)                                // the far end is kept full
+                d.h->pourUm(0, j, std::max<int64_t>(0, 4000000 - d.h->columnWaterUm(0, j)));
         }
+        EXPECT_GE(begun, 0) << deg << " deg";
+        EXPECT_EQ(stops, 0) << deg << " deg";
+        EXPECT_EQ(boxed, 0) << deg << " deg";
+        EXPECT_EQ(d.h->partTiles(), tiles);
+        EXPECT_EQ(d.h->massErrorUm(), 0);
+    }
 }
 
 // A wall goes up in water that is 3D: the boxes round it give it back exactly, before the wall stands; taken away, all as before.
@@ -1086,9 +1116,8 @@ TEST(S0Openings, AWallInWaterThatIs3DTakesItOverExactly) {
     }
 }
 
-// The tiles kept 2D: 4 columns each side of an open wall; not where a roof is, unless a cut column is there. That last one is the
-// case to know (#6092): a room or pipe whose walls stand off the column lines loses its 3D water, one on the lines keeps it.
-TEST(S0Openings, RoofedPlacesKeep3DUnlessAColumnIsCut) {
+// The tiles kept 2D: 4 columns each side of an open wall; not where a roof is, also when its walls stand off the column lines.
+TEST(S0Openings, RoofedPlacesKeep3D) {
     auto room = [](double x) { // 4 x 4 m inside, walls of 1 m, a roof at 3 m; its low corner at x, 4
         DamSite d(0, 0, 0, false);
         d.wall.ox = -WallPlan::kSide / 2; d.wall.oy = -WallPlan::kSide / 2;
@@ -1104,7 +1133,8 @@ TEST(S0Openings, RoofedPlacesKeep3DUnlessAColumnIsCut) {
     };
     const DamSite on = room(20), off = room(20.3);
     EXPECT_EQ(on.h->partTiles()[1], 0) << "on the column lines: 3D as without #6092";
-    EXPECT_EQ(off.h->partTiles()[1], 1) << "off them";
+    EXPECT_EQ(off.h->partTiles()[1], 0) << "off them";
+    EXPECT_EQ(off.h->g.cut(20, 6), swe::Cut{}) << "3D cells know no cuts";
     DamSite d(0, 0, 0);
     d.wall.wall(0);
     d.height(4.9);
@@ -1120,6 +1150,394 @@ TEST(S0Openings, RoofedPlacesKeep3DUnlessAColumnIsCut) {
     for (Footprint& f : d.wall.cells) for (int64_t& x : f.x) x += 4000000;                              // column 44: 4 from the next tile
     d.send();
     EXPECT_EQ(d.h->partTiles(), (std::vector<uint8_t>{ 0, 0, 1, 1 }));
+}
+
+// ---- (#6092, board 9362) roofed places at an angle ----
+namespace {
+
+// Blocks of 0.5 m, the parts of a roofed place or a dam, turned by deg about (cx, cy) on flat ground 2 m up, 64 x 48 columns.
+struct TiltSite {
+    static constexpr int NX = 64, NY = 48, NZ = 14;
+    static constexpr int64_t kBed = 2000000;
+    struct Cell { double u, v; int64_t z0; };
+    std::unique_ptr<swe::Hybrid> h;
+    double deg, cx = 32.3, cy = 23.6;
+    std::vector<Cell> cells;
+    std::vector<uint8_t> in;                       // columns inside: the middle is, and no part stands there
+    std::vector<std::vector<swe::SolidSpan>> whole;  // as s0parts::Tracker::Column gives them
+    std::vector<std::vector<Footprint>> feet;
+    std::vector<double> mid;                       // DamSite::mid
+    explicit TiltSite(double d) : deg(d) {
+        swe::Config c;
+        c.nx = NX; c.ny = NY;
+        swe::TierConfig tc;
+        tc.plainIn2D = true;                       // as s0sites.h
+        swe::Terrain3 t(NX, NY, NZ);
+        for (int j = 0; j < NY; ++j)
+            for (int i = 0; i < NX; ++i) t.setBedUm(i, j, kBed);
+        h = std::make_unique<swe::Hybrid>(c, swe::Config3{}, t, tc);
+    }
+    void toCols(double u, double v, double& x, double& y) const {
+        const double a = deg * 3.14159265358979323846 / 180;
+        x = cx + u * std::cos(a) - v * std::sin(a);
+        y = cy + u * std::sin(a) + v * std::cos(a);
+    }
+    void toWall(double x, double y, double& u, double& v) const {
+        const double a = deg * 3.14159265358979323846 / 180;
+        u = (x - cx) * std::cos(a) + (y - cy) * std::sin(a);
+        v = -(x - cx) * std::sin(a) + (y - cy) * std::cos(a);
+    }
+    void box(double u0, double v0, double u1, double v1, double z0, double z1) {
+        for (double u = u0; u < u1 - 0.01; u += 0.5)
+            for (double v = v0; v < v1 - 0.01; v += 0.5)
+                for (double z = z0; z < z1 - 0.01; z += 0.5) cells.push_back({ u, v, kBed + std::llround(z * 1e6) });
+    }
+    // u 0..lenM, v 0..wideM inside, highM high under a roof; the far end open or shut
+    void hall(double u0, double lenM, double wideM, double highM, bool open) {
+        const double u1 = u0 + lenM, v0 = -wideM / 2, v1 = wideM / 2;
+        box(u0 - 0.5, v0 - 0.5, u1, v0, 0, highM);
+        box(u0 - 0.5, v1, u1, v1 + 0.5, 0, highM);
+        box(u0 - 0.5, v0, u0, v1, 0, highM);
+        if (!open) box(u1, v0 - 0.5, u1 + 0.5, v1 + 0.5, 0, highM);
+        box(u0 - 0.5, v0 - 0.5, u1 + (open ? 0 : 0.5), v1 + 0.5, highM, highM + 0.5);
+        stand();
+        in.assign((size_t)NX * NY, 0);
+        for (size_t q = 0; q < whole.size(); ++q) {
+            double u, v;
+            toWall(q % NX + 0.5, q / NX + 0.5, u, v);
+            in[q] = u > u0 && u < u1 && v > v0 && v < v1 && !whole[q].empty() && whole[q][0].z0Um > kBed;
+        }
+    }
+    void stand() { // whole and feet from the cells
+        whole.assign((size_t)NX * NY, {});
+        feet.assign((size_t)NX * NY, {});
+        for (const Cell& c : cells) {
+            Footprint f;
+            for (int k = 0; k < 4; ++k) {
+                double x, y;
+                toCols(c.u + (k == 1 || k == 2 ? 0.5 : 0.0), c.v + (k >= 2 ? 0.5 : 0.0), x, y);
+                f.x[k] = std::llround(x * 1e6); f.y[k] = std::llround(y * 1e6);
+            }
+            f.z0 = c.z0; f.z1 = c.z0 + 500000;
+            const auto [x0, x1] = std::minmax_element(f.x.begin(), f.x.end());
+            const auto [y0, y1] = std::minmax_element(f.y.begin(), f.y.end());
+            for (int j = 0; j < NY; ++j)
+                for (int i = 0; i < NX; ++i)
+                    if (*x1 > i * 1000000ll - 100000 && *x0 < (i + 1) * 1000000ll + 100000 && *y1 > j * 1000000ll - 100000 && *y0 < (j + 1) * 1000000ll + 100000)
+                        feet[(size_t)j * NX + i].push_back(f);
+            std::vector<size_t> got;
+            for (int a = -1; a <= 1; ++a)
+                for (int b = -1; b <= 1; ++b) {
+                    double x, y;
+                    toCols(c.u + 0.25 + a * 0.24, c.v + 0.25 + b * 0.24, x, y);
+                    if (x < 0 || y < 0 || x >= NX || y >= NY) continue;
+                    const size_t q = (size_t)std::floor(y) * NX + (size_t)std::floor(x);
+                    if (std::find(got.begin(), got.end(), q) == got.end()) { got.push_back(q); whole[q].push_back({ c.z0, c.z0 + 500000 }); }
+                }
+        }
+        for (std::vector<swe::SolidSpan>& s : whole) {
+            std::sort(s.begin(), s.end(), [](const swe::SolidSpan& a, const swe::SolidSpan& b) { return a.z0Um < b.z0Um; });
+            size_t n = 0;
+            for (size_t k = 1; k < s.size(); ++k)
+                if (s[k].z0Um <= s[n].z1Um + 10000) s[n].z1Um = std::max(s[n].z1Um, s[k].z1Um);
+                else s[++n] = s[k];
+            if (!s.empty()) s.resize(n + 1);
+        }
+    }
+    std::vector<swe::ColumnRock> rock(bool cuts) { // cuts: as the wiring will send them; else as today
+        std::vector<swe::ColumnRock> cols;
+        mid.clear();
+        for (size_t q = 0; q < whole.size(); ++q) {
+            double at, along;
+            toWall(q % NX + 0.5, q / NX + 0.5, at, along);
+            mid.push_back(at);
+            if (cuts) {
+                if (feet[q].empty()) continue;
+                const s0parts::Opening o = s0parts::OpeningOf(feet[q], (int)(q % NX), (int)(q / NX), kBed);
+                swe::ColumnRock c{ (int)(q % NX), (int)(q / NX), { { 0, kBed } } };
+                c.whole = c.solid;
+                c.whole.insert(c.whole.end(), whole[q].begin(), whole[q].end());
+                c.solid.insert(c.solid.end(), o.solid.begin(), o.solid.end());
+                c.placed = o.isCut || !o.solid.empty();
+                c.cut = o.cut;
+                cols.push_back(c);
+                double x = 0, y = 0; int n = 0;
+                for (int a = 0; a < 256 && o.isCut; ++a)
+                    if (o.cut.mask[a / 16] >> (a % 16) & 1) { x += (a % 16 + 0.5) / 16; y += (a / 16 + 0.5) / 16; ++n; }
+                if (n) toWall(q % NX + x / n, q / NX + y / n, mid[q], along);
+                continue;
+            }
+            if (whole[q].empty()) continue;
+            swe::ColumnRock c{ (int)(q % NX), (int)(q / NX), { { 0, kBed } } };
+            c.solid.insert(c.solid.end(), whole[q].begin(), whole[q].end());
+            cols.push_back(c);
+        }
+        return cols;
+    }
+    // Inside columns a chain of inside columns joins to q
+    std::vector<size_t> reach(size_t q) const {
+        std::vector<size_t> all{ q };
+        std::vector<uint8_t> seen(in.size(), 0);
+        seen[q] = 1;
+        for (size_t k = 0; k < all.size(); ++k)
+            for (const int d : { -1, 1, -NX, NX }) {
+                const size_t n = all[k] + d;
+                if (in[n] && !seen[n]) { seen[n] = 1; all.push_back(n); }
+            }
+        return all;
+    }
+};
+
+struct Tilt {
+    int inside = 0, joined = 0;          // columns inside, and those the inflow reaches
+    int boxedRun = 0, boxedRest = 0;     // ticks with 3D inside, while the inflow runs and after it
+    int ticksRun = 0, ticksRest = 0;
+    double depth = 0, leak = 0, over = 0, out = 0; // mean depth inside at the end, m; most water outside and over the roof's underside, m3; m3/s at the open end
+    int64_t mass = 0, ledger = 0, seam = 0;
+    std::vector<uint64_t> hash;
+};
+
+// A room 8 x 6 m and 3 m high, or a pipe 40 m long, `wide` m wide and 2 m high; inflow of rate m3/s at the floor of one end, as a
+// source or poured in. Shut places are filled to 0.2 m under the roof, open pipes run for 60 s; then 20 s without inflow.
+template <typename Send> Tilt RunTilt(double deg, bool pipe, double wide, bool open, double rate, bool poured, Send&& send) {
+    TiltSite s(deg);
+    const double high = pipe ? 2 : 3, u0 = pipe ? -20 : -4, len = pipe ? 40 : 8;
+    s.hall(u0, len, pipe ? wide : 6, high, open);
+    send(s);
+    swe::Hybrid& h = *s.h;
+    Tilt r;
+    size_t at = 0;
+    double best = 1e9;
+    for (size_t q = 0; q < s.in.size(); ++q) {
+        double u, v;
+        s.toWall(q % s.NX + 0.5, q / s.NX + 0.5, u, v);
+        r.inside += s.in[q];
+        if (const double d = std::hypot(u - (u0 + 2), v); s.in[q] && d < best) { best = d; at = q; }
+    }
+    const std::vector<size_t> room = s.reach(at);
+    r.joined = (int)room.size();
+    const int si = (int)(at % s.NX), sj = (int)(at / s.NX);
+    r.ticksRun = open ? 2400 : (int)(r.joined * (high - 0.2) / rate * 40);
+    r.ticksRest = 800;
+    if (!poured) h.setSourceMm3s(si, sj, (int64_t)(rate * 1e9));
+    int64_t outUm = 0;
+    for (int t = 0; t < r.ticksRun + r.ticksRest; ++t) {
+        if (t == r.ticksRun && !poured) h.setSourceMm3s(si, sj, 0);
+        if (t < r.ticksRun && poured) h.pourUm(si, sj, (int64_t)(rate * 25000));
+        h.tick();
+        bool boxed = false;
+        int64_t leak = 0, over = 0;
+        for (int j = 0; j < s.NY; ++j)
+            for (int i = 0; i < s.NX; ++i) {
+                const size_t q = (size_t)j * s.NX + i;
+                double u, v;
+                s.toWall(i + 0.5, j + 0.5, u, v);
+                if (open && u > u0 + len + 1) {
+                    const int64_t um = h.takeUm(i, j, h.columnWaterUm(i, j));
+                    if (t >= r.ticksRun - 800 && t < r.ticksRun) outUm += um;
+                    continue;
+                }
+                boxed = boxed || (s.in[q] && h.boxAt(i, j) >= 0);
+                if (s.in[q]) over += h.columnWaterAboveUm(i, j, s.kBed + (int64_t)(high * 1e6));
+                else if (!open || u < u0 + len - 1.5) leak += h.columnWaterUm(i, j);
+            }
+        (t < r.ticksRun ? r.boxedRun : r.boxedRest) += boxed;
+        r.leak = std::max(r.leak, leak * 1e-6);
+        r.over = std::max(r.over, over * 1e-6);
+        r.mass = std::max<int64_t>(r.mass, std::llabs(h.massErrorUm()));
+        r.seam = std::max<int64_t>(r.seam, std::llabs(h.seamErrorUm()));
+        if (t % 40 == 0) r.hash.push_back(h.stateHash());
+    }
+    r.ledger = h.worstLedgerUm();
+    for (size_t q : room) r.depth += h.columnWaterUm((int)(q % s.NX), (int)(q / s.NX)) * 1e-6 / room.size();
+    r.out = outUm * 1e-6 / 20;
+    std::printf("[ tilt ] %s %2.0f deg%s%s, %s: %d of %d columns joined; 3D in %d of %d ticks with inflow, %d of %d after; depth %.2f m; outside %.4f m3, "
+                "over the underside %.4f m3; out %.2f of %.2f m3/s; mass %lld, ledger %lld, seam %lld um\n",
+                pipe ? "pipe" : "room", deg, pipe ? (wide > 2.5 ? " 3 m" : " 2 m") : "", open ? " open" : " shut", poured ? "poured" : "source", r.joined, r.inside,
+                r.boxedRun, r.ticksRun, r.boxedRest, r.ticksRest, r.depth, r.leak, r.over, r.out, rate, (long long)r.mass, (long long)r.ledger, (long long)r.seam);
+    return r;
+}
+
+} // namespace
+
+// A closed room and pipes 3 m wide, at 0 and 30 degrees: with cuts sent, the water does tick for tick what it does without them (as
+// before #6092): 3D once it is near the roof, all of it inside, no mass made. Rooms cross up to four tiles, a pipe at 30 degrees six.
+TEST(S0Openings, RoofedPlacesAtAnAngleAreAsWithoutCuts) {
+    for (const double deg : { 0.0, 30.0 })
+        for (const auto& [pipe, open] : { std::pair{ false, false }, std::pair{ true, false }, std::pair{ true, true } }) {
+            SCOPED_TRACE(testing::Message() << (pipe ? "pipe " : "room ") << deg << (open ? " open" : ""));
+            const Tilt was = RunTilt(deg, pipe, 3, open, 1, false, [](TiltSite& s) { s.h->setColumns(s.rock(false)); });
+            const Tilt is = RunTilt(deg, pipe, 3, open, 1, false, [](TiltSite& s) {
+                const std::vector<swe::ColumnRock> cols = s.rock(true);
+                EXPECT_TRUE(std::any_of(cols.begin(), cols.end(), [](const swe::ColumnRock& c) { return !(c.cut == swe::Cut{}); }) || s.deg == 0);
+                s.h->setColumns(cols);
+                for (size_t q = 0; q < s.in.size(); ++q)
+                    if (s.in[q]) { ASSERT_EQ(s.h->partTiles()[(size_t)s.h->mask.tileOf((int)(q % s.NX), (int)(q / s.NX))], 0); }
+            });
+            EXPECT_EQ(is.hash, was.hash);
+            EXPECT_EQ(is.boxedRun, was.boxedRun);
+            EXPECT_EQ(is.boxedRest, was.boxedRest);
+            if (!open) EXPECT_EQ(is.boxedRest, is.ticksRest) << "3D when full";
+            EXPECT_EQ(is.leak, 0);
+            EXPECT_EQ(is.mass, 0);
+            EXPECT_EQ(is.ledger, 0);
+            EXPECT_EQ(is.seam, 0);
+        }
+}
+
+// A dam 5 m high through a tile with a roof over the pool (3D, whole columns, as before #6092) and on through open tiles (2D, cut
+// columns): it holds, and the pool stands level across the seam; with half a metre over the crest too. Mass exact.
+TEST(S0Openings, AnOpenDamTileBesideARoofedOne) {
+    for (const double deg : { 0.0, 15.0, 30.0 })
+        for (const double level : { 3.7, 5.6 }) {
+            TiltSite s(deg);
+            s.box(0, -36, 0.5, 36, 0, 5);
+            s.box(-7, -2, -3, 2, level < 5 ? 4 : 6, level < 5 ? 4.5 : 6.5);
+            s.stand();
+            const std::vector<swe::ColumnRock> cols = s.rock(true);
+            swe::Hybrid& h = *s.h;
+            h.setColumns(cols);
+            const std::vector<uint8_t>&part = h.partTiles(), &roof = h.roofTiles();
+            ASSERT_EQ(roof[4 + 1], 1);
+            ASSERT_EQ(std::count(roof.begin(), roof.end(), 1), 1);
+            ASSERT_GE(std::count(part.begin(), part.end(), 1), 2);
+            auto at = [&](int i, int j) { // the surface, m over the ground
+                return h.boxAt(i, j) < 0 ? (h.g.surfaceUm(i, j) - s.kBed) * 1e-6 : (h.bedUm(i, j) - s.kBed + h.columnWaterUm(i, j)) * 1e-6;
+            };
+            for (int j = 0; j < s.NY; ++j)
+                for (int i = 0; i < s.NX; ++i)
+                    if (s.mid[(size_t)j * s.NX + i] < 0.25)
+                        h.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, h.g.volumeAtUm(i, j, s.kBed + std::llround(level * 1e6))));
+            const double q = level > 5 ? 1.7 * s.NY / std::cos(deg * 3.14159265358979323846 / 180) * std::pow(level - 5, 1.5) : 0;
+            for (int j = 0; j < s.NY && q > 0; ++j) h.setSourceMm3s(0, j, (int64_t)(q / s.NY * 1e9));
+            int in3D = 0, wrong = 0;
+            for (int t = 0; t < 1600; ++t) {
+                h.tick();
+                in3D += h.boxAt(28, 21) >= 0;
+                for (int k = 0; k < (int)part.size(); ++k) wrong += part[(size_t)k] && h.boxAt(k % 4 * 16 + 8, k / 4 * 16 + 8) >= 0;
+            }
+            double past = 0, jump = 0, within = 0;
+            for (int j = 0; j < s.NY; ++j)
+                for (int i = 0; i < s.NX; ++i) {
+                    if (s.mid[(size_t)j * s.NX + i] > 0.25) past += h.columnWaterUm(i, j) * 1e-6;
+                    for (const auto& [a, b] : { std::pair{ i + 1, j }, std::pair{ i, j + 1 } }) {
+                        if (i < 2 || a >= s.NX || b >= s.NY || s.mid[(size_t)j * s.NX + i] > -1.5 || s.mid[(size_t)b * s.NX + a] > -1.5) continue;
+                        const bool seam = roof[(size_t)h.mask.tileOf(i, j)] != roof[(size_t)h.mask.tileOf(a, b)];
+                        double& most = seam ? jump : within;
+                        most = std::max(most, std::fabs(at(i, j) - at(a, b)));
+                    }
+                }
+            std::printf("[ tilt ] dam %2.0f deg, pool %.1f m: 3D under the roof in %d of 1600 ticks; level steps at most %.4f m at the seam, %.4f m elsewhere; "
+                        "past the dam %.3f m3\n", deg, level, in3D, jump, within, past);
+            EXPECT_GT(in3D, 1500);
+            EXPECT_EQ(wrong, 0);
+            EXPECT_LE(jump, level < 5 ? 0.01 : 0.05);
+            if (level < 5) EXPECT_EQ(past, 0);
+            else EXPECT_GT(past, 100);
+            EXPECT_EQ(h.massErrorUm(), 0);
+            EXPECT_EQ(h.seamErrorUm(), 0);
+            EXPECT_EQ(h.worstLedgerUm(), 0);
+        }
+}
+
+// What the solver side costs, for the PR (#6092; --gtest_also_run_disabled_tests): 4,100 blocks in walls 2 m high at 30 degrees, in 1.5 m
+// of moving water on 256 x 256 columns, one thread. Whole columns against cuts. Not the frame's +1 ms mark: that needs the game.
+TEST(S0Openings, DISABLED_CostOf4100Blocks) {
+    constexpr int N = 256;
+    std::vector<std::vector<Footprint>> feet((size_t)N * N);
+    int blocks = 0;
+    for (int line = 0; line < 9 && blocks < 4100; ++line)       // lines of 58 m, a gap of 2 m in each 10
+        for (int k = 0; k < 144 && blocks < 4100; ++k) {
+            if (k % 20 >= 16) continue;
+            const double c = std::cos(0.5235987755982988), n = std::sin(0.5235987755982988);
+            const double x = 60 + k * 0.5 * c - line * 12 * n, y = 40 + k * 0.5 * n + line * 12 * c;
+            Footprint f;
+            const double du[] = { 0, 0.5, 0.5, 0 }, dv[] = { 0, 0, 0.5, 0.5 };
+            for (int e = 0; e < 4; ++e) {
+                f.x[e] = std::llround((x + du[e] * c - dv[e] * n) * 1e6);
+                f.y[e] = std::llround((y + du[e] * n + dv[e] * c) * 1e6);
+            }
+            for (int z = 0; z < 4; ++z, ++blocks) {
+                f.z0 = z * 500000; f.z1 = f.z0 + 500000;
+                for (int j = (int)y - 2; j <= (int)y + 2; ++j)
+                    for (int i = (int)x - 2; i <= (int)x + 2; ++i) {
+                        const auto [x0, x1] = std::minmax_element(f.x.begin(), f.x.end());
+                        const auto [y0, y1] = std::minmax_element(f.y.begin(), f.y.end());
+                        if (*x1 > i * 1000000ll - 72500 && *x0 < (i + 1) * 1000000ll + 72500 && *y1 > j * 1000000ll - 72500 && *y0 < (j + 1) * 1000000ll + 72500)
+                            feet[(size_t)j * N + i].push_back(f);
+                    }
+            }
+        }
+    auto ms = [](auto from) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count(); };
+    double tick[2][5] = {}, edit[2][5] = {}, open = 0;
+    int cutCols = 0, cols = 0;
+    for (int round = 0; round < 5; ++round)
+        for (const bool cuts : { false, true }) {
+            swe::Config c;
+            c.nx = c.ny = N;
+            swe::TierConfig tc;
+            tc.plainIn2D = true;
+            swe::Hybrid h(c, swe::Config3{}, swe::Terrain3(N, N, 14), tc);
+            std::vector<swe::ColumnRock> rock;
+            cutCols = cols = 0;
+            const auto from = std::chrono::steady_clock::now();
+            for (size_t q = 0; q < feet.size(); ++q) {
+                if (feet[q].empty()) continue;
+                const s0parts::Opening o = s0parts::OpeningOf(feet[q], (int)(q % N), (int)(q / N), 0);
+                swe::ColumnRock r{ (int)(q % N), (int)(q / N), { { 0, 2000000 } } };
+                if (cuts) { r.whole = r.solid; r.solid = o.solid; r.cut = o.cut; r.placed = o.isCut || !o.solid.empty(); }
+                rock.push_back(r);
+                cutCols += o.isCut; ++cols;
+            }
+            open = ms(from);
+            h.setColumns(rock);
+            for (int j = 0; j < N; ++j)
+                for (int i = 0; i < N; ++i) h.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, h.g.volumeAtUm(i, j, 1500000 + (i < N / 2 ? 200000 : 0))));
+            for (int t = 0; t < 40; ++t) h.tick();
+            auto t0 = std::chrono::steady_clock::now();
+            for (int t = 0; t < 200; ++t) h.tick();
+            tick[cuts][round] = ms(t0) / 200;
+            t0 = std::chrono::steady_clock::now();
+            for (int t = 0; t < 40; ++t) {                         // a Step's 8 columns, taken away and put back
+                std::vector<swe::ColumnRock> some;
+                for (int k = 0; k < 8; ++k) {
+                    swe::ColumnRock r = rock[(size_t)(t / 2 * 8 + k)];
+                    if (t % 2 == 0) r = swe::ColumnRock{ r.i, r.j, {} };
+                    some.push_back(r);
+                }
+                h.setColumns(some);
+            }
+            edit[cuts][round] = ms(t0) / 40;
+        }
+    for (auto* v : { tick[0], tick[1], edit[0], edit[1] }) std::sort(v, v + 5);
+    std::printf("[ cost ] %d blocks, %d columns with parts, %d cut: a tick %.3f ms with whole columns, %.3f with cuts; 8 columns edited %.3f and %.3f ms; "
+                "OpeningOf %.1f us a column\n", blocks, cols, cutCols, tick[0][2], tick[1][2], edit[0][2], edit[1][2], open * 1000 / cols);
+}
+
+// A window taken into a larger one where a neighbour's roof makes one roofed place of both: its dam stands whole there, at the height 3D
+// cells know, as if all had been placed in the larger one.
+TEST(S0Openings, AbsorbLooksAtTheRoofsAgain) {
+    auto grid = [](int ny) {
+        swe::Config c;
+        c.nx = 32; c.ny = ny;
+        return std::make_unique<swe::Hybrid>(c, swe::Config3{}, swe::Terrain3(32, ny, kHigh), swe::TierConfig{});
+    };
+    auto roof = [](int i, int j) { swe::ColumnRock r{ i, j, { { 6000000, 7000000 } } }; r.placed = true; return r; };
+    std::vector<swe::ColumnRock> cols{ roof(4, 4) };
+    for (int j = 0; j < 16; ++j) { cols.push_back({ 24, j, { { 0, 4900000 } } }); cols.back().placed = true; }
+    auto a = grid(16), c = grid(32);
+    a->setColumns(cols);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 24; ++i) a->setDepthUm(i, j, 2000000);
+    EXPECT_EQ(a->partTiles(), (std::vector<uint8_t>{ 0, 1 }));
+    EXPECT_EQ(a->bedUm(24, 8), 4900000);
+    c->setColumns({ roof(28, 28) });
+    ASSERT_TRUE(c->absorb(*a, 0, 0));
+    EXPECT_EQ(c->roofTiles(), (std::vector<uint8_t>{ 1, 1, 1, 1 }));
+    EXPECT_EQ(c->partTiles(), (std::vector<uint8_t>{ 0, 0, 0, 0 }));
+    EXPECT_EQ(c->bedUm(24, 8), 5000000);
+    EXPECT_EQ(c->totalUm(), a->totalUm());
+    EXPECT_EQ(c->massErrorUm(), 0);
 }
 
 // A thin wall made thicker from the wet or the dry side: the open part of its columns changes sides, the pool's water does not.

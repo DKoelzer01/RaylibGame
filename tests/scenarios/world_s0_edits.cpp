@@ -13,6 +13,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -37,42 +38,42 @@ double Upstream(const s0spot::Spot& spot) {
     return (double)um * 1e-6;
 }
 
-// Sends what the last strokes noted, as Frame would, and times it.
+// Sends what the last strokes noted, a call a tick as Frame does, at the game's 25 ms a tick, and times each call.
 void Send(ScenarioCtx& c, const char* what) {
-    const s0spot::Spot& spot = *s0spot::Active();
-    const int64_t had = spot.water().totalUm();
-    int changed = 0, calls = 0;
-    int64_t lost = 0;
-    double worstMs = 0, allMs = 0, scanMs = 0, setMs = 0;
-    int columns = 0;
-    s0spot::SendStats worst;
-    do {
+    s0spot::Spot& spot = const_cast<s0spot::Spot&>(*s0spot::Active());
+    const int64_t from = spot.water().tickNo();
+    int changed = 0, columns = 0;
+    int64_t lost = 0, kept = 0, ticks = -1; // kept: the calls' change of the total, the ticks' flows left out
+    double worstMs = 0, waitMs = 0, setMs = 0;
+    for (;;) {
+        const int64_t had = spot.water().totalUm();
         const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
         const swe::ColumnsDone done = s0spot::SendEditedColumns(*c.body);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); // wall-clock: timing metric
-        const s0spot::SendStats st = s0spot::LastSend();
-        if (ms > worstMs) worst = st;
-        columns += st.columns;
-        scanMs += st.scanMs;
-        setMs += st.setMs;
         worstMs = std::max(worstMs, ms);
-        allMs += ms;
         changed += done.changed;
         lost += done.lostUm;
-        ++calls;
-    } while (s0spot::WaitingColumns() > 0);
+        kept += spot.water().totalUm() - had;
+        if (s0spot::WaitingColumns() == 0) {
+            const s0spot::SendStats st = s0spot::LastSend();
+            columns = st.columns;
+            waitMs = st.waitMs;
+            setMs = st.setMs;
+            ticks = spot.water().tickNo() - from;
+            break;
+        }
+        std::this_thread::sleep_until(t0 + std::chrono::milliseconds(25)); // wall-clock: the jobs get a tick's real time
+        spot.Tick();
+    }
     c.metric((std::string(what) + ": columns changed").c_str(), changed, "");
-    c.metric((std::string(what) + ": calls").c_str(), calls, "");
-    c.metric((std::string(what) + ": mean call").c_str(), allMs / calls, "ms");
-    c.metric((std::string(what) + ": worst call").c_str(), worstMs, "ms");
     c.metric((std::string(what) + ": columns sent").c_str(), columns, "");
-    c.metric((std::string(what) + ": mean scan").c_str(), scanMs / calls, "ms");
-    c.metric((std::string(what) + ": mean SetColumns").c_str(), setMs / calls, "ms");
-    c.metric((std::string(what) + ": worst call's scan").c_str(), worst.scanMs, "ms");
-    c.metric((std::string(what) + ": worst call's SetColumns").c_str(), worst.setMs, "ms");
+    c.metric((std::string(what) + ": ticks from edit to water").c_str(), (double)ticks, "");
+    c.metric((std::string(what) + ": worst call").c_str(), worstMs, "ms");
+    c.metric((std::string(what) + ": send's wait for the scan").c_str(), waitMs, "ms");
+    c.metric((std::string(what) + ": send's SetColumns").c_str(), setMs, "ms");
+    c.check((std::string(what) + " reaches the water within 10 ticks").c_str(), ticks >= 0 && ticks <= 10, std::to_string(ticks));
     c.check((std::string(what) + " changes columns").c_str(), changed > 0);
-    c.check((std::string(what) + " keeps the water").c_str(), spot.water().totalUm() == had - lost,
-            std::to_string(spot.water().totalUm() - had));
+    c.check((std::string(what) + " keeps the water").c_str(), kept == -lost, std::to_string(kept));
 }
 
 } // namespace

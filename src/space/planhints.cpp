@@ -40,6 +40,9 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
     add("sizes", ctx.sizes);
     add("buildings", ctx.buildings);
     add("slots", ctx.slots);
+    add("roofs", ctx.roofs);
+    add("windows", ctx.windows);
+    add("decor", ctx.decor);
 
     AiSchema schema;
     LlmRequest request;
@@ -162,6 +165,19 @@ void ClearDevBackend() {
     UnsetEnvVar("RAYLIBGAME_PLAYTEST_LLM_CMD");
 }
 }  // namespace
+
+TEST(PlanRequest, BuildRequestCarriesV2Vocab) {
+    PlanCtx ctx = MakeCtx();
+    ctx.roofs = {"gable"};
+    ctx.windows = {"low"};
+    ctx.decor = {"med"};
+    LlmRequest req;
+    std::string err;
+    ASSERT_TRUE(Plan_BuildRequest(ctx, "small", "farm", &req, &err)) << err;
+    EXPECT_NE(req.grammar.find("gable"), std::string::npos);
+    EXPECT_NE(req.grammar.find("low"), std::string::npos);
+    EXPECT_NE(req.grammar.find("med"), std::string::npos);
+}
 
 TEST(PlanRequest, DisabledByDefault) {
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");

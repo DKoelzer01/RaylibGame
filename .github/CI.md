@@ -38,9 +38,14 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   every other test, and each job first checks that the three listed counts add up to the whole list). Job limit
   30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
   `game-tests-xml-windows-1` / `-2` / `-3` (3 days). Part 3 also runs the known failing tests (report only).
-- **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
-  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
-  The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
+- **Linux build (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
+  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `tools/test_server.sh` on the null GL, and stages the game
+  for the scenario shards. The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
+- **Linux unit tests 1/3 .. 3/3** (#5961): after a successful build job, three jobs on their own VMs run its
+  `game_tests` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1 and 2 name their suites, part 3 is
+  every other test, and each job first checks that the three listed counts add up to the whole list). Job limit
+  30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
+  `game-tests-xml-linux-1` / `-2` / `-3` (3 days). Part 3 also runs the known failing tests (report only).
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (the `nogl-bin` artifact, kept 3 days; a

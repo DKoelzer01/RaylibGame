@@ -987,18 +987,30 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
 
 // (pass n; #4176: rows; #6092: parts) see swe_tier.h
 std::vector<Hybrid::Rect> Hybrid::cutRegion(std::vector<uint8_t>& is3, std::vector<Rect>& held, const std::vector<uint8_t>& src) const {
-    const int TX = mask.tilesX(), S = mask.config().tileSize;
-    // tiles with a roof in row (or column) `at` of rectangle q: what a cut there would take 3D from
+    const int TX = mask.tilesX();
+    // roofed places in row (or column) `at` of rectangle q: what a cut there would take 3D from
     auto roofs = [&](const Rect& q, int at, bool isRow) {
         int n = 0;
-        for (int k = isRow ? q.x0 : q.y0; k <= (isRow ? q.x1 : q.y1); ++k) {
-            const int x0 = (isRow ? k : at) * S, y0 = (isRow ? at : k) * S;
-            bool any = false;
-            for (int j = y0; j < std::min(g.ny(), y0 + S) && !any; ++j)
-                for (int i = x0; i < std::min(g.nx(), x0 + S) && !any; ++i) any = kl2[(size_t)j * g.nx() + i] < terr.nz;
-            n += any;
-        }
+        for (int k = isRow ? q.x0 : q.y0; k <= (isRow ? q.x1 : q.y1); ++k) n += roofT[(size_t)(isRow ? at * TX + k : k * TX + at)];
         return n;
+    };
+    // of rectangle q only the roofed places stay; false: there was nothing else
+    auto onlyRoofs = [&](const Rect& q) {
+        bool other = false;
+        std::vector<Rect> rest;
+        for (const Rect& r : held) {
+            if (r.x0 < q.x0 || r.x1 > q.x1 || r.y0 < q.y0 || r.y1 > q.y1) { rest.push_back(r); continue; }
+            for (int b = r.y0; b <= r.y1; ++b)
+                for (int a = r.x0; a <= r.x1; ++a) is3[(size_t)b * TX + a] = 1;
+        }
+        held = std::move(rest);
+        for (int b = q.y0; b <= q.y1; ++b)
+            for (int a = q.x0; a <= q.x1; ++a) {
+                const size_t t = (size_t)b * TX + a;
+                other = other || (is3[t] && !roofT[t]);
+                is3[t] = is3[t] && roofT[t];
+            }
+        return other;
     };
     for (;;) {
         std::vector<Rect> tr = regionRects(is3, held);
@@ -1008,10 +1020,15 @@ std::vector<Hybrid::Rect> Hybrid::cutRegion(std::vector<uint8_t>& is3, std::vect
         for (const Rect& q : tr) {
             for (int b = q.y0; b <= q.y1 && sa < 0; ++b)
                 for (int a = q.x0; a <= q.x1 && sa < 0; ++a)
-                    if (src[b * TX + a]) { sa = a; sb = b; row = src[b * TX + a] == 2 || (src[b * TX + a] == 3 && roofs(q, b, true) < roofs(q, a, false)); cr = q; }
+                    if (src[b * TX + a]) { sa = a; sb = b; row = src[b * TX + a] == 2; cr = q; }
             if (sa >= 0) break;
         }
         if (sa < 0) return tr;
+        if (src[sb * TX + sa] == 3) {
+            const int inRow = roofs(cr, sb, true), inCol = roofs(cr, sa, false);
+            row = inRow < inCol;
+            if (inRow > 0 && inCol > 0 && onlyRoofs(cr)) continue;
+        }
         std::vector<Rect> split;
         if (row) {
             for (int a = cr.x0; a <= cr.x1; ++a) is3[sb * TX + a] = 0;
@@ -1408,11 +1425,21 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
     const int nx = g.nx(), onx = o.g.nx();
     for (int j = std::max(0, -dj); j < std::min(o.g.ny(), g.ny() - dj); ++j)
         for (int i = std::max(0, -di); i < std::min(onx, nx - di); ++i) src2[(size_t)(j + dj) * nx + i + di] = o.src2[(size_t)j * onx + i];
-    for (const auto& [q, p] : o.placed) {                  // (#6092)
-        const int i = (int)(q % onx) + di, j = (int)(q / onx) + dj;
-        if (i >= 0 && j >= 0 && i < nx && j < g.ny()) placed[(size_t)j * nx + i] = p;
+    if (!o.placed.empty()) {                               // (#6092) the columns stand as in o
+        const int S = mask.config().tileSize, TX = mask.tilesX(), oTX = o.mask.tilesX();
+        for (const auto& [q, p] : o.placed) {
+            const int i = (int)(q % onx) + di, j = (int)(q / onx) + dj;
+            if (i >= 0 && j >= 0 && i < nx && j < g.ny()) placed[(size_t)j * nx + i] = p;
+        }
+        partT.resize((size_t)mask.tileCount(), 0);
+        roofT.resize((size_t)mask.tileCount(), 0);
+        for (size_t t = 0; t < o.partT.size(); ++t) {
+            const int a = (int)t % oTX + di / S, b = (int)t / oTX + dj / S;
+            if (a < 0 || b < 0 || a >= TX || b >= mask.tilesY()) continue;
+            partT[(size_t)b * TX + a] = o.partT[t];
+            roofT[(size_t)b * TX + a] = o.roofT[t];
+        }
     }
-    if (!placed.empty()) partT = partTilesOf(placed, [&](size_t q) { return kl2[q] < terr.nz; });
     for (const Box& ob : o.boxes) {
         Box nb;
         nb.r = Rect{ ob.r.x0 + di, ob.r.y0 + dj, ob.r.x1 + di, ob.r.y1 + dj };
@@ -1440,6 +1467,7 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
     probesOk = false;
     std::fill(waterT.begin(), waterT.end(), 1);
     applySources();
+    if (!placed.empty()) setColumns({});                   // (#6092) this grid's edge or neighbours may make other tiles of them
 }
 
 void Hybrid::tick() {

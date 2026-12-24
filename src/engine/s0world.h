@@ -180,6 +180,10 @@ public:
     void Restore(Saved in);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
 
+    // Why Query has no answer at a point: no window of this body yet; beyond the window; under the column's bed (S0 has no
+    // layers there); else (walled, a dry window, under the floor or over the top).
+    enum class Gap { NoWindow, Beyond, UnderBed, Other };
+    Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
     // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
@@ -266,6 +270,23 @@ private:
 // (#5947) Asked by ForSave: hand what is owed to GiveBack and forget what it takes. The bucket's (terraintool.cpp).
 inline void (*gOwedWater)(World&) = nullptr;
 
+// (#4176) The test switch "S0 only", RAYLIBGAME_WATER_S0_ONLY=1 (implies S0 on): on a planet with an S0 source, single
+// player, the old water (kind 0) does not run, answer or take water; other fluids (lava, oil) stay in the old sim, and
+// generated water keeps answering and being drawn beyond the window. No fallback: what S0 does not serve is missing, and
+// counted here.
+bool Only();
+bool Owns(const Planetoid& body); // Only, single player, and PlanetMaker gives this body a source
+inline bool gHosting = false;     // --host: the save loads before the role is Host, so main.cpp says it here
+enum class Missing {
+    Underwater, Cave, Current, Surface, Volume, Standing, Flow, Pressure, // queries nothing answered (Cave: under a bed)
+    Take, Pour, Source,                                                   // calls the old water refused
+    SavedUnits,                                                           // fill units of saved old water, dropped on load
+    Count
+};
+void Miss(Missing what, long long n = 1); // any thread
+long long Missed(Missing what);
+void LogMissed(); // one line with every count, if one changed since the last
+
 // ---- Game glue: the one World of the running world ----
 constexpr int kPlanetRegion = 1024; // columns a side of a planet region (s0source)
 Maker PlanetMaker();       // natural ground, lakes and rivers with the player's edits; an empty Job on a moon or the plane
@@ -297,6 +318,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
+World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);

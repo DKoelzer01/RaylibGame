@@ -265,9 +265,11 @@ bool Grid::cutFace(const FaceWidth& w, size_t a, size_t c, CutFace& f) const {
     return true;
 }
 
-int64_t Grid::CutFace::capped(int64_t q, int64_t level) const {
+int64_t Grid::CutFace::capped(int64_t q, int64_t up, int64_t down) const {
     if (crest == 0) return q;
-    const int64_t H = std::max<int64_t>(0, level - bed), most = 17 * H * (int64_t)ISqrt((uint64_t)H * 1000000) / 10000 / 4096 * crest;
+    const int64_t H = std::max<int64_t>(0, up - bed), s = H > 0 ? std::max<int64_t>(0, down - bed) * 1000 / H : 0;
+    if (s >= 1000) return q;
+    const int64_t most = 17 * H * (int64_t)ISqrt((uint64_t)H * 1000000) / 10000 / 4096 * crest * 1000 / (1000 - s * s / 1000);
     return std::max(-most, std::min(most, q));
 }
 
@@ -764,7 +766,7 @@ void Grid::passVelocity(int t) {
         CutFace f;
         if (!cutFace(w, a, c, f)) return false;
         const int64_t la = levelUm(a), lc = levelUm(c), up = u > 0 ? la : u < 0 ? lc : std::max(la, lc);
-        q = up - f.bed > eps ? f.capped((int64_t)DivI128((i128)u * f.areaUm(up), 1000000), up) : 0;
+        q = up - f.bed > eps ? f.capped((int64_t)DivI128((i128)u * f.areaUm(up), 1000000), up, u > 0 ? lc : u < 0 ? la : std::min(la, lc)) : 0;
         return true;
     };
     for (int j = y0; j < y1; ++j)
@@ -860,7 +862,7 @@ void Grid::passMomentum(int t) {
         uNew = std::max(-umax, std::min(umax, u));
         const int64_t up = uNew > 0 ? la : lc, area = f.areaUm(up);
         const int64_t free = (int64_t)DivI128((i128)uNew * area, 1000000);
-        q = f.capped(free, up);
+        q = f.capped(free, up, uNew > 0 ? lc : la);
         if (q != free) uNew = area > 0 ? (int64_t)DivI128((i128)q * 1000000, area) : 0;    // the speed goes with it
         return true;
     };
