@@ -719,7 +719,8 @@ TEST(TraderReader, AskingToHaveIsNotSelling) {
 TEST(TraderReader, WantingToSellIsSelling) {
     EXPECT_EQ(Read("i want to sell 5 wool"), "offer wool 5 0 offer");
     EXPECT_EQ(Read("I'd like to sell 3 hides"), "offer hide 3 0 offer");
-    EXPECT_EQ(Read("i would like to sell 2 wool at 36 copper each"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("i want to sell 2 wool at 36 copper each"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("i would like to sell 2 wool at 36 copper each"), "counter wool 2 36 move");  // a full proposal, as before
     EXPECT_EQ(Read("i wanna sell 4 wool"), "offer wool 4 0 offer");
     EXPECT_EQ(Read("i want to sell 2 eggs"), "offer egg 2 0 talk");  // he only sells eggs
     EXPECT_EQ(Read("i don't want to sell 5 wool at 36 copper each"), "counter wool 5 36 offer");
