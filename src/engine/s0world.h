@@ -30,11 +30,6 @@
 // sent, so a window strip built later has it although its source is older.
 // The old sim's water that runs into new ground under the window stays there, hidden: S0 fills it with its own copy.
 //
-// Placed blocks and parts (#5863): each region polls the body's plots with its own s0parts::Tracker and sends the changed
-// columns as RockOf::Parts, with a tick, a bounded share a Step. A region's first window is not asked for until every part
-// is in its site, so parts already there (built in a hosted session, or a load) are under the window and a saved water
-// from the start. Solid as for the old water, by cell shape: gates and hatches dam whether open or shut.
-//
 // The old water under the window: only once something draws S0's window (SetDrawn; without it the old water stays as it
 // is, or the ground would look dry), and only while S0 answers (CoverNow). Then:
 // - its surface is not drawn over the window's columns (water.fs s0Win), from the frame the window is in until the frame
@@ -45,6 +40,11 @@
 //   own copy, and the old one is what shows again when the window is dropped. Water moved in stays in the region's store.
 //
 // The test spot (s0spot) answers first; the free functions below ask it, then the window.
+//
+// Placed blocks and parts (#5863): each region polls the body's plots with its own s0parts::Tracker and sends the changed
+// columns as RockOf::Parts, with a tick, a bounded share a Step. A region's first window is not asked for until every part
+// is in its site, so parts already there (built in a hosted session, or a load) are under the window and a saved water
+// from the start. Solid as for the old water, by cell shape: gates and hatches dam whether open or shut.
 //
 // Terrain edits (#5863): TerrainEdited marks the 4 x 4 column blocks a stroke can have changed, in every region of the body
 // (and, for a region being built, once it is in). Each Step rescans one block from the body's edits as they are then
