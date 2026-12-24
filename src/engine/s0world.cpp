@@ -101,9 +101,11 @@ struct World::Shot {
     bool building = false; // another one on its way: no tick until it is in
     bool stalled = false;  // this step skipped a tick for it
     int ox = 0, oy = 0;
+    uint64_t generation = 0;
     s0snap::Snapshot water;
     std::vector<uint8_t> loaded;  // window * window
     std::vector<int64_t> counted; // window * window: um under the window's floors
+    std::vector<int64_t> ground;  // window * window: Site::groundUm; empty without detail
     std::vector<Result> results;  // of the commands applied since the last snapshot
 };
 
@@ -122,6 +124,8 @@ struct World::Sim {
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
     bool s0 = false;
+    int builds = -1;          // the site's moves() + rebuilds() at `generation`
+    uint64_t generation = 0;
     std::vector<Result> results;
 
     void update() {
@@ -215,6 +219,12 @@ struct World::Sim {
             return;
         }
         if (w != seen || s.originX() != seenX || s.originY() != seenY) swapped();
+        if (s.moves() + s.rebuilds() != builds) {
+            static std::atomic<uint64_t> serial{ 0 }; // over all regions and Worlds
+            builds = s.moves() + s.rebuilds();
+            generation = ++serial;
+        }
+        out.generation = generation;
         out.s0 = s0;
         out.ox = seenX;
         out.oy = seenY;
@@ -222,10 +232,12 @@ struct World::Sim {
         const int W = cfg.window;
         out.loaded.resize((size_t)W * W);
         out.counted.resize((size_t)W * W);
+        out.ground.resize(detail ? (size_t)W * W : 0);
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i) {
                 out.loaded[(size_t)j * W + i] = s.loaded(seenX + i, seenY + j);
                 out.counted[(size_t)j * W + i] = s.countedUm(seenX + i, seenY + j);
+                if (detail) out.ground[(size_t)j * W + i] = s.groundUm(seenX + i, seenY + j);
             }
     }
 };
@@ -789,6 +801,12 @@ View World::view() const {
     v.regionNx = cur->cfg.regionNx;
     v.regionNy = cur->cfg.regionNy;
     v.floorRadius = cur->floorRadius;
+    v.window = cur->cfg.window;
+    v.layers = cur->cfg.layers;
+    v.generation = s.generation;
+    v.loaded = &s.loaded;
+    v.counted = &s.counted;
+    v.groundUm = &s.ground;
     return v;
 }
 
@@ -1011,13 +1029,13 @@ Column Lake(int i, int j) {
     return c;
 }
 
-s0world::Maker MakerOf(std::function<Column(int, int)> fn, int* made = nullptr) {
-    return [fn, made](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+s0world::Maker MakerOf(std::function<Column(int, int)> fn, int* made = nullptr, int layers = 16) {
+    return [fn, made, layers](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
         if (made) ++*made;
-        return [fn](s0world::Region& r, std::string&) {
+        return [fn, layers](s0world::Region& r, std::string&) {
             r.source = std::make_shared<FnSource>(fn);
             r.cfg.regionNx = r.cfg.regionNy = kRegion;
-            r.cfg.layers = 16;
+            r.cfg.layers = layers;
             r.cfg.window = 64;
             r.cfg.moveAt = 16;
             r.floorRadius = kFloor;
@@ -1496,6 +1514,90 @@ TEST(S0World, ANewWindowsFallRunsFromTheSwap) {
         }
     }
     EXPECT_EQ(site.massErrorUm(), 0);
+}
+
+// (#5985) The fields a drawer of the window reads.
+TEST(S0World, TheViewHasTheDrawnGroundWithEdits) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { Column c = Lake(i, j); c.bedUm += 40000; return c; })); // off the solver's steps
+    EXPECT_EQ(w.view().groundUm, nullptr);
+    w.Step(a, Player(kMid), 0.0);
+    auto at = [&](int i, int j) { const s0world::View v = w.view(); return (*v.groundUm)[(size_t)(j - v.originY) * 64 + (i - v.originX)]; };
+    ASSERT_NE(w.view().groundUm, nullptr);
+    ASSERT_EQ(w.view().groundUm->size(), 64u * 64u);
+    EXPECT_EQ(at(kMid + 20, kMid), 5040000);
+    EXPECT_EQ(at(kMid, kMid), 2040000);
+    w.SetColumns(a, swe::RockOf::Ground, { { kMid + 20, kMid, { { 0, 3300000 } } } });
+    w.SetColumns(a, swe::RockOf::Parts, { { kMid + 22, kMid, { { 5000000, 7000000 } } } });
+    Lockstep(w, a, Player(kMid));
+    EXPECT_EQ(at(kMid + 20, kMid), 3300000) << "a dig";
+    EXPECT_EQ(at(kMid + 22, kMid), 5040000) << "a part is not ground";
+    w.SetDetail(false);
+    Lockstep(w, a, Player(kMid));
+    EXPECT_TRUE(w.view().groundUm->empty());
+}
+
+TEST(S0World, TheViewSaysWhichColumnsAreLoaded) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    EXPECT_EQ(w.view().loaded, nullptr);
+    w.Step(a, Player(kMid), 0.0);
+    const s0world::View v = w.view();
+    ASSERT_NE(v.loaded, nullptr);
+    ASSERT_EQ(v.loaded->size(), 64u * 64u);
+    int off = 0, walls = 0;
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) {
+            const bool is = (*v.loaded)[(size_t)j * 64 + i] != 0;
+            off += is != w.site()->loaded(v.originX + i, v.originY + j);
+            walls += !is;
+        }
+    EXPECT_EQ(off, 0);
+    EXPECT_GT(walls, 0) << "the outer ring";
+}
+
+TEST(S0World, TheViewHasTheCountedWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { // a lake 40 m deep: over the window's 30 m cap
+        Column c;
+        const bool lake = i >= kMid - 4 && i < kMid + 4 && j >= kMid - 4 && j < kMid + 4;
+        c.bedUm = lake ? 2000000 : 45000000;
+        c.depthUm = lake ? 40000000 : 0;
+        return c;
+    }, nullptr, 64));
+    EXPECT_EQ(w.view().counted, nullptr);
+    w.Step(a, Player(kMid, 50.0f), 0.0);
+    const s0world::View v = w.view();
+    ASSERT_NE(v.counted, nullptr);
+    const size_t q = (size_t)(kMid - v.originY) * 64 + (kMid - v.originX);
+    EXPECT_GT((*v.counted)[q], 0);
+    EXPECT_EQ((*v.counted)[q], w.site()->countedUm(kMid, kMid));
+    EXPECT_EQ((*v.counted)[0], 0);
+}
+
+TEST(S0World, TheViewHasTheWindowsSizeAndGeneration) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    EXPECT_EQ(w.view().window, 0);
+    EXPECT_EQ(w.view().layers, 0);
+    EXPECT_EQ(w.view().generation, 0u);
+    w.Step(a, Player(kMid), 0.0);
+    EXPECT_EQ(w.view().window, 64);
+    EXPECT_EQ(w.view().layers, 16);
+    const uint64_t first = w.view().generation;
+    EXPECT_NE(first, 0u);
+    Lockstep(w, a, Player(kMid));
+    EXPECT_EQ(w.view().generation, first) << "a tick of the same window";
+    for (int x = kMid; x <= kMid + 24; x += 4) Lockstep(w, a, Player(x));
+    ASSERT_GT(w.site()->moves(), 0);
+    EXPECT_NE(w.view().generation, first) << "moved";
+    s0world::World other(MakerOf(Lake));
+    other.Step(a, Player(kMid), 0.0);
+    EXPECT_NE(other.view().generation, first) << "another world's window";
 }
 
 // The hand-over from the old water: cover only once there is a window with water round the player, the columns it asks
