@@ -80,7 +80,7 @@ class Data(unittest.TestCase):
         """An overlapping line, exact or differing in case, punctuation and digits, is refused by lines, assemble and the gate."""
         pilot = td.jsonl(td.PILOT)
         self.assertEqual(len(pilot), 60)
-        self.assertEqual(sum(r["ctx"]["action"] == "talk" for r in pilot), 30)
+        self.assertEqual(sum(r["cat"] == "talk" for r in pilot), 30)
         with tempfile.TemporaryDirectory() as run:
             seen = []
             real, td.cmd_lines = td.cmd_lines, lambda a: seen.extend(r["player"] for f in a.heldout for r in td.jsonl(f))
