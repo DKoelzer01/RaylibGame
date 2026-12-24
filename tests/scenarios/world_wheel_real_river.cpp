@@ -130,7 +130,7 @@ void Look(ScenarioCtx& c, const River& r) {
 void Flow(ScenarioCtx& c, const Wheel& w, const char* size, const char* where, const char* what, Vector3 at, const s0spot::Sample& wet) {
     const Vector3 up = Vector3Normalize(at), axis = w.plot->north, t = Vector3CrossProduct(axis, up);
     const WheelReach::Section sec = WheelReach::Ask([&c](Vector3 p, s0spot::Sample& out) { return s0world::Query(*c.body, p, out); }, at, axis, up, RotationSources::kWheelRadius);
-    const float along = Vector3DotProduct(wet.velocity, t), v = WheelReach::Speed(sec, along, RotationSources::kWheelDipArea);
+    const float along = Vector3DotProduct(wet.velocity, t), v = WheelReach::Speed(sec, along, RotationSources::kWheelDipArea, RotationSources::kStillMps);
     printf("TABLE   %s %s %s: discharge %.3f m3/s, drop %.3f m (up %.3f, down %.3f), along %.3f, rpm surface-speed %d, rpm flow-drop %d\n",
            size, where, what, sec.dischargeM3s, sec.dropM(), sec.upSurfM, sec.downSurfM, along,
            RotationSources::WaterWheelRpm(wet.velocity, axis, up), RotationSources::WaterWheelRpm(Vector3Scale(t, v), axis, up));
