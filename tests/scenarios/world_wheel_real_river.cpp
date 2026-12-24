@@ -1,0 +1,215 @@
+// world/wheel-real-river (#6008): water wheels on three real rivers of seed 42 (small, normal, large by width), one with
+// its bottom in the water and one on the bank at each, first on the old water, then the same wheels with the world's S0
+// setting on. A measurement: it prints a "TABLE" line per wheel (RPM, the aim panel's hint, the water at the dip point)
+// and checks only that it could measure. It judges no speed.
+#include "scenario.h"
+#include "buildtool.h"
+#include "factory.h"
+#include "fluid.h"
+#include "plots.h"
+#include "rivers.h"
+#include "rotationplot.h"
+#include "rotationsources.h"
+#include "s0world.h"
+#include "terraintool.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+struct Wheel { Plot* plot = nullptr; int part = -1; };
+struct River {
+    const char* size = "";
+    Vector3 dir{}, down{}, cross{};
+    float width = 0, depth = 0, slope = 0, level = 0;
+    Wheel water, bank;
+};
+River rivers[3];
+uint64_t startTick = 0, lastMark = 0;
+bool covered = false;
+
+Vector3 Dip(const Wheel& w) { return w.plot->toBody({ 0.25f, (w.plot->parts[w.part].origin.y + 1.5f) * kCellSize - RotationSources::kWheelRadius * 0.8f, 0.25f }); }
+
+bool Pick(ScenarioCtx& c) {
+    const PlanetField& f = *c.field;
+    const RiverNetwork* net = f.rivers();
+    if (!net) return false;
+    std::vector<RiverNetwork::Link> links;
+    net->forEachLink([&](const RiverNetwork::Link& l) { if (!l.inLake && l.la > 5.0f) links.push_back(l); });
+    std::sort(links.begin(), links.end(), [](const RiverNetwork::Link& a, const RiverNetwork::Link& b) { return a.wa + a.wb < b.wa + b.wb; });
+    if (links.size() < 100) return false;
+    const Vector3 spawn = c.spawnDirLocal();
+    const float q[3] = { 0.10f, 0.50f, 0.95f };
+    const char* names[3] = { "small", "normal", "large" };
+    for (int k = 0; k < 3; ++k) {
+        const size_t lo = (size_t)((q[k] - 0.04f) * links.size()), hi = (size_t)((q[k] + 0.04f) * links.size());
+        std::vector<RiverNetwork::Link> band(links.begin() + lo, links.begin() + hi);
+        auto mid = [](const RiverNetwork::Link& l) { return Vector3Normalize(Vector3Add(l.a, l.b)); };
+        std::sort(band.begin(), band.end(), [&](const RiverNetwork::Link& a, const RiverNetwork::Link& b) { return Vector3DotProduct(mid(a), spawn) > Vector3DotProduct(mid(b), spawn); });
+        bool got = false;
+        for (const RiverNetwork::Link& l : band) {
+            const Vector3 d0 = mid(l);
+            const RiverNetwork::Hit h0 = net->nearest(d0, 250.0f);
+            if (!h0.found) continue;
+            const Vector3 across = Vector3Normalize(Vector3CrossProduct(d0, h0.down));
+            Vector3 best = d0;
+            float bd = h0.dist;
+            for (float t = -90.0f; t <= 90.0f; t += 0.5f) {
+                const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(d0, f.radius), Vector3Scale(across, t)));
+                const RiverNetwork::Hit h = net->nearest(d, 250.0f);
+                if (h.found && h.dist < bd) { bd = h.dist; best = d; }
+            }
+            const RiverNetwork::Hit h = net->nearest(best, 250.0f);
+            const float w = f.waterElevation(best), e = f.elevation(best);
+            float lake = 0.0f;
+            bool fall = false, near = false;
+            net->forEachFallNear(best, 60.0f, [&](const RiverNetwork::Fall&) { fall = true; });
+            for (int j = 0; j < k; ++j) near |= Vector3Distance(rivers[j].dir, best) * f.radius < 2500.0f;
+            if (bd > 2.0f || w == PlanetField::kNoWater || w < 5.0f || w - e < 0.25f || net->lakeAt(best, lake) || fall || near) continue;
+            River& r = rivers[k];
+            r = River{};
+            r.size = names[k];
+            r.dir = best;
+            r.down = Vector3Normalize(h.down);
+            r.cross = Vector3Normalize(Vector3CrossProduct(best, r.down));
+            r.width = 2.0f * h.halfWidth;
+            r.depth = w - e;
+            r.slope = h.slope;
+            r.level = w;
+            got = true;
+            break;
+        }
+        if (!got) return false;
+    }
+    return true;
+}
+
+// A wheel on a plot of its own at `ground`, its axis across the river, its lowest cell at plot height 0 + oy.
+bool Put(ScenarioCtx& c, const River& r, Vector3 ground, int oy, Wheel& out) {
+    if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+    out.plot = c.body->plots->plotFor(ground, 0.0f, true, r.cross);
+    if (!out.plot || !BuildTool_Place(*c.body, *out.plot, RotationPlot_PartAt(PartType::WaterWheel, { -1, oy, 0 }, 0), false)) return false;
+    out.part = out.plot->partAt({ 0, oy + 1, 0 });
+    return out.part >= 0;
+}
+
+bool Build(ScenarioCtx& c, River& r) {
+    const PlanetField& f = *c.field;
+    // In the water: the dip point (plot height -0.35) 0.35 m under the surface, or half the depth in a shallower river.
+    const float lift = std::max(0.0f, 0.35f - 0.5f * r.depth);
+    if (!Put(c, r, Vector3Scale(r.dir, f.radius + r.level + lift), -1, r.water)) return false;
+    // On the bank: the first ground across the river 0.3 m or more over the water.
+    for (float t = 0.5f * r.width; t < 200.0f; t += 0.5f)
+        for (float side : { 1.0f, -1.0f }) {
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(r.dir, f.radius), Vector3Scale(r.cross, side * t)));
+            const float e = f.elevation(d);
+            if (e < r.level + 0.3f) continue;
+            c.note(TextFormat("%s: bank wheel %.1f m from the centreline, ground %.2f m over the water", r.size, t, e - r.level));
+            return Put(c, r, Vector3Scale(d, f.radius + e), 0, r.bank);
+        }
+    return false;
+}
+
+void Look(ScenarioCtx& c, const River& r) {
+    const Vector3 at = Vector3Scale(r.dir, c.field->radius + r.level);
+    c.camera(Vector3Add(at, Vector3Add(Vector3Scale(r.dir, 6.0f), Vector3Scale(r.cross, 8.0f))), at, r.dir);
+}
+
+void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool s0, double s0Sec) {
+    const Vector3 dip = Dip(w);
+    const RotationView v = Factory::RotationAt(c.body->id, w.plot->id, w.part);
+    const char* hint = RotationSources_WheelHint(*c.body, *w.plot, w.part);
+    s0spot::Sample s;
+    const bool in = s0world::Query(*c.body, dip, s);
+    const float len = Vector3Length(dip), elev = len - c.field->radius;
+    const float genW = c.field->waterElevation(Vector3Scale(dip, 1.0f / len));
+    const bool sim = Fluid::Simulated(*c.body, dip);
+    Vector3 vel = in ? s.velocity : sim ? Vector3Scale(Fluid::FlowAt(*c.body, dip, 1.0f), 1.0f / RotationSources::kWheelDipArea)
+                                        : RiverCurrent(c.body, c.body->toWorld(dip));
+    printf("TABLE %s %s s0=%d t=%.0f rpm=%.0f valid=%d hint=\"%s\" source=%s speed=%.3f along=%.3f", r.size, where, s0 ? 1 : 0, s0Sec, v.rpm,
+           v.valid ? 1 : 0, hint ? hint : "-", in ? "s0" : sim ? "sim" : "river", Vector3Length(vel),
+           fabsf(Vector3DotProduct(in || sim ? vel : c.body->dirToLocal(vel), r.down)));
+    if (in) printf(" underwater=%d dipUnderSurface=%.2f columnDepth=%.2f dipOverBed=%.2f\n", s.underwater ? 1 : 0, s.surfM - s.heightM, s.surfM - s.bedM, s.heightM - s.bedM);
+    else printf(" genDipUnderSurface=%.2f\n", genW == PlanetField::kNoWater ? -99.0f : genW - elev);
+    // the water in the dip point's column, whether or not the point is in it
+    if (s0) {
+        const Vector3 up = Vector3Scale(dip, 1.0f / len);
+        for (float z = 4.0f; z >= -6.0f; z -= 0.1f) {
+            s0spot::Sample p;
+            if (!s0world::Query(*c.body, Vector3Add(dip, Vector3Scale(up, z)), p) || !p.underwater) continue;
+            printf("TABLE   %s %s column: surface %.2f m over the dip point, depth %.2f, speed %.3f\n", r.size, where, p.surfM - p.heightM + z, p.surfM - p.bedM, Vector3Length(p.velocity));
+            return;
+        }
+        printf("TABLE   %s %s column: no S0 water from 4 m over to 6 m under the dip point\n", r.size, where);
+    }
+}
+} // namespace
+
+SCENARIO("world/wheel-real-river") {
+    s.tags = { "slow" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 850.0;
+    s.args = { "--day" };
+    s.record = false;
+    s.step("three rivers and their wheels", 120.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        terrainTool.creative = true;
+        if (!c.check("three rivers found", Pick(c))) return true;
+        for (River& r : rivers) {
+            printf("TABLE river %s: width %.1f m, depth at the wheel %.2f m, slope %.4f, level %.1f m, dir %.6f,%.6f,%.6f\n",
+                   r.size, r.width, r.depth, r.slope, r.level, r.dir.x, r.dir.y, r.dir.z);
+            c.check(std::string(r.size) + ": both wheels placed", Build(c, r));
+        }
+        return true;
+    });
+    for (int pass = 0; pass < 2; ++pass)
+        for (int k = 0; k < 3; ++k) {
+            static const char* names[2][3] = { { "old water, small", "old water, normal", "old water, large" }, { "S0, small", "S0, normal", "S0, large" } };
+            s.step(names[pass][k], 600.0, [pass, k](ScenarioCtx& c) {
+                River& r = rivers[k];
+                if (!r.water.plot || !r.bank.plot) return true;
+                const bool s0 = pass == 1;
+                s0world::SetWorldSetting(s0);
+                Look(c, r);
+                Factory::Sync(c.world);
+                if (!s0) {
+                    if (c.t < 20.0 || !WorldIdle()) return false;
+                    Row(c, r, r.water, "in-water", false, 0);
+                    Row(c, r, r.bank, "bank", false, 0);
+                    return true;
+                }
+                const s0world::World* w = s0world::Active();
+                s0world::Cover cov;
+                if (!covered) {
+                    c.waitingForWall("S0's window here");
+                    if (c.t > 3.0 && w && w->Covering(*c.body, cov)) { covered = true; startTick = w->view().now->tick; lastMark = 0; }
+                    else if (c.t > 120.0 && c.wall > 120.0) {
+                        printf("TABLE %s: no S0 window with water here after %.0f s\n", r.size, c.wall);
+                        c.check(std::string(r.size) + ": S0 answered", false);
+                        return true;
+                    }
+                    return false;
+                }
+                if (!w || !w->view().now) return false;
+                const uint64_t ticks = w->view().now->tick - startTick;
+                const uint64_t marks[] = { 400, 1600, 4800, 9600 }; // 10, 40, 120, 240 s of S0 (40 ticks/s)
+                c.waitingForWall(TextFormat("S0 %llu ticks", (unsigned long long)ticks));
+                if (lastMark < 4 && ticks >= marks[lastMark]) {
+                    Row(c, r, r.water, "in-water", true, ticks / 40.0);
+                    Row(c, r, r.bank, "bank", true, ticks / 40.0);
+                    ++lastMark;
+                }
+                if (lastMark < 4) return false;
+                covered = false;
+                return true;
+            });
+        }
+}
