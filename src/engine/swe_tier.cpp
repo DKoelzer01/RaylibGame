@@ -981,6 +981,7 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
 }
 
 void Hybrid::evaluate() {
+    stages_.rebuild = stages_.alloc = stages_.fill = 0; // diagnostic: only this evaluate's rebuild counts
     const auto E0 = std::chrono::steady_clock::now();
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     ProbeStore& P = probes;
