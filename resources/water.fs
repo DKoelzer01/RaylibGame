@@ -177,7 +177,7 @@ float wNoise(vec2 uv, float per) {
     vec2 i0 = mod(i, per), i1 = mod(i + 1.0, per);
     return mix(mix(wHash(i0), wHash(vec2(i1.x, i0.y)), f.x), mix(wHash(vec2(i0.x, i1.y)), wHash(i1), f.x), f.y);
 }
-float waveHeight(vec3 p, vec3 nb, float t, float amp, float fineFade) {
+float waveHeight(vec3 p, vec3 nb, float t, float amp, float fineFade, float swell) {
     vec3 an = abs(nb);
     vec2 uv = an.x > an.y && an.x > an.z ? p.yz : (an.y > an.z ? p.zx : p.xy);
     // 1.25 m and 0.5 m features (16 and 40 cells across the 20 m wrap), ~2.5 cm and ~1 cm high.
@@ -186,7 +186,9 @@ float waveHeight(vec3 p, vec3 nb, float t, float amp, float fineFade) {
     if (look < 2) return 0.025 * a + 0.01 * b;
     // (#6036, cause 4; all amounts GUESS) higher, plus 0.22 m wind ripples; amp: by the kind of water
     float c = wNoise(uv * 4.5 + vec2(t * 1.1, t * 0.8) + 5.0, 90.0);
-    return (0.04 * a + 0.018 * b + 0.007 * c * fineFade) * amp;
+    // ~3 m swell (7 cells across the wrap) for the mid-distance, where the finer waves shrink to a few pixels
+    float d = wNoise(uv * 0.35 + vec2(t * 0.17, -t * 0.12) + 3.0, 7.0);
+    return (0.04 * a + 0.018 * b + 0.007 * c * fineFade + 0.1 * d * swell) * amp;
 }
 // (#6036) The surface tilted by a height field's screen-space gradient (the surface gradient, as for the waves).
 vec3 tiltByHeight(vec3 n, float h) {
@@ -206,9 +208,9 @@ bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float
     float dist = length(viewPos - fragPosition);
     float ray = rayThickness(dist);
     if (ray < 0.0) return false;
-    float len = min(ray, 2.5);
+    float len = clamp(ray, 0.0, 2.5);
     vec3 bend = refract(-v, n, 0.752) - refract(-v, nFlat, 0.752); // a flat surface stays undistorted
-    vec4 c2 = ssrViewProj * vec4(fragPosition - v * len + bend * len * 1.5, 1.0); // 1.5: GUESS, to show at play distance
+    vec4 c2 = ssrViewProj * vec4(fragPosition - v * len + bend * (len + 0.6 * smoothstep(0.0, 0.3, len)) * 4.0, 1.0); // 4, 0.6 m: GUESS, far more than true, to show at play distance in shallows
     if (c2.w > 0.05) {
         vec2 uv2 = c2.xy / c2.w * 0.5 + 0.5;
         float d2 = texture(ssrDepth, uv2).r;
@@ -364,11 +366,11 @@ void main()
     // (#1164) Surface detail: the waves' height turned into a tilt by its screen-space gradient (the surface gradient: no
     // body-to-world matrix needed), out to ~80 m; none on a 20 m wrap seam (fragTexPos jumps there) or for other fluids.
     vec3 dpx = dFdx(p), dpy = dFdy(p);
-    float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? (1.0 - smoothstep(40.0, 80.0, dist)) * (1.0 - film) : 0.0;
+    float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? (1.0 - (look == 2 ? smoothstep(70.0, 160.0, dist) : smoothstep(40.0, 80.0, dist))) * (1.0 - film) : 0.0;
     if (waveFade > 0.0) {
         vec3 nb = normalize(cross(dpx, dpy));
         float amp = (fragGen > 0.5 ? 1.25 : 0.75) + 0.8 * flowAmt; // (#6036) open water / pond / flowing
-        float hw = waveHeight(p, nb, time, amp, 1.0 - smoothstep(10.0, 30.0, dist)) * waveFade;
+        float hw = waveHeight(p, nb, time, amp, 1.0 - smoothstep(10.0, 30.0, dist), smoothstep(6.0, 25.0, dist)) * waveFade;
         vec3 dwx = dFdx(fragPosition), dwy = dFdy(fragPosition);
         vec3 r1 = cross(dwy, n), r2 = cross(n, dwx);
         float det = dot(dwx, r1);
@@ -431,11 +433,11 @@ void main()
     float alpha = below ? 0.8 : clamp(max(mix(1.0, 0.5, clarity), fresnel) + glint, 0.0, 1.0); // (#1164: 0.3 -> 0.5: less see-through)
     alpha = max(alpha, kWetAlpha * wet) * thin; // (#3446) a floor on any wet pixel (the water darkens the ground under it), none at a film's very edge
     // (#6036, causes 1-2) Deeper than a film: the surface is composed here over the refracted bed, the sky's share is the
-    // true Fresnel (moving water keeps today's floor, so the flow pattern reads as before); films keep today's rules.
+    // true Fresnel, with no floor (the flow pattern is in the normal and the streaks' shading); films keep today's rules.
     if (look > 0 && fragKind == 0 && !below && thickOn != 0) {
         vec3 under;
         if (waterUnder(v, n, n0, tintDepth, mix(deep, shallow, Tr), 2.0 * flowAmt, under)) {
-            vec3 c = mix(under, refl, max(fresnel, kWetFresnel * flowAmt));
+            vec3 c = mix(under, refl, fresnel);
             c += bedCaustics(v, dist, below, tintDepth, clarity, film) + vec3(1.0, 0.95, 0.85) * glint;
             color = mix(c, color, film);
             alpha = mix(thin, alpha, film);
