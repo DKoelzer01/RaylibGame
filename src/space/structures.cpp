@@ -4120,6 +4120,7 @@ TEST(Structures, RiftArchBMeasure) {
         }
         printf("RIFTB world %u terrain %u radius %.0f baked %d: ends %d%d, dry %d of 20000, pass 2m %d, 12m %d, 16m %d\n",
                world, ts, radius, (int)pf.caveBaked(), pair.ends[0].any, pair.ends[1].any, dry, ok[0], ok[1], ok[2]);
+        fflush(stdout); // a time limit kills the run: keep the worlds done
     }
     unsetenv("RAYLIBGAME_RIFT_ARCH");
 }
