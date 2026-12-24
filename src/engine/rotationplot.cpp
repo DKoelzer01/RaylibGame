@@ -44,6 +44,7 @@ Part RotationPlot_PartAt(PartType t, Int3 cell, int orient) {
 }
 
 bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out) {
+    if (part.type == PartType::GantryCarriage) return false; // (#3839) it rides a rail and has no shaft port of its own
     if (!IsRotationPart(part.type) && !IsContraptionDrive(part.type)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(part, fp);
@@ -61,7 +62,7 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
     out.axisSign = w[axis] < 0 ? -1 : 1;
     const Cell c0 = cells[0];
     switch (part.type) {
-    case PartType::Shaft: case PartType::StressGauge: out.geom = MakeShaft(c0, axis); break;
+    case PartType::Shaft: case PartType::StressGauge: case PartType::GantryShaft: out.geom = MakeShaft(c0, axis); break;
     case PartType::Cogwheel: out.geom = MakeCog(c0, axis, false); break;
     case PartType::LargeCogwheel: out.geom = MakeCog(c0, axis, true); break;
     case PartType::Gearbox: out.geom = MakeGearbox(c0, axis); break;

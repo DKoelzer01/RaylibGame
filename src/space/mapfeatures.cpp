@@ -20,7 +20,7 @@ MapKind MapKindOf(PartType t) {
     switch (t) {
         case PartType::Conveyor: case PartType::Cable: case PartType::Pipe: case PartType::Outlet:
         case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox:
-        case PartType::HandCrank: case PartType::StressGauge:
+        case PartType::HandCrank: case PartType::StressGauge: case PartType::GantryShaft:
             return MapKind::Transport;
         case PartType::Chest: case PartType::EssenceTank: case PartType::FuelTank:
             return MapKind::Storage;
