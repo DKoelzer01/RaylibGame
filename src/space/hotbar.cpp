@@ -70,6 +70,7 @@ namespace {
         { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { if (step) *step = vs; return vt; } } // (#1427 L7a) a machine variant
         if (id == "steel_anvil") { if (step) *step = 1; return PartType::Anvil; } // (#5043) the anvil's variants: in no machine_tiers family, so exact items (step = the forge's anvil tier - 1)
         if (id == "tungsten_steel_anvil") { if (step) *step = 2; return PartType::Anvil; }
+        if (PartType it; IronPart_ItemType(id, it)) { if (step) *step = 1; return it; } // (#5636) iron: material 1
         for (int t = 0; t < (int)PartType::Count; ++t)
             if (IsShape((PartType)t)) continue; else
             if (id == PartCostItem((PartType)t)) return (PartType)t;
@@ -440,6 +441,27 @@ TEST(Hotbar, TheSteelAnvilItemsPlaceAnAnvilOfTheirStep) { // (#5043)
     EXPECT_EQ(PartForItem("tungsten_steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 2);
     EXPECT_EQ(PartForItem("anvil", &step), PartType::Anvil); EXPECT_EQ(step, 0);
     EXPECT_STREQ(PartItem(Part{ PartType::Anvil, { 0, 0, 0 }, 0, 2 }), "tungsten_steel_anvil") << "it refunds its own item";
+}
+
+TEST(Hotbar, TheIronRotationItemsPlaceTheIronPart) { // (#5636)
+    const std::pair<const char*, PartType> parts[] = { { "iron_shaft", PartType::Shaft }, { "iron_cogwheel", PartType::Cogwheel },
+                                                       { "iron_large_cogwheel", PartType::LargeCogwheel }, { "iron_gearbox", PartType::Gearbox } };
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    for (const auto& [id, type] : parts) {
+        int step = -1;
+        EXPECT_EQ(PartForItem(id, &step), type) << id;
+        EXPECT_EQ(step, 1) << id;
+        EXPECT_STREQ(PartItem(Part{ type, { 0, 0, 0 }, 0, 1 }), id) << "it refunds its own item";
+        ASSERT_NE(db.find(id), nullptr) << id;
+        EXPECT_EQ(db.find(id)->kind, ItemKind::Block) << id;
+        int recipes = 0;
+        for (const Recipe& r : db.recipes()) recipes += r.output == id;
+        EXPECT_EQ(recipes, 1) << id;
+    }
+    int step = -1;
+    EXPECT_EQ(PartForItem("shaft", &step), PartType::Shaft);
+    EXPECT_EQ(step, 0);
 }
 
 TEST(Hotbar, HiddenByItsSetting) {

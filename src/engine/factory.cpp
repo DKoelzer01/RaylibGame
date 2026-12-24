@@ -1580,7 +1580,7 @@ static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
         }
         for (size_t k = 0; k < x.geom.nodes.size(); ++k) {
             const Rotation::Node &p = x.geom.nodes[k], &q = y.geom.nodes[k];
-            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running) return false;
+            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running || p.limitRpm != q.limitRpm || p.limited != q.limited) return false;
         }
         for (size_t k = 0; k < x.geom.innerLinks.size(); ++k) {
             const Rotation::Link &p = x.geom.innerLinks[k], &q = y.geom.innerLinks[k];
@@ -3413,6 +3413,7 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
         v.rotStatus = Rotation::StatusName(ps.rot.StatusOf(part));
         if (const Rotation::NetResult* n = ps.rot.NetOf(part)) {
             v.speedPercent = n->ratio / 10; v.stressPercent = Rotation::StressPercent(*n);
+            v.rotLimit = Rotation::LimitedName(n->limiting); // (#5636)
             v.rotJam = Rotation::JamName(n->jam); v.capacity = (int)n->capacity; v.demand = (int)(n->demandMilli / 1000);
         }
     };
@@ -4644,6 +4645,7 @@ RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
         v.rpm = (float)p.milli / 1000.0f;
         v.status = Rotation::StatusName(p.status);
         v.jam = Rotation::JamName(p.net.jam);
+        v.limit = Rotation::LimitedName(p.net.limiting);
         v.stressPercent = Rotation::StressPercent(p.net);
         v.speedPercent = p.net.ratio / 10;
         v.capacity = (int)p.net.capacity;
@@ -4658,7 +4660,7 @@ RotationView Factory::RotationLookAt(uint64_t body, uint32_t plot, int part) { /
     RotationView v;
     if (!m.valid || !m.rotation) return v;
     v.valid = true;
-    v.rpm = m.rpm; v.status = m.rotStatus; v.jam = m.rotJam;
+    v.rpm = m.rpm; v.status = m.rotStatus; v.jam = m.rotJam; v.limit = m.rotLimit;
     v.stressPercent = m.stressPercent; v.speedPercent = m.speedPercent;
     v.capacity = m.capacity; v.demand = m.demand;
     return v;
@@ -5883,6 +5885,61 @@ TEST(Factory, ASteamEngineDrivesAPressAndADynamoAndAMotorTurnsAShaft) {
     EXPECT_GE(CountItems(M(lathe).out, kSlots, tables.item("iron_rod")), 3) << "(#1614) the lathe on the motor's shaft turned an ingot into 3 rods";
     EXPECT_GT(CountItems(M(furnace).out, kSlots, tables.item("iron_ingot")), 0) << "the dynamo-powered furnace smelted";
     EXPECT_GT(CountItems(M(press2).out, kSlots, tables.item("iron_plate")), 0) << "the motor-driven press pressed plates";
+}
+
+// (#5636) A wooden speed limit holds near and far alike: the summary sim reads no shaft speed, its caps are the crafts the
+// plot made while measuring, so a millstone slowed by idle fast gearing on its net gets the slowed rate there too.
+TEST(Factory, AShaftSpeedLimitSlowsAFarPlotAsItDoesANearOne) {
+    LoadRecipes();
+    const bool was = summaryOn;
+    summaryOn = true;
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 91; L.version = 1;
+    int part = 0;
+    auto add = [&](PartType t, Int3 at, int orient = 0) {
+        const Part pt = RotationPlot_PartAt(t, at, orient);
+        if (IsMachine(t)) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(pt, fp);
+            std::vector<Int3> cells;
+            for (const auto& c : fp) cells.push_back(c.first);
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        RotationPartMsg rm;
+        if (RotationPlot_Describe(pt, part, rm)) L.rotation.push_back(rm);
+        return part++;
+    };
+    // A held crank (32 RPM), a gearbox, a shaft to a millstone, and an idle gear train up to 256: 128 holds the net to half.
+    const int crank = add(PartType::HandCrank, { 0, 0, 0 });
+    add(PartType::Gearbox, { 0, 0, 1 }, RotationPlot_OrientFor({ 0, 1, 0 }));
+    add(PartType::Shaft, { 1, 0, 1 }, RotationPlot_OrientFor({ 1, 0, 0 }));
+    const int mill = add(PartType::Millstone, { 2, 0, 1 });
+    for (int k = 0; k < 3; ++k) {
+        add(PartType::LargeCogwheel, { k, k, 2 + k });
+        add(PartType::Cogwheel, { k + 1, k + 1, 2 + k });
+    }
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 91);
+    Machine& m = ps.machines[ps.byPart.at(mill)];
+    int buckets = 0;
+    InsertInto(m, tables.item("stone"), 64, false, buckets);
+    long long made = 0; int active = 0;
+    auto tick = [&](long long t) { UpdateMode(ps, t); if (const int s = StepOf(ps, 0, t)) { ps.rot.Hold(crank); TickPlot(ps, s, made, active); } };
+    const int gravel = tables.item("gravel");
+    for (long long t = 0; t < kCapTicks; ++t) tick(t);
+    EXPECT_EQ(std::abs(ps.rot.SpeedMilli(mill)), 16000) << "32 nominal, the last cog at 256 nominal held to 128";
+    const int nearMade = CountItems(m.out, kSlots, gravel);
+    EXPECT_GE(nearMade, 5) << "100 ticks a craft at 32 RPM: 6 a minute at 16 (12 unlimited)";
+    EXPECT_LE(nearMade, 6);
+    SetNear(ps, false, kCapTicks);
+    for (long long t = kCapTicks; t <= kCapTicks + kMeasureTicks; ++t) tick(t);
+    ASSERT_EQ(ps.mode, PlotSim::Mode::Summary);
+    ASSERT_EQ(m.capPerWindow.size(), 1u);
+    EXPECT_GE(m.capPerWindow.begin()->second, 5);
+    EXPECT_LE(m.capPerWindow.begin()->second, 7);
+    summaryOn = was;
+    plots.clear(); plotIndexDirty = true;
 }
 
 // (#3839 C1b) Machines carried between plots: the state rides with the part, the source leaves a husk with no

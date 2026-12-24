@@ -278,6 +278,11 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
     for (const swe::ColumnRock& c : cols) {
         if (c.i < 0 || c.j < 0 || c.i >= ground.nx || c.j >= ground.ny) continue;
         edits.set(what, c);
+        // the drawn ground follows the terrain (not the parts), at its true height as at build
+        if (what == swe::RockOf::Ground && !in.groundUm.empty()) {
+            std::vector<swe::SolidSpan> solid = c.solid;
+            in.groundUm[(size_t)c.j * ground.nx + c.i] = swe::GroundTopUm(solid, ground.nz, ground.cellUm);
+        }
         all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
     }
     return h->setColumns(all);
@@ -605,6 +610,21 @@ TEST(S0Spot, ColumnsChangeUnderTheWater) {
     for (int t = 0; t < 40; ++t) spot.Tick();
     EXPECT_EQ(w.massErrorUm(), 0);
     EXPECT_EQ(w.worstLedgerUm(), 0);
+}
+
+TEST(S0Spot, TheDrawnGroundFollowsADig) {
+    s0spot::Inputs in = TestInputs();
+    in.groundUm = in.bedUm;
+    for (int64_t& um : in.groundUm) um += 40000; // drawn a little off the solver's bed
+    std::vector<int64_t> want = in.groundUm;
+    s0spot::Spot spot(std::move(in));
+    const size_t q = 24 * 48 + 30;
+    EXPECT_EQ(spot.SetColumns(swe::RockOf::Ground, { { 30, 24, { { 0, 3900000 } } }, { 48, 0, {} } }).changed, 1);
+    want[q] = 3900000; // the height given, not the solver's SnapBedUm of it
+    EXPECT_EQ(spot.inputs().groundUm, want);
+    EXPECT_EQ(spot.water().bedUm(30, 24), swe::SnapBedUm(3900000, 1000000));
+    spot.SetColumns(swe::RockOf::Parts, { { 30, 24, { { 0, 6000000 } } } }); // a part is not ground
+    EXPECT_EQ(spot.inputs().groundUm, want);
 }
 
 TEST(S0Spot, TheGameAsksOnlyItsOwnBody) {
