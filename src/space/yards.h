@@ -1,6 +1,6 @@
 #pragma once
 // Yard sets (#3732): surroundings for a building site, from resources/data/yards.txt; Yards_Plan
-// expands one set into parts + terrain edits, deterministic from a seed. Part 2 hooks it in.
+// expands one set into parts + terrain edits, deterministic from a seed. BuildSite puts it round a generated building.
 #include <string>
 #include <vector>
 #include "plots.h" // Part, PartType, IsShape, BuildMaterialForItem, kCellSize
@@ -19,3 +19,5 @@ bool Yards_Load(const std::string& path = "resources/data/yards.txt"); // false:
 const YardSet* Yards_Find(const std::string& name); // nullptr: none
 size_t Yards_Count();
 YardPlan Yards_Plan(const YardSet& set, uint64_t seed);
+// The set pushed out round a building covering cells lo..hi (x, z; centred on 0): every coordinate moves out past its side.
+YardSet Yards_Fit(const YardSet& set, Int3 lo, Int3 hi);
