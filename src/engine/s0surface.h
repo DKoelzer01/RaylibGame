@@ -1,12 +1,13 @@
 #ifndef S0SURFACE_H
 #define S0SURFACE_H
 
-// (#5756) The S0 spot's water surface, from its snapshot: one quad per wet 1 m column (plus the dry bank columns beside
+// (#5756) The S0 spot's water surface, from its snapshot (through a Source, below): one quad per wet 1 m column (plus the dry bank columns beside
 // them, whose ground hides it; thin water's edge over lower dry ground cuts across the corners) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs),
 // which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
 // RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
 // column only: no second layer under an overhang, no falling water (fallstrands.h).
 
+#include "dvec3.h"
 #include "s0snapshot.h"
 
 #include <raylib.h>
@@ -22,7 +23,7 @@ namespace s0surface {
 
 constexpr float kMinDepthM = 0.02f; // shallower water is not drawn (as the old water's kSkin)
 constexpr float kJoinM = 0.5f;      // columns round a corner share its height if their surfaces are this near
-constexpr int kMaxColumns = 128;    // per side: the texture Floor fills
+constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)
 constexpr int kTile = 8;            // columns per side of a tile, drawn nearest first
 
 // Box frame, metres. depth, velX, velY: the water round the corner.
@@ -31,6 +32,25 @@ struct Vertex {
     float nx = 0, ny = 0, nz = 1;
     float depth = 0, velX = 0, velY = 0;
 };
+
+// (#5985) What the surface pass and the falls (space/waterfalls.cpp) draw from: one published snapshot (bed, depth,
+// velocity, drops, size) and where its box lies. It points into its filler's data: take it anew each frame.
+struct Source {
+    const s0snap::Snapshot* snap = nullptr;           // null: nothing to draw
+    const std::vector<int64_t>* groundUm = nullptr;   // the drawn ground, as Build's; null: the snapshot's beds
+    float radius = 0;                                 // the planet's: metres east and north are radius * (offset / along up)
+    float floorRadius = 0;                            // the box floor's distance from the body's centre
+    Vector3 east{}, north{}, up{};                    // body-local axes of the frame
+    double originX = 0, originY = 0;                  // the box's column (0, 0) corner, m east and north of up's direction
+    int64_t tick = 0;                                 // the snapshot's
+    uint64_t generation = 0;                          // changes when the filler's data is another one's (ticks then restart)
+};
+
+// The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
+Source SpotSource();
+
+// Box metres to body-local (s0spot::Spot::At's inverse for the spot's).
+DVec3 Local(const Source& src, float bx, float by, float bz);
 
 struct Mesh { // not raylib's
     std::vector<uint8_t> drawn; // nx * ny: 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it)
@@ -50,6 +70,7 @@ struct Mesh { // not raylib's
 
 // groundUm as fallstrands::Build's: water is drawn on the drawn ground, so the surface meets a fall's sheet at its lip.
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm);
+Mesh Build(const Source& src); // src.snap not null
 
 // water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
 // decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
@@ -72,6 +93,7 @@ private:
     void hide(const RenderContext& ctx, int on) const;
     const Planetoid& body;
     const RenderContext& ctx;
+    Source src; // of this pass
     bool active = false;
     std::vector<std::pair<float, int>> order; // distance^2, tile; from next on not drawn yet
     size_t next = 0;
