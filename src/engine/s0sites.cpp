@@ -1119,8 +1119,8 @@ void Site::settle(int i, int j) {
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
 }
 
-void Site::tick() {
-    if (gNetRole != NetRole::Offline || !h || overdue()) return;
+bool Site::tick() {
+    if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     PushSources(h->g, srcs, 1);
     h->tick();
     h->takeWaterTiles(tiles);
@@ -1131,6 +1131,7 @@ void Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    return true;
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {

@@ -109,8 +109,8 @@ struct World::Result {
 struct World::Shot {
     bool has = false;      // a window
     bool s0 = false;       // with water
-    bool building = false; // another one on its way; this one runs until its swap tick
-    bool stalled = false;  // this step skipped a tick: the build was late
+    bool building = false; // another one on its way; this one runs until the swap
+    bool stalled = false;  // this step skipped a tick to wait for a late build
     int ox = 0, oy = 0;
     uint64_t generation = 0;
     uint64_t ran = 0;      // window ticks run so far, over every window: held water expires by these
@@ -131,7 +131,7 @@ struct World::Sim {
     int px = 0, py = 0;     // the player's column
     bool near = false, detail = true;
     bool ticked = false;    // this step ran tick()
-    bool stalled = false;   // this step reached the swap tick before the build was done
+    bool stalled = false;   // a late build made this step's window wait (Site::overdue)
     std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
@@ -187,9 +187,9 @@ struct World::Sim {
         PROFILE_SCOPE("s0: tick");
         ticked = true;
         update();
-        stalled |= site->overdue();
-        ran += site->window() && !site->overdue();
-        site->tick(); // none while overdue
+        const bool did = site->tick(); // none while overdue
+        stalled |= site->window() && !did;
+        ran += did;
     }
 
     // A new window is in: does it have water
@@ -511,8 +511,8 @@ void World::Collect(Own& r, bool wait) {
     }
 }
 
-// Waits for the step in flight and, with steps of no ticks, for the first window. A later build is not waited for (it
-// swaps at a tick): the old window is the site's state.
+// Waits for the step in flight and, with steps of no ticks, for the first window. A later build is not waited for: until
+// the swap the old window is the site's state.
 void World::Settle(Own& r) {
     Collect(r, true);
     while (r.shot() && r.shot()->building && !r.shot()->has) {
