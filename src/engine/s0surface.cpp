@@ -882,12 +882,8 @@ Built Prepare(const Input& in) {
     const std::vector<uint8_t> covered = Covered(v.loaded, filled.nx, filled.ny);
     Built out;
     out.landed = in.landed;
-    out.sheets = fallstrands::Build(filled, in.ground, out.landed);
-    // the outer ring keeps the old water, and so the old fall
-    out.sheets.erase(std::remove_if(out.sheets.begin(), out.sheets.end(), [&](const fallstrands::Sheet& sh) {
-        return std::any_of(sh.lipColumn.begin(), sh.lipColumn.end(),
-                           [&](const std::pair<int, int>& c) { return !covered[(size_t)c.second * filled.nx + c.first]; });
-    }), out.sheets.end());
+    // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
+    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
     out.box.nx = filled.nx;
@@ -2264,6 +2260,28 @@ TEST(S0Surface, AWindowFallHasItsSheetAndKeepsItOverAMove) {
     EXPECT_TRUE(s0surface::Prepare(StepAt(517, false)).sheets.empty()); // without the held one: not landed, no sheet
     // on the outer ring, which is the old water's: no sheet
     EXPECT_TRUE(s0surface::Prepare(StepAt(479, true)).sheets.empty());
+}
+
+// A fall across the window's edge loses only the faces the window does not cover: the outer ring's and unloaded ones.
+TEST(S0Surface, AWindowFallAcrossTheEdgeKeepsItsCoveredFaces) {
+    s0surface::Input in = StepAt(512, true);
+    s0snap::Drop d = in.raw.drop.front();
+    in.raw.drop.clear();
+    for (int j = 0; j < 64; ++j) { // a lip the whole way across, over both edges
+        d.j = d.lj = (uint16_t)j;
+        in.raw.drop.push_back(d);
+    }
+    const s0surface::Built a = s0surface::Prepare(in);
+    ASSERT_EQ(a.sheets.size(), 1u);
+    EXPECT_EQ(a.sheets[0].faces, 62);
+    EXPECT_EQ(a.sheets[0].lipColumn.front().second, 1);
+    EXPECT_EQ(a.sheets[0].lipColumn.back().second, 62);
+    in.loaded.assign((size_t)64 * 64, 1);
+    in.loaded[(size_t)20 * 64 + d.i] = 0; // one unloaded lip column in the middle
+    const s0surface::Built b = s0surface::Prepare(in);
+    ASSERT_EQ(b.sheets.size(), 2u);
+    EXPECT_EQ(b.sheets[0].faces, 19); // rows 1 to 19
+    EXPECT_EQ(b.sheets[1].faces, 42); // rows 21 to 62
 }
 
 TEST(S0Surface, TheByteCapCarriesOver) {

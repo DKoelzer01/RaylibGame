@@ -69,7 +69,8 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
     landed = std::move(out);
 }
 
-std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed) {
+std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
+                         const std::vector<uint8_t>* only) {
     // water is drawn as drawn ground plus depth: what that adds to a height over the solver's bed of column (i, j)
     const auto lift = [&](int i, int j) {
         const s0snap::Column& c = s.at(i, j);
@@ -138,6 +139,7 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
         if (AtBottom(*last)) now[key] = { s.tick, Resample(line), lips };
         else if (was != landed.end() && s.tick - was->second.tick <= kHoldTicks) now[key] = was->second;
         else continue;
+        if (only && !(*only)[(size_t)top->j * s.nx + top->i]) continue; // not drawn, but still landed
         const Path& path = now[key].path;
         const s0snap::Column& water = s.at(top->i, top->j);
         chains.push_back({ top->face, alongY ? top->j : top->i, alongY ? top->i : top->j, path[0].z, path,

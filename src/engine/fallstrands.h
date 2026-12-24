@@ -89,7 +89,9 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
 
 // groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
-std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed);
+// only (nx * ny), if given: a face whose top lip column is 0 there gets no sheet; the others of its fall keep theirs.
+std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
+                         const std::vector<uint8_t>* only = nullptr);
 
 } // namespace fallstrands
 

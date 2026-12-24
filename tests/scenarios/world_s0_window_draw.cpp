@@ -3,6 +3,7 @@
 // channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
 // s0world::SetMaker yet). Also the main thread's cost per frame, the worker's build and the size of the uploads.
 #include "scenario.h"
+#include "fallstrands.h"
 #include "fluid.h"
 #include "s0surface.h"
 #include "s0world.h"
@@ -13,8 +14,10 @@
 #include <raymath.h>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 
 namespace {
 
@@ -118,6 +121,25 @@ void Cost(ScenarioCtx& c, const char* when) {
                       when, s.uploads, s.lastMs, s.workFrames ? s.totalMs / (double)s.workFrames : 0.0, s.maxMs, s.buildMs, s.maxBuildMs));
     c.note(TextFormat("%s: %zu vertices; last rebuild %.2f MB, %ld tiles changed, %ld kept, %ld one quad; max %.2f MB a frame, all %.1f MB; %ld frames drawn",
                       when, s.vertices, s.lastMB, s.changed, s.kept, s.merged, s.maxFrameMB, s.totalMB, s.frames));
+}
+
+// The window mesh's lip faces: (region column east, north, face) -> the middle of the lip, body-local. twice: faces that
+// are in more than one sheet.
+using Lips = std::map<std::tuple<int, int, int>, DVec3>;
+Lips LipsNow(int& twice) {
+    Lips out;
+    twice = 0;
+    const s0surface::Falls f = s0surface::WindowFalls();
+    if (!f.sheets) return out;
+    const float cell = f.src.snap->cellM;
+    const int ox = (int)std::lround(f.src.originX / cell), oy = (int)std::lround(f.src.originY / cell);
+    for (const fallstrands::Sheet& sh : *f.sheets)
+        for (int k = 0; k < sh.faces; ++k) {
+            const fallstrands::Vertex &a = sh.v[(size_t)sh.faces + 1 + k], &b = sh.v[(size_t)sh.faces + 2 + k]; // row 1: the lip
+            const DVec3 at = s0surface::Local(f.src, 0.5f * (a.x + b.x), 0.5f * (a.y + b.y), 0.5f * (a.z + b.z));
+            twice += !out.emplace(std::make_tuple(ox + sh.lipColumn[k].first, oy + sh.lipColumn[k].second, (int)sh.face), at).second;
+        }
+    return out;
 }
 
 } // namespace
@@ -252,10 +274,16 @@ SCENARIO("world/s0-window-falls") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
     s.timeout = 600.0;
     s.needsRender = true;
-    // over the pool, looking back at the step
-    static const auto look = [](ScenarioCtx& c) {
-        c.camera(OnGround(c, (float)kFallX + 18.0f, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up);
+    // looking back at the step from x m east of the start
+    static const auto look = [](ScenarioCtx& c, float x) {
+        c.camera(OnGround(c, x, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up);
     };
+    constexpr float kNearM = (float)kFallX + 18.0f; // over the pool
+    // 48 m and more past the window's centre once it is made round kNearM (moveAt 32), so the window moves; the fall stays in it
+    constexpr float kMovedM = 112.0f;
+    static Lips before;
+    static double fromM = 0; // the mesh's box, east of the region's middle
+    static long gone = 0, after = 0;
     s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
         S = State{};
         s0surface::gNoWindowTilesForTest = false;
@@ -265,10 +293,48 @@ SCENARIO("world/s0-window-falls") {
     });
     s.step("the window's fall is drawn", 300.0, [](ScenarioCtx& c) {
         if (!S.haveAnchor) { AtStart(c); return false; }
-        look(c);
-        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 2.0) return false;
+        look(c, kNearM);
+        // 10 s: the river has reached its flow, so the lip's height holds still
+        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 10.0) return false;
         c.check("a window fall is drawn", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
         c.shot("1_window_fall", 100.0);
+        int twice = 0;
+        before = LipsNow(twice);
+        fromM = s0surface::WindowFalls().src.originX;
+        S.originX = s0world::Active()->view().originX;
+        gone = after = 0;
+        c.note(TextFormat("before the move: window origin column %d, %zu lip faces, %d sheets drawn", S.originX, before.size(),
+                          Waterfalls_WindowSheets()));
+        return true;
+    });
+    s.step("and after a window move", 200.0, [](ScenarioCtx& c) {
+        look(c, kMovedM);
+        gone += Waterfalls_WindowSheets() == 0; // the frame since the last call
+        const s0surface::Falls f = s0surface::WindowFalls();
+        if (!f.sheets || s0world::Active()->view().originX <= S.originX || f.src.originX <= fromM || ++after < 60) return false;
+        int twice = 0;
+        const Lips now = LipsNow(twice);
+        double across = 0, up = 0;
+        size_t same = 0;
+        for (const auto& [face, at] : now) {
+            const auto was = before.find(face);
+            if (was == before.end()) continue;
+            const Vector3 d = (at - was->second).toFloat();
+            const float rise = Vector3DotProduct(d, S.anchor.up);
+            across = std::max(across, (double)Vector3Length(Vector3Subtract(d, Vector3Scale(S.anchor.up, rise))));
+            up = std::max(up, (double)std::fabs(rise));
+            ++same;
+        }
+        const int sheets = (int)f.sheets->size(), drawn = Waterfalls_WindowSheets();
+        c.check("the window moved", s0world::Active()->view().originX > S.originX,
+                TextFormat("origin column %d -> %d", S.originX, s0world::Active()->view().originX));
+        c.check("the sheet is present", sheets >= 1 && drawn >= 1, TextFormat("%d sheets built, %d drawn", sheets, drawn));
+        c.check("no frame without it", gone == 0, TextFormat("%ld frames", gone));
+        c.check("in the same place", same == before.size() && now.size() == before.size() && across < 0.05 && up < 0.25,
+                TextFormat("%zu of %zu lip faces (%zu now), moved at most %.3f m across, %.3f m up", same, before.size(), now.size(), across, up));
+        c.check("drawn once", twice == 0 && drawn == sheets,
+                TextFormat("%d faces in two sheets, %d sheets drawn of %d", twice, drawn, sheets));
+        c.shot("2_after_the_move", 100.0);
         return true;
     });
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
