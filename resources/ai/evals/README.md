@@ -158,3 +158,11 @@ hand-fixed from the line, place and time are the game's own strings. A decided c
 quantity in the stock file, as the game caps it; a line naming more is decided with that quantity, and `accept` lines
 among them are decided `offer` (their `cat` stays `accept`). Never a training target, and training lines may not come
 near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.
+
+# trader-talk-pilot-3087 pilot lines (#3087)
+
+`trader-talk-pilot-3087.jsonl`: 60 cases, schema `trader_talk`, 30 trade and 30 talk, for the go/no-go of the adapter pilot:
+untrained and pilot model, the same lines. Written by a Claude subagent that had seen no training data or generator; the
+decided results are the game's (`RG_TALK_DECIDE=<file> game_tests --gtest_filter=TraderTalkData.Decide`). Never a training
+target: `trader_talk_data.py lines` and `assemble` keep training lines away from them, and `tools/ai/trader_gates.py` takes
+the file as a `--gate-set`. Lines tuned against stop counting. Scored by `tools/ai/trader_pilot_score.py`.

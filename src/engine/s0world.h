@@ -29,8 +29,11 @@
 // is, or the ground would look dry), and only while S0 answers (CoverNow). Then:
 // - its surface is not drawn over the window's columns (water.fs s0Win), from the frame the window is in until the frame
 //   it is dropped (the player out of it, another body, Reset);
-// - plain water the old sim holds where the window's generated water is dry (poured, sprung, flooded) is moved into the
-//   window, once, as a column is covered (Fluid::HandOver);
+// - plain water the old sim holds where the window's generated water is dry (poured, sprung, flooded) is taken out of
+//   the old sim as a column is covered (Fluid::HandOver). A column new to the window (not in the loaded save, not covered
+//   since, no water) gets it, once. In any other, S0's copy is the only truth (#6079), wet or pumped dry: the old sim's is
+//   its own copy of the same water (a lake run into a dug channel) and is removed, not added. So new old-sim water over
+//   such a column is dropped too;
 // - generated water (and the old sim's cells over a column that is generated wet) stays in the old sim, hidden: S0 holds its
 //   own copy, and the old one is what shows again when the window is dropped. Water moved in stays in the region's store.
 //
@@ -79,11 +82,13 @@ struct TerrainEdit;
 
 namespace s0world {
 
-constexpr int kMaxTicksPerFrame = s0spot::kMaxTicksPerFrame;
+constexpr int kMaxTicksPerFrame = 4; // 100 ms, the sim clock's longest frame (kSimMaxSteps)
 constexpr float kCeilingM = 1000.0f;  // over the planet's highest ground: no new window up there
 constexpr float kRetryM = 500.0f;     // a region that could not be made is tried again this far from there
 constexpr int64_t kPending = -2;      // Scoop and Tip: the step has not decided yet, ask again
 constexpr uint64_t kExpireTicks = 400; // water taken for someone who does not collect it goes back after 10 s
+// (#6079) In a NewColumns key: S0 has its own copy of the column (see the top), so Receive drops what the old sim holds there.
+constexpr int kOldCopy = 1 << 30;
 
 struct Anchor { // the tangent frame of a new region, at the player
     Vector3 up{}, east{}, north{}; // body-local unit vectors
@@ -175,6 +180,10 @@ public:
     void Restore(Saved in);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
 
+    // Why Query has no answer at a point: no window of this body yet; beyond the window; under the column's bed (S0 has no
+    // layers there); else (walled, a dry window, under the floor or over the top).
+    enum class Gap { NoWindow, Beyond, UnderBed, Other };
+    Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
     // `who` names the taker or pourer across calls (a pump, an outlet, the bucket); see the top.
@@ -196,10 +205,11 @@ public:
     // Where S0 stands in for the old water on `body`; false: nowhere (no window, or one with no water or past the player).
     bool Covering(const Planetoid& body, Cover& out) const;
     // The old sim's water to move in: columns covered now and not at the last call, and generated dry. Returns a function
-    // (body-local point -> column key, -1: stays), usable on a worker; empty: nothing new. tag names the region.
+    // (body-local point -> column key, with kOldCopy where S0 has a copy, -1: stays), usable on a worker; empty: nothing
+    // new. tag names the region.
     std::function<int(Vector3)> NewColumns(const Planetoid& body, uint64_t& tag);
-    // um of the old water into column `key` of region `tag`, at the next step. Returns what was taken on; the rest is the
-    // caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
+    // um of the old water into column `key` of region `tag`, at the next step (a kOldCopy key: dropped). Returns what was
+    // taken on; the rest is the caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
     int64_t Receive(uint64_t tag, int key, double um, uint64_t body = 0, Vector3 at = {});
     std::vector<Refused> TakeRefused();
     // (#5947) Water that left the window and nobody can hold: back into the column of `at` (body-local) on `body` at the
@@ -257,6 +267,23 @@ private:
 // (#5947) Asked by ForSave: hand what is owed to GiveBack and forget what it takes. The bucket's (terraintool.cpp).
 inline void (*gOwedWater)(World&) = nullptr;
 
+// (#4176) The test switch "S0 only", RAYLIBGAME_WATER_S0_ONLY=1 (implies S0 on): on a planet with an S0 source, single
+// player, the old water (kind 0) does not run, answer or take water; other fluids (lava, oil) stay in the old sim, and
+// generated water keeps answering and being drawn beyond the window. No fallback: what S0 does not serve is missing, and
+// counted here.
+bool Only();
+bool Owns(const Planetoid& body); // Only, single player, and PlanetMaker gives this body a source
+inline bool gHosting = false;     // --host: the save loads before the role is Host, so main.cpp says it here
+enum class Missing {
+    Underwater, Cave, Current, Surface, Volume, Standing, Flow, Pressure, // queries nothing answered (Cave: under a bed)
+    Take, Pour, Source,                                                   // calls the old water refused
+    SavedUnits,                                                           // fill units of saved old water, dropped on load
+    Count
+};
+void Miss(Missing what, long long n = 1); // any thread
+long long Missed(Missing what);
+void LogMissed(); // one line with every count, if one changed since the last
+
 // ---- Game glue: the one World of the running world ----
 constexpr int kPlanetRegion = 1024; // columns a side of a planet region (s0source)
 Maker PlanetMaker();       // natural ground, lakes and rivers with the player's edits; an empty Job on a moon or the plane
@@ -287,6 +314,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
+World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
