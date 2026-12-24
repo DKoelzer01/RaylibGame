@@ -1662,7 +1662,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
   subagent at a time" of 2026-12-15 for the path to the default.
 - **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
-  the local route then.
+  the local route then. (Added 2026-12-24: the second terrain session is Claude only too, see "Faster pace for S0 and
+  terrain".)
 - **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
   & balance. The Mistral trial keeps running.
 - Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
@@ -2083,6 +2084,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   2026-12-15 ruling; the 2026-12-13 rejection of caves as layered columns no longer applies.
 - **S0 keeps 1 m cells.** Before the old water (0.25 m cells) is removed, a half-metre ditch and a small channel are
   tested and shown to the user.
+  Added 2026-12-24 (user, 10:19 CST, #6092): small gaps and pinholes are solved without finer cells, see "Water passes
+  small gaps and pinholes".
 
 ## Station air comes from a canister-fed reserve first (user, 2026-12-21, 23:02 CST, #1275)
 - A station has an air reserve filled with oxygen canisters; holes and airlock use drain it, repairs stop the loss.
@@ -2297,6 +2300,28 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
   still holds the default; the milliseconds are measured and reported but do not hold it.
 
+## S0 is tested without the old water (user, 2026-12-24, 12:14 CST, #4176)
+- User: "Can we fully switch over to s0 for the testing? I'm not sure why we keep testing s0+old water since s0 everywhere
+  is going to be what we actually switch to later".
+- Planner's reading, revertible: in single player, on a body with an S0 source, the old sim does not run, answer or draw.
+  The window around the player simulates; outside it S0's store (stored levels, else generated water) answers and is drawn
+  as still water with the same look. Water leaving the window goes into the store and comes back from it.
+- New S0 scenarios, captures and timings use this mode once its switch is in staging. What is missing without the old water
+  shows as missing, with no fallback. Work on the border between S0 and the old water stops (the old-sim half of #6101).
+- Unchanged: multiplayer, bodies without an S0 source and other fluids such as lava use the old water, so its code stays.
+
+## Faster pace for S0 and terrain, other new work paused (user, 2026-12-24, 12:45-13:34 CST, #4176, #2516, #6049)
+- User, 13:32: "I am fine increasing the pace for S0 and terrain work we have planned over the last couple of days. I want
+  to get the world looking good before I playtest next."
+- User, 13:34: new work that is neither S0 nor terrain pauses until S0 is the default, except the trader and tools ("Keep
+  trader and tools going for now, pause the others").
+- User, 12:45 and 12:51: a temporary second terrain session carries on the terrain model beside S0, with Claude only (no
+  delegates, no code_worker). It borrows the Magic lane, which gets its own work back when S0 is the default.
+- User, 12:51: Rendering is priority 1 until S0 is the default. User, 13:01: the second terrain session has normal priority.
+- Planner's reading, revertible: S0 goes first, planned terrain second. Trees, the rift arch look and the land's new look
+  (#6049) count as planned terrain. Fixes for a red staging or for a bug that blocks S0 are always allowed. New ground
+  shapes stay behind switches until S0 is the default.
+
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
 - Resistance soft cap 75%; perks, affixes and wards raise it to 95%.
@@ -2329,3 +2354,36 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   player's experience as well." (#5913: GPU terrain density differs from the CPU on AMD.)
 - Planner, revertible: the fix gives the same bits on NVIDIA, AMD and Intel, without a driver option and without a wider
   tolerance. The search for other differences runs the drawing scenarios on devbox's MI25 (#5178, step 1).
+
+## Water passes small gaps and pinholes (user, 2026-12-24, 10:19 CST, #6092)
+
+- User chose A + B: (A) an S0 column face lets water through by its open share, so gaps and block channels narrower than a
+  column work; (B) a small hole is a link between the water on its two sides, with flow by hole size and depth.
+- Finer columns near the player are not built for now. They stay an option if small ditches look too coarse in the
+  half-metre ditch test, which is still owed to the user.
+- Open: whether A, or A and B, must be in before S0 becomes the default.
+
+## Rift arch: 14 m, look approved (user, 2026-12-24, 10:19 CST, #3859, #3804)
+
+- The large arch stays 14 m. Its look may be built as proposed: limestone brick, 45-degree slopes, amethyst glow on
+  keystone and runes, the repair beam last.
+
+## Trader training: a pilot first (user, 2026-12-24, 10:19 CST, #3087)
+
+- 1,000 example conversations in the new format and a short training on them. The full data set and full training come
+  back to the user with the pilot's result.
+
+## Rivers under S0: friction now, pools and steps in the terrain overhaul (user, 2026-12-24, 11:22 CST, #6008, #2516)
+
+- Now: S0 gets friction per river section, so rivers stay as full as generated but run slower (about 0.6-0.7 m/s instead
+  of 3-4 on the two steep rivers looked at). It holds the S0 default. The friction is computed from level, slope and flow.
+- With it: water wheels take power from flow and drop, whitewater follows the slope, and a small 2 m stream stays as
+  generated until the player digs, builds or pours there.
+- Later: the terrain overhaul gives steep rivers pools and steps, with depth following flow. No separate world change before.
+
+## Water over and through a dam (user, 2026-12-24, 11:19 CST, #6092, #5863)
+
+- User, on a clip of a block dam: the water stands too high over the crest before it floods over, does not pass the narrow
+  gap, and at the large gap "it mostly stays a wall of water and just the lower portion flows".
+- Planner, revertible: both hold the S0 default. Flow over a crest and through a gap within 25% of the standard weir
+  formula; the surface sinks smoothly towards an opening.

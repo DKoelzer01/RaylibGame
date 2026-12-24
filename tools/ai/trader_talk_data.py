@@ -17,7 +17,8 @@ decided results, asks the teacher for player lines and replies, and assembles wh
 
 lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
 hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without it they call Qwen4 through deweyserver's
-datagen/capacity.py (--capacity DIR).
+datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
+keep training away from the held-out lines and the pilot's test lines.
 """
 import argparse, collections, json, os, random, subprocess, sys, threading
 
@@ -29,6 +30,7 @@ import trader_gates as tg  # noqa: E402
 ATTEMPTS = 3
 MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
+PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
 PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
 TRADE = ("offer", "accept", "counter", "refuse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
@@ -131,6 +133,7 @@ class Teacher:
 
     def __init__(self, a):
         self.canned = None
+        self.models, self.log = set(), os.path.join(a.run, "teacher-model.txt")
         if a.stand_in:
             self.canned = {r["key"]: r["out"] for r in jsonl(a.stand_in)}
             self.workers = 1
@@ -151,12 +154,20 @@ class Teacher:
         ep = self.cap.take()
         try:
             d, _ = self.capacity.call(ep, body, timeout=300)
+            self.note(ep, str(d.get("model")))
             return json.loads(d["choices"][0]["message"]["content"])
         except Exception as e:  # a failed call is asked again by the next run of the step
             print(f"{key}: {str(e)[:120]}", file=sys.stderr)
             return None
         finally:
             self.cap.give(ep)
+
+    def note(self, ep, model):
+        """RUN/teacher-model.txt: every model that wrote into this run; the full run must use the pilot's (#3087)."""
+        if (ep, model) not in self.models:
+            self.models.add((ep, model))
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write(f"{ep} {model}\n")
 
     def each(self, items, fn):
         q, lock = list(reversed(items)), threading.Lock()
@@ -462,7 +473,7 @@ def main(argv=None):
     if a.cmd == "heldout":
         return cmd_heldout(a)
     if a.cmd in ("lines", "assemble"):
-        a.heldout = [HELDOUT] + (a.heldout or [])
+        a.heldout = [HELDOUT, PILOT] + (a.heldout or [])
     if a.cmd == "game" and a.phase == "check" and not a.model:
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)

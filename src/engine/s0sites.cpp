@@ -438,8 +438,8 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
     return k;
 }
 
-// The swap is at a tick of the live window, not when the job ends: the same on every machine. Until then the live window
-// runs on, and swapIn takes its water as it is at the swap.
+// The swap is no sooner than a tick of the live window, so a build done early changes nothing. Until the swap the live window
+// runs on (a late build too, unless overdue()), and swapIn takes its water as it is then.
 void Site::trySwap(int px, int py) {
     if (!pend) return;
     if (!covers(pend->ox, pend->oy, px, py)) { // fast travel: left behind
@@ -457,7 +457,11 @@ void Site::trySwap(int px, int py) {
     pend.reset();
 }
 
-bool Site::overdue() const { return pend && h && h->tickNo() >= pend->at && h->tickNo() > dropTick; }
+bool Site::overdue() const {
+    if (!pend || !h || h->tickNo() < pend->at || h->tickNo() <= dropTick) return false;
+    // a build the player has left behind too is never waited for: nobody sees this window, and it is dropped when done
+    return cfg.pinSwap || (!pend->left && !pend->done.load() && !covers(atX, atY));
+}
 
 void Site::submit() {
     jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
@@ -469,6 +473,8 @@ void Site::submit() {
 void Site::update(int px, int py) {
     if (gNetRole != NetRole::Offline) return;
     swapWaits = false;
+    atX = px;
+    atY = py;
     // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: the same build again
     // use_count first: a job that ends between the two reads has set done before it let go
     if (pend && pend.use_count() == 1 && !pend->done.load()) submit();
@@ -531,6 +537,7 @@ void Site::refuse(const Built& b) {
     ++nUnsteady;
     badX = b.ox;
     badY = b.oy;
+    changedAt(sinceBuild); // what changed while it was building was not in it
     LOG_WARN("Water", "S0: the river at window (%d, %d) did not settle in %d ticks (%.0f ms): the old water stays there\n", b.ox, b.oy, b.settleTicks, b.ms);
 }
 
@@ -904,6 +911,13 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     return done;
 }
 
+// (#6102) The same build would not settle again, so a refused origin waits for something it reads to change: another window's
+// water, or rock inside it.
+void Site::changedAt(const std::vector<std::array<int, 2>>& cols) {
+    for (const auto& [i, j] : cols)
+        if (i >= badX && j >= badY && i < badX + cfg.window && j < badY + cfg.window) badX = badY = -1;
+}
+
 swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
     if (gNetRole != NetRole::Offline) return {};
     std::vector<std::array<int, 2>> at;
@@ -915,6 +929,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
     std::sort(at.begin(), at.end());
     at.erase(std::unique(at.begin(), at.end()), at.end());
     if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
+    changedAt(at);
     return h ? applyEdits(at) : swe::ColumnsDone{};
 }
 
@@ -1053,6 +1068,7 @@ void Site::swapIn(Built b) {
         applyEdits(late);
     }
     builtAt = h->tickNo();
+    badX = badY = -1; // (#6102) the water has moved on since the refusal
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
@@ -1116,8 +1132,8 @@ void Site::settle(int i, int j) {
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
 }
 
-void Site::tick() {
-    if (gNetRole != NetRole::Offline || !h || overdue()) return;
+bool Site::tick() {
+    if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     PushSources(h->g, srcs, 1);
     h->tick();
     h->takeWaterTiles(tiles);
@@ -1128,11 +1144,13 @@ void Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    return true;
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
-    // none from the swap tick on: a late build's window must not tick on for one
-    if (gNetRole != NetRole::Offline || !h || swapWaits || (pend && h->tickNo() >= pend->at)) return -1;
+    // none once a swap is due: drops that keep coming must not hold it back (a late build's window takes them until it is in)
+    const bool due = pend && h && h->tickNo() >= pend->at && (cfg.pinSwap || pend->done.load());
+    if (gNetRole != NetRole::Offline || !h || swapWaits || due) return -1;
     for (int j = std::min(j0, j1); j <= std::max(j0, j1); ++j)
         for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i)
             if (!loaded(i, j)) return -1;
@@ -1208,6 +1226,16 @@ int64_t Site::waterUm(int i, int j) const {
     if (loaded(i, j)) return h->columnWaterUm(i - ox, j - oy) + countedUm(i, j);
     const int64_t* s = stored(i, j);
     return s ? *s : -1;
+}
+
+std::vector<uint8_t> Site::storedColumns() const {
+    std::vector<uint8_t> out((size_t)cfg.regionNx * cfg.regionNy);
+    for (const auto& [key, t] : store) {
+        const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+        for (int k = 0; k < 256; ++k)
+            if (t.seen[k]) out[(size_t)(y0 + k / 16) * cfg.regionNx + (x0 + k % 16)] = 1;
+    }
+    return out;
 }
 
 int64_t Site::groundUm(int i, int j) const {
@@ -1847,12 +1875,13 @@ std::function<Column(int, int)> FallRiverSouth(int lip) {
     };
 }
 
-// (#4176) The swap is at the build's tick plus Config::swapTicks: a build done early is held, one that is late stops the
-// window there. What the old window did meanwhile (takes, pours, a drop, edits) is in the new one, mass exact.
-TEST(S0Sites, TheSwapIsAtItsTick) {
+// (#4176) With Config::pinSwap the swap is at the build's tick plus Config::swapTicks: a build done early is held, one that
+// is late stops the window there. What the old window did meanwhile (takes, pours, a drop, edits) is in the new one, mass exact.
+TEST(S0Sites, APinnedSwapIsAtItsTick) {
     constexpr int64_t kM = 1000000;
     Config c = Small();
     c.swapTicks = 40;
+    c.pinSwap = true;
     const auto src = std::make_shared<FnSource>(Block);
     Site s(c, src); // no job system: built in the request, held for the tick
     s.update(110, 100);
@@ -1897,6 +1926,70 @@ TEST(S0Sites, TheSwapIsAtItsTick) {
     EXPECT_EQ(late.massErrorUm(), 0);
 }
 
+// (#5655) A late build does not stop the water: the window runs on past the swap tick, takes drops and edits, and the new one
+// takes its water as it is when the build is in.
+TEST(S0Sites, ALateBuildDoesNotStopTheWater) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.swapTicks = 40;
+    const auto src = std::make_shared<FnSource>(Block);
+    JobSystem js(2);
+    Site s(c, src, &js);
+    while (!s.window()) { s.update(110, 100); std::this_thread::yield(); }
+    const int ox = s.originX();
+    src->hold = true;
+    s.update(130, 100); // the move is asked for; the window still covers the player
+    ASSERT_TRUE(s.building());
+    ASSERT_TRUE(s.covers(130, 100));
+    for (int t = 0; t < 100; ++t) { s.update(130, 100); s.tick(); }
+    EXPECT_FALSE(s.overdue());
+    EXPECT_EQ(s.window()->tickNo(), 100);
+    EXPECT_EQ(s.moves(), 0);
+    EXPECT_GT(s.takeUm(103, 99, 100000), 0);
+    EXPECT_EQ(s.pourUm(120, 100, 300000), 300000);
+    EXPECT_EQ(s.setColumns(swe::RockOf::Ground, { { 126, 110, { { 0, kM } } } }).changed, 1);
+    const int64_t apply = s.receiveDrop(100, 100, 101, 101, 1000);
+    ASSERT_GT(apply, 100) << "taken: the build is not in";
+    while (s.window()->tickNo() <= apply) s.tick();
+    const int64_t had = s.waterUm(103, 99), tick = s.window()->tickNo();
+    src->hold = false;
+    while (s.moves() == 0) { s.update(130, 100); std::this_thread::yield(); }
+    EXPECT_NE(s.originX(), ox);
+    EXPECT_EQ(s.window()->tickNo(), tick);
+    EXPECT_EQ(s.waterUm(103, 99), had) << "the water at the swap, not at the swap tick";
+    EXPECT_EQ(s.window()->bedUm(126 - s.originX(), 110 - s.originY()), kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// (#5655) A late build's window holds only while the player is past its edge; not for a build the player has left too.
+TEST(S0Sites, ALateBuildHoldsOnlyAtTheEdge) {
+    Config c = Small();
+    c.swapTicks = 40;
+    const auto src = std::make_shared<FnSource>(Block);
+    JobSystem js(2);
+    Site s(c, src, &js);
+    while (!s.window()) { s.update(110, 100); std::this_thread::yield(); }
+    src->hold = true;
+    s.update(130, 100);
+    ASSERT_TRUE(s.building());
+    ASSERT_FALSE(s.covers(140, 100)) << "past the old window's edge, inside the new one";
+    for (int t = 0; t < 100; ++t) { s.update(140, 100); s.tick(); }
+    EXPECT_TRUE(s.overdue());
+    EXPECT_EQ(s.window()->tickNo(), 40) << "the edge does not count before the swap tick";
+    s.update(130, 100); // back inside
+    s.tick();
+    EXPECT_EQ(s.window()->tickNo(), 41);
+    s.update(400, 100); // a ship: both windows left behind
+    EXPECT_FALSE(s.overdue());
+    s.tick();
+    EXPECT_EQ(s.window()->tickNo(), 42);
+    src->hold = false;
+    while (s.staleBuilds() == 0) { s.update(400, 100); std::this_thread::yield(); }
+    EXPECT_EQ(s.moves(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // (#4176) The surface at the swap on a flowing river, walking upstream: the columns both windows hold, and the step over the
 // seam to the strip that came in (settled from the window as it was a second before), against the step beside it, then for
 // 5 s after the swap. A quiet river shows no step, at the swap or after, also flowing east (mirrored), also on a walk up into
@@ -1911,6 +2004,7 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
     c.moveAt = 32;
     c.settleMaxTicks = 48000;
     c.swapTicks = 40;
+    c.pinSwap = true;
     enum Wave { Quiet, East, Revisit, Pour, Dam };
     for (const Wave wave : { Quiet, East, Revisit, Pour, Dam }) {
         const char* name = wave == Quiet ? "quiet" : wave == East ? "quiet, flowing east" : wave == Revisit ? "quiet, up again" : wave == Pour ? "pour" : "dam";
@@ -2299,7 +2393,8 @@ TEST(S0Sites, AnEditWhileTheWindowSettlesIsNotLost) {
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
 }
 
-// A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot.
+// A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot while
+// nothing it is built from changes.
 TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
     Config c = Small();
     c.settleMaxTicks = 1200; // too short to see that it is steady
@@ -2312,6 +2407,38 @@ TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
     s.update(101, 100);
     EXPECT_EQ(s.unsteadyBuilds(), 1);
     s.update(130, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 2);
+}
+
+// (#6102) Rock changed inside a refused window: it is built again where the player stands. Rock outside it is nothing to it.
+TEST(S0Sites, ARefusedWindowIsBuiltAgainWhenItsGroundChanges) {
+    Config c = Small();
+    c.settleMaxTicks = 1200;
+    Site s(c, std::make_shared<FnSource>(River(0, 512)));
+    s.update(100, 100);
+    ASSERT_EQ(s.unsteadyBuilds(), 1);
+    s.setColumns(swe::RockOf::Ground, { { 400, 400, { { 0, 1000000 } } } });
+    s.update(100, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 1);
+    s.setColumns(swe::RockOf::Ground, { { 100, 110, { { 0, 1000000 } } } });
+    s.update(100, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 2);
+    s.update(100, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 2);
+}
+
+// (#6102) So is one the player comes back to after another window has gone live.
+TEST(S0Sites, ARefusedWindowIsBuiltAgainAfterAnotherWentLive) {
+    Config c = Small();
+    c.settleMaxTicks = 1200;
+    Site s(c, std::make_shared<FnSource>(River(160, 512))); // none in the first window
+    s.update(100, 100);
+    ASSERT_NE(s.window(), nullptr);
+    s.update(200, 100);
+    ASSERT_EQ(s.unsteadyBuilds(), 1);
+    s.update(120, 100);
+    ASSERT_EQ(s.moves(), 1);
+    s.update(200, 100);
     EXPECT_EQ(s.unsteadyBuilds(), 2);
 }
 
