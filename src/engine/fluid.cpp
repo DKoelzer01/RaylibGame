@@ -7809,6 +7809,7 @@ TEST(Fluid, ADeliveryPlacesAndReturnsWholePackets) {
     Brick* b = s.ensure(0, 0, 0);
     ASSERT_NE(b, nullptr);
     b->ready = true;
+    s.pending.clear(); // classified: a hand-over waits for that
     sites.push_back(std::move(owned));
     refs[body.id] = BodyRef{};
     const long long poured = ledgerUnits[kLedgerPoured].load(), taken = ledgerUnits[kLedgerTaken].load();
