@@ -3385,12 +3385,15 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             if (Def(m.type).power != Power::Rotation) continue;
             if (auto it = shaftNodes.find(ps.rot.NetId(m.part)); it != shaftNodes.end()) it->second.push_back((int)k);
         }
-        // A motor's EU a tick x kFix: its full draw for the share of the time the machines on its shaft run (as near).
+        // A motor's EU a tick x kFix: its full draw for the share of the time its shaft has work, the busiest machine's (near it
+        // draws while any has; their crafts are taken to overlap). All the time once a short supply stalls them (as near).
+        std::set<int> stalledShafts;
         auto motorEu = [&](int net) {
-            long long duty = 0;
-            for (int k : visit(shaftNodes[net])) { const SumNode& n = nodes[k]; duty += Scaled(n.rate * TicksOf(ps.machines[n.mi], tables.recipes[n.recipe]), 1000, freePermille[n.mi]); }
+            long long duty = stalledShafts.count(net) ? kFix : 0;
+            for (int k : visit(shaftNodes[net])) { const SumNode& n = nodes[k]; duty = std::max(duty, Scaled(n.rate * TicksOf(ps.machines[n.mi], tables.recipes[n.recipe]), 1000, freePermille[n.mi])); }
             return std::min(duty, kFix) * Rotation::kMotorEuPerTick;
         };
+        std::vector<std::pair<int, int>> lowered = fed; // the sources, motors on a short cable net turning slower
         // Per tick x kFix: what a node takes and makes of each item; what a generator burns.
         auto nodeNeeds = [&](const SumNode& n, std::vector<std::pair<int, long long>>& out) {
             const Recipe& r = tables.recipes[n.recipe];
@@ -3410,7 +3413,21 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 for (int g : visit(pnGens[pn])) supply += Scaled(gens[g].eu, gens[g].scale, kFix);
                 for (int j : pnMotors[pn]) demand += motorEu(motors[j].net); // (#6009)
                 if (demand > supply) for (int k : visit(pnNodes[pn])) scaleNode(nodes[k], supply, demand);
-                if (demand > supply) for (int net : pnShafts[pn]) for (int k : visit(shaftNodes[net])) scaleNode(nodes[k], supply, demand);
+                if (demand > supply && !pnShafts[pn].empty()) {
+                    // As near: a motor turns at the share of its EU it gets, in whole EU, and a machine then under its minimum speed stands.
+                    const int rpm = (int)(Rotation::kMotorEuPerTick * supply / demand) * Rotation::kMotor.rpm / Rotation::kMotorEuPerTick;
+                    for (int j : pnMotors[pn])
+                        for (auto& [part, at] : lowered) if (part == ps.machines[motors[j].mi].part) at = std::min(at, rpm);
+                    const std::vector<int> slow = ps.rot.FreeSourcePermille(loadParts, lowered);
+                    for (int net : pnShafts[pn]) for (int k : visit(shaftNodes[net])) {
+                        SumNode& n = nodes[k];
+                        const int permille = slow[std::find(loadParts.begin(), loadParts.end(), ps.machines[n.mi].part) - loadParts.begin()];
+                        if (permille <= 0) stalledShafts.insert(net);
+                        scaleNode(n, supply, demand);
+                        const long long top = (long long)permille * (kFix / 1000) / std::max(1, TicksOf(ps.machines[n.mi], tables.recipes[n.recipe]));
+                        if (n.rate > top) { n.rate = top; changed = true; }
+                    }
+                }
                 const long long used = std::min(demand, supply);
                 for (int gi : visit(pnGens[pn])) { SumGen& g = gens[gi]; g.drawn = Scaled(Scaled(g.eu, g.scale, kFix), used, std::max(1LL, supply)); }
             }
@@ -6249,13 +6266,14 @@ TEST(Factory, AShaftSpeedLimitSlowsAFarPlotAsItDoesANearOne) {
 // (#5975) Shaft and boiler power far from every player: a plot measured near, then advanced by rates, may not make
 // anything its source could not. kind: what drives the machine.
 namespace {
-enum class FarDrive { BoilerDynamo, BoilerPress, CrankPress, WindmillPress, BoilerPump, MotorPress, DynamoMotorPress, MotorLoop };
+enum class FarDrive { BoilerDynamo, BoilerPress, CrankPress, WindmillPress, BoilerPump, MotorPress, DynamoMotorPress, MotorLoop, MotorMills };
 // Supplied: pipes top the tank up every 10 s. FuelGone / WaterGone: taken away before going far. OneCoal: one item of fuel
 // left. NoPipes: the tank alone. (#6009) MotorPress and MotorLoop have a generator, not a boiler: FuelGone takes its coal.
 enum class FarCase { Supplied, FuelGone, WaterGone, OneCoal, NoPipes };
 struct FarRun { int nearMade = 0, made = 0, coalUsed = 0, waterUsed = 0, waterLow = kWaterTank; };
 // 60 s near, 60 s measuring, then 5 minutes: advanced by rates far (`full` false), or ticked near (the full sim).
-FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
+// supplyEu (far only): the generator's measured EU a tick, lowered to this before the far advances.
+FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full, int supplyEu = -1) {
     LoadRecipes();
     const bool was = summaryOn;
     summaryOn = true;
@@ -6278,15 +6296,22 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
         return part++;
     };
     int boiler = -1, crank = -1, mill = -1, gen = -1;
-    const bool motor = kind == FarDrive::MotorPress || kind == FarDrive::DynamoMotorPress || kind == FarDrive::MotorLoop;
+    const bool mills = kind == FarDrive::MotorMills;
+    const bool motor = mills || kind == FarDrive::MotorPress || kind == FarDrive::DynamoMotorPress || kind == FarDrive::MotorLoop;
     if (kind == FarDrive::BoilerDynamo || kind == FarDrive::BoilerPress || kind == FarDrive::BoilerPump || kind == FarDrive::DynamoMotorPress) {
         boiler = add(PartType::Boiler, { 0, 0, 0 });
         add(PartType::SteamEngine, { 2, 0, 0 });
     } else if (motor) gen = add(PartType::Generator, { 0, 0, 0 });
     else if (kind == FarDrive::CrankPress) crank = add(PartType::HandCrank, { 3, 0, 0 }, xAxis);
     else mill = add(PartType::Windmill, { 3, 0, 0 }, xAxis);
-    int user, loopDynamo = -1;
-    if (kind == FarDrive::MotorPress || kind == FarDrive::MotorLoop) { // generator, cable, motor, shaft, (a dynamo back on the cable,) press
+    int user, user2 = -1, loopDynamo = -1;
+    if (mills) { // generator, cable, motor, a millstone either side of its shaft's end
+        L.cables = { { 2, 0, 0 } };
+        add(PartType::Motor, { 3, 0, 0 });
+        add(PartType::Shaft, { 5, 0, 0 }, xAxis);
+        user = add(PartType::Millstone, { 6, 0, 0 });
+        user2 = add(PartType::Millstone, { 7, 0, 0 });
+    } else if (kind == FarDrive::MotorPress || kind == FarDrive::MotorLoop) { // generator, cable, motor, shaft, (a dynamo back on the cable,) press
         L.cables = { { 2, 0, 0 } };
         add(PartType::Motor, { 3, 0, 0 });
         add(PartType::Shaft, { 5, 0, 0 }, xAxis);
@@ -6314,8 +6339,11 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
     if (boiler >= 0) { InsertInto(M(boiler), tables.item("coal"), 64, true, buckets); M(boiler).water = kWaterTank; M(boiler).heat = kHeatMax; } // (hot, so the near minute is a steady one)
     if (gen >= 0) InsertInto(M(gen), tables.item("coal"), 64, true, buckets);
     const bool furnace = kind == FarDrive::BoilerDynamo, pump = kind == FarDrive::BoilerPump;
-    if (!pump) InsertInto(M(user), tables.item(furnace ? "iron_ore" : "iron_ingot"), 640, false, buckets);
-    const int out = tables.item(pump ? "water" : furnace ? "iron_ingot" : "iron_plate");
+    const char* in = mills ? "stone" : furnace ? "iron_ore" : "iron_ingot";
+    if (!pump) InsertInto(M(user), tables.item(in), 640, false, buckets);
+    if (user2 >= 0) InsertInto(M(user2), tables.item(in), 640, false, buckets);
+    const int out = tables.item(mills ? "gravel" : pump ? "water" : furnace ? "iron_ingot" : "iron_plate");
+    auto produced = [&] { return CountItems(M(user).out, kSlots, out) + (user2 >= 0 ? CountItems(M(user2).out, kSlots, out) : 0); };
     long long made = 0, taken = 0; int active = 0;
     FarRun r;
     // What Waterworks does: the pump's units (500 L) into the boiler's tank, or (no pump here) a full tank from elsewhere.
@@ -6339,7 +6367,7 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
     };
     constexpr long long kStart = kCapTicks + kMeasureTicks + 1, kEnd = kStart + 5 * kCapTicks;
     for (long long t = 0; t < kCapTicks; ++t) { RotateNearBuckets(ps, t); tick(t); if (t % kAdvanceEvery == 0) pipes(false); } // (as the sim loop near: leaving keeps the near caps)
-    r.nearMade = CountItems(M(user).out, kSlots, out) + (int)taken;
+    r.nearMade = produced() + (int)taken;
     if (!full) SetNear(ps, false, kCapTicks);
     for (long long t = kCapTicks; t < kStart; ++t) { if (full) RotateNearBuckets(ps, t); tick(t); if (t % kAdvanceEvery == 0) pipes(false); }
     if (!full) EXPECT_EQ(ps.mode, PlotSim::Mode::Summary);
@@ -6353,7 +6381,8 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
     }
     if (gen >= 0 && fc == FarCase::FuelGone) { M(gen).fuel.count = 0; M(gen).fuel.item = -1; M(gen).fuelEU = 0; M(gen).energy = 0; }
     if (loopDynamo >= 0) M(loopDynamo).euCap = 32 * kCapTicks; // (as if measured at its full output: the loop at its most tempting)
-    const long long before = CountItems(M(user).out, kSlots, out) + taken;
+    if (supplyEu >= 0) M(gen).euCap = (long long)supplyEu * kCapTicks;
+    const long long before = produced() + taken;
     const int burner = boiler >= 0 ? boiler : gen;
     const int coal = burner >= 0 ? M(burner).fuel.count : 0;
     r.waterLow = kWaterTank;
@@ -6364,7 +6393,7 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
         else { AdvanceSummary(ps, ps.lastAdvance, ps.lastAdvance + kAdvanceEvery); ps.lastAdvance += kAdvanceEvery; }
         if (boiler >= 0) r.waterUsed += water - M(boiler).water;
     }
-    r.made = (int)(CountItems(M(user).out, kSlots, out) + taken - before);
+    r.made = (int)(produced() + taken - before);
     if (burner >= 0) r.coalUsed = coal - M(burner).fuel.count;
     printf("far-power: kind %d case %d full %d: near made %d, 5 minutes made %d, coal used %d, water used %d, tank low %d\n", (int)kind, (int)fc, full ? 1 : 0, r.nearMade, r.made, r.coalUsed, r.waterUsed, r.waterLow);
     summaryOn = was;
@@ -6436,6 +6465,21 @@ TEST(Factory, AFarMotorDrivesItsMachineOnEuItPaysFor) {
     EXPECT_GT(dry.nearMade, 0);
     EXPECT_EQ(dry.made, 0) << "no fuel, no EU, no motor";
     for (const FarCase fc : { FarCase::FuelGone, FarCase::WaterGone }) EXPECT_EQ(RunFarDrive(FarDrive::DynamoMotorPress, fc, false).made, 0);
+}
+
+// (#6009) Two machines on one motor: it draws once, so a supply a little short slows them a little.
+TEST(Factory, AFarMotorWithTwoMachinesSlowsByTheShortfallOnly) {
+    const FarRun whole = RunFarDrive(FarDrive::MotorMills, FarCase::Supplied, false, 16), less = RunFarDrive(FarDrive::MotorMills, FarCase::Supplied, false, 15);
+    EXPECT_GT(whole.made, 0);
+    EXPECT_LE(less.made, whole.made);
+    EXPECT_GE(less.made * 100, whole.made * 85);
+}
+
+// (#6009) Near, a short supply turns the motor slower and a press under its minimum speed stands: at 8 of 16 EU it still
+// runs (half speed), at 7 it stands. Far may not make anything there either.
+TEST(Factory, AFarMotorShortOfEuStallsItsMachineAsNear) {
+    EXPECT_GT(RunFarDrive(FarDrive::MotorPress, FarCase::Supplied, false, 8).made, 0);
+    EXPECT_EQ(RunFarDrive(FarDrive::MotorPress, FarCase::Supplied, false, 7).made, 0);
 }
 
 // (#6009) A motor and a working dynamo on one shaft, cabled to each other: far, the motor gives and draws nothing.
