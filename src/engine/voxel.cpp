@@ -6590,6 +6590,7 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
 }
 
+constexpr uint64_t kBakedGroundGolden = 0xcf7969fe111aefc3ull; // Linux GCC (seed 42, 6 km)
 // The golden's ground hash of a baked planet: elevation and density over the planet and along its rivers.
 static void HashBakedGround(const PlanetField& f, uint64_t& h, size_t& places) {
     const RiverNetwork* net = f.rivers();
@@ -6641,11 +6642,11 @@ static void CheckBakedGroundGolden() {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, places);
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0xcf7969fe111aefc3ull; // Linux GCC
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull; // Linux GCC
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
-    EXPECT_EQ(h, kGround) << std::hex << "the ground a player gets changed. got 0x" << h;
+    EXPECT_EQ(h, kBakedGroundGolden) << std::hex << "the ground a player gets changed. got 0x" << h;
 }
 TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
@@ -6653,23 +6654,32 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
                 ::testing::ExitedWithCode(0), "");
 }
 
-// (#5842) A second world in one process gets the ground a fresh start gets. Another planet lives and is read in between,
-// in the same storage, so the two later fields have one address (what a reloaded world can get from the allocator).
+// (#5842) A second world in one process gets the ground a fresh start gets (the golden). Other planets live and are read
+// before it in the same storage, so all have one address (what a reloaded world can get from the allocator).
 TEST(Voxel, BakedGroundDoesNotDependOnAnEarlierPlanetAtTheSameAddress) {
     std::optional<PlanetField> slot;
-    auto ground = [&slot](unsigned seed, uint64_t& h) {
-        slot.emplace(seed, 6000.0f, false);
+    auto ground = [&slot](uint64_t& h) {
+        slot.emplace(42u, 6000.0f, false);
         slot->bakeErosion("");
         size_t places = 0;
         HashBakedGround(*slot, h, places);
     };
-    uint64_t first = 0, other = 0, again = 0;
-    ASSERT_NO_FATAL_FAILURE(ground(42u, first));
-    ASSERT_NO_FATAL_FAILURE(ground(7u, other));
-    ASSERT_NO_FATAL_FAILURE(ground(42u, again));
-    printf("ground in one process: seed 42 %016llx, seed 7 %016llx, seed 42 again %016llx\n",
-           (unsigned long long)first, (unsigned long long)other, (unsigned long long)again);
-    EXPECT_EQ(first, again) << std::hex << "got 0x" << first << " then 0x" << again;
+    // An earlier world of another size, unbaked: it fills what is kept per thread for a field.
+    PlanetField::tIgnoreBake = true;
+    slot.emplace(42u, 32000.0f, false);
+    for (int i = 0; i < 256; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 256.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        const float r = slot->radius + slot->elevation(dir);
+        for (float off : { 2.0f, -3.0f, -40.0f }) slot->baseDensity(Vector3Scale(dir, r + off));
+    }
+    PlanetField::tIgnoreBake = false;
+    uint64_t first = 0, again = 0;
+    ASSERT_NO_FATAL_FAILURE(ground(first));
+    ASSERT_NO_FATAL_FAILURE(ground(again));
+    printf("ground in one process: first %016llx, again %016llx\n", (unsigned long long)first, (unsigned long long)again);
+    EXPECT_EQ(first, kBakedGroundGolden) << std::hex << "after another planet at this address: got 0x" << first;
+    EXPECT_EQ(again, kBakedGroundGolden) << std::hex << "after the same planet at this address: got 0x" << again;
 }
 
 // (#3678 step 1) RAYLIBGAME_RIVER_REACHES: the erosion bake is the same, bit for bit, off and on (the new river rock is
