@@ -132,6 +132,9 @@ struct Config {
     bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
+    // (#5942) true: water a 3D box gives a column keeps its speed past the box (addSeamMomentum). Off: it loses part of its
+    // velocity head there, as it always did (the solver's pinned hashes)
+    bool seamKeepsHead = false;
     // (#4176 m) Sponge (relaxation zone) at open edges: off (0) by default; see Grid::applySponge. The spongeCols[side]
     // columns next to that side relax their depth and face velocities toward their own running means (time constant
     // spongeTauMs) at spongeRateE3 / 1000 per second at the edge column, falling off as ((n - d) / n)^2 with the distance

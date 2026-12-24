@@ -212,7 +212,8 @@ Profile SteadyProfile(const ProfileIn& in) {
         const Section& b = sec[(size_t)s.below];
         const double dx = std::max(0.5, s.way - b.way);
         if (cut(s)) { s.level = std::max(b.level, s.low + (b.level - b.low)); continue; }
-        const double need = Head(b, b.level) + 0.5 * dx * Slope(b, b.level);
+        const double foot = std::max(b.level, b.crit); // to a given level under the critical one it falls over: that one holds nothing up
+        const double need = Head(b, foot) + 0.5 * dx * Slope(b, foot);
         auto enough = [&](double z) { return Head(s, z) - 0.5 * dx * Slope(s, z) >= need; };
         s.control = enough(s.crit);
         if (!s.control) s.level = Find(s.crit, s.crit + kHighM, enough);
@@ -323,6 +324,15 @@ TEST(S0Profile, AnEvenChannelRunsAtItsNormalDepth) {
     EXPECT_NEAR((double)p.velX[22 * 64 + 30] * 1e-9, -1.0 / 0.787, 0.05); // west
     EXPECT_NEAR((double)p.velY[22 * 64 + 30] * 1e-9, 0.0, 0.01);
     EXPECT_EQ(p.levelUm[10 * 64 + 30], -1);
+}
+
+// An outlet's level under the critical depth, 0.467 m, holds nothing up: the river draws down to it over the critical depth, and
+// further up runs at its normal depth, 1 m^2/s on 5 mm/m: 0.598 m.
+TEST(S0Profile, ALevelUnderTheCriticalDepthHoldsNothingUp) {
+    auto bed = [](int i) { return 3.0 + 0.005 * i; };
+    const Profile p = Channel(bed, 3.2);
+    EXPECT_NEAR(DepthM(p, bed(55), 55), 0.598, 0.02);
+    for (int i = 4; i < 60; ++i) EXPECT_LT(DepthM(p, bed(i), i), 0.62) << i;
 }
 
 // Low ground beside the channel stands at the river's level; a hole deeper than a metre, and ground over the level, do not.
