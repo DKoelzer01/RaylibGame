@@ -44,6 +44,10 @@ struct State {
     int64_t allUm = 0; // the window's water and what it evaporated, with the flood in
     Fluid::Ledger start{};
     float dropped = 0;
+    s0world::Anchor anchor;
+    Vector3 inward{}; // on the ground, three columns inside the ring the flood went out of
+    bool ranBack = false;
+    double takenBefore = 0;
 } S;
 
 void AtStart(ScenarioCtx& c, float over = 40.0f) {
@@ -92,6 +96,7 @@ SCENARIO("world/s0-window-outflow") {
         s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
             const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
             const float floor = a.radius + pf->elevation(a.up) - 5.0f;
+            S.anchor = a;
             return [pf, a, floor](s0world::Region& r, std::string&) {
                 r.source = std::make_shared<EdgeLake>(pf, a, floor);
                 r.cfg.regionNx = r.cfg.regionNy = kRegion;
@@ -115,6 +120,10 @@ SCENARIO("world/s0-window-outflow") {
         S.dropped = Fluid::PourDropped();
         const s0world::View v = s0world::Active()->view();
         const int i = v.originX + v.window - 1, j = v.originY + v.window / 2;
+        const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(S.anchor.up, S.anchor.radius),
+                                                      Vector3Add(Vector3Scale(S.anchor.east, i - 3 + 0.5f - kMid),
+                                                                 Vector3Scale(S.anchor.north, j + 0.5f - kMid))));
+        S.inward = Vector3Scale(d, c.field->radius + c.field->elevation(d) + 0.3f);
         s0world::ForSave([&](uint64_t, s0sites::Site& site) {
             int64_t put = 0;
             for (int y = j - 5; y < j + 5; ++y) put += site.pourUm(i, y, 1000000);
@@ -137,18 +146,26 @@ SCENARIO("world/s0-window-outflow") {
         c.check("the old sim dropped none", Fluid::PourDropped() == S.dropped);
         return true;
     });
-    s.step("the window drawn: old water under it comes back", 120.0, [](ScenarioCtx& c) {
+    s.step("the window drawn: old water running back under it comes into S0 again", 120.0, [](ScenarioCtx& c) {
         AtStart(c, 6.0f); // within S0's height, so that the window covers the ground
         s0world::SetDrawn(true);
+        if (c.t < 5.0) return false; // the newly covered columns are handed over first
+        if (!S.ranBack) { // the ground here falls away from the window, so the run-back is made: 1 m^3 just inside the ring
+            S.ranBack = true;
+            Fluid::WaitIdle();
+            S.takenBefore = Fluid::GetLedger().taken;
+            Fluid::Pour(*c.body, S.inward, 1.0f);
+            S.allUm += 1000000;
+        }
         if (c.t < 15.0) return false;
         s0world::Cover cover;
         const Sum s = Read();
-        const double back = Fluid::GetLedger().taken - S.start.taken;
-        const bool ok = back > 0.0 && std::fabs(s.Off()) <= kSameM3;
+        const double back = Fluid::GetLedger().taken - S.takenBefore;
+        const bool ok = back > 0.5 && std::fabs(s.Off()) <= kSameM3;
         if (!ok && c.t < 90.0) return false;
         c.note(Text(s) + TextFormat("; came back %.6f m^3", back));
         c.check("the window covers the ground", s0world::CoverNow(*c.body, cover));
-        c.check("some came back", back > 0.0, std::to_string(back));
+        c.check("it came back", back > 0.5, std::to_string(back));
         c.check("the sum over both sims is kept", std::fabs(s.Off()) <= kSameM3, Text(s));
         c.check("S0's ledger is exact", s.massErrorUm == 0, Text(s));
         s0world::SetDrawn(false);
