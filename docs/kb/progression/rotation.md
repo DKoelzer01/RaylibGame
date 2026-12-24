@@ -18,7 +18,10 @@ Mechanical power in the style of Create, solved per plot each tick (`RotationSte
 - Each source gives stress capacity, each machine asks for stress. When demand exceeds capacity the whole network slows:
   `ratio = min(1000, capacity * 1000 / demand)` permille. A machine below its minimum speed is `TooSlow` and makes no progress.
 - A network jams on a gear loop, a ratio span above `kMaxRatioSpan` (4096) or opposed directions.
-- Limits: `kMaxRpm` 256; a machine's progress is at most `kMaxProgressPermille` (4000) of its base rate.
+- Part speed limit (#5636): shafts, cogwheels, gearboxes and the stress gauge have one (`kWoodLimitRpm` 128, wood). Over it,
+  the whole network slows until its most exceeded part is at its limit, so gear ratios hold; no node is clamped alone.
+  The lower of this and the stress ratio applies, and stress counts the full nominal speed.
+- `kMaxRpm` 256 limits sources only. A machine's progress is at most `kMaxProgressPermille` (4000) of its base rate.
 - Status: Stopped, Running, Slowed, TooSlow, Idle, Jammed.
 
 **Example** (the `factory/rotation` scenario's header): a hand crank gives 256 SU at 32 RPM; a millstone asks 128 SU at
