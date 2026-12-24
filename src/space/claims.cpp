@@ -87,6 +87,12 @@ void Claims_SetAlly(int team, int other, bool on) {
     ++version;
 }
 bool Claims_Allows(int claimTeam, int team) { return claimTeam == team || (team && allies.count({ claimTeam, team })); }
+bool Claims_LoadMayEnter(const std::string& body, Vector3 drive, Vector3 at, int team) {
+    const Claim* there = Claims_At(body, at);
+    if (!there || (team && Claims_Allows(there->team, team))) return true;
+    const Claim* home = Claims_At(body, drive);
+    return home && home->team == there->team;
+}
 std::vector<int> Claims_AlliesOf(int team) {
     std::vector<int> out;
     for (const auto& [a, b] : allies) if (a == team) out.push_back(b);
@@ -312,6 +318,24 @@ TEST(ClaimsSave, SavedAtKeepsTheAwayTimeAcrossARestart3553) {
     Claims_LoadDone(now - 5 * day); // seen 15 days ago, saved 5 days ago: 10 days away while hosted
     EXPECT_EQ(Claims_Update({}, now + 3 * day), 0);
     EXPECT_EQ(Claims_Update({}, now + 5 * day), 1);
+    Claims_Reset();
+}
+
+// A drive with no recorded team stays on the claim it stands on: it cannot push from there into a third team's claim.
+TEST(Claims, ALoadWithNoTeamDoesNotLeaveItsDrivesClaimForAnothers3839) {
+    Claims_Reset();
+    std::string why;
+    const Vector3 home{ 0, 60000, 0 }, third{ 100, 60000, 0 }, open{ 0, 60000, 300 };
+    ASSERT_NE(Claims_Make(1, 5, "terra", home, 50.0f, 1000, why), 0u);
+    ASSERT_NE(Claims_Make(3, 5, "terra", third, 50.0f, 1000, why), 0u);
+    EXPECT_TRUE(Claims_LoadMayEnter("terra", home, home, 0));
+    EXPECT_TRUE(Claims_LoadMayEnter("terra", home, open, 0));
+    EXPECT_FALSE(Claims_LoadMayEnter("terra", home, third, 0));
+    EXPECT_FALSE(Claims_LoadMayEnter("terra", open, home, 0)) << "a drive on unclaimed ground";
+    EXPECT_FALSE(Claims_LoadMayEnter("terra", home, third, 1)) << "nor with its own team recorded";
+    Claims_SetAlly(3, 1, true);
+    EXPECT_TRUE(Claims_LoadMayEnter("terra", home, third, 1));
+    EXPECT_FALSE(Claims_LoadMayEnter("terra", home, third, 0)) << "an alliance does not reach a drive with no team";
     Claims_Reset();
 }
 #endif // RAYLIBGAME_UNIT_TESTS
