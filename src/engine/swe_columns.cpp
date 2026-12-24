@@ -735,6 +735,39 @@ TEST(SweColumns, DiggingIntoALakeLetsItIn) {
 
 // A chamber dug under a lake's bed, rock left between: a box is made at once and the water stays on the rock. With no room for a box
 // the chamber stays shut. Then the rock between goes, and the lake fills the chamber.
+TEST(SweColumns, ChamberKicks) {
+    const char* pe = getenv("SWE_P"); const int p0 = pe ? atoi(pe) : 0;
+    for (int p = p0; p < p0 + 2; ++p) {
+        static const int lv[8] = { 8800, 8900, 8950, 9000, 9050, 9100, 9200, 9000 };
+        TierConfig tc;
+        auto h = World(48, 48, 12, [](int i, int j) { return i > 1 && j > 1 && i < 46 && j < 46 ? 7 * kM : 11 * kM; }, tc);
+        FillTo(*h, 2, 2, 46, 46, (int64_t)lv[p] * 1000);
+        std::vector<ColumnRock> dig, open;
+        for (int j = 20; j < 24; ++j)
+            for (int i = 20; i < 24; ++i) {
+                dig.push_back({ i, j, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } });
+                open.push_back(To(i, j, 2 * kM));
+            }
+        h->setColumns(dig);
+        for (int t = 0; t < (p == 7 ? 40 : 400); ++t) h->tick();
+        h->setColumns(open);
+        std::printf("[ chamber ] kick %d, lake to %d mm:", p, lv[p]);
+        for (int w = 0; w < 4; ++w) {
+            double vm = 0;
+            for (int t = 0; t < 1200; ++t) {
+                h->tick();
+                if (t % 20) continue;
+                const int b = h->boxAt(21, 21);
+                if (b < 0) continue;
+                const Cells* c = h->cells(b);
+                for (int k = 0; k < c->nz(); ++k) for (int j = 0; j < c->ny(); ++j) for (int i = 0; i < c->nx(); ++i)
+                    if (c->fillUm(i, j, k) > 10000) for (int a = 0; a < 3; ++a) vm = std::max(vm, std::abs(c->velE9(i, j, k, a) * 1e-9));
+            }
+            std::printf(" | to %d s v %.2f", 30 * (w + 1), vm);
+        }
+        std::printf("\n");
+    }
+}
 TEST(SweColumns, AChamberUnderALake) {
     for (const bool room : { true, false }) {
         SCOPED_TRACE(room);
