@@ -328,20 +328,19 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (um > 0) out[q] = um;
         done.movedUm += um;
     }
-    // a box whose edge opened or shut: the same cells with new ports
-    std::vector<Box> old;
-    for (size_t b = boxes.size(); b-- > 0;)
-        if (redo[b]) { old.push_back(std::move(boxes[b])); boxes.erase(boxes.begin() + (long)b); }
-    for (Box& ob : old) {
-        Box nb;
-        nb.r = ob.r; nb.grownAt = ob.grownAt; nb.stillAt = ob.stillAt;
-        nb.c = boxCells(nb.r);
-        nb.c->adoptState(*ob.c, 0, 0);                   // with its ledger
-        addBox(std::move(nb));
-        boxes.back().c->adoptPorts(*ob.c, 0, 0);
+    // a box whose edge opened or shut: new ports on the same cells (a new box took 10 to 20 ms for 48 x 48 x 32)
+    bool ported = false;
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        if (!redo[b]) continue;
+        Box& box = boxes[b];
+        box.c->remakePorts([&] {
+            box.s = std::make_unique<Coupled>(g, *box.c, box.r.x0, box.r.y0);
+            box.s->autoPorts(true, false);
+            box.s->setJobs(jobs);
+        });
+        ported = true;
     }
-    std::sort(boxes.begin(), boxes.end(), [](const Box& p, const Box& q) { return p.r.y0 != q.r.y0 ? p.r.y0 < q.r.y0 : p.r.x0 < q.r.x0; });
-    if (sources || !old.empty()) applySources();
+    if (sources || ported) applySources();
 
     // 4. group by group of touching edited columns: the water pushed out, and the event
     std::vector<uint8_t> seen((size_t)nx * ny, 0);
@@ -740,6 +739,48 @@ TEST(SweColumns, PartsAndGroundApart) {
     for (int t = 0; t < 1200; ++t) h->tick();
     EXPECT_EQ(h->totalUm(), tot);
     EXPECT_EQ(h->worstLedgerUm(), 0);
+    ExpectWhole(*h);
+}
+
+// (#5863) Rock on a box's side changes: the box keeps its cells and gets new ports, one per open cell on a side, and a port
+// that stays keeps its speed.
+TEST(SweColumns, AnEditOnABoxSideRemakesItsPorts) {
+    auto h = World(48, 48, 12, [](int i, int j) { return i > 1 && j > 1 && i < 46 && j < 46 ? 7 * kM : 11 * kM; });
+    FillTo(*h, 2, 2, 46, 46, 9 * kM);
+    h->setColumns({ { 20, 20, { { 0, 2 * kM }, { 5 * kM, 7 * kM } } } });
+    for (int t = 0; t < 40; ++t) h->tick();
+    const int b = h->boxAt(20, 20);
+    ASSERT_GE(b, 0);
+    const Cells* cells = h->cells(b);
+    const int x0 = h->boxX(b), y0 = h->boxY(b), nx = cells->nx(), ny = cells->ny();
+    ASSERT_GT(x0, 0);
+    auto speeds = [&] {
+        std::map<std::array<int, 4>, int64_t> m;
+        for (int p = 0; p < cells->portCount(); ++p) {
+            int i, j, k;
+            PortDir d;
+            cells->portFace(p, &i, &j, &k, &d);
+            m[{ i, j, k, (int)d }] = cells->portSpeedE9(p);
+        }
+        return m;
+    };
+    const auto was = speeds();
+    h->setColumns({ To(x0, y0 + 4, 9 * kM) }); // a west side column, 2 m up
+    ASSERT_EQ(h->boxAt(20, 20), b);
+    EXPECT_EQ(h->cells(b), cells) << "the same cells";
+    const auto now = speeds();
+    EXPECT_EQ(now.size() + 2, was.size());
+    for (const auto& [face, u] : now) {
+        ASSERT_TRUE(was.count(face));
+        EXPECT_EQ(u, was.at(face));
+    }
+    int open = 0;
+    for (int k = 0; k < cells->nz(); ++k) {
+        for (int j = 0; j < ny; ++j) open += !cells->solid(0, j, k) + (x0 + nx < 48 && !cells->solid(nx - 1, j, k));
+        for (int i = 0; i < nx; ++i) open += (y0 > 0 && !cells->solid(i, 0, k)) + (y0 + ny < 48 && !cells->solid(i, ny - 1, k));
+    }
+    EXPECT_EQ(cells->portCount(), open);
+    for (int t = 0; t < 200; ++t) h->tick();
     ExpectWhole(*h);
 }
 
