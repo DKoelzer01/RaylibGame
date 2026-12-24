@@ -402,8 +402,10 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
-        v.x = ((float)(q % nx) + 0.5f) * s.cellM;
-        v.y = ((float)(q / nx) + 0.5f) * s.cellM;
+        for (int k = 0; k < 4; ++k) {
+            v.x += 0.25f * corner[q * 4 + k].x;
+            v.y += 0.25f * corner[q * 4 + k].y;
+        }
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
