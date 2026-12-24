@@ -28,6 +28,14 @@ struct Vertex {
     float x = 0, y = 0, z = 0;
 };
 
+// What drawing adds to a water height over the solver's bed bedM: water lies on the drawn ground, up to cell / 8 off that
+// bed (swe::SnapBedUm). In full up to 0.25 m of water, nothing from 1 m on, so that a still lake is flat. The sheets here
+// and the surface (s0surface.h) both use it, so they meet.
+inline float DrawnLift(float groundM, float bedM, float depthM) {
+    const float thin = (1.0f - depthM) / 0.75f;
+    return (thin < 0 ? 0 : thin > 1 ? 1 : thin) * (groundM - bedM);
+}
+
 struct Sheet {
     uint8_t face = s0snap::kWest; // the lip faces' direction
     int faces = 0;                // wet lip faces side by side: the sheet is that many columns wide
@@ -52,7 +60,7 @@ struct Fall {
 };
 using Landed = std::map<uint32_t, Fall>;
 
-// groundUm (nx * ny, um above the box floor) is the drawn ground: heights are that plus the water's depth. Empty: the
+// groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed);
 
