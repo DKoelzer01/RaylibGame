@@ -360,6 +360,76 @@ class ManualCi(unittest.TestCase):
         self.assertEqual(self.posted, [])
 
 
+class ReadyRemoved(unittest.TestCase):
+    """(#5983) removing `ready` turns off the auto-merge the bot turned on, and only that one."""
+    ON = {"merge_method": "MERGE"}
+
+    def setUp(self):
+        mb.DRY, mb.TRAIN, mb.BOARD_DB = False, False, "/nonexistent"
+
+    def cycle(self, state, auto_merge=None, labels=(), draft=False, fail=False):
+        pr = {"number": 7, "node_id": "N7", "title": "t", "html_url": "u", "draft": draft, "auto_merge": auto_merge,
+              "base": {"ref": "staging"}, "head": {"sha": "h", "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        f = Fake([(("GET", "/pulls?state=open"), [pr]), (("GET", "/check-runs"), {"check_runs": []}),
+                  (("GET", "/pulls/7"), {})])
+        install(f)
+        if fail:
+            def gql(query, variables):
+                f.calls.append(("GQL", query[:40], variables))
+                raise RuntimeError("boom")
+            mb.gql = gql
+        mb.cycle("MERGE", state)
+        return f
+
+    @staticmethod
+    def state(*mine):
+        return {"posted": [], "retargeted": [], "automerged": list(mine)}
+
+    def test_turns_off_what_the_bot_turned_on(self):
+        state = {"posted": [], "retargeted": []}
+        self.cycle(state, labels=("ready",))
+        self.assertEqual(state["automerged"], [7])
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual([c[2] for c in f.made("GQL", "disablePullRequest")], [{"id": "N7"}])
+        self.assertEqual(len(f.calls), 2)  # the list and the mutation
+        self.assertEqual(state["automerged"], [])
+
+    def test_leaves_what_a_person_turned_on(self):
+        for labels in ((), ("ready",)):
+            state = self.state()
+            f = self.cycle(state, auto_merge=self.ON, labels=labels)
+            self.assertEqual(f.made("GQL", "mutation"), [])
+            self.assertEqual(state["automerged"], [])
+
+    def test_keeps_it_while_ready_is_set(self):
+        state = self.state(7)
+        f = self.cycle(state, auto_merge=self.ON, labels=("ready",))
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertEqual(state["automerged"], [7])
+
+    def test_forgets_a_pr_whose_auto_merge_is_already_off(self):
+        state = self.state(7)
+        self.cycle(state)
+        self.assertEqual(state["automerged"], [])
+        f = self.cycle(state, auto_merge=self.ON)  # turned on again by hand
+        self.assertEqual(f.made("GQL", "mutation"), [])
+
+    def test_a_failed_disable_is_tried_again(self):
+        state = self.state(7)
+        self.cycle(state, auto_merge=self.ON, fail=True)
+        self.assertEqual(state["automerged"], [7])
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)
+
+    def test_dry_run_sends_nothing_and_keeps_the_record(self):
+        mb.DRY = True
+        self.addCleanup(setattr, mb, "DRY", False)
+        state = self.state(7)
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertEqual(state["automerged"], [7])
+
+
 class LabelMerged(unittest.TestCase):
     """(#2951) issues of a PR merged into staging get `fixed in open PR`."""
     NOW = 1764650000  # 2025-12-02T04:33:20Z
