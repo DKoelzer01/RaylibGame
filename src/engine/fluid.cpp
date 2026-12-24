@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <cstdlib>
 #include <cmath>
 #include <deque>
@@ -7702,5 +7703,166 @@ TEST(Fluid, APartialTakeReturnsWhatTheKernelRemoves) {
     refs.erase(body.id);
     sites.pop_back();
     WaterField::Clear();
+}
+// (test/s0-handover-check) Is S0 water doubled when a world is loaded again? A generated lake (2 columns, 2 m deep) with a
+// dug channel (2 generated-dry columns) beside it, on the same ground in both sims. The old sim's kernel and S0 both run;
+// the hand-over is s0world.cpp's HandOver, step for step. Truth: S0's water is the lake's 4 m^3 plus what was poured.
+namespace {
+struct HandoverSource : s0sites::ColumnSource {
+    static bool Lake(int i, int j) { return i == 257 && (j == 257 || j == 258); }
+    static bool Channel(int i, int j) { return i == 258 && (j == 257 || j == 258); }
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int x = cx * s0sites::kChunk + i, y = cy * s0sites::kChunk + j;
+                s0sites::Column c;
+                c.bedUm = Lake(x, y) || Channel(x, y) ? 1000000 : 3500000;
+                c.depthUm = Lake(x, y) ? 2000000 : 0;
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+s0world::Maker HandoverMaker() {
+    return [](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+        return [](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<HandoverSource>();
+            r.cfg.regionNx = r.cfg.regionNy = 512;
+            r.cfg.layers = 16;
+            r.cfg.window = 64;
+            r.cfg.moveAt = 16;
+            r.cfg.swapTicks = 0;
+            r.floorRadius = 60000.0f;
+            return true;
+        };
+    };
+}
+struct HandoverRig {
+    static constexpr float kR = 60000.0f;
+    Planetoid body{ "s0ho", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR };
+    const Vector3 player{ 0, kR + 6.0f, 0 };
+    Site* sp = nullptr;
+    std::unique_ptr<s0world::World> w;
+    HandoverRig() {
+        Fluid::Reset();
+        body.field = std::make_shared<PlanetField>(42u, kR, false);
+        const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+        auto site = std::make_unique<Site>();
+        sp = site.get();
+        sp->body = body.id; sp->origin = { 0, kR, 0 }; sp->e = a.east; sp->n = a.north; sp->u = a.up;
+        const Vector3 e = a.east, n = a.north;
+        FieldPtr ground = std::make_shared<ReclassField>([e, n](Vector3 p) {
+            const float x = Vector3DotProduct(p, e), y = Vector3DotProduct(p, n);
+            const bool inside = x > 1.0f && x < 3.0f && y > 1.0f && y < 3.0f;
+            return (p.y - 60000.0f) - (inside ? 1.0f : 3.5f);
+        });
+        auto b = std::make_unique<Brick>();
+        ReclassRig::Classify(*sp, *b, ground, false);
+        for (int z = 4; z < 12; ++z) // the lake, 1 m to 3 m: x cells 4..7 (region column 257)
+            for (int y = 4; y < 12; ++y)
+                for (int x = 4; x < 8; ++x)
+                    if (!(b->flags[Idx(x, y, z)] & kSolid)) b->fill[Idx(x, y, z)] = 255;
+        b->ready = true; b->active = true;
+        sp->bricks[Key(0, 0, 0)] = std::move(b);
+        sites.push_back(std::move(site));
+        refs[body.id] = BodyRef{};
+        refs[body.id].field = ground;
+        w = std::make_unique<s0world::World>(HandoverMaker());
+        w->Step(body, player, 0.0);
+    }
+    ~HandoverRig() { w.reset(); Fluid::Reset(); }
+    static double M3(long long units) { return (double)units * WaterField::CellVolume() / 255.0; }
+    double S0() const { return (double)w->site()->totalUm() / (double)s0spot::kUmPerM3; }
+    double S0Channel() const { return (double)(w->site()->waterUm(258, 257) + w->site()->waterUm(258, 258)) / (double)s0spot::kUmPerM3; }
+    double Old(int x0, int x1) const { // the old sim's water in x cells [x0, x1), m^3
+        long long t = 0;
+        for (const auto& kv : sp->bricks)
+            for (int i = 0; i < B3; ++i) {
+                const int x = kv.second->bi * B + i % B;
+                if (x >= x0 && x < x1) t += kv.second->fill[i];
+            }
+        return M3(t);
+    }
+    void Drain() { // the queued commands, as the next job applies them
+        std::vector<Command> cmds;
+        { std::lock_guard<std::mutex> c(cmdMx); cmds.swap(commands); }
+        for (const Command& c : cmds) ApplyCommand(c);
+    }
+    void HandOverNow() { // s0world.cpp HandOver
+        const double unitM3 = (double)WaterField::CellVolume() / 255.0;
+        uint64_t tag = 0;
+        if (auto column = w->NewColumns(body, tag)) Fluid::HandOver(body.id, tag, std::move(column));
+        Drain();
+        for (const Fluid::Handed& h : Fluid::TakeHandedOver()) {
+            const double um = h.units * unitM3 * (double)s0spot::kUmPerM3;
+            const int64_t got = w->Receive(h.tag, h.column, um, h.body, h.at);
+            EXPECT_NEAR((double)got, um, 2.0) << "all of it taken on";
+        }
+        w->Step(body, player, 0.025);
+        w->Wait();
+        EXPECT_TRUE(w->TakeRefused().empty());
+    }
+    void Play(int ticks) { // both sims, solo
+        for (int t = 0; t < ticks; ++t) {
+            RunJob();
+            w->Step(body, player, 0.025);
+            w->Wait();
+            if (t == 0) HandOverNow();
+        }
+    }
+    void SaveLoadSolo(const char* name) { // the .s0 file there and back into a new World; the old sim's state stays
+        const std::string path = (std::filesystem::temp_directory_path() / name).string();
+        s0world::Saved out, in;
+        w->Save(out);
+        ASSERT_TRUE(s0save::Save(path, out));
+        ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+        std::filesystem::remove(path);
+        w = std::make_unique<s0world::World>(HandoverMaker());
+        w->Restore(std::move(in));
+        w->Step(body, player, 0.0);
+    }
+    void Print(const char* at) const {
+        std::printf("s0handover %-28s S0 %.3f m3 (channel %.3f) | old hidden: lake cells %.3f, channel cells %.3f\n", at, S0(), S0Channel(), Old(4, 8), Old(8, 12));
+    }
+};
+} // namespace
+
+// Control: water poured into the old sim while hosted, over a dry column S0 holds none of, comes in once.
+TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
+    HandoverRig r;
+    r.HandOverNow();
+    r.Print("start");
+    EXPECT_NEAR(r.S0(), 4.0, 0.001);
+    r.SaveLoadSolo("s0ho-a.s0");
+    r.HandOverNow();
+    EXPECT_NEAR(r.S0(), 4.0, 0.001) << "a load with nothing new in the old sim";
+    const double before = r.Old(0, 16);
+    ASSERT_GT(Fluid::Pour(r.body, Vector3Add({ 0, HandoverRig::kR + 1.1f, 0 }, Vector3Add(Vector3Scale(r.sp->e, 2.5f), Vector3Scale(r.sp->n, 2.0f))), 1.0f), 0.0f);
+    r.Drain(); // the hosted session: only the old sim has it
+    const double poured = r.Old(0, 16) - before;
+    r.SaveLoadSolo("s0ho-a.s0");
+    r.HandOverNow();
+    r.Print("hosted pour, solo again");
+    std::printf("s0handover poured %.3f m3\n", poured);
+    EXPECT_NEAR(r.S0(), 4.0 + poured, 0.01);
+}
+
+// The old sim's hidden copy of the lake runs into the channel as S0's does; a load moves the old one in on top.
+TEST(S0Handover, ALoadDoesNotAddTheHiddenCopyAgain) {
+    HandoverRig r;
+    r.Print("start");
+    r.Play(800);
+    r.Print("solo, 20 s");
+    EXPECT_NEAR(r.S0(), 4.0, 0.001);
+    r.SaveLoadSolo("s0ho-b.s0");
+    r.Print("saved and loaded");
+    r.HandOverNow();
+    r.Print("after the hand-over");
+    EXPECT_NEAR(r.S0(), 4.0, 0.01) << "first load";
+    r.Play(800);
+    r.Print("solo, 20 s more");
+    r.SaveLoadSolo("s0ho-b.s0");
+    r.HandOverNow();
+    r.Print("second load");
+    EXPECT_NEAR(r.S0(), 4.0, 0.01) << "second load";
 }
 #endif
