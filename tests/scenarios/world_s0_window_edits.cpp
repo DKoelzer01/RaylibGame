@@ -543,7 +543,7 @@ SCENARIO("world/s0-window-parts-cost") {
         const s0world::World* w = s0world::Active();
         c.waitingForWall("the S0 window");
         if (!w || !w->view().now || w->view().now->tick < 40) return false;
-        c.metric("first window: seconds to tick 40", c.wall, "s");
+        c.metric("first window: seconds to tick 40", c.wall, "s"); // wall-clock: a metric
         Zones(c, "first window");
         return true;
     });

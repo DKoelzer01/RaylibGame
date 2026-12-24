@@ -223,6 +223,45 @@ TEST(S0Parts, ABlockWallHoldsWaterAndRemovingItReleasesIt) {
     s0spot::Reset();
 }
 
+// (#5863) The narrowest opening in a block wall that passes water depends on where its edges fall among the 1 m columns:
+// 2 blocks (1 m) pass only with the edges on column lines, 3 blocks (1.5 m) fail a quarter block off, 4 (2 m) always pass.
+TEST(S0Parts, AnOpeningInABlockWallNeedsAWholeColumnClear) {
+    for (const bool wallNorth : { true, false })        // the wall runs north (water goes east) or east (water goes north)
+        for (int quarter = 0; quarter < 4; ++quarter)   // the opening's first edge, quarters of a column past a line
+            for (const int gap : { 2, 3, 4 }) {
+                SCOPED_TRACE(testing::Message() << (wallNorth ? "north" : "east") << " wall, " << gap << " blocks out, "
+                                                << quarter << "/4 past a line");
+                Planetoid body("gap", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+                body.plots = std::make_unique<PlotSet>();
+                const float along = 8.0f + 0.25f * (float)(quarter % 2);
+                const int first = quarter / 2; // the first block out: half a column further on
+                Plot* pl = body.plots->createAt(1, wallNorth ? Over(8.25f, along, 5.0f) : Over(along, 8.25f, 5.0f));
+                ASSERT_NE(pl, nullptr);
+                for (int k = -18; k < 18; ++k) {
+                    if (k >= first && k < first + gap) continue;
+                    ASSERT_GE(pl->place(Part{ PartType::Cube, wallNorth ? Int3{ 0, 0, k } : Int3{ k, 0, 0 }, 0, 0 }), 0);
+                }
+                auto owned = std::make_unique<s0spot::Spot>(Flat());
+                s0spot::Spot& spot = *owned;
+                s0spot::Install(std::move(owned), body.id);
+                Settle(body, spot, 40);
+                for (int a = 0; a < 16; ++a)
+                    for (int b = 0; b < 8; ++b) {
+                        const Vector3 at = wallNorth ? Over(b + 0.5f, a + 0.5f, 6.0f) : Over(a + 0.5f, b + 0.5f, 6.0f);
+                        ASSERT_EQ(s0spot::Pour(body, at, 250'000), 250'000);
+                    }
+                Settle(body, spot, 400);
+                int64_t past = 0;
+                for (int a = 0; a < 16; ++a)
+                    for (int b = 9; b < 16; ++b) past += spot.water().columnWaterUm(wallNorth ? b : a, wallNorth ? a : b);
+                const bool passes = gap == 4 || (gap == 3 && quarter != 1) || (gap == 2 && quarter == 0);
+                if (passes) EXPECT_GT(past, 1'000'000);
+                else EXPECT_EQ(past, 0);
+                EXPECT_EQ(spot.water().massErrorUm(), 0);
+                s0spot::Reset();
+            }
+}
+
 // (#5863) What a loaded save holds arrives like a placement, sliced; a plot that goes leaves its columns empty.
 TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
     PlotSet plots;
