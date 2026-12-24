@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <string>
 
 namespace s0spot {
@@ -36,6 +37,16 @@ struct Pending {
 };
 std::shared_ptr<Pending> gPend;
 
+// (#5863) terrain edits on their way to the water
+constexpr float kEditMarginM = 2.0f;  // a stroke changes the density up to a lattice step past its radius
+std::vector<Vector4> gStrokes;        // centre, radius: noted, not yet turned into columns
+SendQueue gQueue;                     // columns to rescan and send
+std::vector<int> gShut;               // to send again at tick gShutAt
+int64_t gShutAt = 0;
+std::vector<uint8_t> gTries;          // per column: sends that left an opening shut since its last stroke
+SendStats gSend;
+
+void DropColumns() { gQueue.Clear(); gShut.clear(); gTries.clear(); }
 s0parts::Tracker gParts; // (#5863) placed blocks and parts on their way to the water; empty without a spot
 
 double MsSince(std::chrono::steady_clock::time_point t) {
@@ -136,7 +147,7 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
         for (int i = 0; i < c2.nx; ++i) in.rock.setBedUm(i, j, in.bedUm[(size_t)j * c2.nx + i]);
     auto t0 = std::chrono::steady_clock::now();
     auto lap = [&t0] { const double d = MsSince(t0); t0 = std::chrono::steady_clock::now(); return d; };
-    h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, in.rock, swe::TierConfig{});
+    h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, in.rock, in.tier);
     ground = h->terrain();
     h->setJobs(js);
     ms.hybrid = lap();
@@ -300,6 +311,24 @@ bool Spot::ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const {
     return true;
 }
 
+void Spot::ColumnsNear(Vector3 local, float reachM, std::vector<int>& out) const {
+    const float along = Vector3DotProduct(local, in.up), h = Vector3Length(local) - in.floorRadius;
+    if (along <= 0 || h - reachM > (float)in.rock.nz || h + reachM < 0) return;
+    const float x = Vector3DotProduct(local, in.east) / along * in.radius + 0.5f * (float)snap.nx;
+    const float y = Vector3DotProduct(local, in.north) / along * in.radius + 0.5f * (float)snap.ny;
+    if (!(x > -reachM && y > -reachM && x < (float)snap.nx + reachM && y < (float)snap.ny + reachM)) return;
+    for (int j = std::max(0, (int)(y - reachM)); j <= std::min(snap.ny - 1, (int)(y + reachM)); ++j)
+        for (int i = std::max(0, (int)(x - reachM)); i <= std::min(snap.nx - 1, (int)(x + reachM)); ++i) {
+            const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y;
+            if (dx * dx + dy * dy <= reachM * reachM) out.push_back(j * snap.nx + i);
+        }
+}
+
+Vector3 Spot::ColumnDir(int i, int j) const { // as s0terrain::Table::columnDir for a box centred on up
+    const float x = (float)(i - snap.nx / 2) + 0.5f, y = (float)(j - snap.ny / 2) + 0.5f;
+    return Vector3Normalize(Vector3Add(in.up, Vector3Add(Vector3Scale(in.east, x / in.radius), Vector3Scale(in.north, y / in.radius))));
+}
+
 bool Spot::At(Vector3 local, Sample& out) const {
     float x, y, z;
     if (!Place(local, x, y, z)) return false;
@@ -313,8 +342,31 @@ bool Spot::At(Vector3 local, Sample& out) const {
     return true;
 }
 
+void SendQueue::Add(int q, size_t columns) {
+    queued.resize(columns, 0);
+    if (!queued[(size_t)q]) { queued[(size_t)q] = 1; dirty.push_back(q); }
+}
+
+std::vector<swe::ColumnRock> SendQueue::Next(int maxColumns, double budgetMs, const std::function<swe::ColumnRock(int)>& scan,
+                                             const std::function<double()>& spentMs) {
+    std::vector<swe::ColumnRock> out;
+    if (!scanned.empty()) { out.swap(scanned); return out; }
+    double was = spentMs(), slowest = 0;
+    while (!dirty.empty() && (int)scanned.size() < maxColumns && (scanned.empty() || was + slowest <= budgetMs)) {
+        const int q = dirty.front();
+        dirty.pop_front();
+        queued[(size_t)q] = 0;
+        scanned.push_back(scan(q));
+        const double now = spentMs();
+        slowest = std::max(slowest, now - was);
+        was = now;
+    }
+    return out;
+}
+
 void StartBuild(uint64_t bodyId, Maker make, JobSystem& js) {
     gTried = true;
+    gStrokes.clear(); // the build reads the edits of this moment; later strokes wait for the spot
     gPend = std::make_shared<Pending>();
     gPend->body = bodyId;
     // background: a build of many seconds must not keep WorldIdle() false (foregroundIdle)
@@ -383,7 +435,11 @@ void Frame(Scene& world, double simS) {
     Poll();
     if (!gSpot) return;
     for (auto& obj : world.objects)
-        if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) { SendParts(*p); break; }
+        if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) {
+            if (!gStrokes.empty() || gQueue.waiting() > 0 || !gShut.empty()) SendEditedColumns(*p);
+            SendParts(*p);
+            break;
+        }
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS);
     const swe::Hybrid& h = gSpot->water();
@@ -397,6 +453,8 @@ void Reset() {
     gSpot.reset();
     gBody = 0;
     gTried = false;
+    gStrokes.clear();
+    DropColumns();
     gParts.Clear();
 }
 
@@ -404,6 +462,7 @@ void Install(std::unique_ptr<Spot> spot, uint64_t bodyId) {
     gPend.reset();
     gSpot = std::move(spot);
     gBody = bodyId;
+    DropColumns();
     gParts.Clear();
 }
 
@@ -433,6 +492,56 @@ bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm
     return gSpot && body.id == gBody && gSpot->ColumnAt(local, i, j, zUm);
 }
 
+void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count) {
+    const bool mine = gSpot ? body.id == gBody : gPend && body.id == gPend->body;
+    if (!mine || gNetRole != NetRole::Offline) return; // switch off: there is never a spot or a build
+    for (size_t e = 0; e < count; ++e)
+        if (!edits[e].till) gStrokes.push_back({ edits[e].center.x, edits[e].center.y, edits[e].center.z, edits[e].radius });
+}
+
+swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns) {
+    const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!gSpot || body.id != gBody || gNetRole != NetRole::Offline || !field) return {};
+    const Inputs& in = gSpot->inputs();
+    const int nx = in.rock.nx;
+    const size_t columns = (size_t)nx * in.rock.ny;
+    std::vector<int> near;
+    for (const Vector4& s : gStrokes) gSpot->ColumnsNear({ s.x, s.y, s.z }, s.w + kEditMarginM, near);
+    gStrokes.clear();
+    gTries.resize(columns, 0);
+    for (int q : near) { gQueue.Add(q, columns); gTries[(size_t)q] = 0; } // new ground: the refusal can have changed
+    const int64_t tick = gSpot->water().tickNo();
+    if (!gShut.empty() && tick >= gShutAt) {
+        for (int q : gShut) gQueue.Add(q, columns);
+        gShut.clear();
+    }
+    if (gQueue.waiting() == 0) return {};
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<swe::ColumnRock> cols = gQueue.Next(maxColumns, kScanBudgetMs, [&](int q) {
+        return swe::ColumnRock{ q % nx, q / nx, s0terrain::ScanColumn(*field, body.edits.get(), gSpot->ColumnDir(q % nx, q / nx),
+                                                                      in.floorRadius - in.radius, in.rock.nz) };
+    }, [&] { return MsSince(t0); });
+    if (cols.empty()) { gSend = { 0, MsSince(t0), 0 }; return {}; }
+    const auto t1 = std::chrono::steady_clock::now();
+    const swe::ColumnsDone done = SetColumns(body, swe::RockOf::Ground, cols);
+    gSend = { (int)cols.size(), 0, MsSince(t1) };
+    if (done.shut > 0) { // which ones is not said: all of them again
+        int given = 0;
+        for (const swe::ColumnRock& c : cols) {
+            const int q = c.j * nx + c.i;
+            const int tries = ++gTries[(size_t)q];
+            if (tries > kShutRetries) { ++given; continue; }
+            if (gShut.empty()) gShutAt = tick + ((int64_t)kShutRetryTicks << (tries - 1));
+            gShut.push_back(q);
+        }
+        if (given) printf("s0: %d edited columns not sent again, an opening stays shut until the next edit there\n", given);
+    }
+    return done;
+}
+
+int WaitingColumns() { return (int)gQueue.waiting(); }
+SendStats LastSend() { return gSend; }
+
 swe::ColumnsDone SendParts(const Planetoid& body) {
     if (!gSpot || body.id != gBody || gNetRole != NetRole::Offline) return {};
     gParts.Read(body.plots.get(), [](Vector3 l, int& i, int& j, int64_t& z) { return gSpot->ColumnAt(l, i, j, z); },
@@ -451,7 +560,9 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 } // namespace s0spot
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "terraindeltas.h"
 #include <gtest/gtest.h>
+#include <filesystem>
 #include <thread>
 
 namespace {
@@ -627,6 +738,69 @@ TEST(S0Spot, ColumnsChangeUnderTheWater) {
     EXPECT_EQ(w.worstLedgerUm(), 0);
 }
 
+// (#5863) The same rock sent in slices: every column arrives, the same ground as in one call, the water's volume kept.
+TEST(S0Spot, ColumnsSentInSlicesEndAsInOneCall) {
+    s0spot::Spot whole(TestInputs()), sliced(TestInputs());
+    auto rock = [](int q) { return swe::ColumnRock{ q % 48, q / 48, { { 0, 1000000 + (int64_t)(q % 3) * 1000000 } } }; };
+    std::vector<int> qs;
+    for (int j = 20; j < 26; ++j)
+        for (int i = 17; i < 23; ++i) qs.push_back(j * 48 + i);
+    std::vector<swe::ColumnRock> all;
+    for (int q : qs) all.push_back(rock(q));
+    const int64_t tot = whole.water().totalUm();
+    whole.SetColumns(swe::RockOf::Ground, all);
+    for (const double columnMs : { 0.01, 0.4, 5.0 }) {
+        SCOPED_TRACE(columnMs);
+        s0spot::SendQueue queue;
+        for (int q : qs) { queue.Add(q, 48 * 48); queue.Add(q, 48 * 48); }
+        EXPECT_EQ(queue.waiting(), qs.size());
+        double clock = 0;
+        int calls = 0, sent = 0;
+        while (queue.waiting() > 0 && ++calls < 1000) {
+            const double start = clock;
+            const auto cols = queue.Next(8, 1.0, [&](int q) { clock += columnMs; return rock(q); }, [&] { return clock - start; });
+            EXPECT_LE(clock - start, std::max(1.0, columnMs) + 1e-9);
+            EXPECT_LE((int)cols.size(), 8);
+            sent += (int)cols.size();
+            sliced.SetColumns(swe::RockOf::Ground, cols);
+        }
+        EXPECT_EQ(sent, (int)qs.size());
+        EXPECT_EQ(calls, 2 * (columnMs < 0.1 ? 5 : columnMs < 1 ? 18 : 36));
+        for (int q : qs) EXPECT_EQ(sliced.water().bedUm(q % 48, q / 48), whole.water().bedUm(q % 48, q / 48));
+        EXPECT_EQ(sliced.water().totalUm(), tot);
+    }
+}
+
+// (#5863) A column added again before its scan is scanned once, as it is then; added after, it is sent again.
+TEST(S0Spot, AColumnEditedWhileWaitingSendsItsNewestRock) {
+    s0spot::SendQueue queue;
+    int64_t bed = 1;
+    std::vector<int> scans;
+    auto next = [&] {
+        return queue.Next(8, 1.0, [&](int q) { scans.push_back(q); return swe::ColumnRock{ q, 0, { { 0, bed } } }; }, [] { return 0.0; });
+    };
+    queue.Add(3, 16);
+    bed = 2;
+    queue.Add(3, 16);
+    EXPECT_TRUE(next().empty());
+    bed = 3;
+    queue.Add(3, 16);
+    auto cols = next();
+    ASSERT_EQ(cols.size(), 1u);
+    EXPECT_EQ(cols[0].solid[0].z1Um, 2);
+    EXPECT_TRUE(next().empty());
+    cols = next();
+    ASSERT_EQ(cols.size(), 1u);
+    EXPECT_EQ(cols[0].solid[0].z1Um, 3);
+    EXPECT_EQ(queue.waiting(), 0u);
+    EXPECT_EQ(scans.size(), 2u);
+    queue.Add(5, 16);
+    next();
+    queue.Clear();
+    EXPECT_EQ(queue.waiting(), 0u);
+    EXPECT_TRUE(next().empty());
+}
+
 TEST(S0Spot, TheDrawnGroundFollowsADig) {
     s0spot::Inputs in = TestInputs();
     in.groundUm = in.bedUm;
@@ -726,6 +900,186 @@ TEST(S0Spot, ADroppedBuildJobLeavesNoSpotWaiting) {
     s0spot::StartBuild(7, [](std::string&) { return std::make_unique<s0spot::Spot>(TestInputs()); }, js);
     while (!s0spot::Active()) s0spot::Poll();
     EXPECT_FALSE(ran);
+    s0spot::Reset();
+}
+
+namespace {
+// (#5863) A body with a planet's ground, and a box round its +Y: the solver's ground flat 10 m over the floor under 4 m
+// of water, the planet's own about 8 m over it.
+struct DugSpot {
+    Planetoid body{ "s0d", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 16000.0f };
+    std::shared_ptr<const PlanetField> field = std::make_shared<PlanetField>(42u, 16000.0f, false);
+    float floorM = std::floor(field->elevation({ 0, 1, 0 }, 0.0f)) - 8.0f;
+
+    DugSpot() { body.field = field; }
+    s0spot::Inputs inputs() const {
+        s0spot::Inputs in = TestInputs();
+        in.radius = field->radius;
+        in.floorRadius = field->radius + floorM;
+        in.rock = swe::Terrain3(48, 48, 16);
+        in.bedUm.assign(48 * 48, 10000000);
+        in.groundUm = in.bedUm;
+        in.lakeUm.assign(48 * 48, 4000000);
+        in.sourceMm3s.assign(48 * 48, 0);
+        for (int j = 0; j < 48; ++j)
+            for (int i = 0; i < 48; ++i)
+                for (int k = 0; k < 10; ++k) in.rock.set(i, j, k, true);
+        return in;
+    }
+    void dig(float heightM, float radius) { // at the box's middle, and tell the spot
+        const Vector3 at = Vector3Scale(s0spot::Active()->ColumnDir(24, 24), field->radius + floorM + heightM);
+        TerrainDeltasBuilder b(*body.edits);
+        TerrainEdit e{ at, radius, 0.0f };
+        e.carve = true;
+        b.apply(e, *field);
+        body.edits = b.finish();
+        s0spot::TerrainEdited(body, &e, 1);
+    }
+    int64_t scannedUm(int i, int j) const {
+        return s0terrain::ScanColumn(*field, body.edits.get(), s0spot::Active()->ColumnDir(i, j), floorM, 16)[0].z1Um;
+    }
+};
+} // namespace
+
+// (#5863) Through Install: a call scans, the next sends; Reset and Install drop what waits; a stroke between the two
+// calls ends with the newest ground.
+TEST(S0Spot, EditedColumnsAreScannedThenSent) {
+    DugSpot d;
+    s0spot::Install(std::make_unique<s0spot::Spot>(d.inputs()), d.body.id);
+    const size_t q = 24 * 48 + 24;
+    d.dig(8.0f, 2.0f);
+    EXPECT_EQ(s0spot::SendEditedColumns(d.body).changed, 0);
+    EXPECT_GT(s0spot::WaitingColumns(), 0);
+    EXPECT_EQ(s0spot::Active()->inputs().groundUm[q], 10000000) << "nothing sent by the scanning call";
+    s0spot::Reset();
+    EXPECT_EQ(s0spot::WaitingColumns(), 0);
+
+    s0spot::Install(std::make_unique<s0spot::Spot>(d.inputs()), d.body.id);
+    d.dig(8.0f, 2.0f);
+    s0spot::SendEditedColumns(d.body);
+    s0spot::Install(std::make_unique<s0spot::Spot>(d.inputs()), d.body.id);
+    EXPECT_EQ(s0spot::WaitingColumns(), 0);
+    s0spot::SendEditedColumns(d.body);
+    EXPECT_EQ(s0spot::Active()->inputs().groundUm[q], 10000000);
+
+    d.dig(8.0f, 2.0f);
+    s0spot::SendEditedColumns(d.body); // scanned
+    const int64_t first = d.scannedUm(24, 24);
+    d.dig(6.0f, 2.0f);
+    ASSERT_LT(d.scannedUm(24, 24), first);
+    for (int n = 0; n < 500 && s0spot::WaitingColumns() > 0; ++n) s0spot::SendEditedColumns(d.body);
+    ASSERT_EQ(s0spot::WaitingColumns(), 0);
+    EXPECT_EQ(s0spot::Active()->inputs().groundUm[q], d.scannedUm(24, 24));
+    s0spot::Reset();
+}
+
+// (#5863) An opening left shut is sent again after a wait that doubles, kShutRetries times, then no more.
+TEST(S0Spot, AShutOpeningIsSentAgainAndThenGivenUp) {
+    DugSpot d;
+    s0spot::Inputs in = d.inputs();
+    in.tier.maxCells3 = 1; // no room for a 3D box
+    s0spot::Install(std::make_unique<s0spot::Spot>(std::move(in)), d.body.id);
+    s0spot::Spot& spot = const_cast<s0spot::Spot&>(*s0spot::Active());
+    d.dig(4.0f, 2.0f); // a cave under the ground, under the water
+    std::vector<int64_t> at; // the ticks of the sends that left an opening shut
+    double sim = 0;
+    for (int n = 0; n < 4000; ++n) {
+        if (s0spot::SendEditedColumns(d.body).shut > 0 && (at.empty() || spot.water().tickNo() > at.back()))
+            at.push_back(spot.water().tickNo());
+        if (s0spot::WaitingColumns() == 0) spot.Advance(sim += 0.025);
+    }
+    ASSERT_EQ(at.size(), 1u + s0spot::kShutRetries);
+    for (int t = 0; t < s0spot::kShutRetries; ++t) EXPECT_GE(at[t + 1] - at[t], (int64_t)s0spot::kShutRetryTicks << t);
+    EXPECT_EQ(s0spot::WaitingColumns(), 0);
+    s0spot::Reset();
+}
+
+// (#5863) The rock is not saved with the water: after a load the first build reads the saved edits, and gives the columns
+// the water saw before the save.
+TEST(S0Spot, TheBuildAfterALoadHasTheColumnsSeenBeforeTheSave) {
+    constexpr float R = 16000.0f;
+    constexpr int N = 32, NZ = 32;
+    s0spot::Reset();
+    auto field = std::make_shared<PlanetField>(42u, R, false);
+    Planetoid p("s0load", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, R);
+    p.field = field;
+    const Vector3 up{ 0, 1, 0 }, east{ 1, 0, 0 }, north{ 0, 0, -1 };
+    const float floorM = std::floor(field->elevation(up, 0.0f)) - 16.0f;
+    auto dir = [&](int i, int j) {
+        return Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(east, (float)(i - N / 2 + 0.5f) / R),
+                                                          Vector3Scale(north, (float)(j - N / 2 + 0.5f) / R))));
+    };
+    // the box as s0terrain::Build fills it
+    auto build = [&](const TerrainDeltas* deltas) {
+        s0spot::Inputs in;
+        in.radius = R;
+        in.floorRadius = R + floorM;
+        in.east = east; in.north = north; in.up = up;
+        in.rock = swe::Terrain3(N, N, NZ);
+        in.bedUm.assign(N * N, 0);
+        in.lakeUm.assign(N * N, 0);
+        in.sourceMm3s.assign(N * N, 0);
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                const auto solid = s0terrain::ScanColumn(*field, deltas, dir(i, j), floorM, NZ);
+                const int64_t bed = swe::SnapBedUm(solid[0].z1Um, 1000000);
+                in.bedUm[(size_t)j * N + i] = bed;
+                for (int k = 0; k < (int)(bed / 1000000); ++k) in.rock.set(i, j, k, true);
+                for (size_t s = 1; s < solid.size(); ++s) in.rock.set(i, j, (int)(solid[s].z0Um / 1000000), true);
+            }
+        return std::make_unique<s0spot::Spot>(std::move(in));
+    };
+    struct Columns {
+        std::vector<int64_t> bed;
+        std::vector<bool> rock;
+        bool operator==(const Columns& o) const { return bed == o.bed && rock == o.rock; }
+    };
+    auto seen = [&] {
+        const swe::Hybrid& w = s0spot::Active()->water();
+        Columns c;
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                c.bed.push_back(w.bedUm(i, j));
+                for (int k = 0; k < NZ; ++k) c.rock.push_back(w.terrain().solid(i, j, k));
+            }
+        return c;
+    };
+
+    s0spot::Install(build(nullptr), p.id);
+    const Columns natural = seen();
+    // a trench, a dam, and a tunnel 12 m down, through the game's edit path
+    std::vector<TerrainEdit> edits;
+    auto stroke = [&](int i, int j, float overM, bool carve) {
+        TerrainEdit e{};
+        const Vector3 d = dir(i, j);
+        e.center = Vector3Scale(d, R + field->elevation(d, 0.0f) + overM);
+        e.radius = 2.5f;
+        e.carve = carve;
+        e.fill = !carve;
+        edits.push_back(e);
+    };
+    for (int i = 4; i <= 20; i += 2) stroke(i, 8, -1.0f, true);
+    for (int j = 14; j <= 26; j += 2) stroke(24, j, 1.0f, false);
+    stroke(8, 22, -12.0f, true);
+    ApplyTerrainEdits(p, edits.data(), edits.size());
+    int shut = 0;
+    do shut += s0spot::SendEditedColumns(p).shut;
+    while (s0spot::WaitingColumns() > 0);
+    ASSERT_EQ(shut, 0);
+    const Columns before = seen();
+    ASSERT_FALSE(before == natural);
+
+    const std::filesystem::path tmp = std::filesystem::temp_directory_path() / ("s0load-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(tmp);
+    std::unordered_set<TerrainDeltas::Key> dirty;
+    bool allDirty = true;
+    std::string savedTo;
+    EXPECT_GT(SaveRegionsFor(*p.edits, dirty, allDirty, savedTo, 0, tmp.string()), 0);
+    s0spot::Reset(); // as LoadWorldSave: the spot goes, the saved edits come back, then a build
+    p.edits = LoadRegionsFor(0, tmp.string(), p.edits->strokes);
+    std::filesystem::remove_all(tmp);
+    s0spot::Install(build(p.edits.get()), p.id);
+    EXPECT_TRUE(seen() == before);
     s0spot::Reset();
 }
 #endif

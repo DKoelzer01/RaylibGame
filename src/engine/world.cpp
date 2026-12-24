@@ -306,15 +306,24 @@ void WorldFingerprint_Warm(const Scene& world) {
     std::vector<std::pair<FieldPtr, bool>> fields;
     for (const auto& obj : world.objects)
         if (const auto* p = dynamic_cast<const Planetoid*>(obj.get()); p && NetId_Kind(p->netId) == NetKind::Body && p->field) fields.push_back({ p->field, p->flat });
+    // (#2824) And the start: each join's SpawnRemote asks findSpawnDir on it, whose first call scores its spots (seconds at
+    // -O1, on the main thread after the Welcome) and keeps the pick.
+    FieldPtr start;
+    unsigned int startSeed = 0;
+    for (const auto& obj : world.objects)
+        if (const auto* p = dynamic_cast<const Planetoid*>(obj.get())) { start = p->field; startSeed = p->seed; break; } // (the host's StartBody)
     const char* e = getenv("RAYLIBGAME_FINGERPRINT_HOLD"); // tests (#2824): a slow warm-up, held until this file exists
     const std::string hold = e ? e : "";
-    gFingerprintWarm = std::async(std::launch::async, [fields, hold]() {
+    gFingerprintWarm = std::async(std::launch::async, [fields, start, startSeed, hold]() {
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; !hold.empty() && i < 3000 && !std::filesystem::exists(hold); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100)); // (5 min at most)
         for (const auto& [f, flat] : fields) FingerprintSamplesOf(f, flat);
+        if (const auto* pf = dynamic_cast<const PlanetField*>(start.get())) pf->findSpawnDir(startSeed);
         printf("server: the world fingerprint's samples took %.1f s (on a worker)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     });
 }
+
+void WorldFingerprint_FinishWarm() { gFingerprintWarm = {}; } // (releasing a std::async future waits for its worker)
 
 uint64_t WorldFingerprint(const Scene& world) {
     // FNV-1a over the seed and, per generated body, its id, kind and size plus the CPU density field sampled at fixed
@@ -2752,6 +2761,7 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
     PROFILE_SCOPE("edits: fluid");
     for (size_t i = 0; i < count; i += std::max<size_t>(1, count / 64))
         Fluid::OnTerrainEdit(p, edits[i].center, edits[i].radius, !edits[i].carve && edits[i].strength > 0.0f); // adding ground: may dam a river (#361)
+    s0spot::TerrainEdited(p, edits, count); // (#5863) S0 water: every stroke, its columns are rescanned from the next frame
     s0world::TerrainEdited(p, edits, count); // (#5863) S0 water's window: the columns are rescanned
 }
 
@@ -3737,7 +3747,9 @@ bool LoadWorldSave(Scene& world) {
     // (#901: the player's record was read in the extras, before the rotation came back, and stood on the wrong ground).
     Contraption_LoadDone(world); // (#3839) lifted bodies join the world, posed on their parents' saved rotation
     if (loadDoneHook) loadDoneHook();
-    s0save::AfterWorldLoad(); // (#5739)
+    // (#5739) After every body's saved edits are attached (#5863): an S0 spot or window is built after this, from them,
+    // so saved water goes back onto the dug ground.
+    s0save::AfterWorldLoad();
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade
     return true;
@@ -3847,10 +3859,14 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
 
 bool IsUnderwater(Scene& world, Vector3 renderPoint) {
     Planetoid* p = NearestPlanetoid(world, renderPoint);
-    if (!p || !p->field) return false;
+    return p && IsUnderwaterAt(*p, p->toLocal(renderPoint));
+}
+
+bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
+    const Planetoid* p = &body;
+    if (!p->field) return false;
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     if (!pf) return false;
-    const Vector3 local = p->toLocal(renderPoint);
     if (s0spot::Sample s; s0world::Query(*p, local, s)) return s.underwater; // (#5655, #4176) one water level where S0 is
     const float d = Vector3Length(local);
     const float sea = pf->seaLevelRadius();
