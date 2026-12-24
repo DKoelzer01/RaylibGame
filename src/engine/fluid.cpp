@@ -7704,3 +7704,88 @@ TEST(Fluid, APartialTakeReturnsWhatTheKernelRemoves) {
     WaterField::Clear();
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6092, throwaway) Does the old water at its live cell size pass a small opening in a block wall?
+TEST(Wip6092, OldWaterThroughABlockWallOpening) {
+    struct Shape { const char* name; int w, k0, k1; }; // w blocks wide out of layers k0..k1-1 (wall: layers 0..3)
+    const Shape shapes[] = { { "closed", 0, 0, 0 }, { "gap 1 m full height", 2, 0, 4 }, { "hole 1x1 m, 0.5 m up", 2, 1, 3 }, { "hole 0.5x0.5 m, 0.5 m up", 1, 1, 2 } };
+    const float cs = WaterField::CellSize();
+    printf("cell %.3f m\n", cs);
+    for (const float deg : { 0.0f, 90.0f, 22.5f, 45.0f })
+        for (const float off : { 0.0f, 0.0625f, 0.125f, 0.1875f })
+            for (const Shape& sh : shapes) {
+                const float a = deg * DEG2RAD;
+                const Vector3 m{ cosf(a), 0.0f, -sinf(a) }, d{ sinf(a), 0.0f, cosf(a) }; // wall normal, wall direction
+                const Vector3 origin = Vector3Add({ 4.0f, 0.5f, 4.0f }, Vector3Add(Vector3Scale(m, off), Vector3Scale(d, off)));
+                PlotSet plots;
+                Plot* pl = plots.createAt(1, { 0.0f, 100.0f, 0.0f });
+                ASSERT_NE(pl, nullptr);
+                pl->origin = DVec3{ origin.x, origin.y, origin.z }; pl->east = m; pl->up = { 0, 1, 0 }; pl->north = d;
+                for (int y = 0; y < 4; ++y)
+                    for (int k = -24; k < 24; ++k) {
+                        if (k >= 0 && k < sh.w && y >= sh.k0 && y < sh.k1) continue;
+                        ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ 0, y, k }, 0, 0 }), 0);
+                    }
+                auto parts = std::make_shared<PartSolid>();
+                parts->plots.push_back(BuildPlotSnap(*pl));
+                auto site = std::make_unique<Site>();
+                Site& s = *site;
+                s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+                BodyRef ref; ref.field = PlaneGround(0.5f / cs); ref.parts = parts;
+                Brick* bs[2][2];
+                long long total0 = 0;
+                for (int bi = 0; bi < 2; ++bi)
+                    for (int bj = 0; bj < 2; ++bj) {
+                        auto up = std::make_unique<Brick>();
+                        up->bi = bi; up->bj = bj;
+                        uint8_t faces = 0;
+                        ::Classify(s, *up, ref, faces);
+                        for (int z = 0; z < B; ++z)
+                            for (int y = 0; y < B; ++y)
+                                for (int x = 0; x < B; ++x) {
+                                    const int i = Idx(x, y, z);
+                                    const Vector3 c = s.cellCentre(bi * B + x, bj * B + y, z);
+                                    if (!(up->flags[i] & kSolid) && c.y < 2.0f && Vector3DotProduct(Vector3Subtract(c, origin), m) < 0.0f)
+                                        up->fill[i] = (uint8_t)(255 - up->shut[i]);
+                                    total0 += up->fill[i];
+                                }
+                        bs[bi][bj] = up.get();
+                        s.bricks[Key(bi, bj, 0)] = std::move(up);
+                    }
+                for (int q = 0; q < 2; ++q) {
+                    bs[0][q]->nbr[1] = bs[1][q]; bs[1][q]->nbr[0] = bs[0][q];
+                    bs[q][0]->nbr[3] = bs[q][1]; bs[q][1]->nbr[2] = bs[q][0];
+                }
+                for (auto& kv : s.bricks) { kv.second->ready = true; kv.second->active = true; }
+                sites.push_back(std::move(site));
+                auto count = [&](long long& past) {
+                    long long total = 0;
+                    past = 0;
+                    for (int bi = 0; bi < 2; ++bi)
+                        for (int bj = 0; bj < 2; ++bj)
+                            for (int z = 0; z < B; ++z)
+                                for (int y = 0; y < B; ++y)
+                                    for (int x = 0; x < B; ++x) {
+                                        const int f = bs[bi][bj]->fill[Idx(x, y, z)];
+                                        total += f;
+                                        if (Vector3DotProduct(Vector3Subtract(s.cellCentre(bi * B + x, bj * B + y, z), origin), m) > 0.5f) past += f;
+                                    }
+                    return total;
+                };
+                long long past2 = 0, past20 = 0;
+                const double unit = cs * cs * cs / 255.0;
+                for (int t = 1; t <= 800; ++t) {
+                    for (auto& kv : s.bricks) kv.second->changed = false;
+                    CpuTick(3);
+                    if (t == 80) count(past2);
+                }
+                const long long total1 = count(past20);
+                printf("angle %5.1f off %.4f %-26s start %.2f m3, past the wall 2 s %.3f, 20 s %.3f m3, mass diff %lld\n",
+                       deg, off, sh.name, total0 * unit, past2 * unit, past20 * unit, total1 - total0);
+                if (sh.w == 0) EXPECT_EQ(past20, 0) << "closed wall leaks, angle " << deg << " off " << off;
+                else EXPECT_GT(past20, 0) << sh.name << " angle " << deg << " off " << off;
+                sites.pop_back();
+            }
+}
+#endif
