@@ -66,7 +66,8 @@ constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds f
 // (#6047) The window's edge (GUESSES): water moves once the surfaces differ by this; how far from the window it goes and how
 // many columns one level water outside holds; and what one tick may add to those and walk downhill, so no step is long.
 constexpr int64_t kEvenUm = 20000;
-constexpr int kEdgeReach = 64, kBasinCols = 4096, kJoinsPerTick = 256, kWalkPerTick = 1024;
+constexpr int kEdgeReach = 64, kBasinCols = 4096, kJoinsPerTick = 256, kWalkPerTick = 256;
+constexpr int kEdgeSlices = 4; // a tick takes every kEdgeSlices-th ring column
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 

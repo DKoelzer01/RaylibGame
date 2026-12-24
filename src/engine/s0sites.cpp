@@ -1398,7 +1398,7 @@ void Site::evenEdge() {
     const int W = cfg.window, L = W + 2 * kEdgeReach;
     if (basinsStale) dropBasins();
     joins = walked = 0;
-    for (int r = 0; r < 4 * W; ++r) {
+    for (int r = (int)(h->tickNo() % kEdgeSlices); r < 4 * W; r += kEdgeSlices) {
         const int side = r / W, p = r % W;
         const int x = side == swe::West ? 0 : side == swe::East ? W - 1 : p;
         const int y = side == swe::South ? 0 : side == swe::North ? W - 1 : p;
@@ -1797,7 +1797,7 @@ TEST(S0Sites, ARestingLakeVisitsNothingOutsideTheWindow) {
         EXPECT_EQ(s.waterUm(63, p), -1) << p;
         EXPECT_EQ(s.waterUm(p, 128), -1) << p;
     }
-    EXPECT_EQ(s.ledger().generated, 64ll * 64 * 2000000);
+    EXPECT_EQ(s.ledger().generated, 64ll * 64 * 2110000); // the level kept over the snapped bed
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
@@ -1830,8 +1830,8 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
     Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
         return i >= 40 && i < 170 && j >= 90 && j < 110 ? Ground(5000000) : Ground(9000000);
     }));
-    Walk(s, 100, 140, 100);
-    Walk(s, 140, 60, 100);
+    Walk(s, 100, 160, 100);
+    Walk(s, 160, 60, 100);
     Walk(s, 60, 100, 100);
     for (int j = 90; j < 110; ++j)
         for (int i = 40; i < 170; ++i) ASSERT_EQ(s.pourUm(i, j, 1000000), 1000000) << i;
