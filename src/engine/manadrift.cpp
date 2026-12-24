@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include "manadrift.h"
 
 // (#4843) A CPU copy of parts.fs's noise (h21 / vn / fbmDrift) and the mana field's band, to check that the pattern does not
@@ -10,8 +11,10 @@
 namespace {
 double Mod(double x, double m) { return x - m * std::floor(x / m); }
 double H21(double x, double y) {
-    const double v = std::sin(Mod(x, 289.0) * 127.1 + Mod(y, 289.0) * 311.7) * 43758.5453;
-    return v - std::floor(v);
+    const uint32_t cx = (uint32_t)Mod(x + 0.5, 289.0), cy = (uint32_t)Mod(y + 0.5, 289.0);
+    uint32_t h = cx * 73856093u ^ cy * 19349663u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return ((h ^ (h >> 16)) >> 8) / 16777216.0;
 }
 double Vn(double x, double y) {
     const double ix = std::floor(x), iy = std::floor(y);
@@ -36,6 +39,14 @@ template <class F> double Jump(double t, F drift) {
     return worst;
 }
 double Jump(double t) { return Jump(t, ManaDriftAt); }
+}
+
+// (#6038) Fixed values: the hash is integer arithmetic, so parts.fs's h21 gives these too.
+TEST(ManaDrift, NoiseHashIsFixedAndRepeatsEvery289Cells) {
+    EXPECT_EQ(H21(1, 0), 6523926 / 16777216.0);
+    EXPECT_EQ(H21(17, 42), 8950660 / 16777216.0);
+    EXPECT_EQ(H21(-1, -1), H21(288, 288));
+    EXPECT_EQ(H21(17 + 289, 42 - 289), H21(17, 42));
 }
 
 // The wraps are found in ManaDriftAt itself (a scroll that goes down), so a wrap at a wrong length is checked too.
