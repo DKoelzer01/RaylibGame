@@ -218,7 +218,14 @@ vec3 biomeTint(int material, float temp, float moist)
 }
 
 // Smooth value noise in [0, 1] (macro variation of the terrain colour).
-float hash3(vec3 p) { p = mod(p, 289.0); return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); } // mod: sin() of huge arguments bands
+// (#6038) An integer hash, the same on every GPU. Callers pass whole numbers; + 0.5 keeps mod's rounding off the cell edges.
+float hash3(vec3 p)
+{
+    uvec3 c = uvec3(ivec3(mod(p + 0.5, 289.0)));
+    uint h = c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float vnoise(vec3 p)
 {
     vec3 i = floor(p), f = fract(p);
@@ -468,7 +475,7 @@ void main()
             vec3 crowns = cl ? mix(mix(temperate, dry, smoothstep(0.5, 0.25, cm) * smoothstep(12.0, 22.0, ct)), cold, smoothstep(8.0, 0.0, ct)) : temperate;
             vec2 crown = floor(fragTexPos.xz / 5.0); // ~5 m dapple, like the prism crowns
             if (cl) crowns = biomeClimate(crowns, temperate) * biomeLeaf(biomeIdOf(fragClimate)); // #2032: as the trees
-            crowns *= 0.75 + 0.5 * fract(sin(dot(crown, vec2(12.9898, 78.233))) * 43758.5453);
+            crowns *= 0.75 + 0.5 * hash3(vec3(crown, 7.0));
             albedo = mix(albedo, crowns * (farForest > 0.5 ? 0.32 : 0.5), c); // crowns in their own shade read darker than open grass
             r = mix(r, 0.95, c);
         }
