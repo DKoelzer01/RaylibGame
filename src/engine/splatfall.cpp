@@ -63,7 +63,8 @@ void Step(Point& p, const Field& f, float dt) {
     // Standing on something (a ledge's top just below): that holds the water, not the face behind it, so a corner lets go.
     if (float below[3]; f.Sample(p.px, p.py, p.pz - kWetM, below) < kSkinM && below[2] > 0.7f) std::copy(below, below + 3, n);
     const float h = std::max(p.filmM, kMinFilmM);
-    const float w = std::clamp(1.0f - (d - kSkinM) / (kWetM - kSkinM), 0.0f, 1.0f);
+    const bool spray = p.filmM < 0; // thrown up at the foot: no longer holds to anything
+    const float w = spray ? 0.0f : std::clamp(1.0f - (d - kSkinM) / (kWetM - kSkinM), 0.0f, 1.0f);
     // Only where gravity would pull the water off: on rock facing up it lies anyway, and a pull there would pin it in a corner.
     const float steep = 1.0f - std::max(n[2], 0.0f);
     const float adhere = kAdhere / h * w * steep * steep;
@@ -103,6 +104,8 @@ void Step(Point& p, const Field& f, float dt) {
         const float vn = p.vx * n[0] + p.vy * n[1] + p.vz * n[2];
         if (vn < 0) { p.vx -= n[0] * vn; p.vy -= n[1] * vn; p.vz -= n[2] * vn; }
     }
+    // Lying on a ledge: its edge is the next lip, and the reach counts from here.
+    if (d < kSkinM && n[2] > 0.7f) p.lipAlong = std::max(p.lipAlong, p.px * p.outX + p.py * p.outY);
     const float over = p.px * p.outX + p.py * p.outY - p.lipAlong - kReachM;
     if (over > 0) {
         p.px -= p.outX * over;
@@ -111,7 +114,15 @@ void Step(Point& p, const Field& f, float dt) {
         if (v > 0) { p.vx -= p.outX * v; p.vy -= p.outY * v; }
     }
     p.age += dt;
-    if (p.pz < p.landZ || p.age > kMaxAgeS) p.age = -1;
+    if (p.pz < p.landZ && !spray && p.seed < kSprayShare && p.vz < -kSprayFromMs) { // some of a hard landing flies up
+        const float hit = -p.vz, a = 6.2831853f * std::fmod(p.seed * 91.7f, 1.0f), out = 0.25f * hit * std::fmod(p.seed * 53.3f, 1.0f);
+        p.filmM = -1;
+        p.pz = p.landZ;
+        p.vx = 0.3f * p.vx + std::cos(a) * out;
+        p.vy = 0.3f * p.vy + std::sin(a) * out;
+        p.vz = hit * (0.12f + 0.25f * std::fmod(p.seed * 37.1f, 1.0f));
+    } else if (p.pz < p.landZ) p.age = -1;
+    if (p.age > kMaxAgeS) p.age = -1;
 }
 
 float LipSpeed(float q) { return std::cbrt(kGravity * std::max(q, 0.0f)); }
@@ -224,7 +235,7 @@ TEST(Splatfall, NothingFliesPastTheLimitOrIntoTheRock) {
         const Field f = Cliff(face);
         for (float q : { 0.002f, 0.05f, 0.6f, 5.0f }) {
             const Flight r = Fly(Start(q), f);
-            EXPECT_LE(r.farthestX, kReachM + 1e-3f) << q;
+            EXPECT_LE(r.farthestX, kReachM + (face == Ledge ? 0.7f : 0.0f) + 1e-3f) << q;
             EXPECT_GT(r.deepest, -0.06f) << q;
         }
     }

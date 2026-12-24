@@ -14,7 +14,8 @@ uniform float uDt;   // one step, s
 uniform int uSteps;
 
 const float kGravity = 9.81, kSkinM = 0.03, kWetM = 0.15, kAdhere = 0.2, kFriction = 0.08, kMinFilmM = 0.005,
-            kMaxFrictionRate = 12.0, kBreak = 0.12, kReachM = 1.5, kMaxAgeS = 12.0, kFarM = 0.5;
+            kMaxFrictionRate = 12.0, kBreak = 0.12, kReachM = 1.5, kMaxAgeS = 12.0, kFarM = 0.5,
+            kSprayShare = 0.35, kSprayFromMs = 3.0;
 
 float at(ivec3 c) { return sd[(c.z * uSize.y + c.y) * uSize.x + c.x]; }
 
@@ -42,13 +43,13 @@ void main() {
     if (pt.posAge.w < 0.0) return;
     vec3 p = pt.posAge.xyz, v = pt.velFilm.xyz, outward = vec3(pt.face.xy, 0.0);
     float age = pt.posAge.w, lipSpeed = pt.lip.x, seed = pt.lip.y;
-    float h = max(pt.velFilm.w, kMinFilmM);
+    float film = pt.velFilm.w, h = max(film, kMinFilmM), along = pt.face.z;
     for (int s = 0; s < uSteps; ++s) {
         vec3 n;
         float d = rock(p, n);
         vec3 nb;
         if (rock(p - vec3(0.0, 0.0, kWetM), nb) < kSkinM && nb.z > 0.7) n = nb; // standing on a ledge: a corner lets go
-        float w = clamp(1.0 - (d - kSkinM) / (kWetM - kSkinM), 0.0, 1.0);
+        float w = film < 0.0 ? 0.0 : clamp(1.0 - (d - kSkinM) / (kWetM - kSkinM), 0.0, 1.0); // film < 0: spray
         float steep = 1.0 - max(n.z, 0.0);
         v -= n * (kAdhere / h * w * steep * steep * uDt);
         v.z -= kGravity * uDt;
@@ -59,7 +60,7 @@ void main() {
             vec3 vn = n * dot(v, n);
             v = vn + t + (v - vn - t) * exp(-rate * uDt);
         }
-        if (dot(p, outward) - pt.face.z < 0.0) v += outward * (lipSpeed - dot(v, outward));
+        if (dot(p, outward) - along < 0.0) v += outward * (lipSpeed - dot(v, outward));
         float fallen = max(0.0, pt.lip.w - p.z);
         float side = kBreak * fallen * length(v) * sin(6.2831853 * (seed * 7.0 + age * (1.0 + 3.0 * seed))) * uDt;
         v.x += -outward.y * side;
@@ -71,14 +72,22 @@ void main() {
             float vn = dot(v, n);
             if (vn < 0.0) v -= n * vn;
         }
-        float over = dot(p, outward) - pt.face.z - kReachM;
+        if (d < kSkinM && n.z > 0.7) along = max(along, dot(p, outward)); // a ledge's edge is the next lip
+        float over = dot(p, outward) - along - kReachM;
         if (over > 0.0) {
             p -= outward * over;
             v -= outward * max(dot(v, outward), 0.0);
         }
         age += uDt;
-        if (p.z < pt.face.w || age > kMaxAgeS) { age = -1.0; break; }
+        if (p.z < pt.face.w && film >= 0.0 && seed < kSprayShare && v.z < -kSprayFromMs) {
+            float hit = -v.z, a = 6.2831853 * fract(seed * 91.7), far = 0.25 * hit * fract(seed * 53.3);
+            film = -1.0;
+            p.z = pt.face.w;
+            v = vec3(0.3 * v.xy + vec2(cos(a), sin(a)) * far, hit * (0.12 + 0.25 * fract(seed * 37.1)));
+        } else if (p.z < pt.face.w) { age = -1.0; break; }
+        if (age > kMaxAgeS) { age = -1.0; break; }
     }
     points[i].posAge = vec4(p, age);
-    points[i].velFilm.xyz = v;
+    points[i].velFilm = vec4(v, film);
+    points[i].face.z = along;
 }

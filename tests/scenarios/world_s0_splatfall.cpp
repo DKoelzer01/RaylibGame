@@ -7,6 +7,9 @@
 #include "s0spot.h"
 #include "splatfall.h"
 #include "voxel.h"
+#include "weather.h"
+#include "world.h"
+#include "scene.h"
 #include "worldtypes.h"
 #include <raymath.h>
 #include <cmath>
@@ -25,8 +28,12 @@ void Look(ScenarioCtx& c, float yawDeg, float away) {
     const Vector3 down = Vector3Normalize(Vector3Subtract(gAt.down, Vector3Scale(up, Vector3DotProduct(gAt.down, up))));
     const Vector3 across = Vector3Normalize(Vector3CrossProduct(up, down));
     const Vector3 out = Vector3Add(Vector3Scale(down, cosf(yawDeg * DEG2RAD)), Vector3Scale(across, sinf(yawDeg * DEG2RAD)));
-    const Vector3 mid = Vector3Add(lip, Vector3Add(Vector3Scale(down, 0.6f), Vector3Scale(up, -0.45f * gAt.drop)));
-    c.camera(Vector3Add(mid, Vector3Add(Vector3Scale(out, away), Vector3Scale(up, 1.5f))), mid, up);
+    // gAt.drop is the network's first step only: aim lower and stand further back, so the pool under the second step shows
+    const Vector3 mid = Vector3Add(lip, Vector3Add(Vector3Scale(down, 1.0f), Vector3Scale(up, -0.7f * gAt.drop)));
+    c.camera(Vector3Add(mid, Vector3Add(Vector3Scale(out, away * 1.35f), Vector3Scale(up, 2.5f))), mid, up);
+    // a high sun on the face and clear air: the spot's low sun throws shadow patches over the rock that move between frames
+    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(up, 0.75f), Vector3Scale(down, 0.66f))));
+    Weather_Force((int)WeatherKind::Clear);
 }
 
 // One rise of the flow seen from two places: the camera changes every few frames, the points are the same ones.

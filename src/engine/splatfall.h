@@ -27,6 +27,7 @@ constexpr float kBehindM = 0.3f;   // points start this far behind the lip face,
 constexpr float kMaxAgeS = 12.0f;
 constexpr float kStepS = 1.0f / 120.0f;
 constexpr float kFarM = 0.5f;      // the rock field is clamped to this distance
+constexpr float kSprayShare = 0.35f, kSprayFromMs = 3.0f; // GUESS: the points that fly up where they land that fast
 
 struct Point { // std430, 64 bytes
     float px = 0, py = 0, pz = 0, age = -1;          // age < 0: dead

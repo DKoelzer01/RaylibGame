@@ -33,7 +33,7 @@ using namespace splatfall;
 constexpr int kPointBinding = 26, kRockBinding = 27;
 constexpr int kAcross = 8;      // samples of the drawn lip per face
 constexpr float kCellM = 0.25f; // the rock field's
-constexpr float kGroupM = 24.0f, kAbsorb = 150.0f, kStretchS = 1.0f / 50.0f;
+constexpr float kGroupM = 24.0f, kAbsorb = 45.0f, kStretchS = 1.0f / 50.0f;
 
 struct LipFace {
     int i = 0, j = 0, face = 0;
@@ -178,6 +178,16 @@ bool Gather(const s0surface::Source& src, const Ground& ground, Vector3 camL) {
     return true;
 }
 
+// A step's water runs on over the step below it: each face's points live down to the pool under the whole chain.
+void Chain() {
+    for (bool more = true; more;) {
+        more = false;
+        for (LipFace& f : st.faces)
+            for (const LipFace& g : st.faces)
+                if (g.landZ < f.landZ - 0.5f && std::fabs(g.lipBed - f.landZ) <= 2.0f) { f.landZ = g.landZ; more = true; }
+    }
+}
+
 // The flows of this tick; a face S0 no longer lists sends nothing.
 void Refresh(const s0snap::Snapshot& s) {
     for (LipFace& f : st.faces) {
@@ -185,6 +195,7 @@ void Refresh(const s0snap::Snapshot& s) {
         for (const s0snap::Drop& d : s.drop)
             if (d.i == f.i && d.j == f.j && d.face == f.face) { f.q = d.q; f.depth = d.lipDepthM; f.landZ = d.landM; }
     }
+    Chain();
 }
 
 bool Init() {
@@ -341,6 +352,7 @@ void Render(Scene& world, const s0surface::Source& src, const Planetoid& body, f
     glUniformMatrix4fv(glGetUniformLocation(splat, "uBox"), 1, GL_FALSE, box);
     glUniform1f(glGetUniformLocation(splat, "uVolume"), volume);
     glUniform1f(glGetUniformLocation(splat, "uStretchS"), kStretchS);
+    glUniform1f(glGetUniformLocation(splat, "uTime"), (float)std::fmod(GameClock(), 1000.0));
     glUniform1i(glGetUniformLocation(splat, "uSceneDepth"), 0);
     glUniform1i(glGetUniformLocation(splat, "uReverseZ"), depthFunc == GL_GREATER || depthFunc == GL_GEQUAL);
     glActiveTexture(GL_TEXTURE0);

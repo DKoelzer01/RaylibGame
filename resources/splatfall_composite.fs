@@ -14,13 +14,20 @@ uniform vec2 uTan;         // tan of the half field of view, x and y
 uniform float uAbsorb;     // 1/m
 
 void main() {
-    vec4 a = texture(uThick, vUV);
+    // a small blur joins the points into one body instead of grain
+    vec2 px = 1.0 / vec2(textureSize(uThick, 0));
+    vec4 a = texture(uThick, vUV) * 0.4;
+    vec3 sum = texture(uNormal, vUV).xyz * 0.4;
+    for (int k = 0; k < 4; ++k) {
+        vec2 at = vUV + px * 1.5 * vec2((k & 1) * 2 - 1, (k & 2) - 1);
+        a += texture(uThick, at) * 0.15;
+        sum += texture(uNormal, at).xyz * 0.15;
+    }
     float t = a.r;
     if (t < 1e-4) discard;
     float alpha = 1.0 - exp(-uAbsorb * t);
-    vec3 n = texture(uNormal, vUV).xyz / t;
+    vec3 n = sum / t * 0.4;
     // the slope of the thickness tilts the normal at a body's edges
-    vec2 px = 1.0 / vec2(textureSize(uThick, 0));
     vec2 slope = vec2(texture(uThick, vUV + vec2(px.x, 0)).r - texture(uThick, vUV - vec2(px.x, 0)).r,
                       texture(uThick, vUV + vec2(0, px.y)).r - texture(uThick, vUV - vec2(0, px.y)).r);
     n = normalize(n - vec3(slope / (t + 0.01), 0.0) * 0.5 + vec3(0.0, 0.0, 0.2));
