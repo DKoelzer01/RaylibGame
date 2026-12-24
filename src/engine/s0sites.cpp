@@ -1980,6 +1980,7 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
     c.moveAt = 32;
     c.settleMaxTicks = 48000;
     c.swapTicks = 40;
+    c.pinSwap = true;
     enum Wave { Quiet, East, Revisit, Pour, Dam };
     for (const Wave wave : { Quiet, East, Revisit, Pour, Dam }) {
         const char* name = wave == Quiet ? "quiet" : wave == East ? "quiet, flowing east" : wave == Revisit ? "quiet, up again" : wave == Pour ? "pour" : "dam";
