@@ -58,7 +58,7 @@ void AtStart(ScenarioCtx& c) {
 } // namespace
 
 SCENARIO("world/s0-lava") {
-    s.tags = { "world", "water", "fluid" };
+    s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
