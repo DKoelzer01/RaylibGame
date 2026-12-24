@@ -2276,7 +2276,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   trickle never draws a full sheet), because S0 has to look finished without particles (2026-12-21).
 - Planner's reading, revertible: S0 decides the amount; light points without mass carry it over the rock; the splats have
   thickness and a normal and are shaded as the river is. A prototype has to prove look and cost first. If dense water does
-  not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 is a condition for S0 as the default.
+  not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 was a condition for S0 as the default until
+  the user moved it after the default (2026-12-24, 14:14 CST).
 
 ## Terrain and foliage become more realistic too (user, 2026-12-24, 01:32 CST, #6049)
 - Asked whether to keep the stylized shapes, or make terrain and foliage more realistic to match the water: "Terrain and
@@ -2294,6 +2295,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   the order of 2026-12-21.
 - **Amended (user, 2026-12-24, 00:27 CST, #5064, #5065):** the separate particle work for splashes and shores may follow
   after S0 is the default. The simulated falls, drawn as splats with their mist and spray (#6033), still come before it.
+- **Amended again (user, 2026-12-24, 14:14 CST, #6033, #6082):** S0 may become the default with the improved waterfall sheet.
+  The splat waterfalls come after it. This replaces "still come before it" in the line above.
 - The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
   planning ahead of time". Terrain and water plan the merge now.
 - Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
@@ -2361,7 +2364,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   column work; (B) a small hole is a link between the water on its two sides, with flow by hole size and depth.
 - Finer columns near the player are not built for now. They stay an option if small ditches look too coarse in the
   half-metre ditch test, which is still owed to the user.
-- Open: whether A, or A and B, must be in before S0 becomes the default.
+- Order (user, 2026-12-24, 14:14 CST): A before S0 becomes the default; B (holes inside blocks, pinholes, jets) right after.
 
 ## Rift arch: 14 m, look approved (user, 2026-12-24, 10:19 CST, #3859, #3804)
 
