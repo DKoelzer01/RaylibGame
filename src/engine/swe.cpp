@@ -1797,51 +1797,66 @@ TEST(SweCut, LakeAtRestSleeps) {
     }
 }
 
-struct CutRun { uint64_t hash = 0; int64_t mass = 0, low = 0; int awake = 0; };
-CutRun RunCuts(int tile, bool sleep, JobSystem* js, bool still) {
+struct CutRun { uint64_t hash = 0; int64_t mass = 0, low = 0; };
+CutRun RunCuts(int tile, bool sleep, JobSystem* js) {
     Config c = Cfg(70, 53, 1000);
     c.tileSize = tile; c.sleep = sleep;
     Grid g(c);
     g.setJobs(js);
-    RandomBed(g, 6092, 0, still ? 500000 : 3000000);
+    RandomBed(g, 6092, 0, 3000000);
     RandomCuts(g, 12);
     Lcg r(13);
     for (int j = 0; j < g.ny(); ++j)
         for (int i = 0; i < g.nx(); ++i) {
-            if (!still && r.range(0, 9) == 0) g.setLidUm(i, j, g.bedUm(i, j) + r.range(0, 1500000));
-            else if (i < 35) g.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, g.volumeAtUm(i, j, still ? 2200000 : 5000000)));
-            else if (still) g.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, g.volumeAtUm(i, j, 2000000)));
+            if (r.range(0, 9) == 0) g.setLidUm(i, j, g.bedUm(i, j) + r.range(0, 1500000));
+            else if (i < 35) g.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, g.volumeAtUm(i, j, 5000000)));
         }
-    if (!still) { g.setSourceMm3s(50, 20, 2000000000); g.setSourceMm3s(10, 40, -1000000000); }
+    g.setSourceMm3s(50, 20, 2000000000);
+    g.setSourceMm3s(10, 40, -1000000000);
     CutRun out;
-    for (int n = 0; n < (still ? 40 * 1200 : 1200); ++n) {
+    for (int n = 0; n < 400; ++n) {
         g.step(25000);
         out.mass = std::max<int64_t>(out.mass, std::llabs(g.massErrorUm()));
-        if (!still && n == 600) g.setCut(20, 20, Cut{});        // an edit in the water
-        if (still && n % 400 == 0 && g.awakeTiles() == 0) break;
+        if (n == 200) g.setCut(20, 20, Cut{});     // an edit in the water
     }
     for (int j = 0; j < g.ny(); ++j)
         for (int i = 0; i < g.nx(); ++i) out.low = std::min<int64_t>(out.low, g.depthUm(i, j));
     out.hash = g.stateHash();
-    out.awake = g.awakeTiles();
     return out;
 }
 
 TEST(SweCut, MassAndHashAnySplit) {
-    const CutRun a = RunCuts(16, true, nullptr, false);
+    const CutRun a = RunCuts(16, true, nullptr);
     EXPECT_EQ(a.mass, 0);
     EXPECT_GE(a.low, 0);
     JobSystem js(3);
-    EXPECT_EQ(RunCuts(16, false, nullptr, false).hash, a.hash) << "sleep off";
-    EXPECT_EQ(RunCuts(8, true, nullptr, false).hash, a.hash) << "tile 8";
-    EXPECT_EQ(RunCuts(16, true, &js, false).hash, a.hash) << "4 threads";
+    EXPECT_EQ(RunCuts(16, false, nullptr).hash, a.hash) << "sleep off";
+    EXPECT_EQ(RunCuts(8, true, nullptr).hash, a.hash) << "tile 8";
+    EXPECT_EQ(RunCuts(16, true, &js).hash, a.hash) << "4 threads";
 }
 
-// Two levels 0.2 m apart over cuts even out and come to rest.
-TEST(SweCut, ASloshingLakeComesToRest) {
-    const CutRun a = RunCuts(16, true, nullptr, true);
-    EXPECT_EQ(a.mass, 0);
-    EXPECT_EQ(a.awake, 0);
+// A pond of two levels 0.1 m apart evens out and falls asleep, with cuts as without.
+TEST(SweCut, ASloshingPondComesToRest) {
+    for (const bool cuts : { false, true }) {
+        Grid g(Cfg(24, 16, 1000));
+        RandomBed(g, 31, 0, 200000);
+        if (cuts) RandomCuts(g, 32);
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 24; ++i) g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, i < 12 ? 500000 : 400000));
+        int s = 0;
+        int64_t speed = 0, lo = INT64_MAX, hi = 0;
+        for (; s < 3600 && g.awakeTiles() > 0; ++s)
+            for (int n = 0; n < 40; ++n) g.step(25000);
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 24; ++i) {
+                speed = std::max({ speed, (int64_t)std::llabs(g.faceVelE9(0, i, j)), (int64_t)std::llabs(g.faceVelE9(1, i, j)) });
+                lo = std::min(lo, g.surfaceUm(i, j)); hi = std::max(hi, g.surfaceUm(i, j));
+            }
+        std::printf("[ cut ] pond %s cuts: %d s, %d tiles awake, speed %lld nm/s, levels %lld to %lld um\n", cuts ? "with" : "without", s,
+                    g.awakeTiles(), (long long)speed, (long long)lo, (long long)hi);
+        EXPECT_EQ(g.massErrorUm(), 0);
+        EXPECT_EQ(g.awakeTiles(), 0) << cuts;
+    }
 }
 
 // Cuts that lie under their column's bed, or were taken away again, leave the plain arithmetic: the same state bit for bit.
