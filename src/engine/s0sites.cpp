@@ -75,6 +75,12 @@ uint64_t Mix(uint64_t h, uint64_t v) { // FNV-1a over v's bytes
 }
 constexpr uint64_t kHashStart = 0xcbf29ce484222325ull;
 
+// (#6047) what an outlet column passes goes as its depth^(5/3): (d^(1/3) * 1e4)^2 * d, scaled to sum over hours
+uint64_t Rating(int64_t depthUm) {
+    const uint64_t c = swe::CbrtE4(depthUm);
+    return c * c * (uint64_t)depthUm / 1000000;
+}
+
 } // namespace
 
 int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
@@ -426,11 +432,22 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     }
     b.river.assign(col.size(), 0);
     for (size_t q = 0; q < col.size(); ++q) b.river[q] = !b.wall[q] && col[q].flow != Flow::None;
-    for (int s = 0; open && s < 4; ++s) { // (#6047) a column in the middle of each side a river leaves by
-        std::vector<int> ps;
-        for (int p = 1; leaves[s] && p < W - 1; ++p)
-            if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) ps.push_back(p);
-        if (!ps.empty()) b.exits.push_back({ s, ps[ps.size() / 2] });
+    for (int s = 0; open && s < 4; ++s) { // (#6047) an exit for each run of river columns leaving by a side
+        const size_t first = b.exits.size();
+        for (int p = 1; leaves[s] && p < W - 1; ++p) {
+            int e = p;
+            while (e < W - 1 && !b.wall[at(s, e, 0)] && crosses(col[at(s, e, 0)], out[s])) ++e;
+            if (e > p) b.exits.push_back({ s, (p + e) / 2, {} });
+            p = std::max(p, e);
+        }
+        for (int p = 1; b.exits.size() > first && p < W - 1; ++p) {
+            const size_t q = at(s, p, 0);
+            if (b.wall[q]) continue;
+            size_t near = first;
+            for (size_t n = first + 1; n < b.exits.size(); ++n)
+                if (std::abs(b.exits[n].p - p) < std::abs(b.exits[near].p - p)) near = n;
+            b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
+        }
     }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
     for (const auto& r : cut) b.h->prepareBox(r);
@@ -1171,6 +1188,16 @@ bool Site::tick() {
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
     seenLeftUm = now.leftEdges;
     seenSourcedUm = now.sourced;
+    if (exits.size() > 1) // which of them passed it
+        for (Exit& e : exits) {
+            if (exitUm <= 0) e.passed = e.over = 0;
+            else
+                for (const auto& [q, gen] : e.cols) {
+                    const uint64_t r = Rating(h->columnWaterUm(q % W, q / W)), own = Rating(gen);
+                    e.passed += r;
+                    e.over += r > own ? r - own : 0;
+                }
+        }
     evenEdge();
     return true;
 }
@@ -1496,19 +1523,44 @@ void Site::evenEdge() {
         else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 });
     }
     // (#6047) what left by a river's exit beyond the river's own flow goes on down it in the store, from the column outside
-    for (size_t n = 0; n < exits.size() && exitUm >= kExitUm; ++n) {
-        const auto [side, p] = exits[n];
-        const int x = side == swe::West ? 0 : side == swe::East ? W - 1 : p;
-        const int y = side == swe::South ? 0 : side == swe::North ? W - 1 : p;
-        const int entry = (y + kEdgeReach + (side == swe::North) - (side == swe::South)) * L + x + kEdgeReach + (side == swe::East) - (side == swe::West);
-        if (outside(entry).blocked) continue;
-        const int to = walkDown(entry);
-        basinAt(to);
-        const int64_t um = exitUm / (int64_t)(exits.size() - n);
-        exitUm -= um;
-        past.leftEdges -= um;
-        past.edits -= um; // the write of it adds them again
-        basins[(size_t)owner[(size_t)to]]->in += um;
+    if (exitUm >= kExitUm) { // all of it, each exit its share of what passed
+        const auto entryOf = [&](const Exit& e) {
+            const int x = e.side == swe::West ? 0 : e.side == swe::East ? W - 1 : e.p;
+            const int y = e.side == swe::South ? 0 : e.side == swe::North ? W - 1 : e.p;
+            return (y + kEdgeReach + (e.side == swe::North) - (e.side == swe::South)) * L + x + kEdgeReach + (e.side == swe::East) - (e.side == swe::West);
+        };
+        std::vector<std::pair<int, uint64_t>> to; // exit, weight
+        bool anyOver = false, anyPassed = false;
+        for (size_t n = 0; n < exits.size(); ++n)
+            if (!outside(entryOf(exits[n])).blocked) {
+                to.push_back({ (int)n, 0 });
+                anyOver |= exits[n].over > 0;
+                anyPassed |= exits[n].passed > 0;
+            }
+        unsigned __int128 sum = 0;
+        for (auto& [n, w] : to) {
+            w = anyOver ? exits[(size_t)n].over : anyPassed ? exits[(size_t)n].passed : 1;
+            sum += w;
+        }
+        const int64_t all = exitUm;
+        int64_t left = sum > 0 ? all : 0;
+        for (size_t a = 0; a < to.size() && left > 0; ++a) {
+            const auto [n, w] = to[a];
+            if (w == 0) continue;
+            int64_t um = (int64_t)((unsigned __int128)all * w / sum);
+            bool last = true;
+            for (size_t c = a + 1; c < to.size(); ++c) last &= to[c].second == 0;
+            if (last) um = left;
+            left -= um;
+            const int down = walkDown(entryOf(exits[(size_t)n]));
+            basinAt(down);
+            exitUm -= um;
+            past.leftEdges -= um;
+            past.edits -= um; // the write of it adds them again
+            basins[(size_t)owner[(size_t)down]]->in += um;
+        }
+        if (exitUm == 0)
+            for (Exit& e : exits) e.passed = e.over = 0;
     }
     for (bool more = true; more;) { // a merge may hand a poured basin another's share
         more = false;
@@ -2149,7 +2201,7 @@ TEST(S0Sites, ADamBreakAtARiverExitKeepsItsWater) {
         for (int j = 90; j < 110; ++j)
             for (int i = 96; i < 116; ++i) released += s.pourUm(i, j, 2000000);
         const int64_t left0 = s.ledger().leftEdges - base.ledger().leftEdges, sunk0 = s.ledger().sunk;
-        for (int t = 1; t <= 12000; ++t) {
+        for (int t = 1; t <= 24000; ++t) { // 10 min
             base.tick();
             s.tick();
             if (t % 2400 && t != 1200) continue;
@@ -2162,6 +2214,134 @@ TEST(S0Sites, ADamBreakAtARiverExitKeepsItsWater) {
         EXPECT_LT(lost, released / 20) << walled;
         EXPECT_EQ(s.massErrorUm(), 0);
     }
+}
+
+// two of River's channels side by side, rows 84..89 and 110..115, between 9 m banks
+Column TwoRivers(int i, int j) {
+    return (j >= 84 && j < 90) || (j >= 110 && j < 116) ? River(0, 512)(i, 98) : Ground(9000000);
+}
+
+// (#6047) Two rivers leave the window: what floods one goes on down that one, and none of it in the other.
+TEST(S0Sites, EachRiverExitGetsItsOwnFlood) {
+    const int rows[2] = { 84, 110 };
+    for (int flooded = 0; flooded < 3; ++flooded) { // one, the other, both
+        const auto src = std::make_shared<FnSource>(TwoRivers);
+        Site base(Small(), src), s(Small(), src);
+        base.update(100, 100);
+        s.update(100, 100);
+        for (int t = 0; t < 1200; ++t) base.tick(), s.tick();
+        int64_t released = 0;
+        for (int r = 0; r < 2; ++r)
+            if (flooded == 2 || flooded == r)
+                for (int j = rows[r]; j < rows[r] + 6; ++j)
+                    for (int i = 96; i < 116; ++i) released += s.pourUm(i, j, 1500000);
+        for (int t = 0; t < 12000; ++t) base.tick(), s.tick();
+        int64_t over[2] = {};
+        for (int r = 0; r < 2; ++r)
+            for (int j = rows[r]; j < rows[r] + 6; ++j)
+                for (int i = 0; i < 64; ++i)
+                    over[r] += std::max<int64_t>(0, s.waterUm(i, j) - 500000) - std::max<int64_t>(0, base.waterUm(i, j) - 500000);
+        std::printf("s0sites two exits, flood %d: released %.1f m^3, over outside %.1f and %.1f\n", flooded, released * 1e-6,
+                    over[0] * 1e-6, over[1] * 1e-6);
+        for (int r = 0; r < 2; ++r) {
+            if (flooded == 2 || flooded == r) EXPECT_GT(over[r], released / (flooded == 2 ? 8 : 4)) << flooded << r;
+            else EXPECT_LT(over[r], released / 20) << flooded << r;
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+// (board 9296) A river with no flood: after 10 min, with the window moved away and back, the river outside is within 5 mm
+// of the generated, and it does not go on rising.
+TEST(S0Sites, AQuietRiverOutsideStaysAsGenerated) {
+    Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
+    s.update(100, 100);
+    auto run = [&](int ticks, const char* when) { // the river's columns west of x = 64, the first window's edge
+        for (int t = 0; t < ticks; ++t) s.tick();
+        int64_t most = 0;
+        for (int j = 98; j < 104; ++j)
+            for (int i = 0; i < 64; ++i)
+                if (const int64_t um = s.waterUm(i, j); um >= 0) most = std::max<int64_t>(most, std::abs(um - 500000));
+        std::printf("s0sites quiet river, %s: outside off the generated by at most %.3f mm\n", when, (double)most * 1e-3);
+        return most;
+    };
+    EXPECT_EQ(run(8000, "200 s"), 0);
+    Walk(s, 100, 140, 100);
+    ASSERT_GT(s.originX(), 64);
+    run(8000, "400 s, window moved away");
+    Walk(s, 140, 100, 100);
+    const int64_t at10 = run(8000, "10 min, window back");
+    EXPECT_LT(at10, 5000); // what a moved window's own transient put out
+    EXPECT_LT(run(24000, "20 min"), at10 + 500) << "it does not keep filling";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6047) A river just outside the window, over a dry valley floor at its bed's height: the window gets none of the river's
+// own water from it, and after a flood into it only the flood's back.
+TEST(S0Sites, ARiverOutsideGivesBackOnlyWhatIsNotItsOwn) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+        if (i < 128) return Ground(4000000);
+        Column c = Ground(4000000, 500000);
+        c.flow = Flow::North;
+        return c;
+    }));
+    s.update(100, 100);
+    auto window = [&] {
+        int64_t um = 0;
+        for (int j = 90; j < 110; ++j)
+            for (int i = 81; i < 128; ++i) um += s.waterUm(i, j);
+        return um;
+    };
+    auto river = [&](int64_t lo, int64_t hi) {
+        for (int j = 90; j < 110; ++j)
+            for (int i = 128; i < 132; ++i) {
+                const int64_t um = s.waterUm(i, j) < 0 ? 500000 : s.waterUm(i, j);
+                EXPECT_GE(um, lo) << i << " " << j;
+                EXPECT_LE(um, hi) << i << " " << j;
+            }
+    };
+    for (int t = 0; t < 2000; ++t) s.tick();
+    EXPECT_EQ(window(), 0);
+    river(500000, 500000);
+    ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+    for (int t = 0; t < 4000; ++t) s.tick();
+    river(600000, 2000000);
+    for (int j = 90; j < 110; ++j)
+        for (int i = 81; i < 128; ++i) s.takeUm(i, j, 10000000);
+    ASSERT_EQ(window(), 0);
+    for (int t = 0; t < 4000; ++t) s.tick();
+    EXPECT_GT(window(), 0);
+    river(495000, 530000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// What a window step costs at a river exit, with the exchange and without it (the step less the exchange's own time). Run by
+// hand, on an -O3 build: --gtest_also_run_disabled_tests.
+TEST(S0Sites, DISABLED_TheWindowStepAtARiverExitTimed) {
+    Config c = Small();
+    c.window = 256;
+    c.moveAt = 64;
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        return (j >= 230 && j < 236) || (j >= 270 && j < 276) ? River(0, 512)(i, 98) : Ground(9000000);
+    }));
+    s.update(256, 256);
+    for (int t = 0; t < 2400; ++t) s.tick();
+    for (const bool flood : { false, true }) {
+        if (flood)
+            for (int j = 230; j < 236; ++j)
+                for (int i = 140; i < 200; ++i) ASSERT_GT(s.pourUm(i, j, 1500000), 0);
+        double step = 0, edge = 0;
+        for (int t = 0; t < 4000; ++t) {
+            const auto start = std::chrono::steady_clock::now();
+            s.tick();
+            step += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            edge += s.lastEdgeMs();
+        }
+        std::printf("s0sites timing, river exits %s: step %.3f ms with the exchange, %.3f ms without (exchange %.3f ms)\n",
+                    flood ? "flooding" : "quiet", step / 4000, (step - edge) / 4000, edge / 4000);
+    }
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 TEST(S0Sites, TheSourceRule) {
