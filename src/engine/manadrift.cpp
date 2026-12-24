@@ -41,7 +41,7 @@ template <class F> double Jump(double t, F drift) {
 double Jump(double t) { return Jump(t, ManaDriftAt); }
 }
 
-// (#6038) Fixed values: the hash is integer arithmetic, so parts.fs's h21 gives these too.
+// (#6038) Fixed values. The test pins the CPU copy of the hash, which must be kept in step with h21 in resources/parts.fs by hand.
 TEST(ManaDrift, NoiseHashIsFixedAndRepeatsEvery289Cells) {
     EXPECT_EQ(H21(1, 0), 6523926 / 16777216.0);
     EXPECT_EQ(H21(17, 42), 8950660 / 16777216.0);
