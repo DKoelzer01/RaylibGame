@@ -478,6 +478,8 @@ public:
     int64_t pourAroundUm(const std::map<size_t, int64_t>& levels, int64_t um);
     void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
     void tick();       // one 25 ms tick: due edits, the step (substeps checking the ledgers), evaluate
+    struct TickStages { double drops = 0, step = 0, evaluate = 0, probes = 0, decide = 0, rest = 0, rebuild = 0, alloc = 0, fill = 0, ledger = 0; }; // ms, last tick; diagnostic only
+    const TickStages& tickStages() const { return stages_; }
     // reads
     Grid g;
     TierMask mask;
@@ -638,6 +640,7 @@ private:
     int64_t nShrinkRefused = 0;
     int64_t nSteadyClosed = 0, nCapClosed = 0, nCapRefused = 0;
     int64_t nCapLogged = 0, capLogAt = INT64_MIN / 2;   // the refused edits' log line, at most one in 10 s
+    TickStages stages_;  // last tick's stage times, diagnostic only
 };
 
 // (#4903; user ruling 12-21: the region unit is B, one solver per water site) Sites: the world's water as a list of

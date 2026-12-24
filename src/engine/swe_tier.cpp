@@ -15,6 +15,7 @@
 namespace swe {
 
 namespace {
+thread_local double g_boxCellsAllocMs = 0, g_boxCellsFillMs = 0;  // boxCells' last allocation / fill times, read by rebuild
 uint64_t Mix(uint64_t x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; return x; }
 int64_t Abs64(int64_t v) { return v < 0 ? -v : v; }
 // Fr = u / sqrt(g h) > frPermille / 1000, with u mm/s and h um: u^2 / (9.81 h) > fr^2 / 1e6
@@ -1053,8 +1054,10 @@ void Hybrid::evaluate() {
     for (int t : probeList) { nProbed += probeN[t]; waterT[(size_t)t] = 1; }
     std::fill(reprobeT.begin(), reprobeT.end(), 0);
     const auto E1 = std::chrono::steady_clock::now();
+    stages_.probes = std::chrono::duration<double, std::milli>(E1 - E0).count();
     TierDecision d = mask.decide(tickN, P, evalCache ? &chgT : nullptr);
     const auto E2 = std::chrono::steady_clock::now();
+    stages_.decide = std::chrono::duration<double, std::milli>(E2 - E1).count();
     s0prof::Line("PROF eval: probes %.2f (%zu tiles) decide %.2f ms\n", std::chrono::duration<double, std::milli>(E1 - E0).count(), probeList.size(), std::chrono::duration<double, std::milli>(E2 - E1).count());
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
     // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
@@ -1181,9 +1184,13 @@ void Hybrid::evaluate() {
     bool same = n.size() == boxes.size();
     for (size_t b = 0; same && b < n.size(); ++b) same = n[b] == boxes[b].r;
     if (!same) rebuild(n);
+    const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - E0).count();
+    stages_.rest = std::max(0.0, totalMs - stages_.probes - stages_.decide - stages_.rebuild);
 }
 
 void Hybrid::rebuild(const std::vector<Rect>& n) {
+    const auto R0 = std::chrono::steady_clock::now();
+    stages_.rebuild = 0; stages_.alloc = 0; stages_.fill = 0;
     const int nx = g.nx(), ny = g.ny();
     // boxes whose rectangle stays are kept as they are (cells, ports, port velocities); the others are torn down
     std::fill(waterT.begin(), waterT.end(), 1);   // (#4903) water moved between the grid and boxes: every tile
@@ -1258,6 +1265,9 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
         if (newKept[m] || n[m].empty()) continue;
         const Rect& r = n[m];
         auto nc = boxCells(r);
+        stages_.alloc += g_boxCellsAllocMs;
+        stages_.fill += g_boxCellsFillMs;
+        const auto F0 = std::chrono::steady_clock::now();
         for (const Box& ob : gone)
             if (ob.r.x0 < r.x1 && r.x0 < ob.r.x1 && ob.r.y0 < r.y1 && r.y0 < ob.r.y1) nc->adoptState(*ob.c, ob.r.x0 - r.x0, ob.r.y0 - r.y0);
         nc->setLedger(Ledger3{});
@@ -1274,6 +1284,7 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
             }
+        stages_.fill += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - F0).count();
         Box nb;
         nb.r = r;
         // grown: not inside one torn-down box; a box that shrank keeps the time its predecessors last grew
@@ -1293,12 +1304,16 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
     ++nRebuild;
     probesOk = false;   // (#4901) columns changed box: the next evaluate probes every column
     applySources();
+    stages_.rebuild = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - R0).count();
 }
 
 std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
     Config3 k3 = c3;
     k3.nx = r.x1 - r.x0; k3.ny = r.y1 - r.y0; k3.nz = terr.nz; k3.originZUm = 0;
+    const auto A0 = std::chrono::steady_clock::now();
     auto nc = std::make_unique<Cells>(k3);
+    g_boxCellsAllocMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - A0).count();
+    const auto A1 = std::chrono::steady_clock::now();
     // (#4903) from each column's runs (the box is fresh: every row is dirty already, so the order of the
     // setSolid calls does not change any state)
     for (int j = 0; j < k3.ny; ++j)
@@ -1309,6 +1324,7 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
             const int32_t part = terr.shareUm(r.x0 + i, r.y0 + j);           // (#5334) the bed's own height: the 2D bed
             if (part > 0) nc->setShareUm(i, j, terr.groundK(r.x0 + i, r.y0 + j), part);
         }
+    g_boxCellsFillMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - A1).count();
     return nc;
 }
 
@@ -1407,6 +1423,7 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
 }
 
 void Hybrid::tick() {
+    const auto D0 = std::chrono::steady_clock::now();
     // E1 edits due now (received eventDelay ticks ago; their tiles promoted then)
     for (const Drop& d : drops) {
         if (d.apply != tickN || d.depth <= 0) continue;
@@ -1427,6 +1444,7 @@ void Hybrid::tick() {
             }
     }
     drops.erase(std::remove_if(drops.begin(), drops.end(), [&](const Drop& d) { return d.apply <= tickN; }), drops.end());
+    stages_.drops = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - D0).count();
     const auto T0 = std::chrono::steady_clock::now(); const int boxes0 = (int)boxes.size();
     auto check = [&]() { worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm())); };
     if (!boxes.empty()) {
@@ -1450,9 +1468,13 @@ void Hybrid::tick() {
     }
     ++tickN;
     const auto T1 = std::chrono::steady_clock::now(); const int64_t pr0 = nProbed, rb0 = nRebuild;
+    stages_.step = std::chrono::duration<double, std::milli>(T1 - T0).count();
     evaluate();
     const auto T2 = std::chrono::steady_clock::now();
+    stages_.evaluate = std::chrono::duration<double, std::milli>(T2 - T1).count();
+    const auto L0 = std::chrono::steady_clock::now();
     check();
+    stages_.ledger = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - L0).count();
     s0prof::Line("PROF htick: step %.2f evaluate %.2f ledger %.2f ms; probed %lld, boxes %d->%d, rebuilds %lld\n",
         std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::milli>(T2 - T1).count(),
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T2).count(), (long long)(nProbed - pr0), boxes0, (int)boxes.size(), (long long)(nRebuild - rb0));
@@ -2792,6 +2814,23 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
     // water the 2D side sends in is bounded by its speed: a run whose box takes in 2D water changes), so it guards against
     // later changes of the state; the first pin was the state before the caches (staging adc690696).
     EXPECT_EQ(a, 0x4b4fd1c963dde104ull) << std::hex << "pinned (#6010: the ports' shear); got 0x" << a;
+}
+
+TEST(SweHybrid, TickStagesRecorded) {
+    Terrain3 t = LakeTerrain(64, 8);
+    Config c2; c2.tileSize = 16;
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3500000 - h->bedUm(i, j)));
+    h->evaluate();
+    h->tick();
+    const auto& s = h->tickStages();
+    EXPECT_GE(s.step, 0);
+    EXPECT_GT(s.evaluate, 0);
+    EXPECT_GE(s.probes, 0);
+    EXPECT_GE(s.decide, 0);
+    EXPECT_GE(s.rest, 0);
+    EXPECT_GE(s.evaluate, s.probes + s.decide - 0.5);
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
