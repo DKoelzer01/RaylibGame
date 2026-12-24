@@ -12,6 +12,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -79,30 +80,55 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     };
     const auto joined = [&](size_t a, size_t b) {
         if (lipBetween(a, b)) return false;
+        // Diagonal columns are one water through the column between them, or directly only if the two waters are level:
+        // else water would climb a diagonal wall.
+        if (a % nx != b % nx && a / nx != b / nx)
+            return Wet(s.col[a]) && Wet(s.col[b]) && levelGround(a, b) && std::fabs(surf[a] - surf[b]) <= kJoinM;
         if (levelGround(a, b)) return true;
         if (!Wet(s.col[a]) || !Wet(s.col[b])) return false;
         return std::fabs(surf[a] - surf[b]) <= kJoinM ||
                std::min(surf[a], surf[b]) - std::max(out.ground[a], out.ground[b]) >= kJoinM;
     };
 
-    // Each column's share in the drawn water: 1 wet; a dry column a deep front is about to run onto, 0 to 1 with the depth
-    // behind it (so nothing jumps as it comes); else 0.
-    std::vector<float> part((size_t)nx * ny, 0.0f);
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) {
-            const size_t q = (size_t)j * nx + i;
-            const s0snap::Column& c = s.col[q];
-            if (Wet(c)) { part[q] = film[q] ? 0.0f : 1.0f; continue; }
-            if (only && !(*only)[q]) continue;
-            constexpr int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 };
-            for (int f = 0; f < 4; ++f) {
-                if (!inside(i + di[f], j + dj[f])) continue;
-                const size_t o = (size_t)(j + dj[f]) * nx + i + di[f];
-                if (!Wet(s.col[o]) || film[o] || !levelGround(q, o) || lipBetween(q, o)) continue;
-                const float over = std::min(s.col[o].depthM, s.col[o].surfM - c.bedM);
-                part[q] = std::max(part[q], std::clamp((over - kFrontM) / kFrontM, 0.0f, 1.0f));
-            }
+    // (#6025) How far a front has come into its column, so the drawn edge moves through the column and not a column at a
+    // time: the column's depth over the depth the higher water behind would give it. Level water is full. `part` is the
+    // share of a column in the drawn water (0 dry), `pull` how many columns each side of it is drawn back (s0snap::Face).
+    constexpr int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 };
+    const auto next = [&](size_t q, int f, size_t& o) { // the neighbour over face f, if the water can run between them
+        const int i = (int)(q % nx) + di[f], j = (int)(q / nx) + dj[f];
+        if (!inside(i, j)) return false;
+        o = (size_t)j * nx + i;
+        return levelGround(q, o) && !lipBetween(q, o) && !film[o];
+    };
+    const auto fillOf = [&](size_t q, float top) { // of wet column q under water at top behind it
+        return top > surf[q] ? std::clamp((surf[q] - out.ground[q]) / (top - out.ground[q]), 0.0f, 1.0f) : 1.0f;
+    };
+    std::vector<float> fill((size_t)nx * ny, 1.0f), part((size_t)nx * ny, 0.0f);
+    std::vector<std::array<float, 4>> pull((size_t)nx * ny, std::array<float, 4>{});
+    for (size_t q = 0; q < fill.size(); ++q) {
+        if (!Wet(s.col[q]) || film[q]) continue;
+        float top = surf[q];
+        size_t o;
+        for (int f = 0; f < 4; ++f)
+            if (next(q, f, o) && Wet(s.col[o])) top = std::max(top, surf[o]);
+        fill[q] = fillOf(q, top);
+    }
+    for (size_t q = 0; q < part.size(); ++q) {
+        if (!Wet(s.col[q]) || film[q]) continue;
+        float cover = 1;
+        for (int f = 0; f < 4; ++f) {
+            size_t ahead, behind;
+            if (!next(q, f ^ 1, behind) || !Wet(s.col[behind]) || !(surf[behind] > surf[q]) || !next(q, f, ahead)) continue;
+            // Open ahead: dry ground, or less so water there that has itself only begun, so nothing jumps as it gets wet.
+            float open = 0;
+            if (!Wet(s.col[ahead])) open = !only || (*only)[ahead] ? 1.0f : 0.0f;
+            else if (surf[ahead] < surf[q]) open = 1.0f - fill[ahead];
+            const float back = (1.0f - fillOf(q, surf[behind])) * open;
+            cover = std::min(cover, 1.0f - back);
+            pull[q][f] = back * (2.0f - fill[behind]); // and what the column behind has not yet covered
         }
+        part[q] = std::max(cover, 1e-3f);
+    }
 
     // Each drawn column's level. Water: its surface, smoothed over the columns it is one water with ([1 2 1] / 4 along x,
     // then along y), so a front slopes over a few columns. A lip's own column keeps its surface, where its sheet starts.
@@ -124,7 +150,17 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     }
     for (size_t q = 0; q < level.size(); ++q) {
         if (!(part[q] > 0)) { if (Wet(s.col[q])) level[q] = surf[q]; continue; }
-        level[q] = std::max(level[q], Wet(s.col[q]) ? std::min(surf[q], out.ground[q] + kMinDepthM) : out.ground[q]);
+        level[q] = std::max(level[q], std::min(surf[q], out.ground[q] + kMinDepthM));
+        // Raised only by deeper water round it: a film down a slope is not lifted off the ground by the film above it.
+        float more = 0;
+        for (int b = -1; b <= 1; ++b)
+            for (int a = -1; a <= 1; ++a) {
+                const int i = (int)(q % nx) + a, j = (int)(q / nx) + b;
+                if (!inside(i, j)) continue;
+                const size_t o = (size_t)j * nx + i;
+                if (part[o] > 0) more = std::max(more, s.col[o].depthM - s.col[q].depthM);
+            }
+        level[q] = std::min(level[q], surf[q] + more);
         out.drawn[q] = 1;
     }
 
@@ -162,6 +198,31 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 level[q] = sum / (b - a);
                 if (hidden(i, j, level[q])) { out.drawn[q] = 1; break; }
             }
+        }
+
+    // Where each corner point is drawn, in columns off its place: back with the front sides that meet there. One place
+    // whichever column asks, so the outline stays closed. A lip's points stay, for its sheet.
+    std::vector<Vector2> shift((size_t)(nx + 1) * (ny + 1), Vector2{ 0, 0 });
+    for (int cy = 0; cy <= ny; ++cy)
+        for (int cx = 0; cx <= nx; ++cx) {
+            float sum[4] = {};
+            int n[4] = {};
+            bool lip = false;
+            for (int m = 0; m < 4; ++m) {
+                const int a = cx - kCx[m], b = cy - kCy[m];
+                if (!inside(a, b)) continue;
+                const size_t o = (size_t)b * nx + a;
+                lip = lip || lips[o];
+                if (!(part[o] > 0)) continue;
+                // the point is on this column's east side or its west side, and on its north side or its south side
+                for (const int f : { (int)(kCx[m] ? s0snap::kEast : s0snap::kWest), (int)(kCy[m] ? s0snap::kNorth : s0snap::kSouth) }) {
+                    sum[f] += pull[o][f];
+                    ++n[f];
+                }
+            }
+            if (lip) continue;
+            const auto mean = [&](int f) { return n[f] ? sum[f] / n[f] : 0.0f; };
+            shift[(size_t)cy * (nx + 1) + cx] = { mean(s0snap::kWest) - mean(s0snap::kEast), mean(s0snap::kSouth) - mean(s0snap::kNorth) };
         }
 
     // Corner k of column (i, j). The columns round a corner point that are one water share its height, whichever of them
@@ -224,7 +285,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 if (!mine && !run) continue;
                 lip = lip || (mine && lips[o]); // a lip's water meets its sheet: it stays up
                 if (mine) fill += part[o];
-                open = open || run;
+                open = open || run || (mine && part[o] < 0.999f);
                 at += out.ground[o];
                 ++n;
             }
@@ -239,8 +300,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         };
         const size_t q = (size_t)j * nx + i;
         Vertex v;
-        v.x = cx * s.cellM;
-        v.y = cy * s.cellM;
+        v.x = (cx + shift[(size_t)cy * (nx + 1) + cx].x) * s.cellM;
+        v.y = (cy + shift[(size_t)cy * (nx + 1) + cx].y) * s.cellM;
         v.z = level[q];
         if (part[q] > 0) return water(label[k], v, sunk);
         uint8_t bank = 0; // a bank's own square is never a fan
@@ -327,23 +388,19 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             a.*f = 0.5f * (a.*f + b.*f);
         return a;
     };
-    // The middle of a soft column: its own water; a dry column a front runs onto comes up from under the ground with its share.
+    // The middle of a soft column (always a wet one): its own water, in the middle of its corners.
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
-        v.x = ((int)(q % nx) + 0.5f) * s.cellM;
-        v.y = ((int)(q / nx) + 0.5f) * s.cellM;
-        v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
-        if (Wet(c)) {
-            v.z = level[q];
-            v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
-            v.velX = c.velX;
-            v.velY = c.velY;
-        } else {
-            const float under = out.ground[q] - kSinkM;
-            v.z = under + part[q] * (level[q] - under);
-            v.depth = part[q] * std::max(0.0f, level[q] - out.ground[q]);
+        for (int k = 0; k < 4; ++k) {
+            v.x += 0.25f * corner[q * 4 + k].x;
+            v.y += 0.25f * corner[q * 4 + k].y;
         }
+        v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
+        v.z = level[q];
+        v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
+        v.velX = c.velX;
+        v.velY = c.velY;
         return v;
     };
 
@@ -377,8 +434,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             };
             if (!shared(a) || !shared(b)) continue;
             const Vertex m = mid(c, centre(o));
-            side.z = m.z;
-            side.depth = m.depth;
+            const float full = std::min(part[q], part[o]); // little while one has only begun: no ridge as it gets wet
+            side.z += full * (m.z - side.z);
+            side.depth += full * (m.depth - side.depth);
         }
         for (int t = 0; t < 8; ++t)
             for (const Vertex& v : { c, p[t], p[(t + 1) % 8] }) out.verts.push_back(v);
@@ -862,8 +920,10 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <array>
 #include <chrono>
 #include <cstring>
+#include <map>
 
 namespace {
 
@@ -946,7 +1006,7 @@ TEST(S0Surface, AWallClosesAStepAndTheFrontOfALip) {
     const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 }; // s0snap::Face
     for (int f = 0; f < 4; ++f) {
         s0snap::Snapshot s = Flat(8);
-        for (s0snap::Column& c : s.col) c.bedM = -5; // far under both waters: no bank, no front
+        for (s0snap::Column& c : s.col) c.bedM = 0.45f; // under both waters, not level with them: no bank, no open edge
         Fill(s, 3, 3, 4, 1.0f);
         Fill(s, 3 + di[f], 3 + dj[f], 1, 1.0f);
         const auto wall = [&](float bottom, float top = 5.0f) {
@@ -1016,44 +1076,63 @@ TEST(S0Surface, ABankNeverFloatsBetweenTwoWaters) {
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 2) < 1e-4f || std::fabs(v.z - 4) < 1e-4f) << v.z;
 }
 
+// Cracks between the tops of a mesh: two sides that no other top triangle shares, lying over each other in plan at
+// different heights, with no wall at both ends of the first. A side with nothing over or under it is the water's outline, and
+// the box's own sides (n columns a side) have nothing beyond them.
+static int Cracks(const s0surface::Mesh& m, int n) {
+    using P = std::array<long, 3>;
+    const auto at = [](const s0surface::Vertex& v) { return P{ std::lround(v.x * 1e3), std::lround(v.y * 1e3), std::lround(v.z * 1e3) }; };
+    std::map<std::pair<P, P>, int> sides;
+    std::set<P> walls;
+    for (const s0surface::Mesh::Tile& t : m.tiles) {
+        for (int k = t.first; k < t.first + t.top; k += 3)
+            for (int e = 0; e < 3; ++e) {
+                const P a = at(m.verts[k + e]), b = at(m.verts[k + (e + 1) % 3]);
+                if (a != b) ++sides[a < b ? std::pair{ a, b } : std::pair{ b, a }];
+            }
+        for (int k = t.first + t.top; k < t.first + t.top + t.walls * 6; ++k) walls.insert(at(m.verts[k]));
+    }
+    std::vector<std::pair<P, P>> open;
+    for (const auto& [side, count] : sides)
+        if (count % 2) open.push_back(side);
+    int cracks = 0;
+    for (const auto& [a, b] : open) {
+        const double x = 0.5 * (a[0] + b[0]), y = 0.5 * (a[1] + b[1]), z = 0.5 * (a[2] + b[2]); // mm
+        const auto boxSide = [&](int c) { return a[c] == b[c] && (a[c] == 0 || a[c] == n * 1000); };
+        if (boxSide(0) || boxSide(1) || (walls.count(a) && walls.count(b))) continue;
+        for (const auto& [c, d] : open) {
+            if (c == a && d == b) continue;
+            const double ux = d[0] - c[0], uy = d[1] - c[1], len2 = ux * ux + uy * uy;
+            if (!(len2 > 0)) continue;
+            const double along = ((x - c[0]) * ux + (y - c[1]) * uy) / len2;
+            if (along < 0 || along > 1 || std::fabs((x - c[0]) * uy - (y - c[1]) * ux) > 1.5 * std::sqrt(len2)) continue;
+            const double there = c[2] + along * (d[2] - c[2]);
+            if (std::fabs(there - z) <= 3) continue;
+            ADD_FAILURE() << "side " << a[0] << "," << a[1] << "," << a[2] << " - " << b[0] << "," << b[1] << "," << b[2]
+                          << " is " << there - z << " mm off the one over it";
+            ++cracks;
+            break;
+        }
+        if (cracks > 5) break;
+    }
+    return cracks;
+}
+
+// Wet and dry columns of uneven depths on one level bed: soft, plain and dry ones side by side, and no crack between them.
 TEST(S0Surface, NoOpenSlitBetweenColumns) {
     constexpr int kN = 12; // two tiles a side, so their seams are in it
-    s0snap::Snapshot s = Flat(kN);
     uint32_t r = 1;
-    for (int j = 0; j < kN; ++j)
-        for (int i = 0; i < kN; ++i) {
-            r = r * 1664525u + 1013904223u;
-            Fill(s, i, j, i / 3 % 2 ? 3.0f : 1.0f, 0.1f + (r >> 24) / 100.0f);
-        }
-    const s0surface::Mesh m = s0surface::Build(s, {});
-    ASSERT_EQ(m.tiles.size(), 4u);
-    ASSERT_GT(m.walls, 0);
-    const auto z = [&](int i, int j, int k) { // corner k of column (i, j), from its quad's order 0 1 3 0 3 2
-        const int at[4] = { 0, 1, 5, 2 }, ti = i / 8, tj = j / 8, wide = std::min(8, kN - ti * 8);
-        return m.verts[m.tiles[(size_t)tj * 2 + ti].first + ((j - tj * 8) * wide + i - ti * 8) * 6 + at[k]].z;
-    };
-    const auto closed = [&](float x, float y, float a, float b) {
-        if (std::fabs(a - b) < 2e-3f) return true;
-        bool lo = false, hi = false;
-        for (const s0surface::Mesh::Tile& t : m.tiles)
-            for (int v = t.first + t.top; v < t.first + t.top + t.walls * 6; ++v) {
-                if (m.verts[v].x != x || m.verts[v].y != y) continue;
-                lo = lo || std::fabs(m.verts[v].z - std::min(a, b)) < 2e-3f;
-                hi = hi || std::fabs(m.verts[v].z - std::max(a, b)) < 2e-3f;
+    for (int box = 0; box < 8; ++box) {
+        s0snap::Snapshot s = Flat(kN);
+        for (int j = 0; j < kN; ++j)
+            for (int i = 0; i < kN; ++i) {
+                r = r * 1664525u + 1013904223u;
+                if ((r >> 8) % 4) Fill(s, i, j, 1, 0.05f + (r >> 24) / 200.0f);
             }
-        return lo && hi;
-    };
-    for (int j = 0; j < kN; ++j)
-        for (int i = 0; i < kN; ++i) {
-            if (i + 1 < kN) {
-                EXPECT_TRUE(closed(i + 1, j, z(i, j, 1), z(i + 1, j, 0))) << i << "," << j;
-                EXPECT_TRUE(closed(i + 1, j + 1, z(i, j, 3), z(i + 1, j, 2))) << i << "," << j;
-            }
-            if (j + 1 < kN) {
-                EXPECT_TRUE(closed(i, j + 1, z(i, j, 2), z(i, j + 1, 0))) << i << "," << j;
-                EXPECT_TRUE(closed(i + 1, j + 1, z(i, j, 3), z(i, j + 1, 1))) << i << "," << j;
-            }
-        }
+        const s0surface::Mesh m = s0surface::Build(s, {});
+        ASSERT_EQ(m.tiles.size(), 4u);
+        EXPECT_EQ(Cracks(m, kN), 0) << box;
+    }
 }
 
 // Whether the water shows at (x, y) over level ground: a top triangle there is above it.
@@ -1084,7 +1163,7 @@ TEST(S0Surface, TheEdgeMovesInsideAColumnWithItsFill) {
         int below = 0;
         for (const s0surface::Vertex& v : m.verts) {
             EXPECT_LE(v.x, 6.0f);
-            if (v.z >= 1) continue;
+            if (v.z >= 1 || v.y == 0 || v.y == 12) continue; // the box's sides have no column beyond
             EXPECT_EQ(v.x, 6.0f);
             EXPECT_NEAR(v.z, 1 - s0surface::kSinkM, 1e-5f);
             EXPECT_EQ(v.depth, 0.0f);
@@ -1192,27 +1271,71 @@ TEST(S0Surface, AMovingStepOverLevelGroundIsASlope) {
     EXPECT_LE(most, 5.0f / 16 * 1.8f + 1e-4f);
 }
 
-TEST(S0Surface, ADryBedFrontTapersToTheGround) {
+TEST(S0Surface, ADryBedFrontEndsUnderTheGround) {
     const s0surface::Mesh m = s0surface::Build(FrontBox(0), {});
     EXPECT_EQ(m.walls, 0);
-    EXPECT_NEAR(HeightAt(m, 5), 2.75f, 1e-4f);
-    EXPECT_NEAR(HeightAt(m, 6), 2.0f, 1e-4f);
-    EXPECT_NEAR(HeightAt(m, 7), 1.0f - s0surface::kSinkM, 1e-4f); // under the ground: the terrain cuts the edge
-    EXPECT_EQ(m.drawn[5 * 12 + 6], 1);
-    EXPECT_EQ(m.drawn[5 * 12 + 7], 0);
+    EXPECT_NEAR(HeightAt(m, 5), 3.0f, 1e-4f);
+    EXPECT_NEAR(HeightAt(m, 6), 1.0f - s0surface::kSinkM, 1e-4f); // under the ground: the terrain cuts the edge
+    EXPECT_EQ(m.drawn[5 * 12 + 6], 0);
     for (const s0surface::Vertex& v : m.verts) {
-        EXPECT_LE(v.x, 7.0f);
-        if (v.x == 7) EXPECT_NEAR(v.depth, 0.0f, 1e-4f);
+        EXPECT_LE(v.x, 6.0f);
+        if (v.x == 6) EXPECT_NEAR(v.depth, 0.0f, 1e-4f);
     }
 }
 
-// The next column turning wet moves nothing by more than a few centimetres.
+// 1 m of water in columns i < 6, then h6 m in column 6 and h7 m in column 7 (0: dry), level bed at 1 m.
+static s0surface::Mesh Front(float h6, float h7) {
+    s0snap::Snapshot s = Flat(12);
+    for (int j = 0; j < 12; ++j) {
+        for (int i = 0; i < 6; ++i) Fill(s, i, j, 1, 1.0f);
+        if (h6 > 0) Fill(s, 6, j, 1, h6);
+        if (h7 > 0) Fill(s, 7, j, 1, h7);
+    }
+    return s0surface::Build(s, {});
+}
+
+// Where the sheet ends, in the rows round y = 6.
+static float Edge(const s0surface::Mesh& m) {
+    float x = 0;
+    for (const s0surface::Vertex& v : m.verts)
+        if (v.y >= 4 && v.y <= 8) x = std::max(x, v.x);
+    return x;
+}
+
+// The edge is as far into the front column as that column is full, and goes on without a jump as columns turn wet.
+TEST(S0Surface, TheEdgeMovesThroughTheFrontColumnWithItsDepth) {
+    EXPECT_NEAR(Edge(Front(0, 0)), 6.0f, 1e-4f);
+    EXPECT_NEAR(Edge(Front(0.25f, 0)), 6.25f, 1e-4f);
+    EXPECT_NEAR(Edge(Front(0.75f, 0)), 6.75f, 1e-4f);
+    EXPECT_NEAR(Edge(Front(1.0f, 0)), 7.0f, 1e-4f);
+    for (const float held : { 1.0f, 0.6f }) { // column 6 full, or not yet, when column 7 gets wet
+        float last = 6;
+        int steps = 0;
+        const auto step = [&](float h6, float h7) {
+            const float x = Edge(Front(h6, h7));
+            EXPECT_GE(x, last - 1e-4f) << held << " " << h6 << " " << h7;
+            EXPECT_LE(x - last, 0.1f) << held << " " << h6 << " " << h7;
+            last = x;
+            ++steps;
+        };
+        for (int k = 1; k * 0.02f < held - 1e-3f; ++k) step(k * 0.02f, 0);
+        step(held, 0);
+        for (int k = 1; k * 0.02f < held - 1e-3f; ++k) step(held, k * 0.02f);
+        step(held, held);
+        EXPECT_NEAR(last, 8.0f, 1e-4f) << held;
+        EXPECT_GE(steps, 60);
+    }
+}
+
+// Nor does the height jump when the next column turns wet.
 TEST(S0Surface, AFrontColumnTurningWetDoesNotJump) {
     const s0surface::Mesh a = s0surface::Build(FrontBox(0), {});
     s0snap::Snapshot s = FrontBox(0);
     for (int j = 0; j < 12; ++j) Fill(s, 6, j, 1, 0.021f);
     const s0surface::Mesh b = s0surface::Build(s, {});
-    for (float x = 4; x <= 7; ++x) EXPECT_NEAR(HeightAt(a, x), HeightAt(b, x), 0.03f) << x;
+    for (float x = 4; x <= 5; ++x) EXPECT_NEAR(HeightAt(a, x), HeightAt(b, x), 0.03f) << x;
+    for (const s0surface::Vertex& v : b.verts)
+        if (v.x == 6 && v.y >= 4 && v.y <= 8) EXPECT_NEAR(HeightAt(a, 6), v.z, 0.05f);
 }
 
 // Deep water wet at i <= j on a dry bed: the front's outer stair corners are under the ground, the inner ones show.
@@ -1223,9 +1346,52 @@ TEST(S0Surface, ADeepDiagonalFrontHasNoTeeth) {
     const s0surface::Mesh m = s0surface::Build(s, {});
     EXPECT_EQ(m.walls, 0);
     for (int j = 3; j < 8; ++j) {
-        EXPECT_FALSE(Shows(m, j + 1.97f, j + 0.03f)) << j; // the front column's outer corner
-        EXPECT_TRUE(Shows(m, j + 1.02f, j + 0.03f)) << j;  // beside the inner one
+        EXPECT_FALSE(Shows(m, j + 0.97f, j + 0.03f)) << j; // the column's outer corner
+        EXPECT_TRUE(Shows(m, j + 0.02f, j + 0.03f)) << j;  // beside the inner one
     }
+}
+
+// Deep water, level dry ground ahead of it and a 0.6 m ledge past that: nothing is drawn out over the ledge.
+TEST(S0Surface, ADeepFrontDoesNotHangOverALedge) {
+    s0snap::Snapshot s = FrontBox(0);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 7; i < 12; ++i) Dry(s, i, j, 0.4f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    for (const s0surface::Vertex& v : m.verts) {
+        EXPECT_LE(v.x, 6.0f);
+        if (v.x == 6) EXPECT_LT(v.z, 1.0f);
+    }
+}
+
+// Two waters touching at a corner between two rocks: the lower one does not climb to the higher.
+TEST(S0Surface, NoJoinThroughADiagonalWall) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 8;
+    Fill(s, 3, 3, 1, 2.0f);
+    Fill(s, 4, 4, 1, 0.2f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    int low = 0;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            bool own = true; // a triangle of column (4, 4), not of a bank
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex& v = m.verts[k + e];
+                own = own && v.x >= 4 && v.x <= 5 && v.y >= 4 && v.y <= 5;
+            }
+            if (!own) continue;
+            for (int e = 0; e < 3; ++e) EXPECT_LE(m.verts[k + e].z, 1.2f + 1e-4f);
+            ++low;
+        }
+    EXPECT_GT(low, 0);
+}
+
+// A film down a slope stays on it: no corner is higher than the middle of the waters on either side.
+TEST(S0Surface, AFilmDownASlopeIsNotLifted) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) Fill(s, i, j, 3.0f - 0.3f * i, 0.05f);
+    for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts)
+        if (v.x >= 1 && v.x <= 7) EXPECT_LE(v.z, 3.05f - 0.3f * (v.x - 0.5f) + 1e-4f) << v.x;
 }
 
 TEST(S0Surface, MeetsAFallsSheetAtItsLip) {
