@@ -67,5 +67,7 @@ static_assert(kMachineActChooseAlt == kMachineActOpenCache + 1 && kMachineActAss
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int action, const std::string& item, int count, int slot, int which)> gMachineRequest;
 // (#1446 2b) Inserting one item with its own record (action 1: a machine, 8: a chest slot): the server takes exactly that item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int action, const std::string& item, int slot, const std::string& data)> gMachineInsertData;
+// (#1324) an insert with a fraction (hundredths) more, into a chest (actions 1, 8). Set while joined.
+inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int action, const std::string& item, int count, int slot, int centi)> gMachineInsertFraction;
 // (#1613 slice 4) Set while joined: a smith's request at an anvil (MsgForgeAction: op 1 stroke (stroke, x, y, dx, dy), 2 finish, 3 / 4 Quick forge on / off, 5 strike).
 inline std::function<void(uint64_t bodyId, uint32_t plotId, int part, int op, int stroke, int x, int y, int dx, int dy)> gForgeRequest;

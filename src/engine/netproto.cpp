@@ -462,8 +462,9 @@ bool NetRead(NetReader& r, MsgContraption& m) {
     m.blob = r.blob(kNetContraptionBlobMax);
     if (rate < -kNetContraptionRateMax || rate > kNetContraptionRateMax) r.ok = false;
     m.rate = (int32_t)rate;
-    if (m.landed > 1 || m.anchor > 1000000 || m.axis > 2 || m.forward > 1 || m.state < 1 || m.state > 3 || m.from > kNetContraptionStrokeMax
-        || (m.state == 3 ? m.progress >= kNetContraptionTurnMax : m.progress > kNetContraptionStrokeMax)) r.ok = false;
+    if (m.landed > 1 || m.anchor > 1000000 || m.axis > 2 || m.forward > 1 || m.state < 1 || m.state > 4 || m.from > kNetContraptionStrokeMax) r.ok = false;
+    if (m.state == 4 ? (int32_t)m.progress < -kNetContraptionReachMax || (int32_t)m.progress > kNetContraptionReachMax
+        : m.state == 3 ? m.progress >= kNetContraptionTurnMax : m.progress > kNetContraptionStrokeMax) r.ok = false;
     if (m.blob.empty() != m.parts.empty()) r.ok = false;
     return Done(r);
 }
@@ -1097,8 +1098,8 @@ bool NetProto_Test() {
         MsgMachineAction ma{ 0x2000000000000003ull, 4, 17, 5, "", 0, 2, 1 }, mb; std::vector<uint8_t> s10;
         check(RoundTrip(ma, mb, &s10) && mb.body == ma.body && mb.plot == 4 && mb.part == 17 && mb.action == 5 && mb.slot == 2 && mb.which == 1, "machine action"); samples.push_back(s10);
         { // #862: into one chest slot
-            MsgMachineAction a{ 7, 4, 17, 8, "stone", 12, 31, 0 }, b; std::vector<uint8_t> s;
-            check(RoundTrip(a, b, &s) && b.action == 8 && b.item == "stone" && b.count == 12 && b.slot == 31, "machine action: into a slot"); samples.push_back(s);
+            MsgMachineAction a{ 7, 4, 17, 8, "stone", 12, 31, 0, "", 40 }, b; std::vector<uint8_t> s;
+            check(RoundTrip(a, b, &s) && b.action == 8 && b.item == "stone" && b.count == 12 && b.slot == 31 && b.centi == 40, "machine action: into a slot"); samples.push_back(s);
         }
         { // (#1446 2b) a composed item into a chest slot carries its record
             MsgMachineAction a{ 7, 4, 17, 8, "tool_pickaxe", 1, 3, 0, "head=bronze;handle=wood;binding=leather;q=100;w=12" }, b; std::vector<uint8_t> s;
@@ -1107,9 +1108,9 @@ bool NetProto_Test() {
             check(!RoundTrip(bad, rb), "machine action: a bad record is refused");
         }
         MsgMachineView va2, vb2; va2.body = 9; va2.plot = 2; va2.part = 3; va2.view.status = MachineStatus::Working; va2.view.progress = 40; va2.view.duration = 120;
-        va2.view.runLine = "fill 3/8"; va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.mode = 1; va2.view.pick = "lv_pack"; va2.view.depositLeft = 4321; va2.view.alt = "packed_coke"; va2.view.valid = true;
+        va2.view.runLine = "fill 3/8"; va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.inCenti = { 25, 0 }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.mode = 1; va2.view.pick = "lv_pack"; va2.view.depositLeft = 4321; va2.view.alt = "packed_coke"; va2.view.valid = true;
         std::vector<uint8_t> s11;
-        check(RoundTrip(va2, vb2, &s11) && vb2.view.status == MachineStatus::Working && vb2.view.progress == 40 && vb2.view.inSlots.size() == 2 && vb2.view.inSlots[0].first == "iron_ore"
+        check(RoundTrip(va2, vb2, &s11) && vb2.view.status == MachineStatus::Working && vb2.view.progress == 40 && vb2.view.inSlots.size() == 2 && vb2.view.inCenti.size() == 2 && vb2.view.inCenti[0] == 25 && vb2.view.inSlots[0].first == "iron_ore"
               && vb2.view.runLine == "fill 3/8" && vb2.view.outSlots[0].second == 2 && vb2.view.fuelSlot.first == "coal" && vb2.view.hotOutputs && vb2.view.canLight && vb2.view.fire == kFireOut && vb2.view.mode == 1 && vb2.view.pick == "lv_pack" && vb2.view.depositLeft == 4321 && vb2.view.alt == "packed_coke" && vb2.view.valid, "machine view"); samples.push_back(s11);
         { // (#1446 2b) a slot's record rides along, sparse
             MsgMachineView a = va2, b; a.view.inSlots = { { "iron_ore", 3 }, { "tool_pickaxe", 1 }, { "", 0 } }; a.view.inData = { "", "head=bronze;w=4", "" }; std::vector<uint8_t> s;
@@ -1596,9 +1597,11 @@ bool NetRead(NetReader& r, MsgCreativeGive& m) { m.item = r.str(64); m.count = (
 // ---- Machines on the server (#332) ----
 void NetWrite(NetWriter& w, const MsgMachineAction& m) {
     Id(w, NetMsg::MachineAction); w.varu(m.body); w.u32(m.plot); w.vari(m.part); w.u8(m.action); w.str(m.item.substr(0, 64)); w.u16(m.count); w.u8(m.slot); w.u8(m.which); w.str(m.data.substr(0, 255)); // (#1446 2b) data
+    w.u8(m.centi); // (#1324)
 }
 bool NetRead(NetReader& r, MsgMachineAction& m) {
-    m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8(); m.data = r.str(255);
+    m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8(); m.data = r.str(255); m.centi = r.u8();
+    if (m.centi > 99) r.ok = false; // (#1324)
     if (!ItemData::Valid(m.data)) r.ok = false; // (#1446 2b)
     if (part < 0 || part > 1000000 || m.action < 1 || m.action > kNetMachineActionMax || m.which > 2) r.ok = false; // (#1365, #2326: machineact.h asserts the actions fit)
     m.part = (int32_t)part;
@@ -1654,6 +1657,11 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     uint8_t limit = 0; // (#5636) Rotation::Limited
     for (uint8_t i = 1; i < (uint8_t)Rotation::Limited::Count; ++i) if (std::strcmp(v.rotLimit, Rotation::LimitedName((Rotation::Limited)i)) == 0) limit = i;
     w.u8(limit);
+    { // (#1324) the input slots' fractions (a chest's), sparse: how many, then slot and hundredths each
+        size_t n = 0; for (size_t i = 0; i < v.inCenti.size() && i < kMaxViewSlots; ++i) n += v.inCenti[i] > 0 ? 1 : 0;
+        w.varu(n);
+        for (size_t i = 0; i < v.inCenti.size() && i < kMaxViewSlots; ++i) if (v.inCenti[i] > 0) { w.varu(i); w.u8((uint8_t)v.inCenti[i]); }
+    }
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1701,6 +1709,12 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     const uint8_t limit = r.u8(); // (#5636)
     if (limit >= (uint8_t)Rotation::Limited::Count) r.ok = false;
     v.rotLimit = Rotation::LimitedName((Rotation::Limited)(r.ok ? limit : 0));
+    { // (#1324) the input slots' fractions
+        v.inCenti.assign(v.inSlots.size(), 0);
+        const uint64_t n = r.varu();
+        if (n > kMaxViewSlots) r.ok = false;
+        for (uint64_t k = 0; k < n && r.ok; ++k) { const uint64_t i = r.varu(); const uint8_t c = r.u8(); if (i >= v.inCenti.size() || c > 99) { r.ok = false; break; } v.inCenti[(size_t)i] = c; }
+    }
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -2291,10 +2305,10 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     good.state = 1; good.progress = 2048; good.from = 1024; good.rate = 12750; good.parts = { 1, 2 }; good.blob = { 'x' };
     ASSERT_TRUE(RoundTrip(good, back));
     EXPECT_EQ(back.from, 1024u);
-    for (int bad = 0; bad < 11; ++bad) {
+    for (int bad = 0; bad < 13; ++bad) {
         MsgContraption x = good;
         if (bad == 0) x.state = 0;
-        if (bad == 1) x.state = 4;
+        if (bad == 1) x.state = 5;
         if (bad == 2) x.progress = 2049;
         if (bad == 3) x.state = 3, x.progress = kNetContraptionTurnMax;
         if (bad == 4) x.rate = kNetContraptionRateMax + 1;
@@ -2304,8 +2318,13 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
         if (bad == 8) x.blob.assign(kNetContraptionBlobMax + 1, 0);
         if (bad == 9) x.blob.clear(); // parts without their plot
         if (bad == 10) x.from = 2049;
+        if (bad == 11) x.state = 4, x.progress = (uint32_t)(-kNetContraptionReachMax - 1);
+        if (bad == 12) x.state = 4, x.progress = (uint32_t)(kNetContraptionReachMax + 1);
         EXPECT_FALSE(RoundTrip(x, back)) << bad;
     }
+    good.state = 4; good.progress = (uint32_t)-5120; // (#3839 d) a gantry's progress is signed
+    ASSERT_TRUE(RoundTrip(good, back));
+    EXPECT_EQ((int32_t)back.progress, -5120);
 }
 
 TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)
