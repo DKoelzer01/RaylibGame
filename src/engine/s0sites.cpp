@@ -549,6 +549,7 @@ void Site::refuse(const Built& b) {
     ++nUnsteady;
     badX = b.ox;
     badY = b.oy;
+    changedAt(sinceBuild); // what changed while it was building was not in it
     LOG_WARN("Water", "S0: the river at window (%d, %d) did not settle in %d ticks (%.0f ms): the old water stays there\n", b.ox, b.oy, b.settleTicks, b.ms);
 }
 
@@ -919,6 +920,13 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     return done;
 }
 
+// (#6102) The same build would not settle again, so a refused origin waits for something it reads to change: another window's
+// water, or rock inside it.
+void Site::changedAt(const std::vector<std::array<int, 2>>& cols) {
+    for (const auto& [i, j] : cols)
+        if (i >= badX && j >= badY && i < badX + cfg.window && j < badY + cfg.window) badX = badY = -1;
+}
+
 swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
     if (gNetRole != NetRole::Offline) return {};
     std::vector<std::array<int, 2>> at;
@@ -931,6 +939,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
     at.erase(std::unique(at.begin(), at.end()), at.end());
     if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
     basinsStale = true;
+    changedAt(at);
     return h ? applyEdits(at) : swe::ColumnsDone{};
 }
 
@@ -1072,6 +1081,7 @@ void Site::swapIn(Built b) {
         applyEdits(late);
     }
     builtAt = h->tickNo();
+    badX = badY = -1; // (#6102) the water has moved on since the refusal
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
@@ -2924,7 +2934,8 @@ TEST(S0Sites, AnEditWhileTheWindowSettlesIsNotLost) {
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
 }
 
-// A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot.
+// A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot while
+// nothing it is built from changes.
 TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
     Config c = Small();
     c.settleMaxTicks = 1200; // too short to see that it is steady
@@ -2937,6 +2948,38 @@ TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
     s.update(101, 100);
     EXPECT_EQ(s.unsteadyBuilds(), 1);
     s.update(130, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 2);
+}
+
+// (#6102) Rock changed inside a refused window: it is built again where the player stands. Rock outside it is nothing to it.
+TEST(S0Sites, ARefusedWindowIsBuiltAgainWhenItsGroundChanges) {
+    Config c = Small();
+    c.settleMaxTicks = 1200;
+    Site s(c, std::make_shared<FnSource>(River(0, 512)));
+    s.update(100, 100);
+    ASSERT_EQ(s.unsteadyBuilds(), 1);
+    s.setColumns(swe::RockOf::Ground, { { 400, 400, { { 0, 1000000 } } } });
+    s.update(100, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 1);
+    s.setColumns(swe::RockOf::Ground, { { 100, 110, { { 0, 1000000 } } } });
+    s.update(100, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 2);
+    s.update(100, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 2);
+}
+
+// (#6102) So is one the player comes back to after another window has gone live.
+TEST(S0Sites, ARefusedWindowIsBuiltAgainAfterAnotherWentLive) {
+    Config c = Small();
+    c.settleMaxTicks = 1200;
+    Site s(c, std::make_shared<FnSource>(River(160, 512))); // none in the first window
+    s.update(100, 100);
+    ASSERT_NE(s.window(), nullptr);
+    s.update(200, 100);
+    ASSERT_EQ(s.unsteadyBuilds(), 1);
+    s.update(120, 100);
+    ASSERT_EQ(s.moves(), 1);
+    s.update(200, 100);
     EXPECT_EQ(s.unsteadyBuilds(), 2);
 }
 

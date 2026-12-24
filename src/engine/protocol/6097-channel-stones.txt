@@ -1,0 +1,2 @@
+No field stones in river channels (#6097): host and client must agree on where the ground is solid. No message
+layout change.

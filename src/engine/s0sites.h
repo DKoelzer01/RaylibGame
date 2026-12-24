@@ -325,6 +325,7 @@ private:
     void trySwap(int px, int py); // from pend's tick on, once built: swaps it in, or drops it
     void swapIn(Built b);
     void refuse(const Built& b); // a build whose river did not settle
+    void changedAt(const std::vector<std::array<int, 2>>& cols); // region columns: the refused origin is forgotten if one is in it
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
     void close(int nx, int ny, const std::vector<uint8_t>& keep);
     static void PushSources(swe::Grid& g, const std::vector<Built::Src>& s, int64_t ticks); // before each step of that many ticks: their water's velocity
@@ -380,7 +381,7 @@ private:
     bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
     int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
-    int badX = -1, badY = -1; // the last origin whose river did not settle: not tried again before another
+    int badX = -1, badY = -1; // refused (its river did not settle): waits for a window to go live or rock in it to change
     double buildMs = 0, swapMs = 0, edgeMs = 0;
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
