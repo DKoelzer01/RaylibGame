@@ -99,7 +99,7 @@ extern GameSettings settings;
 // (#4888) joins here and is applied in Settings_ApplyGraphics.
 void Settings_FillMin(GameSettings& s);
 bool Settings_MinPreset();       // RAYLIBGAME_SETTINGS=min
-void Settings_FillLow(GameSettings& s); // (#4888) RAYLIBGAME_SETTINGS=low (env only, no menu row); see presetknobs.h
+void Settings_FillLow(GameSettings& s); // (#4888) RAYLIBGAME_SETTINGS=low and the "Quality preset" row in the Graphics menu; see presetknobs.h
 void Settings_FillQualityPreset(GameSettings& s, int preset); // 0 = Low, 1 = High; overwrites only the covered fields
 int Settings_QualityPresetOf(const GameSettings& s); // 0 = Low, 1 = High, 2 = Custom
 void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); a preset laid over `settings`
