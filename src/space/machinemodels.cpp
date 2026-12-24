@@ -802,7 +802,7 @@ static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::Model
 // is its own look (user, 2026-11-29: colours = casing material). A tiered variant falls back to its family's base model.
 static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::ModelEntry** entry) {
     if (IsShape(p.type)) return nullptr;
-    if (IsIronPart(p)) return art::ArtModelFor(std::string("part:") + PartItem(p), entry); // (#5636) its own model or the tinted mesh, never the wooden one
+    if (IsMetalPart(p)) return art::ArtModelFor(std::string("part:") + PartItem(p), entry); // (#5636) its own model or the tinted mesh, never the wooden one
     const bool multiblock = IsMultiblockPart(p.type);
     if (multiblock || (p.material > 0 && IsMachine(p.type))) {
         const char* item = PartItem(p);

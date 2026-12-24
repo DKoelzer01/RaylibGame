@@ -20,6 +20,7 @@ namespace {
 const Color kWood = { 150, 112, 70, 255 }, kDarkWood = { 84, 62, 42, 255 }, kStone = { 178, 175, 168, 255 }, kLight = { 214, 182, 120, 255 }, kSteel = { 150, 154, 160, 255 };
 const Color kSail = { 226, 218, 196, 255 };
 const Color kIronDark = { 96, 100, 112, 255 }, kIronLight = { 210, 214, 222, 255 }; // (#5636)
+const Color kSteelDark = { 66, 74, 96, 255 }, kSteelLight = { 176, 190, 220, 255 }; // (#5966)
 const Color kMark = { 200, 50, 40, 255 }; // one paddle, tooth or sail in red: which way it turns shows in a capture
 constexpr int kWindmillSailsDrawn = Rotation::kWindmillSails;
 
@@ -28,7 +29,7 @@ struct Spot {
     PartType type;
     Vector3 centre;   // plot metres: the cell centre (transmissions), or over the machine's top
     int axis;         // plot axis it turns about
-    bool iron = false; // (#5636)
+    int metal = 0;    // (#5636) Part::material of a metal part: 1 iron, 2 steel; 0 wood
 };
 struct PlotSpots { uint32_t version = 0xFFFFFFFFu; std::vector<Spot> spots; };
 std::unordered_map<uint64_t, PlotSpots> cache;          // by body id ^ plot id
@@ -52,7 +53,7 @@ void Rebuild(const Plot& plot, PlotSpots& ps) {
             hi = { std::max(hi.x, (float)c.x + 1), std::max(hi.y, (float)c.y + 1), std::max(hi.z, (float)c.z + 1) };
         }
         Spot s;
-        s.part = (int)i; s.type = p.type; s.axis = rm.geom.axis; s.iron = IsIronPart(p);
+        s.part = (int)i; s.type = p.type; s.axis = rm.geom.axis; s.metal = IsMetalPart(p) ? p.material : 0;
         s.centre = { (lo.x + hi.x) * 0.5f * kCellSize, (lo.y + hi.y) * 0.5f * kCellSize, (lo.z + hi.z) * 0.5f * kCellSize };
         if (IsMachine(p.type)) s.centre.y = hi.y * kCellSize + (p.type == PartType::Millstone ? 0.0f : p.type == PartType::Saw ? 0.12f : 0.32f); // on its top
         ps.spots.push_back(s);
@@ -82,9 +83,11 @@ void Rim(int n, float r, float h, float depth, Color c) {
 }
 
 // The part in its own frame: y = its axis, origin at its centre, already turned by its angle.
-void DrawPart(PartType t, bool iron) {
-    // (#5636) iron shafts and cogs: the same shapes in metal
-    const Color body = iron ? kIronPartColor : kWood, rim = iron ? kIronDark : kDarkWood, stripe = iron ? kIronLight : kLight;
+void DrawPart(PartType t, int metal) {
+    // (#5636, #5966) iron and steel shafts and cogs: the same shapes in metal
+    const Color body = metal == 2 ? kSteelPartColor : metal == 1 ? kIronPartColor : kWood;
+    const Color rim = metal == 2 ? kSteelDark : metal == 1 ? kIronDark : kDarkWood;
+    const Color stripe = metal == 2 ? kSteelLight : metal == 1 ? kIronLight : kLight;
     switch (t) {
     case PartType::Shaft:
         IB_Cylinder({ 0, -0.25f, 0 }, 0.06f, 0.06f, 0.5f, body);
@@ -124,9 +127,14 @@ void DrawPart(PartType t, bool iron) {
         Teeth(18, 0.31f, 0.02f, 0.035f, kSteel);
         IB_Cylinder({ 0, -0.04f, 0 }, 0.05f, 0.05f, 0.08f, kDarkWood);
         break;
-    case PartType::Dynamo: case PartType::Motor: // (#1271 L3) a drum along its axis, a copper band on the dynamo, a red mark
-        IB_Cylinder({ 0, -0.22f, 0 }, 0.2f, 0.2f, 0.44f, t == PartType::Dynamo ? Color{ 184, 110, 60, 255 } : kSteel);
+    case PartType::Dynamo: case PartType::Motor: case PartType::Alternator: // (#1271 L3, #5966) a drum along its axis, copper on the dynamo and alternator, a red mark
+        IB_Cylinder({ 0, -0.22f, 0 }, 0.2f, 0.2f, 0.44f, t == PartType::Motor ? kSteel : Color{ 184, 110, 60, 255 });
+        if (t == PartType::Alternator) for (float side : { -0.24f, 0.2f }) IB_Cylinder({ 0, side, 0 }, 0.24f, 0.24f, 0.04f, kSteelDark); // its end bells
         IB_Cube({ 0.2f, 0, 0 }, { 0.04f, 0.4f, 0.06f }, kMark);
+        break;
+    case PartType::SteamTurbine: // (#5966) a bladed wheel: eight blades on a hub, one marked
+        IB_Cylinder({ 0, -0.1f, 0 }, 0.08f, 0.08f, 0.2f, kSteelDark);
+        for (int k = 0; k < 8; ++k) { rlPushMatrix(); rlRotatef(45.0f * k, 0, 1, 0); IB_Cube({ 0.19f, 0, 0 }, { 0.22f, 0.1f, 0.05f }, k == 0 ? kMark : kSteelLight); rlPopMatrix(); }
         break;
     case PartType::SteamEngine: // (#1271 L3) a flywheel, as over the press
     case PartType::Press: // the flywheel over the press
@@ -186,6 +194,10 @@ void DrawPart(PartType t, bool iron) {
 
 int RotationModels_DrawnCount() { return drawn; }
 
+float RotationModels_DrawnTurn(float rpm, float dt) {
+    return std::clamp(rpm * 6.0f * dt, -kMaxDrawnTurn, kMaxDrawnTurn); // RPM x 360 / 60 degrees a second
+}
+
 void RotationModels_Draw3D(Scene& world) {
     drawn = 0;
     const float dt = std::min(0.1f, GameFrameTime());
@@ -214,7 +226,7 @@ void RotationModels_Draw3D(Scene& world) {
             for (const Spot& s : ps.spots) {
                 float& angle = angles[PartKey(body->id, plot->id, s.part)];
                 auto it = rpmOf.find(s.part);
-                angle = fmodf(angle + (it != rpmOf.end() ? it->second : 0.0f) * 6.0f * dt, 360.0f); // RPM x 360 / 60 degrees a second
+                angle = fmodf(angle + RotationModels_DrawnTurn(it != rpmOf.end() ? it->second : 0.0f, dt), 360.0f);
                 if (Vector3DistanceSqr(s.centre, camPlot) > 48.0f * 48.0f) continue;
                 // The plot's model with its translation in double (as the machine models: no shaking against the casings, #284).
                 const Vector3 off = Vector3Add(Vector3Add(Vector3Scale(pl.east, s.centre.x), Vector3Scale(pl.up, s.centre.y)), Vector3Scale(pl.north, s.centre.z));
@@ -226,7 +238,7 @@ void RotationModels_Draw3D(Scene& world) {
                 // The plot frame (east, up, north) is left-handed (north = up x east): a turn by +a about an axis in it is a turn by -a about
                 // that axis in the body. The speeds are signed in the body (a wheel turns the way its water goes), so draw them negated.
                 rlRotatef(-angle, 0, 1, 0);
-                DrawPart(s.type, s.iron);
+                DrawPart(s.type, s.metal);
                 rlPopMatrix();
                 ++drawn;
             }
@@ -235,3 +247,15 @@ void RotationModels_Draw3D(Scene& world) {
     rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(RotationModels, AFastShaftIsDrawnUnderHalfATooth) {
+    const float frame = 1.0f / 60.0f;
+    EXPECT_FLOAT_EQ(RotationModels_DrawnTurn(32.0f, frame), 3.2f) << "a slow one at its real speed";
+    EXPECT_FLOAT_EQ(RotationModels_DrawnTurn(1024.0f, frame), kMaxDrawnTurn);
+    EXPECT_FLOAT_EQ(RotationModels_DrawnTurn(-1024.0f, frame), -kMaxDrawnTurn);
+    EXPECT_LT(kMaxDrawnTurn, 360.0f / 16 / 2);
+}
+#endif

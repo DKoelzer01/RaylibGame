@@ -1,0 +1,1 @@
+Steel rotation parts (#5966): Rotation::Limited gains the steel shaft, cogwheels and gearbox (MsgMachineView's limiting part), and a rotation part's material 2 is steel.

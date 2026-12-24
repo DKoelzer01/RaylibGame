@@ -306,6 +306,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         const int i = (int)(w.first % nx), j = (int)(w.first / nx);
         kb2[w.first] = terr.groundK(i, j);
         kl2[w.first] = terr.lidK(i, j);
+        g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(w.first), kNoLidUm));   // (#6073) also under a box: for when it closes
     }
     hashBeds();
     probes.bind(dryTables());

@@ -1886,9 +1886,11 @@ int main(int argc, char** argv)
         generateWorld(world);
         if (!world.objects.empty()) world.camera.target = world.objects[0]->position;
     }
+    bool loadedAtStart = false; // --load read the save: that world is not a new one
     if (loadSaveAtStart) { // the player's save, read-only; later bench saves still go to bench.sav
         SetWorldSavePath("saves/world.sav");
-        if (!LoadWorldSave(world)) {
+        loadedAtStart = LoadWorldSave(world);
+        if (!loadedAtStart) {
             // (#652) nothing to load: a bench stops here with a clear failure (it went on with no world and crashed); a
             // game started with --load begins a new world instead
             if (bench) { printf("bench: --load: could not load saves/world.sav (missing or unreadable) -> FAIL\n"); CloseWindow(); return 1; }
@@ -2127,6 +2129,8 @@ int main(int argc, char** argv)
         if (!hostLoaded && world.objects.empty()) generateWorld(world);
     }
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
+    // (#4176) The S0 switch of a world not read from a save (a new host's too); a loaded one keeps its own.
+    if (!hostLoaded && !loadedAtStart) s0world::SetWorldSetting(s0world::kNewWorldS0);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
     if (!bench) Settings_Load();
     Settings_PrintInEffect(); // (#5170)
@@ -15252,6 +15256,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
+                        s0world::SetWorldSetting(s0world::kNewWorldS0); // (#4176)
                         World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }
