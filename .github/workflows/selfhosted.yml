@@ -811,12 +811,15 @@ jobs:
       - name: Scripted tier-0 playtest (playtest/tier0-scripted; scheduled runs only, #3099)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'schedule' && needs.plan.outputs.tier == 'full' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
-        timeout-minutes: 25
+        timeout-minutes: 25 # up to 10 min waiting for the GPU lock (then it runs without it), ~11 min run
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
+          RAYLIBGAME_STEP_MARK: ${{ github.run_id }}-${{ github.run_attempt }}-tier0 # (#5453)
         run: |
-          export RAYLIBGAME_STEP_MARK="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-tier0"
           echo "scenarios-tier0.log started 1" > rc-tier0.txt # (#2120) still "started" if the step's timeout kills it
           set +e
-          RAYLIBGAME_SCENARIO_NO_RENDER=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+          RAYLIBGAME_SCENARIO_NO_RENDER=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 600 -- "$OUT/bin/game" \
             --scenario playtest/tier0-scripted --scenario-no-record --scenario-out "$RUN/scenarios/tier0" \
             > scenarios-tier0.log 2>&1
           rc=$?
