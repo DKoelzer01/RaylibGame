@@ -696,6 +696,19 @@ static int ShadowLevelInEffect(int setting, const char* quality, const char* min
     return std::clamp(level, -1, 2);
 }
 
+// (#4888) Low changes only what it names: applying every GameSettings default here would also move far_cheap_from and
+// MSAA away from what a bench without the preset draws, and an A/B would credit Low with that.
+void Settings_ApplyEnvPreset() {
+    if (Settings_MinPreset()) { Settings_ApplyGraphics(); return; }
+    if (!PresetKnobs_Low()) return;
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    GameSettings s;
+    s.ssao = ssao; s.contactShadows = contact; s.bloom = bloom;
+    Settings_FillLow(s);
+    SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom);
+}
+
 // The preset is laid over a copy: `settings` stays the player's, so settings.txt never holds the preset's values.
 void Settings_ApplyGraphics() {
     GameSettings s = settings;
@@ -1133,6 +1146,50 @@ TEST(Settings, TheLowPresetOnlyTurnsBloomOff) { // (#4888) its other knobs: Pres
     EXPECT_EQ(s.ssao, d.ssao); EXPECT_EQ(s.contactShadows, d.contactShadows); EXPECT_EQ(s.terrainAniso, d.terrainAniso);
     EXPECT_EQ(s.shadowQuality, d.shadowQuality); EXPECT_EQ(s.treeNear, d.treeNear); EXPECT_EQ(s.terrainDetail, d.terrainDetail);
     EXPECT_EQ(s.antiAliasing, d.antiAliasing); EXPECT_EQ(s.renderScale, d.renderScale); EXPECT_EQ(s.grass, d.grass);
+}
+TEST(Settings, TheLowPresetTurnsBloomOffAndLeavesTheRestAlone) { // (#4888)
+    auto setEnv = [](const char* name, const char* value) { // nullptr removes the variable
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasPreset = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasBloom = getenv("RAYLIBGAME_BLOOM");
+    const std::string preset = wasPreset ? wasPreset : "", bloomEnv = wasBloom ? wasBloom : "";
+    const GameSettings saved = settings;
+    const auto savedLod = lodSettings;
+    const int savedShadows = Scene_ShadowQuality();
+    const bool savedGrass = grassEnabled, savedShutFlags = gSunShutFlags;
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    const bool savedSsao = ssao, savedContact = contact, savedBloom = bloom;
+    setEnv("RAYLIBGAME_SETTINGS", "low");
+    setEnv("RAYLIBGAME_BLOOM", nullptr);
+
+    // A bench or scenario: no settings.txt, so only Low's own change.
+    SceneTarget_SetPostEffects(true, true, true);
+    lodSettings.farCheapFrom = 0.0f;
+    Settings_ApplyEnvPreset();
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    EXPECT_FALSE(bloom); EXPECT_TRUE(ssao); EXPECT_TRUE(contact);
+    EXPECT_EQ(lodSettings.farCheapFrom, 0.0f);
+
+    // A player's run: bloom off on screen, still on in the settings that get saved.
+    settings.bloom = true;
+    SceneTarget_SetPostEffects(true, true, true);
+    Settings_ApplyGraphics();
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    EXPECT_FALSE(bloom);
+    EXPECT_TRUE(settings.bloom);
+
+    setEnv("RAYLIBGAME_SETTINGS", wasPreset ? preset.c_str() : nullptr);
+    setEnv("RAYLIBGAME_BLOOM", wasBloom ? bloomEnv.c_str() : nullptr);
+    settings = saved; Settings_ApplyGraphics();
+    SceneTarget_SetPostEffects(savedSsao, savedContact, savedBloom);
+    lodSettings = savedLod; Scene_SetShadowQuality(savedShadows); grassEnabled = savedGrass; gSunShutFlags = savedShutFlags;
 }
 TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and stones follow foliageEnabled
     const GameSettings saved = settings;

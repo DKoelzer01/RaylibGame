@@ -99,6 +99,7 @@ void Settings_FillMin(GameSettings& s);
 bool Settings_MinPreset();       // RAYLIBGAME_SETTINGS=min
 void Settings_FillLow(GameSettings& s); // (#4888) RAYLIBGAME_SETTINGS=low (env only, no menu row); see presetknobs.h
 void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); a preset laid over `settings`
+void Settings_ApplyEnvPreset();  // at start, before settings.txt: Minimum applies every graphics option, Low only bloom off
 void Settings_PrintInEffect();   // one line: the graphics values the run draws with
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();

@@ -24,6 +24,6 @@ The quality options in `GameSettings` are applied in `Settings_ApplyGraphics` (V
 
 **Minimum preset (#5170).** `RAYLIBGAME_SETTINGS=min` lays `Settings_FillMin` over a copy of the settings (never saved). A new quality knob joins it and `Settings_ApplyGraphics` (#4888).
 
-**Low preset (#4888).** `RAYLIBGAME_SETTINGS=low`, env only, no menu row: shadow map 1024, trees 800 m, grass 60 m (defaults swapped in `presetknobs.cpp`; their env variables and `--tree-dist` / `--grass-dist` win) and bloom off (`Settings_FillLow`; `RAYLIBGAME_BLOOM` wins). Everything else is the player's setting. SSAO, contact shadows and anisotropy stay out: none is measured alone. Unlike Minimum, Low shortens the tree draw distance (Minimum keeps 2000 m; open with the Planner).
+**Low preset (#4888).** `RAYLIBGAME_SETTINGS=low`, env only, no menu row: shadow map 1024, trees 800 m, grass 60 m (defaults swapped in `presetknobs.cpp`; their env variables and `--tree-dist` / `--grass-dist` win) and bloom off (`Settings_FillLow`; `RAYLIBGAME_BLOOM` wins). Everything else is the player's setting; benches and scenarios (no settings.txt) get only these four changes (`Settings_ApplyEnvPreset`). SSAO, contact shadows and anisotropy stay out: none is measured alone. Unlike Minimum, Low shortens the tree draw distance (Minimum keeps 2000 m; open with the Planner).
 
 **Not a setting** (env, CLI or constant): bloom levels, SSAO strength and radius, tree and grass draw distance (`--tree-dist`, `--grass-dist`), shadow map size 2048, cascade half-widths (near 32 m, far 200 m, wide 2000 m).

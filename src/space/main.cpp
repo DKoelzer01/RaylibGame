@@ -1091,7 +1091,7 @@ int main(int argc, char** argv)
     std::string steamErr; Steam_Init(steamErr); // (#323) silent failure: without Steam the game runs as before
     // (#5170) RAYLIBGAME_SETTINGS=min or low (#4888), before the flags below so --lod, --preload and the like still win in benches and
     // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
-    if (Settings_MinPreset() || PresetKnobs_Low()) Settings_ApplyGraphics();
+    Settings_ApplyEnvPreset();
     PresetKnobs_ApplyEnv(); // (#4888) before the flags: --tree-dist and --grass-dist win
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)

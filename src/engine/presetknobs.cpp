@@ -61,7 +61,9 @@ void SetKnobEnv(const char* name, const char* value) { // nullptr removes the va
 
 TEST(PresetKnobs, EnvSetsShadowMapAndDrawDistances) {
     const float tree = kTreeDrawDistance, grass = kGrassDrawDistance;
-    for (const char* name : { "RAYLIBGAME_SHADOW_MAP", "RAYLIBGAME_TREE_DIST", "RAYLIBGAME_GRASS_DIST" }) SetKnobEnv(name, nullptr);
+    const char* was = std::getenv("RAYLIBGAME_SETTINGS"); // =low would move the defaults
+    const std::string preset = was ? was : "";
+    for (const char* name : { "RAYLIBGAME_SETTINGS", "RAYLIBGAME_SHADOW_MAP", "RAYLIBGAME_TREE_DIST", "RAYLIBGAME_GRASS_DIST" }) SetKnobEnv(name, nullptr);
     PresetKnobs_ApplyEnv();
     EXPECT_EQ(PresetKnob_ShadowMapSize(), 2048);
     EXPECT_FLOAT_EQ(kTreeDrawDistance, tree);
@@ -72,6 +74,7 @@ TEST(PresetKnobs, EnvSetsShadowMapAndDrawDistances) {
     EXPECT_FLOAT_EQ(kTreeDrawDistance, 800.0f);
     EXPECT_FLOAT_EQ(kGrassDrawDistance, 60.0f);
     for (const char* name : { "RAYLIBGAME_SHADOW_MAP", "RAYLIBGAME_TREE_DIST", "RAYLIBGAME_GRASS_DIST" }) SetKnobEnv(name, nullptr);
+    SetKnobEnv("RAYLIBGAME_SETTINGS", was ? preset.c_str() : nullptr);
     kTreeDrawDistance = tree; kGrassDrawDistance = grass;
 }
 
