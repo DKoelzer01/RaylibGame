@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 class JobSystem;
@@ -174,6 +175,7 @@ public:
     int lastSettleTicks() const { return settleT; }     // the ticks the last swapped-in window was settled for
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
+    const std::vector<std::string>& lastBuildDiag() const { return buildDiag; } // diagnostic (diag/s0-walk-window-5655 only)
     int64_t sourceRateMm3s() const { return srcRate; }   // the window's inflow
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
@@ -225,6 +227,7 @@ private:
         int settleTicks = 0;          // ticks run; steady: it stopped changing in time (true where nothing had to settle)
         bool steady = true, stopped = false; // stopped: given up, the player had gone
         double ms = 0;                // the build's wall time (not sim state)
+        std::vector<std::string> diag; // diagnostic: stage times of this build
     };
     // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
     // faces' velocity.
@@ -310,6 +313,7 @@ private:
     int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
     int badX = -1, badY = -1; // the last origin whose river did not settle: not tried again before another
     double buildMs = 0, swapMs = 0;
+    std::vector<std::string> buildDiag; // diagnostic
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;

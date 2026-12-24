@@ -1,4 +1,11 @@
+#include <cstdarg>
+#include <cstdio>
+#include <ctime>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include "s0sites.h"
+#include "s0terrain.h"
 #include "s0profile.h"
 #include "jobsystem.h"
 #include "net.h"
@@ -18,6 +25,24 @@ constexpr int64_t kMaxOutletE6 = 200000; // an outlet's rating slope * 1e6
 
 uint32_t TileKey(int i, int j) { return ((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16); }
 int TileCell(int i, int j) { return (j % 16) * 16 + i % 16; }
+// diagnostic (diag/s0-walk-window-5655 only): this thread's CPU time, and a formatted line
+double CpuMs() {
+#ifdef __linux__
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (double)t.tv_sec * 1e3 + (double)t.tv_nsec * 1e-6;
+#else
+    return 0;
+#endif
+}
+std::string Fmt(const char* fmt, ...) {
+    char buf[320];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    return buf;
+}
 double MsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
@@ -137,9 +162,30 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     std::vector<Column> col((size_t)W * W);
     std::vector<Column> ch((size_t)kChunk * kChunk);
     std::vector<ExtraRock> more, extra; // a chunk's; the window's (q: window column)
+    // diagnostic: each stage's wall / this thread's CPU ms, and the pool's running jobs at its end
+    auto stageAt = start;
+    double stageCpu = CpuMs();
+    const double cpu0 = stageCpu;
+    std::string stages;
+    auto mark = [&](const char* name) {
+        const double cpu = CpuMs();
+        stages += Fmt(" %s %.1f/%.1f r%d,", name, MsSince(stageAt), cpu - stageCpu, js ? js->running() : 0);
+        stageAt = std::chrono::steady_clock::now();
+        stageCpu = cpu;
+    };
+    int chunks = 0, sampled = 0;
+    double sampledMs = 0, sampledMax = 0;
+    const long long helperRows0 = s0terrain::DiagHelperRows();
     for (int cy = oy / kChunk; cy <= (oy + W - 1) / kChunk; ++cy)
         for (int cx = ox / kChunk; cx <= (ox + W - 1) / kChunk; ++cx) {
+            const auto chunkAt = std::chrono::steady_clock::now();
             src.chunkRock(cx, cy, ch.data(), more);
+            ++chunks;
+            if (const double ms = MsSince(chunkAt); ms > 0.5) { // over a cached copy: sampled
+                ++sampled;
+                sampledMs += ms;
+                sampledMax = std::max(sampledMax, ms);
+            }
             for (const ExtraRock& r : more) {
                 const int i = cx * kChunk + r.q % kChunk - ox, j = cy * kChunk + r.q / kChunk - oy;
                 if (i >= 0 && j >= 0 && i < W && j < W) extra.push_back({ j * W + i, r.k0, r.k1 });
@@ -149,6 +195,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     col[(size_t)(j - oy) * W + (i - ox)] = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
         }
 
+    mark("source");
+    const long long helperRows = s0terrain::DiagHelperRows() - helperRows0;
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
     static const Flow out[4] = { Flow::West, Flow::East, Flow::South, Flow::North }; // by swe::Side
     static const Flow in[4] = { Flow::East, Flow::West, Flow::North, Flow::South };
@@ -340,6 +388,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         c2.edgeSlopeE6[s] = passes > 0 ? (int)std::clamp<int64_t>(root * root / 1000000, 1, kMaxOutletE6) : kMaxSlopeE6;
     }
 
+    mark("rivers");
     swe::Terrain3 rock(W, W, cfg.layers);
     b.genUm.assign((size_t)W * W, 0);
     b.trueUm.assign((size_t)W * W, 0);
@@ -382,7 +431,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
+        mark("columns");
         StartProfile(b, col, known, floor, outlets);
+        mark("profile");
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -415,9 +466,16 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     }
     b.river.assign(col.size(), 0);
     for (size_t q = 0; q < col.size(); ++q) b.river[q] = !b.wall[q] && col[q].flow != Flow::None;
+    mark("hybrid");
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
+    mark("settle");
     for (const auto& r : cut) b.h->prepareBox(r);
+    mark("boxes");
     b.ms = MsSince(start);
+    b.diag.push_back(Fmt("stages wall/cpu ms, r = pool jobs running:%s", stages.c_str()));
+    b.diag.push_back(Fmt("total %.1f ms, this thread CPU %.1f ms; chunks %d, sampled %d in %.1f ms (max %.1f), sample rows on "
+                         "helpers %lld of %d; cut boxes %zu", b.ms, CpuMs() - cpu0, chunks, sampled, sampledMs, sampledMax, helperRows,
+                         sampled * kChunk, cut.size()));
     return b;
 }
 
@@ -460,8 +518,36 @@ void Site::trySwap(int px, int py) {
 bool Site::overdue() const { return pend && h && h->tickNo() >= pend->at && h->tickNo() > dropTick; }
 
 void Site::submit() {
-    jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
+    // diagnostic: the wait in the queue, and the jobs the pool queued and finished meanwhile, by tag
+    auto tags = [](const JobSystem& js, bool done) {
+        std::array<long long, (int)JobTag::Count> n{};
+        for (int t = 0; t < (int)JobTag::Count; ++t) n[(size_t)t] = done ? js.doneOf((JobTag)t) : js.queuedOf((JobTag)t);
+        return n;
+    };
+    auto list = [](const std::array<long long, (int)JobTag::Count>& n) {
+        std::string s;
+        for (int t = 0; t < (int)JobTag::Count; ++t)
+            if (n[(size_t)t]) s += Fmt(" %s %lld,", JobTagName((JobTag)t), n[(size_t)t]);
+        return s.empty() ? std::string(" none") : s;
+    };
+    const auto asked = std::chrono::steady_clock::now();
+    const std::string atAsk = Fmt("%d running, queued:%s", jobs->running(), list(tags(*jobs, false)).c_str());
+    jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source, asked, atAsk, tags, list] {
+        const double waitMs = MsSince(asked);
+        const std::string atStart = Fmt("%d running, queued:%s", js->running(), list(tags(*js, false)).c_str());
+        const auto done0 = tags(*js, true);
         p->b = Build(c, *src, p->ox, p->oy, p->known, p->edits, p->cut, js, &p->stop);
+        auto done = tags(*js, true);
+        for (size_t t = 0; t < done.size(); ++t) done[t] -= done0[t];
+        int cpus = 0;
+#ifdef __linux__
+        cpu_set_t set;
+        if (sched_getaffinity(0, sizeof(set), &set) == 0) cpus = CPU_COUNT(&set);
+#endif
+        p->b.diag.push_back(Fmt("queue wait %.1f ms; pool %u workers on %d CPUs; at request: %s", waitMs, js->threadCount(), cpus,
+                                atAsk.c_str()));
+        p->b.diag.push_back(Fmt("at build start: %s", atStart.c_str()));
+        p->b.diag.push_back(Fmt("jobs finished during the build:%s; running at its end %d", list(done).c_str(), js->running()));
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
@@ -661,6 +747,10 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     for (const Built::Src& s : b.srcs)
         if (away[(size_t)tileOf((size_t)s.j * W + s.i)] <= kNear) { srcs.push_back(s); w.setSourceMm3s(s.i, s.j, s.rate); }
     w.setJobs(js);
+    swe::StepProf prof; // diagnostic
+    w.setProf(&prof);
+    const auto runAt = std::chrono::steady_clock::now();
+    const double runCpu = CpuMs();
     int64_t rest = 0; // the window's other river water: steady is judged on the whole window's, as in Settle
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
@@ -682,6 +772,25 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         }
         b.settleTicks += kStripBlock;
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
+    }
+    { // diagnostic
+        const double runMs = MsSince(runAt), n = (double)std::max<int64_t>(1, prof.substeps);
+        int tiles = 0;
+        for (const int d : away) tiles += d <= kNear + 1;
+        int64_t wall = 0, busy = 0, mx = 0, lag = 0, join = 0;
+        for (int k = 0; k < 5; ++k) {
+            wall += prof.wallNs[k], busy += prof.busyNs[k], mx += prof.maxPartNs[k];
+            lag += prof.startLagNs[k], join += prof.joinNs[k];
+        }
+        b.diag.push_back(Fmt("strip settle: %.1f ms (CPU %.1f), %d ticks, %d of %d tiles (%lld processed a substep), step() %.1f ms, "
+                             "rest of the loop %.1f ms", runMs, CpuMs() - runCpu, b.settleTicks, tiles, T * T,
+                             (long long)(prof.tilesProc / n), prof.stepNs * 1e-6, runMs - prof.stepNs * 1e-6));
+        b.diag.push_back(Fmt("strip passes: substeps %lld, fork-joins %lld, parts a fork-join %.1f on %.1f threads; wall %.1f ms, "
+                             "busy (all threads) %.1f, longest part %.1f, start lag %.1f, join wait %.1f; list %.1f, ledger %.1f, cfl %.1f",
+                             (long long)prof.substeps, (long long)prof.forkJoins,
+                             prof.partsRun / (double)std::max<int64_t>(1, prof.forkJoins),
+                             prof.threadsUsed / (double)std::max<int64_t>(1, prof.forkJoins), wall * 1e-6, busy * 1e-6, mx * 1e-6,
+                             lag * 1e-6, join * 1e-6, prof.buildNs * 1e-6, prof.ledgerNs * 1e-6, prof.cflNs * 1e-6));
     }
     for (size_t q = 0; q < col.size(); ++q) {
         if (b.wall[q] || away[(size_t)tileOf(q)] > kNear) continue;
@@ -917,6 +1026,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 void Site::swapIn(Built b) {
     const auto start = std::chrono::steady_clock::now();
     buildMs = b.ms;
+    buildDiag = std::move(b.diag); // diagnostic
     settleT = b.settleTicks;
     const bool moved = h != nullptr;
     const bool shifted = moved && (b.ox != ox || b.oy != oy);

@@ -129,6 +129,8 @@ Vector3 DirAt(float x, float y, float radius);
 // sandbox plane, or a rectangle under 4 x 4. deltas may be null. Only reads the field and the deltas snapshot, so it
 // runs on a job while the caller keeps the snapshot alive. The rows run on js and the caller as Build's columns do (js,
 // threads: see there); the Table is the same whatever their number.
+// diagnostic (diag/s0-walk-window-5655 only): sample rows other threads ran for the calling thread so far
+long long DiagHelperRows();
 bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why,
                   JobSystem* js = nullptr, int threads = 0);
 // Once per window: the rivers crossing its edges become sources (by rule; null: PlaceholderDischarge) and outlets.

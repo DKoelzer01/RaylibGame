@@ -7,6 +7,7 @@
 #include "voxel.h"
 #include "world.h"
 
+#include <thread>
 #include <raymath.h>
 #include <algorithm>
 #include <atomic>
@@ -61,13 +62,20 @@ Vector3 DirOf(const Table& t, float x, float y, float radius) {
 
 // fn(j) for every row j < ny, on js (null: WorldJobs()) and the caller, on `threads` threads at most (0: all), never above 8
 // (63 threads built slower than 7). Rows must write disjoint data. Background priority: must not keep WorldIdle() false.
+thread_local long long tDiagHelperRows = 0; // diagnostic: see DiagHelperRows
 void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn) {
     JobSystem& pool = js ? *js : WorldJobs();
     const int parts = std::min({ threads > 0 ? threads : (int)pool.threadCount() + 1, 8, ny });
     std::atomic<int> nextRow{ 0 };
+    std::atomic<int> helped{ 0 };
+    const std::thread::id caller = std::this_thread::get_id();
     ParallelParts(pool, parts, [&](int) {
-        for (int j; (j = nextRow.fetch_add(1)) < ny;) fn(j);
+        for (int j; (j = nextRow.fetch_add(1)) < ny;) {
+            fn(j);
+            if (std::this_thread::get_id() != caller) ++helped;
+        }
     }, kBackgroundPriority, JobTag::Other);
+    tDiagHelperRows += helped.load();
 }
 
 // Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
@@ -311,6 +319,8 @@ Rect Centred(Vector3 dir, int nx, int ny) {
     r.i0 = -nx / 2; r.j0 = -ny / 2; r.nx = nx; r.ny = ny;
     return r;
 }
+
+long long DiagHelperRows() { return tDiagHelperRows; }
 
 bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why, JobSystem* js, int threads) {
     auto no = [why](const char* s) { if (why) *why = s; return false; };

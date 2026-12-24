@@ -200,7 +200,7 @@ struct World::Sim {
     double stepMs = 0;
 
     static void DiagLine(const char* fmt, ...) {
-        char buf[256];
+        char buf[360];
         va_list args;
         va_start(args, fmt);
         std::vsnprintf(buf, sizeof(buf), fmt, args);
@@ -217,6 +217,7 @@ struct World::Sim {
         afterSwap = true;
         DiagLine("window build %d: %.1f ms, swap %.1f ms, %d ticks late at the swap", ++windowNo, site->lastBuildMs(),
                  site->lastSwapMs(), holding ? heldTicks : 0);
+        for (const std::string& l : site->lastBuildDiag()) DiagLine("window build %d: %s", windowNo, l.c_str());
         return true;
     }
 
