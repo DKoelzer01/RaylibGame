@@ -15,6 +15,7 @@
 #include "plots.h"
 #include "fluid.h"
 #include "factorywater.h"
+#include "s0world.h"
 #include "ores.h"
 #include "plantedfault.h"
 
@@ -160,11 +161,18 @@ struct BucketWait {
 static BucketWait gBucketWait;
 static bool gOffHandUse = false; // the bucket in use is the off hand's
 // Water the bucket still owes: refused pours that go back into an empty bucket, and cancelled scoops that go back to
-// where they were taken. Kept until that works (the bucket may have been moved, the player may be away). Not saved.
+// where they were taken. Kept until that works (the bucket may have been moved, the player may be away). A save cannot
+// hold it, so S0's ForSave takes it back into the window's columns (#5947).
 struct OwedWater { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
-static int gOwedBuckets = 0;
+static std::vector<std::pair<uint64_t, Vector3>> gOwedPours; // refused pours: body and place, one bucketful each
 static bool gOwedOffHand = false;
 static std::vector<OwedWater> gOwedWater;
+
+static void GiveOwedToSave(s0world::World& w) {
+    gOwedPours.erase(std::remove_if(gOwedPours.begin(), gOwedPours.end(), [&](const auto& p) { return w.GiveBack(p.first, p.second, factorywater::kUmPerM3); }), gOwedPours.end());
+    gOwedWater.erase(std::remove_if(gOwedWater.begin(), gOwedWater.end(), [&](const OwedWater& o) { return w.GiveBack(o.body, o.at, o.um); }), gOwedWater.end());
+}
+static const bool gOwedHooked = (s0world::gOwedWater = GiveOwedToSave, true);
 
 // Runs act with the off hand's `off` as the bucket in hand.
 template <class Act> static bool WithOffHand(const std::string& off, Act act) {
@@ -220,9 +228,9 @@ static bool RefillBucket() {
 }
 
 static void PayOwed() {
-    if (gOwedBuckets > 0) {
+    if (!gOwedPours.empty()) {
         const bool off = gOwedOffHand && inventory.grid()[Inventory::kOffHand].id == "bucket";
-        if (off ? WithOffHand("bucket", RefillBucket) : RefillBucket()) --gOwedBuckets;
+        if (off ? WithOffHand("bucket", RefillBucket) : RefillBucket()) gOwedPours.pop_back();
     }
     for (OwedWater& w : gOwedWater) {
         Planetoid* body = Planetoid::find(w.body);
@@ -249,7 +257,7 @@ static void PollBucket() {
         if (!(off ? WithOffHand("bucket", finish) : finish()) && um > 0) gOwedWater.push_back({ body->id, gBucketWait.at, um });
     } else if (um == 0) { // refused: the water is still the player's
         Toast("No room to pour here");
-        ++gOwedBuckets;
+        gOwedPours.push_back({ body->id, gBucketWait.at });
         gOwedOffHand = gBucketWait.offHand;
     }
     PayOwed();
@@ -1229,7 +1237,7 @@ void TerrainTool_ForgetWorld() {
     hit = TerrainHit{}; hasHit = false; digging = adding = false; gToolSphere = ToolSphereHint{}; // (#1089: never a freed body)
     hasPlant = false; plantHit = PlantHit{}; plantBody = nullptr; chopId = 0; chopWork = 0.0f;
     gBucketWait = {};
-    gOwedBuckets = 0;
+    gOwedPours.clear();
     gOwedWater.clear();
 }
 
@@ -1329,5 +1337,118 @@ TEST(S0Bucket, ACancelledScoopWaitsUntilTheWindowTakesItsWaterBack) { // (#4176)
     PollBucket();
     EXPECT_EQ(gFakePoured, factorywater::kUmPerM3);
     EXPECT_EQ(inventory.count("water_bucket"), 0);
+}
+
+namespace {
+    // (#5947) a real window: a lake, 2 m of water over the middle of a flat region
+    constexpr float kOwedR = 60000.0f;
+    struct OwedLake : s0sites::ColumnSource {
+        void chunk(int cx, int cy, s0sites::Column* out) const override {
+            for (int j = 0; j < s0sites::kChunk; ++j)
+                for (int i = 0; i < s0sites::kChunk; ++i) {
+                    const int x = cx * s0sites::kChunk + i - 256, y = cy * s0sites::kChunk + j - 256;
+                    const bool lake = x >= -10 && x < 10 && y >= -10 && y < 10;
+                    s0sites::Column c;
+                    c.bedUm = lake ? 2000000 : 5000000;
+                    c.depthUm = lake ? 2000000 : 0;
+                    out[j * s0sites::kChunk + i] = c;
+                }
+        }
+    };
+    s0world::World* gOwedWorld = nullptr;
+    int64_t OwedPour(const Planetoid& b, Vector3 at, int64_t um, uint64_t who) { return gOwedWorld->Pour(b, at, um, who); }
+    int64_t OwedScoop(const Planetoid& b, Vector3 at) { return gOwedWorld->Scoop(b, at, factorywater::kBucketReachM, factorywater::kUmPerM3, 1); }
+    int64_t OwedTip(const Planetoid& b, Vector3 at) { return gOwedWorld->Tip(b, at, factorywater::kUmPerM3, 1); }
+    const factorywater::S0Side kOwedSide = { nullptr, OwedPour, nullptr, OwedScoop, OwedTip };
+
+    struct OwedRig {
+        Planetoid body{ "owed", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kOwedR };
+        const Vector3 player{ 0, kOwedR + 6.0f, 0 }, lake{ 0.5f, kOwedR + 4.5f, -0.5f };
+        s0world::World world{ [](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+            return [](s0world::Region& r, std::string&) {
+                r.source = std::make_shared<OwedLake>();
+                r.cfg.regionNx = r.cfg.regionNy = 512;
+                r.cfg.layers = 16;
+                r.cfg.window = 64;
+                r.cfg.moveAt = 16;
+                r.floorRadius = kOwedR;
+                return true;
+            };
+        } };
+        OwedRig() {
+            body.field = std::make_shared<PlanetField>(42u, kOwedR, false);
+            TerrainTool_ForgetWorld();
+            inventory.clear();
+            gOwedWorld = &world;
+            factorywater::SetS0Side(&kOwedSide);
+            world.Step(body, player, 0.0);
+        }
+        ~OwedRig() {
+            factorywater::SetS0Side(nullptr);
+            gOwedWorld = nullptr;
+            TerrainTool_ForgetWorld();
+            inventory.clear();
+        }
+        void step() { world.Step(body, player, 0.03); world.Wait(); }
+        int64_t saved() {
+            int64_t um = 0;
+            world.ForSave([&](uint64_t, s0sites::Site& site) { um += site.totalUm(); });
+            return um;
+        }
+        // a scoop answered when there is no bucket left and no window to pour back into
+        void oweAScoop() {
+            gBucketWait = { true, true, false, body.id, lake };
+            PollBucket();
+            step();
+            world.Leave();
+            PollBucket();
+            step(); // the player is back over the region
+        }
+    };
+}
+
+TEST(S0Bucket, ASaveTakesBackAnOwedScoop) { // (#5947)
+    OwedRig rig;
+    const int64_t had = rig.world.site()->totalUm();
+    rig.oweAScoop();
+    ASSERT_EQ(rig.world.site()->totalUm(), had - factorywater::kUmPerM3) << "the bucket code holds it";
+    EXPECT_EQ(rig.saved(), had);
+    EXPECT_EQ(rig.saved(), had) << "once";
+    EXPECT_EQ(rig.world.heldUm(), 0);
+    rig.step(); // nothing left to pour
+    PollBucket();
+    rig.step();
+    EXPECT_EQ(rig.world.site()->totalUm(), had);
+}
+
+TEST(S0Bucket, ASaveTakesBackARefusedPour) { // (#5947)
+    OwedRig rig;
+    const int64_t had = rig.world.site()->totalUm(), m3 = factorywater::kUmPerM3;
+    rig.world.Pour(rig.body, rig.lake, 3000 * m3, 5); // fills the column: the tip is refused
+    gBucketWait = { true, false, false, rig.body.id, rig.lake };
+    PollBucket();
+    rig.step();
+    PollBucket(); // refused, no empty bucket to refill
+    EXPECT_EQ(rig.saved(), had + 3001 * m3);
+    EXPECT_EQ(rig.world.heldUm(), 0);
+    inventory.add("bucket", 1);
+    PollBucket();
+    EXPECT_EQ(inventory.count("water_bucket"), 0) << "the water is in the save, not owed any more";
+}
+
+TEST(S0Bucket, AnUnloadForgetsWhatTheOldWorldOwed) { // (#5947)
+    OwedRig rig;
+    const int64_t had = rig.world.site()->totalUm();
+    rig.oweAScoop();
+    TerrainTool_ForgetWorld();
+    EXPECT_EQ(rig.saved(), had - factorywater::kUmPerM3) << "not written into the next world's save";
+}
+
+TEST(S0Bucket, WaterNoRegionHasAColumnForStaysOwed) { // (#5947)
+    OwedRig rig;
+    EXPECT_FALSE(rig.world.GiveBack(rig.body.id + 1, rig.lake, 1)) << "another body";
+    EXPECT_FALSE(rig.world.GiveBack(rig.body.id, { 0, -kOwedR, 0 }, 1)) << "the far side";
+    EXPECT_FALSE(rig.world.GiveBack(rig.body.id, { 200.0f, kOwedR + 4.5f, 0 }, 1)) << "a column no window has seen";
+    EXPECT_EQ(rig.world.heldUm(), 0);
 }
 #endif

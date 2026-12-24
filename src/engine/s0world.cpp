@@ -404,6 +404,7 @@ void World::Wait() {
 void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
     for (auto& r : all) {
         Settle(*r);
+        if (gOwedWater) gOwedWater(*this); // queued in its region before that region's commands are applied below
         for (auto& [key, h] : r->hands)
             if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held);
         r->hands.clear(); // a take or scoop not applied yet is dropped: its caller asks again
@@ -438,6 +439,21 @@ void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
             fn(r->body, *sim.site);
         });
     }
+}
+
+bool World::GiveBack(uint64_t body, Vector3 at, int64_t um) {
+    static uint64_t serial = 1ull << 63; // a `who` of its own: no pump's or bucket's
+    for (auto& r : all) {
+        Point p;
+        if (r->body != body || !Place(*r, at, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)r->cfg.regionNx && p.y < (float)r->cfg.regionNy)) continue;
+        Collect(*r, true);
+        bool has = false; // of overlapping regions, one that holds the column
+        r->run->withIdleSim([&](Sim& sim) { has = sim.site->pourUm((int)p.x, (int)p.y, 0) >= 0; });
+        if (!has) continue;
+        r->queuePour(Command::Return, ++serial, p.x, p.y, um);
+        return true;
+    }
+    return false;
 }
 
 void World::Results(Own& r, const std::vector<Result>& results) {

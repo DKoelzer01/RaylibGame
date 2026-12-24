@@ -127,6 +127,9 @@ public:
     // (pours, and bucket tips not yet answered, which then count as gone in) into the nearest columns, then lends each
     // region's site. (What no column of the window takes stays in heldUm().)
     void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn);
+    // (#5947) Water that left the window and nobody can hold: back into the column of `at` (body-local) on `body` at the
+    // next step or save. false: no region has that column, nothing taken, the caller still owes it. Waits for the step.
+    bool GiveBack(uint64_t body, Vector3 at, int64_t um);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or window building
 
     // As s0spot's: false / kNotS0 where the old water decides.
@@ -193,6 +196,9 @@ private:
     uint64_t failedBody = 0;
     Vector3 failedAt{};
 };
+
+// (#5947) Asked by ForSave: hand what is owed to GiveBack and forget what it takes. The bucket's (terraintool.cpp).
+inline void (*gOwedWater)(World&) = nullptr;
 
 // ---- Game glue: the one World of the running world ----
 void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the start): no S0 round the player
