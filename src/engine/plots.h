@@ -132,10 +132,12 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
         case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
         case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator:
+        // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
+        case PartType::Piston:
             return S0Water::Wall;
         // moving, thin and carrying parts
         case PartType::WaterWheel: case PartType::Windmill: case PartType::Shaft: case PartType::GantryShaft: case PartType::Cogwheel: case PartType::LargeCogwheel:
-        case PartType::HandCrank: case PartType::Gearbox: case PartType::StressGauge: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage:
+        case PartType::HandCrank: case PartType::Gearbox: case PartType::StressGauge: case PartType::Bearing: case PartType::GantryCarriage:
         case PartType::SawHead: case PartType::Pipe: case PartType::Outlet: case PartType::Cable: case PartType::Conveyor:
             return S0Water::Open;
         // not ruled on (fences: coordinator-7's call)

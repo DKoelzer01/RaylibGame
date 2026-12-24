@@ -143,6 +143,7 @@ void Tracker::Clear() {
 } // namespace s0parts
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "rotationplot.h"
 #include "rotationsources.h"
 #include "s0spot.h"
 #include "world.h"
@@ -306,9 +307,9 @@ TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
 
 namespace {
 
-// (#6008) 48 x 16 x 8 on +Y: ground 6 m, a channel 2 m wide along x (rows 7 and 8) with its bed falling 1 cm a metre to
-// the west (4 m there), fed with 2 m^3/s near the east end and open at the west edge.
-s0spot::Inputs Channel() {
+// (#6008) 48 x 16 x 8 on +Y: ground 6 m, a channel along x (rows south to north, 1 m each) with its bed falling 1 cm a
+// metre to the west (4 m there), fed with 2 m^3/s a row near the east end and open at the west edge.
+s0spot::Inputs Channel(int south = 7, int north = 8) {
     s0spot::Inputs in = Flat();
     in.rock = swe::Terrain3(48, 16, 8);
     in.bedUm.assign(48 * 16, 6000000);
@@ -317,7 +318,7 @@ s0spot::Inputs Channel() {
     for (int j = 0; j < 16; ++j)
         for (int i = 0; i < 48; ++i) {
             const size_t q = (size_t)j * 48 + i;
-            if (j == 7 || j == 8) {
+            if (j >= south && j <= north) {
                 in.bedUm[q] = 4000000 + 10000 * i;
                 if (i == 45) in.sourceMm3s[q] = 1000000000;
             }
@@ -330,17 +331,19 @@ s0spot::Inputs Channel() {
 
 struct Race { std::vector<int64_t> waterUm; int rpm = 0; bool underwater = false; };
 
-// The channel after 150 s. PartType::Count: nothing in it. A water wheel stands in row 8, axis across the flow, its bottom
-// on the bed; any other kind is a line of four cells across the channel, on the bed.
-Race RunChannel(PartType type) {
+// A plot on the channel's bed at column x 24, y 8; its cells { 0, 0, k } run across the channel.
+Plot* OnBed(PlotSet& plots) {
+    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), kFloor + 4.24f);
+    return plots.createAt(1, at, { 0, 0, -1 });
+}
+
+// The channel of rows south to north after 150 s, with these parts on its bed.
+Race RunParts(const std::vector<Part>& parts, int south, int north) {
     Planetoid body("race", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
     body.plots = std::make_unique<PlotSet>();
-    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), kFloor + 4.24f); // x 24, y 8
-    Plot* pl = body.plots->createAt(1, at, { 0, 0, -1 });
-    if (type == PartType::WaterWheel) EXPECT_GE(pl->place(Part{ type, { -1, 0, 0 }, 0, 0 }), 0);
-    else if (type != PartType::Count)
-        for (int k = -2; k < 2; ++k) EXPECT_GE(pl->place(Part{ type, { 0, 0, k }, 0, 0 }), 0);
-    auto owned = std::make_unique<s0spot::Spot>(Channel());
+    Plot* pl = OnBed(*body.plots);
+    for (const Part& p : parts) EXPECT_GE(pl->place(p), 0);
+    auto owned = std::make_unique<s0spot::Spot>(Channel(south, north));
     s0spot::Spot& spot = *owned;
     s0spot::Install(std::move(owned), body.id);
     Settle(body, spot, 6000);
@@ -355,6 +358,16 @@ Race RunChannel(PartType type) {
     r.rpm = RotationSources::WaterWheelRpm(s.velocity, pl->north, pl->up);
     s0spot::Reset();
     return r;
+}
+
+// The 2 m channel (rows 7 and 8). PartType::Count: nothing in it. A water wheel stands in row 8, axis across the flow, its
+// bottom on the bed; any other kind is a line of four cells across the channel, on the bed.
+Race RunChannel(PartType type) {
+    std::vector<Part> parts;
+    if (type == PartType::WaterWheel) parts.push_back(Part{ type, { -1, 0, 0 }, 0, 0 });
+    else if (type != PartType::Count)
+        for (int k = -2; k < 2; ++k) parts.push_back(Part{ type, { 0, 0, k }, 0, 0 });
+    return RunParts(parts, 7, 8);
 }
 
 } // namespace
@@ -376,11 +389,41 @@ TEST(S0Parts, APipeOrAShaftDoesNotDamAChannel) {
     EXPECT_EQ(RunChannel(PartType::Shaft).waterUm, open.waterUm);
 }
 
-// (#6008) Every part kind reaches S0's rock exactly when PartS0Water does not list it as Open and a cell of it is solid.
+// (#6008) A piston across a 1 m channel (row 7: cells 0 and 1), facing +z with a cube to push, laid out as it stands
+// retracted (the cube next to its base) and extended (1 m further). Its base holds; the arm between is no cell.
+TEST(S0Parts, APistonsBaseHoldsAndItsArmDoesNot) {
+    {
+        const s0spot::Spot spot(Channel(7, 7));
+        PlotSet plots;
+        const Plot* pl = OnBed(plots);
+        for (int k = -1; k <= 2; ++k) {
+            SCOPED_TRACE(k);
+            int i, j;
+            int64_t z;
+            ASSERT_TRUE(spot.ColumnAt(pl->toBody({ 0.5f * kCellSize, 0.5f * kCellSize, (k + 0.5f) * kCellSize }), i, j, z));
+            ASSERT_EQ(j == 7, k == 0 || k == 1);
+        }
+    }
+    const auto run = [](int base, int cube) {
+        const uint8_t facing = (uint8_t)RotationPlot_OrientFor({ 0, 0, 1 });
+        return RunParts({ Part{ PartType::Piston, { 0, 0, base }, facing, 0 }, Part{ PartType::Cube, { 0, 0, cube }, 0, 0 } }, 7, 7).waterUm;
+    };
+    const std::vector<int64_t> open = RunParts({}, 7, 7).waterUm;
+    // the base in the channel
+    EXPECT_NE(run(0, 1), open);
+    EXPECT_NE(run(0, 3), open);
+    // the base in the bank: retracted, the cube is in the channel; extended, the arm spans it and the cube is in the far bank
+    EXPECT_NE(run(-1, 0), open);
+    EXPECT_EQ(run(-1, 2), open);
+}
+
+// (#6008) Every part kind with a solid cell reaches S0's rock, but those named here. The names are the test's own, so a
+// kind that changes its PartS0Water case fails it.
 TEST(S0Parts, EveryPartKindHoldsWaterAsListed) {
     const s0spot::Spot spot(Flat());
     const s0parts::Place place = [&](Vector3 l, int& i, int& j, int64_t& z) { return spot.ColumnAt(l, i, j, z); };
     std::vector<PartType> flatWalls; // listed as a wall, yet no cell holds its centre
+    std::vector<PartType> letThrough; // a solid cell, yet S0 reads no rock from it
     for (int t = 0; t < (int)PartType::Count; ++t) {
         const PartType type = (PartType)t;
         SCOPED_TRACE(PartSaveName(type));
@@ -393,9 +436,14 @@ TEST(S0Parts, EveryPartKindHoldsWaterAsListed) {
         s0parts::Tracker tracker;
         tracker.Read(&plots, place, 1000);
         const bool holds = !tracker.Next(256).empty();
-        EXPECT_EQ(holds, solid && PartS0Water(type) != S0Water::Open);
+        if (!solid) EXPECT_FALSE(holds);
+        else if (!holds) letThrough.push_back(type);
         if (PartS0Water(type) == S0Water::Wall && !solid) flatWalls.push_back(type);
     }
     EXPECT_EQ(flatWalls, (std::vector<PartType>{ PartType::ValleyRoof, PartType::Board }));
+    EXPECT_EQ(letThrough, (std::vector<PartType>{ // enum order
+        PartType::Conveyor, PartType::Cable, PartType::Pipe, PartType::Outlet, PartType::Shaft, PartType::Cogwheel,
+        PartType::LargeCogwheel, PartType::Gearbox, PartType::HandCrank, PartType::StressGauge, PartType::WaterWheel, PartType::Windmill,
+        PartType::Bearing, PartType::GantryShaft, PartType::GantryCarriage, PartType::SawHead }));
 }
 #endif
