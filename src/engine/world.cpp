@@ -10,6 +10,7 @@
 #include "ring.h"
 #include "player.h"
 #include "jobsystem.h"
+#include "utils/cputhreads.h"
 #include "utils/logger.h"
 #include "startphases.h"
 #include "worldtypes.h"
@@ -288,7 +289,7 @@ std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     std::atomic<size_t> next{ 0 };
     auto work = [&] { for (size_t i; (i = next++) < at.size();) out[i] = field->baseDensity(at[i]); };
     std::vector<std::future<void>> helpers;
-    for (unsigned t = 1; t < std::min(4u, std::thread::hardware_concurrency() / 2); ++t) helpers.push_back(std::async(std::launch::async, work));
+    for (unsigned t = 1; t < std::min(4u, (unsigned)(CpuThreads() / 2)); ++t) helpers.push_back(std::async(std::launch::async, work));
     work();
     for (std::future<void>& h : helpers) h.get();
     return out;
