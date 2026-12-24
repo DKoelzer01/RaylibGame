@@ -7300,13 +7300,14 @@ SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks, int dense
 } // namespace
 
 TEST(Factory, TheSummarySolveGivesTheSameResultsWithManyNets) {
+    // (#6057 re-pinned: less coal, and every group now reaches its cap or runs out of stone; the old rounding starved them)
     const SumGroupsRun r = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond);
-    EXPECT_EQ(r.stats, std::string("coal:0/18 sand:960/0 stone:0/480 ")) << "per-item made/used";
-    EXPECT_EQ(r.hash, 7595590832928247937ull) << "the plot's StateHash";
+    EXPECT_EQ(r.stats, std::string("coal:0/12 sand:1120/0 stone:0/560 ")) << "per-item made/used";
+    EXPECT_EQ(r.hash, 15560912957413848513ull) << "the plot's StateHash";
     // the same plot plus 6 groups with several machines and two shared chests on one net (pinned from the old AdvanceSummary: branch fix/4872-pin-old, commit e218d7f3)
     const SumGroupsRun m = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond, 6);
-    EXPECT_EQ(m.stats, std::string("coal:0/87 sand:2046/0 stone:0/1023 ")) << "per-item made/used, with the multi-machine groups";
-    EXPECT_EQ(m.hash, 5568852469726466578ull) << "the plot's StateHash, with the multi-machine groups";
+    EXPECT_EQ(m.stats, std::string("coal:0/24 sand:3100/0 stone:0/1550 ")) << "per-item made/used, with the multi-machine groups";
+    EXPECT_EQ(m.hash, 14071704781469494962ull) << "the plot's StateHash, with the multi-machine groups";
 }
 
 // (counts only the visit() calls in the solve, see RunSummaryGroups: it cannot see a quadratic loop outside visit())
