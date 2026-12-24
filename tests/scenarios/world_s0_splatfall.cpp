@@ -60,7 +60,7 @@ bool Ramp(ScenarioCtx& c) {
 }
 
 void Setup(ScenarioDef& s, bool (*ramp)(ScenarioCtx&)) {
-    s.tags = { "water" };
+    s.tags = { "water", "visual" };
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0_SPOT", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
     // RAYLIBGAME_SPLATFALL_BASE=1: the same pictures without the splats, to tell their faults from the scene's
