@@ -751,6 +751,18 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     return true;
 }
 
+bool World::River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const {
+    out = s0snap::Section{};
+    s0spot::Sample s;
+    if (!Query(body, local, s)) return false;
+    Point p;
+    const Own* r = At(body, local, p);
+    const Shot& shot = *r->shot();
+    out = s0snap::SectionAt(shot.water, p.x - (float)shot.ox, p.y - (float)shot.oy, Vector3DotProduct(dir, r->anchor.east),
+                            Vector3DotProduct(dir, r->anchor.north), backM);
+    return true;
+}
+
 int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who) {
     Point p;
     Own* r = At(body, local, p);
@@ -1117,6 +1129,10 @@ bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gW
 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
+}
+
+bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) {
+    return gWorld && gWorld->River(body, local, dir, backM, out);
 }
 
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who) {
