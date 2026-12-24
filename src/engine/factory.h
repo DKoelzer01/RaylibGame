@@ -70,6 +70,9 @@ struct MachineView {             // published per machine each tick
     float rpm = 0.0f;
     int speedPercent = 100, stressPercent = 0;
     const char* rotStatus = "";     // "Running", "Slowed", "Too slow", "Stopped", "Jammed"
+    const char* rotJam = "";        // (#1311) Rotation::JamName: why its network is jammed ("" if not)
+    int capacity = 0, demand = 0;   // (#1311) its network's SU
+    const char* rotLimit = "";      // (#5636) Rotation::LimitedName: the part whose speed limit holds the network back ("" none)
     std::string alt;                // (#2072) the alternate recipe chosen for it ("" the base recipes)
     long long depositLeft = -1;     // (#2071) a drill on a deposit: the units left in it (with its own unmined grant); -1: none
     std::string runLine;            // (#1401) an alchemy vessel's run line; the host fills it for a client's watched machine ("" none)
@@ -85,6 +88,7 @@ struct RotationView {
     int stressPercent = 0;          // demand / capacity
     int speedPercent = 100;         // the network's stress ratio: every part turns at this share of its nominal speed
     int capacity = 0, demand = 0;   // SU
+    const char* limit = "";         // (#5636) the part whose speed limit holds the network back ("" none)
 };
 
 // A cable's power network, for its look-at panel (#570): what is on it and what flowed in the last step.
@@ -107,7 +111,7 @@ struct FactoryStats {
 };
 
 // (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
-struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ };
+struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ long netGraphsBuilt = 0, netGraphsReused = 0; /* (#5439) cable networks' graphs */ long netsPatched = 0; /* (#4876) layouts whose networks were patched, not flooded again */ };
 FactoryLayoutStats& Factory_LayoutStats();
 
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
@@ -231,7 +235,11 @@ namespace Factory {
     void SetSourceRpm(uint64_t bodyId, uint32_t plotId, int part, int rpm);
     // (#1269) A rotation part's speed and its network's load (plots near the player; invalid otherwise).
     RotationView RotationAt(uint64_t bodyId, uint32_t plotId, int part);
+    // (#1311) RotationAt for the part a player looks at: a joined client has no plots of its own, so it watches the part
+    // (as View does) and reads the host's view of it (rpm unsigned; invalid until the first view arrives).
+    RotationView RotationLookAt(uint64_t bodyId, uint32_t plotId, int part);
     // (#1269) Every rotation part of a near plot: (part, signed RPM about its plot axis). Empty if none or far.
+    // (#1311) A joined client gets the host's turning parts only (SetRemoteSpeeds).
     void RotationSpeeds(uint64_t bodyId, uint32_t plotId, std::vector<std::pair<int, float>>& out);
     // (#2053) A near plot's belts as of the factory's last tick, for drawing: per line (in run id order) its run id, speed
     // and items, front first. Positions are 1/64 cell from the run's first point (beltsim.h), strictly decreasing.
@@ -243,6 +251,8 @@ namespace Factory {
     };
     // False (out emptied) when the plot is far, has no belts, or the factory hasn't ticked it yet.
     bool BeltItems(uint64_t bodyId, uint32_t plotId, BeltPlotView& out);
+    // (#3814) A joined client's replica as BeltItems gives a plot (belts, then tubes); tick is the replica's step.
+    void ReplicaItems(const BeltReplica& rep, const BeltClient& names, BeltPlotView& out);
     // (#2053) Main thread: the factory's sim-time clock in ticks: the ticks done, granted and not yet done, and the fraction
     // of the next one the game's sim time has reached. TickClock() - view.tick is how far to carry a view on (deterministic
     // under --fixed-dt; above 1 while the factory thread is a tick behind).
@@ -340,6 +350,7 @@ namespace Factory {
     void SetRemoteAnvils(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int, std::string>>& anvils); // (#3913) that plot's anvil workpieces
     void SetRemoteStalled(uint64_t bodyId, uint32_t plotId, const std::vector<int>& stalled, const std::vector<int>& unpowered); // (#3914) that plot's stalled and unpowered parts as the host sent them
     void SetRemoteWorkRates(uint64_t bodyId, uint32_t plotId, const std::vector<int>& working, const std::vector<uint8_t>& rates); // (#4211) parallel to SetRemoteWorking's list
+    void SetRemoteSpeeds(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int32_t, int32_t>>& speeds); // (#1311) that plot's turning parts: (part, signed tenths of RPM)
     // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
     // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
     // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)
@@ -369,7 +380,7 @@ namespace Factory {
 // from alchemy.txt): called once when the factory first loads its tables, after machine_recipes.txt. Set it before then.
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
-inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data, int64_t fresh)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record; #3906: fresh, as cursorSink's)
 // (#5327) Server: a player (`to`) hand-took `count` of a transmutation circle's output (TakeSlot / TakeSlotToCursor), called
 // from Factory::Sync for each take the sim performed.
 inline std::function<void(uint32_t to, const std::string& item, int count)> gFactoryCircleTaken;

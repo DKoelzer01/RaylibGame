@@ -88,8 +88,8 @@ void FarBakeTile(const std::vector<FarQuad>& quads, const FarFrame& frame, Int3 
 constexpr float kFarTileHalfDiagM = kFarTileM * 0.8660254f; // m
 
 // (#3564 B) PlotSet's far passes. The spec puts them beside PlotSet::farUpdate in plots.h; plots.h is not one of this
-// step's editable files, so they are free functions over the set, declared here and defined in plots.cpp. They read the
-// set's cache through PlotSetFarCache (plots.cpp), the same private member farUpdate keeps.
+// step's editable files, so they are free functions over the set, declared here and defined in plots.cpp. They are friends
+// of PlotSet and read the private cache farUpdate keeps.
 class PlotSet;
 class Planetoid;
 struct RenderContext;

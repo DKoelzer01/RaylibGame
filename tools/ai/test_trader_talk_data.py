@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""python3 tools/ai/test_trader_talk_data.py -- hand-written stand-in outputs, never a model.
+
+With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
+"""
+import argparse, contextlib, io, json, os, sys, tempfile, unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trader_gates as tg  # noqa: E402
+import trader_talk_data as td  # noqa: E402
+
+LINES = {"offer": ["could you let me have some %s", "what would %s cost me today friend"],
+         "accept": ["deal then, the %s at that price"], "counter": ["that is far too dear for %s, come down"],
+         "refuse": ["here, take this %s off my hands"], "question": ["what do you sell here", "any news from the road"],
+         "chat": ["good morning to you"], "offworld": ["are you a computer program"], "insult": ["you miserable old cheat"]}
+REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pick, that."])],
+           "accept": [("glad", ["Done, and take good care of it."])], "counter": [("wry", ["Not at that, friend."])],
+           "refuse": [("flat", ["That I will not do."])],
+           "question": [("warm", ["Eggs, bread, rope and more."]), ("wary", ["Quiet, though bandits stir."])],
+           "chat": [("warm", ["And a good day to you."])], "offworld": [("flat", ["I know nothing of such things."])],
+           "insult": [("stern", ["Mind your tongue at my stall."])]}
+
+
+def quiet(*argv):
+    with contextlib.redirect_stdout(io.StringIO()):
+        td.main(list(argv))
+
+
+class Data(unittest.TestCase):
+    def test_plan_is_half_trade_and_reachable(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(600, 1, sells, buys)
+        self.assertEqual(rows, td.plan_rows(600, 1, sells, buys))
+        self.assertEqual(sum(r["kind"] in td.TRADE for r in rows), len(rows) // 2)
+        for r in rows:
+            c = r["ctx"]
+            if r["kind"] not in td.TRADE:
+                self.assertEqual((c["action"], c["sells"], c["buys"]), ("talk", list(sells), list(buys)))
+                continue
+            self.assertEqual(c["side"] == "sell", (c["good"] in sells) != (r["kind"] == "refuse"))
+            self.assertEqual("count" in c, r["kind"] != "refuse")
+            if "count" in c:
+                self.assertTrue(1 <= c["count"] <= (sells if c["good"] in sells else buys)[c["good"]][1])
+
+    def test_heldout_file(self):
+        rows = td.jsonl(td.HELDOUT)
+        self.assertGreaterEqual(len(rows), 300)
+        self.assertEqual(sum(r["cat"] in td.TRADE for r in rows), len(rows) // 2)
+        self.assertEqual(len({tg.norm(r["player"]) for r in rows}), len(rows))
+        self.assertTrue(all(r["ctx"]["place"] and r["ctx"]["time"] for r in rows))
+        sells, buys = td.stock()  # the game never decides more than one deal holds
+        stock = {**sells, **buys}
+        over = [r["id"] for r in rows if "count" in r["ctx"] and not 1 <= r["ctx"]["count"] <= stock[r["ctx"]["good"]][1]]
+        self.assertEqual(over, [])
+
+    def test_check_needs_token_counts(self):
+        row = {"grammar_ok": True, "why": "", "tokens": td.MAX_TOKENS}
+        self.assertTrue(td.game_ok(row))
+        self.assertFalse(td.game_ok(dict(row, tokens=td.MAX_TOKENS + 1)))
+        del row["tokens"]
+        self.assertFalse(td.game_ok(row))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            td.main(["game", "unused", "check", "--tests", "unused"])
+
+    def test_extra_heldout_keeps_the_pass_mark_lines(self):
+        with tempfile.TemporaryDirectory() as run:
+            extra = os.path.join(run, "extra.jsonl")
+            td.write_jsonl(extra, [{"player": "an extra held out line"}])
+            first = td.jsonl(td.HELDOUT)[0]["player"]
+            seen = []
+            real, td.cmd_lines = td.cmd_lines, lambda a: seen.extend(r["player"] for f in a.heldout for r in td.jsonl(f))
+            try:
+                td.main(["lines", run, "--heldout", extra])
+            finally:
+                td.cmd_lines = real
+            self.assertIn(first, seen)
+            self.assertIn("an extra held out line", seen)
+
+    def test_pilot_lines_never_train(self):
+        """An overlapping line, exact or differing in case, punctuation and digits, is refused by lines, assemble and the gate."""
+        pilot = td.jsonl(td.PILOT)
+        self.assertEqual(len(pilot), 60)
+        self.assertEqual(sum(r["cat"] == "talk" for r in pilot), 30)
+        with tempfile.TemporaryDirectory() as run:
+            seen = []
+            real, td.cmd_lines = td.cmd_lines, lambda a: seen.extend(r["player"] for f in a.heldout for r in td.jsonl(f))
+            try:
+                td.main(["lines", run])
+            finally:
+                td.cmd_lines = real
+        for r in pilot:
+            self.assertIn(r["player"], seen)
+        held, fresh = td.index([tg.norm(s) for s in seen]), td.index([])
+        plan = {"kind": "chat", "ctx": {}}
+        for r in pilot:
+            for line in (r["player"], "  " + r["player"].upper().replace(",", "") + " !! 7"):
+                self.assertEqual(td.line_fault(plan, line, held, fresh), "near a held-out line", line)
+        line = pilot[30]["player"]
+        cases = {1: {"player": line.upper() + "!!", "cat": "chat", "ctx": {"action": "talk"}}}
+        prompts = {1: {"system": "s", "user": f"decided: talk\nthem: «{cases[1]['player']}»"}}
+        train, val = td.assemble(cases, prompts, {1: {"attempt": 0, "mood": "warm", "say": ["Fine day."]}},
+                                 [{"id": 1, "attempt": 0, "ok": True}], seen, val_share=0)
+        self.assertEqual((train, val), ([], []))
+        example = {"d": prompts[1]["user"], "history": [], "parsed": {"act": "talk", "mood": "warm", "say": ["Fine day."]},
+                   "meta": {"intent": "chat", "adversarial": None}}
+        rows, _ = tg.training_gates([example], [], tg.gate_set(td.PILOT)[0])
+        failed = {name for name, _, _, ok in rows if not ok}
+        self.assertIn("a) train/gate sets player line (turn or history): exact", failed)
+
+    def test_teacher_model_is_recorded_once(self):
+        with tempfile.TemporaryDirectory() as run:
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [])
+            t = td.Teacher(argparse.Namespace(run=run, stand_in=stand))
+            for _ in range(2):
+                t.note("pc", "teacher-x")
+            with open(os.path.join(run, "teacher-model.txt")) as f:
+                self.assertEqual(f.read(), "pc teacher-x\n")
+
+    def test_assemble_drops_heldout_unjudged_and_repeats(self):
+        cases = {i: {"player": p, "cat": "chat", "ctx": {"action": "talk"}} for i, p in
+                 enumerate(["alpha one", "bravo two", "charlie three", "delta four", "echo five", "held out line"])}
+        prompts = {i: {"system": "s", "user": f"decided: talk\nthem: «{c['player']}»"} for i, c in cases.items()}
+        replies = {i: {"attempt": 0, "mood": "warm", "say": ["Fine day."]} for i in cases}
+        judged = [{"id": i, "attempt": 0, "ok": i != 4} for i in cases]
+        train, val = td.assemble(cases, prompts, replies, judged, ["held out line"], val_share=0)
+        self.assertEqual((len(train), len(val)), (3, 0))
+        self.assertTrue(all(e["id"] not in (4, 5) and e["target"] == "warm\nFine day.\n" for e in train))
+
+    @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
+    def test_pipeline_against_the_game(self):
+        game = os.path.abspath(os.environ["TESTS"])
+        with tempfile.TemporaryDirectory() as run:
+            def read(name):
+                return td.jsonl(os.path.join(run, name))
+
+            quiet("plan", run, "--examples", "8", "--seed", "5")
+            canned, seen = [], {}
+            for p in read("plan.jsonl"):
+                i = seen[p["kind"]] = seen.get(p["kind"], -1) + 1
+                line = LINES[p["kind"]][i % len(LINES[p["kind"]])]
+                mood, say = REPLIES[p["kind"]][i % len(REPLIES[p["kind"]])]
+                line = line % p["ctx"]["good"] if "%s" in line else line
+                canned += [{"key": "lines:" + p["id"], "out": {"line": line}},
+                           {"key": "replies:" + p["id"], "out": {"mood": mood, "say": say}},
+                           {"key": "judge:" + p["id"], "out": {"ok": True}}]
+            stand = os.path.join(run, "stand-in.jsonl")
+            td.write_jsonl(stand, canned)
+            n = len(read("plan.jsonl"))
+            quiet("lines", run, "--stand-in", stand)
+            self.assertEqual(len(read("cases.jsonl")), n)
+            quiet("game", run, "prompts", "--tests", game)
+            self.assertEqual(len(read("prompts.jsonl")), n)
+            self.assertEqual([r["id"] for r in read("probe.jsonl")], [r["id"] for r in td.jsonl(td.PROBE)])
+            quiet("replies", run, "--stand-in", stand)
+            model = os.environ.get("TALK_MODEL")  # a .rbm: the replies' token counts are checked too
+            if model:
+                quiet("game", run, "check", "--tests", game, "--model", model)
+                self.assertTrue(all(r["tokens"] > 1 for r in read("checked.jsonl")))
+            else:  # no model, no token counts: run the game's other checks and stand a count in
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.cmd_game(argparse.Namespace(run=run, phase="check", tests=game, branch=None, model=None))
+                td.write_jsonl(os.path.join(run, "checked.jsonl"), [dict(r, tokens=2) for r in read("checked.jsonl")])
+            bad = [r for r in read("checked.jsonl") if not td.game_ok(r)]
+            self.assertEqual(bad, [])
+            quiet("judge", run, "--stand-in", stand)
+            quiet("assemble", run)
+            quiet("game", run, "verify", "--tests", game)
+            train, val = read("train.jsonl"), read("val.jsonl")
+            self.assertEqual(len(train) + len(val), n)
+            for e in train + val:
+                self.assertNotIn("Example,", e["system"])
+                self.assertNotIn("<think>", e["system"] + e["d"])
+            prompts = {r["id"]: (r["system"], r["user"]) for r in read("verify.jsonl")}
+            self.assertEqual(tg.prompt_differences(train + val, prompts), 0)
+            self.assertEqual(tg.rule_breaks(train + val), 0)
+            train[0]["system"] += " "
+            self.assertEqual(tg.prompt_differences(train + val, prompts), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

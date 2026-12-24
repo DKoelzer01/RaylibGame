@@ -5,6 +5,7 @@
 #include "object.h"
 #include "plots.h"
 #include "rivers.h"
+#include "s0world.h"
 #include "terraindeltas.h"
 #include "tools.h"
 #include "voxel.h"
@@ -28,6 +29,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <cstdlib>
 #include <cmath>
 #include <deque>
@@ -73,6 +75,7 @@ constexpr int kFilmThinEvery = 10; // of those passes: every 20 s their films (3
 constexpr float kPuddleDryDepth = 0.05f; // m
 long long gFilmDryScanned = 0, gFilmDrySkipped = 0; // (#4882) sleeping bricks the film-dry pass walked cell by cell / skipped on the recount's summary (publish job only)
 int gDryPasses = 0;                                 // (#1944) film-dry passes so far (every kFilmThinEvery-th thins films); tests reset it
+int gFilmDryTicks = 0;                              // fluid ticks towards the next film-dry pass
 bool gFilmDryNoSkip = false;                        // (#4882) tests: walk every brick, to compare against the skip
 std::atomic<bool> gFilmDryDue{ false }; // (#454) set by Update, taken by the next publish
 constexpr int kSubsteps = 3;           // CPU simulation steps per 50 ms (water moves a cell a step)
@@ -474,7 +477,7 @@ static float FluidGravityScale(const Planetoid& b) {
 }
 std::unordered_map<uint64_t, std::shared_ptr<const PartSolid>> partSnaps; // per body (main thread): its plots' solid cells (#391)
 
-struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; int period = 0, on = 0, offset = 0; }; // period/on/offset: a periodic source (#164); 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s); fluid = the kind; seq: a take's number
+struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; int period = 0, on = 0, offset = 0; std::function<int(Vector3)> column{}; uint64_t tag = 0; }; // period/on/offset: a periodic source (#164); 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s), 4 hand water over to S0 (column, tag); fluid = the kind; seq: a take's number
 // Takes promised but not yet in the published snapshot (#1677): Take reads the snapshot, so two takes from one small pool
 // before the next publish were both credited in full (water made from nothing). Each take reserves its amount here until
 // the step that applied it has published (cmdMx).
@@ -522,6 +525,7 @@ long long dbgDown = 0, dbgSide = 0, dbgSrc = 0, dbgLevel = 0; // tests: changes 
 // Main thread <-> job.
 std::mutex cmdMx;
 std::vector<Command> commands;
+std::vector<Fluid::Handed> handedOver; // (#4176) under cmdMx
 std::atomic<bool> running{ false };
 std::atomic<int> speed{ 1 };
 double accum = 0.0;
@@ -1286,6 +1290,34 @@ void ApplyCommand(const Command& c) {
                     for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
                         if (Brick* b = s->find(bi, bj, bk); b && b->ready) { b->ready = false; b->hashDirty = true; b->keepFill = true; b->displace = b->displace || c.m3 > 0.0f; s->pending.push_front(b); }
         }
+        return;
+    }
+    if (c.kind == 4) {
+        // (#4176) Hand-over to S0: once every brick of the body is classified (as a pour waits).
+        for (const auto& s : sites)
+            if (s->body == c.body && !s->pending.empty()) { std::lock_guard<std::mutex> lock(cmdMx); commands.push_back(c); return; }
+        std::map<int, Fluid::Handed> moved; // by column key, so the order is no hash map's
+        for (const auto& s : sites) {
+            if (s->body != c.body) continue;
+            for (const auto& kv : s->bricks) {
+                Brick& b = *kv.second;
+                if (!b.ready) continue;
+                for (int i = 0; i < B3; ++i) {
+                    if (b.fill[i] == 0 || (b.flags[i] & (kSolid | kSource | kSink)) || CellKind(b.flags[i]) != 0) continue;
+                    const Vector3 at = s->cellCentre(b.bi * B + i % B, b.bj * B + i / B % B, b.bk * B + i / (B * B));
+                    const int key = c.column(at);
+                    if (key < 0) continue;
+                    Fluid::Handed& h = moved[key];
+                    h = { c.body, c.tag, key, at, h.units + b.fill[i] };
+                    ledgerUnits[kLedgerTaken] += b.fill[i];
+                    b.fill[i] = 0;
+                    b.cpuDirty = true;
+                    Touch(&b);
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(cmdMx);
+        for (const auto& kv : moved) handedOver.push_back(kv.second);
         return;
     }
     if (c.kind == 3) {
@@ -3444,7 +3476,9 @@ void Fluid::Reset() {
     sites.clear();
     refs.clear();
     stepCount = 0;
-    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); pendingTakes.clear(); } // (#1677) no reservations into a new world
+    // The evaporation clocks too: a new world dries at the same ticks as the one before it (#5964)
+    cpuEvapTick = 0; gFilmDryTicks = 0; gDryPasses = 0; gFilmDryDue = false;
+    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); pendingTakes.clear(); handedOver.clear(); } // (#1677) no reservations into a new world
     takesApplied.clear();
     {
         std::lock_guard<std::mutex> p(pubMx);
@@ -3562,6 +3596,19 @@ float Fluid::Pour(Planetoid& body, Vector3 local, float m3, int kind) {
     std::lock_guard<std::mutex> c(cmdMx);
     commands.push_back({ 2, body.id, local, 1.0f, m3, kind });
     return m3;
+}
+
+void Fluid::HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3)> column) {
+    std::lock_guard<std::mutex> c(cmdMx);
+    Command cmd{ 4, body, {}, 0.0f, 0.0f };
+    cmd.column = std::move(column);
+    cmd.tag = tag;
+    commands.push_back(std::move(cmd));
+}
+
+std::vector<Fluid::Handed> Fluid::TakeHandedOver() {
+    std::lock_guard<std::mutex> c(cmdMx);
+    return std::exchange(handedOver, {});
 }
 
 float Fluid::PourDropped() { return (float)(pourDroppedUnits.load() * (double)WaterField::CellVolume() / 255.0); }
@@ -3886,7 +3933,15 @@ void UpdateRiverFlow() {
 // Scheduled by fluid ticks, not the wall clock (#3625): a fast or slow run, CI and lockstep then crust the same number of
 // times per simulated second (every kCrustEveryTicks = 20 ticks = 0.5 s at the nominal 40 Hz).
 static long long gCrustTicks = 0; // fluid ticks run so far (advanced in Update by the ticks each step covers)
-static void CrustLava() {
+// (#4176) Water S0 holds in the cell at `at`, at least as deep there as the film the old sim counts. false wherever S0 does
+// not answer (switch off, no window, outside it).
+static bool S0Wets(const Planetoid& body, Vector3 at, float cell) {
+    s0spot::Sample s;
+    if (!s0world::Query(body, at, s)) return false;
+    const float depth = std::min(s.surfM, s.heightM + 0.5f * cell) - std::max(s.bedM, s.heightM - 0.5f * cell);
+    return depth >= cell * (float)kindMinSpread[0] / 255.0f; // false for a dry column (surfM is NaN and stays first)
+}
+static void CrustLava(bool lockstep) {
     constexpr long long kCrustEveryTicks = 20;
     static long long nextScan = 0;
     if (gCrustTicks < nextScan) return;
@@ -3899,10 +3954,14 @@ static void CrustLava() {
     const WaterField::SnapshotPtr snap = WaterField::Current();
     std::vector<std::pair<uint64_t, Vector3>> hits;
     const float cell = WaterField::CellSize();
+    bool waited = false;
     for (const WaterField::Site& s : snap->sites) {
+        const Planetoid* body = Planetoid::find(s.body);
         for (const auto& [key, bp] : *s.bricks) {
             const WaterField::Brick* b = bp.get();
             if (!((b->kinds >> lava) & 1) || hits.size() >= kCrustPerPass) continue;
+            // (#4176) lockstep: S0's answer is then its submitted ticks, not what the workers have finished
+            if (lockstep && !waited) { s0world::Wait(); waited = true; }
             const int bi = (int)(key >> 22) - 1024, bj = (int)((key >> 11) & 2047) - 1024, bk = (int)(key & 2047) - 1024;
             for (int z = 0; z < WaterField::kBrick; ++z)
                 for (int y = 0; y < WaterField::kBrick; ++y)
@@ -3911,15 +3970,23 @@ static void CrustLava() {
                         if (b->fill[i] == 0 || (b->flags[i] & WaterField::kSolid) || WaterField::CellKind(b->flags[i]) != lava) continue;
                         const int ci = bi * WaterField::kBrick + x, cj = bj * WaterField::kBrick + y, ck = bk * WaterField::kBrick + z;
                         static const int kN[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                        const auto centre = [&](int x2, int y2, int z2) {
+                            return Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (x2 + 0.5f) * cell),
+                                   Vector3Add(Vector3Scale(s.n, (y2 + 0.5f) * cell), Vector3Scale(s.u, (z2 + 0.5f) * cell))));
+                        };
                         bool touchesWater = false;
                         for (const auto& d : kN) {
                             uint8_t f = 0, fl = 0;
-                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f >= kindMinSpread[0] && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true; // a film or speck is no water to cool it
+                            const bool have = s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl);
+                            if (have && (fl & WaterField::kSolid)) continue;
+                            if (have && f >= kindMinSpread[0] && WaterField::CellKind(fl) == 0) touchesWater = true; // a film or speck is no water to cool it
+                            // (#4176) S0's water has no cells here: asked about the neighbours that hold no other fluid
+                            // (S0 does not know the lava, so its water stands in lava cells too)
+                            else if (!touchesWater && body && !(have && f > 0 && WaterField::CellKind(fl) != 0))
+                                touchesWater = S0Wets(*body, centre(ci + d[0], cj + d[1], ck + d[2]), cell);
                         }
                         if (!touchesWater || hits.size() >= kCrustPerPass) continue;
-                        const Vector3 at = Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (ci + 0.5f) * cell),
-                                           Vector3Add(Vector3Scale(s.n, (cj + 0.5f) * cell), Vector3Scale(s.u, (ck + 0.5f) * cell))));
-                        hits.push_back({ s.body, at });
+                        hits.push_back({ s.body, centre(ci, cj, ck) });
                     }
         }
     }
@@ -3992,12 +4059,12 @@ static void LogFluidPath(FILE* out = stdout) { // (the test passes a temp file: 
 }
 
 void Fluid::Update(Scene& world, float dt, const Focus* localFocus) {
-    CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
     accum += dt;
     // RAYLIBGAME_FLUID_LOCKSTEP=1 (tests): wait for a running step instead of skipping the tick, so the water keeps the game's
     // clock however slow the step is (#747: the CPU kernel at 0.25 m ran at ~25% of real time and fronts looked stalled).
     static const bool lockstep = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
+    CrustLava(lockstep);
     LockstepForceSkips(lockstep);
     if (lockstep) {
         // Ticks on the simulation's clock (#814): accumulating frame times put them at a phase the frames before play (the
@@ -4040,9 +4107,8 @@ void Fluid::Update(Scene& world, float dt, const Focus* localFocus) {
             if (work) break;
         }
         // (#454) Every 2 s a pass dries the films in sleeping bricks (publishBrick): the job runs for it though all sleep.
-        static int filmDryTicks = 0;
         static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
-        if (!noEvap && ++filmDryTicks >= kFilmDryTicks) { filmDryTicks = 0; gFilmDryDue = true; if (!sites.empty()) work = true; }
+        if (!noEvap && ++gFilmDryTicks >= kFilmDryTicks) { gFilmDryTicks = 0; gFilmDryDue = true; if (!sites.empty()) work = true; }
         UpdateRiverFlow(); // #656
         if (!work) return;
         // Snapshot the bodies the job may touch (fields are immutable; edits are copy-on-write).
@@ -4341,7 +4407,22 @@ int Fluid::KindAt(const Planetoid& body, Vector3 local, float radius) {
 }
 
 
+// (#5990) Where S0 answers it owns the water: its columns decide there, and the old cells over them do not count.
 bool Fluid::StandingWaterNear(const Planetoid& body, Vector3 local, float range) {
+    constexpr float kBelow = 3.0f, kAbove = 1.0f, kWet = 0.0625f; // m; kWet: the old sim's f >= 64 of a 0.25 m cell
+    constexpr float kStep = 0.5f; // under S0's 1 m columns, so a turned grid misses none
+    const Vector3 up = Vector3Normalize(local);
+    const Vector3 east = Vector3Normalize(Vector3CrossProduct(fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, up));
+    const Vector3 north = Vector3CrossProduct(up, east);
+    const int n = (int)ceilf(range / kStep);
+    for (int j = -n; j <= n; ++j)
+        for (int i = -n; i <= n; ++i) {
+            s0spot::Sample s;
+            const Vector3 q = Vector3Add(local, Vector3Add(Vector3Scale(east, i * kStep), Vector3Scale(north, j * kStep)));
+            // (a dry column's surfM is NaN: the first test is false)
+            if (s0world::Query(body, q, s) && s.surfM - s.bedM >= kWet && s.surfM >= s.heightM - kBelow && s.bedM <= s.heightM + kAbove) return true;
+        }
+    const float radius = Vector3Length(local);
     const WaterField::SnapshotPtr snapNow = WaterField::Current();
     for (const WaterField::Site& s : snapNow->sites) {
         if (s.body != body.id) continue;
@@ -4354,7 +4435,8 @@ bool Fluid::StandingWaterNear(const Planetoid& body, Vector3 local, float range)
                 for (int di = -R; di <= R; di += 1) {
                     const Vector3 q = Vector3Add(local, Vector3Add(Vector3Add(Vector3Scale(s.e, di * WaterField::CellSize()), Vector3Scale(s.n, dj * WaterField::CellSize())), Vector3Scale(s.u, dk * WaterField::CellSize())));
                     uint8_t f, fl;
-                    if (PubCell(s, q, 0, f, fl) && f >= 64 && !(fl & kSolid)) return true;
+                    s0spot::Sample smp; // asked at the point's own height: S0's floor may lie over the cell
+                    if (PubCell(s, q, 0, f, fl) && f >= 64 && !(fl & kSolid) && !s0world::Query(body, Vector3Scale(Vector3Normalize(q), radius), smp)) return true;
                 }
     }
     return false;
@@ -7621,5 +7703,248 @@ TEST(Fluid, APartialTakeReturnsWhatTheKernelRemoves) {
     refs.erase(body.id);
     sites.pop_back();
     WaterField::Clear();
+}
+// (#6079) Is S0 water doubled when a world is loaded again? A generated lake (2 columns, 2 m deep) with a
+// dug channel (2 generated-dry columns) beside it, on the same ground in both sims. The old sim's kernel and S0 both run;
+// the hand-over is s0world.cpp's HandOver, step for step. Truth: S0's water is the lake's 4 m^3 plus what was poured.
+namespace {
+struct HandoverSource : s0sites::ColumnSource {
+    static bool Lake(int i, int j) { return i == 257 && (j == 257 || j == 258); }
+    static bool Channel(int i, int j) { return i == 258 && (j == 257 || j == 258); }
+    static bool Pit(int i, int j) { return i == 261 && (j == 257 || j == 258); } // dry ground the lake cannot reach
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int x = cx * s0sites::kChunk + i, y = cy * s0sites::kChunk + j;
+                s0sites::Column c;
+                c.bedUm = Lake(x, y) || Channel(x, y) || Pit(x, y) ? 1000000 : 3500000;
+                c.depthUm = Lake(x, y) ? 2000000 : 0;
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+s0world::Maker HandoverMaker() {
+    return [](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+        return [](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<HandoverSource>();
+            r.cfg.regionNx = r.cfg.regionNy = 512;
+            r.cfg.layers = 16;
+            r.cfg.window = 64;
+            r.cfg.moveAt = 16;
+            r.cfg.swapTicks = 0;
+            r.floorRadius = 60000.0f;
+            return true;
+        };
+    };
+}
+struct HandoverRig {
+    static constexpr float kR = 60000.0f;
+    Planetoid body{ "s0ho", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR };
+    const Vector3 player{ 0, kR + 6.0f, 0 };
+    Site* sp = nullptr;
+    std::unique_ptr<s0world::World> w;
+    HandoverRig() {
+        Fluid::Reset();
+        body.field = std::make_shared<PlanetField>(42u, kR, false);
+        const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+        auto site = std::make_unique<Site>();
+        sp = site.get();
+        sp->body = body.id; sp->origin = { 0, kR, 0 }; sp->e = a.east; sp->n = a.north; sp->u = a.up;
+        const Vector3 e = a.east, n = a.north;
+        FieldPtr ground = std::make_shared<ReclassField>([e, n](Vector3 p) {
+            const float x = Vector3DotProduct(p, e), y = Vector3DotProduct(p, n);
+            const bool inside = ((x > 1.0f && x < 3.0f) || (x > 5.0f && x < 6.0f)) && y > 1.0f && y < 3.0f;
+            return (p.y - 60000.0f) - (inside ? 1.0f : 3.5f);
+        });
+        auto b = std::make_unique<Brick>();
+        ReclassRig::Classify(*sp, *b, ground, false);
+        for (int z = 4; z < 12; ++z) // the lake, 1 m to 3 m: x cells 4..7 (region column 257)
+            for (int y = 4; y < 12; ++y)
+                for (int x = 4; x < 8; ++x)
+                    if (!(b->flags[Idx(x, y, z)] & kSolid)) b->fill[Idx(x, y, z)] = 255;
+        b->ready = true; b->active = true;
+        sp->bricks[Key(0, 0, 0)] = std::move(b);
+        auto dry = std::make_unique<Brick>(); // the pit's, x 4 m to 8 m
+        dry->bi = 1;
+        ReclassRig::Classify(*sp, *dry, ground, false);
+        dry->ready = true; dry->active = true;
+        sp->bricks[Key(1, 0, 0)] = std::move(dry);
+        sites.push_back(std::move(site));
+        refs[body.id] = BodyRef{};
+        refs[body.id].field = ground;
+        w = std::make_unique<s0world::World>(HandoverMaker());
+        w->Step(body, player, 0.0);
+    }
+    ~HandoverRig() { w.reset(); Fluid::Reset(); }
+    static double M3(long long units) { return (double)units * WaterField::CellVolume() / 255.0; }
+    long long S0Um() const { return w->site()->totalUm(); }
+    double S0() const { return (double)S0Um() / (double)s0spot::kUmPerM3; }
+    double S0Channel() const { return (double)(w->site()->waterUm(258, 257) + w->site()->waterUm(258, 258)) / (double)s0spot::kUmPerM3; }
+    double Old(int x0, int x1) const { // the old sim's water in x cells [x0, x1), m^3
+        long long t = 0;
+        for (const auto& kv : sp->bricks)
+            for (int i = 0; i < B3; ++i) {
+                const int x = kv.second->bi * B + i % B;
+                if (x >= x0 && x < x1) t += kv.second->fill[i];
+            }
+        return M3(t);
+    }
+    void Drain() { // the queued commands, as the next job applies them
+        std::vector<Command> cmds;
+        { std::lock_guard<std::mutex> c(cmdMx); cmds.swap(commands); }
+        for (const Command& c : cmds) ApplyCommand(c);
+    }
+    void Pour(float east, float m3) { // into the old sim only
+        ASSERT_GT(Fluid::Pour(body, Vector3Add({ 0, kR + 1.1f, 0 }, Vector3Add(Vector3Scale(sp->e, east), Vector3Scale(sp->n, 2.0f))), m3), 0.0f);
+        Drain();
+    }
+    void HandOverNow() { // s0world.cpp HandOver
+        const double unitM3 = (double)WaterField::CellVolume() / 255.0;
+        uint64_t tag = 0;
+        if (auto column = w->NewColumns(body, tag)) Fluid::HandOver(body.id, tag, std::move(column));
+        Drain();
+        for (const Fluid::Handed& h : Fluid::TakeHandedOver()) {
+            const double um = h.units * unitM3 * (double)s0spot::kUmPerM3;
+            const int64_t got = w->Receive(h.tag, h.column, um, h.body, h.at);
+            EXPECT_NEAR((double)got, um, 2.0) << "all of it taken on";
+        }
+        w->Step(body, player, 0.025);
+        w->Wait();
+        EXPECT_TRUE(w->TakeRefused().empty());
+    }
+    void Play(int ticks) { // both sims, solo
+        for (int t = 0; t < ticks; ++t) {
+            RunJob();
+            w->Step(body, player, 0.025);
+            w->Wait();
+        }
+    }
+    void SaveLoadSolo(const char* name) { // the .s0 file there and back into a new World; the old sim's state stays
+        const std::string path = (std::filesystem::temp_directory_path() / name).string();
+        s0world::Saved out, in;
+        w->Save(out);
+        ASSERT_TRUE(s0save::Save(path, out));
+        ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+        std::filesystem::remove(path);
+        w = std::make_unique<s0world::World>(HandoverMaker());
+        w->Restore(std::move(in));
+        w->Step(body, player, 0.0);
+    }
+    void Print(const char* at) const {
+        std::printf("s0handover %-28s S0 %.3f m3 (channel %.3f) | old hidden: lake cells %.3f, channel cells %.3f\n", at, S0(), S0Channel(), Old(4, 8), Old(8, 12));
+    }
+};
+} // namespace
+
+// The other side of the rule (#6079): a column in the save is S0's, dry or not, so a hosted pour into it (the pit) is dropped.
+TEST(S0Handover, AHostedPourIntoASavedDryColumnIsDropped) {
+    HandoverRig r;
+    r.HandOverNow();
+    r.Print("start");
+    EXPECT_NEAR(r.S0(), 4.0, 0.001);
+    r.SaveLoadSolo("s0ho-a.s0");
+    r.HandOverNow();
+    EXPECT_NEAR(r.S0(), 4.0, 0.001) << "a load with nothing new in the old sim";
+    const double before = r.Old(0, 32);
+    r.Pour(5.5f, 1.0f); // the hosted session: only the old sim has it
+    const double poured = r.Old(0, 32) - before;
+    ASSERT_GT(poured, 0.5);
+    r.SaveLoadSolo("s0ho-a.s0");
+    r.HandOverNow();
+    r.Print("hosted pour, solo again");
+    EXPECT_NEAR(r.S0(), 4.0, 0.001);
+    EXPECT_EQ(r.Old(0, 32), before) << "removed from the old sim too";
+}
+
+// New old water over a column S0 holds water in is dropped too (the channel has S0's water from its first tick).
+TEST(S0Handover, OldWaterOverAColumnS0HoldsIsDropped) {
+    HandoverRig r;
+    r.HandOverNow();
+    const long long truth = r.S0Um();
+    ASSERT_GT(r.S0Channel(), 0.0);
+    r.Pour(2.5f, 1.0f);
+    ASSERT_GT(r.Old(8, 12), 0.5);
+    r.SaveLoadSolo("s0ho-d.s0");
+    r.HandOverNow();
+    EXPECT_EQ(r.S0Um(), truth);
+    EXPECT_EQ(r.Old(8, 12), 0.0);
+}
+
+// The old sim's hidden copy of the lake runs into the channel as S0's does; loads (and a window dropped and taken
+// again) must not move the old one in on top.
+TEST(S0Handover, ALoadDoesNotAddTheHiddenCopyAgain) {
+    HandoverRig r;
+    r.HandOverNow(); // the first cover, before the old water has run into the channel
+    const long long truth = r.S0Um();
+    EXPECT_NEAR(r.S0(), 4.0, 0.001);
+    for (int n = 1; n <= 5; ++n) {
+        r.Play(800);
+        EXPECT_GT(r.Old(8, 12), 0.0) << "the old sim has its own copy in the channel, load " << n;
+        r.SaveLoadSolo("s0ho-b.s0");
+        r.HandOverNow();
+        r.Print("after a load");
+        EXPECT_EQ(r.S0Um(), truth) << "load " << n;
+        EXPECT_EQ(r.Old(8, 12), 0.0) << "the copy is removed, load " << n;
+        EXPECT_EQ(r.w->site()->massErrorUm(), 0);
+    }
+    r.Play(800);
+    EXPECT_GT(r.Old(8, 12), 0.0);
+    r.w->Step(r.body, { 20000.0f, HandoverRig::kR + 6.0f, 0 }, 0.0); // the window is dropped
+    uint64_t tag = 0;
+    EXPECT_FALSE(r.w->NewColumns(r.body, tag));
+    r.w->Step(r.body, r.player, 0.0);
+    r.HandOverNow();
+    EXPECT_EQ(r.S0Um(), truth) << "covered again";
+}
+
+// (#6079) Lake and channel pumped dry in S0: the old sim's copy must not come back, by a re-cover or by a load.
+TEST(S0Handover, APumpedDryChannelStaysDry) {
+    HandoverRig r;
+    r.HandOverNow();
+    r.Play(800);
+    const double copy = r.Old(8, 12);
+    ASSERT_GT(copy, 0.0);
+    r.w->ForSave([](uint64_t, s0sites::Site& s) {
+        for (int j = 225; j < 288; ++j)
+            for (int i = 225; i < 288; ++i)
+                if (const int64_t um = s.waterUm(i, j); um > 0) s.takeUm(i, j, um);
+    });
+    r.w->Step(r.body, r.player, 0.0);
+    ASSERT_EQ(r.S0Um(), 0);
+
+    r.w->Step(r.body, { 20000.0f, HandoverRig::kR + 6.0f, 0 }, 0.0); // the window is dropped
+    uint64_t tag = 0;
+    EXPECT_FALSE(r.w->NewColumns(r.body, tag));
+    r.w->Step(r.body, r.player, 0.0);
+    r.HandOverNow();
+    r.Print("pumped dry, covered again");
+    EXPECT_EQ(r.S0Um(), 0) << "covered again";
+    EXPECT_EQ(r.Old(8, 12), 0.0);
+
+    r.Pour(2.5f, 1.0f); // back in the old sim only, then a load
+    ASSERT_GT(r.Old(8, 12), 0.5);
+    r.SaveLoadSolo("s0ho-e.s0");
+    r.HandOverNow();
+    r.Print("pumped dry, loaded");
+    EXPECT_EQ(r.S0Um(), 0) << "loaded";
+    EXPECT_EQ(r.Old(8, 12), 0.0);
+}
+
+// An S0 world's first start from old water, with water standing in the dug channel: it moves in once, loads add nothing.
+TEST(S0Handover, TheFirstStartMovesOldWaterInOnce) {
+    HandoverRig r;
+    const double before = r.Old(0, 16);
+    r.Pour(2.5f, 1.0f);
+    const double poured = r.Old(0, 16) - before;
+    ASSERT_GT(poured, 0.5);
+    r.HandOverNow();
+    r.Print("first start");
+    EXPECT_NEAR(r.S0(), 4.0 + poured, 0.001);
+    const long long truth = r.S0Um();
+    for (int n = 1; n <= 5; ++n) {
+        r.SaveLoadSolo("s0ho-c.s0");
+        r.HandOverNow();
+        EXPECT_EQ(r.S0Um(), truth) << "load " << n;
+    }
 }
 #endif

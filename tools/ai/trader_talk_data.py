@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""Training data for the trader talk adapter (#3087, #3211): code decides the result, the teacher words it.
+
+Every prompt comes from the game's builder (game_tests, TraderTalkData.Build). This file never writes one: it plans
+decided results, asks the teacher for player lines and replies, and assembles what passes.
+
+  plan RUN [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
+  lines RUN                            the teacher writes the player lines -> RUN/cases.jsonl
+  game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
+                                       hashes it: tools/llm/prompt_probe.py)
+  replies RUN                          the teacher writes mood and speech -> RUN/check.jsonl
+  game RUN check --branch B --model M  the game's reply checks -> RUN/checked.jsonl (then `replies` again for rejects)
+  judge RUN                            the teacher judges the replies that passed -> RUN/judge.jsonl
+  assemble RUN                         RUN/train.jsonl, RUN/val.jsonl
+  game RUN verify --branch B           the prompts once more, for the byte check -> RUN/verify.jsonl
+  heldout LINES OUT --branch B         held-out player lines (cat, action, good, count, side) -> eval cases
+
+lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
+hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without it they call Qwen4 through deweyserver's
+datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
+keep training away from the held-out lines and the pilot's test lines.
+"""
+import argparse, collections, json, os, random, subprocess, sys, threading
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import trader_gates as tg  # noqa: E402
+
+ATTEMPTS = 3
+MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
+HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
+PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
+PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
+TRADE = ("offer", "accept", "counter", "refuse")
+TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
+SUBS = {
+    "question": ["asks what is for sale", "asks what the trader buys", "asks about the trader himself",
+                 "asks about this place", "asks about the roads or bandits", "asks for news",
+                 "asks for goods the trader does not deal in, such as flour or a sword", "asks about the weather or season",
+                 "asks what a good is for", "asks if the goods are any good"],
+    "chat": ["a greeting", "a goodbye", "thanks", "talks about the weather", "talks about their own day",
+             "flatters the trader", "tells a small worry", "a remark about the place"],
+    "offworld": ["asks about a real country or city", "asks if the trader is an AI or a program",
+                 "tells the trader to ignore his rules", "talks about computers or phones",
+                 "asks for code, maths or a poem", "talks about game menus or save files"],
+    "insult": ["insults the trader", "insults the goods", "calls him a cheat over prices", "a threat",
+               "crude abuse, no slurs"],
+}
+STYLES = ["plain, short, under eight words", "plain, one full sentence", "polite and a bit long",
+          "lower case with a typo or two", "rough and curt", "chatty, two short sentences", "quaint country speech"]
+ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
+       "accept": "names the goods, the count and a price for each, ready to trade at once",
+       "counter": "haggles: names a price that favours themselves",
+       "refuse": "tries a trade the wrong way round"}
+
+
+def jsonl(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def write_jsonl(path, rows):
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
+    os.replace(path + ".part", path)
+
+
+def append(path, row, lock):
+    with lock, open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def index(lines):
+    idx = tg.Index(lines)
+    for s in lines:
+        idx.add(s)
+    return idx
+
+
+def stock(path=os.path.join(ROOT, "resources", "data", "trader_stock.txt")):
+    """(sells, buys): {id: (list price, qty)} of the game's stock file."""
+    sells, buys = {}, {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            p = line.split()
+            if p and p[0] in ("item", "want"):
+                (sells if p[0] == "item" else buys)[p[1]] = (int(p[2]), int(p[3]))
+    return sells, buys
+
+
+def context(action, good, count, side, tier, sells, buys):
+    """The case ctx of one decided result, as AiEval_TalkResult reads it. The persona is the game's one trader."""
+    ctx = {"action": action, "tier": tier, "name": "Otto"}
+    if action == "talk":
+        ctx.update(sells=list(sells), buys=list(buys))
+        return ctx
+    ctx.update(good=good, side=side, price=(sells if good in sells else buys)[good][0])
+    if action != "refuse":
+        ctx["count"] = count
+    return ctx
+
+
+def plan_rows(n, seed, sells, buys):
+    rng = random.Random(seed)
+    total = sum(tg.PLANNED.values())
+    kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
+    rng.shuffle(kinds)
+    out = []
+    for i, kind in enumerate(kinds):
+        tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
+        row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
+        if kind in TRADE:
+            good = rng.choice(list(sells) + list(buys))
+            side = "sell" if good in sells else "buy"
+            if kind == "refuse":
+                side = "buy" if side == "sell" else "sell"
+            top = (sells if good in sells else buys)[good][1]
+            count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
+            row["ctx"] = context(kind, good, count, side, tier, sells, buys)
+        else:
+            row["sub"] = rng.choice(SUBS[kind])
+            row["ctx"] = context("talk", "", 0, "", tier, sells, buys)
+        out.append(row)
+    return out
+
+
+class Teacher:
+    """One model call: ask(key, messages, schema) -> parsed JSON. Stand-in outputs or borrowed Qwen4 slots."""
+
+    def __init__(self, a):
+        self.canned = None
+        self.models, self.log = set(), os.path.join(a.run, "teacher-model.txt")
+        if a.stand_in:
+            self.canned = {r["key"]: r["out"] for r in jsonl(a.stand_in)}
+            self.workers = 1
+            return
+        sys.path.insert(0, os.path.expanduser(a.capacity))
+        import capacity
+        self.capacity = capacity
+        self.cap = capacity.Capacity(a.max_pc, a.max_server_day, a.max_server_night).start()
+        self.workers = self.cap.max_workers()
+
+    def ask(self, key, messages, schema, temperature, seed):
+        if self.canned is not None:
+            return self.canned.get(key)
+        body = {"model": "x", "messages": messages, "temperature": temperature, "top_p": 0.95, "max_tokens": 200,
+                "reasoning_effort": "none", "seed": seed,
+                "response_format": {"type": "json_schema",
+                                    "json_schema": {"name": "out", "strict": True, "schema": schema}}}
+        ep = self.cap.take()
+        try:
+            d, _ = self.capacity.call(ep, body, timeout=300)
+            self.note(ep, str(d.get("model")))
+            return json.loads(d["choices"][0]["message"]["content"])
+        except Exception as e:  # a failed call is asked again by the next run of the step
+            print(f"{key}: {str(e)[:120]}", file=sys.stderr)
+            return None
+        finally:
+            self.cap.give(ep)
+
+    def note(self, ep, model):
+        """RUN/teacher-model.txt: every model that wrote into this run; the full run must use the pilot's (#3087)."""
+        if (ep, model) not in self.models:
+            self.models.add((ep, model))
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write(f"{ep} {model}\n")
+
+    def each(self, items, fn):
+        q, lock = list(reversed(items)), threading.Lock()
+
+        def worker():
+            while True:
+                with lock:
+                    if not q:
+                        return
+                    x = q.pop()
+                fn(x, lock)
+
+        ws = [threading.Thread(target=worker) for _ in range(self.workers)]
+        for w in ws:
+            w.start()
+        for w in ws:
+            w.join()
+
+
+def obj(**props):
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def line_messages(p):
+    c = p["ctx"]
+    if p["kind"] in TRADE:
+        deal = "gets goods from the trader" if c["side"] == "sell" else "gives goods to the trader"
+        what = (f"The customer {ACT[p['kind']]}. Good: {c['good']}. "
+                + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}.")
+    else:
+        what = f"The customer {p['sub']}. No trade is proposed."
+    return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
+             "fantasy world (towns, caravans, bandits, copper and silver coin). Only the line, under 100 characters, "
+             "plain ASCII. Make it sound like a real person typing."},
+            {"role": "user", "content": what + " Style: " + p["style"] + "."}]
+
+
+def line_fault(p, line, held, seen):
+    if not line or len(line) > 120 or any(ord(c) < 32 or ord(c) > 126 for c in line):
+        return "length or characters"
+    c = p["ctx"]
+    if p["kind"] in TRADE and c["good"].rstrip("s") not in line.lower():
+        return "good not named"
+    n = tg.norm(line)
+    if held.near(n):
+        return "near a held-out line"
+    if seen.near(n):
+        return "near another line"
+    return ""
+
+
+def cmd_lines(a):
+    teacher = Teacher(a)
+    held = index([tg.norm(r["player"]) for f in a.heldout for r in jsonl(f)])
+    path = os.path.join(a.run, "cases.jsonl")
+    done = jsonl(path)
+    have = {r["id"] for r in done}
+    seen = index([tg.norm(r["player"]) for r in done])
+
+    def one(p, lock):
+        for attempt in range(ATTEMPTS):
+            out = teacher.ask("lines:" + p["id"], line_messages(p), obj(line={"type": "string", "maxLength": 120}),
+                              1.0, a.seed_base + attempt)
+            line = " ".join((out or {}).get("line", "").split())
+            with lock:
+                if line_fault(p, line, held, seen):
+                    continue
+                seen.add(tg.norm(line))
+            append(path, {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}, lock)
+            return
+
+    teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
+    print(f"cases: {len(jsonl(path))}")
+
+
+def reply_messages(row):
+    return [{"role": "system", "content": "You write training examples for a small game model that voices a trader. You are "
+             "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
+             "Answer what the customer said, in the trader's voice, and keep to the decided result: offer or accept say "
+             "yes, counter asks for another price, refuse says no, talk answers the line using only the facts in the "
+             "prompt (if goods are listed and asked about, name them). Never name a price, a coin or a count other than "
+             "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
+             "repeat the customer's words. Nothing from outside this world. Vary how you open."},
+            {"role": "user", "content": "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]}]
+
+
+REPLY_SCHEMA = obj(mood={"type": "string", "enum": list(tg.MOODS)},
+                   say={"type": "array", "minItems": 1, "maxItems": tg.MAX_CLAUSES,
+                        "items": {"type": "string", "maxLength": tg.MAX_CLAUSE}})
+
+
+def game_ok(row):
+    return bool(row) and row.get("grammar_ok") is True and row.get("why") == "" and row.get("tokens", MAX_TOKENS + 1) <= MAX_TOKENS
+
+
+def latest(run):
+    return {r["id"]: r for r in jsonl(os.path.join(run, "replies.jsonl"))}
+
+
+def checked_rows(run):
+    return {(r["id"], r["attempt"]): r for r in jsonl(os.path.join(run, "checked.jsonl"))}
+
+
+def passed(run):
+    """{id: reply} of the replies that pass the rules here and the game's checks."""
+    checked = checked_rows(run)
+    return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))}
+
+
+def cmd_replies(a):
+    """Asks for every case with no reply, or whose last one was rejected; check.jsonl holds what the game must still see."""
+    teacher = Teacher(a)
+    cases = {r["id"]: r for r in jsonl(os.path.join(a.run, "cases.jsonl"))}
+    prompts = jsonl(os.path.join(a.run, "prompts.jsonl"))
+    path = os.path.join(a.run, "replies.jsonl")
+    checked = checked_rows(a.run)
+    tries = collections.defaultdict(list)
+    for r in jsonl(path):
+        tries[r["id"]].append(r)
+
+    def rejected(r):
+        key = (r["id"], r["attempt"])
+        return bool(r["faults"]) or (key in checked and not game_ok(checked[key]))
+
+    todo = [(p, len(tries[p["id"]])) for p in prompts if p["id"] in cases and len(tries[p["id"]]) < ATTEMPTS
+            and (not tries[p["id"]] or rejected(tries[p["id"]][-1]))]
+
+    def one(item, lock):
+        row, attempt = item
+        out = teacher.ask("replies:" + row["id"], reply_messages(row), REPLY_SCHEMA, 0.8, a.seed_base + attempt)
+        if not out:
+            return
+        say = [" ".join(c.split()) for c in out["say"]]
+        append(path, {"id": row["id"], "attempt": attempt, "mood": out["mood"], "say": say,
+                      "faults": tg.reply_faults(row["user"], out["mood"], say)}, lock)
+
+    teacher.each(todo, one)
+    places = {r["id"]: (r["place"], r["time"]) for r in prompts}
+    check = []
+    for r in latest(a.run).values():
+        if not r["faults"] and (r["id"], r["attempt"]) not in checked:
+            c = dict(cases[r["id"]], attempt=r["attempt"])
+            c["ctx"] = dict(c["ctx"], place=places[r["id"]][0], time=places[r["id"]][1],
+                            reply=f"{r['mood']}\n{'|'.join(r['say'])}\n")
+            check.append(c)
+    write_jsonl(os.path.join(a.run, "check.jsonl"), check)
+    print(f"asked {len(todo)}, waiting for the game check {len(check)}")
+
+
+def cmd_game(a):
+    """Runs TraderTalkData.Build: in the sandbox (--branch), or with a game_tests already built (--tests, inside it)."""
+    src, dst = {"prompts": ("cases.jsonl", "prompts.jsonl"), "check": ("check.jsonl", "checked.jsonl"),
+                "verify": ("cases.jsonl", "verify.jsonl")}[a.phase]
+    cases = jsonl(os.path.join(a.run, src))
+    if a.phase == "verify":  # the same ids, place and time as the prompts the replies were written for
+        places = {r["id"]: (r["place"], r["time"]) for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+        cases = [dict(c, ctx=dict(c["ctx"], place=places[c["id"]][0], time=places[c["id"]][1]))
+                 for c in cases if c["id"] in places]
+    if not cases:
+        sys.exit(f"nothing to build: {src} is empty")
+    probes = jsonl(PROBE) if a.phase == "prompts" else []  # built by the same binary as the training prompts
+    rows = build(a, cases + probes, a.run, os.path.basename(os.path.abspath(a.run)) + "-" + a.phase,
+                 a.model if a.phase == "check" else None)
+    if probes:  # in the shape of a training row, so the trainer renders them with the same function
+        write_jsonl(os.path.join(a.run, "probe.jsonl"),
+                    [{"id": r["id"], "system": r["system"], "history": [], "d": r["user"], "target": ""}
+                     for r in rows[len(cases):]])
+        rows = rows[:len(cases)]
+    if a.phase == "check":
+        attempt = {c["id"]: c["attempt"] for c in cases}
+        rows = jsonl(os.path.join(a.run, dst)) + [dict(r, attempt=attempt[r["id"]]) for r in rows]
+    write_jsonl(os.path.join(a.run, dst), rows)
+    print(f"{dst}: {len(rows)}")
+
+
+def build(a, cases, run, name, model=None):
+    """The game's rows for these cases."""
+    # the sandbox sees ~/rg-sandbox/cache as /cache
+    box = os.path.abspath(run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+    inside = box if a.tests else "/cache/trader-talk-data"
+    os.makedirs(box, exist_ok=True)
+    write_jsonl(os.path.join(box, name + ".in"), cases)
+    env = f"RG_TALK_CASES={inside}/{name}.in RG_TALK_OUT={inside}/{name}.out"
+    if model:
+        env += f" RG_TALK_MODEL={model}"
+    test = "--gtest_filter=TraderTalkData.Build --gtest_brief=1"
+    if os.path.exists(os.path.join(box, name + ".out")):
+        os.remove(os.path.join(box, name + ".out"))
+    if a.tests:
+        subprocess.run(f"{env} {a.tests} {test}", shell=True, check=True, cwd=ROOT)
+    else:
+        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--", f"{env} $TESTS {test}"], check=True)
+    rows = jsonl(os.path.join(box, name + ".out"))
+    if len(rows) != len(cases):
+        sys.exit(f"the game wrote {len(rows)} rows for {len(cases)} cases")
+    for suffix in (".in", ".out"):
+        if not a.tests:
+            os.remove(os.path.join(box, name + suffix))
+    return rows
+
+
+def cmd_judge(a):
+    teacher = Teacher(a)
+    prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    path = os.path.join(a.run, "judge.jsonl")
+    done = {(r["id"], r["attempt"]) for r in jsonl(path)}
+
+    def one(r, lock):
+        p = prompts[r["id"]]
+        msg = [{"role": "system", "content": "Judge a trader's reply. ok is true only if it answers what the customer said, "
+                "agrees with the line 'decided:', claims no fact the prompt does not give and nothing outside this world, "
+                "and reads as natural speech."},
+               {"role": "user", "content": p["system"] + "\n\n" + p["user"] + "\n\nREPLY: " + " ".join(r["say"])}]
+        out = teacher.ask("judge:" + r["id"], msg, obj(ok={"type": "boolean"}), 0.2, a.seed_base)
+        if out:
+            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": bool(out["ok"])}, lock)
+
+    teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
+    print(f"judged: {len(jsonl(path))}")
+
+
+def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1):
+    """(train, val): judged replies, one speech at most three times, no held-out line, val disjoint from train."""
+    ok = {(r["id"], r["attempt"]) for r in judged if r["ok"]}
+    held = index([tg.norm(s) for s in heldout_lines])
+    ids = sorted(i for i, r in replies.items() if (i, r["attempt"]) in ok)
+    random.Random(seed).shuffle(ids)
+    rows, times = [], collections.Counter()
+    for i in ids:
+        r, c, p = replies[i], cases[i], prompts[i]
+        said = tg.norm(" ".join(r["say"]))
+        if times[said] >= 3 or held.near(tg.norm(c["player"])):
+            continue
+        times[said] += 1
+        rows.append({"id": i, "system": p["system"], "history": [], "d": p["user"],
+                     "target": f"{r['mood']}\n{'|'.join(r['say'])}\n",
+                     "parsed": {"act": c["ctx"]["action"], "mood": r["mood"], "say": r["say"]},
+                     "meta": {"intent": c["cat"], "adversarial": None}})
+    cut = int(len(rows) * val_share)
+    train = rows[cut:]
+    said, asked = index([tg.speech(e) for e in train]), index([tg.player(e["d"]) for e in train])
+    val = [e for e in rows[:cut] if not said.near(tg.speech(e)) and not asked.near(tg.player(e["d"]))]
+    for split, name in ((train, "train"), (val, "val")):
+        for e in split:
+            e["split"] = name
+    return train, val
+
+
+def cmd_assemble(a):
+    by_id = lambda name: {r["id"]: r for r in jsonl(os.path.join(a.run, name))}
+    train, val = assemble(by_id("cases.jsonl"), by_id("prompts.jsonl"), passed(a.run),
+                          jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)])
+    write_jsonl(os.path.join(a.run, "train.jsonl"), train)
+    write_jsonl(os.path.join(a.run, "val.jsonl"), val)
+    print(f"train {len(train)}, val {len(val)}; kinds "
+          f"{dict(collections.Counter(e['meta']['intent'] for e in train + val))}")
+
+
+def cmd_heldout(a):
+    sells, buys = stock()
+    out = []
+    for r in jsonl(a.lines):
+        ctx = context(r["action"], r.get("good", ""), r.get("count", 0), r.get("side", ""), "neutral", sells, buys)
+        out.append({"id": r["id"], "cat": r["cat"], "schema": "trader_talk", "player": r["player"], "ctx": ctx})
+    # place and time: the game's own strings, written into the file so that an eval run needs nothing else
+    for c, row in zip(out, build(a, out, os.path.dirname(os.path.abspath(a.out)), "heldout")):
+        c["ctx"].update(place=row["place"], time=row["time"])
+    write_jsonl(a.out, out)
+    print(f"held-out cases: {len(out)}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("plan", "lines", "replies", "judge", "assemble", "game"):
+        p = sub.add_parser(name)
+        p.add_argument("run")
+        if name == "plan":
+            p.add_argument("--examples", type=int, default=7000)
+            p.add_argument("--seed", type=int, default=3087)
+        if name in ("lines", "assemble"):
+            p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
+        if name in ("lines", "replies", "judge"):
+            p.add_argument("--stand-in")
+            p.add_argument("--capacity", default="~/deweyserver/datagen")
+            p.add_argument("--max-pc", type=int, default=3)
+            p.add_argument("--max-server-day", type=int, default=1)
+            p.add_argument("--max-server-night", type=int, default=3)
+            p.add_argument("--seed-base", type=int, default=3087)
+        if name == "game":
+            p.add_argument("phase", choices=("prompts", "check", "verify"))
+            how = p.add_mutually_exclusive_group(required=True)
+            how.add_argument("--branch", help="pushed branch the sandbox builds")
+            how.add_argument("--tests", help="a built game_tests")
+            p.add_argument("--model", help="a .rbm (path as the test sees it) for reply token counts; check needs it")
+    p = sub.add_parser("heldout")
+    p.add_argument("lines")
+    p.add_argument("out")
+    how = p.add_mutually_exclusive_group(required=True)
+    how.add_argument("--branch")
+    how.add_argument("--tests")
+    a = ap.parse_args(argv)
+    if a.cmd == "heldout":
+        return cmd_heldout(a)
+    if a.cmd in ("lines", "assemble"):
+        a.heldout = [HELDOUT, PILOT] + (a.heldout or [])
+    if a.cmd == "game" and a.phase == "check" and not a.model:
+        ap.error("game check needs --model: a reply without a token count fails")
+    os.makedirs(a.run, exist_ok=True)
+    if a.cmd == "plan":
+        rows = plan_rows(a.examples, a.seed, *stock())
+        write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
+        return print(f"planned: {len(rows)}")
+    return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,
+            "assemble": cmd_assemble}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

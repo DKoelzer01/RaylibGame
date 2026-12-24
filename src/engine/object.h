@@ -28,6 +28,7 @@ public:
     void setUniform(int loc, const void* value, int uniformType); // the shader is already bound
     void rebind(); // (#3453) enables the material's shader again after something else drew (the height surface's tiles)
     void draw(const Mesh& mesh, const Matrix& model);
+    void drawPart(const Mesh& mesh, const Matrix& model, int first, int count); // vertices first.. of a mesh without indices
 
 private:
     const Material& material;

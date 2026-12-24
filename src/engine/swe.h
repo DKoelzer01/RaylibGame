@@ -39,6 +39,14 @@
 //   friction denominator and the velocity q / h), rounded half away from zero, so the kernel is mirror symmetric.
 // - Cube roots (h^(1/3) for Manning) come from an integer table built at start-up with integer Newton steps.
 //
+// Roofs (#6073)
+// - A column may have a lid (setLidUm). The transfers of a substep into it are scaled down together to the room left under the lid,
+//   as a giver's are to what it holds; the rest stays in the neighbours. Its own outflow of that substep is not counted as room, so
+//   a full tunnel passes water on a substep later. No pressure under the lid. A source or the sponge adds no more than fits.
+// - Only these are limited: setDepthUm and exchangeSeamUm put in what they are told (their callers count it). A column over its lid
+//   takes nothing in and drains by its faces.
+// - A grid that was never given a lid runs the same arithmetic as before, bit for bit.
+//
 // Determinism and threads
 // - A substep is five passes (face velocity, face momentum, column outflow sum, face transfer, column update). Each
 //   pass reads only what earlier passes wrote and writes disjoint data, so the parts can run on any thread in any
@@ -85,6 +93,7 @@
 // pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow. The 3D cell model and the seam to
 // it are in swe3d.h.
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -116,6 +125,7 @@ constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be
 // (#5434) The bed of a column blocked out under a 3D box: a wall for the 2D faces around it, so it must stand over any water
 // beside it. 2 km (beds are int32 um: 2147 m at most), which is also the highest real bed the tier switch hands the grid.
 constexpr int32_t kBlockedBedUm = 2000000000;
+constexpr int32_t kNoLidUm = INT32_MAX;        // (#6073) Grid::setLidUm: open to the sky
 
 struct Config {
     int nx = 0, ny = 0;          // columns along x and y
@@ -132,6 +142,9 @@ struct Config {
     bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
+    // (#5942) true: water a 3D box gives a column keeps its speed past the box (addSeamMomentum). Off: it loses part of its
+    // velocity head there, as it always did (the solver's pinned hashes)
+    bool seamKeepsHead = false;
     // (#4176 m) Sponge (relaxation zone) at open edges: off (0) by default; see Grid::applySponge. The spongeCols[side]
     // columns next to that side relax their depth and face velocities toward their own running means (time constant
     // spongeTauMs) at spongeRateE3 / 1000 per second at the edge column, falling off as ((n - d) / n)^2 with the distance
@@ -181,6 +194,7 @@ public:
 
     // ---- Set-up and edits (each wakes the tiles it touches) ----
     void setBedUm(int i, int j, int32_t bedUm);       // keeps the column's depth (volume), so its surface moves
+    void setLidUm(int i, int j, int32_t lidUm);       // (#6073) the underside of the rock over the column (same datum as the bed), or kNoLidUm
     void setDepthUm(int i, int j, int32_t depthUm);   // counted in Ledger::edits
     void fillToLevelUm(int64_t surfaceUm);            // every column: depth = max(0, level - bed). A lake at rest.
     void clearFlow();                                 // all face discharges to zero
@@ -220,6 +234,11 @@ public:
     // x0, y0 are multiples of the common tileSize; neither grid has a sponge.
     // Returns false, touching nothing, when any of that fails.
     bool crop(const Grid& o, int x0, int y0);
+    // (#4176, swe_carry.cpp) A window that moves: this fresh grid takes o's columns (i + x0, j + y0) for every own column (i, j)
+    // with keep[j * nx() + i] set (each lies in o, over the same bed): beds, depths, films' marks and clock, and the faces
+    // between two such columns with their velocity, discharge and remainder (an edge face where it is o's edge too). No
+    // source. x0, y0 may be negative. Counted in this ledger's edits; returns the um taken. See Hybrid::carry.
+    int64_t carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& keep);
     bool still() const;   // no depth, no source or sink, and no velocity or discharge on any face
 
     // ---- Stepping ----
@@ -233,6 +252,7 @@ public:
     int ny() const { return cfg.ny; }
     const Config& config() const { return cfg; }
     int32_t bedUm(int i, int j) const { return b[idx(i, j)]; }
+    int32_t lidUm(int i, int j) const { return lid.empty() ? kNoLidUm : lid[idx(i, j)]; }
     int32_t depthUm(int i, int j) const { return h[idx(i, j)]; }
     int64_t surfaceUm(int i, int j) const { return (int64_t)b[idx(i, j)] + h[idx(i, j)]; }
     // Face discharge per metre of width, 1e-9 m^2/s. qx face i (0..nx) is the west face of column i; qy face j (0..ny)
@@ -241,6 +261,8 @@ public:
     int faceRemainder(int axis, int i, int j) const { return axis == 0 ? rx[(size_t)j * (cfg.nx + 1) + i] : ry[(size_t)j * cfg.nx + i]; }
     int64_t qxE9(int i, int j) const { return qx[(size_t)j * (cfg.nx + 1) + i]; }
     int64_t qyE9(int i, int j) const { return qy[(size_t)j * cfg.nx + i]; }
+    // the velocity of one face, 1e-9 m/s (setFaceVelE9's faces)
+    int64_t faceVelE9(int axis, int i, int j) const { return axis == 0 ? ux[(size_t)j * (cfg.nx + 1) + i] : uy[(size_t)j * cfg.nx + i]; }
     // Column-centre velocity (mean of the two faces' discharge over the column depth), mm/s; 0 when dry.
     int32_t velXMmS(int i, int j) const;
     int32_t velYMmS(int i, int j) const;
@@ -278,8 +300,8 @@ public:
     // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
     size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
     size_t denseBytes() const {
-        return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t) + (rx.size() + ry.size()) * sizeof(int16_t)
-             + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size()) * sizeof(int64_t);
+        return (b.size() + h.size() + lid.size() + tx.size() + ty.size()) * sizeof(int32_t) + (rx.size() + ry.size()) * sizeof(int16_t)
+             + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size() + inSum.size()) * sizeof(int64_t);
     }
 
 private:
@@ -311,7 +333,12 @@ private:
     StepProf* prof = nullptr;
     std::vector<int64_t> partT;         // prof: per part start, end, thread
     int tilesX = 0, tilesY = 0;
+    // (#6073) what still fits under column k's lid, um (0 when it is over it); only while lid is not empty
+    int64_t roomUm(size_t k) const { return lid[k] == kNoLidUm ? INT64_MAX : std::max<int64_t>(0, (int64_t)lid[k] - b[k] - h[k]); }
     std::vector<int32_t> b, h;
+    std::vector<int32_t> lid;           // (#6073) per column, um; empty until a column gets a lid, as the next two
+    std::vector<int64_t> inSum;         // per column: sum of raw incoming transfers (scratch, only in tiles with roofT)
+    std::vector<uint8_t> roofT;         // per tile: a face it owns may lead into a column with a lid (never cleared)
     std::vector<int64_t> ux, uy;        // face velocity, 1e-9 m/s: the momentum state
     std::vector<int64_t> qx, qy;        // face discharge h_up * u, E9 (what moved last substep; pass 0 refreshes it)
     // (#4903) the momentum pass's results before the limiter (new velocity u and discharge q of each face), kept per tile

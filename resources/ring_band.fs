@@ -17,7 +17,13 @@ uniform float seed;
 
 out vec4 finalColor;
 
-float hash(float x) { return fract(sin(x * 127.1 + seed * 311.7) * 43758.5453); }
+// (#6038) An integer hash, the same on every GPU. x and seed are whole numbers.
+float hash(float x)
+{
+    uint h = uint(int(floor(x))) * 73856093u ^ uint(int(seed)) * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float vnoise(float x) { return mix(hash(floor(x)), hash(floor(x) + 1.0), smoothstep(0.0, 1.0, fract(x))); }
 
 void main()
@@ -27,7 +33,10 @@ void main()
     float inCore = smoothstep(-0.05, 0.05, core) * (1.0 - smoothstep(0.95, 1.05, core));
     float off = max(0.0, abs(r - 0.5 * (coreRadii.x + coreRadii.y)) - 0.5 * (coreRadii.y - coreRadii.x)); // m outside the rocks
     float halo = exp(-off / 18000.0);
-    float bands = 0.5 * vnoise(r / 140.0) + 0.5 * vnoise(r / 47.0 + 50.0);
+    // Each octave fades to its mean as a pixel's radial footprint nears its period (it would shimmer).
+    float px = fwidth(r);
+    float bands = 0.5 + 0.5 * (vnoise(r / 140.0) - 0.5) * (1.0 - smoothstep(0.25, 0.5, px / 140.0))
+                      + 0.5 * (vnoise(r / 47.0 + 50.0) - 0.5) * (1.0 - smoothstep(0.25, 0.5, px / 47.0));
     float density = inCore * (0.35 + 0.65 * bands) + 0.35 * halo * (0.55 + 0.45 * vnoise(r / 2500.0 + 9.0));
     float edges = smoothstep(0.0, 0.05, fragRadial) * (1.0 - smoothstep(0.95, 1.0, fragRadial));
     density *= edges;

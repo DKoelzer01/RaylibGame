@@ -115,6 +115,11 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
 - Bench and test fixes go into the bench, not the feature (adapt the test: jump, turn, lift the camera).
 - Gate any test run on the build's exit code (`cmake --build ... > log && game.exe ...`): a failed build
   plus a stale exe runs a plain game window. Never start benches while the user playtests.
+- **Minimum preset target (Planner, revertible; 2026-12-22, board 7352, #5604).** Met when, on the budget tier at -O3 with
+  `RAYLIBGAME_SETTINGS=min` as shipped, (1) the plain mean of six rows (planet, creatures-60, horizon 2 m / 200 m / 1500 m,
+  fly) is <= 28 ms and (2) every row's mean is <= 33.3 ms. p99 is reported per row (no gate). Always the same six rows
+  (`perf/planet-view,perf/creatures-60,perf/horizon-view`, `--fps 0`), three runs, box load stated. Baseline: mean 30.46 ms
+  (planet 42.17, horizon 2 m 38.40); aim for planet <= 30.
 - Perf benches: `--bench 20 --bench-fly 60` (streaming; prints "bench: streaming:" counters, frame
   percentiles and camera drift), `--bench-walk`, `--day` (mid-morning sun; seed 42 starts at night). A
   plain planet `--bench` starts 40 m above the spawn looking along the ground (`--cam` = old offset).
@@ -186,7 +191,7 @@ Every line a session reads stays in its context and is re-read on each later tur
 - Planted-failure check (#3715): `tools/ci/planted_failures.sh GAME [OUTDIR]` runs each guarded scenario twice - clean (must PASS) and with `RAYLIBGAME_PLANT=<fault>` set (must FAIL; a scenario that still passes with its fault planted guards nothing, #3435). Faults are one-line `PlantedFault(...)` branches (`src/engine/plantedfault.h`, cold call sites only). `tools/ci/test_planted_failures.sh` tests the script with stub games. Ten guarded scenarios: combat/armour-damage, factory/drill-deposit, creatures/miner-turn, fluid/lava-water, factory/rotary-pump, saves/roundtrip, terrain/mine-fragment-yield, build/multiblock-tank-parts, ui/status-bar, fluid/mass-ledger. Runner wiring (a periodic selfhosted.yml step) is not done yet.
 - `tools/cw-wait.sh [--minutes N] <job-id>...` (#2951, default 60): waits for code_worker jobs, polling every 30 s; run it with run_in_background. Exit 0 all done, 1 deadline, 2 usage.
 - `tools/delegate.sh <envelope.md> [name]` (docs/delegates/protocol.md): runs one delegate on a Qwen4 (`DELEGATE_MODEL=auto|pc|server`, #3108); the run folder holds out/REPORT.md and delegate.log; run it with run_in_background.
-- Nightly sanitizer (#3589): `tools/ci/sanitizer_run.sh` configures and builds `game_tests_san` (the ASan+UBSan unit-test target of #3526) in `build/ci-san` (override: `SAN_BUILD_DIR`) and runs it with `ASAN_OPTIONS`/`UBSAN_OPTIONS` set to `halt_on_error=1:print_stacktrace=1`, printing the exit code as a one-line summary and exiting non-zero when the suite fails. The `sanitizer` job of `.github/workflows/selfhosted.yml` runs it on the `cpu` runner label on the scheduled runs only (the nightly and weekly crons: `github.event_name == 'schedule'`), never on push or dispatch, and does not gate the `passed` job.
+- Nightly sanitizer (#3589): `tools/ci/sanitizer_run.sh` configures and builds `game_tests_san` (the ASan+UBSan unit-test target of #3526) in `build/ci-san` (override: `SAN_BUILD_DIR`) and runs it with `ASAN_OPTIONS` set to `halt_on_error=1:print_stacktrace=1` and `UBSAN_OPTIONS` to `halt_on_error=0:print_stacktrace=1` (#6018), printing the exit code as a one-line summary and exiting non-zero when the suite fails or the log holds a `runtime error:` line. The child-process tests (`*DeathTest.*` and the baked-ground golden) then run again with UBSan halting, because gtest keeps a child's stderr out of the log; so each child shows only its first UBSan finding per night. The `sanitizer` job of `.github/workflows/selfhosted.yml` runs it on the `cpu` runner label on the scheduled runs only (the nightly and weekly crons: `github.event_name == 'schedule'`), never on push or dispatch, and does not gate the `passed` job.
 
 ## Testing and machine detail (moved from CLAUDE.md, #3584)
 

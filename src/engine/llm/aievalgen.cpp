@@ -2,6 +2,7 @@
 #include "llm/aigrammar.h"
 #include "llm/llm_grammar.h"
 #include "llm/llm_sampler.h"
+#include "llm/llm_sha256.h"
 #include "llm/trader_prompt.h"
 #include <algorithm>
 #include <cctype>
@@ -90,6 +91,25 @@ TraderPromptCtx AiEval_TraderCtx(const AiJson& j) {
     return ctx;
 }
 
+// ctx of a "trader_talk" case (#3087): code's decided result, hand-fixed in the case file.
+TraderTalkResult AiEval_TalkResult(const AiJson& j) {
+    TraderTalkResult r;
+    r.action = Str(j, "action");
+    r.good = Str(j, "good");
+    r.count = Int(j, "count");
+    r.price = Int(j, "price");
+    r.traderBuys = Str(j, "side") == "buy";
+    r.place = Str(j, "place");
+    r.time = Str(j, "time");
+    for (const auto& [key, field] : {std::pair<const char*, std::string*>{"tier", &r.tier}, {"tone", &r.tone},
+             {"name", &r.name}, {"trade", &r.trade}, {"temper", &r.temper}, {"speech", &r.speech}})
+        if (j.Get(key)) *field = Str(j, key);  // absent: the builder's default
+    for (const char* key : {"sells", "buys"})
+        if (const AiJson* a = j.Get(key))
+            for (const AiJson& e : a->arr) (key[0] == 's' ? r.sells : r.buys).push_back(e.s);
+    return r;
+}
+
 namespace {
 // Lower-cased words of s (letters, digits, '_'); gaps[i] is the text before word i with its whitespace dropped.
 void SplitWords(const std::string& s, std::vector<std::string>* words, std::vector<std::string>* gaps) {
@@ -161,11 +181,15 @@ bool AiEval_PlanPromptLeak(const std::vector<LlmChatMessage>& msgs, const AiEval
     return false;
 }
 
-bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
+bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err, bool adapter) {
     ids->clear();
     if (c.schema == "layout_hints_building") {
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
         return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
+    }
+    if (c.schema == "trader_talk") {  // ctx "think" overrides kTraderTalkThinkBlock for one case (#3087)
+        const AiJson* think = c.ctx.Get("think");
+        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err, adapter);
     }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
@@ -176,12 +200,91 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
     return true;
 }
 
+std::string AiEval_HashPromptIds(const std::vector<std::vector<int32_t>>& prompts) {
+    std::string text;
+    for (const std::vector<int32_t>& ids : prompts) {
+        for (size_t i = 0; i < ids.size(); ++i) text += (i ? "," : "") + std::to_string(ids[i]);
+        text += '\n';
+    }
+    return Llm_Sha256Hex(text.data(), text.size());
+}
+
+bool AiEval_ProbeHash(const LlmTokenizer& tok, const std::string& probes, const std::string& schema, std::string* hash,
+                      std::string* err) {
+    std::vector<std::vector<int32_t>> prompts;
+    for (size_t at = 0; at < probes.size();) {
+        const size_t end = std::min(probes.find('\n', at), probes.size());
+        const std::string text = probes.substr(at, end - at);
+        at = end + 1;
+        if (text.find_first_not_of(" \t\r") == std::string::npos) continue;
+        AiEvalCase c;
+        if (!AiEval_ParseCase(text, &c, err)) return false;
+        if (c.schema != schema) continue;
+        prompts.emplace_back();
+        if (!AiEval_PromptIds(tok, c, &prompts.back(), err, true)) return false;
+    }
+    if (prompts.empty()) {
+        *err = "no probe case for " + schema;
+        return false;
+    }
+    *hash = AiEval_HashPromptIds(prompts);
+    return true;
+}
+
+bool AiEval_CheckPrompt(const LlmTokenizer& tok, const std::vector<AiEvalCase>& cases, const std::string& probes,
+                        const std::vector<uint8_t>* adapter, const std::string* record, bool allowUnchecked,
+                        std::string* line) {
+    std::set<std::string> kinds;
+    for (const AiEvalCase& c : cases) kinds.insert(c.schema.empty() ? "trade_reply" : c.schema);
+    std::string kind;
+    for (const std::string& k : kinds) kind += (kind.empty() ? "" : "+") + k;
+    const bool probed = kind == "trader_talk";  // the only kind with a data generator that writes probes
+    std::string hash, err;
+    if (probed && !AiEval_ProbeHash(tok, probes, kind, &hash, &err)) {
+        *line = "REFUSED: cannot render the prompt probe (" + std::string(kAiEvalProbePath) + "): " + err;
+        return false;
+    }
+    const std::string mine = probed ? kind + " " + hash : "none for " + kind + " cases";
+    if (adapter == nullptr) {
+        *line = mine + " (no adapter: nothing to compare)";
+        return true;
+    }
+    if (record == nullptr) {
+        *line = allowUnchecked ? mine + " (UNCHECKED: the adapter has no prompt record)"
+                               : "REFUSED: the adapter has no prompt record (<adapter>.prompt.json), so its training "
+                                 "template cannot be compared; --unchecked-prompt runs it anyway";
+        return allowUnchecked;
+    }
+    AiJson j;
+    if (!AiJson_Parse(*record, &j, &err) || j.kind != AiJson::Obj) {
+        *line = "REFUSED: the adapter's prompt record is not a JSON object";
+        return false;
+    }
+    if (Str(j, "adapter_sha256") != Llm_Sha256Hex(adapter->data(), adapter->size())) {
+        *line = "REFUSED: the prompt record belongs to another adapter file (adapter_sha256 differs)";
+        return false;
+    }
+    if (!probed || Str(j, "kind") != kind) {
+        *line = "REFUSED: the adapter was trained on " + Str(j, "kind") + " prompts, the cases are " + kind;
+        return false;
+    }
+    if (Str(j, "prompt_sha256") != hash) {
+        *line = "REFUSED: this eval's prompt differs from the trainer's template (eval " + hash + ", adapter " +
+                Str(j, "prompt_sha256") + "); rebuild llmrun from the training data's source, or fix the trainer";
+        return false;
+    }
+    *line = mine + " (matches the adapter's record)";
+    return true;
+}
+
 // 3. AiEval_GenOne — Llm_GenerateMasked's loop, inlined so the adapter can ride every forward and the timing can go.
 bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* reply, size_t* tokens, std::string* genErr) {
     std::vector<int32_t> ids;
-    if (!AiEval_PromptIds(e.tok, c, &ids, genErr)) return false;
+    if (!AiEval_PromptIds(e.tok, c, &ids, genErr, e.hasAdapter)) return false;
     LlmGrammar g;
-    if (!AiGrammar_Compile(e.schema, c.ctx, &g, genErr)) return false;
+    const bool talk = c.schema == "trader_talk";
+    if (talk ? !Gram_CompileText(AiGrammar_TalkText(), "root", &g, genErr) : !AiGrammar_Compile(e.schema, c.ctx, &g, genErr))
+        return false;
 
     const LlmModel& m = e.model;
     // Plan-hints cases run the game's serial path (#5216); the twin path can flip near-tie choices.
@@ -216,7 +319,7 @@ bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* repl
     LlmSampler s;
     Samp_Seed(&s, 0);
     std::vector<int32_t> gen;
-    for (uint32_t i = 0; i < kAiEvalMaxNew; ++i) {
+    for (uint32_t i = 0; i < (talk ? kTraderTalkMaxTokens : kAiEvalMaxNew); ++i) {
         GMask_Compute(g, e.trie, set, &allowed);
         allowed.resize(logits.size(), 0);
         int32_t next = Samp_Pick(&s, logits.data(), static_cast<int>(logits.size()), allowed.data());
@@ -476,6 +579,79 @@ TEST(AiEvalGen, TraderPromptIdsCarryCtx) {
                            true, &want, &err)) << err;
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err)) << err;
     EXPECT_EQ(got, want);
+}
+
+// A talk case's prompt ids are the builder's (#3087).
+TEST(AiEvalGen, TalkPromptIdsEqualBuilder) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k001","schema":"trader_talk","player":"two loaves","ctx":{"action":"offer","good":"bread","count":2,)"
+        R"("price":24,"side":"sell","place":"Longpit, camp","time":"day 2","think":false}})", &c, &err)) << err;
+    TraderTalkResult r;
+    r.action = "offer"; r.good = "bread"; r.count = 2; r.price = 24; r.place = "Longpit, camp"; r.time = "day 2";
+    std::vector<int32_t> want, got;
+    ASSERT_TRUE(Trader_TalkPromptIds(tok, r, "two loaves", false, &want, &err)) << err;
+    ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err)) << err;
+    EXPECT_EQ(got, want);
+    EXPECT_FALSE(Trader_TalkPromptIds(tok, r, "two loaves", true, &got, &err));  // the fixture has no think tokens
+}
+
+// The adapter runs only when its record matches the prompt this eval builds; a wrong template is refused (#3216).
+TEST(AiEvalGen, PromptCheckRefusesAWrongTemplate) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    std::ifstream in(kAiEvalProbePath, std::ios::binary);
+    ASSERT_TRUE(in.is_open()) << "the test cwd is the repo root";
+    const std::string probes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    // tools/llm/test_peft_to_rba.py pins the trainer's prompt_sha256 to the same text.
+    EXPECT_EQ(AiEval_HashPromptIds({{1, 2}, {3}}), Llm_Sha256Hex("1,2\n3\n", 6));
+
+    std::vector<AiEvalCase> talk(1), trade(1);
+    ASSERT_TRUE(AiEval_ParseCase(R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk"}})", &talk[0], &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(R"({"id":"t","player":"hello","ctx":{"items":[]}})", &trade[0], &err)) << err;
+    std::string hash;
+    ASSERT_TRUE(AiEval_ProbeHash(tok, probes, "trader_talk", &hash, &err)) << err;
+
+    // The trainer that sent the bare player line, as the void eval of #3087 did.
+    std::vector<std::vector<int32_t>> bare(1);
+    Tok_Encode(tok, "what do you sell and buy?", false, &bare[0]);
+    const std::string wrongHash = AiEval_HashPromptIds(bare);
+    ASSERT_NE(wrongHash, hash);
+
+    const std::vector<uint8_t> rba = {1, 2, 3};
+    const std::string sha = Llm_Sha256Hex(rba.data(), rba.size());
+    const auto record = [](const std::string& kind, const std::string& prompt, const std::string& adapter) {
+        return "{\"kind\":\"" + kind + "\",\"prompt_sha256\":\"" + prompt + "\",\"adapter_sha256\":\"" + adapter + "\"}";
+    };
+    const std::string good = record("trader_talk", hash, sha), wrong = record("trader_talk", wrongHash, sha),
+                      other = record("trader_talk", hash, "00"), junk = "[";
+    std::string line;
+    EXPECT_TRUE(AiEval_CheckPrompt(tok, talk, probes, &rba, &good, false, &line)) << line;
+    EXPECT_NE(line.find(hash), std::string::npos) << line;
+    for (const bool allow : {false, true}) {
+        SCOPED_TRACE(allow);
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, talk, probes, &rba, &wrong, allow, &line));
+        EXPECT_NE(line.find("differs from the trainer's template"), std::string::npos) << line;
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, talk, probes, &rba, &other, allow, &line)) << line;
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, talk, probes, &rba, &junk, allow, &line)) << line;
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, trade, probes, &rba, &good, allow, &line)) << line;
+        EXPECT_EQ(AiEval_CheckPrompt(tok, talk, probes, &rba, nullptr, allow, &line), allow) << line;
+        EXPECT_EQ(AiEval_CheckPrompt(tok, trade, probes, &rba, nullptr, allow, &line), allow) << line;
+    }
+    EXPECT_TRUE(AiEval_CheckPrompt(tok, talk, probes, nullptr, nullptr, false, &line)) << line;
+    EXPECT_TRUE(AiEval_CheckPrompt(tok, trade, "", nullptr, nullptr, false, &line)) << line;
+    EXPECT_FALSE(AiEval_CheckPrompt(tok, talk, "", nullptr, nullptr, false, &line)) << line;
 }
 
 // Guard for the s1 bug (#3216): every case scored reply 0; per-case replies must score differently.

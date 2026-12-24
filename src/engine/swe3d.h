@@ -98,7 +98,7 @@
 //   share is: the face's force counts by its open height, water wholly under the bed is not pushed and loses its momentum
 //   into the step, the step's wet side is wall in the friction. (Otherwise as before #5334, same bits.) A port also keeps its own velocity (the 2D side has no momentum on that face), so
 //   inflow from the 2D side accelerates over substeps like a 2D face does, and (a side face with a free surface) is
-//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (#4176 S0: 2D
+//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (none for falling water, #6010) (#4176 S0: 2D
 //   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
 //   surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an interior
 //   face (#4176 S0: the port's memory there pumped the 2D side into the box).
@@ -123,6 +123,7 @@
 
 #include "swe.h"
 
+#include <functional>
 #include <cstdint>
 #include <vector>
 
@@ -152,6 +153,7 @@ struct Config3 {
                                  // Courant number of about 0.447 on it (5-8 m deep, 20 x 12 columns), under cflPermille.
                                  // At or above cflPermille: no effect (the CFL as before)
     int maxSubstepUs = 25000;    // longest substep, microseconds
+    bool skipDryLayers = true;   // (#5813) compute only the layers with water in or beside them (exact: the same state)
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
                                  // off: it arrives at rest (an A/B)
@@ -189,6 +191,9 @@ public:
     // made solid, or whose rock below is opened, has no share any more.
     bool setShareUm(int i, int j, int k, int32_t shareUm);
     void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
+    // Adds (or, negative, takes; never more than the cell holds) water in one open cell, counted in edits; returns the change.
+    // Taken water takes its share of the momentum, added water comes at rest: the cell's velocity never grows.
+    int64_t editFillUm(int i, int j, int k, int64_t deltaUm);
     void setVelE9(int i, int j, int k, int axis, int64_t vE9); // the cell's water moves at v along the axis (tests)
     // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
     // holding the level partial, the rest empty. Momentum zero. A lake at rest.
@@ -202,6 +207,8 @@ public:
     // are not copied. setLedger: a box rebuilt from nothing takes the ledger its predecessor left.
     void exchangeTierUm(int i, int j, int k, int64_t deltaUm);
     void adoptState(const Cells& o, int di, int dj);
+    // (#4176, swe_carry.cpp) the velocity and the remainder of every port that o has on the same face of the same cell
+    void adoptPorts(const Cells& o, int di, int dj);
     // One column of the switch (exchangeTierUm per cell). enter: depthUm of water at velocity (u, v) into the open run of
     // layers [k0, k1) from its floor up, each cell to what it holds, what is left over the run into its last cell; returns
     // what went in (0: an empty run). leave: takes all the column's water, returns it with its horizontal momentum. A
@@ -209,12 +216,18 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
+    // no state changes). Until one of the two ran, every cell reads as unsupported
+    void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
     void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9 = 0, int64_t velYE9 = 0);
     // A port on the given face of cell (i, j, k), which must be on the box boundary on that side (k == 0 for Down).
     int addPort(int i, int j, int k, PortDir dir, int ext);
+    // (#5863) The ports and externals made anew, after the rock on the box's sides changed: make adds them (Coupled::autoPorts),
+    // and a port on a face that had one keeps its velocity and last transfer. The cells are left as they are.
+    void remakePorts(const std::function<void()>& make);
     int portCount() const { return (int)ports.size(); }
     int externalCount() const { return (int)exts.size(); }
     int64_t portTransferUm(int port) const { return ports[port].lastIn; } // last substep, + into the box
@@ -281,6 +294,9 @@ public:
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
     int awakeRows() const;            // rows of cells that changed in the last substep (0: the box is at rest)
+    // (#5813) the cells a substep computes while every row moves: per row, its lowest open layer to two above the water
+    int64_t activeCells() const;
+    int topK(int j) const { return rowTop[j]; }       // no cell of row j at or over this layer holds water
     int processedRows() const { return (int)proc.size(); } // rows the last substep computed
 
 private:
@@ -289,6 +305,7 @@ private:
     size_t fyi(int i, int j, int k) const { return ((size_t)k * (cfg.ny + 1) + j) * cfg.nx + i; }
     size_t fzi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
     bool open(int i, int j, int k) const; // inside the box and not solid
+    int64_t changeFillUm(int i, int j, int k, int64_t deltaUm); // editFillUm and exchangeTierUm, no ledger
     int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
     int32_t capAt(size_t c) const { return cap - shareAt(c); }
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
@@ -311,6 +328,7 @@ private:
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        bool down = false;     // a Down port reads it
         bool part = false;     // (#5334) its bed is not at a layer's edge
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
@@ -351,6 +369,13 @@ private:
     // is idle at any length up to d; a longer substep computes it again (rowIdleDtUs).
     std::vector<uint8_t> rowAwake;
     std::vector<int64_t> rowIdleDtUs;
+    // (#5813) see setBand. rowTopN: passCells' new tops (scratch: the rows run on the pool)
+    std::vector<int> rowTop, rowTopN, rowHi, rowLo, bandLo, bandHi;
+    std::vector<uint8_t> rowAll;
+    std::vector<std::vector<int>> rowExts;   // per row: the externals of its ports
+    void setBand(int j);
+    int wetHi(int j) const;
+    int lowestOpen(int j) const;
     std::vector<int> proc;                   // rows to compute this substep, ascending
     void wakeRow(int j) { rowAwake[j] = 1; dirtyRow(j); } // serial callers only (edits, port totals, sources)
     // (#4908) the hash caches: rowHash is valid for every row not in dirtyRows, hashMemo (the fold) while hashOk.
@@ -375,6 +400,8 @@ private:
 class Coupled {
 public:
     Coupled(Grid& g2, Cells& c3, int ox, int oy);
+    // (#4176, swe_carry.cpp) o's box with its ports as they are, over another grid: o's column (i, j) is g2's (i - x0, j - y0)
+    Coupled(Grid& g2, Cells& c3, const Coupled& o, int x0, int y0);
     // Lateral ports: every open box cell on a side face of the box, joined to the 2D column outside it (when that
     // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
     void autoPorts(bool lateral, bool down);

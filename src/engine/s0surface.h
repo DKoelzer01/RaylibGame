@@ -1,0 +1,141 @@
+#ifndef S0SURFACE_H
+#define S0SURFACE_H
+
+// (#5756) The S0 spot's water surface, from its snapshot (through a Source, below): one quad per wet 1 m column (plus the dry bank columns beside
+// them, whose ground hides it; thin water's edge over lower dry ground cuts across the corners) and a wall at each step between two, drawn with the old water's program (water.vs, water.fs),
+// which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
+// RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
+// column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
+
+#include "dvec3.h"
+#include "s0snapshot.h"
+
+#include <raylib.h>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+namespace fallstrands { struct Sheet; }
+class ChunkBatch;
+class Planetoid;
+struct RenderContext;
+namespace s0world { struct View; }
+
+namespace s0surface {
+
+constexpr float kMinDepthM = 0.02f; // shallower water is not drawn (as the old water's kSkin)
+constexpr float kJoinM = 0.5f;      // columns round a corner share its height if their surfaces are this near
+constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)
+constexpr int kTile = 8;            // columns per side of a tile, drawn nearest first
+
+// Box frame, metres. depth, velX, velY: the water round the corner.
+struct Vertex {
+    float x = 0, y = 0, z = 0;
+    float nx = 0, ny = 0, nz = 1;
+    float depth = 0, velX = 0, velY = 0;
+    float velZ = 0; // only on the water hanging from a lip
+};
+
+// (#5985) What the surface pass and the falls (space/waterfalls.cpp) draw from: one published snapshot (bed, depth,
+// velocity, drops, size) and where its box lies. It points into its filler's data: take it anew each frame.
+struct Source {
+    const s0snap::Snapshot* snap = nullptr;           // null: nothing to draw
+    const std::vector<int64_t>* groundUm = nullptr;   // the drawn ground, as Build's; null: the snapshot's beds
+    float radius = 0;                                 // the planet's: metres east and north are radius * (offset / along up)
+    float floorRadius = 0;                            // the box floor's distance from the body's centre
+    Vector3 east{}, north{}, up{};                    // body-local axes of the frame
+    double originX = 0, originY = 0;                  // the box's column (0, 0) corner, m east and north of up's direction
+    int64_t tick = 0;                                 // the snapshot's
+    uint64_t generation = 0;                          // changes when the filler's data is another one's (ticks then restart)
+    const std::vector<uint8_t>* loaded = nullptr;     // nx * ny, 0: not the filler's column, no surface, the old water stays; null: all are
+};
+
+// The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
+Source SpotSource();
+
+// (#5985) The walking window's published snapshot (s0world::View) as the pass draws it, into `out`: a column the window does
+// not simulate is dry on its ground, and the water counted under the window's floor is part of its column's depth.
+void FillWindow(const s0world::View& v, s0snap::Snapshot& out);
+// The columns of an nx x ny window the pass stands in for (Source::loaded): s0world::Cover's, the window less its outer
+// ring, and of those the loaded ones (null: all).
+std::vector<uint8_t> Covered(const std::vector<uint8_t>* loaded, int nx, int ny);
+// The window's (s0world::Active); snap null without one. Its generation has the top bit, so it is never the spot's. Main
+// thread.
+Source WindowSource();
+
+// (#5985) What the pass did with the window, for scenarios.
+struct WindowStats {
+    long frames = 0;                  // frames that drew it (EndFrame)
+    long missed = 0;                  // passes where S0 answered for the body and the window could not be drawn
+    long tiles = 0;                   // tiles of it that Pass::draw issued
+    long uploads = 0;                 // rebuilds of its mesh, on the main thread
+    double lastMs = 0, totalMs = 0, maxMs = 0; // copy, build, pack and upload of one rebuild
+    double lastMB = 0, totalMB = 0;   // sent to the GPU: the vertices drawn and the floor texture
+    size_t vertices = 0;              // of the last rebuild
+    uint64_t generation = 0;          // of the last rebuild's source
+};
+const WindowStats& Window();
+// Once a frame, after the water passes: with RAYLIBGAME_FALLS_DRAW=1 tells s0world (SetDrawn) whether the window was drawn.
+void EndFrame();
+inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
+
+// Box metres to body-local (s0spot::Spot::At's inverse for the spot's).
+DVec3 Local(const Source& src, float bx, float by, float bz);
+
+struct Mesh { // not raylib's
+    std::vector<uint8_t> drawn; // nx * ny: 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it)
+    std::vector<float> ground;  // nx * ny: the drawn ground, m above the floor of the box
+    // Triangles by tile (of kTile x kTile columns, by row): the tops, by column (j, then i), six vertices for a whole square,
+    // then six per wall. At the water's edge a drawn column's corner may be cut off and a dry column may hold a corner.
+    // Walls close each step between two neighbours' edges down to the lower one. Where a drop falls they end at the lip's
+    // bed: the front of the lip's water, over which its sheet (fallstrands.h) hangs once it has landed.
+    std::vector<Vertex> verts;
+    int walls = 0;
+    struct Tile {
+        int first = 0, top = 0, walls = 0;    // verts[first ..]: top vertices, then walls * 6
+        float x = 0, y = 0, z = 0;           // the middle of the columns with a top
+    };
+    std::vector<Tile> tiles; // with something in them
+};
+
+// groundUm as fallstrands::Build's: water is drawn on the drawn ground, so the surface meets a fall's sheet at its lip.
+// only: as Source::loaded, the columns that get geometry.
+// (#6014) The surface bends down to each lip (fallstrands::LipBend). sheets (fallstrands::Build's of s), if given: the
+// water goes on down each of them, so water.fs draws the fall's start as the river's, and their lips get no front wall.
+Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only = nullptr,
+           const std::vector<fallstrands::Sheet>* sheets = nullptr);
+Mesh Build(const Source& src, const std::vector<fallstrands::Sheet>* sheets = nullptr); // src.snap not null
+
+// water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
+// decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
+std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::vector<uint8_t>* loaded = nullptr); // as Source's
+
+// The part of one water pass of one body that is S0's: the test spot's box, else (#5985) the walking window's. While it lives the water programs leave the old water out over the
+// whole box; nothing is touched when there is nothing to draw (switch off, no spot or window, another body, a dry box).
+class Pass {
+public:
+    Pass(const Planetoid& body, const RenderContext& ctx);
+    ~Pass();
+    Pass(const Pass&) = delete;
+    Pass& operator=(const Pass&) = delete;
+    // With the water material's program bound by batch: the tiles not drawn yet whose middle is within sqrt(d2) of the camera
+    // (render space), nearest first. The stencil gives a pixel to the first water drawn there.
+    void draw(const RenderContext& ctx, ChunkBatch& batch, float d2);
+    bool window() const { return active && isWindow; } // it draws the walking window, and does its leave-out
+    float nextDist2() const { return next < order.size() ? order[next].first : 3e38f; } // of the next tile; 3e38: none left
+
+private:
+    void hide(const RenderContext& ctx, int on) const;
+    const Planetoid& body;
+    const RenderContext& ctx;
+    Source src; // of this pass
+    bool active = false;
+    bool isWindow = false;
+    std::vector<std::pair<float, int>> order; // distance^2, tile; from next on not drawn yet
+    size_t next = 0;
+    Matrix model{};
+};
+
+} // namespace s0surface
+
+#endif

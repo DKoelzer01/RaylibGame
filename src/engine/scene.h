@@ -51,7 +51,7 @@ extern bool benchMode; // true in --bench runs: no input-driven camera, scripted
 void Scene_SetShadowQuality(int quality);
 int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
-// (#4881) "Minimal", below Low (not in the menu yet): no sun shadow maps at all; the shaders gate the sun by the sky terms
+// (#4881) "Minimal", below Low (settings.shadowQuality -1, #5604): no sun shadow maps at all; the shaders gate the sun by the sky terms
 // instead (shadow.glsl sunGate). RAYLIBGAME_SHADOWS_MINIMAL=1 starts in it.
 // Known limits, accepted for this lowest level (board #6811): a low sun under an open-sided roof reads as plain shade (the
 // flags look straight up, where High's maps light the blocks); paler streaks near the top of a dug shaft's walls (a guess:
@@ -104,6 +104,7 @@ class Scene {
         HotShader farSphere{ "resources/farsphere.vs", "resources/farsphere.fs" };
         HotShader parts{ "resources/parts.vs", "resources/parts.fs" };
         HotShader atmosphereShader{ "resources/skybox.vs", "resources/atmosphere.fs" };
+        HotShader skyHalfShader{ "resources/skybox.vs", "resources/skyhalf.fs" }; // (#4884) loaded only with RAYLIBGAME_SKY_HALF
         Material waterMaterial{};
         Model atmosphereDome{};       // a cube like the skybox, drawn over it with the atmosphere shader
 
@@ -209,6 +210,10 @@ class Scene {
         Object rootObject;
 
         Scene(std::string name, bool isActive = false);
+        // (#3560) For unit tests: the members' own initializers only, no shaders, meshes or GL. Never destroy such a
+        // Scene: ~Scene unloads GPU objects.
+        struct NoGpu {};
+        explicit Scene(NoGpu) : isActive(false), rootObject("root", "root", {}, {}, WHITE, 1.0f) {}
         virtual ~Scene();
         // Loads the planetoid textures (only the world scene needs them).
         void loadTerrainTextures();

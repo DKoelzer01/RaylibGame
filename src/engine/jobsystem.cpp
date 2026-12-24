@@ -45,6 +45,10 @@ const char* JobTagName(JobTag t) {
 
 static thread_local JobTag tNextTag = JobTag::Other;
 void JobSystem::tagNext(JobTag t) { tNextTag = t; }
+static thread_local bool tBackgroundJob = false; // set per job by workerLoop
+bool JobSystem::inBackgroundJob() { return tBackgroundJob; }
+JobSystem::BackgroundScope::BackgroundScope() : was(tBackgroundJob) { tBackgroundJob = true; }
+JobSystem::BackgroundScope::~BackgroundScope() { tBackgroundJob = was; }
 
 void JobSystem::submit(float priority, std::function<void()> fn, bool background, JobTag tag) {
     if (tag == JobTag::Other) tag = tNextTag;
@@ -90,6 +94,7 @@ void JobSystem::workerLoop() {
             jobs.pop();
             active++; // under the lock, so idle() never sees queued==0 && running==0 mid-handoff
         }
+        tBackgroundJob = !fg;
         fn();
         ++finished; // before active drops: done + queued + running never dips mid-handoff
         active--;
@@ -120,6 +125,42 @@ TEST(JobSystem, ParallelPartsFromInsideAJobWithOneWorker) {
 }
 
 // Helpers dropped before they start (unloadWorld's clearQueued): the caller runs their parts.
+TEST(JobSystem, ParallelPartsOfABackgroundJobStayBackground) {
+    std::atomic<int> foregroundSeen{ 0 }, parts{ 0 };
+    std::atomic<bool> done{ false };
+    { // one worker: the helpers stay queued while the job runs
+        JobSystem js(1);
+        js.submit(1.0f, [&] {
+            ParallelParts(js, 4, [&](int) { ++parts; if (!js.foregroundIdle()) ++foregroundSeen; }, 0.0f, JobTag::Other);
+            done.store(true);
+        }, true);
+        while (!done.load()) std::this_thread::yield();
+    }
+    EXPECT_EQ(parts.load(), 4);
+    EXPECT_EQ(foregroundSeen.load(), 0);
+    { // two workers, one part each: what the helper's part fans out is background too
+        JobSystem js(2);
+        std::atomic<int> arrived{ 0 };
+        done.store(false);
+        js.submit(1.0f, [&] {
+            ParallelParts(js, 2, [&](int) {
+                ++arrived;
+                while (arrived.load() < 2) std::this_thread::yield();
+                ParallelParts(js, 4, [&](int) { if (!js.foregroundIdle()) ++foregroundSeen; }, 0.0f, JobTag::Other);
+            }, 0.0f, JobTag::Other);
+            done.store(true);
+        }, true);
+        while (!done.load()) std::this_thread::yield();
+    }
+    EXPECT_EQ(foregroundSeen.load(), 0);
+    // from a thread that runs no background job the helpers are foreground, as before
+    JobSystem js(1);
+    std::atomic<bool> release{ false };
+    js.submit(1.0f, [&] { while (!release.load()) std::this_thread::yield(); }, true);
+    ParallelParts(js, 2, [&](int) { EXPECT_FALSE(js.foregroundIdle()); }, 0.0f, JobTag::Other);
+    release.store(true);
+}
+
 TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
     JobSystem js(1);
     std::atomic<bool> release{ false };
@@ -215,6 +256,14 @@ TEST(JobSystem, CpuThreadsCapsWorkerCount) {
 
 // (#4089 follow-up) The play loading budget scale is pure: pin the values main.cpp multiplies into
 // the 20 s / 90 s budgets.
+TEST(CpuThreads, ReadsACgroupCpuQuota) { // (#2824)
+    EXPECT_EQ(CpuQuotaCpus("600000 100000\n"), 6);
+    EXPECT_EQ(CpuQuotaCpus("150000 100000"), 2) << "a part of a CPU rounds up";
+    EXPECT_EQ(CpuQuotaCpus("50000 100000"), 1);
+    EXPECT_EQ(CpuQuotaCpus("max 100000"), 0) << "no limit";
+    EXPECT_EQ(CpuQuotaCpus(""), 0) << "no cgroup file";
+}
+
 TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
     EXPECT_DOUBLE_EQ(LoadBudgetScale(1), 8.0);
     EXPECT_DOUBLE_EQ(LoadBudgetScale(2), 4.0);
@@ -242,7 +291,7 @@ TEST(LoadBudgetScale, KeepsTheRingBudgetAfterTheRingCompletes) {
 // because the caller pulls its parts itself.
 TEST(JobSystem, PreloadFanOutWithThreeWorkers) {
     JobSystem js(3); // the worker count CpuThreads() 4 makes (the pool leaves one thread for main)
-    js.setBackgroundFrom(1e7f); // kBackgroundPriority in world.cpp: ring builds are background (#296)
+    js.setBackgroundFrom(1e7f); // kBackgroundPriority in world.h: ring builds are background (#296)
     constexpr int kRings = 6; // more ring builds in flight than workers
     constexpr int kParts = 8;
     std::atomic<int> partsDone{ 0 }, ringsDone{ 0 };

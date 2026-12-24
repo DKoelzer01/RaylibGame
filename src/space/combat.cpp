@@ -814,6 +814,13 @@ void Combat_Save(FILE* f) {
     }
 }
 
+void Combat_LoadDone(int64_t savedAt) {
+    const int64_t now = WallNow();
+    if (savedAt <= 0 || savedAt >= now) return;
+    for (Grave& g : graves)
+        if (!g.dropped && !g.owner.empty()) g.ownerSeen = std::min(g.ownerSeen, savedAt) + (now - savedAt);
+}
+
 bool Combat_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "grave_counter") == 0) { if (fscanf(f, " %d", &graveCounter) != 1) graveCounter = 0; return true; }
     if (strcmp(tok, "grave_mp") == 0) { // (#804) for the grave just read
@@ -872,7 +879,8 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
         if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); // #1090
         if (!itemDB.find(id) || c <= 0) continue;
         if ((int)i == savedOff) g.offHand = (int)g.items.size();
-        { InvSlot s{ id, (int64_t)c }; s.data = data; for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
+        { InvSlot s{ id, std::min<int64_t>(c, Inventory::kMaxSavedCenti) }; s.data = data; // (#3552)
+          for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
     }
     if (!dropped) { // a pile has no name
         char name[64] = {};
@@ -1234,6 +1242,17 @@ TEST(Combat, DroppedPilesKeepIdsAndOwnersOverASave) {
     ASSERT_EQ(old.size(), 2u);
     EXPECT_NE(old[0].id, 0u);
     EXPECT_NE(old[0].id, old[1].id);
+    Combat_Reset();
+}
+
+// (#3552) A grave's count near 2^63 is clamped like a slot's: the off hand takes it as it is.
+TEST(Combat, GraveCountAtTheIntLimitIsClamped) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    SaveAndLoad("grave terra 0 60000 0 0 1 wooden_shield 9223372036854775807 Grave 1\n");
+    Inventory inv;
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_EQ(inv.offHand().centi, Inventory::kMaxSavedCenti);
     Combat_Reset();
 }
 
@@ -1910,6 +1929,18 @@ TEST(Combat, PacksAreNotStolenAndGoWithADecayedGrave) {
     EXPECT_EQ(Combat_UpdateGraveOwners({}, 100 + kGraveDecaySeconds + 1), 1);
     EXPECT_EQ(Packs_Host().packs.count(pk), 0u);
     Packs_Host() = PackTable{};
+    Combat_Reset();
+}
+
+// (#3553) The time since the save does not count against a grave's owner.
+TEST(Combat, GraveDecaySkipsTheTimeSinceTheSave3553) {
+    Combat_Reset();
+    const int64_t now = WallNow(), day = 24 * 3600;
+    const std::string seen = std::to_string(now - 20 * day);
+    SaveAndLoad("grave terra 0 60000 0 -1 1 stone 100 Grave 1\ngrave_mp 1 " + seen + " " + seen + " 0 alice-uuid\n");
+    Combat_LoadDone(now - 15 * day); // 5 days away when saved
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, now + 8 * day), 0);
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, now + 10 * day), 1);
     Combat_Reset();
 }
 #endif

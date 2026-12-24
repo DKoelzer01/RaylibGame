@@ -25,6 +25,9 @@ struct TextureArray {
 };
 
 TextureArray LoadTerrainLayers(int size = 512);   // after InitWindow
+// (#5604) Anisotropy of the loaded terrain arrays (1, 2, 4, 8); RAYLIBGAME_TERRAIN_ANISO wins.
+void TerrainLayers_SetAniso(int setting);
+int TerrainLayers_Aniso();
 void UnloadTextureArray(TextureArray& t);
 void BindTextureArray(int unit, const TextureArray& t);
 void UnbindTextureArray(int unit);

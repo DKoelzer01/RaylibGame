@@ -20,13 +20,13 @@ MapKind MapKindOf(PartType t) {
     switch (t) {
         case PartType::Conveyor: case PartType::Cable: case PartType::Pipe: case PartType::Outlet:
         case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox:
-        case PartType::HandCrank: case PartType::StressGauge:
+        case PartType::HandCrank: case PartType::StressGauge: case PartType::GantryShaft:
             return MapKind::Transport;
         case PartType::Chest: case PartType::EssenceTank: case PartType::FuelTank:
             return MapKind::Storage;
         case PartType::Generator: case PartType::MvGenerator: case PartType::HvGenerator: case PartType::Battery:
         case PartType::Boiler: case PartType::WaterWheel: case PartType::Windmill: case PartType::FusionReactor:
-        case PartType::ManaDynamo: case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor:
+        case PartType::ManaDynamo: case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: case PartType::SteamTurbine: case PartType::Alternator:
             return MapKind::Power;
         case PartType::Farmland: case PartType::Snare:
             return MapKind::Farm;

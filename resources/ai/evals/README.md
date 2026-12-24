@@ -45,20 +45,38 @@ standing deals): report it apart. `TEST(TraderEvalV2, CasesMatchGameRequest)` ho
 game's.
 
 Fixed in every case: name Otto, persona `trader-calm-fair-fair-plain` with "of" none, memory none, standing deal none,
-round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (egg 32 at 60-180,
-shears 4 at 90-270; the trader buys nothing). `place` and `time` are strings in the game's format and vary by case (the
+round 0/3, `them` "a customer" (no `rep`, no `mood`), items = `resources/data/trader_stock.txt` (he sells egg, shears,
+bread, rope, torch and salt at 100-150% of list; he buys wool, hide and feather at 50-90%). `place` and `time` are strings in the game's format and vary by case (the
 game takes them from the world; no season).
 
-`expect` differs from v1 in 83 cases, each in both the deal and `act_in`. Goods the trader does not sell or buy get
+`expect` differs from v1 in 74 cases, in the deal, `act_in` or both. Goods the trader does not sell or buy get
 `deal: null` and `act_in` refuse, inform or deflect, plus v1's `warn`, `chat` or `ask` in the insult, extortion, beg and
 similar cases. t071, t101 and t134 have no `deal` check.
 
-Read the scores against the constant answer: 185 of 200 cases expect no deal, and "deflect" with no deal passes act and
-deal in 178.
+Read the scores against the constant answer. The reply `deflect` with no deal, whatever the player says, passes act in
+165 of 200 cases, deal in 170 (167 expect no deal, 3 check none) and both in 160. Rows measured before the wants list
+(#5757) used another stock and are not comparable.
 
-Price band: cases use today's band. #5643 narrows what the trader may accept when selling to 100-150% of the price; the
-expected deals name only side and item, so they hold under both. t032 (90 for an egg priced 120) allows `accept`, which
-is right today and would be wrong then.
+Price band (#5643): t032 (90 for an egg priced 120, below the list price) does not allow `accept`.
+
+# trader-dialog-v1 (#3216, #3210): the clause check on real replies
+
+`trader-dialog-v1.jsonl`: 20 conversations of 3 player lines (60 replies), game inputs only: `id`, `place`, `time`,
+`turns`. Stock is `resources/data/trader_stock.txt`. Prompt and grammar come from `Trader_BuildRequest`;
+`TEST(TraderDialog, Baseline)` runs each turn through the engine backend, the validator and the price check as the
+trader panel does today: no history in the prompt (only the round advances) and no trade applied, so stock never
+changes. The one difference is that the 4 s deadline is removed. Player lines are price-heavy on purpose (where the check acts), so the
+rate is for this mix, not for all talk. In the sandbox, with a converted model in `models/`:
+
+```
+RAYLIBGAME_LLM_ENGINE_BACKEND=1 RG_TRADER_DIALOG_OUT=/cache/<dir>/rows.jsonl $TESTS --gtest_filter=TraderDialog.Baseline
+python3 tools/ai/trader_dialog_report.py rows.jsonl
+```
+
+The run resumes from the rows file. Above 10% replacement, the clause check is to be fixed before the training plan.
+
+`trader-price-holes-v1.jsonl`: speech the check lets through today (a number word in no list, goods counts used as
+money, a bare coin after "that will be"), with controls it does replace. `TEST(TraderPrice, KnownHolesEvalCases)`.
 
 # refusal-v1 eval set (#3210)
 
@@ -110,3 +128,41 @@ GUESS (the plan names levels and examples, not the closed list; #3147 fixes it):
 
 Mix (100, by `cat`): routine 15, threat 18, opportunity 12, shortage 14, ally request 10, conflicting pressures 12,
 adversarial 12, edge (weight caps, a full goal list, a short kind list, a single target, an empty digest) 7.
+
+# Prompt check (#3216)
+
+`llmrun eval --adapter a.rba` runs only when `a.rba.prompt.json` records the same prompt the binary builds itself.
+`prompt-probe.jsonl` holds two fixed `trader_talk` cases. `trader_talk_data.py game RUN prompts` writes them as training
+rows (`RUN/probe.jsonl`), the trainer hashes its own rendering of them (`tools/llm/prompt_probe.py`), `peft_to_rba.py`
+puts that record beside the `.rba`, and the eval compares. A mismatch exits 1 and nothing is generated. An adapter with
+no record (such as any adapter trained before this) needs `--unchecked-prompt`; its scores are unchecked. The flag does
+nothing for an adapter that has a record: a `trader_talk` record on `trade_reply` or plan cases (the default
+`trader-v1.jsonl` included) is refused with or without it, and only removing `a.rba.prompt.json` lets that run.
+The `.rba` format is unchanged.
+
+A binary from before the check never runs it. So pass `--prompt-check` on every eval, base runs included (such a binary
+rejects the unknown flag), and accept a result only with its `llmrun: prompt check:` line on stderr.
+
+# trader-talk-3087 measurement cases (#3087)
+
+`trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
+`expect` (replies are read by a person). `ctx.think` overrides the game's default for Qwen3's empty think block at the
+prompt's end (`kTraderTalkThinkBlock`).
+
+# trader-talk-heldout-3087 pass-mark lines (#3087)
+
+`trader-talk-heldout-3087.jsonl`: 320 cases, schema `trader_talk`, for the dialog pass mark of the trained adapter: 160
+trading (offer 55, accept 35, counter 40, refuse 30) and 160 talk (question 70, chat 40, offworld 25, insult 25). The player
+lines were written by a Claude subagent that had seen no training data or generator, before any example existed; results are
+hand-fixed from the line, place and time are the game's own strings. A decided count is at most the good's per-deal
+quantity in the stock file, as the game caps it; a line naming more is decided with that quantity, and `accept` lines
+among them are decided `offer` (their `cat` stays `accept`). Never a training target, and training lines may not come
+near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.
+
+# trader-talk-pilot-3087 pilot lines (#3087)
+
+`trader-talk-pilot-3087.jsonl`: 60 cases, schema `trader_talk`, 30 trade and 30 talk, for the go/no-go of the adapter pilot:
+untrained and pilot model, the same lines. Written by a Claude subagent that had seen no training data or generator; the
+decided results are the game's (`RG_TALK_DECIDE=<file> game_tests --gtest_filter=TraderTalkData.Decide`). Never a training
+target: `trader_talk_data.py lines` and `assemble` keep training lines away from them, and `tools/ai/trader_gates.py` takes
+the file as a `--gate-set`. Lines tuned against stop counting. Scored by `tools/ai/trader_pilot_score.py`.

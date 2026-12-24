@@ -223,7 +223,11 @@ station_habitat | Station habitat | block | 170,178,188 | A station module: a se
 station_storage | Station storage | block | 165,125,75 | A station module: a sealed 1 m cube of cargo space.
 station_power | Station power | block | 210,180,60 | A station module: a sealed 1 m cube of power equipment.
 docking_port | Docking port | block | 150,165,185 | A docking port: the one-cell interface a station docks through.
-piston | Piston | block | 150,152,160 | A steel piston; will extend a body with rotation power.
+piston | Piston | block | 150,152,160 | Moves what is built in front of it up to 1 m at the speed of a shaft through two of its sides; reverse the shaft to draw it back. Look at it and press E.
+bearing | Bearing | block | 112,116,128 | Turns what is built in front of it at the speed of the shaft behind it. Look at it and press E.
+gantry_shaft | Gantry shaft | block | 150,112,70 | A rail that carries rotation along its length; a gantry carriage rides along it.
+saw_head | Saw head | block | 188,192,200 | On a moving contraption it fells the grown trees it sweeps; their logs drop at the stump.
+gantry_carriage | Gantry carriage | block | 132,120,104 | Place it on a side of a gantry shaft. It carries what is built on it along the shaft as the shaft turns. Look at it and press E.
 ladder           | Ladder           | block | 160,115,70  | Place it against a wall or down a shaft: walk into it and hold W to climb, S to climb down, Space to push off.
 claim_banner          | Claim banner          | 5 | 190, 70, 60 | Place it (multiplayer) to claim the land 100 m across for your team: other teams can't build, dig or open anything there. Break it to unclaim.
 bronze_claim_banner   | Bronze claim banner   | 5 | 205,140, 70 | A claim banner for 200 m across (multiplayer).
@@ -404,6 +408,7 @@ drones_note | Note: Drones | 999 | 214,196,160 | A researcher's notes on Drones:
 alchemy_note | Note: Alchemy and insight runes | 999 | 214,196,160 | A researcher's notes on Alchemy and insight runes: read them (Use) to add research units toward that node. Notes never finish a node.
 transmutation_chamber_note | Note: Transmutation chambers (LV and MV) | 999 | 214,196,160 | A researcher's notes on Transmutation chambers (LV and MV): read them (Use) to add research units toward that node. Notes never finish a node.
 lab_speed_1_note | Note: Lab speed I (a faster lab) | 999 | 214,196,160 | A researcher's notes on Lab speed I (a faster lab): read them (Use) to add research units toward that node. Notes never finish a node.
+steam_turbine_note | Note: Steam turbine | 999 | 214,196,160 | A researcher's notes on Steam turbine: read them (Use) to add research units toward that node. Notes never finish a node.
 advanced_circuits_note | Note: Good and advanced circuits | 999 | 214,196,160 | A researcher's notes on Good and advanced circuits: read them (Use) to add research units toward that node. Notes never finish a node.
 arc_furnace_note | Note: Arc furnace | 999 | 214,196,160 | A researcher's notes on Arc furnace: read them (Use) to add research units toward that node. Notes never finish a node.
 titanium_note | Note: Titanium | 999 | 214,196,160 | A researcher's notes on Titanium: read them (Use) to add research units toward that node. Notes never finish a node.
@@ -428,6 +433,14 @@ shaft            | Shaft            | 256 | 150,112, 70 | Mechanical power: carr
 cogwheel         | Cogwheel         | 256 | 160,120, 76 | A shaft with a small cog: meshes with a cog beside it (turning the other way) and drives a large cogwheel set diagonally at half speed.
 large_cogwheel   | Large cogwheel   | 256 | 150,108, 66 | A big cog: driven diagonally by a small cogwheel, it turns at half the speed.
 gearbox          | Gearbox          | 64  | 150,112, 70 | Takes rotation round a corner: joins the shafts on its four sides (opposite sides turn opposite ways).
+steel_shaft      | Steel shaft      | block | 112,122,148 | A steel shaft: carries rotation as a wooden one does, up to 1024 RPM instead of 128.
+steel_cogwheel   | Steel cogwheel   | block | 122,132,158 | A small steel cog: meshes as the wooden one does, up to 1024 RPM instead of 128.
+steel_large_cogwheel | Steel large cogwheel | block | 102,112,138 | A big steel cog: driven diagonally by a small cogwheel, up to 1024 RPM instead of 128.
+steel_gearbox    | Steel gearbox    | block | 112,122,148 | A steel gearbox: joins the shafts on its four sides, up to 1024 RPM instead of 128.
+iron_shaft       | Iron shaft       | block | 150,156,168 | An iron shaft: carries rotation as a wooden one does, up to 256 RPM instead of 128.
+iron_cogwheel    | Iron cogwheel    | block | 160,166,178 | A small iron cog: meshes as the wooden one does, up to 256 RPM instead of 128.
+iron_large_cogwheel | Iron large cogwheel | block | 140,146,158 | A big iron cog: driven diagonally by a small cogwheel, up to 256 RPM instead of 128.
+iron_gearbox     | Iron gearbox     | block | 150,156,168 | An iron gearbox: joins the shafts on its four sides, up to 256 RPM instead of 128.
 hand_crank       | Hand crank       | 64  | 120, 90, 60 | Hold RMB on it to turn its shaft at 32 RPM: enough for one or two light machines.
 stress_gauge     | Stress gauge     | 64  | 160,120, 76 | Put it in a shaft line: shows how loaded the network is and how fast it turns. Over 100% the whole network slows down.
 millstone        | Millstone        | 20  | 140,138,132 | Mechanical power: grinds grain to flour, stone to gravel and sand, ore to crushed ore. Needs 16 RPM; faster grinds faster.
@@ -437,6 +450,8 @@ water_wheel      | Water wheel      | 20  | 150,112, 70 | Mechanical power from 
 windmill         | Windmill         | 20  | 226,218,196 | Mechanical power from the wind: four sails on a hub, best high and in the open. Turns up to 16 RPM with 1024 SU in a good wind (8 m/s); stands still in a calm.
 steam_engine     | Steam engine     | 20  | 120,100, 80 | Set it against a boiler: the boiler's steam turns its shaft at 64 RPM with 1024 SU while its machines have work.
 dynamo           | Dynamo           | 20  | 184,110, 60 | Rotation into 32 V EU: up to 32 EU a tick at 64 RPM, onto the cables it touches. It loads its shaft like a machine (512 SU at 64 RPM).
+steam_turbine    | Steam turbine    | 20  |  98,108,134 | Fed steam by pipe, or set against a boiler: turns its shaft at up to 1024 RPM with 2048 SU while its machines have work. Needs steel shafts and cogs to keep that speed.
+alternator       | Alternator       | 20  | 176,112, 72 | Fast rotation into MV power (128 V): up to 128 EU a tick at 1024 RPM. It stalls under 512 RPM.
 electric_motor   | Electric motor   | 20  | 110,120,140 | 32 V EU into rotation: draws 16 EU a tick from its cables and turns its shaft at 64 RPM with 256 SU while that shaft's machines have work.
 steam_lab        | Steam lab        | 20  | 190,150, 90 | The first research lab: driven by a shaft (16 RPM and up), it turns steam packs into tier 3 research for your team's queue (Research tab).
 bloomery         | Bloomery         | 20  | 150, 80, 60 | Iron at last: iron ore and charcoal become an iron bloom (400 ticks; bellows on a turning shaft make it up to twice as fast). Hammer the bloom into an ingot at an anvil.

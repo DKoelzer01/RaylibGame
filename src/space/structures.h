@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 #include <raylib.h>
+#include "plots.h" // Part, held by value in RiftPiece
 
 class Scene;
 class Planetoid;
@@ -32,6 +33,7 @@ void Structures_BenchPlace(Planetoid& body, int nParts);
 void Structures_Save(FILE* f);
 bool Structures_LoadLine(const char* tok, FILE* f);
 int Structures_SetCount();              // sets loaded (tests)
+int Structures_ChestSetCount();         // sets that hold a chest (not gates or rift ends)
 // The Help tab's Places page (#164): a paragraph per kind of site (with discoveredOnly, only the kinds found).
 std::string Structures_PlacesText(bool discoveredOnly);
 // Tests (--test-structures): every set built at sites round the player; parts placed, chests filled.
@@ -60,6 +62,7 @@ int Structures_SitesBuilt();          // tests: sites built by the world placeme
 int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)
 double Structures_LastUpdateMs();     // tests (#1791): main-thread ms of the last Structures_Update
 int Structures_FoundationFoldDispatches(); // tests (#3319)
+bool Structures_TestRiftEnd(const Planetoid& body, int k, Vector3& at, Vector3& start); // tests (#3859): rift end k and the body's start
 // (#1641 slice 2c) A breakable prop of a dungeon room (a template part with "loot <table>") was just broken: the items its table
 // gives, rolled now (false: it was no prop). The authority calls it; the caller hands the items to the breaker.
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out);
@@ -70,20 +73,62 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
 bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std::string& set);
 // (#1692) the same within 3000 m of player.nearest; for survival.cpp.
 bool Structures_ReadFragment();
-// (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
-// Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
-// BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
+// (#3859) Repair one end of this body's rift pair (the call site confirms the player is at it first).
+// Cost: the gate_relics.txt pieces, consumed only on success.
 // HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
-enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed, HostOnly };
-RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
+// (#3859) The puzzle: nothing is placed by the repair. Unfilled: a cell of the arch is missing or wrong. Repaired: every cell
+// was right, the relics are taken (once) and the end is marked.
+enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, Unfilled, HostOnly };
+RiftRepairResult Structures_RepairRift(Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
 // (#3859 slice 3) Interact: repairs the end of this body's rift pair within `range` m of body-local `local`
 // (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
 // each cost the inventory falls short of, "<item> x<count>", joined by ", ".
-RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing);
+RiftRepairResult Structures_InteractRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing);
 // (#3860) Travel through a repaired gate: from the end of this body's rift pair within `range` m of body-local `local` to the OTHER end; both ends must be repaired; costs one charge item. Travelled: out = paired end, body-local.
 enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
 struct RiftTravel { Vector3 destLocal{}, destDir{}; };
 RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out);
+// Tests (#3861): the body's ancient ruin gate (Terra only; false: none). fresh: recomputed from the seed, not the cache.
+struct RuinGateInfo {
+    Vector3 at{}, dir{}, start{};  // at: body-local, on the ground
+    int quarters = 0;              // its turn: the frame faces the plot's north (even) or east (odd)
+    std::string name, biome;
+    float fromStart = 0.0f, fromRiftEnd = 1e9f; // m of ground
+    int wet = 0;                   // wet samples over its footprint and water margin
+    bool built = false, found = false;
+    bool held = false;             // a claim, a build or changed ground everywhere keeps it unbuilt: marked on the map
+};
+bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out);
+// (#3859) The rift end of this body's pair within `range` m of body-local `local`, the nearer one; -1: none.
+Vector3 Structures_BodyStart(const Planetoid& body); // the body's start as the sites are measured from it (cached per land)
+int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range);
+// (#3859) What a repair of end `k` still lacks from `inv`, "<item> x<count>" joined by ", " ("": nothing).
+std::string Structures_RiftMissing(const Planetoid& body, Vector3 start, int k, const Inventory& inv); // the relics `inv` lacks
+// (#3859) The repaired ends: the authority's saved truth, a joined client's copy of it (RiftState).
+bool Structures_RiftEndRepaired(const std::string& body, int k);
+void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired); // a joined client
+// (#3859) A joined client's copy of an end the host has told of (RiftState): `dir` is the direction of the plot it named,
+// zero when we hold no such plot (the seed's spot is used). The host may have moved the end off changed ground, which the
+// seed alone cannot say. Forgotten with Structures_ClearRiftRepaired.
+void Structures_SetRiftHostEnd(const std::string& body, int k, Vector3 dir);
+// End k stands (or is repaired): the authority's record of it, or what a joined client was told.
+bool Structures_RiftEndBuilt(const std::string& body, int k);
+// (#3859) The arch of end k piece by piece, in its plot's cells, and what stands at each.
+enum class RiftCell : uint8_t { Missing, Right, Wrong };
+// keystone: the cell filled last; stump: stood there from the start, never broken (so the plot is never lost).
+struct RiftPiece { Part part; RiftCell state = RiftCell::Missing; bool keystone = false, stump = false; };
+struct RiftArch { uint32_t plot = 0; Vector3 ground{}; std::vector<RiftPiece> pieces; }; // plot 0: none stands at it
+bool Structures_RiftArch(const Planetoid& body, Vector3 start, int k, RiftArch& out); // false: no such end
+// (#3859) The puzzle's rules, for whoever places or breaks parts on the authority (stumps: a client's too).
+bool Structures_RiftStump(const Planetoid& body, const Plot& plot, int part);        // never broken
+bool Structures_RiftKeystoneEarly(const Planetoid& body, const Plot& plot, const Part& part); // the keystone before the rest: not placed
+int Structures_RiftKeystoneLoose(const Planetoid& body, const Plot& plot);           // after a break: the keystone's part index to take out, or -1
+RiftRepairResult Structures_RiftAfterPlace(Planetoid& body, const Plot& plot, Inventory& inv, int* end = nullptr); // completes the arch; `inv`: the placer's; end: which (NotNear, -1: no rift plot)
+int Structures_TestFillRift(Planetoid& body, Vector3 start, int k);                  // tests: the missing pieces placed; how many
+void Structures_ClearRiftRepaired();                                              // a joined client
+// (#3859) Every rift end of the scene's bodies whose arch has been built, for the clients. plot 0: none stands now.
+struct RiftEndState { uint64_t body = 0; int end = 0; uint32_t plot = 0; bool repaired = false; };
+void Structures_RiftStates(Scene& world, std::vector<RiftEndState>& out);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };

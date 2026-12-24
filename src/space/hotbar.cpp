@@ -70,6 +70,7 @@ namespace {
         { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { if (step) *step = vs; return vt; } } // (#1427 L7a) a machine variant
         if (id == "steel_anvil") { if (step) *step = 1; return PartType::Anvil; } // (#5043) the anvil's variants: in no machine_tiers family, so exact items (step = the forge's anvil tier - 1)
         if (id == "tungsten_steel_anvil") { if (step) *step = 2; return PartType::Anvil; }
+        { PartType it; int m = 0; if (MetalPart_ItemType(id, it, m)) { if (step) *step = m; return it; } } // (#5636) iron: material 1, steel 2
         for (int t = 0; t < (int)PartType::Count; ++t)
             if (IsShape((PartType)t)) continue; else
             if (id == PartCostItem((PartType)t)) return (PartType)t;
@@ -440,6 +441,30 @@ TEST(Hotbar, TheSteelAnvilItemsPlaceAnAnvilOfTheirStep) { // (#5043)
     EXPECT_EQ(PartForItem("tungsten_steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 2);
     EXPECT_EQ(PartForItem("anvil", &step), PartType::Anvil); EXPECT_EQ(step, 0);
     EXPECT_STREQ(PartItem(Part{ PartType::Anvil, { 0, 0, 0 }, 0, 2 }), "tungsten_steel_anvil") << "it refunds its own item";
+}
+
+TEST(Hotbar, TheMetalRotationItemsPlaceTheirPart) { // (#5636, #5966)
+    struct Metal { const char* id; PartType type; uint8_t material; };
+    const Metal parts[] = { { "iron_shaft", PartType::Shaft, 1 }, { "iron_cogwheel", PartType::Cogwheel, 1 },
+                            { "iron_large_cogwheel", PartType::LargeCogwheel, 1 }, { "iron_gearbox", PartType::Gearbox, 1 },
+                            { "steel_shaft", PartType::Shaft, 2 }, { "steel_cogwheel", PartType::Cogwheel, 2 },
+                            { "steel_large_cogwheel", PartType::LargeCogwheel, 2 }, { "steel_gearbox", PartType::Gearbox, 2 } };
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    for (const auto& [id, type, material] : parts) {
+        int step = -1;
+        EXPECT_EQ(PartForItem(id, &step), type) << id;
+        EXPECT_EQ(step, material) << id;
+        EXPECT_STREQ(PartItem(Part{ type, { 0, 0, 0 }, 0, material }), id) << "it refunds its own item";
+        ASSERT_NE(db.find(id), nullptr) << id;
+        EXPECT_EQ(db.find(id)->kind, ItemKind::Block) << id;
+        int recipes = 0;
+        for (const Recipe& r : db.recipes()) recipes += r.output == id;
+        EXPECT_EQ(recipes, 1) << id;
+    }
+    int step = -1;
+    EXPECT_EQ(PartForItem("shaft", &step), PartType::Shaft);
+    EXPECT_EQ(step, 0);
 }
 
 TEST(Hotbar, HiddenByItsSetting) {

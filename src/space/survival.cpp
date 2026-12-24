@@ -751,6 +751,7 @@ void QuestBook_Save(FILE* f) {
     // (#1881) by name: the map is unordered, and a save loaded and saved again wrote its lines in another order
     const auto& got = Q().ownObtained ? Q().obtained : inventory.obtained;
     for (const auto& kv : std::map<std::string, double>(got.begin(), got.end())) if (kv.second > 0.0) fprintf(f, "obtained %s %.2f\n", kv.first.c_str(), kv.second);
+    for (int b : Q().visitedBodies) fprintf(f, "quest_body %d\n", b); // (#1844)
     fprintf(f, "quest_flags %d %d %d\n", Q().reachedOrbit ? 1 : 0, Q().visitedMoon ? 1 : 0, Q().visitedRing ? 1 : 0);
     for (const auto& kv : Q().counts) fprintf(f, "quest_count %s %.2f\n", kv.first.c_str(), kv.second);
     QuestTree_Save(f);
@@ -766,6 +767,7 @@ bool QuestBook_LoadLine(const char* tok, FILE* f) {
         if (fscanf(f, " %d %d", &i, &k) == 2 && i >= 0 && i < (int)tiers.size() && k >= 0 && k < (int)tiers[i].tasks.size()) Q().tasksDone.insert({ i, k });
         return true;
     }
+    if (strcmp(tok, "quest_body") == 0) { int b = 0; if (fscanf(f, " %d", &b) == 1) Q().visitedBodies.insert(b); return true; } // (#1844)
     if (strcmp(tok, "placed") == 0) { if (fscanf(f, " %63s", id) == 1) Q().placed.insert(id); return true; }
     if (QuestTree_LoadLine(tok, f)) return true;
     if (strcmp(tok, "quest_count") == 0) { double n = 0; if (fscanf(f, " %63s %lf", id, &n) == 2) Q().counts[id] = n; return true; }
