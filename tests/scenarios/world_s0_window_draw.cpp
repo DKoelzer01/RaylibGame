@@ -392,7 +392,12 @@ SCENARIO("world/s0-window-falls") {
     });
     s.step("the real fall is drawn down to the water", 300.0, [](ScenarioCtx& c) {
         AtRealFall(c);
-        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 20.0 || !WorldIdle()) return false;
+        const s0world::World* w = s0world::Active();
+        const s0surface::Falls f = s0surface::WindowFalls();
+        c.waitingFor(TextFormat("tick %lld, %ld frames drawn, %zu sheets built, %d drawn",
+                                w && w->view().now ? (long long)w->view().now->tick : -1LL, s0surface::Window().frames,
+                                f.sheets ? f.sheets->size() : (size_t)0, Waterfalls_WindowSheets()));
+        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 20.0) return false;
         int edges = 0;
         const double over = SheetsEndOver(c, true, edges);
         c.check("a real fall is drawn", Waterfalls_WindowSheets() >= 1 && edges > 0,

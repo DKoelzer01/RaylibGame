@@ -128,11 +128,13 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             const float footZ = std::min(edgeZ, landZ);
             if (line.empty()) line.push_back({ faceAt - sign * kOverlapM, lipZ - LipBend(kOverlapM, d->lipDepthM, s.cellM) });
             line.push_back({ faceAt, edgeZ });
+            const s0snap::Drop* n = Next(*d); // the foot goes no further out than the next step's lip
+            const float room = n ? sign * (((alongY ? n->i : n->j) + (sign > 0 ? 1 : 0)) * s.cellM - faceAt) : kWallRun * s.cellM;
             for (int a = 1; a <= kArc; ++a) {
                 const float fall = (edgeZ - footZ) * a / kArc;
                 const float thrown = std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
                 const float lean = thrown * (1.0f - (float)a / kArc) + kWallRun * s.cellM * a / kArc; // out over the ground
-                line.push_back({ faceAt + sign * lean, edgeZ - fall });
+                line.push_back({ faceAt + sign * std::min(lean, room), edgeZ - fall });
             }
             last = d;
         }
@@ -347,11 +349,11 @@ TEST(FallStrands, TwoStepsAreOneSheetWithNoGap) {
     EXPECT_FLOAT_EQ(sh.v[0].z, 10.5f - fallstrands::LipBend(fallstrands::kOverlapM, 0.5f, 1.0f));
     EXPECT_FLOAT_EQ(sh.foot.z, 2.0f);
     EXPECT_NEAR(sh.dropM, 10.5f - 2.0f, 0.2f);
-    bool onStep = false;
+    bool onStep = false; // two rows running along the step, between its lip's edge and its water
     for (int r = 1; r <= fallstrands::kRows; ++r) {
         const fallstrands::Vertex &a = sh.v[(r - 1) * 4], &b = sh.v[r * 4];
         EXPECT_LT(std::hypot(b.x - a.x, b.z - a.z), 1.0f) << r; // unbroken
-        onStep |= std::fabs(b.z - 6.3f) < 0.05f;
+        onStep |= std::min(a.z, b.z) > 6.1f && std::max(a.z, b.z) < 6.35f;
     }
     EXPECT_TRUE(onStep);
 }
