@@ -1979,7 +1979,7 @@ float SiteClearGap(const PlanetField& pf, Vector3 dir, float reach) {
     constexpr float kCell = 64.0f;
     const int x = (int)floorf(dir.x * pf.radius / kCell), y = (int)floorf(dir.y * pf.radius / kCell), z = (int)floorf(dir.z * pf.radius / kCell);
     struct Entry { uint32_t epoch = 0; bool baked = false; unsigned int trees = 0; int x = 0, y = 0, z = 0; std::vector<Clearing> list; };
-    thread_local Entry cache[64];
+    thread_local Entry* cache = nullptr; if (!cache) cache = new Entry[64](); // (never destroyed: MinGW, #485)
     Entry& e = cache[Hash(((uint64_t)(uint32_t)x * 73856093u) ^ ((uint64_t)(uint32_t)y * 19349663u) ^ ((uint64_t)(uint32_t)z * 83492791u)) & 63u];
     if (e.epoch != pf.caveEpoch || e.baked != pf.caveBaked() || e.trees != pf.foliageSeed || e.x != x || e.y != y || e.z != z) // (epochs start at 1)
         e = { pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, x, y, z,

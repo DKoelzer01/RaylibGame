@@ -538,6 +538,7 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
             kb2[q] = terr.groundK(i, j);
             kl2[q] = terr.lidK(i, j);
             g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
+            g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(q), kNoLidUm));
         }
     hashBeds();
 }
@@ -2774,9 +2775,10 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
     // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder) and
-    // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes), so it guards
-    // against later changes of the state; the first pin was the state before the caches (staging adc690696).
-    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (#5478: the ports' 2D surface); got 0x" << a;
+    // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes) and #6010 (the shear on
+    // water the 2D side sends in is bounded by its speed: a run whose box takes in 2D water changes), so it guards against
+    // later changes of the state; the first pin was the state before the caches (staging adc690696).
+    EXPECT_EQ(a, 0x4b4fd1c963dde104ull) << std::hex << "pinned (#6010: the ports' shear); got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
@@ -3265,7 +3267,7 @@ TEST(SweSites, SingleSiteKeepsPinnedHash) {
     const uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
     std::printf("[ swe sites ] one site = the world: hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)a,
                 (unsigned long long)b, (unsigned long long)c);
-    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
+    EXPECT_EQ(a, 0x4b4fd1c963dde104ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
 }

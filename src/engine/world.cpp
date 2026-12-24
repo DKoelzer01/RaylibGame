@@ -275,12 +275,22 @@ std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
     // different points before the terrain was even asked.
     auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
-    std::vector<float> out;
+    std::vector<Vector3> at;
     for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
         if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
         const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
-        for (float hgt : heights) out.push_back(field->baseDensity(Vector3Scale(dir, flat ? 0.0f : hgt)));
+        for (float hgt : heights) at.push_back(Vector3Scale(dir, flat ? 0.0f : hgt));
     }
+    // (#2824) On a few threads: each sample under ground builds the cave cells round it (nearly all of the warm-up's minutes),
+    // and the directions are too far apart to share them. Each value has its own slot, so the order stays; the field takes
+    // concurrent samples (the mesh workers').
+    std::vector<float> out(at.size());
+    std::atomic<size_t> next{ 0 };
+    auto work = [&] { for (size_t i; (i = next++) < at.size();) out[i] = field->baseDensity(at[i]); };
+    std::vector<std::future<void>> helpers;
+    for (unsigned t = 1; t < std::min(4u, std::thread::hardware_concurrency() / 2); ++t) helpers.push_back(std::async(std::launch::async, work));
+    work();
+    for (std::future<void>& h : helpers) h.get();
     return out;
 }
 std::vector<float> FingerprintSamplesOf(const FieldPtr& field, bool flat) {

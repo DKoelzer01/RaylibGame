@@ -34,7 +34,7 @@ generators burn fuel into EU at their voltage, batteries give or take, consumers
   disassembly's or the running recipe's EU, -1 for an `MbController` or when nothing draws. A working EU machine with
   `received < JobEu` publishes `received * 100 / JobEu` percent, which the main thread reads with `Factory::WorkRate`.
 - Steam: a boiler makes steam (EU per tick at full heat, `kHeatMax` 400 ticks to heat) for engines touching it; a dynamo
-  turns rotation into EU, a motor EU into rotation (`machines.txt` power words `steam`, `engine`, `dynamo`, `motor`).
+  turns rotation into EU, a motor EU into rotation (`machines.txt` power words `steam`, `engine`, `turbine`, `dynamo`, `motor`; the alternator is a `dynamo` at MV).
 
 **Why.** Voltage tiers gate machines by tier; the capacity solve makes cable size matter.
 

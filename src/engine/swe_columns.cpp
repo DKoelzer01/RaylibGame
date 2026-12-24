@@ -232,10 +232,18 @@ int64_t Hybrid::spreadUm(const std::vector<size_t>& from, int64_t um, const std:
 
 int64_t Hybrid::pourAroundUm(int i, int j, int64_t um) {
     if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || um <= 0) return 0;
-    const size_t q = (size_t)j * g.nx() + i;
+    return pourAroundUm({ { (size_t)j * g.nx() + i, levelUm(i, j) } }, um);
+}
+
+int64_t Hybrid::pourAroundUm(const std::map<size_t, int64_t>& levels, int64_t um) {
+    if (levels.empty() || um <= 0) return 0;
+    std::vector<size_t> from;
     std::vector<uint8_t> self((size_t)g.nx() * g.ny(), 0);
-    self[q] = 1;
-    return um - spreadUm({ q }, um, self, { { q, levelUm(i, j) } });
+    for (const auto& [q, level] : levels) {
+        from.push_back(q);
+        self[q] = 1;
+    }
+    return um - spreadUm(from, um, self, levels);
 }
 
 ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
@@ -306,6 +314,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         const int i = (int)(w.first % nx), j = (int)(w.first / nx);
         kb2[w.first] = terr.groundK(i, j);
         kl2[w.first] = terr.lidK(i, j);
+        g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(w.first), kNoLidUm));   // (#6073) also under a box: for when it closes
     }
     hashBeds();
     probes.bind(dryTables());

@@ -22,6 +22,8 @@ namespace {
 constexpr float kG = 9.81f;
 constexpr float kDropStepM = 1.0f;  // water this far under the lip's bed is a drop, not a slope
 constexpr float kDropQ = 0.05f;     // m^2/s
+constexpr float kTrickleOnQ = 0.002f;  // m^2/s: a trickle is listed from here
+constexpr float kTrickleOffQ = 0.001f; // and stays listed down to here
 constexpr int kLogTicks = 400;      // 10 s
 
 std::unique_ptr<Spot> gSpot;
@@ -96,10 +98,18 @@ void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s
     col.velY = depth > 0 ? my / depth : 0.0f;
 }
 
+} // namespace
+
 // The faces with water going over a step. 2D faces take the solver's discharge; a face of a 3D box takes the lip
 // column's velocity times its depth. The foot values are computed from the heights in both (kDropFootEstimated).
-void Drops(const swe::Grid& g, s0snap::Snapshot& s) {
+// (#6033) Under kDropQ a lip goes to s.trickle, on the band's thresholds.
+void ListDrops(const swe::Grid* g, s0snap::Snapshot& s, TrickleBand* band, int originX, int originY) {
     static const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 }; // s0snap::Face
+    std::vector<uint8_t> was;
+    if (band) {
+        was.swap(band->on);
+        band->on.assign((size_t)s.nx * s.ny, 0);
+    }
     for (int j = 0; j < s.ny; ++j)
         for (int i = 0; i < s.nx; ++i) {
             const s0snap::Column& a = s.at(i, j);
@@ -114,10 +124,21 @@ void Drops(const swe::Grid& g, s0snap::Snapshot& s) {
                 const bool alongX = f < s0snap::kSouth;
                 float q;
                 if (a.box < 0 && b.box < 0) {
-                    const int64_t e9 = alongX ? g.qxE9(std::max(i, li), j) : g.qyE9(i, std::max(j, lj));
+                    const int64_t e9 = alongX ? g->qxE9(std::max(i, li), j) : g->qyE9(i, std::max(j, lj));
                     q = out * (float)(e9 * 1e-9);
                 } else q = out * (alongX ? a.velX : a.velY) * a.depthM;
-                if (q < kDropQ) continue;
+                const bool trickle = q < kDropQ;
+                if (trickle) {
+                    // the bits of this column a call ago, found by its place on the planet (the window moves)
+                    bool wasOn = false;
+                    if (band) {
+                        const int wi = i + originX - band->originX, wj = j + originY - band->originY;
+                        if (wi >= 0 && wj >= 0 && wi < band->nx && wj < band->ny)
+                            wasOn = (was[(size_t)wj * band->nx + wi] >> f) & 1;
+                    }
+                    if (!(q >= (wasOn ? kTrickleOffQ : kTrickleOnQ))) continue;
+                }
+                if (band) band->on[(size_t)j * s.nx + i] |= (uint8_t)(1 << f);
                 s0snap::Drop d;
                 d.i = (uint16_t)i; d.j = (uint16_t)j; d.li = (uint16_t)li; d.lj = (uint16_t)lj;
                 d.face = (uint8_t)f;
@@ -129,12 +150,12 @@ void Drops(const swe::Grid& g, s0snap::Snapshot& s) {
                 d.lipSpeed = q / a.depthM;
                 d.landM = land;
                 d.footSpeed = std::sqrt(d.lipSpeed * d.lipSpeed + 2 * kG * (a.surfM - land));
-                s.drop.push_back(d);
+                (trickle ? s.trickle : s.drop).push_back(d);
             }
         }
+    if (band) { band->nx = s.nx; band->ny = s.ny; band->originX = originX; band->originY = originY; }
 }
 
-} // namespace
 
 Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     swe::Config c2;
@@ -167,7 +188,8 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     ms.publish = lap();
 }
 
-void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail) {
+void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail, TrickleBand* band, int originX,
+                  int originY) {
     const swe::Grid& g = w.g;
     s.tick = w.tickNo();
     s.nx = g.nx();
@@ -178,6 +200,7 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
     for (s0snap::Column& col : s.col) col = s0snap::Column{};
     s.air.clear();
     s.drop.clear();
+    s.trickle.clear();
     s.box.resize((size_t)w.boxCount());
     for (int b = 0; b < w.boxCount(); ++b) {
         const swe::Cells& c = *w.cells(b);
@@ -208,12 +231,13 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
             BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col,
                       detail ? &box.cells[(size_t)cj * box.nx + ci] : nullptr, box.nx * box.ny, s.air);
         }
-    if (detail) Drops(g, s);
+    if (detail) ListDrops(&g, s, band, originX, originY);
+    else if (band) *band = TrickleBand{};
 }
 
 void Spot::Publish() {
     std::swap(prev, snap);
-    FillSnapshot(*h, in.rock.nz, snap);
+    FillSnapshot(*h, in.rock.nz, snap, true, &band);
 }
 
 void Spot::Tick() {
@@ -633,6 +657,46 @@ TEST(S0Spot, TheBedKeptNotTheBedGivenSetsTheDepth) {
     EXPECT_EQ(spot.water().columnWaterUm(12, 24), 3000000 - kept);
     EXPECT_FLOAT_EQ(spot.snapshot().at(12, 24).bedM, (float)kept * 1e-6f);
     EXPECT_NEAR(spot.snapshot().at(12, 24).surfM, 3.0f, 0.001f);
+}
+
+// (#6033) Two columns of a 3D box, whose face flow is the lip's velocity times its depth: q set exactly.
+TEST(S0Spot, ATrickleIsListedOnTheBandAndNeverInDrop) {
+    s0snap::Snapshot s;
+    s.nx = 2;
+    s.ny = 1;
+    s.col.resize(2);
+    s0snap::Column& a = s.col[0];
+    a.bedM = 5.0f;
+    a.depthM = 0.01f;
+    a.surfM = 5.01f;
+    a.box = s.col[1].box = 0;
+    s0spot::TrickleBand band;
+    int originX = 0;
+    const auto list = [&](float q, s0spot::TrickleBand* b) {
+        s.col[0].velX = q / 0.01f;
+        s.drop.clear();
+        s.trickle.clear();
+        s0spot::ListDrops(nullptr, s, b, originX, 0);
+        return std::make_pair(s.drop.size(), s.trickle.size());
+    };
+    const auto none = std::make_pair((size_t)0, (size_t)0), trickle = std::make_pair((size_t)0, (size_t)1),
+               drop = std::make_pair((size_t)1, (size_t)0);
+    EXPECT_EQ(list(0.0015f, &band), none) << "not on yet";
+    EXPECT_EQ(list(0.0025f, &band), trickle);
+    EXPECT_EQ(list(0.0015f, &band), trickle) << "stays on in the band";
+    EXPECT_EQ(list(0.0015f, nullptr), none) << "no band: the on flow";
+    EXPECT_EQ(list(0.0008f, &band), none);
+    EXPECT_EQ(list(0.0015f, &band), none) << "off until the on flow again";
+    EXPECT_EQ(list(0.1f, &band), drop);
+    EXPECT_EQ(list(0.0015f, &band), trickle) << "from a drop down into the band";
+    s.nx = 3; // the window moves: the lip is now column 1 of the same place
+    s.col.insert(s.col.begin(), s0snap::Column{});
+    originX = -1;
+    s.col[1].velX = 0.15f;
+    s.trickle.clear();
+    s0spot::ListDrops(nullptr, s, &band, originX, 0);
+    ASSERT_EQ(s.trickle.size(), 1u);
+    EXPECT_EQ(s.trickle[0].i, 1);
 }
 
 TEST(S0Spot, TheRiverFlowsWest) {

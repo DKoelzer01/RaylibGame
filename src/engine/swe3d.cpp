@@ -738,8 +738,14 @@ void Cells::passFaces(int j) {
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
             // Falling water in the cell has no shear: it is this port's own inflow, so v_ref ran ahead of the port's speed
             // and a fall over the box's edge sped up without end (SweSeam.FallAtTheBoxEdgeKeepsItsSpeed).
+            // (#6010) Where the 2D water comes at the box, at u2, the shear counts up to u2 either way: a linear profile with
+            // no return flow holds 0 to 2 u2. More is no water of the column's, but again this port's own inflow: at the test
+            // spot the surface water at a seam in mid-lake (u2 near 0) went from 4 m/s to the 40 m/s cap in 90 s. With no
+            // shear at all a river over a pit's box stood 0.18 m higher upstream (S0Sites.ADigInAChannelHoldsNoWaterUp).
+            // Where the 2D water leaves, the shear is the box's own (scene E's pool: out below, back in at the surface).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
-            int64_t vRef = (int64_t)s * e.vel[a];
+            const int64_t u2 = (int64_t)s * e.vel[a];
+            int64_t vRef = u2;
             if (fcell > 0 && sup[ci]) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
@@ -748,7 +754,10 @@ void Cells::passFaces(int j) {
                     if (sol[q] || f[q] <= 0) continue;
                     sp += p[a][q]; sf += f[q];
                 }
-                if (sf > 0) vRef += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+                if (sf > 0) {
+                    const int64_t shear = (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+                    vRef += u2 > 0 ? Clamp64(shear, -u2, u2) : shear;
+                }
             }
             cIn = (int64_t)DivI128((i128)cIn * D + L * vRef, D + L);
         }
