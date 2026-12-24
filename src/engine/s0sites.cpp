@@ -438,8 +438,8 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
     return k;
 }
 
-// The swap is at a tick of the live window, not when the job ends: the same on every machine. Until then the live window
-// runs on, and swapIn takes its water as it is at the swap.
+// The swap is no sooner than a tick of the live window, so a build done early changes nothing. Until the swap the live window
+// runs on (a late build too, unless overdue()), and swapIn takes its water as it is then.
 void Site::trySwap(int px, int py) {
     if (!pend) return;
     if (!covers(pend->ox, pend->oy, px, py)) { // fast travel: left behind
@@ -457,7 +457,11 @@ void Site::trySwap(int px, int py) {
     pend.reset();
 }
 
-bool Site::overdue() const { return pend && h && h->tickNo() >= pend->at && h->tickNo() > dropTick; }
+bool Site::overdue() const {
+    if (!pend || !h || h->tickNo() < pend->at || h->tickNo() <= dropTick) return false;
+    // a build the player has left behind too is never waited for: nobody sees this window, and it is dropped when done
+    return cfg.pinSwap || (!pend->left && !pend->done.load() && !covers(atX, atY));
+}
 
 void Site::submit() {
     jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
@@ -469,6 +473,8 @@ void Site::submit() {
 void Site::update(int px, int py) {
     if (gNetRole != NetRole::Offline) return;
     swapWaits = false;
+    atX = px;
+    atY = py;
     // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: the same build again
     // use_count first: a job that ends between the two reads has set done before it let go
     if (pend && pend.use_count() == 1 && !pend->done.load()) submit();
@@ -1128,8 +1134,9 @@ void Site::tick() {
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
-    // none from the swap tick on: a late build's window must not tick on for one
-    if (gNetRole != NetRole::Offline || !h || swapWaits || (pend && h->tickNo() >= pend->at)) return -1;
+    // none once a swap is due: drops that keep coming must not hold it back (a late build's window takes them until it is in)
+    const bool due = pend && h && h->tickNo() >= pend->at && (cfg.pinSwap || pend->done.load());
+    if (gNetRole != NetRole::Offline || !h || swapWaits || due) return -1;
     for (int j = std::min(j0, j1); j <= std::max(j0, j1); ++j)
         for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i)
             if (!loaded(i, j)) return -1;
@@ -1844,12 +1851,13 @@ std::function<Column(int, int)> FallRiverSouth(int lip) {
     };
 }
 
-// (#4176) The swap is at the build's tick plus Config::swapTicks: a build done early is held, one that is late stops the
-// window there. What the old window did meanwhile (takes, pours, a drop, edits) is in the new one, mass exact.
-TEST(S0Sites, TheSwapIsAtItsTick) {
+// (#4176) With Config::pinSwap the swap is at the build's tick plus Config::swapTicks: a build done early is held, one that
+// is late stops the window there. What the old window did meanwhile (takes, pours, a drop, edits) is in the new one, mass exact.
+TEST(S0Sites, APinnedSwapIsAtItsTick) {
     constexpr int64_t kM = 1000000;
     Config c = Small();
     c.swapTicks = 40;
+    c.pinSwap = true;
     const auto src = std::make_shared<FnSource>(Block);
     Site s(c, src); // no job system: built in the request, held for the tick
     s.update(110, 100);
@@ -1892,6 +1900,70 @@ TEST(S0Sites, TheSwapIsAtItsTick) {
     while (late.moves() == 0) { late.update(140, 100); std::this_thread::yield(); }
     EXPECT_EQ(late.window()->tickNo(), 40);
     EXPECT_EQ(late.massErrorUm(), 0);
+}
+
+// (#5655) A late build does not stop the water: the window runs on past the swap tick, takes drops and edits, and the new one
+// takes its water as it is when the build is in.
+TEST(S0Sites, ALateBuildDoesNotStopTheWater) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.swapTicks = 40;
+    const auto src = std::make_shared<FnSource>(Block);
+    JobSystem js(2);
+    Site s(c, src, &js);
+    while (!s.window()) { s.update(110, 100); std::this_thread::yield(); }
+    const int ox = s.originX();
+    src->hold = true;
+    s.update(130, 100); // the move is asked for; the window still covers the player
+    ASSERT_TRUE(s.building());
+    ASSERT_TRUE(s.covers(130, 100));
+    for (int t = 0; t < 100; ++t) { s.update(130, 100); s.tick(); }
+    EXPECT_FALSE(s.overdue());
+    EXPECT_EQ(s.window()->tickNo(), 100);
+    EXPECT_EQ(s.moves(), 0);
+    EXPECT_GT(s.takeUm(103, 99, 100000), 0);
+    EXPECT_EQ(s.pourUm(120, 100, 300000), 300000);
+    EXPECT_EQ(s.setColumns(swe::RockOf::Ground, { { 126, 110, { { 0, kM } } } }).changed, 1);
+    const int64_t apply = s.receiveDrop(100, 100, 101, 101, 1000);
+    ASSERT_GT(apply, 100) << "taken: the build is not in";
+    while (s.window()->tickNo() <= apply) s.tick();
+    const int64_t had = s.waterUm(103, 99), tick = s.window()->tickNo();
+    src->hold = false;
+    while (s.moves() == 0) { s.update(130, 100); std::this_thread::yield(); }
+    EXPECT_NE(s.originX(), ox);
+    EXPECT_EQ(s.window()->tickNo(), tick);
+    EXPECT_EQ(s.waterUm(103, 99), had) << "the water at the swap, not at the swap tick";
+    EXPECT_EQ(s.window()->bedUm(126 - s.originX(), 110 - s.originY()), kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// (#5655) A late build's window holds only while the player is past its edge; not for a build the player has left too.
+TEST(S0Sites, ALateBuildHoldsOnlyAtTheEdge) {
+    Config c = Small();
+    c.swapTicks = 40;
+    const auto src = std::make_shared<FnSource>(Block);
+    JobSystem js(2);
+    Site s(c, src, &js);
+    while (!s.window()) { s.update(110, 100); std::this_thread::yield(); }
+    src->hold = true;
+    s.update(130, 100);
+    ASSERT_TRUE(s.building());
+    ASSERT_FALSE(s.covers(140, 100)) << "past the old window's edge, inside the new one";
+    for (int t = 0; t < 100; ++t) { s.update(140, 100); s.tick(); }
+    EXPECT_TRUE(s.overdue());
+    EXPECT_EQ(s.window()->tickNo(), 40) << "the edge does not count before the swap tick";
+    s.update(130, 100); // back inside
+    s.tick();
+    EXPECT_EQ(s.window()->tickNo(), 41);
+    s.update(400, 100); // a ship: both windows left behind
+    EXPECT_FALSE(s.overdue());
+    s.tick();
+    EXPECT_EQ(s.window()->tickNo(), 42);
+    src->hold = false;
+    while (s.staleBuilds() == 0) { s.update(400, 100); std::this_thread::yield(); }
+    EXPECT_EQ(s.moves(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // (#4176) The surface at the swap on a flowing river, walking upstream: the columns both windows hold, and the step over the
