@@ -79,6 +79,7 @@ void Tracker::Read(const PlotSet* plots, const Place& place, int maxCells) {
         for (const Int3& c : *cells) {
             const auto ref = pl.cells.find(c);
             if (ref == pl.cells.end() || !Solid(ref->second.shape)) continue;
+            if (pl.parts[ref->second.part].type == PartType::WaterWheel) continue; // (#6008) it stands in the water it reads
             const Vector3 mid{ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize };
             int i, j;
             int64_t z, unused;
@@ -142,6 +143,7 @@ void Tracker::Clear() {
 } // namespace s0parts
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "rotationsources.h"
 #include "s0spot.h"
 #include "world.h"
 
@@ -258,5 +260,66 @@ TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
     for (auto cols = t.Next(8); !cols.empty(); cols = t.Next(8))
         for (const swe::ColumnRock& c : cols) { EXPECT_TRUE(c.solid.empty()); ++cleared; }
     EXPECT_EQ(cleared, sent);
+}
+
+namespace {
+
+// (#6008) 48 x 16 x 8 on +Y: ground 6 m, a channel 2 m wide along x (rows 7 and 8) with its bed falling 1 cm a metre to
+// the west (4 m there), fed with 2 m^3/s near the east end and open at the west edge.
+s0spot::Inputs Channel() {
+    s0spot::Inputs in = Flat();
+    in.rock = swe::Terrain3(48, 16, 8);
+    in.bedUm.assign(48 * 16, 6000000);
+    in.lakeUm.assign(48 * 16, 0);
+    in.sourceMm3s.assign(48 * 16, 0);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 48; ++i) {
+            const size_t q = (size_t)j * 48 + i;
+            if (j == 7 || j == 8) {
+                in.bedUm[q] = 4000000 + 10000 * i;
+                if (i == 45) in.sourceMm3s[q] = 1000000000;
+            }
+            for (int k = 0; k < (int)(in.bedUm[q] / 1000000); ++k) in.rock.set(i, j, k, true);
+        }
+    in.edge[swe::West] = swe::Edge::ManningOutflow;
+    in.edgeSlopeE6[swe::West] = 10000;
+    return in;
+}
+
+struct Race { std::vector<int64_t> waterUm; int rpm = 0; bool underwater = false; };
+
+// The channel after 150 s; with `wheel`, a water wheel in row 8, axis across the flow, its bottom on the bed.
+Race RunChannel(bool wheel) {
+    Planetoid body("race", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+    body.plots = std::make_unique<PlotSet>();
+    const Vector3 at = Vector3Scale(Vector3Normalize({ 0.0f, 1.0f, -(8.0f - 8) / kR }), kFloor + 4.24f); // x 24, y 8
+    Plot* pl = body.plots->createAt(1, at, { 0, 0, -1 });
+    if (wheel) EXPECT_GE(pl->place(Part{ PartType::WaterWheel, { -1, 0, 0 }, 0, 0 }), 0);
+    auto owned = std::make_unique<s0spot::Spot>(Channel());
+    s0spot::Spot& spot = *owned;
+    s0spot::Install(std::move(owned), body.id);
+    Settle(body, spot, 6000);
+    Race r;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 48; ++i) r.waterUm.push_back(spot.water().columnWaterUm(i, j));
+    // the game's dip point of this wheel: its hub less 0.8 of the radius
+    const Vector3 dip = pl->toBody({ 0.5f * kCellSize, 1.5f * kCellSize - 0.8f * RotationSources::kWheelRadius, 0.5f * kCellSize });
+    s0spot::Sample s;
+    EXPECT_TRUE(spot.At(dip, s));
+    r.underwater = s.underwater;
+    r.rpm = RotationSources::WaterWheelRpm(s.velocity, pl->north, pl->up);
+    s0spot::Reset();
+    return r;
+}
+
+} // namespace
+
+// (#6008) A water wheel is not S0 ground: the channel it stands in flows as without it, and its dip point reads the flow.
+TEST(S0Parts, AWaterWheelDoesNotDamItsRace) {
+    const Race open = RunChannel(false), with = RunChannel(true);
+    EXPECT_EQ(with.waterUm, open.waterUm);
+    EXPECT_TRUE(with.underwater);
+    EXPECT_EQ(with.rpm, open.rpm);
+    EXPECT_NE(with.rpm, 0);
 }
 #endif
