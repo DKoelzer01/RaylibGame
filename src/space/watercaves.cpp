@@ -5,6 +5,7 @@
 #include "player.h"
 #include "profiler.h"
 #include "rivers.h"
+#include "s0sound.h"
 #include "scene.h"
 #include "soundscape.h"
 #include "voxel.h"
@@ -61,6 +62,8 @@ namespace {
         return slot;
     }
 
+    WaterCavesSounding sounding; // of the last scan
+
     void Rivers(Planetoid& p, const PlanetField& pf, const DVec3& local) {
         const RiverNetwork* net = pf.rivers();
         float loud = 0.0f;
@@ -71,7 +74,8 @@ namespace {
         const Vector3 dir = Vector3Scale(lf, 1.0f / r);
         if (net) {
             const RiverNetwork::Hit h = net->nearest(dir, 150.0f);
-            if (h.found && h.piece >= 0 && h.depth > 0.05f && !Fluid::Simulated(p, Vector3Scale(dir, pf.radius + h.level - 0.3f))) {
+            if (h.found && h.piece >= 0 && h.depth > 0.05f && !Fluid::Simulated(p, Vector3Scale(dir, pf.radius + h.level - 0.3f)) &&
+                !s0sound::Holds(p, pf, Vector3Scale(dir, pf.radius + h.level))) { // (#6031) a dammed river is not heard
                 loud = WaterCaves_RiverLoudness(h.halfWidth, h.depth, h.slope, net->flowOf(h.piece));
                 // The centreline point: across the river from here, on whichever side its distance shrinks.
                 down = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(dir, Vector3DotProduct(h.down, dir))));
@@ -86,17 +90,20 @@ namespace {
         att.refDistance = std::max(3.0f, halfWidth);
         att.maxDistance = 150.0f;
         att.lowpassDistance = 90.0f;
+        sounding.river = 0;
         for (int k = 0; k < 3; ++k) {
-            if (Emitter(riverEm[k], "water", AudioBus::Ambience, att) < 0) return;
-            if (loud > 0.0f)
-                Audio_EmitterSetPosition(riverEm[k], p.toWorldD(DVec3(Vector3Add(centre, Vector3Scale(down, 30.0f * (k - 1))))));
-            Audio_EmitterSetVolume(riverEm[k], loud * (k == 1 ? 1.0f : 0.7f));
+            const Vector3 at = Vector3Add(centre, Vector3Scale(down, 30.0f * (k - 1)));
+            const float v = loud > 0.0f && s0sound::Holds(p, pf, at) ? 0.0f : loud * (k == 1 ? 1.0f : 0.7f);
+            sounding.river += v > 0.01f;
+            if (Emitter(riverEm[k], "water", AudioBus::Ambience, att) < 0) continue;
+            if (loud > 0.0f) Audio_EmitterSetPosition(riverEm[k], p.toWorldD(DVec3(at)));
+            Audio_EmitterSetVolume(riverEm[k], v);
             Audio_EmitterSetPitch(riverEm[k], 1.0f - 0.3f * std::clamp(halfWidth / 20.0f, 0.0f, 1.0f) + 0.04f * (k - 1)); // big rivers deeper
-            Audio_EmitterSetPlaying(riverEm[k], loud > 0.01f);
+            Audio_EmitterSetPlaying(riverEm[k], v > 0.01f);
         }
     }
 
-    void SimulatedFlow(Planetoid& p, const DVec3& local) {
+    void SimulatedFlow(Planetoid& p, const PlanetField& pf, const DVec3& local) {
         // Only where the simulation holds water nearby (a cheap look first).
         const Vector3 lf = local.toFloat();
         const bool any = Fluid::AnyWaterNear(p, lf, 16.0f, 0.2f); // (WaterAt at 16 m read 2 M cells a site, #1736)
@@ -107,12 +114,15 @@ namespace {
         const float cell = 8.0f;
         const Vector3 c0 = { (floorf(lf.x / cell) + 0.5f) * cell, (floorf(lf.y / cell) + 0.5f) * cell, (floorf(lf.z / cell) + 0.5f) * cell };
         static const Vector3 kOff[kFlowSlots] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        sounding.flow = 0;
         for (int k = 0; k < kFlowSlots; ++k) {
             float loud = 0.0f;
             const Vector3 at = Vector3Add(c0, Vector3Scale(kOff[k], cell));
             if (any) loud = WaterCaves_FlowLoudness(Vector3Length(Fluid::FlowAt(p, at, 5.0f))); // (keeps the spot watched)
+            if (s0sound::Holds(p, pf, at)) loud = 0.0f; // (#6031) old water S0 hides is not heard
+            sounding.flow += loud > 0.01f;
             if (flowEm[k] < 0 && loud <= 0.0f) continue;
-            if (Emitter(flowEm[k], "water", AudioBus::Ambience, att) < 0) return;
+            if (Emitter(flowEm[k], "water", AudioBus::Ambience, att) < 0) continue;
             Audio_EmitterSetPosition(flowEm[k], p.toWorldD(DVec3(at)));
             Audio_EmitterSetVolume(flowEm[k], loud);
             Audio_EmitterSetPitch(flowEm[k], 1.1f + 0.03f * k);
@@ -190,6 +200,12 @@ namespace {
     }
 }
 
+WaterCavesSounding WaterCaves_Scan(Planetoid& p, const PlanetField& pf, const DVec3& local) {
+    Rivers(p, pf, local);
+    SimulatedFlow(p, pf, local);
+    return sounding;
+}
+
 void WaterCaves_Reset() {
     for (int& e : riverEm) { Audio_EmitterDestroy(e); e = -1; }
     for (int& e : flowEm) { Audio_EmitterDestroy(e); e = -1; }
@@ -211,7 +227,7 @@ void WaterCaves_Update(Scene& world, float dt) {
     if (now >= nextScan) { // rivers and simulated flow twice a second
         nextScan = now + 0.5;
         { PROFILE_SCOPE("audio:rivers"); Rivers(*p, *pf, local); }
-        { PROFILE_SCOPE("audio:flow"); SimulatedFlow(*p, local); }
+        { PROFILE_SCOPE("audio:flow"); SimulatedFlow(*p, *pf, local); }
     }
     { PROFILE_SCOPE("audio:caves"); Caves(world, *p, *pf, local, -Soundscape_HeightAboveGround(), Soundscape_Air()); }
 }
