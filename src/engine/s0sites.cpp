@@ -2404,10 +2404,10 @@ TEST(S0Sites, ARefusedWindowIsBuiltAgainWhenItsGroundChanges) {
     Site s(c, std::make_shared<FnSource>(River(0, 512)));
     s.update(100, 100);
     ASSERT_EQ(s.unsteadyBuilds(), 1);
-    s.setColumns(swe::RockOf::Ground, { { 400, 400, { { 0, kM } } } });
+    s.setColumns(swe::RockOf::Ground, { { 400, 400, { { 0, 1000000 } } } });
     s.update(100, 100);
     EXPECT_EQ(s.unsteadyBuilds(), 1);
-    s.setColumns(swe::RockOf::Ground, { { 100, 110, { { 0, kM } } } });
+    s.setColumns(swe::RockOf::Ground, { { 100, 110, { { 0, 1000000 } } } });
     s.update(100, 100);
     EXPECT_EQ(s.unsteadyBuilds(), 2);
     s.update(100, 100);
