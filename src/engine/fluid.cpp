@@ -73,6 +73,7 @@ constexpr int kFilmThinEvery = 10; // of those passes: every 20 s their films (3
 constexpr float kPuddleDryDepth = 0.05f; // m
 long long gFilmDryScanned = 0, gFilmDrySkipped = 0; // (#4882) sleeping bricks the film-dry pass walked cell by cell / skipped on the recount's summary (publish job only)
 int gDryPasses = 0;                                 // (#1944) film-dry passes so far (every kFilmThinEvery-th thins films); tests reset it
+int gFilmDryTicks = 0;                              // fluid ticks towards the next film-dry pass
 bool gFilmDryNoSkip = false;                        // (#4882) tests: walk every brick, to compare against the skip
 std::atomic<bool> gFilmDryDue{ false }; // (#454) set by Update, taken by the next publish
 constexpr int kSubsteps = 3;           // CPU simulation steps per 50 ms (water moves a cell a step)
@@ -3473,6 +3474,8 @@ void Fluid::Reset() {
     sites.clear();
     refs.clear();
     stepCount = 0;
+    // The evaporation clocks too: a new world dries at the same ticks as the one before it (#5964)
+    cpuEvapTick = 0; gFilmDryTicks = 0; gDryPasses = 0; gFilmDryDue = false;
     { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); pendingTakes.clear(); handedOver.clear(); } // (#1677) no reservations into a new world
     takesApplied.clear();
     {
@@ -4082,9 +4085,8 @@ void Fluid::Update(Scene& world, float dt, const Focus* localFocus) {
             if (work) break;
         }
         // (#454) Every 2 s a pass dries the films in sleeping bricks (publishBrick): the job runs for it though all sleep.
-        static int filmDryTicks = 0;
         static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
-        if (!noEvap && ++filmDryTicks >= kFilmDryTicks) { filmDryTicks = 0; gFilmDryDue = true; if (!sites.empty()) work = true; }
+        if (!noEvap && ++gFilmDryTicks >= kFilmDryTicks) { gFilmDryTicks = 0; gFilmDryDue = true; if (!sites.empty()) work = true; }
         UpdateRiverFlow(); // #656
         if (!work) return;
         // Snapshot the bodies the job may touch (fields are immutable; edits are copy-on-write).
