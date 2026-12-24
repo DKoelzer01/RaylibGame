@@ -176,7 +176,8 @@ namespace {
 
     // (#6029) True: S0 holds the water at this fall's lip, in the test spot's box (while S0's falls are drawn) or in the
     // walking window while it stands in for the old water (s0world::CoverNow). Then none of the old fall plays (sheet, foam
-    // disc, spray, mist, roar), whether S0 has water there or not: DrawS0Falls draws what S0 has.
+    // disc, spray, mist, roar), whether S0 has water there or not. DrawS0Falls draws S0's sheets in the spot's box only: the
+    // window has no fall sheets yet.
     bool S0HoldsFall(int i, const Planetoid& body, const PlanetField& pf) {
         const RiverNetwork::Fall& f = falls[i];
         // The lip on a frame's tangent plane, m from (originX, originY), and m over its floor; false: not over the floor.
