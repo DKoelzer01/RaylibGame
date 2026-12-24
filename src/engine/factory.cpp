@@ -6117,18 +6117,16 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
     if (kind == FarDrive::BoilerDynamo || kind == FarDrive::BoilerPress || kind == FarDrive::BoilerPump || kind == FarDrive::DynamoMotorPress) {
         boiler = add(PartType::Boiler, { 0, 0, 0 });
         add(PartType::SteamEngine, { 2, 0, 0 });
-    } else if (motor) {
-        if (kind == FarDrive::MotorLoop) add(PartType::Dynamo, { 6, 0, 0 }); // (first in order: it supplies before the generator does)
-        gen = add(PartType::Generator, { 0, 0, 0 });
-    }
+    } else if (motor) gen = add(PartType::Generator, { 0, 0, 0 });
     else if (kind == FarDrive::CrankPress) crank = add(PartType::HandCrank, { 3, 0, 0 }, xAxis);
     else mill = add(PartType::Windmill, { 3, 0, 0 }, xAxis);
-    int user;
+    int user, loopDynamo = -1;
     if (kind == FarDrive::MotorPress || kind == FarDrive::MotorLoop) { // generator, cable, motor, shaft, (a dynamo back on the cable,) press
         L.cables = { { 2, 0, 0 } };
         add(PartType::Motor, { 3, 0, 0 });
         add(PartType::Shaft, { 5, 0, 0 }, xAxis);
         if (kind == FarDrive::MotorLoop) {
+            loopDynamo = add(PartType::Dynamo, { 6, 0, 0 });
             add(PartType::Shaft, { 8, 0, 0 }, xAxis);
             for (int x = 2; x <= 7; ++x) L.cables.push_back({ x, 0, -1 });
         }
@@ -6189,6 +6187,7 @@ FarRun RunFarDrive(FarDrive kind, FarCase fc, bool full) {
         if (fc == FarCase::NoPipes) b.water = kWaterTank;
     }
     if (gen >= 0 && fc == FarCase::FuelGone) { M(gen).fuel.count = 0; M(gen).fuel.item = -1; M(gen).fuelEU = 0; M(gen).energy = 0; }
+    if (loopDynamo >= 0) M(loopDynamo).euCap = 32 * kCapTicks; // (as if measured at its full output: the loop at its most tempting)
     const long long before = CountItems(M(user).out, kSlots, out) + taken;
     const int burner = boiler >= 0 ? boiler : gen;
     const int coal = burner >= 0 ? M(burner).fuel.count : 0;
@@ -6274,12 +6273,14 @@ TEST(Factory, AFarMotorDrivesItsMachineOnEuItPaysFor) {
     for (const FarCase fc : { FarCase::FuelGone, FarCase::WaterGone }) EXPECT_EQ(RunFarDrive(FarDrive::DynamoMotorPress, fc, false).made, 0);
 }
 
-// (#6009) A motor and a dynamo on one shaft, cabled to each other, run nothing far once the fuel is gone.
+// (#6009) A motor and a working dynamo on one shaft, cabled to each other: far, the motor gives and draws nothing.
 TEST(Factory, AFarMotorAndDynamoLoopMakesNothing) {
     const FarRun dry = RunFarDrive(FarDrive::MotorLoop, FarCase::FuelGone, false);
     EXPECT_GT(dry.nearMade, 0);
-    EXPECT_EQ(dry.made, 0);
-    EXPECT_EQ(RunFarDrive(FarDrive::MotorLoop, FarCase::Supplied, false).made, 0) << "nor does its motor draw far with fuel";
+    EXPECT_EQ(dry.made, 0) << "the dynamo cannot start itself";
+    const FarRun fuelled = RunFarDrive(FarDrive::MotorLoop, FarCase::Supplied, false);
+    EXPECT_EQ(fuelled.made, 0);
+    EXPECT_EQ(fuelled.coalUsed, 0);
 }
 
 // (#5975) A dynamo's running flag is left over from the last tick (and is not saved): the far rates may not depend on it.
