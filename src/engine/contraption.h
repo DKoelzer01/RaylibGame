@@ -123,6 +123,8 @@ bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
 inline std::function<bool(uint64_t netId, uint32_t plotId, int drive, int& milliRpm)> gContraptionSpeed;
 // (#3839) Where the player is told why a drive will not lift (set by the game; unset in tests).
 inline std::function<void(const char*)> gContraptionNotice;
+// Set by a host: the same reason, with the drive it is about, for the joined players.
+inline std::function<void(const Contraption& c, const char* why)> gContraptionRefused;
 
 // (#3839) The "contraption ..." record lines (in the owning body's plot section).
 void Contraption_Save(FILE* f);

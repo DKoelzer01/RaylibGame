@@ -3932,7 +3932,15 @@ void UpdateRiverFlow() {
 // Scheduled by fluid ticks, not the wall clock (#3625): a fast or slow run, CI and lockstep then crust the same number of
 // times per simulated second (every kCrustEveryTicks = 20 ticks = 0.5 s at the nominal 40 Hz).
 static long long gCrustTicks = 0; // fluid ticks run so far (advanced in Update by the ticks each step covers)
-static void CrustLava() {
+// (#4176) Water S0 holds in the cell at `at`, at least as deep there as the film the old sim counts. false wherever S0 does
+// not answer (switch off, no window, outside it).
+static bool S0Wets(const Planetoid& body, Vector3 at, float cell) {
+    s0spot::Sample s;
+    if (!s0world::Query(body, at, s)) return false;
+    const float depth = std::min(s.surfM, s.heightM + 0.5f * cell) - std::max(s.bedM, s.heightM - 0.5f * cell);
+    return depth >= cell * (float)kindMinSpread[0] / 255.0f; // false for a dry column (surfM is NaN and stays first)
+}
+static void CrustLava(bool lockstep) {
     constexpr long long kCrustEveryTicks = 20;
     static long long nextScan = 0;
     if (gCrustTicks < nextScan) return;
@@ -3945,10 +3953,14 @@ static void CrustLava() {
     const WaterField::SnapshotPtr snap = WaterField::Current();
     std::vector<std::pair<uint64_t, Vector3>> hits;
     const float cell = WaterField::CellSize();
+    bool waited = false;
     for (const WaterField::Site& s : snap->sites) {
+        const Planetoid* body = Planetoid::find(s.body);
         for (const auto& [key, bp] : *s.bricks) {
             const WaterField::Brick* b = bp.get();
             if (!((b->kinds >> lava) & 1) || hits.size() >= kCrustPerPass) continue;
+            // (#4176) lockstep: S0's answer is then its submitted ticks, not what the workers have finished
+            if (lockstep && !waited) { s0world::Wait(); waited = true; }
             const int bi = (int)(key >> 22) - 1024, bj = (int)((key >> 11) & 2047) - 1024, bk = (int)(key & 2047) - 1024;
             for (int z = 0; z < WaterField::kBrick; ++z)
                 for (int y = 0; y < WaterField::kBrick; ++y)
@@ -3957,15 +3969,23 @@ static void CrustLava() {
                         if (b->fill[i] == 0 || (b->flags[i] & WaterField::kSolid) || WaterField::CellKind(b->flags[i]) != lava) continue;
                         const int ci = bi * WaterField::kBrick + x, cj = bj * WaterField::kBrick + y, ck = bk * WaterField::kBrick + z;
                         static const int kN[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                        const auto centre = [&](int x2, int y2, int z2) {
+                            return Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (x2 + 0.5f) * cell),
+                                   Vector3Add(Vector3Scale(s.n, (y2 + 0.5f) * cell), Vector3Scale(s.u, (z2 + 0.5f) * cell))));
+                        };
                         bool touchesWater = false;
                         for (const auto& d : kN) {
                             uint8_t f = 0, fl = 0;
-                            if (s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl) && f >= kindMinSpread[0] && !(fl & WaterField::kSolid) && WaterField::CellKind(fl) == 0) touchesWater = true; // a film or speck is no water to cool it
+                            const bool have = s.cell(ci + d[0], cj + d[1], ck + d[2], f, fl);
+                            if (have && (fl & WaterField::kSolid)) continue;
+                            if (have && f >= kindMinSpread[0] && WaterField::CellKind(fl) == 0) touchesWater = true; // a film or speck is no water to cool it
+                            // (#4176) S0's water has no cells here: asked about the neighbours that hold no other fluid
+                            // (S0 does not know the lava, so its water stands in lava cells too)
+                            else if (!touchesWater && body && !(have && f > 0 && WaterField::CellKind(fl) != 0))
+                                touchesWater = S0Wets(*body, centre(ci + d[0], cj + d[1], ck + d[2]), cell);
                         }
                         if (!touchesWater || hits.size() >= kCrustPerPass) continue;
-                        const Vector3 at = Vector3Add(s.origin, Vector3Add(Vector3Scale(s.e, (ci + 0.5f) * cell),
-                                           Vector3Add(Vector3Scale(s.n, (cj + 0.5f) * cell), Vector3Scale(s.u, (ck + 0.5f) * cell))));
-                        hits.push_back({ s.body, at });
+                        hits.push_back({ s.body, centre(ci, cj, ck) });
                     }
         }
     }
@@ -4038,12 +4058,12 @@ static void LogFluidPath(FILE* out = stdout) { // (the test passes a temp file: 
 }
 
 void Fluid::Update(Scene& world, float dt, const Focus* localFocus) {
-    CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
     accum += dt;
     // RAYLIBGAME_FLUID_LOCKSTEP=1 (tests): wait for a running step instead of skipping the tick, so the water keeps the game's
     // clock however slow the step is (#747: the CPU kernel at 0.25 m ran at ~25% of real time and fronts looked stalled).
     static const bool lockstep = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
+    CrustLava(lockstep);
     LockstepForceSkips(lockstep);
     if (lockstep) {
         // Ticks on the simulation's clock (#814): accumulating frame times put them at a phase the frames before play (the
