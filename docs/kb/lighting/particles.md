@@ -1,6 +1,6 @@
 ---
 id: lighting.particles
-title: Particles: body-local, pooled, lit, drawn late
+title: "Particles: body-local, pooled, lit, drawn late"
 kind: subsystem
 area: lighting
 topics: [particles, fx, rendering]
@@ -24,6 +24,8 @@ One pooled array of billboards (src/engine/particles.*), simulated in a body's l
 **Lighting (#2087).** Each burst records how much sky it sees, and the shader (`particles.fs`, includes `shadow.glsl`) applies local lights: smoke in a sealed cave is dark until a lamp shines on it. `RAYLIBGAME_PARTICLE_LIGHT=0` gives the old sun-angle shading.
 
 **Near fade (#1126).** Particles fade out close to the eye so dig dust cannot fill the screen (`Particles_NearFade`). `RAYLIBGAME_PARTICLE_NEAR_FADE=0` for A/B. (The three particle switches are plain `getenv`: off only when the value starts with `0`.)
+
+**Soft edges (#4860).** Smoke and dust puffs fade over the last 0.35 m in front of the opaque scene, read from `SceneTarget_ResolveOpaque`'s depth copy; debris, splashes, the additive kinds and the unlit path stay hard. `RAYLIBGAME_SOFT_PARTICLES=0` for A/B.
 
 **Culling.** Particles outside the main view are skipped (`render/frustum-paths`).
 
