@@ -907,12 +907,16 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
     const Shot& s = *cur->shot();
     const int W = cur->cfg.window, ox = s.ox, oy = s.oy;
     auto beds = std::make_shared<std::vector<float>>((size_t)W * W); // the true beds, edits in (Query's)
+    auto held = std::make_shared<std::vector<uint8_t>>((size_t)W * W); // (#6079) S0 has water there: the old sim's is a copy
     for (int j = 0; j < W; ++j)
-        for (int i = 0; i < W; ++i)
-            (*beds)[(size_t)j * W + i] = s.water.at(i, j).bedM - (float)s.counted[(size_t)j * W + i] * 1e-6f;
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            (*beds)[q] = s.water.at(i, j).bedM - (float)s.counted[q] * 1e-6f;
+            (*held)[q] = s.water.at(i, j).depthM > 0 || s.counted[q] > 0;
+        }
     // the source's chunks are read where the old sim has water, and kept for the next cell
     auto chunks = std::make_shared<std::map<std::pair<int, int>, std::vector<s0sites::Column>>>();
-    return [now, was, chunks, beds, W, ox, oy, source = cur->source](Vector3 local) {
+    return [now, was, chunks, beds, held, W, ox, oy, source = cur->source](Vector3 local) {
         const float along = Vector3DotProduct(local, now.anchor.up);
         if (along <= 0) return -1;
         const float z = Vector3Length(local) - now.floorRadius;
@@ -928,11 +932,13 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
             source->chunk(i / s0sites::kChunk, j / s0sites::kChunk, c.data());
         }
         if (c[(size_t)(j % s0sites::kChunk) * s0sites::kChunk + i % s0sites::kChunk].depthUm > 0) return -1;
-        return j * now.regionNx + i;
+        const int key = j * now.regionNx + i;
+        return (*held)[(size_t)(j - oy) * W + (i - ox)] ? key | kOldCopy : key;
     };
 }
 
 int64_t World::Receive(uint64_t tag, int key, double um, uint64_t body, Vector3 at) {
+    if (key & kOldCopy) return (int64_t)std::ceil(um); // all of it dealt with: nothing goes back to the old sim
     for (auto& r : all) {
         const Shot* s = r->shot();
         if (r->tag != tag || !s || !s->has) continue;

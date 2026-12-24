@@ -7704,7 +7704,7 @@ TEST(Fluid, APartialTakeReturnsWhatTheKernelRemoves) {
     sites.pop_back();
     WaterField::Clear();
 }
-// (test/s0-handover-check) Is S0 water doubled when a world is loaded again? A generated lake (2 columns, 2 m deep) with a
+// (#6079) Is S0 water doubled when a world is loaded again? A generated lake (2 columns, 2 m deep) with a
 // dug channel (2 generated-dry columns) beside it, on the same ground in both sims. The old sim's kernel and S0 both run;
 // the hand-over is s0world.cpp's HandOver, step for step. Truth: S0's water is the lake's 4 m^3 plus what was poured.
 namespace {
@@ -7771,7 +7771,8 @@ struct HandoverRig {
     }
     ~HandoverRig() { w.reset(); Fluid::Reset(); }
     static double M3(long long units) { return (double)units * WaterField::CellVolume() / 255.0; }
-    double S0() const { return (double)w->site()->totalUm() / (double)s0spot::kUmPerM3; }
+    long long S0Um() const { return w->site()->totalUm(); }
+    double S0() const { return (double)S0Um() / (double)s0spot::kUmPerM3; }
     double S0Channel() const { return (double)(w->site()->waterUm(258, 257) + w->site()->waterUm(258, 258)) / (double)s0spot::kUmPerM3; }
     double Old(int x0, int x1) const { // the old sim's water in x cells [x0, x1), m^3
         long long t = 0;
@@ -7786,6 +7787,10 @@ struct HandoverRig {
         std::vector<Command> cmds;
         { std::lock_guard<std::mutex> c(cmdMx); cmds.swap(commands); }
         for (const Command& c : cmds) ApplyCommand(c);
+    }
+    void Pour(float east, float m3) { // into the old sim only
+        ASSERT_GT(Fluid::Pour(body, Vector3Add({ 0, kR + 1.1f, 0 }, Vector3Add(Vector3Scale(sp->e, east), Vector3Scale(sp->n, 2.0f))), m3), 0.0f);
+        Drain();
     }
     void HandOverNow() { // s0world.cpp HandOver
         const double unitM3 = (double)WaterField::CellVolume() / 255.0;
@@ -7835,8 +7840,7 @@ TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
     r.HandOverNow();
     EXPECT_NEAR(r.S0(), 4.0, 0.001) << "a load with nothing new in the old sim";
     const double before = r.Old(0, 16);
-    ASSERT_GT(Fluid::Pour(r.body, Vector3Add({ 0, HandoverRig::kR + 1.1f, 0 }, Vector3Add(Vector3Scale(r.sp->e, 2.5f), Vector3Scale(r.sp->n, 2.0f))), 1.0f), 0.0f);
-    r.Drain(); // the hosted session: only the old sim has it
+    r.Pour(2.5f, 1.0f); // the hosted session: only the old sim has it
     const double poured = r.Old(0, 16) - before;
     r.SaveLoadSolo("s0ho-a.s0");
     r.HandOverNow();
@@ -7845,24 +7849,48 @@ TEST(S0Handover, WaterPouredWhileHostedComesInOnce) {
     EXPECT_NEAR(r.S0(), 4.0 + poured, 0.01);
 }
 
-// The old sim's hidden copy of the lake runs into the channel as S0's does; a load moves the old one in on top.
+// The old sim's hidden copy of the lake runs into the channel as S0's does; loads (and a window dropped and taken
+// again) must not move the old one in on top.
 TEST(S0Handover, ALoadDoesNotAddTheHiddenCopyAgain) {
     HandoverRig r;
-    r.Print("start");
     r.HandOverNow(); // the first cover, before the old water has run into the channel
-    r.Play(800);
-    r.Print("solo, 20 s");
+    const long long truth = r.S0Um();
     EXPECT_NEAR(r.S0(), 4.0, 0.001);
-    r.SaveLoadSolo("s0ho-b.s0");
-    r.Print("saved and loaded");
-    r.HandOverNow();
-    r.Print("after the hand-over");
-    EXPECT_NEAR(r.S0(), 4.0, 0.01) << "first load";
+    for (int n = 1; n <= 5; ++n) {
+        r.Play(800);
+        EXPECT_GT(r.Old(8, 12), 0.0) << "the old sim has its own copy in the channel, load " << n;
+        r.SaveLoadSolo("s0ho-b.s0");
+        r.HandOverNow();
+        r.Print("after a load");
+        EXPECT_EQ(r.S0Um(), truth) << "load " << n;
+        EXPECT_EQ(r.Old(8, 12), 0.0) << "the copy is removed, load " << n;
+        EXPECT_EQ(r.w->site()->massErrorUm(), 0);
+    }
     r.Play(800);
-    r.Print("solo, 20 s more");
-    r.SaveLoadSolo("s0ho-b.s0");
+    EXPECT_GT(r.Old(8, 12), 0.0);
+    r.w->Step(r.body, { 20000.0f, HandoverRig::kR + 6.0f, 0 }, 0.0); // the window is dropped
+    uint64_t tag = 0;
+    EXPECT_FALSE(r.w->NewColumns(r.body, tag));
+    r.w->Step(r.body, r.player, 0.0);
     r.HandOverNow();
-    r.Print("second load");
-    EXPECT_NEAR(r.S0(), 4.0, 0.01) << "second load";
+    EXPECT_EQ(r.S0Um(), truth) << "covered again";
+}
+
+// An S0 world's first start from old water, with water standing in the dug channel: it moves in once, loads add nothing.
+TEST(S0Handover, TheFirstStartMovesOldWaterInOnce) {
+    HandoverRig r;
+    const double before = r.Old(0, 16);
+    r.Pour(2.5f, 1.0f);
+    const double poured = r.Old(0, 16) - before;
+    ASSERT_GT(poured, 0.5);
+    r.HandOverNow();
+    r.Print("first start");
+    EXPECT_NEAR(r.S0(), 4.0 + poured, 0.001);
+    const long long truth = r.S0Um();
+    for (int n = 1; n <= 5; ++n) {
+        r.SaveLoadSolo("s0ho-c.s0");
+        r.HandOverNow();
+        EXPECT_EQ(r.S0Um(), truth) << "load " << n;
+    }
 }
 #endif
