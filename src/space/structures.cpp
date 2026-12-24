@@ -69,6 +69,7 @@ struct Set {
     struct Guard { std::string species; int count = 1; float radius = 6.0f; };
     std::vector<Guard> guards;     // animals set down round the site when it is built ("guard <species> <n> [radius m]")
     Int3 keystone{ -1, -1, -1 };   // (#3859) rift sets: the cell filled last ("keystone x y z"); none: -1
+    std::vector<std::pair<std::string, int>> sockets; // (#3859) rift sets: "socket <item>" = a missing piece, from this part index on
     int plant = -1;                // (#164) a giant tree at the site centre ("plant <species>": WoodSpecies); the ground stays unshaped
     float dungeon = 0.0f;          // the odds of a dungeon under it (#719: "dungeon <chance>"; RAYLIBGAME_DUNGEONS=0 off)
     // (#1641) Dungeon room templates (resources/structures/dungeon/*.st, "kind room"): the theme it belongs to ("theme crypt",
@@ -227,6 +228,7 @@ bool LoadSet(const std::string& path, Set& s) {
         else if (cmd == "kind") ss >> s.kind;
         else if (cmd == "weight") ss >> s.weight;
         else if (cmd == "keystone") ss >> s.keystone.x >> s.keystone.y >> s.keystone.z; // (#3859)
+        else if (cmd == "socket") { std::string item; if (ss >> item) s.sockets.push_back({ item, (int)s.parts.size() }); } // (#3859)
         else if (cmd == "bury") ss >> s.bury;
         else if (cmd == "decay") ss >> s.decay;
         else if (cmd == "plans") { std::string k; ss >> k; if (k == "ruin" || k == "camp") s.pool = k; } // (#3159)
@@ -570,7 +572,7 @@ int PickPlan(const Set& st, uint32_t h) {
     return n ? (int)(h % (uint32_t)n) : -2;
 }
 // Rifts (#3804) and the ancient gate (#3861) are placed by their own seed rules, never drawn for a tile.
-bool PickedByTile(const Set& st) { return st.kind != "rift" && st.kind != "gate"; }
+bool PickedByTile(const Set& st) { return st.kind != "rift" && st.kind != "rift_b" && st.kind != "gate"; }
 // A set the biome allows (of `kind` if given), by weight; -1 none.
 int PickSet(int biome, const char* kind, uint32_t& h, bool unguarded = false) {
     float total = 0.0f;
@@ -621,7 +623,9 @@ RiftPair RiftPairSites(const PlanetField& pf, Vector3 start) { // the two ends; 
 RiftPair RiftPairFind(const PlanetField& pf, Vector3 start) {
     RiftPair pair;
     int set = -1;
-    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { set = i; break; }
+    const char* env = getenv("RAYLIBGAME_RIFT_ARCH"); // (#3859 grey box) "rift_b": the large arch; unset: today's
+    const std::string kind = env && *env ? env : "rift";
+    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == kind) { set = i; break; }
     if (set < 0) return pair; // no rift set loaded: no pair
     Vector3 t1, t2; TangentAxes(start, t1, t2);
     for (int k = 0; k < 2; ++k) {
@@ -4071,6 +4075,48 @@ TEST(Structures, RiftArchSetLoads) {
     for (const Part& p : s.parts) { if (p.material == (uint8_t)quartz) ++q; else if (p.material == (uint8_t)amethyst) ++am; }
     EXPECT_GT(q, 0);
     EXPECT_GT(am, 0);
+}
+
+// (#3859) The large arch: 744 cubes, a standing ruin and seven sockets.
+TEST(Structures, RiftArchBSetLoads) {
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/rift_arch_b.st", s));
+    EXPECT_EQ(s.kind, "rift_b");
+    EXPECT_EQ(s.size.x, 24); EXPECT_EQ(s.size.y, 28); EXPECT_EQ(s.size.z, 3);
+    EXPECT_EQ(s.parts.size(), 744u);
+    ASSERT_EQ(s.sockets.size(), 7u);
+    EXPECT_EQ(s.sockets.back().first, "keystone");
+}
+
+// (#3859) Measurement, not for merging: rift ends found with a 16 x 16 m footprint, and the build's main-thread cost.
+TEST(Structures, RiftArchBMeasure) {
+    Ensure();
+    int bi = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift_b") bi = i;
+    ASSERT_GE(bi, 0);
+    const Int3 real = sets[bi].size;
+    setenv("RAYLIBGAME_RIFT_ARCH", "rift_b", 1);
+    for (const uint32_t seed : { 42u, 2554u, 7u, 1u, 1000u }) {
+        PlanetField pf(seed, 60000.0f, false);
+        pf.foliageSeed = 4242u;
+        const Vector3 start = pf.findSpawnDir(seed);
+        for (const int cells : { 4, 32 }) { // 2 m and 16 m square
+            sets[bi].size = { cells, real.y, cells };
+            const RiftPair pair = RiftPairFind(pf, start);
+            int dry = 0, ok = 0;
+            uint32_t h = seed;
+            for (int n = 0; n < 2000; ++n) {
+                const float z = Unit(h) * 2.0f - 1.0f, phi = Unit(h) * 2.0f * PI, r = sqrtf(std::max(0.0f, 1.0f - z * z));
+                const Vector3 d{ cosf(phi) * r, sinf(phi) * r, z };
+                if (Wet(pf, d)) continue;
+                ++dry;
+                if (SpotOk(pf, d, SiteSize(sets[bi]), nullptr)) ++ok;
+            }
+            printf("RIFTB seed %u foot %d cells: ends %d%d, spots %d of %d dry\n", seed, cells, pair.ends[0].any, pair.ends[1].any, ok, dry);
+        }
+        sets[bi].size = real;
+    }
+    unsetenv("RAYLIBGAME_RIFT_ARCH");
 }
 
 // (#3859) A fallen rift end on a test body, built, and the pieces a player places into it.
