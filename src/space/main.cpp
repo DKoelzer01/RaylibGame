@@ -15210,7 +15210,7 @@ int main(int argc, char** argv)
                     if (m.path.empty()) { // (#1147) a new world: the New World screen first (seed, terrain, preview), as New Game
                         if (!HostProcess_PortFree(m.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", m.port)); break; }
                         hostNewWorldReq = m; hostNewWorldPending = true;
-                        NewWorld_Open();
+                        NewWorld_Open(true);
                         gameState = 3; newWorldFrames = 0;
                         break;
                     }
@@ -15256,7 +15256,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
-                        s0world::SetWorldSetting(s0world::kNewWorldS0); // (#4176)
+                        s0world::SetWorldSetting(nw.s0Water); // (#4176, #6067) the New World screen's row
                         World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }

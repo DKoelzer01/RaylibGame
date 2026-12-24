@@ -1,4 +1,6 @@
 #include "menus.h"
+#include "gamesave.h" // (#6067)
+#include "s0world.h"
 #include "framepacer.h"
 #include "utils/logger.h"
 #include "playerinput.h"
@@ -63,7 +65,7 @@ namespace {
     }
     int loggedMain = -1, loggedPause = -1;
 
-    struct SaveEntry { std::string path, name, when; fs::file_time_type time; };
+    struct SaveEntry { std::string path, name, when; fs::file_time_type time; bool s0 = false; }; // s0: (#6067) new water, and the rows are shown
     std::vector<SaveEntry> saves;
     float saveScroll = 0.0f;
 
@@ -224,6 +226,7 @@ namespace {
 bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     double deleteAsked = 0.0;
     std::string saveMessage;
+    std::string oldWaterAsk; // (#6067) the save (its name) waiting for Switch or Cancel
 
     void RefreshSaves() {
         saves.clear();
@@ -241,10 +244,32 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             char buf[64];
             std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", std::localtime(&tt));
             s.when = buf;
+            s.s0 = s0world::MenuShown() && GameSave_UsesNewWater(s.path);
             saves.push_back(s);
         }
         std::sort(saves.begin(), saves.end(), [](const SaveEntry& a, const SaveEntry& b) { return a.time > b.time; });
         saveScroll = 0.0f;
+    }
+
+    // (#6067) The Load page while a save waits to be switched back to the old water. True: the list changed.
+    bool OldWaterPage() {
+        const auto e = std::find_if(saves.begin(), saves.end(), [](const SaveEntry& v) { return v.name == oldWaterAsk; });
+        if (e == saves.end()) { oldWaterAsk.clear(); return false; }
+        const float s = Scale();
+        const int fs = (int)(26 * s);
+        const char* const lines[] = { TextFormat("Switch \"%s\" to old water?", e->name.c_str()),
+                                      "Water that moved while new water was on may be missing, or be there twice.",
+                                      "The save is backed up first." };
+        for (int i = 0; i < 3; ++i) DrawText(lines[i], (GetScreenWidth() - MeasureText(lines[i], fs)) / 2, (int)(GetScreenHeight() * 0.38f + i * 40 * s), fs, kText);
+        bool changed = false;
+        if (Button(Row(0, 300.0f, 0.54f), "Switch")) {
+            const std::string backup = GameSave_SetOldWater(e->path);
+            saveMessage = backup.empty() ? TextFormat("Could not switch %s: nothing was changed", e->name.c_str()) : TextFormat("%s now uses old water (backup made)", e->name.c_str());
+            changed = !backup.empty();
+            oldWaterAsk.clear();
+        }
+        if (Button(Row(1, 300.0f, 0.54f), "Cancel") || IsKeyPressed(KEY_ESCAPE)) oldWaterAsk.clear();
+        return changed;
     }
 
     // A row of choice buttons: label, then one button per option (the chosen one in brackets). True when one is picked.
@@ -1007,6 +1032,8 @@ MenuResult Menu_Main() {
         if (Button(Row(2), "Multiplayer")) mainPage = Page::Multiplayer; // (#341)
         if (Button(Row(3), "Settings")) mainPage = Page::Settings;
         if (Button(Row(4), "Exit")) r.action = MenuAction::Exit;
+    } else if (mainPage == Page::Load && !oldWaterAsk.empty()) {
+        if (OldWaterPage()) RefreshSaves();
     } else if (mainPage == Page::Load) {
         const int fs = (int)(26 * s);
         if (saves.empty()) DrawText("No saves yet", (GetScreenWidth() - MeasureText("No saves yet", fs)) / 2, (int)(GetScreenHeight() * 0.38f), fs, Fade(kText, 0.7f));
@@ -1018,8 +1045,9 @@ MenuResult Menu_Main() {
             // The row: the save (click to load), then Rename, Copy and Delete (#279).
             const Rectangle row = Row(i - first, 820.0f, 0.32f);
             const float sw = 92.0f * s, gap = 8.0f * s;
-            const Rectangle main = { row.x, row.y, row.width - 3 * (sw + gap), row.height };
-            const Rectangle bRen = { main.x + main.width + gap, row.y, sw, row.height }, bCopy = { bRen.x + sw + gap, row.y, sw, row.height }, bDel = { bCopy.x + sw + gap, row.y, sw, row.height };
+            const float ow = e.s0 ? 150.0f * s + gap : 0.0f; // (#6067)
+            const Rectangle main = { row.x, row.y, row.width - 3 * (sw + gap) - ow, row.height };
+            const Rectangle bRen = { main.x + main.width + gap + ow, row.y, sw, row.height }, bCopy = { bRen.x + sw + gap, row.y, sw, row.height }, bDel = { bCopy.x + sw + gap, row.y, sw, row.height };
             if (renaming == e.name) { // the name being typed
                 DrawRectangleRounded(main, 0.18f, 6, kHover);
                 const bool ok = SaveNameOk(renameText);
@@ -1035,6 +1063,7 @@ MenuResult Menu_Main() {
                 continue;
             }
             if (Button(main, TextFormat("%s   %s", e.name.c_str(), e.when.c_str()))) { r.action = MenuAction::LoadGame; r.path = e.path; mainPage = Page::Main; }
+            if (e.s0 && Button({ main.x + main.width + gap, row.y, ow - gap, row.height }, "Old water")) { oldWaterAsk = e.name; saveMessage.clear(); deleting.clear(); }
             if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; renameSelected = false; deleting.clear(); }
             if (Button(bCopy, "Copy")) {
                 std::string to = e.name + " copy";
@@ -1074,6 +1103,7 @@ void Menu_TestSettings(int tab, bool pause) {
 }
 void Menu_SettingsLayout(float& contentBottom, Rectangle& back) { contentBottom = settingsContentBottom; back = settingsBackRect; }
 bool Menu_TestSaves() { return TestSaveOps(); }
+void Menu_TestLoadPage(const std::string& askOldWater) { RefreshSaves(); mainPage = Page::Load; oldWaterAsk = askOldWater; saveMessage.clear(); }
 
 MenuResult Menu_Pause() {
     MenuResult r;

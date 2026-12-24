@@ -778,6 +778,27 @@ bool GameSave_TestSplit(Scene& world) {
     return all;
 }
 
+bool GameSave_UsesNewWater(const std::string& save) {
+    std::vector<std::string> lines;
+    return Save_ReadLines(save, lines) && std::find(lines.begin(), lines.end(), "water_s0 1") != lines.end();
+}
+
+std::string GameSave_SetOldWater(const std::string& save) {
+    std::vector<std::string> lines;
+    if (!Save_ReadLines(save, lines)) return "";
+    const auto at = std::remove(lines.begin(), lines.end(), "water_s0 1");
+    if (at == lines.end()) return "";
+    lines.erase(at, lines.end());
+    const std::string backup = BackupSaveAt(save, "pre-oldwater-", true);
+    if (backup.empty()) return "";
+    const std::string tmp = save + ".tmp";
+    std::error_code ec;
+    const bool written = Save_WriteLines(tmp, lines);
+    if (written) std::filesystem::rename(tmp, save, ec); // replaces the old save in one step
+    if (!written || ec) { std::filesystem::remove(tmp, ec); return ""; }
+    return backup;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
@@ -1146,6 +1167,43 @@ TEST_F(SaveTest, WaterS0RoundTripsAndAnOldSaveHasTheOldWater) {
     ReadExtras("world_length 1\nend_extras\n"); // an old save, after an S0 world
     EXPECT_FALSE(s0world::WorldSetting());
     s0world::SetWorldSetting(saved);
+}
+
+// (#6067) Switching back: the whole save is backed up, then only the S0 line goes; a backup that fails changes nothing.
+TEST_F(SaveTest, SwitchingBackToOldWaterBacksUpTheSaveFirst) {
+    namespace fs = std::filesystem;
+    const std::string save = dir + "/s0.sav";
+    const std::string with = "RAYLIBGAME_SAVE 13\nseed 4\nwater_s0 1\nladder 1\n";
+    Spit(save, with);
+    fs::create_directories(save + ".players");
+    fs::create_directories(save + ".regions");
+    Spit(save + ".players/a.player", "me");
+    Spit(save + ".regions/b1.rgn", "region");
+    Spit(save + ".s0", "water");
+    EXPECT_TRUE(GameSave_UsesNewWater(save));
+    const std::string backup = GameSave_SetOldWater(save);
+    ASSERT_FALSE(backup.empty());
+    EXPECT_NE(backup.find("s0.sav.backups"), std::string::npos) << backup;
+    EXPECT_NE(backup.find("pre-oldwater-"), std::string::npos) << backup;
+    EXPECT_EQ(Slurp(backup + "/s0.sav"), with);
+    EXPECT_EQ(Slurp(backup + "/s0.sav.players/a.player"), "me");
+    EXPECT_EQ(Slurp(backup + "/s0.sav.regions/b1.rgn"), "region");
+    EXPECT_EQ(Slurp(backup + "/s0.sav.s0"), "water");
+    EXPECT_EQ(Slurp(save), "RAYLIBGAME_SAVE 13\nseed 4\nladder 1\n");
+    EXPECT_FALSE(GameSave_UsesNewWater(save));
+    EXPECT_EQ(GameSave_SetOldWater(save), "") << "already old water";
+
+    const std::string stuck = dir + "/stuck.sav";
+    Spit(stuck, with);
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_EQ(GameSave_SetOldWater(stuck), "");
+    EXPECT_EQ(Slurp(stuck), with);
+}
+
+// (#6067) The menu rows stay hidden until the go.
+TEST(S0Menu, HiddenByDefault) {
+    EXPECT_FALSE(s0world::kS0MenuShown);
+    if (!getenv("RAYLIBGAME_S0_MENU")) EXPECT_FALSE(s0world::MenuShown());
 }
 
 TEST(Survival, DifficultyScalesOnEasy) { // (#3278)

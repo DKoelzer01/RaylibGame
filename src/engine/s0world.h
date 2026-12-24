@@ -55,6 +55,7 @@
 //   up * radius + east * (i + 0.5 - regionNx / 2) + north * (j + 0.5 - regionNy / 2)
 // and Column::bedUm and the layers count from floorRadius (metres from the body's centre).
 
+#include "envflag.h"
 #include "s0async.h"
 #include "s0save.h"
 #include "s0sites.h"
@@ -263,6 +264,10 @@ inline constexpr bool kNewWorldS0 = false;
 void SetWorldSetting(bool on); // the world in play: a new one (main.cpp), a loaded one (the save's extras)
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
+// (#6067) The menu rows that set it (New World's "Water", the Load page's "Old water") stay hidden until the go.
+// RAYLIBGAME_S0_MENU=1 shows them (screenshots).
+inline constexpr bool kS0MenuShown = false;
+inline bool MenuShown() { return EnvFlagOr("RAYLIBGAME_S0_MENU", kS0MenuShown); }
 // Once per frame after the frame's sim steps; body null: no ground near. Off without Enabled() or when not single player.
 void Frame(const Planetoid* body, Vector3 local, double simS);
 // Terrain strokes of `body` (AfterTerrainEdits calls it); till strokes change no ground. Nothing without a World.
