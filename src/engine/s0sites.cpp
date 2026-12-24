@@ -1802,6 +1802,55 @@ TEST(S0Sites, WindowsHalfAWindowApartAgree) {
     EXPECT_LT(all.second, 0.05);
 }
 
+// (#4176, board 8487) A settled window that moves: at the swap nothing in both windows changes, only the strip that came in was
+// settled (far quicker than a window), and the river stands where a window opened there has it.
+TEST(S0Sites, AMovedWindowSettlesOnlyItsStrip) {
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    const auto src = std::make_shared<FnSource>(FallRiver(280));
+    Site s(c, src), fresh(c, src);
+    fresh.update(296, 100);
+    ASSERT_NE(fresh.window(), nullptr);
+    s.update(232, 100);
+    ASSERT_NE(s.window(), nullptr);
+    const int whole = s.lastSettleTicks();
+    for (int t = 0; t < 400; ++t) s.tick();
+    std::vector<int64_t> before;
+    const int x0 = 296 - 64 + 8, x1 = s.originX() + 128; // what both windows hold
+    for (int i = x0; i < x1; ++i)
+        for (int j = 98; j < 104; ++j) before.push_back(s.waterUm(i, j));
+    s.update(296, 100);
+    ASSERT_EQ(s.moves(), 1);
+    ASSERT_EQ(s.originX(), fresh.originX());
+    size_t k = 0;
+    for (int i = x0; i < x1; ++i)
+        for (int j = 98; j < 104; ++j) ASSERT_EQ(s.waterUm(i, j), before[k++]) << i << ", " << j;
+    EXPECT_GT(s.lastSettleTicks(), 0);
+    EXPECT_LT(s.lastSettleTicks(), whole / 2);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    const auto open = OffM(s, fresh, 128, 16);
+    double depth = 0;
+    for (int i = x0; i < x0 + 128; ++i) depth += MeanDepthM(s, i) / 128;
+    double worst = 0;
+    for (int t = 1; t <= 4800; ++t) {
+        s.tick();
+        if (t % 400) continue;
+        double now = 0;
+        for (int i = x0; i < x0 + 128; ++i) now += MeanDepthM(s, i) / 128;
+        worst = std::max(worst, std::abs(now / depth - 1));
+    }
+    const auto later = OffM(s, fresh, 128, 16);
+    std::printf("s0sites moved window: strip settled in %d ticks (the first window %d); off a fresh one by at most %.3f m, mean %.3f m at the swap, "
+                "%.3f, %.3f m 2 min later; its mean depth off by at most %.2f%%\n", s.lastSettleTicks(), whole, open.first, open.second, later.first, later.second, worst * 100);
+    EXPECT_LT(open.second, 0.05);
+    EXPECT_LT(later.second, 0.05);
+    EXPECT_LT(worst, 0.05);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+}
+
 // A dig and a wall made while the window settles: in it when it opens, no water lost.
 TEST(S0Sites, AnEditWhileTheWindowSettlesIsNotLost) {
     constexpr int64_t kM = 1000000;

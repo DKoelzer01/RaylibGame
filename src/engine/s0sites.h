@@ -6,7 +6,8 @@
 // window's centre, the window moves: the new one is built from the ColumnSource on a job while the old one keeps running,
 // and at the swap the new one takes over the columns both have with their momentum, 3D boxes and falling water included
 // (swe::Hybrid::carry). The columns left behind go to the store as water at rest; those that come in are loaded from it, or
-// generated on their first visit, and a river's start with the speed that carries its discharge (Section).
+// generated on their first visit. A river's new columns start from its computed steady flow (s0profile.h) and are settled on
+// the job before the swap: the whole window when it is the first, else only the strip that came in (SettleStrip).
 // Water volume is exact. Single player only (NetRole::Offline).
 //
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
@@ -90,7 +91,8 @@ struct Config {
     int regionNx = 4096, regionNy = 4096; // multiples of 16
     int layers = 64;                      // cells up from the region's floor, 1 m each
     int window = 256;                     // columns a side, a multiple of 16
-    int moveAt = 64;                      // the window moves when the player is this far from its centre (either axis)
+    int moveAt = 32;                      // the window moves when the player is this far from its centre (either axis). covers()
+                                          // ends 96 m out: 64 m to build in, 10.7 s at a walk (6 m/s), 5.3 s at a run
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
