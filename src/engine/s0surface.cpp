@@ -121,6 +121,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             if (next(q, f, o) && Wet(s.col[o])) top = std::max(top, onSlope(q, o));
         fill[q] = fillOf(q, top);
     }
+    const auto movingAt = [](float mps) { // 0 still, 1 running
+        return std::clamp((mps - kFrontStillMps) / (kFrontMovingMps - kFrontStillMps), 0.0f, 1.0f);
+    };
     for (size_t q = 0; q < part.size(); ++q) {
         if (!Wet(s.col[q]) || film[q]) continue;
         float cover = 1;
@@ -144,11 +147,11 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 back = (1.0f - fillOf(q, onSlope(q, behind))) * open;
                 cover = std::min(cover, 1.0f - back);
                 back *= 2.0f - fill[behind]; // and what the column behind has not yet covered
-                back = std::min(back, 1.0f);
             }
             // Water running that way is drawn kFrontLeadM ahead of that, so the error is about half a column either way and
             // not a whole column behind. Still water gets none: a shore stays where it is.
-            const float moving = std::clamp((toward[f] - kFrontStillMps) / (kFrontMovingMps - kFrontStillMps), 0.0f, 1.0f);
+            const float moving = movingAt(toward[f]);
+            back -= moving * std::max(0.0f, back - 1.0f); // running, never more than a column behind, so never past half
             const float lead = stop[q] & (1 << f) ? 0.0f : kFrontLeadM / s.cellM * open * moving;
             pull[q][f] = back - lead; // negative: ahead of the shared edge
         }
@@ -419,13 +422,18 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             a.*f = 0.5f * (a.*f + b.*f);
         return a;
     };
-    // The middle of a soft column (always a wet one): its own water, at the column's middle, not the middle of its corners:
-    // corners drawn off their places by the columns beside would move a thin front's 2 cm line with them (#6025).
+    // The middle of a soft column (always a wet one): its own water, in the middle of its corners; running, at the column's
+    // middle, as corners drawn off their places would move a thin front's 2 cm line with them (#6025).
     const auto centre = [&](size_t q) {
         const s0snap::Column& c = s.col[q];
         Vertex v;
-        v.x = ((float)(q % nx) + 0.5f) * s.cellM;
-        v.y = ((float)(q / nx) + 0.5f) * s.cellM;
+        for (int k = 0; k < 4; ++k) {
+            v.x += 0.25f * corner[q * 4 + k].x;
+            v.y += 0.25f * corner[q * 4 + k].y;
+        }
+        const float running = movingAt(std::hypot(c.velX, c.velY));
+        v.x += running * (((float)(q % nx) + 0.5f) * s.cellM - v.x);
+        v.y += running * (((float)(q / nx) + 0.5f) * s.cellM - v.y);
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
@@ -1468,9 +1476,9 @@ TEST(S0Surface, ADamBreaksFrontTickByTick) {
             }
             printf("dam break slant %d h0 %.1f m: off %.2f .. %.2f m, largest move in a tick %.2f m, the solved front %.3f m "
                    "a tick over %d ticks\n", slant, h0um * 1e-6, lo, hi, jump, (lastX - firstX) / std::max(1, ticks), ticks);
-            EXPECT_GE(lo, -10.0f);
+            EXPECT_GE(lo, -0.5f - 1e-3f);
             EXPECT_LE(hi, 0.5f + 1e-3f);
-            EXPECT_LE(jump, 10.0f);
+            EXPECT_LE(jump, 1.0f); // under a column: the solver's own front moves a column at a time
         }
 }
 
