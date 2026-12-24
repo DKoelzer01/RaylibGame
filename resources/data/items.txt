@@ -429,6 +429,10 @@ shaft            | Shaft            | 256 | 150,112, 70 | Mechanical power: carr
 cogwheel         | Cogwheel         | 256 | 160,120, 76 | A shaft with a small cog: meshes with a cog beside it (turning the other way) and drives a large cogwheel set diagonally at half speed.
 large_cogwheel   | Large cogwheel   | 256 | 150,108, 66 | A big cog: driven diagonally by a small cogwheel, it turns at half the speed.
 gearbox          | Gearbox          | 64  | 150,112, 70 | Takes rotation round a corner: joins the shafts on its four sides (opposite sides turn opposite ways).
+iron_shaft       | Iron shaft       | block | 150,156,168 | An iron shaft: carries rotation as a wooden one does, up to 256 RPM instead of 128.
+iron_cogwheel    | Iron cogwheel    | block | 160,166,178 | A small iron cog: meshes as the wooden one does, up to 256 RPM instead of 128.
+iron_large_cogwheel | Iron large cogwheel | block | 140,146,158 | A big iron cog: driven diagonally by a small cogwheel, up to 256 RPM instead of 128.
+iron_gearbox     | Iron gearbox     | block | 150,156,168 | An iron gearbox: joins the shafts on its four sides, up to 256 RPM instead of 128.
 hand_crank       | Hand crank       | 64  | 120, 90, 60 | Hold RMB on it to turn its shaft at 32 RPM: enough for one or two light machines.
 stress_gauge     | Stress gauge     | 64  | 160,120, 76 | Put it in a shaft line: shows how loaded the network is and how fast it turns. Over 100% the whole network slows down.
 millstone        | Millstone        | 20  | 140,138,132 | Mechanical power: grinds grain to flour, stone to gravel and sand, ore to crushed ore. Needs 16 RPM; faster grinds faster.

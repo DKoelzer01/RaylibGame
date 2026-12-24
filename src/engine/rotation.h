@@ -15,6 +15,8 @@
 //   one division a tick. Every node turns at its nominal speed x ratio / 1000: an overloaded net turns slower, smoothly.
 // - A consumer under its minimum speed is "too slow" (it makes no progress) and still counts toward the demand, so stalling
 //   one never speeds the others up within a tick: no oscillation, and no dependence on the order nodes are visited.
+// - A part may have a speed limit (#5636). The net turns at the lower of the stress ratio and the least limit / |nominal|
+//   over its parts, the latter kept as an exact rational (never rounded to permille for the speeds).
 // - Integers only (speeds in milli-RPM), nets and nodes in a fixed order: the same graph gives the same result everywhere,
 //   and listing the nodes in another order gives the same speeds.
 
@@ -24,7 +26,9 @@
 namespace Rotation {
 
 // ---- Tuning (the doc's guesses, as named constants; tuned by playtest) ----
-constexpr int kMaxRpm = 256;              // nothing turns faster (Create's cap): a node geared above it runs at it
+constexpr int kMaxRpm = 256;              // no source turns faster; transmission parts carry their own limit (Node::limitRpm)
+constexpr int kWoodLimitRpm = 128;        // (#5636) wooden shafts, cogs and gearboxes
+constexpr int kIronLimitRpm = 256;        // (#5636) iron ones, and the stress gauge (GUESS: it has no iron variant)
 constexpr int kMaxRatioSpan = 4096;       // fastest / slowest node of one net; beyond it the net jams (a runaway gear chain)
 constexpr int kMaxProgressPermille = 4000; // a consumer above its rated speed works faster, up to 4x
 
@@ -56,6 +60,9 @@ constexpr int kEngineSteamPerTick = 8;           // a boiler's full output (mach
 
 // ---- The graph (the factory rebuilds it when a plot's layout changes; per tick it updates the sources and `running`) ----
 enum class NodeKind : uint8_t { Transmission, Source, Consumer };
+// (#5636) A part with a speed limit, as the gauge names it (LimitedName). Sent over the network: append only, before Count.
+enum class Limited : uint8_t { None, WoodShaft, WoodCog, WoodLargeCog, WoodGearbox, StressGauge, IronShaft, IronCog, IronLargeCog, IronGearbox, Count };
+const char* LimitedName(Limited l); // "", "wooden shaft", ...
 struct Node {
     NodeKind kind = NodeKind::Transmission;
     // Source: its speed now, signed (the sign is its turning direction on the reference axis; 0: not turning: a crank no one
@@ -65,6 +72,10 @@ struct Node {
     // consumer adds no stress, decided: only running consumers load the net).
     int stressPerRpm = 0, minRpm = 0;
     bool running = false;
+    // (#5636) The fastest this node may turn (RPM; 0: no limit) and what it is. No node is clamped alone: the whole net slows
+    // until its most exceeded node is at its limit, so gear ratios hold.
+    int limitRpm = 0;
+    Limited limited = Limited::None;
 };
 // speed(b) = speed(a) x num / den. A shaft joint is 1/1, meshed cogs of one size -1/1, a small cog driving a large one -1/2,
 // a 2:1 gearbox 2/1. num != 0, den > 0.
@@ -101,7 +112,8 @@ struct NetResult {
     Jam jam = Jam::None;
     int64_t capacity = 0;              // SU: the turning sources' suPerRpm x |rpm|
     int64_t demandMilli = 0;           // SU x 1000: the running consumers' stressPerRpm x |nominal milli-RPM|
-    int ratio = 1000;                  // permille: every node turns at nominal x ratio / 1000
+    int ratio = 1000;                  // permille (rounded down): the share of nominal speed every node turns at
+    Limited limiting = Limited::None;  // (#5636) the speed limit holding the net back, when it binds harder than stress
     int64_t fastestMilli = 0;          // the fastest node's |effective speed| (milli-RPM), for the tooltip
 };
 struct Result {
