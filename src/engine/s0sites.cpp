@@ -723,7 +723,16 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     std::vector<size_t> river;
     for (size_t q = 0; q < col.size(); ++q)
         if (col[q].flow != Flow::None && !b.wall[q]) river.push_back(q);
-    bool in3D = false;
+    auto take = [&] { // the 2D run's water into the window
+        for (size_t q = 0; q < col.size(); ++q) {
+            if (b.wall[q]) continue;
+            const int i = (int)(q % W), j = (int)(q / W);
+            if (flat.depthUm(i, j) != w.g.depthUm(i, j)) w.setDepthUm(i, j, flat.depthUm(i, j));
+            if (i > 0 && flat.faceVelE9(0, i, j) != w.g.faceVelE9(0, i, j)) w.g.setFaceVelE9(0, i, j, flat.faceVelE9(0, i, j));
+            if (j > 0 && flat.faceVelE9(1, i, j) != w.g.faceVelE9(1, i, j)) w.g.setFaceVelE9(1, i, j, flat.faceVelE9(1, i, j));
+        }
+    };
+    bool in3D = false, plain = false; // plain: it asked for no box
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -738,22 +747,26 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
                 flat.step(25000 * kStripTicks);
             }
             if (t % kSettleStep) continue;
-            // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) stays the 2D one
-            if (in3D && t == 2 * kSettleStep && !w.hasBox() && w.mask.promotions() == 0) b.steady = true;
-            if (b.steady) break;
+            // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) settles on in 2D: a slow pool passes for
+            // steady once, and a window step without a box costs twice the grid's
+            if (in3D && t == 2 * kSettleStep && !w.hasBox() && w.mask.promotions() == 0) {
+                plain = true;
+                break;
+            }
             for (const size_t q : river) sum += in3D ? w.columnWaterUm((int)(q % W), (int)(q / W)) : flat.depthUm((int)(q % W), (int)(q / W));
         }
-        b.settleTicks += b.steady ? 2 * kSettleStep : kSettleBlock;
-        if (b.steady || !steady.add(sum)) continue;
-        b.steady = in3D;
-        if (in3D) break;
-        in3D = true;
-        for (size_t q = 0; q < col.size(); ++q) {
-            const int i = (int)(q % W), j = (int)(q / W);
-            if (flat.depthUm(i, j) > 0) w.setDepthUm(i, j, flat.depthUm(i, j));
-            if (i > 0 && flat.faceVelE9(0, i, j)) w.g.setFaceVelE9(0, i, j, flat.faceVelE9(0, i, j));
-            if (j > 0 && flat.faceVelE9(1, i, j)) w.g.setFaceVelE9(1, i, j, flat.faceVelE9(1, i, j));
+        if (plain && in3D) {
+            in3D = false;
+            steady = {};
+            continue;
         }
+        b.settleTicks += kSettleBlock;
+        if (!steady.add(sum)) continue;
+        b.steady = in3D || plain;
+        if (in3D) break;
+        take();
+        if (plain) break;
+        in3D = true;
         w.evaluate();
         steady = {};
     }
