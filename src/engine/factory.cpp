@@ -4356,6 +4356,7 @@ void SimLoop() {
                     if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.smithRepair = std::max(0, im.item) / 1000; sm.smithSave = std::max(0, im.item) % 1000; /* (#3361) */ sm.dirty = true; }
                     continue;
                 }
+                if (im.kind == 16) { if (p) p->rot.SetRunning(im.part, im.count != 0); continue; }
                 if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count); continue; } // (#1270) a water wheel's or windmill's sampled speed
                 if (im.kind == 15) { // (#2072) a cache opened: its lock's charge spent (13 is the anvil's strike, ladder's)
                     auto c = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
@@ -5221,6 +5222,10 @@ void Factory::Crank(uint64_t body, uint32_t plot, int part) { // (#1269)
 void Factory::SetSourceRpm(uint64_t body, uint32_t plot, int part, int rpm) { // (#1270)
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 12, body, plot, part, -1, rpm });
+}
+void Factory::SetGantryRunning(uint64_t body, uint32_t plot, int part, bool running) {
+    std::lock_guard<std::mutex> q(queueMutex);
+    itemQueue.push_back(ItemMsg{ 16, body, plot, part, -1, running ? 1 : 0 });
 }
 RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
     RotationView v;

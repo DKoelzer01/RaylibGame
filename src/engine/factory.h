@@ -233,6 +233,7 @@ namespace Factory {
     void SetLockedOutputs(const std::vector<std::string>& outputs);
     // (#1270) A water wheel's or windmill's speed from its river or wind (signed RPM about its plot axis): rotationsources.*
     void SetSourceRpm(uint64_t bodyId, uint32_t plotId, int part, int rpm);
+    void SetGantryRunning(uint64_t bodyId, uint32_t plotId, int part, bool running);
     // (#1269) A rotation part's speed and its network's load (plots near the player; invalid otherwise).
     RotationView RotationAt(uint64_t bodyId, uint32_t plotId, int part);
     // (#1311) RotationAt for the part a player looks at: a joined client has no plots of its own, so it watches the part

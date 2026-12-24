@@ -848,6 +848,7 @@ void Contraption_UpdateWorld(Scene& world) {
                 const bool known = shaft < 0 || (sliding ? RailSpeed : PistonSpeed)(*parent, *own, shaft, speed); // a mined drive or rail is a stopped one
                 if (c.wait > 0) c.wait = known && speed != 0 ? 0 : c.wait - 1;
                 const bool stopped = known && speed == 0 && c.wait == 0;
+                if (sliding && shaft >= 0) Factory::SetGantryRunning(parent->id, own->id, shaft, !stopped && speed != 0);
                 if (speed != 0 && !sliding) c.state = speed > 0 ? kContraptionExtending : kContraptionRetracting; // the shaft may reverse it
                 const std::vector<Int3> cells = CellsOf(moving, c.parts);
                 const auto travel = [&](int from, int by) {
@@ -872,6 +873,7 @@ void Contraption_UpdateWorld(Scene& world) {
                 const bool atEnd = sliding ? speed != 0 && RailTravel(*own, moving, c, c.progress, speed > 0 ? 1 : -1) == 0
                                            : (speed > 0 && c.progress == kPistonStroke) || (speed < 0 && c.progress == 0);
                 if ((stopped || atEnd) && c.progress % kContraptionUnit == 0) TryLand(world, c, *parent, *own, *v);
+                if (sliding && c.state == kContraptionIdle && shaft >= 0) Factory::SetGantryRunning(parent->id, own->id, shaft, false);
             }
         }
         ++i;
