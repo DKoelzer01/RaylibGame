@@ -15288,6 +15288,8 @@ int main(int argc, char** argv)
         
 
         GpuTimer_Mark("pre-draw (uploads, updates)");
+        const double drawStart = GetTime(); // diag #5655: not CpuMarks, every GpuTimer_Mark restarts their clock
+        Profiler_Sample("cpu:update-all", (drawStart - gFrameWorkStart) * 1000.0);
         BeginDrawing();
         gInFrame = true; // (#362: world generation started from inside a frame - the debug menu - must not draw its own)
             ClearBackground(crackCheck ? MAGENTA : BLACK); // --crack-check: holes in the terrain show magenta
@@ -15525,8 +15527,8 @@ int main(int argc, char** argv)
             static int perfSaves = 0;
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
+        Profiler_Sample("cpu:draw-submit", (GetTime() - drawStart) * 1000.0); // diag #5655: CPU draw submit, the swap excluded
         EndDrawing();
-        GpuTimer_CpuMark("draw-submit"); // diag #5655: the BeginDrawing..EndDrawing CPU draw-submit interval
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.

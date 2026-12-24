@@ -176,6 +176,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     struct Split { bool hasP50 = false, hasP99 = false; double p50 = 0, p99 = 0; };
     std::vector<std::pair<std::string, Split>> splits;
     bool frameFound = false;
+    double jobWaitPerFrame = 0.0; // ms of job-wait per frame, summed over threads
     Split frameSplit;
     auto pctOf = [](const std::string& line, const char* key, double& v) {
         const std::string pat = std::string("\"") + key + "\": ";
@@ -200,6 +201,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
                 Split s;
                 s.hasP50 = pctOf(line, "p50_ms", s.p50);
                 s.hasP99 = pctOf(line, "p99_ms", s.p99);
+                if (line.compare(n + 9, e - n - 9, "job-wait") == 0) pctOf(line, "per_frame_ms", jobWaitPerFrame);
                 splits.push_back({ line.substr(n + 9, e - n - 9), s });
             }
         }
@@ -219,9 +221,9 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
         for (const auto& kv : splits) if (kv.first == zone) return kv.second;
         return Split{};
     };
-    out("frame-split " + one("frame", frameSplit) + " | " + one("update", zoneSplit("cpu:game-update")) + " | " +
+    out("frame-split " + one("frame", frameSplit) + " | " + one("update", zoneSplit("cpu:update-all")) + " | " +
         one("render", zoneSplit("cpu:draw-submit")) + " | " + one("gpu", zoneSplit("gpu:frame")) + " | " +
-        one("job-wait", zoneSplit("job-wait")));
+        one("job-wait (per call, all threads)", zoneSplit("job-wait")) + " per_frame " + std::to_string(jobWaitPerFrame));
     c.check("frame-split reported", frameFound, "no frame object in profile");
     int moved = 0;
     std::string facts = "river points S0 calls wet " + std::to_string(st.wet) + " of " + std::to_string(st.samples);
