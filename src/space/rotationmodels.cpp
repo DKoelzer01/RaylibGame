@@ -127,9 +127,14 @@ void DrawPart(PartType t, int metal) {
         Teeth(18, 0.31f, 0.02f, 0.035f, kSteel);
         IB_Cylinder({ 0, -0.04f, 0 }, 0.05f, 0.05f, 0.08f, kDarkWood);
         break;
-    case PartType::Dynamo: case PartType::Motor: // (#1271 L3) a drum along its axis, a copper band on the dynamo, a red mark
-        IB_Cylinder({ 0, -0.22f, 0 }, 0.2f, 0.2f, 0.44f, t == PartType::Dynamo ? Color{ 184, 110, 60, 255 } : kSteel);
+    case PartType::Dynamo: case PartType::Motor: case PartType::Alternator: // (#1271 L3, #5966) a drum along its axis, copper on the dynamo and alternator, a red mark
+        IB_Cylinder({ 0, -0.22f, 0 }, 0.2f, 0.2f, 0.44f, t == PartType::Motor ? kSteel : Color{ 184, 110, 60, 255 });
+        if (t == PartType::Alternator) for (float side : { -0.24f, 0.2f }) IB_Cylinder({ 0, side, 0 }, 0.24f, 0.24f, 0.04f, kSteelDark); // its end bells
         IB_Cube({ 0.2f, 0, 0 }, { 0.04f, 0.4f, 0.06f }, kMark);
+        break;
+    case PartType::SteamTurbine: // (#5966) a bladed wheel: eight blades on a hub, one marked
+        IB_Cylinder({ 0, -0.1f, 0 }, 0.08f, 0.08f, 0.2f, kSteelDark);
+        for (int k = 0; k < 8; ++k) { rlPushMatrix(); rlRotatef(45.0f * k, 0, 1, 0); IB_Cube({ 0.19f, 0, 0 }, { 0.22f, 0.1f, 0.05f }, k == 0 ? kMark : kSteelLight); rlPopMatrix(); }
         break;
     case PartType::SteamEngine: // (#1271 L3) a flywheel, as over the press
     case PartType::Press: // the flywheel over the press
@@ -189,6 +194,10 @@ void DrawPart(PartType t, int metal) {
 
 int RotationModels_DrawnCount() { return drawn; }
 
+float RotationModels_DrawnTurn(float rpm, float dt) {
+    return std::clamp(rpm * 6.0f * dt, -kMaxDrawnTurn, kMaxDrawnTurn); // RPM x 360 / 60 degrees a second
+}
+
 void RotationModels_Draw3D(Scene& world) {
     drawn = 0;
     const float dt = std::min(0.1f, GameFrameTime());
@@ -217,7 +226,7 @@ void RotationModels_Draw3D(Scene& world) {
             for (const Spot& s : ps.spots) {
                 float& angle = angles[PartKey(body->id, plot->id, s.part)];
                 auto it = rpmOf.find(s.part);
-                angle = fmodf(angle + (it != rpmOf.end() ? it->second : 0.0f) * 6.0f * dt, 360.0f); // RPM x 360 / 60 degrees a second
+                angle = fmodf(angle + RotationModels_DrawnTurn(it != rpmOf.end() ? it->second : 0.0f, dt), 360.0f);
                 if (Vector3DistanceSqr(s.centre, camPlot) > 48.0f * 48.0f) continue;
                 // The plot's model with its translation in double (as the machine models: no shaking against the casings, #284).
                 const Vector3 off = Vector3Add(Vector3Add(Vector3Scale(pl.east, s.centre.x), Vector3Scale(pl.up, s.centre.y)), Vector3Scale(pl.north, s.centre.z));
@@ -238,3 +247,15 @@ void RotationModels_Draw3D(Scene& world) {
     rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(RotationModels, AFastShaftIsDrawnUnderHalfATooth) {
+    const float frame = 1.0f / 60.0f;
+    EXPECT_FLOAT_EQ(RotationModels_DrawnTurn(32.0f, frame), 3.2f) << "a slow one at its real speed";
+    EXPECT_FLOAT_EQ(RotationModels_DrawnTurn(1024.0f, frame), kMaxDrawnTurn);
+    EXPECT_FLOAT_EQ(RotationModels_DrawnTurn(-1024.0f, frame), -kMaxDrawnTurn);
+    EXPECT_LT(kMaxDrawnTurn, 360.0f / 16 / 2);
+}
+#endif

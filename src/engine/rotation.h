@@ -26,7 +26,7 @@
 namespace Rotation {
 
 // ---- Tuning (the doc's guesses, as named constants; tuned by playtest) ----
-constexpr int kMaxRpm = 256;              // no source turns faster; transmission parts carry their own limit (Node::limitRpm)
+constexpr int kMaxRpm = 1024;             // no source turns faster (the steam turbine's speed, #5966); transmission parts carry their own limit (Node::limitRpm)
 constexpr int kWoodLimitRpm = 128;        // (#5636) wooden shafts, cogs and gearboxes
 constexpr int kIronLimitRpm = 256;        // (#5636) iron ones
 constexpr int kSteelLimitRpm = 1024;      // (#5966) steel ones, and the stress gauge (GUESS: it has no metal variants)
@@ -49,13 +49,15 @@ constexpr ConsumerSpec kMixer     { 4, 32, 64 };
 constexpr ConsumerSpec kMechPump  { 4, 8, 32 };
 constexpr ConsumerSpec kBearing   { 4, 0, 32 }; // (#3839) a contraption bearing: Create's mechanical bearing, 4 SU per RPM, no minimum
 constexpr ConsumerSpec kPiston    { 4, 0, 32 }; // (#5665) a contraption piston: Create's mechanical piston, likewise
-// (#1271 L3) between rotation and LV: the dynamo loads its shaft like a machine and makes up to kDynamoEuPerTick at its rated speed;
-// the motor draws kMotorEuPerTick and turns its shaft as a source (at full power: its rated speed and capacity).
+// (#1271 L3) between rotation and LV: the dynamo loads its shaft like a machine and makes up to its machines.txt EU a tick at its
+// rated speed; the motor draws kMotorEuPerTick and turns its shaft as a source (at full power: its rated speed and capacity).
 constexpr ConsumerSpec kDynamo    { 8, 16, 64 };  // 512 SU at 64 RPM
+// (#5966) the fast pair (GUESS): the turbine's speed follows its share of the steam in machines.txt; the alternator makes MV
+constexpr SourceSpec kSteamTurbine { 1024, 2 };         // 2048 SU
+constexpr ConsumerSpec kAlternator { 2, 512, 1024 };    // 2048 SU at 1024 RPM
 constexpr ConsumerSpec kSteamLab  { 4, 16, 32 };  // (#1271 L6) the steam lab: a research unit at its rated speed in its recipe's time
 constexpr ConsumerSpec kSteamAssembler { 4, 16, 32 }; // (#1271 L6b-2) a steam pack in its recipe's time at 32 RPM
 constexpr SourceSpec kMotor       { 64, 4 };      // 256 SU
-constexpr int kDynamoEuPerTick = 32;             // an LV generator's worth
 constexpr int kMotorEuPerTick = 16;
 constexpr int kEngineSteamPerTick = 8;           // a boiler's full output (machines.txt): a steam engine at full speed
 

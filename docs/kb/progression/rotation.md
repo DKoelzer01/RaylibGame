@@ -23,7 +23,7 @@ Mechanical power in the style of Create, solved per plot each tick (`RotationSte
   The stress gauge has no metal variant and takes the 1024 limit. Over a limit,
   the whole network slows until its most exceeded part is at its limit, so gear ratios hold; no node is clamped alone.
   The lower of this and the stress ratio applies, and stress counts the full nominal speed.
-- `kMaxRpm` 256 limits sources only. A machine's progress is at most `kMaxProgressPermille` (4000) of its base rate.
+- `kMaxRpm` 1024 limits sources only (the steam turbine; every other source turns at 64 RPM at most). A machine's progress is at most `kMaxProgressPermille` (4000) of its base rate.
 - Status: Stopped, Running, Slowed, TooSlow, Idle, Jammed.
 
 **Example** (the `factory/rotation` scenario's header): a hand crank gives 256 SU at 32 RPM; a millstone asks 128 SU at
@@ -32,8 +32,13 @@ Mechanical power in the style of Create, solved per plot each tick (`RotationSte
 **Parts.** `rotationplot.*` maps plot parts and their orientation to solver nodes on the main thread when the layout
 changes; the factory keeps one `RotationPlot` per plot. Sources that depend on the world (water wheel, windmill) are
 sampled on the main thread twice a second (`rotationsources.*`) and handed over as integers with
-`Factory::SetSourceRpm`. A dynamo makes `kDynamoEuPerTick` 32 EU per tick; a motor takes `kMotorEuPerTick` 16; a steam
+`Factory::SetSourceRpm`. A dynamo or alternator makes its `machines.txt` EU a tick (32 LV, 128 MV) at its rated speed (64, 1024 RPM); a motor takes `kMotorEuPerTick` 16; a steam
 engine takes `kEngineSteamPerTick` 8.
+
+**Turbine and alternator (#5966).** The turbine (power `turbine`, 2048 SU at 1024 RPM) takes its `machines.txt` steam (8) through
+pipes, or from a boiler or steam hatch against it, and turns at the share it gets. The alternator (2 SU/RPM) stalls under 512 RPM,
+so an iron or wooden part between them stops it. Both numbers sets are guesses. Far, a turbine draws from the first ordinary
+boiler of its steam net. Cogs are drawn at most 9 degrees a frame (`RotationModels_DrawnTurn`), so fast teeth do not alias.
 
 **Ports are derived, not saved.** `RotationPlot_Describe` computes a machine's shaft ports from its footprint cells each
 time the layout is described: every outer face along its axis, plus every outer face across it for the millstone, steam

@@ -407,6 +407,7 @@ drones_note | Note: Drones | 999 | 214,196,160 | A researcher's notes on Drones:
 alchemy_note | Note: Alchemy and insight runes | 999 | 214,196,160 | A researcher's notes on Alchemy and insight runes: read them (Use) to add research units toward that node. Notes never finish a node.
 transmutation_chamber_note | Note: Transmutation chambers (LV and MV) | 999 | 214,196,160 | A researcher's notes on Transmutation chambers (LV and MV): read them (Use) to add research units toward that node. Notes never finish a node.
 lab_speed_1_note | Note: Lab speed I (a faster lab) | 999 | 214,196,160 | A researcher's notes on Lab speed I (a faster lab): read them (Use) to add research units toward that node. Notes never finish a node.
+steam_turbine_note | Note: Steam turbine | 999 | 214,196,160 | A researcher's notes on Steam turbine: read them (Use) to add research units toward that node. Notes never finish a node.
 advanced_circuits_note | Note: Good and advanced circuits | 999 | 214,196,160 | A researcher's notes on Good and advanced circuits: read them (Use) to add research units toward that node. Notes never finish a node.
 arc_furnace_note | Note: Arc furnace | 999 | 214,196,160 | A researcher's notes on Arc furnace: read them (Use) to add research units toward that node. Notes never finish a node.
 titanium_note | Note: Titanium | 999 | 214,196,160 | A researcher's notes on Titanium: read them (Use) to add research units toward that node. Notes never finish a node.
@@ -448,6 +449,8 @@ water_wheel      | Water wheel      | 20  | 150,112, 70 | Mechanical power from 
 windmill         | Windmill         | 20  | 226,218,196 | Mechanical power from the wind: four sails on a hub, best high and in the open. Turns up to 16 RPM with 1024 SU in a good wind (8 m/s); stands still in a calm.
 steam_engine     | Steam engine     | 20  | 120,100, 80 | Set it against a boiler: the boiler's steam turns its shaft at 64 RPM with 1024 SU while its machines have work.
 dynamo           | Dynamo           | 20  | 184,110, 60 | Rotation into 32 V EU: up to 32 EU a tick at 64 RPM, onto the cables it touches. It loads its shaft like a machine (512 SU at 64 RPM).
+steam_turbine    | Steam turbine    | 20  |  98,108,134 | Fed steam by pipe, or set against a boiler: turns its shaft at up to 1024 RPM with 2048 SU while its machines have work. Needs steel shafts and cogs to keep that speed.
+alternator       | Alternator       | 20  | 176,112, 72 | Fast rotation into MV power (128 V): up to 128 EU a tick at 1024 RPM. It stalls under 512 RPM.
 electric_motor   | Electric motor   | 20  | 110,120,140 | 32 V EU into rotation: draws 16 EU a tick from its cables and turns its shaft at 64 RPM with 256 SU while that shaft's machines have work.
 steam_lab        | Steam lab        | 20  | 190,150, 90 | The first research lab: driven by a shaft (16 RPM and up), it turns steam packs into tier 3 research for your team's queue (Research tab).
 bloomery         | Bloomery         | 20  | 150, 80, 60 | Iron at last: iron ore and charcoal become an iron bloom (400 ticks; bellows on a turning shaft make it up to twice as fast). Hammer the bloom into an ingot at an anvil.
