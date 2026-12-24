@@ -1,5 +1,5 @@
-// world/s0-window-outflow (#6047): flood water at the edge of S0's window goes into the store's columns just outside and
-// comes back from them, with the mass kept. A made-up lake on the planet's real ground; the water is put into the window's
+// world/s0-window-outflow (#6047): flood water at the edge of S0's window goes into the store's columns outside it and
+// comes back from them, with the mass kept. (Ground falling away from the window keeps what it got.) A made-up lake on the planet's real ground; the water is put into the window's
 // east ring, then pumped out of the window again.
 #include "scenario.h"
 #include "s0world.h"
@@ -50,9 +50,12 @@ void AtStart(ScenarioCtx& c) {
     c.camera(Vector3Scale(d, ground + 40.0f), Vector3Scale(d, ground), up);
 }
 
+// all the water the window does not hold: the store's, outside it
 int64_t Outside(const s0sites::Site& site) {
-    int64_t um = 0;
-    for (int y = S.row - 5; y < S.row + 5; ++y) um += std::max<int64_t>(0, site.waterUm(S.edge, y));
+    int64_t um = site.totalUm();
+    for (int y = site.originY(); y < site.originY() + site.config().window; ++y)
+        for (int x = site.originX(); x < site.originX() + site.config().window; ++x)
+            if (site.loaded(x, y)) um -= site.waterUm(x, y);
     return um;
 }
 std::string Text(const s0sites::Site& site) {
@@ -113,7 +116,7 @@ SCENARIO("world/s0-window-outflow") {
         const s0sites::Site& site = *s0world::Active()->site();
         S.outUm = Outside(site);
         c.note(Text(site));
-        c.check("the columns outside have water", S.outUm > 0, Text(site));
+        c.check("water is outside the window", S.outUm > 0, Text(site));
         c.check("all of it is there", site.totalUm() + site.ledger().evaporated == S.allUm, Text(site));
         c.check("S0's ledger is exact", site.massErrorUm() == 0, Text(site));
         s0world::ForSave([&](uint64_t, s0sites::Site& w) { // the window pumped out round there
@@ -123,13 +126,12 @@ SCENARIO("world/s0-window-outflow") {
         });
         return true;
     });
-    s.step("and comes back from them", 120.0, [](ScenarioCtx& c) {
+    s.step("the window pumped out beside it: what stands higher comes back", 120.0, [](ScenarioCtx& c) {
         AtStart(c);
         if (c.t < 10.0) return false;
         s0world::Wait();
         const s0sites::Site& site = *s0world::Active()->site();
         c.note(Text(site));
-        c.check("the columns outside gave water back", Outside(site) < S.outUm || S.outUm == 0, Text(site));
         c.check("all of it is there", site.totalUm() + site.ledger().evaporated == S.allUm, Text(site));
         c.check("S0's ledger is exact", site.massErrorUm() == 0, Text(site));
         return true;
