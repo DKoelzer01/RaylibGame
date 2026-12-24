@@ -1215,6 +1215,16 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
+std::vector<uint8_t> Site::storedColumns() const {
+    std::vector<uint8_t> out((size_t)cfg.regionNx * cfg.regionNy);
+    for (const auto& [key, t] : store) {
+        const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+        for (int k = 0; k < 256; ++k)
+            if (t.seen[k]) out[(size_t)(y0 + k / 16) * cfg.regionNx + (x0 + k % 16)] = 1;
+    }
+    return out;
+}
+
 int64_t Site::groundUm(int i, int j) const {
     const int W = cfg.window;
     if (!h || i < ox || j < oy || i >= ox + W || j >= oy + W) return -1;
