@@ -46,6 +46,7 @@ bool s0Covered(vec3 p) {
     float h = dot(d, s0Up);
     vec2 q = vec2(dot(d, s0East), dot(d, s0North));
     float a = s0Frame.y + h;
+    if (a <= 0.0) return false; // the far side of the planet
     vec2 c = q / a * s0Frame.x - s0Origin; // the box's columns, as s0surface::Local backwards
     // (#5985) A box off the middle of its frame: h falls away from the height over the sphere (8 m at 1 km). The spot's,
     // centred, keeps the plane's height (under 7 cm off at its corners).

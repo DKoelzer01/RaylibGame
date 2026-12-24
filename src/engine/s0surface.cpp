@@ -880,7 +880,7 @@ TEST(S0Surface, MeasureAWindowSizedUpload) {
     for (int j = 0; j < 256; ++j)
         for (int i = 0; i < 256; ++i) {
             Fill(lake, i, j, 1, 2);
-            // a meandering river 13 to 21 columns wide, sloping east, between banks that rise from its edges
+            // a meandering river 12 to 20 columns wide, sloping east, between banks that rise from its edges
             const float mid = 128 + 40 * std::sin(i * 0.05f), half = 8 + 2 * std::sin(i * 0.11f);
             const float off = std::fabs(j + 0.5f - mid), level = 8 - i * 0.02f;
             if (off < half) Fill(river, i, j, level - 0.3f - 1.5f * (1 - off / half), 0.3f + 1.5f * (1 - off / half));
