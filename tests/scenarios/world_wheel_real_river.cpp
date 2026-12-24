@@ -141,17 +141,25 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
     if (in) printf(" underwater=%d dipUnderSurface=%.2f columnDepth=%.2f dipOverBed=%.2f\n", s.underwater ? 1 : 0, s.surfM - s.heightM, s.surfM - s.bedM, s.heightM - s.bedM);
     else printf(" genDipUnderSurface=%.2f\n", genW == PlanetField::kNoWater ? -99.0f : genW - elev);
     fflush(stdout);
-    // the water in the dip point's column, whether or not the point is in it
+    // S0's column at the dip point, whether or not the point is in it: heights are metres over the dip point. The speed and
+    // the RPM are those of a point in the water, if there is one: what a wheel lowered into it would read.
     if (s0) {
         const Vector3 up = Vector3Scale(dip, 1.0f / len);
-        for (float z = 4.0f; z >= -6.0f; z -= 0.1f) {
+        const Vector3 axis = w.plot->north;
+        bool any = false;
+        s0spot::Sample col, wet;
+        float colZ = 0;
+        for (float z = 4.0f; z >= -6.0f; z -= 0.02f) {
             s0spot::Sample p;
-            if (!s0world::Query(*c.body, Vector3Add(dip, Vector3Scale(up, z)), p) || !p.underwater) continue;
-            printf("TABLE   %s %s column: surface %.2f m over the dip point, depth %.2f, speed %.3f\n", r.size, where, p.surfM - p.heightM + z, p.surfM - p.bedM, Vector3Length(p.velocity));
-            fflush(stdout);
-            return;
+            if (!s0world::Query(*c.body, Vector3Add(dip, Vector3Scale(up, z)), p)) continue; // under the bed: the old water's
+            if (!any) { any = true; col = p; colZ = z; }
+            if (p.underwater) { wet = p; break; }
         }
-        printf("TABLE   %s %s column: no S0 water from 4 m over to 6 m under the dip point\n", r.size, where);
+        if (!any) printf("TABLE   %s %s column: S0 does not answer from 4 m over to 6 m under the dip point\n", r.size, where);
+        else printf("TABLE   %s %s column: bed %.2f, surface %.2f, depth %.2f, speed %.3f, rpm if dipped %d\n", r.size, where,
+                    colZ - (col.heightM - col.bedM), colZ + (col.surfM - col.heightM), col.surfM - col.bedM,
+                    wet.underwater ? Vector3Length(wet.velocity) : 0.0f, wet.underwater ? RotationSources::WaterWheelRpm(wet.velocity, axis, up) : 0);
+        fflush(stdout);
     }
 }
 } // namespace
