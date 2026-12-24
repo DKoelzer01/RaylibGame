@@ -3848,10 +3848,14 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
 
 bool IsUnderwater(Scene& world, Vector3 renderPoint) {
     Planetoid* p = NearestPlanetoid(world, renderPoint);
-    if (!p || !p->field) return false;
+    return p && IsUnderwaterAt(*p, p->toLocal(renderPoint));
+}
+
+bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
+    const Planetoid* p = &body;
+    if (!p->field) return false;
     const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
     if (!pf) return false;
-    const Vector3 local = p->toLocal(renderPoint);
     if (s0spot::Sample s; s0world::Query(*p, local, s)) return s.underwater; // (#5655, #4176) one water level where S0 is
     const float d = Vector3Length(local);
     const float sea = pf->seaLevelRadius();
