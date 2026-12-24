@@ -46,6 +46,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 class JobSystem;
@@ -139,6 +140,24 @@ struct Ledger {
 
 class Site {
 public:
+    struct BuildReport {
+        bool any = false;
+        int ox = 0, oy = 0;
+        int64_t at = 0;
+        bool swapped = false, stale = false, unsteady = false;
+        double queueMs = 0, sourceMs = 0, settleMs = 0, swapMs = 0, totalMs = 0;
+        int settleTicks = 0;
+        size_t threadHash = 0;
+    };
+    const BuildReport& lastBuildReport() const { return lastReport; }
+    bool pendingBuild(int& ox, int& oy, int64_t& at) const {
+        if (!pend) return false;
+        ox = pend->ox;
+        oy = pend->oy;
+        at = pend->at;
+        return true;
+    }
+    int awakeTiles() const { return h ? h->g.awakeTiles() : 0; }
     Site(const Config& cfg, std::shared_ptr<const ColumnSource> source, JobSystem* js = nullptr);
     ~Site();
 
@@ -235,6 +254,9 @@ private:
         int settleTicks = 0;          // ticks run; steady: it stopped changing in time (true where nothing had to settle)
         bool steady = true, stopped = false; // stopped: given up, the player had gone
         double ms = 0;                // the build's wall time (not sim state)
+        double queueMs = 0;           // diagnostic: wait in the job queue before the build started
+        std::vector<double> stageMs;  // source, hybrid, settle, boxes, in mark() order
+        size_t threadHash = 0;        // diagnostic: the thread that ran the build
         std::vector<std::string> diag; // diagnostic: stage times of this build
     };
     // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
@@ -325,6 +347,7 @@ private:
     int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
     int badX = -1, badY = -1; // the last origin whose river did not settle: not tried again before another
     double buildMs = 0, swapMs = 0;
+    BuildReport lastReport; // diagnostic: the last finished build
     std::vector<std::string> buildDiag; // diagnostic
     long long lateTicks = 0;            // diagnostic
     int ticksSinceSwap = 1000;          // diagnostic

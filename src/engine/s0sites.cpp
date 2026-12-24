@@ -169,8 +169,10 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     double stageCpu = CpuMs();
     const double cpu0 = stageCpu;
     std::string stages;
+    std::vector<double> stageMs;
     auto mark = [&](const char* name) {
         const double cpu = CpuMs();
+        stageMs.push_back(MsSince(stageAt));
         stages += Fmt(" %s %.1f/%.1f r%d,", name, MsSince(stageAt), cpu - stageCpu, js ? js->running() : 0);
         stageAt = std::chrono::steady_clock::now();
         stageCpu = cpu;
@@ -210,6 +212,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     Built b;
     b.ox = ox;
     b.oy = oy;
+    b.threadHash = std::hash<std::thread::id>{}(std::this_thread::get_id()); // diagnostic: which thread built it
     // The rivers' cross-sections: runs of columns flowing the same way, across the flow.
     struct Run { int axis, a, p, n; Flow f; int64_t rate = 0; }; // rate: the river's discharge there
     std::vector<Run> runs;
@@ -473,6 +476,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     mark("settle");
     for (const auto& r : cut) b.h->prepareBox(r);
     mark("boxes");
+    b.stageMs = stageMs;
     b.ms = MsSince(start);
     b.diag.push_back(Fmt("stages wall/cpu ms, r = pool jobs running:%s", stages.c_str()));
     b.diag.push_back(Fmt("total %.1f ms, this thread CPU %.1f ms; chunks %d, sampled %d in %.1f ms (max %.1f), sampled rows run "
@@ -511,11 +515,28 @@ void Site::trySwap(int px, int py) {
         if (h->tickNo() <= dropTick) return; // a drop has to land first, a left build too: dropped at a tick the job has no say in
     }
     if (!pend->done.load()) return;
-    if (pend->left || pend->b.stopped) ++nStale;
-    else if (!pend->b.steady) refuse(pend->b);
-    else {
+    lastReport = BuildReport{};
+    lastReport.any = true;
+    lastReport.ox = pend->ox;
+    lastReport.oy = pend->oy;
+    lastReport.at = pend->at;
+    lastReport.settleTicks = pend->b.settleTicks;
+    lastReport.totalMs = pend->b.ms;
+    lastReport.queueMs = pend->b.queueMs;
+    lastReport.threadHash = pend->b.threadHash;
+    if (pend->b.stageMs.size() > 0) lastReport.sourceMs = pend->b.stageMs[0];
+    if (pend->b.stageMs.size() > 2) lastReport.settleMs = pend->b.stageMs[2];
+    if (pend->left || pend->b.stopped) {
+        ++nStale;
+        lastReport.stale = true;
+    } else if (!pend->b.steady) {
+        refuse(pend->b);
+        lastReport.unsteady = true;
+    } else {
         lateTicks = h ? h->tickNo() - pend->at : 0; // diagnostic
         swapIn(std::move(pend->b));
+        lastReport.swapped = true;
+        lastReport.swapMs = swapMs;
     }
     pend.reset();
 }
@@ -557,6 +578,7 @@ void Site::submit() {
                                 atAsk.c_str()));
         p->b.diag.push_back(Fmt("at build start: %s", atStart.c_str()));
         p->b.diag.push_back(Fmt("jobs finished during the build:%s; running at its end %d", list(done).c_str(), js->running()));
+        p->b.queueMs = waitMs;
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
@@ -2417,6 +2439,25 @@ TEST(S0Sites, AWindowOpensSettled) {
                 s.lastBuildMs(), open, worst * 100);
     EXPECT_LT(worst, 0.05);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// The last finished build is recorded, so a hold can name what it waited on.
+TEST(S0Sites, LastBuildReportNamesTheBuild) {
+    Config c = Small();
+    c.window = 64;
+    c.settleMaxTicks = 48000;
+    JobSystem js(4);
+    Site s(c, std::make_shared<FnSource>(FallRiver(84)), &js);
+    while (!s.window()) { s.update(240, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    const auto& r = s.lastBuildReport();
+    EXPECT_TRUE(r.any);
+    EXPECT_TRUE(r.swapped);
+    EXPECT_GT(r.settleTicks, 0);
+    EXPECT_GT(r.totalMs, 0);
+    EXPECT_NE(r.threadHash, 0u);
+    EXPECT_GE(r.sourceMs, 0);
+    EXPECT_GE(r.settleMs, 0);
+    EXPECT_GE(s.awakeTiles(), 0);
 }
 
 // The same water wherever a window opens: two of them, half a window apart, on one river.
