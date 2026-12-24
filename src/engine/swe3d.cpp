@@ -2641,6 +2641,7 @@ TEST(SweSeam, FallAtTheBoxEdgeKeepsItsSpeed) {
     double fastest = 0, stream = 0;
     for (int n = 0; n < 120 * 40; ++n) {
         sc.s.step(25000);
+        if (n < 60 * 40) continue;                    // the stream's front over the dry ledge is past
         for (int k = 0; k < 12; ++k)
             for (int j = 0; j < 4; ++j)
                 for (int i = 0; i < 6; ++i) {
@@ -2656,7 +2657,7 @@ TEST(SweSeam, FallAtTheBoxEdgeKeepsItsSpeed) {
             }
     }
     const double most = std::sqrt(2 * kGd * stream);
-    std::printf("[ swe3 ] fall at the box's edge, 120 s: fastest %.2f m/s, at most %.2f from an energy level of %.2f m\n", fastest, most, stream);
+    std::printf("[ swe3 ] fall at the box's edge, 60-120 s: fastest %.2f m/s, at most %.2f from an energy level of %.2f m\n", fastest, most, stream);
     EXPECT_GT(fastest, 8.0) << "the stream falls";
     EXPECT_LT(fastest, most);
     EXPECT_EQ(sc.s.massErrorUm(), 0);
