@@ -102,6 +102,18 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
         break;
     }
     }
+    // (#5636) the speed limit of the parts that carry rotation; sources, machines and drives have none
+    Rotation::Limited limited = Rotation::Limited::None;
+    switch (part.type) {
+    case PartType::Shaft: limited = Rotation::Limited::WoodShaft; break;
+    case PartType::Cogwheel: limited = Rotation::Limited::WoodCog; break;
+    case PartType::LargeCogwheel: limited = Rotation::Limited::WoodLargeCog; break;
+    case PartType::Gearbox: limited = Rotation::Limited::WoodGearbox; break;
+    case PartType::StressGauge: limited = Rotation::Limited::StressGauge; break;
+    default: break;
+    }
+    if (limited != Rotation::Limited::None)
+        for (Node& n : out.geom.nodes) { n.limitRpm = Rotation::kWoodLimitRpm; n.limited = limited; }
     return true;
 }
 

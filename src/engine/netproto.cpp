@@ -1651,6 +1651,9 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     uint8_t jam = 0; // (#1311) Rotation::Jam
     for (uint8_t i = 1; i <= (uint8_t)Rotation::Jam::Direction; ++i) if (std::strcmp(v.rotJam, Rotation::JamName((Rotation::Jam)i)) == 0) jam = i;
     w.u8(jam); w.vari(v.capacity); w.vari(v.demand);
+    uint8_t limit = 0; // (#5636) Rotation::Limited
+    for (uint8_t i = 1; i < (uint8_t)Rotation::Limited::Count; ++i) if (std::strcmp(v.rotLimit, Rotation::LimitedName((Rotation::Limited)i)) == 0) limit = i;
+    w.u8(limit);
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1695,6 +1698,9 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     v.rotStatus = rs && r.ok ? Rotation::StatusName((Rotation::Status)(rs - 1)) : "";
     v.speedPercent = (int)speed; v.stressPercent = (int)stress;
     v.rotJam = Rotation::JamName((Rotation::Jam)(r.ok ? jam : 0)); v.capacity = (int)capacity; v.demand = (int)demand;
+    const uint8_t limit = r.u8(); // (#5636)
+    if (limit >= (uint8_t)Rotation::Limited::Count) r.ok = false;
+    v.rotLimit = Rotation::LimitedName((Rotation::Limited)(r.ok ? limit : 0));
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -3043,6 +3049,10 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
     a.view.demand = -1;
     EXPECT_FALSE(RoundTrip(a, b)) << "a negative SU is refused";
     a.view.demand = 384;
+
+    a.view.rotLimit = "wooden cogwheel"; // (#5636)
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_STREQ(b.view.rotLimit, "wooden cogwheel");
 
     a.view.stressPercent = 10000;
     EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";

@@ -49,6 +49,17 @@ const char* StatusName(Status s) {
     }
 }
 
+const char* LimitedName(Limited l) {
+    switch (l) {
+    case Limited::WoodShaft: return "wooden shaft";
+    case Limited::WoodCog: return "wooden cogwheel";
+    case Limited::WoodLargeCog: return "wooden large cogwheel";
+    case Limited::WoodGearbox: return "wooden gearbox";
+    case Limited::StressGauge: return "stress gauge";
+    default: return "";
+    }
+}
+
 Layout Build(const Graph& g) {
     Layout L;
     const int n = (int)g.nodes.size();
@@ -164,15 +175,40 @@ void Step(const Graph& g, const Layout& L, Result& out) {
         if (!any) continue; // nothing turns: every node Stopped
         for (int v : net.nodes) {
             int64_t m = DivTrunc(refNum * L.num[v] * 1000, refDen * L.den[v]);
-            m = std::clamp<int64_t>(m, -(int64_t)kMaxRpm * 1000, (int64_t)kMaxRpm * 1000);
             out.nominalMilli[v] = m;
             const Node& node = g.nodes[v];
             if (node.kind == NodeKind::Consumer && node.running) r.demandMilli += (int64_t)std::max(0, node.stressPerRpm) * Abs(m);
         }
         r.ratio = StressRatio(r.capacity, r.demandMilli);
+        // (#5636) The most exceeded limit: the greatest |nominal| / limit. |nominal| is the reference x |num / den|, so the
+        // reference drops out of the comparison. A tie names the lower Limited, whatever order the nodes are listed in.
+        int worst = -1;
+        for (int v : net.nodes) {
+            const Node& node = g.nodes[v];
+            if (node.limitRpm <= 0) continue;
+            if (worst < 0) { worst = v; continue; }
+            const i128 a = (i128)Abs(L.num[v]) * L.den[worst] * g.nodes[worst].limitRpm;
+            const i128 b = (i128)Abs(L.num[worst]) * L.den[v] * node.limitRpm;
+            if (a > b || (a == b && node.limited < g.nodes[worst].limited)) worst = v;
+        }
+        // It binds when limit / |nominal(worst)| is under the stress ratio.
+        bool limited = false;
+        if (worst >= 0) {
+            const i128 num = (i128)g.nodes[worst].limitRpm * refDen * L.den[worst];
+            const i128 den = (refNum < 0 ? -refNum : refNum) * Abs(L.num[worst]);
+            if (num * 1000 < den * r.ratio) {
+                limited = true;
+                r.ratio = (int)(num * 1000 / den);
+                r.limiting = g.nodes[worst].limited;
+            }
+        }
         for (int v : net.nodes) {
             const int64_t nominal = out.nominalMilli[v];
-            const int64_t eff = DivTrunc((i128)nominal * r.ratio, 1000);
+            int64_t eff = DivTrunc((i128)nominal * r.ratio, 1000);
+            if (limited) { // exact: the limiting node at its limit, every other in proportion (not through the permille)
+                eff = DivTrunc((i128)g.nodes[worst].limitRpm * 1000 * Abs(L.num[v]) * L.den[worst], (i128)L.den[v] * Abs(L.num[worst]));
+                if (nominal < 0) eff = -eff;
+            }
             out.speedMilli[v] = eff;
             r.fastestMilli = std::max(r.fastestMilli, Abs(eff));
             const Node& node = g.nodes[v];
@@ -180,7 +216,7 @@ void Step(const Graph& g, const Layout& L, Result& out) {
             if (eff == 0) st = Status::Stopped;
             else if (node.kind == NodeKind::Consumer && !node.running) st = Status::Idle;
             else if (node.kind == NodeKind::Consumer && Abs(eff) < (int64_t)node.minRpm * 1000) st = Status::TooSlow;
-            else st = r.ratio < 1000 ? Status::Slowed : Status::Running;
+            else st = r.ratio < 1000 ? Status::Slowed : Status::Running; // (a binding limit is always under 1000)
             out.status[v] = st;
         }
     }
@@ -327,13 +363,13 @@ TEST(Rotation, AGearLoopMustAgreeWithItself) {
     EXPECT_EQ(r.nets[0].capacity, 0);
 }
 
-TEST(Rotation, ARunawayGearChainJamsAndTheTopSpeedIsCapped) {
+TEST(Rotation, ARunawayGearChainJams) {
     Graph g;
     int prev = g.addSource(kHandCrank, 32);
     for (int i = 0; i < 12; ++i) { const int s = g.addShaft(); g.link(prev, s, 2, 1); prev = s; } // x4096: allowed
     Result r = Solve(g);
     EXPECT_EQ(r.nets[0].jam, Jam::None);
-    EXPECT_EQ(r.speedMilli[prev], kMaxRpm * 1000);  // 32 x 4096 rpm, capped
+    EXPECT_EQ(r.speedMilli[prev], 32000 * 4096);    // no limited part: nothing holds it
     const int last = g.addShaft(); g.link(prev, last, 2, 1);                                        // x8192: too far
     r = Solve(g);
     EXPECT_EQ(r.nets[0].jam, Jam::RatioSpan);
@@ -352,6 +388,74 @@ TEST(Rotation, ALongOddRatioChainWithinTheSpanTurns) {
     for (int i = 0; i < 5; ++i) { const int s = g.addShaft(); g.link(prev, s, 3, 2); prev = s; } // 1.5^21 ~ 4988: past the span
     r = Solve(g);
     EXPECT_EQ(r.nets[0].jam, Jam::RatioSpan);
+}
+
+// (#5636) The whole net slows until the most exceeded part is at its limit; ratios hold.
+TEST(Rotation, ASpeedLimitSlowsTheWholeNetAndNamesThePart) {
+    Graph g;
+    const int engine = g.addSource(kSteamEngine, 64);
+    const int mill = g.addConsumer(kMillstone);
+    Node cog; cog.limitRpm = 128; cog.limited = Limited::WoodCog;
+    const int fast = g.add(cog);
+    g.link(engine, mill); g.link(mill, fast, -4, 1);      // 256 nominal on the cog
+    Result r = Solve(g);
+    EXPECT_EQ(r.speedMilli[fast], -128000);
+    EXPECT_EQ(r.speedMilli[mill], 32000);
+    EXPECT_EQ(r.speedMilli[engine], 32000);
+    EXPECT_EQ(r.nets[0].ratio, 500);
+    EXPECT_EQ(r.nets[0].limiting, Limited::WoodCog);
+    EXPECT_EQ(r.status[mill], Status::Slowed);
+    // Exactly at the limit nothing is held back.
+    g.links.back() = { mill, fast, 2, 1 };
+    r = Solve(g);
+    EXPECT_EQ(r.speedMilli[fast], 128000);
+    EXPECT_EQ(r.nets[0].ratio, 1000);
+    EXPECT_EQ(r.nets[0].limiting, Limited::None);
+    EXPECT_EQ(r.status[mill], Status::Running);
+}
+
+TEST(Rotation, TheLowerOfStressAndLimitWins) {
+    Graph g;
+    const int crank = g.addSource(kHandCrank, 32);        // 256 SU
+    Node shaft; shaft.limitRpm = 128; shaft.limited = Limited::WoodShaft;
+    const int fast = g.add(shaft);
+    g.link(crank, fast, 8, 1);                            // 256 nominal: the limit allows half
+    const int mill = g.addConsumer(kMillstone);
+    g.link(crank, mill);
+    Result r = Solve(g);                                  // 128 SU on 256: the limit binds
+    EXPECT_EQ(r.speedMilli[mill], 16000);
+    EXPECT_EQ(r.nets[0].limiting, Limited::WoodShaft);
+    for (int i = 0; i < 7; ++i) g.link(crank, g.addConsumer(kMillstone)); // 1024 SU on 256: stress allows a quarter
+    r = Solve(g);
+    EXPECT_EQ(r.speedMilli[mill], 8000);
+    EXPECT_EQ(r.speedMilli[fast], 64000);
+    EXPECT_EQ(r.nets[0].ratio, 250);
+    EXPECT_EQ(r.nets[0].limiting, Limited::None);
+}
+
+// The widest span: the limit factor (128 / 131072) is under a permille and nothing rounds to a stop.
+TEST(Rotation, ALimitUnderAPermilleStillTurnsTheNet) {
+    Graph g;
+    const int crank = g.addSource(kHandCrank, 32);
+    int prev = crank;
+    for (int i = 0; i < 12; ++i) { Node s; s.limitRpm = 128; s.limited = Limited::WoodShaft; const int n = g.add(s); g.link(prev, n, -2, 1); prev = n; }
+    const Result r = Solve(g);
+    EXPECT_EQ(r.nets[0].ratio, 0);
+    EXPECT_EQ(r.speedMilli[prev], 128000);
+    EXPECT_EQ(r.speedMilli[crank], 31);                   // 128000 / 4096
+    EXPECT_EQ(r.status[crank], Status::Slowed);
+}
+
+// Two parts exceed their limits equally: the same one is named in either order.
+TEST(Rotation, ALimitTieNamesTheSamePartInAnyOrder) {
+    for (const bool swap : { false, true }) {
+        Graph g;
+        const int engine = g.addSource(kSteamEngine, 64);
+        Node a; a.limitRpm = 128; a.limited = swap ? Limited::WoodGearbox : Limited::WoodShaft;
+        Node b = a; b.limited = swap ? Limited::WoodShaft : Limited::WoodGearbox;
+        g.link(engine, g.add(a), 4, 1); g.link(engine, g.add(b), 4, 1);
+        EXPECT_EQ(Solve(g).nets[0].limiting, Limited::WoodShaft) << "swap " << swap;
+    }
 }
 
 TEST(Rotation, NoTurningSourceMeansEverythingStopped) {
@@ -405,11 +509,14 @@ TEST(Rotation, TheResultDoesNotDependOnTheOrderOfNodesOrLinks) {
     int prev = crank;
     for (int i = 0; i < 8; ++i) { const int s = g.addShaft(); g.link(prev, s, i % 3 == 0 ? -1 : 1, i % 4 == 1 ? 2 : 1); prev = s; }
     g.link(prev, engine, 1, 1);
+    g.nodes[3].limitRpm = 40; g.nodes[3].limited = Limited::WoodCog;  // (#5636) a limit that binds
+    g.nodes[5].limitRpm = 40; g.nodes[5].limited = Limited::WoodShaft;
     for (int i = 0; i < 6; ++i) { const int c = g.addConsumer(i % 2 ? kPress : kMillstone, i != 4); g.link(2 + i, c, i == 3 ? 3 : 1, i == 3 ? 2 : 1); }
     const int other = g.addSource(kHandCrank, 32), otherMill = g.addConsumer(kMixer);
     g.link(other, otherMill, 1, 3);
     const Result want = Solve(g);
     ASSERT_EQ(want.nets[0].jam, Jam::None) << "a busy, consistent net";
+    ASSERT_NE(want.nets[0].limiting, Limited::None);
     std::mt19937 rng(42);
     for (int trial = 0; trial < 20; ++trial) {
         const int n = (int)g.nodes.size();
@@ -425,6 +532,10 @@ TEST(Rotation, TheResultDoesNotDependOnTheOrderOfNodesOrLinks) {
         }
         std::shuffle(p.links.begin(), p.links.end(), rng);
         const Result got = Solve(p);
+        std::vector<Limited> named, wanted;
+        for (const NetResult& n : got.nets) named.push_back(n.limiting);
+        for (const NetResult& n : want.nets) wanted.push_back(n.limiting);
+        EXPECT_TRUE(std::is_permutation(named.begin(), named.end(), wanted.begin(), wanted.end())) << "trial " << trial;
         for (int v = 0; v < n; ++v) {
             EXPECT_EQ(got.speedMilli[to[v]], want.speedMilli[v]) << "trial " << trial << " node " << v;
             EXPECT_EQ(got.status[to[v]], want.status[v]) << "trial " << trial << " node " << v;
