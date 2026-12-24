@@ -7,6 +7,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "voxel.h"
+#include "wheelreach.h"
 #include "wind.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -74,17 +75,27 @@ Vector3 SampleAt(const Plot& plot, PartType type, const RotationPartMsg& rm) {
     return plot.toBody(c);
 }
 
-// The water's velocity (body-local m/s) at a wheel's dip point: S0's where S0 answers (#5989; the old water under its
-// window is hidden), else simulated water where a simulated cell decides, else the generated river's current.
+// The water's velocity (body-local m/s) at a wheel's dip point: where S0 answers (#5989; the old water under its window is
+// hidden), what its flow and drop give across the wheel (#6008, wheelreach.h); else simulated water where a simulated cell decides, else the generated river's current.
 // live: S0 or simulated water.
-Vector3 WheelWater(Planetoid& body, Vector3 at, bool& live) {
+Vector3 WheelWater(Planetoid& body, Vector3 at, Vector3 axis, Vector3 up, bool& live) {
     s0spot::Sample s0;
     const bool inS0 = s0world::Query(body, at, s0);
     live = inS0 || Fluid::Simulated(body, at);
-    if (inS0) return s0.velocity; // zero unless the dip point is in the water
+    if (inS0) {
+        if (!s0.underwater) return {};
+        const Vector3 t = Vector3CrossProduct(axis, up);
+        const WheelReach::Section reach = WheelReach::Ask(
+            [&body](Vector3 p, s0spot::Sample& out) { return s0world::Query(body, p, out); }, at, axis, up, kWheelRadius);
+        return Vector3Scale(t, WheelReach::Speed(reach, Vector3DotProduct(s0.velocity, t), kWheelDipArea));
+    }
     if (live) return Vector3Scale(Fluid::FlowAt(body, at, 1.0f), 1.0f / kWheelDipArea);
     const Vector3 w = RiverCurrent(&body, body.toWorld(at));
     return Vector3Scale(body.dirToLocal(w), Vector3Length(w)); // dirToLocal normalizes (#2205)
+}
+
+Vector3 AxisOf(const Plot& plot, const RotationPartMsg& rm) {
+    return rm.geom.axis == 0 ? plot.east : rm.geom.axis == 1 ? plot.up : plot.north;
 }
 
 void Rebuild(const Plot& plot, PlotSources& ps) {
@@ -103,7 +114,7 @@ void Rebuild(const Plot& plot, PlotSources& ps) {
         if (auto it = old.find((int)i); it != old.end() && it->second.type == p.type) s = std::move(it->second);
         s.part = (int)i; s.type = p.type;
         s.at = SampleAt(plot, p.type, rm);
-        s.axis = rm.geom.axis == 0 ? plot.east : rm.geom.axis == 1 ? plot.up : plot.north;
+        s.axis = AxisOf(plot, rm);
         s.up = plot.up;
         ps.sources.push_back(std::move(s));
     }
@@ -124,7 +135,7 @@ int Sample(Planetoid& body, Source& s, bool near) {
         return WindmillRpm(speed);
     }
     bool live = false;
-    const Vector3 v = WheelWater(body, s.at, live);
+    const Vector3 v = WheelWater(body, s.at, s.axis, s.up, live);
     const int rpm = WaterWheelRpm(v, s.axis, s.up);
     s.window.push_back(rpm);
     while ((int)s.window.size() > kFarWindow) s.window.pop_front();
@@ -137,7 +148,7 @@ const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int par
     if (part < 0 || part >= (int)plot.parts.size() || !RotationPlot_Describe(plot.parts[part], part, rm) || rm.geom.cells.empty()) return nullptr;
     const Vector3 at = SampleAt(plot, PartType::WaterWheel, rm);
     bool live = false;
-    if (Vector3Length(WheelWater(body, at, live)) >= kStillMps) return nullptr;
+    if (Vector3Length(WheelWater(body, at, AxisOf(plot, rm), plot.up, live)) >= kStillMps) return nullptr;
     return IsUnderwaterAt(body, at) ? "No current" : "Not in the water";
 }
 
