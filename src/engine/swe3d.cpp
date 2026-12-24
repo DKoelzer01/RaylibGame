@@ -8,7 +8,7 @@
 #include <cstdlib>
 
 namespace swe {
-
+static int SX() { static int v = [] { const char* e = getenv("SWE_X"); return e ? atoi(e) : 0; }(); return v; } // STUDY: 0 staging, -1 biharmonic, -2 sensor, >0 bound in mm/s
 namespace {
 
 using i128 = __int128;
@@ -516,7 +516,7 @@ void Cells::substep(int64_t dtUs) {
     proc.clear();
     for (int j = 0; j < ny; ++j) {
         bool on = !cfg.sleep;
-        for (int q = std::max(0, j - 2); q <= std::min(ny - 1, j + 2) && !on; ++q)
+        for (int q = std::max(0, j - (SX() ? 3 : 2)); q <= std::min(ny - 1, j + (SX() ? 3 : 2)) && !on; ++q)
             on = rowAwake[q] != 0 || dtUs > rowIdleDtUs[q];
         if (on) proc.push_back(j);
     }
@@ -1040,7 +1040,8 @@ void Cells::passLimit(int j) {
             w = std::min(share[b] + fb, share[c] + fc) - std::max(share[b], share[c]);
             if (w <= 0) return;
         }
-        if (!sideways && fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
+        const bool full = fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c];
+        if ((!sideways || SX() == 0) && full) {
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;
@@ -1062,7 +1063,10 @@ void Cells::passLimit(int j) {
         for (int q = 0; q < 3; ++q) {
             const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
             const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
-            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << kSlabMixShift);
+            int64_t e = 3 * (vb - vc) - (va - vd);
+            if (full && SX() > 0) { const int64_t lim = 4000000ll * SX(); e += Clamp64(4 * (vb - vc) - e, -lim, lim); }
+            if (full && SX() == -2 && (vb - vc) * ((va - vb) + (vc - vd)) < 0) e = 4 * (vb - vc);
+            m[q] += (int64_t)DivI128((i128)e * w, 1 << kSlabMixShift);
         }
     };
     int64_t m[3];
