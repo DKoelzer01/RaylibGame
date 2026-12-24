@@ -809,6 +809,18 @@ bool resetRequested = false;
 std::vector<int> lockedQueue; bool lockedQueued = false;
 std::unordered_set<int> lockedSim;
 bool RecipeLocked(const Recipe& r) { if (lockedSim.empty()) return false; for (const Stack& s : r.out) if (lockedSim.count(s.item)) return true; return false; }
+// (#6043) Research unlocked these outputs: a machine asleep with nothing to make (#1214) of a kind that makes one looks
+// again. A far plot with such a machine measures again: the summary sim runs only the recipes it has measured.
+void WakeUnlocked(const std::unordered_set<int>& freed, long long t) {
+    if (freed.empty()) return;
+    std::array<bool, 256> makes{};
+    for (const Recipe& r : tables.recipes) for (const Stack& s : r.out) if (freed.count(s.item)) makes[(int)r.machine] = true;
+    for (PlotSim& ps : plots) {
+        bool any = false;
+        for (Machine& m : ps.machines) if (makes[(int)(m.type == PartType::MbController ? m.mbMachine : m.type)]) { m.asleep = false; any = true; }
+        if (any && !ps.nearPlayer) BeginMeasuring(ps, t);
+    }
+}
 struct ItemOut { int item = 0, count = 0; uint32_t to = 0; int centi = 0; std::string data; int64_t fresh = -1; bool circle = false; }; // (#5327) circle: a remote player's hand-take of a transmutation circle's output // (#1446 2b) data: one item's record (count 1) // (#1102) centi: a fraction more (from a chest) // (#332) to: the player it goes to (0: this game's own inventory) // (#3802) fresh: ticks the stack carries; -1 = untracked
 std::vector<ItemOut> results;     // sim -> main: (item, count) back to the inventory
 std::vector<ItemOut> cursorResults; // sim -> main: (item, count) onto the cursor (#192)
@@ -3832,11 +3844,16 @@ void SimLoop() {
             std::vector<MoveMachinesMsg> movedMachines;
             std::vector<std::pair<uint64_t, uint32_t>> droppedPlots;
             bool reset = false;
+            std::unordered_set<int> freed; // (#6043) outputs this command phase unlocks
             {
                 std::lock_guard<std::mutex> q(queueMutex);
                 layouts.swap(layoutQueue); items.swap(itemQueue); nears.swap(nearQueue); moves.swap(moveQueue); movedMachines.swap(moveMachinesQueue); droppedPlots.swap(dropPlotQueue);
                 reset = resetRequested; resetRequested = false;
-                if (lockedQueued) { lockedSim = std::unordered_set<int>(lockedQueue.begin(), lockedQueue.end()); lockedQueued = false; } // (#1271 L6b)
+                if (lockedQueued) { // (#1271 L6b)
+                    freed = std::move(lockedSim);
+                    lockedSim = std::unordered_set<int>(lockedQueue.begin(), lockedQueue.end()); lockedQueued = false;
+                    for (int id : lockedQueue) freed.erase(id);
+                }
             }
             if (reset) { plots.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; timers = {}; }
             // Moved plots first, so the new plot's first layout finds its machines (same part indices).
@@ -3844,6 +3861,7 @@ void SimLoop() {
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }
             ApplyCarried(movedMachines, droppedPlots, layouts); // (#3839 C1b) carried machines park before the layouts that place them
             for (const auto& n : nears) if (PlotSim* p = FindPlot(n.first, n.second.first); p && p->nearPlayer != n.second.second) SetNear(*p, n.second.second, tickCount.load()); // (#1261) leaving near starts measuring
+            WakeUnlocked(freed, tickCount.load()); // (#6043)
             std::vector<ItemOut> toCursor; // kind 8 (#192)
             std::vector<ItemOut> back;
             back.swap(refunds); // removed machines' contents (from this tick's layouts)
