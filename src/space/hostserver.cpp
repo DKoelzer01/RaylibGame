@@ -3583,6 +3583,22 @@ namespace {
             SendToJoined(ContraptionMsg(c, false, false));
         }
     }
+    // (#3839) Why a drive will not lift, to the joined players on its body within 150 m of it (the host toasts its own).
+    void SendContraptionRefusal(const Contraption& c, const char* why) {
+        constexpr float kRange = 150.0f;
+        const Planetoid* b = Planetoid::findNet(c.netId);
+        const Plot* plot = b && b->plots ? b->plots->byId(c.plotId) : nullptr;
+        if (!plot || c.anchor < 0 || c.anchor >= (int)plot->parts.size()) return;
+        const Int3 o = plot->parts[c.anchor].origin;
+        const Vector3 drive = plot->toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize });
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t on = 0; Vector3 feet{}; double scale = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, on, feet, scale) || on != c.netId || Vector3Distance(feet, drive) * (float)scale > kRange) continue;
+            SendMsg(conn, MsgChat{ 0, why });
+        }
+    }
     // (#3839) A joined player's E on a drive: engage or release it, under the reach and claim rules of a machine.
     void OnDriveAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part) {
         auto say = [&](const std::string& text) { SendMsg(conn, MsgChat{ 0, text }); };
@@ -4443,6 +4459,7 @@ bool Host_Start(uint16_t port, std::string& status) {
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     contraptionSent.clear();
     gContraptionEvent = [](const Contraption& c, bool landed) { SendToJoined(ContraptionMsg(c, landed, !landed)); }; // (#3839)
+    gContraptionRefused = [](const Contraption& c, const char* why) { SendContraptionRefusal(c, why); }; // (#3839)
     gContraptionPlayers = [](uint64_t body) { // (#3839) no load is moved into any player; a dedicated server has none of its own
         std::vector<Vector3> feet;
         Planetoid* b = Planetoid::findNet(body);
@@ -4789,6 +4806,7 @@ void Host_Stop() {
     }
     listening = false;
     gContraptionEvent = nullptr; gContraptionPlayers = nullptr; gContraptionMayEnter = nullptr; // (#3839)
+    gContraptionRefused = nullptr;
     localClients.clear();
     localInbox.clear();
     peers.clear();
@@ -5141,6 +5159,8 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
 #include "cavegas.h" // (#3668) a test pocket
+#include "rotationplot.h" // (#3839)
+#include <thread>
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
@@ -6141,4 +6161,74 @@ TEST(HostGuard, AStallsBacklogIsNotAFloodButABurstThatArrivedAtOnceIs) {
     EXPECT_EQ(Host_GuardKicks(), kicks + 1);
     peers.erase(conn); remotes.erase(id);
 }
+#ifdef RAYLIBGAME_GNS // (no transport without it)
+// (#3839) A drive that will not lift tells a joined player nearby why, over the loopback transport.
+TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    ASSERT_TRUE(Net_Host(27991));
+    const uint32_t client = Net_Connect("127.0.0.1:27991");
+    ASSERT_NE(client, 0u);
+    std::vector<uint32_t> incoming;
+    const auto pump = [](const auto& done) {
+        const double until = GetTime() + 30.0;
+        for (int i = 0; i < 6000 && !done() && GetTime() < until; ++i) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        return done();
+    };
+    ASSERT_TRUE(pump([&] { Net_TakeNewIncoming(incoming); return !incoming.empty() && Net_IsConnected(client); }));
+    const uint32_t conn = incoming.front();
+
+    Scene& world = UnitTest::FieldOnlyScene();
+    Contraption_Reset();
+    world.objects.clear();
+    auto* b = new Planetoid("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    b->netId = 383901;
+    b->plots = std::make_unique<PlotSet>();
+    Plot* plot = b->plots->createAt(7u, { 0.0f, 160.0f, 0.0f });
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    plot->place({ PartType::Piston, { 0, 0, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+    plot->place({ PartType::Cube, { 1, 0, 0 }, 0, 1, 3 });
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*plot, b->netId, 0, c));
+    plot->remove(1); // nothing left to push
+
+    const uint32_t id = 0xF3839u;
+    peers[conn].session = id; peers[conn].joined = true;
+    Remote& rm = remotes[id];
+    rm.player.nearest = b;
+    rm.player.position = b->toWorldD(DVec3(plot->toBody({ 0.0f, 0.0f, 0.0f })));
+    Scene* const hostWas = hostWorld;
+    hostWorld = nullptr; // RemoteLocal's fallback: the position above
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Host;
+    gContraptionSpeed = [](uint64_t, uint32_t, int, int& milli) { milli = 17 * kPistonMilliPerUnit; return true; };
+    gContraptionRefused = [](const Contraption& d, const char* why) { SendContraptionRefusal(d, why); };
+    for (int i = 0; i < 3 * kPistonRetryTicks; ++i) Contraption_UpdateWorld(world);
+
+    std::vector<std::string> heard;
+    std::vector<NetMessage> in;
+    const auto take = [&] {
+        in.clear();
+        Net_Receive(in, 16);
+        for (const NetMessage& m : in) {
+            if (m.conn != client || m.data.empty() || m.data[0] != (uint8_t)NetMsg::Chat) continue;
+            NetReader r(m.data.data() + 1, m.data.size() - 1);
+            MsgChat chat;
+            if (NetRead(r, chat)) heard.push_back(chat.text);
+        }
+        return !heard.empty();
+    };
+    EXPECT_TRUE(pump(take));
+    for (int i = 0; i < 40; ++i) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); take(); }
+
+    gContraptionRefused = nullptr; gContraptionSpeed = nullptr; gNetRole = was; hostWorld = hostWas;
+    peers.erase(conn); remotes.erase(id);
+    Contraption_Reset();
+    world.objects.clear();
+    Net_Close(client); Net_Close(conn);
+    Net_Shutdown();
+    EXPECT_EQ(heard, (std::vector<std::string>{ "Nothing to move" })) << "once, not once a retry";
+}
+#endif
 #endif
