@@ -1,6 +1,6 @@
 ---
 id: terrain.contract-water
-title: Terrain and Water: who promises what
+title: "Terrain and Water: who promises what"
 kind: contract
 area: terrain
 areas: [terrain, water]
