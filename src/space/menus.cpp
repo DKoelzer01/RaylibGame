@@ -565,6 +565,8 @@ void Settings_Load() {
             else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
             else if (!strcmp(key, "treenear")) settings.treeNear = std::clamp((int)v, 100, 400);
             else if (!strcmp(key, "terrainaniso")) settings.terrainAniso = std::clamp((int)v, 1, 8);
+            else if (!strcmp(key, "treedist")) settings.treeDist = std::clamp((int)v, 100, 10000);
+            else if (!strcmp(key, "grassdist")) settings.grassDist = std::clamp((int)v, 10, 200);
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
             else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
@@ -604,6 +606,7 @@ void Settings_Save() {
     fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
     fprintf(f, "ssao %d\ncontactshadows %d\nbloom %d\ntreenear %d\nterrainaniso %d\n", settings.ssao ? 1 : 0, settings.contactShadows ? 1 : 0,
             settings.bloom ? 1 : 0, settings.treeNear, settings.terrainAniso); // (#5604)
+    fprintf(f, "treedist %d\ngrassdist %d\n", settings.treeDist, settings.grassDist);
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
     fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
     fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
@@ -676,6 +679,20 @@ void Settings_FillLow(GameSettings& s) {
     s.bloom = false;         // user 2026-12-21
 }
 
+void Settings_FillQualityPreset(GameSettings& s, int preset) {
+    if (preset == 0) { // Low
+        s.bloom = false; s.treeDist = 800; s.grassDist = 60;
+    } else { // High: today's defaults
+        s.bloom = true; s.treeDist = 2000; s.grassDist = 100;
+    }
+}
+
+int Settings_QualityPresetOf(const GameSettings& s) {
+    if (!s.bloom && s.treeDist == 800 && s.grassDist == 60) return 0; // Low
+    if (s.bloom && s.treeDist == 2000 && s.grassDist == 100) return 1; // High
+    return 2; // Custom
+}
+
 bool Settings_MinPreset() {
     static const bool on = [] {
         const char* e = getenv("RAYLIBGAME_SETTINGS");
@@ -715,6 +732,8 @@ void Settings_ApplyGraphics() {
     if (Settings_MinPreset()) Settings_FillMin(s);
     if (PresetKnobs_Low()) Settings_FillLow(s);
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
+    if (!getenv("RAYLIBGAME_TREE_DIST") || !getenv("RAYLIBGAME_TREE_DIST")[0]) kTreeDrawDistance = (float)s.treeDist;
+    if (!getenv("RAYLIBGAME_GRASS_DIST") || !getenv("RAYLIBGAME_GRASS_DIST")[0]) kGrassDrawDistance = (float)s.grassDist;
     { const int level = ShadowLevelInEffect(s.shadowQuality, getenv("RAYLIBGAME_SHADOW_QUALITY"), getenv("RAYLIBGAME_SHADOWS_MINIMAL")); // (#4881)
       Scene_SetShadowQuality(level); Scene_SetShadowsMinimal(level < 0); }
     SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom); // (#5604) their env switches win
@@ -1128,6 +1147,21 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Settings, QualityPresetLowHighAndCustom) {
+    GameSettings d;
+    EXPECT_EQ(Settings_QualityPresetOf(d), 1);
+    GameSettings s = d;
+    Settings_FillQualityPreset(s, 0);
+    EXPECT_FALSE(s.bloom); EXPECT_EQ(s.treeDist, 800); EXPECT_EQ(s.grassDist, 60);
+    EXPECT_EQ(Settings_QualityPresetOf(s), 0);
+    EXPECT_EQ(s.ssao, d.ssao); EXPECT_EQ(s.shadowQuality, d.shadowQuality); EXPECT_EQ(s.terrainDetail, d.terrainDetail);
+    EXPECT_EQ(s.treeNear, d.treeNear); EXPECT_EQ(s.terrainAniso, d.terrainAniso);
+    s.bloom = true;
+    EXPECT_EQ(Settings_QualityPresetOf(s), 2);
+    Settings_FillQualityPreset(s, 1);
+    EXPECT_EQ(s.bloom, d.bloom); EXPECT_EQ(s.treeDist, d.treeDist); EXPECT_EQ(s.grassDist, d.grassDist);
+    EXPECT_EQ(Settings_QualityPresetOf(s), 1);
+}
 TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     GameSettings s; s.terrainDetail = 4; s.shadowQuality = 2; s.antiAliasing = 4; s.renderScale = 50; s.fov = 90.0f; s.volume = 0.7f; s.vsync = false;
     Settings_FillMin(s);
