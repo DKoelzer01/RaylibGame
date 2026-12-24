@@ -1740,16 +1740,22 @@ TEST(S0World, TheViewHasTheDrawnGroundWithEdits) {
 TEST(S0World, TheViewSaysWhichColumnsAreLoaded) {
     HomeBody ta;
     Planetoid& a = ta.p;
-    s0world::World w(MakerOf([](int i, int j) { // a river flowing west: the open side beside it is walls
+    // a river flowing west, and a pond against the window's west edge (region column kMid - 32), north of the river
+    s0world::World w(MakerOf([](int i, int j) {
         Column c;
         const bool river = j >= kMid - 2 && j < kMid + 4;
         c.bedUm = river ? 4000000 : 6000000;
+        if (i >= kMid - 32 && i < kMid - 28 && j >= kMid + 10 && j < kMid + 14) {
+            c.bedUm = 5500000;
+            c.depthUm = 500000;
+        }
         if (!river) return c;
         c.depthUm = 500000;
         c.flow = s0sites::Flow::West;
         c.widthMm = 6000;
         c.carvedUm = 2000000;
         c.slopeE6 = 5000;
+        c.riverMm3s = s0sites::InflowMm3s(6000, 500000, 5000); // none: no source, so no outlet and no walls
         return c;
     }));
     EXPECT_EQ(w.view().loaded, nullptr);
@@ -1757,15 +1763,24 @@ TEST(S0World, TheViewSaysWhichColumnsAreLoaded) {
     const s0world::View v = w.view();
     ASSERT_NE(v.loaded, nullptr);
     ASSERT_EQ(v.loaded->size(), 64u * 64u);
-    int off = 0, walls = 0;
+    ASSERT_EQ(v.originX, kMid - 32);
+    ASSERT_EQ(v.originY, kMid - 32);
+    ASSERT_GT(w.site()->sourceRateMm3s(), 0);
+    int off = 0, walls = 0, wrong = 0;
     for (int j = 0; j < 64; ++j)
         for (int i = 0; i < 64; ++i) {
             const bool is = (*v.loaded)[(size_t)j * 64 + i] != 0;
             off += is != w.site()->loaded(v.originX + i, v.originY + j);
             walls += !is;
+            // on the outlet's side: the two corners and the water the river does not leave by; dry ground is open
+            const int y = v.originY + j;
+            const bool wall = i == 0 && (j == 0 || j == 63 || (y >= kMid + 10 && y < kMid + 14));
+            wrong += is == wall;
         }
     EXPECT_EQ(off, 0);
     EXPECT_GT(walls, 0) << "beside the river on the open side";
+    EXPECT_EQ(walls, 6);
+    EXPECT_EQ(wrong, 0);
 }
 
 TEST(S0World, TheViewHasTheCountedWater) {
