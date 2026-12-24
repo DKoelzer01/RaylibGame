@@ -645,10 +645,13 @@ TEST(SimplexNoise, TerrainShaderOctaveDivisorsMatchTheAmplitudeSums) {
     EXPECT_EQ(count("amplitude *= 0.5;"), 2);
     EXPECT_EQ(count("precise float r = xdivOctaves(output_, denom, octaves);"), 2);
     // The helper, as emulated below.
+    const size_t from = glsl.find("float xdivOctaves(float a, float b, int octaves) {");
+    ASSERT_NE(from, std::string::npos);
+    const std::string helper = glsl.substr(from, glsl.find("\n}", from) - from);
     for (const char* line : { "if (octaves == 1) return a;", "if (octaves < 2 || octaves > 5) return xdiv(a, b);",
                               "float inv = uintBitsToFloat(K_INV[clamp(octaves - 2, 0, 3)]);", "precise float q = a * inv;",
                               "precise float r = xrem(a, q, b);", "if (r == 0.0) return q;", "precise float res = q + r * inv;" })
-        EXPECT_EQ(count(line), 1) << line;
+        EXPECT_NE(helper.find(line), std::string::npos) << line;
     const std::string head = "const uint K_INV[4] = uint[4](";
     size_t at = glsl.find(head);
     ASSERT_NE(at, std::string::npos);
