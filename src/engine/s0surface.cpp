@@ -282,9 +282,42 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             v.velZ = speed * (b.z - a.z) / len;
             return v;
         };
-        for (int r = 1; r < fallstrands::kRows; ++r)
-            for (const Vertex& v : { at(r, k), at(r, k + 1), at(r + 1, k + 1), at(r, k), at(r + 1, k + 1), at(r + 1, k) })
-                out.verts.push_back(v);
+        const auto quad = [&](const Vertex& a, const Vertex& b, const Vertex& c, const Vertex& d) {
+            for (const Vertex& v : { a, b, c, a, c, d }) out.verts.push_back(v);
+        };
+        const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
+        const int sign = sh.face == s0snap::kEast || sh.face == s0snap::kNorth ? 1 : -1;
+        const int ci = sh.lipColumn[k].first, cj = sh.lipColumn[k].second;
+        // A sheet's edge between two lips a column apart lies between their faces: the water starts on this column's own.
+        const float face = ((alongY ? ci : cj) + (sign > 0 ? 1 : 0)) * s.cellM;
+        const Vertex lip[2] = { at(1, k), at(1, k + 1) };
+        Vertex own[2] = { lip[0], lip[1] };
+        bool gap = false;
+        for (Vertex& v : own) {
+            float& flow = alongY ? v.x : v.y;
+            if (!(sign * (flow - face) > 1e-3f)) continue;
+            flow = face;
+            v.nx = v.ny = 0;
+            v.nz = 1;
+            gap = true;
+        }
+        if (gap) quad(own[0], own[1], lip[1], lip[0]);
+        // Where the path runs level over a drawn column (from an upper landing to a lower lip), that water is drawn already.
+        const auto onWater = [&](const Vertex& v) {
+            const float flow = (alongY ? v.x : v.y) / s.cellM;
+            for (int c = (int)std::ceil(flow) - 1; c <= (int)std::floor(flow); ++c) { // both sides of a column's edge
+                const int i = alongY ? c : ci, j = alongY ? cj : c;
+                if (inside(i, j) && out.drawn[(size_t)j * nx + i] && std::fabs(v.z - level[(size_t)j * nx + i]) <= kJoinM)
+                    return true;
+            }
+            return false;
+        };
+        const auto flat = [](const Vertex& a, const Vertex& b) { return std::fabs(b.z - a.z) < std::hypot(b.x - a.x, b.y - a.y); };
+        for (int r = 1; r < fallstrands::kRows; ++r) {
+            const Vertex a = at(r, k), b = at(r, k + 1), c = at(r + 1, k + 1), d = at(r + 1, k);
+            if (flat(a, d) && flat(b, c) && onWater(a) && onWater(b) && onWater(c) && onWater(d)) continue;
+            quad(a, b, c, d);
+        }
     };
 
     // Walls: neighbours average different columns round a shared corner, so their edges can part there, not only at a step.
@@ -511,15 +544,17 @@ Buffers Pack(const Source& src, const Mesh& m) {
     return b;
 }
 
-void Upload(const Source& src) {
+void Upload(const Source& src, bool isWindow) {
     const s0snap::Snapshot& s = *src.snap;
-    // (#6014) The falls' sheets as space/waterfalls.cpp builds them, with their hold over short gaps.
+    // (#6014) The falls' sheets as space/waterfalls.cpp builds them, with their hold over short gaps. It draws them for
+    // the spot only, so the window keeps its front walls (window sheets: slice 4).
     static fallstrands::Landed landed;
     static uint64_t landedOf = 0;
     if (landedOf != src.generation) landed.clear();
     landedOf = src.generation;
     static const std::vector<int64_t> none;
-    const std::vector<fallstrands::Sheet> sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed);
+    std::vector<fallstrands::Sheet> sheets;
+    if (!isWindow) sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed);
     const Mesh m = Build(src, &sheets);
     gTiles = m.tiles;
     gMesh.vertexCount = (int)m.verts.size();
@@ -588,7 +623,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         gGeneration = src.generation;
         gTick = src.tick;
         gGround = src.groundUm != nullptr;
-        Upload(src);
+        Upload(src, isWindow);
         if (isWindow) {
             gStats.lastMs = (GetTime() - start) * 1e3;
             gStats.totalMs += gStats.lastMs;
@@ -993,6 +1028,74 @@ TEST(S0Surface, AHangingSheetHasNoFrontWallAndTheRiverGoesOnDownIt) {
     for (const s0surface::Mesh::Tile& t : m.tiles)
         for (int k = t.first + t.top; k < t.first + t.top + t.walls * 6; ++k)
             EXPECT_FALSE(m.verts[k].nx == -1 && m.verts[k].x == 80 && m.verts[k].y > 58.5f && m.verts[k].y < 70.5f && m.verts[k].z > 15) << k;
+}
+
+// How many top triangles lie over (x, y), whichever way round, with every corner above minZ.
+int Over(const s0surface::Mesh& m, float x, float y, float minZ) {
+    int over = 0;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            int left = 0, right = 0;
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
+                const float side = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+                left += side > 1e-5f;
+                right += side < -1e-5f;
+            }
+            const bool above = m.verts[k].z > minZ && m.verts[k + 1].z > minZ && m.verts[k + 2].z > minZ;
+            over += above && (left == 3 || right == 3);
+        }
+    return over;
+}
+
+// Westward flow over a lip at lipI[j] in row j, from a river 10 m up to a pool 2 m deep; with a step 6 m up at x = 8, 9
+// if step.
+s0snap::Snapshot WestFalls(const std::array<int, 3>& lipI, bool step) {
+    s0snap::Snapshot s = Flat(16);
+    const auto drop = [&](int i, int j) {
+        s0snap::Drop d;
+        d.i = (uint16_t)i; d.j = (uint16_t)j; d.li = (uint16_t)(i - 1); d.lj = (uint16_t)j;
+        d.face = s0snap::kWest;
+        d.lipBedM = s.at(i, j).bedM;
+        d.lipDepthM = s.at(i, j).depthM;
+        d.q = 0.2f;
+        d.lipSpeed = 0.5f;
+        d.landM = s.at(i - 1, j).surfM;
+        s.drop.push_back(d);
+    };
+    for (int j = 0; j < 3; ++j) {
+        for (int i = 0; i < 16; ++i) {
+            if (i >= lipI[j]) Fill(s, i, j, 10, 0.5f);
+            else if (step && i >= 8) Fill(s, i, j, 6, 0.3f);
+            else Fill(s, i, j, 0, 2);
+        }
+        drop(lipI[j], j);
+        if (step) drop(8, j);
+    }
+    return s;
+}
+
+// Lips a column apart share a sheet edge half way between their faces: the water still reaches it from each column's face.
+TEST(S0Surface, ASteppedLipLeavesNoBareRock) {
+    const s0snap::Snapshot s = WestFalls({ 10, 11, 11 }, false);
+    fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(s, {}, landed);
+    ASSERT_EQ(sheets.size(), 1u);
+    const s0surface::Mesh m = s0surface::Build(s, {}, nullptr, &sheets);
+    for (float y = 0.075f; y < 3; y += 0.19f) // off the quads' diagonals
+        for (float x = y < 1 ? 10.07f : 10.62f; x < 12; x += 0.11f) // not the pool under the lip
+            EXPECT_GT(Over(m, x, y, 4), 0) << x << "," << y;
+}
+
+// Between two steps the river's own surface is the water: the sheet's path there adds none.
+TEST(S0Surface, NoSecondWaterOnAStepBetweenTwoFalls) {
+    const s0snap::Snapshot s = WestFalls({ 10, 10, 10 }, true);
+    fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(s, {}, landed);
+    ASSERT_EQ(sheets.size(), 1u);
+    const s0surface::Mesh m = s0surface::Build(s, {}, nullptr, &sheets);
+    EXPECT_EQ(Over(m, 8.75f, 1.55f, 4), 1);
+    EXPECT_EQ(Over(m, 8.9f, 1.55f, 4), 1);
 }
 
 // The old water is left out over the whole box, dry columns too, and nowhere past it. In a cave under the ground it stays, also
