@@ -413,6 +413,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         const int sign = r.f == Flow::East || r.f == Flow::North ? 1 : -1;
         if (r.rate > 0) b.sections.push_back({ r.axis == 0 ? r.a : r.p, r.axis == 0 ? r.p : r.a, r.n, r.axis, sign, r.rate });
     }
+    b.river.assign(col.size(), 0);
+    for (size_t q = 0; q < col.size(); ++q) b.river[q] = !b.wall[q] && col[q].flow != Flow::None;
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
@@ -809,8 +811,9 @@ void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
 
 // A river column that comes in starts with the speed that carries its section's discharge, shared over the section as
 // Manning's law does (v ~ depth^(2/3)); at rest, every move would send a gap in the flow down the river. Faces between two
-// carried columns keep their own speed. Not water: no ledger counts it.
-void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& sections, const std::vector<uint8_t>& keep) {
+// carried columns keep their own speed, but the dead ones (`dead`). Not water: no ledger counts it.
+void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& sections, const std::vector<uint8_t>& keep,
+                     const std::vector<uint8_t>& dead) {
     swe::Hybrid* const h = &w;
     for (const Built::Section& s : sections) {
         auto at = [&](int n, int off) { // the section's n-th column, off columns along the axis from it; -1: outside
@@ -839,7 +842,8 @@ void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s
             if (h->boxAt(i, j) >= 0) continue;
             for (int side = 0; side < 2; ++side) { // its face toward -axis, then +axis
                 const int o = at(n, side ? 1 : -1);
-                if (o < 0 || (kept(q) && kept(o)) || h->boxAt(o % W, o / W) >= 0) continue;
+                if (o < 0 || h->boxAt(o % W, o / W) >= 0) continue;
+                if (kept(q) && kept(o) && !(dead[(size_t)(side ? o : q)] >> s.axis & 1)) continue;
                 h->g.setFaceVelE9(s.axis, i + (s.axis == 0 ? side : 0), j + (s.axis == 1 ? side : 0), v);
             }
         }
@@ -990,6 +994,18 @@ void Site::swapIn(Built b) {
                 }
         }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
+    // the old window's last river face toward the strip: a dead column behind the source, whose still face would hold the
+    // river up. Both of its columns are carried, and it takes the new speed all the same
+    std::vector<uint8_t> dead((size_t)W * W, 0);
+    if (!keep.empty())
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i)
+                for (int axis = 0; axis < 2; ++axis) {
+                    const size_t q = (size_t)j * W + i;
+                    const int at = axis == 0 ? i + dx : j + dy, d = axis == 0 ? dx : dy; // at: in the old window
+                    if ((axis == 0 ? i == 0 : j == 0) || !((d > 0 && at == W - 1) || (d < 0 && at == 1))) continue;
+                    if (b.river[q] && b.river[axis == 0 ? q - 1 : q - W]) dead[q] |= (uint8_t)(1 << axis);
+                }
     if (b.whole) { // what the settling run was given and what flowed through it is not this window's
         const swe::Ledger l = h->massLedger();
         loadedUm = l.edits;
@@ -997,9 +1013,8 @@ void Site::swapIn(Built b) {
         past.sunk -= l.sunk;
         past.leftEdges -= l.leftEdges;
         past.evaporated -= l.evaporated;
-    } else if (b.velX.empty()) StartFlow(*h, W, b.sections, keep);
-    else // settled: the steady flow's own velocities, on every face not between two carried columns, and on the old
-         // window's last face toward the strip: a dead column behind the source, whose still face would hold the river up
+    } else if (b.velX.empty()) StartFlow(*h, W, b.sections, keep, dead);
+    else // settled: the steady flow's own velocities, on every face not between two carried columns, and the dead ones
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i) {
                 const size_t q = (size_t)j * W + i;
@@ -1007,9 +1022,7 @@ void Site::swapIn(Built b) {
                 for (int axis = 0; axis < 2; ++axis) {
                     if (axis == 0 ? i == 0 : j == 0) continue; // an edge face has its rating
                     const size_t o = axis == 0 ? q - 1 : q - W;
-                    const int at = axis == 0 ? i + dx : j + dy, d = axis == 0 ? dx : dy; // at: in the old window
-                    const bool edge = (d > 0 && at == W - 1) || (d < 0 && at == 1);
-                    if ((!keep.empty() && keep[q] && keep[o] && !edge) || h->boxAt((int)(o % W), (int)(o / W)) >= 0) continue;
+                    if ((!keep.empty() && keep[q] && keep[o] && !(dead[q] >> axis & 1)) || h->boxAt((int)(o % W), (int)(o / W)) >= 0) continue;
                     h->g.setFaceVelE9(axis, i, j, axis == 0 ? b.velX[q] : b.velY[q]);
                 }
             }
@@ -1834,18 +1847,22 @@ TEST(S0Sites, TheSwapIsAtItsTick) {
 
 // (#4176) The surface at the swap on a flowing river, walking upstream: the columns both windows hold, and the step over the
 // seam to the strip that came in (settled from the window as it was a second before), against the step beside it, then for
-// 3 s after the swap. A quiet river shows no step, at the swap or after, also flowing east (mirrored). A wave made beside the seam during the build (a 2 m^3 pour; a dam of
-// 36 m^3 opened) has not reached the strip yet: the pour's step dies out, the dam's is only printed (board 8671).
+// 5 s after the swap. A quiet river shows no step, at the swap or after, also flowing east (mirrored), also on a walk up into
+// a strip the site has seen. A wave made beside the seam during the build (a 2 m^3 pour; a dam of 36 m^3 opened) has not
+// reached the strip yet: its step is printed, not gated. The 1 cm gate for the pour: gate replaced by the Planner after the
+// control run (board 8806). The same pour in a 256 column window with no seam misses it too (7.2 cm peak, 2.2 cm at 3 s;
+// caveat: the control has a 3D box near the column, the moved window has none). The pour keeps a runaway guard: 5 s after
+// the swap its step is under the step at the swap, and mass is exact.
 TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
     Config c = Small();
     c.window = 128;
     c.moveAt = 32;
     c.settleMaxTicks = 48000;
     c.swapTicks = 40;
-    enum Wave { Quiet, East, Pour, Dam };
-    for (const Wave wave : { Quiet, East, Pour, Dam }) {
-        const char* name = wave == Quiet ? "quiet" : wave == East ? "quiet, flowing east" : wave == Pour ? "pour" : "dam";
-        const bool east = wave == East, quiet = wave == Quiet || east;
+    enum Wave { Quiet, East, Revisit, Pour, Dam };
+    for (const Wave wave : { Quiet, East, Revisit, Pour, Dam }) {
+        const char* name = wave == Quiet ? "quiet" : wave == East ? "quiet, flowing east" : wave == Revisit ? "quiet, up again" : wave == Pour ? "pour" : "dam";
+        const bool east = wave == East, quiet = wave == Quiet || east || wave == Revisit;
         auto river = [east, f = FallRiver(280)](int i, int j) {
             Column col = f(east ? 511 - i : i, j);
             if (east && col.flow == Flow::West) col.flow = Flow::East;
@@ -1867,6 +1884,15 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
                 for (int j = 98; j < 104; ++j) ASSERT_EQ(s.pourUm(i, j, 1000000), 1000000);
             for (int t = 0; t < 200; ++t) s.tick();
         }
+        if (wave == Revisit) // up and back: the walk up below takes a strip the site has, so no steady flow is settled for it
+            for (const int to : { 296, 232 }) {
+                s.update(to, 100);
+                for (int t = 0; t < 40; ++t) s.tick();
+                s.update(to, 100);
+                for (int t = 0; t < 400; ++t) s.tick();
+            }
+        const int moved = s.moves();
+        ASSERT_EQ(moved, wave == Revisit ? 2 : 0);
         const int px = east ? 215 : 296;
         const int seam = east ? s.originX() : s.originX() + 128; // the old window's edge toward the strip
         const int x0 = east ? seam : s.originX() + 64;           // x0 .. x0 + 63: in both windows
@@ -1890,7 +1916,7 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
         for (int i = x0; i < x0 + 64; ++i)
             for (int j = 98; j < 104; ++j) before.push_back(surf(i, j));
         s.update(px, 100);
-        ASSERT_EQ(s.moves(), 1);
+        ASSERT_EQ(s.moves(), moved + 1);
         double overlap = 0;
         size_t k = 0;
         for (int i = x0; i < x0 + 64; ++i)
@@ -1898,12 +1924,12 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
         const double first = stepNow();
         std::printf("s0sites swap on a river, %s: surface jump in the overlap %.4f m, step at the seam %.4f m over the river's own\n", name, overlap, first);
         EXPECT_EQ(overlap, 0);
-        double most = first;
+        double most = first, last = first;
         int lastOver = first < 0.01 ? -1 : 0, boxed = 0; // ticks after the swap
-        for (int t = 1; t <= 120; ++t) {
+        for (int t = 1; t <= 200; ++t) { // 5 s
             s.tick();
             s.update(px, 100);
-            const double step = stepNow();
+            const double step = last = stepNow();
             most = std::max(most, step);
             if (step >= 0.01) lastOver = t;
             bool box = false;
@@ -1914,12 +1940,10 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
         }
         std::printf("s0sites seam step, %s: most %.4f m, last tick at 1 cm or more %d, ticks with a 3D box at the seam %d\n", name, most, lastOver, boxed);
         if (quiet) EXPECT_LT(most, 0.01);
-        if (wave == Pour) {
-            EXPECT_LT(lastOver, 80) << "under 1 cm within 2 s";
-            EXPECT_LE(most, first + 0.001) << "never grows";
-        }
+        std::printf("s0sites seam step, %s: %.4f m at the swap, %.4f m 5 s after it\n", name, first, last);
+        if (wave == Pour) EXPECT_LT(last, first) << "runaway: not under the step at the swap 5 s later";
         if (wave != Dam) EXPECT_EQ(boxed, 0);
-        EXPECT_EQ(s.moves(), 1);
+        EXPECT_EQ(s.moves(), moved + 1);
         EXPECT_EQ(s.massErrorUm(), 0);
     }
 }

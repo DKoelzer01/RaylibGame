@@ -106,6 +106,7 @@ struct World::Shot {
     bool stalled = false;  // this step skipped a tick: the build was late
     int ox = 0, oy = 0;
     uint64_t generation = 0;
+    uint64_t ran = 0;      // window ticks run so far, over every window: held water expires by these
     s0snap::Snapshot water;
     std::vector<uint8_t> loaded;  // window * window
     std::vector<int64_t> counted; // window * window: um under the window's floors
@@ -130,6 +131,7 @@ struct World::Sim {
     bool s0 = false;
     int builds = -1;          // the site's moves() + rebuilds() at `generation`
     uint64_t generation = 0;
+    uint64_t ran = 0;         // the window's own tickNo starts at 0 again after a move with no overlap
     std::vector<Result> results;
 
     void update() {
@@ -178,6 +180,7 @@ struct World::Sim {
         ticked = true;
         update();
         stalled |= site->overdue();
+        ran += site->window() && !site->overdue();
         site->tick(); // none while overdue
     }
 
@@ -207,6 +210,7 @@ struct World::Sim {
         PROFILE_SCOPE("s0: snapshot");
         if (!ticked) update(); // a step of no ticks: the first window, or the one being built
         out.stalled = stalled;
+        out.ran = ran;
         ticked = stalled = false;
         const s0sites::Site& s = *site;
         const swe::Hybrid* w = s.window();
@@ -471,7 +475,7 @@ void World::Collect(Own& r, bool wait) {
     if (r.pub->stalled) ++nBehind;
     Results(r, r.pub->results);
     // water nobody came for goes back where it was taken
-    const uint64_t now = r.pub->water.tick; // the window's: a late build must not expire anything
+    const uint64_t now = r.pub->ran; // window ticks: a late build must not expire anything
     for (auto it = r.hands.begin(); it != r.hands.end();) {
         Own::Hand& h = it->second;
         if (h.waiting || now - h.used <= kExpireTicks) { ++it; continue; }
@@ -706,7 +710,7 @@ int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t 
     const int64_t got = std::clamp<int64_t>(wantUm, 0, h.held);
     h.held -= got;
     h.x = p.x; h.y = p.y; h.z = p.z;
-    h.used = r->shot()->water.tick;
+    h.used = r->shot()->ran;
     if (!h.waiting && wantUm > h.held) {
         Command c;
         c.kind = Command::Take; c.who = who; c.x = p.x; c.y = p.y; c.z = p.z; c.reach = reachM;
@@ -731,7 +735,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
     if (!r) return s0spot::kNotS0;
     Own::Hand& h = r->hands[{ Command::Scoop, who }];
     h.x = p.x; h.y = p.y; h.z = p.z;
-    h.used = r->shot()->water.tick;
+    h.used = r->shot()->ran;
     h.waiting = true;
     Command c;
     c.kind = Command::Scoop; c.who = who; c.x = p.x; c.y = p.y; c.z = p.z; c.reach = reachM; c.um = um;
@@ -1537,42 +1541,92 @@ TEST(S0World, TheResultDoesNotDependOnTheWorkerCount) {
 // (#4176) A window built while the old one runs swaps at a fixed window tick: the same water at every tick with 1, 4 or 8
 // workers, and with a build so slow that the water has to wait for it.
 TEST(S0World, TheSwapDoesNotDependOnThePoolOrTheBuildTime) {
-    auto run = [](unsigned threads, int slowMs) {
+    // a straight river west along six columns; the player walks up it, so each move settles a strip
+    const auto river = [](int i, int j) {
+        Column c;
+        c.bedUm = 9000000ll + (i - kMid) * 5000;
+        if (j < kMid - 3 || j >= kMid + 3) { c.bedUm += 2000000; return c; }
+        c.depthUm = 260000;
+        c.flow = s0sites::Flow::West;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        c.riverMm3s = s0sites::InflowMm3s(6000, 260000, 5000);
+        return c;
+    };
+    auto run = [&river](unsigned threads, int slowMs, bool moving) {
         HomeBody ta;
         Planetoid& a = ta.p;
         JobSystem js(threads);
-        s0world::World w(MakerOf([slowMs](int i, int j) {
+        s0world::World w(MakerOf([slowMs, moving, river](int i, int j) {
             if (slowMs && i % 64 == 0 && j % 64 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(slowMs));
-            return Lake(i, j);
+            return moving ? river(i, j) : Lake(i, j);
         }, nullptr, 16, 40), &js);
+        const float z = moving ? 9.3f : 4.5f, above = moving ? 11.0f : 9.0f;
         while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
         const int64_t m3 = s0spot::kUmPerM3;
         std::vector<uint64_t> hashes;
         uint64_t seen = ~0ull;
+        const uint64_t first = w.view().now->tick; // a river's first window has its settling ticks behind it
         while (hashes.size() < 120) {
-            const uint64_t t = w.view().now->tick;
+            const uint64_t t = w.view().now->tick - first;
             if (t != seen) { // by the window's tick, however many steps it took
                 seen = t;
                 const s0sites::Site& s = *w.site();
                 hashes.push_back(s.window()->stateHash() ^ (s.savedHash() * 31) ^ (uint64_t)w.heldUm() ^ (uint64_t)s.originX());
                 EXPECT_EQ(s.massErrorUm(), 0) << t;
-                w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 2 * m3, 1);
-                if (t % 11 == 3) w.Pour(a, Over(kMid + 4, kMid, 9.0f), 4 * m3, 3);
-                if (t == 30) w.SetColumns(a, swe::RockOf::Ground, { { kMid + 10, kMid, { { 0, 1000000 } } } });
+                w.Take(a, Over(kMid, kMid, z), 1.5f, 2 * m3, 1);
+                if (t % 11 == 3) w.Pour(a, Over(kMid + 4, kMid, above), 4 * m3, 3);
+                if (t == 30) w.SetColumns(a, swe::RockOf::Ground, { { kMid + 10, moving ? kMid - 5 : kMid, { { 0, 1000000 } } } });
             }
             Lockstep(w, a, Player(kMid + (int)std::min<uint64_t>(t, 60)));
             std::this_thread::yield();
         }
         EXPECT_GT(w.site()->moves(), 0);
+        EXPECT_EQ(w.site()->unsteadyBuilds(), 0);
+        if (moving) EXPECT_GT(w.site()->lastSettleTicks(), 0) << "the strip was settled";
         if (slowMs) EXPECT_GT(w.behind(), 0u);
         return hashes;
     };
-    const auto one = run(1, 0);
-    for (const auto& [threads, slowMs] : { std::pair<unsigned, int>{ 4, 0 }, { 8, 0 }, { 4, 200 } }) {
-        const auto other = run(threads, slowMs);
-        ASSERT_EQ(one.size(), other.size());
-        for (size_t t = 0; t < one.size(); ++t) ASSERT_EQ(one[t], other[t]) << "tick " << t << ", " << threads << " workers, " << slowMs << " ms";
+    for (const bool moving : { false, true }) {
+        const auto one = run(1, 0, moving);
+        for (const auto& [threads, slowMs] : { std::pair<unsigned, int>{ 4, 0 }, { 8, 0 }, { 4, 200 } }) {
+            const auto other = run(threads, slowMs, moving);
+            ASSERT_EQ(one.size(), other.size());
+            for (size_t t = 0; t < one.size(); ++t)
+                ASSERT_EQ(one[t], other[t]) << (moving ? "river" : "lake") << ", tick " << t << ", " << threads << " workers, " << slowMs << " ms";
+        }
     }
+}
+
+// Held water expires by window ticks: a late build expires nothing, nor does a move with no overlap, after which the
+// window's own tick starts at 0 again.
+TEST(S0World, HeldWaterDoesNotExpireAtAMove) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    JobSystem js(2);
+    auto hold = std::make_shared<std::atomic<bool>>(false);
+    s0world::World w(MakerOf([hold](int i, int j) {
+        while (hold->load()) std::this_thread::yield();
+        return Lake(i, j);
+    }, nullptr, 16, 40), &js);
+    while (!w.view().now) { Lockstep(w, a, Player(kMid), 0.0); std::this_thread::yield(); }
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    for (int t = 0; t < 100; ++t) Lockstep(w, a, Player(kMid));
+    w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 2 * m3, 3);
+    Lockstep(w, a, Player(kMid));
+    ASSERT_EQ(w.heldUm(), 2 * m3);
+    hold->store(true);
+    for (int t = 0; t < (int)s0world::kExpireTicks + 50; ++t) Lockstep(w, a, Player(kMid + 150));
+    EXPECT_EQ(w.site()->moves(), 0);
+    EXPECT_EQ(w.heldUm(), 2 * m3) << "a late build";
+    hold->store(false);
+    while (w.site()->moves() == 0) { Lockstep(w, a, Player(kMid + 150)); std::this_thread::yield(); }
+    Lockstep(w, a, Player(kMid + 150));
+    EXPECT_EQ(w.heldUm(), 2 * m3) << "a move with no overlap";
+    for (int t = 0; t < (int)s0world::kExpireTicks + 2; ++t) Lockstep(w, a, Player(kMid + 150));
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->totalUm(), had);
 }
 
 // A save beside a build takes the old window's water and does not wait for the swap.

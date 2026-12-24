@@ -209,6 +209,7 @@ private:
         };
         std::vector<Ground> ground;   // window * window
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
+        std::vector<uint8_t> river;   // window * window: a loaded river column
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
         struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
@@ -263,7 +264,9 @@ private:
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
     void close(int nx, int ny, const std::vector<uint8_t>& keep);
     static void PushSources(swe::Grid& g, const std::vector<Built::Src>& s, int64_t ticks); // before each step of that many ticks: their water's velocity
-    static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep);
+    // dead: per column, bit `axis` set where its face toward -axis takes the new speed although both its columns are carried
+    static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep,
+                          const std::vector<uint8_t>& dead);
     static int64_t FaceVel(const swe::Hybrid& w, int axis, int i, int j); // 1e-9 m/s; in 3D the two columns' mean
     // What the river's columns never visited start with: its steady profile (s0profile.h) down to `outlets` and to the water
     // that is there already. Into genUm, velX and velY
