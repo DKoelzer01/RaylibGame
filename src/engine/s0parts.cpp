@@ -411,7 +411,7 @@ namespace {
 
 using s0parts::Footprint;
 
-struct Scene { // blocks of 0.5 m, 2 m high, turned by deg about the middle of kSide x kSide columns and moved by (ox, oy) m
+struct WallPlan { // blocks of 0.5 m, 2 m high, turned by deg about the middle of kSide x kSide columns and moved by (ox, oy) m
     static constexpr int kSide = 14;
     double deg = 0, ox = 0, oy = 0;
     std::vector<Footprint> cells;
@@ -458,8 +458,8 @@ struct Flow { double m3s = 0; int64_t far = 0, mass = 0; uint64_t hash = 0; };
 
 // Columns more than 3 m before the wall (or the channel's middle) are held at 1 m, those as far behind it emptied each 25 ms; what
 // was taken there per second over the last third of 30 s. channelM: only columns whose middle is in a channel that wide.
-Flow RunScene(const Scene& s, double channelM = 0, JobSystem* js = nullptr, bool sleep = true, int tile = 16, int ticks = 1200) {
-    constexpr int N = Scene::kSide;
+Flow RunScene(const WallPlan& s, double channelM = 0, JobSystem* js = nullptr, bool sleep = true, int tile = 16, int ticks = 1200) {
+    constexpr int N = WallPlan::kSide;
     swe::Config c;
     c.nx = c.ny = N; c.tileSize = tile; c.sleep = sleep;
     swe::Grid g(c);
@@ -496,7 +496,7 @@ Flow RunScene(const Scene& s, double channelM = 0, JobSystem* js = nullptr, bool
 
 double CleanPerMetre() { // the 2 m opening of a wall of whole columns
     static const double q = [] {
-        Scene s; // two blocks deep: they fill the columns
+        WallPlan s; // two blocks deep: they fill the columns
         for (int k = -24; k < 24; ++k)
             if (k < 0 || k >= 4) { s.block(0, k * 0.5); s.block(0.5, k * 0.5); }
         return RunScene(s).m3s / 2;
@@ -516,7 +516,7 @@ struct Tally { double lo = 1e9, hi = 0; int in = 0, dry = 0; int64_t mass = 0; }
 Tally Gaps(double gapM, double deg, int poses, uint32_t seed) {
     Tally t;
     for (int k = 0; k < poses; ++k) {
-        Scene s;
+        WallPlan s;
         s.deg = deg; s.ox = Unit(seed); s.oy = Unit(seed);
         s.wall(gapM);
         const Flow f = RunScene(s);
@@ -530,8 +530,8 @@ Tally Gaps(double gapM, double deg, int poses, uint32_t seed) {
 }
 
 // No chain of open faces from the whole columns west of `u` = -1.5 m to those east of 2 m.
-bool Tight(const Scene& s) {
-    constexpr int N = Scene::kSide;
+bool Tight(const WallPlan& s) {
+    constexpr int N = WallPlan::kSide;
     std::vector<s0parts::Opening> o;
     for (int j = 0; j < N; ++j)
         for (int i = 0; i < N; ++i) o.push_back(s.at(i, j));
@@ -569,14 +569,14 @@ TEST(S0Openings, AClosedWallIsTight) {
     uint32_t seed = 6092;
     int leaks[3] = {};
     for (int k = 0; k < 1200; ++k) {
-        Scene base;
+        WallPlan base;
         base.deg = k % 5 < 4 ? kDegs[k % 5] : 360 * Unit(seed);
         base.ox = Unit(seed); base.oy = Unit(seed);
-        Scene straight = base, zigzag = base, two = base;
+        WallPlan straight = base, zigzag = base, two = base;
         straight.wall(0);
         for (int q = -24; q < 24; ++q) zigzag.block(q & 1 ? 0.5 : 0, q * 0.5);
         for (int q = -24; q < 1; ++q) two.block(0, q * 0.5);
-        Scene other = base;
+        WallPlan other = base;
         other.deg += 20;
         for (int q = -1; q < 24; ++q) other.block(0, q * 0.5);
         two.cells.insert(two.cells.end(), other.cells.begin(), other.cells.end());
@@ -585,12 +585,12 @@ TEST(S0Openings, AClosedWallIsTight) {
     EXPECT_EQ(leaks[0], 0) << "straight";
     EXPECT_EQ(leaks[1], 0) << "corner to corner";
     EXPECT_EQ(leaks[2], 0) << "two plots";
-    Scene gap;
+    WallPlan gap;
     gap.wall(0.5);
     EXPECT_FALSE(Tight(gap)) << "the check sees a gap";
     for (const double deg : kDegs)
         for (int k = 0; k < 6; ++k) {
-            Scene s;
+            WallPlan s;
             s.deg = deg; s.ox = Unit(seed); s.oy = Unit(seed);
             s.wall(0);
             const Flow f = RunScene(s, 0, nullptr, true, 16, 400);
@@ -621,7 +621,7 @@ TEST(S0Openings, DISABLED_GapSweep) {
 }
 
 TEST(S0Openings, AOneMetreChannelCarriesWaterAtEveryAngle) {
-    Scene clean;
+    WallPlan clean;
     for (int k = -24; k < 24; ++k)
         for (const double v : { -1.0, -0.5, 1.0, 1.5 }) clean.block(k * 0.5, v);
     const double ref = RunScene(clean, 1).m3s;
@@ -630,7 +630,7 @@ TEST(S0Openings, AOneMetreChannelCarriesWaterAtEveryAngle) {
     for (const double deg : kDegs) {
         double lo = 1e9, hi = 0;
         for (int k = 0; k < 6; ++k) {
-            Scene s;
+            WallPlan s;
             s.deg = deg; s.ox = Unit(seed); s.oy = Unit(seed);
             s.channel(1);
             const Flow f = RunScene(s, 1);
@@ -643,7 +643,7 @@ TEST(S0Openings, AOneMetreChannelCarriesWaterAtEveryAngle) {
 }
 
 TEST(S0Openings, SameHashForAnyThreadsTilesAndSleep) {
-    Scene s;
+    WallPlan s;
     s.deg = 30; s.ox = 0.3; s.oy = 0.7;
     s.wall(1);
     const uint64_t want = RunScene(s, 0, nullptr, true, 4, 400).hash;
