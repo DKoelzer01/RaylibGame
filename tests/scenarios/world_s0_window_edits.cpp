@@ -639,7 +639,7 @@ constexpr float kWalkMs = 6.0f;                  // the walk downstream
 constexpr float kPastM = 40.0f;                  // it ends this far past the old edge: the edge is inside the window then
 constexpr float kBandM = 8.0f, kReachM = 64.0f;  // the strips at the old edge; the river watched down from it (kEdgeReach)
 constexpr float kHoldM = 3.5f;                   // the pool this deep 4 m upstream of the wall, then it breaks
-constexpr double kFloodS = 90.0;                 // water time after the break before the player sets off
+constexpr double kFloodS = 60.0;                 // water time after the break before the player sets off
 
 struct Col { int i = 0, j = 0; int64_t genUm = 0; }; // a region column of the river and its generated water
 
