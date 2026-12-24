@@ -24,7 +24,9 @@ namespace {
 constexpr int kN = 128, kOrigin = 192;           // columns a side; the window's first region column
 constexpr int kGate = 52, kX0 = 4, kX1 = 120;    // the plug's column; the open columns [kX0, kX1)
 constexpr int kMidJ = 64;
-constexpr double kDepth = 4.0, kTick = 0.025;
+constexpr double kTick = 0.025;
+// what the studies change: the depth behind the plug, Manning's n (E4) everywhere, the reference's trench walls rough too
+struct Setup { double depth = 4.0; int nE4 = 300; double wallsApart = 0; } gSet;
 constexpr int64_t kM = 1000000;
 constexpr int kTicks = 240;                      // 6 s
 
@@ -72,7 +74,7 @@ struct Ref {
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
                 open[(size_t)j * nx + i] = s(i / per, oneRow ? kMidJ : j / per);
-                if (open[(size_t)j * nx + i] && i / per < kGate) h[(size_t)j * nx + i] = kDepth;
+                if (open[(size_t)j * nx + i] && i / per < kGate) h[(size_t)j * nx + i] = gSet.depth;
             }
     }
     struct F { double m, n, t; }; // mass, momentum along the face's normal, across it
@@ -126,7 +128,9 @@ struct Ref {
                 if (h[q] < 1e-6) { u[q] = v[q] = 0; continue; }
                 u[q] = hu / h[q]; v[q] = hv / h[q];
                 // Manning over the step, implicit: w = w0 / (1 + a w) with a = g n^2 dt / h^(4/3)
-                const double w0 = std::hypot(u[q], v[q]), a = 9.81 * 0.03 * 0.03 * dt / std::pow(h[q], 4.0 / 3.0);
+                const double w0 = std::hypot(u[q], v[q]), n = gSet.nE4 * 1e-4, w = (int)(q % nx) / per >= kGate ? gSet.wallsApart : 0;
+                const double radius = w > 0 ? h[q] * w / (w + 2 * h[q]) : h[q]; // hydraulic, of a trench w wide
+                const double a = 9.81 * n * n * dt / std::pow(radius, 4.0 / 3.0);
                 const double f = 2 / (1 + std::sqrt(1 + 4 * a * w0));
                 u[q] *= f; v[q] *= f;
             }
@@ -188,9 +192,12 @@ Run RunHybrid(const Shape& s, const swe::TierConfig& tier, bool seamKeepsHead) {
     swe::Terrain3 rock(kN, kN, 16);
     for (int j = 0; j < kN; ++j)
         for (int i = 0; i < kN; ++i) rock.setBedUm(i, j, BedUm(s, i, j));
-    swe::Hybrid h(c2, swe::Config3{}, rock, tier);
+    c2.manningE4 = gSet.nE4;
+    swe::Config3 c3;
+    c3.manningE4 = gSet.nE4;
+    swe::Hybrid h(c2, c3, rock, tier);
     for (int j = 0; j < kN; ++j)
-        for (int i = 0; i < kGate; ++i) if (s(i, j)) h.setDepthUm(i, j, (int32_t)(kDepth * 1e6));
+        for (int i = 0; i < kGate; ++i) if (s(i, j)) h.setDepthUm(i, j, (int32_t)(gSet.depth * 1e6));
     h.evaluate();
     return Watch([&]() -> const swe::Hybrid& { return h; }, [&] { h.setColumns(Opening(s, 0)); }, [&] { h.tick(); });
 }
@@ -204,7 +211,7 @@ s0spot::Inputs SpotInputs(const Shape& s) {
     for (int j = 0; j < kN; ++j)
         for (int i = 0; i < kN; ++i) {
             in.bedUm.push_back(BedUm(s, i, j));
-            if (i < kGate && s(i, j)) in.lakeUm[(size_t)j * kN + i] = (int32_t)(kDepth * 1e6);
+            if (i < kGate && s(i, j)) in.lakeUm[(size_t)j * kN + i] = (int32_t)(gSet.depth * 1e6);
             for (int k = 0; k < (int)(in.bedUm.back() / kM); ++k) in.rock.set(i, j, k, true);
         }
     return in;
@@ -224,7 +231,7 @@ struct FnSource : s0sites::ColumnSource {
                 s0sites::Column& c = out[j * s0sites::kChunk + i];
                 c = s0sites::Column{};
                 c.bedUm = BedUm(s, x, y);
-                c.depthUm = x < kGate && s(x, y) ? (int32_t)(kDepth * 1e6) : 0;
+                c.depthUm = x < kGate && s(x, y) ? (int32_t)(gSet.depth * 1e6) : 0;
             }
     }
 };
@@ -291,6 +298,33 @@ void Compare(const char* scene, const Shape& s, bool oneRow) {
 TEST(S0Front, DamAcrossAChannel) { Compare("dam", Dam, true); }
 TEST(S0Front, TrenchOutOfALake) { Compare("trench", Trench, false); }
 TEST(S0Front, GapOntoAPlain) { Compare("gap", Gap, false); }
+
+// Where the lag in a 3D box comes from; printed, no gate. Depth: one layer of cells or more. n = 0: without any friction.
+TEST(S0Front, LagStudy) {
+    auto line = [](const char* what, const Shape& s, bool oneRow) {
+        const Trace ref = RunRef(s, oneRow ? 20 : 4, oneRow);
+        swe::TierConfig flat = s0sites::Config().tier, window = flat;
+        flat.maxCells3 = 1;
+        const Run two = RunHybrid(s, flat, true), box = RunHybrid(s, window, true);
+        std::printf("[ s0front ] study %s, %.0f m deep, n %.2f, 10 cm at 5, 10, 20 m: reference", what, gSet.depth, gSet.nE4 * 1e-4);
+        for (int d : { 5, 10, 20 }) std::printf(" %.3f", Arrival(ref, d, 0.1));
+        for (const Run* r : { &two, &box }) {
+            std::printf(r == &two ? " | 2D" : " | box");
+            for (int d : { 5, 10, 20 }) std::printf(" %.3f (%+.3f)", Arrival(r->t, d, 0.1), Arrival(r->t, d, 0.1) - Arrival(ref, d, 0.1));
+        }
+        std::printf("\n");
+    };
+    for (double depth : { 1.0, 2.0, 4.0 })
+        for (int n : { 0, 300 }) {
+            gSet = { depth, n, 0 };
+            line("dam", Dam, true);
+        }
+    gSet = { 4.0, 0, 0 };
+    line("trench", Trench, false);
+    gSet = { 4.0, 300, 3.0 };
+    line("trench, rough walls in the reference", Trench, false);
+    gSet = {};
+}
 
 // ---- The other delay: ticks from a terrain stroke until the water's rock has changed ----
 namespace {
