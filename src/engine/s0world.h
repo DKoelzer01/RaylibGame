@@ -271,7 +271,7 @@ inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
 }
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
-// (#6067) The menu rows that set it (New World's "Water", the Load page's "Old water") stay hidden until the go.
+// (#6067) The menu rows that set it (New World's "Water", the Load page's "To old water") stay hidden until the go.
 // RAYLIBGAME_S0_MENU=1 shows them (screenshots).
 inline constexpr bool kS0MenuShown = false;
 inline bool MenuShown() { return EnvFlagOr("RAYLIBGAME_S0_MENU", kS0MenuShown); }

@@ -1041,10 +1041,10 @@ MenuResult Menu_Main() {
         saveScroll = std::clamp(saveScroll - GetMouseWheelMove(), 0.0f, std::max(0.0f, (float)saves.size() - 7.0f));
         const int first = (int)saveScroll;
         bool changed = false;
-        // (#6067) With an "Old water" button the rows widen: by the button, and by what the longest name and date need.
+        // (#6067) With a "To old water" button the rows widen: by the button, and by what the longest name and date need.
         float oldW = 0.0f, longest = 0.0f;
         for (const SaveEntry& v : saves) {
-            if (v.s0) oldW = 158.0f * s;
+            if (v.s0) oldW = (float)MeasureText("To old water", (int)(58.0f * s * 0.45f)) + 36.0f * s; // the label, its padding and the gap
             longest = std::max(longest, (float)MeasureText(TextFormat("%s   %s", v.name.c_str(), v.when.c_str()), (int)(58.0f * s * 0.45f)));
         }
         const float wide = oldW > 0.0f ? oldW + std::max(0.0f, longest + (24.0f - 520.0f) * s) : 0.0f;
@@ -1071,7 +1071,7 @@ MenuResult Menu_Main() {
                 continue;
             }
             if (Button(main, TextFormat("%s   %s", e.name.c_str(), e.when.c_str()))) { r.action = MenuAction::LoadGame; r.path = e.path; mainPage = Page::Main; }
-            if (e.s0 && Button({ main.x + main.width + gap, row.y, ow - gap, row.height }, "Old water")) { oldWaterAsk = e.name; saveMessage.clear(); deleting.clear(); }
+            if (e.s0 && Button({ main.x + main.width + gap, row.y, ow - gap, row.height }, "To old water")) { oldWaterAsk = e.name; saveMessage.clear(); deleting.clear(); }
             if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; renameSelected = false; deleting.clear(); }
             if (Button(bCopy, "Copy")) {
                 std::string to = e.name + " copy";
