@@ -739,6 +739,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     if (IsMetalRotationType(part.type)) part.material = IsIronPart(part) ? 1 : 0; // (#5636)
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
+    if (const std::string mix = Alchemy_PlaceRefusal(body.id, plot, part); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return false; } // (#3682)
     const PartType t = part.type;
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), t)) { // (#1271 L6b: a player's placing; creative and scripted placements are free)
         const ResearchNode* n = ResearchGate_NodeForPart(t);
@@ -1170,6 +1171,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
+        if (const std::string mix = aim.plot ? Alchemy_PlaceRefusal(body->id, *aim.plot, aim.part) : std::string(); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return; } // (#3682)
         gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;

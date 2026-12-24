@@ -378,6 +378,56 @@ inline int64_t CellKey(Int3 c) { return ((int64_t)(c.x + 100000) << 40) | ((int6
 // Where a vessel keeps its essence: a distillery in its outputs, a tank and a cauldron in their inputs.
 int WhichOf(PartType t) { return t == PartType::Distillery || t == PartType::ManaMixer || t == PartType::InfusionCoil ? 1 : 0; }
 std::string AspectName(const std::string& aspect) { const AspectDef* a = Aspects_Find(aspect); return a ? a->name : aspect; }
+// The pipe runs of a plot's parts that have a vessel: pipe cells joined face to face, and the vessels, outlets and pumps they
+// touch.
+struct PipeRun { std::vector<int> pipes, parts; std::vector<RunRole> roles; }; // pipes: the run's pipe parts
+std::vector<PipeRun> RunsOf(const std::vector<Part>& parts) {
+    std::vector<PipeRun> runs;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    std::unordered_map<int64_t, int> pipes, ends; // ends: vessels, outlets and pumps by cell
+    bool anyVessel = false;
+    for (int i = 0; i < (int)parts.size(); ++i) {
+        const PartType t = parts[i].type;
+        const bool vessel = Alchemy_IsRunPart(t);
+        anyVessel = anyVessel || vessel;
+        if (t != PartType::Pipe && !vessel && t != PartType::Outlet && !IsWaterPump(t)) continue;
+        Plot::Footprint(parts[i], fp);
+        for (auto& c : fp) (t == PartType::Pipe ? pipes : ends)[CellKey(c.first)] = i;
+    }
+    if (!anyVessel || pipes.empty()) return runs;
+    std::unordered_set<int64_t> seen;
+    const int d[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (int i = 0; i < (int)parts.size(); ++i) {
+        if (parts[i].type != PartType::Pipe) continue;
+        Plot::Footprint(parts[i], fp);
+        if (fp.empty() || seen.count(CellKey(fp[0].first))) continue;
+        PipeRun run;
+        std::deque<Int3> q;
+        for (auto& c : fp) if (seen.insert(CellKey(c.first)).second) q.push_back(c.first);
+        std::set<int> members;
+        while (!q.empty() && seen.size() < 20000) {
+            const Int3 c = q.front(); q.pop_front();
+            run.pipes.push_back(pipes[CellKey(c)]);
+            for (auto& o : d) {
+                const Int3 n = { c.x + o[0], c.y + o[1], c.z + o[2] };
+                const int64_t k = CellKey(n);
+                if (auto e = ends.find(k); e != ends.end()) { members.insert(e->second); continue; }
+                if (pipes.count(k) && seen.insert(k).second) q.push_back(n);
+            }
+        }
+        bool hasVessel = false;
+        for (int m : members) {
+            const PartType t = parts[m].type;
+            run.parts.push_back(m);
+            run.roles.push_back(t == PartType::Distillery ? RunRole::Distillery : t == PartType::EssenceTank ? RunRole::Tank : t == PartType::Cauldron ? RunRole::Cauldron
+                              : t == PartType::ManaMixer ? RunRole::Mixer : t == PartType::InfusionCoil ? RunRole::Coil
+                              : t == PartType::Outlet ? RunRole::Outlet : RunRole::WaterPump);
+            hasVessel = hasVessel || Alchemy_IsRunPart(t);
+        }
+        if (hasVessel) runs.push_back(std::move(run));
+    }
+    return runs;
+}
 }
 
 bool Alchemy_IsVessel(PartType t) { return t == PartType::Distillery || t == PartType::EssenceTank || t == PartType::Cauldron; }
@@ -400,6 +450,51 @@ std::string Alchemy_PanelLine(uint64_t body, uint32_t plot, int part) {
     return it == panel.end() ? std::string() : it->second;
 }
 
+std::string Alchemy_PlaceRefusal(uint64_t body, const Plot& plot, const Part& part) {
+    if (!Magic_Enabled() || (part.type != PartType::Pipe && !Alchemy_IsRunPart(part.type) && !IsWaterPump(part.type))) return std::string();
+    std::vector<Part> with = plot.parts;
+    with.push_back(part);
+    const int added = (int)plot.parts.size();
+    const std::vector<PipeRun> after = RunsOf(with);
+    if (after.empty()) return std::string();
+    const std::vector<PipeRun> before = RunsOf(plot.parts);
+    // A run's refusal with what its tanks hold now (a joined client reads nothing: only the pump rule applies there).
+    const auto refusal = [&](const PipeRun& run) {
+        std::vector<Factory::MachineKey> keys;
+        std::vector<size_t> at;
+        std::vector<RunMember> members(run.parts.size());
+        for (size_t m = 0; m < run.parts.size(); ++m) {
+            members[m].role = run.roles[m];
+            if (run.roles[m] == RunRole::Tank && run.parts[m] != added && gNetRole != NetRole::Client) {
+                keys.push_back(std::make_tuple(body, plot.id, run.parts[m]));
+                at.push_back(m);
+            }
+        }
+        const std::vector<Factory::FluidSlots> slots = Factory::ReadFluids(keys);
+        for (size_t k = 0; k < keys.size(); ++k)
+            if (slots[k].valid) members[at[k]].essence = slots[k].in;
+        const RunPlan plan = Alchemy_PlanRun(members, Alchemy_Settings());
+        return plan.refused ? plan.why : std::string();
+    };
+    const auto has = [](const std::vector<int>& v, int x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+    for (const PipeRun& run : after) {
+        if (!has(run.parts, added) && !has(run.pipes, added)) continue;
+        std::string why = refusal(run);
+        if (why.empty()) continue;
+        // A run that is mixed already (an older save, essence poured in later) may still be built on, but not joined to a
+        // clean one. A joined client can't see what tanks hold: with two on a run it leaves the answer to the host.
+        bool joins = false, clean = false, unseen = false;
+        for (const PipeRun& b : before) {
+            if (std::none_of(b.pipes.begin(), b.pipes.end(), [&](int p) { return has(run.pipes, p); })) continue;
+            joins = true;
+            clean = clean || refusal(b).empty();
+            unseen = unseen || (gNetRole == NetRole::Client && std::count(b.roles.begin(), b.roles.end(), RunRole::Tank) > 1);
+        }
+        if (!unseen && (!joins || clean)) return "Can't place that: " + why;
+    }
+    return std::string();
+}
+
 void Alchemy_Update(Scene& world, double now) {
     if (!Magic_Enabled() || gNetRole == NetRole::Client) return;
     if (nextAt - now > 1.0) nextAt = now; // (the sim clock went back: a new world or a load)
@@ -407,56 +502,14 @@ void Alchemy_Update(Scene& world, double now) {
     nextAt = now + 0.5;
     const AlchemySettings& s = Alchemy_Settings();
     if (essenceKind < 0) essenceKind = Fluid::KindByName("essence");
-    // The runs of every plot: pipe cells joined face to face, and the vessels, outlets and pumps they touch.
     struct Run { Planetoid* body; Plot* plot; std::vector<int> parts; std::vector<RunRole> roles; };
     std::vector<Run> runs;
     std::vector<std::pair<Int3, CellShape>> fp;
     for (auto& obj : world.objects) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->plots) continue;
-        for (auto& pl : body->plots->plots) {
-            std::unordered_map<int64_t, int> pipes, ends; // ends: vessels, outlets and pumps by cell
-            bool anyVessel = false;
-            for (int i = 0; i < (int)pl->parts.size(); ++i) {
-                const PartType t = pl->parts[i].type;
-                const bool vessel = Alchemy_IsRunPart(t);
-                anyVessel = anyVessel || vessel;
-                if (t != PartType::Pipe && !vessel && t != PartType::Outlet && !IsWaterPump(t)) continue;
-                Plot::Footprint(pl->parts[i], fp);
-                for (auto& c : fp) (t == PartType::Pipe ? pipes : ends)[CellKey(c.first)] = i;
-            }
-            if (!anyVessel || pipes.empty()) continue;
-            std::unordered_set<int64_t> seen;
-            const int d[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-            for (int i = 0; i < (int)pl->parts.size(); ++i) {
-                if (pl->parts[i].type != PartType::Pipe) continue;
-                Plot::Footprint(pl->parts[i], fp);
-                if (fp.empty() || seen.count(CellKey(fp[0].first))) continue;
-                Run run{ body, pl.get(), {}, {} };
-                std::deque<Int3> q;
-                for (auto& c : fp) if (seen.insert(CellKey(c.first)).second) q.push_back(c.first);
-                std::set<int> members;
-                while (!q.empty() && seen.size() < 20000) {
-                    const Int3 c = q.front(); q.pop_front();
-                    for (auto& o : d) {
-                        const Int3 n = { c.x + o[0], c.y + o[1], c.z + o[2] };
-                        const int64_t k = CellKey(n);
-                        if (auto e = ends.find(k); e != ends.end()) { members.insert(e->second); continue; }
-                        if (pipes.count(k) && seen.insert(k).second) q.push_back(n);
-                    }
-                }
-                bool hasVessel = false;
-                for (int m : members) {
-                    const PartType t = pl->parts[m].type;
-                    run.parts.push_back(m);
-                    run.roles.push_back(t == PartType::Distillery ? RunRole::Distillery : t == PartType::EssenceTank ? RunRole::Tank : t == PartType::Cauldron ? RunRole::Cauldron
-                                      : t == PartType::ManaMixer ? RunRole::Mixer : t == PartType::InfusionCoil ? RunRole::Coil
-                                      : t == PartType::Outlet ? RunRole::Outlet : RunRole::WaterPump);
-                    hasVessel = hasVessel || Alchemy_IsRunPart(t);
-                }
-                if (hasVessel) runs.push_back(std::move(run));
-            }
-        }
+        for (auto& pl : body->plots->plots)
+            for (PipeRun& run : RunsOf(pl->parts)) runs.push_back({ body, pl.get(), std::move(run.parts), std::move(run.roles) });
     }
     // The vessels' essence, in one read.
     std::vector<Factory::MachineKey> keys;
@@ -869,6 +922,45 @@ TEST(Alchemy, MixingIsRefused) {
     p = Alchemy_PlanRun({ Member(RunRole::Tank, { { "essence_fire", 50 } }), Member(RunRole::Outlet) }, s);
     ASSERT_EQ(p.moves.size(), 1u);
     EXPECT_EQ(p.moves[0].count, 3);
+}
+
+TEST(Alchemy, APlacementThatWouldMixFluidsIsRefused) { // (#3682)
+    PlotSet set;
+    Plot* pl = set.createAt(1, { 0, 40, 0 });
+    ASSERT_NE(pl, nullptr);
+    ASSERT_GE(pl->place({ PartType::Distillery, { 0, 0, 0 }, 0 }), 0);
+    for (int x = 2; x <= 3; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 0 }, 0 }), 0);
+    const Part pump{ PartType::WaterPump, { 4, 0, 0 }, 0 };
+    EXPECT_NE(Alchemy_PlaceRefusal(1, *pl, pump).find("water and essence never mix"), std::string::npos);
+    EXPECT_EQ(Alchemy_PlaceRefusal(1, *pl, { PartType::Outlet, { 4, 0, 0 }, 0 }), "") << "an outlet joins nothing";
+    // A pipe that joins a pump's pipes to the essence run.
+    ASSERT_GE(pl->place({ PartType::WaterPump, { 6, 0, 0 }, 0 }), 0);
+    const Part gap{ PartType::Pipe, { 5, 0, 0 }, 0 };
+    ASSERT_GE(pl->place({ PartType::Pipe, { 4, 0, 0 }, 0 }), 0);
+    EXPECT_NE(Alchemy_PlaceRefusal(1, *pl, gap), "");
+    // Once mixed (an older save), the run can still be built on.
+    ASSERT_GE(pl->place(gap), 0);
+    EXPECT_EQ(Alchemy_PlaceRefusal(1, *pl, { PartType::Pipe, { 3, 0, 1 }, 0 }), "");
+    // But not joined to a clean run.
+    ASSERT_GE(pl->place({ PartType::Distillery, { 0, 0, 4 }, 0 }), 0);
+    for (int x = 2; x <= 3; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 4 }, 0 }), 0);
+    for (int z = 1; z <= 2; ++z) ASSERT_GE(pl->place({ PartType::Pipe, { 3, 0, z }, 0 }), 0);
+    EXPECT_NE(Alchemy_PlaceRefusal(1, *pl, { PartType::Pipe, { 3, 0, 3 }, 0 }), "");
+}
+
+TEST(Alchemy, AJoinedClientLeavesUnseenTanksToTheHost) { // (#3682)
+    PlotSet set;
+    Plot* pl = set.createAt(1, { 0, 40, 0 });
+    ASSERT_NE(pl, nullptr);
+    for (int x = 0; x <= 6; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 0 }, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::EssenceTank, { 0, 0, 1 }, 0 }), 0);
+    const Part pump{ PartType::WaterPump, { 7, 0, 0 }, 0 };
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Client;
+    EXPECT_NE(Alchemy_PlaceRefusal(1, *pl, pump), "") << "one tank can't be mixed";
+    EXPECT_GE(pl->place({ PartType::EssenceTank, { 4, 0, 1 }, 0 }), 0);
+    EXPECT_EQ(Alchemy_PlaceRefusal(1, *pl, pump), "") << "two tanks may be mixed already";
+    gNetRole = was;
 }
 
 // (#3004) the run-ends test must treat every pump type as a water pump: a RotaryPump joins the run as RunRole::WaterPump.

@@ -71,7 +71,10 @@ if [ -f "$tmp/host.sav.erosion" ]; then
     fi
 fi
 if [ -f "$tmp/carol.log" ]; then
-    if grep -q "^join: test hook: world clock moved" "$tmp/carol.log" && grep -q "^bench: join" "$tmp/carol.log" && ! grep -q "^join: big correction" "$tmp/carol.log"; then
+    # (#2720) A carol the host never answered got no world clock: the test hook never ran, so this says nothing of the snap.
+    if grep -q "^join: could not join .*: no answer from " "$tmp/carol.log"; then
+        echo "test_join: carol could not join (#2720) -> FAIL"; grep -h "^join: could not join\|^bench: join" "$tmp/carol.log"; fail_clock=1
+    elif grep -q "^join: test hook: world clock moved" "$tmp/carol.log" && grep -q "^bench: join" "$tmp/carol.log" && ! grep -q "^join: big correction" "$tmp/carol.log"; then
         echo "test_join: clock snap at join (#797): carol -> PASS"
     else
         echo "test_join: clock snap at join (#797): carol -> FAIL"; grep -h "^join: test hook\|^join: big correction\|^bench: join" "$tmp/carol.log"; fail_clock=1
