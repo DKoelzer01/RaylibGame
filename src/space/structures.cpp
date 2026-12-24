@@ -81,6 +81,7 @@ struct Set {
     std::string pool;            // (#3159) plan pool kind: "ruin" | "camp" (plans <kind>); empty = a literal set
     int floorMat = -1;           // (#3979) a built plan's ground-floor material
     int plan = -1;               // (#3159) plan this set's site builds (-2: none, RuleWrite); unused for literal sets
+    bool precursor = false;      // (#3822) from resources/structures/precursor/: only precursor ruin sites pick it
 };
 std::vector<Set> sets;
 std::vector<Set> roomSets; // (#1641) dungeon room templates
@@ -337,6 +338,13 @@ void LoadAll() {
             if (e.is_regular_file() && e.path().extension() == ".st") files.push_back(e.path().string());
     std::sort(files.begin(), files.end());
     for (const std::string& f : files) { Set s; if (LoadSet(f, s) && s.kind == "room") roomSets.push_back(std::move(s)); }
+    // (#3822) The precursor ruin sets, after every surface set (their indices stay).
+    files.clear();
+    if (fs::exists("resources/structures/precursor", ec))
+        for (const auto& e : fs::directory_iterator("resources/structures/precursor", ec))
+            if (e.is_regular_file() && e.path().extension() == ".st") files.push_back(e.path().string());
+    std::sort(files.begin(), files.end());
+    for (const std::string& f : files) { Set s; if (LoadSet(f, s)) { s.precursor = true; sets.push_back(std::move(s)); } }
     // (#3159) The plan pools: each kind's .sp texts, sorted by file name.
     static const char* kPlanKinds[2] = { "ruin", "camp" };
     for (int k = 0; k < 2; ++k) {
@@ -558,7 +566,8 @@ Vector3 StartOf(const PlanetField& pf, unsigned int bodySeed) {
     static std::map<std::tuple<uint32_t, bool, unsigned int, unsigned int, unsigned int>, Vector3> cache;
     return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.foliageSeed, pf.oreSeed, bodySeed), [&] { return pf.findSpawnDir(bodySeed); });
 }
-bool Allows(const Set& st, int biome, const char* kind, bool unguarded = false) {
+bool Allows(const Set& st, int biome, const char* kind, bool unguarded = false, bool precursor = false) {
+    if (st.precursor != precursor) return false; // (#3822)
     if (!st.pool.empty() && !EnvFlagOr("RAYLIBGAME_STRUCTURE_PLANS", true)) return false; // (#3159) =0 turns plan pools off
     return (!kind || st.kind == kind) && (!unguarded || st.guards.empty()) && (st.biomes.empty() || std::find(st.biomes.begin(), st.biomes.end(), biome) != st.biomes.end());
 }
@@ -572,13 +581,13 @@ int PickPlan(const Set& st, uint32_t h) {
 // Rifts (#3804) and the ancient gate (#3861) are placed by their own seed rules, never drawn for a tile.
 bool PickedByTile(const Set& st) { return st.kind != "rift" && st.kind != "gate"; }
 // A set the biome allows (of `kind` if given), by weight; -1 none.
-int PickSet(int biome, const char* kind, uint32_t& h, bool unguarded = false) {
+int PickSet(int biome, const char* kind, uint32_t& h, bool unguarded = false, bool precursor = false) {
     float total = 0.0f;
-    for (const Set& st : sets) if ((kind || PickedByTile(st)) && Allows(st, biome, kind, unguarded)) total += st.weight;
+    for (const Set& st : sets) if ((kind || PickedByTile(st)) && Allows(st, biome, kind, unguarded, precursor)) total += st.weight;
     if (total <= 0.0f) return -1;
     float pick = Unit(h) * total;
     for (int i = 0; i < (int)sets.size(); ++i)
-        if ((kind || PickedByTile(sets[i])) && Allows(sets[i], biome, kind, unguarded) && (pick -= sets[i].weight) <= 0.0f) return i;
+        if ((kind || PickedByTile(sets[i])) && Allows(sets[i], biome, kind, unguarded, precursor) && (pick -= sets[i].weight) <= 0.0f) return i;
     return -1;
 }
 // The two ring sites near the start (#164): a camp (k 0) and a ruin (k 1) somewhere between kRingNear and kRingFar on
@@ -696,8 +705,8 @@ Site GateSite(const PlanetField& pf, Vector3 start, const std::string& body) {
     static std::map<std::tuple<uint32_t, bool, float, float, float>, Site> cache;
     return AsBuilt(SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), start.x, start.y, start.z), [&] { return FindGateSite(pf, start, body); }), body, kGateTile);
 }
-// (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
-// is "ruin", on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
+// (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a precursor set
+// (structures/precursor/, kind "ruin", guarded), on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
 // `start`. Pure: a function of the terrain seed and the start (like RiftPairFor), no cache, no save, no scene.
 std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int count) {
     std::vector<Site> out;
@@ -715,7 +724,7 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
             bool near = false;
             for (const Site& o : out) if (GroundDistance(o.dir, d, pf.radius) < kPrecursorApart) { near = true; break; }
             if (near) continue;
-            const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), "ruin", h);
+            const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), "ruin", h, false, true);
             if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
             s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
             break;
@@ -4960,6 +4969,7 @@ TEST(Structures, PrecursorRuinSitesComeFromTheSeed) {
         EXPECT_FALSE(Wet(pf, s.dir));
         EXPECT_GT(GroundDistance(s.dir, start, pf.radius), kSpawnKeepOut);
         EXPECT_EQ(sets[s.set].kind, "ruin");
+        EXPECT_TRUE(sets[s.set].precursor);
     }
     for (size_t i = 0; i < a.size(); ++i)
         for (size_t j = i + 1; j < a.size(); ++j)
@@ -5052,6 +5062,70 @@ TEST(Structures, PrecursorDefaultOffByteIdentical) {
     EXPECT_EQ(filled.set, empty.set);
     EXPECT_EQ(filled.seed, empty.seed);
     EXPECT_EQ(Vector3Distance(filled.dir, empty.dir), 0.0f);
+}
+
+// (#3822) The precursor sets hold 2-4 sentinels and never enter the surface pool or the ring sites: on seed 42 every
+// pick and every tile's site is the same with them loaded and without.
+TEST(Structures, PrecursorSetsStayOutOfTheSurfacePool) {
+    Ensure();
+    const std::vector<Set> all = sets;
+    const size_t first = std::find_if(all.begin(), all.end(), [](const Set& s) { return s.precursor; }) - all.begin();
+    ASSERT_LT(first, all.size());
+    for (size_t i = first; i < all.size(); ++i) {
+        EXPECT_TRUE(all[i].precursor); // all of them last: the surface sets keep their indices
+        EXPECT_EQ(all[i].kind, "ruin");
+        ASSERT_EQ(all[i].guards.size(), 1u) << all[i].name;
+        EXPECT_EQ(all[i].guards[0].species, "ruin_sentinel");
+        EXPECT_GE(all[i].guards[0].count, 2);
+        EXPECT_LE(all[i].guards[0].count, 4);
+    }
+    PlanetField pf(42u, 60000.0f, false);
+    pf.foliageSeed = 42u;
+    const Vector3 start = pf.findSpawnDir(42u);
+    const auto picks = [&] {
+        std::vector<std::pair<int, uint32_t>> out; // (set, the site's seed or hash state)
+        for (int biome = 0; biome < 12; ++biome)
+            for (const char* kind : { (const char*)nullptr, "camp", "ruin", "rift" })
+                for (uint32_t i = 0; i < 64u; ++i)
+                    for (bool unguarded : { false, true }) {
+                        uint32_t h = Hash((uint64_t)i + 1u);
+                        const int set = PickSet(biome, kind, h, unguarded);
+                        out.push_back({ set, h });
+                    }
+        for (int i = 0; i < 3000; ++i) { // tiles spread evenly over the planet
+            const float z = 1.0f - 2.0f * (i + 0.5f) / 3000.0f, phi = 2.39996323f * i, r = sqrtf(1.0f - z * z);
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3{ r * cosf(phi), r * sinf(phi), z }, pf.radius, &centre);
+            const Site s = SiteOf(pf, tile, centre, pf.radius, start, "terra");
+            out.push_back({ s.any ? s.set : -1, s.seed });
+        }
+        return out;
+    };
+    sets.resize(first);
+    const auto without = picks();
+    sets = all;
+    const auto with = picks();
+    EXPECT_TRUE(with == without);
+}
+
+// (#3822) A precursor site sets down all its sentinels: the guard path is not held to creatures.txt's cap=2.
+TEST(Structures, PrecursorSiteSpawnsItsSentinels) {
+    Ensure();
+    const auto it = std::find_if(sets.begin(), sets.end(), [](const Set& s) { return s.name == "Precursor hall"; });
+    ASSERT_NE(it, sets.end());
+    Planetoid body("precursorfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    body.field = pf;
+    Site site; site.any = true; site.set = (int)(it - sets.begin()); site.seed = 7u;
+    site.dir = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Animals_Reset();
+    ASSERT_GT(BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 901, site, true), 0) << lastSkip;
+    int sentinels = 0;
+    for (int i = 0; i < Animals_Count(); ++i) sentinels += Animals_SpeciesOf(i).first == "ruin_sentinel";
+    EXPECT_EQ(sentinels, 4);
+    Animals_Reset();
+    Structures_Reset();
 }
 
 TEST(Structures, MeteorCraterSetLoads) { // (#164)

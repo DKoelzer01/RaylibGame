@@ -315,7 +315,7 @@ struct MsgCraftRequest { uint32_t recipe = 0; std::string output; uint8_t count 
 // 5 take one slot (slot, which: 0 inputs, 1 outputs, 2 fuel), 6 watch (its screen opened), 7 unwatch.
 // The highest action the reader takes (8-16: machineact.h, which asserts its codes fit; 14 is staging's alternate recipe, #2169; #2326: 11/12 were both the assembler's and the dungeon's; 19: a milestone hand-in at a lab, #3770).
 constexpr int kNetMachineActionMax = 21;
-struct MsgMachineAction { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; uint8_t action = 0; std::string item; uint16_t count = 0; uint8_t slot = 0, which = 0; std::string data; }; // data (#1446 2b): insert that one item (actions 1, 8)
+struct MsgMachineAction { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; uint8_t action = 0; std::string item; uint16_t count = 0; uint8_t slot = 0, which = 0; std::string data; uint8_t centi = 0; }; // data (#1446 2b): insert that one item (actions 1, 8); centi (#1324): hundredths more, into a chest (1, 8)
 struct MsgMachineView { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; MachineView view; };
 struct MsgMachineStates { uint64_t body = 0; uint32_t plot = 0; std::vector<int32_t> working; std::vector<std::pair<int32_t, std::string>> anvils; std::vector<int32_t> stalled, unpowered; std::vector<uint8_t> rates;  bool hasSpeeds = false; std::vector<std::pair<int32_t, int32_t>> speeds; }; // (#3913) anvils: (part, the item name of the piece the anvil shows); (#3914) stalled: parts stopped for a reason (not idle, not working, not no-load), unpowered: those of them stopped for no power; (#4211) rates: working parts' percents (0..100), parallel to working; (#1311) speeds: the plot's turning parts as (part, signed tenths of RPM), the whole list, only in a message where it changed (hasSpeeds)
 // (#1735) Belts replayed on clients (beltsync.h). Item ids are the server's (the checksums cover them); names: each id's
@@ -622,10 +622,11 @@ struct MsgSyncDone { uint32_t snapshot = 0, entries = 0; uint64_t bytes = 0; };
 struct MsgResync {};
 // (#3839 slice c) One drive's lifted body as the host has it. `parts` (ascending) and `blob` (the moving plot set as the save
 // writes it) come with a lift and at a join; progress and landing messages leave both empty. `state` 1 extending,
-// 2 retracting, 3 turning (contraption.h); `rate` the signed milli-RPM it moves at (0: held).
+// 2 retracting, 3 turning, 4 sliding (contraption.h; a gantry, whose `progress` is its signed distance from the lift, an
+// int32 in the unsigned field, within +-kNetContraptionReachMax); `rate` the signed milli-RPM it moves at (0: held).
 constexpr size_t kNetContraptionPartsMax = 512, kNetContraptionBlobMax = 256 * 1024;
 constexpr uint32_t kNetContraptionStrokeMax = 2048, kNetContraptionTurnMax = 3600000; // progress: a piston's last, one past a bearing's
-constexpr int32_t kNetContraptionRateMax = 256000;
+constexpr int32_t kNetContraptionRateMax = 256000, kNetContraptionReachMax = 1048576; // reach: a gantry's progress, signed, sent in `progress`
 struct MsgContraption {
     uint8_t landed = 0;
     uint64_t body = 0;
