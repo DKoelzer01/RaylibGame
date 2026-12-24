@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # (#3589) Nightly sanitizer run: build game_tests_san (ASan+UBSan, #3526) and run it
-# with CI options. Exits non-zero when the suite fails. Modelled on tools/ci/release_build_check.sh.
+# with CI options. Exits non-zero when the suite fails or UBSan reports anything. Modelled on
+# tools/ci/release_build_check.sh.
 set -euo pipefail
 
 BUILD_DIR="${SAN_BUILD_DIR:-build/ci-san}"
@@ -23,7 +24,10 @@ cmake "${ARGS[@]}"
 nice -n 10 cmake --build "$BUILD_DIR" -j "$JOBS" --target game_tests_san
 
 export ASAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
-export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
+# (#6018) UBSan reports every finding in the main run and carries on, so the nightly log lists them all.
+# Death-test and golden child processes still halt, so only the first finding per child shows per night. A recovered finding
+# leaves the exit code at 0: the verdict below also reads the log.
+export UBSAN_OPTIONS="halt_on_error=0:print_stacktrace=1"
 
 # (#3589) Skip known-failing gtests: the gtest-style Suite.Name lines of
 # tools/ci/known_failures.txt (comments and scenario/log lines are skipped), so
@@ -49,6 +53,24 @@ fi
 echo "sanitizer: excluding ${#EXCLUDE[@]} known gtest(s): $FILTER"
 
 rc=0
-nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_brief=1 --gtest_filter="$FILTER" 2>&1 | tee "$TEST_LOG" || rc=${PIPESTATUS[0]}
+nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_brief=1 --gtest_filter="$FILTER" 2>&1 | tee "$TEST_LOG" || rc=$?
 echo "sanitizer run: game_tests_san exit $rc (log: $TEST_LOG)"
+
+# (#6018) These tests run their statement in a child process, and gtest keeps a child's stderr unless the test
+# fails: a recovered finding there would not reach the log. Run them once more with UBSan halting.
+CHILD_TESTS="*DeathTest.*:Voxel.BakedGroundMatchesOneGoldenOnEveryPlatform"
+if [ "${#EXCLUDE[@]}" -gt 0 ]; then
+  CHILD_TESTS+="-$(IFS=:; echo "${EXCLUDE[*]}")"
+fi
+crc=0
+UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_brief=1 --gtest_filter="$CHILD_TESTS" 2>&1 | tee -a "$TEST_LOG" || crc=$?
+echo "sanitizer run: child-process tests exit $crc"
+if [ "$rc" -eq 0 ]; then rc=$crc; fi
+
+findings=$(grep -ac 'runtime error:' "$TEST_LOG" || true)
+if [ "$findings" != 0 ]; then
+  echo "sanitizer run: FAILED, $findings 'runtime error:' line(s) in $TEST_LOG:"
+  grep -a 'runtime error:' "$TEST_LOG"
+  if [ "$rc" -eq 0 ]; then rc=1; fi
+fi
 exit "$rc"

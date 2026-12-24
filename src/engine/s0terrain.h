@@ -136,6 +136,14 @@ void AddRivers(const PlanetField& field, const SourceRule& rule, Table& window);
 // Both.
 bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, const SourceRule& rule, Table& out, std::string* why);
 
+// One column of the box, Build's own scan: everything solid from the floor (floorM, m above sea level) to nz m over it,
+// as swe::ColumnRock::solid. [0] is the ground { 0, the true bed, um above the floor, NOT through SnapBedUm: it is what is drawn };
+// then one span per solid 1 m layer over the snapped bed's (roofs, overhangs; RoofSpan). A cave under dry ground that the bed scan does not meet stays solid.
+// Pure; deltas may be null.
+std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 dir, float floorM, int nz);
+// ScanColumn's span for solid layer k over a ground of um: it starts a quarter cell over um at least, so it stays a roof.
+swe::SolidSpan RoofSpan(int k, int64_t um);
+
 // False (with why) when the field is not the spot's planet or has no fall there. deltas may be null. Needs the field's
 // river network. Does not check the switch: without it the ground it reads has no basin.
 // The columns run on js (null: WorldJobs()) and the caller, on `threads` threads at most (0: all; 1: the caller alone), never above 8;

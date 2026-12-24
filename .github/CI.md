@@ -27,11 +27,17 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a PR touching only Markdown, `docs/`, root images or `.claude/`
   skips them. Every push builds: the run of a docs-only push may have replaced queued runs for code merges.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
-  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root. On
-  pushes to `staging` and manual runs also `tools/ci/zip_smoke.sh` (#5746): the exe in the playtest zip's layout with
-  Mesa's software OpenGL, a new sandbox world, save and exit. If Mesa or Steam Audio cannot be downloaded, the step
-  ends green with `zip_smoke: SKIPPED (download)` and the exe was not started from the zip
+  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then a `log.txt` crash-entry check; the job
+  uploads `game_tests.exe` (artifact `game-tests-exe-windows`, 3 days) and runs no unit tests itself. Job limit 100 min.
+  On pushes to `staging` and manual runs also `tools/ci/zip_smoke.sh` (#5746): the exe in the playtest zip's layout
+  with Mesa's software OpenGL, a new sandbox world, save and exit. If Mesa or Steam Audio cannot be downloaded, the
+  step ends green with `zip_smoke: SKIPPED (download)` and the exe was not started from the zip
   layout (no world, save or clean exit).
+- **Windows unit tests 1/3 .. 3/3** (#5961): after a successful build job, three jobs on their own VMs run its
+  `game_tests.exe` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1 and 2 name their suites, part 3 is
+  every other test, and each job first checks that the three listed counts add up to the whole list). Job limit
+  30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
+  `game-tests-xml-windows-1` / `-2` / `-3` (3 days). Part 3 also runs the known failing tests (report only).
 - **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
   backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
   The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
@@ -44,8 +50,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
   shard fails only on a failure that no such line matches, and its summary
   marks each one "known (#N)" or NEW.
-- **Windows is off pull requests into `staging`**: such a PR run skips the Windows job; PRs into `develop` / `main`
-  keep it. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
+- **Windows is off pull requests into `staging`**: such a PR run skips the Windows build and unit test jobs; PRs
+  into `develop` / `main` keep them. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
   older one) and nightly at 04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). A PR that touches
   platform code gets a manual Windows run before `ready`: `gh workflow run pr-checks.yml -r <branch>`. A red push or nightly run shows
   as a failed run in Actions and on the commit; it blocks no PR.
