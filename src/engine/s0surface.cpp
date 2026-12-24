@@ -773,6 +773,46 @@ s0snap::Snapshot Cliff() {
 
 } // namespace
 
+// The smallest x where a top with at least 2 cm of water crosses the line y (1e9: none).
+static float Front2cm(const s0surface::Mesh& m, float y) {
+    float front = 1e9f;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            float x[3], d[3];
+            int n = 0;
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex &a = m.verts[k + e], &b = m.verts[k + (e + 1) % 3];
+                if ((a.y - y) * (b.y - y) > 0 || a.y == b.y) continue;
+                const float f = (y - a.y) / (b.y - a.y);
+                x[n] = a.x + f * (b.x - a.x);
+                d[n++] = a.depth + f * (b.depth - a.depth);
+            }
+            for (int u = 0; u < n; ++u)
+                for (int w = 0; w < n; ++w) {
+                    if (d[u] >= 0.02f) front = std::min(front, x[u]);
+                    else if (d[w] >= 0.02f) front = std::min(front, x[u] + (x[w] - x[u]) * (0.02f - d[u]) / (d[w] - d[u]));
+                }
+        }
+    return front;
+}
+
+// A wave running to smaller x on a dry level bed: the foremost wet column is i = 5 (its near edge x = 5). Water of 2 cm is
+// drawn no more than half a column behind that edge, and never ahead of it.
+TEST(S0Surface, AMovingFrontIsDrawnWithinHalfAColumnOfTheSolvers) {
+    for (const float behind : { 0.1f, 0.4f, 1.5f })
+        for (const float first : { 0.021f, 0.03f, 0.05f, 0.1f, 0.2f }) {
+            s0snap::Snapshot s = Flat(12);
+            for (int j = 0; j < 12; ++j) {
+                Fill(s, 5, j, 1, first);
+                Fill(s, 6, j, 1, 0.5f * (first + behind));
+                for (int i = 7; i < 12; ++i) Fill(s, i, j, 1, behind);
+            }
+            const float front = Front2cm(s0surface::Build(s, {}), 6.5f);
+            EXPECT_LE(front, 5.5f + 1e-3f) << "first " << first << " behind " << behind << " gap " << front - 5;
+            EXPECT_GE(front, 5.0f - 1e-3f) << "first " << first << " behind " << behind;
+        }
+}
+
 TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
     s0snap::Snapshot s = Flat(8);
     for (s0snap::Column& c : s.col) c.bedM = 3; // ground over the water round the pool
