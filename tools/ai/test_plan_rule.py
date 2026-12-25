@@ -146,6 +146,25 @@ class Predict(unittest.TestCase):
                          {"purpose": "house", "roof": "none", "windows": "high"})
         self.assertEqual(pr.predict("a house with no roof garden", offered), {"purpose": "house"})
 
+    def test_medium_windows_never_size(self):
+        offered = {"purposes": ["house", "storage"],
+                   "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable", "flat"], "windows": ["low", "high"],
+                   "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a house with medium windows", offered),
+                         {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with medium windows",
+                                    dict(offered, windows=["low"])),
+                         {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with medium windows",
+                                    dict(offered, windows=[])),
+                         {"purpose": "house"})
+        self.assertEqual(pr.predict("a storage with medium windows",
+                                    dict(offered, windows=[])),
+                         {"purpose": "storage"})
+        self.assertEqual(pr.predict("a storage with medium windows large in size", offered),
+                         {"size": "large", "purpose": "storage"})
+
     def test_value_next_to_other_field_not_taken(self):
         decor_only = dict(OFFERED, windows=["high"], decor=["low", "high"])
         windows_only = dict(OFFERED, windows=["low", "high"], decor=["high"])

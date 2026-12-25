@@ -181,7 +181,9 @@ def predict(sentence, offered):
                             result[field] = "med"
                             break
                 else:
-                    if "medium" in offered.get("sizes", []):
+                    if not (i + 1 < len(tokens)
+                            and _field_word(tokens[i + 1]) == "windows") \
+                            and "medium" in offered.get("sizes", []):
                         result["size"] = "medium"
                 i += 1
                 continue
