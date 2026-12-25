@@ -14,24 +14,50 @@ def _number(token):
 
 
 def predict(sentence, offered):
-    tokens = re.findall(r"[a-z0-9]+", sentence.lower())
+    raw = re.findall(r"[a-z0-9]+|[,;]", sentence.lower())
+    segments, segment = [], []
+    for token in raw:
+        if token in (",", ";"):
+            segments.append(segment)
+            segment = []
+        else:
+            segment.append(token)
+    segments.append(segment)
     result = {}
-    for i, token in enumerate(tokens):
-        matches = [field for field, key in FIELD_KEYS.items()
-                   if token in offered.get(key, [])]
-        if len(matches) > 1:
-            # Shared values (low/med/high) belong to the field named
-            # next to them, e.g. "low windows" vs "high decor".
-            neighbours = [tokens[j] for j in (i - 1, i + 1) if 0 <= j < len(tokens)]
-            named = [f for f in matches if f in neighbours]
-            if named:
-                matches = named
-        for field in matches:
-            result[field] = token
-        number = _number(token)
-        if number is not None:
-            neighbours = [tokens[j] for j in (i - 1, i + 1) if 0 <= j < len(tokens)]
-            if any(t in ("storey", "storeys") for t in neighbours):
+    for tokens in segments:
+        for i, token in enumerate(tokens):
+            if token == "medium":
+                # "medium windows" / "decor medium" -> med for that
+                # field when med is offered; not also a size.
+                for j in (i + 1, i - 1):
+                    if 0 <= j < len(tokens) and tokens[j] in ("windows", "decor") \
+                            and "med" in offered.get(tokens[j], []):
+                        result[tokens[j]] = "med"
+                        break
+                else:
+                    if "medium" in offered.get("sizes", []):
+                        result["size"] = "medium"
+                    continue
+                continue
+            matches = [field for field, key in FIELD_KEYS.items()
+                       if token in offered.get(key, [])]
+            if len(matches) > 1:
+                # A shared value (low/med/high) goes to ONE field:
+                # the field word in this segment, else the following
+                # field word, else the preceding one.
+                present = [f for f in matches if f in tokens]
+                if len(present) == 1:
+                    matches = present
+                elif i + 1 < len(tokens) and tokens[i + 1] in matches:
+                    matches = [tokens[i + 1]]
+                elif i > 0 and tokens[i - 1] in matches:
+                    matches = [tokens[i - 1]]
+            for field in matches:
+                result[field] = token
+            number = _number(token)
+            if number is not None and i + 1 < len(tokens) \
+                    and tokens[i + 1] in ("storey", "storeys", "story"):
+                # Only the number before the keyword counts.
                 result["storeys"] = number
     return result
 

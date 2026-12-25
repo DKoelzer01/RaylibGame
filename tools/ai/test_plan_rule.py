@@ -27,6 +27,29 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a two-storey house", OFFERED), {"storeys": 2, "purpose": "house"})
         self.assertEqual(pr.predict("three storeys please", OFFERED), {"storeys": 3})
 
+    def test_shared_value_one_field(self):
+        self.assertEqual(pr.predict("low windows, high decor", OFFERED),
+                         {"windows": "low", "decor": "high"})
+        self.assertEqual(pr.predict("windows: low, decor: high", OFFERED),
+                         {"windows": "low", "decor": "high"})
+        self.assertEqual(pr.predict("low windows and high decor", OFFERED),
+                         {"windows": "low", "decor": "high"})
+
+    def test_medium_maps_to_med(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable"], "windows": ["low", "med", "high"],
+                   "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("medium windows", offered), {"windows": "med"})
+        self.assertEqual(pr.predict("medium decor", offered), {"decor": "med"})
+        self.assertEqual(pr.predict("a medium house", offered),
+                         {"size": "medium", "purpose": "house"})
+
+    def test_storeys_preceding_number_wins_and_story(self):
+        self.assertEqual(pr.predict("two storeys, one gable roof", OFFERED),
+                         {"storeys": 2, "roof": "gable"})
+        self.assertEqual(pr.predict("two story house", OFFERED),
+                         {"storeys": 2, "purpose": "house"})
+
     def test_bare_number_is_not_storeys_and_missing_omitted(self):
         self.assertEqual(pr.predict("two please", OFFERED), {})
         self.assertEqual(pr.predict("a house", OFFERED), {"purpose": "house"})
