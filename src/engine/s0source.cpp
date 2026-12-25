@@ -115,7 +115,10 @@ uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region) {
     auto mix = [&h](uint64_t v) { for (int k = 0; k < 8; ++k) h = (h ^ (uint8_t)(v >> (8 * k))) * 0x100000001b3ull; };
     mix(kGroundVersion);
     mix(field->erosionHash());
+    auto t0 = std::chrono::steady_clock::now(); // measurement only
     mix(field->rivers()->contentHash());
+    printf("COSTSTAMP rivers %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    t0 = std::chrono::steady_clock::now();
     mix((uint64_t)std::llround((double)region.floorM * 1000.0));
     mix((uint64_t)region.layers);
     std::vector<s0sites::Column> col((size_t)s0sites::kChunk * s0sites::kChunk);
@@ -126,6 +129,7 @@ uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region) {
                                      (int64_t)c.cross, (int64_t)c.widthMm, (int64_t)c.carvedUm, (int64_t)c.slopeE6, (int64_t)c.head })
                 mix((uint64_t)v);
     }
+    printf("COSTSTAMP chunks %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return h;
 }
 
