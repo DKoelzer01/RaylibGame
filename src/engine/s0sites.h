@@ -19,6 +19,11 @@
 // outside is kept level and its level is what the ring is compared with. No waves or momentum cross. A column outside that
 // was never visited has its generated water, and is visited once its water changes.
 //
+// A river comes in over the window's edge with the discharge of its source, as far as the water just outside that edge has
+// it: all of it while the river columns there hold at least 1/4 of their generated water (or were never visited), in
+// proportion below that, nothing when they are dry (a dam further up). Read when a window is built. The store does not
+// flow: a reach that was left dry stays so until a window holds it again.
+//
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
 // column's water; the rest is COUNTED, an integer per column (a stored column's total includes it). The simulated column
 // stands on a FLOOR of rock raised to a whole metre, about capUm - kRoomUm under the surface: the counted water is what
@@ -282,6 +287,7 @@ private:
         int64_t at = 0;               // the live window's first tick to swap at
         bool left = false;            // the player left it behind: dropped at `at`, or once the drops have landed
         std::vector<Known> known;
+        std::vector<int64_t> above; // see aboveEdges
         swe::RockEdits edits;
         std::vector<std::array<int, 4>> cut;
         std::atomic<bool> done{ false }, stop{ false }; // stop: do not settle on
@@ -296,8 +302,10 @@ private:
     std::map<uint32_t, Tile> savedTiles() const;
     Ledger savedLedger() const;
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
-    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const swe::RockEdits& edits,
-                       const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
+    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const std::vector<int64_t>& above,
+                       const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
+    // The water of the columns just outside a window at (nx, ny), side * window + along (swe::Side): -1: never visited
+    std::vector<int64_t> aboveEdges(int nx, int ny) const;
     // region column (i, j) as `edits` has it, for a window h where it is column (x, y): on its raised floor while that is over the new
     // ground. Updates the column's trueUm and topUm
     swe::ColumnRock rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top) const;

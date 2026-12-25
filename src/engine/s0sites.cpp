@@ -136,7 +136,7 @@ Site::~Site() { // a build still running owns all it touches; it need not settle
 
 // Runs on a job: reads the source and nothing of the site's.
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known,
-                        const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
+                        const std::vector<int64_t>& above, const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
                         const std::atomic<bool>* stop) {
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
@@ -180,6 +180,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // The rivers' cross-sections: runs of columns flowing the same way, across the flow.
     struct Run { int axis, a, p, n; Flow f; int64_t rate = 0; }; // rate: the river's discharge there
     std::vector<Run> runs;
+    std::map<std::pair<int, int>, int64_t> low; // source column (i, j): its rate under a dry reach (see aboveEdges)
     auto idx = [W](const Run& r, int k) { return r.axis == 0 ? (size_t)(r.p + k) * W + r.a : (size_t)r.a * W + (r.p + k); };
     for (int axis = 0; axis < 2; ++axis)
         for (int a = 0; a < W; ++a)
@@ -257,6 +258,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 // no faster than the waves of the river's mean depth (PushSources takes the speed from the live depth)
                 const int64_t v = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
                 const int64_t vx = s == swe::West ? v : s == swe::East ? -v : 0, vy = s == swe::South ? v : s == swe::North ? -v : 0;
+                int64_t have = 0, full = 0; // the river just outside: its water, and its generated water
+                for (int k = p; k < q; ++k) {
+                    const int x = s == swe::West ? -1 : s == swe::East ? W : k, y = s == swe::South ? -1 : s == swe::North ? W : k;
+                    const Built::Land& l = b.land[(size_t)(y + M) * L + (x + M)];
+                    if (!l.river || l.depthUm <= 0) continue;
+                    const int64_t um = above[(size_t)s * W + k];
+                    have += um < 0 ? l.depthUm : um < kEvenUm ? 0 : std::min<int64_t>(um, l.depthUm); // a film is dry
+                    full += l.depthUm;
+                }
                 int64_t given = 0;
                 __int128 upTo = 0;
                 for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
@@ -264,6 +274,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     const int64_t to = (int64_t)(rate * upTo / (all > 0 ? all : (__int128)deep.size())), part = to - given;
                     given = to;
                     if (part > 0) b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
+                    if (part > 0 && 4 * have < full)
+                        low[{ b.srcs.back().i, b.srcs.back().j }] = (int64_t)((__int128)part * 4 * have / full);
                 }
                 p = q - 1;
             }
@@ -450,6 +462,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
     }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
+    // only now: the outlet, the profile and the settled water are the natural river's
+    for (Built::Src& s : b.srcs)
+        if (const auto it = low.find({ s.i, s.j }); it != low.end()) s.rate = it->second;
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
@@ -470,6 +485,17 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
             else if (const int64_t* s = stored(ri, rj)) c.total = *s;
         }
     return k;
+}
+
+std::vector<int64_t> Site::aboveEdges(int nx, int ny) const {
+    const int W = cfg.window;
+    std::vector<int64_t> um((size_t)4 * W, -1);
+    for (int s = 0; s < 4; ++s)
+        for (int p = 0; p < W; ++p) {
+            const int i = nx + (s == swe::West ? -1 : s == swe::East ? W : p), j = ny + (s == swe::South ? -1 : s == swe::North ? W : p);
+            if (i >= 0 && j >= 0 && i < cfg.regionNx && j < cfg.regionNy) um[(size_t)s * W + p] = waterUm(i, j);
+        }
+    return um;
 }
 
 // The swap is no sooner than a tick of the live window, so a build done early changes nothing. Until the swap the live window
@@ -499,7 +525,7 @@ bool Site::overdue() const {
 
 void Site::submit() {
     jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
-        p->b = Build(c, *src, p->ox, p->oy, p->known, p->edits, p->cut, js, &p->stop);
+        p->b = Build(c, *src, p->ox, p->oy, p->known, p->above, p->edits, p->cut, js, &p->stop);
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
@@ -536,11 +562,12 @@ void Site::update(int px, int py) {
     pend->oy = ny;
     pend->at = h ? h->tickNo() + cfg.swapTicks : 0;
     pend->known = known(nx, ny);
+    pend->above = aboveEdges(nx, ny);
     pend->edits = edits;
     pend->cut = cutBoxes(nx, ny);
     sinceBuild.clear();
     if (jobs) return submit();
-    pend->b = Build(cfg, *source, nx, ny, pend->known, pend->edits, pend->cut, nullptr, nullptr);
+    pend->b = Build(cfg, *source, nx, ny, pend->known, pend->above, pend->edits, pend->cut, nullptr, nullptr);
     pend->done.store(true);
     trySwap(px, py);
 }
@@ -2482,6 +2509,43 @@ TEST(S0Sites, ARiverAtASlantKeepsItsInflow) {
     for (int t = 0; t < 400; ++t) s.tick();
     EXPECT_GT(s.ledger().leftEdges, 0);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A river dammed, then the window walked down until its upper edge lies below the dam: the reach stored dry gets no water
+// from that edge. Without the dam the edge has the river's whole discharge, as before.
+TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
+    for (const bool dammed : { true, false }) {
+        SCOPED_TRACE(dammed);
+        Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
+        s.update(160, 101);
+        const int64_t natural = s.sourceRateMm3s();
+        ASSERT_GT(natural, 0);
+        if (dammed) {
+            std::vector<swe::ColumnRock> dam;
+            for (int i = 169; i < 172; ++i)
+                for (int j = 0; j < 192; ++j) dam.push_back({ i, j, { { j >= 98 && j < 104 ? 4000000 : 6000000, 9000000 } } });
+            s.setColumns(swe::RockOf::Parts, dam);
+        }
+        for (int t = 0; t < 8000; ++t) s.tick();
+        Walk(s, 160, 100, 101);
+        for (int t = 0; t < 2000; ++t) s.tick();
+        ASSERT_EQ(s.originX(), 64); // its upper edge (column 127) well below the dam
+        int64_t most = 0, least = INT64_MAX;
+        for (int i = 80; i < 127; ++i) {
+            most = std::max(most, s.waterUm(i, 101));
+            least = std::min(least, s.waterUm(i, 101));
+        }
+        std::printf("s0sites edge inflow, %s: %lld of %lld mm^3/s, reach %.3f to %.3f mm\n", dammed ? "dammed" : "open",
+                    (long long)s.sourceRateMm3s(), (long long)natural, (double)least * 1e-3, (double)most * 1e-3);
+        if (dammed) {
+            EXPECT_EQ(s.sourceRateMm3s(), 0);
+            EXPECT_LT(most, 20000);
+        } else {
+            EXPECT_EQ(s.sourceRateMm3s(), natural);
+            EXPECT_GT(least, 250000);
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 TEST(S0Sites, NoOutletWithoutAnInflow) {
