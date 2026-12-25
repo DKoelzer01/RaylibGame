@@ -417,7 +417,7 @@ uint64_t Grid::stateHash() const {
     const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
     if (threads > 1 && n >= kParallelHashBlocks) {
         const int parts = std::min(threads, n);
-        ParallelParts(*jobs, parts, [&](int p) {
+        ParallelPartsS0(*jobs, parts, [&](int p) {
             const int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
             for (int k = a; k < e; ++k) blockHash[dirtyBlocks[k]] = hashBlock(dirtyBlocks[k]);
         }, 0.0f, JobTag::Fluid);
@@ -534,7 +534,7 @@ template <class F> void Grid::forParts(int pass, F&& perTile) {
     const int chunk = cfg.fixedParts ? 0 : std::max(1, n / (threads * 4)); // about 4 grabs a thread: evens out the wet tiles
     std::atomic<int> next{ 0 };
     if (prof) partT.assign((size_t)jobsN * 3, 0);
-    ParallelParts(*jobs, jobsN, [&](int p) {
+    ParallelPartsS0(*jobs, jobsN, [&](int p) {
         const int64_t s0 = prof ? NowNs() : 0;
         if (chunk == 0) {
             const int a = (int)((int64_t)n * p / jobsN), e = (int)((int64_t)n * (p + 1) / jobsN);
@@ -570,7 +570,7 @@ void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
         for (int k = 0; k < n; ++k) g[k]->step(dtUs);
         return;
     }
-    ParallelParts(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
+    ParallelPartsS0(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
 }
 
 void Grid::substep(int64_t dtUs) {
@@ -1044,7 +1044,7 @@ void Grid::dryFilms() {
         if (helpers.cap > 0) threads = std::min(threads, helpers.cap);
         if (threads <= 1 || n < kSerialTiles) { for (int k = 0; k < n; ++k) perTile(k); return; }
         const int parts = std::min(threads, n);
-        ParallelParts(*jobs, parts, [&](int p) {
+        ParallelPartsS0(*jobs, parts, [&](int p) {
             for (int k = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts); k < e; ++k) perTile(k);
         }, helpers.priority, JobTag::Fluid);
     };
@@ -1516,6 +1516,33 @@ TEST(SweThreads, HashIndependentOfThreadsTilesAndSleep) {
     EXPECT_EQ(ThreadScene(&js, 16, false, nullptr), ref) << "sleep off";
     std::printf("[ swe ] thread scene: hash %016llx, %d of %d tiles awake at the end\n", (unsigned long long)ref, awake,
                 ((96 + 15) / 16) * ((80 + 15) / 16));
+}
+
+// #5655: StepGrids under the S0 cap must step every grid identically to the uncapped run.
+TEST(SweThreads, StepGridsCapCoversAllGrids) {
+    JobSystem js(2); // 2 workers + caller = 3 threads, fewer than 6 grids
+    auto run = [&](int cap) {
+        gS0WorkerCap.store(cap);
+        std::vector<Grid> grids;
+        grids.reserve(6);
+        for (int k = 0; k < 6; ++k) {
+            grids.emplace_back(Cfg(16, 12, 1000));
+            Grid& g = grids.back();
+            g.setJobs(&js);
+            for (int j = 0; j < 12; ++j)
+                for (int i = 0; i < 16; ++i) { g.setBedUm(i, j, 1000000); g.setDepthUm(i, j, 500000); }
+        }
+        Grid* g[6];
+        for (int k = 0; k < 6; ++k) g[k] = &grids[k];
+        StepGrids(g, 6, 25000, &js);
+        std::vector<uint64_t> hashes;
+        for (int k = 0; k < 6; ++k) { EXPECT_EQ(grids[k].massErrorUm(), 0); hashes.push_back(grids[k].stateHash()); }
+        return hashes;
+    };
+    const std::vector<uint64_t> ref = run(0);
+    EXPECT_EQ(run(1), ref);
+    EXPECT_EQ(run(2), ref);
+    gS0WorkerCap.store(0);
 }
 
 // ---- (#6073) columns with a lid ----

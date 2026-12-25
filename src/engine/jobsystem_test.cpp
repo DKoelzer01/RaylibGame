@@ -72,4 +72,15 @@ TEST(JobSystemShutdown, RunningJobCallingWorldJobsDoesNotCreateAPool) {
     EXPECT_EQ(partsRun.load(), 4u * g.n);
     EXPECT_TRUE(WorldJobs_Closed());       // no pool exists after the shutdown
 }
+// #5655: the S0 cap limits helpers only; every part still runs exactly once.
+TEST(JobSystem, S0CapCoversAllParts) {
+    JobSystem js(2); // threads + caller = 3
+    for (int cap : { 0, 1, 2, 3 }) {
+        gS0WorkerCap.store(cap);
+        std::atomic<int> counts[10]{};
+        ParallelPartsS0(js, 10, [&](int p) { ++counts[p]; }, 0.0f, JobTag::Fluid);
+        for (int p = 0; p < 10; ++p) EXPECT_EQ(counts[p].load(), 1) << "cap " << cap << ", part " << p;
+    }
+    gS0WorkerCap.store(0);
+}
 #endif // RAYLIBGAME_UNIT_TESTS
