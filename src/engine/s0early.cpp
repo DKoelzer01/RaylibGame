@@ -74,7 +74,6 @@ int64_t GeneratedUm(const Planetoid& body, Vector3 local, float reachM) {
 #include "fluid.h"
 #include "s0world.h"
 #include "world.h"
-#include <cstdio>
 #include <cstdlib>
 #include <string>
 
@@ -229,10 +228,7 @@ TEST(S0Early, ABucketPouredIntoADryWindowIsKept) {
     ExpectAll(w, kM3);
     s0spot::Sample s;
     EXPECT_TRUE(w.Query(home.p, at, s));
-    // how long one bucket takes to dry on perfectly flat ground (one step is one 25 ms tick)
-    int ticks = 1;
-    for (; ticks < 48000 && w.site()->totalUm() > 0; ++ticks) Steps(w, home.p, Player(), 1);
-    printf("flat ground: %lld um left after %d ticks (%.1f s)\n", (long long)w.site()->totalUm(), ticks, ticks * 0.025);
+    Steps(w, home.p, Player(), 400); // 10 s: it spreads; what dries is counted
     ExpectAll(w, kM3);
 }
 
