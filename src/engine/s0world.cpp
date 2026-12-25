@@ -142,6 +142,7 @@ struct World::Sim {
     int seenX = 0, seenY = 0;
     s0spot::TrickleBand band; // of the snapshots this publishes
     bool s0 = false;
+    bool only = false;        // S0 only: water put into a dry window makes it answer
     int builds = -1;          // the site's moves() + rebuilds() at `generation`
     uint64_t generation = 0;
     uint64_t ran = 0;         // the window's own tickNo starts at 0 again after a move with no overlap
@@ -149,6 +150,13 @@ struct World::Sim {
 
     void update() {
         if (near || site->building()) site->update(px, py);
+    }
+
+    // (#6205) water went in at (i, j): a window that was built dry answers from now on, as for a spring
+    void wet(int i, int j) {
+        if (!only) return;
+        wetTiles.insert(((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16));
+        s0 = true;
     }
 
     void apply(const Command& c) {
@@ -180,11 +188,17 @@ struct World::Sim {
         }
         case Command::Return:
         case Command::Receive:
-        case Command::Pour: res.um = c.um - std::max<int64_t>(0, site->pourUm(i, j, c.um)); break;
+        case Command::Pour: {
+            const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            if (put > 0) wet(i, j);
+            res.um = c.um - put;
+            break;
+        }
         case Command::Tip: {
             const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
             if (put < c.um && put > 0) site->takeUm(i, j, put);
             res.um = put < c.um ? 0 : c.um;
+            if (res.um > 0) wet(i, j);
             break;
         }
         case Command::Scoop:
@@ -482,6 +496,7 @@ void World::Poll() {
     r->tag = ++serial;
     auto sim = std::make_unique<Sim>();
     sim->cfg = c;
+    sim->only = Only();
     sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
     r->had.assign((size_t)c.regionNx * c.regionNy, 0);
     for (const Vector3& at : p->springs) {
@@ -834,11 +849,11 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     return n;
 }
 
-World::Own* World::At(const Planetoid& body, Vector3 local, Point& out) const {
+World::Own* World::At(const Planetoid& body, Vector3 local, Point& out, bool pour) const {
     if (gNetRole != NetRole::Offline || !cur || cur->body != body.id) return nullptr;
     Own& r = *cur;
     const Shot* s = r.shot();
-    if (!s || !s->has || !s->s0 || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
+    if (!s || !s->has || !(s->s0 || pour) || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
     if (!Place(r, local, out) || !(out.z >= 0 && out.z < (float)r.cfg.layers)) return nullptr;
     if (!(out.x >= 0 && out.y >= 0)) return nullptr;
     const int i = (int)out.x - s->ox, j = (int)out.y - s->oy, W = r.cfg.window;
@@ -965,7 +980,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
 
 int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // (#6205) under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, std::max<int64_t>(0, um));
@@ -991,7 +1006,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
         return put;
     }
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // (#6205) under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, um);
