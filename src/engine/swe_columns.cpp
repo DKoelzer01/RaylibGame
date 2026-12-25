@@ -94,10 +94,18 @@ void RockColumns::replace(const std::map<size_t, RockRuns>& cols) {
 
 void RockEdits::set(RockOf what, const ColumnRock& c) {
     Both& b = cols[{ c.j, c.i }];
-    if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; }
+    if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; b.underSea = c.underSea; }
     else { b.parts = c.solid; b.whole = c.whole; b.placed = c.placed; b.cut = c.cut; b.cells = c.cells; }
     b.shutUm = 0;
     if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{} && !b.cells) cols.erase({ c.j, c.i });
+}
+
+void RockEdits::unshut(int i, int j) {
+    const auto it = cols.find({ j, i });
+    if (it == cols.end()) return;
+    Both& b = it->second;
+    b.shutUm = 0;
+    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{} && !b.cells) cols.erase(it);
 }
 
 ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground, bool open) const {

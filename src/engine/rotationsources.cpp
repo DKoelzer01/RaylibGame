@@ -33,6 +33,10 @@ int WaterWheelRpm(Vector3 v, Vector3 axis, Vector3 up) {
     return std::clamp((int)lroundf(rpm), -cap, cap);
 }
 
+int WheelPowerSu(const WheelReach::Section& s, float alongMps) {
+    return (int)lroundf(kWheelSuPerM4s * WheelReach::PowerM4s(s, alongMps, kWheelDipArea, kStillMps, kWheelMaxHeadM));
+}
+
 int WindmillRpm(float s) {
     if (!(s >= kWindCutInMps)) return 0;
     const float f = std::min(1.0f, s / kWindFullMps);
@@ -59,7 +63,8 @@ struct Source {
     Vector3 axis{};      // body-local: the plot axis it turns about (+)
     Vector3 up{};        // body-local: the plot's up
     int sent = 0x7fffffff;
-    std::deque<int> window; // recent samples (water wheels)
+    int sentSu = 0;
+    std::deque<int> window, suWindow; // recent samples (water wheels): RPM, power SU
 };
 struct PlotSources { uint32_t version = 0xFFFFFFFFu; std::vector<Source> sources; };
 std::unordered_map<uint64_t, PlotSources> cache; // by body id ^ plot id
@@ -77,8 +82,9 @@ Vector3 SampleAt(const Plot& plot, PartType type, const RotationPartMsg& rm) {
 
 // The water's velocity (body-local m/s) at a wheel's dip point: where S0 answers (#5989; the old water under its window is
 // hidden), what its flow and drop give across the wheel (#6008, wheelreach.h); else simulated water where a simulated cell decides, else the generated river's current.
-// live: S0 or simulated water.
-Vector3 WheelWater(Planetoid& body, Vector3 at, Vector3 axis, Vector3 up, bool& live) {
+// live: S0 or simulated water. su: the capacity the water's power gives (S0 only, else 0).
+Vector3 WheelWater(Planetoid& body, Vector3 at, Vector3 axis, Vector3 up, bool& live, int& su) {
+    su = 0;
     s0spot::Sample s0;
     const bool inS0 = s0world::Query(body, at, s0);
     live = inS0 || Fluid::Simulated(body, at);
@@ -87,7 +93,9 @@ Vector3 WheelWater(Planetoid& body, Vector3 at, Vector3 axis, Vector3 up, bool& 
         const Vector3 t = Vector3CrossProduct(axis, up);
         const WheelReach::Section reach = WheelReach::Ask(
             [&body](Vector3 p, s0spot::Sample& out) { return s0world::Query(body, p, out); }, at, axis, up, kWheelRadius);
-        return Vector3Scale(t, WheelReach::Speed(reach, Vector3DotProduct(s0.velocity, t), kWheelDipArea, kStillMps));
+        const float along = Vector3DotProduct(s0.velocity, t);
+        su = WheelPowerSu(reach, along);
+        return Vector3Scale(t, WheelReach::Speed(reach, along, kWheelDipArea, kStillMps));
     }
     if (live) return Vector3Scale(Fluid::FlowAt(body, at, 1.0f), 1.0f / kWheelDipArea);
     const Vector3 w = RiverCurrent(&body, body.toWorld(at));
@@ -121,7 +129,8 @@ void Rebuild(const Plot& plot, PlotSources& ps) {
     if (probeOn) Profiler_Sample("probe:rotsrc rebuild", (GetTime() - probeRS0) * 1000.0); // (#3564)
 }
 
-int Sample(Planetoid& body, Source& s, bool near) {
+int Sample(Planetoid& body, Source& s, bool near, int& su) {
+    su = 0;
     if (s.type == PartType::Windmill) {
         float speed = windOverrideSpeed;
         if (!windOverride) {
@@ -135,11 +144,15 @@ int Sample(Planetoid& body, Source& s, bool near) {
         return WindmillRpm(speed);
     }
     bool live = false;
-    const Vector3 v = WheelWater(body, s.at, s.axis, s.up, live);
+    const Vector3 v = WheelWater(body, s.at, s.axis, s.up, live, su);
     const int rpm = WaterWheelRpm(v, s.axis, s.up);
     s.window.push_back(rpm);
+    s.suWindow.push_back(su);
     while ((int)s.window.size() > kFarWindow) s.window.pop_front();
-    return near || !live ? rpm : LowestRpm(s.window); // (2.9) far on live water: the lowest of the last minute
+    while ((int)s.suWindow.size() > kFarWindow) s.suWindow.pop_front();
+    if (near || !live) return rpm;
+    su = *std::min_element(s.suWindow.begin(), s.suWindow.end());
+    return LowestRpm(s.window); // (2.9) far on live water: the lowest of the last minute
 }
 } // namespace
 
@@ -148,7 +161,8 @@ const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int par
     if (part < 0 || part >= (int)plot.parts.size() || !RotationPlot_Describe(plot.parts[part], part, rm) || rm.geom.cells.empty()) return nullptr;
     const Vector3 at = SampleAt(plot, PartType::WaterWheel, rm);
     bool live = false;
-    if (Vector3Length(WheelWater(body, at, AxisOf(plot, rm), plot.up, live)) >= kStillMps) return nullptr;
+    int su = 0;
+    if (Vector3Length(WheelWater(body, at, AxisOf(plot, rm), plot.up, live, su)) >= kStillMps) return nullptr;
     return IsUnderwaterAt(body, at) ? "No current" : "Not in the water";
 }
 
@@ -170,8 +184,9 @@ void RotationSources_Update(Scene& world) {
             if (ps.sources.empty()) continue;
             const bool near = Vector3Distance(pl->toBody({ 0, 0, 0 }), camBody) < kNearMetres;
             for (Source& s : ps.sources) {
-                const int rpm = Sample(*body, s, near);
-                if (rpm != s.sent) { Factory::SetSourceRpm(body->id, pl->id, s.part, rpm); s.sent = rpm; }
+                int su = 0;
+                const int rpm = Sample(*body, s, near, su);
+                if (rpm != s.sent || su != s.sentSu) { Factory::SetSourceRpm(body->id, pl->id, s.part, rpm, su); s.sent = rpm; s.sentSu = su; }
             }
         }
     }
@@ -220,13 +235,15 @@ TEST(RotationSources, UnderS0ASlopedRiverTurnsAWheelFasterThanItsSurfaceSpeed) {
     s0spot::Sample dip;
     const bool answered = s0world::Query(body, at, dip);
     bool live = false;
-    const Vector3 v = WheelWater(body, at, axis, up, live);
+    int su = 0;
+    const Vector3 v = WheelWater(body, at, axis, up, live, su);
     s0spot::Reset();
 
     ASSERT_TRUE(answered && dip.underwater);
     const int surface = RotationSources::WaterWheelRpm(dip.velocity, axis, up);
     ASSERT_NE(surface, 0);
     EXPECT_GT(std::abs(RotationSources::WaterWheelRpm(v, axis, up)), std::abs(surface));
+    EXPECT_GT(su, 0) << "and it has power from S0's flow";
 }
 
 TEST(RotationSources, AWindmillNeedsTheCutInAndTopsOutAtFullWind) {
