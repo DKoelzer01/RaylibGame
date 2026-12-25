@@ -3376,6 +3376,16 @@ long long Scaled(long long v, long long num, long long den) { return den <= 0 ? 
 
 void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
     if (t1 <= t0) return;
+    // (#5679) Chest food ages over the whole interval here, as TickPlot does near: StepOf is 0 in Summary
+    // so TickPlot never ages this interval, and callers advance ps.lastAdvance past it (no double ageing).
+    { const int64_t decay = (int64_t)(3 * (t1 - t0) * std::max(0.0, gSpoilRateScale ? gSpoilRateScale() : 1.0));
+      for (Machine& m : ps.machines) {
+        if (Def(m.type).power != Power::Storage) continue;
+        for (int i = 0; i < InSlots(m); ++i) { Stack& st = m.in[i]; if (Empty(st)) continue;
+            const int days = gFoodShelfDays ? gFoodShelfDays(tables.name(st.item)) : 0;
+            if (days <= 0) continue;
+            if (st.freshLeft < 0) st.freshLeft = (int64_t)days * Inventory::kTicksPerDay; // lazy fill, no decay this advance
+            else if ((st.freshLeft -= decay) <= 0) { st.item = tables.item("rot"); st.freshLeft = -1; } } } }
     const int nm = (int)ps.machines.size(), nets = (int)ps.itemNets.size() + nm; // a machine on no conveyor is a net of its own
     auto isMb = [&](int mi) { const Machine& m = ps.machines[mi]; return m.type == PartType::MbController && m.mbFormed; };
     auto netOf = [&](int mi) { if (isMb(mi)) return (int)ps.itemNets.size() + mi; const int n = ps.machines[mi].itemNet; return n >= 0 && n < (int)ps.itemNets.size() ? n : (int)ps.itemNets.size() + mi; };
@@ -12024,6 +12034,39 @@ TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     ps = FindPlot(9, 5);
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[0].in[0].freshLeft, 288000);
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, ChestFoodAgesInSummaryAndOnReturn) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(5, { { PartType::Chest, 0, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 5);
+    ASSERT_TRUE(ps);
+    Machine& chest = ps->machines[0];
+    const int meat = tables.item("raw_meat"), rot = tables.item("rot");
+    int b = 0;
+    InsertInto(chest, meat, 4, false, b);
+    ps->machines[0].in[0].freshLeft = 3000;
+    ps->mode = PlotSim::Mode::Summary; ps->lastAdvance = 0;
+    AdvanceSummary(*ps, 0, 10);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2970); // decay 3 * 10
+    ps->lastAdvance = 10;
+    SetNear(*ps, true, 20); // catch-up ages 10..20
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2940);
+    long long made = 0; int active = 0;
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2937); // only the one near tick aged
+    ps->machines[0].in[0] = Stack{};
+    InsertInto(chest, meat, 4, false, b);
+    ps->machines[0].in[0].freshLeft = -1;
+    AdvanceSummary(*ps, 20, 30);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 288000); // raw_meat 4 days, lazy fill, no decay
+    ps->machines[0].in[0].freshLeft = 5;
+    AdvanceSummary(*ps, 30, 32);
+    EXPECT_EQ(ps->machines[0].in[0].item, rot);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, -1);
     plots.clear(); plotIndexDirty = true;
 }
 
