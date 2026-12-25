@@ -90,7 +90,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
 struct ConvKv { uint64_t key = 0; LlmKv kv; std::vector<int32_t> ids; };
 // Memory limit (design): own-slab positions per conversation (the shared prefix is not counted), and conversations kept.
 struct LlmConvKvLimits { uint32_t ownPositions; uint32_t conversations; };
-inline constexpr LlmConvKvLimits kLlmConvKvLimit{512, 2};
+inline constexpr LlmConvKvLimits kLlmConvKvLimit{200, 2};
 // True when a run of promptSize tokens (prefix included) and maxNew more fits a ConvKv and the context. When false,
 // the Llm_GenerateMasked overload below refuses the run: use the one-shot Llm_GenerateMasked above.
 bool Llm_ConvKvFits(const LlmModel& m, size_t promptSize, uint32_t prefixLen, uint32_t maxNew);
