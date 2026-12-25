@@ -939,6 +939,24 @@ TEST(TraderReader, AskingMoneyForGoodsIsSelling) {
     EXPECT_EQ(Read("can i have 2 wool for 36 copper each"), "counter wool 2 36 talk");    // asks for goods
 }
 
+TEST(TraderReader, SilverAndGoodsDirection) {
+    EXPECT_EQ(Read("how much for 12 rope? i got silvr for it"), "question rope 12 0 offer");
+    EXPECT_EQ(Read("8 coppers for the rope? thats all i got"), "counter rope 0 0 offer");
+    EXPECT_EQ(Read("here, take my egg, now give me yer silvr coins"), "offer egg 1 0 talk");
+    EXPECT_EQ(Read("Take my eggs, give me silver now."), "offer egg 0 0 talk");
+    EXPECT_EQ(Read("I'll give you these eggs for your silver."), "offer egg 0 0 talk");
+    const TraderReading r1 = Trader_ReadLine("Take my eggs, give me silver now.", Otto());
+    EXPECT_EQ(r1.cls, TraderLineClass::Offer);
+    EXPECT_EQ(r1.good, "egg");
+    EXPECT_TRUE(r1.wrongSide);
+    const TraderReading r2 = Trader_ReadLine("I'll give you these eggs for your silver.", Otto());
+    EXPECT_EQ(r2.cls, TraderLineClass::Offer);
+    EXPECT_EQ(r2.good, "egg");
+    EXPECT_TRUE(r2.wrongSide);
+    EXPECT_EQ(Read("Got any salt? I need four bags for the caravan."), "offer salt 4 0 offer");
+    EXPECT_EQ(Read("Could I please have a look at your salt? I was hoping to buy three bags"), "offer salt 3 0 offer");
+}
+
 TEST(TraderReader, QuestionsChatAndInsults) {
     EXPECT_EQ(Read("what do you got for sale?"), "question - 0 0 talk");
     EXPECT_EQ(Read("yo what r u buying"), "question - 0 0 talk");
