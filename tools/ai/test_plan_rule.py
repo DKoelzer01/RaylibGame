@@ -32,5 +32,38 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a house", OFFERED), {"purpose": "house"})
 
 
+def _row(sentence, case):
+    return {"id": "x", "sentence": sentence, "case": dict(case, offered=OFFERED)}
+
+
+class Score(unittest.TestCase):
+    def test_score_counts_and_style(self):
+        rows = [_row("a small house", {"purpose": "house", "size": "small", "style": "plain"}),
+                _row("a large farm", {"purpose": "house", "size": "large", "style": "plain"}),
+                _row("a two-storey house", {"purpose": "house", "storeys": 2, "style": "terse"})]
+        report = pr.score(rows)
+        self.assertEqual(report["fields"]["purpose"], (2, 3))
+        self.assertEqual(report["fields"]["size"], (2, 2))
+        self.assertEqual(report["fields"]["storeys"], (1, 1))
+        self.assertEqual(report["all_fields"], (2, 3))
+        self.assertEqual(report["by_style"]["terse"]["all_fields"], (1, 1))
+        self.assertEqual(report["by_style"]["plain"]["all_fields"], (1, 2))
+
+    def test_main_cli(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write(json.dumps(_row("a small house", {"purpose": "house", "size": "small", "style": "plain"})) + "\n")
+            path = f.name
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pr.main(["plan_rule.py", path])
+        self.assertIn("purpose: 1/1", out.getvalue())
+        self.assertIn("all-fields: 1/1", out.getvalue())
+        self.assertIn("plain:", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
