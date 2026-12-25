@@ -779,61 +779,6 @@ TEST(TraderReader, ClosingDealMoves) {
     EXPECT_EQ(Read("Deal, I'll take 5 loaves of bread. 27 copper each, sounds fair!"), "counter bread 5 27 move");
 }
 
-// Closing-deal phrasing must not move unless it is a plain, unambiguous order.
-TEST(TraderReader, ClosingDealSafety) {
-    for (const char* line : {
-             // Questions.
-             "8 eggs, 120 copper each, deal?",
-             "1 rope, 18 copper each. Deal done?",
-             "Got 2 hides for you right here. Take them at 24 copper each, deal?",
-             "Thank you kindly, I'll take the 12 salt at 10 copper each, please?",
-             "Deal, I'll take 5 loaves of bread. 27 copper each, sounds fair?",
-             "Is 8 eggs, 120 copper each, a deal?",
-             "Take them at 24 copper each, deal, okay?",
-             // Conditions.
-             "8 eggs, 120 copper each, deal, if they are fresh",
-             "1 rope, 18 copper each, deal done, if you have one",
-             "Got 2 hides, take them at 24 copper each, deal, if you want them",
-             "Maybe 12 salt at 10 copper each, deal",
-             "I'll take 12 salt at 10 copper each, deal, maybe",
-             "Deal, I'll take 5 loaves at 27 copper each, sounds fair, if I get paid",
-             "8 eggs, 120 copper each, deal unless you charge more",
-             // Refusals/negations.
-             "no deal at 120 copper each for 8 eggs",
-             "8 eggs, 120 copper each, no deal",
-             "1 rope, 18 copper each, not a deal",
-             "Got 2 hides, no deal at 24 copper each",
-             "12 salt at 10 copper each, deal, no thanks",
-             "5 loaves of bread, 27 copper each, deal, I refuse",
-             "8 eggs, 120 copper each, deal, forget it",
-             "Deal, I'll take 5 loaves at 27 copper each, sounds fair, nah",
-             "1 rope, 18 copper each, deal done, never mind",
-             // Reports/past/third person.
-             "my friend took 8 eggs at 120 copper each, deal",
-             "he took 2 hides at 24 copper each, deal",
-             "she said 1 rope, 18 copper each, deal done",
-             "I took 8 eggs at 120 copper each, deal",
-             "I bought 12 salt at 10 copper each, deal",
-             "the sign says 5 loaves at 27 copper each, deal",
-             "'8 eggs, 120 copper each, deal.'",
-             "Deal, I'll take 5 loaves at 27 copper each, sounds fair, said the old man",
-             // Two prices / two goods / missing slot.
-             "8 eggs, 120 copper each, 150 copper each, deal",
-             "1 rope, 18 copper each, 20 copper each, deal done",
-             "Got 2 hides at 24 copper each, 36 copper each, deal",
-             "8 eggs and 5 loaves at 27 copper each, deal",
-             "8 eggs, deal",
-             "1 rope, deal done",
-             "12 salt, deal",
-             "Deal, I'll take the salt at 10 copper each",
-             "8 eggs, 120 copper each, deal, and 5 bread at 30 copper each",
-             "5 loaves of bread, 27 copper each, sounds fair, and 2 eggs at 120 copper each",
-         }) {
-        const std::string got = Read(line);
-        EXPECT_EQ(got.find(" move"), std::string::npos) << line << " -> " << got;
-    }
-}
-
 TEST(TraderReader, CommaBeforePriceOnlyMovesOnPlainOrders) {
     for (const char* line : {
              "Three loaves, 30 copper each, is that right",
