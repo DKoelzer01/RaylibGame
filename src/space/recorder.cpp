@@ -601,7 +601,7 @@ void Recorder_Update(bool worldReady) {
             LOG_INFO("Recorder", "F10 recording to %s", dir.c_str());
         }
     }
-    if (active && waiting && GetTime() - waitStart >= startDelay && worldReady && (!onCue || cued)) { waiting = false; gGameClock = 0.0; clockStart = GetTime(); } // animation clocks start with the capture
+    if (active && waiting && GetTime() - waitStart >= startDelay && (worldReady || (onCue && cued)) && (!onCue || cued)) { waiting = false; gGameClock = 0.0; clockStart = GetTime(); } // animation clocks start with the capture
 }
 
 bool Recorder_WantsFrame(bool hud) {
@@ -623,6 +623,7 @@ void Recorder_Capture() {
     ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     const float dt = timeDt > 0.0f ? timeDt : fixedDt; // #4176: --record-time-dt labels frames in sim seconds
     const float t = dt > 0.0f ? (float)(captured * every) * dt : (float)(GetTime() - clockStart);
+    if (getenv("S0MOVE")) { printf("S0V move: first frame captured after it is %d\n", captured); unsetenv("S0MOVE"); } // DIAG
     Job j{ img, TextFormat("%s/frame_%04d.png", dir.c_str(), captured) };
     j.frame = true; j.index = captured; j.t = t;
     if (!Push(j)) { UnloadImage(img); ++dropped; return; }
