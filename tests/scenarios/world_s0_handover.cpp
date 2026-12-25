@@ -15,6 +15,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -147,6 +148,17 @@ void Measure(ScenarioCtx& c, const std::string& where) {
         c.metric(where + ": " + what + " columns over 20 cm", (float)std::count_if(s.begin(), s.end(), [](float x) { return x > 0.2f; }), "columns");
         c.metric(where + ": " + what + " columns over 5 cm", (float)std::count_if(s.begin(), s.end(), [](float x) { return x > 0.05f; }), "columns");
     };
+    // the step map, a row a line, north last: cm the window's surface is over the generated one; L: wet columns the window
+    // has dry; G: the reverse; .: dry in both
+    for (int j = 0; j < W; ++j) {
+        std::string row;
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            row += gen[q] > 0 && win[q] > 0 ? std::to_string((int)std::lround(100.0f * (win[q] - gen[q]))) : gen[q] > 0 ? "L" : win[q] > 0 ? "G" : ".";
+            row += ',';
+        }
+        std::printf("S0MAP %s|%d|%s\n", where.c_str(), j, row.c_str());
+    }
     report("shore", shore);
     report("open water", open); // (#5854) the mark: 95th percentile 5 cm, none over 20 cm
     report("wet", all);
