@@ -2644,7 +2644,7 @@ struct RiverOver : s0sites::ColumnSource {
             c.flow = s0sites::Flow::East;
             c.widthMm = 6000;
             c.carvedUm = 1000000;
-            c.riverMm3s = 3000000000;
+            c.riverMm3s = 10000000000; // the ground falls over half a metre a metre here: n about 0.3
         }
     }
 };
