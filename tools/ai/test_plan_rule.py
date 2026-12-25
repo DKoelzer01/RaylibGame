@@ -266,6 +266,19 @@ class Predict(unittest.TestCase):
                          {"purpose": "storage", "roof": "flat", "decor": "high",
                           "windows": "med"})
 
+    def test_med_windows_without_med_offered_binds_to_nothing(self):
+        offered = {"purposes": ["shrine", "storage", "workshop", "farm",
+                                "hall", "watchpost"],
+                   "sizes": ["medium", "large", "small"],
+                   "roofs": ["shed", "barrel", "flat"],
+                   "windows": ["low"], "decor": ["med", "low", "high"]}
+        self.assertEqual(
+            pr.predict("Build a storage with a shed roof, actually a flat roof, with high decor and med windows.", offered),
+            {"purpose": "storage", "roof": "flat", "decor": "high"})
+        self.assertEqual(pr.predict("med windows", offered), {})
+        self.assertEqual(pr.predict("windows med", offered), {})
+        self.assertEqual(pr.predict("med decor", offered), {"decor": "med"})
+
     def test_synonym_needs_field_word(self):
         offered = {"purposes": ["house", "storage"], "sizes": ["small", "medium", "large"],
                    "roofs": ["flat", "shed", "barrel", "cone", "sawtooth"],

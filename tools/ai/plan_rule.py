@@ -231,18 +231,18 @@ def predict(sentence, offered):
                 continue
             if _canon(token, ["medium"]) == "medium":
                 # "medium windows" / "decor medium" -> med for that
-                # field when med is offered; not also a size.
-                for j in (i + 1, i - 1):
-                    if 0 <= j < len(tokens):
-                        field = _field_word(tokens[j])
-                        if field and "med" in offered.get(field, []):
-                            result[field] = "med"
-                            break
-                else:
-                    if not (i + 1 < len(tokens)
-                            and _field_word(tokens[i + 1]) == "windows") \
-                            and "medium" in offered.get("sizes", []):
-                        result["size"] = "medium"
+                # field when med is offered; not also a size. A field
+                # word on either side binds medium to that field only:
+                # if it does not offer med, medium sets nothing.
+                adjacent = next((_field_word(tokens[j])
+                                 for j in (i + 1, i - 1)
+                                 if 0 <= j < len(tokens)
+                                 and _field_word(tokens[j])), None)
+                if adjacent is not None:
+                    if "med" in offered.get(adjacent, []):
+                        result[adjacent] = "med"
+                elif "medium" in offered.get("sizes", []):
+                    result["size"] = "medium"
                 i += 1
                 continue
             if _canon(token, ["rounded"]) == "rounded":
@@ -303,11 +303,24 @@ def predict(sentence, offered):
                                if any(_field_word(t) == f for t in tokens)]
                     matches = [(f, v) for f, v in matches if f == present[0]] \
                         if len(present) == 1 else []
-            if len(matches) == 1 and matches[0][0] in ("windows", "decor") \
-                    and not any(_field_word(t) == matches[0][0] for t in tokens) and any(
-                    0 <= j < len(tokens) and _field_word(tokens[j])
-                    and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
-                matches = []
+            if len(matches) == 1 and matches[0][0] in ("windows", "decor"):
+                # A level word binds only to the field word right
+                # next to it (next wins over previous). If that field
+                # is not the matched one, the word sets nothing, even
+                # when the other field offers the level: "med windows"
+                # must not become decor=med when windows lacks med.
+                adjacent = next((_field_word(tokens[j])
+                                 for j in (i + 1, i - 1)
+                                 if 0 <= j < len(tokens)
+                                 and _field_word(tokens[j])), None)
+                if adjacent is not None and adjacent != matches[0][0] \
+                        and not any(_field_word(tokens[j]) == matches[0][0]
+                                    for j in range(i + 1, len(tokens))):
+                    # The matched field word appearing only later in
+                    # the segment ("low windows and decor") still
+                    # takes the value; one appearing only earlier
+                    # ("high decor and med windows") does not.
+                    matches = []
             if len(matches) == 1 and matches[0][0] == "size" \
                     and i + 1 < len(tokens) \
                     and _field_word(tokens[i + 1]) == "windows":
