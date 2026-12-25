@@ -918,6 +918,67 @@ TEST(S0Early, AFarCallDoesNotWaitForTheStepInFlight) {
     EXPECT_EQ(5 * kM3 + w.site()->totalUm() + w.heldUm(), start);
 }
 
+// A saved region takes seconds to build, so the first far calls after a load leave it to a job
+TEST(S0Early, FarCallsAfterALoadKnowNothingUntilTheSavedRegionIsBuilt) {
+    FarLake f;
+    s0world::Saved saved;
+    f.w.Save(saved);
+    JobSystem js(1);
+    s0world::World again(LakeMaker(), &js);
+    again.generated = There;
+    gThere = 100 * kM3; // the generated lake must not answer
+    again.Restore(std::move(saved));
+    {
+        DoNotFinish busy(js);
+        for (int k = 0; k < 2; ++k) {
+            float surf = 0, bed = 0;
+            EXPECT_EQ(again.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 0);
+            EXPECT_EQ(again.Scoop(f.home.p, f.at, 1.5f, kM3, 1), 0);
+            ASSERT_TRUE(again.FarLevel(f.home.p, f.at, surf, bed));
+            EXPECT_TRUE(std::isnan(surf));
+        }
+        EXPECT_EQ(again.earlyBook().sum(), 0);
+    }
+    again.Wait();
+    EXPECT_EQ(again.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 5 * kM3); // no region yet: booked
+    s0world::Saved second;
+    again.Save(second);
+    s0world::World last(LakeMaker());
+    last.generated = There;
+    last.Restore(std::move(second));
+    Steps(last, f.home.p, Player(), 8);
+    EXPECT_EQ(5 * kM3 + last.site()->totalUm() + last.heldUm(), f.start);
+}
+
+// The same for the source's water of columns no window has held: its chunk is sampled on a job
+TEST(S0Early, AFarTakeOfColumnsNeverStoredWaitsForTheSourceToBeSampled) {
+    S0Only only;
+    Home home;
+    JobSystem js(1);
+    s0world::World w(LakeMaker(), &js);
+    w.generated = There;
+    gThere = 0;
+    for (int k = 0; k < 4000 && !(w.view().now); ++k) {
+        Steps(w, home.p, Player(kAway), 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_NE(w.site(), nullptr);
+    const int64_t start = w.site()->totalUm();
+    while (!js.idle()) std::this_thread::yield();
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    {
+        DoNotFinish busy(js);
+        EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 0);
+        w.Step(home.p, Player(kAway), 0.025); // the ask is answered: nothing known
+        EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 0);
+    }
+    Steps(w, home.p, Player(kAway), 2);
+    EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 5 * kM3);
+    Steps(w, home.p, Player(kAway), 2);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    EXPECT_GE(5 * kM3 + w.site()->totalUm() + w.heldUm(), start);
+}
+
 TEST(S0Early, AFarTakeGetsNoMoreThanIsLeft) {
     FarLake f;
     EXPECT_EQ(FarTake(f.w, f.home.p, f.x, f.at, kPumpM, 1000 * kM3, 900), kDiscUm);

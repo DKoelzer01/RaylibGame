@@ -70,6 +70,7 @@
 #include "s0sites.h"
 #include "s0spot.h"
 
+#include <atomic>
 #include <raylib.h>
 #include <cstdint>
 #include <functional>
@@ -166,6 +167,14 @@ Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, flo
 // Old water a window took over (Receive) and then had no room for, um: the caller's to put back.
 struct Refused { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
 
+// (#5991) A saved region's site on its way for the far calls, made on a job
+struct FarLoad {
+    std::atomic<bool> done{ false }; // set last
+    std::shared_ptr<const s0sites::Site> site; // null: it cannot be read
+    float floorRadius = 0;
+    std::string why;
+};
+
 // (#5739) What the sidecar file (s0save.h) holds: every region the world has, visited since the load or not. A region's
 // water is its site's store (s0sites::Site::saveIo), so the window's place is not part of it.
 struct Stored {
@@ -178,10 +187,11 @@ struct Stored {
     uint64_t gen = 0;              // Region::gen at the save: with another the words are refused
     std::vector<uint8_t> words;    // the site's
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
-    // Not saved: `words` as the far take reads them while the region is not built (World::FarViews). floorRadius < 0: unreadable,
-    // and the far take and read know no water there
+    // Not saved: `words` as the far take reads them while the region is not built (World::FarViews), made by `load`. Until
+    // then, and for floorRadius < 0 (unreadable), the far take and read know no water there
     std::shared_ptr<const s0sites::Site> read;
     float floorRadius = 0;
+    std::shared_ptr<FarLoad> load;
 };
 struct Saved final : s0save::Site {
     struct Back { uint64_t body = 0; Vector3 at{}; int64_t um = 0; }; // Refused, body by netId
@@ -304,7 +314,8 @@ private:
     struct Point { float x, y, z; }; // region columns east and north, metres above the floor
 
     static bool Place(const Own& r, Vector3 local, Point& out); // false: the other side of the planet
-    // A region's water as a far call reads it: a built region's copy (own), else a saved region's site. Both null: unreadable
+    // A region's water as a far call reads it: a built region's copy (own), else a saved region's site. Both null:
+    // unreadable, or not loaded yet
     struct FarView {
         Own* own;
         const s0sites::Site* site;
@@ -313,15 +324,18 @@ private:
         int nx, ny;
     };
     // (#5991) A far take's disc: the columns a take of this reach at `local` sees, with their water. center: index of the view
-    // the disc is laid out on; -1: none, no columns
+    // the disc is laid out on; -1: none, no columns; -2: a column's generated water is on its way, nothing known
     struct FarCell { int view, i, j; int64_t um, surfUm; };
-    static int FarDisc(const std::vector<FarView>& views, Vector3 local, float reachM, std::vector<FarCell>& out);
+    int FarDisc(const std::vector<FarView>& views, Vector3 local, float reachM, std::vector<FarCell>& out) const;
     static bool Unreadable(const std::vector<FarView>& views, Vector3 local, float reachM);
     static bool Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out);
     // built or still in `kept`, of the regions a take of this reach at `local` can touch; the player's first
     std::vector<FarView> FarViews(const Planetoid& body, Vector3 local, float reachM);
-    // The column at `local`: stored in a region, else (false) the first region's generated one; um -1: no region holds it
-    static bool FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR);
+    bool FarReady(const FarView& v, int i, int j) const; // its column answers without sampling the source
+    // The column at `local`: 1: stored in a region. 0: not; with `generatedToo` the first region's generated one (um -1: no
+    // region holds it, or it was not asked). -1: that one is on its way
+    int FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo) const;
+    void LoadFar(const Planetoid& body, Stored& s); // (#5991) starts s.load, or takes what it made
     int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
     int64_t BookedNear(const Planetoid& body, Vector3 local, float reachM) const; // signed
     int64_t BookedNear(uint64_t body, uint64_t netId, Vector3 local, float reachM) const;

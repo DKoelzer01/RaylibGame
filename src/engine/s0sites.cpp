@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 namespace s0sites {
 namespace {
@@ -2144,17 +2145,45 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
-void GeneratedColumns::at(const ColumnSource& source, int layers, int i, int j, int64_t& um, int64_t& bedUm) {
-    const std::pair<int, int> key{ i / kChunk, j / kChunk };
-    auto it = chunks.find(key);
-    if (it == chunks.end()) {
-        if (chunks.size() >= 32) chunks.clear(); // (bounds the memory: a chunk is made again when asked)
-        it = chunks.emplace(key, std::vector<Column>((size_t)kChunk * kChunk)).first;
-        source.chunk(key.first, key.second, it->second.data());
+namespace {
+void SampleChunk(const ColumnSource& source, int cx, int cy, GeneratedColumns::Chunk& out) {
+    std::vector<Column> full((size_t)kChunk * kChunk);
+    source.chunk(cx, cy, full.data());
+    out.col.reserve(full.size());
+    for (const Column& c : full) out.col.emplace_back(c.bedUm, c.depthUm);
+    out.done.store(true);
+}
+} // namespace
+
+bool GeneratedColumns::ready(const std::shared_ptr<const ColumnSource>& source, int i, int j, JobSystem* js) {
+    const int cx = i / kChunk, cy = j / kChunk;
+    std::shared_ptr<Chunk>& c = chunks[{ cx, cy }];
+    if (c && c.use_count() == 1 && !c->done.load()) c.reset(); // the job was dropped unrun (JobSystem::clearQueued)
+    if (!c) {
+        c = std::make_shared<Chunk>();
+        if (js) {
+            js->submit(1.0f, [source, cx, cy, out = c] { SampleChunk(*source, cx, cy, *out); }, true);
+            return false; // the call that asks never gets it, however quick the worker is
+        }
+        SampleChunk(*source, cx, cy, *c);
     }
-    const Column& c = it->second[(size_t)(j % kChunk) * kChunk + i % kChunk];
-    bedUm = std::min(swe::SnapBedUm(c.bedUm, kCellUm), layers * kCellUm); // as outside()
-    um = c.depthUm > 0 ? std::max<int64_t>(0, c.bedUm + c.depthUm - bedUm) : 0;
+    return c->done.load();
+}
+
+void GeneratedColumns::at(const ColumnSource& source, int layers, int i, int j, int64_t& um, int64_t& bedUm) {
+    std::shared_ptr<Chunk>& c = chunks[{ i / kChunk, j / kChunk }];
+    if (!c || !c->done.load()) { // a new one: a job may still be writing the old
+        c = std::make_shared<Chunk>();
+        SampleChunk(source, i / kChunk, j / kChunk, *c);
+    }
+    const auto [bed, depth] = c->col[(size_t)(j % kChunk) * kChunk + i % kChunk];
+    bedUm = std::min(swe::SnapBedUm(bed, kCellUm), layers * kCellUm); // as outside()
+    um = depth > 0 ? std::max<int64_t>(0, (int64_t)bed + depth - bedUm) : 0;
+}
+
+void GeneratedColumns::wait() const {
+    for (const auto& [key, c] : chunks)
+        while (!c->done.load() && c.use_count() > 1) std::this_thread::yield();
 }
 
 bool Site::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
@@ -2163,8 +2192,13 @@ bool Site::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
         bedUm = loaded(i, j) ? trueUm[(size_t)(j - oy) * cfg.window + (i - ox)] : store.at(TileKey(i, j)).bed[TileCell(i, j)];
         return true;
     }
-    generated.at(*source, cfg.layers, i, j, um, bedUm);
+    generated->at(*source, cfg.layers, i, j, um, bedUm);
     return false;
+}
+
+bool FarCopy::holds(int i, int j) const {
+    const auto it = tiles.find(TileKey(i, j));
+    return it != tiles.end() && it->second->seen[TileCell(i, j)];
 }
 
 bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
@@ -2173,7 +2207,7 @@ bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
         bedUm = it->second->bed[TileCell(i, j)];
         return true;
     }
-    generated.at(*source, layers, i, j, um, bedUm);
+    generated->at(*source, layers, i, j, um, bedUm);
     return false;
 }
 
@@ -2181,7 +2215,7 @@ int64_t Site::takeFar(int i, int j, int64_t um) {
     if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return 0;
     if (!loaded(i, j) && !stored(i, j)) {
         int64_t has = 0, bed = 0;
-        generated.at(*source, cfg.layers, i, j, has, bed);
+        generated->at(*source, cfg.layers, i, j, has, bed);
         Tile& t = store[TileKey(i, j)];
         const int c = TileCell(i, j);
         t.um[c] = has;
