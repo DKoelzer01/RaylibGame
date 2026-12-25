@@ -187,15 +187,51 @@ out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
 check "next prints 1 (oldest deciding non-green)" "1" "$out"
 check "next exits 0 for oldest deciding non-green" "0" "$rc"
 
-# (b) No baseline, runs.txt empty: five greens on c3 -> next 0, ready 1.
+# (b) No baseline, runs.txt empty: five greens on c3 -> ready 0, next exits 1.
 WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
 make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
 : >"$FAKE_GH_DIR/runs.txt"
 for k in 0 1 2 3 4; do seed_status "$c3" "self-hosted/fifth-$k" "success"; done
 out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
-check "next prints 0 with no baseline and empty runs" "0" "$out"
+check "next exits 1 with no baseline and empty runs" "1" "$rc"
 bash "$SCRIPT" ready "$c3"; rc=$?
-check "ready exits 1 with no baseline and empty runs" "1" "$rc"
+check "ready exits 0 with no baseline and empty runs" "0" "$rc"
+
+# Runs list only c1,c2: all five green on c2, fifth-0 failure on head c3
+# -> ready 1 (c2 greens count, but head failure decides for fifth 0).
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+seed_runs "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+for k in 0 1 2 3 4; do seed_status "$c2" "self-hosted/fifth-$k" "success"; done
+seed_status "$c3" "self-hosted/fifth-0" "failure"
+bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready exits 1 with fifth-0 failure on head and greens on c2" "1" "$rc"
+
+# Runs list only c1,c2: fifths 0-3 green on c2 and fifth-4 green on head
+# c3 -> ready 0 (target sha counts without a run_created entry).
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+seed_runs "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+for k in 0 1 2 3; do seed_status "$c2" "self-hosted/fifth-$k" "success"; done
+seed_status "$c3" "self-hosted/fifth-4" "success"
+bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready exits 0 with fifths 0-3 on c2 and fifth-4 on head" "0" "$rc"
+
+# No baseline: greens on c3, then a main.cpp change on a new head -> ready 0
+# (not stale) and summary reports the ALL-mapped change.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+for k in 0 1 2 3 4; do seed_status "$c3" "self-hosted/fifth-$k" "success"; done
+mkdir -p src/space
+printf 'int main() {}\n' >src/space/main.cpp && git add src/space/main.cpp && git commit -qm "main.cpp change"
+head_sha=$(git rev-parse HEAD)
+seed_runs "$c3 2026-01-03T00:00:00Z"
+summary="$WORK/summary.txt"; : >"$summary"
+GITHUB_STEP_SUMMARY="$summary" bash "$SCRIPT" ready "$head_sha"; rc=$?
+check "ready exits 0 after main.cpp change with greens on c3" "0" "$rc"
+if ! grep -qF "1 changes mapped to ALL since fifth 0's green" "$summary"; then
+    printf 'FAIL: summary missing ALL-change line (got: %s)\n' "$(cat "$summary")" >&2; failures=$((failures + 1))
+fi
 
 # (c) 300+ commits, baseline on oldest, five fifths green on HEAD, runs
 # lists only HEAD and baseline: next exits 1 with <100 gh calls.

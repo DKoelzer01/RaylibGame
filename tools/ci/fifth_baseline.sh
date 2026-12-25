@@ -17,7 +17,7 @@ collect() {
     local -A pos_of run_created fetched
     local baseline="" oldest=""
     local -A statuses
-    local out line pattern rest t file
+    local out line pattern rest t file green_commit="" n
     local -a map_lines
 
     out=$(git rev-list --first-parent "$sha") || return 1
@@ -51,6 +51,7 @@ collect() {
         git merge-base --is-ancestor "$head" "$sha" || continue
         ancestor_heads+=("$head")
     done
+    case " ${ancestor_heads[*]:-} " in *" $sha "*) ;; *) ancestor_heads+=("$sha") ;; esac
     for head in "${ancestor_heads[@]}"; do
         statuses[$head]=$(fetch_statuses "$head") || return 1
         fetched[$head]=1
@@ -80,8 +81,9 @@ collect() {
             POS[$k]=$i
             if [ "$first_state" = "success" ]; then
                 if [ -z "$baseline" ]; then
-                    # No baseline: only runs from the oldest listed run on count.
-                    if [ -n "${run_created[$commit]:-}" ] && [[ "${run_created[$commit]}" > "$oldest" || "${run_created[$commit]}" = "$oldest" ]]; then
+                    # No baseline: the target sha always counts; other heads
+                    # need a run_created entry at or after the oldest run.
+                    if [ "$commit" = "$sha" ] || { [ -n "${run_created[$commit]:-}" ] && [[ "${run_created[$commit]}" > "$oldest" || "${run_created[$commit]}" = "$oldest" ]]; }; then
                         GREEN[$k]=1
                     fi
                 else
@@ -94,49 +96,103 @@ collect() {
             break
         done
     done
+    # Report ALL-mapped changes since a no-baseline green, when not stale.
+    if [ -z "$baseline" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        for k in 0 1 2 3 4; do
+            [ "${GREEN[$k]}" -eq 1 ] || continue
+            # Find the green commit for this fifth (first success before any
+            # deciding status, as decided above).
+            green_commit=""
+            for ((i = 0; i < ${#commits[@]}; i++)); do
+                commit=${commits[i]}
+                [ -n "${fetched[$commit]:-}" ] || continue
+                first_state=$(printf '%s\n' "${statuses[$commit]}" | awk -v ctx="self-hosted/fifth-$k" '$1 == ctx { print $2; exit }')
+                [ -n "$first_state" ] || continue
+                [ "$first_state" = "success" ] && green_commit="$commit"
+                break
+            done
+            [ -n "$green_commit" ] || continue
+            n=$(count_all_changes "$green_commit" "$sha") || continue
+            [ "$n" -gt 0 ] && printf '%s changes mapped to ALL since fifth %s'\''s green\n' "$n" "$k" >> "$GITHUB_STEP_SUMMARY"
+        done
+    fi
     return 0
 }
 
-# Return 0 if $1..$2 changed a file whose scenario targets include ALL.
+# Return 0 if $1..$2 changed a file matching a pattern in
+# fifth_stale_files.txt (one extended regex per line).
 is_stale() {
-    local green="$1" sha="$2" map_file
-    map_file="$(dirname "$0")/scenario_map.txt"
-    [ -f "$map_file" ] || return 1
-    local -a changed map_lines targets
-    local out line pattern rest t file has_all
+    local green="$1" sha="$2" stale_file
+    stale_file="$(dirname "$0")/fifth_stale_files.txt"
+    [ -f "$stale_file" ] || return 1
+    local -a changed
+    local out line pattern file
     out=$(git diff --name-only "$green" "$sha") || return 1
     changed=()
     while IFS= read -r line; do
         [ -n "$line" ] && changed+=("$line")
     done <<< "$out"
+    while IFS= read -r pattern; do
+        case "$pattern" in ''|'#'*) continue ;; esac
+        for file in "${changed[@]}"; do
+            [[ "$file" =~ $pattern ]] && return 0
+        done
+    done < "$stale_file"
+    return 1
+}
+
+# Print the count of first-parent commits in $1..$2 (exclusive of $1)
+# touching a file matching a scenario_map.txt pattern whose targets
+# include ALL or MAIN (MAIN expands to ALL in ci_plan.sh).
+count_all_changes() {
+    local green="$1" sha="$2" map_file
+    map_file="$(dirname "$0")/scenario_map.txt"
+    [ -f "$map_file" ] || return 1
+    local -a commits map_lines targets changed
+    local out line pattern rest t file count=0 c has_all
+    out=$(git rev-list --first-parent --reverse "$green..$sha") || return 1
+    commits=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && commits+=("$line")
+    done <<< "$out"
     map_lines=()
     while IFS= read -r line; do
         map_lines+=("$line")
     done < "$map_file"
-    for line in "${map_lines[@]}"; do
-        case "$line" in ''|'#'*) continue ;; esac
-        pattern="${line%% | *}"
-        rest="${line#* | }"
-        [ "$rest" = "$line" ] && continue
-        for file in "${changed[@]}"; do
-            [[ "$file" =~ $pattern ]] || continue
-            has_all=0
-            local IFS=','
-            # shellcheck disable=SC2206
-            targets=($rest)
-            unset IFS
-            for t in "${targets[@]}"; do
-                t="${t#"${t%%[![:space:]]*}"}"
-                t="${t%"${t##*[![:space:]]}"}"
-                if [ "$t" = "ALL" ]; then
-                    has_all=1
-                    break
+    for c in "${commits[@]}"; do
+        out=$(git diff-tree --no-commit-id --name-only -r "$c") || return 1
+        changed=()
+        while IFS= read -r line; do
+            [ -n "$line" ] && changed+=("$line")
+        done <<< "$out"
+        for line in "${map_lines[@]}"; do
+            case "$line" in ''|'#'*) continue ;; esac
+            pattern="${line%% | *}"
+            rest="${line#* | }"
+            [ "$rest" = "$line" ] && continue
+            for file in "${changed[@]}"; do
+                [[ "$file" =~ $pattern ]] || continue
+                has_all=0
+                local IFS=','
+                # shellcheck disable=SC2206
+                targets=($rest)
+                unset IFS
+                for t in "${targets[@]}"; do
+                    t="${t#"${t%%[![:space:]]*}"}"
+                    t="${t%"${t##*[![:space:]]}"}"
+                    if [ "$t" = "ALL" ] || [ "$t" = "MAIN" ]; then
+                        has_all=1
+                        break
+                    fi
+                done
+                if [ "$has_all" -eq 1 ]; then
+                    count=$((count + 1))
+                    break 3
                 fi
             done
-            [ "$has_all" -eq 1 ] && return 0
         done
     done
-    return 1
+    printf '%s\n' "$count"
 }
 
 record() {
