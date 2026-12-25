@@ -68,6 +68,9 @@ class GameTimingSynthetic(unittest.TestCase):
             proc = _run([rbmconvert, gguf, model])
             self.assertEqual(proc.returncode, 0, proc.stderr)
             proc = _run([llmrun, "game-timing", model])
+        header = [l for l in proc.stdout.splitlines() if l.startswith("game-timing base_only=1")]
+        self.assertTrue(header, proc.stdout)
+        self.assertEqual(_fields(header[0]).get("inputs"), "game", header[0])
         lines = [l for l in proc.stdout.splitlines() if l.startswith("game-timing mode=")]
         self.assertTrue(lines, "no result line; stdout=%r stderr=%r" % (proc.stdout, proc.stderr))
         fields = _fields(lines[0])
@@ -102,8 +105,11 @@ class GameTimingConvKvResident(unittest.TestCase):
             env = dict(os.environ)
             env["RAYLIBGAME_LLM_CONV_KV"] = "1"
             env["RAYLIBGAME_LLM_PREFIX"] = "1"
-            proc = _run([llmrun, "game-timing", model, "--runs", "2"], env=env)
+            proc = _run([llmrun, "game-timing", model, "--runs", "2", "--short-inputs"], env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        header = [l for l in proc.stdout.splitlines() if l.startswith("game-timing base_only=1")]
+        self.assertTrue(header, proc.stdout)
+        self.assertEqual(_fields(header[0]).get("inputs"), "short", header[0])
         out_lines = proc.stdout.splitlines()
         conv_lines = [l for l in out_lines if l.startswith("game-timing mode=conv")]
         self.assertGreaterEqual(len(conv_lines), 8, proc.stdout)

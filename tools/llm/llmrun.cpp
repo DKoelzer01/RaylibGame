@@ -54,7 +54,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
     std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--adapter <a.rba>] [--prefill tokens|batched|both]\n");
-    std::fprintf(stderr, "       llmrun game-timing <model.rbm> [--runs N=1] | llmrun game-timing --dry (base model only; no adapter option)\n");
+    std::fprintf(stderr, "       llmrun game-timing <model.rbm> [--runs N=1] [--short-inputs] | llmrun game-timing --dry (base model only; no adapter option)\n");
     std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
@@ -1373,12 +1373,16 @@ static uint64_t ResidentMib() {
 // Trader_PlanTalk/Trader_BuildTalkRequest cannot be called. This mirrors only the base-model request
 // (Trader_BuildTalkRequest minus the adapter fields) on engine APIs. One-shot turn 1, then, when
 // conv_kv is enabled, fresh ConvKv turns 1 and 2, each a fresh single-user-message request.
-int GameTiming(const std::string& path, size_t runs, bool dry) {
+int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs = false) {
     TraderTalkResult r;
-    // Single-letter fields and short lines: the byte-level fixture tokenizer makes every byte a token, so
-    // the real 200 own-position ConvKv cap (kLlmConvKvLimit) only fits with a short persona and player lines.
-    r.action = "talk"; r.tier = "neutral"; r.tone = "plain"; r.name = "O"; r.trade = "t";
-    r.temper = "c"; r.speech = "p"; r.place = "m"; r.time = "a";
+    // Short mode only: the byte-level fixture tokenizer makes every byte a token, so the real 200
+    // own-position ConvKv cap (kLlmConvKvLimit) only fits with a short persona and player lines.
+    r.action = "talk"; r.tier = "neutral"; r.tone = "plain";
+    if (shortInputs) {
+        r.name = "O"; r.trade = "t"; r.temper = "c"; r.speech = "p"; r.place = "m"; r.time = "a";
+    } else {
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
+    }
     r.sells = {"egg"}; r.buys = {"shears"};
     const std::string sharedPrefix = Trader_TalkSharedPrefix();
     const uint32_t maxNew = kTraderTalkMaxTokens;
@@ -1407,7 +1411,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
     std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
     LlmSampler sampler; Samp_Seed(&sampler, 0);
     LlmPrefixCache prefixes;
-    std::printf("game-timing base_only=1 conv_kv=%d pool=%d\n", convKv ? 1 : 0, pool != nullptr ? 1 : 0);
+    std::printf("game-timing base_only=1 inputs=%s conv_kv=%d pool=%d\n", shortInputs ? "short" : "game", convKv ? 1 : 0, pool != nullptr ? 1 : 0);
     if (convKv) std::printf("resident_mib=%llu phase=before\n", static_cast<unsigned long long>(ResidentMib()));
     auto prefixFor = [&](const std::string& persona, const std::vector<int32_t>& all,
                          std::shared_ptr<const LlmKvPrefix>* prefix, std::vector<int32_t>* ids) -> bool {
@@ -1502,10 +1506,12 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
         if (doRun("one-shot", 1, run, "What is your best price?", nullptr, -1) != 0) return 1;
         if (convKv) {
             for (ConvKv& conv : keptConvs) conv = ConvKv{};  // fresh turn 1 each run
+            const std::string convTurn1 = shortInputs ? "Hi?" : "What is your best price?";
+            const std::string convTurn2 = shortInputs ? "Ok?" : "What do you sell?";
             for (size_t ci = 0; ci < keptConvs.size(); ++ci) {
                 ConvKv& conv = keptConvs[ci];
-                if (doRun("conv", 1, run, "Hi?", &conv, static_cast<int>(ci)) != 0) return 1;
-                if (doRun("conv", 2, run, "Ok?", &conv, static_cast<int>(ci)) != 0) return 1;
+                if (doRun("conv", 1, run, convTurn1, &conv, static_cast<int>(ci)) != 0) return 1;
+                if (doRun("conv", 2, run, convTurn2, &conv, static_cast<int>(ci)) != 0) return 1;
             }
         }
     }
@@ -1813,14 +1819,18 @@ int main(int argc, char** argv) {
         }
         if (argc < 3) { Usage(); return 2; }
         size_t runs = 1;
+        bool shortInputs = false;
         int i = 3;
         while (i < argc) {
             if (std::strcmp(argv[i], "--runs") == 0) {
                 if (i + 1 >= argc || !ParseSize(argv[i + 1], &runs)) { Usage(); return 2; }
                 i += 2;
+            } else if (std::strcmp(argv[i], "--short-inputs") == 0) {
+                shortInputs = true;
+                i += 1;
             } else { Usage(); return 2; }
         }
-        return GameTiming(argv[2], runs, false);
+        return GameTiming(argv[2], runs, false, shortInputs);
     }
     if (cmd == "serve-bench") {
         if (argc < 3) { Usage(); return 2; }
