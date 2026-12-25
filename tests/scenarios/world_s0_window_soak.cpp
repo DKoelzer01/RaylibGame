@@ -38,13 +38,12 @@ bool gHaveAnchor = false;
 
 struct State {
     bool started = false;
-    int64_t startTick = 0, lastMoveTick = 0;
-    float destX = 160.5f;
+    int64_t startTick = 0, lastMoveTick = 0, lastActualMoveTick = 0, maxGapTicks = 0;
     bool pending = false;
     int pendingMoves = 0, pendingOrigin = 0, movesSeen = 0;
     int lastMoves = -1, lastOriginX = -1, lastOriginY = -1; // last seen, for moves the test did not request
-    int reqOriginX = -1, reqOriginY = -1; float reqDestX = -1.0f; // origin and destination of the last request
     double fast = 0.0;
+    bool gapReported = false;
     uint64_t firstHash = 0;
     bool haveFirstHash = false;
 } S;
@@ -118,7 +117,7 @@ SCENARIO("world/s0-window-soak") {
         const s0sites::Site* site = w ? w->site() : nullptr;
         if (!w || !w->view().now || !site || !site->window()) return false;
         const int64_t tick = w->view().now->tick;
-        if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
+        if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastActualMoveTick = tick; S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
         Speeds(*site->window());
         const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
         if (site->moves() != S.lastMoves || site->originX() != S.lastOriginX || site->originY() != S.lastOriginY) {
@@ -126,7 +125,8 @@ SCENARIO("world/s0-window-soak") {
             S.movesSeen += std::max(1, site->moves() - S.lastMoves);
             S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY();
             S.pending = false; S.lastMoveTick = tick;
-            S.destX = S.destX == 0.5f ? 160.5f : 0.5f; // next target is the other end, whatever made this move land
+            S.maxGapTicks = std::max(S.maxGapTicks, tick - S.lastActualMoveTick);
+            S.lastActualMoveTick = tick;
             c.note(TextFormat("move %d%s: origin=(%d,%d) moves=%d, sim %.2f min, total %lld um (%.3f m^3), mass error %lld um, worst move error %lld um, hash %016llx, saved hash %016llx, fastest %.2f m/s",
                               S.movesSeen, wasPending ? "" : " (unrequested)", site->originX(), site->originY(), site->moves(),
                               (double)(tick - S.startTick) / 2400.0, (long long)site->totalUm(), (double)site->totalUm() * 1e-6,
@@ -139,15 +139,22 @@ SCENARIO("world/s0-window-soak") {
             else c.check("savedHash equals the first move's", site->savedHash() == S.firstHash,
                          TextFormat("first %016llx, now %016llx", (unsigned long long)S.firstHash, (unsigned long long)site->savedHash()));
         }
-        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want
-            && !(S.reqDestX == S.destX && site->originX() == S.reqOriginX && site->originY() == S.reqOriginY)) {
-            player.placeAt(c.world, *c.body, c.body->toWorld(At(c, S.destX, 0.5f, 7.0f)));
-            S.reqDestX = S.destX; S.reqOriginX = site->originX(); S.reqOriginY = site->originY();
+        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want) {
+            // Target is derived from the current origin, never from the last request: 464 is the midpoint
+            // of the two observed origins (384 and 544), so the target always differs from the current one,
+            // and a request that produced no move (or an unrequested move) cannot deadlock the next request.
+            const float destX = site->originX() < 464 ? 160.5f : 0.5f;
+            player.placeAt(c.world, *c.body, c.body->toWorld(At(c, destX, 0.5f, 7.0f)));
             S.pending = true;
             S.pendingMoves = site->moves();
             S.pendingOrigin = site->originX();
             S.lastMoveTick = tick;
-            c.note(TextFormat("request move to x=%.1f: origin=(%d,%d) moves=%d", (double)S.destX, site->originX(), site->originY(), site->moves()));
+            c.note(TextFormat("request move to x=%.1f: origin=(%d,%d) moves=%d", (double)destX, site->originX(), site->originY(), site->moves()));
+        }
+        if (!S.gapReported && tick - S.startTick > 4800 && tick - S.lastActualMoveTick > 4800) {
+            S.gapReported = true;
+            c.check("no gap over 2 sim minutes without a move", false,
+                    TextFormat("%lld ticks since the last move, %lld ticks since the start", (long long)(tick - S.lastActualMoveTick), (long long)(tick - S.startTick)));
         }
         if (S.pending && tick - S.lastMoveTick > 800) {
             const char* diag = TextFormat("move timeout after %lld ticks: building=%d lastSettleTicks=%d unsteadyBuilds=%d staleBuilds=%d moves=%d origin=(%d,%d) pendingOrigin=%d (steady/late/badX/badY/pending target: no accessor)",
@@ -159,6 +166,10 @@ SCENARIO("world/s0-window-soak") {
         }
         if (tick - S.startTick >= want) {
             c.check("at least two moves", S.movesSeen >= 2, std::to_string(S.movesSeen));
+            c.check("at least 0.5 moves per sim minute", (int64_t)S.movesSeen * 4800 >= tick - S.startTick,
+                    TextFormat("%d moves in %lld ticks", S.movesSeen, (long long)(tick - S.startTick)));
+            c.check("no gap over 2 sim minutes without a move", S.maxGapTicks <= 4800 && tick - S.lastActualMoveTick <= 4800,
+                    TextFormat("worst gap %lld ticks, %lld ticks since the last move", (long long)S.maxGapTicks, (long long)(tick - S.lastActualMoveTick)));
             c.check("mass exact at the end", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
             c.check("no move lost mass at the end", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike at the end", S.fast < 20.0, std::to_string(S.fast));
