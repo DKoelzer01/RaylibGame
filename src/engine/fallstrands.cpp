@@ -49,7 +49,28 @@ Path Resample(const std::vector<Point>& line) {
 
 } // namespace
 
-std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed) {
+void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t tick) {
+    const auto moved = [&](uint32_t key, uint32_t& to) {
+        const int i = (int)(key & 0x3fffu) - di, j = (int)(key >> 14 & 0x3fffu) - dj, face = (int)(key >> 28);
+        if (i < 0 || j < 0 || i >= nx || j >= ny) return false;
+        to = LipKey(i, j, face);
+        return true;
+    };
+    Landed out;
+    for (auto& [key, fall] : landed) {
+        uint32_t to = 0;
+        bool keep = fall.tick <= tick && moved(key, to);
+        for (uint32_t& lip : fall.lips) keep = keep && moved(lip, lip);
+        if (!keep) continue;
+        const float shift = (AlongY((uint8_t)(key >> 28)) ? di : dj) * cellM; // the path's flow is along the face's axis
+        for (Point& p : fall.path) p.flow -= shift;
+        out[to] = std::move(fall);
+    }
+    landed = std::move(out);
+}
+
+std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
+                         const std::vector<uint8_t>* only) {
     // water is drawn as drawn ground plus depth: what that adds to a height over the solver's bed of column (i, j)
     const auto lift = [&](int i, int j) {
         const s0snap::Column& c = s.at(i, j);
@@ -107,10 +128,13 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             const float footZ = std::min(edgeZ, landZ);
             if (line.empty()) line.push_back({ faceAt - sign * kOverlapM, lipZ - LipBend(kOverlapM, d->lipDepthM, s.cellM) });
             line.push_back({ faceAt, edgeZ });
+            const s0snap::Drop* n = Next(*d); // the foot goes no further out than the next step's lip
+            const float room = n ? sign * (((alongY ? n->i : n->j) + (sign > 0 ? 1 : 0)) * s.cellM - faceAt) : kWallRun * s.cellM;
             for (int a = 1; a <= kArc; ++a) {
                 const float fall = (edgeZ - footZ) * a / kArc;
-                const float lean = std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
-                line.push_back({ faceAt + sign * lean, edgeZ - fall });
+                const float thrown = std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
+                const float lean = thrown * (1.0f - (float)a / kArc) + kWallRun * s.cellM * a / kArc; // out over the ground
+                line.push_back({ faceAt + sign * std::min(lean, room), edgeZ - fall });
             }
             last = d;
         }
@@ -118,6 +142,7 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
         if (AtBottom(*last)) now[key] = { s.tick, Resample(line), lips };
         else if (was != landed.end() && s.tick - was->second.tick <= kHoldTicks) now[key] = was->second;
         else continue;
+        if (only && !(*only)[(size_t)top->j * s.nx + top->i]) continue; // not drawn, but still landed
         const Path& path = now[key].path;
         const s0snap::Column& water = s.at(top->i, top->j);
         chains.push_back({ top->face, alongY ? top->j : top->i, alongY ? top->i : top->j, path[0].z, path,
@@ -269,9 +294,23 @@ TEST(FallStrands, TheSheetStartsBehindTheLipAndEndsOnThePool) {
     const float top = s.drop[0].lipBedM + s.drop[0].lipDepthM;
     EXPECT_FLOAT_EQ(sh.v[0].z, top - fallstrands::LipBend(fallstrands::kOverlapM, s.drop[0].lipDepthM, s.cellM));
     EXPECT_FLOAT_EQ(sh.foot.z, s.drop[0].landM);
-    EXPECT_GE(sh.foot.x, 80.0f - fallstrands::kMaxLeanM - 1e-5f);
+    EXPECT_NEAR(sh.foot.x, 80.0f - fallstrands::kWallRun, 1e-4f);
     EXPECT_NEAR(sh.dropM, sh.v[0].z - sh.foot.z, 0.05f);
     for (int r = 1; r <= fallstrands::kRows; ++r) EXPECT_GE(sh.fallen[r * 14], sh.fallen[(r - 1) * 14]) << r;
+}
+
+// (#5985) The drawn ground slopes out about a column from the face: the sheet stays over it all the way down.
+TEST(FallStrands, TheSheetStandsOutOverTheGroundsSlope) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // flowing west over x = 80
+    for (float speed : { 0.0f, 4.0f }) {
+        for (s0snap::Drop& d : s.drop) d.lipSpeed = speed;
+        const fallstrands::Sheet sh = Fresh(s).at(0);
+        const float top = sh.v[(size_t)sh.faces + 1].z;
+        for (int r = 2; r <= fallstrands::kRows; ++r) {
+            const fallstrands::Vertex& v = sh.v[(size_t)r * (sh.faces + 1)];
+            EXPECT_GE(80.0f - v.x, (top - v.z) / (top - sh.foot.z) - 1e-3f) << speed << " " << r; // a column over the fall
+        }
+    }
 }
 
 TEST(FallStrands, TheLipBendsDownOverTheLastMetres) {
@@ -310,11 +349,11 @@ TEST(FallStrands, TwoStepsAreOneSheetWithNoGap) {
     EXPECT_FLOAT_EQ(sh.v[0].z, 10.5f - fallstrands::LipBend(fallstrands::kOverlapM, 0.5f, 1.0f));
     EXPECT_FLOAT_EQ(sh.foot.z, 2.0f);
     EXPECT_NEAR(sh.dropM, 10.5f - 2.0f, 0.2f);
-    bool onStep = false;
+    bool onStep = false; // two rows running along the step, between its lip's edge and its water
     for (int r = 1; r <= fallstrands::kRows; ++r) {
         const fallstrands::Vertex &a = sh.v[(r - 1) * 4], &b = sh.v[r * 4];
         EXPECT_LT(std::hypot(b.x - a.x, b.z - a.z), 1.0f) << r; // unbroken
-        onStep |= std::fabs(b.z - 6.3f) < 0.05f;
+        onStep |= std::min(a.z, b.z) > 6.1f && std::max(a.z, b.z) < 6.35f;
     }
     EXPECT_TRUE(onStep);
 }
@@ -349,6 +388,26 @@ TEST(FallStrands, LandedStaysOverAShortGapAndADryFallGoesAtOnce) {
     s.drop.clear(); // the lip dries
     EXPECT_TRUE(fallstrands::Build(s, {}, landed).empty());
     EXPECT_TRUE(landed.empty());
+}
+
+// (#5985) The walking window moves: a held fall stays where it is on the planet, one whose lip left the box goes.
+TEST(FallStrands, AHeldFallMovesWithTheBox) {
+    s0snap::Snapshot s = TwoSteps();
+    for (int j = 0; j < 3; ++j) AddDrop(s, 8, j);
+    fallstrands::Landed landed;
+    s.tick = 100;
+    const auto was = fallstrands::Build(s, {}, landed);
+    ASSERT_EQ(was.size(), 1u);
+    fallstrands::Landed moved = landed;
+    fallstrands::Move(moved, 3, 1, s.cellM, s.nx, s.ny, 101);
+    ASSERT_EQ(moved.size(), 2u); // row 0 left the box
+    const fallstrands::Fall &a = landed.at(fallstrands::LipKey(10, 1, s0snap::kWest)), &b = moved.at(fallstrands::LipKey(7, 0, s0snap::kWest));
+    EXPECT_FLOAT_EQ(b.path[1].flow, a.path[1].flow - 3.0f * s.cellM);
+    EXPECT_FLOAT_EQ(b.path[1].z, a.path[1].z);
+    ASSERT_EQ(b.lips.size(), a.lips.size());
+    EXPECT_EQ(b.lips.front(), fallstrands::LipKey(7, 0, s0snap::kWest));
+    fallstrands::Move(moved, 0, 0, s.cellM, s.nx, s.ny, 99); // ticks restarted
+    EXPECT_TRUE(moved.empty());
 }
 
 TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {
