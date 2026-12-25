@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -693,6 +694,15 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             if (top[0].z - low[0] < 1e-3f && top[1].z - low[1] < 1e-3f) continue; // the other side draws it, or none
             Vertex v[4] = { top[0], top[1], top[0], top[1] };
             for (int k = 0; k < 2; ++k) v[2 + k].z = std::min(top[k].z, low[k]);
+            if (getenv("DBG6024") && !Wet(s.col[q]) && Wet(s.col[o]) && (top[0].z - low[0] > 0.02f || top[1].z - low[1] > 0.02f)) {
+                fprintf(stderr, "DBG q %d %d f%d top %.2f %.2f low %.2f %.2f lvl %.2f %.2f part %.2f g %.2f %.2f |", i, j, f, top[0].z, top[1].z, low[0], low[1], level[q], level[o], part[o], out.ground[q], out.ground[o]);
+                for (int b = -1; b <= 1; ++b)
+                    for (int a2 = -1; a2 <= 1; ++a2) {
+                        const size_t n = (size_t)(j + b) * nx + i + a2;
+                        fprintf(stderr, " %d,%d:%.2f/%.2f/%.2f", a2, b, level[n], out.ground[n], part[n]);
+                    }
+                fprintf(stderr, "\n");
+            }
             for (Vertex& w : v) { w.nx = (float)face.di; w.ny = (float)face.dj; w.nz = 0; }
             for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(v[k]);
             ++n;
