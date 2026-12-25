@@ -92,13 +92,12 @@ inline void Rivers(const Tile& t) {
         // sideways wear: ground beside a river is brought down to what its rock can stand above the water, one ring a pass
         for (int pass = 0; pass < t.set[3]; ++pass) {
             std::vector<int32_t> a(h, h + N);
-            std::vector<int64_t> wide(area);
             t.par(N, [&](size_t c) {
                 const int x = (int)(c % W), y = (int)(c / W);
                 if (x == 0 || y == 0 || x == W - 1 || y == D - 1) return;
                 for (int k = 0; k < 8; ++k) {
                     const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
-                    if (wide[o] < 4000000) continue; // 4 km2 and more
+                    if (area[o] < 4000000) continue; // 4 km2 and more
                     const int64_t stand = a[o] + dist[k] * t.cell * RockHard(bed[c], thick[c], a[c]) / 2000; // mm
                     if (stand < h[c]) h[c] = (int32_t)stand;
                 }
