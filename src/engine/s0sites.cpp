@@ -475,10 +475,16 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 auto& most = *std::max_element(std::begin(tile), std::end(tile), [](const auto& x, const auto& y) { return x.size() < y.size(); });
                 if (most.empty() || gain < 1000000) continue; // under 1 l/s
                 gained += gain;
+                fprintf(stderr, "S0DIAG window %d %d block %d %d raw %.6f m^3/s columns %d\n", ox, oy, bx, by, gain * 1e-9, (int)most.size());
                 gains.push_back({ gain, std::move(most) });
             }
         // the cross-sections of a bend overlap or leave gaps: their sum is off by some percent
         const bool fit = leaving == 1 && outflow > edgeIn; // edgeIn: the edges alone
+        {
+            int64_t heads = 0;
+            for (size_t k = edgeSrcs; k < b.srcs.size(); ++k) heads += b.srcs[k].rate;
+            fprintf(stderr, "S0DIAG window %d %d fit %d leaving %d outflow %.6f edgeIn %.6f headIn %.6f (srcs %.6f) rawGains %.6f m^3/s\n", ox, oy, (int)fit, leaving, outflow * 1e-9, edgeIn * 1e-9, headIn * 1e-9, heads * 1e-9, gained * 1e-9);
+        }
         for (const Gain& g : gains) {
             const int64_t all = fit ? (int64_t)((__int128)g.rate * (outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
             for (int64_t k = 0; k < n; ++k)
