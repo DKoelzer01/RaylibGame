@@ -115,6 +115,15 @@ _KNOWN_WORDS = frozenset(
     | {"build", "me", "please", "want", "with", "for", "and", "the", "a", "an", "i", "need",
        "make", "room", "pointed", "lots", "decoration", "eight", "actually", "sorry", "change",
        "storeys", "storey", "budget", "wear", "new", "worn", "ruined", "old", "weathered", "brand"})
+_CORRECT_WORDS = frozenset(
+    set(FIELD_ORDER)
+    | {"purpose", "culture", "style", "synonyms", "purposes", "sizes", "roofs", "storey", "decoration"}
+    | set(PURPOSES) | set(SIZES) | set(DECOR)
+    | {v for values in ROOFS.values() for v in values}
+    | {v for values in WINDOWS.values() for v in values}
+    | set(tg.NUMBERS) | {"one"}
+    | {"new", "worn", "weathered", "old", "ruined", "brand"}
+    | set(_KNOWN_WORDS) | set(_COMMON_WORDS) | set(_TYPO_OK))
 
 
 def _levenshtein(a, b):
@@ -204,7 +213,7 @@ def _style_fault(case, sentence):
             targets.add("decoration")
         targets |= set(_KNOWN_WORDS) | set(_COMMON_WORDS)
         for t in tokens:
-            if len(t) < 3 or t in targets or t in _TYPO_OK:
+            if len(t) < 3 or t in targets or t in _CORRECT_WORDS:
                 continue
             if any(len(w) >= 4 and 1 <= _levenshtein(t, w) <= 2 for w in targets):
                 return ""

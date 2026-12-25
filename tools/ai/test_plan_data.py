@@ -109,6 +109,8 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(typo, "a budjet for a house please", empty, empty), "")
         self.assertEqual(pd.check(typo, "Plese build a house", empty, empty), "")
         self.assertEqual(pd.check(typo, "a house wih a gable roof please", empty, empty), "")
+        self.assertEqual(pd.check({"purpose": "house", "roof": "gable", "style": "typos"},
+                                  "a house with a gable roof please", empty, empty), "no typo")
         gable = {"purpose": "house", "roof": "gable", "style": "plain"}
         self.assertEqual(pd.check(gable, "a pointed gable roof please", empty, empty), "pointed roof")
         self.assertEqual(pd.check(gable, "pointed roofs please", empty, empty), "pointed roof")
