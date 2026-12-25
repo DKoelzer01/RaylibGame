@@ -19,7 +19,7 @@
 
 namespace s0save {
 
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3; // 3: only the columns that differ from the generated (#6244)
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.

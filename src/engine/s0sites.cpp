@@ -198,11 +198,12 @@ Site::~Site() { // a build still running owns all it touches; it need not settle
 }
 
 // Runs on a job: reads the source and nothing of the site's.
-Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known,
+Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& asked,
                         const std::vector<int64_t>& above, const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
                         const std::atomic<bool>* stop) {
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
+    std::vector<Known> known = asked; // (#6244) the plain ones get their total below
     std::vector<Column> col((size_t)W * W);
     std::vector<ExtraRock> extra; // the window's (q: window column)
     // (#6047) the columns round the window too, those in the region
@@ -511,6 +512,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
 
     swe::Terrain3 rock(W, W, cfg.layers);
     b.genUm.assign((size_t)W * W, 0);
+    b.plainUm.assign((size_t)W * W, -1);
     b.trueUm.assign((size_t)W * W, 0);
     b.topUm.assign((size_t)W * W, 0);
     b.ground.assign((size_t)W * W, {});
@@ -538,7 +540,12 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (lid < cfg.layers) lids[q] = lid * kCellUm;
         // the solver's bed is up to 1/8 cell off the true one: keep the LEVEL, so a lake starts at rest
         if (c.depthUm > 0) b.genUm[q] = std::max<int64_t>(0, c.bedUm + c.depthUm - tb);
-        const Known& kn = known[q];
+        Known& kn = known[q];
+        // (#6244) may be left out of a save: no river, no edit
+        if (c.flow == Flow::None && c.naturalDepthUm < 0 && !changed.count(q) && !parts.count(q)) {
+            b.plainUm[q] = b.genUm[q];
+            if (kn.plain && kn.total < 0) kn.total = b.genUm[q]; // visited before the save: settling must not fill it
+        }
         const int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
         if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
             const swe::RockRuns r = swe::RunsOf(it->second.solid, cfg.layers, kCellUm);
@@ -664,6 +671,7 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
             if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy),
                                        h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
             else if (const int64_t* s = stored(ri, rj)) c.total = *s;
+            else c.plain = Has(skipped, ri, rj);
         }
     return k;
 }
@@ -1092,9 +1100,14 @@ void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
                     if (!keep.empty() && ni >= 0 && nj >= 0 && ni < W && nj < W && keep[(size_t)nj * W + ni]) continue;
                     if (!t) t = &store[TileKey(ox + i, oy + j)];
                     const int c = TileCell(ox + i, oy + j);
+                    unplain(*t, c);
                     t->um[c] = h->columnWaterUm(i, j) + counted[(size_t)j * W + i];
                     t->bed[c] = trueUm[(size_t)j * W + i];
                     t->seen.set(c);
+                    if (t->um[c] == plainUm[(size_t)j * W + i] && !Has(touched, ox + i, oy + j)) {
+                        t->plain.set(c);
+                        plainSum += t->um[c];
+                    }
                 }
         }
     past = ledger();
@@ -1211,6 +1224,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
     for (const swe::ColumnRock& c : cols) {
         if (c.i < 0 || c.j < 0 || c.i >= cfg.regionNx || c.j >= cfg.regionNy) continue;
         edits.set(what, c);
+        touch(c.i, c.j);
         at.push_back({ c.i, c.j });
     }
     std::sort(at.begin(), at.end());
@@ -1268,6 +1282,7 @@ void Site::swapIn(Built b) {
     trueUm = std::move(b.trueUm);
     topUm = std::move(b.topUm);
     ground = std::move(b.ground);
+    plainUm = std::move(b.plainUm);
     land = std::move(b.land);
     river = b.river;
     exits = b.exits;
@@ -1600,6 +1615,7 @@ void Site::write(int id, size_t n, int64_t um) {
             past.generated += o.generated;
         }
         t.bed[c] = o.bed; // no lower than before, or no water was on it: what it holds stays where it is
+        unplain(t, c);    // (#6244) it differs from now on (a basin's later writes go through this pointer)
         b.um[n] = &t.um[c];
     }
     *b.um[n] += um;
@@ -1782,7 +1798,7 @@ void Site::evenEdge() {
         }
         Basin& b = *basins[(size_t)owner[(size_t)to]];
         const int64_t over = mine - std::max(b.level, e.bed), back = b.level - std::max(mine, e.bed);
-        if (over >= kEvenUm && in > 0) b.in += takeUm(ox + x, oy + y, std::min(in, over / 2));
+        if (over >= kEvenUm && in > 0) b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
         else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 });
     }
     // (#6047) what left by a river's exit beyond the river's own flow goes on down it in the store, from the column outside
@@ -1852,7 +1868,7 @@ void Site::evenEdge() {
         for (const auto& [at, um] : want) {
             const int64_t part = std::min(um, got);
             got -= part;
-            if (const int64_t put = pourUm(at[0], at[1], part); put < part) got += part - put;
+            if (const int64_t put = pourAt(at[0], at[1], part); put < part) got += part - put;
         }
         if (got > 0) { // a column holds no more: it is gone
             past.edits += got;
@@ -1872,6 +1888,8 @@ int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
         for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i)
             if (!loaded(i, j)) return -1;
     dropTick = h->receiveDrop(i0 - ox, j0 - oy, i1 - ox, j1 - oy, depthUm);
+    for (int j = std::min(j0, j1); j <= std::max(j0, j1); ++j)
+        for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i) touch(i, j);
     // a drop lands in the tick that starts at its apply tick
     dropped.erase(std::remove_if(dropped.begin(), dropped.end(), [&](const Drop& d) { return d.apply < h->tickNo(); }), dropped.end());
     if (depthUm > 0)
@@ -1885,7 +1903,35 @@ bool Site::covers(int x0, int y0, int px, int py) const {
     return in(px, x0, cfg.regionNx) && in(py, y0, cfg.regionNy);
 }
 
+bool Site::Has(const Bits& b, int i, int j) {
+    const auto it = b.find(TileKey(i, j));
+    return it != b.end() && it->second[TileCell(i, j)];
+}
+
+void Site::unplain(Tile& t, int c) {
+    if (!t.plain[c]) return;
+    t.plain.reset(c);
+    plainSum -= t.um[c];
+}
+
+void Site::touch(int i, int j) {
+    touched[TileKey(i, j)].set(TileCell(i, j));
+    if (const auto it = store.find(TileKey(i, j)); it != store.end()) unplain(it->second, TileCell(i, j));
+}
+
 int64_t Site::takeUm(int i, int j, int64_t um) {
+    const int64_t got = takeAt(i, j, um);
+    if (got >= 0) touch(i, j);
+    return got;
+}
+
+int64_t Site::pourUm(int i, int j, int64_t um) {
+    const int64_t put = pourAt(i, j, um);
+    if (put >= 0) touch(i, j);
+    return put;
+}
+
+int64_t Site::takeAt(int i, int j, int64_t um) {
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
@@ -1901,12 +1947,13 @@ int64_t Site::takeUm(int i, int j, int64_t um) {
     if (!s) return -1;
     const int64_t got = std::min(um, *s);
     basinsStale = true;
+    unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
     past.edits -= got;
     return got;
 }
 
-int64_t Site::pourUm(int i, int j, int64_t um) {
+int64_t Site::pourAt(int i, int j, int64_t um) {
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
@@ -1923,6 +1970,7 @@ int64_t Site::pourUm(int i, int j, int64_t um) {
     if (!s) return -1;
     const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column's water fits an int32
     basinsStale = true;
+    unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
     past.edits += put;
     return put;
@@ -1962,6 +2010,11 @@ std::vector<uint8_t> Site::storedColumns() const {
         const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
         for (int k = 0; k < 256; ++k)
             if (t.seen[k]) out[(size_t)(y0 + k / 16) * cfg.regionNx + (x0 + k % 16)] = 1;
+    }
+    for (const auto& [key, bits] : skipped) {
+        const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+        for (int k = 0; k < 256; ++k)
+            if (bits[k]) out[(size_t)(y0 + k / 16) * cfg.regionNx + (x0 + k % 16)] = 1;
     }
     return out;
 }
@@ -2049,39 +2102,168 @@ uint64_t Site::savedHash() const {
     return x;
 }
 
-// The words: the ledger, the number of tiles, then per tile (keys ascending) its key, the visited bits and one um and
-// bed for each visited column.
-void Site::saveIo(s0save::Io& io) {
-    if (!io.saving() && (h || pend || !store.empty())) return io.fail(); // only into a new site
-    std::map<uint32_t, Tile> tiles = io.saving() ? savedTiles() : std::map<uint32_t, Tile>{};
-    Ledger l = io.saving() ? savedLedger() : Ledger{};
-    for (int64_t* v : { &l.generated, &l.sourced, &l.sunk, &l.leftEdges, &l.evaporated, &l.edits }) io.value(*v);
-    const size_t n = io.count(tiles.size(), sizeof(uint32_t) + 4 * sizeof(uint64_t));
-    auto it = tiles.begin();
-    int64_t prev = -1;
-    for (size_t k = 0; k < n && io.ok(); ++k) {
-        uint32_t key = io.saving() ? it->first : 0;
-        io.value(key);
-        Tile read;
-        Tile& t = io.saving() ? (it++)->second : read;
-        for (int w = 0; w < 4; ++w) {
-            uint64_t bits = 0;
-            for (int b = 0; b < 64; ++b) bits |= (uint64_t)t.seen[w * 64 + b] << b;
-            io.value(bits);
-            for (int b = 0; b < 64; ++b) t.seen[w * 64 + b] = (bits >> b) & 1;
+// The words (#6244): the ledger; the runs of tiles (keys ascending) visited whole with nothing to keep, first key and count;
+// then every other visited tile: key, the visited, kept and touched bits, and one um and bed for each kept column.
+int64_t Site::saveIo(s0save::Io& io) {
+    if (!io.saving() && (h || pend || !store.empty() || !skipped.empty())) { io.fail(); return 0; } // only into a new site
+    struct Rec {
+        uint32_t key = 0;
+        std::bitset<256> seen, kept, hit;
+        const Tile* t = nullptr;
+    };
+    std::vector<Rec> recs;
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+    std::map<uint32_t, Tile> live; // the window's tiles, as close() would leave them: not the whole store, which grows
+    Ledger l;
+    int64_t total = 0;
+    if (io.saving()) {
+        int64_t out = plainSum; // the water the file leaves out
+        if (h) {
+            auto tile = [&](int i, int j) -> Tile& {
+                const uint32_t key = TileKey(i, j);
+                const auto [it, fresh] = live.try_emplace(key);
+                if (fresh)
+                    if (const auto s = store.find(key); s != store.end()) {
+                        it->second = s->second;
+                        for (int c = 0; c < 256; ++c)
+                            if (s->second.plain[c]) out -= s->second.um[c];
+                    }
+                return it->second;
+            };
+            for (int y = 0; y < cfg.window; y += 16)
+                for (int x = 0; x < cfg.window; x += 16) {
+                    Tile* t = nullptr;
+                    for (int j = oy + y; j < oy + y + 16; ++j)
+                        for (int i = ox + x; i < ox + x + 16; ++i) {
+                            if (!loaded(i, j)) continue;
+                            if (!t) t = &tile(i, j);
+                            const int c = TileCell(i, j);
+                            const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+                            t->um[c] = waterUm(i, j);
+                            t->bed[c] = trueUm[q];
+                            t->seen.set(c);
+                            t->plain[c] = t->um[c] == plainUm[q] && !Has(touched, i, j);
+                        }
+                }
+            for (const Drop& d : dropped) {
+                if (d.apply < h->tickNo()) continue; // landed
+                for (int j = d.j0; j <= d.j1; ++j)
+                    for (int i = d.i0; i <= d.i1; ++i) tile(i, j).um[TileCell(i, j)] += d.depthUm; // touched: not plain
+            }
+            for (const auto& [key, t] : live)
+                for (int c = 0; c < 256; ++c)
+                    if (t.plain[c]) out += t.um[c];
         }
+        l = ledger();
+        if (h)
+            for (const Drop& d : dropped)
+                if (d.apply >= h->tickNo()) l.edits += (int64_t)(d.i1 - d.i0 + 1) * (d.j1 - d.j0 + 1) * d.depthUm;
+        l.generated -= out;
+        // the three maps' tiles in key order
+        auto a = store.cbegin();
+        auto b = live.cbegin();
+        auto v = skipped.cbegin();
+        while (a != store.cend() || b != live.cend() || v != skipped.cend()) {
+            uint32_t key = UINT32_MAX;
+            if (a != store.cend()) key = std::min(key, a->first);
+            if (b != live.cend()) key = std::min(key, b->first);
+            if (v != skipped.cend()) key = std::min(key, v->first);
+            Rec r;
+            r.key = key;
+            if (a != store.cend() && a->first == key) r.t = &(a++)->second;
+            if (b != live.cend() && b->first == key) r.t = &(b++)->second; // over the store's
+            if (r.t) {
+                r.seen = r.t->seen;
+                r.kept = r.t->seen & ~r.t->plain;
+            }
+            if (v != skipped.cend() && v->first == key) r.seen |= (v++)->second;
+            if (r.seen.none()) continue;
+            if (r.kept.none() && r.seen.all()) {
+                if (!runs.empty() && runs.back().first + runs.back().second == key) ++runs.back().second;
+                else runs.push_back({ key, 1 });
+                continue;
+            }
+            if (const auto it = touched.find(key); it != touched.end()) r.hit = it->second & r.kept;
+            recs.push_back(r);
+        }
+    }
+    for (int64_t* v : { &l.generated, &l.sourced, &l.sunk, &l.leftEdges, &l.evaporated, &l.edits }) io.value(*v);
+    auto bits = [&](std::bitset<256>& b) {
+        for (int w = 0; w < 4; ++w) {
+            uint64_t v = 0;
+            if (io.saving()) {
+                static const std::bitset<256> low(~0ull);
+                v = ((b >> (64 * w)) & low).to_ullong();
+                io.value(v);
+            } else {
+                io.value(v);
+                b |= std::bitset<256>(v) << (64 * w);
+            }
+        }
+    };
+    const int tx = cfg.regionNx / 16, ty = cfg.regionNy / 16;
+    auto inside = [&](uint32_t key) { return (int)(key & 0xffff) < tx && (int)(key >> 16) < ty; };
+    const size_t nRuns = io.count(runs.size(), 2 * sizeof(uint32_t));
+    int64_t prev = -1;
+    for (size_t k = 0; k < nRuns && io.ok(); ++k) {
+        std::pair<uint32_t, uint32_t> r = io.saving() ? runs[k] : std::pair<uint32_t, uint32_t>{};
+        io.value(r.first);
+        io.value(r.second);
+        if (io.saving()) continue;
+        if ((int64_t)r.first <= prev || r.second == 0 || r.second > (uint32_t)tx || !inside(r.first) || !inside(r.first + r.second - 1)) {
+            io.fail();
+            break;
+        }
+        for (uint32_t n = 0; n < r.second; ++n) skipped[r.first + n].set();
+        prev = (int64_t)r.first + r.second - 1;
+    }
+    const size_t n = io.count(recs.size(), sizeof(uint32_t) + 12 * sizeof(uint64_t));
+    prev = -1;
+    for (size_t k = 0; k < n && io.ok(); ++k) {
+        Rec r = io.saving() ? recs[k] : Rec{};
+        io.value(r.key);
+        bits(r.seen);
+        bits(r.kept);
+        bits(r.hit);
+        Tile read;
         for (int c = 0; c < 256; ++c) {
-            if (!t.seen[c]) continue;
-            io.value(t.um[c]);
-            io.value(t.bed[c]);
-            if (t.um[c] < 0) io.fail();
+            if (!r.kept[c]) continue;
+            int64_t um = io.saving() ? r.t->um[c] : 0, bed = io.saving() ? r.t->bed[c] : 0;
+            io.value(um);
+            io.value(bed);
+            if (um < 0) io.fail();
+            total += um;
+            read.um[c] = um;
+            read.bed[c] = bed;
         }
         if (io.saving()) continue;
-        if ((int64_t)key <= prev || (int)(key & 0xffff) >= cfg.regionNx / 16 || (int)(key >> 16) >= cfg.regionNy / 16) return io.fail();
-        prev = key;
-        store.emplace(key, t);
+        if ((int64_t)r.key <= prev || !inside(r.key) || (r.kept & ~r.seen).any() || (r.hit & ~r.kept).any() || skipped.count(r.key)) {
+            io.fail();
+            break;
+        }
+        prev = r.key;
+        read.seen = r.kept;
+        if (r.kept.any()) store.emplace(r.key, read);
+        if ((r.seen & ~r.kept).any()) skipped[r.key] = r.seen & ~r.kept;
+        if (r.hit.any()) touched[r.key] = r.hit;
     }
     if (!io.saving()) past = l;
+    return total;
+}
+
+int64_t SaveSite::totalUm() const {
+    std::vector<uint8_t> words;
+    s0save::Io out(words);
+    return site.saveIo(out);
+}
+
+uint64_t SaveSite::stateHash() const {
+    std::vector<uint8_t> words;
+    s0save::Io out(words);
+    site.saveIo(out);
+    uint64_t x = kHashStart;
+    for (const uint8_t byte : words) x = (x ^ byte) * 0x100000001b3ull;
+    return x;
 }
 
 uint64_t SaveSite::key() const {

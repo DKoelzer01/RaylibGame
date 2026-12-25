@@ -107,6 +107,28 @@ std::shared_ptr<Source> Make(std::shared_ptr<const PlanetField> field, std::shar
     return std::shared_ptr<Source>(new Source(std::move(field), std::move(deltas), region));
 }
 
+uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region) {
+    std::string why;
+    const std::shared_ptr<Source> bare = Make(field, nullptr, region, &why);
+    if (!bare) return 0;
+    uint64_t h = 0xcbf29ce484222325ull;
+    auto mix = [&h](uint64_t v) { for (int k = 0; k < 8; ++k) h = (h ^ (uint8_t)(v >> (8 * k))) * 0x100000001b3ull; };
+    mix(kGroundVersion);
+    mix(field->erosionHash());
+    mix(field->rivers()->contentHash());
+    mix((uint64_t)std::llround((double)region.floorM * 1000.0));
+    mix((uint64_t)region.layers);
+    std::vector<s0sites::Column> col((size_t)s0sites::kChunk * s0sites::kChunk);
+    for (const int q : { 0, 1, 2, 3 }) { // at the quarter points
+        bare->chunk((q % 2 ? 3 : 1) * region.nx / (4 * s0sites::kChunk), (q / 2 ? 3 : 1) * region.ny / (4 * s0sites::kChunk), col.data());
+        for (const s0sites::Column& c : col)
+            for (const int64_t v : { c.bedUm, (int64_t)c.depthUm, (int64_t)c.roofK0, (int64_t)c.roofK1, c.riverMm3s, (int64_t)c.flow,
+                                     (int64_t)c.cross, (int64_t)c.widthMm, (int64_t)c.carvedUm, (int64_t)c.slopeE6, (int64_t)c.head })
+                mix((uint64_t)v);
+    }
+    return h;
+}
+
 std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const TerrainDeltas* d, int& pool, int& clipped) const {
     const float R = field->radius;
     s0terrain::Rect rect;

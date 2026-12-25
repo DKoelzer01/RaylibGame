@@ -63,7 +63,7 @@ void Saved::io(s0save::Io& io) {
     for (Stored& s : regions) {
         io.value(s.body); io.value(s.seed);
         v3(s.anchor.up); v3(s.anchor.east); v3(s.anchor.north); io.value(s.anchor.radius);
-        io.value(s.regionNx); io.value(s.regionNy); io.value(s.current); io.value(s.um);
+        io.value(s.regionNx); io.value(s.regionNy); io.value(s.current); io.value(s.um); io.value(s.gen);
         io.list(s.words); io.list(s.wet);
     }
     refused.resize(io.count(refused.size(), 28));
@@ -77,14 +77,8 @@ int64_t Saved::totalUm() const {
     return um;
 }
 
-uint64_t Saved::stateHash() const {
-    std::vector<uint8_t> words;
-    s0save::Io out(words);
-    const_cast<Saved*>(this)->io(out); // saving changes nothing
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (const uint8_t b : words) h = (h ^ b) * 0x100000001b3ull;
-    return h;
-}
+// (#6244) None: the file's checksum already covers every byte, and a second serialisation and hash was 40% of the save.
+uint64_t Saved::stateHash() const { return 0; }
 
 // Applied in this order within a step, then by `who`: the same whatever order the calls came in.
 struct World::Command {
@@ -344,6 +338,7 @@ struct World::Own {
     float floorRadius = 0;
     s0sites::Config cfg;
     std::shared_ptr<const s0sites::ColumnSource> source;
+    uint64_t gen = 0; // Region::gen
     std::unique_ptr<s0async::StepRunner<Sim>> run;
     s0parts::Tracker parts; // (#5863) placed blocks and parts on their way to the site
     int natural = 0;        // gSprings' springs in this region
@@ -491,6 +486,7 @@ void World::Poll() {
     r->anchor = p->anchor;
     r->floorRadius = p->region.floorRadius;
     r->cfg = c;
+    r->gen = p->region.gen;
     r->source = p->region.source;
     static uint64_t serial = 0;
     r->tag = ++serial;
@@ -507,13 +503,17 @@ void World::Poll() {
     r->natural = (int)sim->springs.size();
     if (const Stored* from = p->from.get()) { // the water before the first update()
         s0save::Io io(from->words.data(), from->words.size());
-        if (c.regionNx == from->regionNx && c.regionNy == from->regionNy) sim->site->saveIo(io);
+        const bool sameGen = from->gen == p->region.gen; // (#6244) the columns left out are generated again
+        if (!sameGen)
+            LOG_ERROR("World", "S0 water: the terrain or water generator changed since this save: the saved water of a region is "
+                               "NOT loaded, it fills as new (%lld um of saved column water lost)\n", (long long)from->um);
+        if (sameGen && c.regionNx == from->regionNx && c.regionNy == from->regionNy) sim->site->saveIo(io);
         else io.fail();
         if (io.ok() && io.remaining() == 0 && sim->site->savedTotalUm() == from->um) {
             sim->wetTiles.insert(from->wet.begin(), from->wet.end());
             r->had = sim->site->storedColumns(); // before the first update()
         } else {
-            printf("s0: a saved region does not fit, it fills as new (%lld um lost)\n", (long long)from->um);
+            if (sameGen) printf("s0: a saved region does not fit, it fills as new (%lld um lost)\n", (long long)from->um);
             sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
         }
         const auto it = std::find_if(kept.regions.begin(), kept.regions.end(), [&](const Stored& s) {
@@ -720,9 +720,9 @@ void World::Save(Saved& out) {
         s.regionNx = r.cfg.regionNx;
         s.regionNy = r.cfg.regionNy;
         s.current = &r == cur;
+        s.gen = r.gen;
         s0save::Io io(s.words);
-        sim.site->saveIo(io);
-        s.um = sim.site->savedTotalUm();
+        s.um = sim.site->saveIo(io);
         s.wet.assign(sim.wetTiles.begin(), sim.wetTiles.end());
         out.regions.push_back(std::move(s));
     });
@@ -1347,6 +1347,7 @@ Maker PlanetMaker() {
             // the anchor's axes are s0terrain::FrameAt's (AnchorAt), which FitRegion takes from the same direction
             const s0source::Region reg = s0source::FitRegion(*pf, a.up, kPlanetRegion, kPlanetRegion);
             out.source = s0source::Make(pf, edits, reg, &why);
+            if (out.source) out.gen = s0source::Stamp(pf, reg);
             out.cfg = reg.config();
             out.cfg.seaUm = -(int64_t)std::llround((double)reg.floorM * 1e6); // (#6047) elevation 0
             out.floorRadius = pf->radius + reg.floorM;
