@@ -18,7 +18,7 @@ struct Matrix {
 inline bool Step(ScenarioCtx& c, Matrix& m) {
     const size_t nc = m.cams.size(), pictures = nc * 6, total = pictures + 3;
     if (m.at == 0 && m.frames == 0 && m.lastCam < 0) {
-        if (gWaterLookTime < 0.0f) gWaterLookTime = (float)fmod(GameClock(), 3600.0);
+        gWaterLookTime = 100.0f; // tmp: the same water time in both builds
     }
     const bool timing = m.at >= pictures;
     const int ci = timing ? 0 : (int)(m.at / 6), rule = timing ? (int)(m.at - pictures) : (int)(m.at % 6) / 2;
