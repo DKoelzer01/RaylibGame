@@ -230,6 +230,20 @@ class Data(unittest.TestCase):
         self.assertEqual(set(bad), {"act", "cnt", "side"})
         self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 'sell') not ('offer', 'eggs', 1, 'sell')")
 
+    def test_decide_accept_counts_matching_offer_only(self):
+        output = (
+            "DECIDE ok-offer: file accept eggs x2 @5 sell | game offer eggs x2 @5 sell\n"
+            "DECIDE bad-price: file accept eggs x2 @5 sell | game offer eggs x2 @9 sell\n"
+            "DECIDE bad-count: file accept eggs x2 @5 sell | game offer eggs x3 @5 sell\n"
+            "DECIDE bad-good: file accept eggs x2 @5 sell | game offer wool x2 @5 sell\n"
+            "DECIDE bad-side: file accept eggs x2 @5 sell | game offer eggs x2 @5 buy\n"
+            "DECIDE bad-missing: file accept eggs x2 @5 sell | game offer eggs x2 sell\n"
+            "DECIDE direct: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell\n"
+            "TRADERTALKDECIDE rows 7 wrong 7\n")
+        self.assertEqual(td.decide_accept_offer_ids(output), {"ok-offer"})
+        self.assertEqual(set(td.decide_mismatches(output)),
+                         {"bad-price", "bad-count", "bad-good", "bad-side", "bad-missing"})
+
     def test_decide_bad_sees_more_than_200_mismatches(self):
         bad = td.decide_bad(decide_output(250), 250)
         self.assertEqual(len(bad), 250)
@@ -262,12 +276,13 @@ class Data(unittest.TestCase):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(target, "w", encoding="utf-8") as f:
                     f.write(decide_output(250))
-                return object()
+                return argparse.Namespace(returncode=0)
 
             real = td.subprocess.run
             td.subprocess.run = fake
             try:
-                bad = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+                bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+                self.assertEqual(kinds, {"direct": 0, "offer": 0})
             finally:
                 td.subprocess.run = real
                 if os.path.exists(log_path):
@@ -280,6 +295,37 @@ class Data(unittest.TestCase):
             self.assertIn(stem, cmd)
             self.assertEqual(len(bad), 250)
 
+    def test_game_decide_branch_deletes_stale_log_and_fails_on_nonzero(self):
+        box = os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+        os.makedirs(box, exist_ok=True)
+        log_path = os.path.join(box, "heldout.decide.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("stale\n")
+        real = td.subprocess.run
+        td.subprocess.run = lambda *a, **k: argparse.Namespace(returncode=1)
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                td.game_decide(argparse.Namespace(run="heldout", tests=None, branch="b"), [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
+        self.assertFalse(os.path.exists(log_path))
+
+    def test_game_decide_branch_no_new_log_fails(self):
+        real = td.subprocess.run
+        td.subprocess.run = lambda *a, **k: argparse.Namespace(returncode=0)
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                log_path = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                        td.run_stem(run) + ".decide.log")
+                if os.path.exists(log_path):
+                    os.remove(log_path)
+                with self.assertRaises(SystemExit) as cm:
+                    td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"), [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
+
     def test_lines_refuses_filter_with_downstream_ids(self):
         with tempfile.TemporaryDirectory() as run:
             td.write_jsonl(os.path.join(run, "plan.jsonl"),
@@ -289,7 +335,7 @@ class Data(unittest.TestCase):
             td.write_jsonl(stand, [{"key": "lines:bad1", "out": {"line": "good morning friend"}}])
             td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "bad1"}])
             real = td.game_decide
-            td.game_decide = lambda a, cases: {"bad1": "game decides ... not ..."}
+            td.game_decide = lambda a, cases: ({"bad1": "game decides ... not ..."}, {"direct": 0, "offer": 0})
             try:
                 with self.assertRaises(SystemExit):
                     td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
@@ -319,8 +365,9 @@ class Data(unittest.TestCase):
                 {"id": "accept1", "cat": "accept", "schema": "trader_talk", "player": "good morning to you",
                  "ctx": td.context("accept", "egg", 2, "sell", "neutral", sells, buys)},
             ]
-            bad = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
+            bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
             self.assertEqual(set(bad), {"accept1"})
+            self.assertEqual(kinds, {"direct": 0, "offer": 0})
 
     @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_pipeline_against_the_game(self):
