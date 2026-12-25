@@ -113,6 +113,7 @@ struct Column {
     int32_t cutUm = 0;
     int32_t naturalDepthUm = -1;      // -1: the bed is the generated one, depthUm its water
     bool head = false;                // (#6008) a stream starts here: inside a window it is a source of its own
+    bool underSea = false;            // (#5854) the meshed ground is under sea level, also where the snap raised bedUm to it
 };
 
 // A further rock run [k0, k1) of a chunk's column q (j * kChunk + i), above Column's roof (stacked roofs, #5863).
@@ -294,7 +295,7 @@ private:
         struct Land {
             Ground ground;            // the source's, as for a window column
             int32_t depthUm = 0;      // its generated water
-            bool river = false;
+            bool river = false, underSea = false; // Column::underSea
         };
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
