@@ -247,11 +247,18 @@ SCENARIO("world/s0-drysea-diag") {
         Count(c, "at window in", true);
         return true;
     });
+    s.step("still at the swap", 30.0, [](ScenarioCtx& c) {
+        c.camera(gEye, gWet, gUp);
+        if (c.t < 0.5) return false;
+        c.shot("1_beach_at_swap", 100.0);
+        return true;
+    });
     s.step("30 s later", 120.0, [](ScenarioCtx& c) {
         c.camera(gEye, gWet, gUp);
         c.waitingForWall("30 s of water");
         if (c.t < 30.0 || !s0world::Active()->site()) return false;
         Count(c, "30 s later", false);
+        c.shot("2_beach_30s", 100.0);
         return true;
     });
 }
