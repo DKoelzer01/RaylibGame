@@ -2933,6 +2933,65 @@ TEST(S0World, ASpringRunsAtTheOldRateWhileTheWindowHoldsIt) {
     s0world::gSprings = hook;
 }
 
+// (#6146) One spring on flat ground while the window walks off it and back, then through a save and a load: each tick its
+// column is loaded books one tick's water, any other books none, and the time away or unloaded is never paid later.
+TEST(S0World, ASpringAcrossAWindowMoveAndASaveAndLoadBooksOnlyTheTicksItRan) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_WATER_S0_ONLY");
+    const std::string was = e ? e : "";
+    const auto hook = s0world::gSprings;
+    env("1");
+    s0world::gSprings = [](const Planetoid&, Vector3, float, std::vector<Vector3>& out) {
+        out = { Over(kMid + 6, kMid, 0.0f) };
+        return (int)out.size();
+    };
+    const auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 7000000;
+        return c;
+    };
+    HomeBody ta;
+    int64_t booked = 0; // one tick's water for every tick run with the spring's column loaded
+    int in = 0, out = 0;
+    const auto run = [&](s0world::World& w, int x) {
+        const int n = Lockstep(w, ta.p, Player(x, 9.0f));
+        const bool loaded = w.site()->loaded(kMid + 6, kMid);
+        (loaded ? in : out) += n;
+        if (loaded) booked += n * s0world::kSpringUmPerTick;
+        ASSERT_EQ(w.site()->ledger().sourced, booked) << "player at " << x << ", column loaded " << loaded;
+        ASSERT_EQ(w.site()->massErrorUm(), 0) << "player at " << x;
+    };
+    s0world::World w(MakerOf(ground));
+    w.Step(ta.p, Player(kMid, 9.0f), 0.0);
+    ASSERT_NE(w.site(), nullptr);
+    for (int t = 0; t < 200; ++t) ASSERT_NO_FATAL_FAILURE(run(w, kMid));
+    for (int x = kMid; x <= kMid + 120; x += 4) ASSERT_NO_FATAL_FAILURE(run(w, x));
+    for (int t = 0; t < 200; ++t) ASSERT_NO_FATAL_FAILURE(run(w, kMid + 120));
+    ASSERT_GT(w.site()->moves(), 2);
+    ASSERT_GE(out, 200) << "the window left the spring behind";
+    for (int x = kMid + 120; x >= kMid; x -= 4) ASSERT_NO_FATAL_FAILURE(run(w, x));
+    for (int t = 0; t < 200; ++t) ASSERT_NO_FATAL_FAILURE(run(w, kMid));
+
+    s0world::World again(MakerOf(ground));
+    Reload(w, again, "s0world-spring.s0");
+    again.Step(ta.p, Player(kMid, 9.0f), 0.0);
+    ASSERT_NE(again.site(), nullptr);
+    EXPECT_EQ(again.site()->ledger().sourced, booked) << "the load books nothing";
+    EXPECT_EQ(again.site()->massErrorUm(), 0);
+    const int before = in;
+    for (int t = 0; t < 200; ++t) ASSERT_NO_FATAL_FAILURE(run(again, kMid));
+    EXPECT_GT(in, before) << "the spring is asked for again";
+    env(was.empty() ? nullptr : was.c_str());
+    s0world::gSprings = hook;
+}
+
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     const auto env = [](const char* v) { // nullptr: unset
 #ifdef _WIN32
