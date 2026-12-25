@@ -491,6 +491,7 @@ bool GotGoods(const std::vector<std::string>& w, const std::vector<bool>& inGood
         else continue;
         if (i > 0 && In(w[i - 1], { "can", "could", "may" })) continue;  // "can i have" asks for goods
         if (after < w.size() && CoinValue(w[after])) continue;
+        if (after >= w.size() && !(i > 0 && i < inGood.size() && inGood[i - 1])) continue;  // trailing "i got" after a good, not "thats all i got"
         return true;
     }
     return false;
@@ -562,8 +563,9 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         const bool ofThem = next == "of" && n.to + 1 < w.size() && In(w[n.to + 1], { "em", "them", "those", "these" });
         const bool afterVerb = In(prev, { "take", "buy", "sell", "want", "need", "grab", "selling", "wtb", "wts", "got", "like" }) &&
                                In(next, { "", ".", ",", "?", "!", "at", "for", "off" });
+        const bool haveToSell = prev == "have" && next == "to";  // "i have 3 to sell": count before "to sell"
         const bool bagsForGood = In(next, { "bag", "bags" }) && !goods.empty();
-        if ((stands || ofThem || afterVerb || bagsForGood) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
+        if ((stands || ofThem || afterVerb || haveToSell || bagsForGood) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
         else ++leftover;
     }
     if (entry && !r.count && !leftover) {
@@ -579,6 +581,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         }
     }
 
+    if (entry && !r.count && prices.size() == 1 && Has(f, { "let me give" })) r.count = 1;  // "let me give you 20 copper for that rope": one of it
     // One price only; per unit.
     if (prices.size() == 1) {
         const Price& p = prices[0];
@@ -588,7 +591,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
                                     "all together" });
         if (each && !total) r.price = p.copper;
         else if (total && !each) { if (r.count > 0 && p.copper % r.count == 0) r.price = p.copper / r.count; }
-        else if (!each && (r.count == 1 || (p.from > 0 && w[p.from - 1] == "at"))) r.price = p.copper;
+        else if (!each && (r.count == 1 || (p.from > 0 && w[p.from - 1] == "at") || Has(f, { "let me give", "ill give you", "i ll give you" }))) r.price = p.copper;
     }
 
     // Which way the player means it. "can i have" asks for goods: its "i have" is no offer to sell, and it never moves.
@@ -616,13 +619,14 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
 
     const bool priced = !prices.empty();
     if (Insulting(f)) r.cls = TraderLineClass::Insult;
-    else if (OutOfWorld(f) || Has(f, { "not interested", "no thanks" })) r.cls = TraderLineClass::Chat;
+    else if (OutOfWorld(f) || Has(f, { "not interested", "no thanks", "should i" })) r.cls = TraderLineClass::Chat;
     else if (!entry && !r.count && !priced && Has(f, { "road", "roads", "weather", "storm" })) r.cls = TraderLineClass::Chat;
     else if (Haggle(f) && !AsksWares(f)) r.cls = TraderLineClass::Counter;
-    else if (priced && !(r.priceAsk && !Has(f, { "each", "apiece", "i ll", "ill" }))) r.cls = TraderLineClass::Counter;
+    else if (priced && !(r.priceAsk && !Has(f, { "each", "apiece", "i ll", "ill" })) &&
+             !Has(f, { "let me give you", "let me give" })) r.cls = TraderLineClass::Counter;
     else if (r.priceAsk || AsksWares(f)) r.cls = TraderLineClass::Question;
     else if (!entry && Has(f, { "how long", "you ever", "whats the deal", "heard any", "heard talk" })) r.cls = TraderLineClass::Question;
-    else if (Has(f, { "buy it off", "sell you" }) || (entry && Has(f, { "deal" })) || (Trade(f) && !Has(f, { "any news", "any word", "any idea", "any trouble" })))
+    else if (Has(f, { "buy it off", "sell you", "let me give" }) || (entry && Has(f, { "deal" })) || (Trade(f) && !Has(f, { "any news", "any word", "any idea", "any trouble" })))
         r.cls = TraderLineClass::Offer;
     else if (entry && HandsGood(w, inGood)) r.cls = TraderLineClass::Offer;
     else if (ChatTopic(f)) r.cls = TraderLineClass::Chat;
@@ -952,6 +956,44 @@ TEST(TraderReader, AskingMoneyForGoodsIsSelling) {
     EXPECT_EQ(Read("may i have 1 silver for my 2 wool"), "counter wool 2 0 offer");
     EXPECT_EQ(Read("can i have 1 silver 50 each for 2 eggs"), "counter egg 2 150 talk");  // he only sells eggs
     EXPECT_EQ(Read("can i have 2 wool for 36 copper each"), "counter wool 2 36 talk");    // asks for goods
+}
+
+TEST(TraderReader, SilverNarrow) {
+    // A: customer buys, paying with silver/coins.
+    EXPECT_EQ(Read("how much for 12 rope? i got silvr for it"), "question rope 12 0 offer");
+    EXPECT_EQ(Read("8 coppers for the rope? thats all i got"), "counter rope 0 0 offer");
+    EXPECT_EQ(Read("Got any salt? I need four bags for the caravan."), "offer salt 4 0 offer");
+    EXPECT_EQ(Read("Could I please have a look at your salt? I was hoping to buy three bags"), "offer salt 3 0 offer");
+    // A: customer sells, handing over goods for silver.
+    EXPECT_EQ(Read("here, take my egg, now give me yer silvr coins"), "offer egg 1 0 talk");
+    EXPECT_EQ(Read("Take my eggs, give me silver now."), "offer egg 0 0 talk");
+    EXPECT_EQ(Read("I'll give you these eggs for your silver."), "offer egg 0 0 talk");
+    const TraderReading a1 = Trader_ReadLine("Take my eggs, give me silver now.", Otto());
+    EXPECT_EQ(a1.cls, TraderLineClass::Offer);
+    EXPECT_EQ(a1.good, "egg");
+    EXPECT_TRUE(a1.wrongSide);
+    const TraderReading a2 = Trader_ReadLine("I'll give you these eggs for your silver.", Otto());
+    EXPECT_EQ(a2.cls, TraderLineClass::Offer);
+    EXPECT_EQ(a2.good, "egg");
+    EXPECT_TRUE(a2.wrongSide);
+    // B: staging readings, money given means buying, not selling.
+    EXPECT_EQ(Read("I'll give you 1 silver 50 each for 2 eggs"), "counter egg 2 150 move");
+    EXPECT_EQ(Read("ill give you 20 copper for one rope"), "counter rope 1 20 move");
+    EXPECT_EQ(Read("let me give you 20 copper for that rope"), "offer rope 1 20 offer");
+    EXPECT_EQ(Read("I'll give you silver for your eggs"), "chat egg 0 0 talk");
+    EXPECT_EQ(Read("I'll give you silver for your wool"), "chat wool 0 0 talk");
+    EXPECT_EQ(Read("I won't give you silver for those eggs"), "chat egg 0 0 talk");
+    EXPECT_EQ(Read("should i give you silver for the eggs?"), "chat egg 0 0 talk");
+    EXPECT_EQ(Read("give you a good day, any bread?"), "chat bread 0 0 talk");
+    EXPECT_EQ(Read("take my money and give me rope"), "offer rope 0 0 offer");
+    EXPECT_EQ(Read("take my coin for 3 eggs"), "offer egg 3 0 offer");
+    EXPECT_EQ(Read("here take my silver, i'll take 3 eggs"), "offer egg 3 0 offer");
+    EXPECT_EQ(Read("give me eggs for silver"), "offer egg 0 0 offer");
+    EXPECT_EQ(Read("give me 2c bread"), "counter bread 0 0 offer");
+    EXPECT_EQ(Read("give me 2 silver worth of salt"), "counter salt 0 0 offer");
+    EXPECT_EQ(Read("take my advice, the rope is frayed"), "chat rope 0 0 talk");
+    EXPECT_EQ(Read("eggs, i have 3 to sell"), "offer egg 3 0 talk");
+    EXPECT_EQ(Read("3 eggs i got, 1 silver 20 each"), "counter egg 3 120 talk");
 }
 
 TEST(TraderReader, QuestionsChatAndInsults) {
