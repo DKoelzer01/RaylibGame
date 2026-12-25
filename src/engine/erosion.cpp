@@ -6,6 +6,7 @@
 #include "riverfloor.h"
 #include "compress_safe.h"
 #include "inflate_safe.h"
+#include "parallel_cells.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -256,13 +257,14 @@ namespace {
         // bands' heights wobble by cell): walls come out with steeper and gentler stretches, ledges and benches.
         std::vector<float> talusVar, talusBandOff;
         std::vector<int> wide; // #633: channel cells for the lateral erosion (fine grid), refreshed with each flood
+        const int cellThreads = gBakeOld ? 1 : std::max(1, threads); // (#2516) per-cell loops: any split, the same result
         if (!gBakeOld) {
             talusVar.resize(cells); talusBandOff.resize(cells);
-            for (size_t c = 0; c < cells; ++c) {
+            ParallelCells(cells, cellThreads, [&](size_t c) {
                 const float n = 0.65f * ValueNoise(Vector3Scale(d.dir[c], R / 260.0f), seed ^ 0x7A1u) + 0.35f * ValueNoise(Vector3Scale(d.dir[c], R / 95.0f), seed ^ 0x7A2u);
                 talusVar[c] = 0.6f + 0.8f * std::clamp((n - 0.25f) / 0.5f, 0.0f, 1.0f);
                 talusBandOff[c] = 30.0f * ValueNoise(Vector3Scale(d.dir[c], R / 700.0f), seed ^ 0x7A3u);
-            }
+            });
         }
         using Clock = std::chrono::steady_clock;
         auto tick = Clock::now();
@@ -357,8 +359,9 @@ namespace {
                     push(hf[o], o);
                 }
             }
-            for (int c : order) { // the receiver on the filled surface (the flood parent where none is lower)
-                if (receiver[c] == c) continue;
+            ParallelCells(order.size(), cellThreads, [&](size_t at) { // the receiver on the filled surface (the flood parent where none is lower)
+                const int c = order[at];
+                if (receiver[c] == c) return;
                 if (p.randomReceivers) {
                     // #1884: one of the lower neighbours, odds by slope, rolled again each flood (seeded: the bake stays
                     // deterministic). Over the floods the flow spreads as over a smooth surface instead of along the
@@ -371,12 +374,12 @@ namespace {
                         slope[n] = s * s; // (squared: the steepest still wins most rolls, so channels stay single threads; GUESS)
                         sum += slope[n]; lower[n++] = o;
                     }
-                    if (n == 0 || sum <= 0.0f) continue;
+                    if (n == 0 || sum <= 0.0f) return;
                     float roll = Hash3(c, step, 0x1884, seed) * sum;
                     int pick = n - 1;
                     for (int i = 0; i < n - 1; ++i) { roll -= slope[i]; if (roll < 0.0f) { pick = i; break; } }
                     receiver[c] = lower[pick];
-                    continue;
+                    return;
                 }
                 float best = 0.0f;
                 for (int k = 0; k < 8; ++k) {
@@ -385,16 +388,16 @@ namespace {
                     const float s = (hf[c] - hf[o]) / (nbDist((size_t)c, k, o) * R);
                     if (s > best) { best = s; receiver[c] = o; }
                 }
-            }
+            });
             for (size_t c = 0; c < cells; ++c) area[c] = d.cellArea[c];
             for (size_t k = order.size(); k-- > 0;) { const int c = order[k]; if (receiver[c] != c) area[receiver[c]] += area[c]; }
             if (!gBakeOld) // #605: what the stream power needs per cell changes only here; once per flood, not every step
-                for (size_t c = 0; c < cells; ++c) {
+                ParallelCells(cells, cellThreads, [&](size_t c) {
                     // #1914: recomputed only where the area or the receiver changed since the last flood (the same bits:
                     // pure functions of them); most hillslope cells keep their own area, and the powers are the cost.
                     if (area[c] != areaMemo[c]) { areaM[c] = det::Powf(area[c], p.m); areaG[c] = det::Root4f(area[c]); areaMemo[c] = area[c]; }
                     if (receiver[c] != recvMemo[c]) { recvL[c] = Vector3Distance(d.dir[c], d.dir[receiver[c]]) * R; recvMemo[c] = receiver[c]; }
-                }
+                });
         };
         lap(0);
         for (step = 0; step < steps; ++step) {
