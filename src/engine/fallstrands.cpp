@@ -80,6 +80,13 @@ struct Chain {
     std::vector<uint32_t> lips{};
 };
 
+// 0 .. 1, linear between made-up values at whole x.
+float Uneven(float x) {
+    const auto at = [](int n) { return (float)(((uint32_t)n * 2654435761u) >> 24) / 255.0f; };
+    const int n = (int)x;
+    return at(n) + (x - n) * (at(n + 1) - at(n));
+}
+
 // The polyline with the metres fallen: its first point, then kRows even steps of its length from its second point (the lip).
 Path Resample(const std::vector<Point>& line) {
     std::vector<float> len(line.size(), 0), fallen(line.size(), 0);
@@ -268,6 +275,13 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             sh.lipColumn.push_back({ chain->i, chain->j });
             sh.lips.insert(sh.lips.end(), chain->lips.begin(), chain->lips.end());
         }
+        // The torn sides: by the row alone, so that a window move changes nothing.
+        for (int r = 2; r <= kRows; ++r)
+            for (int side = 0; side < 2; ++side) {
+                const size_t q = (size_t)r * (n + 1) + (side ? n : 0);
+                const float in = std::min(1.0f, sh.fallen[q] / kFrayFullM) * Uneven(r * 0.8f + side * 40) * kFrayColumns * s.cellM;
+                (alongY ? sh.v[q].y : sh.v[q].x) += side ? -in : in;
+            }
         // Normals from each column edge's path: up where it runs level, downstream where it hangs.
         const int sign = Sign(sh.face);
         for (int r = 0; r <= kRows; ++r)
@@ -428,6 +442,23 @@ TEST(FallStrands, ASheerWallKeepsTheSheetByItsFace) {
     fallstrands::Landed landed;
     const auto sheets = fallstrands::Build(s, {}, landed, nullptr, &ground);
     EXPECT_LE(80.0f - sheets.at(0).foot.x, fallstrands::kMaxLeanM);
+}
+
+TEST(FallStrands, TheSidesAreTornBelowTheLip) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // 13 faces from y = 58 to 71
+    const fallstrands::Sheet sh = Fresh(s).at(0);
+    const int w = sh.faces + 1;
+    float least = 9, most = 0;
+    for (int r = 0; r <= fallstrands::kRows; ++r) {
+        const float left = sh.v[(size_t)r * w].y - 58.0f, right = 71.0f - sh.v[(size_t)r * w + sh.faces].y;
+        for (float in : { left, right }) {
+            EXPECT_GE(in, 0.0f) << r; // never wider than the faces
+            EXPECT_LE(in, fallstrands::kFrayColumns + 1e-4f) << r;
+            if (r > 6) { least = std::min(least, in); most = std::max(most, in); }
+        }
+        if (r < 2) EXPECT_FLOAT_EQ(left, 0.0f) << r; // the lip follows the river
+    }
+    EXPECT_GT(most - least, 0.15f); // no straight cut
 }
 
 TEST(FallStrands, TheLipBendsDownOverTheLastMetres) {
