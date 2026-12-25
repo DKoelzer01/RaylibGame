@@ -2299,6 +2299,28 @@ TEST(SweFilm, LakeOnAGentleShore) {
     }
 }
 
+// (#6220) The window tick's worst case for the puddle walk (printed, not asserted): 1024 x 1024 of 1.5 mm film, every third
+// column supplied, so the walk reaches every other one. Nothing dries.
+TEST(SweFilm, WindowTickOnALargeFedFilm) {
+    for (bool on : { false, true }) {
+        Config c = Cfg(1024, 1024, 1000);
+        c.dryPuddles = on;
+        Grid g(c);
+        for (int j = 0; j < 1024; ++j) for (int i = 0; i < 1024; ++i) g.setDepthUm(i, j, 1500);
+        g.substep(25000);
+        double sum = 0;
+        for (int w = 0; w < 10; ++w) {
+            for (int j = 0; j < 1024; ++j) for (int i = 0; i < 1024; i += 3) g.holdFilm(i, j);
+            g.startFilmClock(kFilmDryWindowUs - 25000);
+            const auto t0 = std::chrono::steady_clock::now();
+            g.step(25000);
+            sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        std::printf("[ swe puddle ] window tick, 1024 x 1024 fed film, rule %s: mean %.2f ms\n", on ? "on" : "off", sum / 10);
+        if (on) EXPECT_EQ(g.ledger().evaporated, 0);
+    }
+}
+
 // (#6220) A bucket on flat ground, 64 x 64 m (16 sleep tiles), with the puddle rule off (today's) and on: litres left and
 // tiles awake at 5, 10, 20 and 40 minutes. 1 um on a 1 m column is 1 ml.
 TEST(SweFilm, PuddlesDryWhileTheySpread) {
