@@ -976,7 +976,7 @@ TEST(Stack, FixedDivides) {
 TEST(Stack, DividesPlanet) {
     if (EnvInt("RAYLIBGAME_STACK_PLANET100", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_PLANET100=1";
     const int64_t world = 212000;
-    Cure cure; cure.jitter = 400; cure.refine = EnvInt("RAYLIBGAME_STACK_REFINE", 1);
+    Cure cure; cure.jitter = 400; cure.refine = EnvInt("RAYLIBGAME_STACK_REFINE", 1); cure.margin = EnvInt("RAYLIBGAME_STACK_MARGIN", 0);
     Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = EnvInt("RAYLIBGAME_STACK_THREADS", 8); cfg.seed = 42;
     std::vector<Layer> list = SkeletonStack();
     for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
