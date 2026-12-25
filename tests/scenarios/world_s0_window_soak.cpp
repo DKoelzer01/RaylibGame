@@ -43,6 +43,8 @@ struct State {
     bool pending = false;
     int pendingMoves = 0, pendingOrigin = 0, movesSeen = 0;
     double fast = 0.0;
+    uint64_t firstHash = 0;
+    bool haveFirstHash = false;
 } S;
 
 void SetMaker() {
@@ -116,8 +118,8 @@ SCENARIO("world/s0-window-soak") {
         const int64_t tick = w->view().now->tick;
         if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; }
         Speeds(*site->window());
-        const int64_t want = std::max<int64_t>(800, (int64_t)(soakMin * 2400.0));
-        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400) {
+        const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
+        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick + 800 <= want) {
             player.placeAt(c.world, *c.body, c.body->toWorld(At(c, S.destX, 0.5f, 7.0f)));
             S.destX = S.destX == 0.5f ? 160.5f : 0.5f;
             S.pending = true;
@@ -135,9 +137,16 @@ SCENARIO("world/s0-window-soak") {
             c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
+            if (!S.haveFirstHash) { S.firstHash = site->savedHash(); S.haveFirstHash = true; }
+            else c.check("savedHash equals the first move's", site->savedHash() == S.firstHash,
+                         TextFormat("first %016llx, now %016llx", (unsigned long long)S.firstHash, (unsigned long long)site->savedHash()));
         }
-        if (S.pending && tick - S.lastMoveTick > 2400) {
-            c.check("a move completes", false, std::to_string(tick - S.lastMoveTick));
+        if (S.pending && tick - S.lastMoveTick > 800) {
+            const char* diag = TextFormat("move timeout after %lld ticks: building=%d lastSettleTicks=%d unsteadyBuilds=%d staleBuilds=%d moves=%d origin=(%d,%d) pendingOrigin=%d (steady/late/badX/badY/pending target: no accessor)",
+                                          (long long)(tick - S.lastMoveTick), (int)site->building(), site->lastSettleTicks(),
+                                          site->unsteadyBuilds(), site->staleBuilds(), site->moves(), site->originX(), site->originY(), S.pendingOrigin);
+            c.note(diag);
+            c.check("a move completes", false, diag);
             S.pending = false;
         }
         if (tick - S.startTick >= want) {
