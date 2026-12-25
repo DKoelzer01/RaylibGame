@@ -125,7 +125,7 @@ inline void SolveRivers(RiverGrid& g) {
                 int64_t len = dist[k];
                 if (g.jitter) {
                     const int64_t vx = dx[k] * 1000 + ox[o] - ox[c], vy = dy[k] * 1000 + oy[o] - oy[c];
-                    len = std::max<int64_t>(200, (int64_t)Isqrt((uint64_t)(vx * vx + vy * vy)));
+                    len = std::max<int64_t>(200, Root40(vx * vx + vy * vy));
                 }
                 const uint64_t id = ((uint64_t)(g.i0 + x) * 0x9e3779b1u) ^ ((uint64_t)(g.j0 + y) << 32);
                 const int64_t s = ((int64_t)fill[c] - fill[o]) * 100000 / len * (256 + (int64_t)(Hash32(g.seed ^ (id * 8 + k)) & 511));
@@ -145,7 +145,7 @@ inline void SolveRivers(RiverGrid& g) {
             int64_t len = r % W != c % W && r / W != c / W ? 1414 : 1000;
             if (g.jitter) {
                 const int64_t vx = (r % W - c % W) * 1000 + ox[r] - ox[c], vy = (r / W - c / W) * 1000 + oy[r] - oy[c];
-                len = std::max<int64_t>(200, (int64_t)Isqrt((uint64_t)(vx * vx + vy * vy)));
+                len = std::max<int64_t>(200, Root40(vx * vx + vy * vy));
             }
             int64_t hard = RockHard(bed[c], thick[c], h[c]);
             if (g.rough) hard = std::clamp<int64_t>(hard + hardAdd[c], 100, 1150);

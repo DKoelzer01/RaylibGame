@@ -70,6 +70,13 @@ inline uint64_t Isqrt(uint64_t v) { // floor of the root: Newton from a power of
     while (n < r) { r = n; n = (r + v / r) >> 1; }
     return r;
 }
+// The same floor of the root for v < 2^40, several times faster: a float guess, corrected in integers.
+inline int64_t Root40(int64_t v) {
+    int64_t r = (int64_t)__builtin_sqrtf((float)v);
+    while (r * r > v) --r;
+    while ((r + 1) * (r + 1) <= v) ++r;
+    return r;
+}
 // A priority queue for keys that never fall below the last one taken (a flood): 33 buckets by the highest bit that differs.
 struct RadixQueue {
     std::vector<std::pair<uint32_t, int32_t>> b[33];

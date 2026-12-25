@@ -7,6 +7,7 @@
 // Stack.BasinsSmallWorld and Stack.BasinsPlanet measure layer 4 cut along drainage basins (their own switches).
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -18,7 +19,8 @@
 #include <string>
 #include <raylib.h>
 #include "frame.h"
-#include "layers_region.h"
+#include "layers_basins.h"
+#include "layers_slopes.h"
 #include "stacks.h"
 
 namespace {
@@ -695,6 +697,283 @@ TEST(Stack, BasinsPlanet) {
         printf("largest %s basin solved whole down to 25 m: %.0f km2, rectangle %.0f x %.0f km, %zu own nodes of %zu in the window; %.2f s one solve, %.0f MB more at the peak (%.0f bytes per own node)\n",
                name[n], b[0].land * (double)s[n].cell * s[n].cell * 1e-6, c.W * 0.025, c.D * 0.025, st.nodes, c.h.size(), t, more / 1024.0, more * 1024.0 / st.nodes);
     }
+}
+
+// ------------------------------------------------------------------------------- fixed divides and laid-in courses
+// The levels finer than a cell size, with the parent's courses laid in.
+std::vector<Level> Laid(int cell) { std::vector<Level> l = Finer(cell); for (Level& x : l) x.burn = 1; return l; }
+
+std::vector<Rect4> BasinRects(const Parent& p) { // by outlet node; unused entries are empty (i1 < 0)
+    std::vector<Rect4> r(p.label.size(), Rect4{ INT32_MAX, INT32_MAX, -1, -1 });
+    for (size_t k = 0; k < p.label.size(); ++k) {
+        const int32_t l = p.label[k]; if (l < 0) continue;
+        const int i = (int)(k % p.s->W), j = (int)(k / p.s->W);
+        Rect4& q = r[l]; q = { std::min(q.i0, i), std::min(q.j0, j), std::max(q.i1, i), std::max(q.j1, j) };
+    }
+    return r;
+}
+
+uint64_t HashBasin(const Canvas& c, const std::vector<int32_t>& lab, int32_t id) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t n = 0; n < lab.size(); ++n)
+        if (lab[n] == id)
+            for (const int32_t v : { c.h[n], c.area[n], c.lake[n], c.rcv[n] }) h = (h ^ (uint32_t)v) * 0x100000001b3ull;
+    return h;
+}
+
+// Basins of `ids`, each in its own solve, on `threads` threads in the order given.
+void Apart(const Parent& p, const std::vector<Rect4>& rect, const std::vector<int32_t>& ids, uint64_t seed, const std::vector<Level>& levels, const Cure& cure, int threads, Canvas& out, std::vector<int32_t>& lab) {
+    std::atomic<size_t> next{ 0 };
+    auto work = [&] {
+        for (size_t n; (n = next.fetch_add(1)) < ids.size();) {
+            const int32_t id = ids[n];
+            SolveBasins(p, [id](int32_t l) { return l == id; }, rect[id], seed, levels, cure, 1, out, &lab);
+        }
+    };
+    std::vector<std::thread> team;
+    for (int t = 1; t < threads; ++t) team.emplace_back(work);
+    work();
+    for (auto& t : team) t.join();
+}
+
+// Layer 6 (slopes, 10 m) over a box of a 25 m canvas, heights in mm.
+std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed, int64_t x0, int64_t y0, int w, int h) {
+    Layer l = SlopesLayer();
+    const int H = l.halo, S = w + 2 * H;
+    Field fh; fh.cell = 25; fh.i0 = c.i0; fh.j0 = c.j0; fh.w = c.W; fh.h = c.D; fh.v = c.h;
+    Field fa = fh; fa.v = c.area;
+    std::vector<int32_t> in[4], a((size_t)w * h), b((size_t)w * h);
+    const Field* f[4] = { &fh, s.bed, s.thick, &fa };
+    for (int k = 0; k < 4; ++k) {
+        in[k].resize((size_t)S * (h + 2 * H));
+        for (int y = 0; y < h + 2 * H; ++y) ResampleRow(*f[k], 10, x0 / 10 - H, y0 / 10 - H + y, S, &in[k][(size_t)y * S]);
+    }
+    const int32_t set[1] = { l.settings[0].value };
+    Tile t; t.i0 = x0 / 10; t.j0 = y0 / 10; t.w = w; t.h = h; t.halo = H; t.stride = S; t.cell = 10; t.seed = seed; t.set = set;
+    for (auto& v : in) t.inputs.push_back(v.data());
+    t.outputs = { a.data(), b.data() };
+    l.cpu(t);
+    return a;
+}
+
+// Boards 11295 and 11297: 100 m skeleton (rivers100 over the world), layer 4 to 50 and 25 m by whole 100 m basins.
+//   RAYLIBGAME_STACK_DIVIDES=1 [_SEED] [_JITTER (400)] [_OUT <folder for the picture>]
+TEST(Stack, FixedDivides) {
+    if (EnvInt("RAYLIBGAME_STACK_DIVIDES", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_DIVIDES=1";
+    SetTraceLogLevel(LOG_WARNING);
+    const int64_t world = 24000;
+    const char* out = getenv("RAYLIBGAME_STACK_OUT");
+    const std::string dir = out && out[0] ? out : "stack-out";
+    std::filesystem::create_directories(dir);
+    Cure cure; cure.jitter = EnvInt("RAYLIBGAME_STACK_JITTER", 400);
+    for (const int seed : { 42, 7, 1234 }) {
+        Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)seed;
+        std::vector<Layer> list = WideStack(100);
+        for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
+        const Result r = stack::Run(list, cfg);
+        ASSERT_TRUE(r.ok) << r.error;
+        const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100", cure.jitter);
+        const Parent p = MakeParent(s);
+        const std::vector<Rect4> rect = BasinRects(p);
+        const std::vector<Level> levels = Laid(s.cell);
+        Canvas one; one.Size(world, 25);
+        std::vector<int32_t> lab(one.h.size(), -1);
+        double t0 = Seconds();
+        const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, cure, 6, one, &lab);
+        const double tOne = Seconds() - t0;
+        // every basin alone, largest first and the other way round
+        std::map<int32_t, size_t> size;
+        for (const int32_t l : lab) if (l >= 0) ++size[l];
+        std::vector<int32_t> ids; for (const auto& [id, n] : size) ids.push_back(id);
+        std::sort(ids.begin(), ids.end(), [&](int32_t a, int32_t b) { return size[a] != size[b] ? size[a] > size[b] : a < b; });
+        size_t differ[2] = {}; double tApart = 0; Canvas apart; std::vector<int32_t> labA;
+        for (int order = 0; order < 2; ++order) {
+            apart.Size(world, 25); labA.assign(apart.h.size(), -1);
+            t0 = Seconds();
+            Apart(p, rect, ids, cfg.seed, levels, cure, 6, apart, labA);
+            if (!order) tApart = Seconds() - t0;
+            for (const int32_t id : ids) differ[order] += HashBasin(apart, labA, id) != HashBasin(one, lab, id);
+            std::reverse(ids.begin(), ids.end());
+        }
+        uint64_t all = 0; for (const int32_t id : ids) all = all * 1099511628211ull + HashBasin(one, lab, id);
+        printf("divides seed %d: %zu basins; basins whose river layer differs alone against one solve: %zu (largest first), %zu (smallest first); hash %016llx; "
+               "cut off %zu, pockets relabelled %zu; 50+25 m one solve %.2f s, per basin on 6 threads %.2f s\n",
+               seed, ids.size(), differ[0], differ[1], (unsigned long long)all, st.cut, st.pockets, tOne, tApart);
+        EXPECT_EQ(differ[0] + differ[1], 0u);
+        EXPECT_EQ(st.cut, 0u);
+        // uphill water, and the offset to the parent level
+        const size_t N = one.h.size();
+        size_t uphill = 0;
+        for (size_t n = 0; n < N; ++n) { const int32_t o = one.rcv[n]; uphill += o >= 0 && lab[n] >= 0 && lab[o] >= 0 && one.h[o] + one.lake[o] > one.h[n] + one.lake[n]; }
+        printf("divides seed %d: river water uphill %zu\n", seed, uphill);
+        AboveLevel(("divides seed " + std::to_string(seed)).c_str(), s, one);
+        // the divides: cells with a neighbour of another basin
+        size_t divide = 0, cross = 0, pit = 0, pit2 = 0; double deepest = 0, step = 0; size_t worst = 0; double worstScore = -1;
+        std::vector<double> steps, pits;
+        for (int y = 1; y + 1 < one.D; ++y)
+            for (int x = 1; x + 1 < one.W; ++x) {
+                const size_t n = (size_t)y * one.W + x;
+                if (lab[n] < 0) continue;
+                bool edge = false; double drop = 0, best = 0; int32_t to = -1;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (!dx && !dy) continue;
+                        const size_t o = (size_t)(y + dy) * one.W + x + dx;
+                        if (lab[o] >= 0 && lab[o] != lab[n]) { edge = true; drop = std::max(drop, std::abs(one.h[n] - one.h[o]) * 0.001); }
+                        const double sl = ((double)one.h[n] + one.lake[n] - one.h[o] - one.lake[o]) / (dx && dy ? 1.414 : 1.0);
+                        if (sl > best) { best = sl; to = lab[o]; }
+                    }
+                if (!edge) continue;
+                ++divide; cross += to >= 0 && to != lab[n];
+                const double deep = one.lake[n] * 0.001;
+                pit += deep > 0.5; pit2 += deep > 2; deepest = std::max(deepest, deep); steps.push_back(drop); step = std::max(step, drop);
+                if (deep + drop > worstScore) { worstScore = deep + drop; worst = n; }
+            }
+        printf("divides seed %d: %zu divide cells (25 m); a free step from them would cross in %.1f%%; pits there over 0.5 m %.2f%%, over 2 m %.2f%%, deepest %.1f m; height step across the divide m: %s\n",
+               seed, divide, 100.0 * cross / std::max<size_t>(1, divide), 100.0 * pit / std::max<size_t>(1, divide), 100.0 * pit2 / std::max<size_t>(1, divide), deepest, Spread(steps).c_str());
+        // after slopes: the largest basin alone (its neighbours as the skeleton has them) against the one solve, within 200 m of the divide
+        {
+            const int32_t id = *std::max_element(ids.begin(), ids.end(), [&](int32_t a, int32_t b) { return size[a] < size[b]; });
+            const Rect4& q = rect[id];
+            Canvas lone; lone.Size(world, 25);
+            Field fs = *s.height;
+            for (int y = 0; y < lone.D; ++y) ResampleRow(fs, 25, 0, y, lone.W, &lone.h[(size_t)y * lone.W]);
+            SolveBasins(p, [id](int32_t l) { return l == id; }, q, cfg.seed, levels, cure, 6, lone);
+            const int64_t x0 = std::max<int64_t>(0, (int64_t)q.i0 * s.cell - 300) / 10 * 10, y0 = std::max<int64_t>(0, (int64_t)q.j0 * s.cell - 300) / 10 * 10;
+            const int w = (int)((std::min<int64_t>(world, (int64_t)q.i1 * s.cell + 300) - x0) / 10), h = (int)((std::min<int64_t>(world, (int64_t)q.j1 * s.cell + 300) - y0) / 10);
+            const std::vector<int32_t> a = SlopeOver(lone, s, cfg.seed, x0, y0, w, h), b = SlopeOver(one, s, cfg.seed, x0, y0, w, h);
+            auto label = [&](int64_t x, int64_t y) { const int64_t i = std::clamp<int64_t>((x + 12) / 25, 0, one.W - 1), j = std::clamp<int64_t>((y + 12) / 25, 0, one.D - 1); return lab[(size_t)j * one.W + i]; };
+            std::vector<double> near;
+            for (int y = 0; y < h; y += 2)
+                for (int x = 0; x < w; x += 2) {
+                    const int64_t px = x0 + x * 10, py = y0 + y * 10;
+                    if (label(px, py) != id) continue;
+                    bool cut = false;
+                    for (int dy = -200; dy <= 200 && !cut; dy += 50)
+                        for (int dx = -200; dx <= 200 && !cut; dx += 50) { const int32_t v = label(px + dx, py + dy); cut = v >= 0 && v != id; }
+                    if (cut) near.push_back(std::abs(a[(size_t)y * w + x] - b[(size_t)y * w + x]) * 0.001);
+                }
+            printf("divides seed %d: after slopes, largest basin (%.0f km2) alone against one solve, |height| m within 200 m of its divide: %s\n", seed, size[id] * 625e-6, Spread(near).c_str());
+        }
+        if (seed == 42) { // the worst divide place, 1.5 km square
+            const int64_t wx = (int64_t)(worst % one.W) * 25, wy = (int64_t)(worst / one.W) * 25;
+            Field fh; fh.cell = 25; fh.w = one.W; fh.h = one.D; fh.v = one.h; fh.unit = "mm";
+            Field fa = fh; fa.v = one.area; fa.unit = "1000 m2";
+            Field fl = fh; fl.v = one.lake; fl.unit = "mm water";
+            const Box box{ std::max<int64_t>(0, wx - 750), std::max<int64_t>(0, wy - 750), std::min(world, wx + 750), std::min(world, wy + 750) };
+            const std::string path = dir + "/divide-worst.png";
+            Map(fh, fa, fl, 500, box, path, 600);
+            Image img = LoadImage(path.c_str());
+            ASSERT_TRUE(img.data);
+            const float k = img.width / (float)(box.x1 - box.x0);
+            for (int64_t y = box.y0 / 25; y < box.y1 / 25; ++y)
+                for (int64_t x = box.x0 / 25; x < box.x1 / 25; ++x) {
+                    const size_t n = (size_t)y * one.W + x;
+                    const float px = (x * 25 - box.x0) * k, py = (box.y1 - y * 25) * k, d = 12.5f * k;
+                    if (lab[n] >= 0 && lab[n + 1] >= 0 && lab[n] != lab[n + 1]) ImageDrawLineEx(&img, { px + d, py - d }, { px + d, py + d }, 2, RED);
+                    if (lab[n] >= 0 && lab[n + one.W] >= 0 && lab[n] != lab[n + one.W]) ImageDrawLineEx(&img, { px - d, py - d }, { px + d, py - d }, 2, RED);
+                }
+            ExportImage(img, path.c_str());
+            UnloadImage(img);
+            printf("divides seed 42: worst place at %lld, %lld m (pit + step %.1f m), picture %s\n", (long long)wx, (long long)wy, worstScore, path.c_str());
+        }
+        // rivers on the result, with board 11309's ruler
+        {
+            Field fh = *s.height; fh.cell = 25; fh.w = one.W; fh.h = one.D; fh.v = one.h;
+            Skeleton c; c.cell = 25; c.W = one.W; c.D = one.D; c.height = &fh; c.rcv = one.rcv;
+            c.area.resize(N); for (size_t n = 0; n < N; ++n) c.area[n] = (int64_t)one.area[n] * 1000;
+            double bins[4] = {}, len = 0, longest = 0;
+            std::vector<Pt> spot(N);
+            for (size_t n = 0; n < N; ++n) { int64_t ox, oy; NodeSpot(n % one.W, n / one.W, 25, cure.jitter, cfg.seed, ox, oy); spot[n] = { (double)((int64_t)(n % one.W) * 25 + ox), (double)((int64_t)(n / one.W) * 25 + oy) }; }
+            std::vector<uint8_t> on(N, 0);
+            for (size_t n = 0; n < N; ++n) on[n] = c.rcv[n] >= 0 && c.area[n] >= 2000000 && fh.v[n] > 0;
+            for (size_t n = 0; n < N; ++n) {
+                if (!on[n]) continue;
+                const Pt a = spot[n], b = spot[c.rcv[n]];
+                double deg = std::atan2(b.y - a.y, b.x - a.x) * 180.0 / PI; if (deg < 0) deg += 180;
+                const double l = std::hypot(b.x - a.x, b.y - a.y);
+                bins[(int)((deg + 22.5) / 45.0) % 4] += l; len += l;
+                std::vector<size_t> path{ n };
+                for (size_t q = n; c.rcv[q] >= 0 && path.size() < 200;) {
+                    q = c.rcv[q]; path.push_back(q);
+                    const double vx = spot[q].x - a.x, vy = spot[q].y - a.y, v = std::hypot(vx, vy);
+                    bool in = v > 0;
+                    for (size_t m = 1; in && m + 1 < path.size(); ++m) in = std::abs((spot[path[m]].x - a.x) * vy - (spot[path[m]].y - a.y) * vx) / v <= 12.5;
+                    if (!in) break;
+                    longest = std::max(longest, v / 25);
+                }
+            }
+            const double m = 100.0 / std::max(1.0, len);
+            printf("divides seed %d: rivers at 25 m: %.0f km; link direction %% 0/45/90/135: %.1f / %.1f / %.1f / %.1f; longest straight run %.1f cells\n",
+                   seed, len / 1000, bins[0] * m, bins[1] * m, bins[2] * m, bins[3] * m, longest);
+        }
+        fflush(stdout);
+    }
+}
+
+// The planet (212 km): the 100 m level by 200 m basins on threads, and the largest 100 m basin to 25 m.
+//   RAYLIBGAME_STACK_PLANET100=1
+TEST(Stack, DividesPlanet) {
+    if (EnvInt("RAYLIBGAME_STACK_PLANET100", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_PLANET100=1";
+    const int64_t world = 212000;
+    Cure cure; cure.jitter = 400;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = EnvInt("RAYLIBGAME_STACK_THREADS", 8); cfg.seed = 42;
+    std::vector<Layer> list = SkeletonStack();
+    for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
+    const long before = StatusKb("VmRSS:");
+    ResetPeakRss();
+    double t0 = Seconds();
+    const Result r = stack::Run(list, cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    printf("%s", Table(r).c_str());
+    const Skeleton s2 = ReadSkeleton(r, cfg.seed, "rivers200", cure.jitter);
+    const Parent p2 = MakeParent(s2);
+    const std::vector<Rect4> rect2 = BasinRects(p2);
+    std::vector<size_t> land(p2.label.size(), 0);
+    for (const int32_t l : p2.label) if (l >= 0) ++land[l];
+    std::vector<int32_t> ids; for (size_t k = 0; k < land.size(); ++k) if (land[k]) ids.push_back((int32_t)k);
+    std::sort(ids.begin(), ids.end(), [&](int32_t a, int32_t b) { return land[a] != land[b] ? land[a] > land[b] : a < b; });
+    const std::vector<Level> to100 = { { 100, 4, 250, 30, 1, 0, 1 } };
+    printf("planet: skeleton 200 m with its basins %.2f s; %zu basins, largest %.0f km2\n", Seconds() - t0, ids.size(), land[ids[0]] * 0.04);
+    Canvas c; c.Size(world, 100);
+    std::vector<int32_t> lab(c.h.size(), -1);
+    t0 = Seconds();
+    Apart(p2, rect2, ids, cfg.seed, to100, cure, cfg.threads, c, lab);
+    printf("planet: rivers100 per 200 m basin on %d threads %.2f s; peak %.0f MB over the start\n", cfg.threads, Seconds() - t0, (StatusKb("VmHWM:") - before) / 1024.0);
+    uint64_t hp = 0; for (const int32_t id : ids) hp = hp * 1099511628211ull + HashBasin(c, lab, id);
+    {
+        Canvas o; o.Size(world, 100);
+        std::vector<int32_t> labO(o.h.size(), -1);
+        t0 = Seconds();
+        SolveBasins(p2, [](int32_t) { return true; }, { 0, 0, s2.W - 1, s2.D - 1 }, cfg.seed, to100, cure, cfg.threads, o, &labO);
+        const double t = Seconds() - t0;
+        uint64_t ho = 0; size_t differ = 0;
+        for (const int32_t id : ids) { const uint64_t h = HashBasin(o, labO, id); ho = ho * 1099511628211ull + h; differ += h != HashBasin(c, lab, id); }
+        printf("planet: rivers100 in one solve %.2f s; hash %016llx against %016llx per basin, %zu basins differ\n", t, (unsigned long long)ho, (unsigned long long)hp, differ);
+        EXPECT_EQ(differ, 0u);
+    }
+    // the largest basin of the 100 m level, down to 25 m, as for a player who starts inside it
+    Skeleton s1 = s2; // the 100 m tree from the canvas
+    Field h1; h1.cell = 100; h1.w = c.W; h1.h = c.D; h1.v = c.h;
+    for (size_t n = 0; n < c.h.size(); ++n) if (lab[n] < 0) h1.v[n] = std::min(0, s2.height->sample((int64_t)(n % c.W) * 100, (int64_t)(n / c.W) * 100));
+    s1.W = c.W; s1.D = c.D; s1.cell = 100; s1.height = &h1; s1.rcv = c.rcv;
+    s1.area.resize(c.h.size()); s1.level.resize(c.h.size()); s1.load.assign(c.h.size(), 0);
+    for (size_t n = 0; n < c.h.size(); ++n) { s1.area[n] = (int64_t)c.area[n] * 1000; s1.level[n] = h1.v[n] + c.lake[n]; }
+    const Parent p1 = MakeParent(s1);
+    const std::vector<Rect4> rect1 = BasinRects(p1);
+    std::vector<size_t> land1(p1.label.size(), 0);
+    for (const int32_t l : p1.label) if (l >= 0) ++land1[l];
+    const int32_t big = (int32_t)(std::max_element(land1.begin(), land1.end()) - land1.begin());
+    const Rect4 q = rect1[big];
+    Canvas w; w.cell = 25; w.i0 = std::max(0, q.i0 - 1) * 4; w.j0 = std::max(0, q.j0 - 1) * 4;
+    w.W = (int)(std::min(s1.W - 1, q.i1 + 1) * 4 - w.i0 + 1); w.D = (int)(std::min(s1.D - 1, q.j1 + 1) * 4 - w.j0 + 1);
+    w.h.assign((size_t)w.W * w.D, 0); w.area = w.lake = w.sed = w.h; w.rcv.assign(w.h.size(), -1);
+    ResetPeakRss();
+    const long rss = StatusKb("VmRSS:");
+    t0 = Seconds();
+    const BasinStats st = SolveBasins(p1, [big](int32_t l) { return l == big; }, q, cfg.seed, Laid(100), cure, 6, w);
+    printf("planet: largest 100 m basin %.0f km2 (window %.0f x %.0f km) to 25 m, 6 threads: %.2f s, %.0f MB more at the peak, cut off %zu\n",
+           land1[big] * 0.01, w.W * 0.025, w.D * 0.025, Seconds() - t0, (StatusKb("VmHWM:") - rss) / 1024.0, st.cut);
 }
 
 TEST(Stack, Tool) {
