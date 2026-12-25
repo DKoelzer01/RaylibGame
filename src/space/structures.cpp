@@ -309,6 +309,7 @@ bool LoadSet(const std::string& path, Set& s) {
     s.yOffset = lo.y;
     if (s.kind == "rift_b") { // (#3859) one Slope in every one-cell step notch of the cube columns, on top and underneath
         std::map<std::pair<int, int>, std::pair<int, uint8_t>> top; // (x,z) -> (top y, material)
+        std::map<std::pair<int, int>, std::pair<int, uint8_t>> bottom; // (x,z) -> (bottom y, material)
         std::map<std::tuple<int, int, int>, uint8_t> cubes;         // cell -> material
         std::set<std::tuple<int, int, int>> occupied;
         std::vector<std::pair<Int3, CellShape>> fp;
@@ -320,6 +321,8 @@ bool LoadSet(const std::string& path, Set& s) {
                 cubes[{ c.first.x, c.first.y, c.first.z }] = p.material;
                 auto it = top.find({ c.first.x, c.first.z });
                 if (it == top.end() || c.first.y > it->second.first) top[{ c.first.x, c.first.z }] = { c.first.y, p.material };
+                auto bi = bottom.find({ c.first.x, c.first.z });
+                if (bi == bottom.end() || c.first.y < bi->second.first) bottom[{ c.first.x, c.first.z }] = { c.first.y, p.material };
             }
         }
         // A Slope that is thick toward x `high`, its whole face down (`up` +1) or, hung under a ceiling, up (-1).
@@ -330,16 +333,24 @@ bool LoadSet(const std::string& path, Set& s) {
             s.parts.push_back({ PartType::Slope, Plot::SingleCellOrigin(Part{ PartType::Slope, { 0, 0, 0 }, orient, material }, notch), orient, material });
         };
         for (const auto& [xz, t] : top) {
-            int high = 0;
-            if (const auto it = top.find({ xz.first + 1, xz.second }); it != top.end() && it->second.first == t.first + 1) high = 1;
-            else if (const auto it = top.find({ xz.first - 1, xz.second }); it != top.end() && it->second.first == t.first + 1) high = -1;
-            if (high) add({ xz.first, t.first + 1, xz.second }, high, 1, t.second);
+            int high = 0, otherTop = t.first;
+            if (const auto it = top.find({ xz.first + 1, xz.second }); it != top.end() && it->second.first > t.first) { high = 1; otherTop = it->second.first; }
+            else if (const auto it = top.find({ xz.first - 1, xz.second }); it != top.end() && it->second.first > t.first) { high = -1; otherTop = it->second.first; }
+            for (int y = t.first + 1; high && y <= otherTop; ++y) add({ xz.first, y, xz.second }, high, 1, t.second);
         }
         // Underneath (the inner outline): an empty cell with a cube above it and a cube on exactly one side.
         for (const auto& [cell, material] : cubes) {
             const auto [x, y, z] = cell;
             const bool low = cubes.count({ x - 1, y - 1, z }) != 0, high = cubes.count({ x + 1, y - 1, z }) != 0;
             if (low != high) add({ x, y - 1, z }, high ? 1 : -1, -1, material);
+        }
+        // A two-cell bottom riser (x=5/x=18, bottom y=21, against a neighbour bottom y=19): the rule above fills only
+        // y=20, leaving a pointed tooth at y=19; fill down to the neighbour's bottom (the y=20 attempt is occupied).
+        for (const auto& [xz, b] : bottom) {
+            int low = 0;
+            if (const auto it = bottom.find({ xz.first + 1, xz.second }); it != bottom.end() && it->second.first == b.first - 2) low = 1;
+            else if (const auto it = bottom.find({ xz.first - 1, xz.second }); it != bottom.end() && it->second.first == b.first - 2) low = -1;
+            for (int y = b.first - 1; low && y >= b.first - 2; --y) add({ xz.first, y, xz.second }, low, -1, b.second);
         }
     }
     return true;
