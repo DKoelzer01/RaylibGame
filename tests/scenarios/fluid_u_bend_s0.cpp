@@ -34,7 +34,7 @@ struct State {
     double lastPour = 0.0, nextPour = 0.0, nextTrace = 0.0, stillSince = 0.0;
     float stillNear = 0.0f, stillFar = 0.0f;
     int k = 0;
-    int64_t edits0 = 0;
+    int64_t edits0 = 0, total0 = 0;
     std::string trace;
 
     Vector3 pt(float x, float y, float h) const {
@@ -92,7 +92,7 @@ float Level(const Planetoid& p, float side) {
     return sum / 8.0f;
 }
 
-struct Held { float near = 0, tunnel = 0, far = 0, around = 0; }; // m^3
+struct Held { float near = 0, tunnel = 0, far = 0, around = 0, window = 0, air = 0; }; // m^3
 // S0's water in and next to the dug columns, from the published snapshot: a 2D column's depth, a 3D box column's cells, the
 // water under the window's floor and what is falling.
 Held Water() {
@@ -103,6 +103,7 @@ Held Water() {
     auto add = [&](int i, int j, float m3) {
         const float x = (float)(v.originX + i) + 0.5f - 0.5f * (float)v.regionNx - S.x0;
         const float y = (float)(v.originY + j) + 0.5f - 0.5f * (float)v.regionNy - S.y0;
+        out.window += m3;
         if (std::fabs(x) > 14.0f || std::fabs(y) > 3.0f) return;
         if (std::fabs(x) > 13.0f || std::fabs(y) > 2.0f) out.around += m3;
         else if (x < -8.0f) out.near += m3;
@@ -121,15 +122,17 @@ Held Water() {
             }
             add(i, j, m * s.cellM * s.cellM);
         }
+    for (const s0snap::Air& a : s.air) out.air += a.waterM * s.cellM * s.cellM;
     return out;
 }
 
-void Ledger(int64_t& edits, int64_t& evaporated, int64_t& error) {
-    edits = evaporated = error = 0;
+void Ledger(int64_t& edits, int64_t& evaporated, int64_t& error, int64_t& total) {
+    edits = evaporated = error = total = 0;
     s0world::ForSave([&](uint64_t, s0sites::Site& site) {
         edits += site.ledger().edits;
         evaporated += site.ledger().evaporated;
         error += std::abs(site.massErrorUm());
+        total += site.totalUm();
     });
 }
 
@@ -184,7 +187,7 @@ SCENARIO("fluid/u-bend-s0") {
         c.waitingFor("the dug columns in the window");
         if (c.t < 3.0 || !WorldIdle() || s0world::Active()->waitingBlocks() != 0) return false;
         int64_t evaporated = 0, error = 0;
-        Ledger(S.edits0, evaporated, error);
+        Ledger(S.edits0, evaporated, error, S.total0);
         const Held h = Water();
         c.check("the dug columns are dry before the pour", h.near + h.tunnel + h.far < 0.01f, TextFormat("%.3f m^3", h.near + h.tunnel + h.far));
         return true;
@@ -226,8 +229,9 @@ SCENARIO("fluid/u-bend-s0") {
         if (!(c.t - S.stillSince > 15.0 || c.t > 150.0)) return false;
         c.note("levels over time (near/far m): " + S.trace);
         const Held h = Water();
-        int64_t edits = 0, evaporated = 0, error = 0;
-        Ledger(edits, evaporated, error);
+        int64_t edits = 0, evaporated = 0, error = 0, total = 0;
+        Ledger(edits, evaporated, error, total);
+        c.note(TextFormat("window snapshot holds %.3f m^3, falling %.4f; the sites' total went up %.3f m^3", h.window, h.air, (double)(total - S.total0) * 1e-6));
         const double added = (double)(edits - S.edits0) * 1e-6;
         const float inU = h.near + h.tunnel + h.far;
         c.note(TextFormat("levels near %.3f / far %.3f m against the ground; poured %.3f m^3 (ledger %.3f, evaporated %.4f, held %.4f); "
