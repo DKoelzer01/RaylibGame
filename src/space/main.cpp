@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <array>
 #include <cmath>
+#include "shadercheck.h"
 #include "terrainarena.h"
 #include "caveislands.h"
 #include "underground.h"
@@ -764,6 +765,14 @@ int main(int argc, char** argv)
             dir = dir.substr(0, cut + 1);
         }
     }
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--check-shaders") {
+            SetConfigFlags(FLAG_WINDOW_HIDDEN);
+            InitWindow(320, 180, "check-shaders");
+            const int rc = ShaderCheck_Run();
+            CloseWindow();
+            return rc;
+        }
     // --seed-survey COUNT FIRSTSEED OUTDIR [THREADS] [SUBSET] (#532): how alike different seeds' start planets are. No window.
     if (argc >= 5 && std::string(argv[1]) == "--seed-survey") return SeedSurvey_Run(argc, argv);
     if (argc >= 2 && std::string(argv[1]) == "--test-netproto") return NetProto_Test() ? 0 : 1; // the wire protocol (#320): no window, no world
