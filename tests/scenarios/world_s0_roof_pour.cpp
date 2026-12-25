@@ -118,7 +118,7 @@ void Stand(ScenarioCtx& c, const Aim& a) {
 // Every frame: the loading screen after the teleport puts the player down elsewhere.
 void Look(ScenarioCtx& c, const Aim& a) {
     player.flyMode = true;
-    player.position = c.body->toWorld(a.feet);
+    player.position = c.world.renderOrigin + c.body->toWorld(a.feet);
     const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(a.feet), 1.6f));
     player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(a.target, eye)));
 }
