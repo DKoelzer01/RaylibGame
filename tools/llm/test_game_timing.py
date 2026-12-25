@@ -76,5 +76,51 @@ class GameTimingSynthetic(unittest.TestCase):
         self.assertLess(int(fields["prefilled"]), int(fields["prompt_tokens"]), lines[0])
 
 
+class GameTimingConvKvResident(unittest.TestCase):
+    def test_resident_mib_before_and_after_two_convs(self):
+        rbmconvert = _bin("rbmconvert", "RBMCONVERT")
+        llmrun = _bin("llmrun", "LLMRUN")
+        with tempfile.TemporaryDirectory() as d:
+            gguf = os.path.join(d, "synth.gguf")
+            proc = _run([rbmconvert, "--synthetic", "--seed", "1",
+                         os.path.join(d, "synth.rbm"), "--gguf", gguf])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(gguf, "rb") as fh:
+                data = bytearray(fh.read())
+            key = b"qwen3.context_length"
+            at = data.find(key)
+            self.assertNotEqual(at, -1, "context_length key missing from synthetic GGUF")
+            value_at = at + len(key) + 4  # u32 KV type follows the key bytes
+            self.assertEqual(struct.unpack_from("<I", data, value_at - 4)[0], 4)
+            self.assertEqual(struct.unpack_from("<I", data, value_at)[0], 128)
+            struct.pack_into("<I", data, value_at, 4096)
+            with open(gguf, "wb") as fh:
+                fh.write(data)
+            model = os.path.join(d, "synth4096.rbm")
+            proc = _run([rbmconvert, gguf, model])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            env = dict(os.environ)
+            env["RAYLIBGAME_LLM_CONV_KV"] = "1"
+            env["RAYLIBGAME_LLM_PREFIX"] = "1"
+            proc = _run([llmrun, "game-timing", model], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out_lines = proc.stdout.splitlines()
+        conv_lines = [l for l in out_lines if l.startswith("game-timing mode=conv")]
+        self.assertGreaterEqual(len(conv_lines), 4, proc.stdout)
+        resident = [l for l in out_lines if l.startswith("resident_mib=")]
+        before = [l for l in resident if "phase=before" in l]
+        after = [l for l in resident if "phase=after-two-convs" in l]
+        self.assertEqual(len(before), 1, proc.stdout)
+        self.assertEqual(len(after), 1, proc.stdout)
+        def resident_value(line):
+            return int(dict(t.split("=", 1) for t in line.split() if "=" in t)["resident_mib"])
+        self.assertGreater(resident_value(before[0]), 0, before[0])
+        self.assertGreater(resident_value(after[0]), 0, after[0])
+        first_conv = next(i for i, l in enumerate(out_lines) if l.startswith("game-timing mode=conv"))
+        last_conv = max(i for i, l in enumerate(out_lines) if l.startswith("game-timing mode=conv"))
+        self.assertLess(out_lines.index(before[0]), first_conv)
+        self.assertGreater(out_lines.index(after[0]), last_conv)
+
+
 if __name__ == "__main__":
     unittest.main()

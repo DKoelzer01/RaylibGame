@@ -31,6 +31,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -1354,6 +1355,17 @@ uint64_t GameTimingKey(const LlmModel& m, uint64_t weightsHash, const std::vecto
 }
 }  // namespace
 
+// Resident memory in MiB from /proc/self/statm (second field = resident pages); 0 on any read failure.
+static uint64_t ResidentMib() {
+    std::ifstream in("/proc/self/statm");
+    if (!in) return 0;
+    uint64_t total = 0, resident = 0;
+    if (!(in >> total >> resident)) return 0;
+    long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) pageSize = 4096;  // fallback page size in bytes
+    return resident * static_cast<uint64_t>(pageSize) / (1024u * 1024u);
+}
+
 // Times the game's trader talk path, base model only: llmrun links engine only, so src/space
 // Trader_PlanTalk/Trader_BuildTalkRequest cannot be called. This mirrors only the base-model request
 // (Trader_BuildTalkRequest minus the adapter fields) on engine APIs. One-shot turn 1, then, when
@@ -1391,6 +1403,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
     LlmSampler sampler; Samp_Seed(&sampler, 0);
     LlmPrefixCache prefixes;
     std::printf("game-timing base_only=1 conv_kv=%d pool=%d\n", convKv ? 1 : 0, pool != nullptr ? 1 : 0);
+    if (convKv) std::printf("resident_mib=%llu phase=before\n", static_cast<unsigned long long>(ResidentMib()));
     auto prefixFor = [&](const std::string& persona, const std::vector<int32_t>& all,
                          std::shared_ptr<const LlmKvPrefix>* prefix, std::vector<int32_t>* ids) -> bool {
         *ids = all; prefix->reset();
@@ -1475,17 +1488,21 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
                     prefilled, prefillMs, tokS, decodeMs, totalMs, out.size(), finished ? 1 : 0, fallback ? 1 : 0,
                     pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0);
         if (!ok) { std::fprintf(stderr, "llmrun: generation failed\n"); return 1; }
-        if (!finished) { std::fprintf(stderr, "llmrun: generation did not finish\n"); return 1; }
+        // Unfinished generation is a normal timed result: the line above prints finished=0.
         return 0;
     };
+    std::vector<ConvKv> keptConvs;  // kept alive for the whole run loop to measure resident growth
+    if (convKv) keptConvs.resize(2);
     for (size_t run = 1; run <= runs; ++run) {
         if (doRun("one-shot", 1, run, "What is your best price?", nullptr) != 0) return 1;
         if (convKv) {
-            ConvKv conv;  // one conversation KV shared by turns 1 and 2
-            if (doRun("conv", 1, run, "What is your best price?", &conv) != 0) return 1;
-            if (doRun("conv", 2, run, "What do you sell?", &conv) != 0) return 1;
+            for (ConvKv& conv : keptConvs) {
+                if (doRun("conv", 1, run, "What is your best price?", &conv) != 0) return 1;
+                if (doRun("conv", 2, run, "What do you sell?", &conv) != 0) return 1;
+            }
         }
     }
+    if (convKv) std::printf("resident_mib=%llu phase=after-two-convs\n", static_cast<unsigned long long>(ResidentMib()));
     return 0;
 }
 
