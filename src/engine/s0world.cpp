@@ -2505,6 +2505,43 @@ TEST(S0World, FastTravelFallsBackAndAFarPlayerGetsANewRegion) {
     EXPECT_TRUE(w.Query(a, Over(kMid, kMid, 3.0f), s));
 }
 
+// (#6244) Which regions a save goes over: those that ran since the one before. The others write their cached words.
+TEST(S0World, ASaveGoesOverOnlyTheRegionsThatRan) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    const Vector3 at[] = { Player(kMid), Over(kMid + 2000, kMid, 6.0f), Over(kMid - 2000, kMid, 6.0f) };
+    auto run = [&](int region) {
+        for (int f = 0; f < 3; ++f) Lockstep(w, a, at[region]);
+    };
+    std::vector<const s0sites::Site*> sites;
+    for (int r = 0; r < 3; ++r) {
+        run(r);
+        sites.push_back(w.site());
+    }
+    ASSERT_EQ(w.regions(), 3);
+    std::vector<int> had(3);
+    auto save = [&] { // how often each region was gone over by this save
+        s0world::Saved out;
+        w.Save(out);
+        std::vector<int> d(3);
+        w.ForSave([&](uint64_t, s0sites::Site& site) {
+            const size_t r = (size_t)(std::find(sites.begin(), sites.end(), &site) - sites.begin());
+            ASSERT_LT(r, 3u);
+            d[r] = site.savesBuilt() - had[r];
+            had[r] += d[r];
+        });
+        return d;
+    };
+    EXPECT_EQ(save(), (std::vector<int>{ 1, 1, 1 }));
+    EXPECT_EQ(save(), (std::vector<int>{ 0, 0, 0 })) << "nothing ran";
+    run(2);
+    EXPECT_EQ(save(), (std::vector<int>{ 0, 0, 1 })) << "the player stayed";
+    run(0);
+    run(1);
+    EXPECT_EQ(save(), (std::vector<int>{ 1, 1, 0 })) << "the player went through two";
+}
+
 TEST(S0World, ARefusedRegionIsNotAskedForEveryFrame) {
     HomeBody ta;
     Planetoid& a = ta.p;
