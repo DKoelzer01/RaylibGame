@@ -612,6 +612,61 @@ TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
     EXPECT_GT(t.bedUm[(size_t)4 * 8 + 4], -10000000);
 }
 
+namespace {
+// A column of f where a rock stands over elevation() + 3 m on ground the 3D band leaves alone, so the top scan of
+// SampleGround starts inside it (fluid/u-bend-s0 on seed 7). False: none found.
+bool RockOverTheScan(const PlanetField& f, Vector3& dir) {
+    const s0terrain::Frame fr = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+    for (int j = 0; j < 600; ++j)
+        for (int i = 0; i < 600; ++i) {
+            const Vector3 d = Vector3Normalize(Vector3Add(fr.up, Vector3Add(Vector3Scale(fr.east, (float)i / f.radius),
+                                                                           Vector3Scale(fr.north, (float)j / f.radius))));
+            const float elev = f.elevation(d, 0.0f);
+            if (elev < 8.0f || f.terrain3DColumn(d, elev).mask > 0.0f) continue;
+            if (f.densityNoCaves(Vector3Scale(d, f.radius + elev + 3.0f), f.radius + elev + 3.0f, elev, nullptr) < ISO_LEVEL) continue;
+            dir = d;
+            return true;
+        }
+    return false;
+}
+} // namespace
+
+// A dig under such a rock reads the floor it was dug to, open or under a roof. The top was taken as elevation + 3 m, and
+// the density boosted up to it outweighed the carve: the bed read 3 m over the ground.
+TEST(S0Terrain, DigUnderARockOverTheScanReadsItsFloor) {
+    const PlanetField f(7u, 16000.0f, false);
+    Vector3 d{};
+    ASSERT_TRUE(RockOverTheScan(f, d));
+    const float elev = f.elevation(d, 0.0f), floorAlt = elev - 4.0f;
+    const s0terrain::Frame fr = s0terrain::FrameAt(d);
+    s0terrain::Rect rect;
+    rect.frame = fr;
+    rect.i0 = rect.j0 = -1;
+    rect.nx = rect.ny = 4; // column (1, 1) is just off d
+    rect.floorM = std::floor(elev) - 16.0f;
+    rect.nz = 32;
+    const Vector3 col = Vector3Normalize(Vector3Add(d, Vector3Scale(Vector3Add(fr.east, fr.north), 0.5f / f.radius)));
+    for (const float topAlt : { elev + 8.0f, floorAlt + 1.0f }) { // a shaft open to the sky; a tunnel
+        TerrainEdit e{};
+        e.center = Vector3Scale(col, f.radius + 0.5f * (floorAlt + topAlt));
+        e.carve = true; e.box = true; e.half = { 2.0f, 2.0f, 0.5f * (topAlt - floorAlt) };
+        e.ax = fr.east; e.ay = fr.north; e.az = col;
+        e.radius = Vector3Length(e.half);
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        b.apply(e, f);
+        const std::shared_ptr<const TerrainDeltas> deltas = b.finish();
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why)) << why;
+        const float bed = rect.floorM + (float)((double)t.bedUm[(size_t)1 * 4 + 1] * 1e-6);
+        EXPECT_NEAR(bed, floorAlt, 0.3f) << "dug up to " << topAlt - elev << " m over the ground";
+        if (topAlt > elev) continue;
+        const int roofK = (int)std::floor(floorAlt + 2.0f - rect.floorM); // the layer 1 m over the tunnel
+        EXPECT_TRUE(t.rock.solid(1, 1, roofK));
+        EXPECT_FALSE(t.rock.solid(1, 1, roofK - 2)); // the tunnel itself
+    }
+}
+
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
     s0terrain::Table t;
     t.nx = t.ny = 1;
