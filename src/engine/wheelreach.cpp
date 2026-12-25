@@ -73,9 +73,16 @@ float Speed(const Section& s, float alongMps, float areaM2, float stillMps) {
     return s.dischargeM3s > 0 ? v : -v;
 }
 
+float PowerM4s(const Section& s, float alongMps, float areaM2, float stillMps, float maxHeadM) {
+    if (s.dischargeM3s == 0.0f || !(areaM2 > 0) || fabsf(alongMps) < stillMps) return 0.0f;
+    const float head = std::min(alongMps * alongMps / (2.0f * 9.81f) + s.dropM(), maxHeadM);
+    return std::min(fabsf(s.dischargeM3s), areaM2 * sqrtf(2.0f * 9.81f * head)) * head;
+}
+
 } // namespace WheelReach
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "rotation.h"
 #include "rotationsources.h"
 
 #include <gtest/gtest.h>
@@ -148,6 +155,23 @@ TEST(WheelReach, AStepWhoseLipBedIsOverTheHubStillCounts) {
     EXPECT_NEAR(s.dropM(), 5.0f, 1e-4f);
     EXPECT_GT(Rpm(stepped(5.0f)), Rpm(stepped(0.0f)));
     EXPECT_GE(Rpm(stepped(5.0f)), Rpm(stepped(0.05f))) << "a higher fall, no fewer turns than a small step";
+}
+
+// (#6008) Both rivers turn the wheel at its cap, so today's RPM-based capacity is the same for both: the fall adds power.
+TEST(WheelReach, AFallGivesClearlyMorePowerThanFlatWaterAtTheSameRpm) {
+    const auto su = [](const WheelReach::Read& read) {
+        const WheelReach::Section s = WheelReach::Ask(read, { 0, 0, 0 }, kAxis, kUp, RotationSources::kWheelRadius);
+        s0spot::Sample dip;
+        read({ 0, 0, 0 }, dip);
+        return RotationSources::WheelPowerSu(s, -dip.velocity.x);
+    };
+    ASSERT_EQ(Rpm(Channel(2.0f, 0.0f)), Rpm(Channel(2.0f, 0.3f)));
+    const int floorSu = std::abs(Rpm(Channel(2.0f, 0.0f))) * Rotation::kWaterWheel.suPerRpm;
+    EXPECT_LT(su(Channel(2.0f, 0.0f)), floorSu) << "flat water stays on the floor";
+    EXPECT_GT(su(Channel(2.0f, 0.3f)), 2 * floorSu);
+    EXPECT_EQ(su(Channel(2.0f, 3.0f, 5.0f)), su(Channel(2.0f, 1.0f, 5.0f))) << "no more head than the wheel is high";
+    EXPECT_LT(su(Channel(2.0f, 0.3f, 0.6f, 0.4f)), su(Channel(2.0f, 0.3f))) << "no more flow than the river has";
+    EXPECT_EQ(su(Channel(0.0f, 0.3f)), 0) << "a drop without flow";
 }
 
 TEST(WheelReach, ATrickleTurnsItNoFasterThanItsFlow) {
