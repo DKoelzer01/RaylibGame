@@ -378,7 +378,7 @@ void main()
             float friction = 0.035 * 0.035 * speed * speed / pow(h, 1.3333);
             steepness = smoothstep(0.0005, 0.006, 1.0 - ny); // about 2 to 6 degrees
             air = smoothstep(0.03, 0.45, speed * h * max(friction, fall * steepness));
-            flatAir = smoothstep(0.15, 1.5, speed * h * fall * steepness); // strands: only where much height is lost
+            flatAir = smoothstep(0.06, 0.8, speed * h * fall * steepness); // strands: only where much height is lost
             face = smoothstep(0.08, 0.2, 1.0 - ny);                        // 23 to 37 degrees: a falling face
         }
         // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
@@ -408,7 +408,7 @@ void main()
             torn = valueNoise(t0 * 3.0);
             // most at the drop, thinner downstream as the carried field fades; widths and lengths vary with a slow noise
             float vary = mix(valueNoise(t0 * 0.9), valueNoise(t1 * 0.9), mx);
-            float cover = max(0.14 * flatAir, 0.2 * min(land / 0.45, 1.0)) * clamp((vary - 0.2) * 2.4, 0.0, 2.0) * (1.0 - film);
+            float cover = max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * clamp((vary - 0.15) * 2.6, 0.0, 1.8) * (1.0 - film);
             float edge = 0.501 + 0.04 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
             float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2);
             float strand = smoothstep(edge - soft, edge + soft, sn);

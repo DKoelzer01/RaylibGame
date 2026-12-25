@@ -121,8 +121,8 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
             float lost;
             if (!wet && d.bedM >= c.surfM) lost = speed * std::min(c.depthM, 4.0f) * 0.08f; // into a bank
             else lost = speed * std::min(c.depthM, 4.0f) *
-                        std::max((c.surfM - (wet ? d.surfM : d.bedM)) / (s.cellM * std::sqrt((float)(di * di + dj * dj))) - 0.08f, 0.0f);
-            const float t = std::clamp((lost - 0.15f) / 1.2f, 0.0f, 1.0f);
+                        std::max((c.surfM - (wet ? d.surfM : d.bedM)) / (s.cellM * std::sqrt((float)(di * di + dj * dj))) - 0.05f, 0.0f);
+            const float t = std::clamp((lost - 0.08f) / 0.7f, 0.0f, 1.0f);
             const float v = 0.45f * t * t * (3.0f - 2.0f * t);
             if (v > 0.08f) { set(i, j, std::max(cur[(size_t)j * kSide + i], v)); fed = true; }
         }
