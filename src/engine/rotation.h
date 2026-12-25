@@ -34,7 +34,7 @@ constexpr int kSteelLimitRpm = 1024;      // (#5966) steel ones, and the stress 
 constexpr int kMaxRatioSpan = 4096;       // fastest / slowest node of one net; beyond it the net jams (a runaway gear chain)
 constexpr int kMaxProgressPermille = 4000; // a consumer above its rated speed works faster, up to 4x
 
-struct SourceSpec { int rpm, suPerRpm; };              // nominal speed, stress capacity per RPM (capacity = suPerRpm x rpm)
+struct SourceSpec { int rpm, suPerRpm; };              // nominal speed, stress capacity per RPM (capacity = suPerRpm x rpm, or leastSu, if more)
 struct ConsumerSpec { int stressPerRpm, minRpm, ratedRpm; }; // stress per RPM while working; stalls under minRpm; 1x at ratedRpm
 constexpr SourceSpec kHandCrank   { 32, 8 };    // 256 SU while held
 constexpr SourceSpec kWaterWheel  { 16, 16 };   // 256 SU at full current (step 3 scales the speed by the flow)
@@ -118,7 +118,7 @@ const char* StatusName(Status s);      // "Stopped", "Running", "Slowed", "Too s
 
 struct NetResult {
     Jam jam = Jam::None;
-    int64_t capacity = 0;              // SU: the turning sources' suPerRpm x |rpm|
+    int64_t capacity = 0;              // SU: the turning sources' suPerRpm x |rpm|, or leastSu, if more
     int64_t demandMilli = 0;           // SU x 1000: the running consumers' stressPerRpm x |nominal milli-RPM|
     int ratio = 1000;                  // permille (rounded down): the share of nominal speed every node turns at
     Limited limiting = Limited::None;  // (#5636) the speed limit holding the net back, when it binds harder than stress
