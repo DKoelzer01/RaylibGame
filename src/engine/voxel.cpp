@@ -7769,7 +7769,7 @@ TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
     }
     ASSERT_GE(probes.size(), 8u);
     const float slopes[] = { 0.0f, 0.9f, 3.0f }; // flat, half and full strength of the slope rule
-    auto read = [&](bool field, bool seq) { // (a thread of its own: the column cache does not see the switches)
+    auto read = [&](bool field, bool seq) {
         gCliffField = field; gStrataSeq = seq;
         std::vector<float> out;
         std::thread([&] {
