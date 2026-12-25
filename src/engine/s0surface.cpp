@@ -2279,6 +2279,36 @@ TEST(S0Surface, NoSecondWaterOnAStepBetweenTwoFalls) {
     EXPECT_EQ(Over(m, 8.9f, 1.55f, 4), 1);
 }
 
+// (#6074) A trench (columns 6 to 9) cut into a pond's bank, filling: the water on the bank falls a short way into it from
+// both sides, and north of the pond the bank is dry. No standing panes: no wall and no sheet at the corners of the mouth.
+TEST(S0Surface, ATrenchMouthFallsSmoothlyWithoutPanes) {
+    s0snap::Snapshot s = Flat(16);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i) {
+            if (i >= 6 && i <= 9) Fill(s, i, j, 9, 1.5f);
+            else if (j < 8) Fill(s, i, j, 12.4f, 0.25f);
+            else Dry(s, i, j, 13);
+        }
+    for (int j = 0; j < 8; ++j)
+        for (const int i : { 5, 10 }) {
+            s0snap::Drop d;
+            d.i = (uint16_t)i; d.j = (uint16_t)j; d.li = (uint16_t)(i == 5 ? 6 : 9); d.lj = (uint16_t)j;
+            d.face = i == 5 ? s0snap::kEast : s0snap::kWest;
+            d.lipBedM = 12.4f;
+            d.lipDepthM = 0.25f;
+            d.q = 0.3f;
+            d.lipSpeed = 1.2f;
+            d.landM = 10.5f;
+            s.drop.push_back(d);
+        }
+    fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(s, {}, landed);
+    EXPECT_TRUE(sheets.empty());
+    const s0surface::Mesh m = s0surface::Build(s, {}, nullptr, &sheets);
+    EXPECT_EQ(m.walls, 0);
+    EXPECT_GT(Over(m, 5.9f, 4.4f, 10.5f), 0); // the bank's water goes on down into the trench
+}
+
 // The old water is left out over the whole box, dry columns too, and nowhere past it. In a cave under the ground it stays, also
 // under the high side of a drop: the floor is each column's own.
 TEST(S0Surface, NoOldWaterOverTheBoxButUnderItsGround) {
