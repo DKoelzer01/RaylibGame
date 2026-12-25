@@ -10,7 +10,10 @@
 //  (the sea's surf is the shore bed, soundscape.cpp; reverb by enclosure is Steam Audio's, #1294.)
 // Audio v2 only.
 
+class PlanetField;
+class Planetoid;
 class Scene;
+struct DVec3;
 
 // Pure helpers (tested).
 // 0..1: how loud a river reach is, by its half width and depth (m), its slope (fall per metre) and the share of its
@@ -25,5 +28,8 @@ float WaterCaves_StreamLoudness(float radius, float wetness, float dist);
 
 void WaterCaves_Update(Scene& world, float dt);   // once a frame (v2)
 void WaterCaves_Reset();                          // a new or unloaded world: drop the emitters
+// (#6031) Tests (headless runs no update): scan the river and flow sounds at a body-local listener; the emitters that play.
+struct WaterCavesSounding { int river = 0, flow = 0; };
+WaterCavesSounding WaterCaves_Scan(Planetoid& p, const PlanetField& pf, const DVec3& local);
 
 #endif

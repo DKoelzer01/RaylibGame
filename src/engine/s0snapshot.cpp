@@ -85,6 +85,7 @@ Snapshot BuildMockSnapshot(int64_t tick) {
         d.flags = kDropFrom3D | kDropOnWater;
         d.lipBedM = riverBed;
         d.lipDepthM = riverDepth;
+        d.widthM = s.cellM;
         d.q = q;
         d.lipSpeed = lipSpeed;
         d.landM = level;

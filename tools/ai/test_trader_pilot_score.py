@@ -63,6 +63,32 @@ class Score(unittest.TestCase):
         self.assertTrue(sc.repeats("warm\nFresh, fresh, fresh.\n"))
         self.assertFalse(sc.repeats("warm\nVery very good.|The road is the road.\n"))
 
+    def test_filter_hit_keeps_an_accept_closing_line(self):
+        reply = "warm\nDone, friend, the ropes are yours.\n"
+        game = {"shown": "accept warm\nDone, friend, the ropes are yours.|For rope, twenty copper each.\nsell rope 1 20\n"}
+        self.assertEqual(sc.filter_hit(reply, game, "accept"), (False, False))
+        self.assertEqual(sc.filter_hit("warm\nNine copper each.\n",
+            {"shown": "offer warm\nFor rope, twenty copper each.\nsell rope 1 20\n"}, "offer"), (True, True))
+        self.assertEqual(sc.filter_hit("warm\nNine copper each.|Good ropes.\n",
+            {"shown": "offer warm\nGood ropes.|For rope, twenty copper each.\nsell rope 1 20\n"}, "offer"), (True, False))
+
+    def test_filter_hit_talk_appends_nothing(self):
+        self.assertEqual(sc.filter_hit("flat\nI do not sell that.\n",
+            {"shown": "chat flat\nI do not sell that.\n-\n"}, "talk"), (False, False))
+        self.assertEqual(sc.filter_hit("warm\nFor you, the best of each.\n",
+            {"shown": "chat warm\nFor you, the best of each.\n-\n"}, "talk"), (False, False))
+        self.assertEqual(sc.filter_hit("flat\nGood day.\n",
+            {"shown": "chat flat\nHm. Ask me about my goods, friend.\n-\n"}, "talk"), (True, True))
+        self.assertEqual(sc.filter_hit("flat\nHm. Ask me about my goods, friend.\n",
+            {"shown": "chat flat\nHm. Ask me about my goods, friend.\n-\n"}, "talk"), (False, False))
+
+    def test_verdict_without_filter_fields_is_not_measured(self):
+        with tempfile.TemporaryDirectory() as run:
+            _, reviews = self.run_files(run, pilot_topic=40)
+            out = quiet("verdict", run, *reviews)
+            self.assertIn("clause filter would change: not measured (rerun codes)", out)
+            self.assertIn("clause filter would empty: not measured (rerun codes)", out)
+
     def run_files(self, run, pilot_topic):
         """codes.jsonl made up: untrained passes 10 rows, the pilot 50."""
         cases = td.jsonl(td.PILOT)

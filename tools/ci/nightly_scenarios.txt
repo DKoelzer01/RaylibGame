@@ -65,6 +65,7 @@ fluid/take-kind-cpu
 creatures/arena-thornback-old
 # (#5863) S0 walking-window edits: they bake, move 1.4 km to a river and run minutes of water
 world/s0-window-dam        # ~700 (sandbox -O1)
+world/s0-window-dam-angled # ~700 (GUESS from the straight one)
 world/s0-window-dig        # ~370 (sandbox -O1)
 world/s0-window-parts-cost # ~120 (sandbox -O1)
 world/s0-dam-walk          # ~460 (sandbox -O3); -O1 did not finish in 900 s at load 50-90

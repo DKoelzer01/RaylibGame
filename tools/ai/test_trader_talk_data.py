@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import argparse, contextlib, io, json, os, sys, tempfile, unittest
+import argparse, contextlib, io, json, os, re, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -24,6 +24,12 @@ REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pic
 def quiet(*argv):
     with contextlib.redirect_stdout(io.StringIO()):
         td.main(list(argv))
+
+
+def decide_output(n):
+    lines = [f"DECIDE id{i}: file offer eggs x1 @5 sell | game accept eggs x1 @5 sell" for i in range(n)]
+    lines.append(f"TRADERTALKDECIDE rows {n} wrong {n}")
+    return "\n".join(lines) + "\n"
 
 
 class Data(unittest.TestCase):
@@ -112,6 +118,20 @@ class Data(unittest.TestCase):
         failed = {name for name, _, _, ok in rows if not ok}
         self.assertIn("a) train/gate sets player line (turn or history): exact", failed)
 
+    def test_reply_wording_no_close(self):
+        system = td.reply_messages({"system": "s", "user": "u"})[0]["content"]
+        self.assertNotIn("offer or accept say yes", system)
+        self.assertIn("accept says yes and closes the deal", system)
+        self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
+        self.assertIn("offer states willingness and asks whether the customer agrees at the decided price", system)
+        self.assertIn("when the trader sells, whether they want the goods", system)
+        self.assertIn("when the trader buys, whether they will hand them over", system)
+        self.assertIn("without saying the deal is done or the goods are handed over", system)
+        self.assertIn("talk answers the line", system)
+        self.assertIn("never agrees to or closes a deal", system)
+        self.assertIn("When the trader sells, the trader gives the goods", system)
+        self.assertIn("when the trader buys, the customer gives the goods", system)
+
     def test_teacher_model_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as run:
             stand = os.path.join(run, "stand.jsonl")
@@ -131,6 +151,109 @@ class Data(unittest.TestCase):
         train, val = td.assemble(cases, prompts, replies, judged, ["held out line"], val_share=0)
         self.assertEqual((len(train), len(val)), (3, 0))
         self.assertTrue(all(e["id"] not in (4, 5) and e["target"] == "warm\nFine day.\n" for e in train))
+
+    def test_decide_mismatch_ignores_price(self):
+        output = (
+            "DECIDE price: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell | place or time is not the game's\n"
+            "DECIDE act: file offer eggs x1 @5 sell | game accept eggs x1 @5 sell\n"
+            "DECIDE cnt: file accept eggs x2 @5 sell | game accept eggs x3 @5 sell\n"
+            "DECIDE side: file accept eggs x2 @5 sell | game accept eggs x2 @5 buy\n"
+            "TRADERTALKDECIDE rows 4 wrong 4\n")
+        bad = td.decide_mismatches(output)
+        self.assertEqual(set(bad), {"act", "cnt", "side"})
+        self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 'sell') not ('offer', 'eggs', 1, 'sell')")
+
+    def test_decide_bad_sees_more_than_200_mismatches(self):
+        bad = td.decide_bad(decide_output(250), 250)
+        self.assertEqual(len(bad), 250)
+        self.assertEqual(set(bad), {f"id{i}" for i in range(250)})
+
+    def test_decide_bad_rejects_bad_summary(self):
+        with self.assertRaises(SystemExit):
+            td.decide_bad(decide_output(3), 4)
+        with self.assertRaises(SystemExit):
+            td.decide_bad(decide_output(3).replace("wrong 3", "wrong 2"), 3)
+        with self.assertRaises(SystemExit):
+            td.decide_bad("no verdict\n", 0)
+
+    def test_decide_branch_reads_log_file_with_run_name(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = [{"id": f"id{i}", "ctx": {}} for i in range(250)]
+            calls = []
+            log_path = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                    td.run_stem(run) + ".decide.log")
+
+            def fake(*args, **kwargs):
+                calls.append((args, kwargs))
+                argv = args[0]
+                self.assertNotIn("capture_output", kwargs)
+                cmd = argv[-1]
+                m = re.search(r"> (/cache/trader-talk-data/\S+)\.log 2>&1$", cmd)
+                self.assertIsNotNone(m, cmd)
+                target = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                      os.path.basename(m.group(1)) + ".log")
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(decide_output(250))
+                return object()
+
+            real = td.subprocess.run
+            td.subprocess.run = fake
+            try:
+                bad = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+            finally:
+                td.subprocess.run = real
+                if os.path.exists(log_path):
+                    os.remove(log_path)
+            self.assertEqual(len(calls), 1)
+            cmd = calls[0][0][0][-1]
+            self.assertIn("decide.in", cmd)
+            self.assertIn("decide.log", cmd)
+            stem = os.path.basename(run) + ".decide."
+            self.assertIn(stem, cmd)
+            self.assertEqual(len(bad), 250)
+
+    def test_lines_refuses_filter_with_downstream_ids(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "bad1", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:bad1", "out": {"line": "good morning friend"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "bad1"}])
+            real = td.game_decide
+            td.game_decide = lambda a, cases: {"bad1": "game decides ... not ..."}
+            try:
+                with self.assertRaises(SystemExit):
+                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+            finally:
+                td.game_decide = real
+            self.assertIn("bad1", {r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))})
+
+    def test_lines_without_tests_or_branch_skips_decide(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"), [])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["lines", run, "--stand-in", stand])
+            self.assertIn("decide check skipped", buf.getvalue())
+        self.assertIn("--tests", td.__doc__)
+        self.assertIn("--branch", td.__doc__)
+
+    @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
+    def test_decide_filter_keeps_matching_drops_differing(self):
+        sells, buys = td.stock()
+        with tempfile.TemporaryDirectory() as run:
+            cases = [
+                {"id": "talk1", "cat": "chat", "schema": "trader_talk", "player": "good morning to you",
+                 "ctx": td.context("talk", "", 0, "", "neutral", sells, buys)},
+                {"id": "accept1", "cat": "accept", "schema": "trader_talk", "player": "good morning to you",
+                 "ctx": td.context("accept", "egg", 2, "sell", "neutral", sells, buys)},
+            ]
+            bad = td.game_decide(argparse.Namespace(run=run, tests=os.environ["TESTS"], branch=None), cases)
+            self.assertEqual(set(bad), {"accept1"})
 
     @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_pipeline_against_the_game(self):

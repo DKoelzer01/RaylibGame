@@ -92,6 +92,7 @@ public:
     // the glue's SetColumns and ColumnAt below for this box
     swe::ColumnsDone SetColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     bool ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const;
+    bool PointAt(Vector3 local, int64_t& xUm, int64_t& yUm, int64_t& zUm) const; // (#6092) s0parts::Ground::point: past the box's sides too
     // the columns (j * nx + i) with their middle within reachM of local, seen along up; none when the sphere is wholly
     // over the box's top or under its floor
     void ColumnsNear(Vector3 local, float reachM, std::vector<int>& out) const;

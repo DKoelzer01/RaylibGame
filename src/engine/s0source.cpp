@@ -44,6 +44,9 @@ bool RiverAt(const RiverNetwork& net, Vector3 dir, RiverNetwork::Hit& hit) {
 
 } // namespace
 
+Source::Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r)
+    : field(std::move(f)), deltas(std::move(d)), reg(r), heads(field->rivers()->headDirs()) {}
+
 s0sites::Config Region::config() const {
     s0sites::Config c;
     c.regionNx = nx;
@@ -102,6 +105,26 @@ std::shared_ptr<Source> Make(std::shared_ptr<const PlanetField> field, std::shar
     if (!field->rivers()) return no("no river network");
     if (region.nx < kChunk || region.ny < kChunk || region.layers < 1) return no("region too small");
     return std::shared_ptr<Source>(new Source(std::move(field), std::move(deltas), region));
+}
+
+uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region) {
+    std::string why;
+    const std::shared_ptr<Source> bare = Make(field, nullptr, region, &why);
+    if (!bare) return 0;
+    uint64_t h = 0xcbf29ce484222325ull;
+    auto mix = [&h](uint64_t v) { for (int k = 0; k < 8; ++k) h = (h ^ (uint8_t)(v >> (8 * k))) * 0x100000001b3ull; };
+    mix(kGroundVersion);
+    mix(field->erosionHash());
+    mix(field->rivers()->contentHash());
+    mix((uint64_t)std::llround((double)region.floorM * 1000.0));
+    mix((uint64_t)region.layers);
+    std::vector<s0sites::Column> col((size_t)s0sites::kChunk * s0sites::kChunk);
+    bare->chunk(region.nx / (2 * s0sites::kChunk), region.ny / (2 * s0sites::kChunk), col.data()); // the middle one: 0.2 s
+    for (const s0sites::Column& c : col)
+        for (const int64_t v : { c.bedUm, (int64_t)c.depthUm, (int64_t)c.roofK0, (int64_t)c.roofK1, c.riverMm3s, (int64_t)c.flow,
+                                 (int64_t)c.cross, (int64_t)c.widthMm, (int64_t)c.carvedUm, (int64_t)c.slopeE6, (int64_t)c.head })
+            mix((uint64_t)v);
+    return h;
 }
 
 std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const TerrainDeltas* d, int& pool, int& clipped) const {
@@ -170,6 +193,15 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
             c.slopeE6 = (int32_t)std::lround(1e6f * hit.slope);
             c.riverMm3s = s0sites::RiverMm3s(c.widthMm, c.carvedUm);
         }
+    // (#6008) The column each stream starts in (columnDir inverted, so one column holds it)
+    const s0terrain::Frame& fr = reg.frame;
+    for (const Vector3& h : heads) {
+        const float up = Vector3DotProduct(h, fr.up);
+        if (up < 0.9f) continue;
+        const int i = (int)std::floor(R * Vector3DotProduct(h, fr.east) / up) - rect.i0;
+        const int j = (int)std::floor(R * Vector3DotProduct(h, fr.north) / up) - rect.j0;
+        if (i >= 0 && j >= 0 && i < kChunk && j < kChunk) col[(size_t)j * kChunk + i].head = true;
+    }
     // Plunge pools from the fall record: a dry column in a pool's bowl, under the lower water, starts filled to it. The
     // bowl is centred 0.6 of its radius past the lip (RiverNetwork::Fall).
     const Vector3 mid = t.columnDir(kChunk / 2, kChunk / 2, R);

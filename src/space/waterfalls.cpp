@@ -6,6 +6,7 @@
 #include "particles.h"
 #include "player.h"
 #include "rivers.h"
+#include "s0sound.h"
 #include "s0surface.h"
 #include "s0terrain.h"
 #include "s0world.h"
@@ -185,27 +186,7 @@ namespace {
     // disc, spray, mist, roar), whether S0 has water there or not. DrawS0Falls draws S0's sheets in their place.
     bool S0HoldsFall(int i, const Planetoid& body, const PlanetField& pf) {
         const RiverNetwork::Fall& f = falls[i];
-        // The lip on a frame's tangent plane, m from (originX, originY), and m over its floor; false: not over the floor.
-        auto lip = [&](Vector3 up, Vector3 east, Vector3 north, float radius, float floorRadius, float originX, float originY, Vector3& out) {
-            const float along = Vector3DotProduct(f.lip, up);
-            if (along <= 0) return false;
-            out = { Vector3DotProduct(f.lip, east) / along * radius - originX, Vector3DotProduct(f.lip, north) / along * radius - originY,
-                    pf.radius + f.top - floorRadius };
-            return out.z >= 0;
-        };
-        Vector3 q{};
-        bool holds = false;
-        const s0surface::Source src = s0surface::SpotSource();
-        if (FallsDrawOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed) {
-            const s0snap::Snapshot& snap = *src.snap;
-            holds = lip(src.up, src.east, src.north, src.radius, src.floorRadius, (float)src.originX, (float)src.originY, q) &&
-                    q.x >= 0 && q.x < (float)snap.nx * snap.cellM && q.y >= 0 && q.y < (float)snap.ny * snap.cellM &&
-                    q.z < (float)snap.nz * snap.cellM;
-        }
-        if (s0world::Cover c; !holds && s0world::CoverNow(body, c)) // region columns: the region is centred on up
-            holds = lip(c.anchor.up, c.anchor.east, c.anchor.north, c.anchor.radius, c.floorRadius, -0.5f * (float)c.regionNx,
-                        -0.5f * (float)c.regionNy, q) &&
-                    q.x >= (float)c.x0 && q.x < (float)c.x1 && q.y >= (float)c.y0 && q.y < (float)c.y1 && q.z < (float)c.layers;
+        const bool holds = s0sound::Holds(body, pf, Vector3Scale(f.lip, pf.radius + f.top));
         const auto was = std::find(s0Held.begin(), s0Held.end(), i);
         if (holds != (was != s0Held.end())) {
             if (holds) s0Held.push_back(i);
@@ -321,6 +302,7 @@ void Waterfalls_Reset() {
     oldDrawn.clear(); oldSprayed.clear(); oldRoared.clear();
     cachedNet = nullptr; falls.clear(); near.clear(); nearDist.clear(); drawnLast = 0;
     for (int& e : soundEm) { Audio_EmitterDestroy(e); e = -1; }
+    s0sound::Reset();
 }
 int Waterfalls_Visible() { return drawnLast; }
 int Waterfalls_WindowSheets() { return s0WindowDrawn; }
@@ -334,9 +316,9 @@ WaterfallOld Waterfalls_Old(Vector3 dir, float reachM) {
 }
 
 void Waterfalls_Update(Scene& world, float dt) {
-    (void)dt;
     static const bool off = getenv("RAYLIBGAME_WATERFALLS") && getenv("RAYLIBGAME_WATERFALLS")[0] == '0'; // A/B
     if (off) { near.clear(); return; }
+    s0sound::Update(world, dt); // (#6031) S0's own falls
     Planetoid* p = StartBody(world);
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
     const RiverNetwork* net = pf ? pf->rivers() : nullptr;

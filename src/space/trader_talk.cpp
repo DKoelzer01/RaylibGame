@@ -291,7 +291,9 @@ TradeRel TalkRel() {
 }
 // "action good count price side"
 std::string Plan(const std::string& line) {
-    const TraderTalkResult r = Trader_PlanTalk(TalkOtto(), line, TalkRel());
+    TraderRecord t = TalkOtto();
+    if (line.find("salt") != std::string::npos) t.stock.push_back({ "salt", 40, 30 });  // Otto sells salt; he does not buy it
+    const TraderTalkResult r = Trader_PlanTalk(t, line, TalkRel());
     return r.action + " " + (r.good.empty() ? "-" : r.good) + " " + std::to_string(r.count) + " " + std::to_string(r.price) +
            (r.traderBuys ? " buy" : " sell");
 }
@@ -305,6 +307,7 @@ TEST(TraderTalkPlan, CodeDecidesTheDeal) {
     EXPECT_EQ(Plan("how much for the bread?"), "offer bread 1 30 sell");
     EXPECT_EQ(Plan("selling 5 wool, 28 copper each"), "accept wool 5 28 buy");
     EXPECT_EQ(Plan("sell me 2 wool at 36c each"), "refuse wool 0 0 sell");
+    EXPECT_EQ(Plan("sellin salt, 5 bags, u want em?"), "refuse salt 0 0 buy");
     EXPECT_EQ(Plan("what do you sell?"), "talk - 0 0 sell");
     EXPECT_EQ(Plan("you old crook"), "talk - 0 0 sell");
 }

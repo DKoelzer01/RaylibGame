@@ -67,6 +67,8 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
     struct Hangs { const Footprint* f; std::array<uint16_t, kN> over{}; };
     std::vector<Hangs> hangs;
     int64_t top = bedUm;                                    // of all that stands
+    bool reaches = false;                                   // some part shuts a sample or a step inside the column
+    constexpr uint32_t kInside = (1u << kN) - 2;            // of the steps: all but the two out of it
     for (const Footprint* f : up) {
         std::array<int64_t, 4> x, y;
         for (int a = 0; a < 4; ++a) { x[a] = f->x[a] - i * kUm; y[a] = f->y[a] - j * kUm; }
@@ -76,6 +78,7 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             if (Across(x, y, SampleUm(k), lo, hi)) Shut(lo, hi, rowS[k], rowT[k]);
             if (Across(y, x, SampleUm(k), lo, hi)) Shut(lo, hi, colS[k], colT[k]);
         }
+        for (int k = 0; k < kN; ++k) reaches = reaches || rowS[k] || colS[k] || ((rowT[k] | colT[k]) & kInside);
         auto put = [&](int64_t& high) { // true: it hangs here
             if (f->z0 >= high + kUm / 4) return true;
             high = std::max(high, f->z1);
@@ -92,6 +95,10 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             }
         if (any) hangs.push_back(h);
     }
+    // Parts that shut only steps out of the column are beside it (flush with a side): the column stays whole, for a cut one has
+    // other water even with every sample open. The column a part is in closes the face. With a part inside, they still count:
+    // a corner can shut a step out between two walls' samples.
+    if (!reaches) return out;
     auto open = [&](int x, int y) { return at[(size_t)y * kN + x] == bedUm; };
     auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] == bedUm; };
     auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] == bedUm; };
@@ -199,14 +206,15 @@ void Tracker::Read(const PlotSet* plots, const Place& place, int maxCells, const
 
     for (int read = 0; !queue.empty() && read < maxCells;) {
         const auto [serial, sec] = queue.front();
-        queue.pop_front();
         const auto found = live.find(serial);
+        const std::vector<Int3>* cells = found == live.end() ? nullptr : found->second->sectionCells(sec);
+        if (cells && read > 0 && read + (int)cells->size() > maxCells) break; // over the budget: the next call's
+        queue.pop_front();
         if (found == live.end()) continue;
         const Plot& pl = *found->second;
         PlotState& st = states[serial];
         st.waiting.erase(sec);
         Drop(serial, st, sec);
-        const std::vector<Int3>* cells = pl.sectionCells(sec);
         if (!cells) continue;
         read += (int)cells->size();
         std::unordered_set<int64_t> in;
@@ -292,7 +300,9 @@ std::vector<swe::ColumnRock> Tracker::Next(int maxColumns) {
         const int64_t key = dirty.front();
         dirty.pop_front();
         isDirty.erase(key);
-        out.push_back(Column((int)(uint32_t)key, (int)(uint32_t)((uint64_t)key >> 32)));
+        const int i = (int)(uint32_t)key, j = (int)(uint32_t)((uint64_t)key >> 32);
+        out.push_back(Column(i, j));
+        if (areas.count(key)) out.back().cells = std::make_shared<const std::vector<Footprint>>(Footprints(i, j));
     }
     return out;
 }
@@ -395,15 +405,14 @@ TEST(S0Parts, ABlockWallHoldsWaterAndRemovingItReleasesIt) {
     s0spot::Reset();
 }
 
-// (#5863) The narrowest opening in a block wall that passes water depends on where its edges fall among the 1 m columns:
-// 2 blocks (1 m) pass only with the edges on column lines, 3 blocks (1.5 m) fail a quarter column past a line, 4 (2 m)
-// always pass.
-TEST(S0Parts, AnOpeningInABlockWallNeedsAWholeColumnClear) {
+// (#6092) An opening in a block wall passes water wherever its edges fall among the 1 m columns (whole columns once had to be
+// clear: 1 m passed only on the column lines); a closed wall holds.
+TEST(S0Parts, AnOpeningInABlockWallPassesAtAnyOffset) {
     s0spot::Inputs flat = Flat();
     flat.floorRadius = kR; // Flat()'s floor is 1% further out than its columns' radius: 1 m of plot would be 0.99 column
     for (const bool wallNorth : { true, false })        // the wall runs north (water goes east) or east (water goes north)
         for (int quarter = 0; quarter < 4; ++quarter)   // the opening's first edge, quarters of a column past a line
-            for (const int gap : { 2, 3, 4 }) {
+            for (const int gap : { 0, 1, 2, 3, 4 }) {
                 SCOPED_TRACE(testing::Message() << (wallNorth ? "north" : "east") << " wall, " << gap << " blocks out, "
                                                 << quarter << "/4 past a line");
                 Planetoid body("gap", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
@@ -429,15 +438,58 @@ TEST(S0Parts, AnOpeningInABlockWallNeedsAWholeColumnClear) {
                 int64_t past = 0;
                 for (int a = 0; a < 16; ++a)
                     for (int b = 9; b < 16; ++b) past += spot.water().columnWaterUm(wallNorth ? b : a, wallNorth ? a : b);
-                const bool passes = gap == 4 || (gap == 3 && quarter != 1) || (gap == 2 && quarter == 0);
-                if (passes) EXPECT_GT(past, 1'000'000);
-                else EXPECT_EQ(past, 0);
+                if (gap == 0) EXPECT_EQ(past, 0);
+                else EXPECT_GT(past, gap == 1 ? 100'000 : 1'000'000);
                 EXPECT_EQ(spot.water().massErrorUm(), 0);
                 s0spot::Reset();
             }
 }
 
 // (#5863) What a loaded save holds arrives like a placement, sliced; a plot that goes leaves its columns empty.
+// (#6092) Water over a wall that stands inside its columns is a fall from the wall's top in the snapshot, and the wall's far side,
+// in the same column, is dry to a query.
+TEST(S0Parts, WaterOverAWallIsAFallAndItsFarSideIsDry) {
+    s0spot::Inputs flat = Flat();
+    flat.floorRadius = kR;
+    Planetoid body("fall", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, Over(8.25f, 8.0f, 5.0f, kR));
+    ASSERT_NE(pl, nullptr);
+    for (int y = 0; y < 4; ++y)
+        for (int k = -18; k < 18; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, { 0, y, k }, 0, 0 }), 0);
+    auto owned = std::make_unique<s0spot::Spot>(flat);
+    s0spot::Spot& spot = *owned;
+    s0spot::Install(std::move(owned), body.id);
+    Settle(body, spot, 60);
+    ASSERT_FALSE(spot.snapshot().cut.empty());
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 8; ++i) ASSERT_EQ(s0spot::Pour(body, Over(i + 0.5f, j + 0.5f, 9.0f, kR), 2'400'000), 2'400'000);
+    Settle(body, spot, 20);
+    const s0snap::Snapshot& s = spot.snapshot();
+    int falls = 0;
+    for (const s0snap::Drop& d : s.drop) {
+        if (d.face != s0snap::kEast || !s.cutAt(d.i, d.j)) continue;
+        ++falls;
+        EXPECT_NEAR(d.lipBedM, 7.0f, 0.06f);
+        EXPECT_NEAR(d.lipBedM + d.lipDepthM, s.at(d.i, d.j).surfM, 1e-3f);
+        EXPECT_FLOAT_EQ(d.widthM, 1.0f);
+        EXPECT_FLOAT_EQ(d.offsetM, 0.0f);
+        EXPECT_NEAR(d.q, d.lipSpeed * d.lipDepthM, 1e-4f);
+    }
+    EXPECT_GE(falls, 12);
+    // down to under the wall's top
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 8; ++i) s0spot::Take(body, Over(i + 0.5f, j + 0.5f, 7.0f, kR), 0.6f, 1'500'000);
+    Settle(body, spot, 200);
+    s0spot::Sample near, far;
+    ASSERT_TRUE(s0spot::Query(body, Over(8.1f, 8.5f, 5.3f, kR), near));
+    ASSERT_TRUE(s0spot::Query(body, Over(8.95f, 8.5f, 5.3f, kR), far));
+    EXPECT_TRUE(near.underwater) << near.surfM;
+    EXPECT_FALSE(far.underwater) << far.surfM;
+    EXPECT_EQ(spot.water().massErrorUm(), 0);
+    s0spot::Reset();
+}
+
 TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
     PlotSet plots;
     Plot* pl = plots.createAt(1, Over(8.25f, 8.0f, 5.0f));
@@ -807,6 +859,13 @@ TEST(S0Openings, StacksRoofsAndSlivers) {
     const s0parts::Opening beside = s0parts::OpeningOf({ cell(1.5, 0, 2, 0.5, 0, 1) }, 0, 0, 0);
     EXPECT_FALSE(beside.isCut);
     EXPECT_TRUE(beside.solid.empty());
+    // flush with a side, from outside: whole, and the column the part is in closes the face between them
+    const std::vector<Footprint> flush{ cell(-0.5, 0, 0, 1, 0, 1) };
+    const s0parts::Opening f = s0parts::OpeningOf(flush, 0, 0, 0), own = s0parts::OpeningOf(flush, -1, 0, 0);
+    EXPECT_FALSE(f.isCut);
+    EXPECT_TRUE(f.solid.empty());
+    ASSERT_TRUE(own.isCut);
+    EXPECT_EQ(own.cut.edge[swe::East], 0);
 }
 
 // A dam 5 m high with a breach of 1 m, a pool of 4 m held behind it, 60 s: water goes through in every tick once it has begun, in
