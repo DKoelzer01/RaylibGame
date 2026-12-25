@@ -292,7 +292,9 @@ std::vector<swe::ColumnRock> Tracker::Next(int maxColumns) {
         const int64_t key = dirty.front();
         dirty.pop_front();
         isDirty.erase(key);
-        out.push_back(Column((int)(uint32_t)key, (int)(uint32_t)((uint64_t)key >> 32)));
+        const int i = (int)(uint32_t)key, j = (int)(uint32_t)((uint64_t)key >> 32);
+        out.push_back(Column(i, j));
+        if (areas.count(key)) out.back().cells = std::make_shared<const std::vector<Footprint>>(Footprints(i, j));
     }
     return out;
 }

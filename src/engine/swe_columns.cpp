@@ -1,6 +1,7 @@
 // (#5863) Rock that changes while the water runs: digging, dams, placed parts (Hybrid::setColumns, swe_tier.h). Integers
 // throughout, on the calling thread, in column order: the same state for any thread count.
 
+#include "s0parts.h"
 #include "swe_tier.h"
 
 #include <algorithm>
@@ -94,25 +95,42 @@ void RockColumns::replace(const std::map<size_t, RockRuns>& cols) {
 void RockEdits::set(RockOf what, const ColumnRock& c) {
     Both& b = cols[{ c.j, c.i }];
     if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; }
-    else { b.parts = c.solid; b.whole = c.whole; b.placed = c.placed; b.cut = c.cut; }
+    else { b.parts = c.solid; b.whole = c.whole; b.placed = c.placed; b.cut = c.cut; b.cells = c.cells; }
     b.shutUm = 0;
-    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{}) cols.erase({ c.j, c.i });
+    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{} && !b.cells) cols.erase({ c.j, c.i });
 }
 
-ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const {
+ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground, bool open) const {
     const auto it = cols.find({ j, i });
     ColumnRock c{ i, j, {} };
-    if (it != cols.end()) { c.placed = it->second.placed; c.cut = it->second.cut; }
     c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
     if (it == cols.end()) return c;
     const Both& b = it->second;
-    if (!b.whole.empty() || !(b.cut == Cut{})) {       // a cut whose parts Tracker::Column does not see: ground alone, not empty
+    const bool cut = !(b.cut == Cut{});
+    const std::vector<SolidSpan>& all = b.cells ? b.parts : b.whole;     // the parts over their whole square
+    if (b.cells || !b.whole.empty() || cut) {          // a cut whose parts Tracker::Column does not see: ground alone, not empty
         c.whole = c.solid;
         if (c.whole.empty()) c.whole.push_back({ 0, 0 });
-        c.whole.insert(c.whole.end(), b.whole.begin(), b.whole.end());
+        c.whole.insert(c.whole.end(), all.begin(), all.end());
         if (b.shutUm > 0) c.whole.push_back({ 0, b.shutUm });
+        if (!open) {
+            c.solid = std::move(c.whole);
+            c.whole.clear();
+            return c;
+        }
     }
-    c.solid.insert(c.solid.end(), b.parts.begin(), b.parts.end());
+    if (b.cells) {
+        std::vector<SolidSpan> s = c.solid;
+        const int64_t bed = GroundTopUm(s, 1 << 20, 1000000);
+        const s0parts::Opening o = s0parts::OpeningOf(*b.cells, i, j, bed);
+        c.solid.insert(c.solid.end(), o.solid.begin(), o.solid.end());
+        c.cut = o.cut;
+        c.placed = o.isCut || (!o.solid.empty() && o.solid.front().z0Um <= bed);      // else they only hang over it
+    } else {
+        c.solid.insert(c.solid.end(), b.parts.begin(), b.parts.end());
+        c.placed = b.placed;
+        c.cut = b.cut;
+    }
     if (b.shutUm > 0) c.solid.push_back({ 0, b.shutUm });
     return c;
 }

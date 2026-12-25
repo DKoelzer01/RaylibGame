@@ -30,8 +30,8 @@ namespace {
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
 constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0terrain's smallest rectangle
 constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
-constexpr int kPartCells = 1000, kPartColumns = 8; // (#5863) a Step's budget for placed parts; 2000 cells took 2-7 ms of the main thread on a budget machine
-constexpr int kPartColumnsFirst = 2000;            // before a region's first window: nothing there to push water in
+constexpr int kPartCells = 500, kPartColumns = 8;  // (#5863) a Step's budget for placed parts; 2000 cells took 2-7 ms of the main thread on a budget machine; (#6092) footprints make a cell dearer
+constexpr int kPartColumnsFirst = 500;             // before a region's first window: nothing there to push water in
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
 // where the old voxel ground and the column's one bed differ, S0's.
 constexpr float kBedSlackM = 0.5f;
@@ -472,6 +472,17 @@ void World::Poll() {
 // (#5863) What was placed or removed since the last call, as this region's columns: at most maxColumns of them.
 std::vector<swe::ColumnRock> World::PartColumns(const Planetoid& body, Own& r, int maxColumns) {
     PROFILE_SCOPE("s0: placed parts");
+    s0parts::Ground ground; // (#6092)
+    ground.nx = r.cfg.regionNx;
+    ground.ny = r.cfg.regionNy;
+    ground.point = [&r](Vector3 l, int64_t& x, int64_t& y, int64_t& z) {
+        Point p;
+        if (!Place(r, l, p) || !(p.z >= 0 && p.z < (float)r.cfg.layers)) return false;
+        x = std::llround((double)p.x * 1e6);
+        y = std::llround((double)p.y * 1e6);
+        z = std::llround((double)p.z * 1e6);
+        return true;
+    };
     r.parts.Read(body.plots.get(), [&r](Vector3 l, int& i, int& j, int64_t& zUm) {
         Point p;
         if (!Place(r, l, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)r.cfg.regionNx && p.y < (float)r.cfg.regionNy &&
@@ -480,7 +491,7 @@ std::vector<swe::ColumnRock> World::PartColumns(const Planetoid& body, Own& r, i
         j = (int)p.y;
         zUm = std::llround((double)p.z * 1e6);
         return true;
-    }, kPartCells);
+    }, kPartCells, &ground);
     return r.parts.Next(maxColumns);
 }
 
@@ -785,8 +796,10 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     const s0snap::Column& c = s.water.at(i, j);
     const float counted = (float)s.counted[(size_t)j * r->cfg.window + i] * 1e-6f;
     out = s0spot::Sample{};
-    out.bedM = c.bedM - counted; // the true bed: counted water lies under the window's floor
     out.surfM = c.depthM > 0 ? c.surfM : counted > 0 ? c.bedM : NAN;
+    if (const s0snap::CutColumn* cut = s.water.cutAt(i, j); cut && !cut->wet(p.x - std::floor(p.x), p.y - std::floor(p.y), c.surfM))
+        out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
+    out.bedM = c.bedM - counted; // the true bed: counted water lies under the window's floor
     if (p.z < out.bedM - kBedSlackM) return false; // S0 has no layers below its bed yet
     out.heightM = p.z;
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
