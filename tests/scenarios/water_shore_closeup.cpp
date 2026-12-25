@@ -10,8 +10,11 @@
 #include "waterfield.h"
 #include "voxel.h"
 #include "weather.h"
+#include "s0_water_helper.h"
+#include "s0world.h"
 #include <raymath.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace {
@@ -20,6 +23,8 @@ struct State {
     bool found = false, haveMid = false, cued = false;
     double nextPour = 0.0;
     float edge = 0.0f, grade = 0.0f;
+    std::chrono::steady_clock::time_point waitStart{};
+    bool waitingWindow = false;
 } S;
 
 Vector3 Ortho(Vector3 me) { return Vector3Normalize(Vector3CrossProduct(me, fabsf(me.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })); }
@@ -81,20 +86,34 @@ Vector3 Eye(ScenarioCtx& c, Vector3 p, float clear) {
 // The first call finds the film's centre (S.mid, S.haveMid) where the water lies, not where it was poured.
 void Count(ScenarioCtx& c, int& thin, int& deep) {
     thin = deep = 0;
-    const WaterField::SnapshotPtr snap = WaterField::Current();
-    if (!snap) return;
     const Vector3 mid = S.haveMid ? S.mid : Vector3Add(S.top, Vector3Scale(S.down, 4.0f));
     const float hz = fminf(1.0f + 10.0f * S.grade, 3.0f);
     Vector3 sum{};
-    for (float u = -10.0f; u <= 10.0f; u += 0.25f)
-        for (float v = -8.0f; v <= 8.0f; v += 0.25f)
-            for (float w = -hz; w <= hz; w += 0.25f) {
-                const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
-                const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
-                if (f <= 0) continue;
-                (f < 64 ? thin : deep)++;
-                sum = Vector3Add(sum, p);
-            }
+    if (s0world::Owns(*c.body)) {
+        for (float u = -10.0f; u <= 10.0f; u += 0.25f)
+            for (float v = -8.0f; v <= 8.0f; v += 0.25f)
+                for (float w = -hz; w <= hz; w += 0.25f) {
+                    const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
+                    s0spot::Sample s;
+                    if (!s0world::Query(*c.body, p, s) || std::isnan(s.surfM)) continue;
+                    const float depth = s.surfM - s.bedM;
+                    if (depth <= 0.0f) continue;
+                    (depth <= 0.25f * 63.0f / 255.0f ? thin : deep)++;
+                    sum = Vector3Add(sum, p);
+                }
+    } else {
+        const WaterField::SnapshotPtr snap = WaterField::Current();
+        if (!snap) return;
+        for (float u = -10.0f; u <= 10.0f; u += 0.25f)
+            for (float v = -8.0f; v <= 8.0f; v += 0.25f)
+                for (float w = -hz; w <= hz; w += 0.25f) {
+                    const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
+                    const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
+                    if (f <= 0) continue;
+                    (f < 64 ? thin : deep)++;
+                    sum = Vector3Add(sum, p);
+                }
+    }
     if (!S.haveMid && thin + deep > 0) {
         S.mid = Vector3Scale(sum, 1.0f / (float)(thin + deep));
         S.haveMid = true;
@@ -103,9 +122,22 @@ void Count(ScenarioCtx& c, int& thin, int& deep) {
 
 // The film's side edge: the farthest `side` distance from its centre (0.25 m apart, out to 10 m) with a wet cell over it.
 float FilmEdge(ScenarioCtx& c) {
+    float edge = 0.0f;
+    if (s0world::Owns(*c.body)) {
+        for (float v = 0.25f; v <= 10.0f; v += 0.25f) {
+            bool wet = false;
+            for (float w = -3.0f; w <= 3.0f && !wet; w += 0.25f) {
+                const Vector3 p = Vector3Add(Vector3Add(S.mid, Vector3Scale(S.side, v)), Vector3Scale(S.up, w));
+                s0spot::Sample s;
+                wet = s0world::Query(*c.body, p, s) && !std::isnan(s.surfM) && s.surfM > s.bedM;
+            }
+            if (!wet) break;
+            edge = v;
+        }
+        return edge;
+    }
     const WaterField::SnapshotPtr snap = WaterField::Current();
     if (!snap) return 0.0f;
-    float edge = 0.0f;
     for (float v = 0.25f; v <= 10.0f; v += 0.25f) {
         bool wet = false;
         for (float w = -3.0f; w <= 3.0f && !wet; w += 0.25f) {
@@ -138,9 +170,18 @@ SCENARIO("water/shore-closeup") {
         return true;
     });
     s.step("pour and settle", 90.0, [](ScenarioCtx& c) {
+        if (s0world::Owns(*c.body)) {
+            if (!s0world::Active() || !s0world::Active()->view().now) {
+                if (!S.waitingWindow) { S.waitStart = std::chrono::steady_clock::now(); S.waitingWindow = true; }
+                // Wall-clock, not sim seconds: the window build is not on the sim clock.
+                if (std::chrono::duration<double>(std::chrono::steady_clock::now() - S.waitStart).count() > 30.0) { c.fail("no window here"); return true; }
+                return false; // no pour until the window exists
+            }
+            S.waitingWindow = false;
+        }
         if (c.t >= S.nextPour - 1e-6 && c.t < 2.0) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
             S.nextPour = c.t + 0.1;
-            Fluid::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f);
+            if (s0water::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f) < 0.0f) { c.fail("no window here"); return true; }
         }
         return c.t >= 25.0; // settled: NOEVAP keeps the film till the view
     });
