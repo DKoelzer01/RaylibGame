@@ -3,6 +3,9 @@
 // basin 85636), and of the fall nearest each of the design's two gorges: rim width, width/river, wall heights, face angles
 // (also by the rock at the face), ledges, talus share, rim irregularity, and a hash of the centre lines' ground and water.
 // Then the cost per ground column there (elevation(), rockColumn(), and the not yet hooked wall profile), one thread.
+// The ground sample is timed with RAYLIBGAME_VALLEY_ROCK's switch off and on in turn (#2527), and cross-sections of the
+// river links are walked at 0.1 m for the largest step in the ground, off and on. The cross-section tables follow the
+// switch the game was started with.
 // Reported only: timings are meaningful on a quiet -O3 build. Chunk build time: `--bench 1` ("world ready").
 #include "scenario.h"
 #include "rivers.h"
@@ -154,6 +157,69 @@ void Walls(const PlanetField& f, const Site& site) {
     atLinks.print(site.name, "reaches", f.terrainSeed());
 }
 
+// The ground walked at 0.1 m across every third river link near the site, out 120 m each way, off and on: the largest step
+// between neighbours, those over 1 m, and the largest where the two lie in different 16 m column cells. A steep face and a
+// step look alike at 0.1 m, so each one over 1 m is halved down to 1 cm: a jump is one that still stands over 0.5 m there
+// (an 87 degree face rises 0.19 m), and it is counted again where the switched-off ground jumps at the same place.
+void Steps(const PlanetField& f, const Site& site) {
+    const RiverNetwork& net = *f.rivers();
+    const Vector3 want = Dir(site.lat, site.lon);
+    std::vector<std::pair<Vector3, Vector3>> lines; // centre, side
+    int k = 0;
+    net.forEachLink([&](const RiverNetwork::Link& l) {
+        if (l.inLake || l.lb <= 1.0f) return;
+        const Vector3 m = Vector3Normalize(Vector3Add(l.a, l.b));
+        if (Vector3Distance(m, want) * f.radius >= kSiteRadius || k++ % 3) return;
+        lines.push_back({ m, Vector3Normalize(Vector3CrossProduct(m, Vector3Subtract(l.b, l.a))) });
+    });
+    const bool was = gValleyRock;
+    for (int on = 0; on < 2; ++on) {
+        gValleyRock = on != 0;
+        float most = 0.0f, mostAt = 0.0f, mostCell = 0.0f, deepest = 0.0f;
+        long over = 0, overCell = 0, n = 0, jumps = 0, jumpsOff = 0;
+        float mostJump = 0.0f, mostNewJump = 0.0f;
+        for (const auto& [m, side] : lines) {
+            float last = 0.0f;
+            Vector3 lastCell{};
+            for (int i = -1200; i <= 1200; ++i) {
+                const float x = 0.1f * (float)i;
+                const Vector3 d = Vector3Normalize(Vector3Add(m, Vector3Scale(side, x / f.radius)));
+                const Vector3 cell = { floorf(d.x * f.radius / 16.0f), floorf(d.y * f.radius / 16.0f), floorf(d.z * f.radius / 16.0f) };
+                const float h = f.elevation(d, 1.0f);
+                if (i % 10 == 0) deepest = std::max(deepest, f.elevationBase(d, 1.0f) - h);
+                if (i > -1200) {
+                    const float step = fabsf(h - last);
+                    ++n;
+                    over += step > 1.0f;
+                    if (step > 1.0f) {
+                        const auto at = [&](float q) { return f.elevation(Vector3Normalize(Vector3Add(m, Vector3Scale(side, q / f.radius))), 1.0f); };
+                        float a = x - 0.1f, b = x, ha = last, hb = h;
+                        while (b - a > 0.01f) {
+                            const float mid = 0.5f * (a + b), hm = at(mid);
+                            if (fabsf(hm - ha) > fabsf(hb - hm)) { b = mid; hb = hm; } else { a = mid; ha = hm; }
+                        }
+                        const float jump = fabsf(hb - ha);
+                        if (jump > 0.5f) {
+                            ++jumps; mostJump = std::max(mostJump, jump);
+                            gValleyRock = false;
+                            const bool alsoOff = fabsf(at(b) - at(a)) > 0.5f;
+                            gValleyRock = on != 0;
+                            if (alsoOff) ++jumpsOff; else mostNewJump = std::max(mostNewJump, jump);
+                        }
+                    }
+                    if (step > most) { most = step; mostAt = x; }
+                    if (cell.x != lastCell.x || cell.y != lastCell.y || cell.z != lastCell.z) { mostCell = std::max(mostCell, step); overCell += step > 1.0f; }
+                }
+                last = h; lastCell = cell;
+            }
+        }
+        printf("GSTEP,%s,%s,lines %zu,samples %ld,largest step per 0.1 m %.2f (at %.0f m),over 1 m %ld,largest across a column cell %.2f,over 1 m across a cell %ld\n",
+               site.name, on ? "on" : "off", lines.size(), n, most, mostAt, over, mostCell, overCell);
+        printf("GJUMP,%s,%s,jumps %ld,largest %.2f,also jumping switched off %ld,largest not in the off ground %.2f\n", site.name, on ? "on" : "off", jumps, mostJump, jumpsOff, mostNewJump);
+    }
+    gValleyRock = was;
+}
+
 // ns per column over a 600 m square at the site, on a 2 m grid: elevation() at the finest chunk footprint (1 m), split by
 // the distance to a river; rockColumn(); and the wall profile's beds + build + joints + one height, which the hooked step
 // would add to a valley column at most (no cache). Best of 3 passes after a warming one.
@@ -161,12 +227,13 @@ void Cost(ScenarioCtx& c, const PlanetField& f, const Site& site) {
     const RiverNetwork& net = *f.rivers();
     const Vector3 home = Dir(site.lat, site.lon);
     const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
-    std::vector<Vector3> all, pts[2];
+    std::vector<Vector3> all, pts[2], beside;
     for (float a = -300.0f; a <= 300.0f; a += 2.0f)
         for (float b = -300.0f; b <= 300.0f; b += 2.0f) {
             const Vector3 d = Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, a / f.radius), Vector3Scale(t2, b / f.radius))));
             all.push_back(d);
             pts[net.nearest(d, 175.0f).found ? 0 : 1].push_back(d);
+            if (net.nearest(d, 40.0f).found) beside.push_back(d);
         }
     double sum = 0.0; // (keeps the calls from being dropped)
     auto time = [&](const std::string& name, const std::vector<Vector3>& p, auto&& call) {
@@ -181,8 +248,39 @@ void Cost(ScenarioCtx& c, const PlanetField& f, const Site& site) {
         c.metric(std::string(site.name) + " " + name, ns, "ns");
         c.note(TextFormat("%s: %s: %.0f ns per column (%d columns)", site.name, name.c_str(), ns, (int)p.size()));
     };
-    time("ground sample by a river", pts[0], [&](Vector3 d) { return (double)f.elevation(d, 1.0f); });
-    time("ground sample away from rivers", pts[1], [&](Vector3 d) { return (double)f.elevation(d, 1.0f); });
+    // The switch off and on in turn, pass by pass, so that the machine's load falls on both alike. Best of 8 after a warming one.
+    const bool was = gValleyRock;
+    const std::pair<const char*, const std::vector<Vector3>*> sets[] = {
+        { "within 175 m of a river", &pts[0] }, { "within 40 m of a river", &beside }, { "away from rivers", &pts[1] } };
+    for (const auto& [name, p] : sets) {
+        if (p->empty()) continue;
+        double best[2] = { 1e30, 1e30 };
+        for (int pass = 0; pass < 9; ++pass)
+            for (int on = 0; on < 2; ++on) {
+                gValleyRock = on != 0;
+                const double t0 = GetTime(); // wall-clock: a metric
+                for (const Vector3& d : *p) sum += f.elevation(d, 1.0f);
+                if (pass) best[on] = std::min(best[on], GetTime() - t0); // wall-clock: a metric
+            }
+        const double off = best[0] * 1e9 / (double)p->size(), on = best[1] * 1e9 / (double)p->size();
+        c.metric(std::string(site.name) + " ground sample " + name + " off", off, "ns");
+        c.metric(std::string(site.name) + " ground sample " + name + " on", on, "ns");
+        printf("GCOST,%s,ground sample %s,off %.0f ns,on %.0f ns,%+.1f%%,%d columns\n", site.name, name, off, on, 100.0 * (on / off - 1.0), (int)p->size());
+    }
+    // What the switch changes there.
+    long differ = 0;
+    float lower = 0.0f, higher = 0.0f;
+    for (const Vector3& d : pts[0]) {
+        gValleyRock = false;
+        const float a = f.elevation(d, 1.0f);
+        gValleyRock = true;
+        const float b = f.elevation(d, 1.0f);
+        differ += fabsf(a - b) > 0.1f;
+        lower = std::max(lower, a - b);
+        higher = std::max(higher, b - a);
+    }
+    gValleyRock = was;
+    printf("GDIFF,%s,columns within 175 m of a river %d,changed over 0.1 m %ld,most lowered %.1f m,most raised %.1f m\n", site.name, (int)pts[0].size(), differ, lower, higher);
     time("rock column", all, [&](Vector3 d) { return (double)f.rockColumn(d).offset; });
     std::vector<RockColumn> cols;
     for (const Vector3& d : all) cols.push_back(f.rockColumn(d));
@@ -225,6 +323,14 @@ SCENARIO("world/gorge-walls") {
         if (!c.field || !c.field->rivers()) return true;
         Cost(c, *c.field, kSites[0]);
         Cost(c, *c.field, kSites[1]);
+        fflush(stdout);
+        return true;
+    });
+    s.step("steps in the ground", 300.0, [](ScenarioCtx& c) {
+        if (!c.field || !c.field->rivers()) return true;
+        Steps(*c.field, kSites[0]);
+        Steps(*c.field, kSites[1]);
+        fflush(stdout);
         return true;
     });
 }

@@ -17,6 +17,7 @@
 #include "erosion.h"
 #include "detmath.h"
 #include "canyons.h"
+#include "wallprofile.h"
 #include <thread>
 #include "rivers.h"
 #include "foliage.h"
@@ -930,6 +931,11 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 }
 
 static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
+constexpr float kWallBand = 64.0f;  // m of floor height one cached bed list serves (#2527)
+constexpr float kWallSpan = 192.0f; // m the list runs on past its band's top
+constexpr int kWallBeds = 64;
+struct WallColumn { int n = 0; WallBed beds[kWallBeds]; WallFace faces[kWallBeds]; };
+static float WallCutBlended(const PlanetField& pf, const WallTap* taps, int n, int band, const WallValley& v, float h, float dist, float joint); // (below)
 
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
@@ -1010,7 +1016,25 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
                 }
                 if (valleys) {
                     float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
-                    for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
+                    if (gValleyRock) { // (#2527) the same valleys with walls by rock
+                        const float wb = erosion()->bWeight(dir);
+                        const Vector3 s = Vector3Scale(dir, radius);
+                        WallTap taps[8];
+                        const int nt = Wall_Taps(s, taps);
+                        float joint = -1.0f; // (Wall_JointBlock at s, worked out once)
+                        const auto dig = [&](const WallValley& v, float dist) {
+                            if (h <= v.floorY || std::min(h - v.floorY, Wall_CapAt(v, dist)) * wb <= cut) return; // can't cut deeper than we have
+                            if (joint < 0.0f && dist > v.floorEdge) joint = Wall_JointBlock(s, fieldSeed);
+                            const int band = (int)floorf(v.floorY / kWallBand);
+                            cut = std::max(cut, WallCutBlended(*this, taps, nt, band, v, h, dist, std::max(joint, 0.0f)) * wb);
+                        };
+                        for (int i = 0; i < nl.n && wb > 0.0f; i++) {
+                            const Near& nr = nl.v[i];
+                            dig(Wall_Valley(nr.level + 0.6f, nr.shape.rim, nr.shape.depth, nr.shape.floorShare, nr.halfWidth, RiverNetwork::kBankReach), nr.dist);
+                            if (nr.poolR > 0.0f) dig(Wall_Pool(nr.poolLevel + 0.6f, nr.poolR, nr.shape.depth, RiverNetwork::kBankReach), nr.poolDist);
+                        }
+                    } else
+                        for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
                     if (dev) cut *= 1.0f - devCutOff;
                     h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
                 }
@@ -6219,6 +6243,43 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
     return e.c;
 }
 
+// (#2527) The beds of 16 m cell (qx, qy, qz), for valley floors in height band `band` (kWallBand m each): cached per
+// thread. They depend on the column at the cell's centre and the band alone, whichever point asks first. The walls read
+// that column themselves, so the switch changes nothing else that reads the shared column cache. The list runs kWallSpan
+// past the band's top; a wall higher than that goes on at the last bed's face.
+static const WallColumn& CachedWall(const PlanetField& pf, int qx, int qy, int qz, int band) {
+    constexpr int kSlots = 1024;
+    struct Entry { uint64_t ver = 0; int32_t x = 0, y = 0, z = 0, band = 0; WallColumn w; };
+    thread_local std::vector<Entry> cache(kSlots);
+    Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u ^ (uint32_t)band * 2654435761u) % kSlots];
+    if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz || e.band != band) {
+        e.ver = ver; e.x = qx; e.y = qy; e.z = qz; e.band = band;
+        const float lo = (float)band * kWallBand;
+        const RockColumn c = pf.rockColumn(Vector3Normalize({ (qx + 0.5f) * kWallCell, (qy + 0.5f) * kWallCell, (qz + 0.5f) * kWallCell }));
+        e.w.n = Wall_Beds(c, lo, lo + kWallBand + kWallSpan, pf.strataHeightScale(), pf.terrainSeed(), e.w.beds, kWallBeds);
+        Wall_Faces(e.w.beds, e.w.n, e.w.faces);
+    }
+    return e.w;
+}
+
+// The valley's cut through the beds of each tap's cell, weighted: continuous across cell faces.
+static float WallCutBlended(const PlanetField& pf, const WallTap* taps, int n, int band, const WallValley& v, float h, float dist, float joint) {
+    if (dist <= v.floorEdge) return std::max(0.0f, std::min(h - v.floorY, Wall_CapAt(v, dist))); // (the floor needs no beds)
+    float cut = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const WallColumn& w = CachedWall(pf, taps[i].x, taps[i].y, taps[i].z, band);
+        cut += taps[i].w * Wall_ValleyCut(v, w.beds, w.faces, w.n, h, dist, joint);
+    }
+    return cut;
+}
+
+std::string ValleyRock_JoinRefusal(const std::string& worldgen, bool on) {
+    const bool server = ("\n" + worldgen).find(std::string("\n") + kValleyRockJoinLine) != std::string::npos;
+    if (server == on) return std::string();
+    return server ? "the server has rock valley walls on: start the game with RAYLIBGAME_VALLEY_ROCK=1"
+                  : "the server has rock valley walls off: start the game without RAYLIBGAME_VALLEY_ROCK";
+}
+
 std::string CliffField_JoinRefusal(const std::string& worldgen, bool on) {
     const bool server = ("\n" + worldgen).find(std::string("\n") + kCliffFieldJoinLine) != std::string::npos;
     if (server == on) return std::string();
@@ -7794,6 +7855,44 @@ TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
     for (const auto& o : got)
         for (float v : o) EXPECT_EQ(v, centre);
     gCliffField = was;
+}
+
+// #2527: the rock walls' cut reads each cell's centre column, the same whichever point asks first, and walked across cell
+// faces on a steep wall it does not step. The shared column cache is as with the switch off.
+TEST(Voxel, ValleyRockWallsBlendAcrossCellsInAnyOrder) {
+    PlanetField f(42u, 32000.0f, false);
+    const WallValley v = Wall_Valley(20.0f, 120.0f, 60.0f, 0.2f, 3.0f, 15.0f);
+    constexpr int kN = 640;
+    const auto at = [](int i) { return Vector3{ 32001.0f, -32.0f + 0.1f * (float)i, 5.0f }; };
+    const auto cut = [&](int i) {
+        WallTap taps[8];
+        const int n = Wall_Taps(at(i), taps);
+        return WallCutBlended(f, taps, n, 0, v, 70.0f, v.floorEdge + 2.0f, 0.0f);
+    };
+    std::vector<float> up(kN), down(kN);
+    std::thread([&] { for (int i = 0; i < kN; ++i) up[i] = cut(i); }).join();
+    std::thread([&] { for (int i = kN - 1; i >= 0; --i) down[i] = cut(i); }).join();
+    float most = 0.0f;
+    for (int i = 0; i < kN; ++i) {
+        ASSERT_EQ(up[i], down[i]) << i;
+        if (i) most = std::max(most, fabsf(up[i] - up[i - 1]));
+    }
+    EXPECT_LT(most, 50.0f * 0.1f / (2.0f * kWallBlend) + 0.05f); // the cut itself is at most 50 m here
+    const RockColumn centre = f.rockColumn(Vector3Normalize({ 32008.0f, 8.0f, 8.0f }));
+    std::vector<WallBed> want(kWallBeds);
+    const int n = Wall_Beds(centre, 0.0f, kWallBand + kWallSpan, f.strataHeightScale(), f.terrainSeed(), want.data(), kWallBeds);
+    const WallColumn& w = CachedWall(f, (int)floorf(32008.0f / kWallCell), 0, 0, 0);
+    ASSERT_EQ(w.n, n);
+    for (int i = 0; i < n; ++i) EXPECT_EQ(w.beds[i].top, want[i].top);
+}
+
+TEST(Voxel, ValleyRockJoinRefusedWhenTheSwitchesDiffer) {
+    const std::string off = "ocean 0\nmountains 1\n", on = off + kValleyRockJoinLine;
+    EXPECT_TRUE(ValleyRock_JoinRefusal(off, false).empty());
+    EXPECT_TRUE(ValleyRock_JoinRefusal(on, true).empty());
+    EXPECT_FALSE(ValleyRock_JoinRefusal(on, false).empty());
+    EXPECT_FALSE(ValleyRock_JoinRefusal(off, true).empty());
+    EXPECT_TRUE(ValleyRock_JoinRefusal(kValleyRockJoinLine, true).empty());
 }
 
 // #3678: cliffFace on a baked planet, switch off and on. At a marked cell on flat ground the slope rule makes no face and

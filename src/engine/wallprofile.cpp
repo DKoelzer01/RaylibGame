@@ -21,6 +21,16 @@ float JointUni(uint64_t k) { // 0..1
     k = (k ^ (k >> 27)) * 0x94D049BB133111EBull;
     return (float)((k ^ (k >> 31)) >> 40) / 16777216.0f;
 }
+WallFace FaceOf(const WallBed* beds, int count, int i) {
+    const float soft = std::clamp(beds[i].soft, 0.0f, 1.0f);
+    const float hardDeg = Wall_FaceAngle(beds[i].rock, beds[i].hardness);
+    const float deg = hardDeg + (Wall_FaceAngle(RockType::Soft, Strata_Hardness(RockType::Soft)) - hardDeg) * soft;
+    // A narrow ledge on a cemented cap. Granite has few beds and big joints: its stacked beds make one face, and a
+    // ledge only where other rock follows. The width grows with the bed's visible part, so it never appears at once.
+    const bool stacked = beds[i].rock == RockType::Granite && i + 1 < count && beds[i + 1].rock == RockType::Granite;
+    const float ledge = Cliffing(beds[i].rock) ? (1.0f - soft) * Ramp(0.4f, 0.5f, beds[i].hardness) : 0.0f;
+    return { det::Tanf(deg * kDeg), !stacked && !beds[i].joined && i + 1 < count ? ledge : 0.0f };
+}
 constexpr int kSet = 4;          // Strata_BedAt's sets of beds: a set's base and total thickness ignore the hard flags
 constexpr int kShareWindow = 12; // of 255: hardShare is averaged over this much either side (GUESS)
 
@@ -175,22 +185,44 @@ WallProfile Wall_Build(const WallBed* beds, int count, float floorY, float heigh
     if (apron > 0.0f) push(apron * Cot(kWallTalusDeg), apron);
     float slope = det::Tanf(kWallTalusDeg * kDeg);
     for (int i = 0; i < count && p.n + 2 <= WallProfile::kMax; ++i) {
-        const float soft = std::clamp(beds[i].soft, 0.0f, 1.0f);
-        const float hardDeg = Wall_FaceAngle(beds[i].rock, beds[i].hardness);
-        const float deg = hardDeg + (Wall_FaceAngle(RockType::Soft, Strata_Hardness(RockType::Soft)) - hardDeg) * soft;
-        slope = det::Tanf(deg * kDeg);
+        const WallFace f = FaceOf(beds, count, i);
+        slope = f.slope;
         const float rise = (beds[i].top - floorY) - y;
         if (rise <= 0.0f) continue; // under the apron or the floor
         push(x + rise / slope, beds[i].top - floorY);
-        // A narrow ledge on a cemented cap. Granite has few beds and big joints: its stacked beds make one face, and a
-        // ledge only where other rock follows. The width grows with the bed's visible part, so it never appears at once.
-        const bool stacked = beds[i].rock == RockType::Granite && i + 1 < count && beds[i + 1].rock == RockType::Granite;
-        const float ledge = Cliffing(beds[i].rock) ? (1.0f - soft) * Ramp(0.4f, 0.5f, beds[i].hardness) : 0.0f;
-        if (ledge > 0.0f && !stacked && !beds[i].joined && i + 1 < count) push(x + ledge * std::min(2.0f, 0.25f * rise), y);
+        if (f.ledge > 0.0f) push(x + f.ledge * std::min(2.0f, 0.25f * rise), y);
     }
     p.topSlope = slope;
     p.top = count > 0 ? std::max(0.0f, beds[count - 1].top - floorY) : 0.0f;
     return p;
+}
+
+void Wall_Faces(const WallBed* beds, int count, WallFace* out) {
+    for (int i = 0; i < count; ++i) out[i] = FaceOf(beds, count, i);
+}
+
+float Wall_RiseAt(const WallBed* beds, const WallFace* faces, int count, float floorY, float height, float talus, float q, float over) {
+    if (q <= 0.0f) return std::min(0.0f, over);
+    static const float apronSlope = det::Tanf(kWallTalusDeg * kDeg), apronRun = Cot(kWallTalusDeg);
+    float x = 0.0f, y = std::clamp(talus, 0.0f, 1.0f) * std::clamp(0.2f * height, 0.0f, 10.0f), slope = apronSlope;
+    if (y > 0.0f) {
+        x = y * apronRun;
+        if (q <= x) return std::min(y * q / x, over);
+    }
+    for (int i = 0; i < count && y < over; ++i) {
+        slope = faces[i].slope;
+        const float rise = (beds[i].top - floorY) - y;
+        if (rise <= 0.0f) continue;
+        const float next = x + rise / slope;
+        if (q <= next) return std::min(y + rise * (q - x) / (next - x), over);
+        x = next;
+        y = beds[i].top - floorY;
+        if (faces[i].ledge > 0.0f) {
+            x += faces[i].ledge * std::min(2.0f, 0.25f * rise);
+            if (q <= x) return std::min(y, over);
+        }
+    }
+    return std::min(y + (q - x) * slope, over);
 }
 
 float Wall_HeightAt(const WallProfile& p, float x) {
@@ -206,10 +238,16 @@ float Wall_Cut(const WallProfile& p, float h, float floorY, float x) {
     return std::max(0.0f, h - (floorY + Wall_HeightAt(p, x)));
 }
 
+float Wall_JointAmp(float height) { return std::clamp(0.2f * height, 3.0f, 8.0f) * Ramp(4.0f, 10.0f, height); }
+
 float Wall_JointOffset(Vector3 s, float height, unsigned int seed) {
-    const float amp = std::clamp(0.2f * height, 3.0f, 8.0f) * Ramp(4.0f, 10.0f, height);
+    const float amp = Wall_JointAmp(height);
+    return amp > 0.0f ? amp * Wall_JointBlock(s, seed) : 0.0f;
+}
+
+float Wall_JointBlock(Vector3 s, unsigned int seed) {
     const float len = Vector3Length(s);
-    if (amp <= 0.0f || len < 1.0f) return 0.0f;
+    if (len < 1.0f) return 0.0f;
     const Vector3 up = Vector3Scale(s, 1.0f / len);
     // Three sets of planes across the whole planet (no region edge to step at), directions from the seed; a set counts
     // less where it lies nearly flat. The furthest block wins, so the outline steps rather than waves.
@@ -228,7 +266,69 @@ float Wall_JointOffset(Vector3 s, float height, unsigned int seed) {
         const float flat = Vector3DotProduct(normal, up);
         best = std::max(best, v * Ramp(0.0f, 0.5f, 1.0f - flat * flat));
     }
-    return amp * best;
+    return best;
+}
+
+WallValley Wall_Valley(float floorY, float rim, float depth, float floorShare, float half, float bankReach) {
+    const float bank = 1.05f * half + 3.0f; // the water and its low bank (valleyDetail's floor)
+    WallValley v;
+    v.floorY = floorY;
+    v.floorEdge = std::max(floorShare * rim, half + bankReach);
+    v.depth = std::clamp(0.5f * (kWallReach - v.floorEdge), 0.0f, std::max(0.0f, depth));
+    v.reach = std::min(kWallReach, std::max(rim, v.floorEdge + 2.0f * v.depth));
+    v.talus = std::clamp((floorShare * rim - bank) / 10.0f, 0.0f, 1.0f); // none where the river runs against the wall
+    return v;
+}
+
+WallValley Wall_Pool(float floorY, float poolR, float depth, float bankReach) {
+    WallValley v;
+    v.floorY = floorY;
+    v.floorEdge = poolR + bankReach;
+    v.depth = std::clamp(0.5f * (kWallReach - v.floorEdge), 0.0f, std::max(0.0f, depth));
+    v.reach = v.floorEdge + 2.0f * v.depth;
+    v.talus = 0.0f;
+    return v;
+}
+
+int Wall_Taps(Vector3 s, WallTap (&out)[8]) {
+    const float at[3] = { s.x, s.y, s.z };
+    int cell[3], other[3];
+    float w[3]; // the neighbour's weight on each axis
+    for (int a = 0; a < 3; ++a) {
+        cell[a] = (int)floorf(at[a] / kWallCell);
+        const float u = at[a] - (float)cell[a] * kWallCell;
+        const bool low = u < 0.5f * kWallCell;
+        other[a] = cell[a] + (low ? -1 : 1);
+        w[a] = 0.5f * std::clamp(1.0f - (low ? u : kWallCell - u) / kWallBlend, 0.0f, 1.0f);
+    }
+    int n = 0;
+    for (int k = 0; k < 8; ++k) {
+        WallTap t{ cell[0], cell[1], cell[2], 1.0f };
+        t.w *= (k & 1) ? w[0] : 1.0f - w[0];
+        t.w *= (k & 2) ? w[1] : 1.0f - w[1];
+        t.w *= (k & 4) ? w[2] : 1.0f - w[2];
+        if (t.w <= 0.0f) continue;
+        if (k & 1) t.x = other[0];
+        if (k & 2) t.y = other[1];
+        if (k & 4) t.z = other[2];
+        out[n++] = t;
+    }
+    return n;
+}
+
+float Wall_CapAt(const WallValley& v, float dist) {
+    if (dist >= v.reach || v.depth <= 0.0f) return 0.0f;
+    const float t = std::clamp((dist - v.floorEdge) / std::max(v.reach - v.floorEdge, 1.0f), 0.0f, 1.0f);
+    return v.depth * (1.0f - t * t * (3.0f - 2.0f * t));
+}
+
+float Wall_ValleyCut(const WallValley& v, const WallBed* beds, const WallFace* faces, int count, float h, float dist, float joint) {
+    const float over = h - v.floorY, cap = std::min(over, Wall_CapAt(v, dist));
+    if (cap <= 0.0f) return 0.0f;
+    const float height = std::min(over, v.depth);
+    const float x = dist - v.floorEdge - Wall_JointAmp(height) * joint;
+    if (x <= 0.0f) return cap;
+    return std::clamp(over - Wall_RiseAt(beds, faces, count, v.floorY, height, v.talus, x, over), 0.0f, cap);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -420,6 +520,106 @@ TEST(WallProfile, BedsTurningHardMoveTheWallALittle) {
             }
         }
         EXPECT_GT(widest, 8.0f) << "the columns tried do change their walls";
+    }
+}
+
+// The walk up the beds gives the polyline's own heights.
+TEST(WallProfile, RiseAtIsTheProfilesHeight) {
+    WallFace faces[kMadeN];
+    Wall_Faces(kMade, kMadeN, faces);
+    for (const float floorY : { 90.0f, 100.0f, 117.3f, 150.0f }) {
+        for (const float talus : { 0.0f, 0.6f, 1.0f }) {
+            for (const float height : { 3.0f, 25.0f, 70.0f }) {
+                const WallProfile p = Wall_Build(kMade, kMadeN, floorY, height, talus);
+                for (float x = 0.0f; x < 80.0f; x += 0.173f)
+                    for (const float over : { 2.0f, 18.0f, 400.0f })
+                        ASSERT_NEAR(Wall_RiseAt(kMade, faces, kMadeN, floorY, height, talus, x, over), std::min(Wall_HeightAt(p, x), over), 0.01f)
+                            << floorY << " " << talus << " " << height << " x " << x << " over " << over;
+            }
+        }
+    }
+}
+
+// The cap ends the profile without a step: on ground far above the valley the cut falls to nothing at 0.75 m per m or less,
+// and it never passes today's depth cap, the reach or the floor.
+TEST(WallProfile, TheCapEndsTheWallWithoutAStep) {
+    WallFace faces[kMadeN];
+    Wall_Faces(kMade, kMadeN, faces);
+    for (const float rim : { 30.0f, 80.0f, 170.0f }) {
+        for (const float depth : { 0.0f, 27.0f, 60.0f, 130.0f }) {
+            for (const float wet : { 1.0f, 20.0f, 60.0f, 180.0f }) {
+                const WallValley v = Wall_Valley(100.0f, rim, depth, 0.26f, wet, 15.0f);
+                ASSERT_LE(v.depth, depth);
+                ASSERT_LE(v.reach, kWallReach);
+                ASSERT_EQ(Wall_CapAt(v, v.reach), 0.0f);
+                for (const float h : { 101.0f, 140.0f, 250.0f }) { // (uncut ground level: the cut alone makes the slope)
+                    float lastCap = Wall_CapAt(v, 0.0f);
+                    for (float d = 0.1f; d < 180.0f; d += 0.1f) {
+                        const float cap = Wall_CapAt(v, d);
+                        ASSERT_LE(cap, lastCap + 1e-4f);
+                        ASSERT_LE(lastCap - cap, 0.076f) << "rim " << rim << " depth " << depth << " wet " << wet << " at " << d;
+                        lastCap = cap;
+                        const float cut = Wall_ValleyCut(v, kMade, faces, kMadeN, h, d, 0.5f);
+                        ASSERT_GE(cut, 0.0f);
+                        ASSERT_LE(cut, cap);
+                        ASSERT_GE(h - cut, v.floorY - 1e-4f);
+                    }
+                }
+                // Across the cap's edge itself.
+                EXPECT_LT(Wall_ValleyCut(v, kMade, faces, kMadeN, 250.0f, v.reach - 0.1f, 0.5f), 0.01f);
+                EXPECT_EQ(Wall_ValleyCut(v, kMade, faces, kMadeN, 250.0f, v.reach + 0.1f, 0.5f), 0.0f);
+            }
+        }
+    }
+}
+
+// Ground just over the floor near the water is cut flat to it; the wall beyond stands on the floor edge.
+TEST(WallProfile, ValleyFloorIsFlatAndTheWallStandsBeyondIt) {
+    WallFace face;
+    Wall_Faces(kMade + 1, 1, &face);
+    const WallValley v = Wall_Valley(112.0f, 80.0f, 40.0f, 0.26f, 5.0f, 15.0f);
+    for (float d = 0.0f; d <= v.floorEdge; d += 0.5f) EXPECT_EQ(Wall_ValleyCut(v, kMade + 1, &face, 1, 130.0f, d, 0.0f), 18.0f) << d;
+    EXPECT_EQ(Wall_ValleyCut(v, kMade + 1, &face, 1, 112.0f, 0.0f, 0.0f), 0.0f) << "nothing below the floor";
+    EXPECT_EQ(Wall_ValleyCut(v, kMade + 1, &face, 1, 130.0f, v.floorEdge + 40.0f, 0.0f), 0.0f) << "a hard wall is up by then";
+    EXPECT_GT(Wall_ValleyCut(v, kMade + 1, &face, 1, 130.0f, v.floorEdge + 2.0f, 0.0f), 0.0f);
+}
+
+// The floor runs past the channel's carve, and the plunge pool's round floor meets the valley without a step: walked at
+// 0.1 m across the pool's edge and its carve's edge, the cut changes no faster than a face of these beds stands.
+TEST(WallProfile, PoolEdgeAndCarveEdgeHaveNoStep) {
+    WallFace faces[kMadeN];
+    Wall_Faces(kMade, kMadeN, faces);
+    const float half = 13.8f, poolR = 25.0f, reach = 15.0f;
+    const WallValley v = Wall_Valley(100.0f, 116.0f, 48.0f, 0.15f, half, reach), pool = Wall_Pool(100.0f, poolR, 48.0f, reach);
+    ASSERT_GE(v.floorEdge, half + reach);
+    float steepest = 0.0f;
+    for (int i = 0; i < kMadeN; ++i) steepest = std::max(steepest, faces[i].slope);
+    const float h = 143.0f;
+    EXPECT_EQ(Wall_ValleyCut(pool, kMade, faces, kMadeN, h, poolR + reach, 0.0f), h - 100.0f) << "cut to the floor out to the carve's edge";
+    float last = -1.0f;
+    for (float d = 0.0f; d < 160.0f; d += 0.1f) { // out from the pool's centre, the river's line 6 m to the side
+        const float cut = std::max(Wall_ValleyCut(v, kMade, faces, kMadeN, h, d + 6.0f, 0.0f), Wall_ValleyCut(pool, kMade, faces, kMadeN, h, d, 0.0f));
+        if (last >= 0.0f) { ASSERT_LE(std::fabs(cut - last), steepest * 0.1f + 0.08f) << "at " << d; }
+        last = cut;
+    }
+}
+
+TEST(WallProfile, TapsBlendAcrossCellFaces) {
+    WallTap t[8];
+    const auto value = [&](float x) { // a value that differs from cell to cell, blended
+        const int n = Wall_Taps({ x, 8.0f, 8.0f }, t);
+        float sum = 0.0f, weight = 0.0f;
+        for (int i = 0; i < n; ++i) { sum += t[i].w * (float)((t[i].x * 7919) % 13); weight += t[i].w; }
+        EXPECT_NEAR(weight, 1.0f, 1e-5f);
+        return sum;
+    };
+    EXPECT_EQ(Wall_Taps({ 8.0f, 8.0f, 8.0f }, t), 1);
+    EXPECT_EQ(Wall_Taps({ 0.0f, 0.0f, 0.0f }, t), 8);
+    float last = value(-64.0f);
+    for (float x = -63.99f; x < 64.0f; x += 0.01f) {
+        const float now = value(x);
+        ASSERT_LE(std::fabs(now - last), 13.0f * 0.01f / (2.0f * kWallBlend) + 1e-4f) << "at " << x;
+        last = now;
     }
 }
 

@@ -130,7 +130,10 @@ public:
     // #1988: fn for each river piece indexed near dir within reach m (lake pieces skipped): the distance from its line, its
     // water level and half width there, wet (how far from the line its water reaches along the point's line out: the half
     // width, or a plunge pool's rim) and its valley's shape there (#2524: the stored one, between its two nodes).
-    struct Near { float dist, level, halfWidth, wet; PlanetErosion::ValleyShape shape; };
+    // pool*: the plunge pool of a fall on this piece, where the sample lies past the plane through its lip (carve() cuts
+    // it there only): m from the pool's centre, its radius (0: none) and the water below the fall (#2527).
+    struct Near { float dist, level, halfWidth, wet; PlanetErosion::ValleyShape shape; float poolDist = 0.0f, poolR = 0.0f, poolLevel = 0.0f; };
+    static constexpr float kBankReach = 15.0f; // m past a channel's or pool's edge that carve() still cuts the bank
     // rockSlope (#641, optional): the wall slope (m rise per m out) the rock at a height (m) holds at dir - the gorge walls
     // round and below each fall climb the beds there (cliffs in hard rock, laid-back banks in soft); none: a fixed 1 m/m.
     // It also reports span: how many metres up from h the same rock goes on (the walls climb a bed per step, not a metre).

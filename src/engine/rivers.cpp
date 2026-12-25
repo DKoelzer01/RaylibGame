@@ -1488,6 +1488,12 @@ void RiverNetwork::forEachPieceNear(Vector3 dir, float reach, const std::functio
             if (!haveNoise) { noise = bake->valleyNoise(dir); haveNoise = true; }
             nr.shape = PlanetErosion::valleyShape(hw, noise);
         }
+        if (pc.site >= 0 && sites[pc.site].poolR > 0.0f
+            && Vector3DotProduct(Vector3Subtract(p, Vector3Lerp(pc.a, pc.b, pc.fallT)), Vector3Subtract(pc.b, pc.a)) >= 0.0f) {
+            nr.poolDist = Vector3Distance(p, sites[pc.site].poolC);
+            nr.poolR = sites[pc.site].poolR;
+            nr.poolLevel = pc.lb;
+        }
         fn(nr);
     }
 }
@@ -1576,7 +1582,7 @@ float RiverNetwork::carve(Vector3 dir, float h, float fp) const {
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return h;
     const Vector3 p = Vector3Scale(dir, R);
-    constexpr float kBank = 0.6f, kBankReach = 15.0f; // the bank's slope just beyond the channel, and how far it reaches
+    constexpr float kBank = 0.6f; // the bank's slope just beyond the channel (kBankReach: how far it reaches)
     const float wide = RiverCoarseReach(fp); // (#5817)
     for (int i : list) {
         const Piece& pc = pieces[i];
