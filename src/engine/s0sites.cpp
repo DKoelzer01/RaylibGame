@@ -631,7 +631,7 @@ std::shared_ptr<const swe::RiverBed> Site::Roughness(const std::vector<Column>& 
     in.W = (int)std::lround(std::sqrt((double)col.size()));
     for (const Column& c : col) {
         const bool river = c.flow != Flow::None && c.riverMm3s > 0;
-        const int64_t ground = c.bedUm + c.cutUm, depth = c.naturalDepthUm >= 0 ? c.naturalDepthUm : c.depthUm; // no edits
+        const int64_t ground = c.bedUm, depth = c.depthUm;
         in.bedUm.push_back(ground);
         in.levelUm.push_back(depth > 0 ? ground + depth : -1);
         in.rateMm3s.push_back(c.riverMm3s);
