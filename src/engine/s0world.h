@@ -253,6 +253,8 @@ public:
     // from the site at the next Step that finds no step in flight, never more than is there then. A save drops what is still
     // asked for. Where no region is built yet the take is booked and answered at once (the planet's generated water where no
     // region is at all). The reads and the asked amounts see a copy of the region as the last collected step left it.
+    // No call builds a saved region or samples the source itself: a job does, and until it is done a take that needs it gets
+    // 0 and a read sees no water (NaN). Wait() ends those jobs too.
     // FarLevel is that answer for the reads, on the same body and places. True: S0 knows the column at `local`, its bed and
     // surface in metres from the body's centre (surfR NaN: dry, or all there is is booked). False: the generated water answers.
     bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR);
