@@ -4138,8 +4138,8 @@ Column Coast(int i, int j) {
     if (i >= 230 && i < 236 && j >= 250 && j < 256) return Ground(5 * kM, 3 * kM);                  // the pit
     if (i >= 229 && i < 237 && j >= 249 && j < 257) return Ground(8500000);                          // its sandbar
     if (i < 250) return Ground(5 * kM, 3 * kM);
-    if (i < 259) return Ground(7400000);
-    if (i < 260) return Ground(7950000);                                                             // the shallow rim
+    if (i < 259 || (i < 260 && j >= 232 && j < 238)) return Ground(7400000);
+    if (i < 260) return Ground(7950000);                                                             // the shallow rim (not before the inlet: it shuts it)
     if (i >= 270 && i < 278 && j >= 250 && j < 258) return Ground(6 * kM);                           // the hollow
     if (i < 280 && j >= 232 && j < 238) return Ground(7 * kM);                                       // the inlet
     return Ground(10 * kM);
