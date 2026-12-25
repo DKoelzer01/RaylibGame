@@ -211,6 +211,10 @@ def _style_fault(case, sentence):
         return "no typo"
     if style == "indirect":
         named = _named_sizes(sentence)
+        low = sentence.lower()
+        if (named == {"medium"} and "medium" not in (case.get("size"), case.get("asked_unoffered"))
+                and "medium-size" not in low and "medium-sized" not in low):
+            named = set()
         if named and (named != {case.get("asked_unoffered")} or case.get("size") in named):
             return "size named"
         return ""
@@ -268,6 +272,8 @@ def check(case, sentence, seen, excluded):
             banned.update(w.lower() for w in offered.get(key, []))
         if case.get("asked_unoffered"):
             banned.discard(str(case["asked_unoffered"]).lower())
+        if case.get("size") != "medium" and case.get("asked_unoffered") != "medium":
+            banned.discard("medium")
         if set(_compound_parts(sentence)) & banned:
             return "offered word"
     return ""

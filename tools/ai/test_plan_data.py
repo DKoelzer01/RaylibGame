@@ -291,7 +291,7 @@ class PlanData(unittest.TestCase):
                             "windows": ["med"], "decor": ["low"]}}
         self.assertEqual(pd.check(case, "medium-height windows for a house please", empty, empty), "")
         self.assertEqual(pd.check(case, "medium-height ones for a house please", empty, empty), "")
-        self.assertEqual(pd.check(case, "a medium house please", empty, empty), "size named")
+        self.assertEqual(pd.check(case, "a medium house please", empty, empty), "")
 
     def test_synonym_unoffered_word_shared_with_other_field(self):
         empty = _idx([])
@@ -396,11 +396,26 @@ class PlanData(unittest.TestCase):
                 "offered": {"purposes": ["house"], "sizes": ["small", "medium"],
                             "roofs": ["gable"], "windows": ["low"], "decor": ["med"]}}
         self.assertEqual(pd.check(case, "a large house please", empty, empty), "")
-        self.assertEqual(pd.check(case, "a medium house please", empty, empty), "size named")
+        self.assertEqual(pd.check(case, "a medium house please", empty, empty), "")
         self.assertEqual(pd.check(case, "a large medium house please", empty, empty), "size named")
         both = dict(case, size="small")
         self.assertEqual(pd.check(both, "a large house please", empty, empty), "")
         self.assertEqual(pd.check(both, "a small house please", empty, empty), "size named")
+
+    def test_medium_not_label_indirect_and_synonyms(self):
+        empty = _idx([])
+        self.assertEqual(pd.check({"purpose": "house", "size": "small", "style": "indirect"},
+                                  "a medium house for a few guests", empty, empty), "")
+        self.assertEqual(pd.check({"purpose": "house", "size": "medium", "style": "indirect"},
+                                  "a medium house for a few guests", empty, empty), "size named")
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable"], "windows": ["low"], "decor": ["low"]}
+        self.assertEqual(pd.check({"purpose": "house", "size": "small", "style": "plain",
+                                   "synonyms": True, "offered": offered},
+                                  "a compact house with medium trim", empty, empty), "")
+        self.assertEqual(pd.check({"purpose": "house", "size": "medium", "style": "plain",
+                                   "synonyms": True, "offered": offered},
+                                  "a compact house with medium trim", empty, empty), "offered word")
 
     def test_synonym_hyphenated_compounds_banned(self):
         empty = _idx([])
