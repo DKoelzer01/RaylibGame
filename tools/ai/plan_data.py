@@ -144,6 +144,8 @@ def _style_fault(case, sentence):
                    ("windows", sorted({v for values in WINDOWS.values() for v in values}), lambda t: t),
                    ("decor", DECOR, lambda t: t),
                    ("purpose", PURPOSES, lambda t: t),
+                   ("wear", None, None),
+                   ("budget", None, None),
                    ("storeys", None, None)]
         for field, values, _ in domains:
             seq = []
@@ -152,6 +154,13 @@ def _style_fault(case, sentence):
                     if t in storey_words:
                         seq.append(storey_words[t])
                     elif t.isdigit() and 1 <= int(t) <= 6:
+                        seq.append(int(t))
+                elif field == "wear":
+                    wear_words = {"new": 0, "worn": 6, "weathered": 6, "old": 6, "ruined": 9}
+                    if t in wear_words:
+                        seq.append(wear_words[t])
+                elif field == "budget":
+                    if t.isdigit() and i > 0 and tokens[i - 1] in ("budget", "that"):
                         seq.append(int(t))
                 elif field in ("windows", "decor"):
                     bound = (i > 0 and tokens[i - 1] == field) or (i + 1 < len(tokens) and tokens[i + 1] == field)

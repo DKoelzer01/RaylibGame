@@ -214,6 +214,17 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(case3, "one storey, actually two storeys for the house",
                                   empty, empty), "")
 
+    def test_self_correction_budget_wear(self):
+        empty = _idx([])
+        case = {"purpose": "house", "budget": 200, "style": "self-correction"}
+        self.assertEqual(pd.check(case, "House, budget 100, sorry, make that 200", empty, empty), "")
+        self.assertEqual(pd.check(case, "House, budget 200, sorry, make that 100", empty, empty),
+                         "no correction")
+        case2 = {"purpose": "house", "wear": 9, "style": "self-correction"}
+        self.assertEqual(pd.check(case2, "A worn house, actually make it ruined", empty, empty), "")
+        self.assertEqual(pd.check(case2, "A ruined house, actually make it worn", empty, empty),
+                         "no correction")
+
     def test_typos_check(self):
         empty = _idx([])
         case = {"purpose": "house", "style": "typos"}
