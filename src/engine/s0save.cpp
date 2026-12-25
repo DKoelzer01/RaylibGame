@@ -287,7 +287,6 @@ struct GameSave {
     const NetRole role = gNetRole;
     const std::string was = WorldSavePath(), world = t.File("world.sav"), path = PathFor(world);
     const decltype(worldGen) gen = worldGen;
-    const double time = worldTime;
     static inline MockSite site;
     static inline Pair judged;
     static Scene& World() {
@@ -315,7 +314,6 @@ struct GameSave {
         gNetRole = role;
         SetWorldSavePath(was.c_str());
         worldGen = gen;
-        worldTime = time;
     }
     Pair Reload() {
         judged = Pair::Unchecked;
