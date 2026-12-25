@@ -1367,7 +1367,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
     const uint32_t maxNew = kTraderTalkMaxTokens;
     const std::string grammar = AiGrammar_TalkText();
     const bool emptyThink = kTraderTalkThinkBlock;
-    const TraderTalkPrompt dryPrompt = Trader_BuildTalk(r, "I would like to buy some eggs.");
+    const TraderTalkPrompt dryPrompt = Trader_BuildTalk(r, "What is your best price?");
     if (dry) {
         std::printf("game-timing dry base_only=1 prompt_chars=%zu shared_prefix_chars=%zu user_chars=%zu max_tokens=%u\n",
                     dryPrompt.system.size(), sharedPrefix.size(), dryPrompt.user.size(), maxNew);
@@ -1483,7 +1483,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
         if (convKv) {
             ConvKv conv;  // one conversation KV shared by turns 1 and 2
             if (doRun("conv", 1, run, "What is your best price?", &conv) != 0) return 1;
-            if (doRun("conv", 2, run, "What is your best price?", &conv) != 0) return 1;
+            if (doRun("conv", 2, run, "What do you sell?", &conv) != 0) return 1;
         }
     }
     return 0;
