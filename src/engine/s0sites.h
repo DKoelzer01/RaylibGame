@@ -137,7 +137,7 @@ struct Config {
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
                                           // window is not used. 0: no settling, they start with the generated water
-    int budget2D = 0, budget3D = 2400; // (#5854) a window that shares no column with the live one (first, load, teleport)
+    int budget2D = 4800, budget3D = 2400; // (#5854) a window that shares no column with the live one (first, load, teleport)
                                           // goes live, steady or not, after at most this many settle ticks on the 2D grid and
                                           // then with the 3D boxes, and settles on while live. Ticks, never the wall clock.
                                           // budget2D 0: none
