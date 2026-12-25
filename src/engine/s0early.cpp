@@ -551,6 +551,36 @@ TEST(S0Early, ALakeTheWindowDrainedGivesAFarPumpNothingAlsoAfterALoad) {
     EXPECT_EQ(again.earlyBook().sum(), 0);
 }
 
+TEST(S0Early, ADrainedLakeWhoseSavedRegionCannotBeBuiltGivesAFarPumpNothing) {
+    S0Only only;
+    Home home;
+    s0world::Saved saved;
+    {
+        s0world::World w(LakeMaker());
+        w.generated = There;
+        Steps(w, home.p, Player());
+        ASSERT_EQ(WindowDrain(w, home.p, 20, 10 * kM3), w.earlyBook().sum() + 40 * 40 * 3 * kM3);
+        w.Save(saved);
+    }
+    s0world::World w([](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+        return [](s0world::Region&, std::string& why) { why = "broken"; return false; };
+    });
+    w.generated = There;
+    gThere = 100 * kM3; // the lake as generated: still full
+    w.Restore(std::move(saved));
+    testing::internal::CaptureStdout();
+    for (const int i : { kMid, kMid + 7, kMid - 7 }) {
+        EXPECT_EQ(w.Take(home.p, Over(i, kMid, 4.5f), kPumpM, 100 * kM3, 900), 0) << i;
+        EXPECT_EQ(w.Scoop(home.p, Over(i, kMid, 4.5f), 1.5f, kM3, 1), 0) << i;
+        EXPECT_TRUE(std::isnan(FarSurf(w, home.p, i))) << i;
+    }
+    const std::string log = testing::internal::GetCapturedStdout();
+    const size_t first = log.find("saved region cannot be read");
+    EXPECT_NE(first, std::string::npos) << log;
+    EXPECT_EQ(log.find("saved region cannot be read", first + 1), std::string::npos) << "once: " << log;
+    EXPECT_EQ(w.earlyBook().sum(), 0);
+}
+
 TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop) {
     S0Only only;
     Home home;
