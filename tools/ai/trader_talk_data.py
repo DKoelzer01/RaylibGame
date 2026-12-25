@@ -4,7 +4,8 @@
 Every prompt comes from the game's builder (game_tests, TraderTalkData.Build). This file never writes one: it plans
 decided results, asks the teacher for player lines and replies, and assembles what passes.
 
-  plan RUN [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
+  plan RUN [--tests T | --branch B] [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
+  plan needs --tests or --branch: plan fails without --tests or --branch, the plan's prices come from the game.
   lines RUN [--tests T | --branch B]   the teacher writes the player lines -> RUN/cases.jsonl
   game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
                                        hashes it: tools/llm/prompt_probe.py)
@@ -20,7 +21,7 @@ hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without i
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, json, os, random, re, subprocess, sys, threading
+import argparse, collections, json, os, random, re, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -501,9 +502,13 @@ def game_rule_prices(a, sells, buys):
         r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
         output = r.stdout + r.stderr
     else:
-        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
-                        f"RG_TALK_PRICE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
         log_path = os.path.join(box, stem + ".log")
+        if os.path.exists(log_path):  # a stale log must not pass for this run's output
+            os.remove(log_path)
+        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                            f"RG_TALK_PRICE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        if r.returncode != 0:
+            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.RulePrice")
         if not os.path.exists(log_path):
             sys.exit(f"the game gave no RulePrice output in {inside}/{stem}.log")
         with open(log_path, encoding="utf-8") as f:
@@ -606,10 +611,13 @@ def cmd_assemble(a):
 
 def cmd_heldout(a):
     sells, buys = stock()
-    out = []
-    for r in jsonl(a.lines):
-        ctx = context(r["action"], r.get("good", ""), r.get("count", 0), r.get("side", ""), "neutral", sells, buys)
-        out.append({"id": r["id"], "cat": r["cat"], "schema": "trader_talk", "player": r["player"], "ctx": ctx})
+    with tempfile.TemporaryDirectory() as run:  # price files go here (or the sandbox cache), never next to a.out
+        prices = game_rule_prices(argparse.Namespace(run=run, tests=getattr(a, "tests", None),
+                                                     branch=getattr(a, "branch", None)), sells, buys)
+        out = []
+        for r in jsonl(a.lines):
+            ctx = context(r["action"], r.get("good", ""), r.get("count", 0), r.get("side", ""), "neutral", sells, buys, prices)
+            out.append({"id": r["id"], "cat": r["cat"], "schema": "trader_talk", "player": r["player"], "ctx": ctx})
     # place and time: the game's own strings, written into the file so that an eval run needs nothing else
     for c, row in zip(out, build(a, out, os.path.dirname(os.path.abspath(a.out)), "heldout")):
         c["ctx"].update(place=row["place"], time=row["time"])
@@ -663,8 +671,10 @@ def main(argv=None):
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
     if a.cmd == "plan":
+        if not getattr(a, "tests", None) and not getattr(a, "branch", None):
+            sys.exit("plan needs --tests or --branch: the plan's prices come from the game")
         sells, buys = stock()
-        prices = game_rule_prices(a, sells, buys) if getattr(a, "tests", None) or getattr(a, "branch", None) else None
+        prices = game_rule_prices(a, sells, buys)
         rows = plan_rows(a.examples, a.seed, sells, buys, prices)
         write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
         return print(f"planned: {len(rows)}")
