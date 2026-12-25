@@ -429,7 +429,7 @@ Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling n
     - Priority P1.
   - Every biome gets its own grass and foliage tint (#2032, 2026-11-27).
   - Trees (#1995):
-    - Blocky low-poly with more structure.
+    - Blocky low-poly with more structure. (Replaced 2026-12-24, #6049: more realistic.)
     - Shapes per species, seeded variants and size classes.
     - Bark and bush textures. Blender is allowed.
 - Underground (#1465, 2026-11-27 evening):
@@ -519,6 +519,7 @@ the earlier playtest batches is in git history and the closed issues.
 - C: dramatic terrain tied to biomes, with a good variety of flat building spots as well as
   interesting ones; floating islands rare; ravines and cave mouths in the same pass.
 - D: some PBR; stylized look - higher resolution than Minecraft but fairly unrealistic.
+  Replaced for terrain and foliage on 2026-12-24 (#6049): more realistic.
 
 ## Generic fluids (user, 2026-11-12) - on m25-biomes / PR #30
 - One fluid model, not per-fluid copies: kinds come from resources/data/fluids.txt (water = 0, crude_oil;
@@ -1661,12 +1662,17 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Several Opus passes at once** may work on S0's core, as long as they don't touch the same files. This replaces "one Opus
   subagent at a time" of 2026-12-15 for the path to the default.
 - **S0-default work stays on Claude** after Thursday 2026-12-24, 11:00 CST, until S0 is the default. All other work goes back to
-  the local route then.
+  the local route then. (Added 2026-12-24: the second terrain session is Claude only too, see "Faster pace for S0 and
+  terrain".)
 - **Nine lanes pause until S0 is the default:** Building, Crafting, Magic, Combat, Rocketry, Civilization, UI, Audio, Gameplay
   & balance. The Mistral trial keeps running.
 - Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
   distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
   water site of the planet-wide version, not a separate stage.
+- Planner, revertible, 2026-12-24 (changes the line above for springs): with the old water off (user, 2026-12-24, 12:14 CST) a
+  spring under S0 is simply missing, so natural springs now hold the default in a simple version: same place and rate as
+  before, exact mass. A pump far from the player that draws and pours S0 water (#5991) and a step over about 5 cm at a window
+  move (#6058) hold it too.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
@@ -2011,6 +2017,14 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   menu row. Low turns bloom off; render scale stays a manual setting.
 - Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
 
+## Graphics preset row in the settings menu: Low and High (user, 2026-12-23, 23:38 CST, #4888)
+- The settings menu gets one preset row with Low and High. High = today's defaults. Low = shadow map 1024, trees 800 m,
+  grass 60 m, bloom off; render scale stays manual. Medium can come later, once it has been measured.
+- Picking a preset overwrites the individual settings; changing one of them afterwards shows "Custom".
+- Rejected for now: no row at all, and Low / Medium / High at once (no measurements for a Medium yet).
+- Planner's call, revertible: the minimum settings preset also draws trees to 800 m (it was 2000 m), after a picture check
+  that every tree a player can reach still draws; the perf baselines are re-measured when it lands.
+
 ## Lower presets: slower far shadows, a Minimal shadow level, 28 ms and a 30 FPS lock (user, 2026-12-21, evening, #4881, #4888)
 - **Shadows**, the user's words: "Distant shadow updates could be every other frame or every 3rd/4th frame on lower
   presets if needed; I imagine for minimum specs, a shadows "Off/Minimal" option would be best that keeps only the bare
@@ -2074,6 +2088,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   2026-12-15 ruling; the 2026-12-13 rejection of caves as layered columns no longer applies.
 - **S0 keeps 1 m cells.** Before the old water (0.25 m cells) is removed, a half-metre ditch and a small channel are
   tested and shown to the user.
+  Added 2026-12-24 (user, 10:19 CST, #6092): small gaps and pinholes are solved without finer cells, see "Water passes
+  small gaps and pinholes".
 
 ## Station air comes from a canister-fed reserve first (user, 2026-12-21, 23:02 CST, #1275)
 - A station has an air reserve filled with oxygen canisters; holes and airlock use drain it, repairs stop the loss.
@@ -2253,16 +2269,68 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Waterfalls:** "The waterfalls can still be the old system waterfalls for now - once we switch on S0 water, it should be
   replaced with the simulated falls and particles instead." No new drawn look for falls outside S0.
 
+## Waterfalls: one simulation for every flow, likely drawn as Gaussian splats (user, 2026-12-24, 00:14 CST, #6033)
+- The user's words: "It shouldnt make a full fall if it isn't enough flow to separate from the rock it is running over", and
+  "A trickle vs a massive fall should be simulated the same way, but the rendering would likely be handled by Gaussian splats".
+- So no separate trickle, strand and fall modes: clinging to the rock and leaving it follow from flow and speed in one rule.
+- For water falls this is an exception to "splats stay out of lit-world geometry" (2026-12-20, #3834).
+- **Detail levels (user, 2026-12-24, 00:17 CST):** minimum settings may turn the splats off entirely; low settings use larger
+  splats with less detail; high is full detail.
+- Planner, revertible: with the splats off, S0's plain sheet stays as the simple fall. It must still follow the flow (a
+  trickle never draws a full sheet), because S0 has to look finished without particles (2026-12-21).
+- Planner's reading, revertible: S0 decides the amount; light points without mass carry it over the rock; the splats have
+  thickness and a normal and are shaded as the river is. A prototype has to prove look and cost first. If dense water does
+  not look solid, D5's smoothed fluid surface (2026-12-20) is the fallback. #6033 was a condition for S0 as the default until
+  the user moved it after the default (2026-12-24, 14:14 CST).
+
+## Terrain and foliage become more realistic too (user, 2026-12-24, 01:32 CST, #6049)
+- Asked whether to keep the stylized shapes, or make terrain and foliage more realistic to match the water: "Terrain and
+  foliage as well." This replaces "stylized, fairly unrealistic" (2026-11-12) and "blocky low-poly" trees (#1995).
+- Planner's reading, revertible: buildings, machines and creatures were not part of the question and keep their look.
+- Planner, revertible: order = wet shores and rain (#6050), the same sky light and haze as the water (#6051), trees (#4838),
+  ground close up (#3371, #3037), shore plants, grass light and small ground objects (#6052), far trees. S0 as the default
+  stays first; only the tree prototype starts before it. One finished river bank scene, before and after, goes to the user
+  before a roll-out. The frame budgets and "plants the player can interact with stay on at minimum" hold.
+
 ## S0 water becomes the default early (user, 2026-12-22, 21:37 CST, #4176, #5335, #5655)
 - S0 becomes the default once (a) everything in the game that uses water works with it (digging, pumps, wheels, buckets, lava,
   saving, all rivers and lakes) and (b) its look is in (simulated falls and particles). Caves and upper floors (#5335),
   speed, stability and multiplayer continue after that. This replaces "#5335 before any wider use" (same day, 17:26 CST) and
   the order of 2026-12-21.
+- **Amended (user, 2026-12-24, 00:27 CST, #5064, #5065):** the separate particle work for splashes and shores may follow
+  after S0 is the default. The simulated falls, drawn as splats with their mist and spray (#6033), still come before it.
+- **Amended again (user, 2026-12-24, 14:14 CST, #6033, #6082):** S0 may become the default with the improved waterfall sheet.
+  The splat waterfalls come after it. This replaces "still come before it" in the line above.
 - The water lane puts this first, "so it doesnt block the unified terrain, and so we can begin trying to merge the two and
   planning ahead of time". Terrain and water plan the merge now.
 - Planner, revertible, until the later points are done: the old water stays behind the switch; a multiplayer game uses the
   old water, chosen by the host for everybody; a crash, a hang, lost water or water blowing up where players normally go
   still holds the default; the milliseconds are measured and reported but do not hold it.
+
+## S0 is tested without the old water (user, 2026-12-24, 12:14 CST, #4176)
+- User: "Can we fully switch over to s0 for the testing? I'm not sure why we keep testing s0+old water since s0 everywhere
+  is going to be what we actually switch to later".
+- Planner's reading, revertible: in single player, on a body with an S0 source, the old sim does not run, answer or draw.
+  The window around the player simulates; outside it S0's store (stored levels, else generated water) answers and is drawn
+  as still water with the same look. Water leaving the window goes into the store and comes back from it.
+- New S0 scenarios, captures and timings use this mode once its switch is in staging. What is missing without the old water
+  shows as missing, with no fallback. Work on the border between S0 and the old water stops (the old-sim half of #6101).
+- Unchanged: multiplayer, bodies without an S0 source and other fluids such as lava use the old water, so its code stays.
+
+## Faster pace for S0 and terrain, other new work paused (user, 2026-12-24, 12:45-13:34 CST, #4176, #2516, #6049)
+- User, 13:32: "I am fine increasing the pace for S0 and terrain work we have planned over the last couple of days. I want
+  to get the world looking good before I playtest next."
+- User, 13:34: new work that is neither S0 nor terrain pauses until S0 is the default, except the trader and tools ("Keep
+  trader and tools going for now, pause the others").
+- User, 12:45 and 12:51: a temporary second terrain session carries on the terrain model beside S0, with Claude only (no
+  delegates, no code_worker). It borrows the Magic lane, which gets its own work back when S0 is the default.
+- User, 12:51: Rendering is priority 1 until S0 is the default. User, 13:01: the second terrain session has normal priority.
+- Planner's reading, revertible: S0 goes first, planned terrain second. Trees, the rift arch look and the land's new look
+  (#6049) count as planned terrain. Fixes for a red staging or for a bug that blocks S0 are always allowed. New ground
+  shapes stay behind switches until S0 is the default.
+- User, 15:00: the model side of structure planning (#4124, #5216) is a second exception to that pause: "Let the local
+  llm work continue since it will likely require training, which takes time". The In-game LLM lane goes on with scoring,
+  the v2 hint format and the training preparation; the Building lane's part (generator v2 using the hints) stays paused.
 
 ## Armour resistance caps (user, 2026-12-11, #3687; relayed by the Planner, board 7654)
 
@@ -2289,3 +2357,48 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   river's mouth ("coast" rule, board 8340); cutting keeps 100 m. Within the user's "at most 120 m" ground change.
 - Counts at seed 42: land raised over 50 m 1.27% to 0.55%; falls over 5 m 4267 to 4249 (today 6734).
 - Step 2 stays off until the user has seen pictures.
+
+## AMD and NVIDIA parity is top priority (user, 2026-12-23, 23:25 CST, #5913)
+
+- User: "fixing #5913 is top priority, along with any other nvidia/amd parity issues, as that would be present in the
+  player's experience as well." (#5913: GPU terrain density differs from the CPU on AMD.)
+- Planner, revertible: the fix gives the same bits on NVIDIA, AMD and Intel, without a driver option and without a wider
+  tolerance. The search for other differences runs the drawing scenarios on devbox's MI25 (#5178, step 1).
+
+## Water passes small gaps and pinholes (user, 2026-12-24, 10:19 CST, #6092)
+
+- User chose A + B: (A) an S0 column face lets water through by its open share, so gaps and block channels narrower than a
+  column work; (B) a small hole is a link between the water on its two sides, with flow by hole size and depth.
+- Finer columns near the player are not built for now. They stay an option if small ditches look too coarse in the
+  half-metre ditch test, which is still owed to the user.
+- Order (user, 2026-12-24, 14:14 CST): A before S0 becomes the default; B (holes inside blocks, pinholes, jets) right after.
+
+## Rift arch: 14 m, look approved (user, 2026-12-24, 10:19 CST, #3859, #3804)
+
+- The large arch stays 14 m. Its look may be built as proposed: limestone brick, 45-degree slopes, amethyst glow on
+  keystone and runes, the repair beam last.
+
+## Trader training: a pilot first (user, 2026-12-24, 10:19 CST, #3087)
+
+- 1,000 example conversations in the new format and a short training on them. The full data set and full training come
+  back to the user with the pilot's result.
+
+## Rivers under S0: friction now, pools and steps in the terrain overhaul (user, 2026-12-24, 11:22 CST, #6008, #2516)
+
+- Now: S0 gets friction per river section, so rivers stay as full as generated but run slower (about 0.6-0.7 m/s instead
+  of 3-4 on the two steep rivers looked at). It holds the S0 default. The friction is computed from level, slope and flow.
+- With it: water wheels take power from flow and drop, whitewater follows the slope, and a small 2 m stream stays as
+  generated until the player digs, builds or pours there.
+- Later: the terrain overhaul gives steep rivers pools and steps, with depth following flow. No separate world change before.
+
+## Water over and through a dam (user, 2026-12-24, 11:19 CST, #6092, #5863)
+
+- User, on a clip of a block dam: the water stands too high over the crest before it floods over, does not pass the narrow
+  gap, and at the large gap "it mostly stays a wall of water and just the lower portion flows".
+- Planner, revertible: both hold the S0 default. Flow over a crest and through a gap within 25% of the standard weir
+  formula; the surface sinks smoothly towards an opening.
+
+## Food in chests while a server is empty (user, 2026-12-24 21:00 CST, #5679 (chest food does not age on far plots))
+- Chest food ages on far plots as it does on near ones, but it stays fresh while a dedicated server's world is paused because
+  nobody is connected (#2691 (empty server pause)). The time skipped by that pause does not count as ageing time for food.
+- Far factories still catch up on production over the pause, as before.

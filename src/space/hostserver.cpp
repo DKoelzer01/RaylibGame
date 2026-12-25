@@ -2824,6 +2824,7 @@ namespace {
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
         if (s0terrain::Enabled()) w.worldgen += s0terrain::kJoinLine; // (#5827)
         if (gStrataSeq) w.worldgen += kRockSeqJoinLine; // (#3678)
+        if (gCliffField) w.worldgen += kCliffFieldJoinLine; // (#3678)
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, kDifficultyMax); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
         BakeOffer(world, w.bakeHash, w.bakeBytes); // (#998) a client without it may ask for it instead of baking
@@ -3379,7 +3380,7 @@ namespace {
             Part part = ToPart(q.part);
             if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type)); // (#1427 L7a) a machine's variant step
             if (part.type == PartType::DockingPort) part.material = 1; // (#1275) as BuildTool_Place: placed as an open socket
-            if (IsMetalRotationType(part.type)) part.material = IsIronPart(part) ? 1 : 0; // (#5636)
+            if (IsMetalRotationType(part.type)) part.material = IsMetalPart(part) ? part.material : 0; // (#5636)
             if (q.part.type >= (uint8_t)PartType::Count || part.type == PartType::Meteorite || part.type == PartType::PressurePlate || part.type == PartType::GasVent || part.type == PartType::Lever || part.type == PartType::RuinCache || !PartMaterialInRange(part)
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
@@ -3397,6 +3398,7 @@ namespace {
             const Vector3 at = plot ? plot->toBody(cellCentre) : anchor; // (a new plot: the part sits on its anchor)
             if (!InBuildReach(world, rm, q.body, at, p->scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
             if (ClaimBlocks(session, p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // (#343)
+            if (const std::string mix = plot ? Alchemy_PlaceRefusal(p->id, *plot, part) : std::string(); !mix.empty()) { SendMsg(conn, MsgChat{ 0, mix }); RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3682)
             const char* item = PartItem(part);
             if (part.type == PartType::Farmland) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#1085) farmland is tilled ground now (a till edit), not a part
             const int cost = PartCostCount(part.type);
@@ -3439,7 +3441,7 @@ namespace {
                 for (const Session& s : sessions) if (s.id == session) TellTeam(team, TextFormat("%s raised a claim banner: claim #%u, %.0f m across", s.name.c_str(), bannerClaim, kClaimBannerAcross[ClaimBannerTier(part.type)]));
             }
             if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) TeamEvent(session, "placed", PartCostItem(part.type)); // (#338) "place" tasks
-            if ((IsMachine(part.type) && part.material > 0) || IsIronPart(part)) TeamEvent(session, "placed", item); // (#5163) a variant counts as its base and as itself, as BuildTool_Place
+            if ((IsMachine(part.type) && part.material > 0) || IsMetalPart(part)) TeamEvent(session, "placed", item); // (#5163) a variant counts as its base and as itself, as BuildTool_Place
             MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Place; out.body = q.body; out.plot = plot->id; out.part = q.part; out.part.material = part.material;
             SendToJoined(out);
             SendUnformed(q.body, *plot); // (#1429 PR 3) a part in a structure's air cell, or one in the way
@@ -3581,6 +3583,22 @@ namespace {
             if (since < kContraptionEvery || (s.rate == c.rate && (since < kContraptionRefresh || s.progress == c.progress))) continue;
             s = { c.progress, c.rate, SimTick() };
             SendToJoined(ContraptionMsg(c, false, false));
+        }
+    }
+    // (#3839) Why a drive will not lift, to the joined players on its body within 150 m of it (the host toasts its own).
+    void SendContraptionRefusal(const Contraption& c, const char* why) {
+        constexpr float kRange = 150.0f;
+        const Planetoid* b = Planetoid::findNet(c.netId);
+        const Plot* plot = b && b->plots ? b->plots->byId(c.plotId) : nullptr;
+        if (!plot || c.anchor < 0 || c.anchor >= (int)plot->parts.size()) return;
+        const Int3 o = plot->parts[c.anchor].origin;
+        const Vector3 drive = plot->toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize });
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t on = 0; Vector3 feet{}; double scale = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, on, feet, scale) || on != c.netId || Vector3Distance(feet, drive) * (float)scale > kRange) continue;
+            SendMsg(conn, MsgChat{ 0, why });
         }
     }
     // (#3839) A joined player's E on a drive: engage or release it, under the reach and claim rules of a machine.
@@ -4443,6 +4461,7 @@ bool Host_Start(uint16_t port, std::string& status) {
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     contraptionSent.clear();
     gContraptionEvent = [](const Contraption& c, bool landed) { SendToJoined(ContraptionMsg(c, landed, !landed)); }; // (#3839)
+    gContraptionRefused = [](const Contraption& c, const char* why) { SendContraptionRefusal(c, why); }; // (#3839)
     gContraptionPlayers = [](uint64_t body) { // (#3839) no load is moved into any player; a dedicated server has none of its own
         std::vector<Vector3> feet;
         Planetoid* b = Planetoid::findNet(body);
@@ -4564,6 +4583,21 @@ bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, fl
     if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut, session, lvl, &gear)) return false;
     CreditKill(session, netId, drops, gear);
     return true;
+}
+// (#3675) A joined player's spell on a creature: it lands, and its Arcane XP events go to their SkillState.
+void Host_SpellHitCreature(uint32_t session, uint64_t netId, const DamageEvent& e) {
+    const int creature = Animals_FindNet(netId);
+    if (creature < 0) return;
+    // (#3355) read before the hit: after a kill the creature is gone.
+    const std::string speciesId = Animals_SpeciesOf(creature).first;
+    const bool elite = Animals_EliteOf(creature) != 0;
+    const float hpBefore = Animals_HealthOf(creature); double paid = Animals_XpPaidOf(creature);
+    float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
+    Animals_SpeciesStats(speciesId, maxHp, walk, run);
+    float dealt = 0.0f;
+    const bool killed = Host_HitCreature(session, netId, e, &dealt);
+    for (const SkillXpEvent& ev : SkillPlay_SpellHitEvents(e.type, maxHp, killed, speciesId, elite, dealt, hpBefore, &paid)) RemoteXp(session, ev.event.c_str(), ev.n);
+    if (!killed) Animals_SetXpPaid(creature, paid);
 }
 // (#3433) A joined player's shot on a creature (gRemoteShotHit): their shot perks scale the hit, then it lands and its XP events
 // go to their SkillState.
@@ -4789,6 +4823,7 @@ void Host_Stop() {
     }
     listening = false;
     gContraptionEvent = nullptr; gContraptionPlayers = nullptr; gContraptionMayEnter = nullptr; // (#3839)
+    gContraptionRefused = nullptr;
     localClients.clear();
     localInbox.clear();
     peers.clear();
@@ -5141,6 +5176,8 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
 #include "cavegas.h" // (#3668) a test pocket
+#include "rotationplot.h" // (#3839)
+#include <thread>
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
@@ -6141,4 +6178,74 @@ TEST(HostGuard, AStallsBacklogIsNotAFloodButABurstThatArrivedAtOnceIs) {
     EXPECT_EQ(Host_GuardKicks(), kicks + 1);
     peers.erase(conn); remotes.erase(id);
 }
+#ifdef RAYLIBGAME_GNS // (no transport without it)
+// (#3839) A drive that will not lift tells a joined player nearby why, over the loopback transport.
+TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    ASSERT_TRUE(Net_Host(27991));
+    const uint32_t client = Net_Connect("127.0.0.1:27991");
+    ASSERT_NE(client, 0u);
+    std::vector<uint32_t> incoming;
+    const auto pump = [](const auto& done) {
+        const double until = GetTime() + 30.0;
+        for (int i = 0; i < 6000 && !done() && GetTime() < until; ++i) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        return done();
+    };
+    ASSERT_TRUE(pump([&] { Net_TakeNewIncoming(incoming); return !incoming.empty() && Net_IsConnected(client); }));
+    const uint32_t conn = incoming.front();
+
+    Scene& world = UnitTest::FieldOnlyScene();
+    Contraption_Reset();
+    world.objects.clear();
+    auto* b = new Planetoid("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    b->netId = 383901;
+    b->plots = std::make_unique<PlotSet>();
+    Plot* plot = b->plots->createAt(7u, { 0.0f, 160.0f, 0.0f });
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    plot->place({ PartType::Piston, { 0, 0, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+    plot->place({ PartType::Cube, { 1, 0, 0 }, 0, 1, 3 });
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*plot, b->netId, 0, c));
+    plot->remove(1); // nothing left to push
+
+    const uint32_t id = 0xF3839u;
+    peers[conn].session = id; peers[conn].joined = true;
+    Remote& rm = remotes[id];
+    rm.player.nearest = b;
+    rm.player.position = b->toWorldD(DVec3(plot->toBody({ 0.0f, 0.0f, 0.0f })));
+    Scene* const hostWas = hostWorld;
+    hostWorld = nullptr; // RemoteLocal's fallback: the position above
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Host;
+    gContraptionSpeed = [](uint64_t, uint32_t, int, int& milli) { milli = 17 * kPistonMilliPerUnit; return true; };
+    gContraptionRefused = [](const Contraption& d, const char* why) { SendContraptionRefusal(d, why); };
+    for (int i = 0; i < 3 * kPistonRetryTicks; ++i) Contraption_UpdateWorld(world);
+
+    std::vector<std::string> heard;
+    std::vector<NetMessage> in;
+    const auto take = [&] {
+        in.clear();
+        Net_Receive(in, 16);
+        for (const NetMessage& m : in) {
+            if (m.conn != client || m.data.empty() || m.data[0] != (uint8_t)NetMsg::Chat) continue;
+            NetReader r(m.data.data() + 1, m.data.size() - 1);
+            MsgChat chat;
+            if (NetRead(r, chat)) heard.push_back(chat.text);
+        }
+        return !heard.empty();
+    };
+    EXPECT_TRUE(pump(take));
+    for (int i = 0; i < 40; ++i) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); take(); }
+
+    gContraptionRefused = nullptr; gContraptionSpeed = nullptr; gNetRole = was; hostWorld = hostWas;
+    peers.erase(conn); remotes.erase(id);
+    Contraption_Reset();
+    world.objects.clear();
+    Net_Close(client); Net_Close(conn);
+    Net_Shutdown();
+    EXPECT_EQ(heard, (std::vector<std::string>{ "Nothing to move" })) << "once, not once a retry";
+}
+#endif
 #endif

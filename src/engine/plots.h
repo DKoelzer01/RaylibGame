@@ -105,15 +105,68 @@ enum class PartType : uint8_t {
     Bearing,                                                           // (#3839) a contraption drive that turns what is in front of it (appended)
     GantryShaft,                                                       // (#3839) the gantry's rail: a shaft a carriage rides along (appended)
     GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
+    SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
+    SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     Count
 };
+// (#6008) Which part kinds hold S0 water (s0parts). Wall: it fills its cell so that a player expects a wall. Open: water
+// passes it. AsBefore: not ruled on, so it holds as before. Holding is still per cell (a full shape or one holding the
+// cell's centre). The old water does not read this. A new PartType must join a case: the static_assert below fails until then.
+enum class S0Water : uint8_t { Unlisted, Wall, Open, AsBefore };
+constexpr S0Water PartS0Water(PartType t) {
+    switch (t) {
+        // building shapes
+        case PartType::Cube: case PartType::Block: case PartType::Slope: case PartType::Corner: case PartType::Beam2: case PartType::Beam4: case PartType::Beam8:
+        case PartType::Slab: case PartType::Panel: case PartType::Pane: case PartType::Post: case PartType::Slab2: case PartType::Slope2: case PartType::Corner2:
+        case PartType::Pane2: case PartType::Panel2: case PartType::Stair: case PartType::SlopeLow: case PartType::Brace: case PartType::Board: case PartType::ValleyRoof:
+        // doors
+        case PartType::Gate: case PartType::Hatch: case PartType::Airlock:
+        // solid machines and the steam turbine's housing
+        case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery: case PartType::Kiln:
+        case PartType::CokeOven: case PartType::BlastFurnace: case PartType::Boiler: case PartType::ForgeHammer: case PartType::AlloySmelter: case PartType::SteamMacerator:
+        case PartType::OreWasher: case PartType::Centrifuge: case PartType::WaterPump: case PartType::MvGenerator: case PartType::Electrolyzer: case PartType::ChemicalReactor:
+        case PartType::Miner: case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery: case PartType::PrecisionAssembler: case PartType::FusionReactor:
+        case PartType::MassDriver: case PartType::Millstone: case PartType::Saw: case PartType::Press: case PartType::LvLab: case PartType::MvLab: case PartType::HvLab:
+        case PartType::ManaSiphon: case PartType::ManaDynamo: case PartType::Distillery: case PartType::EssenceTank: case PartType::Cauldron: case PartType::SteamEngine:
+        case PartType::Dynamo: case PartType::Motor: case PartType::SteamLab: case PartType::Bloomery: case PartType::SteamAssembler: case PartType::LvAssembler:
+        case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
+        case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator:
+        // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
+        case PartType::Piston:
+            return S0Water::Wall;
+        // moving, thin and carrying parts
+        case PartType::WaterWheel: case PartType::Windmill: case PartType::Shaft: case PartType::GantryShaft: case PartType::Cogwheel: case PartType::LargeCogwheel:
+        case PartType::HandCrank: case PartType::Gearbox: case PartType::StressGauge: case PartType::Bearing: case PartType::GantryCarriage:
+        case PartType::SawHead: case PartType::Pipe: case PartType::Outlet: case PartType::Cable: case PartType::Conveyor:
+            return S0Water::Open;
+        // not ruled on (fences: coordinator-7's call)
+        case PartType::Fence: case PartType::Campfire: case PartType::RocketEngine: case PartType::FuelTank: case PartType::Cockpit: case PartType::Guidance:
+        case PartType::LandingLeg: case PartType::Farmland: case PartType::Cabin: case PartType::StationCore: case PartType::HandPump: case PartType::Torch:
+        case PartType::Snare: case PartType::Meteorite: case PartType::PressurePlate: case PartType::GasVent: case PartType::Bed: case PartType::ClaimBanner:
+        case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: case PartType::ResearchTable: case PartType::Ladder: case PartType::Lever:
+        case PartType::RuinCache: case PartType::Bellows: case PartType::Anvil: case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch:
+        case PartType::Shrine: case PartType::TransmutationCircle: case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat:
+        case PartType::Arch: case PartType::Column: case PartType::WindowFrame: case PartType::Decor: case PartType::DecorTall: case PartType::LaunchPad:
+        case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort:
+            return S0Water::AsBefore;
+        case PartType::Count: break;
+    }
+    return S0Water::Unlisted;
+}
+constexpr bool AllPartsListedForS0Water() {
+    for (int t = 0; t < (int)PartType::Count; ++t)
+        if (PartS0Water((PartType)t) == S0Water::Unlisted) return false;
+    return true;
+}
+static_assert(AllPartsListedForS0Water(), "a PartType is missing from PartS0Water");
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm; }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator; }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft; } // (#1614, #1734, #2071, #3839)
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft || t == PartType::SteamTurbine || t == PartType::Alternator; } // (#1614, #1734, #2071, #3839, #5966)
 // (#3839 C1) a part that drives a contraption body (piston, bearing, gantry carriage): E on it assembles and releases (MachineInteract's E/RMB branch in buildtool.cpp)
 inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston || t == PartType::Bearing || t == PartType::GantryCarriage; }
 // (#3004) the pumps that push water into pipes: Alchemy_Update refuses an essence run on one, Waterworks_Update flood-fills it.
@@ -188,13 +241,16 @@ inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartTy
 inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
 inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
-// (#5636) The rotation parts that also come in iron: Part::material 1. Anything else is wood (older worlds left the build
-// tool's last shape material in the byte).
+// (#5636, #5966) The rotation parts that also come in metal: Part::material 1 iron, 2 steel. Anything else is wood (older
+// worlds left the build tool's last shape material in the byte).
 inline bool IsMetalRotationType(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox; }
 inline bool IsIronPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 1; }
-const char* IronPartItem(PartType t);                        // "iron_shaft", ...; nullptr: it has no iron variant
-bool IronPart_ItemType(const std::string& item, PartType& t); // the reverse
+inline bool IsSteelPart(const Part& p) { return IsMetalRotationType(p.type) && p.material == 2; }
+inline bool IsMetalPart(const Part& p) { return IsIronPart(p) || IsSteelPart(p); }
+const char* MetalPartItem(PartType t, int material);          // "iron_shaft", "steel_shaft", ...; nullptr: no such variant
+bool MetalPart_ItemType(const std::string& item, PartType& t, int& material); // the reverse
 constexpr Color kIronPartColor = { 150, 156, 168, 255 };
+constexpr Color kSteelPartColor = { 112, 122, 148, 255 };     // (#5966) a darker blue-grey than iron (GUESS)
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
 // A cell's solid shape in cell space [0,1]^3: the cube cut by up to two half-spaces

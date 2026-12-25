@@ -165,11 +165,13 @@ bool HotShader::reloadIfChanged(bool force) {
         LOG_DEBUG("Shader", "%s: compiling (vs %s)", fsPath.c_str(), vsPath.empty() ? "raylib default" : vsPath.c_str()); // (#2245) a hang shows which
         s = LoadShaderFromMemory(vsSrc.empty() ? nullptr : vsSrc.c_str(), fsSrc.empty() ? nullptr : fsSrc.c_str());
         const double ms = (GetTime() - t0) * 1000.0;
-        LOG_DEBUG("Shader", "%s: compiled and linked in %.1f ms", fsPath.c_str(), ms);
         StartPhases::Accum("shaders-raster-cold", ms, "raster compiles"); // (#2433)
-        // a slow compile stalls its frame and every scenario's start (a cold driver cache)
-        if (ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
-        if (!cacheFile.empty() && IsShaderValid(s) && s.id != rlGetShaderIdDefault()) ProgramCache_Save(cacheFile, s.id);
+        if (IsShaderValid(s) && s.id != rlGetShaderIdDefault()) {
+            LOG_DEBUG("Shader", "%s: compiled and linked in %.1f ms", fsPath.c_str(), ms);
+            // a slow compile stalls its frame and every scenario's start (a cold driver cache)
+            if (ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
+            if (!cacheFile.empty()) ProgramCache_Save(cacheFile, s.id);
+        }
     }
     // On a compile/link error raylib hands back its default shader instead.
     if (!IsShaderValid(s) || s.id == rlGetShaderIdDefault()) {

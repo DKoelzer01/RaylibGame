@@ -21,6 +21,7 @@
 #include "net.h"
 #include "projectiles.h"
 #include "simclock.h"
+#include "skills.h"
 #include "spellcarriers.h"
 #include "spellgraph.h"
 #include "spellhost.h"
@@ -205,6 +206,8 @@ SCENARIO("magic/spell-bolt-join") {
         c.check("on the hornhide", S.bob.lastSpellFx.target == S.net);
         const Vector3 fxAt{ (float)S.bob.lastSpellFx.x, (float)S.bob.lastSpellFx.y, (float)S.bob.lastSpellFx.z };
         c.lt("near the hornhide (m)", Vector3Distance(fxAt, S.at), 3.0);
+        if (S.bob.skills.xp["arcane"] <= 0.0 && c.t - S.hitAt < 5.0) { c.waitingFor("bob's Arcane XP"); return false; }
+        c.gt("bob's Arcane XP reached his client (#3675)", S.bob.skills.xp["arcane"], 0.0);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob);
         return true;

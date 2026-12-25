@@ -163,6 +163,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                                  Vector3Add(Vector3Scale(out.east, 0.5f * (float)nx), Vector3Scale(out.north, 0.5f * (float)ny)));
     out.rock = swe::Terrain3(nx, ny, nz);
     out.bedUm.assign((size_t)nx * ny, 0);
+    out.naturalUm.assign((size_t)nx * ny, 0);
+    out.naturalDepthUm.assign((size_t)nx * ny, 0);
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.riverUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
@@ -173,8 +175,9 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             const size_t q = (size_t)j * nx + i;
             const Col& col = cols[q];
             const Vector3 d = out.columnDir(i, j, R);
-            const int64_t um = std::clamp<int64_t>(std::llround((double)(col.bed - floorM) * 1e6), 0, topUm);
-            out.bedUm[q] = swe::SnapBedUm(um, 1000000);
+            auto snapped = [&](float alt) { return swe::SnapBedUm(std::clamp<int64_t>(std::llround((double)(alt - floorM) * 1e6), 0, topUm), 1000000); };
+            out.bedUm[q] = snapped(col.bed);
+            out.naturalUm[q] = snapped(col.top);
             const int ground = (int)(out.bedUm[q] / 1000000);
             // Over the top ground only boulders and builds are left: 16 m of it, and higher up what was placed.
             auto layer = [&](float alt) {
@@ -351,7 +354,8 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
         if (!kind[q]) continue;
-        const int64_t um = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm) - out.bedUm[q];
+        const int64_t surf = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm), um = surf - out.bedUm[q];
+        out.naturalDepthUm[q] = (int32_t)std::max<int64_t>(0, surf - out.naturalUm[q]);
         if (um > 0) (kind[q] == 1 ? out.riverUm : out.lakeUm)[q] = (int32_t)um;
     }
     return true;
@@ -416,6 +420,11 @@ Vector3 Table::columnDir(int i, int j, float radius) const {
     return DirOf(*this, (float)(i0 + i) + 0.5f, (float)(j0 + j) + 0.5f, radius);
 }
 
+swe::SolidSpan RoofSpan(int k, int64_t um) {
+    // a span under a quarter cell over the ground would be merged into it (swe::GroundTopUm): the opening stays
+    return { std::max((int64_t)k * 1000000, um + 250000), (int64_t)(k + 1) * 1000000 };
+}
+
 std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 d, float floorM, int nz) {
     const float R = field.radius;
     const bool edited = deltas && !deltas->empty();
@@ -440,7 +449,7 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
     std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
     for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k)
-        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back({ (int64_t)k * 1000000, (int64_t)(k + 1) * 1000000 });
+        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back(RoofSpan(k, um));
     return solid;
 }
 
@@ -574,6 +583,16 @@ TEST(S0Terrain, ScanColumnGivesTheUnsnappedGround) {
         EXPECT_FALSE(solidAt(top + 0.02f)) << n;
     }
     EXPECT_GT(snapMoves, 0) << "no column where snapping would move the height";
+}
+
+TEST(S0Terrain, RoofCloseOverTheGroundKeepsTheOpening) {
+    const int64_t um = 2800000; // snaps to a bed of 2.75 m: the roof layer at 3 starts under a quarter cell over um
+    const std::vector<swe::SolidSpan> solid{ { 0, um }, s0terrain::RoofSpan(3, um) };
+    const swe::RockRuns r = swe::RunsOf(solid, 32, 1000000);
+    EXPECT_EQ(r.runs, (std::vector<int32_t>{ 0, 2, 3, 4 }));
+    EXPECT_EQ(r.share, 750000);
+    std::vector<swe::SolidSpan> drawn = solid;
+    EXPECT_EQ(swe::GroundTopUm(drawn, 32, 1000000), um);
 }
 
 TEST(S0Terrain, JoinRefusedWhenTheSwitchesDiffer) {

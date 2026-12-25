@@ -147,6 +147,7 @@ void WorldFingerprint_Warm(const Scene& world);
 // (WorldFingerprint would hold the main thread for them).
 void WorldFingerprint_ExpectWarm();
 bool WorldFingerprint_Ready();
+void WorldFingerprint_FinishWarm(); // waits for the warm-up worker; main calls it before exit() runs the statics' destructors
 // Drops the whole world (jobs, machines, water, rings, bodies and their GPU meshes): quitting to the main menu (#270).
 void unloadWorld(Scene& world);
 void BeginWorldStreaming();            // for games that add bodies themselves: WorldIdle() waits for them
@@ -177,6 +178,8 @@ inline float gFrameBusyMs = 0.0f;
 inline float gTargetFrameMs = 0.0f;
 inline void SetFrameTarget(int fps, int vsyncHz = 0) { const int hz = fps > 0 ? fps : vsyncHz; gTargetFrameMs = hz > 0 ? 1000.0f / (float)hz : 0.0f; }
 bool WorldIdle();                      // no queued/running jobs and nothing left to upload
+struct WorldIdleWait { int generationActive = 0; int foregroundBuilds = 0; bool foregroundJobsBusy = false; int foregroundResults = 0; int foregroundPendingUploads = 0; };
+WorldIdleWait WorldIdleWaitInfo();     // read-only snapshot of what WorldIdle() waits on
 void World_ClearStreamingQueues();     // #387: drop queued GPU blocks, results and pending uploads (unloadWorld calls it)
 inline bool gJobLog = false;           // --perf-log: the job queue and mix every second (#387)
 // Spawn preload (#294): from now until the ring around the camera is built, ring builds run at full rate (no
@@ -235,6 +238,7 @@ bool TerrainSurfaceDistance(Planetoid& p, Vector3 renderPoint, float& dist, Vect
 Planetoid* NearestPlanetoid(Scene& world, Vector3 renderPoint); // by distance to the surface radius
 // In the sea: below sea level over open ocean and above its floor (a dry cave below sea level is not).
 bool IsUnderwater(Scene& world, Vector3 renderPoint);
+bool IsUnderwaterAt(const Planetoid& body, Vector3 local); // the same of one body, body-local
 // A river's current at a point (world-space velocity, m/s; zero outside generated river water, #361): ~1 m/s
 // downstream mid-channel, slower to the banks; a simulated (released, dammed) reach has none here.
 Vector3 RiverCurrent(Planetoid* body, Vector3 renderPoint);
@@ -256,6 +260,10 @@ void SharedBake_After(const std::string& cache, const std::string& shared, bool 
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)
 int BackupsKept();
+// (#6067) Copies `save` with its player records and S0 water (and, asked for, its regions) into <save>.backups/<prefix><time>/.
+// The folder, or "" if any part could not be copied (with regions, the partial folder is then removed). `saveCopied`: the
+// world file itself got there. Prunes nothing; a "pre-" folder is never pruned.
+std::string BackupSaveAt(const std::string& save, const std::string& prefix, bool withRegions, bool* saveCopied = nullptr);
 std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;

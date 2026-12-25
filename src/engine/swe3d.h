@@ -98,7 +98,7 @@
 //   share is: the face's force counts by its open height, water wholly under the bed is not pushed and loses its momentum
 //   into the step, the step's wet side is wall in the friction. (Otherwise as before #5334, same bits.) A port also keeps its own velocity (the 2D side has no momentum on that face), so
 //   inflow from the 2D side accelerates over substeps like a 2D face does, and (a side face with a free surface) is
-//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (#4176 S0: 2D
+//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (none for falling water, #6010) (#4176 S0: 2D
 //   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
 //   surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an interior
 //   face (#4176 S0: the port's memory there pumped the 2D side into the box).
@@ -123,6 +123,7 @@
 
 #include "swe.h"
 
+#include <functional>
 #include <cstdint>
 #include <vector>
 
@@ -144,6 +145,7 @@ struct Config3 {
     int manningE4 = 300;         // wall friction: Manning n * 1e4 (0.03, as the 2D grid's default; 0 = none). Supported
                                  // water touching a wall (floor, roof, side) slows semi-implicitly with its hydraulic
                                  // radius; free fall and water away from walls feel none.
+    std::shared_ptr<const RiverBed> river; // (#6008) the box's columns' of Config::river, or null: manningE4 everywhere
     int dragPermilleS = 0;       // extra linear drag on supported water, per mille of its velocity per second (0: none;
                                  // free fall is never damped). For tests and A/Bs only; the friction law is manningE4.
     int cflPermille = 450;       // CFL number * 1000
@@ -224,6 +226,9 @@ public:
     void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9 = 0, int64_t velYE9 = 0);
     // A port on the given face of cell (i, j, k), which must be on the box boundary on that side (k == 0 for Down).
     int addPort(int i, int j, int k, PortDir dir, int ext);
+    // (#5863) The ports and externals made anew, after the rock on the box's sides changed: make adds them (Coupled::autoPorts),
+    // and a port on a face that had one keeps its velocity and last transfer. The cells are left as they are.
+    void remakePorts(const std::function<void()>& make);
     int portCount() const { return (int)ports.size(); }
     int externalCount() const { return (int)exts.size(); }
     int64_t portTransferUm(int port) const { return ports[port].lastIn; } // last substep, + into the box

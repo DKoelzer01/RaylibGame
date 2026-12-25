@@ -2264,6 +2264,35 @@ TEST(TraderTalkData, RowIsTheGamesRequest) {
     EXPECT_TRUE(TraderGameTime(j.Get("time")->s)) << j.Get("time")->s;
 }
 
+// The trainer's side of the prompt check (#3216): the data rows the generator writes for the probe cases, wrapped in ChatML
+// as the trainer wraps a training row, hash to what the eval computes for itself.
+TEST(TraderTalkData, ProbeRowsHashAsTheEvalRendersThem) {
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    std::ifstream in(kAiEvalProbePath, std::ios::binary);
+    ASSERT_TRUE(in.is_open()) << kAiEvalProbePath;
+    std::string probes;
+    std::vector<std::vector<int32_t>> trained;
+    for (std::string line, row; std::getline(in, line);) {
+        probes += line + "\n";
+        ASSERT_TRUE(TraderTalkData_Row(line, trader, nullptr, &row, &err)) << err;
+        AiJson j;
+        ASSERT_TRUE(AiJson_Parse(row, &j, &err)) << err;
+        trained.emplace_back();
+        ASSERT_TRUE(Tok_ChatML(tok, {{"system", j.Get("system")->s}, {"user", j.Get("user")->s}}, true, &trained.back(), &err)) << err;
+    }
+    ASSERT_FALSE(trained.empty());
+    std::string hash;
+    ASSERT_TRUE(AiEval_ProbeHash(tok, probes, "trader_talk", &hash, &err)) << err;
+    EXPECT_EQ(AiEval_HashPromptIds(trained), hash);
+}
+
 // The command: RG_TALK_CASES=<cases.jsonl> RG_TALK_OUT=<rows.jsonl> game_tests --gtest_filter=TraderTalkData.Build
 // RG_TALK_MODEL=<m.rbm> adds the reply's token count.
 TEST(TraderTalkData, Build) {
@@ -2295,5 +2324,52 @@ TEST(TraderTalkData, Build) {
     }
     ASSERT_TRUE(rows.good());
     std::cout << "TRADERTALKDATA rows " << n << std::endl;
+}
+
+// RG_TALK_DECIDE=<eval cases.jsonl>: each case's hand-fixed ctx must be what the game decides for its line under the
+// ctx's tier, with a full stall. For checking a new eval set (#3087); not run on committed sets, which a price rule
+// change may outdate.
+TEST(TraderTalkData, Decide) {
+    const char* in = std::getenv("RG_TALK_DECIDE");
+    if (!in) GTEST_SKIP() << "RG_TALK_DECIDE not set";
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    std::vector<TradeRelTier> tiers;
+    ASSERT_TRUE(TradeRel_LoadTable("resources/data/trader_relationship.txt", &tiers, &err)) << err;
+    std::ifstream cases(in);
+    ASSERT_TRUE(cases.is_open()) << in;
+    size_t n = 0, wrong = 0;
+    for (std::string line; std::getline(cases, line);) {
+        if (line.empty()) continue;
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << err << ": " << line;
+        const TraderTalkResult file = AiEval_TalkResult(c.ctx);
+        TradeRel rel;
+        for (const TradeRelTier& t : tiers)
+            if (t.name == file.tier)
+                rel = {t.minPoints, t.name, t.payOpenPct, t.payBestPct, t.receiveOpenPct, t.receiveBestPct};
+        ASSERT_EQ(rel.tier, file.tier) << c.id;
+        const TraderTalkResult game = Trader_PlanTalk(trader, Trader_SanitizePlayerLine(c.player), rel);
+        const auto text = [](const TraderTalkResult& r) {
+            std::string s = r.action;
+            if (r.action != "talk")
+                s += " " + r.good + " x" + std::to_string(r.count) + " @" + std::to_string(r.price) + (r.traderBuys ? " buy" : " sell");
+            else {
+                for (const std::string& g : r.sells) s += " +" + g;
+                for (const std::string& g : r.buys) s += " -" + g;
+            }
+            return s;
+        };
+        ++n;
+        const bool here = TraderGamePlaces().count(file.place) && TraderGameTime(file.time);
+        if (text(file) != text(game) || file.name != trader.name || !here) {
+            ++wrong;
+            std::cout << "DECIDE " << c.id << ": file " << text(file) << " | game " << text(game)
+                      << (here ? "" : " | place or time is not the game's") << std::endl;
+        }
+    }
+    std::cout << "TRADERTALKDECIDE rows " << n << " wrong " << wrong << std::endl;
+    EXPECT_EQ(wrong, 0u);
 }
 #endif

@@ -24,6 +24,7 @@
 #include "worldtypes.h"
 #include "simclock.h"
 #include "factory.h"
+#include "rotationsources.h"
 #include "alchemy.h" // (#1254) phials on vessels, the run on their panel
 #include "structures.h" // (#1641 slice 2c) breakable props
 #include "ship.h"       // (#3859) no rift outlines from the pilot seat
@@ -47,6 +48,7 @@
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
 #include "forgehud.h"
+#include "rotation.h" // (#5966) SlowHint, kAlternator
 #include "forgeplay.h" // (#1613 slice 3)
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
@@ -736,9 +738,10 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     Part part = placed;
     if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, part.type == PartType::Anvil ? 2 : MachineTiers_MaxStep(part.type)); // (#5043) the anvil has steel (1) and tungsten steel (2) steps outside any tier family
     if (part.type == PartType::DockingPort) part.material = 1; // (#1275) placed as an open socket: the held shape material must not seal it
-    if (IsMetalRotationType(part.type)) part.material = IsIronPart(part) ? 1 : 0; // (#5636)
+    if (IsMetalRotationType(part.type)) part.material = IsMetalPart(part) ? part.material : 0; // (#5636)
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
+    if (const std::string mix = Alchemy_PlaceRefusal(body.id, plot, part); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return false; } // (#3682)
     const PartType t = part.type;
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), t)) { // (#1271 L6b: a player's placing; creative and scripted placements are free)
         const ResearchNode* n = ResearchGate_NodeForPart(t);
@@ -791,7 +794,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
     }
     if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
-    if ((IsMachine(part.type) && part.material > 0) || IsIronPart(part)) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
+    if ((IsMachine(part.type) && part.material > 0) || IsMetalPart(part)) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
     return true;
 }
 
@@ -1170,6 +1173,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
+        if (const std::string mix = aim.plot ? Alchemy_PlaceRefusal(body->id, *aim.plot, aim.part) : std::string(); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return; } // (#3682)
         gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
@@ -1276,7 +1280,7 @@ void BuildTool_DrawHUD() {
     if (BeltTool_On()) { BeltTool_DrawHUD(); return; } // (#2054)
     const Part p{ t, { 0, 0, 0 }, 0, (uint8_t)(IsMachine(t) || IsMultiblockPart(t) || IsMetalRotationType(t) ? buildTool.variant : buildTool.material) };
     const char* item = PartItem(p);
-    const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : IsIronPart(p) ? TextFormat("iron %s", PartName(t)) : PartName(t);
+    const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : IsMetalPart(p) ? TextFormat("%s %s", IsSteelPart(p) ? "steel" : "iron", PartName(t)) : PartName(t);
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
     if (IsFreePlaceable(t)) // (#3289)
@@ -1912,11 +1916,12 @@ void Machine_DrawHUD() {
         const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool crank = machineAim.type == PartType::HandCrank;
         const bool limited = rv.valid && rv.limit[0]; // (#5636)
-        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0), Fade(BLACK, 0.55f));
-        const Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) iron or wood
+        Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) wood, iron or steel
         const Plot* aimPlot = aimBody && aimBody->plots ? aimBody->plots->byId(machineAim.plot) : nullptr;
-        const bool iron = aimPlot && machineAim.part < (int)aimPlot->parts.size() && IsIronPart(aimPlot->parts[machineAim.part]);
-        DrawText(iron ? TextFormat("iron %s", PartName(machineAim.type)) : PartName(machineAim.type), x, y, 20, SKYBLUE);
+        const Part* aimed = aimPlot && machineAim.part < (int)aimPlot->parts.size() ? &aimPlot->parts[machineAim.part] : nullptr;
+        const char* water = machineAim.type == PartType::WaterWheel && aimPlot && rv.rpm == 0.0f ? RotationSources_WheelHint(*aimBody, *aimPlot, machineAim.part) : nullptr; // (#6008)
+        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0) + (water ? 20 : 0), Fade(BLACK, 0.55f));
+        DrawText(aimed && IsMetalPart(*aimed) ? TextFormat("%s %s", IsSteelPart(*aimed) ? "steel" : "iron", PartName(machineAim.type)) : PartName(machineAim.type), x, y, 20, SKYBLUE);
         if (!rv.valid) { DrawText("...", x, y + 24, 16, RAYWHITE); return; }
         const Color amber = { 255, 190, 70, 255 };
         if (rv.jam[0]) DrawText(TextFormat("jammed: %s", rv.jam), x, y + 24, 16, Color{ 255, 110, 90, 255 });
@@ -1925,6 +1930,7 @@ void Machine_DrawHUD() {
             DrawText(TextFormat("stress %d%% - running at %d%%  (%d / %d SU)", rv.stressPercent, rv.speedPercent, rv.demand, rv.capacity), x, y + 44, 16, rv.stressPercent > 100 ? amber : RAYWHITE);
         else DrawText("no load", x, y + 44, 16, RAYWHITE);
         if (limited) DrawText(TextFormat("speed limit: %s", rv.limit), x, y + 64, 16, amber);
+        if (water) DrawText(water, x, y + (limited ? 84 : 64), 16, amber);
         if (crank) DrawText(GetTime() - crankAt < 0.2 ? "turning" : "hold RMB to turn it", x, y + (limited ? 88 : 68), 16, GetTime() - crankAt < 0.2 ? Color{ 120, 200, 255, 255 } : RAYWHITE);
         return;
     }
@@ -1968,6 +1974,8 @@ void Machine_DrawHUD() {
         DrawRectangle(x, y + 26, 300 * v.progress / v.duration, 8, ORANGE);
     }
     int ty = y + 40;
+    // (#5966) why an alternator gives nothing on a slow line (from the view's speed and limit, so a joined player has it)
+    const std::string slowHint = v.rotation && machineAim.type == PartType::Alternator && !v.rotJam[0] ? Rotation::SlowHint(Rotation::kAlternator.minRpm, (int)v.rpm, v.rotLimit) : std::string();
     if (v.rotation) { // (#1269) the shaft it runs on
         DrawRectangle(x - 8, y + 66 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
         bottom += 22;
@@ -1978,12 +1986,18 @@ void Machine_DrawHUD() {
             bottom += 22;
             DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
         }
+        if (!slowHint.empty()) {
+            const int hy = y + 88 + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
+            DrawRectangle(x - 8, hy, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
+            DrawText(slowHint.c_str(), x, hy + 2, 16, Color{ 255, 190, 70, 255 });
+        }
     }
     { // (#1271 L6b) recipes of this machine the research has not unlocked, and what unlocks them
         static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
         if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
         if (!note.empty()) {
-            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0);
+            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });

@@ -4,14 +4,16 @@
 // (#5655 step 3) S0 water at one test spot, wired into the game: owns the swe::Hybrid of one box of columns, steps it on
 // the sim clock, publishes a snapshot per tick (s0snapshot.h) and answers "where is the water" from that snapshot, so
 // swimming, current, breath and drawing see ONE water level. Behind RAYLIBGAME_WATER_S0_SPOT (default off), single player;
-// inside the box only. Not saved: the spot refills on load. Old water (Fluid) is not switched off here; its answers are
-// not consulted inside the box.
+// inside the box only. The water is not saved: the spot refills on load. Its rock comes back with the terrain (#5863): the
+// build reads the edits LoadWorldSave has attached. Old water (Fluid) is not switched off here; its answers are not
+// consulted inside the box.
 // Box frame as s0snapshot.h: column (i, j), i east, j north, heights in metres above the box floor.
 
 #include "s0snapshot.h"
 #include "swe_tier.h"
 
 #include <raylib.h>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -37,6 +39,7 @@ struct Inputs {
     std::vector<int64_t> sourceMm3s; // nx * ny
     swe::Edge edge[4] = { swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall };
     int edgeSlopeE6[4] = { 0, 0, 0, 0 };
+    swe::TierConfig tier{};        // the tiers' limits; tests lower them
 };
 
 struct Sample {
@@ -51,10 +54,23 @@ constexpr int kMaxTicksPerFrame = 2;
 constexpr int64_t kUmPerM3 = 1'000'000; // take and pour count column um: 1 m columns, so 1 um = 1 mL
 constexpr int64_t kNotS0 = -1;          // the old water decides this point: the caller calls Fluid:: as before
 
+// (#6033) Which faces were listed by the last call, so that a trickle goes on and off at different flows. View state of
+// the publisher, one per stream of snapshots; never saved or hashed. Empty: nothing was on.
+struct TrickleBand {
+    std::vector<uint8_t> on; // per column, bit s0snap::Face
+    int nx = 0, ny = 0, originX = 0, originY = 0;
+};
+
+// Appends s.drop and s.trickle from the columns of s (g: the faces between two 2D columns; not read for others). band
+// null: a trickle needs the on flow. originX, originY: column (0, 0) of s, in a frame that stays when the window moves.
+void ListDrops(const swe::Grid* g, s0snap::Snapshot& s, TrickleBand* band, int originX = 0, int originY = 0);
+
 // The snapshot of a whole Hybrid, nz cells up from its floor (also s0world's). Fills `out` in place, so a buffer used
 // again keeps its memory. detail false: the columns only, the same as with detail; the boxes keep their place and size
-// (Column::box) but no cells, and there is no air and no drop: for a snapshot nothing draws.
-void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool detail = true);
+// (Column::box) but no cells, and there is no air, drop or trickle: for a snapshot nothing draws. band, originX, originY:
+// ListDrops.
+void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool detail = true,
+                  TrickleBand* band = nullptr, int originX = 0, int originY = 0);
 // The columns a take at (x, y) in columns, z metres above the floor, empties, nearest first, ties by (j, i), and what each
 // can give: those with their middle within reachM whose bed is under z + reachM, water over z - reachM only.
 struct Reachable { float d2; int j, i; int64_t um; };
@@ -64,8 +80,9 @@ class Spot {
 public:
     explicit Spot(Inputs in, JobSystem* js = nullptr);
     void Tick(); // one 25 ms S0 tick, then publish
-    // simS seconds of sim time passed: runs the ticks owed, at most kMaxTicksPerFrame; returns how many ran
-    int Advance(double simS);
+    // simS seconds of sim time passed: runs the ticks owed, at most kMaxTicksPerFrame; returns how many ran. beforeTick runs
+    // ahead of each of them.
+    int Advance(double simS, const std::function<void()>& beforeTick = {});
     // false: local is not over the box (or under its floor), and the caller's own water answers
     bool At(Vector3 local, Sample& out) const;
     // the glue's Take, Takeable and Pour below for this box; kNotS0 where At is false
@@ -98,8 +115,27 @@ private:
     swe::RockColumns ground; // as built
     swe::RockEdits edits;    // and what changed since
     s0snap::Snapshot snap, prev;
+    TrickleBand band;
     double owedS = 0;
     BuildMs ms;
+};
+
+// (#6066) One edit's columns, scanned by any number of threads. scan(k) gives column k of `columns`; it runs on any of
+// them, so it must own, unchanging, all it reads. Hold the batch by shared_ptr in every job.
+class ScanBatch {
+public:
+    ScanBatch(std::vector<int> columns, int nx, std::function<swe::ColumnRock(int)> scan);
+    void Run(); // scans what nobody has taken yet
+    // Every column, in the order given: scans what is left and waits for the rest. Once, from one thread.
+    std::vector<swe::ColumnRock> Take();
+    size_t size() const { return q.size(); }
+
+private:
+    const std::vector<int> q;
+    const int nx;
+    const std::function<swe::ColumnRock(int)> scan;
+    std::vector<swe::ColumnRock> out;
+    std::atomic<size_t> next{ 0 }, done{ 0 };
 };
 
 // ---- Game glue: the one spot of the running world ----
@@ -135,19 +171,20 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
 // The box's column over a body-local point and the point's height over the box floor, um. False: not over the box.
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm);
-// (#5863) Terrain edits reach the water here. TerrainEdited only notes the strokes (AfterTerrainEdits calls it);
-// SendEditedColumns, called by Frame, rescans the columns they can have changed from the body's edits as they are now
-// (s0terrain::ScanColumn) and gives them to SetColumns, at most maxColumns a call, the longest waiting first. Columns of a
-// call that left an opening shut are sent again after kShutRetryTicks, the wait doubling, kShutRetries times; then not
+// (#5863, #6066) Terrain edits reach the water here. TerrainEdited only notes the strokes (AfterTerrainEdits calls it);
+// SendEditedColumns, which Frame calls ahead of each tick, gives the columns they can have changed to jobs on js (null:
+// WorldJobs()) as a ScanBatch over the body's edits of that moment, and kEditTicks ticks later hands the whole batch to
+// one SetColumns, waiting for the scan if it must. The tick follows from the calls alone, never from the jobs' timing.
+// The columns a send left shut are sent again after kShutRetryTicks, the wait doubling, kShutRetries times; then not
 // until another stroke there. Without a spot or a build on this body, nothing.
-constexpr int kColumnsPerFrame = 8; // a scan is about 0.15 ms a column (-O1, loaded sandbox)
+constexpr int kEditTicks = 8; // 0.2 s: the jobs' time to scan (about 0.1 ms a column, -O1)
 constexpr int kShutRetryTicks = 40;
 constexpr int kShutRetries = 5;
-struct SendStats { int columns = 0; double scanMs = 0, setMs = 0; }; // the last call that sent any
+struct SendStats { int columns = 0; double waitMs = 0, setMs = 0; }; // the last send; waitMs: this thread's scans and wait
 SendStats LastSend();
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
-swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns = kColumnsPerFrame);
-int WaitingColumns(); // noted and not yet sent
+swe::ColumnsDone SendEditedColumns(const Planetoid& body, JobSystem* js = nullptr);
+int WaitingColumns(); // scanning or scanned, not yet sent (one in two batches counts twice)
 // (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
 // kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
 constexpr int kPartCellsPerFrame = 2000;

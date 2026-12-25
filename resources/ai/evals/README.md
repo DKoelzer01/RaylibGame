@@ -129,6 +129,20 @@ GUESS (the plan names levels and examples, not the closed list; #3147 fixes it):
 Mix (100, by `cat`): routine 15, threat 18, opportunity 12, shortage 14, ally request 10, conflicting pressures 12,
 adversarial 12, edge (weight caps, a full goal list, a short kind list, a single target, an empty digest) 7.
 
+# Prompt check (#3216)
+
+`llmrun eval --adapter a.rba` runs only when `a.rba.prompt.json` records the same prompt the binary builds itself.
+`prompt-probe.jsonl` holds two fixed `trader_talk` cases. `trader_talk_data.py game RUN prompts` writes them as training
+rows (`RUN/probe.jsonl`), the trainer hashes its own rendering of them (`tools/llm/prompt_probe.py`), `peft_to_rba.py`
+puts that record beside the `.rba`, and the eval compares. A mismatch exits 1 and nothing is generated. An adapter with
+no record (such as any adapter trained before this) needs `--unchecked-prompt`; its scores are unchecked. The flag does
+nothing for an adapter that has a record: a `trader_talk` record on `trade_reply` or plan cases (the default
+`trader-v1.jsonl` included) is refused with or without it, and only removing `a.rba.prompt.json` lets that run.
+The `.rba` format is unchanged.
+
+A binary from before the check never runs it. So pass `--prompt-check` on every eval, base runs included (such a binary
+rejects the unknown flag), and accept a result only with its `llmrun: prompt check:` line on stderr.
+
 # trader-talk-3087 measurement cases (#3087)
 
 `trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
@@ -144,3 +158,11 @@ hand-fixed from the line, place and time are the game's own strings. A decided c
 quantity in the stock file, as the game caps it; a line naming more is decided with that quantity, and `accept` lines
 among them are decided `offer` (their `cat` stays `accept`). Never a training target, and training lines may not come
 near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.
+
+# trader-talk-pilot-3087 pilot lines (#3087)
+
+`trader-talk-pilot-3087.jsonl`: 60 cases, schema `trader_talk`, 30 trade and 30 talk, for the go/no-go of the adapter pilot:
+untrained and pilot model, the same lines. Written by a Claude subagent that had seen no training data or generator; the
+decided results are the game's (`RG_TALK_DECIDE=<file> game_tests --gtest_filter=TraderTalkData.Decide`). Never a training
+target: `trader_talk_data.py lines` and `assemble` keep training lines away from them, and `tools/ai/trader_gates.py` takes
+the file as a `--gate-set`. Lines tuned against stop counting. Scored by `tools/ai/trader_pilot_score.py`.

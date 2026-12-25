@@ -20,16 +20,25 @@ Jobs, in order:
   push), decides `code=true|false`, then runs `bash tools/ci/static_checks.sh "$BASE"`. `code=false` only on a pull
   request whose every changed file is Markdown, under `docs/`, a root-level png/jpg/gif, under `.claude/` or `LICENSE`:
   the builds are skipped. Every push builds, since a docs-only push run may have replaced queued runs for code merges.
-- **Windows build + unit tests (w64devkit)** (`windows`, windows-2025, 100 min; the unit test step 35 min): w64devkit
-  2.0.0 (SHA-256 pinned in the workflow's `env`), `game` and `game_tests`, then the unit tests and a crash-entry check
-  of `log.txt`. Skipped on pull requests into `staging`; a PR that touches platform code gets a manual run before `ready`:
-  `gh workflow run pr-checks.yml -r <branch>`.
-- **Linux build + unit tests (headless server, GNS)** (`linux`, ubuntu-24.04, 60 min): the same, plus a dedicated
-  server smoke test and a sandbox-world join test on the null GL. The join test step is `continue-on-error`: it only
-  reports until #2708 is fixed. It stages the game binary for the shards.
+- **Windows build + unit tests (w64devkit)** (`windows`, windows-2025, 100 min): w64devkit 2.0.0 (SHA-256 pinned in
+  the workflow's `env`), builds `game` and `game_tests`, uploads `game_tests.exe` (`game-tests-exe-windows`, 3 days) and
+  runs a crash-entry check of `log.txt`; no unit tests here despite the name. Skipped on pull requests into `staging`;
+  a PR that touches platform code gets a manual run before `ready`: `gh workflow run pr-checks.yml -r <branch>`.
+- **Windows unit tests 1/3 .. 3/3** (`windows-tests`, windows-2025, 30 min each; the unit test step 25 min; #5961):
+  needs a successful `windows`; each part runs on its own VM with that job's `game_tests.exe`
+  (`tools/ci/windows_unit_tests.sh`: two suite lists and their complement, with a check that the listed counts add up).
+  `fail-fast: false`. XML artifacts `game-tests-xml-windows-1` / `-2` / `-3` (3 days).
+- **Linux build (headless server, GNS)** (`linux`, ubuntu-24.04, 60 min): builds, smoke-tests and stages the game
+  (no unit tests). Plus a dedicated server smoke test and a sandbox-world join test on the null GL. The join test
+  step is `continue-on-error`: it only reports until #2708 is fixed. It stages the game binary for the shards.
+- **Linux unit tests 1/3 .. 3/3** (`linux-tests`, ubuntu-24.04, 30 min each; the unit test step 25 min; #6126):
+  needs a successful `linux`; each part runs on its own VM with that job's `game_tests`
+  (`tools/ci/windows_unit_tests.sh`: two suite lists and their complement, with a check that the listed counts add
+  up). `fail-fast: false`. XML artifacts `game-tests-xml-linux-1` / `-2` / `-3` (3 days). Part 3 also runs the
+  known-failure tests (report only).
 - **Null-GL scenarios 1/8 .. 8/8** (`nogl-scenarios`, 20 min each): see `tools-and-ci.nogl-shards`.
 - **CI ok** (`ok`, `if: always()`): passes when every job above ended `success`, or `skipped` where a skip is expected
-  (docs-only PR; Windows on a PR into `staging`; Linux and the shards on the nightly). It is the one required check and
+  (docs-only PR; `windows` and `windows-tests` on a PR into `staging`; Linux and the shards on the nightly). It is the one required check and
   the only one the merge bot merges on; it also holds on a red `CI ok (manual)` (`tools-and-ci.merge-bot`).
 
 Caches: ccache is restored for every run but saved only on a push (#2131: PR saves filled the repository cache);

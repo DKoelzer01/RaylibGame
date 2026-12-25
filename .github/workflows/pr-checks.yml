@@ -207,26 +207,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/ci/ccache
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
-      - name: Unit tests (game_tests)
-        timeout-minutes: 35 # green staging runs on 12-22 took up to 20.6 min; a hang ends here, before the job limit
-        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
-      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
+      # (#5961) The unit tests run in windows-tests, on other VMs: in this job they hit a 35 min step limit.
+      - name: Save game_tests for the unit test jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: game-tests-xml-windows
-          path: build/ci/game_tests.xml
-          if-no-files-found: warn
+          name: game-tests-exe-windows
+          path: build/ci/bin/game_tests.exe
+          if-no-files-found: error
           overwrite: true
           retention-days: 3
-      - name: Known failing unit tests (report only, #5092)
-        continue-on-error: true
-        run: |
-          only=$(bash tools/ci/gtest_filter.sh --only)
-          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
-          ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
@@ -238,7 +227,8 @@ jobs:
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/staging') || github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 12
         run: bash tools/ci/zip_smoke.sh build/ci/bin/game.exe
-      # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes only, after every step passed; no extra build.
+      # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes only, after every step of this job passed; no
+      # extra build. The unit tests run later (windows-tests); playtest_zip.py refuses a run that is not green as a whole.
       - name: Upload game.exe for a playtest zip
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
         continue-on-error: true
@@ -250,8 +240,54 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  # (#5961) The Windows unit tests in three parts, each on its own VM, with the windows job's game_tests.exe
+  # (tools/ci/windows_unit_tests.sh: the suite lists and the check that the parts add up to the whole list).
+  windows-tests:
+    name: Windows unit tests ${{ matrix.part }}/3
+    needs: windows
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download game_tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: game-tests-exe-windows
+          path: build/ci/bin
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
+      - name: Unit tests (game_tests)
+        timeout-minutes: 25 # a third of the whole run's 35 min on a slow host is about 12; a hang ends here
+        run: bash tools/ci/windows_unit_tests.sh ${{ matrix.part }} ./build/ci/bin/game_tests.exe build/ci/game_tests.xml
+      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests-xml-windows-${{ matrix.part }}
+          path: build/ci/game_tests.xml
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 3
+      - name: Known failing unit tests (report only, #5092)
+        if: ${{ matrix.part == 3 }}
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$only"
+
   linux:
-    name: Linux build + unit tests (headless server, GNS)
+    name: Linux build (headless server, GNS)
     needs: static
     if: ${{ !cancelled() && needs.static.outputs.code == 'true' && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
@@ -317,25 +353,15 @@ jobs:
           { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       # (#2131) No save here: ccache-warm.yml saves the Linux cache on a push to staging or develop (this workflow's push
       # runs wait for each other, so theirs was hours old). Keep its build steps the same as these.
-      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
-      - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
-      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
+      # (#5961) The unit tests run in linux-tests, on other VMs.
+      - name: Save game_tests for the unit test jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: game-tests-xml-linux
-          path: build/ci/game_tests.xml
-          if-no-files-found: warn
+          name: game-tests-linux
+          path: build/ci/bin/game_tests
+          if-no-files-found: error
           overwrite: true
           retention-days: 3
-      - name: Known failing unit tests (report only, #5092)
-        continue-on-error: true
-        run: |
-          only=$(bash tools/ci/gtest_filter.sh --only)
-          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
-          ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game
@@ -368,6 +394,57 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 3
+
+  # (#5961) The Linux unit tests in three parts, each on its own VM, with the linux job's game_tests
+  # (tools/ci/windows_unit_tests.sh: the suite lists and the check that the parts add up to the whole list).
+  linux-tests:
+    name: Linux unit tests ${{ matrix.part }}/3
+    needs: linux
+    if: ${{ !cancelled() && needs.linux.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Packages
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libssl-dev libegl1
+      - name: Download game_tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: game-tests-linux
+          path: build/ci/bin
+      - name: Restore the executable bit
+        run: chmod +x build/ci/bin/game_tests # download-artifact drops it (cf. the nogl-bin tar comment in job linux)
+      - name: Show what game_tests loads
+        run: |
+          ldd build/ci/bin/game_tests | tee ldd.txt
+          if grep -q "not found" ldd.txt; then echo "::error::game_tests loads a missing shared library (see ldd output above)"; exit 1; fi
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
+      - name: Unit tests (game_tests)
+        timeout-minutes: 25 # a third of the whole run's 35 min on a slow host is about 12; a hang ends here
+        run: bash tools/ci/windows_unit_tests.sh ${{ matrix.part }} ./build/ci/bin/game_tests build/ci/game_tests.xml
+      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests-xml-linux-${{ matrix.part }}
+          path: build/ci/game_tests.xml
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 3
+      - name: Known failing unit tests (report only, #5092)
+        if: ${{ matrix.part == 3 }}
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$only"
 
   # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
   # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
@@ -418,7 +495,7 @@ jobs:
     # The nightly runs only part of the jobs, so it must not look like a full "CI ok" on staging's commit.
     # (#5559) A by-hand run does not test the PR's merge commit, so it must not satisfy the required "CI ok" either.
     name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || github.event_name == 'workflow_dispatch' && 'CI ok (manual)' || 'CI ok' }}
-    needs: [static, windows, linux, nogl-scenarios]
+    needs: [static, windows, windows-tests, linux, linux-tests, nogl-scenarios]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -430,10 +507,12 @@ jobs:
           WINDOWS_OFF: ${{ needs.static.outputs.windows_off }}
           STATIC: ${{ needs.static.result }}
           WINDOWS: ${{ needs.windows.result }}
+          WINDOWS_TESTS: ${{ needs.windows-tests.result }}
           LINUX: ${{ needs.linux.result }}
+          LINUX_TESTS: ${{ needs.linux-tests.result }}
           NOGL: ${{ needs.nogl-scenarios.result }}
         run: |
-          echo "event=$EVENT code=$CODE windows_off=$WINDOWS_OFF static=$STATIC windows=$WINDOWS linux=$LINUX nogl=$NOGL"
+          echo "event=$EVENT code=$CODE windows_off=$WINDOWS_OFF static=$STATIC windows=$WINDOWS windows_tests=$WINDOWS_TESTS linux=$LINUX linux_tests=$LINUX_TESTS nogl=$NOGL"
           fail=0
           check() { # name result skip-expected
             if [ "$2" = success ]; then return; fi
@@ -445,6 +524,8 @@ jobs:
           rest=$docs; if [ "$EVENT" = schedule ]; then rest=1; fi
           check static "$STATIC" 0
           check windows "$WINDOWS" "$win"
+          check windows-tests "$WINDOWS_TESTS" "$win"
           check linux "$LINUX" "$rest"
+          check linux-tests "$LINUX_TESTS" "$rest"
           check nogl-scenarios "$NOGL" "$rest"
           exit "$fail"
