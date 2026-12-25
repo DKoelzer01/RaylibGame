@@ -177,6 +177,20 @@ Sums Measure(ScenarioCtx& c) {
         m.sourceM3 = (double)m.pondUm * 1e-6;
         c.check("S0 mass error 0", site.massErrorUm() == 0, std::to_string(site.massErrorUm()));
         c.check("nothing held outside the window", w.heldUm() == 0, std::to_string(w.heldUm()));
+        for (float r : { S.pondR + 3.0f, S.pondR + 15.0f, S.pondR + 40.0f, 80.0f }) // DIAG
+            c.note(TextFormat("DIAG pond radius %.1f: %lld um (ws.pondR %.1f)", r, (long long)Columns(w.view(), site, S.pond, r),
+                              c.field->waterSourceAt(S.pond).pondR));
+        for (int j = -3; j <= 3; ++j) { // DIAG the pool's columns: bed and depth against the pool's ground
+            std::string row;
+            const Vector3 e = Vector3Normalize(Vector3CrossProduct(S.poolDir, S.pond)), n = Vector3CrossProduct(e, S.poolDir);
+            for (int i = -3; i <= 3; ++i) {
+                const Vector3 d = Along(*c.field, Along(*c.field, S.poolDir, e, (float)i), n, (float)j);
+                s0spot::Sample p;
+                if (!s0world::Query(*c.body, Vector3Scale(d, c.field->radius + S.poolGround - 1.8f), p)) { row += "    ---     "; continue; }
+                row += TextFormat(" %+5.2f/%.3f", p.bedM - p.heightM - 1.8f, std::isnan(p.surfM) ? 0.0f : p.surfM - p.bedM);
+            }
+            c.note("DIAG pool " + row);
+        }
     } else {
         const Fluid::Ledger l = Fluid::GetLedger();
         m.taken = l.taken;
@@ -241,6 +255,7 @@ void Run(ScenarioDef& s, bool s0) {
     });
     s.step("priming: the first water through", 200.0, [](ScenarioCtx& c) {
         Look(c);
+        if (S.s0 && s0world::Active() && (int)(c.t * 60) % 30 == 0) c.note(TextFormat("DIAG t %.1f held %lld pumped %lld", c.t, (long long)s0world::Active()->heldUm(), (long long)Waterworks_Stats().pumpedMl));
         return Pumped(c, 0.0, kPrimeM3);
     });
     s.step("settled: the first measure", 60.0, [](ScenarioCtx& c) {
