@@ -3876,7 +3876,7 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!net) return { 0, 0, 0 };
     const float d = Vector3Length(local);
     if (d < 1.0f || Fluid::Simulated(*p, local)) return { 0, 0, 0 };
-    if (s0world::Owns(*p) && s0world::GapAt(*p, local) != s0world::World::Gap::Beyond) { // S0 only: no stand-in here
+    if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: no stand-in where a window stands
         s0world::Miss(s0world::Missing::Current);
         return { 0, 0, 0 };
     }
@@ -3915,12 +3915,9 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
         if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
     }
     if (d >= surface || d <= pf->radius + pf->elevation(dir)) return false; // over the surface or under the bed
-    if (s0world::Owns(*p)) { // S0 only: generated water answers beyond the window, nowhere S0 should
-        const s0world::World::Gap gap = s0world::GapAt(*p, local);
-        if (gap != s0world::World::Gap::Beyond) {
-            s0world::Miss(gap == s0world::World::Gap::UnderBed ? s0world::Missing::Cave : s0world::Missing::Underwater);
-            return false;
-        }
+    if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: generated water answers where no window stands
+        s0world::Miss(s0world::GapAt(*p, local) == s0world::World::Gap::UnderBed ? s0world::Missing::Cave : s0world::Missing::Underwater);
+        return false;
     }
     return true;
 }
