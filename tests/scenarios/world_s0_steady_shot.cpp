@@ -1,6 +1,7 @@
 // Throwaway diagnostic (#4176, not for merge): the small river of world/s0-steady-small seen from its bank at eye height.
 #include "scenario.h"
 #include "rivers.h"
+#include "s0source.h"
 #include "s0surface.h"
 #include "s0world.h"
 #include "voxel.h"
