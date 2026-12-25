@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import argparse, contextlib, io, json, os, sys, tempfile, unittest
+import argparse, contextlib, io, json, os, re, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -24,6 +24,12 @@ REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pic
 def quiet(*argv):
     with contextlib.redirect_stdout(io.StringIO()):
         td.main(list(argv))
+
+
+def decide_output(n):
+    lines = [f"DECIDE id{i}: file offer eggs x1 @5 sell | game accept eggs x1 @5 sell" for i in range(n)]
+    lines.append(f"TRADERTALKDECIDE rows {n} wrong {n}")
+    return "\n".join(lines) + "\n"
 
 
 class Data(unittest.TestCase):
@@ -156,6 +162,85 @@ class Data(unittest.TestCase):
         bad = td.decide_mismatches(output)
         self.assertEqual(set(bad), {"act", "cnt", "side"})
         self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 'sell') not ('offer', 'eggs', 1, 'sell')")
+
+    def test_decide_bad_sees_more_than_200_mismatches(self):
+        bad = td.decide_bad(decide_output(250), 250)
+        self.assertEqual(len(bad), 250)
+        self.assertEqual(set(bad), {f"id{i}" for i in range(250)})
+
+    def test_decide_bad_rejects_bad_summary(self):
+        with self.assertRaises(SystemExit):
+            td.decide_bad(decide_output(3), 4)
+        with self.assertRaises(SystemExit):
+            td.decide_bad(decide_output(3).replace("wrong 3", "wrong 2"), 3)
+        with self.assertRaises(SystemExit):
+            td.decide_bad("no verdict\n", 0)
+
+    def test_decide_branch_reads_log_file_with_run_name(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = [{"id": f"id{i}", "ctx": {}} for i in range(250)]
+            calls = []
+            log_path = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                    td.run_stem(run) + ".decide.log")
+
+            def fake(*args, **kwargs):
+                calls.append((args, kwargs))
+                argv = args[0]
+                self.assertNotIn("capture_output", kwargs)
+                cmd = argv[-1]
+                m = re.search(r"> (/cache/trader-talk-data/\S+)\.log 2>&1$", cmd)
+                self.assertIsNotNone(m, cmd)
+                target = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                      os.path.basename(m.group(1)) + ".log")
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(decide_output(250))
+                return object()
+
+            real = td.subprocess.run
+            td.subprocess.run = fake
+            try:
+                bad = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+            finally:
+                td.subprocess.run = real
+                if os.path.exists(log_path):
+                    os.remove(log_path)
+            self.assertEqual(len(calls), 1)
+            cmd = calls[0][0][0][-1]
+            self.assertIn("decide.in", cmd)
+            self.assertIn("decide.log", cmd)
+            stem = os.path.basename(run) + ".decide."
+            self.assertIn(stem, cmd)
+            self.assertEqual(len(bad), 250)
+
+    def test_lines_refuses_filter_with_downstream_ids(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "bad1", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:bad1", "out": {"line": "good morning friend"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "bad1"}])
+            real = td.game_decide
+            td.game_decide = lambda a, cases: {"bad1": "game decides ... not ..."}
+            try:
+                with self.assertRaises(SystemExit):
+                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+            finally:
+                td.game_decide = real
+            self.assertIn("bad1", {r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))})
+
+    def test_lines_without_tests_or_branch_skips_decide(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"), [])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["lines", run, "--stand-in", stand])
+            self.assertIn("decide check skipped", buf.getvalue())
+        self.assertIn("--tests", td.__doc__)
+        self.assertIn("--branch", td.__doc__)
 
     @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_decide_filter_keeps_matching_drops_differing(self):
