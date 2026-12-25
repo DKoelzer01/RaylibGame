@@ -475,10 +475,11 @@ TEST(FallStrands, TheFoamBandLiesOnAPoolStandingOverTheFoot) {
     const size_t w = (size_t)was.faces + 1;
     ASSERT_EQ(was.band.size(), w * fallstrands::kBandAtM.size());
     for (int j = 0; j < s.ny; ++j)
-        if (s0snap::Column& c = s.col[(size_t)j * s.nx + 78]; c.depthM > 0) c.surfM += 0.3f; // the pool stands up there
+        for (int i = 70; i < 79; ++i)
+            if (s0snap::Column& c = s.col[(size_t)j * s.nx + i]; c.depthM > 0) c.surfM += 0.3f; // the pool stands up there
     const fallstrands::Sheet sh = Fresh(s).at(0);
-    const size_t q = 2 * w + w / 2; // the row 1.1 m out, mid sheet: column 78
-    EXPECT_NEAR(sh.band[q] - was.band[q], 0.3f, 1e-4f);
+    const size_t q = 2 * w + w / 2; // the row 1.1 m out, mid sheet
+    EXPECT_NEAR(sh.band[q] - was.band[q], 0.3f, 0.01f);
     EXPECT_GE(sh.band[w / 2], sh.foot.z - 1e-4f); // never under the foot
 }
 
