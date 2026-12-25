@@ -47,7 +47,7 @@ struct Canvas {
     void Size(int64_t world, int c) { cell = c; W = D = (int)(world / c) + 1; const size_t N = (size_t)W * D; h.assign(N, 0); area = lake = sed = h; rcv.assign(N, -1); }
 };
 
-struct PieceStats { int inflows = 0, outlets = 0; size_t nodes = 0; };
+struct PieceStats { int inflows = 0, outlets = 0; size_t nodes = 0, cut = 0; }; // cut: nodes with no way to an outlet
 
 inline int PieceAt(const Skeleton& s, const std::vector<int32_t>& piece, int64_t x, int64_t y) {
     const int64_t i = std::clamp<int64_t>(FloorDiv(x + s.cell / 2, s.cell), 0, s.W - 1), j = std::clamp<int64_t>(FloorDiv(y + s.cell / 2, s.cell), 0, s.D - 1);
@@ -91,7 +91,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                         if (qx >= 0 && qy >= 0 && qx <= worldX && qy <= worldY && !mine(qx, qy)) ring = true;
                     }
                 type[n] = edge ? kOutlet : ring ? kFixed : kFree;
-                if (ring && !edge) h[n] += (int32_t)((int64_t)up[n] * upSum / 100);
+                if (ring && !edge && h[n] > 0) h[n] += (int32_t)((int64_t)up[n] * upSum / 100);
                 if (type[n] == kFree) h[n] = parent.sample(px, py);
             }
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed;
@@ -119,6 +119,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
         g.up = up.data(); g.rain = rain.data(); g.bed = bed.data(); g.thick = thick.data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data();
         SolveRivers(g);
         st.inflows = inflows; st.outlets = outlets;
+        st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
         if (c != out.cell) { // hand the ground up: a parent field at this level's cell size, the skeleton outside the piece
             Field next; next.cell = c; next.i0 = a; next.j0 = b; next.w = W; next.h = D; next.v.resize(N);
             for (size_t n = 0; n < N; ++n)

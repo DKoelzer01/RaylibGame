@@ -269,7 +269,8 @@ TEST(Stack, RegionSolve) {
     auto hash = [](const Canvas& c) { uint64_t h = 0xcbf29ce484222325ull; for (const auto* v : { &c.h, &c.area, &c.lake, &c.sed, &c.rcv }) for (int32_t x : *v) h = (h ^ (uint32_t)x) * 0x100000001b3ull; return h; };
     Canvas ab, ba, both, whole, apart;
     for (Canvas* c : { &ab, &ba, &both, &whole, &apart }) c->Size(world, 25);
-    const PieceStats a1 = BuildPiece(s, two, 1, cfg.seed, ab); BuildPiece(s, two, 2, cfg.seed, ab);
+    const PieceStats a1 = BuildPiece(s, two, 1, cfg.seed, ab), a2 = BuildPiece(s, two, 2, cfg.seed, ab);
+    EXPECT_EQ(a1.cut, 0u); EXPECT_EQ(a2.cut, 0u); // every node drains out through an outlet
     const PieceStats b1 = BuildPiece(s, two, 2, cfg.seed, ba); BuildPiece(s, two, 1, cfg.seed, ba);
     std::thread other([&] { BuildPiece(s, two, 2, cfg.seed, apart); }); // the two at once: they write different nodes
     BuildPiece(s, two, 1, cfg.seed, apart); other.join();
@@ -278,7 +279,7 @@ TEST(Stack, RegionSolve) {
     EXPECT_EQ(a1.outlets, 1); EXPECT_EQ(b1.inflows, 1);
     printf("region: hashes: upper first %016llx, lower first %016llx, at once %016llx; upper %zu nodes (%d in, %d out), lower %zu nodes (%d in, %d out)\n",
            (unsigned long long)hash(ab), (unsigned long long)hash(ba), (unsigned long long)hash(apart), a1.nodes, a1.inflows, a1.outlets, b1.nodes, b1.inflows, b1.outlets);
-    BuildPiece(s, one, 1, cfg.seed, both); // the same basin in one solve
+    EXPECT_EQ(BuildPiece(s, one, 1, cfg.seed, both).cut, 0u); // the same basin in one solve
 
     const Field &wh = r.fields.at("rivers25.height"), &wa = r.fields.at("rivers25.area"), &wl = r.fields.at("rivers25.lake");
     whole.h = wh.v; whole.area = wa.v; whole.lake = wl.v;
@@ -303,6 +304,33 @@ TEST(Stack, RegionSolve) {
     Compare("two pieces against the free whole-world solve", ab, whole, take, nearCut);
     Compare("basin in one solve against the free whole-world solve", both, whole, take, nearCut);
 
+    // the step between neighbouring nodes that lie in different pieces: what one sees at the seam
+    for (const auto& [name, c] : { std::pair<const char*, const Canvas*>{ "two pieces", &ab }, { "one basin solve", &both }, { "free solve", &whole } }) {
+        std::vector<double> step;
+        for (size_t n = 0; n < N; ++n)
+            for (const size_t o : { n + 1, n + (size_t)c->W }) {
+                if (o >= N || (o == n + 1 && o % c->W == 0) || !take[n] || !take[o]) continue;
+                if (PieceAt(s, two, (int64_t)(n % c->W) * 25, (int64_t)(n / c->W) * 25) != PieceAt(s, two, (int64_t)(o % c->W) * 25, (int64_t)(o / c->W) * 25))
+                    step.push_back(std::abs((double)c->h[n] - c->h[o]) / 1000.0);
+            }
+        printf("region: %s: height step m between the two sides of the seam (25 m apart): %s\n", name, Spread(step).c_str());
+    }
+    { // every skeleton river node is a possible crossing: the free river's ground there against the level a crossing would fix
+        std::vector<double> below, above;
+        for (size_t k = 0; k < K; ++k) {
+            if (s.rcv[k] < 0 || s.area[k] < 10000000) continue;
+            const int64_t cx = (int64_t)(k % s.W) * 8, cy = (int64_t)(k / s.W) * 8;
+            int32_t low = INT32_MAX;
+            for (int64_t y = std::max<int64_t>(0, cy - 4); y <= std::min<int64_t>(whole.D - 1, cy + 4); ++y)
+                for (int64_t x = std::max<int64_t>(0, cx - 4); x <= std::min<int64_t>(whole.W - 1, cx + 4); ++x)
+                    if (whole.area[(size_t)y * whole.W + x] >= 4000) low = std::min(low, whole.h[(size_t)y * whole.W + x]);
+            if (low == INT32_MAX) continue;
+            const double d = (s.level[k] - (double)low) / 1000.0;
+            (d >= 0 ? below : above).push_back(std::abs(d));
+        }
+        printf("region: free river lower than the skeleton's level (a fixed crossing would dam it) m: %s\n", Spread(below).c_str());
+        printf("region: free river higher than the skeleton's level (a fixed crossing would be a step down) m: %s\n", Spread(above).c_str());
+    }
     // flow where the pieces meet and at the basin's mouth: the largest within 300 m of the skeleton's point
     auto flowAt = [&](const Canvas& c, int32_t k, double* away) {
         const int64_t cx = (int64_t)(k % s.W) * 8, cy = (int64_t)(k / s.W) * 8; // canvas nodes
@@ -345,7 +373,7 @@ TEST(Stack, RegionSolve) {
     }
     printf("region: free solve river nodes that leave their skeleton basin: %zu of %zu (%.1f%%), %.1f km\n", over, river, 100.0 * over / std::max<size_t>(1, river), over * 0.025);
     // where each solve's river really passes from the upper piece into the lower one, against the fixed crossing
-    const std::pair<const char*, const Canvas*> solves[] = { { "two pieces", &ab }, { "one basin solve", &both }, { "free solve", &whole } };
+    const std::pair<const char*, const Canvas*> solves[] = { { "one basin solve", &both }, { "free solve", &whole } };
     const double fx = (cut % s.W + s.rcv[cut] % s.W) * 100.0, fy = (cut / s.W + s.rcv[cut] / s.W) * 100.0;
     for (const auto& [name, c] : solves) {
         std::vector<double> off;

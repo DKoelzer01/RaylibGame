@@ -24,6 +24,7 @@ struct RiverGrid {
     const uint8_t* type = nullptr;
     std::vector<Inflow> in;
     // results
+    size_t reached = 0;            // nodes the last flood got to from an outlet
     std::vector<int32_t> fill, rcv;
     std::vector<int64_t> area, flux; // flux: the last step's load through the node, mm over one node
 };
@@ -91,6 +92,7 @@ inline void SolveRivers(RiverGrid& g) {
         });
         for (const Inflow& f : g.in) { area[f.node] += f.area; if (step < steps) flux[f.node] += f.load * 1000 / cellArea; }
         for (size_t i = n; i-- > 0;) { const int32_t c = order[i]; if (rcv[c] >= 0) area[rcv[c]] += area[c]; }
+        g.reached = n;
         if (step == steps) break;
         // uplift and incision, downstream first
         for (size_t i = 0; i < n; ++i) {
