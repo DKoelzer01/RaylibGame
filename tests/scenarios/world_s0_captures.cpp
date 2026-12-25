@@ -6,6 +6,9 @@
 #include "scenario.h"
 #include "jobsystem.h"
 #include "s0spot.h"
+#include "s0surface.h"
+#include "fallstrands.h"
+extern bool gDbg6024;
 #include "s0terrain.h"
 #include "voxel.h"
 #include "weather.h"
@@ -410,6 +413,53 @@ void TunnelScenario(ScenarioDef& s, float kX, float underLakeM, int64_t maxCells
     });
 }
 
+// tmp (#6024): the trench's columns and what is drawn over them, once per new S0 tick.
+void Dump6024(int frame, int ti) {
+    static long long lastTick = -1;
+    static fallstrands::Landed landed;
+    const s0spot::Spot& spot = *s0spot::Active();
+    const long long tick = spot.water().tickNo();
+    const s0snap::Snapshot& s = spot.snapshot();
+    const std::vector<int64_t>& g = spot.inputs().groundUm;
+    const auto sheets = fallstrands::Build(s, g, landed);
+    if (tick == lastTick) return;
+    lastTick = tick;
+    if (frame < 150 || frame > 540) return;
+    fprintf(stderr, "F %d tick %lld snap %lld sheets %zu drops %zu air %zu\n", frame, tick, (long long)s.tick, sheets.size(), s.drop.size(), s.air.size());
+    const s0surface::Mesh m = s0surface::Build(s, g, nullptr, nullptr);
+    const auto height = [&](float x, float y) {
+        float z = -999;
+        for (const s0surface::Mesh::Tile& tile : m.tiles)
+            for (int k = tile.first; k < tile.first + tile.top; k += 3) {
+                const s0surface::Vertex &a = m.verts[k], &b = m.verts[k + 1], &d = m.verts[k + 2];
+                const float area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
+                if (std::fabs(area) < 1e-6f) continue;
+                const float wb = ((x - a.x) * (d.y - a.y) - (y - a.y) * (d.x - a.x)) / area;
+                const float wc = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area;
+                if (wb >= -1e-4f && wc >= -1e-4f && wb + wc <= 1.0001f) z = std::max(z, a.z + wb * (b.z - a.z) + wc * (d.z - a.z));
+            }
+        return z;
+    };
+    for (int y = 6; y <= 40; ++y) {
+        const int j = kHalf + y;
+        const s0snap::Column& c = s.at(ti, j);
+        fprintf(stderr, "C y%d d %.2f s %.2f b %.2f g %.2f v %.2f box%d | drawn %.2f %.2f %.2f | across", y, c.depthM, c.surfM, c.bedM,
+                g.empty() ? c.bedM : g[(size_t)j * s.nx + ti] * 1e-6, c.velY, c.box, height((ti + 0.5f) * s.cellM, (j + 0.1f) * s.cellM),
+                height((ti + 0.5f) * s.cellM, (j + 0.5f) * s.cellM), height((ti + 0.5f) * s.cellM, (j + 0.9f) * s.cellM));
+        for (int i = ti - 3; i <= ti + 3; ++i) fprintf(stderr, " %.2f/%.2f", s.at(i, j).depthM, s.at(i, j).surfM);
+        fprintf(stderr, "\n");
+    }
+    for (const s0snap::Drop& d : s.drop)
+        if (std::abs((int)d.i - ti) <= 4 && d.j >= kHalf + 6 && d.j <= kHalf + 40 && d.q > 0 && d.lipDepthM > 0)
+            fprintf(stderr, "D %d %d f%d q %.2f lip %.2f+%.2f land %.2f pool%d\n", d.i, d.j - kHalf, d.face, d.q, d.lipBedM, d.lipDepthM, d.landM, (int)fallstrands::IntoPool(s, d));
+    for (const auto& sh : sheets)
+        for (const auto& [ci, cj] : sh.lipColumn)
+            if (std::abs(ci - ti) <= 4 && cj >= kHalf + 6 && cj <= kHalf + 40) fprintf(stderr, "S %d %d f%d n%d drop %.2f\n", ci, cj - kHalf, sh.face, sh.faces, sh.dropM);
+    gDbg6024 = true;
+    s0surface::Build(s, g, nullptr, &sheets);
+    gDbg6024 = false;
+}
+
 // (#6025, tmp branch only) Clips of the trench opening. The recording is cued at a fixed S0 tick, so that two runs see the
 // same water: 180 frames, the dig, then 480 frames (11 s at 60 fps). A capture job holds 600 frames, so the "tail" variant
 // runs the same and cues 600 frames later. follow: the camera stays close to the front.
@@ -499,6 +549,7 @@ void ClipScenario(ScenarioDef& s, bool follow, bool tail, bool user = false) {
     });
     s.step("after the dig", 60.0, [hold, frame, tail, ti](ScenarioCtx& c) {
         hold(c);
+        Dump6024(*frame, ti);
         if (tail && *frame == 600) c.cue();
         if (*frame % 30 == 0) {
             int y = 12;

@@ -22,8 +22,11 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <cstdio>
 #include <set>
 #include <tuple>
+
+bool gDbg6024 = false; // tmp (#6024)
 
 namespace s0surface {
 namespace {
@@ -639,6 +642,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             if (top[0].z - low[0] < 1e-3f && top[1].z - low[1] < 1e-3f) continue; // the other side draws it, or none
             Vertex v[4] = { top[0], top[1], top[0], top[1] };
             for (int k = 0; k < 2; ++k) v[2 + k].z = std::min(top[k].z, low[k]);
+            if (gDbg6024) {
+                const auto& A = s.col[q]; const auto& B = s.col[o];
+                fprintf(stderr, "W %d %d f%d top %.2f %.2f low %.2f %.2f fall%d lip%d wetN%d drawnN%d film%d%d dS %.2f gnd %.2f %.2f dep %.2f %.2f pool%d\n", i, j, f,
+                        top[0].z, top[1].z, v[2].z < top[0].z ? low[0] : top[0].z, low[1], (int)fall, (int)falls.count({ i, j, f }), (int)Wet(B), (int)out.drawn[o],
+                        (int)film[q], (int)film[o], surf[q] - surf[o], out.ground[q], out.ground[o], A.depthM, B.depthM,
+                        (int)(B.depthM >= fallstrands::kPoolM && surf[q] - surf[o] <= fallstrands::kShortFallM));
+            }
             for (Vertex& w : v) { w.nx = (float)face.di; w.ny = (float)face.dj; w.nz = 0; }
             for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(v[k]);
             ++n;
