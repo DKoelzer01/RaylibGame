@@ -63,7 +63,7 @@ inline void Courses(const Tree& t, int fine, const Cure& cure, uint64_t seed, F&
 
 struct Parent {
     const Skeleton* s = nullptr;
-    std::vector<int32_t> label;          // per skeleton node: its outlet node, -1: sea
+    std::vector<int32_t> label;          // per skeleton node: its basin's mouth node, -1: sea
 };
 
 inline Parent MakeParent(const Skeleton& s) {
@@ -71,10 +71,13 @@ inline Parent MakeParent(const Skeleton& s) {
     const size_t N = s.rcv.size();
     p.label.assign(N, -2);
     std::vector<int32_t> path;
+    auto land = [&](int32_t n) { return s.height->v[n] > 0; };
     for (size_t k = 0; k < N; ++k) {
         int32_t a = (int32_t)k; path.clear();
-        while (p.label[a] == -2 && s.rcv[a] >= 0 && s.height->v[a] > 0) { path.push_back(a); a = s.rcv[a]; }
-        const int32_t e = p.label[a] != -2 ? p.label[a] : s.height->v[a] <= 0 ? -1 : a;
+        if (!land(a)) { p.label[a] = -1; continue; }
+        while (p.label[a] == -2 && s.rcv[a] >= 0 && land(s.rcv[a])) { path.push_back(a); a = s.rcv[a]; }
+        // the basin is named by the sea node the river ends in, or by its last node (the world's edge)
+        const int32_t e = p.label[a] != -2 ? p.label[a] : s.rcv[a] >= 0 ? s.rcv[a] : a;
         p.label[a] = e; for (int32_t q : path) p.label[q] = e;
     }
     return p;

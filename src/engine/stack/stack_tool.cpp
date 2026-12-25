@@ -793,7 +793,18 @@ TEST(Stack, FixedDivides) {
             t0 = Seconds();
             Apart(p, rect, ids, cfg.seed, levels, cure, 6, apart, labA);
             if (!order) tApart = Seconds() - t0;
-            for (const int32_t id : ids) differ[order] += HashBasin(apart, labA, id) != HashBasin(one, lab, id);
+            for (const int32_t id : ids) {
+                const bool bad = HashBasin(apart, labA, id) != HashBasin(one, lab, id);
+                if (bad && !order && differ[order] < 3) {
+                    size_t n4[4] = {}, moved = 0;
+                    for (size_t n = 0; n < lab.size(); ++n) {
+                        if ((lab[n] == id) != (labA[n] == id)) ++moved;
+                        if (lab[n] == id && labA[n] == id) { n4[0] += one.h[n] != apart.h[n]; n4[1] += one.area[n] != apart.area[n]; n4[2] += one.lake[n] != apart.lake[n]; n4[3] += one.rcv[n] != apart.rcv[n]; }
+                    }
+                    printf("divides differ: basin %d of %zu nodes: labels %zu; height %zu, area %zu, lake %zu, receiver %zu\n", id, size[id], moved, n4[0], n4[1], n4[2], n4[3]);
+                }
+                differ[order] += bad;
+            }
             std::reverse(ids.begin(), ids.end());
         }
         uint64_t all = 0; for (const int32_t id : ids) all = all * 1099511628211ull + HashBasin(one, lab, id);
