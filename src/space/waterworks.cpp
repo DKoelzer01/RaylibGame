@@ -641,9 +641,10 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     ASSERT_GE(pl->place({ PartType::Outlet, { 82, 0, 0 }, 0, 0 }), 0);
     // a second pump beside it, its own pipes going up to an outlet above the window's top layer (16 m over the floor)
     constexpr int kUp = static_cast<int>(16.0f / kCellSize);
-    const int upPump = pl->place({ PartType::HandPump, { 0, 8, 0 }, 0, 0 });
-    for (int z = 0; z <= kUp; ++z) ASSERT_GE(pl->place({ PartType::Pipe, { 2, 8, z }, 0, 0 }), 0);
-    ASSERT_GE(pl->place({ PartType::Outlet, { 3, 8, kUp }, 0, 0 }), 0);
+    const int upPump = pl->place({ PartType::HandPump, { 0, 0, 8 }, 0, 0 });
+    ASSERT_GE(upPump, 0);
+    for (int y = 0; y <= kUp; ++y) ASSERT_GE(pl->place({ PartType::Pipe, { 2, y, 8 }, 0, 0 }), 0); // y is up
+    ASSERT_GE(pl->place({ PartType::Outlet, { 3, kUp, 8 }, 0, 0 }), 0);
     world.objects.push_back(std::move(owned));
     Waterworks_ResetFlow();
     accum = 0.0;
@@ -717,7 +718,7 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     EXPECT_LT(InPipes(), 2000 * 255) << "what waited was delivered";
     pumped = Waterworks_Stats().pumped;
     walk(-20.0f, 8, upPump); // a refusal S0 does not book (#6175): only the pipes can keep it
-    EXPECT_EQ(s0world::GapAt(body, pl->toBody({ 3.5f * kCellSize, 8.5f * kCellSize, (kUp + 0.5f) * kCellSize })), s0world::World::Gap::Other);
+    EXPECT_EQ(s0world::GapAt(body, pl->toBody({ 3.5f * kCellSize, (kUp + 0.5f) * kCellSize, 8.5f * kCellSize })), s0world::World::Gap::Other);
     EXPECT_GT(Waterworks_Stats().pumped, pumped);
     EXPECT_GT(InPipes(), 2000 * 255) << "held in the pipes";
     EXPECT_EQ(water(), all) << "the outlet above the top layer";
