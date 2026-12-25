@@ -11,7 +11,6 @@
 #include "s0world.h"
 #include "worldtypes.h"
 #include <memory>
-#include <queue>
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -567,22 +566,14 @@ void Spill(const PlanetField& f, const Site& site) {
         reach[on].assign(N * N, -1e9f);
         for (int j = 0; j < N; ++j)
             for (int i = 0; i < N; ++i) g[on][j * N + i] = Ground(f, dirAt(i, j), on != 0);
-        std::priority_queue<std::pair<float, int>> q;
-        for (int k = 0; k < N * N; ++k)
-            if (water[k] > g[on][k] + 0.05f) q.push({ water[k], k });
-        while (!q.empty()) {
-            const auto [level, k] = q.top();
-            q.pop();
-            const int i = k % N, j = k / N;
-            const int nb[4][2] = { { i + 1, j }, { i - 1, j }, { i, j + 1 }, { i, j - 1 } };
-            for (const auto& p : nb) {
-                if (p[0] < 0 || p[1] < 0 || p[0] >= N || p[1] >= N) continue;
-                const int m = p[1] * N + p[0];
-                if (water[m] > g[on][m] + 0.05f || reach[on][m] >= level || g[on][m] >= level - 0.05f) continue;
-                reach[on][m] = level;
-                q.push({ level, m });
+        // one step only: a flood run on downhill takes every slope below a fall with it
+        for (int j = 1; j < N - 1; ++j)
+            for (int i = 1; i < N - 1; ++i) {
+                const int k = j * N + i;
+                if (water[k] <= g[on][k] + 0.05f) continue;
+                for (const int m : { k + 1, k - 1, k + N, k - N })
+                    if (water[m] == PlanetField::kNoWater && g[on][m] < water[k] - 0.05f) reach[on][m] = std::max(reach[on][m], water[k]);
             }
-        }
     }
     long off = 0, on = 0, fresh = 0;
     float worst = 0;
@@ -595,7 +586,7 @@ void Spill(const PlanetField& f, const Site& site) {
             if (reach[1][k] - g[1][k] > worst) { worst = reach[1][k] - g[1][k]; wk = k; }
         }
     }
-    printf("GPW,%s,spill (601 x 601 m at 1 m),dry columns under a connected water level off %ld,on %ld,only with the switch on %ld,deepest %.2f m\n", site.name, off, on, fresh, worst);
+    printf("GPW,%s,open edges (601 x 601 m at 1 m),dry columns right beside water and under its level off %ld,on %ld,only with the switch on %ld,deepest %.2f m\n", site.name, off, on, fresh, worst);
     if (wk >= 0) {
         float la, lo;
         const Vector3 d = dirAt(wk % N, wk / N);
