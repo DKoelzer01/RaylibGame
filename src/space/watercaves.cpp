@@ -270,6 +270,8 @@ void WaterCaves_Update(Scene& world, float dt) {
     { PROFILE_SCOPE("audio:caves"); Caves(world, *p, *pf, local, -Soundscape_HeightAboveGround(), Soundscape_Air()); }
 }
 
+void Audio_DebugDump(const char* tag); // tmp harness only (#6210)
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1242): river and flow loudness, drip timing ----
 #include "unit_helpers.h"
@@ -429,7 +431,8 @@ TEST(S0RiverRender, Wav) {
             const auto t0 = last;
             double nextScanAt = 0.0, recFrom = -1, t = 0;
             const std::string name = std::string(which ? "fast" : "slow") + "-" + (s0 ? "s0" : "today");
-            int step = -1;
+            int step = -1, sec = -1;
+            size_t logged = 0;
             for (;;) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 const auto now = clock::now();
@@ -452,6 +455,38 @@ TEST(S0RiverRender, Wav) {
                     for (float v : flowVol) flowMax = std::max(flowMax, v);
                     printf("%s t %d m %.1f eyeOverRiver %.1f river %.3f %.3f %.3f flowMax %.3f\n", name.c_str(), step * 5, m,
                            Vector3Length(at) - R - s.level, riverVol[0], riverVol[1], riverVol[2], flowMax);
+                }
+                if (recFrom >= 0 && (int)(t - recFrom) > sec && which == 0) { // one line set a second, the slow brook
+                    sec = (int)(t - recFrom);
+                    char tag[48];
+                    snprintf(tag, sizeof tag, "L %s %d", name.c_str(), sec);
+                    double sum = 0; size_t n = 0;
+                    {
+                        std::lock_guard<std::mutex> g(gWavLock);
+                        for (size_t i = logged; i < gWav.size(); ++i, ++n) sum += (double)gWav[i] * gWav[i];
+                        logged = gWav.size();
+                    }
+                    const RiverNetwork::Hit h = net->nearest(d, 150.0f);
+                    printf("%s m %.1f found %d riverDist %.2f piece %d halfW %.2f depth %.2f eye %.2f rmsPast1s %.1f holdsListener %d anyWater %d\n", tag, m,
+                           (int)h.found, h.dist, h.piece, h.halfWidth, h.depth, Vector3Length(at) - R - s.level,
+                           10.0 * log10(sum / std::max<size_t>(1, n) + 1e-30), (int)s0sound::Holds(p, pf, at),
+                           (int)Fluid::AnyWaterNear(p, at, 16.0f, 0.2f));
+                    for (int k = 0; k < 3; ++k) {
+                        if (riverEm[k] < 0) { printf("%s river %d none aim %.3f\n", tag, k, riverAim[k]); continue; }
+                        printf("%s river %d em %d aim %.4f vol %.4f\n", tag, k, riverEm[k], riverAim[k], riverVol[k]);
+                    }
+                    const float cell = 8.0f;
+                    const Vector3 c0 = { (floorf(at.x / cell) + 0.5f) * cell, (floorf(at.y / cell) + 0.5f) * cell, (floorf(at.z / cell) + 0.5f) * cell };
+                    static const Vector3 kO[7] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                    for (int k = 0; k < 7; ++k) {
+                        const Vector3 c = Vector3Add(c0, Vector3Scale(kO[k], cell));
+                        const bool holds = s0sound::Holds(p, pf, c, true);
+                        const s0world::Water w = holds ? s0sound::Around(p, pf, c, 5.0f) : s0world::Water{};
+                        printf("%s flow %d em %d holds %d flowM3s %.3f m3 %.2f oldFlow %.3f aim %.4f vol %.4f dist %.1f\n", tag, k, flowEm[k], (int)holds,
+                               w.flowM3s, w.m3, Vector3Length(Fluid::FlowAt(p, c, 5.0f)), flowAim[k], flowVol[k], Vector3Distance(c, at));
+                    }
+                    Audio_DebugDump(tag);
+                    fflush(stdout);
                 }
                 if (recFrom >= 0 && t - recFrom >= 20.0) break;
             }
