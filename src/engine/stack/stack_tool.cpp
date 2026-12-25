@@ -802,6 +802,12 @@ TEST(Stack, FixedDivides) {
                         if (lab[n] == id && labA[n] == id) { n4[0] += one.h[n] != apart.h[n]; n4[1] += one.area[n] != apart.area[n]; n4[2] += one.lake[n] != apart.lake[n]; n4[3] += one.rcv[n] != apart.rcv[n]; }
                     }
                     printf("divides differ: basin %d of %zu nodes: labels %zu; height %zu, area %zu, lake %zu, receiver %zu\n", id, size[id], moved, n4[0], n4[1], n4[2], n4[3]);
+                    std::vector<uint64_t> ta, tb; Canvas sc; sc.Size(world, 25);
+                    SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, cure, 6, sc, nullptr, &ta, id);
+                    SolveBasins(p, [id](int32_t l) { return l == id; }, rect[id], cfg.seed, levels, cure, 1, sc, nullptr, &tb, id);
+                    printf("divides differ: per level labels/start/type/ground/fill equal:");
+                    for (size_t n = 0; n < ta.size() && n < tb.size(); ++n) printf(" %d", (int)(ta[n] == tb[n]));
+                    printf("; window %d..%d x %d..%d of %d x %d\n", rect[id].i0, rect[id].i1, rect[id].j0, rect[id].j1, s.W, s.D);
                 }
                 differ[order] += bad;
             }

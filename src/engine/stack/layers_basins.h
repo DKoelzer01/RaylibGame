@@ -91,7 +91,9 @@ struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0; }; // cut: no way to
 // Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
 // into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
 inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& box, uint64_t seed, const std::vector<Level>& levels,
-                              const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr) {
+                              const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr,
+                              std::vector<uint64_t>* trace = nullptr, int32_t tracing = -1) {
+    // trace: per level, hashes of basin `tracing`'s labels, starting ground, outlets and final ground (for finding a difference)
     const Skeleton& s = *p.s;
     BasinStats st;
     const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
@@ -201,7 +203,19 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.jitter = cure.jitter; g.rough = cure.rough;
         g.up = up.data(); g.rain = rain.data(); g.bed = bed.data(); g.thick = thick.data(); g.h = h.data(); g.sed = sed.data();
         g.type = type.data(); g.lab = lab.data();
+        auto mark = [&](auto value) {
+            if (!trace) return;
+            uint64_t x = 0xcbf29ce484222325ull;
+            for (int y = 0; y < D; ++y)
+                for (int i = 0; i < W; ++i) {
+                    const size_t n = (size_t)y * W + i;
+                    if (lab[n] == tracing) x = (x ^ (uint64_t)((b + y) * 1000003 + a + i) ^ ((uint64_t)(uint32_t)value(n) << 32)) * 0x100000001b3ull;
+                }
+            trace->push_back(x);
+        };
+        mark([](size_t) { return 0; }); mark([&](size_t n) { return h[n]; }); mark([&](size_t n) { return (int)type[n]; });
         SolveRivers(g);
+        mark([&](size_t n) { return h[n]; }); mark([&](size_t n) { return (int)g.fill[n]; });
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
         if (ln + 1 < levels.size()) {
             tree = Tree{ c, W, D, a, b, g.rcv, h, g.area };
