@@ -644,7 +644,7 @@ jobs:
                 [ -n "$entry" ] || continue
                 case "$entry" in
                   ALL) dropped+=("ALL (not expanded in a fifth run)") ;;
-                  tag:*) for name in $(names "$entry"); do extra+=("$name"); done ;;
+                  tag:*) matched=0; for name in $(names "$entry"); do extra+=("$name"); matched=1; done; [ "$matched" = 1 ] || dropped+=("$entry (no scenarios matched, not run)") ;;
                   *) extra+=("$entry") ;;
                 esac
               done
