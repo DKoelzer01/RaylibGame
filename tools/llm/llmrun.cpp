@@ -1411,11 +1411,12 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
             std::fprintf(stderr, "llmrun: kv prefix build failed\n"); return false;
         }
         pre->key = key;
-        if (prefixTokens.size() <= 1024) prefixes.Insert(pre);  // longer prefixes are used but never cached: memory cap
+        if (prefixTokens.size() <= 1024) *prefix = prefixes.Insert(pre);  // longer prefixes are used but never cached: memory cap
         else *prefix = pre;
         return true;
     };
     auto doRun = [&](const std::string& mode, int turn, size_t run, const std::string& line, ConvKv* conv) -> int {
+        Samp_Seed(&sampler, 0);  // fresh seed per request, as LlmEngineRun
         const TraderTalkPrompt prompt = Trader_BuildTalk(r, line);
         std::vector<int32_t> all; std::string e;
         if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
@@ -1478,12 +1479,11 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
         return 0;
     };
     for (size_t run = 1; run <= runs; ++run) {
-        if (doRun("one-shot", 1, run, "I would like to buy some eggs.", nullptr) != 0) return 1;
+        if (doRun("one-shot", 1, run, "What is your best price?", nullptr) != 0) return 1;
         if (convKv) {
-            ConvKv conv;
-            if (doRun("conv", 1, run, "I would like to buy some eggs.", &conv) != 0) return 1;
-            ConvKv conv2;
-            if (doRun("conv", 2, run, "What is your best price?", &conv2) != 0) return 1;
+            ConvKv conv;  // one conversation KV shared by turns 1 and 2
+            if (doRun("conv", 1, run, "What is your best price?", &conv) != 0) return 1;
+            if (doRun("conv", 2, run, "What is your best price?", &conv) != 0) return 1;
         }
     }
     return 0;
