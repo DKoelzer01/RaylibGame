@@ -2254,7 +2254,12 @@ TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
                     (long long)s.sourceRateMm3s(), (long long)natural, (double)least * 1e-3, (double)most * 1e-3);
         if (dammed) {
             EXPECT_EQ(s.sourceRateMm3s(), 0);
-            EXPECT_LT(most, 20000);
+            EXPECT_LT(most, 100000); // of 500 mm: what has not run off yet
+            for (int t = 0; t < 4000; ++t) s.tick();
+            int64_t later = 0;
+            for (int i = 128; i < x0 + 63; ++i) later = std::max(later, s.waterUm(i, 101));
+            std::printf("s0sites edge inflow, dammed, 100 s on: at most %.3f mm\n", (double)later * 1e-3);
+            EXPECT_LT(later, most) << "it goes on running dry";
         } else {
             EXPECT_EQ(s.sourceRateMm3s(), natural);
             EXPECT_GT(least, 250000);
