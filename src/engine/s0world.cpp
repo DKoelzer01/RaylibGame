@@ -1419,8 +1419,9 @@ s0save::Site* SaveCurrent() {
 void SaveLoaded() {
     gLoaded = std::make_unique<Saved>();
     const std::string path = s0save::PathFor(WorldSavePath());
-    const s0save::Result res = s0save::Load(path, *gLoaded);
-    if (res == s0save::Result::Ok) return;
+    uint64_t serial = 0;
+    const s0save::Result res = s0save::Load(path, *gLoaded, &serial);
+    if (res == s0save::Result::Ok) { s0save::CheckSerial(path, serial); return; } // (#6244) older water is kept
     if (res != s0save::Result::NoFile) LOG_ERROR("World", "%s: the S0 water was refused, it fills as new\n", path.c_str());
     gLoaded.reset();
 }
@@ -3049,6 +3050,49 @@ Column LakeWalledAndDug(int i, int j) {
 }
 
 } // namespace
+
+// (#6244) Cut off between the two renames: the world file is the second save's, the sidecar the first's. It loads, over
+// ground with a dam built or removed since, and every um of the older water is there.
+TEST(S0World, OlderWaterLoadsOverGroundChangedBetweenTheSaves) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const std::string world = (std::filesystem::temp_directory_path() / "s0world-cut.sav").string(), path = s0save::PathFor(world);
+    static s0world::Saved held;
+    const s0save::Host before = s0save::gHost;
+    s0save::gHost = {};
+    s0save::gHost.current = [] { return static_cast<s0save::Site*>(&held); };
+    for (const bool built : { true, false }) {
+        std::filesystem::remove(path);
+        s0world::World w(MakerOf(built ? Lake : LakeWalledAndDug));
+        w.Step(a, Player(kMid), 0.0);
+        const int64_t had = w.site()->totalUm();
+        held = s0world::Saved{};
+        w.Save(held);
+        {
+            s0save::WorldSave first(world);
+            first.Commit();
+        }
+        uint64_t newer = 0, serial = 0;
+        {
+            s0save::WorldSave second(world); // the world file renamed, the sidecar not
+            second.Wait();
+            newer = second.serial();
+        }
+        s0world::Saved in;
+        ASSERT_EQ(s0save::Load(path, in, &serial), s0save::Result::Ok) << built;
+        s0save::AfterWorldLoad(newer);
+        EXPECT_EQ(s0save::CheckSerial(path, serial), s0save::Pair::Other) << built;
+        s0world::World again(MakerOf(built ? LakeWalledAndDug : Lake));
+        again.Restore(std::move(in));
+        again.Step(a, Player(kMid), 0.0);
+        ASSERT_NE(again.site(), nullptr) << built;
+        EXPECT_EQ(again.site()->totalUm(), had) << built;
+        EXPECT_EQ(again.site()->massErrorUm(), 0) << built;
+        if (built) EXPECT_EQ(again.site()->waterUm(kMid - 1, kMid - 5), 0) << "none in the new dam";
+    }
+    std::filesystem::remove(path);
+    s0save::gHost = before;
+}
 
 // (#6067) Saved solo, hosted (the file stays), loaded solo over changed ground: no water stands in the wall or on it.
 TEST(S0World, GroundChangedWhileHostedIsAppliedToTheSavedWater) {
