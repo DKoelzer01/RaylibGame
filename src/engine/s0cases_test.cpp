@@ -263,6 +263,7 @@ TEST(S0Cases, WaterOnAOneInTwoSlopeRunsDownAndNeverUp) { Slope(false); }
 // (#5854) Fails: 73% of it at the foot after 120 s; the rest creeps down.
 TEST(S0Cases, DISABLED_WaterOnAOneInTwoSlopeCollectsAtTheFoot) { Slope(true); }
 // PROBE (never merged): holes and doorways against where the wall and the opening fall on the column lines.
+extern int gProbe;
 namespace {
 void Probe(const char* name, float wide, float sill, float top, float start, float ox, float oy, bool closed) {
     constexpr float kGround = 2.0f;
@@ -325,36 +326,25 @@ void Probe(const char* name, float wide, float sill, float top, float start, flo
     std::printf("[probe] %-14s w %.0f across %.2f along %.2f %s| ratio far %.3f athole %.3f | lvl far %.3f athole %.3f | past x=10 %.2f of %.1f m3 | masserr %lld | boxes %d",
                 name, wide, ox, oy, closed ? "CLOSED " : "", cnt ? sumF / cnt : 0.0, cnt ? sumN / cnt : 0.0, f, n, passed, poured * 1e-6,
                 (long long)w.massErrorUm(), w.boxCount());
-    // what the sim has in the columns the wall crosses, at the opening's rows
-    for (int i = 8; i <= (ox > 0.5f ? 9 : 8); ++i)
-        for (int j = hj0; j <= hj1; ++j) {
-            const int b = w.boxAt(i, j);
-            std::printf(" | c(%d,%d) roofT %d partT %d", i, j, w.roofTiles().empty() ? 0 : (int)w.roofTiles()[(size_t)w.mask.tileOf(i, j)],
-                        w.partTiles().empty() ? 0 : (int)w.partTiles()[(size_t)w.mask.tileOf(i, j)]);
-            if (b >= 0) {
-                std::printf(" 3D solid k0..5=");
-                for (int k = 0; k < 6; ++k) std::printf("%d", w.cells(b)->solid(i - w.boxX(b), j - w.boxY(b), k) ? 1 : 0);
-            } else {
-                const swe::Cut c = w.g.cut(i, j);
-                std::printf(" 2D cut top %d W %04x E %04x bed %lld", (int)c.topUm, (unsigned)c.edge[swe::West], (unsigned)c.edge[swe::East], (long long)w.bedUm(i, j));
-            }
-        }
     std::printf("\n");
     s0spot::Reset();
 }
 } // namespace
 
-TEST(S0Probe, Offsets) {
-    const float offs[4] = { 0.0f, 0.25f, 0.5f, 0.75f };
-    struct K { const char* name; float wide, sill, top, start; };
-    const K kinds[] = { { "hole1x1", 1, 0.5f, 1.5f, 2.5f }, { "door-open", 1, 0, 99, 2.5f }, { "door-open", 2, 0, 99, 2.5f },
-                        { "door-lintel2m", 1, 0, 2.0f, 1.5f }, { "door-lintel2m", 2, 0, 2.0f, 1.5f },
-                        { "notch-sill.5", 1, 0.5f, 99, 2.5f }, { "notch-sill.5", 2, 0.5f, 99, 2.5f } };
-    for (const K& k : kinds) {
-        for (float o : offs) Probe(k.name, k.wide, k.sill, k.top, k.start, 0, o, false);        // along
-        for (int q = 1; q < 4; ++q) Probe(k.name, k.wide, k.sill, k.top, k.start, offs[q], 0, false); // across
-        Probe(k.name, k.wide, k.sill, k.top, k.start, 0.25f, 0.25f, false);
+TEST(S0Probe, Fixes) {
+    struct K { const char* name; float wide, sill, top, start; bool closed; };
+    const K kinds[] = { { "hole1x1", 1, 0.5f, 1.5f, 2.5f, false }, { "notch1", 1, 0.5f, 99, 2.5f, false }, { "notch2", 2, 0.5f, 99, 2.5f, false },
+                        { "lintel2", 2, 0, 2.0f, 1.5f, false }, { "lintel2deep", 2, 0, 2.0f, 2.5f, false }, { "lintel1", 1, 0, 2.0f, 1.5f, false },
+                        { "door1", 1, 0, 99, 2.5f, false }, { "closed", 1, 0.5f, 1.5f, 2.5f, true } };
+    const float at[6][2] = { { 0, 0 }, { 0, 0.25f }, { 0, 0.5f }, { 0, 0.75f }, { 0.25f, 0 }, { 0.25f, 0.25f } };
+    for (int m : { 0, 1, 2, 3, 4, 7 }) {
+        gProbe = m;
+        for (const K& k : kinds)
+            for (const auto& o : at) {
+                std::printf("[sw %d] ", m);
+                Probe(k.name, k.wide, k.sill, k.top, k.start, o[0], o[1], k.closed);
+            }
     }
-    for (float o : offs) Probe("closed", 1, 0.5f, 1.5f, 2.5f, o, 0, true);
+    gProbe = 0;
 }
 #endif

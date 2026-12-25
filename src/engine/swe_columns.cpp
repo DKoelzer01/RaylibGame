@@ -8,6 +8,8 @@
 #include <array>
 #include <iterator>
 
+extern int gProbe; // PROBE
+
 namespace swe {
 
 namespace {
@@ -429,7 +431,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
             for (const uint16_t row : c.cut.mask) full = full && row == 0xffff;
             p.stands = (cut || c.placed) && !full;
             if (cut && p.whole.empty()) { p.whole = c.solid; p.whole.push_back({ 0, c.cut.topUm }); }
-            p.roof = Roofed(p.whole.empty() ? want[q] : RunsOf(p.whole, nz, cell));
+            p.roof = !(::gProbe & 4) && Roofed(p.whole.empty() ? want[q] : RunsOf(p.whole, nz, cell));
             placed[q] = std::move(p);
         }
         const std::vector<uint8_t> partWas = partT, roofWas = roofT;

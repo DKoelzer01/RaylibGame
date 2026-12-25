@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <map>
 
+int gProbe = 0; // PROBE: 1 top from covering parts only, 2 a 0.5 m sill counts as floor, 4 no part roof
+
 namespace s0parts {
 
 namespace {
@@ -79,10 +81,10 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             if (Across(y, x, SampleUm(k), lo, hi)) Shut(lo, hi, colS[k], colT[k]);
         }
         for (int k = 0; k < kN; ++k) reaches = reaches || rowS[k] || colS[k] || ((rowT[k] | colT[k]) & kInside);
-        auto put = [&](int64_t& high) { // true: it hangs here
+        auto put = [&](int64_t& high, bool outer = false) { // true: it hangs here
             if (f->z0 >= high + kUm / 4) return true;
             high = std::max(high, f->z1);
-            top = std::max(top, high);
+            if (!(outer && (::gProbe & 1))) top = std::max(top, high);
             return false;
         };
         Hangs h{ f };
@@ -90,8 +92,8 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
         for (int k = 0; k < kN; ++k)
             for (int m = 0; m <= kN; ++m) {
                 if (m < kN && ((rowS[k] >> m | colS[m] >> k) & 1) && put(at[(size_t)k * kN + m])) { h.over[k] |= (uint16_t)(1u << m); any = true; }
-                if (rowT[k] >> m & 1) put(stepX[k * (kN + 1) + m]);
-                if (colT[k] >> m & 1) put(stepY[k * (kN + 1) + m]);
+                if (rowT[k] >> m & 1) put(stepX[k * (kN + 1) + m], m == 0 || m == kN);
+                if (colT[k] >> m & 1) put(stepY[k * (kN + 1) + m], m == 0 || m == kN);
             }
         if (any) hangs.push_back(h);
     }
@@ -99,9 +101,10 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
     // other water even with every sample open. The column a part is in closes the face. With a part inside, they still count:
     // a corner can shut a step out between two walls' samples.
     if (!reaches) return out;
-    auto open = [&](int x, int y) { return at[(size_t)y * kN + x] == bedUm; };
-    auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] == bedUm; };
-    auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] == bedUm; };
+    const int64_t floorAt = bedUm + ((::gProbe & 2) ? 500000 + 20000 : 0);
+    auto open = [&](int x, int y) { return at[(size_t)y * kN + x] <= floorAt; };
+    auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] <= floorAt; };
+    auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] <= floorAt; };
     std::array<uint16_t, kN> seen{}, best{};
     int bestN = 0;
     for (int s = 0; s < kN * kN; ++s) {
@@ -128,6 +131,12 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
     }
     const bool shut = bestN < kN * kN / 4;
     if (shut) out.solid.push_back({ bedUm, top });
+    else { // PROBE: the sill the piece stands on
+        int64_t sillTop = bedUm;
+        for (int s = 0; s < kN * kN; ++s)
+            if (best[s / kN] >> (s % kN) & 1) sillTop = std::max(sillTop, at[(size_t)s]);
+        if (sillTop > bedUm) out.solid.push_back({ bedUm, sillTop });
+    }
     // the roofs: what hangs over the piece, and what reaches over the parts' top (there the column is whole)
     auto roof = [&](int64_t z0, int64_t z1) {
         if (out.solid.size() > (shut ? 1u : 0u) && z0 <= out.solid.back().z1Um + 10000) out.solid.back().z1Um = std::max(out.solid.back().z1Um, z1); // as Column
