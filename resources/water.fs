@@ -231,6 +231,7 @@ uniform int foamMask;          // 1: draw the foam amount in red on a blue marke
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
 uniform int s0FoamOn;          // 1 only while S0's own surface is drawn
 uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
+uniform sampler2D s0Bore;      // fallfoam::Field::boreBytes: 1 just behind a steep moving front, decaying over 2 m
 uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
 // Thin strands along the flow: 11 noise samples 0.14 m apart along it (they overlap: ~1.4 m long, 0.17 m across).
 float strandNoise(vec3 q, vec3 fd) {
@@ -384,6 +385,7 @@ void main()
         }
         // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
         float land = 0.0;
+        float bore = 0.0;
         vec3 fallAt = vec3(0.0);
         if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
             vec3 d = fragPosition - s0Anchor;
@@ -393,6 +395,7 @@ void main()
             vec2 fuv = (q / a * s0Frame.x - s0Origin + s0FoamShift) / 256.0;
             land = texture(s0Foam, fuv).r;
             fallAt = texture(s0Fall, fuv).rgb;
+            bore = texture(s0Bore, fuv).r;
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
@@ -422,6 +425,8 @@ void main()
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
             float lip = smoothstep(0.0, 0.45, fallAt.r);
             foam = mix(foam * (1.0 - lip), smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air * (1.0 - lip * (1.0 - smoothstep(0.6, 1.0, face))), face);
+            // Trailing bore band: the same crisp strands, only behind a steep moving front (bore > 0).
+            foam = max(foam, strand * smoothstep(0.05, 0.3, bore) * 0.85 * (1.0 - film));
         }
     }
     bump *= rippleFade * (1.0 - film);
