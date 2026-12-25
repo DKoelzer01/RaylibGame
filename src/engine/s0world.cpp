@@ -3260,7 +3260,7 @@ TEST(S0World, AGapInAnAngledWallPassesWater) {
     s0world::World w(MakerOf(HalfBasin));
     for (int t = 0; t < 1200; ++t) Lockstep(w, a, Player(kMid));   // the corner of the lake on the wall's other side spreads out
     ASSERT_NE(w.site(), nullptr);
-    const int64_t total = w.site()->totalUm(), held = EastOfDamUm(w);
+    const int64_t total = w.site()->totalUm() + w.site()->ledger().evaporated, held = EastOfDamUm(w);
     EXPECT_FALSE(w.view().now->cut.empty()) << "no column is cut";
     for (int t = 0; t < 400; ++t) Lockstep(w, a, Player(kMid));
     EXPECT_NEAR((double)EastOfDamUm(w), (double)held, 1e6) << "a closed wall leaks";
@@ -3269,7 +3269,9 @@ TEST(S0World, AGapInAnAngledWallPassesWater) {
         for (int p : dam[(size_t)k]) ASSERT_TRUE(pl.remove(p));
     for (int t = 0; t < 800; ++t) Lockstep(w, a, Player(kMid));
     EXPECT_GT(EastOfDamUm(w), held + 10000000);
-    EXPECT_EQ(w.site()->totalUm(), total);
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, total);  // (#6220) films behind the running water dry
+    printf("[ s0 gap ] %lld um dried\n", (long long)w.site()->ledger().evaporated);
+    EXPECT_LT(w.site()->ledger().evaporated, 100000);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
