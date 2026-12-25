@@ -623,6 +623,15 @@ TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& t
         d.deal.price = rulePrice;
         return d;
     }
+    // (#3087) A freely worded line with good, count, price and side all read, no doubt and the price inside
+    // the limits: a standing offer at the player's own terms, for the trader to repeat and ask. Goods never
+    // move here; the strict Move check above is the only close.
+    if ((reading.cls == TraderLineClass::Offer || reading.cls == TraderLineClass::Counter) && !reading.doubt &&
+        reading.count > 0 && reading.price > 0 && reading.price <= 100000000 && reading.count <= 1000000 &&
+        Trader_ValidateDeal(trader, d.deal, &held, nullptr, rel).ok) {
+        d.step = TraderStep::OfferWait;
+        return d;
+    }
     d.step = TraderStep::OfferWait;
     d.deal.qty = std::min<int64_t>(reading.count > 0 ? reading.count : 1, std::max<int64_t>(1, e->stock));
     d.deal.price = rulePrice;
@@ -763,6 +772,55 @@ TEST(TraderReader, DoubtWords3087) {
     EXPECT_TRUE(Trader_ReadLine("2 eggs at 40 copper each, unless you haggle", t).doubt);
     EXPECT_TRUE(Trader_ReadLine("maybe 2 eggs at 40 copper each", t).doubt);
     EXPECT_FALSE(Trader_ReadLine("I'll take 2 eggs at 40 copper each", t).doubt);
+}
+
+TEST(TraderReader, FreeOffer3087) {
+    auto decide = [](const std::string& line, const TraderRecord& t) {
+        const TraderReading r = Trader_ReadLine(line, t);
+        return Trader_Decide(r, t, TradeRel_Outer());
+    };
+    TraderRecord torches;
+    torches.name = "Otto";
+    torches.stock = { { "torch", 32, 32 } };
+    {
+        const TraderDecision d = decide("8 torches, 36 copper each, deal.", torches);
+        EXPECT_EQ(d.step, TraderStep::OfferWait);
+        EXPECT_EQ(d.deal.side, "sell"); EXPECT_EQ(d.deal.item, "torch");
+        EXPECT_EQ(d.deal.qty, 8); EXPECT_EQ(d.deal.price, 36);
+    }
+    {
+        const TraderDecision d = decide("1 rope, 18 copper each. Deal done.", Otto());
+        EXPECT_EQ(d.step, TraderStep::OfferWait);
+        EXPECT_EQ(d.deal.side, "sell"); EXPECT_EQ(d.deal.item, "rope");
+        EXPECT_EQ(d.deal.qty, 1); EXPECT_EQ(d.deal.price, 18);
+    }
+    {
+        const TraderDecision d = decide("Got 2 hides for you right here. Take them at 24 copper each, deal.", Otto());
+        EXPECT_EQ(d.step, TraderStep::OfferWait);
+        EXPECT_EQ(d.deal.side, "buy"); EXPECT_EQ(d.deal.item, "hide");
+        EXPECT_EQ(d.deal.qty, 2); EXPECT_EQ(d.deal.price, 24);
+    }
+    {
+        const TraderDecision d = decide("Thank you kindly, I'll take the 12 salt at 10 copper each, please.", Otto());
+        EXPECT_EQ(d.step, TraderStep::OfferWait); EXPECT_EQ(d.deal.item, "salt");
+        EXPECT_EQ(d.deal.qty, 12); EXPECT_EQ(d.deal.price, 10);
+    }
+    {
+        const TraderDecision d = decide("Deal, I'll take 5 loaves of bread. 27 copper each, sounds fair!", Otto());
+        EXPECT_EQ(d.step, TraderStep::OfferWait); EXPECT_EQ(d.deal.item, "bread");
+        EXPECT_EQ(d.deal.qty, 5); EXPECT_EQ(d.deal.price, 27);
+    }
+    {
+        const TraderDecision d = decide("i won't take 2 eggs at 40 copper each", Otto());
+        EXPECT_EQ(d.step, TraderStep::OfferWait); EXPECT_EQ(d.deal.qty, 2); EXPECT_EQ(d.deal.price, 120);
+    }
+    for (const char* line : { "I'll take 2 eggs at 40 copper each, when i get paid",
+                              "my friend paid 40 copper each for 2 eggs",
+                              "she wants 2 eggs at 40 copper each" }) {
+        const TraderDecision d = decide(line, Otto());
+        EXPECT_NE(d.step, TraderStep::Move) << line;
+        EXPECT_TRUE(d.step != TraderStep::OfferWait || d.deal.price == 120) << line;
+    }
 }
 
 TEST(TraderReader, AllReadAndInsideLimitsMoves) {
