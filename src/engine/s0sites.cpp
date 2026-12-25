@@ -1008,6 +1008,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         }
     };
     bool in3D = false, plain = false; // plain: it asked for no box
+    bool diagFound = false; // DIAG (task 2125)
+    std::vector<uint8_t> diagFar;
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -1020,6 +1022,42 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             } else {
                 PushSources(flat, b.srcs, kStripTicks);
                 flat.step(25000 * kStripTicks);
+            }
+            if (std::getenv("S0DIAG") && !diagFound && (t % 2) == 0) { // DIAG (task 2125): where the far water first comes from
+                if (diagFar.empty()) {
+                    diagFar.assign(col.size(), 1);
+                    for (size_t q = 0; q < col.size(); ++q) {
+                        if (col[q].depthUm <= 0 && col[q].flow == Flow::None) continue;
+                        const int ci = (int)(q % W), cj = (int)(q / W);
+                        for (int y = std::max(0, cj - 32); y <= std::min(W - 1, cj + 32); ++y)
+                            for (int x = std::max(0, ci - 32); x <= std::min(W - 1, ci + 32); ++x) diagFar[(size_t)y * W + x] = 0;
+                    }
+                }
+                auto dep = [&](int i, int j) -> int64_t { return i < 0 || j < 0 || i >= W || j >= W ? 0 : in3D ? w.columnWaterUm(i, j) : flat.depthUm(i, j); };
+                for (size_t q = 0; q < col.size() && !diagFound; ++q) {
+                    if (!diagFar[q] || b.wall[q] || dep((int)(q % W), (int)(q / W)) < 5000) continue;
+                    diagFound = true;
+                    std::vector<int> from(col.size(), -1), todo{ (int)q };
+                    from[q] = (int)q;
+                    int end = -1;
+                    for (size_t h = 0; h < todo.size() && end < 0; ++h)
+                        for (int k = 0; k < 4 && end < 0; ++k) {
+                            const int ci = todo[h] % W + (k == 0) - (k == 1), cj = todo[h] / W + (k == 2) - (k == 3), n = cj * W + ci;
+                            if (ci < 0 || cj < 0 || ci >= W || cj >= W || from[(size_t)n] >= 0 || dep(ci, cj) <= 0) continue;
+                            from[(size_t)n] = todo[h];
+                            todo.push_back(n);
+                            if (col[(size_t)n].depthUm > 0) end = n;
+                        }
+                    std::printf("S0F,tick %d,3D %d,first far column %d %d,wet blob %zu,reaches generated water %d\n", b.settleTicks + t, (int)in3D, (int)(q % W), (int)(q / W), todo.size(), (int)(end >= 0));
+                    int n = end >= 0 ? end : (int)q;
+                    for (int step = 0; step < 300; ++step) {
+                        const int ci = n % W, cj = n / W;
+                        std::printf("S0P,%d,%d,depth %.3f,bed %.2f,gen %.2f,flow %d,carved %.2f,wall %d\n", ci, cj, 1e-6 * (double)dep(ci, cj), 1e-6 * (double)w.g.bedUm(ci, cj),
+                                    1e-6 * (double)col[(size_t)n].depthUm, (int)col[(size_t)n].flow, 1e-6 * (double)col[(size_t)n].carvedUm, (int)b.wall[(size_t)n]);
+                        if (from[(size_t)n] == n || from[(size_t)n] < 0) break;
+                        n = from[(size_t)n];
+                    }
+                }
             }
             if (t % kSettleStep) continue;
             // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) settles on in 2D: a slow pool passes for
