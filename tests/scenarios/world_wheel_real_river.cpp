@@ -210,6 +210,44 @@ void Profile(ScenarioCtx& c, const River& r, const s0world::World& w) {
         printf("PROF ledger m3: generated %.1f, sourced %.1f, sunk %.1f, leftEdges %.1f\n", (double)l.generated * 1e-6,
                (double)l.sourced * 1e-6, (double)l.sunk * 1e-6, (double)l.leftEdges * 1e-6);
     }
+    // (#6008) every river link (piece) within 300 m: its ends east, north of the wheel and its levels; then S0's section
+    // across it every 6 m (+-8 m), Q along the link's own direction
+    {
+        const Vector3 o = Vector3Scale(r.dir, f.radius);
+        const Vector3 e = view.anchor.east, n = view.anchor.north;
+        int id = 0;
+        net.forEachLink([&](const RiverNetwork::Link& l) {
+            const int i = id++;
+            const Vector3 a = Vector3Subtract(Vector3Scale(Vector3Normalize(l.a), f.radius), o);
+            const Vector3 b = Vector3Subtract(Vector3Scale(Vector3Normalize(l.b), f.radius), o);
+            if (std::min(Vector3Length(a), Vector3Length(b)) > 300.0f) return;
+            printf("LINK %d a %.0f,%.0f b %.0f,%.0f level %.3f>%.3f width %.1f>%.1f depth %.2f>%.2f |", i, Vector3DotProduct(a, e),
+                   Vector3DotProduct(a, n), Vector3DotProduct(b, e), Vector3DotProduct(b, n), l.la, l.lb, l.wa, l.wb, l.da, l.db);
+            const Vector3 ab = Vector3Subtract(b, a);
+            const float len = Vector3Length(ab);
+            for (float x = 0.0f; x < len; x += 6.0f) {
+                const Vector3 d = Vector3Normalize(Vector3Add(o, Vector3Add(a, Vector3Scale(ab, x / len))));
+                const Vector3 dn = Vector3Normalize(ab), across = Vector3Normalize(Vector3CrossProduct(d, dn));
+                const float level = l.la + (l.lb - l.la) * x / len;
+                float q = 0.0f, depth = 0.0f, surf = -99.0f;
+                int answered = 0;
+                for (float t = -8.0f; t <= 8.0f; t += 1.0f) {
+                    const Vector3 dd = Vector3Normalize(Vector3Add(Vector3Scale(d, f.radius), Vector3Scale(across, t)));
+                    s0spot::Sample p, m;
+                    const float z = level + 2.0f;
+                    if (!s0world::Query(*c.body, Vector3Scale(dd, f.radius + z), p)) continue;
+                    ++answered;
+                    const float cb = z - (p.heightM - p.bedM), dp = p.surfM - p.bedM;
+                    if (!(dp > 0.01f)) continue;
+                    if (dp > depth) { depth = dp; surf = cb + dp; }
+                    if (s0world::Query(*c.body, Vector3Scale(dd, f.radius + cb + 0.6f * dp), m) && m.underwater) q += Vector3DotProduct(m.velocity, dn) * dp;
+                }
+                if (answered) printf(" %.0f:Q%.2f/d%.2f/s%.2f", x, q, depth, surf);
+                else printf(" %.0f:-", x);
+            }
+            printf("\n");
+        });
+    }
     for (int sign : { -1, 1 }) {
         Vector3 d = r.dir, down = r.down;
         for (int k = 0; k <= 200; ++k) {
