@@ -7758,7 +7758,7 @@ TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
         const PlanetErosion::CliffBand q = e->bandAt(e->flowDir(g));
         if (q.strength < 64) continue;
         const Vector3 s = Vector3Scale(e->flowDir(g), f.radius);
-        const StrataColumn col = f.strataColumn(Vector3Normalize(mid));
+        const StrataColumn col = f.strataColumn(e->flowDir(g));
         if (col.province == 1) continue;
         for (float h = 2.0f; h < f.maxElevation; h += 1.0f) {
             const StrataBed bed = Strata_BedAt(col, h / scale, f.terrainSeed());
