@@ -41,19 +41,51 @@ uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's 
 uniform float s0Top;             // the box's height (m)
 uniform vec2 s0Origin;           // the box's column (0, 0) corner, columns east and north of s0Anchor
 uniform sampler2D s0Floor;       // a texel per column: old water lower than this (m over the box's floor) stays, 1e9 past the box
-bool s0Covered(vec3 p) {
+// p in the box's columns (c) and its height over the floor's sphere (h); false: the far side of the planet.
+bool s0Column(vec3 p, out vec2 c, out float h) {
     vec3 d = p - s0Anchor;
-    float h = dot(d, s0Up);
+    h = dot(d, s0Up);
     vec2 q = vec2(dot(d, s0East), dot(d, s0North));
     float a = s0Frame.y + h;
     if (a <= 0.0) return false; // the far side of the planet
-    vec2 c = q / a * s0Frame.x - s0Origin; // the box's columns, as s0surface::Local backwards
+    c = q / a * s0Frame.x - s0Origin; // the box's columns, as s0surface::Local backwards
     // (#5985) A box off the middle of its frame: h falls away from the height over the sphere (8 m at 1 km). The spot's,
     // centred, keeps the plane's height (under 7 cm off at its corners).
     if (s0Origin != -0.5 * s0Frame.zw) h += dot(q, q) / (length(vec3(q, a)) + a);
-    if (h > s0Top + 1.0) return false;
+    return true;
+}
+bool s0Covered(vec3 p) {
+    vec2 c;
+    float h;
+    if (!s0Column(p, c, h) || h > s0Top + 1.0) return false;
     if (any(lessThan(c, vec2(0.0))) || any(greaterThanEqual(c, s0Frame.zw))) return false;
     return h >= texelFetch(s0Floor, ivec2(c), 0).r;
+}
+
+// (#6196) The old water's flow is a gentle taper (1 m/s mid-channel at most), S0's is its solver's (2 m/s and more on the
+// same river): the ripples stopped at a straight line on the box's edge. So near the edge the current takes the speed S0
+// has there (s0Edge: a row per side, west, east, south, north, a texel per column along it; under 0: no water), fading
+// back over kEdgeOut metres outside; inside, the last kEdgeIn metres, where the solver slows towards the edge, take it too.
+// Only the speed: the direction stays the water's own. A column is a metre.
+uniform int s0Blend;
+uniform sampler2D s0Edge;
+const float kEdgeOut = 50.0, kEdgeIn = 10.0;
+float s0EdgeSpeed(vec3 p, float speed) {
+    vec2 c;
+    float h;
+    if (!s0Column(p, c, h) || h > s0Top + 1.0) return speed;
+    vec4 beyond = vec4(-c.x, c.x - s0Frame.z, -c.y, c.y - s0Frame.w); // metres past each side, negative inside
+    float d = max(max(beyond.x, beyond.y), max(beyond.z, beyond.w));
+    float weight = d > 0.0 ? 1.0 - smoothstep(0.0, kEdgeOut, length(max(max(beyond.xz, beyond.yw), vec2(0.0))))
+                           : smoothstep(-kEdgeIn - 6.0, -kEdgeIn, d);
+    if (weight <= 0.0) return speed;
+    int side = d == beyond.x ? 0 : d == beyond.y ? 1 : d == beyond.z ? 2 : 3;
+    float n = side < 2 ? s0Frame.w : s0Frame.z;
+    float along = clamp((side < 2 ? c.y : c.x) - 0.5, 0.0, n - 1.0);
+    float a = texelFetch(s0Edge, ivec2(int(along), side), 0).r;
+    float b = texelFetch(s0Edge, ivec2(int(min(along + 1.0, n - 1.0)), side), 0).r;
+    if (a < 0.0 || b < 0.0) return speed;
+    return mix(speed, mix(a, b, fract(along)), weight);
 }
 
 // (#4176) Where S0's window stands in for the old water (s0world::Cover): plain water over those columns is not drawn.
@@ -264,6 +296,7 @@ void main()
     // still; a current the vertices agree on (length near 1: rivers, chutes, falls) keeps its full look.
     speed *= smoothstep(0.6, 0.95, length(fdir));
     speed *= 1.0 - film; // (#3446) a film carries no pattern and no flow foam
+    if (s0Blend != 0 && fragKind == 0 && speed > 0.01) speed = s0EdgeSpeed(fragPosition, speed);
     // (#1164) The speed the pattern moves at: slow water still visibly moving, fast water capped (user: "slow rivers barely
     // show movement, fast is too extreme"). 0.05 m/s reads ~0.5 m/s, 0.5 -> 0.87, 2 -> 1.4, capped at 2.2 (5 m/s on). The
     // real speed still sets the streaks' strength and the foam.
