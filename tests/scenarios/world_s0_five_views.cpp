@@ -222,7 +222,8 @@ SCENARIO("world/s0-five-views") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
-    s.args = { "--day", "--record-on-cue" };
+    // no foliage: the meadow's grass hides a film and a shallow stream altogether
+    s.args = { "--day", "--record-on-cue", "--no-hud", "--no-foliage" };
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_ONLY", "1" }, // a dry window takes a pour only under S0 only
               { "RAYLIBGAME_FALLS_DRAW", "1" } };
     s.timeout = 900.0;
@@ -292,7 +293,7 @@ SCENARIO("world/s0-five-views") {
             float high = -1e9f;
             for (int i = 0; i <= kLeg; ++i)
                 for (int k = 0; i + k <= kLeg; ++k) high = std::max(high, b.GroundY(i, k));
-            const int top = (int)std::floor((high + 0.9f) / kCellSize);
+            const int top = (int)std::floor((high + 0.5f) / kCellSize);
             int placed = 0;
             for (int i = 0; i <= kLeg; ++i) {
                 b.Column(0, i, top, Brick(), placed);
@@ -309,7 +310,11 @@ SCENARIO("world/s0-five-views") {
             for (float out : { 0.8f, 1.3f, 2.0f })
                 for (float along : { -1.0f, 0.0f, 1.0f })
                     st->dry.push_back({ on(mid + (out + along) * step, mid + (out - along) * step, 0.05f), 0.05f });
-            st->eye = on(mid + 2.2f * step, mid + 2.2f * step, 1.6f);
+            { // above the wall by 1.1 m, 2 m out from its middle
+                const Vector3 foot = on(mid + 2.0f * step, mid + 2.0f * step, 0.0f);
+                const float wall = (float)(top + 1) * kCellSize - b.plot.toPlot(foot).y;
+                st->eye = on(mid + 2.0f * step, mid + 2.0f * step, std::max(1.6f, wall + 1.1f));
+            }
             st->target = on(mid - 0.6f * step, mid - 0.6f * step, 0.3f);
             std::printf("view 2: %d cubes placed, %zu pour points\n", placed, st->pours.size());
             st->made = 2;
@@ -319,7 +324,7 @@ SCENARIO("world/s0-five-views") {
     });
     s.step("view 2 diagonal wall from the dry side", 90.0, [st](ScenarioCtx& c) {
         Look(c, *st, st->eye, st->target);
-        if (!Fill(c, *st, 0.3f, 250000, 0.3f, 6.0, 70.0)) return false;
+        if (!Fill(c, *st, 0.35f, 250000, 0.3f, 6.0, 70.0)) return false;
         const Depths in = Measure(c, st->open, 0.3f), out = Measure(c, st->dry, 0.3f);
         Where(c, *st, "2");
         Print("2 diagonal wall, inside", in, st->open.size());
@@ -429,10 +434,10 @@ SCENARIO("world/s0-five-views") {
                         auto at = [&](float back, float side, float over) {
                             return Ground(c, *st, r * ca + ux * (m + back) - uy * side, r * sa + uy * (m + back) + ux * side, over);
                         };
-                        for (float back = -4.0f; back <= -1.0f; back += 1.0f)
-                            for (float side = -2.0f; side <= 2.0f; side += 2.0f) st->open.push_back({ at(back, side, 0.05f), 0.05f });
-                        st->eye = Vector3Scale(Vector3Normalize(at(2.5f, 0.0f, 0.0f)), f.radius + std::max(h(m + 2.5f), ws.level) + 1.6f);
-                        st->target = Vector3Scale(Vector3Normalize(at(-2.0f, 0.0f, 0.0f)), f.radius + ws.level);
+                        // 30 m into the lake to 5 m up the bank, 0.5 m at a time: S0's own shore is found once it answers
+                        for (float back = -30.0f; back <= 5.0f; back += 0.5f) st->dry.push_back({ at(back, 0.0f, 0.05f), 0.05f });
+                        st->eye = at(2.5f, 0.0f, 1.6f);
+                        st->target = at(-2.0f, 0.0f, 0.0f);
                         std::printf("view 3: lake shore %.0f m from the spawn, level %.2f m, grade %.3f\n", r, ws.level, grade);
                         st->found = true;
                     }
@@ -444,8 +449,29 @@ SCENARIO("world/s0-five-views") {
         Look(c, *st, st->eye, st->target);
         float any = 0;
         bool answered = false;
-        for (const Spot& p : st->open) answered = answered || DepthAt(c, p, 1.0f, any);
+        for (const Spot& p : st->dry) answered = answered || DepthAt(c, p, 1.0f, any);
         if (st->shotAt < 0 && answered && WorldIdle()) st->shotAt = c.t + 8.0;
+        if (st->shotAt > 0 && c.t >= st->shotAt && st->open.empty()) {
+            int shore = -1; // the last point from the lake side with 2 cm of water before the first without
+            for (int i = 0; i < (int)st->dry.size(); ++i) {
+                float d = 0;
+                if (DepthAt(c, st->dry[i], 1.0f, d) && d >= 0.02f) shore = i;
+                else if (shore >= 0) break;
+            }
+            if (shore >= 8 && shore + 6 < (int)st->dry.size()) {
+                for (int i = shore - 6; i <= shore; ++i) st->open.push_back(st->dry[i]);
+                const Vector3 edge = st->dry[shore].local, out = Vector3Normalize(Vector3Subtract(st->dry[shore + 6].local, edge));
+                const Vector3 up = Vector3Normalize(edge);
+                st->eye = OnDir(c, Vector3Normalize(Vector3Add(edge, Vector3Scale(out, 2.0f))), 1.6f);
+                st->target = Vector3Add(edge, Vector3Scale(out, -1.5f));
+                st->target = Vector3Subtract(st->target, Vector3Scale(up, 0.05f));
+                std::printf("view 3: S0's shore %.1f m along the ray from the first guess\n", -30.0f + 0.5f * shore);
+                st->shotAt = c.t + 4.0; // the camera moved
+            } else {
+                st->open = st->dry; // no shore on the ray: say what is there
+            }
+            return false;
+        }
         if (!(st->shotAt > 0 && c.t >= st->shotAt) && c.wall < 300.0) return false;
         const Depths d = Measure(c, st->open, 1.0f);
         Where(c, *st, "3");
