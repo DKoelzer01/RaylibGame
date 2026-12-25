@@ -307,13 +307,13 @@ bool Haggle(const std::string& f) {
 
 // Asks for, offers or takes goods.
 bool Trade(const std::string& f) {
-    return Has(f, { "got any", "got some", "you got", "u got", "have any", "do you have", "you have any", "can i get",
+    return Has(f, { "got any", "got some", "got sum", "got these", "got a bag", "you got", "u got", "have any", "do you have", "you have any", "can i get",
                     "can i buy", "can i grab", "can i have", "could i have", "may i have", "could i get", "could i pick", "id like", "i d like",
                     "i would like", "i like to buy", "ill take", "i ll take", "i will take", "i take", "i want",
                     "i need", "need", "i ll buy", "ill buy", "wtb", "wts", "sell me", "give me", "selling", "sellin", "i got",
                     "ive got", "i ve got", "i have", "ive been", "sell you", "buy my", "buy it", "buy any", "buy some",
                     "buying any", "interested", "want it", "want to buy", "wanna buy", "would you buy", "take it",
-                    "take some", "take a few", "you might want", "any use for", "for sale", "to sell", "to trade",
+                    "take some", "take a few", "you might want", "any use for", "for sale", "to sell", "to trade", "care to buy",
                     "looking to sell", "gather*", "pick up", "can you get", "grab", "toss me", "to move", "need that gone",
                     "if you want", "if youre buying", "if you re buying", "you want some", "accepted", "you selling", "part with" });
 }
@@ -452,7 +452,7 @@ bool PlayerBuys(const std::vector<std::string>& w, bool question) {
         }
         if (who == 'i') return true;
         if (who == 'y' || (i + 1 < w.size() && w[i + 1] == "my") || Has(f, { "off me", "from me" })) continue;
-        if (question && i > 0 && In(w[i - 1], { "wanna", "to", "in" })) continue;  // "wanna buy some wool?"
+        if (i > 0 && In(w[i - 1], { "want", "wanna", "to", "ta", "in" })) continue;  // "want ta buy it": the trader buying it
         return true;
     }
     return false;
@@ -564,11 +564,12 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     const bool sells = money || PlayerSells(w) || Has(f, { "take my", "yourself" }) || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
                                 "sell you", "i got", "ive got", "i ve got", "i have", "you buy", "you buying",
                                 "youre buying", "would you buy", "off me", "for sale interested", "i want to sell", "i wanna sell",
-                                "i need to sell", "id like to sell", "i d like to sell", "i would like to sell" }) &&
+                                "i need to sell", "id like to sell", "i d like to sell", "i would like to sell",
+                                "got some", "got these", "got a bag", "got sum", "care to buy" }) &&
                        !Has(f, { "have you got", "have i got", "you buy it" }));
     const bool buys = asksFor || bought || (Has(f, { "wtb", "sell me", "ill take", "i ll take", "i want", "id like", "i d like", "i need",
                                "can i buy", "can i get", "can i grab", "ill buy", "i ll buy", "give me", "you got",
-                               "u got" }) && !Has(f, { "you give me", "u give me" }));
+                               "u got", "got any", "hand it over" }) && !Has(f, { "you give me", "u give me" }));
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
     if (entry) r.wrongSide = (sells && !entry->wanted) || (((buys && !sells) || bought) && entry->wanted);
     r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || Doubt(f);
@@ -917,6 +918,35 @@ TEST(TraderReader, SayingBuyNeverSells) {
     }
     EXPECT_EQ(Read("will you buy 2 wool at 36 copper each"), "counter wool 2 36 offer");
     EXPECT_EQ(Read("buy my 2 wool at 36 copper each"), "counter wool 2 36 move");  // his side to buy, as before
+}
+
+TEST(TraderReader, OfferDirection6312) {
+    // Under Otto (salt/shears/bread sold, wool wanted) every #6312 line is the wrong side: plain Talk.
+    for (const char* line : { "got sum salt to sell, u want it?", "got a bag o salt, want ta buy it?",
+                              "Got these shears for sale, trader.", "Got some fresh bread here, want a look?",
+                              "would you care to buy some salt I brought in from the caravan?",
+                              "Got any wool? Hand it over, I ain't got all day." }) {
+        const TraderReading r = Trader_ReadLine(line, Otto());
+        EXPECT_TRUE(r.wrongSide) << line;
+        EXPECT_EQ(Read(line).substr(Read(line).rfind(' ')), " talk") << line;
+    }
+    EXPECT_EQ(Read("Got any salt for sale?").substr(Read("Got any salt for sale?").rfind(' ')), " offer");
+    EXPECT_EQ(Read("Could I buy some wool from you, please?").substr(Read("Could I buy some wool from you, please?").rfind(' ')), " talk");
+    EXPECT_EQ(Read("I have salt to sell you.").substr(Read("I have salt to sell you.").rfind(' ')), " talk");
+    // When the good is on the side the player means, a standing offer in that direction, never a Move.
+    TraderRecord t;
+    t.name = "Otto";
+    t.stock = { { "salt", 8, 40, true }, { "shears", 180, 4, true }, { "bread", 24, 16, true }, { "wool", 40, 10 } };
+    for (const char* line : { "got sum salt to sell, u want it?", "got a bag o salt, want ta buy it?",
+                              "Got these shears for sale, trader.", "Got some fresh bread here, want a look?",
+                              "would you care to buy some salt I brought in from the caravan?" }) {
+        const TraderDecision d = Trader_Decide(Trader_ReadLine(line, t), t, TradeRel_Outer());
+        EXPECT_EQ(d.step, TraderStep::OfferWait) << line;
+        EXPECT_EQ(d.deal.side, "buy") << line;
+    }
+    const TraderDecision d = Trader_Decide(Trader_ReadLine("Got any wool? Hand it over, I ain't got all day.", t), t, TradeRel_Outer());
+    EXPECT_EQ(d.step, TraderStep::OfferWait);
+    EXPECT_EQ(d.deal.side, "sell");
 }
 
 TEST(TraderReader, ConditionalAndRetractedNeverMoves) {
