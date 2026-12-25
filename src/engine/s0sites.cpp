@@ -478,9 +478,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 gains.push_back({ gain, std::move(most) });
             }
         // the cross-sections of a bend overlap or leave gaps: their sum is off by some percent
-        const bool fit = leaving == 1 && outflow > edgeIn; // edgeIn: the edges alone
+        const bool fit = leaving == 1 && outflow > 0; // to what the edges and heads leave: none where they carry it all
         for (const Gain& g : gains) {
-            const int64_t all = fit ? (int64_t)((__int128)g.rate * (outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
+            const int64_t all = fit ? (int64_t)((__int128)g.rate * std::max<int64_t>(0, outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
             for (int64_t k = 0; k < n; ++k)
                 b.srcs.push_back({ (int)(g.at[(size_t)k] % W), (int)(g.at[(size_t)k] / W), all / n + (k < all % n ? 1 : 0) });
         }
