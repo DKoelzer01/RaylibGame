@@ -2749,4 +2749,70 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     s0world::SetWorldSetting(settingWas);
     s0world::SetMaker(nullptr);
 }
+
+// (#5854) The default flip's configuration: the world's switch on, as kNewWorldS0 = true starts a new world, and neither
+// RAYLIBGAME_WATER_S0 nor _S0_ONLY set. A dry spawn and the first bucket, through the game's own call (factorywater's
+// bucket calls Tip): S0 takes it and has water there afterwards.
+// DISABLED_: it needs Only() to follow the world's switch, which is the flip's change (#6139). Run it with
+// --gtest_also_run_disabled_tests.
+TEST(S0World, DISABLED_TheFlipsFirstPourOnADrySpawn) {
+    // one variable, unset for this test and put back however it ends
+    struct FlipPourUnsetEnv {
+        const char* const name;
+        const bool had;
+        const std::string was;
+        explicit FlipPourUnsetEnv(const char* n) : name(n), had(std::getenv(n) != nullptr), was(had ? std::getenv(n) : "") {
+#ifdef _WIN32
+            _putenv_s(name, ""); // empty removes it
+#else
+            unsetenv(name);
+#endif
+        }
+        ~FlipPourUnsetEnv() {
+            if (!had) return;
+#ifdef _WIN32
+            _putenv_s(name, was.c_str());
+#else
+            setenv(name, was.c_str(), 1);
+#endif
+        }
+    };
+    const FlipPourUnsetEnv envS0("RAYLIBGAME_WATER_S0"), envOnly("RAYLIBGAME_WATER_S0_ONLY");
+    struct FlipPourRestore { // the module's state, restored before the variables are
+        const bool setting = s0world::WorldSetting();
+        ~FlipPourRestore() {
+            s0world::Reset();
+            s0world::SetMaker(nullptr);
+            s0world::SetWorldSetting(setting);
+        }
+    } const restore;
+    s0world::StartWorldSetting(false, true);
+    ASSERT_TRUE(s0world::Enabled());
+    ASSERT_TRUE(s0world::Only()) << "the flip has not turned S0-only on";
+
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::SetMaker(MakerOf([](int, int) { Column c; c.bedUm = 5000000; return c; }));
+    for (int k = 0; k < 2000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+        s0world::Frame(&a, Player(kMid), 0.0);
+        s0world::Wait();
+    }
+    ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now) << "no window";
+
+    const Vector3 at = Over(kMid, kMid, 5.5f);
+    int64_t got = s0world::Tip(a, at, 1000000, 1);
+    ASSERT_NE(got, s0spot::kNotS0) << "S0 did not take the first pour: the old water decides";
+    for (int k = 0; k < 2000 && got == s0world::kPending; ++k) {
+        s0world::Frame(&a, Player(kMid), 0.025);
+        s0world::Wait();
+        got = s0world::Tip(a, at, 1000000, 1);
+    }
+    ASSERT_EQ(got, 1000000);
+    s0world::Frame(&a, Player(kMid), 0.025); // publish what was poured
+    s0world::Wait();
+    s0spot::Sample w;
+    ASSERT_TRUE(s0world::Query(a, at, w)) << "the window does not answer where it was poured";
+    EXPECT_GT(w.surfM, w.bedM) << "no water there (surfM is NaN when dry)";
+    printf("flip first pour: took %lld um, surf %.3f m, bed %.3f m\n", (long long)got, w.surfM, w.bedM);
+}
 #endif
