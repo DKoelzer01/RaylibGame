@@ -39,6 +39,42 @@ bool Says(const std::string& flat, std::initializer_list<const char*> phrases) {
     return false;
 }
 
+// Closing words need context: a bare "done"/"deal"/"sold" may be innocent, a closing phrase is not.
+bool HasClosing(const std::string& flat, const std::string& clause) {
+    if (Says(flat, { "yours", "take them", "take it", "take that", "take these", "take those", "be on your way",
+                     "here you go", "agreed", "settled", "it's a deal", "it is a deal", "deal done", "done deal",
+                     "consider it done", "it is done", "it's done", "sold to" })) return true;
+    // Flat drops punctuation, so "done," needs the raw clause.
+    std::string lower;
+    for (const char c : clause) lower += (char)std::tolower((unsigned char)c);
+    return lower.find("done,") != std::string::npos;
+}
+
+// True when `verb` in the Flat string is followed (skipping you/the/a/an/some) by `name` or its s/es plural.
+bool GoodAfterVerb(const std::string& f, const std::string& verb, const std::string& name) {
+    const size_t pos = f.find(" " + verb + " ");
+    if (pos == std::string::npos) return false;
+    size_t at = pos + verb.size() + 2;
+    while (at < f.size()) {
+        const size_t end = f.find(' ', at);
+        const std::string tok = f.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        if (tok.empty()) { at = end == std::string::npos ? f.size() : end + 1; continue; }
+        if (tok != "you" && tok != "the" && tok != "a" && tok != "an" && tok != "some")
+            return tok == name || tok == name + "s" || tok == name + "es";
+        if (end == std::string::npos) break;
+        at = end + 1;
+    }
+    return false;
+}
+
+bool FirstPersonVerb(const std::string& f, const std::string& verb, bool ing) {
+    const std::vector<std::string> subjects = ing ? std::vector<std::string>{ "i'm", "i am", "we're", "we are" }
+                                                  : std::vector<std::string>{ "i", "we", "i'll", "i will", "we'll", "we will" };
+    for (const std::string& s : subjects)
+        if (f.find(" " + s + " " + verb + " ") != std::string::npos) return true;
+    return false;
+}
+
 // The clause shape of the talk grammar (and of the 3-line reply parser).
 bool ClauseShape(const std::string& c) {
     if (c.size() < 2 || c.size() > 70 || !(std::isalpha((unsigned char)c[0]) || c[0] == '\'')) return false;
@@ -67,9 +103,7 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     for (TraderStockEntry& e : unpriced.stock) e.priceCopper = 0;
     if (!Trader_ClauseAgrees(unpriced, clause, "")) return false;
     if (r.action == "talk" || r.action == "offer") {
-        if (Says(f, { "yours", "take them", "take it", "take that", "take these", "take those", "be on your way",
-                      "on your way", "here you go", "done", "deal", "agreed", "settled", "sold" }))
-            return false;
+        if (HasClosing(f, clause)) return false;
     }
     if (r.action == "talk") return true;
     for (const TraderStockEntry& e : trader.stock) {
@@ -85,18 +119,31 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
         bool namesGood = false;
         for (const char* plural : { "", "s", "es" })
             namesGood = namesGood || f.find(" " + name + plural + " ") != std::string::npos;
-        if (namesGood && !r.traderBuys &&
-            Says(f, { "take those", "take these", "take them", "take that", "i take", "we take", "buy", "buying", "bought" }))
-            return false;
-        if (namesGood && r.traderBuys &&
-            Says(f, { "sell", "selling", "sold", "give", "giving", "hand", "handing", "yours", "take these", "take those",
-                      "take them", "take that" }))
-            return false;
+        if (namesGood && !r.traderBuys) {
+            if (Says(f, { "take those", "take these", "take them", "take that" })) return false;
+            if ((FirstPersonVerb(f, "take", false) && GoodAfterVerb(f, "take", name)) ||
+                (FirstPersonVerb(f, "taking", true) && GoodAfterVerb(f, "taking", name)) ||
+                (FirstPersonVerb(f, "buy", false) && GoodAfterVerb(f, "buy", name)) ||
+                (FirstPersonVerb(f, "buying", true) && GoodAfterVerb(f, "buying", name))) return false;
+        }
+        if (namesGood && r.traderBuys) {
+            if (Says(f, { "yours" })) return false;
+            if ((FirstPersonVerb(f, "sell", false) && GoodAfterVerb(f, "sell", name)) ||
+                (FirstPersonVerb(f, "selling", true) && GoodAfterVerb(f, "selling", name)) ||
+                (FirstPersonVerb(f, "sold", false) && GoodAfterVerb(f, "sold", name)) ||
+                (FirstPersonVerb(f, "give", false) && GoodAfterVerb(f, "give", name)) ||
+                (FirstPersonVerb(f, "giving", true) && GoodAfterVerb(f, "giving", name)) ||
+                (FirstPersonVerb(f, "hand", false) && GoodAfterVerb(f, "hand", name)) ||
+                (FirstPersonVerb(f, "handing", true) && GoodAfterVerb(f, "handing", name)) ||
+                (Says(f, { "sell you" }) && GoodAfterVerb(f, "sell", name)) ||
+                (Says(f, { "give you" }) && GoodAfterVerb(f, "give", name)) ||
+                (Says(f, { "hand you" }) && GoodAfterVerb(f, "hand", name))) return false;
+        }
     }
     if (r.action == "accept" || r.action == "offer")
         return !Says(f, { "no", "not", "never", "can't", "cannot", "won't", "don't", "refuse", "sorry" });
-    if (r.action == "counter") return !Says(f, { "deal", "done", "agreed", "yes" });
-    return !Says(f, { "yes", "sure", "deal", "done", "agreed", "of course", "here you go" });  // refuse
+    if (r.action == "counter") return !HasClosing(f, clause) && !Says(f, { "yes" });
+    return !HasClosing(f, clause) && !Says(f, { "yes", "sure", "of course" });  // refuse
 }
 
 // The clauses of `speech` that pass; *why set when one does not. A speech that copies the prompt or says the player's
@@ -336,6 +383,88 @@ TEST(TraderTalkReply, SwappedBuyerAndSellerClausesAreDropped) {
         EXPECT_NE(got2.find("Fine wool."), std::string::npos) << got2;
         EXPECT_NE(why, "") << bad;
     }
+}
+
+TEST(TraderTalkReply, ClosingWordsNeedContext) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    const TraderTalkResult offer = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    for (const char* bad : { "It's a deal.", "Consider it done.", "Deal done.", "Sold to you.", "Done, friend, the loaves are yours.",
+                             "Take them and be on your way.", "Done, friend, the eggs are yours." }) {
+        why.clear();
+        const std::string got = Trader_TalkReply(t, offer, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
+        EXPECT_EQ(got.find(bad), std::string::npos) << got;
+        EXPECT_NE(got.find("Good eggs."), std::string::npos) << got;
+        EXPECT_NE(why, "") << bad;
+    }
+    for (const char* good : { "Safe travels on your way.", "A good deal of rain lately." }) {
+        why.clear();
+        const std::string got = Trader_TalkReply(t, offer, line, std::string("flat\n") + good + "\n", &why);
+        EXPECT_NE(got.find(good), std::string::npos) << got;
+        EXPECT_EQ(why, "") << good;
+    }
+    why.clear();
+    EXPECT_NE(Trader_TalkReply(t, Trader_PlanTalk(t, "what do you sell?", TalkRel()), "what do you sell?", "flat\nI deal in eggs and bread.\n", &why).find("I deal in eggs and bread."), std::string::npos);
+    EXPECT_EQ(why, "");
+    const TraderTalkResult talk = Trader_PlanTalk(t, "what do you sell?", TalkRel());
+    for (const char* bad : { "It's a deal.", "Consider it done.", "Deal done.", "Sold to you." }) {
+        why.clear();
+        const std::string got = Trader_TalkReply(t, talk, "what do you sell?", std::string("flat\n") + bad + "|Good eggs.\n", &why);
+        EXPECT_EQ(got.find(bad), std::string::npos) << got;
+        EXPECT_NE(why, "") << bad;
+    }
+}
+
+TEST(TraderTalkReply, SwappedClausesMatchSubjectAndDirection) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    const TraderTalkResult offer = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    for (const char* bad : { "I'll take the eggs.", "I will take the eggs.", "We'll take the eggs.", "I'm taking the eggs." }) {
+        why.clear();
+        const std::string got = Trader_TalkReply(t, offer, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
+        EXPECT_EQ(got.find(bad), std::string::npos) << got;
+        EXPECT_NE(why, "") << bad;
+    }
+    why.clear();
+    EXPECT_NE(Trader_TalkReply(t, offer, line, "flat\nBuy the eggs while they're fresh.\n", &why).find("Buy the eggs"), std::string::npos);
+    EXPECT_EQ(why, "");
+    const std::string breadLine = "how much for the bread?";
+    why.clear();
+    EXPECT_NE(Trader_TalkReply(t, Trader_PlanTalk(t, breadLine, TalkRel()), breadLine, "flat\nYou're buying good bread.\n", &why).find("You're buying"), std::string::npos);
+    EXPECT_EQ(why, "");
+    const std::string buyLine = "selling 5 wool, 28 copper each";
+    const TraderTalkResult buy = Trader_PlanTalk(t, buyLine, TalkRel());
+    for (const char* bad : { "Glad to sell you the wool.", "I will give you the wool.", "I will hand you the wool." }) {
+        why.clear();
+        const std::string got = Trader_TalkReply(t, buy, buyLine, std::string("flat\n") + bad + "|Fine wool.\n", &why);
+        EXPECT_EQ(got.find(bad), std::string::npos) << got;
+        EXPECT_NE(why, "") << bad;
+    }
+    for (const char* good : { "Hand me the wool.", "Give me the wool.", "You sell fine wool.", "I'll give a fair price for the wool." }) {
+        why.clear();
+        const std::string got = Trader_TalkReply(t, buy, buyLine, std::string("flat\n") + good + "\n", &why);
+        EXPECT_NE(got.find(good), std::string::npos) << got;
+        EXPECT_EQ(why, "") << good;
+    }
+}
+
+TEST(TraderTalkReply, AcceptKeepsClosingLines) {
+    const TraderRecord t = TalkOtto();
+    const std::string acceptLine = "I'll take 2 eggs at 1 silver 50 each";
+    std::string why;
+    const std::string got = Trader_TalkReply(t, Trader_PlanTalk(t, acceptLine, TalkRel()), acceptLine,
+                                             "warm\nDone, friend, the ropes are yours.\n", &why);
+    EXPECT_NE(got.find("Done, friend, the ropes are yours."), std::string::npos) << got;
+    EXPECT_EQ(why, "");
+    const std::string offerLine = "I'll take two eggs";
+    why.clear();
+    const std::string offerGot = Trader_TalkReply(t, Trader_PlanTalk(t, offerLine, TalkRel()), offerLine,
+                                                  "flat\nFair trade, friend. I keep my goods honest.\n", &why);
+    EXPECT_NE(offerGot.find("Fair trade, friend."), std::string::npos) << offerGot;
+    EXPECT_NE(offerGot.find("I keep my goods honest."), std::string::npos) << offerGot;
+    EXPECT_EQ(why, "");
 }
 
 TEST(TraderTalkReply, CountedGoodsAreNoMoney) {
