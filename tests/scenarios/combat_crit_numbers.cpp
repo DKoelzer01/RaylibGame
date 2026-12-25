@@ -16,7 +16,7 @@
 #include <raymath.h>
 
 namespace {
-struct State { uint64_t net = 0; Vector3 p{}; bool hit = false, crit = false; } S; // (net: its stable id, an index shifts when another animal goes)
+struct State { uint64_t net = 0; Vector3 p{}; bool hit = false, crit = false, plainSeen = false; } S; // (net: its stable id, an index shifts when another animal goes)
 
 int Fresh(ScenarioCtx& c) { // a new hornhide 6 m from the start (the last one spawned)
     const Vector3 home = c.spawnDirLocal();
@@ -64,6 +64,10 @@ SCENARIO("combat/crit-numbers") {
             const int i = Animals_FindNet(S.net);
             if (i >= 0) Animals_HitEvent(i, plain, &dealt);
             DamageNumbers_FromHit(c.body->netId, DVec3(S.p + u * 1.0f - side * 0.6f), c.body->dirToWorld(u), plain, dealt, plain.crit, false);
+            for (int k = 0; k < kDamageNumberRing; ++k) { // (scan now, in this invocation: the number's 0.8 s real-time life can end before the next sim-time gate on a loaded runner)
+                const DamageNumber* q = DamageNumbers_At(k);
+                if (q && q->used && !q->crit && q->type == DamageType::Slash) S.plainSeen = true;
+            }
             c.check("a plain hit is not a crit", !plain.crit);
         }
         if (c.t >= 0.7 && !S.crit) { // a crit: the copy's crit_chance / crit_dmg at the tier max
@@ -77,15 +81,14 @@ SCENARIO("combat/crit-numbers") {
             const int i = Animals_FindNet(S.net);
             if (i >= 0) Animals_HitEvent(i, e, &dealt);
             DamageNumbers_FromHit(c.body->netId, DVec3(S.p + u * 1.0f + side * 0.6f), c.body->dirToWorld(u), e, dealt, e.crit, false);
-            bool gotCrit = false, gotPlain = false;
+            bool gotCrit = false;
             for (int k = 0; k < kDamageNumberRing; ++k) {
                 const DamageNumber* q = DamageNumbers_At(k);
                 if (!q || !q->used) continue;
                 if (q->crit) gotCrit = true;
-                if (!q->crit && q->type == DamageType::Slash) gotPlain = true;
             }
             c.check("the crit number carries the crit flag", gotCrit);
-            c.check("the plain number does not", gotPlain);
+            c.check("the plain number does not", S.plainSeen);
         }
         return c.t >= 1.7; // (past the 0.8 s life: the recording shows the fade)
     });
