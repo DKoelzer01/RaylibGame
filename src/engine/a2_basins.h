@@ -7,6 +7,8 @@
 // Every stored value and every decision about a course is whole-number: heights in mm (int32), areas in cells.
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <queue>
 #include <utility>
@@ -16,6 +18,18 @@ namespace a2 {
 
 constexpr int kDi[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, kDj[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
 constexpr int kDist1000[8] = { 1000, 1000, 1000, 1000, 1414, 1414, 1414, 1414 };
+
+// Phase clocks, summed over all threads (measurement only: nothing reads them back into a result).
+enum Phase { P3Up, P3Uplift, P3Flood, P3Recv, P3Area, P3Incise, P3Deposit, P3Rock, P3Talus, FzLakes, FzRivers,
+             P5Setup, P5Stamp, P5Recv, P5Area, P5Incise, P5Talus, P5Out, kPhases };
+inline const char* const kPhaseName[kPhases] = { "3 upsample+inputs", "3 uplift", "3 route: flood", "3 route: receivers", "3 route: area",
+    "3 incision (+rock)", "3 deposit", "3 rock lookup", "3 talus", "freeze lakes", "freeze river profiles",
+    "5a setup (sample, rock, noise)", "5a stamp courses+lakes", "5a receivers", "5a area", "5a incision", "5a talus", "5a copy out" };
+inline std::atomic<int64_t> gPhaseNs[kPhases];
+struct Lap {
+    std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+    void operator()(Phase p) { const auto n = std::chrono::steady_clock::now(); gPhaseNs[p] += std::chrono::duration_cast<std::chrono::nanoseconds>(n - t).count(); t = n; }
+};
 
 inline uint64_t Hash(uint64_t a, uint64_t b = 0, uint64_t c = 0) {
     uint64_t x = a * 0x9E3779B97F4A7C15ull ^ (b + 0x632BE59BD9B4E019ull) * 0xBF58476D1CE4E5B9ull ^ (c + 0x94D049BB133111EBull) * 0xD6E8FEB86659FD93ull;
@@ -79,7 +93,7 @@ struct Routing {
 // Priority flood from the square's edge and the sea; every other node gets a lower neighbour (by 1 mm at least). Where
 // several are lower, a hash picks one with odds by slope (today's #1884), so courses don't lock to the 8 directions.
 inline void Route(const Grid& g, const std::vector<uint8_t>& outlet, const std::vector<int64_t>& inflow, uint64_t seed, Routing& r) {
-    const int n = g.n; const size_t N = g.cells();
+    const int n = g.n; const size_t N = g.cells(); Lap lap;
     r.filled.assign(N, INT32_MAX); r.recv.assign(N, -1); r.order.clear(); r.order.reserve(N);
     std::vector<int32_t> parent(N, -1);
     std::priority_queue<std::pair<int64_t, int32_t>, std::vector<std::pair<int64_t, int32_t>>, std::greater<std::pair<int64_t, int32_t>>> q;
@@ -95,6 +109,7 @@ inline void Route(const Grid& g, const std::vector<uint8_t>& outlet, const std::
             r.filled[o] = std::max(g.h[o], r.filled[c] + 1); parent[o] = c; q.push({ r.filled[o], o });
         }
     }
+    lap(P3Flood);
     for (size_t c = 0; c < N; ++c) {
         if (outlet[c]) continue;
         if (r.filled[c] > g.h[c]) { r.recv[c] = parent[c]; continue; } // in a lake: towards its outlet
@@ -112,9 +127,11 @@ inline void Route(const Grid& g, const std::vector<uint8_t>& outlet, const std::
         int64_t pick = (int64_t)(Hash(seed, c) % (uint64_t)sum);
         for (int k = 0; k < 8; ++k) { if (pick < w[k]) { r.recv[c] = (int32_t)c + kDj[k] * n + kDi[k]; break; } pick -= w[k]; }
     }
+    lap(P3Recv);
     r.area.assign(N, 1);
     for (size_t c = 0; c < N; ++c) r.area[c] += inflow[c];
     for (size_t k = N; k-- > 0;) { const int c = r.order[k], d = r.recv[c]; if (d >= 0) r.area[d] += r.area[c]; }
+    lap(P3Area);
 }
 inline int Dist1000(int n, int c, int d) { const int dx = std::abs(d % n - c % n), dy = std::abs(d / n - c / n); return dx && dy ? 1414 : 1000; }
 
@@ -156,13 +173,16 @@ void Pass3(Grid& g, std::vector<int32_t>& sed, const std::vector<uint8_t>& outle
     std::vector<int64_t> load(N);
     std::vector<int32_t> floor(N);
     for (int step = 0; step < p.steps; ++step) {
+        Lap lap;
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
                 const size_t c = (size_t)j * n + i;
                 const int edge = std::min({ i, j, n - 1 - i, n - 1 - j }) * g.s;
                 if (!outlet[c]) g.h[c] += (int32_t)((int64_t)p.uplift * std::min(edge, p.taper) / p.taper * std::clamp(g.h[c], 0, p.coast) / p.coast);
             }
+        lap(P3Uplift);
         Route(g, outlet, inflow, Hash(seed, g.s, step), r);
+        lap = Lap();
         std::fill(load.begin(), load.end(), 0);
         for (int c : r.order) { // receivers first: implicit
             const int d = r.recv[c];
@@ -174,6 +194,7 @@ void Pass3(Grid& g, std::vector<int32_t>& sed, const std::vector<uint8_t>& outle
             sed[c] = std::max(0, sed[c] - (g.h[c] - to));
             g.h[c] = to;
         }
+        lap(P3Incise);
         // Sediment, from the sources down: each cell lets fall a share of what passes, never above a cell that drains to
         // it (so nothing runs uphill).
         std::fill(floor.begin(), floor.end(), INT32_MAX);
@@ -188,8 +209,11 @@ void Pass3(Grid& g, std::vector<int32_t>& sed, const std::vector<uint8_t>& outle
             floor[d] = std::min(floor[d], g.h[c]);
             load[d] += std::max<int64_t>(0, q);
         }
+        lap(P3Deposit);
         for (size_t c = 0; c < N; ++c) hold[c] = rock(c, g.h[c]).talus;
+        lap(P3Rock);
         for (int t = 0; t < p.talusSweeps; ++t) { Talus(n, n, g.s, g.h, hold, outlet, tmp); g.h.swap(tmp); }
+        lap(P3Talus);
     }
     Route(g, outlet, inflow, Hash(seed, g.s, p.steps), r);
 }
@@ -231,7 +255,7 @@ inline int32_t LinkSlopePpm(const Record& rc, int c, int d) {
 
 // Lakes by water balance and the river profiles. Returns the lakes: (cells, closed?).
 inline std::vector<std::pair<int, bool>> Freeze(Record& rc, const Routing& r, const std::vector<uint8_t>& outlet, const WaterParams& w) {
-    const Grid& g = rc.g; const int n = g.n; const size_t N = g.cells();
+    const Grid& g = rc.g; const int n = g.n; const size_t N = g.cells(); Lap lap;
     rc.recv = r.recv; rc.area = r.area;
     rc.water.assign(N, kDry); rc.bed = g.h; rc.width.assign(N, 0); rc.lake.assign(N, 0);
     std::vector<uint8_t> seen(N, 0);
@@ -262,6 +286,7 @@ inline std::vector<std::pair<int, bool>> Freeze(Record& rc, const Routing& r, co
         for (int c : set) if (g.h[c] < level) { rc.lake[c] = 1; rc.water[c] = level; ++wet; }
         lakes.push_back({ wet, closed });
     }
+    lap(FzLakes);
     for (int c : r.order) { // downstream first: each river node's level from the one below it
         const int d = r.recv[c];
         if (rc.lake[c] || r.area[c] * g.s * g.s < w.riverArea) continue;
@@ -273,6 +298,7 @@ inline std::vector<std::pair<int, bool>> Freeze(Record& rc, const Routing& r, co
         rc.water[c] = (int32_t)std::max<int64_t>(g.h[c] - w.freeboard, below + run * w.minSlopePpm / 1000);
         rc.bed[c] = (int32_t)(rc.water[c] - DepthMm(q, rc.width[c], ((int64_t)rc.water[c] - below) * 1000 / run));
     }
+    lap(FzRivers);
     return lakes;
 }
 
@@ -322,6 +348,7 @@ template <class RockFn>
 TileOut Pass5(const Record& rc, const std::vector<Seg>& courses, const Tile& t, const Pass5Params& p, uint64_t seed, RockFn&& rock) {
     const int A = p.apron(), W = t.w + 2 * A, D = t.d + 2 * A, last = (rc.g.n - 1) * rc.g.s / p.s;
     const size_t N = (size_t)W * D;
+    Lap lap;
     std::vector<int32_t> h(N), water(N, kDry), hold(N), next, recv(N);
     std::vector<uint8_t> fixed(N, 0);
     std::vector<int64_t> area(N, 1), grown(N, 1);
@@ -336,6 +363,7 @@ TileOut Pass5(const Record& rc, const std::vector<Seg>& courses, const Tile& t, 
             const int amp = 300 + rk[c].talus; // mm
             h[c] = base + (int32_t)(((int64_t)Noise(x, y, 70, Hash(seed, 1)) * 2 + Noise(x, y, 30, Hash(seed, 2))) * amp / 2000);
         }
+    lap(P5Setup);
     // The frozen rivers and lakes: their beds are the boundary condition of the slopes above them.
     const int x0 = std::max(0, t.i0 - A) * p.s * 1000, y0 = std::max(0, t.j0 - A) * p.s * 1000;
     const int x1 = (t.i0 + t.w + A) * p.s * 1000, y1 = (t.j0 + t.d + A) * p.s * 1000;
@@ -367,6 +395,7 @@ TileOut Pass5(const Record& rc, const std::vector<Seg>& courses, const Tile& t, 
             const size_t pc = (size_t)j * rc.g.n + i;
             if (rc.lake[pc] && h[c] < rc.water[pc]) { water[c] = rc.water[pc]; fixed[c] = 1; }
         }
+    lap(P5Stamp);
     for (int it = 0; it < p.iterations; ++it) {
         for (size_t c = 0; c < N; ++c) hold[c] = rk[c].talus;
         for (int b = 1; b < D - 1; ++b)
@@ -386,6 +415,7 @@ TileOut Pass5(const Record& rc, const std::vector<Seg>& courses, const Tile& t, 
                 }
                 recv[c] = to;
             }
+        lap(P5Recv);
         for (int b = 2; b < D - 2; ++b)
             for (int a = 2; a < W - 2; ++a) {
                 const size_t c = (size_t)b * W + a;
@@ -394,6 +424,7 @@ TileOut Pass5(const Record& rc, const std::vector<Seg>& courses, const Tile& t, 
                 grown[c] = sum;
             }
         area.swap(grown);
+        lap(P5Area);
         next = h;
         for (int b = 2; b < D - 2; ++b)
             for (int a = 2; a < W - 2; ++a) {
@@ -405,11 +436,14 @@ TileOut Pass5(const Record& rc, const std::vector<Seg>& courses, const Tile& t, 
                 next[c] = h[c] - (int32_t)std::min<int64_t>((int64_t)p.gully * power * rk[c].erod / 25600, drop / 2);
             }
         h.swap(next);
+        lap(P5Incise);
         for (int s = 0; s < p.sweeps; ++s) { Talus(W, D, p.s, h, hold, fixed, next); h.swap(next); }
+        lap(P5Talus);
     }
     TileOut out; out.h.resize((size_t)t.w * t.d); out.water.resize((size_t)t.w * t.d);
     for (int b = 0; b < t.d; ++b)
         for (int a = 0; a < t.w; ++a) { const size_t c = (size_t)(b + A) * W + a + A; out.h[(size_t)b * t.w + a] = h[c]; out.water[(size_t)b * t.w + a] = water[c]; }
+    lap(P5Out);
     return out;
 }
 

@@ -3,6 +3,7 @@
 // two neighbouring basins, the order test, the numbers and pictures of today's ground beside the new one. Nothing here
 // runs in the game. The long run is skipped unless RAYLIBGAME_A2=1:
 //   RAYLIBGAME_A2=1 game_tests --gtest_filter=A2Basins.TestArea
+// RAYLIBGAME_A2_TIMING=1 as well: only the phase table of passes 3 and 5a (seconds, memory, bytes), no pictures.
 // RAYLIBGAME_A2_OUT=<folder> (pictures), _CACHE=<bake file>, _LAT, _LON, _THREADS.
 #include <gtest/gtest.h>
 #include <raylib.h>
@@ -97,6 +98,7 @@ Record Pass3All(const Grid& parent, const std::vector<Inflow>& in, const Rocks& 
             inflow[(size_t)j * g.n + i] += (int64_t)(f.m2 / ((double)g.s * g.s));
         }
         Pass3Params p; p.steps = lv.steps;
+        gPhaseNs[P3Up] += (int64_t)((Now() - t0) * 1e9);
         Pass3(g, sed, outlet, inflow, p, seed, [&](size_t c, int32_t h) { return rocks.at((int)(c % g.n) * g.s, (int)(c / g.n) * g.s, h); }, r);
         seconds.push_back(Now() - t0);
     }
@@ -342,6 +344,8 @@ TEST(A2Basins, TestArea) {
     });
     const double tParent = Now() - t0;
 
+    const bool timing = env("RAYLIBGAME_A2_TIMING", "0") == "1"; // passes 3 and 5a only, phase table, then stop
+    for (auto& ns : gPhaseNs) ns = 0;
     std::vector<double> sec; std::vector<uint8_t> outlet;
     Record rc = Pass3All(parent, inflows, rocks, seed, sec, &outlet);
     t0 = Now();
@@ -350,6 +354,41 @@ TEST(A2Basins, TestArea) {
     const double tFreeze = Now() - t0;
     auto recordHash = [](const Record& x) { uint64_t h = HashBytes(x.g.h.data(), x.g.h.size() * 4); h = HashBytes(x.water.data(), x.water.size() * 4, h); h = HashBytes(x.bed.data(), x.bed.size() * 4, h); h = HashBytes(x.recv.data(), x.recv.size() * 4, h); return HashBytes(x.sed.data(), x.sed.size() * 4, h); };
     printf("a2: parent %.1f s; pass 3: 100 m %.2f s, 50 m %.2f s, 25 m %.2f s, freeze %.2f s; record hash %016llx\n", tParent, sec[0], sec[1], sec[2], tFreeze, (unsigned long long)recordHash(rc));
+    if (timing) {
+        auto table = [](int from, int to, const char* what) {
+            double sum = 0; for (int p = from; p < to; ++p) sum += gPhaseNs[p] * 1e-9;
+            printf("a2t: %s, %.2f thread-seconds:\n", what, sum);
+            for (int p = from; p < to; ++p) printf("a2t:   %-32s %8.2f s %5.1f%%\n", kPhaseName[p], gPhaseNs[p] * 1e-9, 100.0 * gPhaseNs[p] * 1e-9 / std::max(1e-9, sum));
+        };
+        const double p3 = sec[0] + sec[1] + sec[2];
+        printf("a2t: machine threads %u; box %.0f km2, square %.0f km2; record hash %016llx\n", std::thread::hardware_concurrency(), kL * 1e-3 * kL * 1e-3, 4e-6 * kHalf * kHalf, (unsigned long long)recordHash(rc));
+        printf("a2t: parent (%d threads) %.2f s; pass 3 wall on 1 thread %.2f s (100 m %.2f, 50 m %.2f, 25 m %.2f); freeze with its route %.2f s\n", threads, tParent, p3, sec[0], sec[1], sec[2], tFreeze);
+        table(P3Up, P5Setup, "pass 3 and freeze (1 thread)");
+        const size_t nodes = rc.g.cells();
+        printf("a2t: 25 m nodes %zu; record %.1f MB; peak memory after pass 3 %.0f MB (before the tool %.0f MB)\n", nodes,
+               nodes * (4 * 5 + 8 + 1) / 1048576.0, StatusKb("VmHWM:") / 1024.0, rss0 / 1024.0);
+        const std::vector<Seg> courses = Courses(rc, seed);
+        const Pass5Params p;
+        const int lo = kApron / 10, side = 2 * kHalf / 10 + 1;
+        const int hw = std::max(1, (int)std::thread::hardware_concurrency());
+        const double km2 = (side - 1) * 10.0 * (side - 1) * 10.0 * 1e-6;
+        uint64_t first = 0;
+        for (const auto& [n, tile] : { std::pair{ 1, 256 }, std::pair{ hw, 256 }, std::pair{ hw, 512 }, std::pair{ std::max(1, hw / 2), 256 } }) {
+            for (auto& ns : gPhaseNs) ns = 0;
+            if (FILE* f = fopen("/proc/self/clear_refs", "w")) { fputs("5", f); fclose(f); }
+            const double a = Now(); const Fine f = Build(rc, courses, rocks, p, seed, lo, side, tile, n, 0); const double w = Now() - a;
+            if (!first) first = HashOf(f);
+            EXPECT_EQ(HashOf(f), first);
+            printf("a2t: pass 5a %.0f km2, %d threads, tile %d: %.2f s wall (%.1f ms per km2), hash %016llx, peak %.0f MB\n", km2, n, tile, w, w / km2 * 1000, (unsigned long long)HashOf(f), StatusKb("VmHWM:") / 1024.0);
+            table(P5Setup, kPhases, "pass 5a");
+            if (n == 1) { size_t raw; const size_t packed = Packed(f.h, side, raw); printf("a2t: 10 m ground bytes per km2: raw %.0f, packed %.0f\n", raw / km2, packed / km2); }
+            fflush(stdout);
+        }
+        size_t raw, rawSed;
+        const size_t p25 = Packed(rc.g.h, rc.g.n, raw), pSed = Packed(rc.sed, rc.g.n, rawSed);
+        printf("a2t: record bytes per km2 of box: 25 m ground packed %.0f, sediment packed %.0f\n", p25 / (kL * 1e-3 * kL * 1e-3), pSed / (kL * 1e-3 * kL * 1e-3));
+        return;
+    }
     { // the same again
         std::vector<double> s2; Record again = Pass3All(parent, inflows, rocks, seed, s2, nullptr);
         ASSERT_EQ(HashBytes(again.g.h.data(), again.g.h.size() * 4), HashBytes(rc.g.h.data(), rc.g.h.size() * 4)) << "pass 3 is not repeatable";
