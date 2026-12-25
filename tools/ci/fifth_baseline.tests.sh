@@ -56,13 +56,21 @@ if [ "${1:-}" = "api" ] && [ "${2:-}" = "-X" ]; then
     exit 0
 fi
 if [ "${1:-}" = "api" ]; then
-    # GET: gh api "repos/$repo/commits/<sha>/statuses?per_page=100" --jq ...
+    # GET: log every call, then serve runs or statuses from $FAKE_GH_DIR.
     url="${2:-}"
+    printf 'GET %s\n' "$url" >>"$FAKE_GH_DIR/calls.log"
+    case "$url" in
+        *"/actions/workflows/selfhosted.yml/runs"*)
+            if [ -f "$FAKE_GH_DIR/runs.txt" ]; then
+                cat "$FAKE_GH_DIR/runs.txt"
+            fi
+            exit 0
+            ;;
+    esac
     path="${url#*commits/}"
     sha="${path%%/*}"
     if [ -f "$FAKE_GH_DIR/$sha.statuses" ]; then
         cat "$FAKE_GH_DIR/$sha.statuses"
-        exit 0
     fi
     exit 0
 fi
@@ -71,7 +79,15 @@ EOF
     chmod +x "$FAKE_BIN/gh"
 }
 
+# Write runs.txt from "$1 $2 ..." pairs: sha then created_at, newest first.
+seed_runs() {
+    printf '%s\n' "$@" >"$FAKE_GH_DIR/runs.txt"
+}
+
 setup_repo() {
+    mkdir -p "$FAKE_GH_DIR"
+    : >"$FAKE_GH_DIR/runs.txt"
+    : >"$FAKE_GH_DIR/calls.log"
     cd "$WORK" || exit 1
     git init -q
     git config user.email "test@example.invalid"
@@ -97,6 +113,7 @@ ROOTDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 setup_repo
 
 # c1 is the baseline.
+seed_runs "$c3 2026-01-03T00:00:00Z" "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
 seed_status "$c1" "self-hosted/passed" "success"
 
 # next prints 2 when fifths 0,1 are green on c3 and 2..4 missing.
@@ -106,11 +123,10 @@ out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
 check "next prints 2 with 0,1 green on c3" "2" "$out"
 check "next exits 0 with 0,1 green on c3" "0" "$rc"
 
-# A red on c3 after green on c2 makes next print that k and ready exit 1.
-seed_status "$c2" "self-hosted/fifth-2" "success"
+# Red 2 on c3: never-run 3,4 still win, so next prints 3; ready exits 1.
 seed_status "$c3" "self-hosted/fifth-2" "failure"
 out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
-check "next prints 2 after red on c3 over green on c2" "2" "$out"
+check "next prints 3 (never-run beats red on 2)" "3" "$out"
 bash "$SCRIPT" ready "$c3"; rc=$?
 check "ready c3 exits 1 with red on c3" "1" "$rc"
 
@@ -125,6 +141,7 @@ check "next prints 3 (green only on baseline ignored)" "3" "$out"
 # ready c3 exits 0 once all five are green on c2/c3 after c1.
 seed_status "$c2" "self-hosted/fifth-3" "success"
 seed_status "$c3" "self-hosted/fifth-4" "success"
+seed_status "$c2" "self-hosted/fifth-2" "success"
 bash "$SCRIPT" ready "$c3"; rc=$?
 check "ready c3 exits 0 once all five green after baseline" "0" "$rc"
 
@@ -157,14 +174,62 @@ out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
 check "next prints 3 after later red on fifth-3" "3" "$out"
 check "next exits 0 after later red on fifth-3" "0" "$rc"
 
-# No baseline anywhere: five greens on the head still count for nothing.
+# (a) Oldest deciding result among non-green: red 0 on c3, red 1 on c2,
+# 2-4 green on c3 -> next prints 1 (position of c2 is older than c3).
 WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
 make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+seed_runs "$c3 2026-01-03T00:00:00Z" "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+seed_status "$c1" "self-hosted/passed" "success"
+seed_status "$c3" "self-hosted/fifth-0" "failure"
+seed_status "$c2" "self-hosted/fifth-1" "failure"
+for k in 2 3 4; do seed_status "$c3" "self-hosted/fifth-$k" "success"; done
+out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
+check "next prints 1 (oldest deciding non-green)" "1" "$out"
+check "next exits 0 for oldest deciding non-green" "0" "$rc"
+
+# (b) No baseline, runs.txt empty: five greens on c3 -> next 0, ready 1.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+: >"$FAKE_GH_DIR/runs.txt"
 for k in 0 1 2 3 4; do seed_status "$c3" "self-hosted/fifth-$k" "success"; done
 out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
-check "next prints 0 with no baseline despite five greens" "0" "$out"
+check "next prints 0 with no baseline and empty runs" "0" "$out"
 bash "$SCRIPT" ready "$c3"; rc=$?
-check "ready exits 1 with no baseline despite five greens" "1" "$rc"
+check "ready exits 1 with no baseline and empty runs" "1" "$rc"
+
+# (c) 300+ commits, baseline on oldest, five fifths green on HEAD, runs
+# lists only HEAD and baseline: next exits 1 with <100 gh calls.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+for i in $(seq 1 300); do printf '%s\n' "$i" >>file.txt; git add file.txt; git commit -qm "filler $i"; done
+head_sha=$(git rev-parse HEAD)
+seed_runs "$head_sha 2026-01-03T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+seed_status "$c1" "self-hosted/passed" "success"
+for k in 0 1 2 3 4; do seed_status "$head_sha" "self-hosted/fifth-$k" "success"; done
+: >"$FAKE_GH_DIR/calls.log"
+out=$(HEAD_SHA="$head_sha" bash "$SCRIPT" next); rc=$?
+check "next exits 1 on 300+ commits with all green" "1" "$rc"
+check "next prints nothing on 300+ commits with all green" "" "$out"
+calls=$(wc -l <"$FAKE_GH_DIR/calls.log")
+if [ "$calls" -ge 100 ]; then printf 'FAIL: calls.log has %s lines, expected <100\n' "$calls" >&2; failures=$((failures + 1)); fi
+
+# (d) c3 edits scenario_map.txt (ALL): fifths 0-3 green on c2 go stale,
+# fifth-4 green on c3 -> 0-3 stale, ready 1, next prints 0.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+mkdir -p tools/ci
+cp "$ROOTDIR/tools/ci/scenario_map.txt" tools/ci/scenario_map.txt
+printf '# stale test\n' >>tools/ci/scenario_map.txt
+git add tools/ci/scenario_map.txt && git commit -qm "c3 scenario_map"
+c3=$(git rev-parse HEAD)
+seed_runs "$c3 2026-01-03T00:00:00Z" "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+seed_status "$c1" "self-hosted/passed" "success"
+for k in 0 1 2 3; do seed_status "$c2" "self-hosted/fifth-$k" "success"; done
+seed_status "$c3" "self-hosted/fifth-4" "success"
+bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready c3 exits 1 with stale 0-3" "1" "$rc"
+out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
+check "next prints 0 with stale 0-3" "0" "$out"
 
 # The script is committed 100644: call sites must test -f and run it as bash, never -x.
 chmod -x "$SCRIPT"
