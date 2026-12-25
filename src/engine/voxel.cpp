@@ -7894,3 +7894,55 @@ TEST(Voxel, NoStonesInARiverChannel) {
     PlanetField::tIgnoreBake = false;
 }
 #endif
+
+// TEMPORARY (#6263): cost of elevation() and of chunk builds, before against after.
+TEST(Voxel, TmpCost) {
+    PlanetField f(42u, 32000.0f, false);
+    f.bakeErosion("");
+    const PlanetErosion* e = f.testErosion();
+    ASSERT_NE(e, nullptr);
+    ASSERT_NE(f.rivers(), nullptr);
+    std::vector<Vector3> steep, flat, sites, flatSites;
+    for (int g = 0; g < e->flowCells(); ++g) {
+        const Vector3 d = e->flowDir(g);
+        const PlanetErosion::Slope sl = e->slopeAt(d, 0.0f);
+        if (sl.h < 2.0f) continue;
+        const float st = Vector3Length(sl.grad);
+        const Vector3 t = Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d));
+        auto near = [&](float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / f.radius))); };
+        if (st >= 0.9f) {
+            steep.push_back(near(7.0f));
+            if ((f.strataColumn(near(12.0f)).province == 1) != (f.strataColumn(near(-12.0f)).province == 1) || f.strataColumn(near(12.0f)).hardShare != f.strataColumn(near(-12.0f)).hardShare) sites.push_back(d);
+        } else if (st < 0.1f) { flat.push_back(near(7.0f)); flatSites.push_back(d); }
+    }
+    auto thin = [](std::vector<Vector3>& v, size_t n) { std::vector<Vector3> o; for (size_t i = 0, s = std::max<size_t>(1, v.size() / n); i < v.size() && o.size() < n; i += s) o.push_back(v[i]); v = o; };
+    thin(steep, 40000); thin(flat, 40000); thin(sites, 24); thin(flatSites, 24);
+    auto ms = [](std::chrono::steady_clock::time_point t0) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    const std::pair<const char*, const std::vector<Vector3>*> sets[] = { { "steep", &steep }, { "flat", &flat } };
+    for (const auto& [name, set] : sets) {
+        double best = 1e30; float sink = 0.0f;
+        for (int rep = 0; rep < 9; ++rep)
+            std::thread([&] { const auto t0 = std::chrono::steady_clock::now(); for (const Vector3& d : *set) sink += f.elevation(d, 1.0f); best = std::min(best, ms(t0)); }).join();
+        printf("cost: elevation() %s: %zu points, %.0f ns a call (best of 9, sink %.1f)\n", name, set->size(), best * 1e6 / set->size(), sink);
+    }
+    TerrainDeltas none;
+    const std::pair<const char*, const std::vector<Vector3>*> builds[] = { { "steep rock-edge", &sites }, { "flat", &flatSites } };
+    for (const auto& [name, set] : builds) {
+        std::vector<NodeKey> keys;
+        for (const Vector3& d : *set)
+            for (int level = 0; level < 4; ++level) {
+                const Vector3 p = Vector3Scale(d, f.radius + f.elevation(d, 1.0f));
+                const float size = NodeKey{ level, 0, 0, 0 }.size();
+                keys.push_back({ level, (int)floorf(p.x / size), (int)floorf(p.y / size), (int)floorf(p.z / size) });
+            }
+        double best = 1e30; size_t verts = 0;
+        for (int rep = 0; rep < 5; ++rep)
+            std::thread([&] {
+                verts = 0;
+                const auto t0 = std::chrono::steady_clock::now();
+                for (const NodeKey& k : keys) { ChunkMeshData m; m.key = k; BuildChunkMesh(f, none, m); verts += m.positions.size() / 3; }
+                best = std::min(best, ms(t0));
+            }).join();
+        printf("cost: chunk build %s: %zu chunks (levels 0-3), %zu vertices, %.3f ms a chunk (best of 5)\n", name, keys.size(), verts, best / keys.size());
+    }
+}
