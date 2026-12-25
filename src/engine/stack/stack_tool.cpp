@@ -219,10 +219,19 @@ void Compare(const char* what, const Canvas& a, const Canvas& b, const std::vect
         la += a.lake[n] > 1000; lb += b.lake[n] > 1000;
     }
     auto distances = [&](const std::vector<size_t>& from, const std::vector<size_t>& to) {
+        const int B = 32, bw = a.W / B + 1, bd = a.D / B + 1; // `to` in square buckets, searched ring by ring
+        std::vector<std::vector<size_t>> bucket((size_t)bw * bd);
+        for (size_t m : to) bucket[(m / a.W / B) * bw + m % a.W / B].push_back(m);
         std::vector<double> out;
         for (size_t n : from) {
             double best = 1e18;
-            for (size_t m : to) { const double x = (double)(n % a.W) - (double)(m % a.W), y = (double)(n / a.W) - (double)(m / a.W); best = std::min(best, x * x + y * y); }
+            const int bx = (int)(n % a.W / B), by = (int)(n / a.W / B);
+            for (int ring = 0; ring < std::max(bw, bd) && (ring < 2 || (double)(ring - 1) * B * (ring - 1) * B < best); ++ring)
+                for (int y = std::max(0, by - ring); y <= std::min(bd - 1, by + ring); ++y)
+                    for (int x = std::max(0, bx - ring); x <= std::min(bw - 1, bx + ring); ++x) {
+                        if (std::max(std::abs(x - bx), std::abs(y - by)) != ring) continue;
+                        for (size_t m : bucket[(size_t)y * bw + x]) { const double dx = (double)(n % a.W) - (double)(m % a.W), dy = (double)(n / a.W) - (double)(m / a.W); best = std::min(best, dx * dx + dy * dy); }
+                    }
             out.push_back(std::sqrt(best) * a.cell);
         }
         return out;
@@ -535,7 +544,7 @@ Canvas Window(const Skeleton& s, const std::vector<int32_t>& piece) {
 }
 
 // Two neighbouring basins of one level, each built alone, against the two in one solve: the seam along their divide.
-void BasinSeam(const char* what, const Skeleton& s, uint64_t seed) {
+void BasinSeam(const char* what, const Skeleton& s, uint64_t seed, int ring = 100) {
     const std::vector<int32_t> root = Roots(s);
     const std::vector<Basin> b = Basins(s, root);
     // the pair of the ten largest with the longest common divide
@@ -555,7 +564,8 @@ void BasinSeam(const char* what, const Skeleton& s, uint64_t seed) {
     const Basin &p = b[best->first.first], &q = b[best->first.second];
     std::vector<int32_t> two(root.size(), 0), one(root.size(), 0);
     for (size_t k = 0; k < root.size(); ++k) { two[k] = root[k] == p.root ? 1 : root[k] == q.root ? 2 : 0; one[k] = two[k] ? 1 : 0; }
-    const std::vector<Level> levels = Finer(s.cell);
+    std::vector<Level> levels = Finer(s.cell);
+    for (Level& l : levels) l.ring = ring;
     Canvas apart = Window(s, one), both = Window(s, one);
     const PieceStats a = BuildPiece(s, two, 1, seed, apart, 100, levels), c = BuildPiece(s, two, 2, seed, apart, 100, levels);
     const PieceStats d = BuildPiece(s, one, 1, seed, both, 100, levels);
@@ -623,6 +633,8 @@ TEST(Stack, BasinsSmallWorld) {
     BasinSeam("200 m basins, 100+50+25 inside", s200, cfg.seed);
     BasinSeam("100 m basins, 50+25 inside", s100, cfg.seed);
     BasinSeam("50 m basins, 25 inside", s50, cfg.seed);
+    BasinSeam("50 m basins, 25 inside, ring + 50% uplift", s50, cfg.seed, 50);
+    BasinSeam("50 m basins, 25 inside, ring + no uplift", s50, cfg.seed, 0);
 
     // why the finer river runs above the skeleton: the whole world as one piece, with one thing changed at a time
     const std::vector<int32_t> all(s200.rcv.size(), 1);
@@ -645,6 +657,10 @@ TEST(Stack, BasinsSmallWorld) {
     solve("no sideways wear", with([](Level& x) { x.widen = 0; }));
     solve("three times the steps", with([](Level& x) { x.steps *= 3; }));
     solve("capacity as at 200 m, no uplift", with([](Level& x) { x.capRef = 200; x.uplift = 0; }));
+    auto burned = [&](std::vector<Level> l) { l[0].burn = 1; return l; };
+    solve("courses laid in, no steps", burned(with([](Level& x) { x.steps = 0; })));
+    solve("courses laid in, as now", burned(as));
+    solve("courses laid in, no sediment", burned(with([](Level& x) { x.capRef = -1; })));
 }
 
 // The planet (212 km): basin sizes at 200, 100 and 50 m, divide shift, and the cost of the largest basin at 25 m.
@@ -660,6 +676,7 @@ TEST(Stack, BasinsPlanet) {
     for (int n = 0; n < 3; ++n) Sizes(name[n], s[n], Basins(s[n], Roots(s[n])));
     DivideShift("200 to 100 m", s[0], Roots(s[0]), s[1]);
     DivideShift("100 to 50 m", s[1], Roots(s[1]), s[2]);
+    BasinSeam("planet, 50 m basins, 25 inside", s[2], cfg.seed);
     for (int n = 0; n < 3; ++n) { // the largest basin of each level, solved whole down to 25 m
         const std::vector<int32_t> root = Roots(s[n]);
         const std::vector<Basin> b = Basins(s[n], root);

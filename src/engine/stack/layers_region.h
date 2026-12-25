@@ -39,7 +39,10 @@ inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& 
     return s;
 }
 
-struct Level { int cell, steps, cut, uplift, widen, capRef = 0; };
+// burn: before the steps, lay the skeleton's river courses (2 km2 and more) into the ground this level starts from, straight
+// from node to node at the skeleton's ground; the resampled ground alone has a saddle on every diagonal link.
+// ring: percent of the uplift that the border ring gets (the levels of layer4 use 100).
+struct Level { int cell, steps, cut, uplift, widen, capRef = 0, burn = 0, ring = 100; };
 inline std::vector<Level> Layer4Levels() { return { { 100, 4, 250, 30, 1 }, { 50, 3, 150, 20, 1 }, { 25, 2, 100, 10, 2 } }; }
 
 // Where pieces are written: the finest level, over the whole world or a window of it that starts at node (i0, j0).
@@ -96,8 +99,8 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                         if (qx >= 0 && qy >= 0 && qx <= worldX && qy <= worldY && !mine(qx, qy)) ring = true;
                     }
                 type[n] = edge ? kOutlet : ring ? kFixed : kFree;
-                if (ring && !edge && h[n] > 0) h[n] += (int32_t)((int64_t)up[n] * upSum / 100);
-                if (type[n] == kFree) h[n] = parent.sample(px, py);
+                if (ring && !edge && h[n] > 0) h[n] += (int32_t)((int64_t)up[n] * upSum * L.ring / 10000);
+                if (type[n] == kFree || edge) h[n] = parent.sample(px, py); // the world's edge: as in a whole-world solve
             }
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed;
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.capRef = L.capRef;
@@ -121,6 +124,19 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
             if (leaving) { type[n] = kOutlet; ++outlets; }
             else { if (type[n] != kOutlet) type[n] = kFixed; g.in.push_back({ (int32_t)n, s.area[k], s.load[k] }); ++inflows; }
         }
+        if (L.burn)
+            for (size_t k = 0; k < s.rcv.size(); ++k) {
+                const int32_t r = s.rcv[k];
+                if (r < 0 || s.area[k] < 2000000) continue;
+                const int64_t cx = (int64_t)(k % s.W) * s.cell, cy = (int64_t)(k / s.W) * s.cell;
+                const int sx = (int)(r % s.W) - (int)(k % s.W), sy = (int)(r / s.W) - (int)(k / s.W), steps = s.cell / c;
+                for (int q = 0; q <= steps; ++q) {
+                    const int64_t px = cx + (int64_t)sx * q * c, py = cy + (int64_t)sy * q * c;
+                    if (!mine(px, py)) continue;
+                    const size_t n = (size_t)(py / c - b) * W + (size_t)(px / c - a);
+                    if (type[n] == kFree) h[n] = std::min(h[n], s.height->v[k] + (int32_t)((int64_t)(s.height->v[r] - s.height->v[k]) * q / steps));
+                }
+            }
         g.up = up.data(); g.rain = rain.data(); g.bed = bed.data(); g.thick = thick.data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data();
         SolveRivers(g);
         st.inflows = inflows; st.outlets = outlets;
